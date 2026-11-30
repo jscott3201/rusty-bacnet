@@ -22,6 +22,9 @@ const REAP_IDLE: Duration = Duration::from_millis(100);
 /// it makes the loop the set's waker, so every finished request woke the loop
 /// once more, a thread hand-off per request. This timer turns an idle loop
 /// within [`REAP_IDLE`], so a finished handler is still joined without one.
+/// The loop isn't the set's only joiner: [`RequestTasks::spawn`],
+/// [`RequestTasks::spawn_on`] and a hosted call also join finished tasks
+/// with `reap_finished` before they add one (#2867).
 pub(super) struct IdleReap(Pin<Box<Sleep>>);
 
 impl IdleReap {
@@ -209,7 +212,13 @@ impl RequestTasks {
         self.0.locked().audit_owner = Some(Arc::downgrade(owner));
     }
 
+    /// Spawn a task that dispatch didn't start, such as a local change's
+    /// post-commit work or a run. Finished tasks are joined first: dispatch
+    /// joins between datagrams, and an idle server's dispatch loop may never
+    /// turn, so without this each local write left its finished task in the
+    /// set for good, about 184 bytes a write (#2867).
     pub(super) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        self.reap_finished();
         let mut state = self.0.locked();
         // Admission and registration are one synchronous critical section.
         if !state.closed {
@@ -222,12 +231,14 @@ impl RequestTasks {
     }
 
     /// [`Self::spawn`] onto the runtime `handle` names, for a caller that
-    /// checked for one before it changed anything.
+    /// checked for one before it changed anything. Finished tasks are joined
+    /// first, as [`Self::spawn`] does.
     pub(super) fn spawn_on(
         &self,
         task: impl Future<Output = ()> + Send + 'static,
         handle: &tokio::runtime::Handle,
     ) {
+        self.reap_finished();
         let mut state = self.0.locked();
         if !state.closed {
             let owner = state.audit_owner.as_ref().and_then(Weak::upgrade);
@@ -260,11 +271,13 @@ impl RequestTasks {
     }
 
     /// Run a call's waiting task in this set, or hand it back outside a
-    /// runtime or once the set is closed.
+    /// runtime or once the set is closed. Finished tasks are joined first,
+    /// as [`Self::spawn`] does.
     fn host(&self, task: CallerTask) -> Result<(), CallerTask> {
         if tokio::runtime::Handle::try_current().is_err() {
             return Err(task);
         }
+        self.reap_finished();
         let mut state = self.0.locked();
         if state.closed {
             return Err(task);
@@ -293,9 +306,11 @@ impl RequestTasks {
         self.0.locked().tasks.is_empty()
     }
 
-    /// Join every handler that has finished, without waiting and without
+    /// Join every task that has finished, without waiting and without
     /// registering a waker, so a completion doesn't wake the dispatch loop
-    /// (see [`IdleReap`]).
+    /// (see [`IdleReap`]). Dispatch calls it at the top of each turn, and
+    /// [`Self::spawn`], [`Self::spawn_on`] and [`Self::host`] before they add
+    /// a task; it may run on any thread alongside [`Self::join_next`].
     pub(super) fn reap_finished(&self) {
         loop {
             let Some(result) = self.0.locked().tasks.try_join_next() else {
@@ -305,9 +320,12 @@ impl RequestTasks {
         }
     }
 
-    /// One join consumer at a time: dispatch while running, stop after dispatch
-    /// is joined. No handle or mutex guard is held across an await, so cancelling
-    /// stop leaves the remaining joins in this server-owned set.
+    /// One awaiting join consumer at a time: dispatch once ingress has closed,
+    /// stop after dispatch is joined. [`Self::reap_finished`] never awaits and
+    /// registers no waker, so the callers that join finished tasks through it
+    /// (dispatch's turns, a spawn, a hosted call) may run alongside this one.
+    /// No handle or mutex guard is held across an await, so cancelling stop
+    /// leaves the remaining joins in this server-owned set.
     pub(super) async fn join_next(&self) -> Option<Result<(), JoinError>> {
         poll_fn(|cx| self.0.locked().tasks.poll_join_next(cx)).await
     }
@@ -316,10 +334,14 @@ impl RequestTasks {
         if let Some(Err(error)) = result
             && !error.is_cancelled()
         {
-            tracing::warn!(%error, "Inbound request handler failed");
+            tracing::warn!(%error, "Request task failed");
         }
     }
 }
+
+#[cfg(test)]
+#[path = "local_write_reap_tests.rs"]
+mod local_write_reap_tests;
 
 #[cfg(test)]
 mod audit_lifetime_tests {
