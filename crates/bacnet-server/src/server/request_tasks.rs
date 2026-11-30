@@ -209,7 +209,13 @@ impl RequestTasks {
         self.0.locked().audit_owner = Some(Arc::downgrade(owner));
     }
 
+    /// Spawn a task that dispatch didn't start, such as a local change's
+    /// post-commit work or a run. Finished tasks are joined first: dispatch
+    /// joins between datagrams, and an idle server's dispatch loop may never
+    /// turn, so without this each local write left its finished task in the
+    /// set for good, about 200 bytes a write (#2867).
     pub(super) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        self.reap_finished();
         let mut state = self.0.locked();
         // Admission and registration are one synchronous critical section.
         if !state.closed {
@@ -222,12 +228,14 @@ impl RequestTasks {
     }
 
     /// [`Self::spawn`] onto the runtime `handle` names, for a caller that
-    /// checked for one before it changed anything.
+    /// checked for one before it changed anything. Finished tasks are joined
+    /// first, as [`Self::spawn`] does.
     pub(super) fn spawn_on(
         &self,
         task: impl Future<Output = ()> + Send + 'static,
         handle: &tokio::runtime::Handle,
     ) {
+        self.reap_finished();
         let mut state = self.0.locked();
         if !state.closed {
             let owner = state.audit_owner.as_ref().and_then(Weak::upgrade);
@@ -260,11 +268,13 @@ impl RequestTasks {
     }
 
     /// Run a call's waiting task in this set, or hand it back outside a
-    /// runtime or once the set is closed.
+    /// runtime or once the set is closed. Finished tasks are joined first,
+    /// as [`Self::spawn`] does.
     fn host(&self, task: CallerTask) -> Result<(), CallerTask> {
         if tokio::runtime::Handle::try_current().is_err() {
             return Err(task);
         }
+        self.reap_finished();
         let mut state = self.0.locked();
         if state.closed {
             return Err(task);
@@ -320,6 +330,10 @@ impl RequestTasks {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "local_write_reap_tests.rs"]
+mod local_write_reap_tests;
 
 #[cfg(test)]
 mod audit_lifetime_tests {
