@@ -1,5 +1,6 @@
 //! A local write's finished post-commit task is joined at the next spawn,
-//! so an idle server's request set doesn't grow with every write (#2867).
+//! so an idle server's request set doesn't grow with every write, from one
+//! writer or several at once (#2867).
 
 use super::super::cov_notifications_tests::recording_transport;
 use super::super::*;
@@ -192,4 +193,49 @@ async fn a_subscriber_is_still_notified_after_many_local_updates() {
     assert_eq!(notified_values(&f.sent, start, f.ai), values);
     assert_bounded(&f.server, "changed updates with a subscriber");
     f.server.stop().await.unwrap();
+}
+
+/// Writers that update one idle server at once.
+const WRITERS: usize = 8;
+
+/// How many updates each concurrent writer makes.
+const WRITES_EACH: usize = 500;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_local_writers_on_an_idle_server_leave_few_tasks_behind() {
+    let f = idle_server().await;
+    let server = std::sync::Arc::new(f.server);
+    let writers: Vec<_> = (0..WRITERS)
+        .map(|writer| {
+            let server = std::sync::Arc::clone(&server);
+            let ai = f.ai;
+            tokio::spawn(async move {
+                for n in 0..WRITES_EACH {
+                    let value = (writer * WRITES_EACH + n) as f32;
+                    server
+                        .set_present_value_local(&ai, PropertyValue::Real(value))
+                        .await
+                        .unwrap();
+                }
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.await.unwrap();
+    }
+    server
+        .set_present_value_local(&f.ai, PropertyValue::Real(-1.0))
+        .await
+        .unwrap();
+    // Without the joins each update left a task behind, thousands here. A
+    // task of a writer's last update may still be running when the final
+    // one reaps, so the bound is one per writer, not one.
+    let held = server.request_tasks.len();
+    assert!(
+        held <= WRITERS,
+        "after {} concurrent updates the request set holds {held} tasks",
+        WRITERS * WRITES_EACH
+    );
+    let mut server = std::sync::Arc::into_inner(server).expect("the writers are done");
+    server.stop().await.unwrap();
 }
