@@ -220,15 +220,25 @@ impl ChannelObject {
     }
 
     /// Refuse `claimed` while the value held is of a choice it lacks.
+    ///
+    /// By the opening tag alone: a held value was decoded when it was
+    /// written, and `[1]` and `[2]` open the xy colour and the colour
+    /// command. Decoding it again here would link the channel-value
+    /// decoder into every image with a database, Channel or not (about
+    /// 4.8 kB of flash on the `objects` firmware image).
     pub(crate) fn check_claim(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
-        match check_channel_value(&self.present_value, claimed) {
-            Ok(()) => Ok(()),
-            Err(_) => Err(RevisionError::ChannelValue {
+        let colour = matches!(
+            &self.present_value,
+            PropertyValue::ApplicationData(octets) if matches!(octets.first(), Some(0x1E | 0x2E))
+        );
+        if colour && claimed < ProtocolRevision::R24 {
+            return Err(RevisionError::ChannelValue {
                 object: self.oid,
                 claimed,
                 needs: ProtocolRevision::R24,
-            }),
+            });
         }
+        Ok(())
     }
 
     /// Replace List_Of_Object_Property_References.
