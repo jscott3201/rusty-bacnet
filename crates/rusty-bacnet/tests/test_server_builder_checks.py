@@ -60,8 +60,9 @@ def tearDownModule():
 
 
 def server():
+    # Claims 24, so that the table's Color builders are taken (#2846).
     return rb.BACnetServer(
-        2748, device_name=DEVICE_NAME, interface="127.0.0.1", port=0
+        2748, device_name=DEVICE_NAME, interface="127.0.0.1", port=0, protocol_revision=24
     )
 
 

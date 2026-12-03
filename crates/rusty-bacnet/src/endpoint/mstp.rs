@@ -208,6 +208,10 @@ impl PyMstpEndpoint {
     ///     segmentation / apdu_segment_timeout_ms / device_uuid: Identity
     ///         knobs, as for BIP (the segment timeout keyword-only; UUID
     ///         zeros allowed; stored into DEVICE_UUID).
+    ///     protocol_revision: Keyword-only (#2846). The Protocol_Revision the
+    ///         Device claims: 22 (default), 23 or 24; any other is a
+    ///         ValueError naming those. The Device's Protocol_Revision and
+    ///         Protocol_Object_Types_Supported follow it.
     ///     queue_capacity / apdu_timeout_ms / apdu_retries: Session tuning
     ///         (queue_capacity default 256; a full queue drops and counts,
     ///         see `status()`'s `*_full_drops`). The APDU timeout and
@@ -266,6 +270,7 @@ impl PyMstpEndpoint {
         apdu_retries=3,
         *,
         apdu_segment_timeout_ms=5000,
+        protocol_revision=22,
         read_work_limit=256,
         min_request_interval_ms=0,
         mstp_extended_frames=false,
@@ -301,6 +306,7 @@ impl PyMstpEndpoint {
         apdu_timeout_ms: u64,
         apdu_retries: u8,
         apdu_segment_timeout_ms: u64,
+        protocol_revision: u16,
         read_work_limit: usize,
         min_request_interval_ms: u64,
         mstp_extended_frames: bool,
@@ -385,6 +391,7 @@ impl PyMstpEndpoint {
             segmentation,
             apdu_segment_timeout_ms,
             uuid,
+            (protocol_revision, false),
         )?;
         let source_audit = super::source_audit::SourceAuditKeywords::parse(
             source_audit_reporter,
@@ -513,7 +520,7 @@ impl PyMstpEndpoint {
         let server = super::running::server(
             self.lifecycle.session.clone(),
             "mstp",
-            self.config.identity.instance(),
+            self.config.identity.clone(),
         );
         crate::py_async::future_into_py(py, server)
     }
@@ -586,6 +593,13 @@ impl PyMstpEndpoint {
     #[getter]
     fn vendor_id(&self) -> u16 {
         self.config.identity.vendor_id()
+    }
+
+    /// The Protocol_Revision the device claims, from the single identity
+    /// (no I/O): the constructor's `protocol_revision` (#2846).
+    #[getter]
+    fn protocol_revision(&self) -> u16 {
+        self.config.identity.protocol_revision().get()
     }
 
     fn __repr__(&self) -> String {

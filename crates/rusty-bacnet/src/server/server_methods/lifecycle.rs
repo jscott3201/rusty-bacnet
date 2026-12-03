@@ -74,6 +74,7 @@ impl BACnetServer {
         let identity = bacnet_objects::DeviceIdentity::new(self.device_instance, 555)
             .map_err(to_py_err)?
             .with_name(self.device_name.clone())
+            .with_protocol_revision(self.protocol_revision)
             .with_segmentation(self.segmentation_supported)
             .with_apdu_segment_timeout_ms(self.apdu_segment_timeout_ms);
         identity.validate().map_err(to_py_err)?;
@@ -267,6 +268,7 @@ impl BACnetServer {
             // Validate the generated Device before SC I/O.
             let identity = identity.resolve(local_capacity).map_err(to_py_err)?;
             let device_oid = identity.device_oid();
+            let claimed = identity.protocol_revision();
             let config = DeviceConfig {
                 identity,
                 ..DeviceConfig::default()
@@ -332,7 +334,7 @@ impl BACnetServer {
             // keeps them all; a refusal from the Rust server's start hands
             // the database back, and the registrations go back with it.
             let db = claim
-                .fill_database(Box::new(device))
+                .fill_database(Box::new(device), claimed)
                 .map_err(refused_object)?;
 
             let mut builder = builder

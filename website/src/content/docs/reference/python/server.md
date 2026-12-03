@@ -75,6 +75,10 @@ name (the adapter friendly name on Windows), resolved once, at
 construction, to one usable IPv4 address; `broadcast_address` is not
 derived from it. See "Selecting an interface" in docs/python-api.md.
 
+Properties:
+
+- `protocol_revision: int`: The Protocol\_Revision this server's device claims (#2846): the constructor's `protocol_revision`, 22 unless given; on an endpoint's server, the endpoint's. The Device's Protocol\_Revision reads the same.
+
 ### BACnetServer.__init__
 
 ```python
@@ -155,6 +159,7 @@ def __init__(
     on_reinitialize: Optional[ReinitializeHandler] = None,
     after_reinitialize: Optional[AfterReinitialize] = None,
     router: Optional[BACnetRouter] = None,
+    protocol_revision: int = 22,
 ) -> None
 ```
 
@@ -183,6 +188,17 @@ router's networks, isolated ports included (#2601); a recipient
 that names one network's number reaches that network alone.
 `apdu_segment_timeout_ms` must be under 60000. `router` without
 `transport="router"`, or the reverse, raises ValueError.
+
+`protocol_revision` (keyword-only, default 22): the
+Protocol\_Revision the device claims, 22, 23 or 24 (#2846). The
+Device's Protocol\_Revision reads it, and
+Protocol\_Object\_Types\_Supported has the length that revision gives
+it: 63 bits at 22 and 23, 65 at 24. An `add_*` call for something
+a later revision added raises ValueError naming the revision to
+claim: `add_color` and `add_color_temperature`, and a lighting
+output's trim and colour keywords, need `protocol_revision=24`.
+Any other value raises ValueError naming the three, and so does 24
+with `transport="sc"` for now (#2852): claim 23 there.
 
 `on_reinitialize` (default None): carry out ReinitializeDevice
 (#1566). It is called with a `ReinitializeRequest` once a request
@@ -1330,7 +1346,9 @@ Trim\_Fade\_Time, set in milliseconds (0 to 86400000) by
 `trim_fade_time`; without a trim none of the three rows is served.
 A value out of range raises BacnetProtocolError (VALUE\_OUT\_OF\_RANGE).
 The colour keywords are as on `add_binary_lighting_output`, and the
-profile keywords as on `add_analog_input`.
+profile keywords as on `add_analog_input`. The trim and colour
+keywords need a server made with `protocol_revision=24`
+(ValueError otherwise, #2846).
 
 ### BACnetServer.add_binary_lighting_output
 
@@ -1360,7 +1378,8 @@ a `color_reference` (ValueError otherwise). `color_override=False`
 on its own means no override. A reference to another object type raises
 BacnetProtocolError (VALUE\_OUT\_OF\_RANGE). All three rows take writes;
 `lighting_color` follows them. Profile keywords as on
-`add_analog_input`.
+`add_analog_input`. The three colour keywords need a server made
+with `protocol_revision=24` (ValueError otherwise, #2846).
 
 ### BACnetServer.add_color
 
@@ -1405,6 +1424,10 @@ NO\_SPACE\_TO\_WRITE\_PROPERTY past 16 KiB. `clear_written_default`
 leaves a saved Description in place. A file that doesn't load
 raises BacnetError.
 
+The Color object type came with Protocol\_Revision 24: on a server
+made without `protocol_revision=24` this raises ValueError, before
+any file is opened (#2846).
+
 ### BACnetServer.add_color_temperature
 
 ```python
@@ -1435,7 +1458,8 @@ clamped to them. A value out of range raises BacnetProtocolError.
 `default_color_temperature` (4000 unless given, clamped to the
 limits), `storage_path` and `clear_written_default` work as on
 `add_color`, with 0 keeping the temperature from before the
-restart; the file keeps a written Description the same way.
+restart; the file keeps a written Description the same way. It
+needs `protocol_revision=24` as `add_color` does (#2846).
 
 ### BACnetServer.add_channel
 

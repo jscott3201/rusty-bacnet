@@ -127,11 +127,16 @@ impl StartClaim {
     /// registration, the refused one included, and gives them back as for a
     /// refusal before the hand-off (#2752). Once it is filled, only
     /// [`take_back`](Self::take_back) returns them.
+    ///
+    /// The database is made claiming `claimed`, the Protocol_Revision the
+    /// `device` was built with (#2846): the registrations go in before the
+    /// Device does, and each has to fit its claim.
     pub(super) fn fill_database(
         &mut self,
         device: Box<dyn BACnetObject + Send>,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
     ) -> Result<ObjectDatabase, Error> {
-        let mut db = ObjectDatabase::new();
+        let mut db = ObjectDatabase::with_protocol_revision(claimed);
         let mut pending = std::mem::take(&mut self.objects).into_iter();
         let mut refusal = None;
         for object in pending.by_ref() {
@@ -316,7 +321,13 @@ mod tests {
     fn a_claim_that_filled_its_database_gives_back_nothing_but_the_start() {
         let cells = cells();
         let mut claim = claim(&cells);
-        assert_eq!(claim.fill_database(device()).unwrap().len(), 3);
+        assert_eq!(
+            claim
+                .fill_database(device(), Default::default())
+                .unwrap()
+                .len(),
+            3
+        );
         assert_eq!(claim.take_forwarder_save_counters().len(), 1);
         drop(claim);
         assert!(instances(&cells).is_empty());
@@ -338,7 +349,7 @@ mod tests {
     fn objects_taken_back_from_a_refused_database_are_given_back_whole() {
         let cells = cells();
         let mut claim = claim(&cells);
-        let db = claim.fill_database(device()).unwrap();
+        let db = claim.fill_database(device(), Default::default()).unwrap();
         claim.take_back(db, ObjectIdentifier::new(ObjectType::DEVICE, 9).unwrap());
         relock(&cells.pending_objects).push(object(3));
         drop(claim);
@@ -361,7 +372,7 @@ mod tests {
         ] {
             let cells = cells();
             let mut claim = claim_over(&cells, pending);
-            assert!(claim.fill_database(device()).is_err());
+            assert!(claim.fill_database(device(), Default::default()).is_err());
             drop(claim);
             assert_eq!(instances(&cells), expected);
             given_back_whole(&cells);

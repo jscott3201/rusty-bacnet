@@ -7,3 +7,4 @@ section: Migration notes
   Device first. At 22 Protocol_Object_Types_Supported is 63 bits.
   `PROTOCOL_REVISION` is `ProtocolRevision::DEFAULT`;
   `SUPPORTED_OBJECT_TYPES` is `supported_object_types(claim)`.
+  **Python API:** pass `protocol_revision=24` to `BACnetServer`.

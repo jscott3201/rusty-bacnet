@@ -8388,6 +8388,7 @@ class BACnetServer:
         on_reinitialize: Optional[ReinitializeHandler] = None,
         after_reinitialize: Optional[AfterReinitialize] = None,
         router: Optional[BACnetRouter] = None,
+        protocol_revision: int = 22,
     ) -> None:
         """``dcc_password`` and ``reinit_password`` hold 1 to 20
         characters; a longer one (#2060) or an empty one (#2094) raises
@@ -8414,6 +8415,17 @@ class BACnetServer:
         that names one network's number reaches that network alone.
         ``apdu_segment_timeout_ms`` must be under 60000. ``router`` without
         ``transport="router"``, or the reverse, raises ValueError.
+
+        ``protocol_revision`` (keyword-only, default 22): the
+        Protocol_Revision the device claims, 22, 23 or 24 (#2846). The
+        Device's Protocol_Revision reads it, and
+        Protocol_Object_Types_Supported has the length that revision gives
+        it: 63 bits at 22 and 23, 65 at 24. An ``add_*`` call for something
+        a later revision added raises ValueError naming the revision to
+        claim: ``add_color`` and ``add_color_temperature``, and a lighting
+        output's trim and colour keywords, need ``protocol_revision=24``.
+        Any other value raises ValueError naming the three, and so does 24
+        with ``transport="sc"`` for now (#2852): claim 23 there.
 
         ``on_reinitialize`` (default None): carry out ReinitializeDevice
         (#1566). It is called with a ``ReinitializeRequest`` once a request
@@ -8541,6 +8553,13 @@ class BACnetServer:
         ``mstp_transmit_latency_pad_ms``, ``mstp_usage_timeout_ms`` and
         ``mstp_reply_timeout_ms`` (MS/TP only) set the transmit-latency pad
         and the two timeouts, in milliseconds, as for ``BACnetClient``."""
+        ...
+    @property
+    def protocol_revision(self) -> int:
+        """The Protocol_Revision this server's device claims (#2846): the
+        constructor's ``protocol_revision``, 22 unless given; on an
+        endpoint's server, the endpoint's. The Device's Protocol_Revision
+        reads the same."""
         ...
 
     # --- Analog objects ---
@@ -9264,7 +9283,9 @@ class BACnetServer:
         ``trim_fade_time``; without a trim none of the three rows is served.
         A value out of range raises BacnetProtocolError (VALUE_OUT_OF_RANGE).
         The colour keywords are as on ``add_binary_lighting_output``, and the
-        profile keywords as on ``add_analog_input``.
+        profile keywords as on ``add_analog_input``. The trim and colour
+        keywords need a server made with ``protocol_revision=24``
+        (ValueError otherwise, #2846).
         """
         ...
     def add_binary_lighting_output(
@@ -9290,7 +9311,8 @@ class BACnetServer:
         on its own means no override. A reference to another object type raises
         BacnetProtocolError (VALUE_OUT_OF_RANGE). All three rows take writes;
         ``lighting_color`` follows them. Profile keywords as on
-        ``add_analog_input``.
+        ``add_analog_input``. The three colour keywords need a server made
+        with ``protocol_revision=24`` (ValueError otherwise, #2846).
         """
         ...
     def add_color(
@@ -9329,7 +9351,11 @@ class BACnetServer:
         OPERATIONAL_PROBLEM when it can't be, and refused with RESOURCES /
         NO_SPACE_TO_WRITE_PROPERTY past 16 KiB. ``clear_written_default``
         leaves a saved Description in place. A file that doesn't load
-        raises BacnetError."""
+        raises BacnetError.
+
+        The Color object type came with Protocol_Revision 24: on a server
+        made without ``protocol_revision=24`` this raises ValueError, before
+        any file is opened (#2846)."""
         ...
     def add_color_temperature(
         self,
@@ -9356,7 +9382,8 @@ class BACnetServer:
         ``default_color_temperature`` (4000 unless given, clamped to the
         limits), ``storage_path`` and ``clear_written_default`` work as on
         ``add_color``, with 0 keeping the temperature from before the
-        restart; the file keeps a written Description the same way."""
+        restart; the file keeps a written Description the same way. It
+        needs ``protocol_revision=24`` as ``add_color`` does (#2846)."""
         ...
     def add_channel(
         self,
@@ -11080,6 +11107,11 @@ class BipEndpoint:
     while they segment. ``client()`` reassembles a segmented COV
     notification while the Device takes segments (#2646).
 
+    The keyword-only ``protocol_revision`` (default 22) is the
+    Protocol_Revision the Device claims, 22, 23 or 24, as
+    ``BACnetServer``'s is (#2846); any other value raises ValueError naming
+    the three. The ``protocol_revision`` property reads it.
+
     ``device_instance`` takes 0 to 4194302. Instance 4194303 is reserved, as
     no object may have it, so it, or anything larger, raises ValueError at
     construction (#2171).
@@ -11115,6 +11147,7 @@ class BipEndpoint:
         registered_network_port: Optional[int] = None,
         *,
         apdu_segment_timeout_ms: int = 5000,
+        protocol_revision: int = 22,
         read_work_limit: int = 256,
         share_port_by_address: bool = False,
         share_wildcard_port: bool = False,
@@ -11436,14 +11469,20 @@ class BipEndpoint:
     def device_instance(self) -> int: ...
     @property
     def vendor_id(self) -> int: ...
+    @property
+    def protocol_revision(self) -> int:
+        """The Protocol_Revision the Device claims: the constructor's
+        ``protocol_revision`` (#2846)."""
+        ...
 
 class ScEndpoint:
     """SC endpoint: one hub connection that both initiates and executes.
 
     ``sc_device_uuid`` is the single durable lifetime identity for both the
     hub dial and DEVICE_UUID. Lifecycle, ``segmentation`` (default
-    ``SEGMENTED_BOTH``) and ``apdu_segment_timeout_ms`` mirror
-    ``BipEndpoint``.
+    ``SEGMENTED_BOTH``), ``apdu_segment_timeout_ms`` and
+    ``protocol_revision`` mirror ``BipEndpoint``, but a BACnetSC device
+    can claim 22 or 23 only for now: 24 raises ValueError (#2852).
     ``device_instance`` takes 0 to 4194302, as there: 4194303 or more raises
     ValueError at construction (#2171).
     """
@@ -11467,6 +11506,7 @@ class ScEndpoint:
         max_apdu: int = 1476,
         segmentation: Optional[Segmentation] = None,
         apdu_segment_timeout_ms: int = 5000,
+        protocol_revision: int = 22,
         queue_capacity: int = 256,
         read_work_limit: int = 256,
         min_request_interval_ms: int = 0,
@@ -11700,13 +11740,19 @@ class ScEndpoint:
     def device_instance(self) -> int: ...
     @property
     def vendor_id(self) -> int: ...
+    @property
+    def protocol_revision(self) -> int:
+        """The Protocol_Revision the Device claims: the constructor's
+        ``protocol_revision`` (#2846)."""
+        ...
 
 class MstpEndpoint:
     """MS/TP endpoint: one serial owner that both initiates and executes.
 
     Opens a real serial device via ``TokioSerialPort`` like the current
-    wrappers. Lifecycle, ``segmentation`` (default ``SEGMENTED_BOTH``) and
-    ``apdu_segment_timeout_ms`` mirror ``BipEndpoint``.
+    wrappers. Lifecycle, ``segmentation`` (default ``SEGMENTED_BOTH``),
+    ``apdu_segment_timeout_ms`` and ``protocol_revision`` mirror
+    ``BipEndpoint``.
     ``device_instance`` takes 0 to 4194302, as there: 4194303 or more raises
     ValueError at construction (#2171).
     """
@@ -11729,6 +11775,7 @@ class MstpEndpoint:
         apdu_retries: int = 3,
         *,
         apdu_segment_timeout_ms: int = 5000,
+        protocol_revision: int = 22,
         read_work_limit: int = 256,
         min_request_interval_ms: int = 0,
         mstp_extended_frames: bool = False,
@@ -11955,6 +12002,11 @@ class MstpEndpoint:
     def device_instance(self) -> int: ...
     @property
     def vendor_id(self) -> int: ...
+    @property
+    def protocol_revision(self) -> int:
+        """The Protocol_Revision the Device claims: the constructor's
+        ``protocol_revision`` (#2846)."""
+        ...
 
 # ---------------------------------------------------------------------------
 # Owned B/IP routing (#1858)

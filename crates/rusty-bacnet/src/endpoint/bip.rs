@@ -207,6 +207,10 @@ impl PyBipEndpoint {
     ///     apdu_segment_timeout_ms: Keyword-only (#2617). The Device's
     ///         APDU_Segment_Timeout (default 5000), which the server and
     ///         `client()` use while they segment; positive when segmenting.
+    ///     protocol_revision: Keyword-only (#2846). The Protocol_Revision the
+    ///         Device claims: 22 (default), 23 or 24; any other is a
+    ///         ValueError naming those. The Device's Protocol_Revision and
+    ///         Protocol_Object_Types_Supported follow it.
     ///     device_uuid: Optional 16-byte UUID (zeros allowed for BIP-only;
     ///         stored into DEVICE_UUID, single identity source).
     ///     queue_capacity: Bounded queue capacity (must be >0, default 256).
@@ -300,6 +304,7 @@ impl PyBipEndpoint {
         registered_network_port=None,
         *,
         apdu_segment_timeout_ms=5000,
+        protocol_revision=22,
         read_work_limit=256,
         share_port_by_address=false,
         share_wildcard_port=false,
@@ -336,6 +341,7 @@ impl PyBipEndpoint {
         apdu_retries: u8,
         registered_network_port: Option<u32>,
         apdu_segment_timeout_ms: u64,
+        protocol_revision: u16,
         read_work_limit: usize,
         share_port_by_address: bool,
         share_wildcard_port: bool,
@@ -417,6 +423,7 @@ impl PyBipEndpoint {
             segmentation,
             apdu_segment_timeout_ms,
             uuid,
+            (protocol_revision, false),
         )?
         .resolve(BipTransport::new(interface_ip, port, broadcast).local_receive_apdu_capacity())
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
@@ -608,7 +615,7 @@ impl PyBipEndpoint {
         let server = super::running::server(
             self.lifecycle.session.clone(),
             "bip",
-            self.config.identity.instance(),
+            self.config.identity.clone(),
         );
         crate::py_async::future_into_py(py, server)
     }
@@ -774,6 +781,13 @@ impl PyBipEndpoint {
     #[getter]
     fn vendor_id(&self) -> u16 {
         self.config.identity.vendor_id()
+    }
+
+    /// The Protocol_Revision the device claims, from the single identity
+    /// (no I/O): the constructor's `protocol_revision` (#2846).
+    #[getter]
+    fn protocol_revision(&self) -> u16 {
+        self.config.identity.protocol_revision().get()
     }
 
     fn __repr__(&self) -> String {

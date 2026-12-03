@@ -52,6 +52,11 @@ segmenting) is the Device's APDU\_Segment\_Timeout, which both roles use
 while they segment. `client()` reassembles a segmented COV
 notification while the Device takes segments (#2646).
 
+The keyword-only `protocol_revision` (default 22) is the
+Protocol\_Revision the Device claims, 22, 23 or 24, as
+`BACnetServer`'s is (#2846); any other value raises ValueError naming
+the three. The `protocol_revision` property reads it.
+
 `device_instance` takes 0 to 4194302. Instance 4194303 is reserved, as
 no object may have it, so it, or anything larger, raises ValueError at
 construction (#2171).
@@ -65,6 +70,7 @@ Properties:
 
 - `device_instance: int`
 - `vendor_id: int`
+- `protocol_revision: int`: The Protocol\_Revision the Device claims: the constructor's `protocol_revision` (#2846).
 
 ### BipEndpoint.__init__
 
@@ -88,6 +94,7 @@ def __init__(
     registered_network_port: Optional[int] = None,
     *,
     apdu_segment_timeout_ms: int = 5000,
+    protocol_revision: int = 22,
     read_work_limit: int = 256,
     share_port_by_address: bool = False,
     share_wildcard_port: bool = False,
@@ -658,8 +665,9 @@ SC endpoint: one hub connection that both initiates and executes.
 
 `sc_device_uuid` is the single durable lifetime identity for both the
 hub dial and DEVICE\_UUID. Lifecycle, `segmentation` (default
-`SEGMENTED_BOTH`) and `apdu_segment_timeout_ms` mirror
-`BipEndpoint`.
+`SEGMENTED_BOTH`), `apdu_segment_timeout_ms` and
+`protocol_revision` mirror `BipEndpoint`, but a BACnetSC device
+can claim 22 or 23 only for now: 24 raises ValueError (#2852).
 `device_instance` takes 0 to 4194302, as there: 4194303 or more raises
 ValueError at construction (#2171).
 
@@ -667,6 +675,7 @@ Properties:
 
 - `device_instance: int`
 - `vendor_id: int`
+- `protocol_revision: int`: The Protocol\_Revision the Device claims: the constructor's `protocol_revision` (#2846).
 
 ### ScEndpoint.__init__
 
@@ -690,6 +699,7 @@ def __init__(
     max_apdu: int = 1476,
     segmentation: Optional[Segmentation] = None,
     apdu_segment_timeout_ms: int = 5000,
+    protocol_revision: int = 22,
     queue_capacity: int = 256,
     read_work_limit: int = 256,
     min_request_interval_ms: int = 0,
@@ -1159,8 +1169,9 @@ or after close.
 MS/TP endpoint: one serial owner that both initiates and executes.
 
 Opens a real serial device via `TokioSerialPort` like the current
-wrappers. Lifecycle, `segmentation` (default `SEGMENTED_BOTH`) and
-`apdu_segment_timeout_ms` mirror `BipEndpoint`.
+wrappers. Lifecycle, `segmentation` (default `SEGMENTED_BOTH`),
+`apdu_segment_timeout_ms` and `protocol_revision` mirror
+`BipEndpoint`.
 `device_instance` takes 0 to 4194302, as there: 4194303 or more raises
 ValueError at construction (#2171).
 
@@ -1168,6 +1179,7 @@ Properties:
 
 - `device_instance: int`
 - `vendor_id: int`
+- `protocol_revision: int`: The Protocol\_Revision the Device claims: the constructor's `protocol_revision` (#2846).
 
 ### MstpEndpoint.__init__
 
@@ -1190,6 +1202,7 @@ def __init__(
     apdu_retries: int = 3,
     *,
     apdu_segment_timeout_ms: int = 5000,
+    protocol_revision: int = 22,
     read_work_limit: int = 256,
     min_request_interval_ms: int = 0,
     mstp_extended_frames: bool = False,

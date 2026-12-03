@@ -147,9 +147,15 @@ impl super::BACnetServer {
     /// methods that configure a server before its start refuse, as on a
     /// running standalone server; the endpoint's constructor and `add_*`
     /// calls configure it. The settings a standalone server's start reads
-    /// keep their defaults here, unused.
-    pub(crate) fn seated(host: SeatedHost, transport: &str, device_instance: u32) -> Self {
-        let mut server = Self::unconfigured(ServerHost::Endpoint(host), device_instance);
+    /// keep their defaults here, unused; `protocol_revision` reads the
+    /// endpoint identity's claim.
+    pub(crate) fn seated(
+        host: SeatedHost,
+        transport: &str,
+        identity: &bacnet_objects::DeviceIdentity,
+    ) -> Self {
+        let mut server = Self::unconfigured(ServerHost::Endpoint(host), identity.instance());
+        server.protocol_revision = identity.protocol_revision();
         server.transport_type = transport.to_string();
         server
             .started
@@ -175,6 +181,7 @@ impl super::BACnetServer {
             registered_network_port: None,
             inner: host,
             device_instance,
+            protocol_revision: bacnet_types::protocol_revision::ProtocolRevision::DEFAULT,
             segmentation_supported: bacnet_types::enums::Segmentation::SEGMENTED_BOTH,
             apdu_segment_timeout_ms: 5000,
             device_name: String::new(),

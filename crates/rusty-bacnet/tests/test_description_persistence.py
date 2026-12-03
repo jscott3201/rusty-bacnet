@@ -51,7 +51,9 @@ class KeptDescriptionTests(unittest.IsolatedAsyncioTestCase):
 
     async def start(self, clear: bool = False, stored: bool = True) -> BACnetServer:
         path = self.path if stored else (lambda _name: None)
-        server = BACnetServer(2_364_002, interface="127.0.0.1", port=0)
+        # The Color objects below need a claim of 24 (#2846).
+        server = BACnetServer(2_364_002, interface="127.0.0.1", port=0,
+                              protocol_revision=24)
         server.add_trend_log(
             1, "TL-1", storage_path=path("tl-1"), clear_written_reporting=clear
         )

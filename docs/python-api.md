@@ -4719,6 +4719,7 @@ server = BACnetServer(
     # request admission limits: see "Request admission limits"
     segmentation_supported=Segmentation.SEGMENTED_BOTH, # keyword-only; full-server capabilities
     apdu_segment_timeout_ms=5000, # keyword-only; shared Device/runtime segment timeout
+    protocol_revision=22,        # keyword-only; the claimed Protocol_Revision: 22, 23 or 24
     # SC options same as BACnetClient
     mutation_policy="permissive", # keyword-only; "deny_all", or a callable deciding each mutation
     dcc_password=None,           # 1 to 20 characters ("" raises); password alone does not enable DCC
@@ -4761,6 +4762,32 @@ the Device's `APDU_Segment_Timeout`. Incoming inactivity uses `4 * Tseg`;
 outgoing SegmentACK waits use Tseg. The independent 16-second no-progress cap
 ends an incoming transfer with a local `OTHER` Abort. See [server timing](server-segmentation.md)
 for startup validation, equality, resource limits and endpoint restrictions.
+
+`protocol_revision` is the Protocol_Revision the device claims: 22, the
+default, 23 or 24 (#2846). The Device's Protocol_Revision reads it, the
+`protocol_revision` property returns it, and Protocol_Object_Types_Supported
+has the length that revision gives it: 63 bits at 22 and 23, 65 at 24, where
+Color and Color Temperature join it. A device holds nothing newer than its
+claim, so an `add_*` call for something a later revision added raises
+`ValueError` at the call, naming the revision to claim:
+
+```python
+server = BACnetServer(device_instance=1234)
+server.add_color(instance=1, name="Wall wash")
+# ValueError: object type COLOR needs a claimed protocol revision of 24;
+# the device claims 22
+
+server = BACnetServer(device_instance=1234, protocol_revision=24)
+server.add_color(instance=1, name="Wall wash")
+assert server.protocol_revision == 24
+```
+
+`add_color`, `add_color_temperature`, and the trim and colour keywords of
+`add_lighting_output` and `add_binary_lighting_output` need
+`protocol_revision=24`. A value off the ladder raises `ValueError` naming the
+three. So does 24 with `transport="sc"` for now: the BACnet/SC Network Port
+lacks properties that revision requires (#2852), so an SC device claims 22
+or 23. The three endpoints take the same keyword and have the same property.
 
 `dcc_disable_rate_limit` is keyword-only and defaults OFF. When configured, one
 global native-server bucket charges only authorized DISABLE_INITIATION requests;
@@ -6259,6 +6286,12 @@ subscription's COV increment, or on any change without one, and always when it
 moves to or from NaN or an infinity; the report has no Status_Flags.
 
 #### Lighting
+
+The Color and Color Temperature objects, and a lighting output's trims and
+colour links, came with Protocol_Revision 24: the server below is made with
+`protocol_revision=24`, and each of those calls raises `ValueError` on one
+that claims less (#2846). Either lighting output without those keywords
+fits any claim.
 
 ```python
 server.add_lighting_output(instance=1, name="Dimmer")
@@ -8182,6 +8215,11 @@ stops both. Builder-time config only: `DeviceIdentity`
 constructor; there is no post-start owner mutation. A
 `device_instance` of 4194303, which no object may have, or anything larger
 raises `ValueError` there, as `BACnetServer`'s does (#2171).
+
+The keyword-only `protocol_revision` (default 22; 23 or 24, and on
+`ScEndpoint` 22 or 23) is the Protocol_Revision the Device claims, checked
+as [`BACnetServer`'s](#constructor) is, and the `protocol_revision` property
+reads it (#2846).
 
 ```python
 endpoint = BipEndpoint(device_instance=1001, vendor_id=42, port=47808)
