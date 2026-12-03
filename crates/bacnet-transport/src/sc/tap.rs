@@ -73,6 +73,10 @@ impl<W: WebSocketPort> WebSocketPort for TappedSocket<W> {
     fn awaits_disconnect_ack(&self) -> bool {
         self.inner.awaits_disconnect_ack()
     }
+
+    fn link_tls(&self) -> Option<super::ScLinkTls> {
+        self.inner.link_tls()
+    }
 }
 
 /// `connector`, with each socket it dials wrapped for `hub`.

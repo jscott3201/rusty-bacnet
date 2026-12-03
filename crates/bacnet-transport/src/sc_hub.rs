@@ -56,6 +56,7 @@ mod retirement;
 mod tasks;
 mod timeouts;
 mod timing;
+mod tls_accept;
 mod tls_config;
 mod unknown_transit;
 
@@ -148,6 +149,7 @@ pub struct ScHub {
     admission: Arc<admission::AdmissionRuntime>,
     clients: Clients,
     active: Arc<AtomicUsize>,
+    key_exchange: crate::sc_tls::key_exchange::KeyExchange,
 }
 
 impl ScHub {
@@ -291,6 +293,9 @@ impl ScHub {
         let broadcast = Arc::new(broadcast_rate::HubBudget::new(
             tls_config.broadcast_rate_policy(),
         )?);
+        // A policy other than the default is said once, where an owner reads.
+        let key_exchange = tls_config.key_exchange();
+        crate::sc_tls::key_exchange::warn_at_start("hub", key_exchange);
         let tls_acceptor = tls_config.into_acceptor();
         // The OS error stays intact, as on the B/IP transports, so a caller can
         // tell a port held by another socket from other failures by its kind.
@@ -334,6 +339,7 @@ impl ScHub {
             admission,
             clients,
             active,
+            key_exchange,
         })
     }
 
@@ -405,6 +411,8 @@ impl ScHub {
             admin_denied: self.admission.denied(),
             broadcast_drops: self.tasks.broadcast.drop_counts(),
             outcomes: self.clients.outcomes.snapshot(),
+            key_exchange_policy: self.key_exchange.policy,
+            key_exchange_fips_fallback: self.key_exchange.fips_fallback,
         }
     }
 

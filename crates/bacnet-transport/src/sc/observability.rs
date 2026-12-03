@@ -285,6 +285,15 @@ pub struct ScLinkStatus {
     /// connection. Heartbeats go out only on an idle link, so a busy link
     /// may have none.
     pub heartbeat_rtt: Option<Duration>,
+    /// The TLS key-exchange policy the hub connection was made under
+    /// (#2871); `None` when not connected, or when the port is not a TLS
+    /// connection of this stack. `ClassicalOnly` here, with a configuration
+    /// that asked for `PreferHybrid`, is the FIPS fall-back described on
+    /// [`ScKeyExchangePolicy`](super::ScKeyExchangePolicy).
+    pub key_exchange_policy: Option<super::ScKeyExchangePolicy>,
+    /// The key-exchange group the hub connection's handshake settled on;
+    /// `None` as for the policy, or when the TLS library named none.
+    pub key_exchange: Option<super::ScKeyExchangeGroup>,
 }
 
 #[derive(Default)]
@@ -295,6 +304,7 @@ struct Link {
     last_activity: Option<Instant>,
     heartbeat_sent: Option<Instant>,
     heartbeat_rtt: Option<Duration>,
+    tls: Option<super::ScLinkTls>,
 }
 
 /// Event sender and link bookkeeping, shared by the transport and its
@@ -325,7 +335,12 @@ impl ScObserver {
     /// Mark the link connected and report it. A handshake always learns the
     /// hub VMAC, so without one neither happens: the flag and the event
     /// stay paired.
-    pub(super) fn connected(&self, hub: ScActiveHub, hub_vmac: Option<Vmac>) {
+    pub(super) fn connected(
+        &self,
+        hub: ScActiveHub,
+        hub_vmac: Option<Vmac>,
+        tls: Option<super::ScLinkTls>,
+    ) {
         let Some(hub_vmac) = hub_vmac else {
             return;
         };
@@ -336,6 +351,7 @@ impl ScObserver {
                 hub: Some(hub),
                 hub_vmac: Some(hub_vmac),
                 last_activity: Some(Instant::now()),
+                tls,
                 ..Link::default()
             };
         }
@@ -442,6 +458,8 @@ impl ScObserver {
             hub_vmac: link.hub_vmac,
             heartbeat_age: link.last_activity.map(|at| at.elapsed()),
             heartbeat_rtt: link.heartbeat_rtt,
+            key_exchange_policy: link.tls.as_ref().map(|tls| tls.key_exchange_policy),
+            key_exchange: link.tls.as_ref().and_then(|tls| tls.key_exchange),
         }
     }
 

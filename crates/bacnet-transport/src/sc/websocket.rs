@@ -55,6 +55,14 @@ pub trait WebSocketPort: Send + Sync + 'static {
     fn awaits_disconnect_ack(&self) -> bool {
         false
     }
+
+    /// What is known of the TLS session under this connection (the
+    /// key-exchange policy and group, #2871), for
+    /// [`ScLinkStatus`](super::ScLinkStatus). The default, `None`, is for a
+    /// port that does not report it.
+    fn link_tls(&self) -> Option<super::ScLinkTls> {
+        None
+    }
 }
 
 /// Send `ws` a close frame with `status`, giving it at most [`CLOSE_GRACE`].

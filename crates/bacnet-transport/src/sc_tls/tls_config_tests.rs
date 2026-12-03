@@ -158,16 +158,39 @@ fn node_tls_factory_does_not_preflight_local_dates_or_issuer_authorization() {
     }
 }
 
+/// Printing a decoded key must show none of its bytes, in any of the forms
+/// `Debug` gives a byte slice: decimal, and lower- or upper-case hex with or
+/// without separators. What the clearing wrapper prints instead is its
+/// business (zeroize changed that text in 1.9.2).
 #[test]
 fn a_decoded_key_prints_no_key_bytes() {
     let pair = KeyPair::generate().unwrap();
     let der = pair.serialize_der();
     let key = crate::sc_tls::material::single_key(pair.serialize_pem().as_bytes()).unwrap();
-    // The decoded key sits in a clearing wrapper whose Debug elides it.
-    let shown = format!("{key:?}");
-    assert!(shown.contains("elided"), "{shown}");
-    let decimal = format!("{:?}", &der[der.len() - 16..]);
-    assert!(!shown.contains(decimal.trim_matches(['[', ']'])), "{shown}");
+    let shown = format!("{key:?}").to_lowercase();
+    let inner = |text: String| text.trim_matches(['[', ']']).to_lowercase();
+    // Every 8-byte run of the key's DER, so no part of it is left out.
+    for run in der.windows(8) {
+        let forms = [
+            inner(format!("{run:?}")),
+            inner(format!("{run:x?}")),
+            inner(format!("{run:02x?}")),
+            run.iter().map(|byte| format!("{byte:02x}")).collect(),
+            run.iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+            run.iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<Vec<_>>()
+                .join(":"),
+        ];
+        for form in forms {
+            assert!(!shown.contains(&form), "key bytes {form} in {shown}");
+        }
+    }
+    // The check can see bytes: a plain slice does print them.
+    assert!(format!("{:?}", &der[..]).contains(&inner(format!("{:?}", &der[..8]))));
 }
 
 /// A reader that hands out at most `chunk` bytes per call, as a pipe does.
@@ -203,4 +226,152 @@ fn a_bounded_read_with_no_length_hint_loads_and_still_refuses_an_oversized_input
         chunk: 1,
     };
     assert!(read_limited(empty, 0, 100).unwrap().is_empty());
+}
+
+/// The versions in a ClientHello record's `supported_versions` extension
+/// (type 43), which the library's reader does not expose: a walk over the
+/// cleartext record's length fields.
+fn supported_versions(record: &[u8]) -> Vec<u16> {
+    let u16_at = |at: usize| usize::from(u16::from_be_bytes([record[at], record[at + 1]]));
+    // Record and handshake headers, legacy_version, random.
+    let mut at = 5 + 4 + 2 + 32;
+    at += 1 + usize::from(record[at]); // session id
+    at += 2 + u16_at(at); // cipher suites
+    at += 1 + usize::from(record[at]); // compression
+    let end = at + 2 + u16_at(at);
+    at += 2;
+    while at < end {
+        let (kind, len) = (u16_at(at), u16_at(at + 2));
+        if kind == 43 {
+            let list = &record[at + 5..at + 4 + len];
+            return list
+                .chunks(2)
+                .map(|v| u16::from_be_bytes([v[0], v[1]]))
+                .collect();
+        }
+        at += 4 + len;
+    }
+    Vec::new()
+}
+
+fn first_flight(config: &ScNodeTlsConfig) -> (usize, Vec<u16>, Vec<rustls::CipherSuite>) {
+    let name = rustls::pki_types::ServerName::try_from("hub.example").unwrap();
+    let mut client = rustls::ClientConnection::new(Arc::clone(&config.inner), name).unwrap();
+    let mut wire = Vec::new();
+    client.write_tls(&mut wire).unwrap();
+    // TLS 1.3 (0x0304) is the only version offered, though this test build
+    // compiles TLS 1.2 in.
+    assert_eq!(supported_versions(&wire), [0x0304]);
+    // Read back with the library's own ClientHello reader.
+    let mut acceptor = rustls::server::Acceptor::default();
+    acceptor.read_tls(&mut &wire[..]).unwrap();
+    let accepted = acceptor
+        .accept()
+        .ok()
+        .flatten()
+        .expect("a whole ClientHello");
+    let hello = accepted.client_hello();
+    let groups = hello.named_groups().expect("supported_groups");
+    (
+        wire.len(),
+        groups.iter().map(|group| u16::from(*group)).collect(),
+        hello.cipher_suites().to_vec(),
+    )
+}
+
+/// What a node actually puts on the wire first, per policy: its groups in
+/// policy order, the three TLS 1.3 suites and no TLS 1.2 one (this test
+/// build compiles TLS 1.2 in), and a first flight whose size shows whether
+/// a hybrid key share is in it.
+#[test]
+fn the_first_flight_carries_the_policys_groups_and_only_tls13_suites() {
+    use crate::sc::ScKeyExchangeGroup as Group;
+    use rustls::CipherSuite as S;
+    let m = Material::new(None);
+    let default = m.policy();
+    assert_eq!(
+        default.key_exchange_policy(),
+        ScKeyExchangePolicy::PreferHybrid
+    );
+    assert!(!default.key_exchange_fips_fallback());
+    for policy in ScKeyExchangePolicy::ALL.iter().copied() {
+        let config = m.policy().with_key_exchange_policy(policy).unwrap();
+        assert_eq!(config.key_exchange_policy(), policy);
+        let (len, groups, suites) = first_flight(&config);
+        assert_eq!(
+            groups,
+            policy.groups().map(Group::code_point).collect::<Vec<_>>(),
+            "{policy}"
+        );
+        assert_eq!(
+            suites,
+            [
+                S::TLS13_AES_256_GCM_SHA384,
+                S::TLS13_AES_128_GCM_SHA256,
+                S::TLS13_CHACHA20_POLY1305_SHA256
+            ],
+            "{policy}"
+        );
+        match policy {
+            // The 1216-byte X25519MLKEM768 share is in the first flight.
+            ScKeyExchangePolicy::PreferHybrid | ScKeyExchangePolicy::HybridRequired => {
+                assert!((1400..1700).contains(&len), "{policy}: {len} bytes")
+            }
+            ScKeyExchangePolicy::ClassicalOnly => {
+                assert!(len < 400, "{policy}: {len} bytes");
+                assert!(
+                    groups
+                        .iter()
+                        .all(|group| !Group::from_code_point(*group).post_quantum())
+                );
+            }
+        }
+    }
+    // The default configuration offers what prefer-hybrid does.
+    assert_eq!(first_flight(&default).1, [4588, 4587, 29, 23, 24]);
+}
+
+#[test]
+fn setting_the_policy_rebuilds_both_roles_and_keeps_the_identity() {
+    let m = Material::new(None);
+    let default = m.policy();
+    let required = default
+        .clone()
+        .with_key_exchange_policy(ScKeyExchangePolicy::HybridRequired)
+        .unwrap();
+    let names = |groups: &[&'static dyn rustls::crypto::SupportedKxGroup]| -> Vec<u16> {
+        groups.iter().map(|group| u16::from(group.name())).collect()
+    };
+    assert_eq!(
+        names(&required.inner.crypto_provider().kx_groups),
+        [4588, 4587]
+    );
+    assert_eq!(
+        names(&required.server_inner.crypto_provider().kx_groups),
+        [4588, 4587]
+    );
+    // New configurations, so a new session cache; the original is untouched.
+    assert!(!Arc::ptr_eq(&default.inner, &required.inner));
+    assert_eq!(
+        names(&default.inner.crypto_provider().kx_groups),
+        [4588, 4587, 29, 23, 24]
+    );
+    // One parsed key serves every configuration; no second copy is made.
+    assert!(Arc::ptr_eq(
+        &default.material.certified,
+        &required.material.certified
+    ));
+    // Clones carry the policy.
+    assert_eq!(
+        required.clone().key_exchange_policy(),
+        ScKeyExchangePolicy::HybridRequired
+    );
+    for config in [&default, &required] {
+        assert!(config.inner.client_auth_cert_resolver.has_certs());
+        assert_eq!(
+            config.inner.crypto_provider().cipher_suites.len(),
+            3,
+            "TLS 1.3 suites only"
+        );
+    }
 }

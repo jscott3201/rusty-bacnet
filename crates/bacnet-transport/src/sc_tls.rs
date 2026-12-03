@@ -7,6 +7,7 @@
 mod config_error;
 pub use config_error::{ScCertificateForm, ScKeyForm, ScPemFault, ScTlsConfigError, ScTlsInput};
 pub mod inspection;
+pub(crate) mod key_exchange;
 pub(crate) mod material;
 pub use material::MAX_PEM_FILE_BYTES;
 mod peer_info;
@@ -14,7 +15,7 @@ pub use peer_info::{ScCertificateMetadata, ScHandshakeKind, ScPeerCertificate, S
 mod subject_alt_name;
 pub use subject_alt_name::ScSubjectAltName;
 mod attempt_capture;
-mod tls_failure;
+pub(crate) mod tls_failure;
 mod untrusted_peer;
 mod websocket_failure;
 pub use untrusted_peer::ScUntrustedPeerInfo;
@@ -24,8 +25,14 @@ use websocket_failure::{
 };
 mod tls_config;
 pub use tls_config::ScNodeTlsConfig;
+// The key-exchange policy types live in `sc`, which builds without `sc-tls`.
+pub use crate::sc::{
+    ScKeyExchangeFailure, ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy,
+    ScKeyExchangePolicyParseError,
+};
 
 pub(crate) mod direct_accept;
+mod direct_tls_accept;
 pub use direct_accept::{
     DIRECT_ACCEPT_IDLE_TIMEOUT, DIRECT_ACCEPT_MAX_ESTABLISHED_PEERS, DirectAcceptConfig,
     DirectListener,
@@ -67,6 +74,7 @@ pub struct TlsWebSocket {
     pub(crate) verified_leaf: [u8; 32],
     peer_info: std::sync::Arc<ScTlsPeerInfo>,
     pub(crate) peer_address: std::net::SocketAddr,
+    link_tls: crate::sc::ScLinkTls,
     write: Mutex<futures_util::stream::SplitSink<WsStream, Message>>,
     read: Mutex<futures_util::stream::SplitStream<WsStream>>,
 }
@@ -178,6 +186,7 @@ impl TlsWebSocket {
         disable_nagle(&socket);
         let peer_address = socket.peer_addr().map_err(Error::Transport)?;
         crate::sc::enter_dial_stage(ScDialStage::Tls);
+        let policy = tls_config.key_exchange().policy;
         // Both constructing and polling Rustls's handshake future happen in
         // this attempt's observation scope. The shared verifier stays stable.
         let (result, observed) = attempt_capture::capture(async move {
@@ -185,9 +194,16 @@ impl TlsWebSocket {
         })
         .await;
         let tls_stream = result.map_err(|e| {
+            let tls = tls_failure::classify_dial(&e, policy, observed.is_some());
+            // A refusal sorted as one of the offer names the policy in force.
+            let detail = match tls {
+                Some(crate::sc::ScTlsFailure::KeyExchange(failure)) => format!("{failure} ({e})"),
+                _ => e.to_string(),
+            };
             ScConnectError::WebSocket {
                 http_status: None,
                 close_status: None,
+                tls,
                 untrusted_peer: observed.map(|chain| {
                     std::sync::Arc::new(ScUntrustedPeerInfo::new(
                         peer_address,
@@ -195,12 +211,17 @@ impl TlsWebSocket {
                         chain,
                     ))
                 }),
-                tls: tls_failure::classify(&e),
                 kind: ScWebSocketErrorKind::TlsHandshake,
-                message: format!("WebSocket TLS handshake with {addr} failed: {e}"),
+                message: format!("WebSocket TLS handshake with {addr} failed: {detail}"),
             }
             .into_bacnet_error()
         })?;
+        // The check behind the library's negotiation, on hub and direct
+        // dials alike: nothing is sent over a group outside the policy.
+        let negotiated = key_exchange::negotiated(tls_stream.get_ref().1);
+        key_exchange::enforce(policy, negotiated)
+            .map_err(|failure| tls_failure::outside_policy(&addr, failure))?;
+        key_exchange::log_dialled(policy, negotiated, &addr);
 
         let verified_leaf =
             direct_accept::verified_leaf_sha256(tls_stream.get_ref().1.peer_certificates())
@@ -234,6 +255,7 @@ impl TlsWebSocket {
             verified_leaf,
             peer_info,
             peer_address,
+            link_tls: crate::sc::ScLinkTls::new(policy, negotiated),
             write: Mutex::new(write),
             read: Mutex::new(read),
         })
@@ -414,6 +436,10 @@ impl WebSocketPort for TlsWebSocket {
         true
     }
 
+    fn link_tls(&self) -> Option<crate::sc::ScLinkTls> {
+        Some(self.link_tls.clone())
+    }
+
     /// Write the close frame and return; the transport drops the socket next,
     /// so the peer's answering close is never awaited (#2520).
     async fn close(&self, status: Option<u16>) -> Result<(), Error> {
@@ -441,6 +467,10 @@ mod node_tls_tests;
 #[cfg(test)]
 #[path = "sc_tls/direct_dial_tests.rs"]
 mod direct_dial_tests;
+
+#[cfg(test)]
+#[path = "sc_tls/key_exchange_live_tests.rs"]
+mod key_exchange_live_tests;
 
 #[cfg(test)]
 pub(crate) mod upgrade_key_test_support;
