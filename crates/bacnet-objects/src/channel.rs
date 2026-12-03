@@ -66,7 +66,7 @@ use bacnet_types::enums::{
 };
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue, StatusFlags};
-use bacnet_types::protocol_revision::ProtocolRevision;
+use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 
 use crate::command::{CommandRun, RunPlan, WriteFailure, next_generation};
 use crate::common::{self, read_identity_properties};
@@ -183,16 +183,52 @@ impl ChannelObject {
     /// The xy colour and the colour command came with the Color objects in
     /// revision 24, so a Channel of a device claiming less refuses a write
     /// of either with PROPERTY / DATATYPE_NOT_SUPPORTED and so never holds
-    /// or distributes one. A Channel inside an application's own wrapper is
-    /// not reached by the database and stays at the claim it had when it
-    /// was wrapped.
+    /// or distributes one.
     pub fn protocol_revision(&self) -> ProtocolRevision {
         self.claimed
     }
 
-    /// The database's claim, told at add and whenever the claim is set.
-    pub(crate) fn set_claimed_revision(&mut self, claimed: ProtocolRevision) {
-        self.claimed = claimed;
+    /// Tell the Channel the claimed Protocol_Revision of its device.
+    ///
+    /// A database does this itself for a Channel it holds as such, when the
+    /// Channel is added and whenever the claim is set. It can't see a
+    /// Channel inside an application's own wrapper type, so an application
+    /// that wraps one calls this with
+    /// [`ObjectDatabase::protocol_revision`](crate::database::ObjectDatabase::protocol_revision)
+    /// before it adds the wrapper, and again if it changes the claim;
+    /// otherwise the Channel stays at 22 and refuses the colour choices in
+    /// a device claiming 24.
+    ///
+    /// Refused, leaving the claim as it was, while the Channel holds a
+    /// value `revision` does not have: an xy colour or a colour command
+    /// below 24.
+    ///
+    /// ```
+    /// use bacnet_objects::channel::ChannelObject;
+    /// use bacnet_types::protocol_revision::ProtocolRevision;
+    ///
+    /// let mut channel = ChannelObject::new(1, "CH-1", 1)?;
+    /// assert_eq!(channel.protocol_revision(), ProtocolRevision::R22);
+    /// channel.set_protocol_revision(ProtocolRevision::R24)?;
+    /// assert_eq!(channel.protocol_revision(), ProtocolRevision::R24);
+    /// # Ok::<(), bacnet_types::error::Error>(())
+    /// ```
+    pub fn set_protocol_revision(&mut self, revision: ProtocolRevision) -> Result<(), Error> {
+        self.check_claim(revision)?;
+        self.claimed = revision;
+        Ok(())
+    }
+
+    /// Refuse `claimed` while the value held is of a choice it lacks.
+    pub(crate) fn check_claim(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+        match check_channel_value(&self.present_value, claimed) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(RevisionError::ChannelValue {
+                object: self.oid,
+                claimed,
+                needs: ProtocolRevision::R24,
+            }),
+        }
     }
 
     /// Replace List_Of_Object_Property_References.

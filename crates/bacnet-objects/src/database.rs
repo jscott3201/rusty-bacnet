@@ -22,11 +22,62 @@ mod membership;
 mod network_port;
 mod object_list;
 mod revision;
+#[doc(hidden)]
+pub use revision::ServingInternal;
 mod trend_poll;
 pub use local_device::LocalDevice;
 #[doc(hidden)]
 pub use membership::{MembershipWaker, MembershipWork};
 use trend_poll::TrendPollSchedule;
+
+/// Why [`ObjectDatabase::with_object_adapter`] refused, and the object a
+/// refusal took out of the database (#2846).
+pub struct AdapterRefused {
+    /// The refusal.
+    pub error: Error,
+    /// What the callback left in the slot, when that is what was refused:
+    /// the database no longer holds it. `None` when the hook refused
+    /// before it ran the callback, which leaves the database as it was.
+    pub object: Option<Box<dyn BACnetObject>>,
+}
+
+impl core::fmt::Debug for AdapterRefused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AdapterRefused")
+            .field("error", &self.error)
+            .field(
+                "object",
+                &self
+                    .object
+                    .as_ref()
+                    .map(|object| object.object_identifier()),
+            )
+            .finish()
+    }
+}
+
+impl core::fmt::Display for AdapterRefused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl core::error::Error for AdapterRefused {}
+
+impl From<Error> for AdapterRefused {
+    fn from(error: Error) -> Self {
+        Self {
+            error,
+            object: None,
+        }
+    }
+}
+
+impl From<AdapterRefused> for Error {
+    fn from(refused: AdapterRefused) -> Self {
+        refused.error
+    }
+}
 
 /// A collection of BACnet objects, keyed by ObjectIdentifier.
 ///
@@ -37,6 +88,9 @@ pub struct ObjectDatabase {
     /// The Device a running server or endpoint speaks for, set from its
     /// frozen identity (#2227). `None` falls back to the lowest Device.
     bound_device: Option<ObjectIdentifier>,
+    /// Shared with each [`ServingInternal`] a server or endpoint holds
+    /// while it serves this database (#2846).
+    serving: Arc<()>,
     network_port: Option<network_port::NetworkPortRegistration>,
     objects: HashMap<ObjectIdentifier, Box<dyn BACnetObject>>,
     trend_poll: TrendPollSchedule,
@@ -114,6 +168,7 @@ impl ObjectDatabase {
             event_sequence: Arc::default(),
             audit_owner: None,
             bound_device: None,
+            serving: Arc::new(()),
             network_port: None,
             name_index: HashMap::new(),
             type_index: HashMap::new(),
@@ -361,9 +416,13 @@ impl ObjectDatabase {
     /// The slot is open to any object, so what the callback leaves in it is
     /// held to the claimed Protocol_Revision as an added object is (#2846):
     /// rows newer than the claim, or a [`DeviceObject`](crate::device::DeviceObject)
-    /// of another claim, return [`Error::Revision`] in place of the
-    /// callback's result. As the hook has no rollback, the slot then still
-    /// holds what the callback left: put a fitting object back, or remove it.
+    /// of another claim, are refused with [`Error::Revision`] in place of
+    /// the callback's result. The hook can't put back what the callback
+    /// replaced (a wrapper has taken the original in), so a refused object
+    /// does not stay: it is taken out of the database as
+    /// [`remove`](Self::remove) takes one, and comes back to the caller in
+    /// [`AdapterRefused::object`], to unwrap and [`add`](Self::add) again.
+    /// Nothing newer than the claim is ever served.
     ///
     /// Some answers come from the built-in object only, never through an
     /// adapter: whether a COV Trend Log is collecting (Enable and its window),
@@ -387,7 +446,7 @@ impl ObjectDatabase {
         &mut self,
         oid: &ObjectIdentifier,
         adapt: F,
-    ) -> Result<Option<R>, Error>
+    ) -> Result<Option<R>, AdapterRefused>
     where
         F: for<'slot> FnOnce(&'slot mut Box<dyn BACnetObject>) -> R,
     {
@@ -398,7 +457,12 @@ impl ObjectDatabase {
             return Ok(None);
         };
         let adapted = adapt(slot);
-        revision::check_adapted(claimed, slot.as_mut())?;
+        if let Err(error) = revision::check_adapted(claimed, slot.as_mut()) {
+            // Removable: checked above, and the callback had no way to
+            // change that.
+            let object = self.remove(oid).ok().flatten();
+            return Err(AdapterRefused { error, object });
+        }
         Ok(Some(adapted))
     }
 

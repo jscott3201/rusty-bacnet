@@ -117,6 +117,8 @@ pub(super) fn metadata(link: Option<&ColorLink>) -> impl Iterator<Item = Propert
     ]
     .into_iter()
     .filter(|&(_, present)| present)
+    // Addendum 135-2020ca part 4 added all three; their identifiers keep
+    // them out of a device claiming less than 24 (#2846).
     .map(|(property, _)| {
         PropertyMetadata::new(
             property,
@@ -124,8 +126,6 @@ pub(super) fn metadata(link: Option<&ColorLink>) -> impl Iterator<Item = Propert
             Some(PropertyPresenceCondition::LightingColor),
             Always,
         )
-        // Addendum 135-2020ca part 4: revision 24 (#2846).
-        .since(bacnet_types::protocol_revision::ProtocolRevision::R24)
     })
 }
 

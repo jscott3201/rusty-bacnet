@@ -186,9 +186,12 @@ async fn a_link_that_wont_start_hands_the_database_back() {
         } else {
             (session, vec![identity().device_oid()])
         };
-        let (error, db) = handed_back(session.start().await.unwrap_err());
+        let (error, mut db) = handed_back(session.start().await.unwrap_err());
         assert!(matches!(error, Error::Transport(_)), "{error}");
         assert_eq!(objects(&db), expected);
+        // Nothing serves it, so its claim is its holder's to set (#2846).
+        assert!(!db.is_served());
+        db.set_protocol_revision(db.protocol_revision()).unwrap();
         assert!(!session.can_start(), "the session ended");
         let again = session.start().await.unwrap_err();
         assert!(again.database().is_none(), "{again}");
@@ -355,4 +358,33 @@ async fn a_published_port_comes_back_as_configured() {
             .is_some_and(|bound| bound.port() != 0)
     );
     session.stop().await.unwrap();
+}
+
+/// A session's database is frozen at its claim from the start to the stop
+/// and no longer (#2846): while the session runs every change of the claim
+/// is refused, the one to the claim it has included, and once it has
+/// stopped the database takes one again.
+#[tokio::test(start_paused = true)]
+async fn the_claim_is_fixed_from_the_start_of_a_session_to_its_stop() {
+    use bacnet_types::protocol_revision::RevisionError;
+    let wire = Wire::new();
+    let mut session = EndpointSession::new(
+        wire.port(NODE).build(),
+        SessionRole::Both,
+        SessionConfig::default(),
+    )
+    .unwrap()
+    .device(identity())
+    .with_database(database());
+    session.start().await.unwrap();
+    let db = Arc::clone(session.database.as_ref().expect("the session's database"));
+    let claimed = db.read().await.protocol_revision();
+    assert!(db.read().await.is_served());
+    assert!(matches!(
+        db.write().await.set_protocol_revision(claimed),
+        Err(Error::Revision(RevisionError::Serving { claimed: kept })) if kept == claimed
+    ));
+    session.stop().await.unwrap();
+    assert!(!db.read().await.is_served());
+    db.write().await.set_protocol_revision(claimed).unwrap();
 }

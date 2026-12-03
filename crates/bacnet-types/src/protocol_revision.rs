@@ -29,6 +29,7 @@ use core::fmt;
 
 use crate::data_link::DataLink;
 use crate::enums::{ObjectType, PropertyIdentifier, ServiceSupported};
+use crate::primitives::ObjectIdentifier;
 
 /// A claimed Protocol_Revision: one step of [`Self::LADDER`].
 ///
@@ -148,22 +149,48 @@ impl ProtocolRevision {
     }
 
     /// The lowest step of the ladder that defines the standard property
-    /// `property`. 135-2020 (revision 22) ends at Device_UUID (507); the
-    /// identifiers after it that this stack knows, 508 to 511 and those
-    /// from 4194304 up, came with Addenda 135-2020bv, ca and cc, all of
-    /// revision 24. The vendor range between them, 512 to 4194303, belongs
-    /// to no revision.
+    /// `property`, or `None` for one that no step defines: a later
+    /// revision than [`Self::HIGHEST`] introduced it, so no claim this
+    /// stack can make may serve it. This is the one statement of when a
+    /// standard property arrived; an object's metadata rows carry no
+    /// revision of their own.
     ///
-    /// An object's metadata marks the same rows
-    /// (`PropertyMetadata::since` in `bacnet-objects`); the check that
-    /// keeps an object out takes the later of the two, so a row added
-    /// without its mark is still held to this.
-    pub const fn introducing_property(property: PropertyIdentifier) -> Self {
-        let raw = property.to_raw();
-        if (raw > 507 && raw < 512) || raw >= 4_194_304 {
-            Self::R24
-        } else {
-            Self::R22
+    /// By identifier, from Clause 21 of 135-2020 and the property lists of
+    /// the published addenda:
+    ///
+    /// | Identifiers | Numbered by | Revision |
+    /// |---|---|---|
+    /// | 0 to 507 | 135-2020 | 22 |
+    /// | 508 to 511 | Addendum 135-2020cc (Network Port) | 24 |
+    /// | 512 to 4194303 | a vendor | every step |
+    /// | 4194304 to 4194327 | Addendum 135-2020cc (BACnet/SC Network Port) | 24 |
+    /// | 4194328 to 4194332 | Addendum 135-2020ca, in its errata of 2023-01-05 | 24 |
+    /// | 4194333 | Addendum 135-2020bv (Schedule) | 24 |
+    /// | 4194334 to 4194337 | Addendum 135-2020ca, in its errata | 24 |
+    /// | 4194338 and up | revision 27 and later (Addenda bx, cj, cp and on) | `None` |
+    ///
+    /// A proprietary identifier belongs to its vendor, not to a revision,
+    /// so every step takes it. When the ladder grows, the last row gives
+    /// up the identifiers of the new step; until then a later property
+    /// can't reach the wire under a claim that does not define it.
+    pub const fn introducing_property(property: PropertyIdentifier) -> Option<Self> {
+        match property.to_raw() {
+            // 135-2020, and the vendor range.
+            0..=507 | 512..=4_194_303 => Some(Self::R22),
+            // Addendum cc: Network Port, then its BACnet/SC properties.
+            508..=511 | 4_194_304..=4_194_327 => Some(Self::R24),
+            // Addenda ca and bv (write-every-scheduled-action, 4194333).
+            4_194_328..=4_194_337 => Some(Self::R24),
+            // Later than the ladder.
+            _ => None,
+        }
+    }
+
+    /// Whether a device claiming this revision may serve `property`.
+    pub const fn defines_property(self, property: PropertyIdentifier) -> bool {
+        match Self::introducing_property(property) {
+            Some(needs) => needs.0 <= self.0,
+            None => false,
         }
     }
 
@@ -406,14 +433,26 @@ pub enum RevisionError {
         needs: Option<ProtocolRevision>,
     },
     /// A device claiming `claimed` can't hold an object with `property`,
-    /// which revision `needs` introduced: the object was set up with
-    /// something newer than the claim.
+    /// which a later revision introduced: the object was set up with
+    /// something newer than the claim. Claim `needs` to hold it; `None`
+    /// when the property is newer than the ladder.
     Property {
         /// The refused object's type.
         object_type: ObjectType,
         /// The property newer than the claim.
         property: PropertyIdentifier,
         /// The device's claim.
+        claimed: ProtocolRevision,
+        /// The lowest revision to claim for it.
+        needs: Option<ProtocolRevision>,
+    },
+    /// The Channel `object` holds a value of a choice revision `needs`
+    /// introduced (an xy colour or a colour command), so its device can't
+    /// claim `claimed`: write the Channel another value first.
+    ChannelValue {
+        /// The Channel holding the value.
+        object: ObjectIdentifier,
+        /// The claim it does not fit.
         claimed: ProtocolRevision,
         /// The lowest revision to claim for it.
         needs: ProtocolRevision,
@@ -488,11 +527,31 @@ impl fmt::Display for RevisionError {
                 object_type,
                 property,
                 claimed,
-                needs,
+                needs: Some(needs),
             } => write!(
                 f,
                 "property {property} of object type {object_type} needs a claimed protocol \
                  revision of {needs}; the device claims {claimed}"
+            ),
+            Self::Property {
+                object_type,
+                property,
+                claimed,
+                needs: None,
+            } => write!(
+                f,
+                "no protocol revision this stack can claim defines property {property} of \
+                 object type {object_type}; the device claims {claimed}"
+            ),
+            Self::ChannelValue {
+                object,
+                claimed,
+                needs,
+            } => write!(
+                f,
+                "Channel {} holds a colour value, which needs a claimed protocol revision of \
+                 {needs}; it can't be in a device claiming {claimed}",
+                object.instance_number()
             ),
             Self::Mismatch { device, claimed } => write!(
                 f,
@@ -724,45 +783,113 @@ mod tests {
         );
     }
 
-    /// 135-2020 ends at Device_UUID (507); every standard identifier this
-    /// stack knows past it is revision 24, and the vendor range between is
-    /// no revision's.
+    /// Every identifier the stack names past the 135-2020 set (which ends
+    /// at Device_UUID, 507), with the addendum that numbers it and the
+    /// revision that addendum belongs to. The count holds the list to the
+    /// enum: a constant added past 507 has to be given its revision here.
     #[test]
-    fn a_property_past_the_2020_range_is_revision_24() {
+    fn each_property_past_the_2020_set_has_its_addendums_revision() {
         use PropertyIdentifier as P;
-        for old in [
-            P::PRESENT_VALUE,
-            P::DEVICE_UUID,
-            P::from_raw(512),
-            P::from_raw(4_194_303),
-        ] {
+        const R24: Option<ProtocolRevision> = Some(ProtocolRevision::R24);
+        let table = [
+            // Addendum 135-2020cc.
+            (P::ADDITIONAL_REFERENCE_PORTS, 508, R24),
+            (P::CERTIFICATE_SIGNING_REQUEST_FILE, 509, R24),
+            (P::COMMAND_VALIDATION_RESULT, 510, R24),
+            (P::ISSUER_CERTIFICATE_FILES, 511, R24),
+            (P::MAX_BVLC_LENGTH_ACCEPTED, 4_194_304, R24),
+            (P::MAX_NPDU_LENGTH_ACCEPTED, 4_194_305, R24),
+            (P::OPERATIONAL_CERTIFICATE_FILE, 4_194_306, R24),
+            (P::CURRENT_HEALTH, 4_194_307, R24),
+            (P::SC_CONNECT_WAIT_TIMEOUT, 4_194_308, R24),
+            (P::SC_DIRECT_CONNECT_ACCEPT_ENABLE, 4_194_309, R24),
+            (P::SC_DIRECT_CONNECT_ACCEPT_URIS, 4_194_310, R24),
+            (P::SC_DIRECT_CONNECT_BINDING, 4_194_311, R24),
+            (P::SC_DIRECT_CONNECT_CONNECTION_STATUS, 4_194_312, R24),
+            (P::SC_DIRECT_CONNECT_INITIATE_ENABLE, 4_194_313, R24),
+            (P::SC_DISCONNECT_WAIT_TIMEOUT, 4_194_314, R24),
+            (P::SC_FAILED_CONNECTION_REQUESTS, 4_194_315, R24),
+            (P::SC_FAILOVER_HUB_CONNECTION_STATUS, 4_194_316, R24),
+            (P::SC_FAILOVER_HUB_URI, 4_194_317, R24),
+            (P::SC_HUB_CONNECTOR_STATE, 4_194_318, R24),
+            (P::SC_HUB_FUNCTION_ACCEPT_URIS, 4_194_319, R24),
+            (P::SC_HUB_FUNCTION_BINDING, 4_194_320, R24),
+            (P::SC_HUB_FUNCTION_CONNECTION_STATUS, 4_194_321, R24),
+            (P::SC_HUB_FUNCTION_ENABLE, 4_194_322, R24),
+            (P::SC_HEARTBEAT_TIMEOUT, 4_194_323, R24),
+            (P::SC_PRIMARY_HUB_CONNECTION_STATUS, 4_194_324, R24),
+            (P::SC_PRIMARY_HUB_URI, 4_194_325, R24),
+            (P::SC_MAXIMUM_RECONNECT_TIME, 4_194_326, R24),
+            (P::SC_MINIMUM_RECONNECT_TIME, 4_194_327, R24),
+            // Addendum 135-2020ca, numbered by its errata of 2023-01-05.
+            (P::COLOR_OVERRIDE, 4_194_328, R24),
+            (P::COLOR_REFERENCE, 4_194_329, R24),
+            (P::DEFAULT_COLOR, 4_194_330, R24),
+            (P::DEFAULT_COLOR_TEMPERATURE, 4_194_331, R24),
+            (P::OVERRIDE_COLOR_REFERENCE, 4_194_332, R24),
+            // Addendum 135-2020bv.
+            (P::WRITE_EVERY_SCHEDULED_ACTION, 4_194_333, R24),
+            // Addendum 135-2020ca again.
+            (P::COLOR_COMMAND, 4_194_334, R24),
+            (P::HIGH_END_TRIM, 4_194_335, R24),
+            (P::LOW_END_TRIM, 4_194_336, R24),
+            (P::TRIM_FADE_TIME, 4_194_337, R24),
+        ];
+        for (property, raw, revision) in table {
+            assert_eq!(property.to_raw(), raw, "{property}");
             assert_eq!(
-                ProtocolRevision::introducing_property(old),
-                ProtocolRevision::R22,
-                "{old}"
+                ProtocolRevision::introducing_property(property),
+                revision,
+                "{property}"
             );
         }
-        for new in [
-            P::ADDITIONAL_REFERENCE_PORTS,
-            P::ISSUER_CERTIFICATE_FILES,
-            P::MAX_BVLC_LENGTH_ACCEPTED,
-            P::SC_PRIMARY_HUB_URI,
-            P::COLOR_OVERRIDE,
-            P::COLOR_REFERENCE,
-            P::OVERRIDE_COLOR_REFERENCE,
-            P::DEFAULT_COLOR,
-            P::COLOR_COMMAND,
-            P::WRITE_EVERY_SCHEDULED_ACTION,
-            P::HIGH_END_TRIM,
-            P::LOW_END_TRIM,
-            P::TRIM_FADE_TIME,
-        ] {
+        let last_of_2020 = P::DEVICE_UUID.to_raw();
+        let named_past_2020 = P::ALL_NAMED
+            .iter()
+            .filter(|(_, property)| property.to_raw() > last_of_2020)
+            .count();
+        assert_eq!(named_past_2020, table.len());
+        for &(_, property) in P::ALL_NAMED {
+            if property.to_raw() <= last_of_2020 {
+                assert_eq!(
+                    ProtocolRevision::introducing_property(property),
+                    Some(ProtocolRevision::R22),
+                    "{property}"
+                );
+            }
+        }
+    }
+
+    /// The vendor range is no revision's. Past the last identifier of the
+    /// ladder's top step come those of revisions 27 to 29 (Addenda bx, cj
+    /// and cp: 4194338 to 4194349) and whatever follows: no claim on the
+    /// ladder serves them.
+    #[test]
+    fn a_property_later_than_the_ladder_is_refused_at_every_claim() {
+        use PropertyIdentifier as P;
+        for vendor in [512, 4_194_303] {
             assert_eq!(
-                ProtocolRevision::introducing_property(new),
-                ProtocolRevision::R24,
-                "{new}"
+                ProtocolRevision::introducing_property(P::from_raw(vendor)),
+                Some(ProtocolRevision::R22),
             );
         }
+        for later in [
+            4_194_338,
+            4_194_340,
+            4_194_342,
+            4_194_349,
+            4_194_350,
+            u32::MAX,
+        ] {
+            let property = P::from_raw(later);
+            assert_eq!(ProtocolRevision::introducing_property(property), None);
+            for &step in ProtocolRevision::LADDER {
+                assert!(!step.defines_property(property), "{later} at {step}");
+            }
+        }
+        assert!(!ProtocolRevision::R23.defines_property(P::HIGH_END_TRIM));
+        assert!(ProtocolRevision::R24.defines_property(P::HIGH_END_TRIM));
+        assert!(ProtocolRevision::R22.defines_property(P::from_raw(600)));
     }
 
     #[test]
@@ -777,8 +904,15 @@ mod tests {
             object_type: ObjectType::LIGHTING_OUTPUT,
             property: PropertyIdentifier::from_raw(4194327),
             claimed: ProtocolRevision::R22,
-            needs: ProtocolRevision::R24,
+            needs: Some(ProtocolRevision::R24),
         };
         assert!(std::format!("{property}").contains("revision of 24"));
+        let later = RevisionError::Property {
+            object_type: ObjectType::LIGHTING_OUTPUT,
+            property: PropertyIdentifier::from_raw(4_194_341),
+            claimed: ProtocolRevision::R24,
+            needs: None,
+        };
+        assert!(std::format!("{later}").contains("no protocol revision this stack can claim"));
     }
 }

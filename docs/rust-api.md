@@ -12854,11 +12854,17 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   object type newer than the claim (Color and Color Temperature need 24)
   and an object holding a property newer than it (a Lighting Output with a
   trim set, either lighting output with a colour link: 24), with
-  `Error::Revision` naming the revision to claim. A custom object marks
-  such a row with `PropertyMetadata::since(revision)`.
-  The check also knows the property identifiers revision 24 added
-  (`ProtocolRevision::introducing_property`), so a row of one is refused
-  below 24 with or without the mark.
+  `Error::Revision` naming the revision to claim.
+- **Properties are judged by identifier.**
+  `ProtocolRevision::introducing_property` is the one statement of when a
+  standard property arrived; a `PropertyMetadata` row carries no revision,
+  so a custom object has nothing to mark. Identifiers 0 to 507 are
+  135-2020's (22). 508 to 511 and 4194304 to 4194327 came with Addendum
+  135-2020cc, 4194328 to 4194337 with Addenda ca and bv: all 24. A standard
+  identifier past those belongs to a revision above the ladder, so the
+  function gives `None` and every claim refuses the row
+  (`RevisionError::Property` with `needs: None`). A proprietary property
+  (512 to 4194303) is the application's own and is not gated.
 - **One owner.** The database's claim is set only on purpose:
   `identity.build_database()` gives it the identity's, and a database built
   by hand is made with
@@ -12869,13 +12875,32 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   (`RevisionError::Database`), or the Protocol_Revision a Device type of
   your own states, differs from the identity's.
 - **Fixed while served.** `ObjectDatabase::set_protocol_revision` changes
-  the claim of a database nothing serves. Once a server or an endpoint has
-  bound the database it refuses with `RevisionError::Serving`, and the
-  served Device takes Protocol_Revision and both bit strings from the
-  identity it started with.
+  the claim of a database nothing serves. While a server or an endpoint
+  serves it (`ObjectDatabase::is_served`: from a start that succeeded to
+  the stop, or to the drop) it refuses with `RevisionError::Serving`, and
+  the served Device takes Protocol_Revision and both bit strings from the
+  identity it started with. The database a refused start hands back was
+  never served, and one whose server has stopped is served no longer: both
+  take a new claim.
 - **Channel.** The xy colour and colour command choices of a Channel's
   value are revision 24's: below it a write of either to Present_Value is
-  refused with PROPERTY / DATATYPE_NOT_SUPPORTED.
+  refused with PROPERTY / DATATYPE_NOT_SUPPORTED. A Channel holding one
+  keeps its database at 24: lowering the claim is refused with
+  `RevisionError::ChannelValue`, which names the Channel, until it is
+  written another value. The database tells a Channel it holds the claim;
+  it can't see one inside a wrapper type of your own, so tell that one
+  yourself with `ChannelObject::set_protocol_revision(db.protocol_revision())`
+  before you wrap it.
+- **The adapter hook.** What a `with_object_adapter` callback leaves in a
+  slot is held to the claim as an added object is. A refused object does
+  not stay in the database (the hook can't put back what the callback
+  replaced): it is taken out as `remove` takes one and returned in
+  `AdapterRefused::object`, for the caller to unwrap and `add` again.
+  `AdapterRefused` converts into `Error`, so `?` keeps working.
+- **CreateObject.** A constructor's object with a row newer than the claim
+  is answered PROPERTY / UNKNOWN_PROPERTY. When the request gives that
+  property an initial value, the error names the first such value's place
+  in the list (Clause 15.3.1.3); otherwise it says zero.
 - **BACnet/SC.** A device on a BACnet/SC link can claim 22 or 23
   (`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`), not yet 24: the start
   refuses with `RevisionError::SecureConnectPort` until the SC Network Port

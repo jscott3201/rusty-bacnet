@@ -574,6 +574,32 @@ async fn a_constructed_object_with_rows_newer_than_the_claim_is_an_unknown_prope
         refused(ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY, 0)
     );
     assert_eq!(fixture.db.read().await.len(), before);
+    // Given an initial value, the refused property is a value for a
+    // property the type does not have here: the error names the first such
+    // value's place in the list, counted from 1 (Clause 15.3.1.3).
+    let trim = || (PropertyIdentifier::HIGH_END_TRIM, PropertyValue::Real(80.0));
+    let description = || {
+        (
+            PropertyIdentifier::DESCRIPTION,
+            PropertyValue::CharacterString("d".into()),
+        )
+    };
+    for (values, position) in [
+        (vec![trim()], 1),
+        (vec![description(), trim()], 2),
+        (vec![description(), description(), trim(), trim()], 3),
+        (vec![description()], 0),
+    ] {
+        assert_eq!(
+            send(
+                &fixture,
+                request(ObjectSpecifier::Type(ObjectType::LIGHTING_OUTPUT), values)
+            )
+            .await,
+            refused(ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY, position)
+        );
+        assert_eq!(fixture.db.read().await.len(), before);
+    }
 }
 
 #[tokio::test]

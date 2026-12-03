@@ -206,6 +206,9 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             runtime.uninstall(&mut *self.db.write().await);
         }
         self.target_audit = None;
+        // Nothing of this server answers from the database any more: its
+        // claim may change again (#2846).
+        self.serving = None;
         if let Some(error) = &self.transport_cleanup_error {
             return Err(cleanup_failed(error.clone()));
         }
@@ -410,6 +413,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             NotificationTransactions::observe(Some(result));
         }
         super::event_send::join_sealed(&self.notification_transactions).await;
+        self.serving = None;
     }
 }
 

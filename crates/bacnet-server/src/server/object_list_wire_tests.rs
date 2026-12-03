@@ -538,3 +538,6 @@ async fn the_device_lists_take_no_cov_subscription() {
 
 #[path = "claim_frozen_wire_tests.rs"]
 mod claim_frozen;
+
+#[path = "claim_serving_wire_tests.rs"]
+mod claim_serving;

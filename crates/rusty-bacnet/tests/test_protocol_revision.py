@@ -77,6 +77,9 @@ class ClaimKeywordTests(unittest.TestCase):
                 parameters = inspect.signature(cls).parameters
                 self.assertIs(parameters["protocol_revision"].kind,
                               inspect.Parameter.KEYWORD_ONLY)
+                # The signature help() prints states the default itself.
+                self.assertEqual(parameters["protocol_revision"].default, 22)
+                self.assertIn("protocol_revision=22", cls.__text_signature__)
                 # As many positional arguments as the constructor has
                 # parameters reaches past the last positional one, so the
                 # call is refused for its count before any value is read.

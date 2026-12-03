@@ -3,7 +3,6 @@ use super::binary::BinaryLightingOutputObject;
 use alloc::borrow::Cow;
 
 use bacnet_types::enums::PropertyIdentifier as P;
-use bacnet_types::protocol_revision::ProtocolRevision;
 
 use crate::property_metadata::{
     PropertyConformance::{Optional, RequiredRead, RequiredWrite},
@@ -167,10 +166,9 @@ pub(super) fn for_lighting_output_object(
     ]
     .into_iter()
     .filter(|&(_, present, _)| present)
-    // Addendum 135-2020ca part 5 added all three: revision 24 (#2846).
-    .map(|(property, _, condition)| {
-        PropertyMetadata::new(property, Optional, condition, Always).since(ProtocolRevision::R24)
-    });
+    // Addendum 135-2020ca part 5 added all three; their identifiers keep
+    // them out of a device claiming less than 24 (#2846).
+    .map(|(property, _, condition)| PropertyMetadata::new(property, Optional, condition, Always));
     // Tags, Profile_Location and Profile_Name (#1553) come between them, as
     // in the addendum's table.
     let rows = super::color_link::metadata(object.color_link.as_ref())

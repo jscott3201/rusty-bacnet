@@ -319,22 +319,32 @@ fn create(
 
     let created_oid = object.object_identifier();
     *target = Some(created_oid);
-    db.add(object).map_err(unsupported_by_claim)?;
+    db.add(object)
+        .map_err(|error| unsupported_by_claim(error, request))?;
     Ok(created_oid)
 }
 
 /// The answer to a client when the database keeps a constructed object out
-/// for being newer than the claimed revision (#2846): a registered
-/// constructor gave a type the claim defines rows of a later one, such as a
-/// trimmed Lighting Output below 24. The client gets what it would for a
-/// property or a type the device doesn't have, PROPERTY / UNKNOWN_PROPERTY
-/// or OBJECT / UNSUPPORTED_OBJECT_TYPE, and not an error with no code of
-/// its own.
-fn unsupported_by_claim(error: Error) -> Error {
+/// for being newer than the claimed revision (#2846): the constructor gave
+/// a type the claim defines rows of a later one, such as a trimmed Lighting
+/// Output below 24. The client gets what it would for a property or a type
+/// the device doesn't have, PROPERTY / UNKNOWN_PROPERTY or OBJECT /
+/// UNSUPPORTED_OBJECT_TYPE, and not an error with no code of its own.
+///
+/// Clause 15.3.1.3 has the error name the place, counted from 1, of the
+/// initial value at fault, and zero when the fault is not in that list. So
+/// when the request gives the refused property an initial value, the first
+/// such value is named: to this device it is a value for a property the
+/// type does not have. A row the constructor added unasked leaves zero.
+fn unsupported_by_claim(error: Error, request: &CreateObjectRequest) -> Error {
     use bacnet_types::protocol_revision::RevisionError;
     match error {
-        Error::Revision(RevisionError::Property { .. }) => {
-            Error::protocol(ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY)
+        Error::Revision(RevisionError::Property { property, .. }) => {
+            let position = (1u32..)
+                .zip(&request.list_of_initial_values)
+                .find(|(_, value)| value.property_identifier == property)
+                .map(|(position, _)| ErrorDetail::FirstFailedElementNumber(position));
+            Error::with_detail(ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY, position)
         }
         Error::Revision(_) => {
             Error::protocol(ErrorClass::OBJECT, ErrorCode::UNSUPPORTED_OBJECT_TYPE)

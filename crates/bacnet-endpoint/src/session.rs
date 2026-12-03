@@ -418,6 +418,9 @@ pub struct EndpointSession<T: TransportPort + 'static = bacnet_transport::any::A
     config: SessionConfig,
     client_config: ClientConfig,
     database: Option<Arc<RwLock<ObjectDatabase>>>,
+    /// Marks the database as served while the session runs, which fixes
+    /// its claimed Protocol_Revision (#2846); a server role holds its own.
+    serving: Option<bacnet_objects::database::ServingInternal>,
     /// Where the Device the session builds keeps what peers write to it
     /// ([`Self::with_device_storage_path`], #2730).
     device_storage_path: Option<std::path::PathBuf>,
@@ -537,6 +540,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             config,
             client_config,
             database: None,
+            serving: None,
             device_storage_path: None,
             source_audit_reporter: None,
             source_audit: None,
@@ -743,6 +747,9 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             let _ = self.stop().await;
             return Err(start_refused(error, self.hand_back_database().await));
         }
+        if let Some(database) = &self.database {
+            self.serving = Some(database.read().await.serve_internal());
+        }
         Ok(())
     }
 
@@ -901,6 +908,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         self.source_recipient.take();
         self.source_audit.take();
         self.notifications.take();
+        self.serving = None;
         self.lifecycle
             .store(Lifecycle::Stopped as u8, Ordering::Release);
         let exit = self.stop_exit.take().expect("joined dispatch");

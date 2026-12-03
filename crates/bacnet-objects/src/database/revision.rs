@@ -5,8 +5,8 @@
 //! (Clause 23 lists the few things it may take from one, and object types
 //! and properties are not on it). The database is where objects arrive, so
 //! it holds the claim and refuses there: an object type newer than the
-//! claim, and an object whose metadata has a row newer than it
-//! ([`PropertyMetadata::revision`](crate::property_metadata::PropertyMetadata::revision)).
+//! claim, and an object whose metadata has a row of a property newer than
+//! it ([`ProtocolRevision::introducing_property`]).
 //! Each refusal is an [`Error::Revision`] that names the revision to claim;
 //! nothing is hidden from the wire instead.
 //!
@@ -25,6 +25,8 @@
 //! has the same Network_Type as a loopback's, so the server refuses that
 //! claim at start, where the link is known
 //! ([`ProtocolRevision::check_data_link`]).
+
+use alloc::sync::Arc;
 
 use bacnet_types::error::Error;
 use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
@@ -52,30 +54,49 @@ impl ObjectDatabase {
     /// No object moves it. A [`DeviceObject`] states the claim of the
     /// identity it was built from, so [`add`](Self::add) refuses one whose
     /// claim is not the database's, whether it is the first Device, a
-    /// second, or a replacement. And from the start of a server or an
-    /// endpoint on this database to its stop the claim is fixed: the Device
-    /// it serves states the identity's claim, which the start checked
-    /// against this one.
+    /// second, or a replacement. And while a server or an endpoint serves
+    /// this database ([`is_served`](Self::is_served)) the claim is fixed:
+    /// the Device it serves states the identity's claim, which the start
+    /// checked against this one.
     pub fn protocol_revision(&self) -> ProtocolRevision {
         self.protocol_revision
+    }
+
+    /// Whether a server or an endpoint serves this database now: from the
+    /// end of a start that succeeded to the end of its stop, or to its
+    /// drop. A start that was refused never served it, so the database it
+    /// hands back is not served; nor is one whose server has stopped.
+    pub fn is_served(&self) -> bool {
+        Arc::strong_count(&self.serving) > 1
+    }
+
+    /// Mark the database as served for as long as the returned value
+    /// lives. The server and the endpoint take one as their start
+    /// succeeds and let go of it as they stop; nothing else should.
+    #[doc(hidden)]
+    pub fn serve_internal(&self) -> ServingInternal {
+        ServingInternal(Arc::clone(&self.serving))
     }
 
     /// Change the claim to `revision`, when every object held fits it and
     /// nothing is serving the database. Raising it fits everything but a
     /// [`DeviceObject`]; lowering it is refused by the first object newer
-    /// than `revision`. Either way a refusal leaves the database as it was.
+    /// than `revision`, and by a Channel holding a colour value below 24
+    /// ([`RevisionError::ChannelValue`], which names it). Either way a
+    /// refusal leaves the database as it was.
     ///
     /// A [`DeviceObject`] states its identity's revision, fixed when it was
     /// built, so a database holding one of another claim is refused: remove
     /// it, set the claim, and add a Device built for `revision`.
     ///
     /// While a server or an endpoint serves the database
-    /// ([`local_device`](Self::local_device) is bound) every call is
-    /// refused with [`RevisionError::Serving`], the one to the claim it
-    /// already has included: a running device does not change what it
-    /// claims.
+    /// ([`is_served`](Self::is_served)) every call is refused with
+    /// [`RevisionError::Serving`], the one to the claim it already has
+    /// included: a running device does not change what it claims. A
+    /// database a refused start handed back, or one whose server has
+    /// stopped, takes the change again.
     pub fn set_protocol_revision(&mut self, revision: ProtocolRevision) -> Result<(), Error> {
-        if self.bound_device.is_some() {
+        if self.is_served() {
             return Err(RevisionError::Serving {
                 claimed: self.protocol_revision,
             }
@@ -104,6 +125,14 @@ impl ObjectDatabase {
     }
 }
 
+/// What a server or an endpoint holds while it serves a database
+/// ([`ObjectDatabase::serve_internal`]): the database counts as served
+/// until the last of them is dropped, wherever that happens, a drop of the
+/// server without a stop included.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct ServingInternal(#[allow(dead_code, reason = "held, never read")] Arc<()>);
+
 /// Refuse `object` for a database claiming `claimed`.
 fn check_fits(
     claimed: ProtocolRevision,
@@ -114,6 +143,12 @@ fn check_fits(
         object.object_identifier().object_type(),
         &object.property_metadata(),
     )?;
+    if let Some(channel) = object
+        .as_stored_any(crate::traits::ObjectStorageAccess(()))
+        .downcast_ref::<crate::channel::ChannelObject>()
+    {
+        channel.check_claim(claimed)?;
+    }
     match stock_claim(object) {
         Some(stated) if stated != claimed => Err(RevisionError::Mismatch {
             device: u64::from(stated.get()),
@@ -142,7 +177,9 @@ fn tell_claim(claimed: ProtocolRevision, object: &mut (dyn BACnetObject + 'stati
         .as_stored_any_mut(crate::traits::ObjectStorageAccess(()))
         .downcast_mut::<crate::channel::ChannelObject>()
     {
-        channel.set_claimed_revision(claimed);
+        // Checked before every call ([`check_fits`]).
+        let told = channel.set_protocol_revision(claimed);
+        debug_assert!(told.is_ok());
     }
 }
 

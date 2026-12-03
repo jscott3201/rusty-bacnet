@@ -124,3 +124,33 @@ fn a_channel_takes_its_claim_from_the_database() {
         );
     }
 }
+
+/// A Channel an application wraps is told the claim by the application:
+/// the setter is public, and holds the Channel to the claim it is given.
+#[test]
+fn an_application_tells_a_channel_it_wraps_the_claim() {
+    let colour = || PropertyValue::ApplicationData(XY.to_vec());
+    let mut channel = ChannelObject::new(1, "CH-1", 1).unwrap();
+    let write = |channel: &mut ChannelObject, value| {
+        channel.write_property(PropertyIdentifier::PRESENT_VALUE, None, value, None)
+    };
+    write(&mut channel, colour()).unwrap_err();
+    channel.set_protocol_revision(R24).unwrap();
+    assert_eq!(channel.protocol_revision(), R24);
+    write(&mut channel, colour()).unwrap();
+    // Holding the colour, it can't be told a claim without that choice.
+    for lower in [R22, R23] {
+        match channel.set_protocol_revision(lower) {
+            Err(Error::Revision(RevisionError::ChannelValue {
+                object,
+                claimed,
+                needs,
+            })) => assert_eq!((object, claimed, needs), (oid(), lower, R24)),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(channel.protocol_revision(), R24);
+    }
+    write(&mut channel, PropertyValue::Null).unwrap();
+    channel.set_protocol_revision(R22).unwrap();
+    write(&mut channel, colour()).unwrap_err();
+}
