@@ -131,6 +131,9 @@ async fn third_peer_collision_preserves_both_incumbents() {
 #[path = "direct_reject_tests.rs"]
 mod direct_reject_tests;
 
+#[path = "direct_upgrade_key_tests.rs"]
+mod direct_upgrade_key_tests;
+
 async fn wait_counts(listener: &DirectListener, active: usize, pending: usize) {
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
