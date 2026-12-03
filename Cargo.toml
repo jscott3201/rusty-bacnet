@@ -134,7 +134,11 @@ pyo3 = { version = "0.29", features = ["multiple-pymethods"] }
 # framework on macOS and so stops the zig cross-build of the release (#944).
 tokio-tungstenite = "0.30"
 # 0.26.6: 0.26.5 batches reads and loses some of their errors (#2871).
-tokio-rustls = "0.26.6"
+# No default features: they include `tls12`, which compiles TLS 1.2 into
+# library builds. BACnet/SC here is TLS 1.3 only, and its configurations list
+# their cipher suites themselves, so the feature could only add dead code
+# (another crate in a build can still turn it on; nothing depends on it).
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "logging"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "logging", "std"] }
 # Clears private-key buffers on drop (#2621); already in the lock file via rustls.
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }

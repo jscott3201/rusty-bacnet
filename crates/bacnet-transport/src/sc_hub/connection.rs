@@ -6,7 +6,6 @@ use tokio::time::Instant;
 
 use futures_util::StreamExt;
 use tokio::sync::Mutex;
-use tokio_rustls::TlsAcceptor;
 use tracing::{debug, warn};
 
 use crate::sc_frame::{BACNET_SC_HUB_SUBPROTOCOL, Vmac};
@@ -199,34 +198,57 @@ impl Drop for Admission {
 pub(super) async fn serve_connection(
     tcp_stream: tokio::net::TcpStream,
     peer_addr: std::net::SocketAddr,
-    acceptor: TlsAcceptor,
+    acceptor: super::tls_accept::HubTlsAcceptor,
     ctx: HubConnectionContext,
     timeouts: super::ScHubHandshakeTimeouts,
     admission: Admission,
 ) {
     let clients = &ctx.clients;
     let tls_deadline = admission.tls_deadline;
-    // TLS handshake
-    let tls_stream = match boxed(|| {
-        super::deadlines::before(tls_deadline, acceptor.accept(tcp_stream).into_fallible())
-    })
-    .await
-    {
-        Ok(Ok(s)) => s,
-        Ok(Err((e, tcp_stream))) => {
-            crate::warn_throttled!(
-                ctx.admission.connection_warning,
-                "Hub TLS handshake failed for {peer_addr}: {e}"
-            );
-            crate::tls_reject::close_after_alert(tcp_stream, tls_deadline).await;
-            return;
-        }
-        Err(()) => {
-            super::outcomes::increment(&clients.outcomes.tls_timeouts);
-            debug!("Hub TLS handshake deadline expired for {peer_addr}");
-            return;
-        }
-    };
+    let policy = acceptor.key_exchange.policy;
+    // TLS handshake. Under prefer-hybrid the acceptor reads the ClientHello
+    // before it chooses a configuration; the deadline covers all of it.
+    let tls_stream =
+        match boxed(|| super::deadlines::before(tls_deadline, acceptor.accept(tcp_stream))).await {
+            Ok(Ok(s)) => s,
+            Ok(Err((e, tcp_stream))) => {
+                if crate::sc_tls::tls_failure::no_common_group(&e) {
+                    // The peer offered no group the policy allows. Named by the
+                    // policy, since the library's text does not say which one.
+                    super::outcomes::increment(&clients.outcomes.key_exchange_refusals);
+                    let failure = crate::sc::ScKeyExchangeFailure::NoCommonGroup { policy };
+                    crate::warn_throttled!(
+                        ctx.admission.connection_warning,
+                        "Hub refused the TLS handshake from {peer_addr}: {failure}"
+                    );
+                } else {
+                    crate::warn_throttled!(
+                        ctx.admission.connection_warning,
+                        "Hub TLS handshake failed for {peer_addr}: {e}"
+                    );
+                }
+                if let Some(tcp_stream) = tcp_stream {
+                    crate::tls_reject::close_after_alert(tcp_stream, tls_deadline).await;
+                }
+                return;
+            }
+            Err(()) => {
+                super::outcomes::increment(&clients.outcomes.tls_timeouts);
+                debug!("Hub TLS handshake deadline expired for {peer_addr}");
+                return;
+            }
+        };
+    // The check behind the library's negotiation: no connection goes on
+    // under a group outside the policy.
+    let negotiated = crate::sc_tls::key_exchange::negotiated(tls_stream.get_ref().1);
+    if let Err(failure) = crate::sc_tls::key_exchange::enforce(policy, negotiated) {
+        super::outcomes::increment(&clients.outcomes.key_exchange_refusals);
+        crate::warn_throttled!(
+            ctx.admission.connection_warning,
+            "Hub closed the connection from {peer_addr}: {failure}"
+        );
+        return;
+    }
     let verified_leaf = super::certificate_bindings::VerifiedLeaf::from_verified_chain(
         tls_stream.get_ref().1.peer_certificates(),
     );

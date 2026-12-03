@@ -431,7 +431,7 @@ impl<W: WebSocketPort> Recovery<'_, W> {
             self.hub_limits,
         )
         .await;
-        self.observer.connected(hub, hub_vmac);
+        self.observer.connected(hub, hub_vmac, ws.key_exchange());
     }
 }
 

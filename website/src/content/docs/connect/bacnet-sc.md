@@ -80,12 +80,35 @@ Two bounds on the accepting side are local settings:
 - **Direct listener idle bound.** A Rust `DirectListener` keeps an idle accepted link for 360 seconds, which covers every heartbeat timeout up to 300 seconds with a margin. For an initiator set above 300 seconds, raise it with `DirectAcceptConfig::with_idle_timeout`. `DirectListener::start` refuses an idle bound of zero or over one day, and a connect timeout of zero or over 300 seconds.
 - **Hub liveness bound.** A hub probes a silent connector, and retires it only after 360 seconds with nothing received from it since the probe, so a dead connector stays listed for about eight minutes after its last frame. Set the bound with `ScHubProbePolicy::with_liveness_bound` in Rust or `probe_liveness_bound_ms` on Python's `ScHub`, up to one day. A bound under 300 seconds can retire a working connector whose heartbeat timeout is longer.
 
+## Choose the key-exchange policy
+
+Every BACnet/SC connection here is TLS 1.3. From this change a node and a hub also offer two hybrid post-quantum key exchanges, X25519MLKEM768 and SecP256r1MLKEM768, ahead of the classical groups x25519, secp256r1 and secp384r1. A hybrid combines an elliptic-curve exchange with ML-KEM-768, so a session someone records today stays private later unless both parts are broken. The policy is a setting of the TLS configuration, in the Rust API for now: `ScNodeTlsConfig::with_key_exchange_policy` and `ScHubTlsConfig::with_key_exchange_policy` take an `ScKeyExchangePolicy`.
+
+| Policy | Offers and accepts | Use it when |
+|---|---|---|
+| `PreferHybrid` (default) | The two hybrids first, then the classical groups | Always, unless one of the cases below applies |
+| `ClassicalOnly` | Only the classical groups | A particular hub, peer or middlebox on the path cannot handle the larger first message |
+| `HybridRequired` | Only the two hybrids | Every peer of this node or hub is known to offer a hybrid, and a classical session must never be made |
+
+Under the default, a peer with no hybrid still connects, with a classical group. A peer that has only secp256r1 costs one extra round trip, as it did before this change. A hub that sees a hybrid anywhere in a node's offer ends on the hybrid, even when the node listed a classical group first. A direct listener follows the dialing node's order.
+
+`HybridRequired` narrows the TLS profile that BACnet/SC requires, which includes plain secp256r1, so a peer without a hybrid is refused. A hub or node started under it, or under `ClassicalOnly`, logs one warning at start so the choice is visible. Neither end ever lowers its own policy: a refused connection stays refused until the owner changes the setting.
+
+Things to know before changing it:
+
+- **The first message is larger.** With a hybrid key share the node's first TLS message is about 1.5 kB instead of about 0.25 kB, and can span two TCP segments. Some older TLS stacks and inspecting middleboxes mishandle that. If connections to one hub fail in the TLS stage only since this change, set `ClassicalOnly` on the node that dials that hub, and plan to remove it.
+- **A refusal's apparent cause can be forged.** The alerts that end a handshake this early are not authenticated, so any station on the network path can send one, or remove the hybrid from the offer and make the handshake fail. A failure that names the key exchange (`ScTlsFailure::KeyExchange`) is therefore a reason to look at the path and the peer, never by itself a reason to lower the policy.
+- **Authentication stays classical.** Certificates and their signatures are still ECDSA or RSA. The hybrid protects recorded traffic against later decryption; it does not protect a connection against an attacker who can break those signatures while it is being made. Post-quantum certificates are tracked in [#2872](https://github.com/jscott3201/rusty-bacnet/issues/2872).
+- **FIPS builds on some x86 processors.** When the TLS library runs in FIPS mode on a processor with AVX2 but without BMI2, the default falls back to `ClassicalOnly` with a warning, and the configuration and hub status report it; `HybridRequired` is refused there with a configuration error.
+
+To see what a link uses, read `key_exchange_policy` and `key_exchange` in a node's `ScLinkStatus`, and `key_exchange_policy` and the `key_exchange_refusals` count in `ScHubStatus`.
+
 ## Diagnose the stage that failed
 
 | Stage | Useful check |
 |---|---|
 | Local configuration | CA/certificate/key file readability and PEM validity, matching key, required UUID and VMAC |
-| TLS connection | URL, hostname, certificate validity and issuer trust; operational credentials on both peers |
+| TLS connection | URL, hostname, certificate validity and issuer trust; operational credentials on both peers; the [key-exchange policy](#choose-the-key-exchange-policy) on both ends |
 | SC Connect | Nonzero peer UUID and nonzero advertised limits; hub admission/replacement policy |
 | BACnet request | Remote VMAC, requested object/property, request limits and response/error |
 | Shutdown | Await the owning client/server/session cleanup; separately stop and join any caller-owned direct listener |

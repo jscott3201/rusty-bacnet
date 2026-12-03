@@ -257,6 +257,12 @@ pub struct ScHubStatus {
     pub broadcast_drops: super::ScHubBroadcastDropCounts,
     /// Lifetime decision outcomes (saturating, independently sampled).
     pub outcomes: super::ScHubOutcomeCounts,
+    /// The TLS key-exchange policy in force (#2871).
+    pub key_exchange_policy: crate::sc::ScKeyExchangePolicy,
+    /// Whether that policy is `ClassicalOnly` because the TLS library's FIPS
+    /// module cannot run ML-KEM on this CPU, though `PreferHybrid` was asked
+    /// for (see [`ScKeyExchangePolicy`](crate::sc::ScKeyExchangePolicy)).
+    pub key_exchange_fips_fallback: bool,
 }
 
 /// Per-hub admission runtime: validated limits, optional shared policy,
@@ -485,13 +491,16 @@ mod tests {
                 global_exhausted: 5,
             },
             outcomes: super::super::ScHubOutcomeCounts::default(),
+            key_exchange_policy: crate::sc::ScKeyExchangePolicy::PreferHybrid,
+            key_exchange_fips_fallback: false,
         };
         // Exact-match: any future identity field breaks this on purpose.
         assert_eq!(
             format!("{status:?}"),
             "ScHubStatus { listening: true, limits: ScHubAdmissionLimits { max_clients: 256, max_handshakes: 256 }, \
              client_count: 1, handshake_count: 2, admin_denied: 3, \
-             broadcast_drops: ScHubBroadcastDropCounts { sender_exhausted: 4, global_exhausted: 5 }, outcomes: ScHubOutcomeCounts { uuid_replacements: 0, vmac_collision_rejections: 0, registered_capacity_rejections: 0, total_active_accept_drops: 0, handshake_accept_drops: 0, tls_timeouts: 0, websocket_timeouts: 0, connect_timeouts: 0, unicast_no_target: 0, unicast_target_limit: 0, unicast_send_timeout: 0, unicast_send_error: 0, heartbeat_retirements: 0 } }"
+             broadcast_drops: ScHubBroadcastDropCounts { sender_exhausted: 4, global_exhausted: 5 }, outcomes: ScHubOutcomeCounts { uuid_replacements: 0, vmac_collision_rejections: 0, registered_capacity_rejections: 0, total_active_accept_drops: 0, handshake_accept_drops: 0, tls_timeouts: 0, key_exchange_refusals: 0, websocket_timeouts: 0, connect_timeouts: 0, unicast_no_target: 0, unicast_target_limit: 0, unicast_send_timeout: 0, unicast_send_error: 0, heartbeat_retirements: 0 }, \
+             key_exchange_policy: PreferHybrid, key_exchange_fips_fallback: false }"
         );
     }
 

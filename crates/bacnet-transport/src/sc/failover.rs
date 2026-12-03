@@ -218,7 +218,8 @@ pub(super) async fn publish_primary_restore<W: WebSocketPort>(
     drop(c);
     drop(current);
     ctx.observer.primary_restored();
-    ctx.observer.connected(ScActiveHub::Primary, hub_vmac);
+    ctx.observer
+        .connected(ScActiveHub::Primary, hub_vmac, restored_ws.key_exchange());
 
     let disconnect_ws = current_ws.clone();
     let timeout = ctx.connect_timeout_ms;

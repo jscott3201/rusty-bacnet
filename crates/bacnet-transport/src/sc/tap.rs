@@ -73,6 +73,10 @@ impl<W: WebSocketPort> WebSocketPort for TappedSocket<W> {
     fn awaits_disconnect_ack(&self) -> bool {
         self.inner.awaits_disconnect_ack()
     }
+
+    fn key_exchange(&self) -> Option<super::ScLinkKeyExchange> {
+        self.inner.key_exchange()
+    }
 }
 
 /// `connector`, with each socket it dials wrapped for `hub`.

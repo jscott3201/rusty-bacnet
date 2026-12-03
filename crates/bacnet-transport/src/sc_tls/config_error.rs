@@ -228,6 +228,16 @@ pub enum ScTlsConfigError {
     },
     /// The private key does not belong to the chain's leaf certificate.
     KeyMismatch,
+    /// The key-exchange policy cannot be honoured on this machine (#2871):
+    /// the TLS library runs its FIPS module, whose ML-KEM stops the process
+    /// on an x86-64 CPU that has AVX2 without BMI2, and the policy allows no
+    /// group without ML-KEM. The configuration is refused rather than run
+    /// under a weaker policy than the one asked for.
+    #[non_exhaustive]
+    KeyExchangeUnavailable {
+        /// The policy asked for.
+        policy: crate::sc::ScKeyExchangePolicy,
+    },
     /// rustls refused the assembled configuration for another reason.
     #[non_exhaustive]
     Tls {
@@ -238,7 +248,8 @@ pub enum ScTlsConfigError {
 
 impl ScTlsConfigError {
     /// The input at fault: the private key for a key that doesn't match the
-    /// leaf, and `None` only for [`ScTlsConfigError::Tls`].
+    /// leaf, and `None` for [`ScTlsConfigError::Tls`] and
+    /// [`ScTlsConfigError::KeyExchangeUnavailable`], which no input causes.
     pub fn input(&self) -> Option<ScTlsInput> {
         match self {
             Self::Read { input, .. }
@@ -252,7 +263,7 @@ impl ScTlsConfigError {
             | Self::UnsupportedKey { .. }
             | Self::UnusableKey { .. }
             | Self::KeyMismatch => Some(ScTlsInput::PrivateKey),
-            Self::Tls { .. } => None,
+            Self::KeyExchangeUnavailable { .. } | Self::Tls { .. } => None,
         }
     }
 }
@@ -302,6 +313,11 @@ impl fmt::Display for ScTlsConfigError {
             Self::KeyMismatch => {
                 f.write_str("the private key doesn't belong to the chain's leaf certificate")
             }
+            Self::KeyExchangeUnavailable { policy } => write!(
+                f,
+                "the {policy} key-exchange policy can't be used here: the TLS library's FIPS \
+                 module can't run ML-KEM on this CPU (AVX2 without BMI2)"
+            ),
             Self::Tls { source } => write!(f, "TLS configuration refused: {source}"),
         }
     }

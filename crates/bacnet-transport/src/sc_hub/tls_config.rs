@@ -2,11 +2,11 @@
 
 use std::{fmt, path::Path, sync::Arc};
 
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use tokio_rustls::TlsAcceptor;
-
+use crate::sc::ScKeyExchangePolicy;
 use crate::sc_tls::ScTlsConfigError;
-use crate::sc_tls::material::{Material, refused, verifier_refused};
+use crate::sc_tls::key_exchange::{self, KeyExchange};
+use crate::sc_tls::material::Material;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 /// Validated hub credentials with explicit trust, mandatory client authentication,
 /// and TLS 1.3-only local policy. Available with the `sc-tls` feature.
@@ -19,6 +19,12 @@ use crate::sc_tls::material::{Material, refused, verifier_refused};
 /// certificate dates, issuer relationships, revocation, or BACnet identity policy.
 /// Peers verify operational certificates during TLS. This is not certification
 /// of the complete Annex AB security profile (which requires TLS 1.3 *support*).
+///
+/// Key exchange follows a [`ScKeyExchangePolicy`], by default `PreferHybrid`:
+/// the hub accepts the hybrid post-quantum groups X25519MLKEM768 and
+/// SecP256r1MLKEM768 and the classical x25519, secp256r1 and secp384r1, and
+/// settles on a hybrid with every client that offers one, wherever the
+/// client lists it. Change it with [`Self::with_key_exchange_policy`].
 ///
 /// Clones share the same constrained configuration. There is no raw configuration
 /// getter, mutable access, or unchecked conversion from caller-managed TLS.
@@ -93,6 +99,13 @@ use crate::sc_tls::material::{Material, refused, verifier_refused};
 #[derive(Clone)]
 pub struct ScHubTlsConfig {
     inner: Arc<rustls::ServerConfig>,
+    /// Under `PreferHybrid` only: the configuration for clients that offer
+    /// a hybrid group. It lists the hybrid groups alone and shares `inner`'s
+    /// session store.
+    hybrid_only: Option<Arc<rustls::ServerConfig>>,
+    /// Trust and the parsed identity, to rebuild from under another policy.
+    material: Material,
+    key_exchange: KeyExchange,
     certificate_bindings: Option<super::ScHubCertificateBindings>,
     broadcast_rate: super::ScHubBroadcastRatePolicy,
     admission_limits: super::ScHubAdmissionLimits,
@@ -163,24 +176,13 @@ impl ScHubTlsConfig {
     }
 
     fn build(material: Material) -> Result<Self, ScTlsConfigError> {
-        let Material {
-            roots,
-            chain,
-            key,
-            provider,
-        } = material;
-        let verifier =
-            rustls::server::WebPkiClientVerifier::builder_with_provider(roots, provider.clone())
-                .build()
-                .map_err(verifier_refused)?;
-        let config = rustls::ServerConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(refused)?
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(chain, key.clone_key())
-            .map_err(refused)?;
+        let (key_exchange, inner, hybrid_only) =
+            tls_configs(&material, ScKeyExchangePolicy::default())?;
         Ok(Self {
-            inner: Arc::new(config),
+            inner,
+            hybrid_only,
+            material,
+            key_exchange,
             certificate_bindings: None,
             broadcast_rate: super::ScHubBroadcastRatePolicy::default(),
             admission_limits: super::ScHubAdmissionLimits::default(),
@@ -189,6 +191,62 @@ impl ScHubTlsConfig {
             probe_policy: super::ScHubProbePolicy::default(),
             relay_send_budget: std::time::Duration::from_secs(5),
         })
+    }
+
+    /// Set which key-exchange groups this hub accepts (#2871). The default
+    /// is [`ScKeyExchangePolicy::PreferHybrid`].
+    ///
+    /// Unlike the other `with_` methods, this one changes the TLS policy. It
+    /// changes nothing else: certificate bindings, the admission policy and
+    /// limits, the broadcast, probe and graceful settings and the relay
+    /// budget stay as they are, whether they were set before or are set
+    /// after. The TLS configurations are rebuilt from the trust and identity
+    /// already checked, with a new session store.
+    ///
+    /// The one error is [`ScTlsConfigError::KeyExchangeUnavailable`]: see
+    /// [`ScKeyExchangePolicy`] on the FIPS module.
+    ///
+    /// ```
+    /// use bacnet_transport::sc::ScKeyExchangePolicy;
+    /// use bacnet_transport::sc_hub::ScHubTlsConfig;
+    /// use bacnet_transport::sc_tls::ScTlsConfigError;
+    /// fn classical(tls: ScHubTlsConfig) -> Result<ScHubTlsConfig, ScTlsConfigError> {
+    ///     tls.with_key_exchange_policy(ScKeyExchangePolicy::ClassicalOnly)
+    /// }
+    /// ```
+    pub fn with_key_exchange_policy(
+        mut self,
+        policy: ScKeyExchangePolicy,
+    ) -> Result<Self, ScTlsConfigError> {
+        // Only these three fields: every other setting is the caller's.
+        (self.key_exchange, self.inner, self.hybrid_only) = tls_configs(&self.material, policy)?;
+        Ok(self)
+    }
+
+    /// The key-exchange policy in force. It is the policy asked for, except
+    /// where [`Self::key_exchange_fips_fallback`] says otherwise.
+    pub fn key_exchange_policy(&self) -> ScKeyExchangePolicy {
+        self.key_exchange.policy
+    }
+
+    /// Whether `PreferHybrid` was lowered to `ClassicalOnly` because the TLS
+    /// library's FIPS module cannot run ML-KEM on this CPU; see
+    /// [`ScKeyExchangePolicy`]. A warning was logged when it happened.
+    pub fn key_exchange_fips_fallback(&self) -> bool {
+        self.key_exchange.fips_fallback
+    }
+
+    /// Tests of the check after the handshake: record `policy` as the one in
+    /// force while the TLS library keeps the lists this was built with, the
+    /// only way to make the library settle on a group the policy forbids.
+    #[cfg(test)]
+    pub(crate) fn recorded_as(mut self, policy: ScKeyExchangePolicy) -> Self {
+        self.key_exchange.policy = policy;
+        self
+    }
+
+    pub(super) fn key_exchange(&self) -> KeyExchange {
+        self.key_exchange
     }
 
     /// Enable mapped-only certificate-to-claim admission, including offline
@@ -325,9 +383,39 @@ impl ScHubTlsConfig {
         self.probe_policy
     }
 
-    pub(super) fn into_acceptor(self) -> TlsAcceptor {
-        TlsAcceptor::from(self.inner)
+    pub(super) fn into_acceptor(self) -> super::tls_accept::HubTlsAcceptor {
+        super::tls_accept::HubTlsAcceptor::new(self.inner, self.hybrid_only, self.key_exchange)
     }
+}
+
+/// The hub's rustls configurations for `policy`, and nothing else: the main
+/// one and, under `PreferHybrid`, the one that lists only the hybrid groups
+/// (see `tls_accept`). Both come from the same trust and identity and differ
+/// only in their key-exchange groups. They share one session store, so a
+/// node resumes whichever of the two served it before.
+#[allow(clippy::type_complexity)]
+fn tls_configs(
+    material: &Material,
+    policy: ScKeyExchangePolicy,
+) -> Result<
+    (
+        KeyExchange,
+        Arc<rustls::ServerConfig>,
+        Option<Arc<rustls::ServerConfig>>,
+    ),
+    ScTlsConfigError,
+> {
+    let key_exchange = key_exchange::resolve(policy)?;
+    let main = material.server_config(key_exchange.policy)?;
+    let hybrid_only = match key_exchange.policy {
+        ScKeyExchangePolicy::PreferHybrid => {
+            let mut config = material.server_config(ScKeyExchangePolicy::HybridRequired)?;
+            config.session_storage = Arc::clone(&main.session_storage);
+            Some(Arc::new(config))
+        }
+        ScKeyExchangePolicy::ClassicalOnly | ScKeyExchangePolicy::HybridRequired => None,
+    };
+    Ok((key_exchange, Arc::new(main), hybrid_only))
 }
 
 impl fmt::Debug for ScHubTlsConfig {
@@ -366,3 +454,7 @@ impl ScHubTlsConfig {
         self.relay_send_budget
     }
 }
+
+#[cfg(test)]
+#[path = "tls_config_tests.rs"]
+mod tests;

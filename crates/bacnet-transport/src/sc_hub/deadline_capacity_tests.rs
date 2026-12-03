@@ -18,7 +18,7 @@ async fn hub_admission_abort_before_first_poll_reclaims_slot() {
     let task = tokio::spawn(super::connection::serve_connection(
         tcp,
         address,
-        tls.acceptor,
+        tls.acceptor.into(),
         super::context::HubConnectionContext {
             hub: ([0x10; 6], [0x10; 16]),
             clients: clients(),
@@ -50,7 +50,7 @@ async fn hub_admission_abort_during_tls_reclaims_slot() {
     let mut operation = Box::pin(super::connection::serve_connection(
         tcp,
         address,
-        tls.acceptor,
+        tls.acceptor.into(),
         super::context::HubConnectionContext {
             hub: ([0x10; 6], [0x10; 16]),
             clients: clients(),
@@ -97,7 +97,7 @@ impl CountedHub {
         let task = tokio::spawn(super::connection::accept_loop_with_counter(
             super::context::HubListener {
                 listener,
-                tls_acceptor: tls.acceptor.clone(),
+                tls_acceptor: tls.acceptor.clone().into(),
                 timeouts,
             },
             ([0x10; 6], [0x10; 16]),
@@ -120,6 +120,7 @@ impl CountedHub {
                 admission,
                 clients,
                 active,
+                key_exchange: tls.hub_config.key_exchange(),
             },
         }
     }

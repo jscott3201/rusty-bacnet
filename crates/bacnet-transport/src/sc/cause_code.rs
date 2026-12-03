@@ -94,7 +94,10 @@ fn tls_code(failure: ScTlsFailure) -> ErrorCode {
         },
         // No common version or cipher suite. The 2020 edition gives no
         // number for a security-parameter mismatch, so the catch-all.
-        ScTlsFailure::PeerIncompatible | ScTlsFailure::Other => ErrorCode::TLS_ERROR,
+        // No common key-exchange group is a parameter mismatch too (#2871).
+        ScTlsFailure::PeerIncompatible | ScTlsFailure::KeyExchange(_) | ScTlsFailure::Other => {
+            ErrorCode::TLS_ERROR
+        }
     }
 }
 

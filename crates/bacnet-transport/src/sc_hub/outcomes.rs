@@ -23,6 +23,10 @@ pub struct ScHubOutcomeCounts {
     pub handshake_accept_drops: u64,
     /// Expired TLS handshake deadlines.
     pub tls_timeouts: u64,
+    /// TLS handshakes refused over key exchange (#2871): a client that
+    /// offered no group the hub's policy allows, whatever the policy, or a
+    /// handshake that settled outside it.
+    pub key_exchange_refusals: u64,
     /// Expired WebSocket upgrade deadlines.
     pub websocket_timeouts: u64,
     /// Expired SC Connect-Request deadlines.
@@ -47,6 +51,7 @@ pub(super) struct OutcomeCounters {
     pub(super) total_active_accept_drops: AtomicU64,
     pub(super) handshake_accept_drops: AtomicU64,
     pub(super) tls_timeouts: AtomicU64,
+    pub(super) key_exchange_refusals: AtomicU64,
     pub(super) websocket_timeouts: AtomicU64,
     pub(super) connect_timeouts: AtomicU64,
     pub(super) unicast_no_target: AtomicU64,
@@ -67,6 +72,7 @@ impl OutcomeCounters {
             total_active_accept_drops: self.total_active_accept_drops.load(Ordering::Relaxed),
             handshake_accept_drops: self.handshake_accept_drops.load(Ordering::Relaxed),
             tls_timeouts: self.tls_timeouts.load(Ordering::Relaxed),
+            key_exchange_refusals: self.key_exchange_refusals.load(Ordering::Relaxed),
             websocket_timeouts: self.websocket_timeouts.load(Ordering::Relaxed),
             connect_timeouts: self.connect_timeouts.load(Ordering::Relaxed),
             unicast_no_target: self.unicast_no_target.load(Ordering::Relaxed),

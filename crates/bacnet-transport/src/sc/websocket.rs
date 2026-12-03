@@ -55,6 +55,14 @@ pub trait WebSocketPort: Send + Sync + 'static {
     fn awaits_disconnect_ack(&self) -> bool {
         false
     }
+
+    /// The TLS key-exchange policy this connection was made under and the
+    /// group its handshake settled on, for
+    /// [`ScLinkStatus`](super::ScLinkStatus) (#2871). The default, `None`,
+    /// is for a port that is not a TLS connection of this stack.
+    fn key_exchange(&self) -> Option<super::ScLinkKeyExchange> {
+        None
+    }
 }
 
 /// Send `ws` a close frame with `status`, giving it at most [`CLOSE_GRACE`].

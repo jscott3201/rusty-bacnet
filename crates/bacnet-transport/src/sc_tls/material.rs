@@ -10,36 +10,39 @@
 //! checked as DER.
 //!
 //! The key and leaf are checked by rustls's own [`CertifiedKey::from_der`],
-//! and the configurations are built by rustls's own builders from the same
-//! chain and key; this module only maps rustls's verdict to
+//! and the configurations are built by rustls's own builders around the
+//! key it returns; this module only maps rustls's verdict to
 //! [`ScTlsConfigError`].
 //!
 //! Private-key bytes (#2621): the key file's text and every decoded key are
 //! held in [`Zeroizing`] wrappers, so they are cleared on every exit,
 //! error paths included. rustls's key loader clears the copy of the DER it
-//! is handed. What this module cannot clear is listed on the constructors'
-//! rustdoc.
+//! is handed. [`Material`] keeps the key rustls parsed, not its DER (#2871).
+//! What this module cannot clear is listed on the constructors' rustdoc.
 //!
-//! On a rustls or aws-lc upgrade (last checked: rustls 0.23.46, aws-lc-sys
-//! 0.45.0), recheck that `CertifiedKey::from_der` still refuses only with
+//! On a rustls or aws-lc upgrade (last checked: rustls 0.23.47, aws-lc-sys
+//! 0.47.0), recheck that `CertifiedKey::from_der` still refuses only with
 //! the errors `identity_refused` (and the inspection's `classify_match`)
 //! sort; that the providers' `load_private_key` still wraps the DER it is
 //! handed in `Zeroizing`; that aws-lc's `OPENSSL_free` still clears memory
-//! before freeing it; and that the tests `key_verdicts_are_the_ones_rustls_reaches`
-//! and `every_key_type_the_pinned_provider_loads_names_its_public_key` pass.
+//! before freeing it; that the builders' `with_single_cert` and
+//! `with_client_auth_cert` are still `CertifiedKey::from_der` plus
+//! `SingleCertAndKey`, which the configurations here use directly; and that
+//! the tests `key_verdicts_are_the_ones_rustls_reaches` and
+//! `every_key_type_the_pinned_provider_loads_names_its_public_key` pass.
 
 use std::{fs::File, io::Read, path::Path, sync::Arc};
 
-use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::{PemObject, SectionKind};
 use rustls::pki_types::{
     CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
 };
-use rustls::sign::CertifiedKey;
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls::{InconsistentKeys, RootCertStore};
 use zeroize::Zeroizing;
 
 use super::config_error::{ScCertificateForm, ScKeyForm, ScPemFault, ScTlsConfigError, ScTlsInput};
+use crate::sc::ScKeyExchangePolicy;
 
 /// The largest file the `from_pem_files` constructors read, in bytes:
 /// 1 MiB, several times a public CA bundle of every root. Reading stops at
@@ -48,20 +51,18 @@ use super::config_error::{ScCertificateForm, ScKeyForm, ScPemFault, ScTlsConfigE
 /// one, and a writer that stops writing stalls the read.
 pub const MAX_PEM_FILE_BYTES: usize = 1024 * 1024;
 
-/// Material every check passed: explicit trust, a leaf-first chain rustls
-/// can use, the leaf's own key, and the fixed provider to build with.
+/// Material every check passed: explicit trust, and this end's leaf-first
+/// chain with the leaf's own key as rustls parsed them. No DER or PEM copy
+/// of the key is kept: a configuration is rebuilt (for another key-exchange
+/// policy, #2871) from the parsed key.
+#[derive(Clone)]
 pub(crate) struct Material {
     /// The CA bundle as trust anchors; nonempty.
     pub(crate) roots: Arc<RootCertStore>,
-    /// This end's chain, leaf first; nonempty.
-    pub(crate) chain: Vec<CertificateDer<'static>>,
-    /// The leaf's private key, cleared when it drops. The builders take
-    /// copies of it ([`PrivateKeyDer::clone_key`]); rustls clears those.
-    pub(crate) key: Zeroizing<PrivateKeyDer<'static>>,
-    /// The built-in aws-lc provider, fixed so that a caller's or
-    /// process-wide key provider can't weaken the certificate and key
-    /// consistency check.
-    pub(crate) provider: Arc<CryptoProvider>,
+    /// This end's chain, leaf first and nonempty, with the key the TLS
+    /// library loaded for it. aws-lc clears the key when the last
+    /// configuration holding it drops.
+    pub(crate) certified: Arc<CertifiedKey>,
 }
 
 impl Material {
@@ -123,18 +124,73 @@ impl Material {
                 }
             })?;
         }
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        // The same check, by the same function, that the config builders
+        // The same check, by the same function, that rustls's own builders
         // (`with_client_auth_cert`, `with_single_cert`) make; run here so
-        // that its refusal comes out typed. The loaded key is dropped.
-        CertifiedKey::from_der(chain.clone(), key.clone_key(), &provider)
-            .map_err(identity_refused)?;
+        // that its refusal comes out typed. Only the key loader of the
+        // provider is used. The key's DER is cleared when this returns.
+        let certified =
+            CertifiedKey::from_der(chain, key.clone_key(), &super::key_exchange::base())
+                .map_err(identity_refused)?;
         Ok(Self {
             roots: Arc::new(roots),
-            chain,
-            key,
-            provider,
+            certified: Arc::new(certified),
         })
+    }
+}
+
+impl Material {
+    /// The identity as rustls's own single-certificate resolver, which is
+    /// what its `with_single_cert` and `with_client_auth_cert` wrap the key
+    /// in; built here from the key already parsed, so no DER is needed.
+    fn identity_resolver(&self) -> Arc<SingleCertAndKey> {
+        Arc::new(SingleCertAndKey::from(Arc::clone(&self.certified)))
+    }
+
+    /// The TLS 1.3 client configuration for `policy`: only the supplied CA
+    /// certificates are trusted, with normal WebPKI server certificate and
+    /// name verification and no revocation lists.
+    pub(crate) fn client_config(
+        &self,
+        policy: ScKeyExchangePolicy,
+    ) -> Result<rustls::ClientConfig, ScTlsConfigError> {
+        let provider = Arc::new(super::key_exchange::provider(policy));
+        // Same WebPKI policy as with_root_certificates, including its no-CRL
+        // defaults. The stable wrapper observes evidence without deciding trust.
+        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::clone(&self.roots),
+            Arc::clone(&provider),
+        )
+        .allow_unknown_revocation_status()
+        .build()
+        .map_err(verifier_refused)?;
+        Ok(rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(refused)?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(super::attempt_capture::ObservingVerifier(
+                verifier,
+            )))
+            .with_client_cert_resolver(self.identity_resolver()))
+    }
+
+    /// The TLS 1.3 server configuration for `policy`: the same explicit CA
+    /// trust as the mandatory client verifier, and the same identity.
+    pub(crate) fn server_config(
+        &self,
+        policy: ScKeyExchangePolicy,
+    ) -> Result<rustls::ServerConfig, ScTlsConfigError> {
+        let provider = Arc::new(super::key_exchange::provider(policy));
+        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::clone(&self.roots),
+            Arc::clone(&provider),
+        )
+        .build()
+        .map_err(verifier_refused)?;
+        Ok(rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(refused)?
+            .with_client_cert_verifier(verifier)
+            .with_cert_resolver(self.identity_resolver()))
     }
 }
 
@@ -156,13 +212,13 @@ fn identity_refused(source: rustls::Error) -> ScTlsConfigError {
 }
 
 /// rustls's refusal of an assembled configuration.
-pub(crate) fn refused(source: rustls::Error) -> ScTlsConfigError {
+fn refused(source: rustls::Error) -> ScTlsConfigError {
     ScTlsConfigError::Tls { source }
 }
 
 /// A verifier builder's refusal. With a nonempty bundle and no revocation
 /// lists neither of its causes can arise; mapped rather than unwrapped.
-pub(crate) fn verifier_refused(error: rustls::client::VerifierBuilderError) -> ScTlsConfigError {
+fn verifier_refused(error: rustls::client::VerifierBuilderError) -> ScTlsConfigError {
     use rustls::client::VerifierBuilderError as E;
     match error {
         E::NoRootAnchors => ScTlsConfigError::NoCertificate {
