@@ -511,6 +511,71 @@ async fn a_registered_type_newer_than_the_claim_is_unsupported_until_claimed() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
+/// An application's Lighting Output that declares a trim, a row revision
+/// 24 added to the type.
+struct Trimmed(Vendor);
+
+impl bacnet_objects::creation::Creatable for Trimmed {}
+
+impl bacnet_objects::traits::BACnetObject for Trimmed {
+    fn object_identifier(&self) -> ObjectIdentifier {
+        self.0.object_identifier()
+    }
+    fn object_name(&self) -> &str {
+        self.0.object_name()
+    }
+    fn read_property(
+        &self,
+        property: PropertyIdentifier,
+        array_index: Option<u32>,
+    ) -> Result<PropertyValue, Error> {
+        self.0.read_property(property, array_index)
+    }
+    fn write_property(
+        &mut self,
+        property: PropertyIdentifier,
+        array_index: Option<u32>,
+        value: PropertyValue,
+        priority: Option<u8>,
+    ) -> Result<(), Error> {
+        self.0
+            .write_property(property, array_index, value, priority)
+    }
+    fn property_metadata(
+        &self,
+    ) -> std::borrow::Cow<'_, [bacnet_objects::property_metadata::PropertyMetadata]> {
+        crate::test_rows::rows(
+            &[PropertyIdentifier::HIGH_END_TRIM],
+            &[PropertyIdentifier::OBJECT_NAME],
+        )
+    }
+}
+
+/// A registered constructor for a type the claim defines that returns an
+/// object with rows of a later revision: the database keeps it out, and the
+/// client reads the refusal of a property the device doesn't have (#2846).
+#[tokio::test]
+async fn a_constructed_object_with_rows_newer_than_the_claim_is_an_unknown_property() {
+    let mut fixture = Fixture::new(None);
+    fixture
+        .config
+        .object_types
+        .register(ObjectType::LIGHTING_OUTPUT, |oid, name| {
+            Ok(Trimmed(Vendor::new(oid, name)))
+        })
+        .unwrap();
+    let before = fixture.db.read().await.len();
+    assert_eq!(
+        send(
+            &fixture,
+            request(ObjectSpecifier::Type(ObjectType::LIGHTING_OUTPUT), vec![])
+        )
+        .await,
+        refused(ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY, 0)
+    );
+    assert_eq!(fixture.db.read().await.len(), before);
+}
+
 #[tokio::test]
 async fn creates_answers_exactly_what_create_object_builds() {
     // The registry's type-level answer, which the PICS reports, against

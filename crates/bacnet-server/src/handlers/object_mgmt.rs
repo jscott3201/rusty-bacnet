@@ -319,8 +319,28 @@ fn create(
 
     let created_oid = object.object_identifier();
     *target = Some(created_oid);
-    db.add(object)?;
+    db.add(object).map_err(unsupported_by_claim)?;
     Ok(created_oid)
+}
+
+/// The answer to a client when the database keeps a constructed object out
+/// for being newer than the claimed revision (#2846): a registered
+/// constructor gave a type the claim defines rows of a later one, such as a
+/// trimmed Lighting Output below 24. The client gets what it would for a
+/// property or a type the device doesn't have, PROPERTY / UNKNOWN_PROPERTY
+/// or OBJECT / UNSUPPORTED_OBJECT_TYPE, and not an error with no code of
+/// its own.
+fn unsupported_by_claim(error: Error) -> Error {
+    use bacnet_types::protocol_revision::RevisionError;
+    match error {
+        Error::Revision(RevisionError::Property { .. }) => {
+            Error::protocol(ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY)
+        }
+        Error::Revision(_) => {
+            Error::protocol(ErrorClass::OBJECT, ErrorCode::UNSUPPORTED_OBJECT_TYPE)
+        }
+        other => other,
+    }
 }
 
 /// The Object_Name a new object starts with until an initial value names
