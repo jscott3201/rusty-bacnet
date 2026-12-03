@@ -241,6 +241,62 @@ fn a_device_replacing_the_only_one_moves_the_claim_past_nothing_newer() {
         .unwrap();
 }
 
+/// The claim never moves below an object already held: a Device claiming
+/// 22 is refused as the first Device of a database that holds a Color
+/// object, and as the replacement of the Device that claimed 24 for it. The
+/// database, its Device and its claim are as they were after each refusal.
+#[test]
+fn a_device_claiming_22_is_refused_by_a_database_holding_a_color_object() {
+    let refused = RevisionError::ObjectType {
+        object_type: ObjectType::COLOR,
+        claimed: R22,
+        needs: Some(R24),
+    };
+    let device_oid = ObjectIdentifier::new(ObjectType::DEVICE, 7).unwrap();
+
+    // No Device yet: the database was made claiming 24.
+    let mut db = ObjectDatabase::with_protocol_revision(R24);
+    db.add(Box::new(ColorObject::new(1, "C-1").unwrap()))
+        .unwrap();
+    assert_eq!(revision_error(db.add(device(7, R22))), refused);
+    assert_eq!(db.protocol_revision(), R24);
+    assert!(db.get(&device_oid).is_none());
+    assert_eq!(db.len(), 1);
+
+    // A Device claiming 24 is in: one claiming 22 can't replace it.
+    db.add(device(7, R24)).unwrap();
+    assert_eq!(revision_error(db.add(device(7, R22))), refused);
+    assert_eq!(db.protocol_revision(), R24);
+    assert_eq!(
+        db.get(&device_oid)
+            .unwrap()
+            .read_property(PropertyIdentifier::PROTOCOL_REVISION, None)
+            .unwrap(),
+        PropertyValue::Unsigned(24)
+    );
+    assert!(db.get(&color(1)).is_some());
+    assert_eq!(db.len(), 2);
+
+    // A row newer than the claim holds it up as a type does.
+    let mut db = ObjectDatabase::with_protocol_revision(R24);
+    db.add(Box::new(trimmed_output())).unwrap();
+    assert!(matches!(
+        revision_error(db.add(device(7, R22))),
+        RevisionError::Property {
+            claimed: R22,
+            needs: R24,
+            ..
+        }
+    ));
+    assert_eq!(db.protocol_revision(), R24);
+
+    // Removing the Device leaves the claim it brought.
+    let mut db = ObjectDatabase::new();
+    db.add(device(7, R24)).unwrap();
+    db.remove(&device_oid).unwrap();
+    assert_eq!(db.protocol_revision(), R24);
+}
+
 /// An application's own Device type brings no claim: the database keeps
 /// its own, whatever that Device states.
 #[test]

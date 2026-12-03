@@ -170,6 +170,14 @@ impl ObjectDatabase {
     /// Object_List and moves Database_Revision
     /// ([`object_list`](Self::object_list), #2669); a replaced one keeps its
     /// place and leaves the revision alone.
+    ///
+    /// An object the claimed Protocol_Revision keeps out is refused with
+    /// [`Error::Revision`], which names the revision to claim (#2846). A
+    /// [`DeviceObject`](crate::device::DeviceObject) of another claim moves
+    /// the database's claim when it is the first Device in or replaces the
+    /// only one, and only when everything already held fits its claim;
+    /// [`protocol_revision`](Self::protocol_revision) lists every place the
+    /// claim moves.
     pub fn add(&mut self, mut object: Box<dyn BACnetObject>) -> Result<(), Error> {
         // A Device brings the claimed revision with it (#2846).
         self.protocol_revision = self.addable(object.as_ref())?;

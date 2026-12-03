@@ -19,6 +19,8 @@
 //! states as Protocol_Revision is its own to keep in step, and a server
 //! refuses to start on one that differs from its identity.
 //!
+//! [`ObjectDatabase::protocol_revision`] lists every place the claim moves.
+//!
 //! One limit is not the database's to see: a device on a BACnet/SC link
 //! can't claim revision 24 yet (#2852). The declared port of such a device
 //! has the same Network_Type as a loopback's, so the server refuses that
@@ -37,6 +39,30 @@ impl ObjectDatabase {
     /// The Protocol_Revision this database's device claims: what its
     /// [`DeviceObject`] brought when it was added, or else 22 or what
     /// [`with_protocol_revision`](Self::with_protocol_revision) gave it.
+    ///
+    /// # When the claim moves
+    ///
+    /// The claim changes in three places and nowhere else:
+    ///
+    /// 1. [`with_protocol_revision`](Self::with_protocol_revision) sets it
+    ///    as the database is made, before it holds anything.
+    /// 2. [`set_protocol_revision`](Self::set_protocol_revision) changes it
+    ///    on a database that holds no [`DeviceObject`] of another claim, and
+    ///    only to a revision every held object fits.
+    /// 3. [`add`](Self::add) of a [`DeviceObject`] whose identity claims
+    ///    something else, when the database then holds no other Device: it
+    ///    is the first Device in, or it replaces the only one under the same
+    ///    identifier. Every other object held is checked against the new
+    ///    claim first, so the claim never moves below an object already in:
+    ///    the first one that doesn't fit refuses the add, and the database,
+    ///    its Device and its claim stay as they were.
+    ///
+    /// Nothing else moves it. Adding any other object, removing an object
+    /// (the Device included: the claim it brought stays) and a write to a
+    /// property leave it alone. So does a [`DeviceObject`] added beside
+    /// another Device, which is refused when the two claims differ, and an
+    /// application's own Device type or a wrapper around a [`DeviceObject`],
+    /// neither of which is seen as one here.
     pub fn protocol_revision(&self) -> ProtocolRevision {
         self.protocol_revision
     }
@@ -78,6 +104,8 @@ impl ObjectDatabase {
     /// replacing the only Device, moves the claim to its identity's, when
     /// every object already held fits that. Beside another Device it has to
     /// claim what the database does.
+    /// [`protocol_revision`](Self::protocol_revision) lists every place the
+    /// claim moves.
     pub(super) fn claim_with(
         &self,
         object: &(dyn BACnetObject + 'static),

@@ -15,8 +15,8 @@ This page is the PICS generator's output for the catalogue reference configurati
 
 The PICS below comes from `BACnetServer::generate_pics` on a full server built for this page and nothing else:
 
-- **Objects:** one of each type that `bacnet_objects::catalogue::representatives()` constructs, each instance 1 with the catalogue's placeholder names and units. The catalogue's Device is replaced by Device 1 with vendor identifier 0, a placeholder.
-- **Claimed revision:** 24, set on the Device identity, as a device holding Color or Color Temperature objects must; a device claims 22 unless it is told otherwise.
+- **Claimed revision:** 23, set on the Device identity; a device claims 22 unless it is told otherwise. It is the highest revision a device with a BACnet/SC port can claim for now, so this is a device the stack would start on either data link below.
+- **Objects:** one of each type that `bacnet_objects::catalogue::representatives()` constructs and revision 23 defines, each instance 1 with the catalogue's placeholder names and units. Color and Color Temperature are left out: a device has to claim revision 24 to hold them, and is refused them otherwise. The catalogue's Device is replaced by Device 1 with vendor identifier 0, a placeholder.
 - **Data links:** BACnet/IP and BACnet/SC, as declared in its `PicsConfig`. The generator doesn't detect data links; the server that produced this page ran on BACnet/IP on loopback.
 - **Network layer:** router, BBMD and foreign-device registration off.
 - **Device fields:** the Device's vendor name and model name are placeholders, and its firmware and application versions name v0.15.0, the release this site describes. The PICS takes these, and the protocol version and revision, from that Device object.
@@ -40,7 +40,7 @@ The file is generated on the `dev` branch, like the [capability tables](/rusty-b
 | Firmware Revision | 0.15.0 |
 | Application Software Version | 0.15.0 |
 | Protocol Version | 1 |
-| Protocol Revision | 24 |
+| Protocol Revision | 23 |
 
 ### BACnet Device Profile
 
@@ -1737,50 +1737,6 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | AUDIT_LEVEL | R |
 | AUDIT_PRIORITY_FILTER | R |
 | AUDITABLE_OPERATIONS | R |
-
-#### COLOR
-
-- Createable: false
-- Deleteable: true
-
-| Property | Access |
-|----------|--------|
-| DESCRIPTION | RWO |
-| OBJECT_IDENTIFIER | R |
-| OBJECT_NAME | R |
-| OBJECT_TYPE | R |
-| PRESENT_VALUE | RW |
-| TRACKING_VALUE | R |
-| PROPERTY_LIST | R |
-| DEFAULT_FADE_TIME | RW |
-| IN_PROGRESS | R |
-| TRANSITION | RWO |
-| DEFAULT_COLOR | RW |
-| COLOR_COMMAND | RW |
-
-#### COLOR_TEMPERATURE
-
-- Createable: false
-- Deleteable: true
-
-| Property | Access |
-|----------|--------|
-| DESCRIPTION | RWO |
-| MAX_PRES_VALUE | RO |
-| MIN_PRES_VALUE | RO |
-| OBJECT_IDENTIFIER | R |
-| OBJECT_NAME | R |
-| OBJECT_TYPE | R |
-| PRESENT_VALUE | RW |
-| TRACKING_VALUE | R |
-| PROPERTY_LIST | R |
-| DEFAULT_FADE_TIME | RW |
-| DEFAULT_RAMP_RATE | RW |
-| DEFAULT_STEP_INCREMENT | RW |
-| IN_PROGRESS | R |
-| TRANSITION | RWO |
-| DEFAULT_COLOR_TEMPERATURE | RW |
-| COLOR_COMMAND | RW |
 
 ### Supported Services
 
