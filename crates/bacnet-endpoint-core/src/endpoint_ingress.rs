@@ -14,7 +14,7 @@ use crate::seat::SeatSlot;
 
 /// Number controls queued for the endpoint's Number owner, as many as the
 /// layer queues for a control receiver.
-const NUMBER_CONTROL_QUEUE: usize = 256;
+pub(crate) const NUMBER_CONTROL_QUEUE: usize = 256;
 
 /// What a send or a seat meets once the endpoint has shut: closed for good,
 /// as a started endpoint never starts again (#1833).
@@ -99,7 +99,7 @@ pub struct IngressReceivers {
     /// Opted-in single-link local controls, currently NORMAL B/IP, B/IPv6 and SC;
     /// other links retain discard behavior.
     #[doc(hidden)]
-    pub network_controls: Option<mpsc::Receiver<bacnet_network::layer::ReceivedNetworkControl>>,
+    pub network_controls: Option<mpsc::Receiver<bacnet_network::network_number::Received>>,
     /// Post-bind registration capability, with the B/IP mode, and
     /// independently supported port capacity.
     #[doc(hidden)]
@@ -367,6 +367,7 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
         let controls_tee = ControlTee {
             layer: layer_controls,
             numbers,
+            number: network.local_network_number().clone(),
             seats: Arc::clone(&seats),
             routers: router_reports.clone(),
         };

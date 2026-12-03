@@ -14,6 +14,17 @@ use tokio::net::UdpSocket;
 #[path = "sc_network_number_tests.rs"]
 mod sc_network_number_tests;
 
+/// How long the owners these wall-clock tests start listen for the answers
+/// to their What-Is-Network-Number and for their router check, with no
+/// hold between the questions that announcements call for (#2839).
+const QUICK: bacnet_network::network_number::NumberWaits =
+    bacnet_network::network_number::NumberWaits {
+        window: Duration::from_millis(400),
+        check: Duration::from_millis(100),
+        hold_min: Duration::from_millis(1),
+        hold_max: Duration::from_millis(1),
+    };
+
 fn selected() -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::NETWORK_PORT, 2).unwrap()
 }
@@ -104,6 +115,8 @@ impl Fixture {
         gates: Option<Arc<Gates>>,
         input_override: Option<mpsc::Receiver<ReceivedNpdu>>,
     ) -> Self {
+        // The owner takes its waits as it starts, on this thread.
+        bacnet_network::network_number::waits_for_tests(Some(QUICK));
         // Observe outgoing NPDUs at the real transport call boundary: Darwin
         // cannot share the production wildcard socket for a loopback capture.
         let broadcast = Ipv4Addr::new(127, 255, 255, 255);
@@ -275,6 +288,7 @@ impl Fixture {
         self.send(0x0a, &[1, 0x80, 0x12]).await;
         self.response(number, flag).await;
     }
+    /// One Network-Number-Is nobody asked for.
     async fn announce(&self, number: u16, flag: u8) {
         // Annex J logical broadcast, with a unicast UDP hop from a BBMD.
         self.send(
@@ -282,6 +296,31 @@ impl Fixture {
             &[1, 0x80, 0x13, (number >> 8) as u8, number as u8, flag],
         )
         .await;
+    }
+    /// Teach the owner another number than it holds, the way a router does
+    /// (#2839): the announcement only has it ask, and the router's answer
+    /// to that question is what it goes by.
+    async fn teach(&mut self, number: u16, flag: u8) {
+        self.announce(number, flag).await;
+        self.answer_the_question(number, flag).await;
+    }
+    /// The owner's What-Is-Network-Number goes out; answer it with
+    /// `number`, then see the router query its window ends in. No router
+    /// answers that, so the owner offers the number to its store when the
+    /// check is over; a question sent to it now waits behind the check.
+    async fn answer_the_question(&mut self, number: u16, flag: u8) {
+        self.broadcast(&[1, 0x80, 0x12]).await;
+        self.announce(number, flag).await;
+        self.broadcast(&[1, 0x80, 0x00, (number >> 8) as u8, number as u8])
+            .await;
+    }
+    /// The owner's next broadcast is `npdu`.
+    async fn broadcast(&mut self, npdu: &[u8]) {
+        let bytes = tokio::time::timeout(Duration::from_secs(2), self.sent.recv())
+            .await
+            .expect("the owner's own question")
+            .unwrap();
+        assert_eq!(bytes, npdu);
     }
     async fn read_pair(&self, number: u16, quality: u32) {
         use bacnet_encoding::{
@@ -337,6 +376,7 @@ async fn network_number_real_owners_learn_precedence_and_refuse_invalid_controls
         f.send(0x0a, &[1, 0x80, 0x12]).await;
         f.quiet().await;
         f.read_pair(0, 0).await;
+        let mut held = 0;
         for (number, flag, expected, quality) in [
             (10, 0, 10, 1),
             (11, 0, 11, 1),
@@ -347,9 +387,15 @@ async fn network_number_real_owners_learn_precedence_and_refuse_invalid_controls
             (65534, 1, 65534, 2),
             (1, 1, 1, 2),
         ] {
-            f.announce(number, flag).await;
+            if number == held {
+                // The number held: its quality alone can change, at once.
+                f.announce(number, flag).await;
+            } else {
+                f.teach(number, flag).await;
+            }
             f.query(expected, 0).await;
             f.read_pair(expected, quality).await;
+            held = expected;
         }
         for bad in [
             vec![1, 0x80, 0x13, 0, 0, 1],
@@ -409,9 +455,9 @@ async fn network_number_real_owners_configured_and_unregistered_are_isolated() {
         let mut unregistered = Fixture::start(full, false, 17).await;
         unregistered.send(0x0a, &[1, 0x80, 0x12]).await;
         unregistered.quiet().await;
-        unregistered.announce(19, 1).await;
+        unregistered.teach(19, 1).await;
         unregistered.query(19, 0).await;
-        unregistered.announce(20, 0).await;
+        unregistered.teach(20, 0).await;
         unregistered.query(19, 0).await;
         // Declared objects remain configured snapshots, not this owner's state.
         unregistered.read_pair(17, 3).await;
@@ -576,6 +622,7 @@ async fn network_number_endpoint_held_learning_preserves_audit_ack_progress() {
     ));
     drop(operation);
     drop(guard);
+    f.answer_the_question(19, 1).await;
     f.query(19, 0).await;
     f.stop().await;
 }

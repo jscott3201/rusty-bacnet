@@ -73,6 +73,11 @@ pub async fn receive(socket: &UdpSocket) -> (Vec<u8>, SocketAddrV4) {
     (bytes, source)
 }
 pub async fn expect_number(socket: &UdpSocket, source: SocketAddrV4, function: u8, value: u16) {
+    expect_control(socket, source, function, &number(value, 0)).await;
+}
+/// The next frame of the node's own that `socket` sees is `npdu` under BVLC
+/// `function`.
+pub async fn expect_control(socket: &UdpSocket, source: SocketAddrV4, function: u8, npdu: &[u8]) {
     bounded(async {
         loop {
             let (bytes, from) = receive(socket).await;
@@ -80,15 +85,32 @@ pub async fn expect_number(socket: &UdpSocket, source: SocketAddrV4, function: u
             if from != source || bytes[1] == 4 {
                 continue;
             }
-            assert_eq!(
-                bytes,
-                frame(function, &number(value, 0)),
-                "exact local learned Number frame"
-            );
+            assert_eq!(bytes, frame(function, npdu), "exact local Number control");
             break;
         }
     })
     .await;
+}
+/// Teach the node the number `value` the way a router does (#2839).
+/// `announce` sends its Network-Number-Is to the node. The first, which
+/// nobody asked for, only has the node ask; the second answers that
+/// question in its window; and when the window has closed the node asks
+/// which router routes to `value`. None answers, so the node offers the
+/// number to its store once that check is over, and a question sent to it
+/// now waits behind the check. `observer` sees the node's own broadcasts,
+/// which go out under BVLC `function`.
+pub async fn teach(
+    observer: &UdpSocket,
+    node: SocketAddrV4,
+    function: u8,
+    value: u16,
+    announce: impl AsyncFn(),
+) {
+    announce().await;
+    expect_control(observer, node, function, QUERY).await;
+    announce().await;
+    let router_query = [1, 0x80, 0x00, (value >> 8) as u8, value as u8];
+    expect_control(observer, node, function, &router_query).await;
 }
 pub async fn fence(socket: &UdpSocket, target: SocketAddrV4) {
     // A management response observes the same UDP receive loop after prior
@@ -162,6 +184,17 @@ pub async fn start(builder: BipEndpointBuilder) -> std::io::Result<(Endpoint, So
         .device(identity)
         .build_session()
         .unwrap();
+    // On the wall clock: the session's Number task, which takes its waits
+    // as the session starts on this thread, listens briefly and holds off
+    // next to nothing between the questions that announcements call for.
+    bacnet_network::network_number::waits_for_tests(Some(
+        bacnet_network::network_number::NumberWaits {
+            window: Duration::from_millis(400),
+            check: Duration::from_millis(100),
+            hold_min: Duration::from_millis(1),
+            hold_max: Duration::from_millis(1),
+        },
+    ));
     bounded(endpoint.start())
         .await
         .map_err(crate::port_retry::bind_error)?;

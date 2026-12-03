@@ -105,8 +105,17 @@ impl Fixture {
         let states = transport.connection_state_changes();
         // The client takes a number only from the answers to its own
         // question, within a window after it (#2826): a short one, through
-        // the test hook, keeps this wall-clock test quick.
-        let options = ClientOptions::default().with_number_window(Duration::from_millis(WINDOW_MS));
+        // the test hook, set on this thread before the start, keeps this
+        // wall-clock test quick.
+        bacnet_network::network_number::waits_for_tests(Some(
+            bacnet_network::network_number::NumberWaits {
+                window: std::time::Duration::from_millis(WINDOW_MS),
+                check: std::time::Duration::from_millis(WINDOW_MS),
+                hold_min: bacnet_network::network_number::CUE_HOLD_MIN,
+                hold_max: bacnet_network::network_number::CUE_HOLD_MAX,
+            },
+        ));
+        let options = ClientOptions::default();
         // The router check after a window waits one APDU timeout.
         let config = ClientConfig {
             apdu_timeout_ms: WINDOW_MS,

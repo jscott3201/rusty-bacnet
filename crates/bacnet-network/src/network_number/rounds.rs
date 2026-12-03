@@ -1,18 +1,20 @@
-//! How the client takes its network's number from what it hears (#2826).
+//! How a node that is not a router takes its network's number from what it
+//! hears (#2826, #2839): the rule the standalone client, the server and the
+//! endpoint all learn by, through [`NumberOwner`](super::NumberOwner).
 //!
 //! Nothing in a Network-Number-Is shows who sent it, and any station on the
 //! link can broadcast one flagged configured. Clause 6.4.20 has a node that
-//! was not configured take such an announcement as its number, and the
-//! client used to, the moment one came. One frame from any station could
-//! then make every row the client held as routed on the named network a
-//! local one: requests to those devices went to link addresses where they
-//! are not, and a station holding such an address on this link could
-//! answer them.
+//! was not configured take such an announcement as its number, and every
+//! owner used to, the moment one came. One frame from any station could
+//! then make every device the node reached through a router on the named
+//! network a local one: requests to those devices went to link addresses
+//! where they are not, and a station holding such an address on this link
+//! could answer them.
 //!
-//! The client now takes a number only from the answers to a
+//! A node now takes a number only from the answers to a
 //! What-Is-Network-Number of its own (Clause 6.4.19):
 //!
-//! - Each question it sends opens a window ([`window_for`]): the client's
+//! - Each question it sends opens a window ([`window_for`]): the node's
 //!   APDU timeout or the longest a node that is not a router may hold its
 //!   answer ([`ANSWER_DELAY_MAX`]), whichever is longer, and
 //!   [`ANSWER_MARGIN`] more. A Network-Number-Is heard in the window is an
@@ -28,32 +30,33 @@
 //!   answers agree on: configured when any was flagged so, by the clause's
 //!   precedence, which also keeps a learned answer from replacing a number
 //!   taken as configured.
-//! - A window in which the client may have lost an answer decides nothing
-//!   either: one the network layer's control queue or the Number owner's
-//!   own queue turned away, full, after the question went. What is lost
-//!   before those queues, in the socket's buffer or on the link, is not
-//!   seen.
-//! - A number other than the one the client holds, none included, is
-//!   taken only after the router check (`number_check`): no router on this
-//!   link may answer that it routes there.
+//! - A window in which the node may have lost an answer decides nothing
+//!   either: one the network layer's control queue or a queue behind it
+//!   turned away, full, after the question went. What is lost before those
+//!   queues, in the socket's buffer or on the link, is not seen.
+//! - A number other than the one the node holds, none included, is taken
+//!   only after the router check: no router on this link may answer that it
+//!   routes there ([`NumberOwner`](super::NumberOwner)).
 //! - A window that decides nothing for two numbers or a possibly lost
-//!   answer, or that the router check refuses, keeps what the client held
-//!   and counts in
-//!   [`BACnetClient::network_number_disagreements`](super::BACnetClient::network_number_disagreements).
+//!   answer, or that the router check refuses, keeps what the node held and
+//!   counts in
+//!   [`LocalNetworkNumber::disagreements`](super::LocalNetworkNumber::disagreements).
 //!   A window whose question may not have gone (its send failed or was cut
 //!   off after an answer came) decides nothing and isn't counted.
-//! - An answer is judged by when it came, not when the Number owner took
-//!   it from its queue, and a window doesn't close while controls that
-//!   may hold answers wait there.
+//! - An answer is judged by when it came, not when the owner took it from
+//!   its queue, and a window doesn't close while controls that may hold
+//!   answers wait there.
 //! - A window lasts at most [`LONGEST_WINDOW`], however long the APDU
 //!   timeout.
 //! - An announcement heard outside a window that names another number than
-//!   the client holds, unknown included, is a cue: the client asks, at once
-//!   the first time, then at most once per hold, which starts at a minute
-//!   and doubles to ten while cues keep coming, and starts over at a
-//!   minute when ten minutes pass after a hold ends with no cue. Only a
-//!   question that goes takes the hold. One naming the number the client
-//!   holds changes no route and is applied as it comes.
+//!   the node holds, unknown included, is a cue: the node asks, at once the
+//!   first time, then at most once per hold, which starts at a minute and
+//!   doubles to ten while cues keep coming, and starts over at a minute
+//!   when ten minutes pass after a hold ends with no cue. Only a question
+//!   that goes takes the hold. One naming the number the node holds changes
+//!   no route and is applied as it comes.
+//! - A number that was configured (a registered Network Port's) is never
+//!   replaced and never asked about: nothing heard could change it.
 //!
 //! An honest site ends where it did, one window and one router check later
 //! (about 18 s after the question at the default APDU timeout): a router
@@ -67,51 +70,46 @@
 //! network (no router, or only routers older than the message), on which a
 //! station that answers alone still decides it; and an answer lost before
 //! the queues, which leaves a station's lone answer standing.
-//!
-//! This is the standalone client's rule. A client on an endpoint's seat
-//! holds its node's number, and the node, like the full server, still
-//! takes any announcement by Clause 6.4.20; a registered Network Port with
-//! a configured number takes none.
 
-use bacnet_network::network_number::ANSWER_DELAY_MAX;
+use super::ANSWER_DELAY_MAX;
 use tokio::time::{Duration, Instant, sleep_until};
 
 /// The hold after the first question a cue calls for.
-pub(super) const CUE_HOLD_MIN: Duration = Duration::from_secs(60);
+pub const CUE_HOLD_MIN: Duration = Duration::from_secs(60);
 
 /// The longest hold between two questions that cues call for, and the
 /// quiet after which the hold starts over.
-pub(super) const CUE_HOLD_MAX: Duration = Duration::from_secs(600);
+pub const CUE_HOLD_MAX: Duration = Duration::from_secs(600);
 
-/// How long a window stays open past the longer of the client's APDU
+/// How long a window stays open past the longer of the node's APDU
 /// timeout and [`ANSWER_DELAY_MAX`]: room for an answer held to the end of
 /// a node's wait to cross a slow link, an MS/TP trunk waiting for its
 /// token.
-pub(super) const ANSWER_MARGIN: Duration = Duration::from_secs(2);
+pub const ANSWER_MARGIN: Duration = Duration::from_secs(2);
 
 /// The longest a window stays open: a day. A longer APDU timeout, the
 /// longest a configuration holds included, opens a window this long, so
 /// the time it closes never overflows the clock.
-pub(super) const LONGEST_WINDOW: Duration = Duration::from_secs(86_400);
+pub const LONGEST_WINDOW: Duration = Duration::from_secs(86_400);
 
-/// How long the answers to a question count, for a client whose APDU
+/// How long the answers to a question count, for a node whose APDU
 /// timeout is `apdu_timeout`.
-pub(super) fn window_for(apdu_timeout: Duration) -> Duration {
+pub fn window_for(apdu_timeout: Duration) -> Duration {
     apdu_timeout
         .max(ANSWER_DELAY_MAX)
         .saturating_add(ANSWER_MARGIN)
         .min(LONGEST_WINDOW)
 }
 
-/// A question the client sent: when it went, and how many controls the
-/// client had lost by then.
+/// A question the node sent: when it went, and how many controls the
+/// node had lost by then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Question {
+pub(crate) struct Question {
     /// When it went, or was about to.
-    pub(super) at: Instant,
+    pub at: Instant,
     /// The controls lost before it, against which those lost while its
     /// window is open are told.
-    pub(super) losses: u64,
+    pub losses: u64,
 }
 
 /// The numbers heard in one window: the first, and whether another one
@@ -133,7 +131,7 @@ impl Votes {
 
 /// What the answers heard in one window decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Decision {
+pub(crate) enum Decision {
     /// Nobody answered.
     Unanswered,
     /// The answers all named one number.
@@ -154,7 +152,7 @@ pub(super) enum Decision {
     Void,
 }
 
-/// The answers to the client's question, until the window closes.
+/// The answers to the node's question, until the window closes.
 #[derive(Debug)]
 struct Round {
     closes: Instant,
@@ -186,14 +184,14 @@ impl Round {
     }
 }
 
-/// What a heard Network-Number-Is is to the client.
+/// What a heard Network-Number-Is is to the node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Heard {
-    /// An answer to the client's question, kept until its window closes.
+pub(crate) enum Heard {
+    /// An answer to the node's question, kept until its window closes.
     Answer,
-    /// Unasked, naming the number the client holds.
+    /// Unasked, naming the number the node holds.
     Same,
-    /// Unasked, naming another number: the client asks when `ask` says the
+    /// Unasked, naming another number: the node asks when `ask` says the
     /// hold allows it, and [`Learning::cue_asked`] takes the hold once the
     /// question went.
     Cue {
@@ -205,31 +203,42 @@ pub(super) enum Heard {
 /// The Number owner's learning: the window open, if any, and the hold on
 /// questions that cues call for. It lives in the owner's task alone.
 #[derive(Debug)]
-pub(super) struct Learning {
+pub(crate) struct Learning {
     window: Duration,
     round: Option<Round>,
     /// When a cue may next ask; `None` until the first cue's question goes.
     next_cue: Option<Instant>,
     hold: Duration,
+    /// The first hold, and the longest ([`CUE_HOLD_MIN`], [`CUE_HOLD_MAX`]).
+    holds: (Duration, Duration),
 }
 
 impl Learning {
     /// No window open, and the first cue asks at once. `window` is how
     /// long answers to a question count, at most [`LONGEST_WINDOW`].
-    pub(super) fn new(window: Duration) -> Self {
+    pub fn new(window: Duration) -> Self {
         Self {
             window: window.min(LONGEST_WINDOW),
             round: None,
             next_cue: None,
             hold: CUE_HOLD_MIN,
+            holds: (CUE_HOLD_MIN, CUE_HOLD_MAX),
         }
     }
 
+    /// The same, holding `first` after the first question a cue calls for
+    /// and never longer than `longest`.
+    pub fn holding(mut self, first: Duration, longest: Duration) -> Self {
+        self.hold = first;
+        self.holds = (first, longest);
+        self
+    }
+
     /// A Network-Number-Is naming `number` with `flag` was heard at `now`,
-    /// while the client holds `ours` (zero when unknown) and its latest
+    /// while the node holds `ours` (zero when unknown) and its latest
     /// question is `asked`. An answer inside a window is kept; any other is
     /// [`Heard::Same`] or a [`Heard::Cue`].
-    pub(super) fn heard(
+    pub fn heard(
         &mut self,
         (ours, number, flag): (u16, u16, u8),
         asked: Option<Question>,
@@ -270,26 +279,26 @@ impl Learning {
         if now < next {
             return false;
         }
-        if now >= next + CUE_HOLD_MAX {
-            self.hold = CUE_HOLD_MIN;
+        if now >= next + self.holds.1 {
+            self.hold = self.holds.0;
         }
         true
     }
 
     /// The question a cue at `now` called for went: it takes the hold.
-    pub(super) fn cue_asked(&mut self, now: Instant) {
+    pub fn cue_asked(&mut self, now: Instant) {
         self.next_cue = Some(now + self.hold);
-        self.hold = (self.hold * 2).min(CUE_HOLD_MAX);
+        self.hold = (self.hold * 2).min(self.holds.1);
     }
 
     /// Whether the open window has closed by `now`, to be [`Self::close`]d
     /// before anything else is heard.
-    pub(super) fn due(&self, now: Instant) -> bool {
+    pub fn due(&self, now: Instant) -> bool {
         self.round.as_ref().is_some_and(|round| now >= round.closes)
     }
 
     /// Wait until the open window closes; forever while none is open.
-    pub(super) async fn closes(&self) {
+    pub async fn closes(&self) {
         match &self.round {
             Some(round) => sleep_until(round.closes).await,
             None => std::future::pending().await,
@@ -297,10 +306,10 @@ impl Learning {
     }
 
     /// The window has closed, with `losses` controls lost by now and the
-    /// client's latest question `asked`: what its answers decided. A window
+    /// node's latest question `asked`: what its answers decided. A window
     /// no noted question still covers, its question's note gone back, is
     /// [`Decision::Void`].
-    pub(super) fn close(&mut self, losses: u64, asked: Option<Question>) -> Decision {
+    pub fn close(&mut self, losses: u64, asked: Option<Question>) -> Decision {
         let Some(round) = self.round.take() else {
             return Decision::Unanswered;
         };
@@ -313,5 +322,4 @@ impl Learning {
 }
 
 #[cfg(test)]
-#[path = "number_rounds_tests.rs"]
 mod tests;

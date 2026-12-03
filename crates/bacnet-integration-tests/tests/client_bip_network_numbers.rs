@@ -34,9 +34,17 @@ async fn client(transport: BipTransport) -> std::io::Result<(Client, SocketAddrV
     );
     // The client takes a number only from the answers to its own question,
     // within a window after it (#2826): a short one, through the test hook,
-    // keeps these wall-clock tests quick.
-    let options =
-        ClientOptions::default().with_number_window(std::time::Duration::from_millis(WINDOW_MS));
+    // set on this thread before the start, keeps these wall-clock tests
+    // quick.
+    bacnet_network::network_number::waits_for_tests(Some(
+        bacnet_network::network_number::NumberWaits {
+            window: std::time::Duration::from_millis(WINDOW_MS),
+            check: std::time::Duration::from_millis(WINDOW_MS),
+            hold_min: bacnet_network::network_number::CUE_HOLD_MIN,
+            hold_max: bacnet_network::network_number::CUE_HOLD_MAX,
+        },
+    ));
+    let options = ClientOptions::default();
     // The router check after a window waits one APDU timeout (#2826).
     let config = ClientConfig {
         apdu_timeout_ms: WINDOW_MS,

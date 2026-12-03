@@ -176,6 +176,17 @@ async fn a_number_change_takes_routed_records_in_flight_and_queued_as_local() {
         AuditOperation::DEVICE_RESET,
         AuditOperation::AUDITING_FAILURE,
     ];
+    // The session learns the number while a record is in flight, so its
+    // Number task listens for less than the record's deadline: it takes
+    // these waits as the session starts on this thread.
+    bacnet_network::network_number::waits_for_tests(Some(
+        bacnet_network::network_number::NumberWaits {
+            window: Duration::from_millis(500),
+            check: Duration::from_millis(200),
+            hold_min: bacnet_network::network_number::CUE_HOLD_MIN,
+            hold_max: bacnet_network::network_number::CUE_HOLD_MAX,
+        },
+    ));
     let mut link = Link::start(&operations).await;
     link.session.report_device_reset_local().await.unwrap();
     let (group, npdu, record, in_flight) = link.record().await;
@@ -186,6 +197,11 @@ async fn a_number_change_takes_routed_records_in_flight_and_queued_as_local() {
     let owner = Arc::clone(link.session.notifications.as_ref().unwrap());
     let permits: Vec<_> = std::iter::from_fn(|| owner.try_admit_audit().ok()).collect();
     link.session.report_device_reset_local().await.unwrap();
+    // The router's announcement has the session ask, and its answer to
+    // that question, with no router routing to 7, teaches the number
+    // (#2839).
+    link.send(&number_is(BOUND), true).await;
+    tokio::time::sleep(Duration::from_millis(10)).await;
     link.send(&number_is(BOUND), true).await;
     eventually(WAIT, "the session's number is 7", async || {
         link.number() == Some(BOUND)

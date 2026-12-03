@@ -1,0 +1,208 @@
+//! How an endpoint session learns its network's number (#2839): by the one
+//! shared rule the standalone client and server learn by (#2826). Only the
+//! answers to the node's own What-Is-Network-Number count, when they all
+//! name one number, and a new number is taken only after no router on the
+//! link answers that it routes there. The session's client follows the
+//! node's number, so a forged announcement never makes it treat a device
+//! behind a router as a station on this link.
+use super::*;
+
+/// A station on the link that is no router.
+const FORGER: u8 = 66;
+const ROLES: [SessionRole; 3] = [
+    SessionRole::ClientOnly,
+    SessionRole::ServerOnly,
+    SessionRole::Both,
+];
+/// The roles with a client to read through.
+const READERS: [SessionRole; 2] = [SessionRole::ClientOnly, SessionRole::Both];
+
+fn number_is(number: u16, flag: u8) -> Bytes {
+    let [high, low] = number.to_be_bytes();
+    Bytes::copy_from_slice(&[1, 0x80, 0x13, high, low, flag])
+}
+
+impl Endpoint {
+    /// The node's number, as every sender of the session reads it.
+    fn number(&self) -> Option<u16> {
+        self.slot().get()
+    }
+
+    fn slot(&self) -> &bacnet_network::network_number::LocalNetworkNumber {
+        self.session.egress.as_ref().unwrap().local_network_number()
+    }
+
+    /// Hand the session a Network-Number-Is broadcast from station `from`
+    /// and let its Number task take it in.
+    async fn hears(&self, from: u8, number: u16, flag: u8) {
+        self.deliver(mac(from), number_is(number, flag), true).await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+
+    /// The network messages the session broadcast since the last look.
+    fn asked(&mut self) -> Vec<Vec<u8>> {
+        let mut asked = Vec::new();
+        while let Ok(sent) = self.sent.try_recv() {
+            assert!(sent.link.is_empty(), "a link broadcast");
+            asked.push(sent.npdu.to_vec());
+        }
+        asked
+    }
+
+    /// A read of the peer as a station on `network` behind the router goes
+    /// out routed, with its DNET, to the router; the router's relayed
+    /// answer completes it.
+    async fn reads_through_the_router(&mut self, network: u16) {
+        let read = self.read(routed_read(network));
+        let (route, request) = self.request().await;
+        assert_eq!(route, routed(mac(ROUTER), network));
+        self.deliver_apdu(ack(&request, 3), mac(ROUTER), peer_on(network))
+            .await;
+        let answer = bounded(read).await.unwrap().unwrap();
+        assert_eq!(answer.property_value, [0x21, 3]);
+    }
+}
+
+/// One announcement nobody asked for, flagged configured, sets nothing: the
+/// session asks, once, and with no answer in the window it holds no number.
+/// This is also the link whose router is too old to answer
+/// What-Is-Network-Number: the number stays unknown, and reads keep their
+/// network numbers.
+#[tokio::test(start_paused = true)]
+async fn an_unsolicited_announcement_decides_nothing() {
+    for role in ROLES {
+        let mut endpoint = Endpoint::started(role, false).await;
+        endpoint.hears(FORGER, REMOTE_NETWORK, 1).await;
+        assert_eq!(endpoint.number(), None, "{role:?}: not taken as it comes");
+        assert_eq!(
+            endpoint.asked(),
+            [WHAT_IS.to_vec()],
+            "{role:?}: a cue to ask"
+        );
+        tokio::time::sleep(PAST_THE_WINDOW + THE_CHECK).await;
+        assert_eq!(endpoint.number(), None, "{role:?}: nobody answered");
+        // More of them inside the hold ask nothing more.
+        for _ in 0..3 {
+            endpoint.hears(FORGER, REMOTE_NETWORK, 1).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        assert_eq!(endpoint.asked(), Vec::<Vec<u8>>::new(), "{role:?}");
+        assert_eq!(endpoint.number(), None);
+        assert_eq!(endpoint.slot().disagreements(), 0, "an unanswered window");
+        if READERS.contains(&role) {
+            endpoint.reads_through_the_router(REMOTE_NETWORK).await;
+        }
+        endpoint.stop().await;
+    }
+}
+
+/// The forgery of #2839: a station announces the number of a network the
+/// session reaches through a router, flagged configured, and answers the
+/// session's question too. The router check refuses the number, because a
+/// router on the link routes there, so the session's client goes on
+/// reading devices on that network through the router.
+#[tokio::test(start_paused = true)]
+async fn a_forged_number_never_makes_a_routed_device_local() {
+    for role in ROLES {
+        let mut endpoint = Endpoint::started(role, false).await;
+        endpoint.hears(FORGER, REMOTE_NETWORK, 1).await;
+        assert_eq!(endpoint.asked(), [WHAT_IS.to_vec()], "{role:?}");
+        endpoint.hears(FORGER, REMOTE_NETWORK, 1).await;
+        tokio::time::sleep(PAST_THE_WINDOW).await;
+        assert_eq!(endpoint.number(), None, "{role:?}: the check comes first");
+        let [high, low] = REMOTE_NETWORK.to_be_bytes();
+        assert_eq!(endpoint.asked(), [vec![1, 0x80, 0x00, high, low]]);
+        // The router's I-Am-Router-To-Network for that network.
+        endpoint
+            .deliver(
+                mac(ROUTER),
+                Bytes::copy_from_slice(&[1, 0x80, 0x01, high, low]),
+                true,
+            )
+            .await;
+        tokio::time::sleep(THE_CHECK + Duration::from_millis(100)).await;
+        assert_eq!(endpoint.number(), None, "{role:?}: a router routes there");
+        assert_eq!(endpoint.slot().disagreements(), 1, "{role:?}");
+        if READERS.contains(&role) {
+            endpoint.reads_through_the_router(REMOTE_NETWORK).await;
+        }
+        endpoint.stop().await;
+    }
+}
+
+/// The same forgery against a number the session learned honestly: the
+/// learned number stays, and the routed network stays routed.
+#[tokio::test(start_paused = true)]
+async fn a_forged_number_never_replaces_a_learned_one_a_router_contradicts() {
+    for role in READERS {
+        let mut endpoint = Endpoint::started(role, true).await;
+        tokio::time::sleep(PAST_ANY_HOLD).await;
+        endpoint.hears(FORGER, REMOTE_NETWORK, 1).await;
+        assert_eq!(endpoint.asked(), [WHAT_IS.to_vec()], "{role:?}");
+        endpoint.hears(FORGER, REMOTE_NETWORK, 1).await;
+        tokio::time::sleep(PAST_THE_WINDOW).await;
+        let [high, low] = REMOTE_NETWORK.to_be_bytes();
+        assert_eq!(endpoint.asked(), [vec![1, 0x80, 0x00, high, low]]);
+        endpoint
+            .deliver(
+                mac(ROUTER),
+                Bytes::copy_from_slice(&[1, 0x80, 0x01, high, low]),
+                true,
+            )
+            .await;
+        tokio::time::sleep(THE_CHECK + Duration::from_millis(100)).await;
+        assert_eq!(endpoint.number(), Some(THIS_NETWORK), "{role:?}");
+        assert_eq!(endpoint.slot().disagreements(), 1, "{role:?}");
+        endpoint.reads_through_the_router(REMOTE_NETWORK).await;
+        endpoint.stop().await;
+    }
+}
+
+/// Answers that name two numbers decide nothing, whatever their flags: the
+/// session holds no number, asks no router, and counts the window.
+#[tokio::test(start_paused = true)]
+async fn answers_that_disagree_decide_nothing() {
+    for role in ROLES {
+        let mut endpoint = Endpoint::started(role, false).await;
+        endpoint.hears(ROUTER, THIS_NETWORK, 0).await;
+        assert_eq!(endpoint.asked(), [WHAT_IS.to_vec()], "{role:?}");
+        endpoint.hears(ROUTER, THIS_NETWORK, 0).await;
+        endpoint.hears(FORGER, REMOTE_NETWORK, 1).await;
+        tokio::time::sleep(PAST_THE_WINDOW + THE_CHECK).await;
+        assert_eq!(endpoint.number(), None, "{role:?}");
+        assert_eq!(endpoint.slot().disagreements(), 1, "{role:?}");
+        assert_eq!(endpoint.asked(), Vec::<Vec<u8>>::new(), "no router check");
+        endpoint.stop().await;
+    }
+}
+
+/// A registered Network Port's configured number is the session's whatever
+/// it hears: announcements of another number, flagged configured or not,
+/// change nothing, and the session asks nothing.
+#[tokio::test(start_paused = true)]
+async fn a_registered_ports_configured_number_is_untouched_and_asks_nothing() {
+    let port = oid(ObjectType::NETWORK_PORT, 2);
+    let identity = crate::DeviceIdentity::new(123, 42)
+        .unwrap()
+        .with_bip_port(2, THIS_NETWORK.into(), *host(SELF).ip(), PORT)
+        .unwrap();
+    let db = identity.build_database().unwrap();
+    let mut endpoint = Endpoint::new(SessionRole::Both);
+    endpoint.session = endpoint
+        .session
+        .with_database(db)
+        .device(identity)
+        .with_registered_network_port(port);
+    endpoint.start(false).await;
+    for flag in [0, 1] {
+        for _ in 0..3 {
+            endpoint.hears(FORGER, REMOTE_NETWORK, flag).await;
+        }
+        tokio::time::sleep(PAST_THE_WINDOW + THE_CHECK).await;
+        assert_eq!(endpoint.asked(), Vec::<Vec<u8>>::new(), "flag {flag}");
+        assert_eq!(endpoint.number(), Some(THIS_NETWORK), "flag {flag}");
+    }
+    assert_eq!(endpoint.slot().disagreements(), 0);
+    endpoint.reads_through_the_router(REMOTE_NETWORK).await;
+    endpoint.stop().await;
+}

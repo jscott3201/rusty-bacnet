@@ -13,18 +13,13 @@ const NONE: [(u16, u8); 0] = [];
 /// A step on the paused clock that gives the server's tasks a turn.
 const TURN: Duration = Duration::from_millis(1);
 
-fn number_is(number: u16, flag: u8) -> Vec<u8> {
-    let [high, low] = number.to_be_bytes();
-    vec![1, 0x80, 0x13, high, low, flag]
-}
-
 /// A server whose registered port is configured with this network's number.
 async fn configured() -> Started {
     Started::new(database(Vec::new()), Some(THIS_NETWORK)).await
 }
 
-/// A server with no port, taught this network's number by an announcement
-/// with `flag`.
+/// A server with no port, taught this network's number by a router's
+/// answers flagged `flag`.
 async fn taught(flag: u8) -> Started {
     let started = Started::new(database(Vec::new()), None).await;
     assert_eq!(started.announce(THIS_NETWORK, flag).await, THIS_NETWORK);
@@ -40,11 +35,13 @@ impl Started {
     }
 
     /// The Network-Number-Is broadcasts sent since the last look, as
-    /// (number, flag).
+    /// (number, flag). The server's own questions, which an announcement
+    /// it did not ask for draws (#2839), are passed over.
     fn answers(&self) -> Vec<(u16, u8)> {
         self.sent
             .take()
             .iter()
+            .filter(|frame| frame.npdu.as_ref() != WHAT_IS)
             .map(|frame| {
                 assert!(frame.broadcast, "a local broadcast: {frame:?}");
                 assert_eq!(frame.npdu[..3], [1, 0x80, 0x13], "{frame:?}");
@@ -138,17 +135,34 @@ async fn only_a_configured_agreeing_answer_stands_for_a_configured_one() {
     started.stop().await;
 }
 
-/// A heard answer is applied first and compared after: a learned server
-/// that takes a configured number over agrees with it, and stays quiet.
+/// An announcement of another number that the server did not ask for is
+/// not taken over (#2839), so it stands for nothing: the server's own
+/// answer still goes, and the number it holds stays.
 #[tokio::test(start_paused = true)]
-async fn an_answer_the_server_takes_over_stands_for_its_own() {
+async fn an_unasked_answer_for_another_number_stands_for_nothing() {
     let started = taught(0).await;
     started.control(QUERY, true).await;
     started.control(&number_is(8, 1), true).await;
     tokio::time::sleep(ANSWER_DELAY_MAX * 2).await;
-    assert_eq!(started.answers(), NONE);
+    assert_eq!(started.answers(), [(THIS_NETWORK, 0)]);
     started.control(QUERY, false).await;
-    assert_eq!(started.answers(), [(8, 0)]);
+    assert_eq!(started.answers(), [(THIS_NETWORK, 0)]);
+    started.stop().await;
+}
+
+/// A heard answer is applied first and compared after: a learned server
+/// that hears its number flagged configured holds it as configured-learned
+/// from then on, and that answer stands for its own.
+#[tokio::test(start_paused = true)]
+async fn an_agreeing_configured_answer_raises_the_quality_and_stands_for_its_own() {
+    let started = Started::new(database(Vec::new()), Some(0)).await;
+    assert_eq!(started.announce(THIS_NETWORK, 0).await, THIS_NETWORK);
+    assert_eq!(started.port_number().await, (THIS_NETWORK, 1));
+    started.control(QUERY, true).await;
+    started.control(&number_is(THIS_NETWORK, 1), true).await;
+    tokio::time::sleep(ANSWER_DELAY_MAX * 2).await;
+    assert_eq!(started.answers(), NONE);
+    assert_eq!(started.port_number().await, (THIS_NETWORK, 2));
     started.stop().await;
 }
 

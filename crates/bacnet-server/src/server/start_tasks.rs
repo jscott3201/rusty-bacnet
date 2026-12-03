@@ -19,7 +19,8 @@ use bacnet_endpoint_core::segmented_request::SegmentedRequests;
 pub(super) type AuditOwner = Option<Arc<bacnet_objects::database::AuditOwnership>>;
 
 /// The network number's task: with the link's Number controls, the
-/// server's own Number owner; on a seat, the follower of the node's.
+/// server's own Number owner, whose router check waits the server's
+/// notification APDU timeout; on a seat, the follower of the node's.
 pub(super) fn spawn_network_number<T: TransportPort + 'static>(
     network_controls: Option<mpsc::Receiver<bacnet_network::layer::ReceivedNetworkControl>>,
     seat_number: Option<bacnet_endpoint_core::seat::SeatNumber>,
@@ -37,6 +38,7 @@ pub(super) fn spawn_network_number<T: TransportPort + 'static>(
             controls,
             target_audit.as_ref().map(Arc::downgrade),
             router_reports.clone(),
+            Duration::from_millis(config.cov_retry_timeout_ms),
         )),
         // On a seat the node's Number owner publishes; target Audit
         // follows its notice (#2617).

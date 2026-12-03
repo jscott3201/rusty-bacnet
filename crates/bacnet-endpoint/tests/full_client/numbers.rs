@@ -1,6 +1,8 @@
 //! The local network number on a node with a full client: one owner. The
-//! client asks for the number, the node's owner answers for it, and neither
-//! does the other's part, whichever started first.
+//! client asks for the number at its first need, the node's owner asks
+//! when an announcement calls for it, learns the number from the answers
+//! (#2839) and answers for it, and neither does the other's part,
+//! whichever started first.
 use super::*;
 use bacnet_encoding::apdu::UnconfirmedRequest;
 use bacnet_encoding::npdu::NpduAddress;
@@ -28,6 +30,18 @@ fn announce_the_number(lab: &Lab) {
     let [high, low] = NETWORK.to_be_bytes();
     let npdu = Bytes::from(vec![0x01, 0x80, 0x13, high, low, 0x01]);
     lab.wire.broadcast(&Wire::mac(ROUTER), npdu);
+}
+
+/// The router teaches the node its number: its announcement, which nobody
+/// asked for, only has the node's owner ask; its answer to that question
+/// is what the owner goes by, once the window has closed and no router
+/// has answered that it routes to network 5 (#2839).
+async fn teach_the_number(lab: &Lab) {
+    announce_the_number(lab);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    announce_the_number(lab);
+    // The window, 12 s, and the router check, the 1 s APDU timeout.
+    tokio::time::sleep(Duration::from_secs(20)).await;
 }
 
 /// A What-Is-Network-Number from node [`OTHER`], as a local broadcast.
@@ -98,8 +112,7 @@ async fn a_client_started_before_the_number_is_known_asks_once_and_takes_the_own
         let lab = lab_with(SessionRole::Both, true).await;
         let client = lab.session.client().unwrap();
         assert_eq!(client.network_number(), None);
-        // Nothing asks before the first need. The first Who-Is asks once,
-        // and the session's owner asks nothing of its own.
+        // Nothing asks before the first need. The first Who-Is asks once.
         assert_eq!(sent(&lab, NetworkMessageType::WHAT_IS_NETWORK_NUMBER), 0);
         client.who_is(Broadcast::Global, None).await.unwrap();
         assert_eq!(sent(&lab, NetworkMessageType::WHAT_IS_NETWORK_NUMBER), 1);
@@ -122,9 +135,18 @@ async fn a_client_started_before_the_number_is_known_asks_once_and_takes_the_own
         let routed = relayed_row(&client).await;
         assert_eq!(routed.source_network, Some(NETWORK));
 
-        // The node's owner learns the number, and the client's table
-        // follows it: the relayed device is on this network, at its own MAC.
+        // One announcement nobody asked for teaches nothing: the node's
+        // owner asks, the one question more, and the row stays routed.
         announce_the_number(&lab);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(sent(&lab, NetworkMessageType::WHAT_IS_NETWORK_NUMBER), 2);
+        assert_eq!(client.network_number(), None);
+        assert_eq!(relayed_row(&client).await.source_network, Some(NETWORK));
+        // The router's answer in that question's window does: the node's
+        // owner learns the number, and the client's table follows it. The
+        // relayed device is on this network, at its own MAC.
+        announce_the_number(&lab);
+        tokio::time::sleep(Duration::from_secs(20)).await;
         eventually(WAIT, "the relayed device made local", async || {
             let row = client.get_device(RELAYED_DEVICE).await.unwrap();
             row.is_some_and(|row| row.source_network.is_none())
@@ -137,7 +159,7 @@ async fn a_client_started_before_the_number_is_known_asks_once_and_takes_the_own
         );
 
         assert_one_answer(&lab).await;
-        assert_eq!(sent(&lab, NetworkMessageType::WHAT_IS_NETWORK_NUMBER), 1);
+        assert_eq!(sent(&lab, NetworkMessageType::WHAT_IS_NETWORK_NUMBER), 2);
         drop(client);
         stop(lab).await;
     }
@@ -148,8 +170,7 @@ async fn a_client_started_after_the_number_is_known_asks_nothing() {
     for _ in 0..20 {
         let lab = lab_with(SessionRole::Both, true).await;
         // The session alone answers the question once it has the number.
-        announce_the_number(&lab);
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        teach_the_number(&lab).await;
         assert_one_answer(&lab).await;
 
         let client = lab.session.client().unwrap();
@@ -159,9 +180,10 @@ async fn a_client_started_after_the_number_is_known_asks_nothing() {
         relay_an_i_am(&lab);
         assert_eq!(relayed_row(&client).await.source_network, None);
         // Still one answer per question with the client there, and the
-        // client, which knows the number, never asked for it.
+        // client, which knows the number, never asked for it: the one
+        // question is the owner's, which the router's announcement drew.
         assert_one_answer(&lab).await;
-        assert_eq!(sent(&lab, NetworkMessageType::WHAT_IS_NETWORK_NUMBER), 0);
+        assert_eq!(sent(&lab, NetworkMessageType::WHAT_IS_NETWORK_NUMBER), 1);
 
         drop(client);
         stop(lab).await;

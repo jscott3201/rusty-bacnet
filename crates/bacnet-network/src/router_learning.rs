@@ -110,6 +110,17 @@ impl RouterReports {
         }
     }
 
+    /// Reports the owner already shares out through `tx`, which carries
+    /// every router announcement the link receives (other reports on it
+    /// are passed over), with `drops` as in [`Self::new`]. The owner sends
+    /// to `tx` itself and never calls [`Self::offer`].
+    pub fn sharing(
+        tx: broadcast::Sender<ReceivedNetworkReport>,
+        drops: Option<QueueAdmissionCounters>,
+    ) -> Self {
+        Self { tx, drops }
+    }
+
     /// Hand `control` to the learners, when it is a router announcement
     /// (I-Am-Router-To-Network) and one is waiting for answers.
     pub fn offer(&self, control: &ReceivedNetworkControl) {
@@ -513,7 +524,7 @@ const WHO_IS: [u8; 2] = [0x10, 0x08];
 /// Broadcast the router query for `dnet` and collect, for `wait`, the
 /// routers on this link that answer for it: `None` when an answer may have
 /// been lost, to a lagging receiver or to the link's control queue.
-async fn routers_to<T: TransportPort + 'static>(
+pub(crate) async fn routers_to<T: TransportPort + 'static>(
     network: &NetworkLayer<T>,
     reports: &RouterReports,
     dnet: u16,
@@ -529,7 +540,11 @@ async fn routers_to<T: TransportPort + 'static>(
             None,
         )
         .await?;
-    let deadline = tokio::time::Instant::now() + wait;
+    // A wait too long for the clock waits as long as it can.
+    let asked = tokio::time::Instant::now();
+    let deadline = asked
+        .checked_add(wait)
+        .unwrap_or_else(|| asked + Duration::from_secs(86_400 * 365));
     let mut routers = Routers::default();
     let mut lost = false;
     loop {
