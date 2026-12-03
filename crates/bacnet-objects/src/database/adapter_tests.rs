@@ -222,3 +222,121 @@ fn a_refused_object_leaves_the_name_index_whatever_it_is_called() {
     assert!(db.find_by_name("other").is_none());
     db.add(commanding_schedule()).unwrap();
 }
+
+/// A caller whose wrapper can't give the original back retires the refused
+/// object: the Schedule then gives up its slot as a removed one does, the
+/// NULL it owes queued for the server, once.
+#[test]
+fn retiring_a_refused_schedule_queues_the_slots_it_holds() {
+    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R22);
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&wakes);
+    db.set_membership_waker_internal(Some(Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    })));
+    db.add(commanding_schedule()).unwrap();
+    let returned: Returned = Arc::default();
+    let refused = db
+        .with_object_adapter(&sch1(), |slot| wrap(slot, &returned))
+        .unwrap_err();
+    assert!(db.take_membership_work_internal().is_empty());
+    let (error, retired) = db.retire_refused(refused);
+    assert!(matches!(error, Error::Revision(_)), "{error:?}");
+    assert_eq!(retired.expect("the wrapper").object_identifier(), sch1());
+    assert_eq!(db.take_membership_work_internal().relinquishes, [owed()]);
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    // It owes nothing more: added again and removed, nothing is queued.
+    let original = returned.lock().unwrap().take().expect("the Schedule");
+    db.add(original).unwrap();
+    db.remove(&sch1()).unwrap();
+    assert!(db.take_membership_work_internal().is_empty());
+    // A refusal that took nothing out retires nothing.
+    let nothing = AdapterRefused::from(Error::invalid_config("before the callback"));
+    assert!(db.retire_refused(nothing).1.is_none());
+}
+
+/// `check_claim` refuses, before a swap, each thing the hook refuses after
+/// one: a row newer than the claim, a bare Channel holding a colour value
+/// below 24, and a bare Device built for another claim.
+#[test]
+fn the_pre_check_judges_what_the_hook_judges() {
+    use crate::channel::ChannelObject;
+    use crate::device::{DeviceConfig, DeviceObject};
+    use crate::device_identity::DeviceIdentity;
+    use bacnet_types::protocol_revision::RevisionError;
+    let (r22, r24) = (ProtocolRevision::R22, ProtocolRevision::R24);
+    let newer = || Newer {
+        wrapped: Some(commanding_schedule()),
+        returned: Arc::default(),
+    };
+    let mut channel = ChannelObject::new(3, "CH-3", 1).unwrap();
+    channel.set_protocol_revision(r24).unwrap();
+    let colour = PropertyValue::ApplicationData(vec![
+        0x1E, 0x44, 0x3F, 0, 0, 0, 0x44, 0x3E, 0x80, 0, 0, 0x1F,
+    ]);
+    channel
+        .write_property(PropertyIdentifier::PRESENT_VALUE, None, colour, None)
+        .unwrap();
+    let device = DeviceObject::new(DeviceConfig {
+        identity: DeviceIdentity::new(7, 0)
+            .unwrap()
+            .with_protocol_revision(r24),
+        ..DeviceConfig::default()
+    })
+    .unwrap();
+    let cases: [(&(dyn BACnetObject + 'static), fn(&RevisionError) -> bool); 3] = [
+        (&newer(), |error| {
+            matches!(error, RevisionError::Property { .. })
+        }),
+        (&channel, |error| {
+            matches!(error, RevisionError::ChannelValue { .. })
+        }),
+        (&device, |error| {
+            matches!(error, RevisionError::Mismatch { .. })
+        }),
+    ];
+    for (object, expected) in cases {
+        let oid = object.object_identifier();
+        match check_claim(r22, object) {
+            Err(Error::Revision(error)) => assert!(expected(&error), "{oid}: {error:?}"),
+            other => panic!("{oid}: {other:?}"),
+        }
+        check_claim(r24, object).unwrap();
+    }
+}
+
+/// The Device a running device serves takes no adapter: the call is
+/// refused before the callback, so no refusal after it can take the Device
+/// out of a served database. Before the start, and after the stop, the
+/// slot is open.
+#[test]
+fn the_device_of_a_served_database_takes_no_adapter() {
+    use crate::device::{DeviceConfig, DeviceObject};
+    use crate::device_identity::DeviceIdentity;
+    use bacnet_types::error::Lifecycle;
+    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R22);
+    let device = DeviceObject::new(DeviceConfig {
+        identity: DeviceIdentity::new(7, 0).unwrap(),
+        ..DeviceConfig::default()
+    })
+    .unwrap();
+    let oid = device.object_identifier();
+    db.add(Box::new(device)).unwrap();
+    db.add(commanding_schedule()).unwrap();
+    assert_eq!(db.with_object_adapter(&oid, |_| ()).unwrap(), Some(()));
+    let serving = db.serve_internal();
+    let refused = db
+        .with_object_adapter(&oid, |_| panic!("the callback ran"))
+        .unwrap_err();
+    assert!(refused.object.is_none());
+    assert!(
+        matches!(refused.error, Error::State(Lifecycle::AlreadyStarted, _)),
+        "{:?}",
+        refused.error
+    );
+    assert!(db.get(&oid).is_some());
+    // Another object's slot stays open while served.
+    assert_eq!(db.with_object_adapter(&sch1(), |_| ()).unwrap(), Some(()));
+    drop(serving);
+    assert_eq!(db.with_object_adapter(&oid, |_| ()).unwrap(), Some(()));
+}

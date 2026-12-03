@@ -134,7 +134,7 @@ impl ObjectDatabase {
 pub struct ServingInternal(#[allow(dead_code, reason = "held, never read")] Arc<()>);
 
 /// Refuse `object` for a database claiming `claimed`.
-fn check_fits(
+pub(super) fn check_fits(
     claimed: ProtocolRevision,
     object: &(dyn BACnetObject + 'static),
 ) -> Result<(), Error> {

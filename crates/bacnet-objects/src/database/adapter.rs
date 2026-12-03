@@ -3,18 +3,51 @@
 
 use crate::prelude::*;
 use bacnet_types::error::Error;
+use bacnet_types::error::Lifecycle;
 use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::protocol_revision::ProtocolRevision;
 
+use super::retire;
 use super::{ObjectDatabase, revision};
-use crate::traits::BACnetObject;
+use crate::traits::{BACnetObject, Retirement};
+
+/// Whether a database claiming `claimed` would keep `object`: everything
+/// [`ObjectDatabase::with_object_adapter`] judges in what its callback
+/// leaves (#2846). That is the object's type and each of its rows against
+/// the claim ([`check_revision`](crate::property_metadata::check_revision)),
+/// and two things rows don't show: a bare
+/// [`ChannelObject`](crate::channel::ChannelObject) holding a colour value
+/// below revision 24, and a bare
+/// [`DeviceObject`](crate::device::DeviceObject) built for another claim.
+///
+/// A callback calls this on the object it is about to leave, with the
+/// database's [`protocol_revision`](ObjectDatabase::protocol_revision)
+/// read before the call, and swaps only when it passes.
+pub fn check_claim(
+    claimed: ProtocolRevision,
+    object: &(dyn BACnetObject + 'static),
+) -> Result<(), Error> {
+    revision::check_fits(claimed, object)
+}
 
 /// Why [`ObjectDatabase::with_object_adapter`] refused, and the object a
 /// refusal took out of the database (#2846).
 ///
-/// It does not convert into [`Error`] by itself: a caller that only wants
-/// the error says so (`.map_err(|refused| refused.error)`), which drops the
-/// object where the reader can see it.
-#[must_use = "a refusal may hold the object taken out of the database"]
+/// The object was taken out quietly: it still holds what it held. A
+/// Schedule or Staging object keeps its slots on its targets, and a Load
+/// Control its request, with its application not told to stop. So there
+/// are two right things to do with [`object`](Self::object), and dropping
+/// it is neither, since it leaves that commanded state behind for good:
+///
+/// - put the original back: unwrap it and [`add`](ObjectDatabase::add)
+///   it, and the device is as it was;
+/// - retire it, when the wrapper can't give the original back:
+///   [`ObjectDatabase::retire_refused`] ends it as
+///   [`remove`](ObjectDatabase::remove) ends an object.
+///
+/// It does not convert into [`Error`] by itself, so a bare `?` can't drop
+/// the object unseen.
+#[must_use = "holds the object taken out of the database: add the original back or retire it"]
 pub struct AdapterRefused {
     /// The refusal.
     pub error: Error,
@@ -73,10 +106,9 @@ impl ObjectDatabase {
     /// claim, or a [`DeviceObject`](crate::device::DeviceObject) of another
     /// claim, are refused with [`Error::Revision`] in place of the
     /// callback's result. Check first, inside the callback, and the swap
-    /// never happens:
-    /// [`check_revision`](crate::property_metadata::check_revision)`(claim,
-    /// object_type, &wrapper.property_metadata())` with the database's
-    /// [`protocol_revision`](Self::protocol_revision).
+    /// never happens: [`check_claim`]`(claim, &wrapper)` judges exactly
+    /// what the hook judges, with the database's
+    /// [`protocol_revision`](Self::protocol_revision) read before the call.
     ///
     /// The hook can't put back what the callback replaced (a wrapper has
     /// taken the original in), so an object refused here does not stay,
@@ -99,7 +131,18 @@ impl ObjectDatabase {
     /// restores the device: a refusal is a programming error, and it
     /// commands no output. [`BACnetObject`] has no downcast, so a wrapper
     /// that is to give its original back needs a way of its own; checking
-    /// first needs none.
+    /// first needs none. A caller that can't put the original back retires
+    /// the refused object with [`retire_refused`](Self::retire_refused).
+    /// Dropping it does neither, and leaves what it commanded in place.
+    ///
+    /// # The Device of a served database
+    ///
+    /// While a server or an endpoint serves the database
+    /// ([`is_served`](Self::is_served)), the slot of its
+    /// [`local_device`](Self::local_device) is closed: the call is refused
+    /// before the callback, as a state error
+    /// ([`Lifecycle::AlreadyStarted`]), since a refusal after it would take
+    /// the Device out of a running device. Adapt it before the start.
     ///
     /// Some answers come from the built-in object only, never through an
     /// adapter: whether a COV Trend Log is collecting (Enable and its window),
@@ -128,6 +171,9 @@ impl ObjectDatabase {
         F: for<'slot> FnOnce(&'slot mut Box<dyn BACnetObject>) -> R,
     {
         self.check_removable(oid)?;
+        if self.is_served() && self.local_device().identifier() == Some(*oid) {
+            return Err(served_device().into());
+        }
         self.trend_poll.retire(oid);
         let claimed = self.protocol_revision();
         let Some(slot) = self.objects.get_mut(oid) else {
@@ -139,6 +185,48 @@ impl ObjectDatabase {
             return Err(AdapterRefused { error, object });
         }
         Ok(Some(adapted))
+    }
+
+    /// End an object the adapter hook refused and took out, for a caller
+    /// that can't put the original back (#2846): everything
+    /// [`remove`](Self::remove) does to an object as it leaves, which the
+    /// quiet take-out left undone. The NULLs a Schedule or Staging object
+    /// owes the slots it holds are queued for the server, a timed object
+    /// retires as [`Retirement::Removed`] (a Load Control ends its
+    /// request, tells its application to stop and saves the request as
+    /// ended), an Audit Reporter's status is told, an Event Enrollment's
+    /// evaluator state is reset, and the enrollments that monitored the
+    /// object have theirs marked for a reset.
+    ///
+    /// Returns the refusal and the retired object, as `remove` hands one
+    /// back; both are `None`-safe: a refusal that took nothing out retires
+    /// nothing.
+    pub fn retire_refused(
+        &mut self,
+        refused: AdapterRefused,
+    ) -> (Error, Option<Box<dyn BACnetObject>>) {
+        let AdapterRefused { error, object } = refused;
+        let Some(mut object) = object else {
+            return (error, None);
+        };
+        let oid = object.object_identifier();
+        if let Some(reporter) = object.audit_reporter() {
+            reporter.status_internal().configuration_changed();
+        }
+        if let Some(eval) = object.enrollment_eval_mut() {
+            let _ = eval.set_eval_state(Default::default());
+            let _ = eval.set_eval_source(None);
+        }
+        // What the database keeps under the identifier, unless another
+        // object has been added there since.
+        if !self.objects.contains_key(&oid) {
+            self.invalidate_enrollments_monitoring(&oid);
+            self.enrollment_eval_sources.remove(&oid);
+            self.invalid_enrollment_eval_state.remove(&oid);
+        }
+        retire(object.as_mut(), Retirement::Removed);
+        self.commander_removed(oid, object.as_mut());
+        (error, Some(object))
     }
 
     /// Take the object at `oid` out with only what its absence makes
@@ -161,6 +249,15 @@ impl ObjectDatabase {
         self.membership_changed(*oid, false);
         Some(object)
     }
+}
+
+/// The refusal of an adapter for the Device a running device serves.
+#[cold]
+fn served_device() -> Error {
+    Error::state(
+        Lifecycle::AlreadyStarted,
+        "the Device of a served database takes no adapter",
+    )
 }
 
 #[cfg(test)]

@@ -26,7 +26,7 @@ mod revision;
 #[doc(hidden)]
 pub use revision::ServingInternal;
 mod trend_poll;
-pub use adapter::AdapterRefused;
+pub use adapter::{AdapterRefused, check_claim};
 pub use local_device::LocalDevice;
 #[doc(hidden)]
 pub use membership::{MembershipWaker, MembershipWork};

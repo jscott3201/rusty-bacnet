@@ -12897,18 +12897,28 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   before you wrap it.
 - **The adapter hook.** What a `with_object_adapter` callback leaves in a
   slot is held to the claim as an added object is. Check first, inside the
-  callback, with `property_metadata::check_revision(db_claim, object_type,
-  &wrapper.property_metadata())`, and the swap never happens. An object the
-  hook itself refuses does not stay (the hook can't put back what the
-  callback replaced): it is taken out quietly and returned in
+  callback, with `database::check_claim(db_claim, &wrapper)`, which judges
+  exactly what the hook judges (rows, a bare Channel's colour value, a bare
+  Device's claim), and the swap never happens. An object the hook itself
+  refuses does not stay (the hook can't put back what the callback
+  replaced): it is taken out quietly and returned in
   `AdapterRefused::object`. A refusal moves the indexes, the Object_List
-  and Database_Revision, and has the objects that refer to the absent one
-  judged again. It does not retire the object: a Load Control ends no
-  request and saves nothing as ended, a Schedule or Staging object keeps
-  its slots and no NULL is queued for their targets. Unwrap the original
-  and `add` it, and the device is as it was. `AdapterRefused` does not
-  convert into `Error` by itself: `.map_err(|refused| refused.error)` drops
-  the object where a reader sees it.
+  and Database_Revision, and has Pulse Converter references to the absent
+  object judged again. It does not retire the object: a Load Control ends
+  no request and saves nothing as ended, a Schedule or Staging object keeps
+  its slots and no NULL is queued for their targets. So there are two right
+  things to do with the refused object. Put the original back: unwrap it
+  and `add` it, and the device is as it was. Or, when the wrapper can't
+  give it back, retire it: `db.retire_refused(refused)` ends it as `remove`
+  ends an object (the NULLs it owes queued, a Load Control's request ended
+  and saved, its application told to stop). Dropping it does neither and
+  leaves what it commanded in place for good, which is why
+  `AdapterRefused` does not convert into `Error`: write
+  `.map_err(|refused| db.retire_refused(refused).0)?` where a bare `?`
+  stood. While a server or an endpoint serves the database, the slot of
+  its Device is closed: the call is refused before the callback
+  (`Error::State`, `Lifecycle::AlreadyStarted`); adapt the Device before
+  the start.
 - **CreateObject.** A constructor's object with rows newer than the claim
   is not created. When the request gives one of those properties an
   initial value, the answer is PROPERTY / UNKNOWN_PROPERTY naming the first
