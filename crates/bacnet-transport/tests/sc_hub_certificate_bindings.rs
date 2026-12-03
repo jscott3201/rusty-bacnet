@@ -68,6 +68,43 @@ async fn unauthorized_same_ca_leaf_cannot_claim_offline_identity() {
     finish(hub, result).await;
 }
 
+/// Setting the key-exchange policy keeps mapped-only admission, whichever
+/// is set first (#2871): under every policy the mapped leaf registers and a
+/// CA-valid leaf outside the map is still refused.
+#[tokio::test]
+async fn the_key_exchange_policy_keeps_mapped_only_admission_in_either_order() {
+    use bacnet_transport::sc_tls::ScKeyExchangePolicy as Policy;
+    let f = Fixture::new();
+    let bindings =
+        || ScHubCertificateBindings::new(vec![binding(1, &[1], &[digest(&f.good)])]).unwrap();
+    for policy in Policy::ALL.iter().copied() {
+        let bindings_first = tls(&f)
+            .with_certificate_bindings(bindings())
+            .with_key_exchange_policy(policy)
+            .unwrap();
+        let policy_first = tls(&f)
+            .with_key_exchange_policy(policy)
+            .unwrap()
+            .with_certificate_bindings(bindings());
+        for config in [bindings_first, policy_first] {
+            let hub = bounded(ScHub::start("127.0.0.1:0", config, HUB_VMAC, HUB_UUID))
+                .await
+                .unwrap();
+            let result = AssertUnwindSafe(async {
+                let address = hub.local_addr().unwrap();
+                let client = |identity| f.client(Some(identity), &rustls::version::TLS13);
+                let mut unmapped = websocket(address, client(&f.server)).await;
+                denied(claim(&mut unmapped, 4, 4).await);
+                let mut mapped = websocket(address, client(&f.good)).await;
+                accepted(claim(&mut mapped, 1, 1).await);
+            })
+            .catch_unwind()
+            .await;
+            finish(hub, result).await;
+        }
+    }
+}
+
 fn digest(identity: &Identity) -> [u8; 32] {
     aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, identity.cert.as_ref())
         .as_ref()

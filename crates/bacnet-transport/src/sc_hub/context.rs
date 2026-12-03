@@ -5,7 +5,6 @@ use std::sync::Arc;
 use futures_util::stream::SplitStream;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
-use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::WebSocketStream;
 
 use crate::sc_frame::Vmac;
@@ -46,7 +45,7 @@ pub(super) struct HubListener {
     /// Bound TCP listener.
     pub(super) listener: TcpListener,
     /// TLS acceptor for new connections.
-    pub(super) tls_acceptor: TlsAcceptor,
+    pub(super) tls_acceptor: super::tls_accept::HubTlsAcceptor,
     /// Per-phase handshake timeouts.
     pub(super) timeouts: ScHubHandshakeTimeouts,
 }

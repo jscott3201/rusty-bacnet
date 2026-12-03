@@ -6,7 +6,9 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::ScTlsConfigError;
-use super::material::{Material, refused, verifier_refused};
+use super::key_exchange::{self, KeyExchange};
+use super::material::Material;
+use crate::sc::ScKeyExchangePolicy;
 
 /// Validated node credentials, explicit server trust, and TLS 1.3-only policy.
 /// Available with `sc-tls`; required by the built-in [`super::TlsWebSocket`].
@@ -23,6 +25,12 @@ use super::material::{Material, refused, verifier_refused};
 /// complete the handshake. Normal TLS resumption is preserved and may not
 /// retransmit certificates. Clones share the same configuration, verifier,
 /// credential resolver, and resumption cache, including across reconnects.
+///
+/// Key exchange follows a [`ScKeyExchangePolicy`], by default
+/// `PreferHybrid`: the hybrid post-quantum groups X25519MLKEM768 and
+/// SecP256r1MLKEM768 are offered first, then x25519, secp256r1 and
+/// secp384r1. Change it with [`Self::with_key_exchange_policy`]. The lists
+/// are fixed here and do not follow the TLS library's feature flags.
 ///
 /// This does not certify the full Annex AB profile. TLS 1.3-only is local policy;
 /// the base Standard requires TLS 1.3 support. Other implementations of
@@ -70,6 +78,9 @@ use super::material::{Material, refused, verifier_refused};
 pub struct ScNodeTlsConfig {
     inner: Arc<rustls::ClientConfig>,
     server_inner: Arc<rustls::ServerConfig>,
+    /// Trust and the parsed identity, to rebuild from under another policy.
+    material: Material,
+    key_exchange: KeyExchange,
 }
 
 impl ScNodeTlsConfig {
@@ -152,51 +163,76 @@ impl ScNodeTlsConfig {
     }
 
     fn build(material: Material) -> Result<Self, ScTlsConfigError> {
-        let Material {
-            roots,
-            chain,
-            key,
-            provider,
-        } = material;
-        // Same WebPKI policy as with_root_certificates, including its no-CRL
-        // defaults. The stable wrapper observes evidence without deciding trust.
-        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
-            Arc::clone(&roots),
-            Arc::clone(&provider),
-        )
-        .allow_unknown_revocation_status()
-        .build()
-        .map_err(verifier_refused)?;
-        let config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(refused)?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(super::attempt_capture::ObservingVerifier(
-                verifier,
-            )))
-            .with_client_auth_cert(chain.clone(), key.clone_key())
-            .map_err(refused)?;
-        // Server role for the opt-in direct listener: the same explicit CA
-        // trust becomes the mandatory client verifier, the same node chain
-        // and key become the server identity, and TLS 1.3-only stays fixed.
-        // This enforces the same operational-certificate validation as the
-        // dial path (explicit trust, peer verification during TLS) with the
-        // roles reversed. Peers without a trusted operational certificate
-        // fail the TLS handshake before any BACnet exchange.
-        let verifier =
-            rustls::server::WebPkiClientVerifier::builder_with_provider(roots, provider.clone())
-                .build()
-                .map_err(verifier_refused)?;
-        let server_config = rustls::ServerConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(refused)?
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(chain, key.clone_key())
-            .map_err(refused)?;
+        Self::assemble(material, ScKeyExchangePolicy::default())
+    }
+
+    /// Build the two rustls configurations, and nothing else, for `policy`.
+    /// The client role dials hubs and direct peers. The server role is for
+    /// the opt-in direct listener: the same explicit CA trust becomes the
+    /// mandatory client verifier and the same chain and key the server
+    /// identity, so a peer without a trusted operational certificate fails
+    /// the TLS handshake before any BACnet exchange.
+    fn assemble(material: Material, policy: ScKeyExchangePolicy) -> Result<Self, ScTlsConfigError> {
+        let key_exchange = key_exchange::resolve(policy)?;
         Ok(Self {
-            inner: Arc::new(config),
-            server_inner: Arc::new(server_config),
+            inner: Arc::new(material.client_config(key_exchange.policy)?),
+            server_inner: Arc::new(material.server_config(key_exchange.policy)?),
+            material,
+            key_exchange,
         })
+    }
+
+    /// Set which key-exchange groups this node offers when it dials and
+    /// accepts on its direct listener (#2871). The default is
+    /// [`ScKeyExchangePolicy::PreferHybrid`].
+    ///
+    /// The TLS configurations are rebuilt from the trust and identity
+    /// already checked; nothing is read again. The rebuilt configuration
+    /// starts a new session cache, so the first connection after it is a
+    /// full handshake, and a session made under one policy is never resumed
+    /// under another.
+    ///
+    /// The one error is [`ScTlsConfigError::KeyExchangeUnavailable`]: see
+    /// [`ScKeyExchangePolicy`] on the FIPS module.
+    ///
+    /// ```
+    /// use bacnet_transport::sc::ScKeyExchangePolicy;
+    /// use bacnet_transport::sc_tls::{ScNodeTlsConfig, ScTlsConfigError};
+    /// fn hybrid_only(tls: ScNodeTlsConfig) -> Result<ScNodeTlsConfig, ScTlsConfigError> {
+    ///     tls.with_key_exchange_policy(ScKeyExchangePolicy::HybridRequired)
+    /// }
+    /// ```
+    pub fn with_key_exchange_policy(
+        self,
+        policy: ScKeyExchangePolicy,
+    ) -> Result<Self, ScTlsConfigError> {
+        Self::assemble(self.material, policy)
+    }
+
+    /// The key-exchange policy in force. It is the policy asked for, except
+    /// where [`Self::key_exchange_fips_fallback`] says otherwise.
+    pub fn key_exchange_policy(&self) -> ScKeyExchangePolicy {
+        self.key_exchange.policy
+    }
+
+    /// Whether `PreferHybrid` was lowered to `ClassicalOnly` because the TLS
+    /// library's FIPS module cannot run ML-KEM on this CPU; see
+    /// [`ScKeyExchangePolicy`]. A warning was logged when it happened.
+    pub fn key_exchange_fips_fallback(&self) -> bool {
+        self.key_exchange.fips_fallback
+    }
+
+    /// Tests of the check after the handshake: record `policy` as the one in
+    /// force while the TLS library keeps the lists this was built with, the
+    /// only way to make the library settle on a group the policy forbids.
+    #[cfg(test)]
+    pub(crate) fn recorded_as(mut self, policy: ScKeyExchangePolicy) -> Self {
+        self.key_exchange.policy = policy;
+        self
+    }
+
+    pub(crate) fn key_exchange(&self) -> KeyExchange {
+        self.key_exchange
     }
 
     pub(super) fn into_connector(self) -> TlsConnector {

@@ -9,7 +9,8 @@ use bacnet_types::error::Error;
 use rustls::{AlertDescription, CertificateError};
 
 use crate::sc::{
-    ScCertificateRejection, ScConnectError, ScTlsAlert, ScTlsFailure, ScWebSocketErrorKind,
+    ScCertificateRejection, ScConnectError, ScKeyExchangeFailure, ScKeyExchangePolicy, ScTlsAlert,
+    ScTlsFailure, ScWebSocketErrorKind,
 };
 
 /// The reason a TLS stream's I/O error carries, or `None` when the error is
@@ -17,6 +18,69 @@ use crate::sc::{
 pub(crate) fn classify(error: &io::Error) -> Option<ScTlsFailure> {
     let tls = error.get_ref()?.downcast_ref::<rustls::Error>()?;
     Some(from_rustls(tls))
+}
+
+/// The reason a failed dial carries, under this end's key-exchange `policy`.
+///
+/// A policy that narrows the offer (`ClassicalOnly`, `HybridRequired`) can
+/// be the reason a peer ends the handshake: a server with none of the
+/// offered groups answers the ClientHello with an alert, before it sends a
+/// certificate. So such an alert, with no server certificate seen, is sorted
+/// as [`ScKeyExchangeFailure::RefusedOffer`]. That is an inference. Alerts
+/// at that point are not authenticated, so a station on the path can send
+/// one; the caller must not treat it as a reason to lower the policy.
+pub(crate) fn classify_dial(
+    error: &io::Error,
+    policy: ScKeyExchangePolicy,
+    certificate_seen: bool,
+) -> Option<ScTlsFailure> {
+    let failure = classify(error)?;
+    match failure {
+        ScTlsFailure::AlertReceived(alert)
+            if policy != ScKeyExchangePolicy::PreferHybrid
+                && !certificate_seen
+                && refuses_an_offer(alert) =>
+        {
+            Some(ScTlsFailure::KeyExchange(
+                ScKeyExchangeFailure::RefusedOffer { policy, alert },
+            ))
+        }
+        other => Some(other),
+    }
+}
+
+/// The alerts a TLS 1.3 server answers an offer it cannot use with:
+/// handshake_failure (40), illegal_parameter (47), insufficient_security (71).
+fn refuses_an_offer(alert: ScTlsAlert) -> bool {
+    matches!(alert, ScTlsAlert::Other(40 | 47 | 71))
+}
+
+/// Whether a failed accept is the TLS library finding no key-exchange group
+/// in common with the client's offer.
+pub(crate) fn no_common_group(error: &io::Error) -> bool {
+    matches!(
+        error
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<rustls::Error>()),
+        Some(rustls::Error::PeerIncompatible(
+            rustls::PeerIncompatible::NoKxGroupsInCommon
+        ))
+    )
+}
+
+/// A dial to `addr` whose handshake finished on a group outside this end's
+/// policy: the check behind the library's negotiation fired, and the
+/// connection is dropped before any WebSocket upgrade.
+pub(crate) fn outside_policy(addr: &str, failure: ScKeyExchangeFailure) -> Error {
+    ScConnectError::WebSocket {
+        http_status: None,
+        close_status: None,
+        untrusted_peer: None,
+        tls: Some(ScTlsFailure::KeyExchange(failure)),
+        kind: ScWebSocketErrorKind::TlsHandshake,
+        message: format!("WebSocket TLS handshake with {addr} refused: {failure}"),
+    }
+    .into_bacnet_error()
 }
 
 /// A dial to `addr` whose TLS session finished verified but holds no peer

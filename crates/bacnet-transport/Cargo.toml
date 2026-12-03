@@ -87,6 +87,9 @@ test-support = []
 
 [dev-dependencies]
 rcgen.workspace = true
+# `tls12` on purpose: the tests then prove that an SC ClientHello lists no
+# TLS 1.2 suite even in a build that compiles TLS 1.2 in (#2871).
+rustls = { workspace = true, features = ["tls12"] }
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }
 
 # The tests' rlimit, interface-index and packet-info oracle calls (#1881).

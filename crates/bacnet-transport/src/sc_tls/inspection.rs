@@ -334,7 +334,7 @@ fn compare_key(
     certs: Vec<CertificateDer<'static>>,
     key: &PrivateKeyDer<'static>,
 ) -> ScKeyConsistency {
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let provider = super::key_exchange::base();
     // The loader clears the copy it is handed; the caller clears its own.
     classify_match(CertifiedKey::from_der(certs, key.clone_key(), &provider).map(drop))
 }

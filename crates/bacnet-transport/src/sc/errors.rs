@@ -6,6 +6,7 @@ use std::io;
 use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::Error;
 
+use super::ScKeyExchangeFailure;
 use crate::sc_frame::ScFunction;
 
 /// Specific WebSocket failure kind observed by the BACnet/SC connect path.
@@ -195,6 +196,10 @@ pub enum ScTlsFailure {
     /// The peer offered no TLS version or cipher suite in common, such as a
     /// hub that speaks only TLS 1.2 (BACnet/SC needs TLS 1.3).
     PeerIncompatible,
+    /// This end's key-exchange policy decided the outcome (#2871): the peer
+    /// has no group the policy allows, or appears not to. It is never a
+    /// reason to lower the policy; see [`ScKeyExchangeFailure`].
+    KeyExchange(ScKeyExchangeFailure),
     /// Any other TLS failure.
     Other,
 }
