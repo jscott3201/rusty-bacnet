@@ -133,7 +133,8 @@ pyo3 = { version = "0.29", features = ["multiple-pymethods"] }
 # TLS feature would add native root loading, which links Apple's Security
 # framework on macOS and so stops the zig cross-build of the release (#944).
 tokio-tungstenite = "0.29"
-tokio-rustls = "0.26"
+# 0.26.6: 0.26.5 batches reads and loses some of their errors (#2871).
+tokio-rustls = "0.26.6"
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "logging", "std"] }
 # Clears private-key buffers on drop (#2621); already in the lock file via rustls.
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
