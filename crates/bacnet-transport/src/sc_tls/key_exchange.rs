@@ -89,6 +89,12 @@ pub(crate) fn provider(policy: Policy) -> CryptoProvider {
     }
 }
 
+/// Whether `policy` leaves any group to negotiate with in this build. A
+/// FIPS-mode module can approve none of a policy's groups.
+pub(crate) fn has_groups(policy: Policy) -> bool {
+    !provider(policy).kx_groups.is_empty()
+}
+
 /// The policy a configuration runs under, after the FIPS guard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct KeyExchange {
@@ -207,8 +213,12 @@ pub(crate) fn enforce(
 pub(crate) fn warn_at_start(role: &str, key_exchange: KeyExchange) {
     match key_exchange.policy {
         Policy::PreferHybrid => {}
+        Policy::ClassicalOnly if key_exchange.fips_fallback => tracing::warn!(
+            "BACnet/SC {role}: key exchange is classical only: the configured prefer-hybrid \
+             policy fell back because the TLS library's FIPS module cannot run ML-KEM on this \
+             CPU; recorded sessions are not protected against later decryption"
+        ),
         Policy::ClassicalOnly => tracing::warn!(
-            fips_fallback = key_exchange.fips_fallback,
             "BACnet/SC {role}: key exchange is classical only (classical-only policy); \
              recorded sessions are not protected against later decryption"
         ),
@@ -231,7 +241,7 @@ pub(crate) fn log_dialled(policy: Policy, negotiated: Option<Group>, addr: &str)
     if policy == Policy::PreferHybrid && !group.post_quantum() && CLASSICAL.note().is_some() {
         tracing::info!(
             "BACnet/SC connection to {addr} uses classical key exchange ({group}): the peer \
-             offered no hybrid group"
+             chose a classical group"
         );
     } else {
         tracing::debug!("BACnet/SC connection to {addr} uses key exchange {group}");

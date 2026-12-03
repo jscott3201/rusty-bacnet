@@ -82,12 +82,12 @@ Two bounds on the accepting side are local settings:
 
 ## Choose the key-exchange policy
 
-Every BACnet/SC connection here is TLS 1.3. From this change a node and a hub also offer two hybrid post-quantum key exchanges, X25519MLKEM768 and SecP256r1MLKEM768, ahead of the classical groups x25519, secp256r1 and secp384r1. A hybrid combines an elliptic-curve exchange with ML-KEM-768, so a session someone records today stays private later unless both parts are broken. The policy is a setting of the TLS configuration, in the Rust API for now: `ScNodeTlsConfig::with_key_exchange_policy` and `ScHubTlsConfig::with_key_exchange_policy` take an `ScKeyExchangePolicy`.
+Every BACnet/SC connection here is TLS 1.3. A node and a hub offer two hybrid post-quantum key exchanges, X25519MLKEM768 and SecP256r1MLKEM768, ahead of the classical groups x25519, secp256r1 and secp384r1. A hybrid combines an elliptic-curve exchange with ML-KEM-768, so a session someone records today stays private later unless both parts are broken. The policy is a setting of the TLS configuration, in the Rust API for now: `ScNodeTlsConfig::with_key_exchange_policy` and `ScHubTlsConfig::with_key_exchange_policy` take an `ScKeyExchangePolicy`.
 
 | Policy | Offers and accepts | Use it when |
 |---|---|---|
 | `PreferHybrid` (default) | The two hybrids first, then the classical groups | Always, unless one of the cases below applies |
-| `ClassicalOnly` | Only the classical groups | A particular hub, peer or middlebox on the path cannot handle the larger first message |
+| `ClassicalOnly` | Only the classical groups | A particular hub, peer or middlebox on the path is confirmed to mishandle the larger first message (see below) |
 | `HybridRequired` | Only the two hybrids | Every peer of this node or hub is known to offer a hybrid, and a classical session must never be made |
 
 Under the default, a peer with no hybrid still connects, with a classical group. A peer that has only secp256r1 costs one extra round trip, as it did before this change. A hub that sees a hybrid anywhere in a node's offer ends on the hybrid, even when the node listed a classical group first. A direct listener follows the dialing node's order.
@@ -96,7 +96,7 @@ Under the default, a peer with no hybrid still connects, with a classical group.
 
 Things to know before changing it:
 
-- **The first message is larger.** With a hybrid key share the node's first TLS message is about 1.5 kB instead of about 0.25 kB, and can span two TCP segments. Some older TLS stacks and inspecting middleboxes mishandle that. If connections to one hub fail in the TLS stage only since this change, set `ClassicalOnly` on the node that dials that hub, and plan to remove it.
+- **The first message is larger.** With a hybrid key share the node's first TLS message is about 1.5 kB instead of about 0.25 kB, and can span two TCP segments. Some older TLS stacks and inspecting middleboxes mishandle that. `ClassicalOnly` is for a hub, peer or middlebox you have confirmed does so: from its documentation or PICS, or from a packet capture that shows it resetting the connection on that first message. A failed connection alone is never the reason, because a station on the path can cause one. Set it only on the node that dials that hub, and plan to remove it.
 - **A refusal's apparent cause can be forged.** The alerts that end a handshake this early are not authenticated, so any station on the network path can send one, or remove the hybrid from the offer and make the handshake fail. A failure that names the key exchange (`ScTlsFailure::KeyExchange`) is therefore a reason to look at the path and the peer, never by itself a reason to lower the policy.
 - **Authentication stays classical.** Certificates and their signatures are still ECDSA or RSA. The hybrid protects recorded traffic against later decryption; it does not protect a connection against an attacker who can break those signatures while it is being made. Post-quantum certificates are tracked in [#2872](https://github.com/jscott3201/rusty-bacnet/issues/2872).
 - **FIPS builds on some x86 processors.** When the TLS library runs in FIPS mode on a processor with AVX2 but without BMI2, the default falls back to `ClassicalOnly` with a warning, and the configuration and hub status report it; `HybridRequired` is refused there with a configuration error.

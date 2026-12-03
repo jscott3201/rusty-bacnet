@@ -74,8 +74,8 @@ impl<W: WebSocketPort> WebSocketPort for TappedSocket<W> {
         self.inner.awaits_disconnect_ack()
     }
 
-    fn key_exchange(&self) -> Option<super::ScLinkKeyExchange> {
-        self.inner.key_exchange()
+    fn link_tls(&self) -> Option<super::ScLinkTls> {
+        self.inner.link_tls()
     }
 }
 

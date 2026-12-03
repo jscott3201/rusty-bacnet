@@ -20,7 +20,7 @@ fn group_names(provider: &CryptoProvider) -> Vec<Group> {
 #[test]
 fn the_table_pairs_each_name_with_the_librarys_own_group_in_offer_order() {
     let table = sc_groups();
-    assert_eq!(table.map(|(group, _)| group), Group::OFFERED);
+    assert_eq!(table.map(|(group, _)| group), *Group::OFFERED);
     for (group, library) in table {
         assert_eq!(u16::from(library.name()), group.code_point(), "{group}");
     }
@@ -28,7 +28,7 @@ fn the_table_pairs_each_name_with_the_librarys_own_group_in_offer_order() {
 
 #[test]
 fn each_policys_provider_lists_exactly_its_groups_in_order() {
-    for policy in Policy::ALL {
+    for policy in Policy::ALL.iter().copied() {
         let provider = provider(policy);
         assert_eq!(
             group_names(&provider),
@@ -67,7 +67,7 @@ fn every_policy_lists_the_three_tls13_suites_and_no_other() {
         base().cipher_suites.len() > 3,
         "this build should compile TLS 1.2 suites in"
     );
-    for policy in Policy::ALL {
+    for policy in Policy::ALL.iter().copied() {
         let suites: Vec<_> = provider(policy)
             .cipher_suites
             .iter()
@@ -88,7 +88,7 @@ fn every_policy_lists_the_three_tls13_suites_and_no_other() {
 #[test]
 fn no_policy_changes_what_signatures_are_verified_or_how_keys_load() {
     let default = base();
-    for policy in Policy::ALL {
+    for policy in Policy::ALL.iter().copied() {
         let provider = provider(policy);
         assert_eq!(
             provider
@@ -111,7 +111,7 @@ fn no_policy_changes_what_signatures_are_verified_or_how_keys_load() {
 /// approves nothing; the lists a FIPS build ends with can't be shown here.
 #[test]
 fn the_fips_filter_keeps_only_what_the_library_approves() {
-    for policy in Policy::ALL {
+    for policy in Policy::ALL.iter().copied() {
         let (groups, suites) = lists(policy, false);
         let (fips_groups, fips_suites) = lists(policy, true);
         assert_eq!(groups.len(), policy.groups().count());
@@ -136,7 +136,7 @@ fn the_fips_guard_acts_only_in_fips_mode_on_avx2_without_bmi2() {
         for avx2 in [false, true] {
             for bmi2 in [false, true] {
                 let exposed = fips && avx2 && !bmi2;
-                for policy in Policy::ALL {
+                for policy in Policy::ALL.iter().copied() {
                     let expected = match (exposed, policy) {
                         (false, _) | (true, Policy::ClassicalOnly) => Unaffected,
                         (true, Policy::PreferHybrid) => ClassicalFallback,
@@ -201,7 +201,7 @@ fn the_guard_lowers_prefer_hybrid_refuses_hybrid_required_and_says_so() {
 /// alone whatever the CPU reports.
 #[test]
 fn this_build_resolves_every_policy_to_itself() {
-    for policy in Policy::ALL {
+    for policy in Policy::ALL.iter().copied() {
         assert_eq!(
             resolve(policy).unwrap(),
             KeyExchange {
@@ -214,8 +214,8 @@ fn this_build_resolves_every_policy_to_itself() {
 
 #[test]
 fn the_check_after_the_handshake_passes_only_the_policys_groups() {
-    for policy in Policy::ALL {
-        for group in Group::OFFERED.into_iter().chain([Group::Other(513)]) {
+    for policy in Policy::ALL.iter().copied() {
+        for group in Group::OFFERED.iter().copied().chain([Group::Other(513)]) {
             let verdict = enforce(policy, Some(group));
             if policy.permits(group) {
                 assert_eq!(verdict, Ok(()), "{policy} {group}");
@@ -257,4 +257,15 @@ fn only_a_policy_that_is_not_the_default_warns_at_start() {
     assert!(warned[0].contains("not protected against later decryption"));
     assert!(warned[1].contains("node: key exchange is hybrid only"));
     assert!(warned[1].contains("outside the required TLS profile"));
+    // The guard's fall-back is not worded as the operator's choice.
+    warn_at_start(
+        "hub",
+        KeyExchange {
+            policy: Policy::ClassicalOnly,
+            fips_fallback: true,
+        },
+    );
+    let fallback = &warnings(&log)[2];
+    assert!(fallback.contains("configured prefer-hybrid policy fell back"));
+    assert!(!fallback.contains("(classical-only policy)"), "{fallback}");
 }

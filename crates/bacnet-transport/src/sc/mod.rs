@@ -52,7 +52,7 @@ mod heartbeat;
 mod key_exchange;
 pub use key_exchange::{
     ScKeyExchangeFailure, ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy,
-    ScKeyExchangePolicyParseError, ScLinkKeyExchange,
+    ScKeyExchangePolicyParseError, ScLinkTls,
 };
 #[cfg(feature = "sc-tls")]
 mod peer_info;
@@ -257,7 +257,7 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
             let c = conn.lock().await;
             self.local_vmac = c.local_vmac;
             self.hub_limits.publish(&c);
-            observer.connected(active_hub, c.hub_vmac, ws.key_exchange());
+            observer.connected(active_hub, c.hub_vmac, ws.link_tls());
         }
 
         #[cfg(feature = "sc-tls")]

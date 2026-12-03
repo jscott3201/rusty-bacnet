@@ -1854,7 +1854,7 @@ let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "nod
 | Policy | Groups | Notes |
 |---|---|---|
 | `PreferHybrid` (default) | hybrids, then classical | a peer without a hybrid connects classically; a hub picks the hybrid whenever the client names one |
-| `ClassicalOnly` | x25519, secp256r1, secp384r1 | for a hub, peer or middlebox that mishandles the larger first flight (about 1.5 kB); warns at start |
+| `ClassicalOnly` | x25519, secp256r1, secp384r1 | only for a hub, peer or middlebox confirmed (documentation, PICS or a capture) to mishandle the larger first flight (about 1.5 kB), never because a connection failed; warns at start |
 | `HybridRequired` | X25519MLKEM768, SecP256r1MLKEM768 | outside the required TLS profile; refuses peers without a hybrid; warns at start |
 
 - A policy is never lowered automatically. A dial refused over the key

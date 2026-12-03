@@ -304,7 +304,7 @@ struct Link {
     last_activity: Option<Instant>,
     heartbeat_sent: Option<Instant>,
     heartbeat_rtt: Option<Duration>,
-    key_exchange: Option<super::ScLinkKeyExchange>,
+    tls: Option<super::ScLinkTls>,
 }
 
 /// Event sender and link bookkeeping, shared by the transport and its
@@ -339,7 +339,7 @@ impl ScObserver {
         &self,
         hub: ScActiveHub,
         hub_vmac: Option<Vmac>,
-        key_exchange: Option<super::ScLinkKeyExchange>,
+        tls: Option<super::ScLinkTls>,
     ) {
         let Some(hub_vmac) = hub_vmac else {
             return;
@@ -351,7 +351,7 @@ impl ScObserver {
                 hub: Some(hub),
                 hub_vmac: Some(hub_vmac),
                 last_activity: Some(Instant::now()),
-                key_exchange,
+                tls,
                 ..Link::default()
             };
         }
@@ -458,8 +458,8 @@ impl ScObserver {
             hub_vmac: link.hub_vmac,
             heartbeat_age: link.last_activity.map(|at| at.elapsed()),
             heartbeat_rtt: link.heartbeat_rtt,
-            key_exchange_policy: link.key_exchange.map(|(policy, _)| policy),
-            key_exchange: link.key_exchange.and_then(|(_, group)| group),
+            key_exchange_policy: link.tls.as_ref().map(|tls| tls.key_exchange_policy),
+            key_exchange: link.tls.as_ref().and_then(|tls| tls.key_exchange),
         }
     }
 

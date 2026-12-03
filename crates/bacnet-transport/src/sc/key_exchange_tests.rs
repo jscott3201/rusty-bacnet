@@ -33,7 +33,7 @@ fn a_group_this_stack_does_not_offer_is_outside_every_policy() {
         assert_eq!(group, G::Other(code_point));
         assert_eq!(group.kind(), ScKeyExchangeKind::Unknown);
         assert!(!group.post_quantum());
-        for policy in P::ALL {
+        for policy in P::ALL.iter().copied() {
             assert!(!policy.permits(group), "{policy} permits {group}");
         }
     }
@@ -41,7 +41,7 @@ fn a_group_this_stack_does_not_offer_is_outside_every_policy() {
 
 #[test]
 fn hybrid_required_permits_no_classical_group_and_classical_only_no_hybrid() {
-    for group in G::OFFERED {
+    for group in G::OFFERED.iter().copied() {
         assert!(P::PreferHybrid.permits(group));
         assert_eq!(P::HybridRequired.permits(group), group.post_quantum());
         assert_eq!(P::ClassicalOnly.permits(group), !group.post_quantum());
@@ -57,7 +57,7 @@ fn groups_carry_the_registry_names_and_code_points() {
         (G::Secp256r1, "secp256r1", 23),
         (G::Secp384r1, "secp384r1", 24),
     ];
-    assert_eq!(expected.map(|(group, ..)| group), G::OFFERED);
+    assert_eq!(expected.map(|(group, ..)| group), *G::OFFERED);
     for (group, name, code_point) in expected {
         assert_eq!(group.name(), Some(name));
         assert_eq!(group.to_string(), name);
@@ -71,13 +71,13 @@ fn groups_carry_the_registry_names_and_code_points() {
 #[test]
 fn policy_names_round_trip_and_an_unknown_name_lists_the_three() {
     assert_eq!(P::default(), P::PreferHybrid);
-    for policy in P::ALL {
+    for policy in P::ALL.iter().copied() {
         assert_eq!(policy.to_string().parse::<P>(), Ok(policy));
     }
     for name in ["", "hybrid", "Prefer-Hybrid", "prefer-hybrid "] {
         let error = name.parse::<P>().unwrap_err();
         let text = error.to_string();
-        for policy in P::ALL {
+        for policy in P::ALL.iter().copied() {
             assert!(text.contains(policy.as_str()), "{text}");
         }
     }
@@ -115,4 +115,21 @@ fn a_failure_names_its_policy_and_never_suggests_another() {
             .to_string()
             .contains("station on the network path")
     );
+}
+
+#[test]
+fn a_refused_offer_names_its_alert_and_number() {
+    use crate::sc::ScTlsAlert;
+    let text = |alert| {
+        ScKeyExchangeFailure::RefusedOffer {
+            policy: ScKeyExchangePolicy::HybridRequired,
+            alert,
+        }
+        .to_string()
+    };
+    assert!(text(ScTlsAlert::Other(40)).contains("alert handshake_failure (40) before"));
+    assert!(text(ScTlsAlert::Other(47)).contains("alert illegal_parameter (47) before"));
+    assert!(text(ScTlsAlert::Other(71)).contains("alert insufficient_security (71) before"));
+    assert!(text(ScTlsAlert::Other(99)).contains("alert 99 before"));
+    assert!(!text(ScTlsAlert::Other(40)).contains("Other("));
 }

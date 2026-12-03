@@ -125,7 +125,16 @@ impl Site {
     /// and one session store, so a session one of them made is offered for
     /// resumption by the others.
     pub fn raw_clients(&self, offers: Vec<Groups>) -> Vec<Arc<rustls::ClientConfig>> {
-        let (cert, key) = self.identity();
+        self.raw_clients_as(self.identity(), offers)
+    }
+
+    /// [`Self::raw_clients`] presenting `identity`, which another site may
+    /// have issued: clients that trust this site and are not trusted by it.
+    pub fn raw_clients_as(
+        &self,
+        (cert, key): (CertificateDer<'static>, PrivateKeyDer<'static>),
+        offers: Vec<Groups>,
+    ) -> Vec<Arc<rustls::ClientConfig>> {
         let default = Arc::new(default_provider());
         let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
             self.roots(),
@@ -209,8 +218,8 @@ pub async fn dial(
 
 /// The group a node's connection settled on.
 pub fn group(ws: &TlsWebSocket) -> ScKeyExchangeGroup {
-    ws.key_exchange()
-        .and_then(|(_, group)| group)
+    ws.link_tls()
+        .and_then(|tls| tls.key_exchange)
         .expect("a TLS connection names its group")
 }
 

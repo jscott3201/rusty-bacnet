@@ -56,11 +56,11 @@ pub trait WebSocketPort: Send + Sync + 'static {
         false
     }
 
-    /// The TLS key-exchange policy this connection was made under and the
-    /// group its handshake settled on, for
-    /// [`ScLinkStatus`](super::ScLinkStatus) (#2871). The default, `None`,
-    /// is for a port that is not a TLS connection of this stack.
-    fn key_exchange(&self) -> Option<super::ScLinkKeyExchange> {
+    /// What is known of the TLS session under this connection (the
+    /// key-exchange policy and group, #2871), for
+    /// [`ScLinkStatus`](super::ScLinkStatus). The default, `None`, is for a
+    /// port that does not report it.
+    fn link_tls(&self) -> Option<super::ScLinkTls> {
         None
     }
 }

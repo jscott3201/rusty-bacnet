@@ -74,7 +74,7 @@ pub struct TlsWebSocket {
     pub(crate) verified_leaf: [u8; 32],
     peer_info: std::sync::Arc<ScTlsPeerInfo>,
     pub(crate) peer_address: std::net::SocketAddr,
-    key_exchange: crate::sc::ScLinkKeyExchange,
+    link_tls: crate::sc::ScLinkTls,
     write: Mutex<futures_util::stream::SplitSink<WsStream, Message>>,
     read: Mutex<futures_util::stream::SplitStream<WsStream>>,
 }
@@ -255,7 +255,7 @@ impl TlsWebSocket {
             verified_leaf,
             peer_info,
             peer_address,
-            key_exchange: (policy, negotiated),
+            link_tls: crate::sc::ScLinkTls::new(policy, negotiated),
             write: Mutex::new(write),
             read: Mutex::new(read),
         })
@@ -436,8 +436,8 @@ impl WebSocketPort for TlsWebSocket {
         true
     }
 
-    fn key_exchange(&self) -> Option<crate::sc::ScLinkKeyExchange> {
-        Some(self.key_exchange)
+    fn link_tls(&self) -> Option<crate::sc::ScLinkTls> {
+        Some(self.link_tls.clone())
     }
 
     /// Write the close frame and return; the transport drops the socket next,

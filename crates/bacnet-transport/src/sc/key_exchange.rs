@@ -52,7 +52,7 @@ pub enum ScKeyExchangePolicy {
 
 impl ScKeyExchangePolicy {
     /// Every policy, the default first.
-    pub const ALL: [Self; 3] = [
+    pub const ALL: &'static [Self] = &[
         Self::PreferHybrid,
         Self::ClassicalOnly,
         Self::HybridRequired,
@@ -83,7 +83,8 @@ impl ScKeyExchangePolicy {
     /// The groups this policy allows, in the order they are offered.
     pub fn groups(self) -> impl Iterator<Item = ScKeyExchangeGroup> {
         ScKeyExchangeGroup::OFFERED
-            .into_iter()
+            .iter()
+            .copied()
             .filter(move |group| self.permits(*group))
     }
 }
@@ -113,7 +114,8 @@ impl FromStr for ScKeyExchangePolicy {
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         Self::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|policy| policy.as_str() == name)
             .ok_or(ScKeyExchangePolicyParseError)
     }
@@ -163,7 +165,7 @@ pub enum ScKeyExchangeGroup {
 impl ScKeyExchangeGroup {
     /// Every group an SC connection of this stack may use, in offer order:
     /// the hybrids, then the classical groups. Policies only filter it.
-    pub const OFFERED: [Self; 5] = [
+    pub const OFFERED: &'static [Self] = &[
         Self::X25519Mlkem768,
         Self::Secp256r1Mlkem768,
         Self::X25519,
@@ -232,10 +234,32 @@ impl fmt::Display for ScKeyExchangeGroup {
     }
 }
 
-/// What a connection's port reports about its key exchange: the policy it
-/// was made under, and the group its handshake settled on when the TLS
-/// library named one.
-pub type ScLinkKeyExchange = (ScKeyExchangePolicy, Option<ScKeyExchangeGroup>);
+/// What a connection's port reports about the TLS session under it, for
+/// [`ScLinkStatus`](super::ScLinkStatus). Plain data, so a port outside this
+/// crate can report its own. More of the session may be added (fields are
+/// only ever added), so build it with [`ScLinkTls::new`].
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScLinkTls {
+    /// The key-exchange policy the connection was made under.
+    pub key_exchange_policy: ScKeyExchangePolicy,
+    /// The group the handshake settled on, when the TLS library named one.
+    pub key_exchange: Option<ScKeyExchangeGroup>,
+}
+
+impl ScLinkTls {
+    /// A session made under `key_exchange_policy` that settled on
+    /// `key_exchange`.
+    pub const fn new(
+        key_exchange_policy: ScKeyExchangePolicy,
+        key_exchange: Option<ScKeyExchangeGroup>,
+    ) -> Self {
+        Self {
+            key_exchange_policy,
+            key_exchange,
+        }
+    }
+}
 
 /// How this end's key-exchange policy decided a TLS handshake's outcome.
 ///
@@ -298,9 +322,10 @@ impl fmt::Display for ScKeyExchangeFailure {
             ),
             Self::RefusedOffer { policy, alert } => write!(
                 f,
-                "the handshake ended with {alert:?} before any server certificate, after this \
+                "the handshake ended with {} before any server certificate, after this \
                  end offered only the groups of its {policy} policy; a peer without those \
-                 groups does this, and so can any station on the network path"
+                 groups does this, and so can any station on the network path",
+                AlertName(*alert)
             ),
             Self::OutsidePolicy {
                 policy,
@@ -317,6 +342,21 @@ impl fmt::Display for ScKeyExchangeFailure {
                 "the handshake named no key-exchange group, which this end's {policy} policy \
                  does not allow"
             ),
+        }
+    }
+}
+
+/// An alert as its TLS name and number, for the alerts that refuse an offer.
+struct AlertName(ScTlsAlert);
+
+impl fmt::Display for AlertName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            ScTlsAlert::Other(40) => f.write_str("alert handshake_failure (40)"),
+            ScTlsAlert::Other(47) => f.write_str("alert illegal_parameter (47)"),
+            ScTlsAlert::Other(71) => f.write_str("alert insufficient_security (71)"),
+            ScTlsAlert::Other(number) => write!(f, "alert {number}"),
+            named => write!(f, "alert {named:?}"),
         }
     }
 }

@@ -139,7 +139,7 @@ tokio-tungstenite = "0.30"
 # their cipher suites themselves, so the feature could only add dead code
 # (another crate in a build can still turn it on; nothing depends on it).
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "logging"] }
-rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "logging", "std"] }
+rustls = { version = "0.23.47", default-features = false, features = ["aws_lc_rs", "logging", "std"] }
 # Clears private-key buffers on drop (#2621); already in the lock file via rustls.
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 futures-core = "0.3"

@@ -99,7 +99,7 @@ impl Settings {
 fn the_policy_setter_keeps_every_other_hub_setting_in_either_order() {
     let settings = Settings::new();
     let base = hub_config();
-    for policy in ScKeyExchangePolicy::ALL {
+    for policy in ScKeyExchangePolicy::ALL.iter().copied() {
         let settings_first = settings
             .apply(base.clone())
             .with_key_exchange_policy(policy)
@@ -168,4 +168,27 @@ fn each_policy_builds_its_configurations_and_only_prefer_hybrid_has_two() {
         &again.material.certified,
         &base.material.certified
     ));
+}
+
+/// A build whose TLS library approves no hybrid group has nothing to select:
+/// the hub then serves every client from its one configuration instead of
+/// building a second one with an empty list, which the library refuses.
+#[test]
+fn without_a_hybrid_group_to_list_the_hub_does_not_select() {
+    let base = hub_config();
+    let only =
+        |policy, hybrids| hybrid_only_config(&base.material, policy, &base.inner, hybrids).unwrap();
+    assert!(only(ScKeyExchangePolicy::PreferHybrid, false).is_none());
+    let selected = only(ScKeyExchangePolicy::PreferHybrid, true).expect("selects");
+    assert_eq!(groups(&selected), [4588, 4587]);
+    for policy in [
+        ScKeyExchangePolicy::ClassicalOnly,
+        ScKeyExchangePolicy::HybridRequired,
+    ] {
+        assert!(only(policy, true).is_none(), "{policy}");
+    }
+    // This build has both hybrids, and every policy has a group.
+    for policy in ScKeyExchangePolicy::ALL.iter().copied() {
+        assert!(crate::sc_tls::key_exchange::has_groups(policy), "{policy}");
+    }
 }

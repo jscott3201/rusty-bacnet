@@ -228,11 +228,40 @@ fn a_bounded_read_with_no_length_hint_loads_and_still_refuses_an_oversized_input
     assert!(read_limited(empty, 0, 100).unwrap().is_empty());
 }
 
+/// The versions in a ClientHello record's `supported_versions` extension
+/// (type 43), which the library's reader does not expose: a walk over the
+/// cleartext record's length fields.
+fn supported_versions(record: &[u8]) -> Vec<u16> {
+    let u16_at = |at: usize| usize::from(u16::from_be_bytes([record[at], record[at + 1]]));
+    // Record and handshake headers, legacy_version, random.
+    let mut at = 5 + 4 + 2 + 32;
+    at += 1 + usize::from(record[at]); // session id
+    at += 2 + u16_at(at); // cipher suites
+    at += 1 + usize::from(record[at]); // compression
+    let end = at + 2 + u16_at(at);
+    at += 2;
+    while at < end {
+        let (kind, len) = (u16_at(at), u16_at(at + 2));
+        if kind == 43 {
+            let list = &record[at + 5..at + 4 + len];
+            return list
+                .chunks(2)
+                .map(|v| u16::from_be_bytes([v[0], v[1]]))
+                .collect();
+        }
+        at += 4 + len;
+    }
+    Vec::new()
+}
+
 fn first_flight(config: &ScNodeTlsConfig) -> (usize, Vec<u16>, Vec<rustls::CipherSuite>) {
     let name = rustls::pki_types::ServerName::try_from("hub.example").unwrap();
     let mut client = rustls::ClientConnection::new(Arc::clone(&config.inner), name).unwrap();
     let mut wire = Vec::new();
     client.write_tls(&mut wire).unwrap();
+    // TLS 1.3 (0x0304) is the only version offered, though this test build
+    // compiles TLS 1.2 in.
+    assert_eq!(supported_versions(&wire), [0x0304]);
     // Read back with the library's own ClientHello reader.
     let mut acceptor = rustls::server::Acceptor::default();
     acceptor.read_tls(&mut &wire[..]).unwrap();
@@ -265,7 +294,7 @@ fn the_first_flight_carries_the_policys_groups_and_only_tls13_suites() {
         ScKeyExchangePolicy::PreferHybrid
     );
     assert!(!default.key_exchange_fips_fallback());
-    for policy in ScKeyExchangePolicy::ALL {
+    for policy in ScKeyExchangePolicy::ALL.iter().copied() {
         let config = m.policy().with_key_exchange_policy(policy).unwrap();
         assert_eq!(config.key_exchange_policy(), policy);
         let (len, groups, suites) = first_flight(&config);

@@ -406,16 +406,29 @@ fn tls_configs(
     ScTlsConfigError,
 > {
     let key_exchange = key_exchange::resolve(policy)?;
-    let main = material.server_config(key_exchange.policy)?;
-    let hybrid_only = match key_exchange.policy {
-        ScKeyExchangePolicy::PreferHybrid => {
-            let mut config = material.server_config(ScKeyExchangePolicy::HybridRequired)?;
-            config.session_storage = Arc::clone(&main.session_storage);
-            Some(Arc::new(config))
-        }
-        ScKeyExchangePolicy::ClassicalOnly | ScKeyExchangePolicy::HybridRequired => None,
-    };
-    Ok((key_exchange, Arc::new(main), hybrid_only))
+    let main = Arc::new(material.server_config(key_exchange.policy)?);
+    let hybrids = key_exchange::has_groups(ScKeyExchangePolicy::HybridRequired);
+    let hybrid_only = hybrid_only_config(material, key_exchange.policy, &main, hybrids)?;
+    Ok((key_exchange, main, hybrid_only))
+}
+
+/// The configuration a `PreferHybrid` hub hands a client that names a
+/// hybrid: only the hybrid groups, and `main`'s session store. `None` under
+/// the other policies, which have one list, and when this build has no
+/// hybrid group to list (`hybrids` false: a FIPS-mode module that approves
+/// none), where the hub serves every client from `main`.
+fn hybrid_only_config(
+    material: &Material,
+    policy: ScKeyExchangePolicy,
+    main: &Arc<rustls::ServerConfig>,
+    hybrids: bool,
+) -> Result<Option<Arc<rustls::ServerConfig>>, ScTlsConfigError> {
+    if policy != ScKeyExchangePolicy::PreferHybrid || !hybrids {
+        return Ok(None);
+    }
+    let mut config = material.server_config(ScKeyExchangePolicy::HybridRequired)?;
+    config.session_storage = Arc::clone(&main.session_storage);
+    Ok(Some(Arc::new(config)))
 }
 
 impl fmt::Debug for ScHubTlsConfig {

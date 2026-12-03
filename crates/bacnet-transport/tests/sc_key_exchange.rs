@@ -63,7 +63,7 @@ async fn two_of_our_peers_settle_on_the_hybrid_and_a_second_dial_resumes_on_it()
         let node = site.node_under(policy);
         let first = dial(hub.local_addr().unwrap(), node.clone()).await.unwrap();
         assert_eq!(group(&first), Group::X25519Mlkem768, "{policy}");
-        assert_eq!(first.key_exchange().unwrap().0, policy);
+        assert_eq!(first.link_tls().unwrap().key_exchange_policy, policy);
         assert_eq!(first.peer_info().handshake_kind(), ScHandshakeKind::Full);
         // Every resumed TLS 1.3 handshake runs a new exchange from the
         // policy's list, so a resumption is hybrid too.
@@ -125,7 +125,7 @@ async fn policies_with_no_group_in_common_refuse_with_the_dialers_policy_named()
         // The text names the policy in force and no other.
         let text = error.to_string();
         assert!(text.contains(node_policy.as_str()), "{text}");
-        for other in Policy::ALL {
+        for other in Policy::ALL.iter().copied() {
             assert!(
                 other == node_policy || !text.contains(other.as_str()),
                 "{text}"
@@ -269,6 +269,44 @@ async fn the_hub_picks_the_hybrid_whenever_the_client_names_one() {
         upgrade(tls, addr).await.unwrap();
         assert_eq!(refusals(&hub).await, 0);
     }
+}
+
+/// The hybrid-only configuration verifies clients as the main one does: a
+/// client whose certificate another CA issued is refused through either,
+/// and not as a key-exchange refusal.
+#[tokio::test]
+async fn an_untrusted_client_is_refused_through_either_hub_configuration() {
+    let site = Site::new();
+    let hub = start_hub(site.hub()).await;
+    let addr = hub.local_addr().unwrap();
+    for (offer, through) in [
+        (vec![kx::X25519MLKEM768], "the hybrid-only configuration"),
+        (vec![kx::X25519], "the main configuration"),
+    ] {
+        let stranger = Site::new().identity();
+        let client = site.raw_clients_as(stranger, vec![offer]).remove(0);
+        // A TLS 1.3 client finishes before the server has judged its
+        // certificate; the refusal shows on the first read after.
+        match raw_dial(addr, client).await {
+            Err(_) => {}
+            Ok(tls) => {
+                let error = upgrade(tls, addr).await.expect_err(through);
+                // The hub's alert for a chain its CA did not sign (the two
+                // test CAs share a name, so the signature check fails).
+                assert!(
+                    error.to_string().contains("received fatal alert"),
+                    "{through}: {error}"
+                );
+            }
+        }
+        settled(&hub, 0).await;
+        assert_eq!(refusals(&hub).await, 0, "{through}");
+    }
+    // A trusted client offering the same is served.
+    let tls = raw_dial(addr, site.raw_client(vec![kx::X25519MLKEM768]))
+        .await
+        .unwrap();
+    upgrade(tls, addr).await.unwrap();
 }
 
 /// The hub's two configurations share one session store: a session made
