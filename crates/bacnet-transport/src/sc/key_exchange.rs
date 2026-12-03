@@ -269,8 +269,9 @@ impl ScLinkTls {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScKeyExchangeFailure {
-    /// Accepting side: the peer offered no group this end's policy allows.
-    /// This end read the peer's offer itself, so the cause is certain.
+    /// Accepting side: the ClientHello this end received offered no group
+    /// its policy allows. That message is not authenticated when it is
+    /// read, so a station on the path may have rewritten the offer.
     #[non_exhaustive]
     NoCommonGroup {
         /// This end's policy.
@@ -318,7 +319,8 @@ impl fmt::Display for ScKeyExchangeFailure {
         match self {
             Self::NoCommonGroup { policy } => write!(
                 f,
-                "the peer offered no key-exchange group that this end's {policy} policy allows"
+                "the ClientHello this end received offered no key-exchange group that its \
+                 {policy} policy allows"
             ),
             Self::RefusedOffer { policy, alert } => write!(
                 f,

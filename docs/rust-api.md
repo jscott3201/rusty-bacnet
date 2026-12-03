@@ -1854,7 +1854,7 @@ let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "nod
 | Policy | Groups | Notes |
 |---|---|---|
 | `PreferHybrid` (default) | hybrids, then classical | a peer without a hybrid connects classically; a hub picks the hybrid whenever the client names one |
-| `ClassicalOnly` | x25519, secp256r1, secp384r1 | only for a hub, peer or middlebox confirmed (documentation, PICS or a capture) to mishandle the larger first flight (about 1.5 kB), never because a connection failed; warns at start |
+| `ClassicalOnly` | x25519, secp256r1, secp384r1 | only for a hub, peer or middlebox confirmed (documentation, PICS, or a capture taken at that peer or middlebox, not at the dialling node, where a station on the path can inject a reset) to mishandle the larger first flight (about 1.5 kB), never because a connection failed; warns at start |
 | `HybridRequired` | X25519MLKEM768, SecP256r1MLKEM768 | outside the required TLS profile; refuses peers without a hybrid; warns at start |
 
 - A policy is never lowered automatically. A dial refused over the key
@@ -1865,7 +1865,8 @@ let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "nod
   is not authenticated, so a station on the path can forge it; treat it as a
   reason to inspect the path, not to lower the policy.
 - `ScLinkStatus::key_exchange_policy` and `key_exchange` give a node link's
-  policy and negotiated `ScKeyExchangeGroup`; `ScHubStatus` gains
+  policy and negotiated `ScKeyExchangeGroup`, as its port reports them in an
+  `ScLinkTls` from `WebSocketPort::link_tls`; `ScHubStatus` gains
   `key_exchange_policy`, `key_exchange_fips_fallback` and, under `outcomes`,
   `key_exchange_refusals`.
 - With the TLS library in FIPS mode on an x86 processor that has AVX2 but not
@@ -1987,6 +1988,10 @@ nothing. `WebSocketPort::awaits_disconnect_ack()` turns on the ACK wait; it is
 `false` by default, which keeps a custom port's behaviour from before #2520:
 no wait and, unless it implements `close`, no close frame. A custom port that
 implements `close` usually returns `true` there too.
+`WebSocketPort::link_tls()` is the third hook (#2871): a port over TLS returns
+an `ScLinkTls` (the key-exchange policy and the negotiated group, built with
+`ScLinkTls::new`), which the link status below reports. The default is `None`,
+for a port with no TLS session of this stack.
 
 `ScTransport::connection_status()` returns an `ScLinkStatus` snapshot: the
 connection state, the active hub, the hub VMAC from Connect-Accept, the

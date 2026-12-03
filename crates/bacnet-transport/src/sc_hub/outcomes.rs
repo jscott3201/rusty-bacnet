@@ -23,9 +23,9 @@ pub struct ScHubOutcomeCounts {
     pub handshake_accept_drops: u64,
     /// Expired TLS handshake deadlines.
     pub tls_timeouts: u64,
-    /// TLS handshakes refused over key exchange (#2871): a client that
-    /// offered no group the hub's policy allows, whatever the policy, or a
-    /// handshake that settled outside it.
+    /// TLS handshakes refused over key exchange (#2871): the ClientHello
+    /// the hub received offered no group its policy allows, whatever the
+    /// policy, or a handshake settled outside it.
     pub key_exchange_refusals: u64,
     /// Expired WebSocket upgrade deadlines.
     pub websocket_timeouts: u64,

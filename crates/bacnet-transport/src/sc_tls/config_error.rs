@@ -228,11 +228,13 @@ pub enum ScTlsConfigError {
     },
     /// The private key does not belong to the chain's leaf certificate.
     KeyMismatch,
-    /// The key-exchange policy cannot be honoured on this machine (#2871):
-    /// the TLS library runs its FIPS module, whose ML-KEM stops the process
-    /// on an x86-64 CPU that has AVX2 without BMI2, and the policy allows no
-    /// group without ML-KEM. The configuration is refused rather than run
-    /// under a weaker policy than the one asked for.
+    /// The key-exchange policy cannot be honoured on this machine (#2871).
+    /// Either the TLS library runs its FIPS module, whose ML-KEM stops the
+    /// process on an x86-64 CPU that has AVX2 without BMI2, and the policy
+    /// allows no group without ML-KEM; or this build of the library has
+    /// none of the policy's groups (a FIPS module that approves none of
+    /// them). The configuration is refused rather than run under a weaker
+    /// policy than the one asked for.
     #[non_exhaustive]
     KeyExchangeUnavailable {
         /// The policy asked for.
@@ -316,7 +318,8 @@ impl fmt::Display for ScTlsConfigError {
             Self::KeyExchangeUnavailable { policy } => write!(
                 f,
                 "the {policy} key-exchange policy can't be used here: the TLS library's FIPS \
-                 module can't run ML-KEM on this CPU (AVX2 without BMI2)"
+                 module can't run ML-KEM on this CPU (AVX2 without BMI2), or this build of \
+                 the library has none of the policy's groups"
             ),
             Self::Tls { source } => write!(f, "TLS configuration refused: {source}"),
         }

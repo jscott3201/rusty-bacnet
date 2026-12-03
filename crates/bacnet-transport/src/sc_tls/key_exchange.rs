@@ -167,6 +167,32 @@ fn resolve_with(
     avx2: bool,
     bmi2: bool,
 ) -> Result<KeyExchange, ScTlsConfigError> {
+    resolve_from(policy, fips, avx2, bmi2, |policy| lists(policy, fips).0)
+}
+
+/// [`resolve_with`], reading a policy's groups through `groups`. A policy
+/// left with no group in this build is refused here, by name, before any
+/// configuration is built from an empty list.
+fn resolve_from(
+    policy: Policy,
+    fips: bool,
+    avx2: bool,
+    bmi2: bool,
+    groups: impl Fn(Policy) -> Vec<&'static dyn SupportedKxGroup>,
+) -> Result<KeyExchange, ScTlsConfigError> {
+    let resolved = guard(policy, fips, avx2, bmi2)?;
+    if groups(resolved.policy).is_empty() {
+        return Err(ScTlsConfigError::KeyExchangeUnavailable { policy });
+    }
+    Ok(resolved)
+}
+
+fn guard(
+    policy: Policy,
+    fips: bool,
+    avx2: bool,
+    bmi2: bool,
+) -> Result<KeyExchange, ScTlsConfigError> {
     match fips_guard(policy, fips, avx2, bmi2) {
         FipsGuard::Unaffected => Ok(KeyExchange {
             policy,
@@ -231,7 +257,7 @@ pub(crate) fn warn_at_start(role: &str, key_exchange: KeyExchange) {
 }
 
 /// Log the group a dial settled on. Under `prefer-hybrid` a classical group
-/// is the state an owner can act on (the peer has no hybrid), so it logs at
+/// is the state an owner can act on (no hybrid was negotiated), so it logs at
 /// info, at most once per throttle interval for the process; the rest is
 /// debug.
 pub(crate) fn log_dialled(policy: Policy, negotiated: Option<Group>, addr: &str) {

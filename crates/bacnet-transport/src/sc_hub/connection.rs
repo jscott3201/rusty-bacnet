@@ -213,8 +213,8 @@ pub(super) async fn serve_connection(
             Ok(Ok(s)) => s,
             Ok(Err((e, tcp_stream))) => {
                 if crate::sc_tls::tls_failure::no_common_group(&e) {
-                    // The peer offered no group the policy allows. Named by the
-                    // policy, since the library's text does not say which one.
+                    // The ClientHello received offered no group the policy allows.
+                    // Named by the policy, since the library's text names none.
                     super::outcomes::increment(&clients.outcomes.key_exchange_refusals);
                     let failure = crate::sc::ScKeyExchangeFailure::NoCommonGroup { policy };
                     crate::warn_throttled!(

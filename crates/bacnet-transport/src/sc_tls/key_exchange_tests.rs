@@ -157,7 +157,7 @@ fn the_fips_guard_acts_only_in_fips_mode_on_avx2_without_bmi2() {
 fn the_guard_lowers_prefer_hybrid_refuses_hybrid_required_and_says_so() {
     let (log, _guard) = LogCapture::start();
     assert_eq!(
-        resolve_with(Policy::PreferHybrid, true, true, false).unwrap(),
+        guard(Policy::PreferHybrid, true, true, false).unwrap(),
         KeyExchange {
             policy: Policy::ClassicalOnly,
             fips_fallback: true
@@ -167,7 +167,7 @@ fn the_guard_lowers_prefer_hybrid_refuses_hybrid_required_and_says_so() {
     assert_eq!(warned.len(), 1, "{warned:?}");
     assert!(warned[0].contains("falls back to classical"), "{warned:?}");
 
-    let error = resolve_with(Policy::HybridRequired, true, true, false).unwrap_err();
+    let error = guard(Policy::HybridRequired, true, true, false).unwrap_err();
     assert!(
         matches!(
             error,
@@ -187,7 +187,7 @@ fn the_guard_lowers_prefer_hybrid_refuses_hybrid_required_and_says_so() {
         (Policy::ClassicalOnly, true, true, false),
     ] {
         assert_eq!(
-            resolve_with(policy, fips, avx2, bmi2).unwrap(),
+            guard(policy, fips, avx2, bmi2).unwrap(),
             KeyExchange {
                 policy,
                 fips_fallback: false
@@ -268,4 +268,28 @@ fn only_a_policy_that_is_not_the_default_warns_at_start() {
     let fallback = &warnings(&log)[2];
     assert!(fallback.contains("configured prefer-hybrid policy fell back"));
     assert!(!fallback.contains("(classical-only policy)"), "{fallback}");
+}
+
+/// A policy whose list is empty in this build (a FIPS module that approves
+/// none of its groups) is refused by name before a configuration is built,
+/// and never swapped for another policy.
+#[test]
+fn a_policy_left_with_no_group_is_refused_by_name() {
+    for policy in Policy::ALL.iter().copied() {
+        let error = resolve_from(policy, false, false, false, |_| Vec::new()).unwrap_err();
+        assert!(
+            matches!(error, ScTlsConfigError::KeyExchangeUnavailable { policy: named } if named == policy),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains(policy.as_str()), "{error}");
+    }
+    // The list asked for is the resolved policy's own.
+    let asked = std::cell::Cell::new(None);
+    let resolved = resolve_from(Policy::HybridRequired, false, false, false, |policy| {
+        asked.set(Some(policy));
+        lists(policy, false).0
+    })
+    .unwrap();
+    assert_eq!(resolved.policy, Policy::HybridRequired);
+    assert_eq!(asked.get(), Some(Policy::HybridRequired));
 }
