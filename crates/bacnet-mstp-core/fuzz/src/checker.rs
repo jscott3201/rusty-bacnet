@@ -31,9 +31,10 @@
 //!
 //! Where the line can't tell what the core did (a late deadline it didn't
 //! service, a frame its decoder may or may not count as invalid, a frame of
-//! the holder's it dropped unsent on its way back to IDLE), the checker
-//! allows each choice: it may miss a fault there, but never reports a
-//! correct core.
+//! the holder's it dropped unsent on its way back to IDLE, a poll for a new
+//! successor that goes to TS + 1 and so may be a generated token's), the
+//! checker allows each choice: it may miss a fault there, but never reports
+//! a correct core.
 //!
 //! # Limits
 //!
@@ -198,6 +199,10 @@ struct Handover {
     frames: u64,
     /// PS before this frame was made.
     ps: Option<u8>,
+    /// A poll for a new successor that may be a generated token's instead:
+    /// the core may have gone back to IDLE unseen, and the poll meets
+    /// GenerateToken's silence and goes to TS + 1 (Clause 9.5.6.7).
+    may_generate: bool,
 }
 
 /// The checker.
@@ -488,6 +493,12 @@ impl<'s> Checker<'s> {
             }
             (Err(why), None) => self.fail(&format!("{why} [{frame:?}]")),
         };
+        // A poll for a new successor from a core that may have gone back to
+        // IDLE unseen may be a generated token's: the line can't tell the
+        // two apart, so its start is judged as either.
+        let may_generate = role == Role::FindSuccessor
+            && self.lapsible(now)
+            && self.generation(&frame, now).is_ok();
         if frame.frame_type == FrameType::POLL_FOR_MASTER {
             self.ps = Some(frame.destination);
         }
@@ -519,6 +530,7 @@ impl<'s> Checker<'s> {
             events: self.line.events,
             frames: self.line.frames,
             ps,
+            may_generate,
         });
     }
 }
