@@ -12,6 +12,7 @@ use bacnet_types::{
     enums::{NetworkType, ObjectType, PropertyIdentifier as P, Segmentation, ServiceSupported},
     error::{Error, Refusal},
     primitives::{ObjectIdentifier, PropertyValue},
+    protocol_revision::{ProtocolRevision, RevisionError},
 };
 use core::net::{Ipv4Addr, Ipv6Addr};
 pub use network_port::NetworkPortEntry;
@@ -43,6 +44,7 @@ pub struct DeviceIdentity {
     network_ports: Vec<NetworkPortEntry>,
     device_uuid: [u8; 16],
     name: String,
+    protocol_revision: ProtocolRevision,
 }
 
 impl DeviceIdentity {
@@ -69,7 +71,43 @@ impl DeviceIdentity {
             network_ports: Vec::new(),
             device_uuid: [0; 16],
             name: numbered_name("device-", instance),
+            protocol_revision: ProtocolRevision::DEFAULT,
         })
+    }
+
+    /// Sets the Protocol_Revision the device claims (default 22, #2846).
+    ///
+    /// The one setting everything that states or follows the revision reads:
+    /// the Device's Protocol_Revision, the length of its
+    /// Protocol_Services_Supported and Protocol_Object_Types_Supported, the
+    /// object types it lists and its database takes
+    /// ([`build_database`](Self::build_database)), and the PICS. A device
+    /// that holds Color or Color Temperature objects, Lighting Output trims
+    /// or a lighting colour link claims 24.
+    ///
+    /// A device with a BACnet/SC link can't claim past
+    /// [`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`] yet (#2852): a server
+    /// or an endpoint session refuses to start on one, with
+    /// [`Error::Revision`], since only it knows its link.
+    ///
+    /// ```
+    /// use bacnet_objects::device_identity::DeviceIdentity;
+    /// use bacnet_types::protocol_revision::ProtocolRevision;
+    ///
+    /// let identity = DeviceIdentity::new(1001, 42)?;
+    /// assert_eq!(identity.protocol_revision(), ProtocolRevision::R22);
+    /// let identity = identity.with_protocol_revision(ProtocolRevision::R24);
+    /// assert_eq!(identity.protocol_revision().get(), 24);
+    /// # Ok::<(), bacnet_types::error::Error>(())
+    /// ```
+    pub fn with_protocol_revision(mut self, revision: ProtocolRevision) -> Self {
+        self.protocol_revision = revision;
+        self
+    }
+
+    /// The Protocol_Revision the device claims.
+    pub fn protocol_revision(&self) -> ProtocolRevision {
+        self.protocol_revision
     }
 
     /// Sets the raw requested receive ceiling (at least 50 bytes).
@@ -346,6 +384,24 @@ impl DeviceIdentity {
         Ok(())
     }
 
+    /// Check a database this identity's device is to serve from: it claims
+    /// the identity's Protocol_Revision, so it has refused every object
+    /// newer than that (#2846). [`build_database`](Self::build_database)
+    /// makes one that does; a database built by hand is made with
+    /// [`ObjectDatabase::with_protocol_revision`], given this identity's
+    /// [`protocol_revision`](Self::protocol_revision). A database of another
+    /// claim is refused with [`RevisionError::Database`].
+    pub fn validate_database(&self, database: &ObjectDatabase) -> Result<(), Error> {
+        if database.protocol_revision() != self.protocol_revision {
+            return Err(RevisionError::Database {
+                database: database.protocol_revision(),
+                claimed: self.protocol_revision,
+            }
+            .into());
+        }
+        Ok(())
+    }
+
     /// Validate a supplied Device without rebuilding it or changing its state.
     pub fn validate_device(&self, device: &dyn BACnetObject) -> Result<(), Error> {
         self.validate()?;
@@ -380,6 +436,22 @@ impl DeviceIdentity {
         ] {
             if device.read_property(property, None)? != expected {
                 return Err(Error::invalid_config(refusal));
+            }
+        }
+        let claimed = PropertyValue::Unsigned(u64::from(self.protocol_revision.get()));
+        match device.read_property(P::PROTOCOL_REVISION, None)? {
+            stated if stated == claimed => {}
+            PropertyValue::Unsigned(device) => {
+                return Err(RevisionError::Mismatch {
+                    device,
+                    claimed: self.protocol_revision,
+                }
+                .into());
+            }
+            _ => {
+                return Err(Error::invalid_config(
+                    "selected Device PropertyIdentifier::PROTOCOL_REVISION must match identity",
+                ));
             }
         }
         if self.segmentation_supported != Segmentation::NO_SEGMENTATION
@@ -419,7 +491,8 @@ impl DeviceIdentity {
             .expect("identity instance was validated at construction")
     }
 
-    /// Constructs the ObjectDatabase (Device + Network-Port + DEVICE_UUID).
+    /// Constructs the ObjectDatabase (Device + Network-Port + DEVICE_UUID),
+    /// which claims this identity's Protocol_Revision.
     ///
     /// Truth direction: identity -> database. For extra application objects
     /// use [`build_database_with_extra`]. The Device's Object_List is the
@@ -435,7 +508,7 @@ impl DeviceIdentity {
             ports.push(entry.build_object()?);
         }
 
-        let mut db = ObjectDatabase::new();
+        let mut db = ObjectDatabase::with_protocol_revision(self.protocol_revision);
         db.add(Box::new(device))?;
         for port in ports {
             db.add(Box::new(port))?;
@@ -446,7 +519,9 @@ impl DeviceIdentity {
 
 /// Builds a database from an identity plus extra application objects.
 ///
-/// Truth direction stays identity-first. The Device's Object_List is the
+/// Truth direction stays identity-first: the database claims the identity's
+/// Protocol_Revision, so an extra object newer than it is refused with
+/// [`Error::Revision`] (#2846). The Device's Object_List is the
 /// database's own ([`ObjectDatabase::object_list`]), which follows every
 /// later add and remove: the Device, the ports, then the extra objects in
 /// order. Extra objects are boxed `BACnetObject`s (e.g. Analog Input for
@@ -530,7 +605,7 @@ fn assemble(
         ));
     }
 
-    let mut db = ObjectDatabase::new();
+    let mut db = ObjectDatabase::with_protocol_revision(identity.protocol_revision);
     db.add(Box::new(device))?;
     for port in ports {
         db.add(Box::new(port))?;

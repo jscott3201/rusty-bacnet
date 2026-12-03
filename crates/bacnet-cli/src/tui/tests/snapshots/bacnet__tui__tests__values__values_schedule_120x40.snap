@@ -13,7 +13,7 @@ expression: text
 "│ Protocol version  1                        ││ schedule-default                    0                                  │"
 "│ Protocol revision 22                       ││ weekly-schedule                     [Mon 07:00 = 1, 18:00 = 0;         │"
 "│ Services          33 supported             ││                                     Tue 07:00 = 1, 18:00 = 0;          │"
-"│ Object types      64 supported             ││                                     Wed 07:00 = 1, 18:00 = 0;          │"
+"│ Object types      62 supported             ││                                     Wed 07:00 = 1, 18:00 = 0;          │"
 "│ Max APDU          1476                     ││                                     Thu 07:00 = 1, 18:00 = 0;          │"
 "│ Segmentation      no-segmentation          ││                                     Fri 07:00 = 1, 18:00 = 0;          │"
 "│ Database revision 8                        ││                                     Sat none; Sun none]                │"

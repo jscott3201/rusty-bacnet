@@ -28,20 +28,27 @@ fn names(oid: [u8; 4]) -> PropertyValue {
 const DEVICE: [u8; 4] = [0x02, 0x00, 0x03, 0x58];
 
 async fn harness() -> Harness {
-    Harness::start_with(ServerConfig::default(), |db| {
-        let mut value = AnalogValueObject::with_access(
-            2,
-            "AV-2",
-            EngineeringUnits::DEGREES_CELSIUS,
-            PresentValueAccess::ReadOnly,
-        )
-        .unwrap();
-        value.set_value_source_tracking(true);
-        db.add(Box::new(value)).unwrap();
-        let mut color = ColorObject::new(1, "CLR-1").unwrap();
-        color.set_value_source_tracking(true);
-        db.add(Box::new(color)).unwrap();
-    })
+    Harness::start_with(
+        ServerConfig {
+            device: bacnet_objects::DeviceIdentity::default()
+                .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
+            ..ServerConfig::default()
+        },
+        |db| {
+            let mut value = AnalogValueObject::with_access(
+                2,
+                "AV-2",
+                EngineeringUnits::DEGREES_CELSIUS,
+                PresentValueAccess::ReadOnly,
+            )
+            .unwrap();
+            value.set_value_source_tracking(true);
+            db.add(Box::new(value)).unwrap();
+            let mut color = ColorObject::new(1, "CLR-1").unwrap();
+            color.set_value_source_tracking(true);
+            db.add(Box::new(color)).unwrap();
+        },
+    )
     .await
 }
 
@@ -118,7 +125,10 @@ async fn a_local_write_publishes_its_initiator() {
 #[tokio::test(start_paused = true)]
 async fn the_identity_device_owns_a_local_command_beside_a_lower_one() {
     let h = harness().await;
-    let lower = crate::local_device::lower_device(5);
+    let lower = crate::local_device::lower_device_claiming(
+        5,
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     h.server.database().write().await.add(lower).unwrap();
     h.server
         .write_local(

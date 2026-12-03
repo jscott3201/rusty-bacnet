@@ -1,6 +1,6 @@
 //! Startup identity resolution and the frozen announcement target.
 use bacnet_objects::{DeviceIdentity, database::ObjectDatabase};
-use bacnet_types::{error::Error, primitives::ObjectIdentifier};
+use bacnet_types::{data_link::DataLink, error::Error, primitives::ObjectIdentifier};
 
 use crate::server::StartError;
 
@@ -45,12 +45,36 @@ pub(crate) fn prepare_database(
     }
 }
 
-/// Check the global selected Device once before I/O; do not change selection.
+/// Refuse a claimed Protocol_Revision a device on these links can't make
+/// yet: past [`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`](bacnet_types::protocol_revision::ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT) on BACnet/SC, whose
+/// Network Port object lacks what revision 24 asks of one (#2852). A link
+/// is known only at start, so the check is here and not on the identity.
+///
+/// `link` is the transport's own, and `attached` each link of the router
+/// ports a router's application port stands on
+/// ([`TransportPort::attached_data_links`](bacnet_transport::port::TransportPort::attached_data_links)),
+/// so a device hosted on a router with a BACnet/SC port is held to that
+/// port's limit too.
+pub(crate) fn check_claim_on_links(
+    identity: &DeviceIdentity,
+    link: Option<DataLink>,
+    attached: &[DataLink],
+) -> Result<(), Error> {
+    for link in link.into_iter().chain(attached.iter().copied()) {
+        identity.protocol_revision().check_data_link(link)?;
+    }
+    Ok(())
+}
+
+/// Check the global selected Device once before I/O; do not change
+/// selection. The database must claim the identity's Protocol_Revision, so
+/// that it has kept out every object newer than it (#2846).
 pub(crate) fn validate_startup(
     db: &ObjectDatabase,
     identity: &DeviceIdentity,
 ) -> Result<(), Error> {
     identity.validate()?;
+    identity.validate_database(db)?;
     if let Some(oid) = db.selected_device() {
         identity.validate_device(db.get(&oid).expect("selected under the database guard"))?;
     }
@@ -85,12 +109,26 @@ pub(crate) fn bind_database(db: &mut ObjectDatabase, identity: &DeviceIdentity) 
 /// Device isn't the identity's).
 #[cfg(test)]
 pub(crate) fn lower_device(instance: u32) -> Box<bacnet_objects::device::DeviceObject> {
+    lower_device_claiming(
+        instance,
+        bacnet_types::protocol_revision::ProtocolRevision::DEFAULT,
+    )
+}
+
+/// [`lower_device`] for a server whose identity claims `claimed`: a second
+/// Device has to claim what the database does (#2846).
+#[cfg(test)]
+pub(crate) fn lower_device_claiming(
+    instance: u32,
+    claimed: bacnet_types::protocol_revision::ProtocolRevision,
+) -> Box<bacnet_objects::device::DeviceObject> {
     use bacnet_objects::device::{DeviceConfig, DeviceObject};
     Box::new(
         DeviceObject::new(DeviceConfig {
             identity: DeviceIdentity::new(instance, 0)
                 .unwrap()
-                .with_name(format!("Lower-Device-{instance}")),
+                .with_name(format!("Lower-Device-{instance}"))
+                .with_protocol_revision(claimed),
             ..DeviceConfig::default()
         })
         .unwrap(),

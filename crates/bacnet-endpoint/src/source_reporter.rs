@@ -27,7 +27,17 @@ struct SourceReporter {
 pub(crate) fn install(
     slot: &mut Box<dyn BACnetObject>,
     owner: &Arc<AuditOwnership>,
+    claimed: bacnet_types::protocol_revision::ProtocolRevision,
 ) -> Result<(), Error> {
+    // The adapter against the claimed Protocol_Revision, before the swap:
+    // the database takes out an adapter it refuses (#2846). The adapter
+    // serves the rows of the Reporter it wraps and no other, so the
+    // Reporter's rows are judged, while it is still in its slot.
+    bacnet_objects::property_metadata::check_revision(
+        claimed,
+        slot.object_identifier().object_type(),
+        &slot.property_metadata(),
+    )?;
     // Allocate everything before touching the live entry. An inert built-in
     // Reporter is just a temporary move placeholder, never queried or published.
     // After the swap there is no allocation, fallible operation, await, or user

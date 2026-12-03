@@ -205,7 +205,11 @@ pub fn site_release(site: &str) -> Result<String> {
 /// Each catalogue type, with whether CreateObject and DeleteObject reach it,
 /// as the PICS generator reports for a database holding the catalogue.
 fn object_types() -> Result<Vec<Value>> {
-    let mut db = ObjectDatabase::new();
+    // The catalogue's Device claims the highest revision, for its Color
+    // objects.
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
+    );
     for object in bacnet_objects::catalogue::representatives() {
         db.add(object).map_err(|error| error.to_string())?;
     }

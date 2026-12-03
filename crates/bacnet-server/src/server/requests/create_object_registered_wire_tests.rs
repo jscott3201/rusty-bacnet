@@ -456,6 +456,164 @@ async fn a_registered_type_refuses_a_taken_identifier_and_the_reserved_instance(
     assert_eq!(fixture.db.read().await.len(), before);
 }
 
+/// A constructor registered for a type newer than the claimed revision is
+/// not run: the type stays unsupported until the device claims the
+/// revision that defines it (#2846). The application's own object stands
+/// in for a Color object here.
+#[tokio::test]
+async fn a_registered_type_newer_than_the_claim_is_unsupported_until_claimed() {
+    use bacnet_types::protocol_revision::ProtocolRevision;
+    let mut fixture = Fixture::new(None);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    fixture
+        .config
+        .object_types
+        .register(ObjectType::COLOR, move |oid, name| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(Vendor::new(oid, name))
+        })
+        .unwrap();
+    let before = fixture.db.read().await.len();
+    for claimed in [ProtocolRevision::R22, ProtocolRevision::R23] {
+        fixture
+            .db
+            .write()
+            .await
+            .set_protocol_revision(claimed)
+            .unwrap();
+        assert_eq!(
+            send(
+                &fixture,
+                request(ObjectSpecifier::Type(ObjectType::COLOR), vec![])
+            )
+            .await,
+            refused(ErrorClass::OBJECT, ErrorCode::UNSUPPORTED_OBJECT_TYPE, 0),
+            "{claimed}"
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(fixture.db.read().await.len(), before);
+    fixture
+        .db
+        .write()
+        .await
+        .set_protocol_revision(ProtocolRevision::R24)
+        .unwrap();
+    let object = created(
+        &send(
+            &fixture,
+            request(ObjectSpecifier::Type(ObjectType::COLOR), vec![]),
+        )
+        .await,
+    );
+    assert_eq!(object.object_type(), ObjectType::COLOR);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+/// An application's Lighting Output that declares both trims, rows
+/// revision 24 added to the type, the high one first.
+struct Trimmed(Vendor);
+
+impl bacnet_objects::creation::Creatable for Trimmed {}
+
+impl bacnet_objects::traits::BACnetObject for Trimmed {
+    fn object_identifier(&self) -> ObjectIdentifier {
+        self.0.object_identifier()
+    }
+    fn object_name(&self) -> &str {
+        self.0.object_name()
+    }
+    fn read_property(
+        &self,
+        property: PropertyIdentifier,
+        array_index: Option<u32>,
+    ) -> Result<PropertyValue, Error> {
+        self.0.read_property(property, array_index)
+    }
+    fn write_property(
+        &mut self,
+        property: PropertyIdentifier,
+        array_index: Option<u32>,
+        value: PropertyValue,
+        priority: Option<u8>,
+    ) -> Result<(), Error> {
+        self.0
+            .write_property(property, array_index, value, priority)
+    }
+    fn property_metadata(
+        &self,
+    ) -> std::borrow::Cow<'_, [bacnet_objects::property_metadata::PropertyMetadata]> {
+        crate::test_rows::rows(
+            &[
+                PropertyIdentifier::HIGH_END_TRIM,
+                PropertyIdentifier::LOW_END_TRIM,
+            ],
+            &[PropertyIdentifier::OBJECT_NAME],
+        )
+    }
+}
+
+/// A registered constructor for a type the claim defines that returns an
+/// object with rows of a later revision: the database keeps it out (#2846).
+/// A request that gives one of those properties an initial value is told
+/// the first such value's place, in its own order; one that names none is
+/// told the object can't be created, with element zero (Clause 15.3.1.3).
+#[tokio::test]
+async fn a_constructed_object_with_rows_newer_than_the_claim_is_refused_by_request_order() {
+    let mut fixture = Fixture::new(None);
+    fixture
+        .config
+        .object_types
+        .register(ObjectType::LIGHTING_OUTPUT, |oid, name| {
+            Ok(Trimmed(Vendor::new(oid, name)))
+        })
+        .unwrap();
+    let before = fixture.db.read().await.len();
+    let high = || (PropertyIdentifier::HIGH_END_TRIM, PropertyValue::Real(80.0));
+    let low = || (PropertyIdentifier::LOW_END_TRIM, PropertyValue::Real(10.0));
+    let description = || {
+        (
+            PropertyIdentifier::DESCRIPTION,
+            PropertyValue::CharacterString("d".into()),
+        )
+    };
+    let unknown = |position| refused(ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY, position);
+    let not_created = refused(
+        ErrorClass::OBJECT,
+        ErrorCode::DYNAMIC_CREATION_NOT_SUPPORTED,
+        0,
+    );
+    for (values, expected) in [
+        // The constructor added the rows unasked.
+        (vec![], not_created.clone()),
+        (vec![description()], not_created.clone()),
+        (vec![high()], unknown(1)),
+        (vec![description(), high()], unknown(2)),
+        (
+            vec![description(), description(), high(), high()],
+            unknown(3),
+        ),
+        // Both refused, named against the object's order of rows: the
+        // request's first is the one at fault.
+        (vec![low(), high()], unknown(1)),
+        (vec![description(), low(), high()], unknown(2)),
+        (vec![high(), description(), low()], unknown(1)),
+    ] {
+        let named: Vec<_> = values.iter().map(|(property, _)| *property).collect();
+        assert_eq!(
+            send(
+                &fixture,
+                request(ObjectSpecifier::Type(ObjectType::LIGHTING_OUTPUT), values)
+            )
+            .await,
+            expected,
+            "{named:?}"
+        );
+        assert_eq!(fixture.db.read().await.len(), before);
+    }
+}
+
 #[tokio::test]
 async fn creates_answers_exactly_what_create_object_builds() {
     // The registry's type-level answer, which the PICS reports, against
@@ -464,9 +622,7 @@ async fn creates_answers_exactly_what_create_object_builds() {
     // drift apart.
     let mut fixture = Fixture::new(None);
     with_vendor(&mut fixture);
-    let kinds = bacnet_objects::device::SUPPORTED_OBJECT_TYPES
-        .iter()
-        .copied()
+    let kinds = bacnet_objects::device::supported_object_types(Default::default())
         .chain([vendor_type(), ObjectType::from_raw(VENDOR_TYPE + 1)]);
     for kind in kinds {
         let response = send(&fixture, request(ObjectSpecifier::Type(kind), vec![])).await;

@@ -217,6 +217,9 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         // later does not rebind it.
         let device_instance = Some(config.device.instance());
         let (discovery_limiter, time_sync_limiter) = request_limiters(&config, device_instance);
+        // Served from here: no refusal is left that hands the database
+        // back (#2846).
+        let serving = Some(outputs.db().serve_internal());
         let db = outputs.share();
         let cov_counters = Arc::new(crate::cov::AtomicCovCounters::default());
         let cov_table = Arc::new(RwLock::new(
@@ -406,6 +409,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             network_number_task,
             router_task,
             db,
+            serving,
             database_handed_back: false,
             cov_table,
             cov_counters,

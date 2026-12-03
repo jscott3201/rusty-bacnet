@@ -11,18 +11,21 @@
 //! `bacnet_objects`' `write_capability_tests`.
 
 use super::*;
-use bacnet_objects::device::{DeviceConfig, DeviceObject, SUPPORTED_OBJECT_TYPES};
+use bacnet_objects::device::{DeviceConfig, DeviceObject, IMPLEMENTED_OBJECT_TYPES};
 
 const DEVICE_INSTANCE: u32 = 2175;
 
 /// The catalogue, its Device configured as the server's own.
 fn catalogue_database() -> ObjectDatabase {
-    let mut db = ObjectDatabase::new();
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     db.add(Box::new(
         DeviceObject::new(DeviceConfig {
             identity: bacnet_objects::DeviceIdentity::new(DEVICE_INSTANCE, 0)
                 .unwrap()
-                .with_name("Catalogue device"),
+                .with_name("Catalogue device")
+                .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
             ..DeviceConfig::default()
         })
         .unwrap(),
@@ -100,7 +103,10 @@ fn the_catalogue_pics_follows_each_types_rows_and_the_registry() {
         .iter()
         .map(|support| support.object_type)
         .collect();
-    assert_eq!(types, SUPPORTED_OBJECT_TYPES, "one row per advertised type");
+    assert_eq!(
+        types, IMPLEMENTED_OBJECT_TYPES,
+        "one row per advertised type"
+    );
 
     let mut failures = Vec::new();
     for support in &pics.supported_object_types {

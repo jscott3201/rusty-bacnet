@@ -229,7 +229,7 @@ impl Running {
 
 /// What `await endpoint.server()` awaits (#2617): a `BACnetServer` on the
 /// full server the endpoint's session owns, on a `transport` link
-/// (`"bip"`, `"sc"` or `"mstp"`), for the endpoint's `device_instance`.
+/// (`"bip"`, `"sc"` or `"mstp"`), for the endpoint's `identity`.
 /// Each call makes a new handle on the run's one server. It names this
 /// run, so after a close it raises rather than reach a later start's
 /// server. Made with the interpreter attached once the session lock is
@@ -237,7 +237,7 @@ impl Running {
 pub(crate) async fn server(
     session: Arc<tokio::sync::RwLock<Option<Running>>>,
     transport: &'static str,
-    device_instance: u32,
+    identity: bacnet_objects::DeviceIdentity,
 ) -> PyResult<Py<BACnetServer>> {
     let run = {
         let guard = session.read().await;
@@ -255,9 +255,7 @@ pub(crate) async fn server(
         session: Arc::downgrade(&session),
         run,
     };
-    crate::py_async::attach(move |py| {
-        Py::new(py, BACnetServer::seated(host, transport, device_instance))
-    })
+    crate::py_async::attach(move |py| Py::new(py, BACnetServer::seated(host, transport, &identity)))
 }
 
 /// What `await endpoint.client()` awaits on an endpoint whose link takes

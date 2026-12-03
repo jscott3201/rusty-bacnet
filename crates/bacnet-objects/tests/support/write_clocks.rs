@@ -186,7 +186,9 @@ impl Fixture {
         let object = objects.swap_remove(index % objects.len());
         let oid = object.object_identifier();
         let steps = Arc::new(Steps::default());
-        let mut database = ObjectDatabase::new();
+        let mut database = ObjectDatabase::with_protocol_revision(
+            bacnet_types::protocol_revision::ProtocolRevision::R24,
+        );
         let clock: Arc<dyn ClockReader> = steps.clone();
         database.set_clock_reader(Some(clock));
         let monotonic = steps.clone();

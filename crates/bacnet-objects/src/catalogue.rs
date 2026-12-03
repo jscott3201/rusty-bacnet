@@ -23,6 +23,7 @@ use bacnet_types::constructed::{BACnetDeviceObjectReference, BACnetStageLimitVal
 use bacnet_types::enums::{EngineeringUnits, EventType, NetworkType, ObjectType};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
+use bacnet_types::protocol_revision::ProtocolRevision;
 
 use crate::access_control::{
     AccessCredentialObject, AccessDoorObject, AccessPointObject, AccessRightsObject,
@@ -36,7 +37,7 @@ use crate::binary::{BinaryInputObject, BinaryOutputObject, BinaryValueObject};
 use crate::channel::ChannelObject;
 use crate::color::{ColorObject, ColorTemperatureObject};
 use crate::command::CommandObject;
-use crate::device::DeviceObject;
+use crate::device::{DeviceConfig, DeviceObject};
 use crate::elevator::{ElevatorGroupObject, EscalatorObject, LiftObject};
 use crate::event_enrollment::{AlertEnrollmentObject, EventEnrollmentObject};
 use crate::event_log::EventLogObject;
@@ -125,8 +126,11 @@ pub(crate) fn staging_config() -> StagingConfig {
 /// those in [`EXCLUDED_TYPES`].
 ///
 /// Each object has instance 1 and a name unique within the list, so the whole
-/// list fits one [`ObjectDatabase`](crate::database::ObjectDatabase). The
-/// Device is built from its default configuration. The Staging object starts
+/// list fits one [`ObjectDatabase`](crate::database::ObjectDatabase) that
+/// claims protocol revision 24
+/// ([`with_protocol_revision`](crate::database::ObjectDatabase::with_protocol_revision)),
+/// which Color and Color Temperature need (#2846). The Device is built from
+/// its default configuration but for that claim. The Staging object starts
 /// with Present_Stage uninitialized, as a new one does; a server initializes it
 /// at startup.
 ///
@@ -138,6 +142,7 @@ pub(crate) fn staging_config() -> StagingConfig {
 /// Never in practice: each construction uses fixed arguments that the crate's
 /// tests build. A panic here is a bug in this function.
 pub fn representatives() -> Vec<Box<dyn BACnetObject>> {
+    const REVISION: ProtocolRevision = ProtocolRevision::R24;
     let celsius = EngineeringUnits::DEGREES_CELSIUS;
     let alert_source =
         ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).expect("a valid catalogue reference");
@@ -152,7 +157,10 @@ pub fn representatives() -> Vec<Box<dyn BACnetObject>> {
         boxed(BinaryValueObject::new(1, "BV-1")),
         boxed(CalendarObject::new(1, "CAL-1")),
         boxed(CommandObject::new(1, "CMD-1")),
-        boxed(DeviceObject::new(Default::default())),
+        boxed(DeviceObject::new(DeviceConfig {
+            identity: crate::DeviceIdentity::default().with_protocol_revision(REVISION),
+            ..DeviceConfig::default()
+        })),
         boxed(EventEnrollmentObject::new(
             1,
             "EE-1",
@@ -255,19 +263,22 @@ mod tests {
 
     #[test]
     fn the_device_advertises_exactly_the_catalogue_types() {
-        use crate::device::{DeviceConfig, DeviceObject, SUPPORTED_OBJECT_TYPES};
+        use crate::device::IMPLEMENTED_OBJECT_TYPES;
         use bacnet_types::enums::PropertyIdentifier;
         use bacnet_types::primitives::PropertyValue;
 
         // One list feeds Protocol_Object_Types_Supported and the server's
-        // CreateObject refusals (#2171); it names every catalogue type.
+        // CreateObject refusals (#2171); it names every catalogue type, and
+        // a Device claiming the revision that defines them all lists each.
         let catalogue: Vec<ObjectType> = representatives()
             .iter()
             .map(|object| object.object_identifier().object_type())
             .collect();
-        assert_eq!(SUPPORTED_OBJECT_TYPES, catalogue.as_slice());
+        assert_eq!(IMPLEMENTED_OBJECT_TYPES, catalogue.as_slice());
         let device = DeviceObject::new(DeviceConfig {
-            identity: crate::DeviceIdentity::default().with_name("Device"),
+            identity: crate::DeviceIdentity::default()
+                .with_name("Device")
+                .with_protocol_revision(ProtocolRevision::R24),
             ..DeviceConfig::default()
         })
         .unwrap();
@@ -280,7 +291,7 @@ mod tests {
             let set = data[raw as usize / 8] & (0x80 >> (raw % 8)) != 0;
             assert_eq!(
                 set,
-                SUPPORTED_OBJECT_TYPES.contains(&ObjectType::from_raw(raw)),
+                IMPLEMENTED_OBJECT_TYPES.contains(&ObjectType::from_raw(raw)),
                 "type {raw}"
             );
         }
@@ -290,7 +301,8 @@ mod tests {
     fn the_whole_catalogue_fits_one_database() {
         let objects = representatives();
         let count = objects.len();
-        let mut database = crate::database::ObjectDatabase::new();
+        let mut database =
+            crate::database::ObjectDatabase::with_protocol_revision(ProtocolRevision::R24);
         for object in objects {
             let oid = object.object_identifier();
             database

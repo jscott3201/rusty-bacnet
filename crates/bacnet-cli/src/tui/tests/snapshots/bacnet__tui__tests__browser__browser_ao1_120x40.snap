@@ -13,7 +13,7 @@ expression: text
 "│ Protocol version  1                        ││ status-flags                    none                                   │"
 "│ Protocol revision 22                       ││ event-state                     normal                                 │"
 "│ Services          33 supported             ││ event-detection-enable          true                                   │"
-"│ Object types      64 supported             ││ out-of-service                  false                                  │"
+"│ Object types      62 supported             ││ out-of-service                  false                                  │"
 "│ Max APDU          1476                     ││ units                           percent                                │"
 "│ Segmentation      no-segmentation          ││ priority-array                  priority 10 in control                 │"
 "│ Database revision 11                       ││ relinquish-default              0                                      │"

@@ -148,7 +148,7 @@ fn only_listed_and_proprietary_types_register() {
     assert_eq!(constructors.object_types().count(), 0);
     // Every listed type but Device and Network Port, built-in table or not,
     // and the proprietary range.
-    for &kind in bacnet_objects::device::SUPPORTED_OBJECT_TYPES {
+    for &kind in bacnet_objects::device::IMPLEMENTED_OBJECT_TYPES {
         if !matches!(kind, ObjectType::DEVICE | ObjectType::NETWORK_PORT) {
             constructors.register(kind, vendor).unwrap();
         }
@@ -178,7 +178,7 @@ fn device_and_network_port_never_register() {
     let mut constructors = ObjectTypeRegistry::new();
     for kind in [ObjectType::DEVICE, ObjectType::NETWORK_PORT] {
         // Both are listed types; the node itself is what refuses them.
-        assert!(bacnet_objects::device::SUPPORTED_OBJECT_TYPES.contains(&kind));
+        assert!(bacnet_objects::device::IMPLEMENTED_OBJECT_TYPES.contains(&kind));
         let refused = constructors.register::<Vendor, _>(kind, |_, _| {
             panic!("a refused registration is never called")
         });

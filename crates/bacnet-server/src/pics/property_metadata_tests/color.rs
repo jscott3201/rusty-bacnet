@@ -118,7 +118,9 @@ fn check_pics(
     let required: Vec<_> =
         bacnet_objects::property_metadata::required_properties(&object.property_metadata())
             .collect();
-    let mut db = ObjectDatabase::new();
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     db.add(object).unwrap();
     let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
         .instance_types_only(&db);

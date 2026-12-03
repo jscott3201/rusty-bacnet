@@ -34,6 +34,9 @@ fn lo1() -> ObjectIdentifier {
 async fn fixture(objects: Vec<Box<dyn BACnetObject>>) -> Fixture {
     let fixture = Fixture::new(None);
     let mut db = fixture.db.write().await;
+    // Trims and colour links need a claim of revision 24 (#2846).
+    db.set_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24)
+        .unwrap();
     for object in objects {
         db.add(object).unwrap();
     }

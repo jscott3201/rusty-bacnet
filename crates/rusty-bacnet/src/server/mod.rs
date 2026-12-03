@@ -108,6 +108,9 @@ pub struct BACnetServer {
     /// server takes its endpoint's session lock in the same way (#2617).
     inner: ServerHost,
     device_instance: u32,
+    /// The Protocol_Revision the device claims (#2846): every `add_*`
+    /// call is held to it, and the Device is built with it at start.
+    protocol_revision: bacnet_types::protocol_revision::ProtocolRevision,
     segmentation_supported: bacnet_types::enums::Segmentation,
     apdu_segment_timeout_ms: u64,
     device_name: String,
@@ -218,8 +221,9 @@ impl BACnetServer {
     /// and name against the Device and the objects kept so far, under the
     /// same lock as the check that the server takes objects (#2748).
     /// Every `add_*` builder ends here, so each raises at the call: a
-    /// ValueError for a repeated identifier or name, a BacnetError for an
-    /// instance no object may have.
+    /// ValueError for a repeated identifier or name, or for an object or
+    /// property a later Protocol_Revision than the server's claim added
+    /// (#2846); a BacnetError for an instance no object may have.
     fn push_pending(&self, object: Box<dyn BACnetObject + Send>) -> PyResult<()> {
         let name = object.object_name().to_string();
         let identifier = object.object_identifier();
@@ -261,7 +265,10 @@ impl BACnetServer {
         let mut pending = self.lock_pending();
         self.check_takes_objects()?;
         let taken = self.taken(&pending);
+        crate::protocol_revision::check_type(self.protocol_revision, identity.0)?;
         let object = admit(identity, taken, check, build)?;
+        // The rows too: a property a later revision added (#2846).
+        crate::protocol_revision::check_object(self.protocol_revision, object.as_ref())?;
         kept()?;
         pending.push(object);
         Ok(())
@@ -274,6 +281,7 @@ impl BACnetServer {
         let pending = self.lock_pending();
         self.check_takes_objects()?;
         let taken = self.taken(&pending);
+        crate::protocol_revision::check_type(self.protocol_revision, object_type)?;
         admit((object_type, instance, name), taken, || Ok(()), || Ok(()))
     }
 

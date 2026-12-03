@@ -193,6 +193,11 @@ impl PyScEndpoint {
     ///         `"network:0xMAC[:one-station]"` or `RoutedTarget` (#2371, #2738). An address
     ///         `audit_recipient` takes another node's VMAC: never the
     ///         broadcast or all-zero VMAC or this endpoint's own.
+    ///     protocol_revision: Keyword-only (#2846). The Protocol_Revision the
+    ///         Device claims: 22 (default), 23 or 24, but no higher than 23 on
+    ///         BACnet/SC for now (#2852); any other is a
+    ///         ValueError naming those. The Device's Protocol_Revision and
+    ///         Protocol_Object_Types_Supported follow it.
     ///     reconnect / sc_failover_hub / sc_connect_timeout_ms: Keyword-only
     ///         (default None), named and checked as on `BACnetClient`
     ///         (#1946): an `ScReconnect` to redial a lost hub, a failover
@@ -217,6 +222,7 @@ impl PyScEndpoint {
         max_apdu=1476,
         segmentation=None,
         apdu_segment_timeout_ms=5000,
+        protocol_revision=22,
         queue_capacity=256,
         read_work_limit=256,
         min_request_interval_ms=0,
@@ -251,6 +257,7 @@ impl PyScEndpoint {
         max_apdu: u16,
         segmentation: Option<PySegmentation>,
         apdu_segment_timeout_ms: u64,
+        protocol_revision: i128,
         queue_capacity: usize,
         read_work_limit: usize,
         min_request_interval_ms: u64,
@@ -335,6 +342,7 @@ impl PyScEndpoint {
             segmentation,
             apdu_segment_timeout_ms,
             uuid,
+            (protocol_revision, true),
         )?
         .resolve(
             bacnet_transport::sc::ScTransport::<
@@ -477,7 +485,7 @@ impl PyScEndpoint {
         let server = super::running::server(
             self.lifecycle.session.clone(),
             "sc",
-            self.config.identity.instance(),
+            self.config.identity.clone(),
         );
         crate::py_async::future_into_py(py, server)
     }
@@ -582,6 +590,13 @@ impl PyScEndpoint {
     #[getter]
     fn vendor_id(&self) -> u16 {
         self.config.identity.vendor_id()
+    }
+
+    /// The Protocol_Revision the device claims, from the single identity
+    /// (no I/O): the constructor's `protocol_revision` (#2846).
+    #[getter]
+    fn protocol_revision(&self) -> u16 {
+        self.config.identity.protocol_revision().get()
     }
 
     fn __repr__(&self) -> String {

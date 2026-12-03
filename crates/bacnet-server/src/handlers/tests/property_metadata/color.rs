@@ -114,7 +114,9 @@ fn rpm_color_metadata_selectors_preserve_bytes_and_budgets() {
         for object in color_objects(configured) {
             let oid = object.object_identifier();
             let (all, required, optional) = expected_lists(oid.object_type());
-            let mut db = ObjectDatabase::new();
+            let mut db = ObjectDatabase::with_protocol_revision(
+                bacnet_types::protocol_revision::ProtocolRevision::R24,
+            );
             db.add(object).unwrap();
             for (selector, expected) in [
                 (P::ALL, all.as_slice()),
@@ -147,7 +149,9 @@ fn rpm_color_metadata_does_not_enable_create_object() {
             ObjectSpecifier::Type(kind),
             ObjectSpecifier::Identifier(oid),
         ] {
-            let mut db = ObjectDatabase::new();
+            let mut db = ObjectDatabase::with_protocol_revision(
+                bacnet_types::protocol_revision::ProtocolRevision::R24,
+            );
             let mut request = BytesMut::new();
             CreateObjectRequest {
                 object_specifier,
@@ -174,7 +178,9 @@ fn color_delete_object_removes_each_pair_member() {
 
     for object in color_objects(false) {
         let oid = object.object_identifier();
-        let mut db = ObjectDatabase::new();
+        let mut db = ObjectDatabase::with_protocol_revision(
+            bacnet_types::protocol_revision::ProtocolRevision::R24,
+        );
         db.add(object).unwrap();
         let mut request = BytesMut::new();
         DeleteObjectRequest {

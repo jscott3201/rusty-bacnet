@@ -51,14 +51,16 @@ fn pics_createability_of_every_catalogue_type_follows_the_constructor_table() {
     // One table drives both CreateObject and the PICS (#2172), replacing the
     // old pin of Analog Value as not createable.
     use bacnet_objects::creation::builtin_constructor;
-    let mut db = ObjectDatabase::new();
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     for object in bacnet_objects::catalogue::representatives() {
         db.add(object).unwrap();
     }
     let pics = generate_pics(&db, &ServerConfig::default(), &make_pics_config());
     assert_eq!(
         pics.supported_object_types.len(),
-        bacnet_objects::device::SUPPORTED_OBJECT_TYPES.len()
+        bacnet_objects::device::IMPLEMENTED_OBJECT_TYPES.len()
     );
     for entry in &pics.supported_object_types {
         assert_eq!(

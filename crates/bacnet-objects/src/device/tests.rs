@@ -249,11 +249,12 @@ fn read_protocol_object_types_supported() {
         .unwrap();
     match val {
         PropertyValue::BitString { unused_bits, data } => {
-            assert_eq!(unused_bits, 7);
+            // Claim 22, the default: 63 bits, ending at Audit Reporter (62).
+            assert_eq!(unused_bits, 1);
             assert_eq!(
                 data,
-                vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFD, 0xFF, 0xFF, 0xFF, 0x80],
-                "type 38 must stay clear while types 50 to 54 (51 Notification Forwarder, 53 Channel) and 64 remain set"
+                vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFD, 0xFF, 0xFF, 0xFE],
+                "type 38 must stay clear while types 50 to 54 (51 Notification Forwarder, 53 Channel) and 62 remain set"
             );
         }
         _ => panic!("Expected BitString"),
@@ -467,26 +468,6 @@ fn active_cov_multiple_subscriptions_standalone_optional_read_only_list() {
         if class == ErrorClass::PROPERTY
             && code == ErrorCode::WRITE_ACCESS_DENIED)
     );
-}
-
-#[test]
-fn compute_object_types_supported_known_inputs() {
-    assert_eq!(compute_object_types_supported(&[0]), vec![0x80]);
-    assert_eq!(compute_object_types_supported(&[8]), vec![0x00, 0x80]);
-    assert_eq!(
-        compute_object_types_supported(&[0, 1, 2, 3, 4, 5]),
-        vec![0xFC]
-    );
-    assert_eq!(compute_object_types_supported(&[]), vec![0x00]);
-}
-
-#[test]
-fn compute_object_types_supported_old_bits_preserved() {
-    let old_types: Vec<u32> = vec![0, 1, 2, 3, 4, 5, 8, 13, 14, 19];
-    let bs = compute_object_types_supported(&old_types);
-    assert_eq!(bs[0], 0xFC);
-    assert_eq!(bs[1], 0x86);
-    assert_eq!(bs[2], 0x10);
 }
 
 #[test]

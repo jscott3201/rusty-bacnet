@@ -16,6 +16,7 @@ use bacnet_types::enums::{
 };
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, PropertyValue};
+use bacnet_types::protocol_revision::{ProtocolRevision, SupportedBits};
 use bytes::BytesMut;
 
 use crate::clock::{ClockFrame, ClockReader, UNSPECIFIED_DATETIME};
@@ -81,29 +82,19 @@ pub const EXECUTED_SERVICES: &[ServiceSupported] = &[
     ServiceSupported::AUDIT_LOG_QUERY,
 ];
 
-/// Number of bits in the `BACnetServicesSupported` production: bits 0..=48
-/// (you-Are is the highest defined bit, Clause 21).
-const SERVICES_SUPPORTED_BITS: usize = 49;
-
-/// Build the `Protocol_Services_Supported` bit string from a service set,
-/// sized for the full production (7 octets, 7 unused bits) and packed
-/// MSB-first per Clause 20.2.10: bit N at byte N/8, position 7-(N%8).
-fn compute_services_supported(services: &[ServiceSupported]) -> Vec<u8> {
-    let mut bits = vec![0u8; SERVICES_SUPPORTED_BITS.div_ceil(8)];
-    for service in services {
-        let n = service.to_raw() as usize;
-        if n < SERVICES_SUPPORTED_BITS {
-            bits[n / 8] |= 0x80 >> (n % 8);
-        }
+/// A "supported" bit string as the property value a read returns.
+pub fn supported_bits_value(bits: SupportedBits) -> PropertyValue {
+    PropertyValue::BitString {
+        unused_bits: bits.unused_bits(),
+        data: bits.octets().to_vec(),
     }
-    bits
 }
 
-/// The object types a Device advertises in `Protocol_Object_Types_Supported`:
-/// every type with a concrete implementation in this crate. The server's
-/// CreateObject handler reads the same list to tell a type it supports but
-/// does not create from one it does not support (Clause 15.3.1.3).
-pub const SUPPORTED_OBJECT_TYPES: &[ObjectType] = &[
+/// Every object type with a concrete implementation in this crate, in type
+/// order. What a Device lists in `Protocol_Object_Types_Supported` is the
+/// part of it its claimed revision defines:
+/// [`supported_object_types`].
+pub const IMPLEMENTED_OBJECT_TYPES: &[ObjectType] = &[
     ObjectType::ANALOG_INPUT,
     ObjectType::ANALOG_OUTPUT,
     ObjectType::ANALOG_VALUE,
@@ -170,20 +161,16 @@ pub const SUPPORTED_OBJECT_TYPES: &[ObjectType] = &[
     ObjectType::COLOR_TEMPERATURE,
 ];
 
-/// Build a BACnet bitstring representing supported object types.
-/// Each type N sets bit at byte N/8, position 7-(N%8) (MSB-first within each byte).
-fn compute_object_types_supported(types: &[u32]) -> Vec<u8> {
-    let max_type = types.iter().copied().max().unwrap_or(0) as usize;
-    let num_bytes = (max_type / 8) + 1;
-    let mut bitstring = vec![0u8; num_bytes];
-    for &t in types {
-        let byte_idx = (t as usize) / 8;
-        let bit_pos = 7 - ((t as usize) % 8);
-        if byte_idx < bitstring.len() {
-            bitstring[byte_idx] |= 1 << bit_pos;
-        }
-    }
-    bitstring
+/// The object types a Device claiming `revision` lists in
+/// `Protocol_Object_Types_Supported`: each of [`IMPLEMENTED_OBJECT_TYPES`]
+/// that revision defines (#2846). The server's CreateObject handler reads
+/// the same list to tell a type it supports but does not create from one it
+/// does not support (Clause 15.3.1.3).
+pub fn supported_object_types(revision: ProtocolRevision) -> impl Iterator<Item = ObjectType> {
+    IMPLEMENTED_OBJECT_TYPES
+        .iter()
+        .copied()
+        .filter(move |object_type| revision.defines_object_type(*object_type))
 }
 
 /// Configuration for creating a Device object.
@@ -239,9 +226,9 @@ pub struct DeviceObject {
     recipient: audit_recipient::RecipientState,
     properties: HashMap<PropertyIdentifier, PropertyValue>,
     profile: ProfileState,
-    /// Protocol_Object_Types_Supported — bitstring indicating which object
-    /// types this device supports (one bit per type, MSB-first within each byte).
-    protocol_object_types_supported: Vec<u8>,
+    /// The claimed Protocol_Revision, from the identity (#2846): it sizes
+    /// both "supported" bit strings and picks the object types listed.
+    protocol_revision: ProtocolRevision,
     /// Configured executed services before clock-availability filtering.
     configured_services_supported: Vec<ServiceSupported>,
     /// Shared dynamic clock sample source. `None` is explicitly clockless.
@@ -297,7 +284,7 @@ impl DeviceObject {
         );
         properties.insert(
             PropertyIdentifier::PROTOCOL_REVISION,
-            PropertyValue::Unsigned(u64::from(bacnet_types::PROTOCOL_REVISION)),
+            PropertyValue::Unsigned(u64::from(config.identity.protocol_revision().get())),
         );
         properties.insert(
             PropertyIdentifier::MAX_APDU_LENGTH_ACCEPTED,
@@ -397,21 +384,12 @@ impl DeviceObject {
             );
         }
 
-        // Protocol_Object_Types_Supported: one bit per type in
-        // SUPPORTED_OBJECT_TYPES.
-        let protocol_object_types_supported = compute_object_types_supported(
-            &SUPPORTED_OBJECT_TYPES
-                .iter()
-                .map(|t| t.to_raw())
-                .collect::<Vec<_>>(),
-        );
-
         Ok(Self {
             oid,
             recipient: Default::default(),
             profile: ProfileState::default(),
             properties,
-            protocol_object_types_supported,
+            protocol_revision: config.identity.protocol_revision(),
             configured_services_supported: EXECUTED_SERVICES.to_vec(),
             clock: None,
         })
@@ -546,10 +524,16 @@ impl DeviceObject {
     /// not a runtime dispatch switch. Raw COV presence follows these services;
     /// a running server overrides served Device data with its own execution view.
     ///
-    /// The production is closed at you-Are (bit 48); values past it are not
-    /// representable and are dropped.
+    /// A service the claimed revision's production has no bit for (past
+    /// you-Are, bit 48, on today's ladder) is not representable and is
+    /// dropped.
     pub fn set_services_supported(&mut self, services: &[ServiceSupported]) {
         self.configured_services_supported = services.to_vec();
+    }
+
+    /// The Protocol_Revision this Device claims, from its identity.
+    pub fn protocol_revision(&self) -> ProtocolRevision {
+        self.protocol_revision
     }
 
     /// Get the device instance number.
@@ -606,7 +590,7 @@ impl DeviceObject {
         }
     }
 
-    fn services_supported(&self) -> Vec<u8> {
+    fn services_supported(&self) -> SupportedBits {
         let clock_available = self.clock_frame().is_some();
         let services = self
             .configured_services_supported
@@ -616,9 +600,8 @@ impl DeviceObject {
                 clock_available
                     || (*service != ServiceSupported::TIME_SYNCHRONIZATION
                         && *service != ServiceSupported::UTC_TIME_SYNCHRONIZATION)
-            })
-            .collect::<Vec<_>>();
-        compute_services_supported(&services)
+            });
+        self.protocol_revision.services_supported(services)
     }
 }
 
@@ -689,32 +672,14 @@ impl BACnetObject for DeviceObject {
         }
 
         if property == PropertyIdentifier::PROTOCOL_OBJECT_TYPES_SUPPORTED {
-            let num_bytes = self.protocol_object_types_supported.len();
-            let total_bits = num_bytes * 8;
-            // Find highest set bit to determine actual used bits
-            let mut max_type = 0u32;
-            for (byte_idx, &byte) in self.protocol_object_types_supported.iter().enumerate() {
-                for bit in 0..8 {
-                    if byte & (1 << (7 - bit)) != 0 {
-                        max_type = (byte_idx * 8 + bit) as u32;
-                    }
-                }
-            }
-            let used_bits = max_type as usize + 1;
-            let unused = (total_bits - used_bits) as u8;
-            return Ok(PropertyValue::BitString {
-                unused_bits: unused,
-                data: self.protocol_object_types_supported.clone(),
-            });
+            let revision = self.protocol_revision;
+            return Ok(supported_bits_value(
+                revision.object_types_supported(supported_object_types(revision)),
+            ));
         }
 
         if property == PropertyIdentifier::PROTOCOL_SERVICES_SUPPORTED {
-            let services_supported = self.services_supported();
-            let unused = (services_supported.len() * 8 - SERVICES_SUPPORTED_BITS) as u8;
-            return Ok(PropertyValue::BitString {
-                unused_bits: unused,
-                data: services_supported,
-            });
+            return Ok(supported_bits_value(self.services_supported()));
         }
 
         if matches!(

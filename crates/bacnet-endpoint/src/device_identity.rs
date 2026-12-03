@@ -55,9 +55,17 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             return Ok(());
         };
         let identity = identity.resolve(self.local_receive_capacity)?;
+        // A BACnet/SC device can't claim revision 24 yet (#2852), whichever
+        // way the session serves.
+        for link in &self.data_links {
+            identity.protocol_revision().check_data_link(*link)?;
+        }
         // Validate before replacing configuration or constructing an object.
         if let Some(database) = &self.database {
             let database = database.read().await;
+            // The database kept out what is newer than its own claim, so
+            // that has to be the identity's (#2846).
+            identity.validate_database(&database)?;
             if let Some(oid) = database.selected_device() {
                 identity.validate_device(database.get(&oid).expect("selected under guard"))?;
             }
@@ -108,6 +116,8 @@ struct IdentityPreparation<'a, T: TransportPort + 'static> {
 impl<T: TransportPort + 'static> Drop for IdentityPreparation<'_, T> {
     fn drop(&mut self) {
         if !self.committed {
+            // The mark of a served database, taken with the binding.
+            self.session.serving = None;
             self.session.identity = self.original.take();
             self.session.client_config.max_apdu_length = self.client_capacity;
             self.session.config.max_apdu_length = self.session_capacity;
@@ -165,14 +175,20 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// the lowest Device without an identity. It takes the guard without
     /// waiting: a database the application holds locked fails the preflight,
     /// leaving the session ready to retry.
+    ///
+    /// Under the same guard the session marks the database served (#2846),
+    /// so the claim is fixed from here with no refusal point of its own and
+    /// no window after the guard. A preflight that fails or is cancelled
+    /// lets go of the mark (`IdentityPreparation`'s Drop).
     fn bind_identity_device(&mut self) -> Result<(), Error> {
         let device = self.identity.as_ref().map(|identity| identity.device_oid());
         if let Some(database) = &self.database {
-            database
+            let mut database = database
                 .try_write()
                 // Another holder has the database's lock.
-                .map_err(|_| Error::limit_reached("endpoint database is locked at start"))?
-                .bind_local_device_internal(device);
+                .map_err(|_| Error::limit_reached("endpoint database is locked at start"))?;
+            database.bind_local_device_internal(device);
+            self.serving = Some(database.serve_internal());
         }
         Ok(())
     }

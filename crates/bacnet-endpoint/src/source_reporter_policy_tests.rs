@@ -20,7 +20,12 @@ fn object_audit_policy_snapshot_is_forwarded_from_the_original_instance() {
         oid(ObjectType::DEVICE, 123),
         selected(),
     );
-    source_reporter::install(&mut object, &owner).unwrap();
+    source_reporter::install(
+        &mut object,
+        &owner,
+        bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
+    )
+    .unwrap();
     assert_eq!(
         object
             .audit_policy()
@@ -76,7 +81,12 @@ fn sealed_policy_authority_forwards_assignment_and_dropped_preparation() {
         oid(ObjectType::DEVICE, 123),
         selected(),
     );
-    source_reporter::install(&mut object, &owner).unwrap();
+    source_reporter::install(
+        &mut object,
+        &owner,
+        bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
+    )
+    .unwrap();
     let value = PropertyValue::Enumerated(AuditLevel::AUDIT_ALL.to_raw());
     object
         .audit_policy_mut()
