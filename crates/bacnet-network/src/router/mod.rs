@@ -305,10 +305,11 @@ pub struct BACnetRouter {
 /// a spawned task.
 ///
 /// The lock behind it isn't reentrant. Don't call [`BACnetRouter::table`]
-/// again while holding one, nor from a [`ControlAuthorizer`], which runs
-/// while that lock is held: the call waits for the lock already held, and
-/// on the same thread that is forever. The router's other `&self` methods
-/// take no lock, so they are safe to call meanwhile: the counts
+/// or [`BACnetRouter::counters_and_decisions`] while holding one, nor from
+/// a [`ControlAuthorizer`], which runs while that lock is held: the call
+/// waits for the lock already held, and on the same thread that is
+/// forever. These `&self` methods take no lock, so they are safe to call
+/// meanwhile: the counts
 /// ([`BACnetRouter::counters`] and the four drop counts),
 /// [`BACnetRouter::now`] and [`BACnetRouter::control_snapshot`].
 pub struct RouterTableGuard<'a> {
@@ -394,6 +395,20 @@ impl BACnetRouter {
     /// Count-only RB-09 decision totals (allow/deny/policy-deny per class).
     pub fn control_snapshot(&self) -> control_policy::ControlDecisionCounters {
         self.shared.gate.snapshot()
+    }
+
+    /// [`counters`](Self::counters) and
+    /// [`control_snapshot`](Self::control_snapshot) as of one moment (#2843).
+    /// A frame's decision is counted as the gate makes it, and the engine's
+    /// counts of the same frame, its `denied` among them, as the frame ends,
+    /// both under the engine's lock; read apart, a policy denial can show
+    /// without its `denied`. This reads both under that lock, so it waits
+    /// for a frame in progress: unlike the two, don't call it while a
+    /// [`RouterTableGuard`] lives on the same thread, nor from a
+    /// [`ControlAuthorizer`].
+    pub fn counters_and_decisions(&self) -> (Counters, control_policy::ControlDecisionCounters) {
+        let _engine = self.shared.engine.lock();
+        (self.shared.engine.counters(), self.shared.gate.snapshot())
     }
 
     /// The engine's counts since start: the four drop counts below, and
