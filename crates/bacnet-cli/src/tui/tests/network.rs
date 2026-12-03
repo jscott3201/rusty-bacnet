@@ -289,8 +289,10 @@ async fn a_bdt_missing_its_peer_is_flagged_one_way() {
 }
 
 /// A peer that answers nothing is named as unreachable, and one that is no
-/// BBMD as refusing; neither stalls the survey.
-#[tokio::test(start_paused = true)]
+/// BBMD as refusing; neither stalls the survey. On real time, so the silent
+/// peer costs one BVLC timeout: paused time would jump past that timeout
+/// while a refusal is still on its way, and read it as no answer (#2835).
+#[tokio::test]
 async fn silent_and_refusing_peers_are_named() {
     let a = bbmd_transport().await;
     let a_at = address_of(a.local_mac()).unwrap();

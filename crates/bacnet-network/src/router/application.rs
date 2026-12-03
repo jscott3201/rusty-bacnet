@@ -125,9 +125,10 @@ const NPCI_ROOM: u16 = (MAX_NPDU - 1476) as u16;
 ///
 /// [`TransportPort::stop`] closes the port's queue. Stopping the router
 /// closes its local receiver, which closes the port's queue too, and every
-/// later send fails with [`OriginateFailure::Stopped`]'s closed state. A
-/// stopped port or router is this side's own state, not a failure of a
-/// link: a client counts such a send as not attempted.
+/// later send fails with [`OriginateFailure::Stopped`]'s closed state, as
+/// does one made while the stop runs, once it has closed an egress queue
+/// (#2865). A stopped port or router is this side's own state, not a
+/// failure of a link: a client counts such a send as not attempted.
 ///
 /// ```no_run
 /// # use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort};

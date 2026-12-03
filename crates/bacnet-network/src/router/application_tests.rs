@@ -262,6 +262,53 @@ async fn a_tracked_receiver_feeds_the_port() {
     port.stop().await.unwrap();
 }
 
+/// Stop `router`'s senders and wait for each to end, its port queue closed
+/// with it, while the dispatch tasks run on and hold the queues: the moment
+/// of a stop between the two (#2865).
+async fn senders_ended(router: &super::super::BACnetRouter) {
+    let workers = router.lifecycle.workers.as_ref().expect("a running router");
+    workers.stop_senders.send_replace(true);
+    let ended = async {
+        for (_, sender) in &workers.senders {
+            while !sender.is_finished() {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), ended)
+        .await
+        .expect("the senders end");
+}
+
+/// A send while the router stops, its queues closed and its dispatch not
+/// yet ended, is refused as the closed state a send after the stop gets,
+/// not as a full queue to retry (#2865): routed, global and local alike.
+#[tokio::test]
+async fn a_send_while_the_router_stops_is_refused_as_closed() {
+    let (mut router, apdus, _peers) = start(2).await;
+    let now = router.now();
+    assert!(
+        router
+            .table()
+            .add_learned(3000, PortId(1), Mac::from_array([7]), now)
+    );
+    let port = router.application_port(apdus);
+    senders_ended(&router).await;
+    let global_who_is = [1, 0x20, 0xFF, 0xFF, 0, 255, 0x10, 0x08];
+    let local_who_is = [1, 0x00, 0x10, 0x08];
+    for (what, sent) in [
+        ("routed", port.send_unicast(&routed_request(), &[1]).await),
+        ("global", port.send_broadcast(&global_who_is).await),
+        ("local", port.send_broadcast(&local_who_is).await),
+    ] {
+        assert!(
+            matches!(&sent, Err(Error::State(Lifecycle::Closed, _))),
+            "{what}: {sent:?}"
+        );
+    }
+    router.stop().await.unwrap();
+}
+
 /// A stop through a shared reference fails every later send of the port
 /// with the stopped error, before the router sees it, and ends its frames
 /// (#2617). The router still runs.

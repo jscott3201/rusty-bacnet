@@ -1068,9 +1068,10 @@ every Rust router `Counters` field under its own name (a `RouterCounters`
 typed dict), each a total that saturates at 2**64-1 and names no peer, and
 under `"control"` each protected control class (`i_am`, `init_ack`,
 `init_mgmt`, `busy`, `available`, `reject`, `i_could_be`, `init_query`) with
-its `allow_total`, `deny_total` and `policy_deny_total`. The fields are sampled
-one by one. It raises `RuntimeError` before start and once close begins, as
-the snapshot methods do.
+its `allow_total`, `deny_total` and `policy_deny_total`. All are read as of
+one moment, between the router's frames, so a policy denial under `"control"`
+shows with its `denied` (#2843). It raises `RuntimeError` before start and once
+close begins, as the snapshot methods do.
 
 ### A client and a server on the router
 

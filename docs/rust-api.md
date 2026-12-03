@@ -4022,9 +4022,13 @@ while a guard lives on the same thread, or from the control authorizer,
 never returns. `counters()`, the four drop counts, `now()` and
 `control_snapshot()` take no lock, so they are safe to call meanwhile: the
 engine's counts are taken and added to the router's `u64` totals before
-each lock is let go. `bacnet_network::router::Counters` holds those totals
-since start, as before #1767; it is the hosted router's own type now, no
-longer a re-export of the engine's, whose counts are drained `u32`s.
+each lock is let go. Read apart, though, `counters()` and
+`control_snapshot()` can split one frame, a policy denial showing without
+its `denied`; `counters_and_decisions()` reads both under the lock, as of
+one moment, and so waits for it as `table()` does (#2843).
+`bacnet_network::router::Counters` holds those totals since start, as
+before #1767; it is the hosted router's own type now, no longer a
+re-export of the engine's, whose counts are drained `u32`s.
 
 ```rust
 use bacnet_network::router_table::{Convergence, Reachability};

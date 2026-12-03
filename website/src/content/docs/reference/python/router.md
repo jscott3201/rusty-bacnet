@@ -146,8 +146,9 @@ start; raises RuntimeError before start or after close begins.
 isolated ports, and `isolated_refusals` route changes refused
 because an isolated port sent them (`BipRouterPort(isolated=True)`).
 `denied` counts protected controls the policy refused and remote
-table updates dropped; `control` has each class's decisions. The
-fields are sampled one by one, not as one atomic snapshot.
+table updates dropped; `control` has each class's decisions. All
+are read as of one moment, so a policy denial in `control` shows
+with its `denied` (#2843).
 
 ## BipRouterPort
 
