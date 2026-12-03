@@ -8,15 +8,33 @@ use super::*;
 use crate::pics::{PicsConfig, generate_pics};
 use crate::server::ServerConfig;
 
-fn pics(tls: Option<ScTlsAlgorithms>) -> crate::pics::Pics {
+fn pics_of(sc_tls: PicsScTls) -> crate::pics::Pics {
     let config = PicsConfig {
-        sc_tls: tls,
+        sc_tls,
         ..PicsConfig::default()
     };
     generate_pics(&ObjectDatabase::new(), &ServerConfig::default(), &config)
 }
 
-/// The declared value of `item` in the text rendering.
+/// A PICS that declares `tls` as the node role alone.
+fn pics(tls: ScTlsAlgorithms) -> crate::pics::Pics {
+    pics_of(PicsScTls {
+        node: Some(tls),
+        ..PicsScTls::default()
+    })
+}
+
+/// The text block of `role`: from its heading to the blank line after it.
+fn block<'a>(text: &'a str, role: &str) -> &'a str {
+    let heading = format!("--- {HEADING}, {role} ---\n");
+    let start = text
+        .find(&heading)
+        .unwrap_or_else(|| panic!("no block for {role} in\n{text}"));
+    let block = &text[start..];
+    &block[..block.find("\n\n").unwrap()]
+}
+
+/// The declared value of `item` in a text block.
 fn declared(text: &str, item: &str) -> String {
     let label = format!("  {item}:");
     let line = text
@@ -37,6 +55,30 @@ fn names<T: ToString>(items: &[T]) -> String {
         .join(", ")
 }
 
+/// A configuration of the default policy whose own key is of `key`: the
+/// lists of the provider, and the scheme a certified key of that algorithm
+/// signs with, read by the transport as it reads a running configuration.
+fn with_key(key: &'static rcgen::SignatureAlgorithm) -> ScTlsAlgorithms {
+    use bacnet_transport::sc_tls::ScNodeTlsConfig;
+    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
+    let leaf_key = rcgen::KeyPair::generate_for(key).unwrap();
+    let leaf = rcgen::CertificateParams::new(vec!["node".into()])
+        .unwrap()
+        .signed_by(&leaf_key, &issuer)
+        .unwrap();
+    ScNodeTlsConfig::from_der(
+        vec![ca.der().clone()],
+        vec![leaf.der().clone()],
+        tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
+    )
+    .unwrap()
+    .algorithms()
+}
+
 /// PICS and configuration cannot drift: for every policy, each printed list
 /// is the list read back from the provider a configuration of that policy
 /// is built with, in both renderings.
@@ -45,9 +87,10 @@ fn the_section_prints_what_the_configuration_negotiates() {
     for policy in Policy::ALL.iter().copied() {
         let tls = ScTlsAlgorithms::for_policy(policy);
         let beyond = tls.beyond_required_profile();
-        let pics = pics(Some(tls.clone()));
+        let pics = pics(tls.clone());
         let text = pics.generate_text();
         let markdown = pics.generate_markdown();
+        let node = block(&text, "node");
         for (item, expected) in [
             ("Additional cipher suites", names(&beyond.cipher_suites)),
             (
@@ -62,7 +105,7 @@ fn the_section_prints_what_the_configuration_negotiates() {
             ("Additional TLS versions", names(&beyond.versions)),
             ("Key-exchange policy", policy.to_string()),
         ] {
-            assert_eq!(declared(&text, item), expected, "{policy}: {item}");
+            assert_eq!(declared(node, item), expected, "{policy}: {item}");
             assert!(
                 markdown.contains(&format!("| {item} | {expected} |\n")),
                 "{policy}: {item} in\n{markdown}"
@@ -70,24 +113,30 @@ fn the_section_prints_what_the_configuration_negotiates() {
         }
         // Every printed name is a registry name: nothing the stack offers
         // falls back to a bare code point.
-        let section = &text[text.find(HEADING).unwrap()..];
-        let section = &section[..section.find("\n\n").unwrap()];
-        assert!(!section.contains("0x"), "{section}");
+        assert!(!node.contains("0x"), "{node}");
         // Every policy but the default says what it changes.
         assert_eq!(note(&tls).is_some(), policy != Policy::PreferHybrid);
-        // Read without a key, so the signing line says so.
+        // Read without a key, so both signing lines say so and neither
+        // claims the required scheme.
         assert_eq!(
-            declared(&text, "Signature scheme signed with"),
+            declared(node, "Signature scheme signed with"),
             SIGNS_WITH_UNKNOWN
         );
         assert_eq!(
-            declared(&text, "Required TLS 1.3 profile"),
-            if tls.covers_required_profile() {
-                "supported"
+            declared(node, "Signs with the required profile's scheme"),
+            SIGNS_WITH_UNKNOWN
+        );
+        assert_eq!(
+            declared(node, "Required profile offered and verified"),
+            if tls.offers_and_verifies_required_profile() {
+                "yes"
             } else {
-                "not offered in this configuration"
+                "no: not offered in this configuration"
             }
         );
+        // Only the declared role is printed.
+        assert!(!text.contains(&format!("{HEADING}, hub")));
+        assert!(!markdown.contains(&format!("{HEADING}, hub")));
     }
 }
 
@@ -95,11 +144,14 @@ fn the_section_prints_what_the_configuration_negotiates() {
 /// spelled out: a change to what the stack offers has to change this test.
 #[test]
 fn the_declared_lists_by_policy() {
-    let text = |policy| pics(Some(ScTlsAlgorithms::for_policy(policy))).generate_text();
+    let text = |policy| pics(ScTlsAlgorithms::for_policy(policy)).generate_text();
 
     let default = text(Policy::PreferHybrid);
-    assert!(default.contains(&format!("--- {HEADING} ---\n")));
-    assert_eq!(declared(&default, "Required TLS 1.3 profile"), "supported");
+    assert!(default.contains(&format!("--- {HEADING}, node ---\n")));
+    assert_eq!(
+        declared(&default, "Required profile offered and verified"),
+        "yes"
+    );
     assert_eq!(
         declared(&default, "Additional cipher suites"),
         "TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256"
@@ -151,8 +203,8 @@ fn the_declared_lists_by_policy() {
         "classical-only"
     );
     assert_eq!(
-        declared(&classical, "Required TLS 1.3 profile"),
-        "supported"
+        declared(&classical, "Required profile offered and verified"),
+        "yes"
     );
     assert!(
         classical
@@ -169,8 +221,8 @@ fn the_declared_lists_by_policy() {
         "hybrid-required"
     );
     assert_eq!(
-        declared(&required, "Required TLS 1.3 profile"),
-        "not offered in this configuration"
+        declared(&required, "Required profile offered and verified"),
+        "no: not offered in this configuration"
     );
     assert!(required.contains("does not offer secp256r1 on its own"));
     // Suites and signatures do not follow the policy.
@@ -184,18 +236,178 @@ fn the_declared_lists_by_policy() {
     }
 }
 
+/// Offering and verifying the required profile is declared apart from
+/// signing with its scheme. A device whose own key is not a P-256 key
+/// verifies the profile but cannot sign with its scheme, and the PICS says
+/// so and names the scheme it does sign with.
+#[test]
+fn signing_with_the_required_scheme_follows_the_devices_own_key() {
+    for (key, signs, scheme) in [
+        (
+            &rcgen::PKCS_ECDSA_P256_SHA256,
+            "yes",
+            "ecdsa_secp256r1_sha256",
+        ),
+        (
+            &rcgen::PKCS_ECDSA_P384_SHA384,
+            "no (signs with ecdsa_secp384r1_sha384)",
+            "ecdsa_secp384r1_sha384",
+        ),
+        (&rcgen::PKCS_ED25519, "no (signs with ed25519)", "ed25519"),
+    ] {
+        let tls = with_key(key);
+        assert_eq!(
+            tls.signs_with_required_scheme(),
+            Some(signs == "yes"),
+            "{scheme}"
+        );
+        assert!(tls.offers_and_verifies_required_profile());
+        let pics = pics(tls);
+        let text = pics.generate_text();
+        assert_eq!(
+            declared(&text, "Required profile offered and verified"),
+            "yes"
+        );
+        assert_eq!(
+            declared(&text, "Signs with the required profile's scheme"),
+            signs
+        );
+        assert_eq!(declared(&text, "Signature scheme signed with"), scheme);
+        assert!(pics.generate_markdown().contains(&format!(
+            "| Signs with the required profile's scheme | {signs} |\n"
+        )));
+    }
+}
+
+/// A device that is a node and a hub declares each role in its own block,
+/// labelled, and the two may differ; the line about generating keys follows
+/// what the product says of itself.
+#[test]
+fn each_role_is_declared_in_its_own_labelled_block() {
+    let both = PicsScTls {
+        node: Some(ScTlsAlgorithms::for_policy(Policy::ClassicalOnly)),
+        hub: Some(ScTlsAlgorithms::for_policy(Policy::HybridRequired)),
+        generates_own_keys: false,
+    };
+    let pics = pics_of(both.clone());
+    let text = pics.generate_text();
+    let (node, hub) = (block(&text, "node"), block(&text, "hub"));
+    assert!(text.find(node).unwrap() < text.find(hub).unwrap());
+    assert_eq!(declared(node, "Key-exchange policy"), "classical-only");
+    assert_eq!(declared(hub, "Key-exchange policy"), "hybrid-required");
+    assert_eq!(
+        declared(node, "Additional key exchanges"),
+        "x25519, secp384r1"
+    );
+    assert_eq!(
+        declared(hub, "Additional key exchanges"),
+        "X25519MLKEM768, SecP256r1MLKEM768"
+    );
+    assert!(node.contains("turned off") && !node.contains("outside the"));
+    assert!(hub.contains("outside the") && !hub.contains("turned off"));
+    for role in [node, hub] {
+        assert_eq!(
+            declared(role, "Generates its own keys and signing requests"),
+            "no"
+        );
+    }
+    let markdown = pics.generate_markdown();
+    let node_at = markdown.find(&format!("## {HEADING}, node\n")).unwrap();
+    let hub_at = markdown.find(&format!("## {HEADING}, hub\n")).unwrap();
+    assert!(node_at < hub_at);
+    assert!(markdown[node_at..hub_at].contains("| Key-exchange policy | classical-only |\n"));
+    assert!(markdown[hub_at..].contains("| Key-exchange policy | hybrid-required |\n"));
+
+    // A hub alone prints the hub block alone.
+    let hub_only = pics_of(PicsScTls {
+        node: None,
+        ..both.clone()
+    })
+    .generate_text();
+    assert!(hub_only.contains(&format!("--- {HEADING}, hub ---\n")));
+    assert!(!hub_only.contains(&format!("{HEADING}, node")));
+
+    let generating = pics_of(PicsScTls {
+        generates_own_keys: true,
+        ..both
+    })
+    .generate_text();
+    for role in ["node", "hub"] {
+        assert_eq!(
+            declared(
+                block(&generating, role),
+                "Generates its own keys and signing requests"
+            ),
+            "yes"
+        );
+    }
+}
+
+/// A running server's node declaration is its own. Left out it is filled
+/// in, the same value stands, and a different one is refused with both
+/// values in the error; the hub role and the keys line are the caller's.
+#[test]
+fn a_running_servers_node_declaration_is_its_own() {
+    let running = ScTlsAlgorithms::for_policy(Policy::PreferHybrid);
+    let hub = ScTlsAlgorithms::for_policy(Policy::ClassicalOnly);
+
+    let mut declared = PicsScTls {
+        hub: Some(hub.clone()),
+        generates_own_keys: true,
+        ..PicsScTls::default()
+    };
+    declared.declare_running_node(&running).unwrap();
+    assert_eq!(declared.node.as_ref(), Some(&running));
+    assert_eq!(
+        (declared.hub.as_ref(), declared.generates_own_keys),
+        (Some(&hub), true)
+    );
+
+    // The same declaration again changes nothing.
+    let before = declared.clone();
+    declared.declare_running_node(&running).unwrap();
+    assert_eq!(declared, before);
+
+    for other in [Policy::ClassicalOnly, Policy::HybridRequired] {
+        let given = ScTlsAlgorithms::for_policy(other);
+        let mut declared = PicsScTls {
+            node: Some(given.clone()),
+            ..PicsScTls::default()
+        };
+        let refused = declared.declare_running_node(&running).unwrap_err();
+        assert_eq!((refused.given(), refused.running()), (&given, &running));
+        // Refused, not overwritten in passing.
+        assert_eq!(declared.node.as_ref(), Some(&given));
+        let message = refused.to_string();
+        assert!(
+            message.contains(&format!("policy {other})"))
+                && message.contains("policy prefer-hybrid)"),
+            "{message}"
+        );
+    }
+}
+
 /// Without a declaration there is no section, and the section never uses a
 /// word that would read as a test result.
 #[test]
 fn no_declaration_prints_no_section_and_the_wording_claims_nothing() {
-    let plain = pics(None);
-    assert!(!plain.generate_text().contains(HEADING));
-    assert!(!plain.generate_markdown().contains(HEADING));
+    for empty in [
+        PicsScTls::default(),
+        // The keys line alone declares no role, so prints nothing.
+        PicsScTls {
+            generates_own_keys: true,
+            ..PicsScTls::default()
+        },
+    ] {
+        let plain = pics_of(empty);
+        assert!(!plain.generate_text().contains(HEADING));
+        assert!(!plain.generate_markdown().contains(HEADING));
+    }
 
     for policy in Policy::ALL.iter().copied() {
-        let pics = pics(Some(ScTlsAlgorithms::for_policy(policy)));
+        let pics = pics(ScTlsAlgorithms::for_policy(policy));
         let markdown = pics.generate_markdown();
-        assert!(markdown.contains(&format!("## {HEADING}\n\n| Item | Declared |\n")));
+        assert!(markdown.contains(&format!("## {HEADING}, node\n\n| Item | Declared |\n")));
         let printed = format!("{}{markdown}", pics.generate_text()).to_lowercase();
         for word in ["conformant", "compliant", "certified"] {
             assert!(!printed.contains(word), "{policy}: {word}");

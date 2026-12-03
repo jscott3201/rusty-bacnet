@@ -357,7 +357,8 @@ async fn the_local_read_and_the_pics_follow_the_policy() {
         let pics = lab
             .server
             .generate_pics(&crate::pics::PicsConfig::default())
-            .await;
+            .await
+            .unwrap();
         for (service, name) in [
             (LOCAL, "TimeSynchronization"),
             (UTC, "UTCTimeSynchronization"),

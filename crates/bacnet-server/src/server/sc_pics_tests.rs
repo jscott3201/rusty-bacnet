@@ -1,10 +1,11 @@
 //! A server over BACnet/SC declares its own TLS configuration in its PICS
-//! (#2871): read back from the configuration it dials with, key included.
+//! (#2871): read back from the configuration it dials with, key included,
+//! and never replaced by a declaration the caller hands in.
 
-use bacnet_transport::sc::{ScKeyExchangePolicy as Policy, ScSignatureScheme};
+use bacnet_transport::sc::{ScKeyExchangePolicy as Policy, ScSignatureScheme, ScTlsAlgorithms};
 
 use super::support::{Certificates, run};
-use crate::pics::PicsConfig;
+use crate::pics::{PicsConfig, PicsScTls};
 use crate::server::BACnetServer;
 
 #[tokio::test]
@@ -22,37 +23,75 @@ async fn a_server_over_sc_declares_the_configuration_it_runs() {
             f.start(&certs, BACnetServer::sc_builder()).await;
 
             // The caller left it out: the server's own configuration.
-            let pics = f.server().generate_pics(&PicsConfig::default()).await;
-            assert_eq!(pics.sc_tls.as_ref(), Some(&expected));
+            let pics = f
+                .server()
+                .generate_pics(&PicsConfig::default())
+                .await
+                .unwrap();
+            assert_eq!(pics.sc_tls.node.as_ref(), Some(&expected));
+            assert_eq!(pics.sc_tls.hub, None);
             assert_eq!(expected.key_exchange_policy(), policy);
-            // The key is the server's own, so the signing line is exact.
+            // The key is the server's own, so the signing lines are exact.
             assert_eq!(
                 expected.signs_with(),
                 Some(ScSignatureScheme::EcdsaSecp256r1Sha256)
             );
             let text = pics.generate_text();
-            assert!(
-                text.lines().any(|line| {
-                    line.starts_with("  Signature scheme signed with:")
-                        && line.ends_with(" ecdsa_secp256r1_sha256")
-                }),
-                "{text}"
-            );
-            assert!(
-                text.lines().any(|line| {
-                    line.starts_with("  Key-exchange policy:")
-                        && line.ends_with(&format!(" {policy}"))
-                }),
-                "{text}"
-            );
+            for (item, value) in [
+                ("Signature scheme signed with", "ecdsa_secp256r1_sha256"),
+                ("Signs with the required profile's scheme", "yes"),
+                ("Key-exchange policy", policy.as_str()),
+            ] {
+                assert!(
+                    text.lines().any(|line| {
+                        line.starts_with(&format!("  {item}:"))
+                            && line.ends_with(&format!(" {value}"))
+                    }),
+                    "{item}: {text}"
+                );
+            }
 
-            // What the caller gives is printed as given.
-            let given = bacnet_transport::sc::ScTlsAlgorithms::for_policy(Policy::HybridRequired);
-            let config = PicsConfig {
-                sc_tls: Some(given.clone()),
+            // The server's own declaration handed back is the same PICS.
+            let same = PicsConfig {
+                sc_tls: PicsScTls {
+                    node: Some(expected.clone()),
+                    ..PicsScTls::default()
+                },
                 ..PicsConfig::default()
             };
-            assert_eq!(f.server().generate_pics(&config).await.sc_tls, Some(given));
+            let again = f.server().generate_pics(&same).await.unwrap();
+            assert_eq!(again.sc_tls, pics.sc_tls);
+
+            // A different node declaration is refused: a running server's
+            // PICS never prints a policy the server does not run. The same
+            // policy read without the server's key differs too.
+            for other in [Policy::HybridRequired, policy] {
+                let given = ScTlsAlgorithms::for_policy(other);
+                let config = PicsConfig {
+                    sc_tls: PicsScTls {
+                        node: Some(given.clone()),
+                        ..PicsScTls::default()
+                    },
+                    ..PicsConfig::default()
+                };
+                let refused = f.server().generate_pics(&config).await.unwrap_err();
+                assert_eq!(refused.given(), &given);
+                assert_eq!(refused.running(), &expected);
+            }
+
+            // The hub role is the caller's to declare: it is printed beside
+            // the server's own node role and does not touch it.
+            let hub = ScTlsAlgorithms::for_policy(Policy::HybridRequired);
+            let config = PicsConfig {
+                sc_tls: PicsScTls {
+                    hub: Some(hub.clone()),
+                    ..PicsScTls::default()
+                },
+                ..PicsConfig::default()
+            };
+            let both = f.server().generate_pics(&config).await.unwrap();
+            assert_eq!(both.sc_tls.node.as_ref(), Some(&expected));
+            assert_eq!(both.sc_tls.hub, Some(hub));
         })
         .await;
     }

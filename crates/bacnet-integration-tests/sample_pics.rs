@@ -115,6 +115,8 @@ async fn pics_markdown(version: &str) -> Result<String> {
         .await
         .map_err(|error| format!("stop the reference server: {error}"))?;
     let pics = server.generate_pics(&pics_config()).await;
+    // Refused only for a server over BACnet/SC; this one runs on BACnet/IP.
+    let pics = pics.map_err(|error| error.to_string())?;
     Ok(pics.generate_markdown())
 }
 

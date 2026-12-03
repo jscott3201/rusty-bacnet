@@ -87,13 +87,25 @@ impl ScTlsAlgorithms {
         self.signs_with
     }
 
-    /// Whether the configuration can negotiate the whole required profile.
-    /// `HybridRequired` cannot: it leaves the profile's group out.
-    pub fn covers_required_profile(&self) -> bool {
+    /// Whether the configuration offers the required profile's version,
+    /// suite and group and verifies its signature scheme: what it takes to
+    /// accept a peer that has the required profile and nothing else.
+    /// `HybridRequired` does not: it leaves the profile's group out.
+    ///
+    /// This says nothing about this end's own signature; see
+    /// [`signs_with_required_scheme`](Self::signs_with_required_scheme).
+    pub fn offers_and_verifies_required_profile(&self) -> bool {
         self.versions.contains(&REQUIRED_VERSION)
             && self.cipher_suites.contains(&REQUIRED_CIPHER_SUITE)
             && self.key_exchanges.contains(&REQUIRED_KEY_EXCHANGE)
             && self.verifies.contains(&REQUIRED_SIGNATURE)
+    }
+
+    /// Whether this end's own key signs a handshake with the required
+    /// profile's scheme, which is the only one a peer with that profile
+    /// alone can verify. `None` when the value was read without a key.
+    pub fn signs_with_required_scheme(&self) -> Option<bool> {
+        self.signs_with.map(|scheme| scheme == REQUIRED_SIGNATURE)
     }
 
     /// What the configuration supports beyond the required profile.

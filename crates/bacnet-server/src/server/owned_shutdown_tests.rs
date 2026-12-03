@@ -278,7 +278,8 @@ async fn stopped_local_mutations_fail_before_effects_but_reads_remain() {
     let _ = server.dcc_outcome_counters();
     let _ = server
         .generate_pics(&crate::pics::PicsConfig::default())
-        .await;
+        .await
+        .unwrap();
     let error = server
         .write_local(
             &oid,

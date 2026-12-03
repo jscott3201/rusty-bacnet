@@ -77,7 +77,8 @@ impl PyScPeerInfo {
         match self.0.tls().handshake_kind() {
             ScHandshakeKind::Full => "full",
             ScHandshakeKind::Resumed => "resumed",
-            ScHandshakeKind::Unknown => "unknown",
+            // `Unknown`, and any kind a later transport adds.
+            _ => "unknown",
         }
     }
     #[getter]

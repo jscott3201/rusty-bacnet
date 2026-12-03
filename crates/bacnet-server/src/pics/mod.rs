@@ -48,9 +48,9 @@ pub struct Pics {
     pub character_sets: Vec<CharacterSet>,
     /// Free-text descriptions of special functionality.
     pub special_functionality: Vec<String>,
-    /// What the device's BACnet/SC TLS configuration supports, from
-    /// [`PicsConfig::sc_tls`]; printed as its own section (#2871).
-    pub sc_tls: Option<bacnet_transport::sc::ScTlsAlgorithms>,
+    /// What the device's BACnet/SC TLS configurations support, by role,
+    /// from [`PicsConfig::sc_tls`]; each role prints its own block (#2871).
+    pub sc_tls: PicsScTls,
 }
 
 /// Vendor and device identification.
@@ -299,14 +299,12 @@ pub struct PicsConfig {
     pub character_sets: Vec<CharacterSet>,
     /// Free-text descriptions of special functionality.
     pub special_functionality: Vec<String>,
-    /// What the device's BACnet/SC TLS configuration can negotiate (#2871),
-    /// printed as the declaration of what it supports beyond the required
-    /// TLS profile. `None` prints no such section.
-    /// [`BACnetServer::generate_pics`](crate::server::BACnetServer::generate_pics)
-    /// fills it from the running server's own configuration when it is
-    /// `None` and the server runs over BACnet/SC; otherwise take it from
-    /// `ScNodeTlsConfig::algorithms` or `ScHubTlsConfig::algorithms`.
-    pub sc_tls: Option<bacnet_transport::sc::ScTlsAlgorithms>,
+    /// What the device's BACnet/SC TLS configurations can negotiate, by
+    /// role (#2871), printed as the declaration of what each supports
+    /// beyond the required TLS profile. With no role set, nothing is
+    /// printed. A server that runs over BACnet/SC declares its own node
+    /// configuration; see [`PicsScTls`].
+    pub sc_tls: PicsScTls,
 }
 
 impl Default for PicsConfig {
@@ -321,7 +319,7 @@ impl Default for PicsConfig {
             },
             character_sets: vec![CharacterSet::Utf8],
             special_functionality: Vec::new(),
-            sc_tls: None,
+            sc_tls: PicsScTls::default(),
         }
     }
 }
@@ -624,6 +622,7 @@ mod device_text;
 mod object_types;
 mod render;
 mod sc_tls;
+pub use sc_tls::{PicsScTls, PicsScTlsMismatch};
 
 // ─────────────────────────────── Tests ─────────────────────────────────────
 

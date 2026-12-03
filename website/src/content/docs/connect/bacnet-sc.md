@@ -113,13 +113,14 @@ Every TLS connection carries a report, `ScTlsSession`, captured once when its ha
 | `key_exchange_policy()` | This end's policy when the handshake ran. |
 | `version()` and `cipher_suite()` | The protocol version and suite, by their registry names. |
 | `handshake()` and `hello_retry()` | Full or resumed, and whether a full handshake took one more round trip because the first key share was for another group. A resumed handshake runs a new key exchange and does not say whether it retried. |
-| `leaf()` and `authentication_kind()` | The key of the certificate that authenticated the peer and the algorithm its issuer signed it with. Today this reads classical: see the note on authentication above. |
+| `leaf()` and `leaf_authentication_kind()` | The key of the certificate that authenticated the peer and the algorithm its issuer signed it with, and which kind of leaf that makes: `LeafClassical`, `LeafPostQuantum` or `Unknown`. It is read from the leaf the peer presents, and the path above the leaf is not judged. |
 | `presented()` and `presented_omitted()` | The other certificates the peer sent, **as presented, not verified**. |
 
 Two things keep the report honest:
 
-- **Only the leaf describes authentication.** The TLS library returns the peer's certificates in the order the peer sent them, not the path it validated, so a peer can add certificates that were never used. The leaf is the one the verifier accepted; `authentication_kind()` reads it alone, and nothing in `presented()` can make a connection read as post-quantum.
-- **The report is bounded.** It decodes the leaf and at most four more certificates, counts the rest, and keeps algorithm names instead of certificate bytes, so a hub holds a few hundred bytes per client however long a list the client sends. A certificate that does not decode shows as `unknown` and never fails the connection.
+- **Only the leaf is described, and only the leaf.** The TLS library returns the peer's certificates in the order the peer sent them, not the path it validated, so a peer can add certificates that were never used. The leaf is the one the verifier accepted; `leaf_authentication_kind()` reads it alone, and nothing in `presented()` changes it.
+- **A post-quantum leaf is not post-quantum authentication.** `LeafPostQuantum` says the leaf's own key and the signature on the leaf are ML-DSA. It says nothing about the issuer's key or any certificate above it, and a classical link anywhere in that path can be forged by whoever breaks it. Judge the whole path from your own certificate authority's records, not from this value. An algorithm the stack has no name for, in the key or in the signature, reads `Unknown` and is never counted as classical.
+- **The report is bounded; the TLS library's memory is a separate matter.** The report decodes the leaf and at most four more certificates, counts the rest, and keeps algorithm names instead of certificate bytes, so one report is under 1.5 KiB however long a list the peer sends. That is the size of the report only. The TLS library itself holds the list a client presented, up to its limit of 64 KiB for a certificate message, for as long as the connection lives, and holds it again in each resumption state kept in a hub's session cache. A certificate that does not decode shows as `unknown` and never fails the connection.
 
 A hub also logs each registered client's group with its VMAC at debug level.
 

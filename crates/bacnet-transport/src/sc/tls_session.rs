@@ -14,6 +14,7 @@ use super::algorithm_names as names;
 use super::{ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy};
 
 /// How TLS authenticated this physical connection.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScHandshakeKind {
     /// A full handshake (including one with a HelloRetryRequest).
@@ -35,14 +36,46 @@ pub enum ScTlsSide {
     Accepted,
 }
 
+macro_rules! other_code {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        ///
+        /// Only `from_code_point` makes one, and never for a code point that
+        /// has a named variant, so two equal code points are always equal
+        /// values.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub struct $name(u16);
+
+        impl $name {
+            /// The code point.
+            pub const fn code_point(self) -> u16 {
+                self.0
+            }
+        }
+    };
+}
+other_code!(
+    /// The code point of a TLS version this stack has no name for.
+    ScOtherTlsVersion
+);
+other_code!(
+    /// The code point of a cipher suite this stack has no name for.
+    ScOtherCipherSuite
+);
+other_code!(
+    /// The code point of a signature scheme this stack has no name for.
+    ScOtherSignatureScheme
+);
+
 /// A TLS protocol version, by its code point.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ScTlsVersion {
     /// TLS 1.3 (0x0304), the only version this stack's SC connections use.
     Tls13,
-    /// Any other version, by its code point.
-    Other(u16),
+    /// Any other version, by its code point; made by
+    /// [`from_code_point`](Self::from_code_point) alone.
+    Other(ScOtherTlsVersion),
 }
 
 impl ScTlsVersion {
@@ -50,7 +83,7 @@ impl ScTlsVersion {
     pub const fn from_code_point(code_point: u16) -> Self {
         match code_point {
             0x0304 => Self::Tls13,
-            other => Self::Other(other),
+            other => Self::Other(ScOtherTlsVersion(other)),
         }
     }
 
@@ -58,7 +91,7 @@ impl ScTlsVersion {
     pub const fn code_point(self) -> u16 {
         match self {
             Self::Tls13 => 0x0304,
-            Self::Other(code_point) => code_point,
+            Self::Other(other) => other.code_point(),
         }
     }
 
@@ -81,8 +114,9 @@ pub enum ScCipherSuite {
     Aes128GcmSha256,
     /// TLS_CHACHA20_POLY1305_SHA256 (0x1303).
     Chacha20Poly1305Sha256,
-    /// Any other suite, by its code point.
-    Other(u16),
+    /// Any other suite, by its code point; made by
+    /// [`from_code_point`](Self::from_code_point) alone.
+    Other(ScOtherCipherSuite),
 }
 
 impl ScCipherSuite {
@@ -91,13 +125,16 @@ impl ScCipherSuite {
         names::CIPHER_SUITES
             .iter()
             .find(|(_, code, _)| *code == code_point)
-            .map_or(Self::Other(code_point), |(suite, ..)| *suite)
+            .map_or(
+                Self::Other(ScOtherCipherSuite(code_point)),
+                |(suite, ..)| *suite,
+            )
     }
 
     /// The IANA code point.
     pub fn code_point(self) -> u16 {
         match self {
-            Self::Other(code_point) => code_point,
+            Self::Other(other) => other.code_point(),
             known => names::CIPHER_SUITES
                 .iter()
                 .find(|(suite, ..)| *suite == known)
@@ -134,8 +171,9 @@ pub enum ScSignatureScheme {
     MlDsa44,
     MlDsa65,
     MlDsa87,
-    /// Any other scheme, by its code point.
-    Other(u16),
+    /// Any other scheme, by its code point; made by
+    /// [`from_code_point`](Self::from_code_point) alone.
+    Other(ScOtherSignatureScheme),
 }
 
 impl ScSignatureScheme {
@@ -144,13 +182,16 @@ impl ScSignatureScheme {
         names::SIGNATURE_SCHEMES
             .iter()
             .find(|(_, code, _)| *code == code_point)
-            .map_or(Self::Other(code_point), |(scheme, ..)| *scheme)
+            .map_or(
+                Self::Other(ScOtherSignatureScheme(code_point)),
+                |(scheme, ..)| *scheme,
+            )
     }
 
     /// The IANA code point.
     pub fn code_point(self) -> u16 {
         match self {
-            Self::Other(code_point) => code_point,
+            Self::Other(other) => other.code_point(),
             known => names::SIGNATURE_SCHEMES
                 .iter()
                 .find(|(scheme, ..)| *scheme == known)
@@ -393,6 +434,7 @@ impl fmt::Display for ScSignatureAlgorithm {
 
 /// The two algorithms read from one certificate. Decoding never fails: a
 /// certificate that does not parse gives `Unknown` for both.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ScCertificateAlgorithms {
     /// The certificate's own key.
@@ -403,25 +445,42 @@ pub struct ScCertificateAlgorithms {
 
 impl ScCertificateAlgorithms {
     /// A certificate that did not decode.
-    pub const UNKNOWN: Self = Self {
-        public_key: ScPublicKeyAlgorithm::Unknown,
-        signature: ScSignatureAlgorithm::Unknown,
-    };
+    pub const UNKNOWN: Self =
+        Self::new(ScPublicKeyAlgorithm::Unknown, ScSignatureAlgorithm::Unknown);
+
+    /// A certificate with this key, signed by its issuer with `signature`.
+    pub const fn new(public_key: ScPublicKeyAlgorithm, signature: ScSignatureAlgorithm) -> Self {
+        Self {
+            public_key,
+            signature,
+        }
+    }
 }
 
 /// The most certificates after the leaf that an [`ScTlsSession`] decodes.
 /// A BACnet/SC chain is a leaf, an issuing CA and at most a root.
 pub const MAX_PRESENTED: usize = 4;
 
-/// Whether the peer's authentication would survive a quantum computer.
+/// What the peer's leaf certificate alone says about its authentication:
+/// the leaf's own key and the signature its issuer put on it.
+///
+/// **The path above the leaf is not judged.** The issuer's own key and
+/// every certificate up to the trust anchor may be classical under a leaf
+/// that reads [`LeafPostQuantum`](Self::LeafPostQuantum), and a forged
+/// classical link anywhere in that path defeats the leaf. This value is
+/// therefore never a statement that a connection's authentication is
+/// post-quantum; it says which kind of leaf a peer presented.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScAuthenticationKind {
-    /// The leaf's key and its issuer's signature are both post-quantum.
-    PostQuantum,
-    /// The leaf's key or its issuer's signature is classical.
-    Classical,
-    /// The leaf did not decode.
+pub enum ScLeafAuthenticationKind {
+    /// The leaf's key and the signature on the leaf are both post-quantum
+    /// (ML-DSA). Nothing is said about the issuer's key or the path above.
+    LeafPostQuantum,
+    /// The leaf's key or the signature on the leaf is a classical algorithm
+    /// this stack has a name for.
+    LeafClassical,
+    /// The leaf did not decode, or its key or the signature on it is an
+    /// algorithm this stack has no name for: nothing is claimed.
     Unknown,
 }
 
@@ -510,17 +569,22 @@ impl ScTlsSession {
             .map_or(ScKeyExchangeKind::Unknown, ScKeyExchangeGroup::kind)
     }
 
-    /// Whether the peer's authentication is post-quantum, from the leaf
-    /// alone: a certificate that was merely presented cannot change it.
-    pub fn authentication_kind(&self) -> ScAuthenticationKind {
+    /// Which kind of leaf the peer presented, from the leaf's key and the
+    /// signature on it alone: a certificate that was merely presented cannot
+    /// change it, and the path above the leaf is not judged (see
+    /// [`ScLeafAuthenticationKind`]). An algorithm without a name in either
+    /// place gives `Unknown`, never classical.
+    pub fn leaf_authentication_kind(&self) -> ScLeafAuthenticationKind {
+        use ScPublicKeyAlgorithm as Key;
+        use ScSignatureAlgorithm as Signature;
         match (&self.leaf.public_key, &self.leaf.signature) {
-            (ScPublicKeyAlgorithm::Unknown, _) | (_, ScSignatureAlgorithm::Unknown) => {
-                ScAuthenticationKind::Unknown
+            (Key::Unknown | Key::Other(_), _) | (_, Signature::Unknown | Signature::Other(_)) => {
+                ScLeafAuthenticationKind::Unknown
             }
             (key, signature) if key.post_quantum() && signature.post_quantum() => {
-                ScAuthenticationKind::PostQuantum
+                ScLeafAuthenticationKind::LeafPostQuantum
             }
-            _ => ScAuthenticationKind::Classical,
+            _ => ScLeafAuthenticationKind::LeafClassical,
         }
     }
 }

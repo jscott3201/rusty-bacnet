@@ -451,7 +451,7 @@ impl ScObserver {
     }
 
     pub(super) fn tls_session(&self) -> Option<Arc<super::ScTlsSession>> {
-        self.link().tls.as_ref()?.session.clone()
+        self.link().tls.as_ref()?.session().cloned()
     }
 
     fn status(&self, state: ScConnectionState) -> ScLinkStatus {
@@ -462,8 +462,8 @@ impl ScObserver {
             hub_vmac: link.hub_vmac,
             heartbeat_age: link.last_activity.map(|at| at.elapsed()),
             heartbeat_rtt: link.heartbeat_rtt,
-            key_exchange_policy: link.tls.as_ref().map(|tls| tls.key_exchange_policy),
-            key_exchange: link.tls.as_ref().and_then(|tls| tls.key_exchange),
+            key_exchange_policy: link.tls.as_ref().map(super::ScLinkTls::key_exchange_policy),
+            key_exchange: link.tls.as_ref().and_then(super::ScLinkTls::key_exchange),
         }
     }
 

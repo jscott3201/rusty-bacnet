@@ -29,10 +29,11 @@ mod tls_config;
 pub use tls_config::ScNodeTlsConfig;
 // The key-exchange policy types live in `sc`, which builds without `sc-tls`.
 pub use crate::sc::{
-    MAX_OID_TEXT, MAX_PRESENTED, ScAuthenticationKind, ScCertificateAlgorithms, ScCipherSuite,
-    ScKeyExchangeFailure, ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy,
-    ScKeyExchangePolicyParseError, ScOid, ScPublicKeyAlgorithm, ScSignatureAlgorithm,
-    ScSignatureScheme, ScTlsAlgorithms, ScTlsBeyondProfile, ScTlsSession, ScTlsSide, ScTlsVersion,
+    MAX_OID_TEXT, MAX_PRESENTED, ScCertificateAlgorithms, ScCipherSuite, ScKeyExchangeFailure,
+    ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy, ScKeyExchangePolicyParseError,
+    ScLeafAuthenticationKind, ScOid, ScOtherCipherSuite, ScOtherSignatureScheme, ScOtherTlsVersion,
+    ScPublicKeyAlgorithm, ScSignatureAlgorithm, ScSignatureScheme, ScTlsAlgorithms,
+    ScTlsBeyondProfile, ScTlsSession, ScTlsSide, ScTlsVersion,
 };
 
 pub(crate) mod direct_accept;
@@ -230,14 +231,9 @@ impl TlsWebSocket {
         let verified_leaf =
             direct_accept::verified_leaf_sha256(tls_stream.get_ref().1.peer_certificates())
                 .ok_or_else(|| tls_failure::no_peer_certificate(&addr))?;
-        let session = std::sync::Arc::new(session::capture(
-            tls_stream.get_ref().1,
-            crate::sc::ScTlsSide::Dialled,
-            policy,
-        ));
         let peer_info = std::sync::Arc::new(ScTlsPeerInfo::capture(
             tls_stream.get_ref().1,
-            std::sync::Arc::clone(&session),
+            policy,
             peer_address,
             intended_server_name,
             verified_leaf,
@@ -261,11 +257,12 @@ impl TlsWebSocket {
         }
 
         let (write, read) = ws_stream.split();
+        let link_tls = crate::sc::ScLinkTls::of_session(std::sync::Arc::clone(peer_info.session()));
         Ok(Self {
             verified_leaf,
             peer_info,
             peer_address,
-            link_tls: crate::sc::ScLinkTls::of_session(session),
+            link_tls,
             write: Mutex::new(write),
             read: Mutex::new(read),
         })

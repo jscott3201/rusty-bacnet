@@ -109,6 +109,15 @@ impl ScPeerCertificate {
         let metadata = inspect(&der);
         Self { der, metadata }
     }
+    /// The algorithms read when the certificate was parsed; `Unknown` for
+    /// both when it was not exactly one certificate.
+    fn algorithms(&self) -> ScCertificateAlgorithms {
+        self.metadata
+            .as_ref()
+            .map_or(ScCertificateAlgorithms::UNKNOWN, |metadata| {
+                metadata.algorithms.clone()
+            })
+    }
     /// Explicit export of the original certificate bytes, without re-encoding.
     pub fn der(&self) -> &[u8] {
         &self.der
@@ -147,9 +156,12 @@ pub struct ScTlsPeerInfo {
 }
 
 impl ScTlsPeerInfo {
+    /// What a dialled connection's handshake left: the peer's certificates,
+    /// each parsed once, and the session report built from those same
+    /// results (#2871).
     pub(super) fn capture(
         tls: &rustls::CommonState,
-        session: Arc<ScTlsSession>,
+        policy: crate::sc::ScKeyExchangePolicy,
         peer_address: SocketAddr,
         server_name: String,
         leaf_sha256: [u8; 32],
@@ -157,18 +169,22 @@ impl ScTlsPeerInfo {
         // Process-local physical connection identity; independent of SC retry,
         // endpoint, certificate identity, and TLS session resumption.
         static NEXT: AtomicU64 = AtomicU64::new(1);
+        let certificates: Vec<ScPeerCertificate> = tls
+            .peer_certificates()
+            .unwrap_or_default()
+            .iter()
+            .map(|der| ScPeerCertificate::new(der.as_ref()))
+            .collect();
+        let summary = super::session::summarize(&certificates, ScPeerCertificate::algorithms);
+        let session =
+            super::session::capture_with(tls, crate::sc::ScTlsSide::Dialled, policy, summary);
         Self {
             connection_id: NEXT.fetch_add(1, Ordering::Relaxed),
             peer_address,
             server_name,
-            session,
+            session: Arc::new(session),
             leaf_sha256,
-            certificates: tls
-                .peer_certificates()
-                .unwrap_or_default()
-                .iter()
-                .map(|der| ScPeerCertificate::new(der.as_ref()))
-                .collect(),
+            certificates,
         }
     }
     /// Opaque process-local physical connection identifier. Fresh dials,

@@ -493,10 +493,10 @@ async fn a_parked_pics_holds_up_no_request() {
     let mut parked: Call<'_, _> = Box::pin(node.server.generate_pics(&config));
     assert!(poll_once(&mut parked).is_pending());
     node.served_past(held).await;
-    let pics = parked.await;
+    let pics = parked.await.unwrap();
     assert_eq!(
         format!("{pics:?}"),
-        format!("{:?}", node.server.generate_pics(&config).await)
+        format!("{:?}", node.server.generate_pics(&config).await.unwrap())
     );
     node.server.stop().await.unwrap();
 }

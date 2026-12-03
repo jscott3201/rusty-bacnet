@@ -10,7 +10,6 @@
 
 use std::fmt::Write;
 
-use rustls::pki_types::CertificateDer;
 use x509_parser::asn1_rs::Oid;
 use x509_parser::nom::Parser;
 use x509_parser::prelude::*;
@@ -22,11 +21,32 @@ use crate::sc::{
     ScTlsVersion,
 };
 
+/// The leaf's algorithms, those of the entries after it that were decoded,
+/// and how many more entries there were.
+pub(crate) type Summary = (ScCertificateAlgorithms, Vec<ScCertificateAlgorithms>, u16);
+
 /// What `tls` negotiated, read once after the handshake.
 pub(crate) fn capture(
     tls: &rustls::CommonState,
     side: ScTlsSide,
     policy: ScKeyExchangePolicy,
+) -> ScTlsSession {
+    let chain = tls.peer_certificates().unwrap_or_default();
+    capture_with(
+        tls,
+        side,
+        policy,
+        summarize(chain, |der| algorithms(der.as_ref())),
+    )
+}
+
+/// As [`capture`], for a caller that has already decoded the peer's
+/// certificates: `certificates` is their summary, so none is parsed again.
+pub(crate) fn capture_with(
+    tls: &rustls::CommonState,
+    side: ScTlsSide,
+    policy: ScKeyExchangePolicy,
+    certificates: Summary,
 ) -> ScTlsSession {
     let (handshake, hello_retry) = match tls.handshake_kind() {
         Some(rustls::HandshakeKind::Full) => (ScHandshakeKind::Full, Some(false)),
@@ -37,8 +57,7 @@ pub(crate) fn capture(
         Some(rustls::HandshakeKind::Resumed) => (ScHandshakeKind::Resumed, None),
         None => (ScHandshakeKind::Unknown, None),
     };
-    let (leaf, presented, presented_omitted) =
-        summarize(tls.peer_certificates().unwrap_or_default());
+    let (leaf, presented, presented_omitted) = certificates;
     ScTlsSession {
         side,
         policy,
@@ -58,24 +77,19 @@ pub(crate) fn capture(
 }
 
 /// The leaf's algorithms, those of at most [`MAX_PRESENTED`] entries after
-/// it, and how many more entries there were. No entry past the cap is read.
-pub(crate) fn summarize(
-    chain: &[CertificateDer<'_>],
-) -> (ScCertificateAlgorithms, Vec<ScCertificateAlgorithms>, u16) {
+/// it, and how many more entries there were. `decode` is called for the
+/// leaf and for each entry kept, and for no entry past the cap.
+pub(crate) fn summarize<T>(
+    chain: &[T],
+    mut decode: impl FnMut(&T) -> ScCertificateAlgorithms,
+) -> Summary {
     let Some((leaf, rest)) = chain.split_first() else {
         return (ScCertificateAlgorithms::UNKNOWN, Vec::new(), 0);
     };
-    let presented = rest
-        .iter()
-        .take(MAX_PRESENTED)
-        .map(|der| algorithms(der.as_ref()))
-        .collect();
+    let leaf = decode(leaf);
+    let presented = rest.iter().take(MAX_PRESENTED).map(decode).collect();
     let omitted = rest.len().saturating_sub(MAX_PRESENTED);
-    (
-        algorithms(leaf.as_ref()),
-        presented,
-        u16::try_from(omitted).unwrap_or(u16::MAX),
-    )
+    (leaf, presented, u16::try_from(omitted).unwrap_or(u16::MAX))
 }
 
 /// The two algorithms of one certificate, or `Unknown` for both unless
@@ -104,16 +118,14 @@ pub(crate) fn of_certificate(certificate: &X509Certificate<'_>) -> ScCertificate
     let rsa_bits = RSAPublicKey::from_der(&key.subject_public_key.data)
         .ok()
         .map_or(0, |(_, rsa)| u16::try_from(rsa.key_size()).unwrap_or(0));
-    ScCertificateAlgorithms {
-        public_key: ScPublicKeyAlgorithm::from_oid(
+    ScCertificateAlgorithms::new(
+        ScPublicKeyAlgorithm::from_oid(
             &oid_text(&key.algorithm.algorithm),
             curve.as_deref(),
             rsa_bits,
         ),
-        signature: ScSignatureAlgorithm::from_oid(&oid_text(
-            &certificate.signature_algorithm.algorithm,
-        )),
-    }
+        ScSignatureAlgorithm::from_oid(&oid_text(&certificate.signature_algorithm.algorithm)),
+    )
 }
 
 /// The dotted text of `oid`, written arc by arc and stopped one character

@@ -1,6 +1,6 @@
 //! The TLS session report, live (#2871): what a node reads about its hub
 //! connection, what a hub lists and counts for its registered clients, and
-//! what a hub keeps when a client presents a long certificate list.
+//! how large the report is when a client presents a long certificate list.
 #![cfg(feature = "sc-tls")]
 
 #[path = "support/sc_kx.rs"]
@@ -11,9 +11,10 @@ use std::sync::Arc;
 use bacnet_transport::sc::WebSocketPort;
 use bacnet_transport::sc_hub::ScHub;
 use bacnet_transport::sc_tls::{
-    MAX_PRESENTED, ScAuthenticationKind, ScCertificateAlgorithms, ScCipherSuite, ScHandshakeKind,
+    MAX_PRESENTED, ScCertificateAlgorithms, ScCipherSuite, ScHandshakeKind,
     ScKeyExchangeGroup as Group, ScKeyExchangeKind, ScKeyExchangePolicy as Policy,
-    ScPublicKeyAlgorithm, ScSignatureAlgorithm, ScTlsSession, ScTlsSide, ScTlsVersion,
+    ScLeafAuthenticationKind, ScPublicKeyAlgorithm, ScSignatureAlgorithm, ScTlsSession, ScTlsSide,
+    ScTlsVersion,
 };
 use futures_util::{SinkExt, StreamExt};
 use rustls::pki_types::CertificateDer;
@@ -21,24 +22,30 @@ use sc_kx::*;
 use tokio_tungstenite::tungstenite::Message;
 
 /// Every certificate of the test site is a P-256 key under a P-256 CA.
-const SITE_LEAF: ScCertificateAlgorithms = ScCertificateAlgorithms {
-    public_key: ScPublicKeyAlgorithm::EcP256,
-    signature: ScSignatureAlgorithm::EcdsaSha256,
-};
+const SITE_LEAF: ScCertificateAlgorithms = ScCertificateAlgorithms::new(
+    ScPublicKeyAlgorithm::EcP256,
+    ScSignatureAlgorithm::EcdsaSha256,
+);
 
 /// Register `peer` with the hub as `vmac`: a Connect-Request, answered by a
 /// Connect-Accept (Annex AB.6.2). The frame is the fixed header (function,
 /// control flags, message id) and the VMAC, device UUID and two maximum
 /// lengths.
 async fn register(peer: &mut Peer, vmac: [u8; 6]) {
+    let answer = connect_request(peer, vmac, [vmac[0]; 16]).await;
+    assert_eq!(answer, 0x07, "not a Connect-Accept");
+}
+
+/// Send a Connect-Request for `vmac` and `uuid`; the function code of the
+/// hub's answer (0x07 Connect-Accept, 0x00 BVLC-Result).
+async fn connect_request(peer: &mut Peer, vmac: [u8; 6], uuid: [u8; 16]) -> u8 {
     let mut request = vec![0x06, 0x00, 0x00, 0x01];
     request.extend_from_slice(&vmac);
-    request.extend_from_slice(&[vmac[0]; 16]);
+    request.extend_from_slice(&uuid);
     request.extend_from_slice(&1497u16.to_be_bytes());
     request.extend_from_slice(&1497u16.to_be_bytes());
     peer.send(Message::Binary(request.into())).await.unwrap();
-    let answer = bounded(peer.next()).await.unwrap().unwrap().into_data();
-    assert_eq!(answer[0], 0x07, "not a Connect-Accept: {answer:02x?}");
+    bounded(peer.next()).await.unwrap().unwrap().into_data()[0]
 }
 
 async fn counts(hub: &ScHub) -> (usize, usize, usize) {
@@ -50,7 +57,8 @@ async fn counts(hub: &ScHub) -> (usize, usize, usize) {
     )
 }
 
-/// What a session holds on the heap and inline, from its public parts.
+/// What a session report holds on the heap and inline, from its public
+/// parts.
 fn kept_bytes(session: &ScTlsSession) -> usize {
     let text = |entry: &ScCertificateAlgorithms| {
         let key = match &entry.public_key {
@@ -91,16 +99,16 @@ async fn a_node_reads_what_its_hub_connection_negotiated() {
     assert_eq!(session.key_exchange_kind(), ScKeyExchangeKind::Hybrid);
     assert_eq!(session.leaf(), &SITE_LEAF);
     assert_eq!(
-        session.authentication_kind(),
-        ScAuthenticationKind::Classical
+        session.leaf_authentication_kind(),
+        ScLeafAuthenticationKind::LeafClassical
     );
     assert!(session.presented().is_empty());
     assert_eq!(session.presented_omitted(), 0);
 
     let link = first.link_tls().unwrap();
-    assert!(Arc::ptr_eq(link.session.as_ref().unwrap(), session));
-    assert_eq!(link.key_exchange, session.key_exchange());
-    assert_eq!(link.key_exchange_policy, session.key_exchange_policy());
+    assert!(Arc::ptr_eq(link.session().unwrap(), session));
+    assert_eq!(link.key_exchange(), session.key_exchange());
+    assert_eq!(link.key_exchange_policy(), session.key_exchange_policy());
 
     let second = dial(addr, node).await.unwrap();
     let resumed = second.peer_info().session();
@@ -175,11 +183,82 @@ async fn a_hub_lists_and_counts_its_clients_sessions() {
     assert!(hub.sessions().await.is_empty());
 }
 
-/// A client with a valid leaf may send many more certificates, up to the
-/// TLS library's 64 KiB message. The hub decodes the leaf and the first
-/// few, counts the rest, and keeps a few hundred bytes: no certificate.
+/// A registration that replaces another keeps the list and the counts
+/// right: the same device on a new connection takes the place of its old
+/// one (one session, counted under the new connection's kind, and still so
+/// once the old connection has gone), and a VMAC already held by another
+/// device is refused without touching either.
 #[tokio::test]
-async fn a_long_presented_chain_costs_the_hub_a_fixed_amount() {
+async fn a_replaced_registration_keeps_the_counts_right() {
+    let site = Site::new();
+    let hub = start_hub(site.hub()).await;
+    let addr = hub.local_addr().unwrap();
+    let dial_with = async |groups| {
+        upgrade(raw_dial(addr, site.raw_client(groups)).await.unwrap(), addr)
+            .await
+            .unwrap()
+    };
+
+    let mut old = dial_with(vec![kx::X25519MLKEM768]).await;
+    register(&mut old, [0xd4; 6]).await;
+    assert_eq!(counts(&hub).await, (1, 1, 0));
+
+    // Another device asks for the same VMAC: refused, nothing changes.
+    let mut intruder = dial_with(vec![kx::SECP256R1]).await;
+    let answer = connect_request(&mut intruder, [0xd4; 6], [0x99; 16]).await;
+    assert_eq!(
+        answer, 0x00,
+        "a duplicate VMAC is answered by a BVLC-Result"
+    );
+    assert_eq!(counts(&hub).await, (1, 1, 0));
+    assert_eq!(
+        hub.sessions().await[0].tls.key_exchange(),
+        Some(Group::X25519Mlkem768)
+    );
+    drop(intruder);
+
+    // The same device (VMAC and UUID) on a classical connection replaces
+    // its hybrid one: one session, now classical, as soon as it is accepted.
+    let mut new = dial_with(vec![kx::SECP256R1]).await;
+    register(&mut new, [0xd4; 6]).await;
+    assert_eq!(counts(&hub).await, (1, 0, 1));
+    let sessions = hub.sessions().await;
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].tls.key_exchange(), Some(Group::Secp256r1));
+
+    // The replaced connection going away takes nothing with it.
+    drop(old);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(counts(&hub).await, (1, 0, 1));
+    assert_eq!(
+        hub.sessions().await[0].tls.key_exchange(),
+        Some(Group::Secp256r1)
+    );
+
+    // The same device under a new VMAC replaces again, hybrid this time.
+    let mut moved = dial_with(vec![kx::X25519MLKEM768]).await;
+    let answer = connect_request(&mut moved, [0xe5; 6], [0xd4; 16]).await;
+    assert_eq!(answer, 0x07);
+    assert_eq!(counts(&hub).await, (1, 1, 0));
+    let sessions = hub.sessions().await;
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].vmac, [0xe5; 6]);
+    drop(new);
+    drop(moved);
+    until("every client is unregistered", || async {
+        counts(&hub).await == (0, 0, 0)
+    })
+    .await;
+}
+
+/// A client with a valid leaf may send many more certificates, up to the
+/// TLS library's 64 KiB message. The report decodes the leaf and the first
+/// few and counts the rest, so the report stays under a kilobyte here and
+/// holds no certificate. This measures the report alone: the TLS library
+/// still holds the chain it was sent, for the connection and in its
+/// resumption state.
+#[tokio::test]
+async fn a_long_presented_chain_gives_a_report_of_bounded_size() {
     let site = Site::new();
     let hub = start_hub(site.hub()).await;
     let addr = hub.local_addr().unwrap();
@@ -231,6 +310,6 @@ async fn a_long_presented_chain_costs_the_hub_a_fixed_amount() {
         assert_eq!(entry.signature, ScSignatureAlgorithm::RsaPkcs1Sha256);
     }
     let kept = kept_bytes(session);
-    assert!(kept < 1024, "the hub keeps {kept} bytes of {sent} sent");
+    assert!(kept < 1024, "the report is {kept} bytes for {sent} sent");
     assert_eq!(counts(&hub).await, (1, 1, 0));
 }

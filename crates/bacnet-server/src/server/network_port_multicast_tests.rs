@@ -219,7 +219,8 @@ async fn a_group_bbmd_activates_its_group_with_its_bdt() {
         // The PICS draft agrees: the group and the BDT both writable.
         let pics = server
             .generate_pics(&crate::pics::PicsConfig::default())
-            .await;
+            .await
+            .unwrap();
         let writable = |property| {
             pics.supported_object_types
                 .iter()

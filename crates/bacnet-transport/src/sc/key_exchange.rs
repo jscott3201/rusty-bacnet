@@ -236,20 +236,33 @@ impl fmt::Display for ScKeyExchangeGroup {
 
 /// What a connection's port reports about the TLS session under it, for
 /// [`ScLinkStatus`](super::ScLinkStatus). Plain data, so a port outside this
-/// crate can report its own. More of the session may be added (fields are
-/// only ever added), so build it with [`ScLinkTls::new`].
-#[non_exhaustive]
+/// crate can report its own, with [`ScLinkTls::new`].
+///
+/// The policy and the group have one source: a value made from a session
+/// report reads both from it, so they cannot disagree with the report.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScLinkTls {
-    /// The key-exchange policy the connection was made under.
-    pub key_exchange_policy: ScKeyExchangePolicy,
-    /// The group the handshake settled on, when the TLS library named one.
-    pub key_exchange: Option<ScKeyExchangeGroup>,
-    /// The whole report of the session, when the port captured one.
-    pub session: Option<std::sync::Arc<super::ScTlsSession>>,
+    key_exchange_policy: ScKeyExchangePolicy,
+    key_exchange: Option<ScKeyExchangeGroup>,
+    session: Option<std::sync::Arc<super::ScTlsSession>>,
 }
 
 impl ScLinkTls {
+    /// The key-exchange policy the connection was made under.
+    pub fn key_exchange_policy(&self) -> ScKeyExchangePolicy {
+        self.key_exchange_policy
+    }
+
+    /// The group the handshake settled on, when the TLS library named one.
+    pub fn key_exchange(&self) -> Option<ScKeyExchangeGroup> {
+        self.key_exchange
+    }
+
+    /// The whole report of the session, when the port captured one.
+    pub fn session(&self) -> Option<&std::sync::Arc<super::ScTlsSession>> {
+        self.session.as_ref()
+    }
+
     /// A session made under `key_exchange_policy` that settled on
     /// `key_exchange`.
     pub const fn new(

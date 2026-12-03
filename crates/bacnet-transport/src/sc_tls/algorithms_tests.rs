@@ -117,7 +117,7 @@ fn the_signing_scheme_is_the_keys_own() {
 #[test]
 fn the_part_beyond_the_required_profile_follows_the_policy() {
     let default = ScTlsAlgorithms::for_policy(Policy::PreferHybrid);
-    assert!(default.covers_required_profile());
+    assert!(default.offers_and_verifies_required_profile());
     let beyond = default.beyond_required_profile();
     assert!(beyond.versions.is_empty());
     assert_eq!(
@@ -152,14 +152,14 @@ fn the_part_beyond_the_required_profile_follows_the_policy() {
     );
 
     let classical = ScTlsAlgorithms::for_policy(Policy::ClassicalOnly);
-    assert!(classical.covers_required_profile());
+    assert!(classical.offers_and_verifies_required_profile());
     assert_eq!(
         classical.beyond_required_profile().key_exchanges,
         [Group::X25519, Group::Secp384r1]
     );
 
     let required = ScTlsAlgorithms::for_policy(Policy::HybridRequired);
-    assert!(!required.covers_required_profile());
+    assert!(!required.offers_and_verifies_required_profile());
     assert!(!required.key_exchanges().contains(&REQUIRED_KEY_EXCHANGE));
     assert_eq!(
         required.beyond_required_profile().key_exchanges,

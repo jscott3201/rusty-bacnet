@@ -132,9 +132,7 @@ impl Pics {
         }
         out.push('\n');
 
-        if let Some(tls) = &self.sc_tls {
-            out.push_str(&super::sc_tls::text(tls));
-        }
+        out.push_str(&super::sc_tls::text(&self.sc_tls));
 
         out.push_str("--- Network Layer Options ---\n");
         out.push_str(&format!(
@@ -247,9 +245,7 @@ impl Pics {
         }
         out.push('\n');
 
-        if let Some(tls) = &self.sc_tls {
-            out.push_str(&super::sc_tls::markdown(tls));
-        }
+        out.push_str(&super::sc_tls::markdown(&self.sc_tls));
 
         out.push_str("## Network Layer Options\n\n");
         out.push_str("| Feature | Supported |\n");

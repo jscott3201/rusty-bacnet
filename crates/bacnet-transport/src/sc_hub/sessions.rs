@@ -1,8 +1,12 @@
 //! What the hub keeps about each registered client's TLS session (#2871):
 //! the decoded report, and how many sessions are hybrid or classical.
 //!
-//! A registry entry holds one `Arc<ScTlsSession>`, a few hundred bytes
-//! whatever the client sent, and no certificate bytes. The counts cannot
+//! A registry entry holds one `Arc<ScTlsSession>`: a decoded summary of
+//! bounded size (under 1.5 KiB) whatever the client sent, with no
+//! certificate bytes in it. That bounds this report, not the hub: the TLS
+//! library keeps the chain a client presented for the life of its
+//! connection, and in the resumption state of its session cache, up to the
+//! library's limit on a certificate message. The counts cannot
 //! drift from the registry: an entry carries a token that adds one when it
 //! is made and takes one away when the entry is dropped, on every path
 //! that removes a client.

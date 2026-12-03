@@ -213,7 +213,7 @@ async fn the_server_pics_matches_the_served_device() {
             };
             *value = u16::try_from(raw).unwrap();
         }
-        let pics = server.generate_pics(&PicsConfig::default()).await;
+        let pics = server.generate_pics(&PicsConfig::default()).await.unwrap();
         assert_eq!(
             served,
             [version, revision].map(|v| u16::try_from(v).unwrap())
