@@ -107,14 +107,22 @@ struct Started {
 impl Started {
     /// Start a server over `db`, registering a B/IP Network Port configured
     /// with `port_number` when one is given.
-    async fn new(mut db: ObjectDatabase, port_number: Option<u16>) -> Self {
+    async fn new(db: ObjectDatabase, port_number: Option<u16>) -> Self {
+        Self::with(db, port_number, ServerConfig::default()).await
+    }
+
+    /// The same, with `config`'s settings.
+    async fn with(
+        mut db: ObjectDatabase,
+        port_number: Option<u16>,
+        mut config: ServerConfig,
+    ) -> Self {
         let (inbound, rx) = mpsc::channel(8);
         let mut transport = TestTransport::builder()
             .local_mac(&BIP_LOCAL_MAC)
             .broadcast_mac(LITERAL_BROADCAST_MAC)
             .number_controls()
             .inbound(rx);
-        let mut config = ServerConfig::default();
         if let Some(network_number) = port_number {
             let config_port = BipPortConfig {
                 network_number,

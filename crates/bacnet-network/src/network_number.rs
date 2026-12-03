@@ -115,14 +115,24 @@ struct Shared {
     number: AtomicU16,
     /// A question went out. A send that failed doesn't count.
     asked: AtomicBool,
-    /// The node's latest question, which went or is going.
-    question: Mutex<Option<Question>>,
+    /// The node's questions.
+    questions: Mutex<Questions>,
     /// Controls a queue behind the layer's turned away, full.
     turned_away: AtomicU64,
     /// Windows that decided nothing, and numbers the router check refused.
     disagreements: AtomicU64,
     /// The layer's control queue's counts, once it has a control receiver.
     drops: OnceLock<QueueAdmissionCounters>,
+}
+
+/// The node's questions: the note the owner judges answers by, and the
+/// latest one known to have gone out, which a note goes back to.
+#[derive(Debug, Default)]
+struct Questions {
+    /// The latest question, which went or is going.
+    noted: Option<Question>,
+    /// The latest question that went.
+    went: Option<Question>,
 }
 
 impl LocalNetworkNumber {
@@ -144,9 +154,10 @@ impl LocalNetworkNumber {
     /// and how many controls were lost by then, so the answers that come in
     /// the window after it count (#2826), and give the send's own result. A
     /// send that fails, or is cut off before it finishes, puts the note
-    /// back as it was. Every question a node sends goes through here,
-    /// whichever role sends it: an answer to a question that was not noted
-    /// is only a cue.
+    /// back to the latest question that did go out, never to one whose own
+    /// send was still running. Every question a node sends goes through
+    /// here, whichever role sends it: an answer to a question that was not
+    /// noted is only a cue.
     pub async fn asking<R>(
         &self,
         send: impl Future<Output = Result<R, Error>>,
@@ -155,16 +166,24 @@ impl LocalNetworkNumber {
             at: Instant::now(),
             losses: self.losses(),
         };
-        let before = self.0.question.locked().replace(question);
+        self.0.questions.locked().noted = Some(question);
         let mut note = Note {
             shared: &self.0,
             question,
-            before,
             went: false,
         };
         let sent = send.await;
-        note.went = sent.is_ok();
-        if note.went {
+        if sent.is_ok() {
+            note.went = true;
+            let mut questions = self.0.questions.locked();
+            if questions.went.is_none_or(|went| went.at <= question.at) {
+                questions.went = Some(question);
+            }
+            // A cancelled question beside this one may have put the note
+            // back past it.
+            if questions.noted.is_none_or(|noted| noted.at <= question.at) {
+                questions.noted = Some(question);
+            }
             self.0.asked.store(true, Ordering::Release);
         }
         sent
@@ -185,15 +204,17 @@ impl LocalNetworkNumber {
     }
 
     /// How many times the node kept its number against what it heard: a
-    /// window of answers that named two numbers, or may have lost one, and
-    /// an agreed number the router check refused (#2826).
+    /// window of answers that named two numbers, or may have lost one, an
+    /// agreed number the router check refused or the number held outranks,
+    /// and an answer naming another number that came after its window was
+    /// decided (#2826, #2839).
     pub fn disagreements(&self) -> u64 {
         self.0.disagreements.load(Ordering::Relaxed)
     }
 
     /// The node's latest question.
     pub(crate) fn question(&self) -> Option<Question> {
-        *self.0.question.locked()
+        self.0.questions.locked().noted
     }
 
     /// Controls lost so far on the way to the Number owner: to the layer's
@@ -218,12 +239,13 @@ impl LocalNetworkNumber {
     }
 }
 
-/// A question's note while its send runs: put back as it was unless the
-/// send finished and went.
+/// A question's note while its send runs: unless the send finished and
+/// went, the note goes back to the latest question that did. Not to the
+/// note this one replaced: that may be another question still being sent,
+/// which, cancelled first, would be left noted though it never went.
 struct Note<'a> {
     shared: &'a Shared,
     question: Question,
-    before: Option<Question>,
     went: bool,
 }
 
@@ -232,9 +254,9 @@ impl Drop for Note<'_> {
         if self.went {
             return;
         }
-        let mut asked = self.shared.question.locked();
-        if *asked == Some(self.question) {
-            *asked = self.before;
+        let mut questions = self.shared.questions.locked();
+        if questions.noted == Some(self.question) {
+            questions.noted = questions.went;
         }
     }
 }

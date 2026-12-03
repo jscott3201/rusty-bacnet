@@ -46,6 +46,11 @@
 //! - An answer is judged by when it came, not when the owner took it from
 //!   its queue, and a window doesn't close while controls that may hold
 //!   answers wait there.
+//! - A window is decided once. An answer that came before a window's close
+//!   but reaches the owner after the window was decided, held up between
+//!   its link and the owner's queue, is late: it opens no window of its
+//!   own, where it would stand alone, and decides nothing. One naming
+//!   another number than the node holds counts as a disagreement.
 //! - A window lasts at most [`LONGEST_WINDOW`], however long the APDU
 //!   timeout.
 //! - An announcement heard outside a window that names another number than
@@ -53,8 +58,9 @@
 //!   first time, then at most once per hold, which starts at a minute and
 //!   doubles to ten while cues keep coming, and starts over at a minute
 //!   when ten minutes pass after a hold ends with no cue. Only a question
-//!   that goes takes the hold. One naming the number the node holds changes
-//!   no route and is applied as it comes.
+//!   that goes takes the hold. One naming the number the node holds
+//!   changes nothing, its quality included: that too changes only by a
+//!   window's answers (lead decision, 2026-12-03).
 //! - A number that was configured (a registered Network Port's) is never
 //!   replaced and never asked about: nothing heard could change it.
 //!
@@ -189,8 +195,11 @@ impl Round {
 pub(crate) enum Heard {
     /// An answer to the node's question, kept until its window closes.
     Answer,
-    /// Unasked, naming the number the node holds.
+    /// Unasked, naming the number the node holds: it changes nothing.
     Same,
+    /// An answer to a question whose window was already decided when the
+    /// owner took it: it decides nothing.
+    Late,
     /// Unasked, naming another number: the node asks when `ask` says the
     /// hold allows it, and [`Learning::cue_asked`] takes the hold once the
     /// question went.
@@ -206,6 +215,9 @@ pub(crate) enum Heard {
 pub(crate) struct Learning {
     window: Duration,
     round: Option<Round>,
+    /// The close of the latest window decided: a question whose window
+    /// closes no later was judged, and gets no second window.
+    decided: Option<Instant>,
     /// When a cue may next ask; `None` until the first cue's question goes.
     next_cue: Option<Instant>,
     hold: Duration,
@@ -220,6 +232,7 @@ impl Learning {
         Self {
             window: window.min(LONGEST_WINDOW),
             round: None,
+            decided: None,
             next_cue: None,
             hold: CUE_HOLD_MIN,
             holds: (CUE_HOLD_MIN, CUE_HOLD_MAX),
@@ -236,8 +249,9 @@ impl Learning {
 
     /// A Network-Number-Is naming `number` with `flag` was heard at `now`,
     /// while the node holds `ours` (zero when unknown) and its latest
-    /// question is `asked`. An answer inside a window is kept; any other is
-    /// [`Heard::Same`] or a [`Heard::Cue`].
+    /// question is `asked`. An answer inside a window is kept; one whose
+    /// window was decided before it got here is [`Heard::Late`]; any other
+    /// is [`Heard::Same`] or a [`Heard::Cue`].
     pub fn heard(
         &mut self,
         (ours, number, flag): (u16, u16, u8),
@@ -248,6 +262,14 @@ impl Learning {
             .map(|asked| (asked.at + self.window, asked.losses))
             .filter(|(closes, _)| now < *closes);
         let open = self.round.as_ref().filter(|round| now < round.closes);
+        // Its question's window was decided without it: opening another
+        // for it would let what came last decide alone.
+        if open.is_none()
+            && let (Some((closes, _)), Some(decided)) = (window, self.decided)
+            && closes <= decided
+        {
+            return Heard::Late;
+        }
         if window.is_some() || open.is_some() {
             let (closes, losses) = window.unwrap_or((now, u64::MAX));
             let round = self.round.get_or_insert_with(|| Round {
@@ -313,6 +335,7 @@ impl Learning {
         let Some(round) = self.round.take() else {
             return Decision::Unanswered;
         };
+        self.decided = Some(round.closes);
         let covered = asked.is_some_and(|asked| asked.at + self.window >= round.closes);
         if !covered {
             return Decision::Void;

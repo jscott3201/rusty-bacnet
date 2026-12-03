@@ -51,12 +51,12 @@ impl Clock {
             Self::Wall => (Duration::from_millis(500), Duration::from_millis(200)),
         };
         bacnet_network::network_number::waits_for_tests(Some(
-            bacnet_network::network_number::NumberWaits {
+            bacnet_network::network_number::NumberWaits::for_tests(
                 window,
                 check,
-                hold_min: Duration::from_millis(1),
-                hold_max: Duration::from_millis(1),
-            },
+                Duration::from_millis(1),
+                Duration::from_millis(1),
+            ),
         ));
         window + check + Duration::from_millis(500)
     }

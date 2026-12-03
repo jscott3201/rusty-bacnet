@@ -252,3 +252,34 @@ async fn an_honest_number_is_taken_after_the_window_and_the_check() {
     assert_eq!(started.disagreements(), 0);
     started.stop().await;
 }
+
+/// The router check listens three seconds at least, however short the
+/// server's own timeout (it may be a millisecond): a router's answer 700 ms
+/// after the query still refuses the number of a server whose timeout is
+/// 500 ms.
+#[tokio::test(start_paused = true)]
+async fn a_short_timeout_never_shortens_the_router_check() {
+    let config = ServerConfig {
+        cov_retry_timeout_ms: 500,
+        ..ServerConfig::default()
+    };
+    let started = Started::with(database(Vec::new()), None, config).await;
+    started
+        .hears(&number_is(REMOTE_NETWORK, 1), &STRANGER)
+        .await;
+    assert_eq!(started.asked(), [WHAT_IS.to_vec()]);
+    started
+        .hears(&number_is(REMOTE_NETWORK, 1), &STRANGER)
+        .await;
+    tokio::time::sleep(PAST_THE_WINDOW).await;
+    assert_eq!(started.asked(), [router_query(REMOTE_NETWORK)]);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(started.number(), None, "still listening");
+    started
+        .hears(&i_am_router_to(REMOTE_NETWORK), &ROUTER)
+        .await;
+    tokio::time::sleep(PAST_THE_CHECK).await;
+    assert_eq!(started.number(), None, "a router routes there");
+    assert_eq!(started.disagreements(), 1);
+    started.stop().await;
+}

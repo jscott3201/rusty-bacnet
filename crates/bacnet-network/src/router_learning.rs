@@ -74,7 +74,7 @@ pub(crate) const MAX_NETWORKS: usize = 64;
 pub(crate) const IDLE: Duration = Duration::from_secs(3600);
 
 /// The shortest wait for a step's answers, whatever the owner's timeout.
-const MIN_WAIT: Duration = Duration::from_secs(3);
+pub(crate) const MIN_WAIT: Duration = Duration::from_secs(3);
 
 /// The most checks one wake of [`RouterLearning::run`] runs.
 const CHECKS_PER_WAKE: usize = 4;

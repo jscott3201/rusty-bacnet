@@ -249,12 +249,12 @@ pub async fn start(
     // as the server starts on this thread, listens briefly and holds off
     // next to nothing between the questions that announcements call for.
     bacnet_network::network_number::waits_for_tests(Some(
-        bacnet_network::network_number::NumberWaits {
-            window: Duration::from_millis(400),
-            check: Duration::from_millis(100),
-            hold_min: Duration::from_millis(1),
-            hold_max: Duration::from_millis(1),
-        },
+        bacnet_network::network_number::NumberWaits::for_tests(
+            Duration::from_millis(400),
+            Duration::from_millis(100),
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+        ),
     ));
     let server = bounded(BACnetServer::start(
         ServerConfig::default(),

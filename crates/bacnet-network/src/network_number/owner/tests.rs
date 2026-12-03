@@ -43,10 +43,24 @@ impl NumberStore for Configured {
     }
 }
 
+/// A store that shows the number and quality it holds.
+struct Watched(Held, Arc<std::sync::Mutex<(u16, u8)>>);
+
+impl NumberStore for Watched {
+    async fn apply(&mut self, announcement: Option<(u16, u8)>) -> Option<NetworkNumber> {
+        let state = self.0.apply(announcement).await?;
+        *self.1.lock().unwrap() = state.snapshot();
+        Some(state)
+    }
+}
+
 struct Node {
     network: Arc<NetworkLayer<TestTransport>>,
     sent: SendLog,
     inbound: mpsc::Sender<ReceivedNpdu>,
+    /// The owner's queue, behind the hand-off that stamps what the link
+    /// brings.
+    queue: mpsc::Sender<Received>,
     task: JoinHandle<()>,
 }
 
@@ -63,6 +77,14 @@ impl Node {
     }
 
     async fn with<S: NumberStore + 'static>(store: impl FnOnce(LocalNetworkNumber) -> S) -> Self {
+        Self::timed(store, APDU_TIMEOUT).await
+    }
+
+    /// A node whose APDU timeout is `apdu_timeout`.
+    async fn timed<S: NumberStore + 'static>(
+        store: impl FnOnce(LocalNetworkNumber) -> S,
+        apdu_timeout: Duration,
+    ) -> Self {
         let (inbound, rx) = mpsc::channel(64);
         let builder = TestTransport::builder()
             .local_mac(&[1])
@@ -80,14 +102,15 @@ impl Node {
         let mut owner = NumberOwner::new(
             store(slot.clone()),
             slot,
-            NumberWaits::for_node(APDU_TIMEOUT),
+            NumberWaits::for_node(apdu_timeout),
             reports.clone(),
         );
         let link = Arc::clone(&network);
+        let (queue, mut queued) = mpsc::channel(64);
+        let late = queue.clone();
         let task = tokio::spawn(async move {
             // The layer hands controls on only while its APDUs are taken.
             let pump = async { while apdus.recv().await.is_some() {} };
-            let (queue, mut queued) = mpsc::channel(64);
             let hand_off = async {
                 while let Some(control) = controls.recv().await {
                     reports.offer(&control);
@@ -109,6 +132,7 @@ impl Node {
             network,
             sent,
             inbound,
+            queue: late,
             task,
         }
     }
@@ -269,26 +293,138 @@ async fn a_configured_number_asks_nothing_and_stays() {
     assert_eq!(node.said(), [number_is(5, 1)]);
 }
 
+/// The attack a late answer made possible: the router's answer is the
+/// window's one answer, the window is decided, and then an answer that
+/// came before the close reaches the owner, held up between the link and
+/// the owner's queue. It opens no window of its own, where it would stand
+/// alone and be taken: no router is asked about its number, the node's
+/// number is the router's, and the late answer is counted.
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_arrives_after_its_window_was_decided_decides_nothing() {
+    let node = Node::start().await;
+    node.hears(ROUTER, &number_is(7, 1), true).await;
+    assert_eq!(node.said(), [WHAT_IS.to_vec()]);
+    node.hears(ROUTER, &number_is(7, 1), true).await;
+    sleep(Duration::from_secs(11)).await;
+    // Stamped by the host inside the window, queued only after the close.
+    let straggler = Received::now(NumberControl::NumberIs { number: 8, flag: 1 });
+    sleep(PAST_THE_WINDOW - Duration::from_secs(11)).await;
+    assert_eq!(node.said(), [router_query(7)], "the window was decided");
+    node.queue.try_send(straggler).unwrap();
+    sleep(PAST_THE_CHECK).await;
+    assert_eq!(node.slot().get(), Some(7));
+    sleep(PAST_THE_WINDOW + PAST_THE_CHECK).await;
+    assert_eq!(node.said(), NOTHING, "no check for the late number");
+    assert_eq!(node.slot().get(), Some(7));
+    assert_eq!(node.slot().disagreements(), 1, "the late answer counts");
+    // One that names the number held counts for nothing.
+    node.queue.try_send(straggler_naming(7, straggler)).unwrap();
+    sleep(TICK).await;
+    assert_eq!(node.slot().disagreements(), 1);
+}
+
+/// `straggler` again, naming `number`.
+fn straggler_naming(number: u16, straggler: Received) -> Received {
+    Received {
+        control: NumberControl::NumberIs { number, flag: 1 },
+        ..straggler
+    }
+}
+
+/// The router check listens three seconds at least, however short the
+/// node's timeout: a router's answer 700 ms after the query still refuses
+/// the number of a node whose timeout is 500 ms.
+#[tokio::test(start_paused = true)]
+async fn the_router_check_outlasts_a_short_timeout() {
+    let node = Node::timed(Held::new, Duration::from_millis(500)).await;
+    node.hears(STRANGER, &number_is(7, 1), true).await;
+    node.hears(STRANGER, &number_is(7, 1), true).await;
+    sleep(PAST_THE_WINDOW).await;
+    assert_eq!(node.said(), [WHAT_IS.to_vec(), router_query(7)]);
+    sleep(Duration::from_millis(700)).await;
+    assert_eq!(node.slot().get(), None, "still listening");
+    node.hears(ROUTER, &[1, 0x80, 0x01, 0, 7], true).await;
+    sleep(PAST_THE_CHECK).await;
+    assert_eq!(node.slot().get(), None);
+    assert_eq!(node.slot().disagreements(), 1);
+}
+
+/// An announcement nobody asked for that names the number held changes
+/// nothing, its quality included; the answers to a question of the node's
+/// change the quality.
+#[tokio::test(start_paused = true)]
+async fn an_unasked_announcement_of_the_number_held_changes_nothing() {
+    let held = Arc::new(std::sync::Mutex::new((0, 0)));
+    let seen = Arc::clone(&held);
+    let node = Node::with(|slot| Watched(Held::new(slot), seen)).await;
+    node.hears(ROUTER, &number_is(7, 0), true).await;
+    node.hears(ROUTER, &number_is(7, 0), true).await;
+    sleep(PAST_THE_WINDOW + PAST_THE_CHECK).await;
+    assert_eq!(node.said(), [WHAT_IS.to_vec(), router_query(7)]);
+    assert_eq!(node.slot().get(), Some(7));
+    // Flagged configured, unasked: the number stays a learned one.
+    node.hears(STRANGER, &number_is(7, 1), true).await;
+    assert_eq!(*held.lock().unwrap(), (7, 1), "still learned");
+    assert_eq!(node.said(), NOTHING);
+    // The same announcement as an answer to the node's question raises it,
+    // with no router check: the number is the one held.
+    let ask =
+        node.network
+            .send_network_message(NetworkMessageType::WHAT_IS_NETWORK_NUMBER, &[], None);
+    node.slot().asking(ask).await.unwrap();
+    node.hears(ROUTER, &number_is(7, 1), true).await;
+    sleep(PAST_THE_WINDOW + PAST_THE_CHECK).await;
+    assert_eq!(node.said(), [WHAT_IS.to_vec()]);
+    assert_eq!(*held.lock().unwrap(), (7, 2), "an answer flagged it");
+    assert_eq!(node.slot().disagreements(), 0);
+}
+
+/// A window whose answers agree on a number the one held outranks, a
+/// learned answer against a number taken as configured, keeps the number
+/// held, and is counted.
+#[tokio::test(start_paused = true)]
+async fn an_agreed_number_the_held_one_outranks_is_counted() {
+    let node = Node::start().await;
+    node.hears(ROUTER, &number_is(7, 1), true).await;
+    node.hears(ROUTER, &number_is(7, 1), true).await;
+    sleep(PAST_THE_WINDOW + PAST_THE_CHECK).await;
+    assert_eq!(node.said(), [WHAT_IS.to_vec(), router_query(7)]);
+    assert_eq!(node.slot().get(), Some(7));
+    sleep(CUE_HOLD_MIN).await;
+    node.hears(STRANGER, &number_is(8, 0), true).await;
+    assert_eq!(node.said(), [WHAT_IS.to_vec()]);
+    node.hears(STRANGER, &number_is(8, 0), true).await;
+    sleep(PAST_THE_WINDOW + PAST_THE_CHECK).await;
+    assert_eq!(node.said(), [router_query(8)]);
+    assert_eq!(node.slot().get(), Some(7));
+    assert_eq!(node.slot().disagreements(), 1);
+}
+
 /// The waits a host takes for its node, and the test hook that replaces
 /// them on one thread.
 #[test]
 fn a_nodes_waits_follow_its_apdu_timeout() {
+    // The router check never listens less than the router rule's own.
+    assert_eq!(
+        NumberWaits::for_node(Duration::from_millis(1)),
+        NumberWaits::for_tests(
+            Duration::from_secs(12),
+            MIN_WAIT,
+            CUE_HOLD_MIN,
+            CUE_HOLD_MAX
+        )
+    );
     let waits = NumberWaits::for_node(Duration::from_secs(30));
     assert_eq!(
         waits,
-        NumberWaits {
-            window: Duration::from_secs(32),
-            check: Duration::from_secs(30),
-            hold_min: CUE_HOLD_MIN,
-            hold_max: CUE_HOLD_MAX,
-        }
+        NumberWaits::for_tests(
+            Duration::from_secs(32),
+            Duration::from_secs(30),
+            CUE_HOLD_MIN,
+            CUE_HOLD_MAX
+        )
     );
-    let quick = NumberWaits {
-        window: TICK,
-        check: TICK,
-        hold_min: TICK,
-        hold_max: TICK,
-    };
+    let quick = NumberWaits::for_tests(TICK, TICK, TICK, TICK);
     waits_for_tests(Some(quick));
     assert_eq!(NumberWaits::for_node(Duration::from_secs(30)), quick);
     waits_for_tests(None);

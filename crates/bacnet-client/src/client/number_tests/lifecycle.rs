@@ -80,12 +80,9 @@ async fn client_number_worker_queue_is_bounded_and_closes_on_abort() {
         device_tx: client.device_tx.clone(),
         collision_tx: client.device_collision_tx.clone(),
         link_returns: None,
-        waits: bacnet_network::network_number::NumberWaits {
-            window: std::time::Duration::from_secs(5),
-            check: std::time::Duration::from_secs(5),
-            hold_min: bacnet_network::network_number::CUE_HOLD_MIN,
-            hold_max: bacnet_network::network_number::CUE_HOLD_MAX,
-        },
+        waits: bacnet_network::network_number::NumberWaits::for_node(
+            std::time::Duration::from_secs(5),
+        ),
         reports: client.network_report_tx.clone(),
         control_drops: None,
     };

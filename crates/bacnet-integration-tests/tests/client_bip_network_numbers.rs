@@ -37,12 +37,12 @@ async fn client(transport: BipTransport) -> std::io::Result<(Client, SocketAddrV
     // set on this thread before the start, keeps these wall-clock tests
     // quick.
     bacnet_network::network_number::waits_for_tests(Some(
-        bacnet_network::network_number::NumberWaits {
-            window: std::time::Duration::from_millis(WINDOW_MS),
-            check: std::time::Duration::from_millis(WINDOW_MS),
-            hold_min: bacnet_network::network_number::CUE_HOLD_MIN,
-            hold_max: bacnet_network::network_number::CUE_HOLD_MAX,
-        },
+        bacnet_network::network_number::NumberWaits::for_tests(
+            std::time::Duration::from_millis(WINDOW_MS),
+            std::time::Duration::from_millis(WINDOW_MS),
+            bacnet_network::network_number::CUE_HOLD_MIN,
+            bacnet_network::network_number::CUE_HOLD_MAX,
+        ),
     ));
     let options = ClientOptions::default();
     // The router check after a window waits one APDU timeout (#2826).

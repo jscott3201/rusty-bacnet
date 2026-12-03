@@ -206,3 +206,89 @@ async fn a_registered_ports_configured_number_is_untouched_and_asks_nothing() {
     endpoint.reads_through_the_router(REMOTE_NETWORK).await;
     endpoint.stop().await;
 }
+
+/// The router answered the session's question, and a station names another
+/// number, one no router routes to, right at the window's close: just
+/// before it, the two answers disagree and decide nothing; just after it,
+/// the announcement is one nobody asked for. Either way the station's
+/// number is never the session's. (An answer stamped before the close that
+/// reaches the owner after it is tested on the owner itself: here the
+/// session's own tasks take every frame in order.)
+#[tokio::test(start_paused = true)]
+async fn an_answer_at_the_windows_close_never_moves_the_number() {
+    const UNUSED: u16 = 99;
+    for role in ROLES {
+        for (late_by, number, disagreements) in [(-20_i64, None, 1), (20, Some(THIS_NETWORK), 0)] {
+            let mut endpoint = Endpoint::started(role, false).await;
+            endpoint.hears(ROUTER, THIS_NETWORK, 1).await;
+            assert_eq!(endpoint.asked(), [WHAT_IS.to_vec()], "{role:?}");
+            let asked = tokio::time::Instant::now();
+            endpoint.hears(ROUTER, THIS_NETWORK, 1).await;
+            let window = Duration::from_secs(12);
+            let close = asked + window;
+            let offset = Duration::from_millis(late_by.unsigned_abs());
+            let then = if late_by < 0 {
+                close - offset
+            } else {
+                close + offset
+            };
+            tokio::time::sleep_until(then).await;
+            for _ in 0..3 {
+                endpoint.hears(FORGER, UNUSED, 1).await;
+            }
+            tokio::time::sleep(PAST_THE_WINDOW + THE_CHECK).await;
+            assert_eq!(endpoint.number(), number, "{role:?} {late_by}");
+            assert_eq!(
+                endpoint.slot().disagreements(),
+                disagreements,
+                "{role:?} {late_by}"
+            );
+            let [high, low] = UNUSED.to_be_bytes();
+            assert!(
+                !endpoint.asked().contains(&vec![1, 0x80, 0x00, high, low]),
+                "{role:?} {late_by}: no router check for the station's number"
+            );
+            endpoint.stop().await;
+        }
+    }
+}
+
+/// An answer the session's own queue turned away, full, may have been the
+/// one that disagreed: the number is refused. While the router check for
+/// one agreed number listens, the session's client asks again and more
+/// Number controls come than the owner's queue holds. The check's number is
+/// refused, for what the node missed meanwhile, and so is the window of the
+/// second question, whose answers the queue may have dropped.
+#[tokio::test(start_paused = true)]
+async fn an_answer_lost_to_the_sessions_full_queue_refuses_the_number() {
+    let mut endpoint = Endpoint::started(SessionRole::Both, false).await;
+    endpoint.hears(ROUTER, THIS_NETWORK, 1).await;
+    endpoint.hears(ROUTER, THIS_NETWORK, 1).await;
+    tokio::time::sleep(PAST_THE_WINDOW).await;
+    let [high, low] = THIS_NETWORK.to_be_bytes();
+    assert_eq!(
+        endpoint.asked(),
+        [WHAT_IS.to_vec(), vec![1, 0x80, 0x00, high, low]]
+    );
+    // The owner is listening for routers; another of the node's questions
+    // goes out, and its answers flood the queue.
+    let went = std::future::ready(Ok::<(), bacnet_types::error::Error>(()));
+    endpoint.slot().asking(went).await.unwrap();
+    let before = endpoint.slot().losses();
+    for _ in 0..300 {
+        endpoint.hears(ROUTER, THIS_NETWORK, 1).await;
+    }
+    assert!(
+        endpoint.slot().losses() > before,
+        "the queue turned some away"
+    );
+    tokio::time::sleep(THE_CHECK + PAST_THE_WINDOW + THE_CHECK).await;
+    assert_eq!(endpoint.number(), None);
+    assert_eq!(
+        endpoint.slot().disagreements(),
+        2,
+        "the check, then the window"
+    );
+    assert_eq!(endpoint.asked(), Vec::<Vec<u8>>::new(), "no second check");
+    endpoint.stop().await;
+}

@@ -162,12 +162,12 @@ impl Peer {
 /// How long the node these wall-clock tests start listens for the answers
 /// to its What-Is-Network-Number, and for its router check (#2839).
 const NUMBER_WAITS: bacnet_network::network_number::NumberWaits =
-    bacnet_network::network_number::NumberWaits {
-        window: std::time::Duration::from_millis(500),
-        check: std::time::Duration::from_millis(100),
-        hold_min: bacnet_network::network_number::CUE_HOLD_MIN,
-        hold_max: bacnet_network::network_number::CUE_HOLD_MAX,
-    };
+    bacnet_network::network_number::NumberWaits::for_tests(
+        std::time::Duration::from_millis(500),
+        std::time::Duration::from_millis(100),
+        bacnet_network::network_number::CUE_HOLD_MIN,
+        bacnet_network::network_number::CUE_HOLD_MAX,
+    );
 /// The link for a node started on this thread next: the node takes its
 /// short Number waits as it starts.
 pub fn fixture() -> (ScTransport<GateSocket>, Peer, Arc<Observed>) {

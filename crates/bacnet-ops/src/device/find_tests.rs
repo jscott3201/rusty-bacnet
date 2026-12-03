@@ -320,9 +320,10 @@ async fn learned_mid_wait(scope: Scope, raw: bool) -> Vec<super::DeviceAddress> 
     let bus = Bus::new();
     let (client, _sent) = client_on(bus.numbered_port(1)).await;
     let low = client.low_level();
-    // Longer than the window for the answers to the client's question
-    // (#2826), so the number is learned during the wait.
-    let wait = Duration::from_secs(15);
+    // Longer than the window for the answers to the client's question and
+    // the router check after it (#2826), so the number is learned during
+    // the wait.
+    let wait = Duration::from_secs(17);
     let search = async {
         if raw {
             let name = WhoHasObject::Name("near".into());

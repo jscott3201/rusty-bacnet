@@ -19,7 +19,8 @@
 //! 6.6.3.2), so a link can't be a network a router on it routes to. Before
 //! taking the number the owner broadcasts the node's router query for it,
 //! the one the router rule sends ([`crate::router_learning`], #2845), and
-//! listens for the node's APDU timeout:
+//! listens for the node's APDU timeout, [`MIN_WAIT`] at least, as that
+//! rule's own checks do:
 //!
 //! - no router on this link answers: the number is taken;
 //! - a router answers that it routes there: the number is refused;
@@ -48,7 +49,7 @@ use super::rounds::{CUE_HOLD_MAX, CUE_HOLD_MIN, Decision, Heard, Learning, windo
 use super::{DelayedAnswer, LocalNetworkNumber, NumberControl, number_is_reply};
 use crate::layer::{NetworkLayer, ReceivedNetworkControl};
 use crate::router_checks::Answer;
-use crate::router_learning::{RouterReports, routers_to};
+use crate::router_learning::{MIN_WAIT, RouterReports, routers_to};
 use bacnet_npdu::NetworkMessageType;
 use bacnet_transport::port::TransportPort;
 use bacnet_transport::warn_throttle::WarnThrottle;
@@ -130,19 +131,21 @@ impl NumberStore for Held {
 
 /// How long a node's owner listens, for the answers to a question of the
 /// node's and for the answers to the router check's query, and how long it
-/// holds off between the questions that announcements call for.
+/// holds off between the questions that announcements call for. A host
+/// gets them from [`Self::for_node`] alone, which keeps the router check
+/// from listening too briefly to hear a router.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NumberWaits {
     /// How long the answers to a What-Is-Network-Number count.
-    pub window: Duration,
+    window: Duration,
     /// How long the router check listens.
-    pub check: Duration,
+    check: Duration,
     /// The hold after the first question an announcement calls for
     /// ([`CUE_HOLD_MIN`]).
-    pub hold_min: Duration,
+    hold_min: Duration,
     /// The longest hold between two such questions, and the quiet after
     /// which the hold starts over ([`CUE_HOLD_MAX`]).
-    pub hold_max: Duration,
+    hold_max: Duration,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -163,8 +166,31 @@ pub fn waits_for_tests(waits: Option<NumberWaits>) {
 }
 
 impl NumberWaits {
+    /// Test support: waits of a test's own choosing, the router check's
+    /// below [`MIN_WAIT`] included, for [`waits_for_tests`]. `window` is
+    /// how long answers count, `check` how long the router check listens,
+    /// and `hold_min` and `hold_max` the first and the longest hold between
+    /// the questions that announcements call for.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub const fn for_tests(
+        window: Duration,
+        check: Duration,
+        hold_min: Duration,
+        hold_max: Duration,
+    ) -> Self {
+        Self {
+            window,
+            check,
+            hold_min,
+            hold_max,
+        }
+    }
+
     /// The waits of a node whose APDU timeout is `apdu_timeout`: the window
-    /// [`window_for`] it, and that timeout for the router check.
+    /// [`window_for`] it, and for the router check that timeout, or
+    /// [`MIN_WAIT`] when it is shorter: a router's answer that came after a
+    /// briefer wait would read as no router at all.
     pub fn for_node(apdu_timeout: Duration) -> Self {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(waits) = TEST_WAITS.with(std::cell::Cell::get) {
@@ -172,7 +198,7 @@ impl NumberWaits {
         }
         Self {
             window: window_for(apdu_timeout),
-            check: apdu_timeout,
+            check: apdu_timeout.max(MIN_WAIT),
             hold_min: CUE_HOLD_MIN,
             hold_max: CUE_HOLD_MAX,
         }
@@ -250,12 +276,21 @@ impl<S: NumberStore> NumberOwner<S> {
     /// `controls` has closed. Cancel safe: nothing is taken until this
     /// returns, so a host may wait for other work beside it.
     pub async fn next(&mut self, controls: &mut mpsc::Receiver<Received>) -> Option<NumberTurn> {
-        tokio::select! {
-            control = controls.recv() => control.map(NumberTurn::Control),
-            () = self.answer.due() => Some(NumberTurn::Answer),
-            // Not while controls wait in the queue: one that came before
-            // the close is an answer still to count.
-            () = self.learning.closes(), if controls.is_empty() => Some(NumberTurn::Closes),
+        loop {
+            tokio::select! {
+                control = controls.recv() => return control.map(NumberTurn::Control),
+                () = self.answer.due() => return Some(NumberTurn::Answer),
+                // Not while controls wait in the queue: one that came
+                // before the close is an answer still to count.
+                () = self.learning.closes(), if controls.is_empty() => {
+                    // One queued while this waited goes first too. What
+                    // its host has stamped and not yet queued is late when
+                    // it comes (`Heard::Late`).
+                    if controls.is_empty() {
+                        return Some(NumberTurn::Closes);
+                    }
+                }
+            }
         }
     }
 
@@ -326,9 +361,20 @@ impl<S: NumberStore> NumberOwner<S> {
             .learning
             .heard((ours, number, flag), self.slot.question(), at)
         {
-            Heard::Answer => Some(state),
-            // The number held: only its quality can change.
-            Heard::Same => self.store.apply(Some((number, flag))).await,
+            // Nobody asked: the number is the one held, and its quality
+            // changes only by a window's answers (lead decision,
+            // 2026-12-03).
+            Heard::Answer | Heard::Same => Some(state),
+            Heard::Late => {
+                if number != ours {
+                    self.refused(
+                        ours,
+                        Some(number),
+                        "an answer to What-Is-Network-Number came after its window was decided",
+                    );
+                }
+                Some(state)
+            }
             Heard::Cue { ask } => {
                 debug!(number, ask, "an unasked Network-Number-Is is a cue");
                 // Only a question that went takes the hold.
@@ -405,7 +451,18 @@ impl<S: NumberStore> NumberOwner<S> {
                 return self.refused(ours, Some(number), why);
             }
         }
-        self.store.apply(Some((number, flag))).await;
+        // An agreed number the held one outranks (a learned answer against
+        // a number taken as configured, Clause 6.4.20) is passed over: the
+        // node kept its number against what it heard, which counts.
+        if let Some(state) = self.store.apply(Some((number, flag))).await
+            && state.snapshot().0 != number
+        {
+            self.refused(
+                ours,
+                Some(number),
+                "the answers to What-Is-Network-Number named a number the one held outranks",
+            );
+        }
     }
 
     /// A window decided nothing, for `why`: count it, and log it once an

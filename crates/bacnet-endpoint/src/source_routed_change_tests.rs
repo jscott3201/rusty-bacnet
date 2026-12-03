@@ -180,12 +180,12 @@ async fn a_number_change_takes_routed_records_in_flight_and_queued_as_local() {
     // Number task listens for less than the record's deadline: it takes
     // these waits as the session starts on this thread.
     bacnet_network::network_number::waits_for_tests(Some(
-        bacnet_network::network_number::NumberWaits {
-            window: Duration::from_millis(500),
-            check: Duration::from_millis(200),
-            hold_min: bacnet_network::network_number::CUE_HOLD_MIN,
-            hold_max: bacnet_network::network_number::CUE_HOLD_MAX,
-        },
+        bacnet_network::network_number::NumberWaits::for_tests(
+            Duration::from_millis(500),
+            Duration::from_millis(200),
+            bacnet_network::network_number::CUE_HOLD_MIN,
+            bacnet_network::network_number::CUE_HOLD_MAX,
+        ),
     ));
     let mut link = Link::start(&operations).await;
     link.session.report_device_reset_local().await.unwrap();

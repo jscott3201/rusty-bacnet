@@ -150,11 +150,12 @@ async fn an_unasked_answer_for_another_number_stands_for_nothing() {
     started.stop().await;
 }
 
-/// A heard answer is applied first and compared after: a learned server
-/// that hears its number flagged configured holds it as configured-learned
-/// from then on, and that answer stands for its own.
+/// A learned server that hears another node answer with its number,
+/// flagged configured, lets that answer stand for its own. The server did
+/// not ask, so the answer changes nothing it holds, the quality included
+/// (#2839).
 #[tokio::test(start_paused = true)]
-async fn an_agreeing_configured_answer_raises_the_quality_and_stands_for_its_own() {
+async fn an_agreeing_configured_answer_stands_for_its_own_and_changes_nothing() {
     let started = Started::new(database(Vec::new()), Some(0)).await;
     assert_eq!(started.announce(THIS_NETWORK, 0).await, THIS_NETWORK);
     assert_eq!(started.port_number().await, (THIS_NETWORK, 1));
@@ -162,7 +163,7 @@ async fn an_agreeing_configured_answer_raises_the_quality_and_stands_for_its_own
     started.control(&number_is(THIS_NETWORK, 1), true).await;
     tokio::time::sleep(ANSWER_DELAY_MAX * 2).await;
     assert_eq!(started.answers(), NONE);
-    assert_eq!(started.port_number().await, (THIS_NETWORK, 2));
+    assert_eq!(started.port_number().await, (THIS_NETWORK, 1));
     started.stop().await;
 }
 

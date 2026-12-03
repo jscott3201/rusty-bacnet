@@ -347,12 +347,12 @@ async fn the_number_task_lets_its_upgraded_database_go_off_the_runtime() {
     // On the wall clock: the Number task, which takes its waits as the
     // session starts on this thread, listens briefly.
     bacnet_network::network_number::waits_for_tests(Some(
-        bacnet_network::network_number::NumberWaits {
-            window: Duration::from_millis(300),
-            check: Duration::from_millis(50),
-            hold_min: bacnet_network::network_number::CUE_HOLD_MIN,
-            hold_max: bacnet_network::network_number::CUE_HOLD_MAX,
-        },
+        bacnet_network::network_number::NumberWaits::for_tests(
+            Duration::from_millis(300),
+            Duration::from_millis(50),
+            bacnet_network::network_number::CUE_HOLD_MIN,
+            bacnet_network::network_number::CUE_HOLD_MAX,
+        ),
     ));
     endpoint.start(false).await;
     let db = database(&endpoint);

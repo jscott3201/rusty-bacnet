@@ -18,12 +18,12 @@ mod sc_network_number_tests;
 /// to their What-Is-Network-Number and for their router check, with no
 /// hold between the questions that announcements call for (#2839).
 const QUICK: bacnet_network::network_number::NumberWaits =
-    bacnet_network::network_number::NumberWaits {
-        window: Duration::from_millis(400),
-        check: Duration::from_millis(100),
-        hold_min: Duration::from_millis(1),
-        hold_max: Duration::from_millis(1),
-    };
+    bacnet_network::network_number::NumberWaits::for_tests(
+        Duration::from_millis(400),
+        Duration::from_millis(100),
+        Duration::from_millis(1),
+        Duration::from_millis(1),
+    );
 
 fn selected() -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::NETWORK_PORT, 2).unwrap()
@@ -380,15 +380,16 @@ async fn network_number_real_owners_learn_precedence_and_refuse_invalid_controls
         for (number, flag, expected, quality) in [
             (10, 0, 10, 1),
             (11, 0, 11, 1),
-            (11, 1, 11, 2),
-            (11, 0, 11, 2),
-            (12, 0, 11, 2),
+            (11, 1, 11, 1),
             (12, 1, 12, 2),
+            (12, 0, 12, 2),
+            (13, 0, 12, 2),
             (65534, 1, 65534, 2),
             (1, 1, 1, 2),
         ] {
             if number == held {
-                // The number held: its quality alone can change, at once.
+                // The number held, and nobody asked: nothing changes, its
+                // quality included.
                 f.announce(number, flag).await;
             } else {
                 f.teach(number, flag).await;
