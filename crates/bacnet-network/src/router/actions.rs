@@ -95,8 +95,10 @@ pub(super) fn drain(
 pub(super) struct Drained {
     /// A queue refused the router's own originated request.
     pub(super) originate_refused: bool,
-    /// One of those queues was closed: its sender has ended, which a stop
-    /// does before it ends the dispatch tasks that hold the queues (#2865).
+    /// One of those queues was closed: its port's sender has ended. A stop
+    /// ends every sender before the dispatch tasks that hold the queues
+    /// (#2865); while the router runs, a sender ends early only after a
+    /// panic in its send loop, and its port's queue stays closed.
     pub(super) originate_closed: bool,
 }
 

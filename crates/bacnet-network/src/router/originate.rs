@@ -29,9 +29,13 @@ pub enum OriginateFailure {
     /// were queued and are sent. Retrying the whole request sends those
     /// ports a second copy, so don't retry a global broadcast blindly.
     QueueFull,
-    /// The router has stopped, or is stopping: an egress port's queue had
-    /// closed, which a stop does before its dispatch ends (#2865). A global
-    /// broadcast may have left by the ports whose queues were still open.
+    /// The router has stopped, or an egress port's queue had closed. A stop
+    /// closes every port's queue before its dispatch ends (#2865). While the
+    /// router runs, one port's queue closes for good if that port's sender
+    /// ends early, after a panic in its send loop (its transport's, say):
+    /// every later send to that port fails this way too, though the other
+    /// ports still work. A global broadcast may have left by the ports whose
+    /// queues were still open.
     Stopped,
 }
 
@@ -123,8 +127,9 @@ pub(super) fn originate(
 }
 
 /// How a drain's refusal of the router's own request fails it: a closed
-/// queue says the router is stopping, so the request fails as a stopped
-/// router's would, not as a full queue to try again (#2865).
+/// queue says the router is stopping, or that port's sender has ended (see
+/// [`OriginateFailure::Stopped`]), so the request fails as stopped, not as a
+/// full queue to try again (#2865).
 fn refusal(drained: Drained) -> Option<OriginateFailure> {
     if drained.originate_closed {
         Some(OriginateFailure::Stopped)
