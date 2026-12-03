@@ -284,7 +284,8 @@ fn the_pre_check_judges_what_the_hook_judges() {
         ..DeviceConfig::default()
     })
     .unwrap();
-    let cases: [(&(dyn BACnetObject + 'static), fn(&RevisionError) -> bool); 3] = [
+    type Expected = fn(&RevisionError) -> bool;
+    let cases: [(&(dyn BACnetObject + 'static), Expected); 3] = [
         (&newer(), |error| {
             matches!(error, RevisionError::Property { .. })
         }),
