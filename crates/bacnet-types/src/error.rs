@@ -30,6 +30,7 @@ use crate::data_link::DataLink;
 #[cfg(feature = "alloc")]
 use crate::enums::PropertyIdentifier;
 use crate::enums::{AbortReason, ConfirmedServiceChoice, ErrorClass, ErrorCode, RejectReason};
+use crate::protocol_revision::RevisionError;
 
 mod decode;
 mod encode;
@@ -398,6 +399,13 @@ pub enum Error {
     #[error("{0}")]
     LimitReached(Refusal),
 
+    /// A claimed Protocol_Revision that was refused, or an object, a
+    /// property or a port refused because the device's claim is older than
+    /// it needs (#2846). The [`RevisionError`] names the revisions, the one
+    /// to claim included.
+    #[error("{0}")]
+    Revision(RevisionError),
+
     /// Persisted state that couldn't be loaded or saved (#1833): stored
     /// octets that are damaged or cut short, a sound snapshot saved for
     /// another object or by a build this one can't read, a snapshot refused
@@ -550,6 +558,12 @@ pub enum Error {
         /// write is not to be sent again blindly.
         sent: bool,
     },
+}
+
+impl From<RevisionError> for Error {
+    fn from(error: RevisionError) -> Self {
+        Self::Revision(error)
+    }
 }
 
 impl From<RemoteError> for Error {

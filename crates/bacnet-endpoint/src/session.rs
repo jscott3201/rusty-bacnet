@@ -418,6 +418,9 @@ pub struct EndpointSession<T: TransportPort + 'static = bacnet_transport::any::A
     config: SessionConfig,
     client_config: ClientConfig,
     database: Option<Arc<RwLock<ObjectDatabase>>>,
+    /// Marks the database as served while the session runs, which fixes
+    /// its claimed Protocol_Revision (#2846); a server role holds its own.
+    serving: Option<bacnet_objects::database::ServingInternal>,
     /// Where the Device the session builds keeps what peers write to it
     /// ([`Self::with_device_storage_path`], #2730).
     device_storage_path: Option<std::path::PathBuf>,
@@ -431,6 +434,10 @@ pub struct EndpointSession<T: TransportPort + 'static = bacnet_transport::any::A
     ingress_stopped: bool,
     identity: Option<crate::identity::DeviceIdentity>,
     local_receive_capacity: u16,
+    /// The link's kind, or each link of the router ports a router's
+    /// application port stands on, which limit the Protocol_Revision a
+    /// device on them may claim (#2846).
+    data_links: Vec<bacnet_types::data_link::DataLink>,
     bip_local_address: Option<std::net::SocketAddrV4>,
     registered_network_port: Option<ObjectIdentifier>,
     registered_port_lease: std::sync::Weak<()>,
@@ -497,12 +504,18 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             ..ClientConfig::default()
         };
         let local_receive_capacity = transport.local_receive_apdu_capacity();
+        let data_links = transport
+            .data_link()
+            .into_iter()
+            .chain(transport.attached_data_links().iter().copied())
+            .collect();
         // Answers to the session's own leases come before answers no lease
         // holds when the answer queue runs short (#2635).
         let ingress = EndpointIngress::new(transport, config.queue_capacity)
             .with_coordinator(Arc::clone(&coordinator));
         Ok(Self {
             local_receive_capacity,
+            data_links,
             shared: Arc::new(SessionShared {
                 counters: std::sync::Mutex::new(PolicyCounters {
                     ingress_policy: 0,
@@ -527,6 +540,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             config,
             client_config,
             database: None,
+            serving: None,
             device_storage_path: None,
             source_audit_reporter: None,
             source_audit: None,
@@ -718,6 +732,10 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             return Err(again());
         }
         let source_routes = self.prepare_start().await.map_err(kept)?;
+        // The preflight marked the database served, under the guard that
+        // bound its Device (#2846): a start cancelled at any later point
+        // leaves a running session that holds the mark. A refusal below
+        // lets go of it.
         if self.lifecycle.compare_exchange(
             Lifecycle::Ready as u8,
             Lifecycle::Running as u8,
@@ -725,12 +743,14 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             Ordering::Acquire,
         ) != Ok(Lifecycle::Ready as u8)
         {
+            self.serving = None;
             return Err(again());
         }
         if let Err(error) = self.start_link(source_routes).await {
             // Keep cleanup ownership in self before awaiting. Cancellation leaves
             // Stopping plus intact joins; stop/Drop can still finish teardown.
             let _ = self.stop().await;
+            self.serving = None;
             return Err(start_refused(error, self.hand_back_database().await));
         }
         Ok(())
@@ -891,6 +911,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         self.source_recipient.take();
         self.source_audit.take();
         self.notifications.take();
+        self.serving = None;
         self.lifecycle
             .store(Lifecycle::Stopped as u8, Ordering::Release);
         let exit = self.stop_exit.take().expect("joined dispatch");
@@ -1245,6 +1266,10 @@ mod local_network_tests;
 #[cfg(test)]
 #[path = "client_pacing_tests.rs"]
 mod client_pacing_tests;
+
+#[cfg(test)]
+#[path = "claim_on_link_tests.rs"]
+mod claim_on_link_tests;
 
 #[path = "device_identity.rs"]
 mod device_identity;

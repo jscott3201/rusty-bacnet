@@ -81,7 +81,7 @@ test('the task page covers each surface and links the sample and the tables', ()
   // from its Device (#2125, #2137): its PicsConfig sets none of them.
   assert.ok(task.body.includes('DeviceProfile::Custom("None claimed".into())'));
   assert.ok(!task.body.includes('DeviceProfile::BAsc'));
-  assert.ok(task.body.includes('bacnet_types::PROTOCOL_REVISION'));
+  assert.ok(task.body.includes('ObjectDatabase::protocol_revision'));
   assert.ok(!task.body.includes('PropertyIdentifier::PROTOCOL_REVISION'));
   const rust = [...task.body.matchAll(/^```rust\n([\s\S]*?)^```/gm)].map(match => match[1]);
   assert.equal(rust.length, 1, 'one Rust program');

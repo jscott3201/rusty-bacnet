@@ -78,7 +78,8 @@ impl BACnetServer {
         sc_control_rate_limit=None,
         on_reinitialize=None,
         after_reinitialize=None,
-        router=None
+        router=None,
+        protocol_revision=22
     ))]
     fn new(
         py: Python<'_>,
@@ -157,12 +158,17 @@ impl BACnetServer {
         on_reinitialize: Option<&Bound<'_, PyAny>>,
         after_reinitialize: Option<&Bound<'_, PyAny>>,
         router: Option<PyRef<'_, crate::router::PyBACnetRouter>>,
+        protocol_revision: i128,
     ) -> PyResult<Self> {
         // The same check the endpoints make through their identity: an
         // instance past 4194303, or 4194303 itself, which no object may
         // have (#2171), is a ValueError now rather than a failed start().
         bacnet_objects::DeviceIdentity::new(device_instance, 555)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        // The claimed Protocol_Revision, one of the ladder, and no higher
+        // than a BACnet/SC link allows (#2846, #2852).
+        let protocol_revision =
+            crate::protocol_revision::parse(protocol_revision, transport == "sc")?;
         let router = crate::router::application::stack_router(
             transport,
             router,
@@ -263,6 +269,7 @@ impl BACnetServer {
         Ok(Self {
             inner: ServerHost::own(),
             device_instance,
+            protocol_revision,
             segmentation_supported,
             apdu_segment_timeout_ms,
             device_name: device_name.to_string(),
@@ -334,6 +341,15 @@ impl BACnetServer {
             forwarder_save_counters: Arc::new(std::sync::Mutex::new(Vec::new())),
             router,
         })
+    }
+
+    /// The Protocol_Revision this server's device claims (#2846): the
+    /// constructor's `protocol_revision`, 22 unless given, and for an
+    /// endpoint's server the endpoint's. The Device's Protocol_Revision
+    /// reads the same.
+    #[getter]
+    fn protocol_revision(&self) -> u16 {
+        self.protocol_revision.get()
     }
 
     /// Test seam for verifying that fallible startup leaves registrations intact.

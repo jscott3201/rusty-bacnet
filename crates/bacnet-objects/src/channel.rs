@@ -59,13 +59,14 @@ use crate::property_metadata::is_array_property;
 use alloc::borrow::Cow;
 use alloc::sync::Arc;
 
-use bacnet_encoding::constructed::constructed_channel_value;
+use bacnet_encoding::constructed::{ConstructedChannelValue, constructed_channel_value};
 use bacnet_types::constructed::BACnetDeviceObjectPropertyReference;
 use bacnet_types::enums::{
     ErrorClass, ErrorCode, EventState, ObjectType, PropertyIdentifier, Reliability, WriteStatus,
 };
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue, StatusFlags};
+use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 
 use crate::command::{CommandRun, RunPlan, WriteFailure, next_generation};
 use crate::common::{self, read_identity_properties};
@@ -144,6 +145,9 @@ pub struct ChannelObject {
     /// starts a distribution, unique across the process.
     generation: u64,
     pending_run: Option<CommandRun>,
+    /// The Protocol_Revision of the device this Channel is in, which
+    /// decides the choices its value takes (#2846).
+    claimed: ProtocolRevision,
 }
 
 impl ChannelObject {
@@ -167,7 +171,74 @@ impl ChannelObject {
             config_writes: 0,
             generation: next_generation(),
             pending_run: None,
+            claimed: ProtocolRevision::DEFAULT,
         })
+    }
+
+    /// The claimed Protocol_Revision of the device this Channel is in: 22
+    /// until an [`ObjectDatabase`](crate::database::ObjectDatabase) takes
+    /// the Channel, then that database's claim, kept in step with it.
+    ///
+    /// It decides which choices of a channel value Present_Value takes.
+    /// The xy colour and the colour command came with the Color objects in
+    /// revision 24, so a Channel of a device claiming less refuses a write
+    /// of either with PROPERTY / DATATYPE_NOT_SUPPORTED and so never holds
+    /// or distributes one.
+    pub fn protocol_revision(&self) -> ProtocolRevision {
+        self.claimed
+    }
+
+    /// Tell the Channel the claimed Protocol_Revision of its device.
+    ///
+    /// A database does this itself for a Channel it holds as such, when the
+    /// Channel is added and whenever the claim is set. It can't see a
+    /// Channel inside an application's own wrapper type, so an application
+    /// that wraps one calls this with
+    /// [`ObjectDatabase::protocol_revision`](crate::database::ObjectDatabase::protocol_revision)
+    /// before it adds the wrapper, and again if it changes the claim;
+    /// otherwise the Channel stays at 22 and refuses the colour choices in
+    /// a device claiming 24.
+    ///
+    /// Refused, leaving the claim as it was, while the Channel holds a
+    /// value `revision` does not have: an xy colour or a colour command
+    /// below 24.
+    ///
+    /// ```
+    /// use bacnet_objects::channel::ChannelObject;
+    /// use bacnet_types::protocol_revision::ProtocolRevision;
+    ///
+    /// let mut channel = ChannelObject::new(1, "CH-1", 1)?;
+    /// assert_eq!(channel.protocol_revision(), ProtocolRevision::R22);
+    /// channel.set_protocol_revision(ProtocolRevision::R24)?;
+    /// assert_eq!(channel.protocol_revision(), ProtocolRevision::R24);
+    /// # Ok::<(), bacnet_types::error::Error>(())
+    /// ```
+    pub fn set_protocol_revision(&mut self, revision: ProtocolRevision) -> Result<(), Error> {
+        self.check_claim(revision)?;
+        self.claimed = revision;
+        Ok(())
+    }
+
+    /// Refuse `claimed` while the value held is of a choice it lacks.
+    ///
+    /// By the opening tag alone: a held value was decoded when it was
+    /// written, and `[1]` and `[2]` open the xy colour and the colour
+    /// command. Decoding it again here would link the channel-value
+    /// decoder into every image with a database, Channel or not (about
+    /// 4.8 kB of flash on the `objects` firmware image).
+    pub(crate) fn check_claim(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+        let colour = matches!(
+            &self.present_value,
+            PropertyValue::ApplicationData(octets) if matches!(octets.first(), Some(0x1E | 0x2E))
+        );
+        if colour && claimed < ProtocolRevision::R24 {
+            return Err(RevisionError::ChannelValue {
+                object: self.oid,
+                claimed,
+                needs: ProtocolRevision::R24,
+            });
+        }
+        Ok(())
     }
 
     /// Replace List_Of_Object_Property_References.
@@ -273,7 +344,7 @@ impl ChannelObject {
         if self.write_status == WriteStatus::IN_PROGRESS {
             return Err(common::protocol_error(ErrorClass::OBJECT, ErrorCode::BUSY));
         }
-        check_channel_value(&value)?;
+        check_channel_value(&value, self.claimed)?;
         let last_priority = match priority {
             None => DEFAULT_PRIORITY,
             Some(priority @ 1..=16) => priority,
@@ -369,16 +440,32 @@ impl ChannelObject {
 /// `[0]` or Addendum 135-2020ca's xy colour in `[1]` and colour command in
 /// `[2]` (#1474). Octets that open one of those tags but don't hold one are
 /// INVALID_DATA_ENCODING.
-fn check_channel_value(value: &PropertyValue) -> Result<(), Error> {
+///
+/// The two colour choices are revision 24's, so below that claim they are
+/// refused, not taken and hidden (#2846), with PROPERTY /
+/// DATATYPE_NOT_SUPPORTED: Clause 18.3 gives that code to data of a
+/// datatype this instance of the property doesn't support, and the Schedule
+/// and Timer clauses (12.24, 12.31) answer a write of such a value the same
+/// way. INVALID_DATATYPE would say the value is no channel value at all,
+/// which a client of a later revision knows to be untrue. The Channel
+/// clause (12.53) names no code of its own for it.
+fn check_channel_value(value: &PropertyValue, claimed: ProtocolRevision) -> Result<(), Error> {
     match value {
         value if value.is_primitive() => Ok(()),
         PropertyValue::ApplicationData(octets)
             if matches!(octets.first(), Some(0x0E | 0x1E | 0x2E)) =>
         {
-            if constructed_channel_value(octets).is_some() {
-                Ok(())
-            } else {
-                Err(common::invalid_data_encoding_error())
+            match constructed_channel_value(octets) {
+                Some(ConstructedChannelValue::XyColor | ConstructedChannelValue::ColorCommand)
+                    if claimed < ProtocolRevision::R24 =>
+                {
+                    Err(common::protocol_error(
+                        ErrorClass::PROPERTY,
+                        ErrorCode::DATATYPE_NOT_SUPPORTED,
+                    ))
+                }
+                Some(_) => Ok(()),
+                None => Err(common::invalid_data_encoding_error()),
             }
         }
         _ => Err(common::invalid_data_type_error()),
@@ -567,6 +654,9 @@ mod array_tests;
 
 #[cfg(test)]
 mod coercion_tests;
+
+#[cfg(test)]
+mod claim_tests;
 
 #[cfg(test)]
 mod reliability_tests;

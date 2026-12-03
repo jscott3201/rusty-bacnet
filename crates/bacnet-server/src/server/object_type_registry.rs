@@ -52,11 +52,14 @@ impl ObjectTypeRegistry {
     /// Refused, leaving the registry unchanged, when the type already has a
     /// registration, when it is Device or Network Port (they model the node
     /// itself and its ports, so a client never creates one), or when it is
-    /// neither a standard type the Device lists in
-    /// Protocol_Object_Types_Supported
-    /// ([`SUPPORTED_OBJECT_TYPES`](bacnet_objects::device::SUPPORTED_OBJECT_TYPES))
+    /// neither a standard type this stack implements
+    /// ([`IMPLEMENTED_OBJECT_TYPES`](bacnet_objects::device::IMPLEMENTED_OBJECT_TYPES))
     /// nor a proprietary type from 128 to 1023. Registering a proprietary
-    /// type doesn't add it to that list, which holds standard types only.
+    /// type doesn't add it to Protocol_Object_Types_Supported, which holds
+    /// standard types only. A constructor for a type newer than the
+    /// Protocol_Revision the device claims (Color under a claim below 24)
+    /// is never called: CreateObject answers that type as unsupported and
+    /// the PICS leaves it out (#2846).
     ///
     /// A CreateObject for the type then goes through the same steps as one
     /// for a built-in type: the server's policy decides it, the identifier
@@ -99,10 +102,10 @@ impl ObjectTypeRegistry {
                 "{object_type} objects model the device itself and are never created"
             )));
         }
-        let listed = bacnet_objects::device::SUPPORTED_OBJECT_TYPES.contains(&object_type);
+        let listed = bacnet_objects::device::IMPLEMENTED_OBJECT_TYPES.contains(&object_type);
         if !listed && !(128..=1023).contains(&raw) {
             return Err(registration_error(&format!(
-                "{object_type} is neither a type the Device lists nor a proprietary type"
+                "{object_type} is neither a type this stack implements nor a proprietary type"
             )));
         }
         if self.by_type.contains_key(&raw) {

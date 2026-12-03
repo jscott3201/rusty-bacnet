@@ -222,17 +222,22 @@ fn create(
     }
     // The clause keeps apart a type the device supports but does not create
     // from one it does not support. The Device advertises exactly
-    // SUPPORTED_OBJECT_TYPES, and the application supports the proprietary
-    // types it registered, so any other type is refused next, whatever
-    // instance the request names; only a supported type gets the refusals
-    // below, DYNAMIC_CREATION_NOT_SUPPORTED among them.
+    // `supported_object_types` of its claimed revision, and the application
+    // supports the proprietary types it registered, so any other type is
+    // refused next, whatever instance the request names; only a supported
+    // type gets the refusals below, DYNAMIC_CREATION_NOT_SUPPORTED among
+    // them. A type newer than the claim is not supported even with a
+    // constructor registered: the database would refuse the object (#2846).
     let object_type = match &request.object_specifier {
         ObjectSpecifier::Type(object_type) => *object_type,
         ObjectSpecifier::Identifier(oid) => oid.object_type(),
     };
     let registered = constructors.get(object_type);
-    if registered.is_none()
-        && !bacnet_objects::device::SUPPORTED_OBJECT_TYPES.contains(&object_type)
+    let claimed = db.protocol_revision();
+    if !claimed.defines_object_type(object_type)
+        || (registered.is_none()
+            && !bacnet_objects::device::supported_object_types(claimed)
+                .any(|supported| supported == object_type))
     {
         return Err(Error::protocol(
             ErrorClass::OBJECT,
@@ -314,8 +319,68 @@ fn create(
 
     let created_oid = object.object_identifier();
     *target = Some(created_oid);
-    db.add(object)?;
+    newer_than_claim(db.protocol_revision(), object.as_ref(), request)?;
+    db.add(object).map_err(unsupported_by_claim)?;
     Ok(created_oid)
+}
+
+/// Refuse a constructed object with rows of a later revision than the
+/// device claims (#2846): a constructor gave a type the claim defines rows
+/// the claim does not, such as a trimmed Lighting Output below 24. The
+/// database would keep it out; this is the answer a client gets.
+///
+/// Clause 15.3.1.3 has the error name the place, counted from 1, of the
+/// initial value at fault, and zero when the fault is not in that list:
+///
+/// - When the request gives one of the refused properties an initial
+///   value, the first such value in the request is at fault: to this
+///   device it names a property the type does not have, PROPERTY /
+///   UNKNOWN_PROPERTY. The order is the request's, not the object's.
+/// - When it gives none, the constructor added the rows unasked and the
+///   request named nothing unknown: the object can't be created at this
+///   claim, OBJECT / DYNAMIC_CREATION_NOT_SUPPORTED, element zero.
+fn newer_than_claim(
+    claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    object: &dyn bacnet_objects::traits::BACnetObject,
+    request: &CreateObjectRequest,
+) -> Result<(), Error> {
+    let rows = object.property_metadata();
+    let refused = |property: PropertyIdentifier| {
+        !claimed.defines_property(property)
+            && rows.iter().any(|row| row.property_identifier == property)
+    };
+    if !rows
+        .iter()
+        .any(|row| !claimed.defines_property(row.property_identifier))
+    {
+        return Ok(());
+    }
+    let named = (1u32..)
+        .zip(&request.list_of_initial_values)
+        .find(|(_, value)| refused(value.property_identifier));
+    Err(match named {
+        Some((position, _)) => Error::with_detail(
+            ErrorClass::PROPERTY,
+            ErrorCode::UNKNOWN_PROPERTY,
+            Some(ErrorDetail::FirstFailedElementNumber(position)),
+        ),
+        None => Error::protocol(
+            ErrorClass::OBJECT,
+            ErrorCode::DYNAMIC_CREATION_NOT_SUPPORTED,
+        ),
+    })
+}
+
+/// The answer to a client for any other refusal by the claimed revision
+/// when the object is added, as for a type the device doesn't have: not an
+/// error with no code of its own.
+fn unsupported_by_claim(error: Error) -> Error {
+    match error {
+        Error::Revision(_) => {
+            Error::protocol(ErrorClass::OBJECT, ErrorCode::UNSUPPORTED_OBJECT_TYPE)
+        }
+        other => other,
+    }
 }
 
 /// The Object_Name a new object starts with until an initial value names

@@ -129,11 +129,20 @@ impl SourceAudit {
             #[cfg(test)]
             summary_queue_full: tokio::sync::Notify::new(),
         });
-        database
-            .with_object_adapter(&selected, |slot| {
-                crate::session::source_reporter::install(slot, &runtime.owner)
-            })?
-            .expect("preflight Reporter")?;
+        let claimed = database.protocol_revision();
+        let installed = database.with_object_adapter(&selected, |slot| {
+            crate::session::source_reporter::install(slot, &runtime.owner, claimed)
+        });
+        match installed {
+            Ok(installed) => installed.expect("preflight Reporter")?,
+            Err(refused) => {
+                // Before the callback (a protected member): nothing was
+                // swapped. `install` judges the adapter's rows against the
+                // claim before it swaps, so the hook never takes one out.
+                debug_assert!(refused.object.is_none());
+                return Err(refused.error);
+            }
+        }
         let sink: Arc<dyn AuditRecipientChangeSink> = runtime.clone();
         database
             .get_mut(&device)

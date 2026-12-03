@@ -77,6 +77,10 @@ impl TransportPort for AppTransport {
         each!(self, t => t.attached_networks())
     }
 
+    fn attached_data_links(&self) -> &[DataLink] {
+        each!(self, t => t.attached_data_links())
+    }
+
     fn bip_transport(&self) -> Option<&BipTransport> {
         self.link()?.bip_transport()
     }

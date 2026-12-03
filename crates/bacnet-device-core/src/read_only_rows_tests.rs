@@ -42,7 +42,10 @@ fn write_back(object: &dyn BACnetObject, property: PropertyIdentifier) -> Vec<u8
 
 #[test]
 fn every_read_only_row_refuses_a_network_write() {
-    let mut db = ObjectDatabase::new();
+    // The catalogue's Device claims 24, for its Color objects (#2846).
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     for object in representatives() {
         db.add(object).unwrap();
     }

@@ -578,7 +578,11 @@ async fn object_audit_policy_also_filters_list_and_file_execution_failures() {
 #[tokio::test]
 async fn a_colour_objects_audit_level_governs_its_write_records() {
     use bacnet_objects::color::ColorTemperatureObject;
-    let mut f = server(reporter()).await;
+    let mut f = server_claiming(
+        reporter(),
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    )
+    .await;
     let target = oid(ObjectType::COLOR_TEMPERATURE, 11);
     let mut object = ColorTemperatureObject::new(11, "policy ct").unwrap();
     object.set_audit_policy(ObjectAuditPolicy {

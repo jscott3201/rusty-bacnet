@@ -15,7 +15,12 @@ fn averaging_sample_route_and_property_cov_admission_survive_wrapping() {
         oid(ObjectType::DEVICE, 123),
         selected(),
     );
-    source_reporter::install(&mut object, &owner).unwrap();
+    source_reporter::install(
+        &mut object,
+        &owner,
+        bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
+    )
+    .unwrap();
 
     assert!(!object.cov().is_some_and(|cov| cov.supports_subscribe_cov()));
     assert!(object.cov().is_some());
@@ -67,7 +72,12 @@ fn wrap(db: &mut ObjectDatabase, object: ObjectIdentifier) {
         selected(),
     );
     db.with_object_adapter(&object, |slot| {
-        source_reporter::install(slot, &owner).unwrap()
+        source_reporter::install(
+            slot,
+            &owner,
+            bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
+        )
+        .unwrap()
     })
     .unwrap()
     .unwrap();

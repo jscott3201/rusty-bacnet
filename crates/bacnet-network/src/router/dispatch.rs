@@ -38,6 +38,9 @@ pub(super) struct Shared {
     pub(super) gate: Arc<ControlGate>,
     /// Each port's network number, by port index.
     pub(super) networks: Vec<u16>,
+    /// The data link of each port whose transport names one, in port order:
+    /// what a device hosted on the application port is checked against.
+    pub(super) data_links: Vec<bacnet_types::data_link::DataLink>,
     /// The throttles for the engine's per-frame warnings.
     pub(super) warnings: EngineWarnings,
     /// The smallest NPDU limits among the ports, as they change: what the
@@ -54,9 +57,19 @@ impl Shared {
             engine,
             gate,
             networks,
+            data_links: Vec::new(),
             warnings: EngineWarnings::default(),
             application_limits: watch::Sender::new(limits),
         }
+    }
+
+    /// With the ports' data links, for the application port to report.
+    pub(super) fn with_data_links(
+        mut self,
+        data_links: Vec<bacnet_types::data_link::DataLink>,
+    ) -> Self {
+        self.data_links = data_links;
+        self
     }
 
     /// Queue the startup announcements and send them on `send_txs`.

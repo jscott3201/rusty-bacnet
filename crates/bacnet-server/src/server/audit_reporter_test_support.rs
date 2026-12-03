@@ -358,10 +358,49 @@ pub(super) async fn try_servers_with(
     devices: &[u32],
     recipient: Option<bacnet_types::constructed::BACnetRecipient>,
     bindings: Vec<DeviceBinding>,
-    (enabled, max_apdu_length, transport): (bool, u32, AuditCapture),
+    options: (bool, u32, AuditCapture),
     extra: Vec<Box<dyn BACnetObject>>,
 ) -> Result<Fixture, Error> {
-    let mut db = ObjectDatabase::new();
+    let claimed = bacnet_types::protocol_revision::ProtocolRevision::DEFAULT;
+    try_servers_claiming(
+        reporters, devices, recipient, bindings, options, extra, claimed,
+    )
+    .await
+}
+
+/// [`server`], its device claiming Protocol_Revision `claimed` (#2846).
+pub(super) async fn server_claiming(
+    reporter: AuditReporterObject,
+    claimed: bacnet_types::protocol_revision::ProtocolRevision,
+) -> Fixture {
+    try_servers_claiming(
+        vec![reporter],
+        &[10],
+        Some(bacnet_types::constructed::BACnetRecipient::Device(oid(
+            ObjectType::DEVICE,
+            20,
+        ))),
+        vec![DeviceBinding::local(oid(ObjectType::DEVICE, 20), LOGGER).unwrap()],
+        (true, 1476, AuditCapture::default()),
+        Vec::new(),
+        claimed,
+    )
+    .await
+    .unwrap()
+}
+
+/// [`try_servers_with`], every Device claiming Protocol_Revision `claimed`.
+#[allow(clippy::too_many_arguments)]
+async fn try_servers_claiming(
+    reporters: Vec<AuditReporterObject>,
+    devices: &[u32],
+    recipient: Option<bacnet_types::constructed::BACnetRecipient>,
+    bindings: Vec<DeviceBinding>,
+    (enabled, max_apdu_length, transport): (bool, u32, AuditCapture),
+    extra: Vec<Box<dyn BACnetObject>>,
+    claimed: bacnet_types::protocol_revision::ProtocolRevision,
+) -> Result<Fixture, Error> {
+    let mut db = ObjectDatabase::with_protocol_revision(claimed);
     for object in extra {
         db.add(object).unwrap();
     }
@@ -374,6 +413,7 @@ pub(super) async fn try_servers_with(
                 identity: bacnet_objects::DeviceIdentity::new(instance, 0)
                     .expect("valid Device identity")
                     .with_name(format!("Device {instance}"))
+                    .with_protocol_revision(claimed)
                     .with_max_apdu(
                         u16::try_from(max_apdu_length.min(1476)).expect("Device APDU fits u16"),
                     )
@@ -420,6 +460,7 @@ pub(super) async fn try_servers_with(
                 0,
             )
             .unwrap()
+            .with_protocol_revision(claimed)
             .with_max_apdu(u16::try_from(max_apdu_length).expect("Device APDU fits u16"))
             .expect("valid Device APDU"),
             audit_reporters: enabled.then_some(AuditReportersConfig {

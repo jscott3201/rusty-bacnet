@@ -275,6 +275,10 @@ pub struct BACnetServer<T: TransportPort = AnyTransport> {
     router_task: Option<JoinHandle<()>>,
     /// Shared object database.
     db: Arc<RwLock<ObjectDatabase>>,
+    /// Marks the database as served, which fixes its claimed
+    /// Protocol_Revision (#2846): from the start's success to the stop, or
+    /// to the drop.
+    serving: Option<bacnet_objects::database::ServingInternal>,
     /// The node that stopped this server took its handle on the database
     /// back (`__endpoint_into_database`, #2766): its drop lets go of none.
     database_handed_back: bool,
@@ -526,6 +530,8 @@ mod channel_remote_write_tests;
 mod channel_run_tests;
 #[cfg(test)]
 mod channel_wire_tests;
+#[cfg(test)]
+mod claim_on_router_tests;
 #[cfg(test)]
 mod color_channel_member_tests;
 #[cfg(test)]

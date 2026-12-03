@@ -153,15 +153,17 @@ impl Harness {
     ) -> Self {
         config.device = bacnet_objects::DeviceIdentity::new(856, 0)
             .unwrap()
+            .with_protocol_revision(config.device.protocol_revision())
             .with_max_apdu(config.device.max_apdu_length())
             .unwrap();
         let (tx, rx) = mpsc::channel(16);
-        let mut db = ObjectDatabase::new();
+        let mut db = ObjectDatabase::with_protocol_revision(config.device.protocol_revision());
         db.add(Box::new(
             DeviceObject::new(DeviceConfig {
                 identity: bacnet_objects::DeviceIdentity::new(856, 0)
                     .expect("valid Device identity")
                     .with_name("Timed COV Device")
+                    .with_protocol_revision(config.device.protocol_revision())
                     .with_max_apdu(
                         u16::try_from(u32::from(config.device.max_apdu_length()))
                             .expect("Device APDU fits u16"),

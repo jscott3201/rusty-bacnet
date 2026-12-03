@@ -23,7 +23,12 @@ fn channel_run_hooks_survive_wrapping() {
         oid(ObjectType::DEVICE, 123),
         selected(),
     );
-    source_reporter::install(&mut object, &owner).unwrap();
+    source_reporter::install(
+        &mut object,
+        &owner,
+        bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
+    )
+    .unwrap();
 
     object
         .write_property(
@@ -81,7 +86,12 @@ fn command_run_hooks_and_property_cov_admission_survive_wrapping() {
         oid(ObjectType::DEVICE, 123),
         selected(),
     );
-    source_reporter::install(&mut object, &owner).unwrap();
+    source_reporter::install(
+        &mut object,
+        &owner,
+        bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
+    )
+    .unwrap();
     assert!(object.cov().is_some());
 
     object

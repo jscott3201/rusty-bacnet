@@ -555,7 +555,9 @@ fn time_delay_normal_round_trips_over_write_property_and_read_property() {
 fn write_property_rejects_overwide_color_temperature_without_mutation() {
     const HOSTILE: u64 = 0x1_0000_03E8;
 
-    let mut db = ObjectDatabase::new();
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     let object = ColorTemperatureObject::new(1, "CT-1").unwrap();
     let oid = object.object_identifier();
     db.add(Box::new(object)).unwrap();

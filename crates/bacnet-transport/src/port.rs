@@ -537,6 +537,23 @@ pub trait TransportPort: Send + Sync {
         &[]
     }
 
+    /// The data links of the ports this one stands on when it has no one
+    /// link of its own ([`data_link`](Self::data_link) is `None`): a
+    /// router's application port reports each router port's link, in port
+    /// order, leaving out a port whose transport names none. A device
+    /// hosted on such a port is on every one of them, so what a link limits
+    /// (the Protocol_Revision a BACnet/SC device can claim, #2852) is
+    /// checked against each. Empty, the default, for a port on one link.
+    ///
+    /// A transport that wraps another has to forward this, as it forwards
+    /// [`data_link`](Self::data_link): the default says "no links", so a
+    /// wrapper that leaves it out hides the links behind it, and the check
+    /// that keeps a device with a BACnet/SC port from claiming revision 24
+    /// is skipped for them.
+    fn attached_data_links(&self) -> &[DataLink] {
+        &[]
+    }
+
     /// The B/IP transport this one is or wraps, for what only that type
     /// offers: BBMD table reads, the foreign-registration state and the
     /// management counters. `None`, the default, when the link isn't

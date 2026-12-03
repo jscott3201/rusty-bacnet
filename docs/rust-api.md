@@ -12505,8 +12505,9 @@ The server automatically dispatches:
 - SubscribeCOV, SubscribeCOVProperty, SubscribeCOVPropertyMultiple (mutation-gated)
 - CreateObject, DeleteObject (mutation-gated). The Device's
   Protocol_Object_Types_Supported comes from
-  `bacnet_objects::device::SUPPORTED_OBJECT_TYPES`, every type the crate
-  builds, and CreateObject reads the same list. A request naming an
+  `bacnet_objects::device::supported_object_types(claim)`, every type the
+  crate builds that the device's claimed Protocol_Revision defines, and
+  CreateObject reads the same list. A request naming an
   identifier already in use is OBJECT / OBJECT_IDENTIFIER_ALREADY_EXISTS
   first, whatever its type. Then a type outside the list is OBJECT /
   UNSUPPORTED_OBJECT_TYPE whatever the instance, and a listed type the server
@@ -12669,7 +12670,8 @@ let server = BACnetServer::bip_builder()
 ```
 
 - **Which types.** A standard type the Device lists in
-  Protocol_Object_Types_Supported (`bacnet_objects::device::SUPPORTED_OBJECT_TYPES`)
+  Protocol_Object_Types_Supported (`bacnet_objects::device::supported_object_types`
+  of its claimed Protocol_Revision)
   other than Device and Network Port, which model the node itself, or a
   proprietary type from 128 to 1023. Anything else, and a second
   registration for the same type, is refused with `Error::InvalidConfig` when it
@@ -12929,6 +12931,109 @@ on the wire, refused with WRITE_ACCESS_DENIED as before.
   `bacnet-device-core` (on with `std`) carries this path. A firmware image
   built without it keeps both properties read-only and leaves the path out
   of its flash; a Tags file holding a written half still loads, unapplied.
+
+### The claimed Protocol_Revision (#2846)
+
+A device claims one Protocol_Revision, and may hold nothing a later
+revision introduced. The claim is a setting on the Device identity, taken
+from the short ladder the stack supports in full:
+`bacnet_types::protocol_revision::ProtocolRevision::R22` (the default),
+`R23` and `R24`. `ProtocolRevision::new(n)` refuses any other number with
+`RevisionError::OutsideLadder`.
+
+```rust
+use bacnet_objects::DeviceIdentity;
+use bacnet_types::protocol_revision::ProtocolRevision;
+
+let identity = DeviceIdentity::new(1234, 42)?.with_protocol_revision(ProtocolRevision::R24);
+let mut db = identity.build_database()?; // claims 24, as its Device does
+```
+
+- **One setting.** The Device's Protocol_Revision, the lengths of
+  Protocol_Services_Supported and Protocol_Object_Types_Supported (49 bits;
+  63 bits at 22 and 23, 65 at 24), the server's served Device, the PICS and
+  CreateObject's "unsupported type" answer all follow it. The two bit
+  strings come from `ProtocolRevision::services_supported` and
+  `ProtocolRevision::object_types_supported`.
+- **Refused when added, not hidden.** `ObjectDatabase::add` refuses an
+  object type newer than the claim (Color and Color Temperature need 24)
+  and an object holding a property newer than it (a Lighting Output with a
+  trim set, either lighting output with a colour link: 24), with
+  `Error::Revision` naming the revision to claim.
+- **Properties are judged by identifier.**
+  `ProtocolRevision::introducing_property` is the one statement of when a
+  standard property arrived; a `PropertyMetadata` row carries no revision,
+  so a custom object has nothing to mark. Identifiers 0 to 507 are
+  135-2020's (22). 508 to 511 and 4194304 to 4194327 came with Addendum
+  135-2020cc, 4194328 to 4194337 with Addenda ca and bv: all 24. A standard
+  identifier past those belongs to a revision above the ladder, so the
+  function gives `None` and every claim refuses the row
+  (`RevisionError::Property` with `needs: None`). A proprietary property
+  (512 to 4194303) is the application's own and is not gated.
+- **One owner.** The database's claim is set only on purpose:
+  `identity.build_database()` gives it the identity's, and a database built
+  by hand is made with
+  `ObjectDatabase::with_protocol_revision(identity.protocol_revision())`
+  (`ObjectDatabase::new()` claims 22). No object moves it: a `DeviceObject`
+  built for another claim is refused with `RevisionError::Mismatch`, in any
+  order of adding. A server refuses to start when the database's claim
+  (`RevisionError::Database`), or the Protocol_Revision a Device type of
+  your own states, differs from the identity's.
+- **Fixed while served.** `ObjectDatabase::set_protocol_revision` changes
+  the claim of a database nothing serves. While a server or an endpoint
+  serves it (`ObjectDatabase::is_served`: from a start that succeeded to
+  the stop, or to the drop) it refuses with `RevisionError::Serving`, and
+  the served Device takes Protocol_Revision and both bit strings from the
+  identity it started with. The database a refused start hands back was
+  never served, and one whose server has stopped is served no longer: both
+  take a new claim.
+- **Channel.** The xy colour and colour command choices of a Channel's
+  value are revision 24's: below it a write of either to Present_Value is
+  refused with PROPERTY / DATATYPE_NOT_SUPPORTED. A Channel holding one
+  keeps its database at 24: lowering the claim is refused with
+  `RevisionError::ChannelValue`, which names the Channel, until it is
+  written another value. The database tells a Channel it holds the claim;
+  it can't see one inside a wrapper type of your own, so tell that one
+  yourself with `ChannelObject::set_protocol_revision(db.protocol_revision())`
+  before you wrap it.
+- **The adapter hook.** What a `with_object_adapter` callback leaves in a
+  slot is held to the claim as an added object is. Check first, inside the
+  callback, with `database::check_claim(db_claim, &wrapper)`, which judges
+  exactly what the hook judges (rows, a bare Channel's colour value, a bare
+  Device's claim), and the swap never happens. An object the hook itself
+  refuses does not stay (the hook can't put back what the callback
+  replaced): it is taken out quietly and returned in
+  `AdapterRefused::object`. A refusal moves the indexes, the Object_List
+  and Database_Revision, and has Pulse Converter references to the absent
+  object judged again. It does not retire the object: a Load Control ends
+  no request and saves nothing as ended, a Schedule or Staging object keeps
+  its slots and no NULL is queued for their targets. So there are two right
+  things to do with the refused object. Put the original back: unwrap it
+  and `add` it, and the device is as it was. Or, when the wrapper can't
+  give it back, retire it: `db.retire_refused(refused)` ends it as `remove`
+  ends an object (the NULLs it owes queued, a Load Control's request ended
+  and saved, its application told to stop). Dropping it does neither and
+  leaves what it commanded in place for good, which is why
+  `AdapterRefused` does not convert into `Error`: write
+  `.map_err(|refused| db.retire_refused(refused).0)?` where a bare `?`
+  stood. While a server or an endpoint serves the database, the slot of
+  its Device is closed: the call is refused before the callback
+  (`Error::State`, `Lifecycle::AlreadyStarted`); adapt the Device before
+  the start.
+- **CreateObject.** A constructor's object with rows newer than the claim
+  is not created. When the request gives one of those properties an
+  initial value, the answer is PROPERTY / UNKNOWN_PROPERTY naming the first
+  such value in the request (Clause 15.3.1.3); when it names none, OBJECT /
+  DYNAMIC_CREATION_NOT_SUPPORTED with element zero.
+- **BACnet/SC.** A device on a BACnet/SC link can claim 22 or 23
+  (`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`), not yet 24: the start
+  refuses with `RevisionError::SecureConnectPort` until the SC Network Port
+  has the properties revision 24 asks for (#2852). The same holds for a
+  device on the application port of a `BACnetRouter` with a BACnet/SC port
+  (`TransportPort::attached_data_links`), and
+  `PicsConfig::check_claim(revision)` makes the check for a PICS generated
+  without a running server. A device on another link that only declares a
+  BACnet/SC port in its identity is not caught.
 
 ### The Device's storage (#2730)
 

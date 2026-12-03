@@ -109,7 +109,15 @@ async fn served_by(kind: ObjectType, storages: &Storages) -> Arc<Fixture> {
         }
     };
     let fixture = Fixture::new(None);
-    fixture.db.write().await.add(object).unwrap();
+    let mut db = fixture.db.write().await;
+    // The colour objects need a claim of revision 24 (#2846); a Device
+    // was built for the database's own.
+    if object.object_identifier().object_type() != ObjectType::DEVICE {
+        db.set_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24)
+            .unwrap();
+    }
+    db.add(object).unwrap();
+    drop(db);
     Arc::new(fixture)
 }
 

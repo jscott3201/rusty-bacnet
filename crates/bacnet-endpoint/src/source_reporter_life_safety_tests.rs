@@ -13,7 +13,12 @@ fn life_safety_outcome_and_error_forward_without_losing_deltas() {
         oid(ObjectType::DEVICE, 123),
         selected(),
     );
-    source_reporter::install(&mut object, &owner).unwrap();
+    source_reporter::install(
+        &mut object,
+        &owner,
+        bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
+    )
+    .unwrap();
     let outcome = object
         .life_safety()
         .unwrap()
@@ -53,7 +58,12 @@ fn absent_life_safety_capability_remains_explicitly_unsupported() {
         oid(ObjectType::DEVICE, 123),
         selected(),
     );
-    source_reporter::install(&mut object, &owner).unwrap();
+    source_reporter::install(
+        &mut object,
+        &owner,
+        bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
+    )
+    .unwrap();
     // The wrapper lends what the input lends: no Life Safety capability.
     assert!(object.life_safety().is_none());
 }
@@ -66,7 +76,12 @@ fn life_safety_application_values_forward_through_the_wrapper() {
         oid(ObjectType::DEVICE, 123),
         selected(),
     );
-    source_reporter::install(&mut object, &owner).unwrap();
+    source_reporter::install(
+        &mut object,
+        &owner,
+        bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
+    )
+    .unwrap();
     let alarm = PropertyValue::Enumerated(LifeSafetyState::ALARM.to_raw());
     let pre_alarm = PropertyValue::Enumerated(LifeSafetyState::PRE_ALARM.to_raw());
     object

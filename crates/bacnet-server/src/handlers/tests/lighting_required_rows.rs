@@ -9,7 +9,15 @@ use bacnet_types::error::RemoteError;
 
 pub(super) fn db_with(object: Box<dyn BACnetObject>) -> (ObjectDatabase, ObjectIdentifier) {
     let oid = object.object_identifier();
-    let mut db = ObjectDatabase::new();
+    // 24 for the colour rows; a Device brings none, so it gets the
+    // claim it was built for (#2846).
+    let mut db = if oid.object_type() == ObjectType::DEVICE {
+        ObjectDatabase::new()
+    } else {
+        ObjectDatabase::with_protocol_revision(
+            bacnet_types::protocol_revision::ProtocolRevision::R24,
+        )
+    };
     db.add(object).unwrap();
     (db, oid)
 }

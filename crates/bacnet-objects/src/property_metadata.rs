@@ -7,6 +7,7 @@ pub use bacnet_types::datatype::{ArraySize, Datatype, ValueShape, ValueType, sta
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::PropertyValue;
+use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 
 use crate::traits::BACnetObject;
 
@@ -306,6 +307,34 @@ pub fn value_type_of(
         Some(row) => row.effective_value_type(object_type),
         None => standard_value_type(object_type, property),
     }
+}
+
+/// Refuse an object of `object_type` with `rows` for a device claiming
+/// `claimed`: its type, or the first of its rows, that a later revision
+/// introduced (#2846). The refusal names the revision to claim.
+///
+/// A row is judged by its identifier alone
+/// ([`ProtocolRevision::introducing_property`]): the rows carry no
+/// revision. A proprietary property is the application's own and passes at
+/// every claim.
+pub fn check_revision(
+    claimed: ProtocolRevision,
+    object_type: ObjectType,
+    rows: &[PropertyMetadata],
+) -> Result<(), RevisionError> {
+    claimed.check_object_type(object_type)?;
+    for row in rows {
+        let property = row.property_identifier;
+        if !claimed.defines_property(property) {
+            return Err(RevisionError::Property {
+                object_type,
+                property,
+                claimed,
+                needs: ProtocolRevision::introducing_property(property),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The COV_Increment row of an object that reports COV, writable.

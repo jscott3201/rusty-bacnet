@@ -236,21 +236,22 @@ impl BACnetObject for DeviceReadView<'_> {
                 &self.property_metadata(),
                 index,
             ),
+            // As long as the claimed revision's Clause 21 production
+            // (#2846): the identity's claim for its Device, the one source
+            // Protocol_Revision and the object-types string have too; the
+            // database's for any other Device it holds.
             P::PROTOCOL_SERVICES_SUPPORTED => {
-                // Clause 21 BACnetServicesSupported: 49 defined bits, MSB first.
-                let mut data = vec![0; 7];
-                for service in self
+                let services = self
                     .context
                     .execution
-                    .services(self.context.clock_available())
-                {
-                    let bit = usize::from(service.to_raw());
-                    data[bit / 8] |= 0x80 >> (bit % 8);
-                }
-                Ok(PropertyValue::BitString {
-                    unused_bits: 7,
-                    data,
-                })
+                    .services(self.context.clock_available());
+                let claimed = self.identity().map_or_else(
+                    || self.context.db.protocol_revision(),
+                    |identity| identity.revision,
+                );
+                Ok(bacnet_objects::device::supported_bits_value(
+                    claimed.services_supported(services),
+                ))
             }
             // The server's bindings, as the request sampled them for the
             // local Device, the identity's (#1369, #2227). Any other Device

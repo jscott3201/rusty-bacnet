@@ -25,7 +25,12 @@ fn typed_device_authority_is_forwarded_without_copying() {
         oid(ObjectType::DEVICE, 123),
         selected(),
     );
-    source_reporter::install(&mut object, &owner).unwrap();
+    source_reporter::install(
+        &mut object,
+        &owner,
+        bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
+    )
+    .unwrap();
     let mut forwarded = object.device_authority_internal().unwrap();
     assert_eq!(forwarded.object_identifier(), original);
     forwarded.set_system_status(DeviceStatus::BACKUP_IN_PROGRESS);

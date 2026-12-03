@@ -33,6 +33,7 @@ mod mutation_policy;
 mod object_audit_policy;
 mod object_options;
 mod point_registration;
+mod protocol_revision;
 mod py_async;
 mod read_range;
 mod registration_dicts;

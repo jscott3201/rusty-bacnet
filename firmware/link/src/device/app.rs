@@ -45,14 +45,19 @@ use bacnet_services::who_is::{IAmRequest, WhoIsRequest};
 use bacnet_types::enums::{
     AbortReason, ConfirmedServiceChoice, DeviceStatus, EngineeringUnits, ErrorClass, ErrorCode,
     EventState, ObjectType, PduType, PropertyIdentifier, RejectReason, Segmentation,
-    UnconfirmedServiceChoice,
+    ServiceSupported, UnconfirmedServiceChoice,
 };
 use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::protocol_revision::{ProtocolRevision, SupportedBits};
 
 /// The Device object's instance.
 pub const DEVICE_INSTANCE: u32 = 1234;
 /// The Analog Input's instance.
 pub const ANALOG_INPUT_INSTANCE: u32 = 1;
+/// The Protocol_Revision the Device claims (#2846): its Protocol_Revision,
+/// and the length of its two "supported" bit strings. A constant, as the
+/// rest of this Device's identity is.
+pub const CLAIMED_REVISION: ProtocolRevision = ProtocolRevision::DEFAULT;
 /// The Device's Object_Name.
 pub const DEVICE_NAME: &str = "rusty-device";
 /// The Analog Input's Object_Name.
@@ -425,15 +430,20 @@ fn object_list(objects: Objects, index: Option<u32>, out: &mut &mut [u8]) -> Res
     Ok(())
 }
 
-/// Protocol_Services_Supported: the 49 bits of the 2020 list (7 octets, 7
-/// bits unused), with the two this device executes set, readProperty (12)
-/// and who-Is (34), each at its bit from the high bit of the first octet
-/// (Clause 20.2.10).
-const SERVICES_SUPPORTED: [u8; 7] = [0x00, 0x08, 0x00, 0x00, 0x20, 0x00, 0x00];
-/// Protocol_Object_Types_Supported: analog-input (0) and device (8), in 9
-/// bits, as the hosted Device object trims the list to the highest type it
-/// has.
-const OBJECT_TYPES_SUPPORTED: [u8; 2] = [0x80, 0x80];
+/// Protocol_Services_Supported: the two services this device executes,
+/// in a string as long as the claimed revision defines it. Built at compile
+/// time, so the image carries the finished octets.
+const SERVICES_SUPPORTED: SupportedBits = CLAIMED_REVISION
+    .services_supported_of(&[ServiceSupported::READ_PROPERTY, ServiceSupported::WHO_IS]);
+/// Protocol_Object_Types_Supported: this device's two object types, at the
+/// claimed revision's full length (63 bits at 22).
+const OBJECT_TYPES_SUPPORTED: SupportedBits =
+    CLAIMED_REVISION.object_types_supported_of(&[ObjectType::ANALOG_INPUT, ObjectType::DEVICE]);
+
+/// Write a "supported" bit string.
+fn supported(out: &mut &mut [u8], bits: &SupportedBits) -> Result<usize, SinkFull> {
+    encode_app_bit_string_to_sink(out, bits.unused_bits(), bits.octets())
+}
 
 /// Write the value of a Device property other than Object_List.
 fn device_property(
@@ -457,14 +467,10 @@ fn device_property(
             encode_app_unsigned_to_sink(out, u64::from(bacnet_types::PROTOCOL_VERSION))?
         }
         P::PROTOCOL_REVISION => {
-            encode_app_unsigned_to_sink(out, u64::from(bacnet_types::PROTOCOL_REVISION))?
+            encode_app_unsigned_to_sink(out, u64::from(CLAIMED_REVISION.get()))?
         }
-        P::PROTOCOL_SERVICES_SUPPORTED => {
-            encode_app_bit_string_to_sink(out, 7, &SERVICES_SUPPORTED)?
-        }
-        P::PROTOCOL_OBJECT_TYPES_SUPPORTED => {
-            encode_app_bit_string_to_sink(out, 7, &OBJECT_TYPES_SUPPORTED)?
-        }
+        P::PROTOCOL_SERVICES_SUPPORTED => supported(out, &SERVICES_SUPPORTED)?,
+        P::PROTOCOL_OBJECT_TYPES_SUPPORTED => supported(out, &OBJECT_TYPES_SUPPORTED)?,
         P::MAX_APDU_LENGTH_ACCEPTED => encode_app_unsigned_to_sink(out, u64::from(MAX_APDU))?,
         P::SEGMENTATION_SUPPORTED => {
             enumerated(out, u32::from(Segmentation::NO_SEGMENTATION.to_raw()))?

@@ -165,7 +165,9 @@ fn rpm_color_indexed_reads_and_bytes_are_unchanged() {
         }
         write_common(&mut object);
         let oid = object.object_identifier();
-        let mut db = ObjectDatabase::new();
+        let mut db = ObjectDatabase::with_protocol_revision(
+            bacnet_types::protocol_revision::ProtocolRevision::R24,
+        );
         db.add(Box::new(object)).unwrap();
         // Independent application-value bytes pin the existing projection.
         // The xy lists are BACnetLIST-style productions, so an index is
@@ -309,7 +311,9 @@ fn rpm_color_temperature_indexed_reads_and_bytes_are_unchanged() {
         }
         write_common(&mut object);
         let oid = object.object_identifier();
-        let mut db = ObjectDatabase::new();
+        let mut db = ObjectDatabase::with_protocol_revision(
+            bacnet_types::protocol_revision::ProtocolRevision::R24,
+        );
         db.add(Box::new(object)).unwrap();
         // Independent application-value bytes pin the existing projection.
         // 5001 = 0x1389, 4000 = 0x0FA0, 1000 = 0x03E8, 30000 = 0x7530.
