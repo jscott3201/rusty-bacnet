@@ -11,8 +11,11 @@
 //!   asked of it (below), and may generate a token: a Poll For Master to
 //!   TS + 1 once the line has been silent for T_no_token plus TS slots
 //!   (GenerateToken, Clause 9.5.6.7), started only if no frame and at most
-//!   Nmin_octets events came after it was handed over (SawFrame). Anything
-//!   else is a send without the token.
+//!   Nmin_octets events came after it was handed over as one (SawFrame). A
+//!   poll handed over again after a deferred start counts from the new
+//!   hand-over when that meets GenerateToken's silence itself (the core may
+//!   have generated it afresh), and otherwise from the first. Anything else
+//!   is a send without the token.
 //! - **Holding**: a Token for this station arrived, or the station's own
 //!   poll made it the holder. It may send data frames, poll for masters and
 //!   pass the token, each only once the reply its last frame asked for came
@@ -31,9 +34,10 @@
 //!
 //! Where the line can't tell what the core did (a late deadline it didn't
 //! service, a frame its decoder may or may not count as invalid, a frame of
-//! the holder's it dropped unsent on its way back to IDLE), the checker
-//! allows each choice: it may miss a fault there, but never reports a
-//! correct core.
+//! the holder's it dropped unsent on its way back to IDLE, a poll for a new
+//! successor that goes to TS + 1 and so may be a generated token's), the
+//! checker allows each choice: it may miss a fault there, but never reports
+//! a correct core.
 //!
 //! # Limits
 //!
@@ -194,10 +198,23 @@ struct Handover {
     octets: Vec<u8>,
     frame: Seen,
     role: Role,
-    events: u64,
-    frames: u64,
     /// PS before this frame was made.
     ps: Option<u8>,
+    /// For a poll that is, or may be, a generated token's: the line when it
+    /// was handed over as one, from which another station heard ends it
+    /// (SawFrame, Clause 9.5.6.7). A poll for a new successor may be one when
+    /// the core may have gone back to IDLE unseen, and the poll meets
+    /// GenerateToken's silence and goes to TS + 1.
+    generated: Option<Mark>,
+}
+
+/// The line at one moment.
+#[derive(Debug, Clone, Copy)]
+struct Mark {
+    /// Events so far.
+    events: u64,
+    /// Whole valid frames so far.
+    frames: u64,
 }
 
 /// The checker.
@@ -477,17 +494,41 @@ impl<'s> Checker<'s> {
         // The frame's first hand-over moved PS already: judge it, and record
         // it, against the PS before that.
         let ps = deferred.as_ref().map_or(self.ps, |deferred| deferred.ps);
-        let role = match (self.permit(&frame, now, ps), deferred) {
-            (Ok(role), _) => role,
-            (Err(_), Some(deferred)) => {
+        let role = match self.permit(&frame, now, ps) {
+            Ok(role) => role,
+            Err(why) => {
+                let Some(deferred) = deferred else {
+                    self.fail(&format!("{why} [{frame:?}]"));
+                };
                 if let Role::Answer(id) = deferred.role {
                     self.answer_handed(id, now);
                 }
                 self.handover = Some(deferred);
                 return;
             }
-            (Err(why), None) => self.fail(&format!("{why} [{frame:?}]")),
         };
+        // A poll for a new successor from a core that may have gone back to
+        // IDLE unseen may be a generated token's: the line can't tell the
+        // two apart, so its start is judged as either.
+        let here = Mark {
+            events: self.line.events,
+            frames: self.line.frames,
+        };
+        let mut generated = (role == Role::Generate
+            || (role == Role::FindSuccessor
+                && self.lapsible(now)
+                && self.generation(&frame, now).is_ok()))
+        .then_some(here);
+        if generated.is_none() && role == Role::FindSuccessor {
+            // Handed over again after a deferred start, with less silence
+            // than a generation needs: if the first hand-over may have been
+            // a generated token's, the core may still be sending that poll,
+            // whose SawFrame counts from its first hand-over. (A hand-over
+            // that may be a generation itself counts from now: the core may
+            // have dropped the first poll at its limit and generated this
+            // one afresh, counting events from NO_TOKEN again.)
+            generated = deferred.and_then(|deferred| deferred.generated);
+        }
         if frame.frame_type == FrameType::POLL_FOR_MASTER {
             self.ps = Some(frame.destination);
         }
@@ -516,9 +557,8 @@ impl<'s> Checker<'s> {
             octets: octets.to_vec(),
             frame,
             role,
-            events: self.line.events,
-            frames: self.line.frames,
             ps,
+            generated,
         });
     }
 }
