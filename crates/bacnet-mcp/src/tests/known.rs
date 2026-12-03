@@ -53,8 +53,8 @@ pub(super) fn i_am_from(instance: u32, source: Option<NpduAddress>) -> BytesMut 
 /// Past the window in which the lab client takes the answers to its
 /// What-Is-Network-Number: the longest a node may hold its answer, 10 s,
 /// which outlasts its APDU timeout, the 2 s margin, and the router check
-/// after it, its 1 s APDU timeout (#2826).
-pub(super) const PAST_THE_WINDOW: Duration = Duration::from_millis(13_500);
+/// after it, which listens 3 s at least (#2826, #2839).
+pub(super) const PAST_THE_WINDOW: Duration = Duration::from_millis(15_500);
 
 pub(super) async fn until(lab: &Lab, holds: impl Fn(&Lab) -> bool, what: &str) {
     for _ in 0..1_000 {

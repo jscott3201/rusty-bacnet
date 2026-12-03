@@ -81,8 +81,17 @@ async fn client_number_normal_bip_actual_broadcast_wire_and_release() {
         transport.set_share_wildcard_port(true);
         // The client takes a number only from the answers to its own
         // question, within a window after it (#2826): a short one, through
-        // the test hook, keeps this wall-clock test quick.
-        let options = ClientOptions::default().with_number_window(Duration::from_millis(WINDOW_MS));
+        // the test hook, set on this thread before the start, keeps this
+        // wall-clock test quick.
+        bacnet_network::network_number::waits_for_tests(Some(
+            bacnet_network::network_number::NumberWaits::for_tests(
+                std::time::Duration::from_millis(WINDOW_MS),
+                std::time::Duration::from_millis(WINDOW_MS),
+                bacnet_network::network_number::CUE_HOLD_MIN,
+                bacnet_network::network_number::CUE_HOLD_MAX,
+            ),
+        ));
+        let options = ClientOptions::default();
         let mut client = BACnetClient::start_with_options(config(), transport, options)
             .await
             .unwrap();

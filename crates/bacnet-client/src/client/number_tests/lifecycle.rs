@@ -80,9 +80,11 @@ async fn client_number_worker_queue_is_bounded_and_closes_on_abort() {
         device_tx: client.device_tx.clone(),
         collision_tx: client.device_collision_tx.clone(),
         link_returns: None,
-        window: std::time::Duration::from_secs(5),
+        waits: bacnet_network::network_number::NumberWaits::for_node(
+            std::time::Duration::from_secs(5),
+        ),
         reports: client.network_report_tx.clone(),
-        check_wait: std::time::Duration::from_secs(5),
+        control_drops: None,
     };
     let (tx, task) = network_number::spawn(&client.network, owner);
     tx.try_send(network_number::Received::now(NumberControl::NumberIs {

@@ -144,3 +144,53 @@ async fn a_published_number_leaves_routed_sends_as_named() {
     assert_eq!((destination.network, destination.mac_address.len()), (7, 0));
     network.stop().await.unwrap();
 }
+
+/// Two questions whose sends overlap and are both cut off leave no question
+/// noted, whichever goes first; and after a question that went, they leave
+/// that one noted. A note never goes back to a question that was itself
+/// still being sent.
+#[tokio::test(start_paused = true)]
+async fn cancelled_questions_leave_only_one_that_went_noted() {
+    use bacnet_types::error::Error;
+    use std::future::{Future, pending, ready};
+    use std::task::{Context, Poll, Waker};
+
+    fn start(asking: std::pin::Pin<&mut impl Future<Output = Result<(), Error>>>) {
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(matches!(asking.poll(&mut context), Poll::Pending));
+    }
+    let slot = LocalNetworkNumber::default();
+    for went in [false, true] {
+        let sent = if went {
+            slot.asking(ready(Ok::<(), Error>(()))).await.unwrap();
+            slot.question()
+        } else {
+            None
+        };
+        assert_eq!(sent.is_some(), went);
+        for first_dropped in [0, 1] {
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
+            let mut first = Some(Box::pin(slot.asking(pending::<Result<(), Error>>())));
+            start(first.as_mut().unwrap().as_mut());
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
+            let mut second = Some(Box::pin(slot.asking(pending::<Result<(), Error>>())));
+            start(second.as_mut().unwrap().as_mut());
+            assert_ne!(slot.question(), sent, "the second is noted");
+            if first_dropped == 0 {
+                first = None;
+                assert_ne!(slot.question(), sent, "the second is still going");
+                second = None;
+            } else {
+                second = None;
+                first = None;
+            }
+            assert!(first.is_none() && second.is_none());
+            assert_eq!(slot.question(), sent, "went {went}, order {first_dropped}");
+        }
+        // A send that fails puts the note back the same way.
+        let failed = Error::Timeout(std::time::Duration::from_secs(1));
+        assert!(slot.asking(ready(Err::<(), _>(failed))).await.is_err());
+        assert_eq!(slot.question(), sent);
+        assert_eq!(slot.asked(), went);
+    }
+}

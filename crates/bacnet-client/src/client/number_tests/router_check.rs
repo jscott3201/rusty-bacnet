@@ -79,7 +79,8 @@ async fn one_station_answering_two_numbers_decides_nothing() {
 
 /// Answers that agree on the number, one of them flagged configured, are
 /// taken as configured: a later window of learned answers alone, naming
-/// another number, can't replace it (Clause 6.4.20).
+/// another number, can't replace it (Clause 6.4.20), and counts as a
+/// disagreement.
 #[tokio::test(start_paused = true)]
 async fn one_number_with_mixed_flags_is_taken_as_configured() {
     let mut site = open_site(true).await;
@@ -92,7 +93,7 @@ async fn one_number_with_mixed_flags_is_taken_as_configured() {
     broadcast_from(&site.inbound, &number(THIS_NETWORK + 1, 0), &NODE).await;
     tokio::time::sleep(PAST_THE_CHECK).await;
     assert_eq!(site.client.network_number(), Some(THIS_NETWORK), "kept");
-    assert_eq!(site.client.network_number_disagreements(), 0);
+    assert_eq!(site.client.network_number_disagreements(), 1);
     site.client.stop().await.unwrap();
 }
 

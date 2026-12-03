@@ -89,17 +89,33 @@ impl Peer {
         bounded(self.ws.send(&wire)).await.unwrap();
     }
     async fn number(&self, expected: u16) {
+        // Independent fixed local NPDU: version1, network message, type19,
+        // two network-number octets, learned flag0 (even learned-configured).
+        self.broadcast(&[1, 0x80, 0x13, (expected >> 8) as u8, expected as u8, 0])
+            .await;
+    }
+    /// The node's next frame is `npdu`, by broadcast.
+    async fn broadcast(&self, npdu: &[u8]) {
         let bytes = bounded(self.ws.recv()).await.unwrap();
         let frame = decode_sc_message(&bytes).unwrap();
         assert_eq!(frame.function, ScFunction::EncapsulatedNpdu);
         assert_eq!(frame.originating_vmac, Some(NODE));
         assert_eq!(frame.destination_vmac, Some(BROADCAST_VMAC));
-        // Independent fixed local NPDU: version1, network message, type19,
-        // two network-number octets, learned flag0 (even learned-configured).
-        assert_eq!(
-            frame.payload.as_ref(),
-            [1, 0x80, 0x13, (expected >> 8) as u8, expected as u8, 0]
-        );
+        assert_eq!(frame.payload.as_ref(), npdu);
+    }
+    /// Teach the node `number` the way a router does (#2839): the first
+    /// announcement, which nobody asked for, only has the node ask; the
+    /// second answers that question in its window; and when the window has
+    /// closed the node asks which router routes there. None answers, so
+    /// the node offers the number to its store once that check is over; a
+    /// question sent to it now waits behind the check.
+    async fn teach(&mut self, number: u8, flag: u8) {
+        self.send(BROADCAST_VMAC, &[1, 0x80, 0x13, 0, number, flag])
+            .await;
+        self.broadcast(&[1, 0x80, 0x12]).await;
+        self.send(BROADCAST_VMAC, &[1, 0x80, 0x13, 0, number, flag])
+            .await;
+        self.broadcast(&[1, 0x80, 0x00, 0, number]).await;
     }
 }
 async fn real_tls(server: bool) {
@@ -122,6 +138,17 @@ async fn real_tls(server: bool) {
         .await
         .unwrap();
     let mut states = transport.connection_state_changes();
+    // On the wall clock: the owner, which takes its waits as it starts on
+    // this thread, listens briefly and holds off next to nothing between
+    // the questions that announcements call for.
+    bacnet_network::network_number::waits_for_tests(Some(
+        bacnet_network::network_number::NumberWaits::for_tests(
+            Duration::from_millis(400),
+            Duration::from_millis(100),
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+        ),
+    ));
     let mut owner = Owner::start(server, transport).await;
     let ws = bounded(TlsWebSocket::connect(&url, ca.node_tls.clone()))
         .await
@@ -138,7 +165,7 @@ async fn real_tls(server: bool) {
     // UNKNOWN has no configured SC authority, even with unrelated B/IP999.
     peer.send(NODE, &[1, 0x80, 0x13, 3, 0xe7, 1]).await;
     peer.send(NODE, &[1, 0x80, 0x12]).await;
-    peer.send(BROADCAST_VMAC, &[1, 0x80, 0x13, 0, 77, 0]).await;
+    peer.teach(77, 0).await;
     // Clause 6.4.19 allows a question to the node alone, and it is
     // answered at once. A broadcast one's answer waits up to ten seconds
     // (#2597), which is tested on paused time, not on this wall clock.
@@ -146,8 +173,7 @@ async fn real_tls(server: bool) {
     peer.number(77).await;
     // Learned values update until configured evidence takes precedence.
     for (number, flag, expected) in [(78, 0, 78), (79, 1, 79), (80, 0, 79), (81, 1, 81)] {
-        peer.send(BROADCAST_VMAC, &[1, 0x80, 0x13, 0, number, flag])
-            .await;
+        peer.teach(number, flag).await;
         peer.send(NODE, &[1, 0x80, 0x12]).await;
         peer.number(expected).await;
     }
@@ -180,8 +206,7 @@ async fn real_tls(server: bool) {
     {
         peer.send(NODE, invalid).await;
         let number = 82 + i as u8;
-        peer.send(BROADCAST_VMAC, &[1, 0x80, 0x13, 0, number, 1])
-            .await;
+        peer.teach(number, 1).await;
         peer.send(NODE, &[1, 0x80, 0x12]).await;
         peer.number(number.into()).await;
     }

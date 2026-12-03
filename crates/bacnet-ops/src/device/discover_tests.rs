@@ -191,9 +191,10 @@ async fn a_directed_scope_localizes_answers_when_the_network_is_learned_during_t
     let bus = Bus::new();
     let (client, sent) = client_on(bus.numbered_port(1)).await;
     let target = Station::remote(5, &mac(2));
-    // Longer than the window for the answers to the client's question
-    // (#2826), so the number is learned during the wait.
-    let request = Discover::directed(target).wait(Duration::from_secs(15));
+    // Longer than the window for the answers to the client's question and
+    // the router check after it (#2826), so the number is learned during
+    // the wait.
+    let request = Discover::directed(target).wait(Duration::from_secs(17));
     let (found, ()) = tokio::join!(client.discover(request), async {
         sent.wait_for_len(2).await; // What-Is-Network-Number and the Who-Is.
         // The answer to that question, taken when its window closes.

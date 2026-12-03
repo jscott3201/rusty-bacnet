@@ -34,39 +34,62 @@ enum Clock {
     Wall,
 }
 
-/// Past the window a standalone client gives the answers to its question
-/// (the longest a node may hold its answer, 10 s, which outlasts its default
-/// APDU timeout, and a 2 s margin) and the router check after it, its 6 s
-/// APDU timeout, with a little more (#2826).
-const PAST_THE_WINDOW: Duration = Duration::from_millis(18_500);
+impl Clock {
+    /// Have the owner the fixture starts next, on this thread, listen as
+    /// this clock's tests need (#2826, #2839), and give the span that ends
+    /// past both waits. On paused time those are the real ones of the
+    /// slowest owner: the window of 12 s (the longest a node may hold its
+    /// answer, 10 s, which outlasts every default APDU timeout, and a 2 s
+    /// margin) and a router check of 6 s. On the wall clock they are
+    /// short. Either way the holds between the questions that
+    /// announcements call for are next to nothing, so the walk can teach
+    /// one number after another; the holds are tested on the owners
+    /// themselves.
+    fn listen(self) -> Duration {
+        let (window, check) = match self {
+            Self::Paused => (Duration::from_secs(12), Duration::from_secs(6)),
+            Self::Wall => (Duration::from_millis(500), Duration::from_millis(200)),
+        };
+        bacnet_network::network_number::waits_for_tests(Some(
+            bacnet_network::network_number::NumberWaits::for_tests(
+                window,
+                check,
+                Duration::from_millis(1),
+                Duration::from_millis(1),
+            ),
+        ));
+        window + check + Duration::from_millis(500)
+    }
+}
 
-/// Broadcast the Network-Number-Is `npdu` from the peer. The server and the
-/// endpoint take one as it comes (Clause 6.4.20). A standalone client takes
-/// a number only from the answers to its own question (#2826), so for it
-/// the client asks first, the peer takes the question off the link, the
-/// announcement answers it, and the peer keeps the link going until the
-/// window closes; one the client refuses decides nothing there either.
-async fn announce(owner: &Owner, peer: &mut Peer, npdu: &[u8]) {
-    let Owner::Client(client) = owner else {
-        peer.control(BROADCAST, npdu).await;
-        return;
-    };
+/// Teach the owner the number in the Network-Number-Is `npdu`, which the
+/// peer broadcasts. No owner takes one as it comes: only the answers to
+/// its own question count (#2826, #2839). A standalone client is told to
+/// ask; a server or an endpoint asks when it hears the announcement. The
+/// peer takes the question off the link, the announcement answers it, and
+/// the peer keeps the link going for `span`, past the window and the
+/// router check (whose query it lets pass unanswered); one the owner
+/// refuses decides nothing.
+async fn announce(owner: &Owner, peer: &mut Peer, npdu: &[u8], span: Duration) {
     let link = peer.link.clone();
-    let (asked, question) = link
-        .bounded(async { tokio::join!(client.what_is_network_number(None), peer.data()) })
-        .await;
-    asked.unwrap();
+    let question = if let Owner::Client(client) = owner {
+        let (asked, question) = link
+            .bounded(async { tokio::join!(client.what_is_network_number(None), peer.data()) })
+            .await;
+        asked.unwrap();
+        question
+    } else {
+        peer.control(BROADCAST, npdu).await;
+        peer.data().await
+    };
     assert_eq!(question.destination, BROADCAST);
-    assert_eq!(
-        question.data.as_ref(),
-        [1, 0x80, 0x12],
-        "the client's question"
-    );
+    assert_eq!(question.data.as_ref(), [1, 0x80, 0x12], "the question");
     peer.control(BROADCAST, npdu).await;
-    peer.quiet_for(PAST_THE_WINDOW).await;
+    peer.quiet_for(span).await;
 }
 
 async fn controls(role: Role, mode: MstpExecutionMode, clock: Clock) {
+    let span = clock.listen();
     let (mut owner, mut peer) = fixture(role, mode, Gates::new(false, false, false)).await;
     let link = peer.link.clone();
     // An unknown owner and a unicast announcement cannot yield an earlier reply.
@@ -74,7 +97,7 @@ async fn controls(role: Role, mode: MstpExecutionMode, clock: Clock) {
     peer.control(NODE, &[1, 0x80, 0x12]).await;
     peer.control(NODE, &[1, 0x80, 0x13, 0, 99, 1]).await;
     peer.control(BROADCAST, &[1, 0x80, 0x12]).await;
-    announce(&owner, &mut peer, &[1, 0x80, 0x13, 0, 77, 0]).await;
+    announce(&owner, &mut peer, &[1, 0x80, 0x13, 0, 77, 0], span).await;
     if clock == Clock::Paused {
         // A node that is not a router holds its answer to a broadcast
         // question (Clause 6.4.19, #2597): never sooner than the shortest
@@ -93,7 +116,7 @@ async fn controls(role: Role, mode: MstpExecutionMode, clock: Clock) {
     peer.control(NODE, &[1, 0x80, 0x12]).await;
     peer.number(77).await;
     for (number, flag, expected) in [(78, 0, 78), (79, 1, 79), (80, 0, 79), (81, 1, 81)] {
-        announce(&owner, &mut peer, &[1, 0x80, 0x13, 0, number, flag]).await;
+        announce(&owner, &mut peer, &[1, 0x80, 0x13, 0, number, flag], span).await;
         peer.control(NODE, &[1, 0x80, 0x12]).await;
         peer.number(expected).await;
     }
@@ -121,7 +144,7 @@ async fn controls(role: Role, mode: MstpExecutionMode, clock: Clock) {
     {
         peer.control(NODE, bad).await;
         let next = 82 + i as u8;
-        announce(&owner, &mut peer, &[1, 0x80, 0x13, 0, next, 1]).await;
+        announce(&owner, &mut peer, &[1, 0x80, 0x13, 0, next, 1], span).await;
         peer.control(NODE, &[1, 0x80, 0x12]).await;
         // An erroneous response to the earlier query would carry the old value.
         peer.number(next.into()).await;
@@ -131,9 +154,10 @@ async fn controls(role: Role, mode: MstpExecutionMode, clock: Clock) {
 
 async fn blocked_producer_progress(role: Role, mode: MstpExecutionMode) {
     let gates = Gates::new(true, false, false);
+    let span = Clock::Paused.listen();
     let (mut owner, mut peer) = fixture(role, mode, gates.clone()).await;
     let link = peer.link.clone();
-    announce(&owner, &mut peer, &[1, 0x80, 0x13, 0, 77, 1]).await;
+    announce(&owner, &mut peer, &[1, 0x80, 0x13, 0, 77, 1], span).await;
     peer.control(NODE, &[1, 0x80, 0x12]).await;
     link.bounded(gates.queued.acquire()).await.unwrap().forget();
     // Drain the real queued frame; the producer stays held after enqueue, but
@@ -226,9 +250,10 @@ async fn requester_progress(client: &BACnetClient<TestTransport>, peer: &mut Pee
 
 async fn stopped_producer(role: Role, mode: MstpExecutionMode, bare_drop: bool) {
     let gates = Gates::new(true, true, !bare_drop);
+    let span = Clock::Paused.listen();
     let (mut owner, mut peer) = fixture(role, mode, gates.clone()).await;
     let link = peer.link.clone();
-    announce(&owner, &mut peer, &[1, 0x80, 0x13, 0, 77, 0]).await;
+    announce(&owner, &mut peer, &[1, 0x80, 0x13, 0, 77, 0], span).await;
     peer.control(NODE, &[1, 0x80, 0x12]).await;
     link.bounded(gates.queued.acquire()).await.unwrap().forget();
     // Actual queue admission happened. The optional serial gate also prevents

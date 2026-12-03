@@ -236,13 +236,18 @@ pub(super) async fn start<T: TransportPort + 'static>(
     }
 }
 
-/// Own the Number controls. When one changes the published number, target
-/// Audit re-evaluates its recipient's route (#1460). Each control is offered
-/// to `router_reports` first, as it arrives, for the server's router
-/// learning (#2831): the Number work may wait on the database or a send,
-/// and a router's answer must not wait behind it past the query's window.
-/// Behind that hand-off the Number work has a queue as deep as the layer's,
-/// and a control that finds it full is dropped, as the layer's would be.
+/// Own the Number controls, through the one shared owner (#2839): the
+/// number is taken only from the answers to this node's own
+/// What-Is-Network-Number, and a new one only after the router check,
+/// which waits `wait`, the server's APDU timeout. When the published number
+/// changes, target Audit re-evaluates its recipient's route (#1460). Each
+/// control is offered to `router_reports` first, as it arrives, for the
+/// server's router learning (#2831) and the owner's router check: the
+/// Number work may wait on the database or a send, and a router's answer
+/// must not wait behind it past the query's window. Behind that hand-off
+/// the Number work has a queue as deep as the layer's; a control that finds
+/// it full is dropped, as the layer's would be, and counted as one a
+/// window may have lost.
 pub(super) fn spawn_number_worker<T: TransportPort + 'static>(
     network: &Arc<NetworkLayer<T>>,
     db: &Arc<RwLock<ObjectDatabase>>,
@@ -250,40 +255,48 @@ pub(super) fn spawn_number_worker<T: TransportPort + 'static>(
     mut controls: mpsc::Receiver<bacnet_network::layer::ReceivedNetworkControl>,
     audit: Option<std::sync::Weak<super::audit_recipient::TargetAudit<T>>>,
     router_reports: bacnet_network::router_learning::RouterReports,
+    wait: Duration,
 ) -> JoinHandle<()> {
+    use bacnet_network::network_number::{NumberOwner, NumberWaits, Received};
     let network = Arc::clone(network);
-    let mut owner =
-        crate::network_number::NetworkNumberOwner::new(selected.map(|oid| (Arc::clone(db), oid)))
-            .publishing_to(network.local_network_number().clone());
+    let slot = network.local_network_number().clone();
+    let store = crate::network_number::NodeNumber::new(
+        selected.map(|oid| (Arc::clone(db), oid)),
+        slot.clone(),
+    );
+    let mut owner = NumberOwner::new(
+        store,
+        slot.clone(),
+        NumberWaits::for_node(wait),
+        router_reports.clone(),
+    );
     super::heap_futures::spawn_boxed(move || async move {
-        use crate::network_number::NumberTurn;
         let (queue, mut queued) = mpsc::channel(NUMBER_QUEUE);
         // One task, both polled: the hand-off goes on while the Number work
-        // waits, and its end closes the Number work's queue.
-        let hand_off = async move {
+        // waits, its router check included, and its end closes the Number
+        // work's queue.
+        let hand_off = async {
             while let Some(control) = controls.recv().await {
                 router_reports.offer(&control);
-                let _ = queue.try_send(control);
+                if let Some(received) = Received::heard(&control)
+                    && queue.try_send(received).is_err()
+                {
+                    slot.turned_away();
+                }
             }
+            drop(queue);
         };
         let numbers = async {
-            loop {
-                // A control, or the answer a broadcast question left
-                // waiting (#2597).
-                let reply = match owner.next(&mut queued).await {
-                    NumberTurn::Closed => break,
-                    NumberTurn::Control(control) => {
-                        let before = network.local_network_number().get();
-                        let reply = owner.handle(control).await;
-                        if network.local_network_number().get() != before
-                            && let Some(audit) = audit.as_ref().and_then(std::sync::Weak::upgrade)
-                        {
-                            audit.number_changed();
-                        }
-                        reply
-                    }
-                    NumberTurn::Answer(answer) => answer,
-                };
+            // A control, the answer a broadcast question left waiting
+            // (#2597), or the close of a window of answers.
+            while let Some(turn) = owner.next(&mut queued).await {
+                let before = slot.get();
+                let reply = owner.take(turn, &network).await;
+                if slot.get() != before
+                    && let Some(audit) = audit.as_ref().and_then(std::sync::Weak::upgrade)
+                {
+                    audit.number_changed();
+                }
                 if let Some(npdu) = reply
                     && let Err(error) = network.transport().send_broadcast(&npdu).await
                 {

@@ -251,3 +251,46 @@ fn a_window_no_noted_question_covers_is_void() {
         );
     }
 }
+
+/// A window is decided once. An answer that came before the close and is
+/// heard after the window was decided is late: it opens no window, so
+/// nothing is left to close, and what it names decides nothing. The next
+/// question opens a window as ever.
+#[test]
+fn an_answer_heard_after_its_window_was_decided_is_late() {
+    let start = Instant::now();
+    let mut learning = Learning::new(WINDOW);
+    let question = asked(start, 0);
+    assert_eq!(
+        learning.heard((0, 7, 1), question, at(start, 1)),
+        Heard::Answer
+    );
+    assert!(learning.due(at(start, 6)));
+    assert_eq!(
+        learning.close(0, question),
+        Decision::Agreed { number: 7, flag: 1 }
+    );
+    // Stamped a second before the close, taken after it.
+    for held in [0, 7] {
+        assert_eq!(
+            learning.heard((held, 8, 1), question, at(start, 5)),
+            Heard::Late
+        );
+        assert!(!learning.due(at(start, 60)), "no window was opened");
+        assert_eq!(learning.close(0, question), Decision::Unanswered);
+    }
+    // After the window, it is an announcement nobody asked for.
+    assert_eq!(
+        learning.heard((7, 8, 1), question, at(start, 6)),
+        Heard::Cue { ask: true }
+    );
+    let again = asked(at(start, 20), 0);
+    assert_eq!(
+        learning.heard((7, 8, 1), again, at(start, 21)),
+        Heard::Answer
+    );
+    assert_eq!(
+        learning.close(0, again),
+        Decision::Agreed { number: 8, flag: 1 }
+    );
+}
