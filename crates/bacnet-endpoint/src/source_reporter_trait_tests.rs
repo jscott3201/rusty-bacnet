@@ -42,7 +42,14 @@ fn every_method_reaches_the_wrapped_object() {
         oid(ObjectType::DEVICE, 123),
         oid(ObjectType::AUDIT_REPORTER, 1),
     );
-    install(&mut object, &owner).unwrap();
+    install(
+        &mut object,
+        &owner,
+        bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
+    )
+    .unwrap();
+    // The install read the probe's rows to judge them against the claim.
+    assert_eq!(take(&log), ["object_identifier()", "property_metadata()"]);
     let active = outcomes(object.as_mut(), &log);
     owner.seal();
     let sealed = outcomes(object.as_mut(), &log);
@@ -96,7 +103,12 @@ fn an_active_source_rows_keep_audit_source_reporter_read_only() {
         oid(ObjectType::DEVICE, 123),
         oid(ObjectType::AUDIT_REPORTER, 1),
     );
-    install(&mut object, &owner).unwrap();
+    install(
+        &mut object,
+        &owner,
+        bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
+    )
+    .unwrap();
     assert!(!is_writable_property(&*object, source));
     assert!(
         object

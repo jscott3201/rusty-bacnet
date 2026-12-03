@@ -51,7 +51,12 @@ fn command_source_decorator_forwards_exact_origin_and_preserves_active_gate() {
     let device = ObjectIdentifier::new(ObjectType::DEVICE, 5).unwrap();
     let reporter = ObjectIdentifier::new(ObjectType::AUDIT_REPORTER, 1).unwrap();
     let owner = AuditOwnership::for_source(device, reporter);
-    install(&mut object, &owner).unwrap();
+    install(
+        &mut object,
+        &owner,
+        bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
+    )
+    .unwrap();
     let origin = CommandOrigin::Local {
         owner_device: device,
         initiating_object: Some(object.object_identifier()),

@@ -173,6 +173,10 @@ impl ProtocolRevision {
     /// so every step takes it. When the ladder grows, the last row gives
     /// up the identifiers of the new step; until then a later property
     /// can't reach the wire under a claim that does not define it.
+    ///
+    /// The table is by identifier alone, so it can't express an older
+    /// identifier that a later addendum adds to an existing object type.
+    /// No stock object has such a row today.
     pub const fn introducing_property(property: PropertyIdentifier) -> Option<Self> {
         match property.to_raw() {
             // 135-2020, and the vendor range.

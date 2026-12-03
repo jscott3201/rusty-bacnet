@@ -511,8 +511,8 @@ async fn a_registered_type_newer_than_the_claim_is_unsupported_until_claimed() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
-/// An application's Lighting Output that declares a trim, a row revision
-/// 24 added to the type.
+/// An application's Lighting Output that declares both trims, rows
+/// revision 24 added to the type, the high one first.
 struct Trimmed(Vendor);
 
 impl bacnet_objects::creation::Creatable for Trimmed {}
@@ -545,17 +545,22 @@ impl bacnet_objects::traits::BACnetObject for Trimmed {
         &self,
     ) -> std::borrow::Cow<'_, [bacnet_objects::property_metadata::PropertyMetadata]> {
         crate::test_rows::rows(
-            &[PropertyIdentifier::HIGH_END_TRIM],
+            &[
+                PropertyIdentifier::HIGH_END_TRIM,
+                PropertyIdentifier::LOW_END_TRIM,
+            ],
             &[PropertyIdentifier::OBJECT_NAME],
         )
     }
 }
 
 /// A registered constructor for a type the claim defines that returns an
-/// object with rows of a later revision: the database keeps it out, and the
-/// client reads the refusal of a property the device doesn't have (#2846).
+/// object with rows of a later revision: the database keeps it out (#2846).
+/// A request that gives one of those properties an initial value is told
+/// the first such value's place, in its own order; one that names none is
+/// told the object can't be created, with element zero (Clause 15.3.1.3).
 #[tokio::test]
-async fn a_constructed_object_with_rows_newer_than_the_claim_is_an_unknown_property() {
+async fn a_constructed_object_with_rows_newer_than_the_claim_is_refused_by_request_order() {
     let mut fixture = Fixture::new(None);
     fixture
         .config
@@ -565,38 +570,45 @@ async fn a_constructed_object_with_rows_newer_than_the_claim_is_an_unknown_prope
         })
         .unwrap();
     let before = fixture.db.read().await.len();
-    assert_eq!(
-        send(
-            &fixture,
-            request(ObjectSpecifier::Type(ObjectType::LIGHTING_OUTPUT), vec![])
-        )
-        .await,
-        refused(ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY, 0)
-    );
-    assert_eq!(fixture.db.read().await.len(), before);
-    // Given an initial value, the refused property is a value for a
-    // property the type does not have here: the error names the first such
-    // value's place in the list, counted from 1 (Clause 15.3.1.3).
-    let trim = || (PropertyIdentifier::HIGH_END_TRIM, PropertyValue::Real(80.0));
+    let high = || (PropertyIdentifier::HIGH_END_TRIM, PropertyValue::Real(80.0));
+    let low = || (PropertyIdentifier::LOW_END_TRIM, PropertyValue::Real(10.0));
     let description = || {
         (
             PropertyIdentifier::DESCRIPTION,
             PropertyValue::CharacterString("d".into()),
         )
     };
-    for (values, position) in [
-        (vec![trim()], 1),
-        (vec![description(), trim()], 2),
-        (vec![description(), description(), trim(), trim()], 3),
-        (vec![description()], 0),
+    let unknown = |position| refused(ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY, position);
+    let not_created = refused(
+        ErrorClass::OBJECT,
+        ErrorCode::DYNAMIC_CREATION_NOT_SUPPORTED,
+        0,
+    );
+    for (values, expected) in [
+        // The constructor added the rows unasked.
+        (vec![], not_created.clone()),
+        (vec![description()], not_created.clone()),
+        (vec![high()], unknown(1)),
+        (vec![description(), high()], unknown(2)),
+        (
+            vec![description(), description(), high(), high()],
+            unknown(3),
+        ),
+        // Both refused, named against the object's order of rows: the
+        // request's first is the one at fault.
+        (vec![low(), high()], unknown(1)),
+        (vec![description(), low(), high()], unknown(2)),
+        (vec![high(), description(), low()], unknown(1)),
     ] {
+        let named: Vec<_> = values.iter().map(|(property, _)| *property).collect();
         assert_eq!(
             send(
                 &fixture,
                 request(ObjectSpecifier::Type(ObjectType::LIGHTING_OUTPUT), values)
             )
             .await,
-            refused(ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY, position)
+            expected,
+            "{named:?}"
         );
         assert_eq!(fixture.db.read().await.len(), before);
     }

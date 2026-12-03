@@ -543,8 +543,13 @@ pub trait TransportPort: Send + Sync {
     /// order, leaving out a port whose transport names none. A device
     /// hosted on such a port is on every one of them, so what a link limits
     /// (the Protocol_Revision a BACnet/SC device can claim, #2852) is
-    /// checked against each. Empty, the default, for a port on one link. A
-    /// wrapper must forward the underlying answer.
+    /// checked against each. Empty, the default, for a port on one link.
+    ///
+    /// A transport that wraps another has to forward this, as it forwards
+    /// [`data_link`](Self::data_link): the default says "no links", so a
+    /// wrapper that leaves it out hides the links behind it, and the check
+    /// that keeps a device with a BACnet/SC port from claiming revision 24
+    /// is skipped for them.
     fn attached_data_links(&self) -> &[DataLink] {
         &[]
     }

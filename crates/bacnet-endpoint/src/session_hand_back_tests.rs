@@ -388,3 +388,41 @@ async fn the_claim_is_fixed_from_the_start_of_a_session_to_its_stop() {
     assert!(!db.read().await.is_served());
     db.write().await.set_protocol_revision(claimed).unwrap();
 }
+
+/// The session marks its database served before it starts its link, so a
+/// start cancelled while the link comes up, which leaves the session
+/// running, leaves the claim fixed too (#2846); the stop lets go of it.
+#[tokio::test(start_paused = true)]
+async fn a_start_cancelled_after_the_link_leaves_the_claim_fixed_until_the_stop() {
+    use bacnet_types::protocol_revision::RevisionError;
+    let wire = Wire::new();
+    let mut session = EndpointSession::new(
+        wire.port(NODE).build(),
+        SessionRole::Both,
+        SessionConfig::default(),
+    )
+    .unwrap()
+    .device(identity())
+    .with_database(database());
+    let pauses = super::super::StartPauses {
+        after_link: Duration::from_secs(5),
+        ..Default::default()
+    };
+    let start = Box::pin(super::super::START_PAUSES.scope(pauses, session.start()));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), start)
+            .await
+            .is_err()
+    );
+    assert!(session.is_running(), "the cancelled start left it running");
+    let db = Arc::clone(session.database.as_ref().expect("the session's database"));
+    let claimed = db.read().await.protocol_revision();
+    assert!(db.read().await.is_served());
+    assert!(matches!(
+        db.write().await.set_protocol_revision(claimed),
+        Err(Error::Revision(RevisionError::Serving { .. }))
+    ));
+    session.stop().await.unwrap();
+    assert!(!db.read().await.is_served());
+    db.write().await.set_protocol_revision(claimed).unwrap();
+}

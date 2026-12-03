@@ -12896,15 +12896,24 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   yourself with `ChannelObject::set_protocol_revision(db.protocol_revision())`
   before you wrap it.
 - **The adapter hook.** What a `with_object_adapter` callback leaves in a
-  slot is held to the claim as an added object is. A refused object does
-  not stay in the database (the hook can't put back what the callback
-  replaced): it is taken out as `remove` takes one and returned in
-  `AdapterRefused::object`, for the caller to unwrap and `add` again.
-  `AdapterRefused` converts into `Error`, so `?` keeps working.
-- **CreateObject.** A constructor's object with a row newer than the claim
-  is answered PROPERTY / UNKNOWN_PROPERTY. When the request gives that
-  property an initial value, the error names the first such value's place
-  in the list (Clause 15.3.1.3); otherwise it says zero.
+  slot is held to the claim as an added object is. Check first, inside the
+  callback, with `property_metadata::check_revision(db_claim, object_type,
+  &wrapper.property_metadata())`, and the swap never happens. An object the
+  hook itself refuses does not stay (the hook can't put back what the
+  callback replaced): it is taken out quietly and returned in
+  `AdapterRefused::object`. A refusal moves the indexes, the Object_List
+  and Database_Revision, and has the objects that refer to the absent one
+  judged again. It does not retire the object: a Load Control ends no
+  request and saves nothing as ended, a Schedule or Staging object keeps
+  its slots and no NULL is queued for their targets. Unwrap the original
+  and `add` it, and the device is as it was. `AdapterRefused` does not
+  convert into `Error` by itself: `.map_err(|refused| refused.error)` drops
+  the object where a reader sees it.
+- **CreateObject.** A constructor's object with rows newer than the claim
+  is not created. When the request gives one of those properties an
+  initial value, the answer is PROPERTY / UNKNOWN_PROPERTY naming the first
+  such value in the request (Clause 15.3.1.3); when it names none, OBJECT /
+  DYNAMIC_CREATION_NOT_SUPPORTED with element zero.
 - **BACnet/SC.** A device on a BACnet/SC link can claim 22 or 23
   (`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`), not yet 24: the start
   refuses with `RevisionError::SecureConnectPort` until the SC Network Port

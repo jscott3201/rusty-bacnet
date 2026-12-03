@@ -732,6 +732,20 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             return Err(again());
         }
         let source_routes = self.prepare_start().await.map_err(kept)?;
+        // Served from here, while the database is still the session's own
+        // and with nothing awaited for it: a start cancelled at any later
+        // point leaves a running session that holds the mark (#2846). A
+        // refusal below lets go of it. Not waiting, as the preflight's
+        // binding of the Device does not: a database the application holds
+        // locked fails the start.
+        self.serving = match &self.database {
+            Some(database) => {
+                let locked = || Error::limit_reached("endpoint database is locked at start");
+                let database = database.try_read().map_err(|_| kept(locked()))?;
+                Some(database.serve_internal())
+            }
+            None => None,
+        };
         if self.lifecycle.compare_exchange(
             Lifecycle::Ready as u8,
             Lifecycle::Running as u8,
@@ -739,16 +753,15 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             Ordering::Acquire,
         ) != Ok(Lifecycle::Ready as u8)
         {
+            self.serving = None;
             return Err(again());
         }
         if let Err(error) = self.start_link(source_routes).await {
             // Keep cleanup ownership in self before awaiting. Cancellation leaves
             // Stopping plus intact joins; stop/Drop can still finish teardown.
             let _ = self.stop().await;
+            self.serving = None;
             return Err(start_refused(error, self.hand_back_database().await));
-        }
-        if let Some(database) = &self.database {
-            self.serving = Some(database.read().await.serve_internal());
         }
         Ok(())
     }

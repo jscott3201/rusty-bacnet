@@ -13,6 +13,7 @@ use crate::clock::{ClockFrame, ClockReader};
 use crate::event_enrollment::EventEnrollmentMonitoredSource;
 use crate::traits::{BACnetObject, Clocks, DeadlineWaker, MonotonicClock, Retirement};
 
+mod adapter;
 mod averaging_sampling;
 mod event_algorithm_inhibit;
 mod event_log;
@@ -25,59 +26,11 @@ mod revision;
 #[doc(hidden)]
 pub use revision::ServingInternal;
 mod trend_poll;
+pub use adapter::AdapterRefused;
 pub use local_device::LocalDevice;
 #[doc(hidden)]
 pub use membership::{MembershipWaker, MembershipWork};
 use trend_poll::TrendPollSchedule;
-
-/// Why [`ObjectDatabase::with_object_adapter`] refused, and the object a
-/// refusal took out of the database (#2846).
-pub struct AdapterRefused {
-    /// The refusal.
-    pub error: Error,
-    /// What the callback left in the slot, when that is what was refused:
-    /// the database no longer holds it. `None` when the hook refused
-    /// before it ran the callback, which leaves the database as it was.
-    pub object: Option<Box<dyn BACnetObject>>,
-}
-
-impl core::fmt::Debug for AdapterRefused {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("AdapterRefused")
-            .field("error", &self.error)
-            .field(
-                "object",
-                &self
-                    .object
-                    .as_ref()
-                    .map(|object| object.object_identifier()),
-            )
-            .finish()
-    }
-}
-
-impl core::fmt::Display for AdapterRefused {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        self.error.fmt(f)
-    }
-}
-
-impl core::error::Error for AdapterRefused {}
-
-impl From<Error> for AdapterRefused {
-    fn from(error: Error) -> Self {
-        Self {
-            error,
-            object: None,
-        }
-    }
-}
-
-impl From<AdapterRefused> for Error {
-    fn from(refused: AdapterRefused) -> Self {
-        refused.error
-    }
-}
 
 /// A collection of BACnet objects, keyed by ObjectIdentifier.
 ///
@@ -402,68 +355,6 @@ impl ObjectDatabase {
         oid: &ObjectIdentifier,
     ) -> Option<&mut (dyn BACnetObject + 'static)> {
         Some(self.objects.get_mut(oid)?.as_mut())
-    }
-
-    /// Install an identity-preserving adapter through scoped structural access.
-    ///
-    /// The callback must preserve the object's identifier, name and type. It is
-    /// responsible for allocating/validating before changing the slot. This hook
-    /// neither rebinds clocks nor updates indexes, and does not provide rollback.
-    /// Poll ownership is retired before invocation, even if the callback returns
-    /// an error or unwinds after modifying the slot. Slot borrows cannot escape.
-    /// An installed Audit runtime can reject protected members before the callback.
-    ///
-    /// The slot is open to any object, so what the callback leaves in it is
-    /// held to the claimed Protocol_Revision as an added object is (#2846):
-    /// rows newer than the claim, or a [`DeviceObject`](crate::device::DeviceObject)
-    /// of another claim, are refused with [`Error::Revision`] in place of
-    /// the callback's result. The hook can't put back what the callback
-    /// replaced (a wrapper has taken the original in), so a refused object
-    /// does not stay: it is taken out of the database as
-    /// [`remove`](Self::remove) takes one, and comes back to the caller in
-    /// [`AdapterRefused::object`], to unwrap and [`add`](Self::add) again.
-    /// Nothing newer than the claim is ever served.
-    ///
-    /// Some answers come from the built-in object only, never through an
-    /// adapter: whether a COV Trend Log is collecting (Enable and its window),
-    /// whether an Event Log takes received notifications, and a Pulse
-    /// Converter's Input_Reference judging and counting. A wrapped Trend Log
-    /// logging by COV keeps no Enable or window gate and no baseline restart,
-    /// a wrapped Event Log takes no received notifications, and a wrapped
-    /// Pulse Converter counts nothing and its Reliability no longer follows
-    /// its Input_Reference. A wrapped Binary Output gives no
-    /// [`physical_output`](Self::physical_output).
-    ///
-    /// ```compile_fail
-    /// use bacnet_objects::{database::ObjectDatabase, traits::BACnetObject};
-    /// use bacnet_types::primitives::ObjectIdentifier;
-    /// fn escape<'a>(db: &'a mut ObjectDatabase, oid: &ObjectIdentifier)
-    ///     -> Result<Option<&'a mut Box<dyn BACnetObject>>, bacnet_types::error::Error> {
-    ///     db.with_object_adapter(oid, |slot| slot)
-    /// }
-    /// ```
-    pub fn with_object_adapter<R, F>(
-        &mut self,
-        oid: &ObjectIdentifier,
-        adapt: F,
-    ) -> Result<Option<R>, AdapterRefused>
-    where
-        F: for<'slot> FnOnce(&'slot mut Box<dyn BACnetObject>) -> R,
-    {
-        self.check_removable(oid)?;
-        self.trend_poll.retire(oid);
-        let claimed = self.protocol_revision();
-        let Some(slot) = self.objects.get_mut(oid) else {
-            return Ok(None);
-        };
-        let adapted = adapt(slot);
-        if let Err(error) = revision::check_adapted(claimed, slot.as_mut()) {
-            // Removable: checked above, and the callback had no way to
-            // change that.
-            let object = self.remove(oid).ok().flatten();
-            return Err(AdapterRefused { error, object });
-        }
-        Ok(Some(adapted))
     }
 
     /// Whether an Event Enrollment object's private evaluator state requires a
