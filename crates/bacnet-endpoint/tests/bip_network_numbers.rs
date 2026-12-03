@@ -89,7 +89,11 @@ async fn invalid_controls(
     .enumerate()
     {
         send_group(npdu).await;
-        send_group(number(82 + i as u16, 1)).await;
+        let next = 82 + i as u16;
+        teach(observer, local, function, next, async || {
+            send_group(number(next, 1)).await
+        })
+        .await;
         ask(peer, local).await;
         expect_number(observer, local, function, 82 + i as u16).await;
     }
@@ -109,7 +113,10 @@ async fn endpoint_number_foreign_client_wire_and_alternate_sender() {
         ask(&alternate, local).await;
         forward(&alternate, local, QUERY).await;
         fence(&alternate, local).await;
-        forward(&bbmd, local, &number(77, 0)).await;
+        // The BBMD's forwards teach, as a router's do (#2839): the first has
+        // the session ask, and the answer to its question is what counts.
+        let forwards = async |npdu: Vec<u8>| forward(&bbmd, local, &npdu).await;
+        teach(&bbmd, local, 9, 77, async || forwards(number(77, 0)).await).await;
         ask(&alternate, local).await;
         expect_number(&bbmd, local, 9, 77).await;
         // A foreign device takes a Forwarded-NPDU only from its BBMD by unicast
@@ -121,7 +128,10 @@ async fn endpoint_number_foreign_client_wire_and_alternate_sender() {
         expect_number(&bbmd, local, 9, 77).await;
         for (value, flag, expected) in [(78, 0, 78), (79, 1, 79), (80, 0, 79), (81, 1, 81)] {
             // The BBMD's forwards teach. Their logical group bit is not trust.
-            forward(&bbmd, local, &number(value, flag)).await;
+            teach(&bbmd, local, 9, value, async || {
+                forwards(number(value, flag)).await
+            })
+            .await;
             ask(&bbmd, local).await;
             expect_number(&bbmd, local, 9, expected).await;
         }
@@ -133,7 +143,7 @@ async fn endpoint_number_foreign_client_wire_and_alternate_sender() {
         invalid_controls(&bbmd, &bbmd, local, 9, 4).await;
         // Model peer registration responses, without inventing a transport status bit.
         send(&bbmd, local, &frame(0, &[0, 0])).await;
-        forward(&bbmd, local, &number(77, 1)).await;
+        teach(&bbmd, local, 9, 77, async || forwards(number(77, 1)).await).await;
         ask(&bbmd, local).await;
         expect_number(&bbmd, local, 9, 77).await;
         send(&bbmd, local, &frame(0, &[0, 0x30])).await; // registration now refused
@@ -153,7 +163,7 @@ async fn endpoint_number_foreign_client_wire_and_alternate_sender() {
         // DBTN is still attempted after both NAKs, with the retry unanswered.
         expect_number(&bbmd, local, 9, 77).await;
         send(&bbmd, local, &frame(0, &[0, 0])).await;
-        forward(&bbmd, local, &number(78, 1)).await;
+        teach(&bbmd, local, 9, 78, async || forwards(number(78, 1)).await).await;
         ask(&bbmd, local).await;
         expect_number(&bbmd, local, 9, 78).await;
         stopped(server, local).await
@@ -245,14 +255,23 @@ async fn endpoint_number_bbmd_server_wire_admission() {
         send(&peer, local, &frame(0x0a, &number(999, 1))).await;
         ask(&peer, local).await;
         fence(&peer, local).await;
-        send(&peer, group, &frame(0x0b, &number(77, 0))).await;
+        // Each number is taught as a router teaches it (#2839): the first
+        // announcement has the node ask, and the answer to its question is
+        // what counts.
+        teach(&observer, local, 0x0b, 77, async || {
+            send(&peer, group, &frame(0x0b, &number(77, 0))).await
+        })
+        .await;
         ask(&peer, local).await;
         expect_number(&observer, local, 0x0b, 77).await;
         forward(&impostor, local, &number(200, 1)).await;
         fence(&impostor, local).await;
         ask(&peer, local).await;
         expect_number(&observer, local, 0x0b, 77).await;
-        forward(&bdt, local, &number(78, 0)).await;
+        teach(&observer, local, 0x0b, 78, async || {
+            forward(&bdt, local, &number(78, 0)).await
+        })
+        .await;
         ask(&peer, local).await;
         expect_number(&observer, local, 0x0b, 78).await;
         // Unregistered DBTN is NAKed and cannot teach.
@@ -267,7 +286,10 @@ async fn endpoint_number_bbmd_server_wire_admission() {
         assert_eq!(source, local);
         assert_eq!(registered, frame(0, &[0, 0]));
         for (value, flag, expected) in [(79, 1, 79), (80, 0, 79), (81, 1, 81)] {
-            send(&foreign, local, &frame(9, &number(value, flag))).await;
+            teach(&observer, local, 0x0b, value, async || {
+                send(&foreign, local, &frame(9, &number(value, flag))).await
+            })
+            .await;
             ask(&peer, local).await;
             expect_number(&observer, local, 0x0b, expected).await;
         }

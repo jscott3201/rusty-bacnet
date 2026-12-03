@@ -132,9 +132,25 @@ impl Peer {
         })
         .await;
     }
+    /// Teach the node its number the way a router does, then ask it for
+    /// the number (#2839). The announcement nobody asked for only has the
+    /// node ask; the second one is the answer in the window that question
+    /// opened; the router query comes when the window has closed, and no
+    /// router answers it. The question to the node alone waits behind the
+    /// check in the node's queue, so it finds the number taken.
     pub async fn learn_and_query(&self) {
         self.send(true, &[1, 0x80, 0x13, 0, 17, 1]).await;
+        self.expect(&[1, 0x80, 0x12]).await;
+        self.send(true, &[1, 0x80, 0x13, 0, 17, 1]).await;
+        self.expect(&[1, 0x80, 0x00, 0, 17]).await;
         self.send(false, &[1, 0x80, 0x12]).await;
+    }
+    /// Take the next NPDU the node sent, which is `npdu` by broadcast.
+    async fn expect(&self, npdu: &[u8]) {
+        let wire = bounded(self.0.recv()).await.unwrap();
+        let frame = decode_sc_message(&wire).unwrap();
+        assert_eq!(frame.destination_vmac, Some(BROADCAST_VMAC));
+        assert_eq!(frame.payload.as_ref(), npdu);
     }
     pub async fn number(&self) {
         let wire = bounded(self.0.recv()).await.unwrap();
@@ -143,7 +159,19 @@ impl Peer {
         assert_eq!(frame.payload.as_ref(), &[1, 0x80, 0x13, 0, 17, 0]);
     }
 }
+/// How long the node these wall-clock tests start listens for the answers
+/// to its What-Is-Network-Number, and for its router check (#2839).
+const NUMBER_WAITS: bacnet_network::network_number::NumberWaits =
+    bacnet_network::network_number::NumberWaits::for_tests(
+        std::time::Duration::from_millis(500),
+        std::time::Duration::from_millis(100),
+        bacnet_network::network_number::CUE_HOLD_MIN,
+        bacnet_network::network_number::CUE_HOLD_MAX,
+    );
+/// The link for a node started on this thread next: the node takes its
+/// short Number waits as it starts.
 pub fn fixture() -> (ScTransport<GateSocket>, Peer, Arc<Observed>) {
+    bacnet_network::network_number::waits_for_tests(Some(NUMBER_WAITS));
     let (inner, peer) = LoopbackWebSocket::pair();
     let observed = Arc::new(Observed {
         hold_number: true.into(),

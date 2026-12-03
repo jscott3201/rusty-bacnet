@@ -448,12 +448,17 @@ async fn forged_answer_and_announcement_floods_change_nothing() {
 #[tokio::test(start_paused = true)]
 async fn a_stalled_number_worker_holds_no_router_answer_back() {
     let mut site = Site::start().await;
-    // The server learns its network's number from a configured
-    // Network-Number-Is, then owes a direct question its answer, whose send
+    // The server learns its network's number as it does from a router
+    // (#2839): an announcement has it ask, the answer comes in the window
+    // its question opens, and it takes the number a window and a router
+    // check later. Then it owes a direct question its answer, whose send
     // the wire holds from here on.
-    site.hear(&FORGER, Bytes::from_static(&[1, 0x80, 0x13, 0, 7, 1]), true)
-        .await;
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    for _ in 0..2 {
+        site.hear(&FORGER, Bytes::from_static(&[1, 0x80, 0x13, 0, 7, 1]), true)
+            .await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(12_100 + 3_100)).await;
     site.wire.hold_numbers.store(true, Ordering::Relaxed);
     site.hear(&FORGER, Bytes::from_static(&[1, 0x80, 0x12]), false)
         .await;

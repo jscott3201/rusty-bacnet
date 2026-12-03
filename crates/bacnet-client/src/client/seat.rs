@@ -303,11 +303,12 @@ impl<T: TransportPort> BACnetClient<T> {
 }
 
 /// The Number work of a seated client. The node has one Number owner, which
-/// answers What-Is-Network-Number and publishes the number to the shared
-/// layer; this task neither answers nor publishes. It asks, as a standalone
-/// client does (on first need, and again when the link returns), which the
-/// node's owner never does, and it folds the discovery table when the
-/// node's owner has published another number.
+/// answers What-Is-Network-Number, decides the number by the shared rule
+/// and publishes it to the shared layer (#2839); this task neither answers
+/// nor publishes. It asks, as a standalone client does (on first need, and
+/// again when the link returns), through the node's layer, so the node's
+/// owner counts the answers to its question, and it folds the discovery
+/// table when the node's owner has published another number.
 fn spawn_seated_number<T: TransportPort + 'static>(
     held: HeldNetwork<T>,
     owner: Owner,
@@ -315,15 +316,15 @@ fn spawn_seated_number<T: TransportPort + 'static>(
 ) -> (mpsc::Sender<Received>, JoinHandle<()>) {
     let (tx, mut rx) = mpsc::channel(network_number::CAPACITY);
     let task = tokio::spawn(async move {
-        // The node's owner decides the number: no window opens here.
+        // The node's owner decides the number, and runs the router check.
         let Owner {
             discovery,
             device_tx,
             collision_tx,
             mut link_returns,
-            window: _,
+            waits: _,
             reports: _,
-            check_wait: _,
+            control_drops: _,
         } = owner;
         let network = &held.network;
         let asking = &discovery.asking;

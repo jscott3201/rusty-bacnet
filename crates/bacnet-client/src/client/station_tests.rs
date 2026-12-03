@@ -154,8 +154,9 @@ impl Site {
             ReceivedNpdu::unverified(npdu, MacAddr::from_slice(ROUTER), true, Vec::new(), None);
         self.inbox.send(received).await.unwrap();
         // The window: the longest a node may hold its answer, and a margin.
+        // Then the router check, three seconds at least.
         tokio::time::sleep(Duration::from_secs(12)).await;
-        for _ in 0..1_000 {
+        for _ in 0..4_000 {
             if self.client.network_number() == Some(network) {
                 return;
             }

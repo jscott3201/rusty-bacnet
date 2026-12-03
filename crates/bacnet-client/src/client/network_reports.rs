@@ -193,7 +193,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// `None` until then, and always on a link that takes no network number
     /// controls. A routed address naming this network is a station on this
     /// one. A client on an endpoint's seat holds the number its node holds,
-    /// which the node still takes from any announcement.
+    /// which the node learns by the same rule (#2839).
     pub fn network_number(&self) -> Option<u16> {
         self.network.local_network_number().get()
     }
@@ -210,10 +210,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// different numbers for it (two routers configured apart, a station
     /// announcing a number that is not this network's, or nodes still
     /// answering a number the link had before it was renumbered) or that
-    /// controls come faster than the client takes them. Always zero for a
-    /// client on an endpoint's seat, whose node holds the number.
+    /// controls come faster than the client takes them. For a client on an
+    /// endpoint's seat it is the node's count: the node holds the number,
+    /// and the client's questions open the node's windows (#2839).
     pub fn network_number_disagreements(&self) -> u64 {
-        self.device_table.asking.disagreements()
+        self.network.local_network_number().disagreements()
     }
 
     /// The numbers of the networks this client's local broadcast reaches,
@@ -251,11 +252,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             &[],
             destination_mac,
         );
-        self.device_table.asking.noting(ask).await?;
-        // It is the client's question too: a later Who-Is or routed row
-        // doesn't ask again (#2572).
-        self.device_table.asking.asked_by_caller();
-        Ok(())
+        // Noted in the layer's slot: its answers count, and it is the
+        // client's question too, so a later Who-Is or routed row doesn't
+        // ask again (#2572).
+        self.network.local_network_number().asking(ask).await
     }
 
     /// Broadcast a Who-Is-Router-To-Network for `network` (or every

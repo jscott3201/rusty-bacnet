@@ -81,7 +81,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             .filter(|routers| !routers.is_empty());
         let ingress = self.ingress.as_ref();
         let link = ingress.and_then(EndpointIngress::started_network);
-        self.router_task = routers.zip(link).map(|(routers, link)| {
+        self.router_task = routers.zip(link.clone()).map(|(routers, link)| {
             let learning = Arc::clone(routers.learning());
             let reports = receivers.router_reports.clone();
             let dcc = ingress.and_then(EndpointIngress::node_dcc);
@@ -91,13 +91,23 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
                 learning.run(&link, &reports, may_initiate, wait).await;
             })
         });
-        self.network_number_task = receivers.network_controls.map(|mut controls| {
+        // The node's one Number owner (#2839): it takes the number only from
+        // the answers to the node's own What-Is-Network-Number, a seated
+        // client's included, and a new one only after the router check,
+        // which hears its answers among the link's router reports and waits
+        // the APDU timeout. Its question and its router query go on the
+        // started link, as router learning's do; its answers go through
+        // the egress, as they always did.
+        let numbers = receivers.network_controls.zip(link);
+        self.network_number_task = numbers.map(|(mut controls, link)| {
+            use bacnet_network::network_number::{NumberOwner, NumberWaits};
             let egress = egress.clone();
             let registration_lease = self.registered_port_lease.upgrade();
-            // The owner copies its state into the layer's number slot after
-            // each control, where the client and source routes read it
-            // (#1403).
-            let mut owner = bacnet_server::network_number::NetworkNumberOwner::new(
+            // The store copies its state into the layer's number slot each
+            // time it is read or changed, where the client and source
+            // routes read it (#1403).
+            let slot = egress.local_network_number().clone();
+            let store = bacnet_server::network_number::NodeNumber::new(
                 self.registered_network_port.map(|oid| {
                     (
                         Arc::clone(
@@ -108,8 +118,15 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
                         oid,
                     )
                 }),
-            )
-            .publishing_to(egress.local_network_number().clone());
+                slot.clone(),
+            );
+            let wait = std::time::Duration::from_millis(self.config.apdu_timeout_ms);
+            let mut owner = NumberOwner::new(
+                store,
+                slot.clone(),
+                NumberWaits::for_node(wait),
+                receivers.router_reports.clone(),
+            );
             // A changed number may change whether the source recipient
             // resolves; its Reporter's health follows at once (#1461).
             let source = source_recipient.as_ref().map(Arc::downgrade);
@@ -119,43 +136,27 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             let seat_number = receivers.seat_number.clone();
             tokio::spawn(async move {
                 let _registration_lease = registration_lease;
-                use bacnet_server::network_number::NumberTurn;
-                loop {
-                    // A control, or the answer a broadcast question left
-                    // waiting (#2597).
-                    let control = match owner.next(&mut controls).await {
-                        NumberTurn::Closed => break,
-                        NumberTurn::Control(control) => control,
-                        NumberTurn::Answer(answer) => {
-                            if let Some(npdu) = answer
-                                && let Err(error) = egress.send_network_number_is(npdu).await
-                            {
-                                tracing::debug!(%error, "Network-Number-Is broadcast failed");
-                            }
-                            continue;
-                        }
-                    };
-                    let before = egress.local_network_number().get();
-                    let reply = owner.handle(control).await;
-                    if egress.local_network_number().get() != before {
+                // A control, the answer a broadcast question left waiting
+                // (#2597), or the close of a window of answers.
+                while let Some(turn) = owner.next(&mut controls).await {
+                    let before = slot.get();
+                    let reply = owner.take(turn, &link).await;
+                    if slot.get() != before {
                         seat_number.published();
-                    }
-                    let source = source.as_ref().and_then(std::sync::Weak::upgrade);
-                    // Held across the lock wait below, so it goes off the
-                    // runtime even when the task is aborted there (#1561).
-                    let database = database
-                        .as_ref()
-                        .and_then(std::sync::Weak::upgrade)
-                        .map(bacnet_server::caller_waits::HeldDatabase::new);
-                    if let (true, Some(source), Some(database)) = (
-                        egress.local_network_number().get() != before,
-                        source,
-                        database,
-                    ) {
-                        source.number_changed(&*database.read().await);
+                        let source = source.as_ref().and_then(std::sync::Weak::upgrade);
+                        // Held across the lock wait below, so it goes off
+                        // the runtime even when the task is aborted there
+                        // (#1561).
+                        let database = database
+                            .as_ref()
+                            .and_then(std::sync::Weak::upgrade)
+                            .map(bacnet_server::caller_waits::HeldDatabase::new);
+                        if let (Some(source), Some(database)) = (source, database) {
+                            source.number_changed(&*database.read().await);
+                        }
                     }
                     if let Some(npdu) = reply
-                        && let Err(error) = egress.send_network_number_is(npdu).await
+                        && let Err(error) = egress.send_network_number_is(npdu.to_vec()).await
                     {
                         tracing::debug!(%error, "Network-Number-Is broadcast failed");
                     }

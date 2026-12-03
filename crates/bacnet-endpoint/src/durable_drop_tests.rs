@@ -344,16 +344,37 @@ async fn the_number_task_lets_its_upgraded_database_go_off_the_runtime() {
     let recipient = BACnetRecipient::Device(oid(ObjectType::DEVICE, 999));
     let mut endpoint = unstarted_source(SessionRole::ClientOnly, recipient, None);
     add_class(&mut endpoint, class);
+    // On the wall clock: the Number task, which takes its waits as the
+    // session starts on this thread, listens briefly.
+    bacnet_network::network_number::waits_for_tests(Some(
+        bacnet_network::network_number::NumberWaits::for_tests(
+            Duration::from_millis(300),
+            Duration::from_millis(50),
+            bacnet_network::network_number::CUE_HOLD_MIN,
+            bacnet_network::network_number::CUE_HOLD_MAX,
+        ),
+    ));
     endpoint.start(false).await;
     let db = database(&endpoint);
     let go = stage_held_save(&db, &storage).await;
     // A learned number makes the Number task upgrade its handle and wait to
     // read the database for the source recipient, which this write holds.
+    // It is learned as from a router (#2839): the announcement has the
+    // session ask, the answer comes in that question's window, and no
+    // router answers the query the window ends in.
     let writing = Arc::clone(&db).write_owned().await;
     let before = Arc::strong_count(&db);
     let [high, low] = THIS_NETWORK.to_be_bytes();
     let announcement = Bytes::copy_from_slice(&[1, 0x80, 0x13, high, low, 0]);
+    endpoint
+        .deliver(mac(ROUTER), announcement.clone(), true)
+        .await;
+    assert_eq!(endpoint.next().await.npdu.as_ref(), WHAT_IS);
     endpoint.deliver(mac(ROUTER), announcement, true).await;
+    assert_eq!(
+        endpoint.next().await.npdu.as_ref(),
+        [1, 0x80, 0x00, high, low]
+    );
     bounded(async {
         while Arc::strong_count(&db) == before {
             tokio::task::yield_now().await;
