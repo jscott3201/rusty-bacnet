@@ -82,7 +82,10 @@ pub(super) fn drain(
         if let Err(error) = result {
             refused(kind, &error);
             router.refused(SendRefusal::Full);
-            drained.originate_refused |= kind == Kind::Originate;
+            if kind == Kind::Originate {
+                drained.originate_refused = true;
+                drained.originate_closed |= matches!(error, TrySendError::Closed(()));
+            }
         }
     }
 }
@@ -92,6 +95,11 @@ pub(super) fn drain(
 pub(super) struct Drained {
     /// A queue refused the router's own originated request.
     pub(super) originate_refused: bool,
+    /// One of those queues was closed: its port's sender has ended. A stop
+    /// ends every sender before the dispatch tasks that hold the queues
+    /// (#2865); while the router runs, a sender ends early only after a
+    /// panic in its send loop, and its port's queue stays closed.
+    pub(super) originate_closed: bool,
 }
 
 /// Report port `port`'s backlog, read from its receiver after a send was

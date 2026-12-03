@@ -15,12 +15,12 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
-    /// The counts of `router` now. Neither read takes the engine's lock.
+    /// The counts of `router` now, both as of one moment, so a policy
+    /// denial never shows without its `denied` (#2843). It waits for the
+    /// engine's lock, briefly: a frame in progress ends first.
     pub(super) fn of(router: &BACnetRouter) -> Self {
-        Self {
-            engine: router.counters(),
-            control: router.control_snapshot(),
-        }
+        let (engine, control) = router.counters_and_decisions();
+        Self { engine, control }
     }
 
     /// The dict `counters()` returns: each engine count, and under
