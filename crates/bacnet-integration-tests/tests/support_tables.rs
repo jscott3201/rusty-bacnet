@@ -20,6 +20,12 @@ const GENERATED: [(&str, Generator); 2] = [
     (sample_pics::OUTPUT, sample_pics::generate),
 ];
 
+/// The sample PICS reads its BACnet/SC TLS section from the TLS library
+/// (#2871), so only a build with `sc-tls` can make a fresh copy of it.
+fn can_generate(output: &str) -> bool {
+    cfg!(feature = "sc-tls") || output != sample_pics::OUTPUT
+}
+
 fn committed(path: &str) -> String {
     std::fs::read_to_string(repo().join(path))
         .unwrap_or_default()
@@ -29,10 +35,15 @@ fn committed(path: &str) -> String {
 #[test]
 fn the_committed_support_tables_and_sample_pics_are_fresh() {
     for (output, generate) in GENERATED {
+        if !can_generate(output) {
+            let refused = generate(&repo()).unwrap_err();
+            assert!(refused.contains("--features sc-tls"), "{refused}");
+            continue;
+        }
         let fresh = generate(&repo()).unwrap();
         assert!(
             committed(output) == fresh,
-            "{output} is stale: run `cargo run -p bacnet-integration-tests --example support-tables` and commit the result"
+            "{output} is stale: run `cargo run -p bacnet-integration-tests --features sc-tls --example support-tables` and commit the result"
         );
     }
 }
@@ -74,6 +85,11 @@ fn the_sample_pics_carries_its_banner_and_names_its_configuration() {
         "- BACnet/SC (Annex AB)",
         "| Router | false |",
         "| BBMD | false |",
+        // The TLS section, for the node role under the default policy.
+        "### BACnet/SC TLS (Annex AB.7.4), node",
+        "| Required profile offered and verified | yes |",
+        "| Additional key exchanges | X25519MLKEM768, SecP256r1MLKEM768, x25519, secp384r1 |",
+        "| Key-exchange policy | prefer-hybrid |",
     ] {
         assert!(sample.contains(&format!("\n{line}\n")), "{line}");
     }

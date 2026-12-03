@@ -46,7 +46,7 @@ A missing object type, service or data-link behaviour is tracked as an issue wit
 
 ## How the tables are made
 
-<a href={`${repository}/blob/dev/crates/bacnet-integration-tests/support_tables.rs`}>A generator in the integration tests</a> builds the page's data file, and the [sample PICS](/rusty-bacnet/project/sample-pics/), from the object catalogue and the PICS generator, the service lists named above, the Python type stub, and the Cargo manifests and release scripts. A workspace test regenerates both and fails when a committed copy differs, so a change that adds a service, an object type or a data link has to regenerate them: run `cargo run -p bacnet-integration-tests --example support-tables`.
+<a href={`${repository}/blob/dev/crates/bacnet-integration-tests/support_tables.rs`}>A generator in the integration tests</a> builds the page's data file, and the [sample PICS](/rusty-bacnet/project/sample-pics/), from the object catalogue and the PICS generator, the service lists named above, the Python type stub, and the Cargo manifests and release scripts. A workspace test regenerates both and fails when a committed copy differs, so a change that adds a service, an object type or a data link has to regenerate them: run `cargo run -p bacnet-integration-tests --features sc-tls --example support-tables` (the sample PICS reads its BACnet/SC TLS section from the TLS library).
 
 ## Next steps
 
