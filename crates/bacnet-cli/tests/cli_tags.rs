@@ -14,10 +14,12 @@ use serde_json::json;
 use std::net::Ipv4Addr;
 
 async fn server() -> BACnetServer<BipTransport> {
-    let mut db = ObjectDatabase::new();
+    // Color objects need a claim of revision 24 (#2846).
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     db.add(Box::new(
         DeviceObject::new(DeviceConfig {
-            // Color objects need a claim of revision 24 (#2846).
             identity: bacnet_objects::DeviceIdentity::default()
                 .with_name("tags-reader")
                 .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),

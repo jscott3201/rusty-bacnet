@@ -45,19 +45,13 @@ pub(crate) fn prepare_database(
     }
 }
 
-/// Refuse a claimed Protocol_Revision a device on `link` can't make yet:
-/// past [`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`](bacnet_types::protocol_revision::ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT) on BACnet/SC, whose
-/// Network Port object lacks what revision 24 asks of one (#2852). The link
+/// Refuse a claimed Protocol_Revision a device on these links can't make
+/// yet: past [`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`](bacnet_types::protocol_revision::ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT) on BACnet/SC, whose
+/// Network Port object lacks what revision 24 asks of one (#2852). A link
 /// is known only at start, so the check is here and not on the identity.
-pub(crate) fn check_claim_on_link(
-    identity: &DeviceIdentity,
-    link: Option<DataLink>,
-) -> Result<(), Error> {
-    check_claim_on_links(identity, link, &[])
-}
-
-/// [`check_claim_on_link`] for a transport: its own link, and each link of
-/// the router ports a router's application port stands on
+///
+/// `link` is the transport's own, and `attached` each link of the router
+/// ports a router's application port stands on
 /// ([`TransportPort::attached_data_links`](bacnet_transport::port::TransportPort::attached_data_links)),
 /// so a device hosted on a router with a BACnet/SC port is held to that
 /// port's limit too.

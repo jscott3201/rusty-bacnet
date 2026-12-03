@@ -205,9 +205,10 @@ impl ScServerBuilder {
         let mut db = self.db.take();
         let tls_config = self.check().map_err(StartError::taking(&mut db))?;
         // Before the dial: a claim a BACnet/SC device can't make (#2852).
-        crate::local_device::check_claim_on_link(
+        crate::local_device::check_claim_on_links(
             &self.config.device,
             Some(bacnet_types::data_link::DataLink::Sc),
+            &[],
         )
         .map_err(StartError::taking(&mut db))?;
         let db = crate::local_device::prepare_database(
