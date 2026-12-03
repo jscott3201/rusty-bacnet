@@ -443,6 +443,9 @@ mod node_tls_tests;
 mod direct_dial_tests;
 
 #[cfg(test)]
+pub(crate) mod upgrade_key_test_support;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::port_ownership::connect_loopback;

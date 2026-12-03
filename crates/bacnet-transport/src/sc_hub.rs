@@ -555,6 +555,8 @@ mod peer_uuid_tests;
 mod response_silence_lifecycle_tests;
 #[cfg(test)]
 mod response_silence_tests;
+#[cfg(test)]
+mod upgrade_key_tests;
 
 #[cfg(test)]
 mod empty_npdu_tests;

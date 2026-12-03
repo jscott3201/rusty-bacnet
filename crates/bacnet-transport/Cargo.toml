@@ -35,7 +35,9 @@ tokio-rustls = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
-aws-lc-rs = { version = "1.17", default-features = false, optional = true }
+# 1.19: its aws-lc-sys carries AWS-LC's fix for ML-KEM on x86-64 CPUs with
+# AVX2 but without BMI2, which stopped with an illegal instruction (#2871).
+aws-lc-rs = { version = "1.19", default-features = false, optional = true }
 tokio-serial = { version = "5", optional = true }
 gpiocdev = { version = "0.8", optional = true }
 libc = { workspace = true }

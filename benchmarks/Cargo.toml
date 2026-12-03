@@ -23,7 +23,7 @@ futures-util = { workspace = true }
 criterion = { version = "0.8", features = ["async_tokio"] }
 bytes = "1"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
-tokio-rustls = "0.26"
+tokio-rustls = "0.26.6"
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "logging", "std", "tls12"] }
 sysinfo = "0.39"
 clap = { version = "4", features = ["derive"] }
