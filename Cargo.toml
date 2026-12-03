@@ -132,7 +132,7 @@ pyo3 = { version = "0.29", features = ["multiple-pymethods"] }
 # configured trust anchors and hands tungstenite the TLS stream. A tungstenite
 # TLS feature would add native root loading, which links Apple's Security
 # framework on macOS and so stops the zig cross-build of the release (#944).
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 # 0.26.6: 0.26.5 batches reads and loses some of their errors (#2871).
 tokio-rustls = "0.26.6"
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "logging", "std"] }
