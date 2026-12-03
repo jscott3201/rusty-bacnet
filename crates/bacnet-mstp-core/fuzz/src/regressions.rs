@@ -304,6 +304,33 @@ fn a_poll_generated_again_after_its_drop_counts_from_its_new_hand_over() {
     });
 }
 
+/// #2869, its review: the same for a poll the line shows as a successor
+/// search too. The generated poll of `generated_like_a_successor_search`
+/// is deferred by the fourth invalid frame since the retry, dropped at its
+/// limit and generated again; the line shows the new hand-over as a
+/// successor search that may be a generation, and the first one's reading
+/// is there too. Four invalid frames follow: the first of them is the fifth
+/// since the retry, and they make five since the first hand-over but only
+/// four since the new one, so the poll goes out.
+#[test]
+fn a_successor_search_generated_again_counts_from_its_new_hand_over() {
+    let mut steps = generated_like_a_successor_search();
+    steps.extend([
+        invalid(0),
+        Step::Start { after: 0 },
+        Step::Deadline {
+            late: Late::Millis(600),
+            start_before_poll: false,
+        },
+    ]);
+    steps.extend((0..N_MIN_OCTETS).map(|_| invalid(0)));
+    steps.extend([Step::Start { after: 5_000 }, Step::Run { rounds: 4 }]);
+    run(&Input {
+        setup: small_station(false),
+        steps,
+    });
+}
+
 /// Transmit events for an id the adapter doesn't hold, with no frame of the
 /// station's about, with its answer handed over, and with it on the wire:
 /// each is refused as stale and changes nothing, its counters included.

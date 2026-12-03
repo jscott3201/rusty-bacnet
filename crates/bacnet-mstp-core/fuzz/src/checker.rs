@@ -11,8 +11,11 @@
 //!   asked of it (below), and may generate a token: a Poll For Master to
 //!   TS + 1 once the line has been silent for T_no_token plus TS slots
 //!   (GenerateToken, Clause 9.5.6.7), started only if no frame and at most
-//!   Nmin_octets events came after it was handed over (SawFrame). Anything
-//!   else is a send without the token.
+//!   Nmin_octets events came after it was handed over as one (SawFrame). A
+//!   poll handed over again after a deferred start counts from the new
+//!   hand-over when that meets GenerateToken's silence itself (the core may
+//!   have generated it afresh), and otherwise from the first. Anything else
+//!   is a send without the token.
 //! - **Holding**: a Token for this station arrived, or the station's own
 //!   poll made it the holder. It may send data frames, poll for masters and
 //!   pass the token, each only once the reply its last frame asked for came
