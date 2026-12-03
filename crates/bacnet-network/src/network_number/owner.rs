@@ -167,7 +167,7 @@ pub fn waits_for_tests(waits: Option<NumberWaits>) {
 
 impl NumberWaits {
     /// Test support: waits of a test's own choosing, the router check's
-    /// below [`MIN_WAIT`] included, for [`waits_for_tests`]. `window` is
+    /// below three seconds included, for [`waits_for_tests`]. `window` is
     /// how long answers count, `check` how long the router check listens,
     /// and `hold_min` and `hold_max` the first and the longest hold between
     /// the questions that announcements call for.
@@ -189,8 +189,9 @@ impl NumberWaits {
 
     /// The waits of a node whose APDU timeout is `apdu_timeout`: the window
     /// [`window_for`] it, and for the router check that timeout, or
-    /// [`MIN_WAIT`] when it is shorter: a router's answer that came after a
-    /// briefer wait would read as no router at all.
+    /// three seconds when it is shorter (the router rule's own floor): a
+    /// router's answer that came after a briefer wait would read as no
+    /// router at all.
     pub fn for_node(apdu_timeout: Duration) -> Self {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(waits) = TEST_WAITS.with(std::cell::Cell::get) {
