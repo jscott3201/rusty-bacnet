@@ -36,7 +36,9 @@ jobs:
   validate:
     name: Docs validation
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    # On 2026-12-03 one run took 29 minutes, one was cancelled at the old
+    # 35-minute limit in the end-to-end tests, and its re-run passed in 20.
+    timeout-minutes: 50
     permissions:
       contents: read
     defaults:
