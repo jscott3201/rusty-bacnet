@@ -31,6 +31,8 @@ use tokio::time::{Duration, timeout};
 
 #[path = "local_network_answer_tests.rs"]
 mod answering;
+#[path = "local_network_learning_tests.rs"]
+mod learning;
 #[path = "local_network_server_tests.rs"]
 mod server;
 #[path = "local_network_source_tests.rs"]
@@ -43,6 +45,18 @@ const SELF: u8 = 1;
 const PEER: u8 = 3;
 const ROUTER: u8 = 9;
 const PORT: u16 = 0xBAC0;
+/// Past the window the session gives the answers to its
+/// What-Is-Network-Number: the longest a node may hold its answer, 10 s,
+/// which outlasts the fixture's 5 s APDU timeout, the 2 s margin, and a
+/// little more (#2826, #2839).
+const PAST_THE_WINDOW: Duration = Duration::from_millis(12_100);
+/// The router check after a window: the fixture's APDU timeout.
+const THE_CHECK: Duration = Duration::from_secs(5);
+/// Long enough after a question an announcement drew for the next
+/// announcement to draw one at once: the longest hold, and the quiet that
+/// starts the holds over.
+const PAST_ANY_HOLD: Duration = Duration::from_secs(1_260);
+const WHAT_IS: &[u8] = &[1, 0x80, 0x12];
 
 fn host(last: u8) -> SocketAddrV4 {
     SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, last), PORT)
@@ -204,19 +218,50 @@ impl Endpoint {
         }
     }
 
-    /// Announce `number` by local broadcast, then query it: the Number owner
-    /// takes controls in order, so its answer holds the announced number and
-    /// has published it.
+    /// Teach the session `number` the way a router does (#2839), then
+    /// query it: the session's answer holds the number, and it has
+    /// published it.
     async fn learn(&mut self, number: u16) {
+        self.learn_to_the_check(number).await;
+        self.learn_from_the_check(number, THE_CHECK + Duration::from_millis(100))
+            .await;
+    }
+
+    /// The first part of learning `number`: the router announces it, which
+    /// only has the session ask; the router's answer comes in the window
+    /// that question opens; and when the window has closed the session
+    /// asks which router routes to `number`. It holds no new number yet.
+    async fn learn_to_the_check(&mut self, number: u16) {
+        let asked = self.session.egress.as_ref().unwrap();
+        if asked.local_network_number().asked() {
+            tokio::time::sleep(PAST_ANY_HOLD).await;
+        }
         let [high, low] = number.to_be_bytes();
         let announcement = [1, 0x80, 0x13, high, low, 0];
-        self.deliver(mac(ROUTER), Bytes::copy_from_slice(&announcement), true)
-            .await;
-        self.deliver(mac(PEER), Bytes::from_static(&[1, 0x80, 0x12]), false)
+        for _ in 0..2 {
+            self.deliver(mac(ROUTER), Bytes::copy_from_slice(&announcement), true)
+                .await;
+        }
+        let question = self.next().await;
+        assert!(question.link.is_empty(), "the question is broadcast");
+        assert_eq!(question.npdu.as_ref(), WHAT_IS);
+        tokio::time::sleep(PAST_THE_WINDOW).await;
+        let check = self.next().await;
+        assert!(check.link.is_empty(), "the router query is broadcast");
+        assert_eq!(check.npdu.as_ref(), [1, 0x80, 0x00, high, low]);
+    }
+
+    /// The rest of learning `number`, `wait` after the router query went:
+    /// no router answered, so the session took the number, and gives it
+    /// when asked.
+    async fn learn_from_the_check(&mut self, number: u16, wait: Duration) {
+        tokio::time::sleep(wait).await;
+        let [high, low] = number.to_be_bytes();
+        self.deliver(mac(PEER), Bytes::from_static(WHAT_IS), false)
             .await;
         let answer = self.next().await;
         assert!(answer.link.is_empty(), "Network-Number-Is is broadcast");
-        assert_eq!(answer.npdu.as_ref(), announcement);
+        assert_eq!(answer.npdu.as_ref(), [1, 0x80, 0x13, high, low, 0]);
     }
 
     async fn deliver(&self, link: MacAddr, npdu: Bytes, group: bool) {
@@ -428,10 +473,15 @@ async fn with_the_number_unknown_a_relayed_answer_leaves_a_direct_read_open() {
 async fn a_read_routed_before_the_number_was_learned_completes_on_its_relayed_answer() {
     for role in [SessionRole::ClientOnly, SessionRole::Both] {
         let mut endpoint = Endpoint::started(role, false).await;
+        // The read goes out as the router check is about to end.
+        endpoint.learn_to_the_check(THIS_NETWORK).await;
+        tokio::time::sleep(THE_CHECK - Duration::from_millis(300)).await;
         let read = endpoint.read(routed_read(THIS_NETWORK));
         let (route, request) = endpoint.request().await;
         assert_eq!(route, routed(mac(ROUTER), THIS_NETWORK), "{role:?}");
-        endpoint.learn(THIS_NETWORK).await;
+        endpoint
+            .learn_from_the_check(THIS_NETWORK, Duration::from_millis(300))
+            .await;
         endpoint
             .deliver_apdu(ack(&request, 8), mac(4), peer_on(THIS_NETWORK))
             .await;

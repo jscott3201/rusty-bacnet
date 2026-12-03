@@ -21,7 +21,11 @@ async fn endpoint_number_bbmd_both_roles_progress_stop_and_drop() {
             assert!(endpoint.server().is_some());
             let client = endpoint.client().unwrap();
             let group = SocketAddrV4::new(BROADCAST, local.port());
-            send(&query_peer, group, &frame(0x0b, &number(77, 1))).await;
+            // Taught as a router teaches it (#2839).
+            teach(&observer, local, 0x0b, 77, async || {
+                send(&query_peer, group, &frame(0x0b, &number(77, 1))).await
+            })
+            .await;
             send(&query_peer, local, &frame(0x0a, QUERY)).await;
             expect_number(&observer, local, 0x0b, 77).await;
             let mut peer_mac = address(&responder_peer).ip().octets().to_vec();

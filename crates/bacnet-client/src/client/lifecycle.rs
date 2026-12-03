@@ -320,7 +320,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let device_table = Arc::new(network_number::Discovery::new(
             numbers,
             S::SEATED,
-            control_drops.clone(),
+            network.local_network_number().clone(),
         ));
         let device_table_dispatch = Arc::clone(&device_table);
         inbound.bind(&tsm, &device_table);
@@ -349,9 +349,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 device_tx: device_tx.clone(),
                 collision_tx: device_collision_tx.clone(),
                 link_returns,
-                window: options.number_window(&config),
+                waits: bacnet_network::network_number::NumberWaits::for_node(
+                    Duration::from_millis(config.apdu_timeout_ms),
+                ),
                 reports: network_report_tx.clone(),
-                check_wait: Duration::from_millis(config.apdu_timeout_ms),
+                control_drops: control_drops.clone(),
             };
             let (tx, task) = inbound.spawn_number_owner(owner);
             (Some(tx), Some(task))

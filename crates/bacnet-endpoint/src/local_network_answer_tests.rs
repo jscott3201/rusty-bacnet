@@ -23,11 +23,16 @@ impl Endpoint {
     }
 
     /// The frames sent since the last look, each checked to be a
-    /// Network-Number-Is broadcast, as the numbers they carry.
+    /// Network-Number-Is broadcast, as the numbers they carry. The
+    /// session's own questions, which an announcement it did not ask for
+    /// draws (#2839), are passed over.
     fn answers(&mut self) -> Vec<u16> {
         let mut numbers = Vec::new();
         while let Ok(sent) = self.sent.try_recv() {
             assert!(sent.link.is_empty(), "a link broadcast");
+            if sent.npdu.as_ref() == WHAT_IS {
+                continue;
+            }
             assert_eq!(sent.npdu[..3], [1, 0x80, 0x13]);
             assert_eq!((sent.npdu.len(), sent.npdu[5]), (6, 0), "learned");
             numbers.push(u16::from_be_bytes([sent.npdu[3], sent.npdu[4]]));
@@ -74,11 +79,12 @@ async fn a_question_to_the_session_alone_is_answered_at_once() {
 }
 
 /// Another node's answer heard in the wait stands for the session's own
-/// when it carries the session's number, at once or after the session took
-/// a configured number over. A number the session refuses doesn't.
+/// when it carries the session's number. Another number doesn't, whatever
+/// its flag: the session did not ask for it, so it takes nothing over
+/// (#2839) and gives its own answer.
 #[tokio::test(start_paused = true)]
 async fn an_agreeing_answer_heard_in_the_wait_stands_for_the_sessions() {
-    for (number, flag) in [(THIS_NETWORK, 0), (THIS_NETWORK, 1), (78, 1)] {
+    for (number, flag) in [(THIS_NETWORK, 0), (THIS_NETWORK, 1)] {
         let mut endpoint = Endpoint::started(SessionRole::Both, true).await;
         endpoint.control(QUERY, true).await;
         let [high, low] = number.to_be_bytes();
@@ -94,15 +100,14 @@ async fn an_agreeing_answer_heard_in_the_wait_stands_for_the_sessions() {
         endpoint.stop().await;
     }
 
-    // Learned from a configured announcement, the number stays when a
-    // learned one differs (Clause 6.4.20), and the session answers with it.
-    let mut endpoint = Endpoint::started(SessionRole::Both, true).await;
-    endpoint.control(&[1, 0x80, 0x13, 0, 78, 1], true).await;
-    endpoint.control(QUERY, true).await;
-    endpoint.control(&[1, 0x80, 0x13, 0, 79, 0], true).await;
-    tokio::time::sleep(ANSWER_DELAY_MAX * 2).await;
-    assert_eq!(endpoint.answers(), [78]);
-    endpoint.stop().await;
+    for flag in [0, 1] {
+        let mut endpoint = Endpoint::started(SessionRole::Both, true).await;
+        endpoint.control(QUERY, true).await;
+        endpoint.control(&[1, 0x80, 0x13, 0, 78, flag], true).await;
+        tokio::time::sleep(ANSWER_DELAY_MAX * 2).await;
+        assert_eq!(endpoint.answers(), [THIS_NETWORK], "heard 78 flag {flag}");
+        endpoint.stop().await;
+    }
 }
 
 /// Stopping the session in the wait drops the answer with its Number task:

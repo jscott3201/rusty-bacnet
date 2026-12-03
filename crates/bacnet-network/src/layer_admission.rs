@@ -482,6 +482,9 @@ impl<T: TransportPort + 'static> NetworkLayer<T> {
         let (tx, rx) = AdmissionSender::channel(track_depth);
         let counters = tx.counters.clone();
         self.network_control_tx = Some(tx);
+        // A control this queue turns away may have been an answer to the
+        // node's What-Is-Network-Number (#2826).
+        self.local_network_number.count_drops(counters.clone());
         Ok((rx, counters))
     }
 

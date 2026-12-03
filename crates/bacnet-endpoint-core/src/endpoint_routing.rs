@@ -756,14 +756,17 @@ fn send_policy(
 }
 
 /// The layer's network controls, which only its APDU receive queues, shared
-/// out: the endpoint's Number owner when the link takes the Number controls,
-/// a copy for the client seat when one is attached, and the router
-/// announcements for whoever learns routers on the node (#2831); the server
-/// seat takes none but those. Without any of them, a control is discarded,
-/// as the layer discards one nobody asked for.
+/// out: the Number controls, stamped as they arrive, for the endpoint's
+/// Number owner when the link takes them, a copy for the client seat when
+/// one is attached, and the router announcements for whoever learns
+/// routers on the node (#2831); the server seat takes none but those.
+/// Without any of them, a control is discarded, as the layer discards one
+/// nobody asked for. A Number control the owner's full queue turns away is
+/// counted in `number`, as one a window of answers may have lost (#2839).
 pub(super) struct ControlTee {
     pub(super) layer: mpsc::Receiver<bacnet_network::layer::ReceivedNetworkControl>,
-    pub(super) numbers: Option<mpsc::Sender<bacnet_network::layer::ReceivedNetworkControl>>,
+    pub(super) numbers: Option<mpsc::Sender<bacnet_network::network_number::Received>>,
+    pub(super) number: bacnet_network::network_number::LocalNetworkNumber,
     pub(super) seats: Arc<SeatSlot>,
     pub(super) routers: bacnet_network::router_learning::RouterReports,
 }
@@ -774,9 +777,13 @@ impl ControlTee {
             self.routers.offer(&control);
             self.seats.offer_control(&control);
             if let Some(numbers) = &self.numbers
-                && let Err(mpsc::error::TrySendError::Closed(_)) = numbers.try_send(control)
+                && let Some(received) = bacnet_network::network_number::Received::heard(&control)
             {
-                self.numbers = None;
+                match numbers.try_send(received) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(_)) => self.number.turned_away(),
+                    Err(mpsc::error::TrySendError::Closed(_)) => self.numbers = None,
+                }
             }
         }
     }

@@ -536,8 +536,19 @@ async fn network_controls_reach_the_seat_on_a_link_with_no_number_owner() {
     assert_quiet(&mut seated);
 }
 
+/// A What-Is-Network-Number, as a station on the link sends it to this
+/// node alone.
+fn number_question() -> ReceivedNpdu {
+    let mut received = received_npdu(WHO_IS);
+    received.npdu = Bytes::from_static(&[0x01, 0x80, 0x12]);
+    received
+}
+
+/// The Number owner gets the Number controls, stamped as they arrive, and
+/// no other control; the seat gets a copy of every control.
 #[tokio::test]
-async fn network_controls_reach_the_number_owner_and_the_seat() {
+async fn number_controls_reach_the_number_owner_and_every_control_the_seat() {
+    use bacnet_network::network_number::NumberControl;
     let (sender, receiver) = mpsc::channel(8);
     let transport = TestTransport::builder()
         .local_mac(&[0xaa])
@@ -547,10 +558,11 @@ async fn network_controls_reach_the_number_owner_and_the_seat() {
     let mut endpoint = EndpointIngress::new(transport, 8);
     let mut ingress = endpoint.start().await.unwrap();
     let mut owner = ingress.network_controls.take().expect("a Number owner");
+    let question = NumberControl::WhatIs { broadcast: false };
     // Before any seat, and with one whose client reads nothing, the owner
-    // gets every control.
-    sender.send(router_announcement()).await.unwrap();
-    assert_eq!(receive(&mut owner).await.ingress_sequence, 1);
+    // gets every Number control.
+    sender.send(number_question()).await.unwrap();
+    assert_eq!(receive(&mut owner).await.control, question);
     let mut seat = endpoint
         .client_seat(
             Arc::new(OutboundTransactionCoordinator::new()),
@@ -558,12 +570,45 @@ async fn network_controls_reach_the_number_owner_and_the_seat() {
             8,
         )
         .unwrap();
-    for sequence in 2..=(2 + crate::seat::CLIENT_SEAT_CONTROL_QUEUE as u64) {
-        sender.send(router_announcement()).await.unwrap();
-        assert_eq!(receive(&mut owner).await.ingress_sequence, sequence);
+    for _ in 2..=(2 + crate::seat::CLIENT_SEAT_CONTROL_QUEUE as u64) {
+        sender.send(number_question()).await.unwrap();
+        assert_eq!(receive(&mut owner).await.control, question);
     }
     assert_eq!(receive(&mut seat.controls).await.ingress_sequence, 2);
     assert_eq!(endpoint.client_seat_counters().control_full_drops, 1);
+    // A router's announcement is no Number control: the seat's alone.
+    sender.send(router_announcement()).await.unwrap();
+    assert_eq!(receive(&mut seat.controls).await.ingress_sequence, 3);
+    sender.send(number_question()).await.unwrap();
+    assert_eq!(receive(&mut owner).await.control, question);
+    assert!(owner.try_recv().is_err());
+}
+
+/// A Number control the owner's full queue turns away is counted in the
+/// layer's number slot: a window of answers open then decides nothing
+/// (#2839).
+#[tokio::test]
+async fn a_number_control_the_owners_full_queue_turns_away_is_counted() {
+    let (sender, receiver) = mpsc::channel(8);
+    let transport = TestTransport::builder()
+        .local_mac(&[0xaa])
+        .inbound(receiver)
+        .number_controls()
+        .build();
+    let mut endpoint = EndpointIngress::new(transport, 8);
+    let mut ingress = endpoint.start().await.unwrap();
+    let mut owner = ingress.network_controls.take().expect("a Number owner");
+    let slot = ingress.egress.local_network_number().clone();
+    // One more than the owner's queue holds, sent while nothing reads it. A
+    // Who-Is behind them shows ingress has passed them all.
+    assert_eq!(slot.losses(), 0);
+    for _ in 0..=crate::endpoint_ingress::NUMBER_CONTROL_QUEUE {
+        sender.send(number_question()).await.unwrap();
+    }
+    sender.send(received_npdu(WHO_IS)).await.unwrap();
+    receive(&mut ingress.inbound_requests).await;
+    assert_eq!(slot.losses(), 1);
+    assert!(owner.try_recv().is_ok());
 }
 
 #[tokio::test]
