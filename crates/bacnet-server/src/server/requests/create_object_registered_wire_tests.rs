@@ -456,6 +456,61 @@ async fn a_registered_type_refuses_a_taken_identifier_and_the_reserved_instance(
     assert_eq!(fixture.db.read().await.len(), before);
 }
 
+/// A constructor registered for a type newer than the claimed revision is
+/// not run: the type stays unsupported until the device claims the
+/// revision that defines it (#2846). The application's own object stands
+/// in for a Color object here.
+#[tokio::test]
+async fn a_registered_type_newer_than_the_claim_is_unsupported_until_claimed() {
+    use bacnet_types::protocol_revision::ProtocolRevision;
+    let mut fixture = Fixture::new(None);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    fixture
+        .config
+        .object_types
+        .register(ObjectType::COLOR, move |oid, name| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(Vendor::new(oid, name))
+        })
+        .unwrap();
+    let before = fixture.db.read().await.len();
+    for claimed in [ProtocolRevision::R22, ProtocolRevision::R23] {
+        fixture
+            .db
+            .write()
+            .await
+            .set_protocol_revision(claimed)
+            .unwrap();
+        assert_eq!(
+            send(
+                &fixture,
+                request(ObjectSpecifier::Type(ObjectType::COLOR), vec![])
+            )
+            .await,
+            refused(ErrorClass::OBJECT, ErrorCode::UNSUPPORTED_OBJECT_TYPE, 0),
+            "{claimed}"
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(fixture.db.read().await.len(), before);
+    fixture
+        .db
+        .write()
+        .await
+        .set_protocol_revision(ProtocolRevision::R24)
+        .unwrap();
+    let object = created(
+        &send(
+            &fixture,
+            request(ObjectSpecifier::Type(ObjectType::COLOR), vec![]),
+        )
+        .await,
+    );
+    assert_eq!(object.object_type(), ObjectType::COLOR);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn creates_answers_exactly_what_create_object_builds() {
     // The registry's type-level answer, which the PICS reports, against
@@ -464,9 +519,7 @@ async fn creates_answers_exactly_what_create_object_builds() {
     // drift apart.
     let mut fixture = Fixture::new(None);
     with_vendor(&mut fixture);
-    let kinds = bacnet_objects::device::SUPPORTED_OBJECT_TYPES
-        .iter()
-        .copied()
+    let kinds = bacnet_objects::device::supported_object_types(Default::default())
         .chain([vendor_type(), ObjectType::from_raw(VENDOR_TYPE + 1)]);
     for kind in kinds {
         let response = send(&fixture, request(ObjectSpecifier::Type(kind), vec![])).await;

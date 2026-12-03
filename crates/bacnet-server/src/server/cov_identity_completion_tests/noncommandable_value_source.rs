@@ -35,6 +35,8 @@ fn families(access: PresentValueAccess, tracked: bool) -> Vec<Box<dyn BACnetObje
 pub(super) async fn fixture(obj: Box<dyn BACnetObject>, hold: bool) -> Fixture {
     let f = Fixture::new(hold);
     let mut db = clocked_test_database();
+    db.set_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24)
+        .unwrap();
     db.add(obj).unwrap();
     *f.db.write().await = db;
     f

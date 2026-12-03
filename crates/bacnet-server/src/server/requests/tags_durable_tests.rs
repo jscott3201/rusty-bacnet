@@ -120,9 +120,11 @@ fn object(kind: Case, storage: &Arc<Storage>) -> Box<dyn BACnetObject> {
     }
     match kind.kind {
         ObjectType::DEVICE => {
-            let mut object =
-                DeviceObject::with_tags_persistence(DeviceConfig::default(), storage.clone())
-                    .unwrap();
+            let mut object = DeviceObject::with_tags_persistence(
+                claims_24(DeviceConfig::default()),
+                storage.clone(),
+            )
+            .unwrap();
             object.set_profile(profile).unwrap();
             Box::new(object)
         }
@@ -143,11 +145,26 @@ fn object(kind: Case, storage: &Arc<Storage>) -> Box<dyn BACnetObject> {
     }
 }
 
+/// `config` claiming revision 24, which the colour objects among the
+/// profile objects need (#2846).
+fn claims_24(config: DeviceConfig) -> DeviceConfig {
+    DeviceConfig {
+        identity: config
+            .identity
+            .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
+        ..config
+    }
+}
+
 async fn served_by(kind: Case, storage: &Arc<Storage>) -> (Arc<Fixture>, ObjectIdentifier) {
     let fixture = Arc::new(Fixture::new(None));
     let object = object(kind, storage);
     let oid = object.object_identifier();
-    fixture.db.write().await.add(object).unwrap();
+    let mut db = fixture.db.write().await;
+    db.set_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24)
+        .unwrap();
+    db.add(object).unwrap();
+    drop(db);
     (fixture, oid)
 }
 
@@ -426,7 +443,8 @@ async fn server(
         DeviceObject::new(DeviceConfig {
             identity: bacnet_objects::DeviceIdentity::new(100, 0)
                 .expect("valid Device identity")
-                .with_name("Tags device"),
+                .with_name("Tags device")
+                .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
             ..DeviceConfig::default()
         })
         .unwrap(),
@@ -449,7 +467,8 @@ async fn server(
                 },
                 0,
             )
-            .unwrap(),
+            .unwrap()
+            .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
         )
         .transport(transport)
         .database(db)

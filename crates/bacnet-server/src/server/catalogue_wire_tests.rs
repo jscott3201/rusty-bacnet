@@ -95,12 +95,15 @@ enum Reply {
 
 /// The catalogue, its Device replaced by the server's own.
 fn catalogue_database() -> ObjectDatabase {
-    let mut db = ObjectDatabase::new();
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     db.add(Box::new(
         DeviceObject::new(DeviceConfig {
             identity: bacnet_objects::DeviceIdentity::new(DEVICE_INSTANCE, 0)
                 .unwrap()
-                .with_name("Catalogue device"),
+                .with_name("Catalogue device")
+                .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
             ..DeviceConfig::default()
         })
         .unwrap(),
@@ -117,7 +120,9 @@ fn catalogue_database() -> ObjectDatabase {
 impl Wire {
     async fn start() -> Self {
         let config = ServerConfig {
-            device: bacnet_objects::DeviceIdentity::new(DEVICE_INSTANCE, 0).unwrap(),
+            device: bacnet_objects::DeviceIdentity::new(DEVICE_INSTANCE, 0)
+                .unwrap()
+                .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
             ..ServerConfig::default()
         };
         let (tx, rx) = mpsc::channel(16);

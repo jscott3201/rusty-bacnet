@@ -14,10 +14,13 @@ impl PicsGenerator<'_> {
                 .push(obj);
         }
         // Createability belongs to the type, so a createable type is listed
-        // before its first instance exists.
+        // before its first instance exists; not one newer than the claimed
+        // revision, which CreateObject answers as unsupported (#2846).
+        let claimed = self.db.protocol_revision();
         for kind in constructors
             .object_types()
             .chain(bacnet_objects::creation::builtin_createable_types())
+            .filter(|kind| claimed.defines_object_type(*kind))
         {
             by_type.entry(kind.to_raw()).or_default();
         }

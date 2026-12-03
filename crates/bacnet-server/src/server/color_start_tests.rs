@@ -61,7 +61,8 @@ fn database(objects: Vec<Box<dyn BACnetObject>>) -> ObjectDatabase {
         DeviceObject::new(DeviceConfig {
             identity: bacnet_objects::DeviceIdentity::new(1526, 0)
                 .expect("valid Device identity")
-                .with_name("Color-start-device"),
+                .with_name("Color-start-device")
+                .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
             ..DeviceConfig::default()
         })
         .unwrap(),
@@ -76,7 +77,9 @@ fn database(objects: Vec<Box<dyn BACnetObject>>) -> ObjectDatabase {
 async fn start(db: ObjectDatabase) -> BACnetServer<TestTransport> {
     let (transport, _sent) = recording_transport();
     let config = ServerConfig {
-        device: bacnet_objects::DeviceIdentity::new(1526, 0).unwrap(),
+        device: bacnet_objects::DeviceIdentity::new(1526, 0)
+            .unwrap()
+            .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
         enable_event_enrollment: false,
         ..ServerConfig::default()
     };

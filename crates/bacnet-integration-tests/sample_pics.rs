@@ -100,7 +100,10 @@ fn database(identity: &DeviceIdentity, version: &str) -> Result<ObjectDatabase> 
 async fn pics_markdown(version: &str) -> Result<String> {
     let identity = DeviceIdentity::new(DEVICE_INSTANCE, VENDOR_ID)
         .map_err(|error| error.to_string())?
-        .with_name("Catalogue reference device");
+        .with_name("Catalogue reference device")
+        // The catalogue holds Color and Color Temperature objects, which a
+        // device has to claim revision 24 to hold (#2846).
+        .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24);
     let mut server = BACnetServer::bip_builder()
         .device(identity.clone())
         .interface(Ipv4Addr::LOCALHOST)
@@ -165,6 +168,7 @@ This page is the PICS generator's output for the {REFERENCE} described below, an
 The PICS below comes from `BACnetServer::generate_pics` on a full server built for this page and nothing else:
 
 - **Objects:** one of each type that `bacnet_objects::catalogue::representatives()` constructs, each instance 1 with the catalogue's placeholder names and units. The catalogue's Device is replaced by Device {DEVICE_INSTANCE} with vendor identifier {VENDOR_ID}, a placeholder.
+- **Claimed revision:** 24, set on the Device identity, as a device holding Color or Color Temperature objects must; a device claims 22 unless it is told otherwise.
 - **Data links:** BACnet/IP and BACnet/SC, as declared in its `PicsConfig`. The generator doesn't detect data links; the server that produced this page ran on BACnet/IP on loopback.
 - **Network layer:** router, BBMD and foreign-device registration off.
 - **Device fields:** the Device's vendor name and model name are placeholders, and its firmware and application versions name v{release}, the release this site describes. The PICS takes these, and the protocol version and revision, from that Device object.

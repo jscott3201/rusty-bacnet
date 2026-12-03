@@ -222,17 +222,22 @@ fn create(
     }
     // The clause keeps apart a type the device supports but does not create
     // from one it does not support. The Device advertises exactly
-    // SUPPORTED_OBJECT_TYPES, and the application supports the proprietary
-    // types it registered, so any other type is refused next, whatever
-    // instance the request names; only a supported type gets the refusals
-    // below, DYNAMIC_CREATION_NOT_SUPPORTED among them.
+    // `supported_object_types` of its claimed revision, and the application
+    // supports the proprietary types it registered, so any other type is
+    // refused next, whatever instance the request names; only a supported
+    // type gets the refusals below, DYNAMIC_CREATION_NOT_SUPPORTED among
+    // them. A type newer than the claim is not supported even with a
+    // constructor registered: the database would refuse the object (#2846).
     let object_type = match &request.object_specifier {
         ObjectSpecifier::Type(object_type) => *object_type,
         ObjectSpecifier::Identifier(oid) => oid.object_type(),
     };
     let registered = constructors.get(object_type);
-    if registered.is_none()
-        && !bacnet_objects::device::SUPPORTED_OBJECT_TYPES.contains(&object_type)
+    let claimed = db.protocol_revision();
+    if !claimed.defines_object_type(object_type)
+        || (registered.is_none()
+            && !bacnet_objects::device::supported_object_types(claimed)
+                .any(|supported| supported == object_type))
     {
         return Err(Error::protocol(
             ErrorClass::OBJECT,

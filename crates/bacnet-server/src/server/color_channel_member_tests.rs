@@ -40,6 +40,15 @@ fn ct1() -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::COLOR_TEMPERATURE, 1).unwrap()
 }
 
+/// Colour objects need a claim of revision 24 (#2846).
+fn claims_24() -> ServerConfig {
+    ServerConfig {
+        device: bacnet_objects::DeviceIdentity::default()
+            .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
+        ..ServerConfig::default()
+    }
+}
+
 fn objects(db: &mut ObjectDatabase) {
     db.add(Box::new(ColorObject::new(1, "CLR-1").unwrap()))
         .unwrap();
@@ -59,7 +68,7 @@ fn octets(value: &[u8]) -> PropertyValue {
 
 #[tokio::test(start_paused = true)]
 async fn an_xy_colour_reaches_a_colour_present_value() {
-    let mut h = Harness::start_with(ServerConfig::default(), objects).await;
+    let mut h = Harness::start_with(claims_24(), objects).await;
     write_channel(&mut h, 1, &octets(&XY), None).await.unwrap();
     assert_eq!(settled(&mut h, 1).await, WriteStatus::SUCCESSFUL);
     // The Channel serves the value as written, frame and all.
@@ -81,7 +90,7 @@ async fn an_xy_colour_reaches_a_colour_present_value() {
 
 #[tokio::test(start_paused = true)]
 async fn a_colour_command_reaches_a_color_command_and_is_carried_out() {
-    let mut h = Harness::start_with(ServerConfig::default(), objects).await;
+    let mut h = Harness::start_with(claims_24(), objects).await;
     write_channel(&mut h, 2, &octets(&STEP_UP), None)
         .await
         .unwrap();
@@ -100,7 +109,7 @@ async fn a_colour_command_reaches_a_color_command_and_is_carried_out() {
 
 #[tokio::test(start_paused = true)]
 async fn each_colour_value_goes_to_its_own_datatype_only() {
-    let mut h = Harness::start_with(ServerConfig::default(), objects).await;
+    let mut h = Harness::start_with(claims_24(), objects).await;
     // An xy colour can't go to a Color_Command, a colour command can't go
     // to an xy colour, and a REAL can't go to either: each distribution
     // fails and leaves its member as it was.

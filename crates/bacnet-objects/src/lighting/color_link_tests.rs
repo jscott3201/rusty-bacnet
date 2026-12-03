@@ -212,7 +212,9 @@ fn the_active_reference_is_the_override_while_it_is_on() {
 /// A database on a hand-set clock holding LO 1 and BLO 1, both linked to
 /// COLOR 1 and overridable to COLOR_TEMPERATURE 2, with both colour objects.
 fn linked_database() -> (ObjectDatabase, Arc<Mutex<Duration>>) {
-    let mut db = ObjectDatabase::new();
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     let now = Arc::new(Mutex::new(Duration::ZERO));
     let source = Arc::clone(&now);
     db.set_monotonic_clock(Some(Arc::new(move || *source.lock().unwrap())));
@@ -289,7 +291,9 @@ fn lighting_color_follows_the_reference_in_use_and_the_override_leaves_a_fade_ru
 /// until a write or the device start drives it (#1526).
 #[test]
 fn lighting_color_is_none_while_the_companion_is_undriven() {
-    let mut db = ObjectDatabase::new();
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     for object in outputs(Some(overridable())) {
         db.add(object).unwrap();
     }

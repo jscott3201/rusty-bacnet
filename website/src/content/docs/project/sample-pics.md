@@ -16,6 +16,7 @@ This page is the PICS generator's output for the catalogue reference configurati
 The PICS below comes from `BACnetServer::generate_pics` on a full server built for this page and nothing else:
 
 - **Objects:** one of each type that `bacnet_objects::catalogue::representatives()` constructs, each instance 1 with the catalogue's placeholder names and units. The catalogue's Device is replaced by Device 1 with vendor identifier 0, a placeholder.
+- **Claimed revision:** 24, set on the Device identity, as a device holding Color or Color Temperature objects must; a device claims 22 unless it is told otherwise.
 - **Data links:** BACnet/IP and BACnet/SC, as declared in its `PicsConfig`. The generator doesn't detect data links; the server that produced this page ran on BACnet/IP on loopback.
 - **Network layer:** router, BBMD and foreign-device registration off.
 - **Device fields:** the Device's vendor name and model name are placeholders, and its firmware and application versions name v0.15.0, the release this site describes. The PICS takes these, and the protocol version and revision, from that Device object.
@@ -39,7 +40,7 @@ The file is generated on the `dev` branch, like the [capability tables](/rusty-b
 | Firmware Revision | 0.15.0 |
 | Application Software Version | 0.15.0 |
 | Protocol Version | 1 |
-| Protocol Revision | 22 |
+| Protocol Revision | 24 |
 
 ### BACnet Device Profile
 

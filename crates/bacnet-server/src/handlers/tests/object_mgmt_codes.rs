@@ -4,7 +4,7 @@
 //! DeleteObject asking the object itself (Clause 15.4.1.3).
 
 use super::*;
-use bacnet_objects::device::SUPPORTED_OBJECT_TYPES;
+use bacnet_objects::device::{IMPLEMENTED_OBJECT_TYPES, supported_object_types};
 use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_services::object_mgmt::{CreateObjectRequest, DeleteObjectRequest, ObjectSpecifier};
 use std::borrow::Cow;
@@ -79,7 +79,7 @@ const CREATABLE: [ObjectType; 27] = [
 
 #[test]
 fn a_listed_type_the_server_does_not_create_is_dynamic_creation_not_supported() {
-    for &kind in SUPPORTED_OBJECT_TYPES {
+    for kind in supported_object_types(Default::default()) {
         if CREATABLE.contains(&kind) {
             continue;
         }
@@ -108,7 +108,7 @@ fn an_unlisted_type_is_unsupported_object_type() {
     // and 1024 doesn't fit the identifier at all.
     for raw in [38, 65, 127, 1023, 1024] {
         let kind = ObjectType::from_raw(raw);
-        assert!(!SUPPORTED_OBJECT_TYPES.contains(&kind));
+        assert!(!IMPLEMENTED_OBJECT_TYPES.contains(&kind));
         let mut db = make_db_with_device_and_ai();
         assert_eq!(
             refusal(create(&mut db, ObjectSpecifier::Type(kind))),
@@ -116,6 +116,35 @@ fn an_unlisted_type_is_unsupported_object_type() {
             "{raw}"
         );
         assert_eq!(db.len(), 2);
+    }
+}
+
+/// A type newer than the claimed revision is one the device does not
+/// support (#2846); at a claim that defines it, Color is listed but not
+/// created.
+#[test]
+fn a_type_newer_than_the_claim_is_unsupported_object_type() {
+    use bacnet_types::protocol_revision::ProtocolRevision;
+    for &claimed in ProtocolRevision::LADDER {
+        for kind in [ObjectType::COLOR, ObjectType::COLOR_TEMPERATURE] {
+            for specifier in [
+                ObjectSpecifier::Type(kind),
+                ObjectSpecifier::Identifier(object(kind, 5)),
+            ] {
+                let mut db = ObjectDatabase::with_protocol_revision(claimed);
+                let code = if claimed >= ProtocolRevision::R24 {
+                    ErrorCode::DYNAMIC_CREATION_NOT_SUPPORTED
+                } else {
+                    ErrorCode::UNSUPPORTED_OBJECT_TYPE
+                };
+                assert_eq!(
+                    refusal(create(&mut db, specifier)),
+                    (ErrorClass::OBJECT, code),
+                    "{kind:?} at {claimed}"
+                );
+                assert!(db.is_empty());
+            }
+        }
     }
 }
 
@@ -206,7 +235,7 @@ fn an_identifier_in_use_is_refused_before_its_type_is_judged() {
     // not an unsupported type.
     let mut db = make_db_with_device_and_ai();
     let vendor = object(ObjectType::from_raw(600), 7);
-    assert!(!SUPPORTED_OBJECT_TYPES.contains(&vendor.object_type()));
+    assert!(!IMPLEMENTED_OBJECT_TYPES.contains(&vendor.object_type()));
     db.add(Box::new(Vendor(vendor))).unwrap();
     assert_eq!(
         refusal(create(&mut db, ObjectSpecifier::Identifier(vendor))),

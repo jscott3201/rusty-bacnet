@@ -7,6 +7,7 @@ use alloc::sync::Arc;
 use bacnet_types::enums::{ErrorClass, ErrorCode, ObjectType};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::protocol_revision::ProtocolRevision;
 
 use crate::clock::{ClockFrame, ClockReader};
 use crate::event_enrollment::EventEnrollmentMonitoredSource;
@@ -20,6 +21,7 @@ mod local_device;
 mod membership;
 mod network_port;
 mod object_list;
+mod revision;
 mod trend_poll;
 pub use local_device::LocalDevice;
 #[doc(hidden)]
@@ -61,6 +63,9 @@ pub struct ObjectDatabase {
     enrollment_eval_sources: HashMap<ObjectIdentifier, EventEnrollmentMonitoredSource>,
     /// What adding and removing objects left for the server (#1341, #1440).
     membership: membership::MembershipQueue,
+    /// The Protocol_Revision the device claims (#2846): no object newer
+    /// than it gets in.
+    protocol_revision: ProtocolRevision,
 }
 
 /// A non-consuming reservation of the database-local event sequence source.
@@ -90,9 +95,21 @@ impl Default for ObjectDatabase {
 }
 
 impl ObjectDatabase {
-    /// Create an empty database.
+    /// Create an empty database, which claims the default
+    /// Protocol_Revision, 22, until a
+    /// [`DeviceObject`](crate::device::DeviceObject) of another claim is
+    /// added ([`add`](Self::add)).
     pub fn new() -> Self {
+        Self::with_protocol_revision(ProtocolRevision::DEFAULT)
+    }
+
+    /// Create an empty database that claims `revision` (#2846), which
+    /// decides what [`add`](Self::add) takes. For a database that is to
+    /// hold objects newer than revision 22 and no Device, or none yet; a
+    /// Device added later brings its own claim.
+    pub fn with_protocol_revision(revision: ProtocolRevision) -> Self {
         Self {
+            protocol_revision: revision,
             objects: HashMap::new(),
             trend_poll: TrendPollSchedule::default(),
             clocks: Clocks::default(),
@@ -114,6 +131,17 @@ impl ObjectDatabase {
     ///
     /// Returns [`Error::Range`] if the object's instance number is the
     /// reserved 4194303 (Clause 12.1.1), which no object may hold.
+    ///
+    /// Returns [`Error::Revision`] for an object newer than the
+    /// Protocol_Revision the database [claims](Self::protocol_revision)
+    /// (#2846): one of a type, or holding a property, that a later revision
+    /// introduced, such as a Color object or a Lighting Output with a trim
+    /// under a claim below 24. The error names the revision to claim. A
+    /// [`DeviceObject`](crate::device::DeviceObject) brings the claim with
+    /// it: the first one added, or one replacing the only Device, moves
+    /// the claim to its identity's, refused when an object already held is
+    /// newer than that. So add the Device first. Beside another Device it
+    /// must claim what the database does.
     ///
     /// Returns PROPERTY / DUPLICATE_NAME if another object already has the
     /// same `object_name()`, as
@@ -143,7 +171,8 @@ impl ObjectDatabase {
     /// ([`object_list`](Self::object_list), #2669); a replaced one keeps its
     /// place and leaves the revision alone.
     pub fn add(&mut self, mut object: Box<dyn BACnetObject>) -> Result<(), Error> {
-        self.check_addable(object.as_ref())?;
+        // A Device brings the claimed revision with it (#2846).
+        self.protocol_revision = self.addable(object.as_ref())?;
         if let Some(timed) = object.timed() {
             timed.bind_clocks(&self.clocks);
         }
@@ -193,13 +222,20 @@ impl ObjectDatabase {
     /// gives, given without taking the object, which `add` makes first
     /// itself. A caller holding objects it can't rebuild checks here before
     /// it hands one over (#2752).
-    pub fn check_addable(&self, object: &dyn BACnetObject) -> Result<(), Error> {
+    pub fn check_addable(&self, object: &(dyn BACnetObject + 'static)) -> Result<(), Error> {
+        self.addable(object).map(drop)
+    }
+
+    /// Every refusal [`add`](Self::add) gives `object`, or the revision the
+    /// database claims once it is in.
+    fn addable(&self, object: &(dyn BACnetObject + 'static)) -> Result<ProtocolRevision, Error> {
         let identifier = object.object_identifier();
         ObjectIdentifier::new_addressable(identifier.object_type(), identifier.instance_number())?;
         self.check_network_port_membership(&identifier)?;
         self.check_audit_membership(&identifier, true)?;
         // A name in use by a *different* object.
-        self.check_name_available(&identifier, object.object_name())
+        self.check_name_available(&identifier, object.object_name())?;
+        self.claim_with(object)
     }
 
     /// Look up an object by its name. O(1) via the name index.

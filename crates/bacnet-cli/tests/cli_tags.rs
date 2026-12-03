@@ -17,7 +17,10 @@ async fn server() -> BACnetServer<BipTransport> {
     let mut db = ObjectDatabase::new();
     db.add(Box::new(
         DeviceObject::new(DeviceConfig {
-            identity: bacnet_objects::DeviceIdentity::default().with_name("tags-reader"),
+            // Color objects need a claim of revision 24 (#2846).
+            identity: bacnet_objects::DeviceIdentity::default()
+                .with_name("tags-reader")
+                .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
             ..DeviceConfig::default()
         })
         .unwrap(),
@@ -44,6 +47,10 @@ async fn server() -> BACnetServer<BipTransport> {
         db.add(Box::new(object)).unwrap();
     }
     BACnetServer::bip_builder()
+        .device(
+            bacnet_objects::DeviceIdentity::default()
+                .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
+        )
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .database(db)

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::catalogue::representatives;
-use crate::device::SUPPORTED_OBJECT_TYPES;
+use crate::device::IMPLEMENTED_OBJECT_TYPES;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
 /// The types CreateObject builds, kept by hand so a type that leaves the
@@ -65,7 +65,7 @@ fn the_table_lists_each_type_once_and_only_types_the_device_lists() {
     let types: Vec<ObjectType> = builtin_createable_types().collect();
     assert_eq!(types, CREATEABLE);
     for kind in types {
-        assert!(SUPPORTED_OBJECT_TYPES.contains(&kind), "{kind:?}");
+        assert!(IMPLEMENTED_OBJECT_TYPES.contains(&kind), "{kind:?}");
     }
     assert!(builtin_constructor(ObjectType::DEVICE).is_none());
     assert!(builtin_constructor(ObjectType::NETWORK_PORT).is_none());

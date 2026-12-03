@@ -42,6 +42,9 @@ async fn fixture() -> (Fixture, Arc<StdMutex<Duration>>) {
     let now = Arc::new(StdMutex::new(Duration::ZERO));
     let source = Arc::clone(&now);
     let mut db = fixture.db.write().await;
+    // Colour objects need a claim of revision 24 (#2846).
+    db.set_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24)
+        .unwrap();
     db.set_monotonic_clock(Some(Arc::new(move || *source.lock().unwrap())));
     db.add(Box::new(ColorObject::new(1, "CLR-1").unwrap()))
         .unwrap();

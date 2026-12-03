@@ -21,13 +21,15 @@ pub(in crate::server) struct StartSettings {
 /// Device's Max_APDU_Length_Accepted against `transport`, fixed here for the
 /// server's life (a later fall in the transport's capacity leaves it as is,
 /// and each reply is sized to its route instead, #2093); [`settle`] with the
-/// link's group rule; and `db`'s Device against the identity.
+/// link's group rule; `db`'s Device and claimed revision against the
+/// identity; and the claim against the link (#2846).
 pub(in crate::server) fn check<T: TransportPort>(
     config: &mut ServerConfig,
     db: &ObjectDatabase,
     configured: Vec<DeviceBinding>,
     transport: &T,
 ) -> Result<StartSettings, Error> {
+    crate::local_device::check_claim_on_link(&config.device, transport.data_link())?;
     super::super::network_port::validate_apdu_capacity(config, transport)?;
     let settled = settle(config, configured, |mac| {
         transport.is_group_destination(mac)

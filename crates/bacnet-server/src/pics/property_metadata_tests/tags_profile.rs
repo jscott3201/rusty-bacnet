@@ -38,7 +38,9 @@ fn pics(provisioned: bool) -> Pics {
         Box::new(lighting),
         Box::new(binary),
     ];
-    let mut db = ObjectDatabase::new();
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     for object in objects {
         db.add(object).unwrap();
     }
@@ -119,7 +121,9 @@ fn saved_tags_do_not_provision_rows_and_each_profile_row_remains_independent() {
                 Box::new(object) as Box<dyn BACnetObject>
             }};
         }
-        let mut db = ObjectDatabase::new();
+        let mut db = ObjectDatabase::with_protocol_revision(
+            bacnet_types::protocol_revision::ProtocolRevision::R24,
+        );
         for mut object in [
             build!(ColorObject),
             build!(ColorTemperatureObject),
@@ -197,7 +201,9 @@ fn value_profile_masks_and_saved_empty_are_independent_of_present_value_mode() {
                 }};
             }
             // Separate PICS per mode prevents type-level union from hiding a gap.
-            let mut db = ObjectDatabase::new();
+            let mut db = ObjectDatabase::with_protocol_revision(
+                bacnet_types::protocol_revision::ProtocolRevision::R24,
+            );
             for object in [
                 build!(AnalogValueObject::with_tags_persistence(
                     1,
@@ -294,7 +300,9 @@ fn input_profile_masks_and_saved_empty_are_independent_of_out_of_service() {
                     Box::new(object) as Box<dyn BACnetObject>
                 }};
             }
-            let mut db = ObjectDatabase::new();
+            let mut db = ObjectDatabase::with_protocol_revision(
+                bacnet_types::protocol_revision::ProtocolRevision::R24,
+            );
             for object in [
                 build!(AnalogInputObject::with_tags_persistence(
                     1,
@@ -388,7 +396,9 @@ fn output_profile_masks_and_saved_empty_are_independent_of_out_of_service() {
                     Box::new(object) as Box<dyn BACnetObject>
                 }};
             }
-            let mut db = ObjectDatabase::new();
+            let mut db = ObjectDatabase::with_protocol_revision(
+                bacnet_types::protocol_revision::ProtocolRevision::R24,
+            );
             for object in [
                 build!(AnalogOutputObject::with_tags_persistence(
                     1,
@@ -473,7 +483,9 @@ fn device_profile_masks_and_saved_empty_retain_optional_pics_rows() {
                 bacnet_types::primitives::PropertyValue::Unsigned(0)
             );
         }
-        let mut db = ObjectDatabase::new();
+        let mut db = ObjectDatabase::with_protocol_revision(
+            bacnet_types::protocol_revision::ProtocolRevision::R24,
+        );
         db.add(Box::new(object)).unwrap();
         let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
             .instance_types_only(&db);

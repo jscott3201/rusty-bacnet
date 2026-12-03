@@ -72,7 +72,9 @@ fn each_catalogue_type_has_its_creation_only_properties_and_deleteability() {
 
 #[test]
 fn an_initializer_sets_its_own_types_objects_and_refuses_any_other() {
-    let mut db = ObjectDatabase::new();
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     for object in representatives() {
         db.add(object).unwrap();
     }

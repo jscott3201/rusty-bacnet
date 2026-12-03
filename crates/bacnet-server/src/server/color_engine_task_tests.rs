@@ -34,7 +34,8 @@ async fn start(
         DeviceObject::new(DeviceConfig {
             identity: bacnet_objects::DeviceIdentity::new(1474, 0)
                 .expect("valid Device identity")
-                .with_name("Color-engine-device"),
+                .with_name("Color-engine-device")
+                .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
             ..DeviceConfig::default()
         })
         .unwrap(),
@@ -42,7 +43,9 @@ async fn start(
     .unwrap();
     db.add(object).unwrap();
     let config = ServerConfig {
-        device: bacnet_objects::DeviceIdentity::new(1474, 0).unwrap(),
+        device: bacnet_objects::DeviceIdentity::new(1474, 0)
+            .unwrap()
+            .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
         enable_event_enrollment: false,
         ..ServerConfig::default()
     };

@@ -12396,8 +12396,9 @@ The server automatically dispatches:
 - SubscribeCOV, SubscribeCOVProperty, SubscribeCOVPropertyMultiple (mutation-gated)
 - CreateObject, DeleteObject (mutation-gated). The Device's
   Protocol_Object_Types_Supported comes from
-  `bacnet_objects::device::SUPPORTED_OBJECT_TYPES`, every type the crate
-  builds, and CreateObject reads the same list. A request naming an
+  `bacnet_objects::device::supported_object_types(claim)`, every type the
+  crate builds that the device's claimed Protocol_Revision defines, and
+  CreateObject reads the same list. A request naming an
   identifier already in use is OBJECT / OBJECT_IDENTIFIER_ALREADY_EXISTS
   first, whatever its type. Then a type outside the list is OBJECT /
   UNSUPPORTED_OBJECT_TYPE whatever the instance, and a listed type the server
@@ -12560,7 +12561,8 @@ let server = BACnetServer::bip_builder()
 ```
 
 - **Which types.** A standard type the Device lists in
-  Protocol_Object_Types_Supported (`bacnet_objects::device::SUPPORTED_OBJECT_TYPES`)
+  Protocol_Object_Types_Supported (`bacnet_objects::device::supported_object_types`
+  of its claimed Protocol_Revision)
   other than Device and Network Port, which model the node itself, or a
   proprietary type from 128 to 1023. Anything else, and a second
   registration for the same type, is refused with `Error::InvalidConfig` when it
@@ -12820,6 +12822,45 @@ on the wire, refused with WRITE_ACCESS_DENIED as before.
   `bacnet-device-core` (on with `std`) carries this path. A firmware image
   built without it keeps both properties read-only and leaves the path out
   of its flash; a Tags file holding a written half still loads, unapplied.
+
+### The claimed Protocol_Revision (#2846)
+
+A device claims one Protocol_Revision, and may hold nothing a later
+revision introduced. The claim is a setting on the Device identity, taken
+from the short ladder the stack supports in full:
+`bacnet_types::protocol_revision::ProtocolRevision::R22` (the default),
+`R23` and `R24`. `ProtocolRevision::new(n)` refuses any other number with
+`RevisionError::OutsideLadder`.
+
+```rust
+use bacnet_objects::DeviceIdentity;
+use bacnet_types::protocol_revision::ProtocolRevision;
+
+let identity = DeviceIdentity::new(1234, 42)?.with_protocol_revision(ProtocolRevision::R24);
+let mut db = identity.build_database()?; // claims 24, as its Device does
+```
+
+- **One setting.** The Device's Protocol_Revision, the lengths of
+  Protocol_Services_Supported and Protocol_Object_Types_Supported (49 bits;
+  63 bits at 22 and 23, 65 at 24), the server's served Device, the PICS and
+  CreateObject's "unsupported type" answer all follow it. The two bit
+  strings come from `ProtocolRevision::services_supported` and
+  `ProtocolRevision::object_types_supported`.
+- **Refused when added, not hidden.** `ObjectDatabase::add` refuses an
+  object type newer than the claim (Color and Color Temperature need 24)
+  and an object holding a property newer than it (a Lighting Output with a
+  trim set, either lighting output with a colour link: 24), with
+  `Error::Revision` naming the revision to claim. A custom object marks
+  such a row with `PropertyMetadata::since(revision)`.
+- **A database built by hand** takes the claim from the `DeviceObject`
+  added to it, so add the Device first; with no Device it claims 22, or
+  what `ObjectDatabase::with_protocol_revision` gave it. A second Device
+  must claim the same. A server refuses to start when the database's claim,
+  or the Protocol_Revision a Device type of your own states, differs from
+  the identity's.
+- **BACnet/SC.** A device on a BACnet/SC link can claim 22 or 23, not yet
+  24: the start refuses with `RevisionError::SecureConnectPort` until the
+  SC Network Port has the properties revision 24 asks for (#2852).
 
 ### The Device's storage (#2730)
 

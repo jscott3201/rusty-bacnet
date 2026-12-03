@@ -7,6 +7,7 @@ pub use bacnet_types::datatype::{ArraySize, Datatype, ValueShape, ValueType, sta
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::PropertyValue;
+use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 
 use crate::traits::BACnetObject;
 
@@ -199,6 +200,11 @@ pub struct PropertyMetadata {
     /// object states one for a property the standard has none for, such as
     /// a proprietary one, with [`Self::with_value_type`].
     pub value_type: Option<ValueType>,
+    /// The protocol revision that introduced the property on this object
+    /// type, where that is later than 22, the lowest a device can claim
+    /// (#2846); [`Self::since`] states it. A device claiming less can't
+    /// hold an object with this row: the database refuses to add it.
+    pub revision: ProtocolRevision,
 }
 
 impl PropertyMetadata {
@@ -251,7 +257,32 @@ impl PropertyMetadata {
             presence_condition,
             write_capability,
             value_type: None,
+            revision: ProtocolRevision::R22,
         }
+    }
+
+    /// The same row, for a property `revision` introduced on this object
+    /// type. Every row of a later revision than 22 says so, built-in or an
+    /// application's own, so that a device claiming less never serves it.
+    ///
+    /// ```
+    /// use bacnet_objects::property_metadata::{
+    ///     PropertyConformance, PropertyMetadata, PropertyWriteCapability,
+    /// };
+    /// use bacnet_types::enums::PropertyIdentifier;
+    /// use bacnet_types::protocol_revision::ProtocolRevision;
+    ///
+    /// let row = PropertyMetadata::new(
+    ///     PropertyIdentifier::HIGH_END_TRIM,
+    ///     PropertyConformance::Optional,
+    ///     None,
+    ///     PropertyWriteCapability::Always,
+    /// );
+    /// assert_eq!(row.revision, ProtocolRevision::R22);
+    /// assert_eq!(row.since(ProtocolRevision::R24).revision, ProtocolRevision::R24);
+    /// ```
+    pub const fn since(self, revision: ProtocolRevision) -> Self {
+        Self { revision, ..self }
     }
 
     /// The same row, stating its own datatype and shape.
@@ -305,6 +336,26 @@ pub fn value_type_of(
     match rows.iter().find(|row| row.property_identifier == property) {
         Some(row) => row.effective_value_type(object_type),
         None => standard_value_type(object_type, property),
+    }
+}
+
+/// Refuse an object of `object_type` with `rows` for a device claiming
+/// `claimed`: its type, or the first of its rows, that a later revision
+/// introduced (#2846). The refusal names the revision to claim.
+pub fn check_revision(
+    claimed: ProtocolRevision,
+    object_type: ObjectType,
+    rows: &[PropertyMetadata],
+) -> Result<(), RevisionError> {
+    claimed.check_object_type(object_type)?;
+    match rows.iter().find(|row| row.revision > claimed) {
+        Some(row) => Err(RevisionError::Property {
+            object_type,
+            property: row.property_identifier,
+            claimed,
+            needs: row.revision,
+        }),
+        None => Ok(()),
     }
 }
 
