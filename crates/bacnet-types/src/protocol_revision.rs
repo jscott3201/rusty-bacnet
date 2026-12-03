@@ -27,6 +27,7 @@
 
 use core::fmt;
 
+use crate::data_link::DataLink;
 use crate::enums::{ObjectType, PropertyIdentifier, ServiceSupported};
 
 /// A claimed Protocol_Revision: one step of [`Self::LADDER`].
@@ -56,6 +57,24 @@ impl ProtocolRevision {
 
     /// What a device claims unless it is told otherwise: revision 22.
     pub const DEFAULT: Self = Self::R22;
+
+    /// The highest step of [`Self::LADDER`].
+    pub const HIGHEST: Self = Self::R24;
+
+    /// The highest revision a device with a BACnet/SC data link can claim
+    /// for now (#2852): from revision 24 the Network Port object of such a
+    /// link needs the BACnet/SC properties of Addendum 135-2020cc, which
+    /// this stack's does not have.
+    ///
+    /// [`check_data_link`](Self::check_data_link) applies it wherever the
+    /// link is known: a server's and an endpoint's own transport at start,
+    /// and each port of a router whose application port hosts a device.
+    /// One case is out of its reach: a device on another link that only
+    /// declares a BACnet/SC port in its identity. That declaration is a
+    /// Network Port of type VIRTUAL, as a loopback's is, so nothing can
+    /// tell the two apart until #2852 gives the BACnet/SC port its own
+    /// properties.
+    pub const HIGHEST_WITH_SECURE_CONNECT: Self = Self::R23;
 
     /// Every revision a device built on this stack may claim, lowest first.
     pub const LADDER: &'static [Self] = &[Self::R22, Self::R23, Self::R24];
@@ -95,12 +114,19 @@ impl ProtocolRevision {
     }
 
     /// The lowest step of the ladder that defines `object_type`, or `None`
-    /// for a standard type no step defines yet. A proprietary type (128 and
-    /// up) belongs to its vendor, not to a revision, so every step takes it.
+    /// for a standard type no step defines: one newer than the ladder, or
+    /// Network Security (38), which revision 22 removed. Clause 21 keeps
+    /// position 38 in both the object-type enumeration and the
+    /// supported-types string as a removed entry, so the string keeps its
+    /// length and that bit is never set. A proprietary type (128 and up)
+    /// belongs to its vendor, not to a revision, so every step takes it.
     pub const fn introducing(object_type: ObjectType) -> Option<Self> {
         let raw = object_type.to_raw();
         if raw >= 128 {
             return Some(Self::R22);
+        }
+        if raw == ObjectType::NETWORK_SECURITY.to_raw() {
+            return None;
         }
         let mut step = 0;
         while step < Self::LADDER.len() {
@@ -118,6 +144,40 @@ impl ProtocolRevision {
         match Self::introducing(object_type) {
             Some(needs) => needs.0 <= self.0,
             None => false,
+        }
+    }
+
+    /// The lowest step of the ladder that defines the standard property
+    /// `property`. 135-2020 (revision 22) ends at Device_UUID (507); the
+    /// identifiers after it that this stack knows, 508 to 511 and those
+    /// from 4194304 up, came with Addenda 135-2020bv, ca and cc, all of
+    /// revision 24. The vendor range between them, 512 to 4194303, belongs
+    /// to no revision.
+    ///
+    /// An object's metadata marks the same rows
+    /// (`PropertyMetadata::since` in `bacnet-objects`); the check that
+    /// keeps an object out takes the later of the two, so a row added
+    /// without its mark is still held to this.
+    pub const fn introducing_property(property: PropertyIdentifier) -> Self {
+        let raw = property.to_raw();
+        if (raw > 507 && raw < 512) || raw >= 4_194_304 {
+            Self::R24
+        } else {
+            Self::R22
+        }
+    }
+
+    /// Refuse this claim for a device on `link`: past
+    /// [`Self::HIGHEST_WITH_SECURE_CONNECT`] on BACnet/SC (#2852). Every
+    /// other link takes every step.
+    pub const fn check_data_link(self, link: DataLink) -> Result<(), RevisionError> {
+        if matches!(link, DataLink::Sc) && self.0 > Self::HIGHEST_WITH_SECURE_CONNECT.0 {
+            Err(RevisionError::SecureConnectPort {
+                claimed: self,
+                highest: Self::HIGHEST_WITH_SECURE_CONNECT,
+            })
+        } else {
+            Ok(())
         }
     }
 
@@ -192,7 +252,10 @@ impl ProtocolRevision {
         let mut bits = SupportedBits::new(self.object_types_supported_bits());
         let mut next = 0;
         while next < object_types.len() {
-            bits.set(object_types[next].to_raw() as usize);
+            // Not Network Security: its position stays, never set.
+            if object_types[next].to_raw() != ObjectType::NETWORK_SECURITY.to_raw() {
+                bits.set(object_types[next].to_raw() as usize);
+            }
             next += 1;
         }
         bits
@@ -220,7 +283,10 @@ impl ProtocolRevision {
     ) -> SupportedBits {
         let mut bits = SupportedBits::new(self.object_types_supported_bits());
         for object_type in object_types {
-            if let Ok(bit) = usize::try_from(object_type.to_raw()) {
+            // Not Network Security: its position stays, never set.
+            if object_type != ObjectType::NETWORK_SECURITY
+                && let Ok(bit) = usize::try_from(object_type.to_raw())
+            {
                 bits.set(bit);
             }
         }
@@ -329,7 +395,8 @@ pub enum RevisionError {
     },
     /// A device claiming `claimed` can't hold an object of `object_type`,
     /// which a later revision introduced. Claim `needs` to hold one; `None`
-    /// when no step of the ladder defines the type yet.
+    /// when no step of the ladder defines the type: it is newer than the
+    /// ladder, or the standard removed it.
     ObjectType {
         /// The refused object type.
         object_type: ObjectType,
@@ -359,6 +426,21 @@ pub enum RevisionError {
         /// The claim it has to match.
         claimed: ProtocolRevision,
     },
+    /// An object database claims one revision and the device identity it is
+    /// to be served under claims another. Make the database with the
+    /// identity's claim, or set it before the start.
+    Database {
+        /// What the database claims.
+        database: ProtocolRevision,
+        /// What the identity claims.
+        claimed: ProtocolRevision,
+    },
+    /// The claim of a database can't change while a server or an endpoint
+    /// serves it: the claim is fixed from their start to their stop.
+    Serving {
+        /// The claim the database keeps.
+        claimed: ProtocolRevision,
+    },
     /// A device with a BACnet/SC port can't claim `claimed` yet: from
     /// revision 24 such a port's Network Port object needs the BACnet/SC
     /// properties of Addendum 135-2020cc, which this stack does not have
@@ -369,25 +451,6 @@ pub enum RevisionError {
         /// The highest claim a device with a BACnet/SC port can make.
         highest: ProtocolRevision,
     },
-}
-
-impl RevisionError {
-    /// The highest revision a device with a BACnet/SC port can claim
-    /// (#2852).
-    pub const HIGHEST_WITH_SECURE_CONNECT: ProtocolRevision = ProtocolRevision::R23;
-
-    /// Refuse `claimed` for a device with a BACnet/SC port when it is past
-    /// [`Self::HIGHEST_WITH_SECURE_CONNECT`].
-    pub const fn check_secure_connect(claimed: ProtocolRevision) -> Result<(), Self> {
-        if claimed.0 > Self::HIGHEST_WITH_SECURE_CONNECT.0 {
-            Err(Self::SecureConnectPort {
-                claimed,
-                highest: Self::HIGHEST_WITH_SECURE_CONNECT,
-            })
-        } else {
-            Ok(())
-        }
-    }
 }
 
 impl fmt::Display for RevisionError {
@@ -418,8 +481,8 @@ impl fmt::Display for RevisionError {
                 needs: None,
             } => write!(
                 f,
-                "object type {object_type} is newer than every protocol revision this stack \
-                 can claim; the device claims {claimed}"
+                "no protocol revision this stack can claim defines object type {object_type}; \
+                 the device claims {claimed}"
             ),
             Self::Property {
                 object_type,
@@ -434,6 +497,16 @@ impl fmt::Display for RevisionError {
             Self::Mismatch { device, claimed } => write!(
                 f,
                 "the Device object states protocol revision {device} where {claimed} is claimed"
+            ),
+            Self::Database { database, claimed } => write!(
+                f,
+                "the object database claims protocol revision {database} where the device \
+                 identity claims {claimed}"
+            ),
+            Self::Serving { claimed } => write!(
+                f,
+                "the claimed protocol revision stays {claimed} while a server or endpoint \
+                 serves the database"
             ),
             Self::SecureConnectPort { claimed, highest } => write!(
                 f,
@@ -591,15 +664,26 @@ mod tests {
 
     #[test]
     fn the_secure_connect_limit_names_both_revisions() {
+        use crate::data_link::DataLink;
         assert_eq!(
-            RevisionError::check_secure_connect(ProtocolRevision::R22),
-            Ok(())
+            ProtocolRevision::HIGHEST,
+            *ProtocolRevision::LADDER.last().unwrap()
         );
-        assert_eq!(
-            RevisionError::check_secure_connect(ProtocolRevision::R23),
-            Ok(())
-        );
-        let refused = RevisionError::check_secure_connect(ProtocolRevision::R24).unwrap_err();
+        for link in [
+            DataLink::Bip,
+            DataLink::Bip6,
+            DataLink::Mstp,
+            DataLink::Ethernet,
+        ] {
+            for step in ProtocolRevision::LADDER {
+                assert_eq!(step.check_data_link(link), Ok(()), "{link:?} {step}");
+            }
+        }
+        assert_eq!(ProtocolRevision::R22.check_data_link(DataLink::Sc), Ok(()));
+        assert_eq!(ProtocolRevision::R23.check_data_link(DataLink::Sc), Ok(()));
+        let refused = ProtocolRevision::R24
+            .check_data_link(DataLink::Sc)
+            .unwrap_err();
         assert_eq!(
             refused,
             RevisionError::SecureConnectPort {
@@ -612,6 +696,73 @@ mod tests {
             text.contains("24") && text.contains("23") && text.contains("#2852"),
             "{text}"
         );
+    }
+
+    /// Clause 21 keeps position 38 as a removed entry: no step defines
+    /// Network Security, and the refusal doesn't call it a newer type.
+    #[test]
+    fn the_removed_object_type_belongs_to_no_step() {
+        let removed = ObjectType::NETWORK_SECURITY;
+        assert_eq!(removed.to_raw(), 38);
+        assert_eq!(ProtocolRevision::introducing(removed), None);
+        for step in ProtocolRevision::LADDER {
+            assert!(!step.defines_object_type(removed));
+            let bits = step.object_types_supported([removed, ObjectType::DEVICE]);
+            assert!(!bits.get(38));
+            assert!(bits.get(8));
+            let text = std::format!("{}", step.check_object_type(removed).unwrap_err());
+            assert!(text.starts_with("no protocol revision"), "{text}");
+        }
+        // Its neighbours are ordinary revision-22 types.
+        assert_eq!(
+            ProtocolRevision::introducing(ObjectType::from_raw(37)),
+            Some(ProtocolRevision::R22)
+        );
+        assert_eq!(
+            ProtocolRevision::introducing(ObjectType::from_raw(39)),
+            Some(ProtocolRevision::R22)
+        );
+    }
+
+    /// 135-2020 ends at Device_UUID (507); every standard identifier this
+    /// stack knows past it is revision 24, and the vendor range between is
+    /// no revision's.
+    #[test]
+    fn a_property_past_the_2020_range_is_revision_24() {
+        use PropertyIdentifier as P;
+        for old in [
+            P::PRESENT_VALUE,
+            P::DEVICE_UUID,
+            P::from_raw(512),
+            P::from_raw(4_194_303),
+        ] {
+            assert_eq!(
+                ProtocolRevision::introducing_property(old),
+                ProtocolRevision::R22,
+                "{old}"
+            );
+        }
+        for new in [
+            P::ADDITIONAL_REFERENCE_PORTS,
+            P::ISSUER_CERTIFICATE_FILES,
+            P::MAX_BVLC_LENGTH_ACCEPTED,
+            P::SC_PRIMARY_HUB_URI,
+            P::COLOR_OVERRIDE,
+            P::COLOR_REFERENCE,
+            P::OVERRIDE_COLOR_REFERENCE,
+            P::DEFAULT_COLOR,
+            P::COLOR_COMMAND,
+            P::WRITE_EVERY_SCHEDULED_ACTION,
+            P::HIGH_END_TRIM,
+            P::LOW_END_TRIM,
+            P::TRIM_FADE_TIME,
+        ] {
+            assert_eq!(
+                ProtocolRevision::introducing_property(new),
+                ProtocolRevision::R24,
+                "{new}"
+            );
+        }
     }
 
     #[test]

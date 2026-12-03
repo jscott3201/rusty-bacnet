@@ -57,10 +57,8 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         let identity = identity.resolve(self.local_receive_capacity)?;
         // A BACnet/SC device can't claim revision 24 yet (#2852), whichever
         // way the session serves.
-        if self.data_link == Some(bacnet_types::data_link::DataLink::Sc) {
-            bacnet_types::protocol_revision::RevisionError::check_secure_connect(
-                identity.protocol_revision(),
-            )?;
+        for link in &self.data_links {
+            identity.protocol_revision().check_data_link(*link)?;
         }
         // Validate before replacing configuration or constructing an object.
         if let Some(database) = &self.database {

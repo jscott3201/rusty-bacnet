@@ -57,13 +57,32 @@ class ClaimKeywordTests(unittest.TestCase):
                     self.assertIn(f"protocol revision {off} ", text)
                     self.assertIn(LADDER, text)
 
+    def test_a_value_no_revision_could_be_is_a_value_error_too(self):
+        for name, build in CONSTRUCTORS.items():
+            for off in (-1, 65536, 70000, 2**80):
+                with self.subTest(name, protocol_revision=off):
+                    with self.assertRaises(ValueError) as raised:
+                        build(protocol_revision=off)
+                    text = str(raised.exception)
+                    self.assertIn(f"protocol revision {off} ", text)
+                    self.assertIn(LADDER, text)
+            for wrong in ("22", 22.0, None):
+                with self.subTest(name, protocol_revision=wrong), self.assertRaises(TypeError):
+                    build(protocol_revision=wrong)
+
     def test_the_keyword_is_keyword_only(self):
-        for name in ("BipEndpoint", "MstpEndpoint", "ScEndpoint"):
-            with self.subTest(name), self.assertRaises(ValueError):
-                CONSTRUCTORS[name](protocol_revision=25)
-        with self.assertRaises(TypeError):
-            BACnetServer(DEVICE, "D", "127.0.0.1", 0, "127.0.0.1", "bip", None, None, None, None,
-                         None, None, None, None, None, None, 24)
+        import inspect
+        for cls in (BACnetServer, BipEndpoint, MstpEndpoint, ScEndpoint):
+            with self.subTest(cls.__name__):
+                parameters = inspect.signature(cls).parameters
+                self.assertIs(parameters["protocol_revision"].kind,
+                              inspect.Parameter.KEYWORD_ONLY)
+                # As many positional arguments as the constructor has
+                # parameters reaches past the last positional one, so the
+                # call is refused for its count before any value is read.
+                with self.assertRaises(TypeError) as raised:
+                    cls(*([DEVICE] * len(parameters)))
+                self.assertIn("positional", str(raised.exception))
 
     def test_a_secure_connect_device_stops_at_23(self):
         for name in ON_SC:

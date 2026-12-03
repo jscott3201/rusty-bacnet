@@ -10,23 +10,22 @@
 //! Each refusal is an [`Error::Revision`] that names the revision to claim;
 //! nothing is hidden from the wire instead.
 //!
-//! The claim is set in one place, the
-//! [`DeviceIdentity`](crate::DeviceIdentity), and reaches the database with
-//! the [`DeviceObject`] built from it: a database takes that Device's claim
-//! when the Device is added. A database with no such Device claims 22, or
-//! what [`ObjectDatabase::with_protocol_revision`] gave it, so add the
-//! Device first. An application's own Device type brings no claim: what it
-//! states as Protocol_Revision is its own to keep in step, and a server
-//! refuses to start on one that differs from its identity.
-//!
-//! [`ObjectDatabase::protocol_revision`] lists every place the claim moves.
+//! The claim has one owner, the [`DeviceIdentity`](crate::DeviceIdentity).
+//! A database is made with it ([`ObjectDatabase::with_protocol_revision`],
+//! or [`DeviceIdentity::build_database`](crate::DeviceIdentity::build_database),
+//! which passes its own) and no object changes it: a [`DeviceObject`] built
+//! from an identity of another claim is refused like anything else that
+//! doesn't fit. [`ObjectDatabase::protocol_revision`] lists the places the
+//! claim is set. An application's own Device type is not seen as one here:
+//! what it states as Protocol_Revision is its own to keep in step, and a
+//! server refuses to start on one that differs from its identity.
 //!
 //! One limit is not the database's to see: a device on a BACnet/SC link
 //! can't claim revision 24 yet (#2852). The declared port of such a device
 //! has the same Network_Type as a loopback's, so the server refuses that
-//! claim at start, where the link is known.
+//! claim at start, where the link is known
+//! ([`ProtocolRevision::check_data_link`]).
 
-use bacnet_types::enums::ObjectType;
 use bacnet_types::error::Error;
 use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 
@@ -36,112 +35,120 @@ use crate::property_metadata::check_revision;
 use crate::traits::BACnetObject;
 
 impl ObjectDatabase {
-    /// The Protocol_Revision this database's device claims: what its
-    /// [`DeviceObject`] brought when it was added, or else 22 or what
-    /// [`with_protocol_revision`](Self::with_protocol_revision) gave it.
+    /// The Protocol_Revision this database's device claims: 22, or what
+    /// [`with_protocol_revision`](Self::with_protocol_revision) or
+    /// [`set_protocol_revision`](Self::set_protocol_revision) gave it.
     ///
-    /// # When the claim moves
+    /// # Where the claim is set
     ///
-    /// The claim changes in three places and nowhere else:
+    /// In two places, both explicit, and nowhere else:
     ///
     /// 1. [`with_protocol_revision`](Self::with_protocol_revision) sets it
-    ///    as the database is made, before it holds anything.
+    ///    as the database is made. [`new`](Self::new) claims 22.
     /// 2. [`set_protocol_revision`](Self::set_protocol_revision) changes it
-    ///    on a database that holds no [`DeviceObject`] of another claim, and
-    ///    only to a revision every held object fits.
-    /// 3. [`add`](Self::add) of a [`DeviceObject`] whose identity claims
-    ///    something else, when the database then holds no other Device: it
-    ///    is the first Device in, or it replaces the only one under the same
-    ///    identifier. Every other object held is checked against the new
-    ///    claim first, so the claim never moves below an object already in:
-    ///    the first one that doesn't fit refuses the add, and the database,
-    ///    its Device and its claim stay as they were.
+    ///    on a database that no server or endpoint is serving, to a
+    ///    revision every object held fits.
     ///
-    /// Nothing else moves it. Adding any other object, removing an object
-    /// (the Device included: the claim it brought stays) and a write to a
-    /// property leave it alone. So does a [`DeviceObject`] added beside
-    /// another Device, which is refused when the two claims differ, and an
-    /// application's own Device type or a wrapper around a [`DeviceObject`],
-    /// neither of which is seen as one here.
+    /// No object moves it. A [`DeviceObject`] states the claim of the
+    /// identity it was built from, so [`add`](Self::add) refuses one whose
+    /// claim is not the database's, whether it is the first Device, a
+    /// second, or a replacement. And from the start of a server or an
+    /// endpoint on this database to its stop the claim is fixed: the Device
+    /// it serves states the identity's claim, which the start checked
+    /// against this one.
     pub fn protocol_revision(&self) -> ProtocolRevision {
         self.protocol_revision
     }
 
-    /// Change the claim of a database that holds no [`DeviceObject`] to
-    /// `revision`, when every object held fits it. Raising it always does;
-    /// lowering it is refused, with the database unchanged, by the first
-    /// object newer than `revision`.
+    /// Change the claim to `revision`, when every object held fits it and
+    /// nothing is serving the database. Raising it fits everything but a
+    /// [`DeviceObject`]; lowering it is refused by the first object newer
+    /// than `revision`. Either way a refusal leaves the database as it was.
     ///
     /// A [`DeviceObject`] states its identity's revision, fixed when it was
-    /// built, so a database holding one of another claim is refused too:
-    /// add a Device built for `revision` in its place, which brings the
-    /// claim with it.
+    /// built, so a database holding one of another claim is refused: remove
+    /// it, set the claim, and add a Device built for `revision`.
+    ///
+    /// While a server or an endpoint serves the database
+    /// ([`local_device`](Self::local_device) is bound) every call is
+    /// refused with [`RevisionError::Serving`], the one to the claim it
+    /// already has included: a running device does not change what it
+    /// claims.
     pub fn set_protocol_revision(&mut self, revision: ProtocolRevision) -> Result<(), Error> {
-        for object in self.objects.values() {
-            check_revision(
-                revision,
-                object.object_identifier().object_type(),
-                &object.property_metadata(),
-            )?;
-            if let Some(device) = stock_claim(object.as_ref())
-                && device != revision
-            {
-                return Err(RevisionError::Mismatch {
-                    device: u64::from(device.get()),
-                    claimed: revision,
-                }
-                .into());
+        if self.bound_device.is_some() {
+            return Err(RevisionError::Serving {
+                claimed: self.protocol_revision,
             }
+            .into());
+        }
+        for object in self.objects.values() {
+            check_fits(revision, object.as_ref())?;
         }
         self.protocol_revision = revision;
+        for object in self.objects.values_mut() {
+            tell_claim(revision, object.as_mut());
+        }
         Ok(())
     }
 
-    /// The claim once `object` is in, or why the claim keeps it out.
-    ///
-    /// Any object but a [`DeviceObject`] has to fit the claim as it stands.
-    /// A [`DeviceObject`] brings its own: the first one in, or one
-    /// replacing the only Device, moves the claim to its identity's, when
-    /// every object already held fits that. Beside another Device it has to
-    /// claim what the database does.
-    /// [`protocol_revision`](Self::protocol_revision) lists every place the
-    /// claim moves.
-    pub(super) fn claim_with(
-        &self,
-        object: &(dyn BACnetObject + 'static),
-    ) -> Result<ProtocolRevision, Error> {
-        let claimed = self.protocol_revision;
-        let oid = object.object_identifier();
-        let rows = object.property_metadata();
-        let Some(stated) = stock_claim(object) else {
-            check_revision(claimed, oid.object_type(), &rows)?;
-            return Ok(claimed);
-        };
-        if stated != claimed {
-            let beside_another = self
-                .type_index
-                .get(&ObjectType::DEVICE)
-                .is_some_and(|devices| devices.iter().any(|held| *held != oid));
-            if beside_another {
-                return Err(RevisionError::Mismatch {
-                    device: u64::from(stated.get()),
-                    claimed,
-                }
-                .into());
-            }
-            for (held, other) in &self.objects {
-                if *held != oid {
-                    check_revision(stated, held.object_type(), &other.property_metadata())?;
-                }
-            }
-        }
-        check_revision(stated, oid.object_type(), &rows)?;
-        Ok(stated)
+    /// Tell `object` the claim, as it comes in.
+    pub(super) fn tell_claim(&self, object: &mut (dyn BACnetObject + 'static)) {
+        tell_claim(self.protocol_revision, object);
+    }
+
+    /// Why the claim keeps `object` out, if it does: its type or one of its
+    /// rows is newer than the claim, or it is a [`DeviceObject`] built for
+    /// another claim.
+    pub(super) fn check_claim(&self, object: &(dyn BACnetObject + 'static)) -> Result<(), Error> {
+        check_fits(self.protocol_revision, object)
     }
 }
 
-/// The claim `object` brings, when it is the bundled Device itself and not
-/// an application's own type or a wrapper around one.
+/// Refuse `object` for a database claiming `claimed`.
+fn check_fits(
+    claimed: ProtocolRevision,
+    object: &(dyn BACnetObject + 'static),
+) -> Result<(), Error> {
+    check_revision(
+        claimed,
+        object.object_identifier().object_type(),
+        &object.property_metadata(),
+    )?;
+    match stock_claim(object) {
+        Some(stated) if stated != claimed => Err(RevisionError::Mismatch {
+            device: u64::from(stated.get()),
+            claimed,
+        }
+        .into()),
+        _ => Ok(()),
+    }
+}
+
+/// What [`ObjectDatabase::with_object_adapter`] left in a slot, held to the
+/// claim as an added object is, and told it.
+pub(super) fn check_adapted(
+    claimed: ProtocolRevision,
+    object: &mut (dyn BACnetObject + 'static),
+) -> Result<(), Error> {
+    check_fits(claimed, object)?;
+    tell_claim(claimed, object);
+    Ok(())
+}
+
+/// Give `object` the claim when what it takes depends on it: a Channel,
+/// whose value has choices newer than revision 22.
+fn tell_claim(claimed: ProtocolRevision, object: &mut (dyn BACnetObject + 'static)) {
+    if let Some(channel) = object
+        .as_stored_any_mut(crate::traits::ObjectStorageAccess(()))
+        .downcast_mut::<crate::channel::ChannelObject>()
+    {
+        channel.set_claimed_revision(claimed);
+    }
+}
+
+/// The claim `object` states, when it is the bundled Device itself and not
+/// an application's own type or a wrapper around one. Only ever compared
+/// with the database's claim, never taken from here.
 fn stock_claim(object: &(dyn BACnetObject + 'static)) -> Option<ProtocolRevision> {
     object
         .as_stored_any(crate::traits::ObjectStorageAccess(()))

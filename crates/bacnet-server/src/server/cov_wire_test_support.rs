@@ -157,7 +157,7 @@ impl Harness {
             .with_max_apdu(config.device.max_apdu_length())
             .unwrap();
         let (tx, rx) = mpsc::channel(16);
-        let mut db = ObjectDatabase::new();
+        let mut db = ObjectDatabase::with_protocol_revision(config.device.protocol_revision());
         db.add(Box::new(
             DeviceObject::new(DeviceConfig {
                 identity: bacnet_objects::DeviceIdentity::new(856, 0)

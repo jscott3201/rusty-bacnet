@@ -29,7 +29,11 @@ pub(in crate::server) fn check<T: TransportPort>(
     configured: Vec<DeviceBinding>,
     transport: &T,
 ) -> Result<StartSettings, Error> {
-    crate::local_device::check_claim_on_link(&config.device, transport.data_link())?;
+    crate::local_device::check_claim_on_links(
+        &config.device,
+        transport.data_link(),
+        transport.attached_data_links(),
+    )?;
     super::super::network_port::validate_apdu_capacity(config, transport)?;
     let settled = settle(config, configured, |mac| {
         transport.is_group_destination(mac)

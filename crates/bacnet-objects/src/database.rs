@@ -96,17 +96,15 @@ impl Default for ObjectDatabase {
 
 impl ObjectDatabase {
     /// Create an empty database, which claims the default
-    /// Protocol_Revision, 22, until a
-    /// [`DeviceObject`](crate::device::DeviceObject) of another claim is
-    /// added ([`add`](Self::add)).
+    /// Protocol_Revision, 22
+    /// ([`with_protocol_revision`](Self::with_protocol_revision) for another).
     pub fn new() -> Self {
         Self::with_protocol_revision(ProtocolRevision::DEFAULT)
     }
 
     /// Create an empty database that claims `revision` (#2846), which
-    /// decides what [`add`](Self::add) takes. For a database that is to
-    /// hold objects newer than revision 22 and no Device, or none yet; a
-    /// Device added later brings its own claim.
+    /// decides what [`add`](Self::add) takes: the claim of the identity its
+    /// Device is built from, when it is to hold one.
     pub fn with_protocol_revision(revision: ProtocolRevision) -> Self {
         Self {
             protocol_revision: revision,
@@ -137,11 +135,8 @@ impl ObjectDatabase {
     /// (#2846): one of a type, or holding a property, that a later revision
     /// introduced, such as a Color object or a Lighting Output with a trim
     /// under a claim below 24. The error names the revision to claim. A
-    /// [`DeviceObject`](crate::device::DeviceObject) brings the claim with
-    /// it: the first one added, or one replacing the only Device, moves
-    /// the claim to its identity's, refused when an object already held is
-    /// newer than that. So add the Device first. Beside another Device it
-    /// must claim what the database does.
+    /// [`DeviceObject`](crate::device::DeviceObject) must have been built
+    /// for the database's claim, and is refused otherwise.
     ///
     /// Returns PROPERTY / DUPLICATE_NAME if another object already has the
     /// same `object_name()`, as
@@ -171,16 +166,12 @@ impl ObjectDatabase {
     /// ([`object_list`](Self::object_list), #2669); a replaced one keeps its
     /// place and leaves the revision alone.
     ///
-    /// An object the claimed Protocol_Revision keeps out is refused with
-    /// [`Error::Revision`], which names the revision to claim (#2846). A
-    /// [`DeviceObject`](crate::device::DeviceObject) of another claim moves
-    /// the database's claim when it is the first Device in or replaces the
-    /// only one, and only when everything already held fits its claim;
-    /// [`protocol_revision`](Self::protocol_revision) lists every place the
-    /// claim moves.
+    /// No object moves the claim, in any order of adding;
+    /// [`protocol_revision`](Self::protocol_revision) says where it is set.
     pub fn add(&mut self, mut object: Box<dyn BACnetObject>) -> Result<(), Error> {
-        // A Device brings the claimed revision with it (#2846).
-        self.protocol_revision = self.addable(object.as_ref())?;
+        // Nothing newer than the claimed revision comes in (#2846).
+        self.check_addable(object.as_ref())?;
+        self.tell_claim(object.as_mut());
         if let Some(timed) = object.timed() {
             timed.bind_clocks(&self.clocks);
         }
@@ -231,19 +222,13 @@ impl ObjectDatabase {
     /// itself. A caller holding objects it can't rebuild checks here before
     /// it hands one over (#2752).
     pub fn check_addable(&self, object: &(dyn BACnetObject + 'static)) -> Result<(), Error> {
-        self.addable(object).map(drop)
-    }
-
-    /// Every refusal [`add`](Self::add) gives `object`, or the revision the
-    /// database claims once it is in.
-    fn addable(&self, object: &(dyn BACnetObject + 'static)) -> Result<ProtocolRevision, Error> {
         let identifier = object.object_identifier();
         ObjectIdentifier::new_addressable(identifier.object_type(), identifier.instance_number())?;
         self.check_network_port_membership(&identifier)?;
         self.check_audit_membership(&identifier, true)?;
         // A name in use by a *different* object.
         self.check_name_available(&identifier, object.object_name())?;
-        self.claim_with(object)
+        self.check_claim(object)
     }
 
     /// Look up an object by its name. O(1) via the name index.
@@ -373,6 +358,13 @@ impl ObjectDatabase {
     /// an error or unwinds after modifying the slot. Slot borrows cannot escape.
     /// An installed Audit runtime can reject protected members before the callback.
     ///
+    /// The slot is open to any object, so what the callback leaves in it is
+    /// held to the claimed Protocol_Revision as an added object is (#2846):
+    /// rows newer than the claim, or a [`DeviceObject`](crate::device::DeviceObject)
+    /// of another claim, return [`Error::Revision`] in place of the
+    /// callback's result. As the hook has no rollback, the slot then still
+    /// holds what the callback left: put a fitting object back, or remove it.
+    ///
     /// Some answers come from the built-in object only, never through an
     /// adapter: whether a COV Trend Log is collecting (Enable and its window),
     /// whether an Event Log takes received notifications, and a Pulse
@@ -401,7 +393,13 @@ impl ObjectDatabase {
     {
         self.check_removable(oid)?;
         self.trend_poll.retire(oid);
-        Ok(self.objects.get_mut(oid).map(adapt))
+        let claimed = self.protocol_revision();
+        let Some(slot) = self.objects.get_mut(oid) else {
+            return Ok(None);
+        };
+        let adapted = adapt(slot);
+        revision::check_adapted(claimed, slot.as_mut())?;
+        Ok(Some(adapted))
     }
 
     /// Whether an Event Enrollment object's private evaluator state requires a

@@ -8424,7 +8424,7 @@ class BACnetServer:
         a later revision added raises ValueError naming the revision to
         claim: ``add_color`` and ``add_color_temperature``, and a lighting
         output's trim and colour keywords, need ``protocol_revision=24``.
-        Any other value raises ValueError naming the three, and so does 24
+        Any other integer raises ValueError naming the three, and so does 24
         with ``transport="sc"`` for now (#2852): claim 23 there.
 
         ``on_reinitialize`` (default None): carry out ReinitializeDevice

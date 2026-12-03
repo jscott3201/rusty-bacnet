@@ -472,6 +472,14 @@ impl TransportPort for RouterApplicationPort {
         &self.shared.networks
     }
 
+    /// The router ports' data links: a device this port hosts is on each
+    /// of them, so a server or an endpoint started on it holds its claimed
+    /// Protocol_Revision to every one (a BACnet/SC port stops it at 23,
+    /// #2852).
+    fn attached_data_links(&self) -> &[bacnet_types::data_link::DataLink] {
+        &self.shared.data_links
+    }
+
     fn local_mac(&self) -> &[u8] {
         &self.local_mac
     }

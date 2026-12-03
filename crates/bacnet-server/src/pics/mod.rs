@@ -298,6 +298,27 @@ pub struct PicsConfig {
     pub special_functionality: Vec<String>,
 }
 
+impl PicsConfig {
+    /// Whether a device claiming `claimed` can declare these data links: a
+    /// claim past
+    /// [`HIGHEST_WITH_SECURE_CONNECT`](bacnet_types::protocol_revision::ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT)
+    /// beside [`DataLinkSupport::BacnetSc`] is refused, as a server is at
+    /// its start on that link (#2852).
+    ///
+    /// The generator prints what it is given and does not call this: call
+    /// it with the Device identity's revision before generating a PICS for
+    /// a device that isn't running, where no start has made the check.
+    pub fn check_claim(
+        &self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        if self.data_link_layers.contains(&DataLinkSupport::BacnetSc) {
+            claimed.check_data_link(bacnet_types::data_link::DataLink::Sc)?;
+        }
+        Ok(())
+    }
+}
+
 impl Default for PicsConfig {
     fn default() -> Self {
         Self {

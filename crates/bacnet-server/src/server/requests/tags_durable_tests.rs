@@ -438,7 +438,10 @@ async fn server(
     tokio::sync::mpsc::Sender<bacnet_transport::port::ReceivedNpdu>,
 ) {
     let (transport, inbound) = TestTransport::inbound(4);
-    let mut db = ObjectDatabase::new();
+    // The database is made with the claim its Device states (#2846).
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     db.add(Box::new(
         DeviceObject::new(DeviceConfig {
             identity: bacnet_objects::DeviceIdentity::new(100, 0)

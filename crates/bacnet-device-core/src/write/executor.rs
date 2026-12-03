@@ -31,14 +31,16 @@ fn property_error(code: ErrorCode) -> Error {
 }
 
 /// The Device properties projected from its frozen identity: the
-/// identifier, vendor, claimed protocol revision (#2846), APDU capacity
-/// and the segmentation declarations.
+/// identifier, vendor, claimed protocol revision and the object-types
+/// string that follows from it (#2846), APDU capacity and the segmentation
+/// declarations.
 pub fn identity_property(property: P) -> bool {
     matches!(
         property,
         P::OBJECT_IDENTIFIER
             | P::VENDOR_IDENTIFIER
             | P::PROTOCOL_REVISION
+            | P::PROTOCOL_OBJECT_TYPES_SUPPORTED
             | P::MAX_APDU_LENGTH_ACCEPTED
             | P::SEGMENTATION_SUPPORTED
             | P::APDU_SEGMENT_TIMEOUT

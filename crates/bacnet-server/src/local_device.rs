@@ -1,9 +1,6 @@
 //! Startup identity resolution and the frozen announcement target.
 use bacnet_objects::{DeviceIdentity, database::ObjectDatabase};
-use bacnet_types::{
-    data_link::DataLink, error::Error, primitives::ObjectIdentifier,
-    protocol_revision::RevisionError,
-};
+use bacnet_types::{data_link::DataLink, error::Error, primitives::ObjectIdentifier};
 
 use crate::server::StartError;
 
@@ -49,15 +46,28 @@ pub(crate) fn prepare_database(
 }
 
 /// Refuse a claimed Protocol_Revision a device on `link` can't make yet:
-/// past [`RevisionError::HIGHEST_WITH_SECURE_CONNECT`] on BACnet/SC, whose
+/// past [`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`](bacnet_types::protocol_revision::ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT) on BACnet/SC, whose
 /// Network Port object lacks what revision 24 asks of one (#2852). The link
 /// is known only at start, so the check is here and not on the identity.
 pub(crate) fn check_claim_on_link(
     identity: &DeviceIdentity,
     link: Option<DataLink>,
 ) -> Result<(), Error> {
-    if link == Some(DataLink::Sc) {
-        RevisionError::check_secure_connect(identity.protocol_revision())?;
+    check_claim_on_links(identity, link, &[])
+}
+
+/// [`check_claim_on_link`] for a transport: its own link, and each link of
+/// the router ports a router's application port stands on
+/// ([`TransportPort::attached_data_links`](bacnet_transport::port::TransportPort::attached_data_links)),
+/// so a device hosted on a router with a BACnet/SC port is held to that
+/// port's limit too.
+pub(crate) fn check_claim_on_links(
+    identity: &DeviceIdentity,
+    link: Option<DataLink>,
+    attached: &[DataLink],
+) -> Result<(), Error> {
+    for link in link.into_iter().chain(attached.iter().copied()) {
+        identity.protocol_revision().check_data_link(link)?;
     }
     Ok(())
 }

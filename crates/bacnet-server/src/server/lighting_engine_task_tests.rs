@@ -32,7 +32,10 @@ async fn start(
     let mut object = LightingOutputObject::new(1, "LO-1").unwrap();
     configure(&mut object);
     let oid = object.object_identifier();
-    let mut db = ObjectDatabase::new();
+    // The database is made with the claim its Device states (#2846).
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     db.add(Box::new(
         DeviceObject::new(DeviceConfig {
             identity: bacnet_objects::DeviceIdentity::new(1384, 0)

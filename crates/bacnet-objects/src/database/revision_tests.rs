@@ -13,7 +13,7 @@ use crate::lighting::{BinaryLightingOutputObject, ColorLink, LightingOutputObjec
 use crate::property_metadata::{
     PropertyConformance, PropertyMetadata, PropertyWriteCapability, check_revision,
 };
-use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier};
+use bacnet_types::enums::{ErrorClass, ErrorCode, ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
 const R22: ProtocolRevision = ProtocolRevision::R22;
@@ -51,6 +51,45 @@ fn linked_binary_output() -> BinaryLightingOutputObject {
         .set_color_link(Some(ColorLink::new(color(1))))
         .unwrap();
     output
+}
+
+/// A Lighting Output with everything revision 24 added to it: both trims,
+/// the trim fade time, and a colour link with its override.
+fn provisioned_output() -> LightingOutputObject {
+    let mut output = LightingOutputObject::new(3, "LO-full").unwrap();
+    output.set_high_end_trim(Some(90.0)).unwrap();
+    output.set_low_end_trim(Some(10.0)).unwrap();
+    output.set_trim_fade_time(2000).unwrap();
+    output.set_color_link(Some(overridden_link())).unwrap();
+    output
+}
+
+/// A Binary Lighting Output with its colour link and override.
+fn provisioned_binary_output() -> BinaryLightingOutputObject {
+    let mut output = BinaryLightingOutputObject::new(3, "BLO-full").unwrap();
+    output.set_color_link(Some(overridden_link())).unwrap();
+    output
+}
+
+fn overridden_link() -> ColorLink {
+    ColorLink {
+        color_override: Some(crate::lighting::ColorOverride {
+            active: true,
+            reference: ObjectIdentifier::new(ObjectType::COLOR_TEMPERATURE, 1).unwrap(),
+        }),
+        ..ColorLink::new(color(1))
+    }
+}
+
+/// The rows of `object` whose identifier a later revision than 22 added,
+/// by the identifier alone: the table in `bacnet-types`, not the marks.
+fn newer_rows(object: &dyn BACnetObject) -> Vec<PropertyIdentifier> {
+    object
+        .property_metadata()
+        .iter()
+        .map(|row| row.property_identifier)
+        .filter(|property| ProtocolRevision::introducing_property(*property) > R22)
+        .collect()
 }
 
 /// Every object that needs revision 24, with what its refusal names.
@@ -173,128 +212,120 @@ fn device(instance: u32, revision: ProtocolRevision) -> Box<DeviceObject> {
     )
 }
 
+/// No Device moves the claim (#2846 review): one built for another claim
+/// is refused as the first Device, beside another and as a replacement,
+/// and the database and its claim are as they were.
 #[test]
-fn the_first_device_brings_its_claim_and_a_second_has_to_share_it() {
-    for &before in ProtocolRevision::LADDER {
+fn a_device_of_another_claim_is_refused_and_never_moves_the_claim() {
+    for &claimed in ProtocolRevision::LADDER {
         for &stated in ProtocolRevision::LADDER {
-            let mut db = ObjectDatabase::with_protocol_revision(before);
-            db.check_addable(device(7, stated).as_ref()).unwrap();
-            assert_eq!(db.protocol_revision(), before, "a check changes nothing");
-            db.add(device(7, stated)).unwrap();
-            assert_eq!(db.protocol_revision(), stated);
-            for &other in ProtocolRevision::LADDER {
-                // Beside the first Device, only its claim.
-                let second = db.check_addable(device(8, other).as_ref());
-                if other == stated {
-                    second.unwrap();
-                } else {
-                    assert_eq!(
-                        revision_error(second),
-                        RevisionError::Mismatch {
-                            device: u64::from(other.get()),
-                            claimed: stated,
-                        }
-                    );
-                }
-                // The claim can't move away from a held Device.
-                assert_eq!(db.set_protocol_revision(other).is_ok(), other == stated);
-                assert_eq!(db.protocol_revision(), stated);
+            let mismatch = RevisionError::Mismatch {
+                device: u64::from(stated.get()),
+                claimed,
+            };
+            let mut db = ObjectDatabase::with_protocol_revision(claimed);
+            // First Device.
+            let first = db.add(device(7, stated));
+            if stated == claimed {
+                first.unwrap();
+                continue;
             }
+            assert_eq!(revision_error(first), mismatch);
+            assert_eq!(
+                revision_error(db.check_addable(device(7, stated).as_ref())),
+                mismatch
+            );
+            assert!(db.is_empty());
+            assert_eq!(db.protocol_revision(), claimed);
+            // Beside the database's own Device, and in its place.
+            db.add(device(7, claimed)).unwrap();
+            assert_eq!(revision_error(db.add(device(8, stated))), mismatch);
+            assert_eq!(revision_error(db.add(device(7, stated))), mismatch);
+            assert_eq!(db.len(), 1);
+            assert_eq!(db.protocol_revision(), claimed);
+            assert_eq!(
+                db.get(&ObjectIdentifier::new(ObjectType::DEVICE, 7).unwrap())
+                    .unwrap()
+                    .read_property(PropertyIdentifier::PROTOCOL_REVISION, None)
+                    .unwrap(),
+                PropertyValue::Unsigned(u64::from(claimed.get()))
+            );
+            // Nor does the claim move away from a held Device.
+            assert_eq!(
+                revision_error(db.set_protocol_revision(stated)),
+                RevisionError::Mismatch {
+                    device: u64::from(claimed.get()),
+                    claimed: stated,
+                }
+            );
+            assert_eq!(db.protocol_revision(), claimed);
         }
     }
 }
 
+/// The route the review found: a Device claiming 24 added to a database
+/// claiming 22 used to raise the claim, and a Color object then went in
+/// under a Device that still said 22 elsewhere. Now neither goes in.
 #[test]
-fn a_device_replacing_the_only_one_moves_the_claim_past_nothing_newer() {
+fn a_device_claiming_24_does_not_open_a_database_claiming_22_to_color() {
     let mut db = ObjectDatabase::new();
-    db.add(device(7, R24)).unwrap();
-    db.add(Box::new(ColorObject::new(1, "C-1").unwrap()))
-        .unwrap();
-    // Down: refused by the Color object, and nothing changes.
+    db.add(device(7, R22)).unwrap();
+    assert!(db.add(device(7, R24)).is_err());
+    assert!(db.add(device(8, R24)).is_err());
+    assert_eq!(db.protocol_revision(), R22);
     assert_eq!(
-        revision_error(db.add(device(7, R22))),
+        revision_error(db.add(Box::new(ColorObject::new(1, "C-1").unwrap()))),
         RevisionError::ObjectType {
             object_type: ObjectType::COLOR,
             claimed: R22,
             needs: Some(R24),
         }
     );
-    assert_eq!(db.protocol_revision(), R24);
-    assert_eq!(
-        db.get(&ObjectIdentifier::new(ObjectType::DEVICE, 7).unwrap())
-            .unwrap()
-            .read_property(PropertyIdentifier::PROTOCOL_REVISION, None)
-            .unwrap(),
-        PropertyValue::Unsigned(24)
-    );
-    // Without it, the replacement brings the lower claim.
-    db.remove(&color(1)).unwrap();
-    db.add(device(7, R22)).unwrap();
-    assert_eq!(db.protocol_revision(), R22);
-    assert!(
-        db.add(Box::new(ColorObject::new(1, "C-1").unwrap()))
-            .is_err()
-    );
-    // And up again, past objects that fit any claim.
+    // The explicit way: no Device of the old claim, then the claim, then
+    // a Device built for it.
+    db.remove(&ObjectIdentifier::new(ObjectType::DEVICE, 7).unwrap())
+        .unwrap();
+    db.set_protocol_revision(R24).unwrap();
     db.add(device(7, R24)).unwrap();
     db.add(Box::new(ColorObject::new(1, "C-1").unwrap()))
         .unwrap();
+    // And down again only past what is held.
+    assert!(db.set_protocol_revision(R22).is_err());
+    assert!(db.add(device(7, R22)).is_err());
+    assert_eq!(db.protocol_revision(), R24);
 }
 
-/// The claim never moves below an object already held: a Device claiming
-/// 22 is refused as the first Device of a database that holds a Color
-/// object, and as the replacement of the Device that claimed 24 for it. The
-/// database, its Device and its claim are as they were after each refusal.
+/// From a server's or an endpoint's start to its stop the claim is fixed:
+/// every change is refused while the database is bound to a local Device,
+/// the one to the claim it has included, and taken again once released.
 #[test]
-fn a_device_claiming_22_is_refused_by_a_database_holding_a_color_object() {
-    let refused = RevisionError::ObjectType {
-        object_type: ObjectType::COLOR,
-        claimed: R22,
-        needs: Some(R24),
-    };
-    let device_oid = ObjectIdentifier::new(ObjectType::DEVICE, 7).unwrap();
-
-    // No Device yet: the database was made claiming 24.
-    let mut db = ObjectDatabase::with_protocol_revision(R24);
-    db.add(Box::new(ColorObject::new(1, "C-1").unwrap()))
-        .unwrap();
-    assert_eq!(revision_error(db.add(device(7, R22))), refused);
-    assert_eq!(db.protocol_revision(), R24);
-    assert!(db.get(&device_oid).is_none());
-    assert_eq!(db.len(), 1);
-
-    // A Device claiming 24 is in: one claiming 22 can't replace it.
-    db.add(device(7, R24)).unwrap();
-    assert_eq!(revision_error(db.add(device(7, R22))), refused);
-    assert_eq!(db.protocol_revision(), R24);
-    assert_eq!(
-        db.get(&device_oid)
-            .unwrap()
-            .read_property(PropertyIdentifier::PROTOCOL_REVISION, None)
-            .unwrap(),
-        PropertyValue::Unsigned(24)
-    );
-    assert!(db.get(&color(1)).is_some());
-    assert_eq!(db.len(), 2);
-
-    // A row newer than the claim holds it up as a type does.
-    let mut db = ObjectDatabase::with_protocol_revision(R24);
-    db.add(Box::new(trimmed_output())).unwrap();
-    assert!(matches!(
-        revision_error(db.add(device(7, R22))),
-        RevisionError::Property {
-            claimed: R22,
-            needs: R24,
-            ..
+fn the_claim_is_fixed_while_the_database_is_served() {
+    let served = ObjectIdentifier::new(ObjectType::DEVICE, 7).unwrap();
+    for with_device in [true, false] {
+        let mut db = ObjectDatabase::new();
+        if with_device {
+            db.add(device(7, R22)).unwrap();
         }
-    ));
-    assert_eq!(db.protocol_revision(), R24);
-
-    // Removing the Device leaves the claim it brought.
-    let mut db = ObjectDatabase::new();
-    db.add(device(7, R24)).unwrap();
-    db.remove(&device_oid).unwrap();
-    assert_eq!(db.protocol_revision(), R24);
+        db.bind_local_device_internal(Some(served));
+        if with_device {
+            db.remove(&served).unwrap();
+        }
+        for &to in ProtocolRevision::LADDER {
+            assert_eq!(
+                revision_error(db.set_protocol_revision(to)),
+                RevisionError::Serving { claimed: R22 }
+            );
+        }
+        assert_eq!(db.protocol_revision(), R22);
+        assert!(
+            db.add(Box::new(ColorObject::new(1, "C-1").unwrap()))
+                .is_err()
+        );
+        assert!(db.add(device(7, R24)).is_err());
+        db.bind_local_device_internal(None);
+        db.set_protocol_revision(R24).unwrap();
+        assert_eq!(db.protocol_revision(), R24);
+    }
 }
 
 /// An application's own Device type brings no claim: the database keeps
@@ -428,24 +459,56 @@ fn nothing_declared_or_held_is_newer_than_the_claim_at_any_step() {
             .with_name("Device")
             .with_services(crate::device::EXECUTED_SERVICES)
             .with_protocol_revision(step);
-        let (fits, newer): (Vec<_>, Vec<_>) = representatives()
+        // The catalogue, and the two lighting outputs with everything
+        // revision 24 added to them, which the catalogue's plain ones lack.
+        let mut pool = representatives();
+        pool.push(Box::new(provisioned_output()));
+        pool.push(Box::new(provisioned_binary_output()));
+        // What fits is judged here by type and by identifier, not by the
+        // rows' own marks, which are what this test guards.
+        let (fits, newer): (Vec<_>, Vec<_>) = pool
             .into_iter()
             .filter(|object| object.object_identifier().object_type() != ObjectType::DEVICE)
-            .partition(|object| step.defines_object_type(object.object_identifier().object_type()));
+            .partition(|object| {
+                step.defines_object_type(object.object_identifier().object_type())
+                    && newer_rows(object.as_ref())
+                        .iter()
+                        .all(|row| ProtocolRevision::introducing_property(*row) <= step)
+            });
         assert_eq!(newer.is_empty(), step >= R24, "step {step}");
+        if step < R24 {
+            assert_eq!(
+                newer.len(),
+                4,
+                "two colour objects, two provisioned outputs"
+            );
+        }
 
         // One newer object refuses the whole build, naming its revision.
         for object in newer {
             let object_type = object.object_identifier().object_type();
+            let rows = newer_rows(object.as_ref());
             let refused = build_database_with_extra(&identity, vec![object]).map(|_| ());
-            assert_eq!(
-                revision_error(refused),
+            match revision_error(refused) {
                 RevisionError::ObjectType {
-                    object_type,
-                    claimed: step,
-                    needs: ProtocolRevision::introducing(object_type),
+                    object_type: named,
+                    claimed,
+                    needs,
+                } => {
+                    assert_eq!((named, claimed), (object_type, step));
+                    assert_eq!(needs, ProtocolRevision::introducing(object_type));
                 }
-            );
+                RevisionError::Property {
+                    object_type: named,
+                    property,
+                    claimed,
+                    needs,
+                } => {
+                    assert_eq!((named, claimed, needs), (object_type, step, R24));
+                    assert!(rows.contains(&property), "{property}");
+                }
+                other => panic!("{other:?}"),
+            }
         }
 
         let held = fits.len();
@@ -480,9 +543,77 @@ fn nothing_declared_or_held_is_newer_than_the_claim_at_any_step() {
             assert!(step.defines_object_type(oid.object_type()), "{oid:?}");
             let rows = object.property_metadata();
             assert!(rows.iter().all(|row| row.revision <= step), "{oid:?}");
+            for row in rows.iter() {
+                // By the identifier alone, and the mark agrees with it.
+                let needs = ProtocolRevision::introducing_property(row.property_identifier);
+                assert!(needs <= step, "{oid:?} {}", row.property_identifier);
+                // (a type that is itself newer needs no mark on its rows).
+                let of_type = ProtocolRevision::introducing(oid.object_type()).unwrap();
+                assert!(
+                    row.revision.max(of_type) >= needs,
+                    "{oid:?} {}",
+                    row.property_identifier
+                );
+            }
             check_revision(step, oid.object_type(), &rows).unwrap();
         }
+        if step >= R24 {
+            // Every row revision 24 added to the two outputs is held.
+            for property in [
+                PropertyIdentifier::HIGH_END_TRIM,
+                PropertyIdentifier::LOW_END_TRIM,
+                PropertyIdentifier::TRIM_FADE_TIME,
+                PropertyIdentifier::COLOR_REFERENCE,
+                PropertyIdentifier::COLOR_OVERRIDE,
+                PropertyIdentifier::OVERRIDE_COLOR_REFERENCE,
+            ] {
+                assert!(
+                    newer_rows(&provisioned_output()).contains(&property),
+                    "{property}"
+                );
+            }
+            assert_eq!(newer_rows(&provisioned_binary_output()).len(), 3);
+        }
     }
+}
+
+/// A row of a property a later revision added is kept out by its
+/// identifier, with or without the mark the object's metadata gives it:
+/// the check takes the later of the two.
+#[test]
+fn an_unmarked_row_of_a_newer_property_is_still_refused() {
+    let oid = ObjectIdentifier::new(ObjectType::LIGHTING_OUTPUT, 9).unwrap();
+    for property in [
+        PropertyIdentifier::HIGH_END_TRIM,
+        PropertyIdentifier::COLOR_REFERENCE,
+        PropertyIdentifier::ADDITIONAL_REFERENCE_PORTS,
+        PropertyIdentifier::SC_PRIMARY_HUB_URI,
+    ] {
+        let unmarked = row(property);
+        assert_eq!(unmarked.revision, R22, "no mark");
+        for claimed in [R22, R23] {
+            let mut db = ObjectDatabase::with_protocol_revision(claimed);
+            assert_eq!(
+                revision_error(db.add(Box::new(Custom(oid, [unmarked], None)))),
+                RevisionError::Property {
+                    object_type: ObjectType::LIGHTING_OUTPUT,
+                    property,
+                    claimed,
+                    needs: R24,
+                }
+            );
+        }
+        let mut db = ObjectDatabase::with_protocol_revision(R24);
+        db.add(Box::new(Custom(oid, [unmarked], None))).unwrap();
+    }
+    // A vendor's property belongs to no revision.
+    let mut db = ObjectDatabase::new();
+    db.add(Box::new(Custom(
+        oid,
+        [row(PropertyIdentifier::from_raw(600))],
+        None,
+    )))
+    .unwrap();
 }
 
 #[test]
@@ -515,12 +646,18 @@ fn an_identity_refuses_a_database_or_device_of_another_claim() {
         .unwrap()
         .with_protocol_revision(R24);
     let other = ObjectDatabase::new();
+    let refused = revision_error(identity.validate_database(&other));
     assert_eq!(
-        revision_error(identity.validate_database(&other)),
-        RevisionError::Mismatch {
-            device: 22,
+        refused,
+        RevisionError::Database {
+            database: R22,
             claimed: R24,
         }
+    );
+    // The text names each party by what it is.
+    assert_eq!(
+        refused.to_string(),
+        "the object database claims protocol revision 22 where the device identity claims 24"
     );
     let device = DeviceObject::new(DeviceConfig {
         identity: DeviceIdentity::new(1, 0).unwrap(),
@@ -534,4 +671,39 @@ fn an_identity_refuses_a_database_or_device_of_another_claim() {
             claimed: R24,
         }
     );
+}
+
+/// The adapter hook can put any object in a slot, so what it leaves is
+/// held to the claim: a trimmed output swapped in below 24 is reported, and
+/// one that fits is not.
+#[test]
+fn an_adapter_that_leaves_newer_rows_is_refused() {
+    let plain = || Box::new(LightingOutputObject::new(1, "LO-trim").unwrap());
+    let oid = plain().object_identifier();
+    for claimed in [R22, R23] {
+        let mut db = ObjectDatabase::with_protocol_revision(claimed);
+        db.add(plain()).unwrap();
+        let refused = db
+            .with_object_adapter(&oid, |slot| *slot = Box::new(trimmed_output()))
+            .map(|_| ());
+        assert_eq!(
+            revision_error(refused),
+            RevisionError::Property {
+                object_type: ObjectType::LIGHTING_OUTPUT,
+                property: PropertyIdentifier::HIGH_END_TRIM,
+                claimed,
+                needs: R24,
+            }
+        );
+        // Put right by the caller: the plain output fits again.
+        assert_eq!(
+            db.with_object_adapter(&oid, |slot| *slot = plain())
+                .unwrap(),
+            Some(())
+        );
+    }
+    let mut db = ObjectDatabase::with_protocol_revision(R24);
+    db.add(plain()).unwrap();
+    db.with_object_adapter(&oid, |slot| *slot = Box::new(trimmed_output()))
+        .unwrap();
 }

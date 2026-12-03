@@ -524,6 +524,8 @@ mod channel_run_tests;
 #[cfg(test)]
 mod channel_wire_tests;
 #[cfg(test)]
+mod claim_on_router_tests;
+#[cfg(test)]
 mod color_channel_member_tests;
 #[cfg(test)]
 mod color_engine_task_tests;

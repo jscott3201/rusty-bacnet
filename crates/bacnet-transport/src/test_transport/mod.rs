@@ -427,6 +427,11 @@ impl TransportPort for TestTransport {
         self.inner.as_ref().map_or(&[], |i| i.attached_networks())
     }
 
+    /// The inner transport's, as for `attached_networks`.
+    fn attached_data_links(&self) -> &[DataLink] {
+        self.inner.as_ref().map_or(&[], |i| i.attached_data_links())
+    }
+
     fn bip_transport(&self) -> Option<&crate::bip::BipTransport> {
         self.inner.as_ref().and_then(|i| i.bip_transport())
     }

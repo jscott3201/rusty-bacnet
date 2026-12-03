@@ -83,6 +83,11 @@ impl Wire {
             ],
         )
         .unwrap();
+        Self::start_with(identity, db).await
+    }
+
+    /// A running server for `identity` over `db`.
+    async fn start_with(identity: DeviceIdentity, db: ObjectDatabase) -> Self {
         let (tx, rx) = mpsc::channel(16);
         let transport = TestTransport::builder().local_mac(&[2]).inbound(rx).build();
         let sent = transport.handle().sent();
@@ -530,3 +535,6 @@ async fn the_device_lists_take_no_cov_subscription() {
     }
     wire.server.stop().await.unwrap();
 }
+
+#[path = "claim_frozen_wire_tests.rs"]
+mod claim_frozen;

@@ -79,7 +79,7 @@ impl BACnetServer {
         on_reinitialize=None,
         after_reinitialize=None,
         router=None,
-        protocol_revision=22
+        protocol_revision=crate::protocol_revision::Keyword::DEFAULT
     ))]
     fn new(
         py: Python<'_>,
@@ -158,7 +158,7 @@ impl BACnetServer {
         on_reinitialize: Option<&Bound<'_, PyAny>>,
         after_reinitialize: Option<&Bound<'_, PyAny>>,
         router: Option<PyRef<'_, crate::router::PyBACnetRouter>>,
-        protocol_revision: u16,
+        protocol_revision: crate::protocol_revision::Keyword,
     ) -> PyResult<Self> {
         // The same check the endpoints make through their identity: an
         // instance past 4194303, or 4194303 itself, which no object may

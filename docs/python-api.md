@@ -4785,8 +4785,9 @@ assert server.protocol_revision == 24
 
 `add_color`, `add_color_temperature`, and the trim and colour keywords of
 `add_lighting_output` and `add_binary_lighting_output` need
-`protocol_revision=24`. A value off the ladder raises `ValueError` naming the
-three. So does 24 with `transport="sc"` for now: the BACnet/SC Network Port
+`protocol_revision=24`. Any other integer, a negative or very large one
+included, raises `ValueError` naming the three; a value that is not an
+integer raises `TypeError`. So does 24 with `transport="sc"` for now: the BACnet/SC Network Port
 lacks properties that revision requires (#2852), so an SC device claims 22
 or 23. The three endpoints take the same keyword and have the same property.
 

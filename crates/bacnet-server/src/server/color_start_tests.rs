@@ -56,7 +56,10 @@ impl ColorOutputPersistence for Memory {
 }
 
 fn database(objects: Vec<Box<dyn BACnetObject>>) -> ObjectDatabase {
-    let mut db = ObjectDatabase::new();
+    // The database is made with the claim its Device states (#2846).
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     db.add(Box::new(
         DeviceObject::new(DeviceConfig {
             identity: bacnet_objects::DeviceIdentity::new(1526, 0)

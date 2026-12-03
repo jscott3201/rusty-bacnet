@@ -101,7 +101,7 @@ pub(crate) fn build_identity(
     segmentation: Segmentation,
     apdu_segment_timeout_ms: u64,
     device_uuid: [u8; 16],
-    (protocol_revision, secure_connect): (u16, bool),
+    (protocol_revision, secure_connect): (crate::protocol_revision::Keyword, bool),
 ) -> PyResult<DeviceIdentity> {
     let identity = DeviceIdentity::new(device_instance, vendor_id)
         .map_err(|e| PyValueError::new_err(e.to_string()))?

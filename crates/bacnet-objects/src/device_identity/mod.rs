@@ -86,7 +86,7 @@ impl DeviceIdentity {
     /// or a lighting colour link claims 24.
     ///
     /// A device with a BACnet/SC link can't claim past
-    /// [`RevisionError::HIGHEST_WITH_SECURE_CONNECT`] yet (#2852): a server
+    /// [`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`] yet (#2852): a server
     /// or an endpoint session refuses to start on one, with
     /// [`Error::Revision`], since only it knows its link.
     ///
@@ -387,14 +387,14 @@ impl DeviceIdentity {
     /// Check a database this identity's device is to serve from: it claims
     /// the identity's Protocol_Revision, so it has refused every object
     /// newer than that (#2846). [`build_database`](Self::build_database)
-    /// makes one that does, and a database built by hand takes the claim
-    /// from the Device added to it
-    /// ([`ObjectDatabase::add`]), or from
-    /// [`ObjectDatabase::with_protocol_revision`] when it holds none.
+    /// makes one that does; a database built by hand is made with
+    /// [`ObjectDatabase::with_protocol_revision`], given this identity's
+    /// [`protocol_revision`](Self::protocol_revision). A database of another
+    /// claim is refused with [`RevisionError::Database`].
     pub fn validate_database(&self, database: &ObjectDatabase) -> Result<(), Error> {
         if database.protocol_revision() != self.protocol_revision {
-            return Err(RevisionError::Mismatch {
-                device: u64::from(database.protocol_revision().get()),
+            return Err(RevisionError::Database {
+                database: database.protocol_revision(),
                 claimed: self.protocol_revision,
             }
             .into());

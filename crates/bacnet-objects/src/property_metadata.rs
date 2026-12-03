@@ -342,21 +342,31 @@ pub fn value_type_of(
 /// Refuse an object of `object_type` with `rows` for a device claiming
 /// `claimed`: its type, or the first of its rows, that a later revision
 /// introduced (#2846). The refusal names the revision to claim.
+///
+/// A row's revision is the later of its own mark
+/// ([`PropertyMetadata::since`]) and the one the identifier itself belongs
+/// to ([`ProtocolRevision::introducing_property`]), so a row of a newer
+/// property that was added without its mark is kept out all the same.
 pub fn check_revision(
     claimed: ProtocolRevision,
     object_type: ObjectType,
     rows: &[PropertyMetadata],
 ) -> Result<(), RevisionError> {
     claimed.check_object_type(object_type)?;
-    match rows.iter().find(|row| row.revision > claimed) {
-        Some(row) => Err(RevisionError::Property {
-            object_type,
-            property: row.property_identifier,
-            claimed,
-            needs: row.revision,
-        }),
-        None => Ok(()),
+    for row in rows {
+        let needs = row.revision.max(ProtocolRevision::introducing_property(
+            row.property_identifier,
+        ));
+        if needs > claimed {
+            return Err(RevisionError::Property {
+                object_type,
+                property: row.property_identifier,
+                claimed,
+                needs,
+            });
+        }
     }
+    Ok(())
 }
 
 /// The COV_Increment row of an object that reports COV, writable.

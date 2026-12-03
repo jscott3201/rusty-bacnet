@@ -55,6 +55,7 @@ pub(super) trait InnerPort: Send + Sync {
     fn number_controls(&self) -> bool;
     fn data_link(&self) -> Option<DataLink>;
     fn attached_networks(&self) -> &[u16];
+    fn attached_data_links(&self) -> &[DataLink];
     fn bip_transport(&self) -> Option<&BipTransport>;
     #[cfg(feature = "ipv6")]
     fn bip6_transport(&self) -> Option<&Bip6Transport>;
@@ -140,6 +141,9 @@ impl<T: TransportPort + 'static> InnerPort for T {
     }
     fn attached_networks(&self) -> &[u16] {
         TransportPort::attached_networks(self)
+    }
+    fn attached_data_links(&self) -> &[DataLink] {
+        TransportPort::attached_data_links(self)
     }
     fn bip_transport(&self) -> Option<&BipTransport> {
         TransportPort::bip_transport(self)

@@ -12856,15 +12856,35 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   trim set, either lighting output with a colour link: 24), with
   `Error::Revision` naming the revision to claim. A custom object marks
   such a row with `PropertyMetadata::since(revision)`.
-- **A database built by hand** takes the claim from the `DeviceObject`
-  added to it, so add the Device first; with no Device it claims 22, or
-  what `ObjectDatabase::with_protocol_revision` gave it. A second Device
-  must claim the same. A server refuses to start when the database's claim,
-  or the Protocol_Revision a Device type of your own states, differs from
-  the identity's.
-- **BACnet/SC.** A device on a BACnet/SC link can claim 22 or 23, not yet
-  24: the start refuses with `RevisionError::SecureConnectPort` until the
-  SC Network Port has the properties revision 24 asks for (#2852).
+  The check also knows the property identifiers revision 24 added
+  (`ProtocolRevision::introducing_property`), so a row of one is refused
+  below 24 with or without the mark.
+- **One owner.** The database's claim is set only on purpose:
+  `identity.build_database()` gives it the identity's, and a database built
+  by hand is made with
+  `ObjectDatabase::with_protocol_revision(identity.protocol_revision())`
+  (`ObjectDatabase::new()` claims 22). No object moves it: a `DeviceObject`
+  built for another claim is refused with `RevisionError::Mismatch`, in any
+  order of adding. A server refuses to start when the database's claim
+  (`RevisionError::Database`), or the Protocol_Revision a Device type of
+  your own states, differs from the identity's.
+- **Fixed while served.** `ObjectDatabase::set_protocol_revision` changes
+  the claim of a database nothing serves. Once a server or an endpoint has
+  bound the database it refuses with `RevisionError::Serving`, and the
+  served Device takes Protocol_Revision and both bit strings from the
+  identity it started with.
+- **Channel.** The xy colour and colour command choices of a Channel's
+  value are revision 24's: below it a write of either to Present_Value is
+  refused with PROPERTY / DATATYPE_NOT_SUPPORTED.
+- **BACnet/SC.** A device on a BACnet/SC link can claim 22 or 23
+  (`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`), not yet 24: the start
+  refuses with `RevisionError::SecureConnectPort` until the SC Network Port
+  has the properties revision 24 asks for (#2852). The same holds for a
+  device on the application port of a `BACnetRouter` with a BACnet/SC port
+  (`TransportPort::attached_data_links`), and
+  `PicsConfig::check_claim(revision)` makes the check for a PICS generated
+  without a running server. A device on another link that only declares a
+  BACnet/SC port in its identity is not caught.
 
 ### The Device's storage (#2730)
 

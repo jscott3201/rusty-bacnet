@@ -431,9 +431,10 @@ pub struct EndpointSession<T: TransportPort + 'static = bacnet_transport::any::A
     ingress_stopped: bool,
     identity: Option<crate::identity::DeviceIdentity>,
     local_receive_capacity: u16,
-    /// The link's kind, which limits the Protocol_Revision a device on it
-    /// may claim (#2846).
-    data_link: Option<bacnet_types::data_link::DataLink>,
+    /// The link's kind, or each link of the router ports a router's
+    /// application port stands on, which limit the Protocol_Revision a
+    /// device on them may claim (#2846).
+    data_links: Vec<bacnet_types::data_link::DataLink>,
     bip_local_address: Option<std::net::SocketAddrV4>,
     registered_network_port: Option<ObjectIdentifier>,
     registered_port_lease: std::sync::Weak<()>,
@@ -500,14 +501,18 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             ..ClientConfig::default()
         };
         let local_receive_capacity = transport.local_receive_apdu_capacity();
-        let data_link = transport.data_link();
+        let data_links = transport
+            .data_link()
+            .into_iter()
+            .chain(transport.attached_data_links().iter().copied())
+            .collect();
         // Answers to the session's own leases come before answers no lease
         // holds when the answer queue runs short (#2635).
         let ingress = EndpointIngress::new(transport, config.queue_capacity)
             .with_coordinator(Arc::clone(&coordinator));
         Ok(Self {
             local_receive_capacity,
-            data_link,
+            data_links,
             shared: Arc::new(SessionShared {
                 counters: std::sync::Mutex::new(PolicyCounters {
                     ingress_policy: 0,
@@ -1250,6 +1255,10 @@ mod local_network_tests;
 #[cfg(test)]
 #[path = "client_pacing_tests.rs"]
 mod client_pacing_tests;
+
+#[cfg(test)]
+#[path = "claim_on_link_tests.rs"]
+mod claim_on_link_tests;
 
 #[path = "device_identity.rs"]
 mod device_identity;

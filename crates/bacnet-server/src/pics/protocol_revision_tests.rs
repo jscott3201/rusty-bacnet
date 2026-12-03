@@ -260,6 +260,30 @@ async fn the_server_pics_and_the_served_device_state_the_identitys_claim() {
     }
 }
 
+/// A PICS configuration that declares BACnet/SC is refused beside a claim
+/// of 24, with the refusal a start on that link gives; other links take
+/// any claim (#2852).
+#[test]
+fn a_pics_configuration_is_checked_against_the_claim() {
+    use crate::pics::DataLinkSupport;
+    let secure = PicsConfig {
+        data_link_layers: vec![DataLinkSupport::BipV4, DataLinkSupport::BacnetSc],
+        ..PicsConfig::default()
+    };
+    secure.check_claim(ProtocolRevision::R22).unwrap();
+    secure.check_claim(ProtocolRevision::R23).unwrap();
+    assert_eq!(
+        secure.check_claim(ProtocolRevision::R24),
+        Err(RevisionError::SecureConnectPort {
+            claimed: ProtocolRevision::R24,
+            highest: ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT,
+        })
+    );
+    PicsConfig::default()
+        .check_claim(ProtocolRevision::HIGHEST)
+        .unwrap();
+}
+
 /// A database or a Device of another claim than the identity's refuses the
 /// start, naming both revisions (#2846).
 #[tokio::test]
@@ -275,7 +299,7 @@ async fn a_start_refuses_a_database_or_device_of_another_claim() {
             .map_err(Error::from)
     };
     let r24 = ProtocolRevision::R24;
-    // The database's Device claims 22, the identity 24.
+    // The database claims 22, as its Device does, and the identity 24.
     let refused = start(
         identity().with_protocol_revision(r24),
         database(Box::new(device())),
@@ -284,7 +308,8 @@ async fn a_start_refuses_a_database_or_device_of_another_claim() {
     assert!(
         matches!(
             refused,
-            Err(Error::Revision(RevisionError::Mismatch { device: 22, claimed })) if claimed == r24
+            Err(Error::Revision(RevisionError::Database { database, claimed }))
+                if database == ProtocolRevision::R22 && claimed == r24
         ),
         "{refused:?}"
     );

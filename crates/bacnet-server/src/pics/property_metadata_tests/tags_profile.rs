@@ -483,9 +483,8 @@ fn device_profile_masks_and_saved_empty_retain_optional_pics_rows() {
                 bacnet_types::primitives::PropertyValue::Unsigned(0)
             );
         }
-        let mut db = ObjectDatabase::with_protocol_revision(
-            bacnet_types::protocol_revision::ProtocolRevision::R24,
-        );
+        // A Device: the database claims what it was built for (#2846).
+        let mut db = ObjectDatabase::new();
         db.add(Box::new(object)).unwrap();
         let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
             .instance_types_only(&db);

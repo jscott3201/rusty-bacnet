@@ -38,7 +38,7 @@ use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_server::pics::{DataLinkSupport, DeviceProfile, NetworkLayerSupport, PicsConfig};
 use bacnet_server::server::BACnetServer;
 use bacnet_types::enums::ObjectType;
-use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
+use bacnet_types::protocol_revision::ProtocolRevision;
 
 use crate::support_tables::{FORBIDDEN_WORDS, site_release};
 
@@ -61,7 +61,7 @@ const MODEL_NAME: &str = "Rusty BACnet catalogue reference";
 
 /// The Protocol_Revision the reference device claims: the highest one a
 /// device with the BACnet/SC link it declares can (#2846, #2852).
-const CLAIMED: ProtocolRevision = RevisionError::HIGHEST_WITH_SECURE_CONNECT;
+const CLAIMED: ProtocolRevision = ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -94,7 +94,7 @@ fn database(identity: &DeviceIdentity, version: &str) -> Result<ObjectDatabase> 
         ..DeviceConfig::default()
     })
     .map_err(|error| format!("reference Device: {error}"))?;
-    let mut db = ObjectDatabase::new();
+    let mut db = ObjectDatabase::with_protocol_revision(identity.protocol_revision());
     db.add(Box::new(device))
         .map_err(|error| format!("reference Device: {error}"))?;
     for object in bacnet_objects::catalogue::representatives() {
@@ -113,12 +113,9 @@ async fn pics_markdown(version: &str) -> Result<String> {
     // The server below runs on BACnet/IP, so its start doesn't see the
     // BACnet/SC link the PICS declares: hold the claim to that link's limit
     // here, as a server on it would at start.
-    if pics_config
-        .data_link_layers
-        .contains(&DataLinkSupport::BacnetSc)
-    {
-        RevisionError::check_secure_connect(CLAIMED).map_err(|error| error.to_string())?;
-    }
+    pics_config
+        .check_claim(CLAIMED)
+        .map_err(|error| error.to_string())?;
     let identity = DeviceIdentity::new(DEVICE_INSTANCE, VENDOR_ID)
         .map_err(|error| error.to_string())?
         .with_name("Catalogue reference device")

@@ -14,7 +14,7 @@
 //! the server never reads it first.
 //!
 //! The clock is paused.
-use super::channel_remote_write_tests::{next_request, reliability, sent_reads, start_with};
+use super::channel_remote_write_tests::{next_request, reliability, sent_reads, start_configured};
 use super::channel_wire_tests::{ch, channel, member, settled, write_channel};
 use super::command_action_wire_tests::{read_db, read_wire};
 use super::command_remote_write_tests::{ack, device, sent_writes};
@@ -146,7 +146,13 @@ fn remote(
 }
 
 async fn start_remote() -> Harness {
-    start_with(|db| {
+    start_remote_claiming(claims_24()).await
+}
+
+/// A device of `config` whose two Channels have colour members in Device 9
+/// and hold no Color object of their own.
+async fn start_remote_claiming(config: ServerConfig) -> Harness {
+    start_configured(config, |db| {
         let pv = PropertyIdentifier::PRESENT_VALUE;
         db.add(Box::new(channel(21, 41, vec![(remote(clr1(), pv), 0)])))
             .unwrap();
@@ -173,6 +179,37 @@ async fn colour_values_reach_members_in_another_device_unread() {
         h.respond(ack(invoke_id)).await;
         assert_eq!(settled(&mut h, instance).await, WriteStatus::SUCCESSFUL);
     }
+}
+
+/// Below a claim of 24 the Channel refuses both colour choices on the
+/// wire, holds neither and sends nothing on: until #2846 it took them at
+/// any claim and wrote them to its members in the other device.
+#[tokio::test(start_paused = true)]
+async fn a_channel_below_24_refuses_the_colour_choices_on_the_wire() {
+    let mut h = start_remote_claiming(ServerConfig::default()).await;
+    for (instance, value) in [(21, &XY[..]), (22, &STEP_UP[..])] {
+        let refused = write_channel(&mut h, instance, &octets(value), None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (refused.error_class, refused.error_code),
+            (ErrorClass::PROPERTY, ErrorCode::DATATYPE_NOT_SUPPORTED)
+        );
+        // NULL, as the Channel started: the refused value is not served.
+        assert_eq!(
+            read_wire(
+                &mut h,
+                ch(instance),
+                PropertyIdentifier::PRESENT_VALUE,
+                None
+            )
+            .await
+            .unwrap(),
+            [0x00]
+        );
+    }
+    assert!(sent_reads(&h).is_empty());
+    assert!(sent_writes(&h).is_empty());
 }
 
 #[tokio::test(start_paused = true)]
