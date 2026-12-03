@@ -376,9 +376,15 @@ class FollowTests(Lab):
             self.assertEqual(repr(went.moved), f"WatchMove({self.address} -> {new})")
             with self.assertRaises(TypeError):
                 pickle.dumps(went.moved)
-            # The same point, now from the device's own address.
+            # The same point, now from the device's own address: subscribed
+            # there already, if the move's update was taken late.
             self.assertEqual((went.object_id, went.instance), (AI, DEVICE))
-            await next_where(watch, lambda u: subscribed(u) and u.address == new, 30)
+
+            def there(update: WatchUpdate) -> bool:
+                return subscribed(update) and update.address == new
+
+            if not there(went):
+                await next_where(watch, there, 30)
             await moved.set_present_value_local(AI, PropertyValue.real(56.5))
             update = await next_where(watch, valued(56.5))
             self.assertEqual((update.address, update.moved.to), (new, new))
@@ -785,7 +791,12 @@ class ChangeTests(Lab):
             first = await asyncio.wait_for(anext(watch), 10)
             self.assertEqual(first.value.value.value, 61.0)
             self.assertIn(first.via, ("read", "cov"))
-            await next_where(watch, subscribed)
+            # A step taken late gets the point's latest state, so the first
+            # update may already be the new subscription's, its notification
+            # folded in; nothing more comes then (#2865).
+            if not subscribed(first):
+                await next_where(watch, subscribed)
+            self.assertEqual(await active(self.server), 1)
             await watch.close()
 
     async def _none_active(self) -> bool:
