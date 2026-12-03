@@ -21,6 +21,7 @@ pub(super) async fn run(
         mut read,
         write,
         verified_leaf,
+        tls,
     } = peer;
     let HubConnectionContext {
         hub: (hub_vmac, hub_uuid),
@@ -542,6 +543,7 @@ pub(super) async fn run(
                             client_activity.clone(),
                         ),
                     );
+                    sessions::attach(&mut map, vmac, peer_addr, &tls, &clients.sessions);
                     lease.vmac = Some(vmac);
                 }
 

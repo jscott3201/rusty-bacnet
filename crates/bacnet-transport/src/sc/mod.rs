@@ -54,6 +54,11 @@ pub use key_exchange::{
     ScKeyExchangeFailure, ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy,
     ScKeyExchangePolicyParseError, ScLinkTls,
 };
+mod algorithm_names;
+mod tls_algorithms;
+mod tls_session;
+// Every public item of the two modules is part of the session report.
+pub use {tls_algorithms::*, tls_session::*};
 #[cfg(feature = "sc-tls")]
 mod peer_info;
 #[cfg(feature = "sc-tls")]

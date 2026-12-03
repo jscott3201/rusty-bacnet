@@ -81,12 +81,19 @@ impl PyScPeerInfo {
         }
     }
     #[getter]
-    fn protocol_version(&self) -> Option<&str> {
-        self.0.tls().protocol_version()
+    fn protocol_version(&self) -> Option<&'static str> {
+        // The spelling these two getters have always had (the TLS library's
+        // debug names), kept until the Python surface takes the typed
+        // session report (#2871).
+        match self.0.tls().session().version()? {
+            bacnet_transport::sc_tls::ScTlsVersion::Tls13 => Some("TLSv1_3"),
+            _ => None,
+        }
     }
     #[getter]
-    fn cipher_suite(&self) -> Option<&str> {
-        self.0.tls().cipher_suite()
+    fn cipher_suite(&self) -> Option<String> {
+        let name = self.0.tls().session().cipher_suite()?.name()?;
+        Some(name.replacen("TLS_", "TLS13_", 1))
     }
     #[getter]
     fn leaf_sha256<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {

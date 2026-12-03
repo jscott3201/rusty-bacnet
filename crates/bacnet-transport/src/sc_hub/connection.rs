@@ -252,6 +252,12 @@ pub(super) async fn serve_connection(
     let verified_leaf = super::certificate_bindings::VerifiedLeaf::from_verified_chain(
         tls_stream.get_ref().1.peer_certificates(),
     );
+    // The report of this session: decoded and bounded, no certificate kept.
+    let tls = Some(Arc::new(crate::sc_tls::session::capture(
+        tls_stream.get_ref().1,
+        crate::sc::ScTlsSide::Accepted,
+        policy,
+    )));
 
     // WebSocket upgrade — require and echo the BACnet/SC hub subprotocol.
     let upgrade_deadline = tokio::time::Instant::now() + timeouts.websocket_upgrade();
@@ -313,6 +319,7 @@ pub(super) async fn serve_connection(
                 read,
                 write,
                 verified_leaf,
+                tls,
             },
             ctx,
             connect_deadline,

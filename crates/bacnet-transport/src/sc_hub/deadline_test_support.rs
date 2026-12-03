@@ -130,6 +130,7 @@ impl DeadlinePeer {
                 read,
                 write: sink.clone(),
                 verified_leaf,
+                tls: None,
             },
             super::context::HubConnectionContext {
                 hub: ([0x10; 6], [0x10; 16]),

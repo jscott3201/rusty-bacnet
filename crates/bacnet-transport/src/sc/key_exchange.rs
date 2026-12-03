@@ -245,6 +245,8 @@ pub struct ScLinkTls {
     pub key_exchange_policy: ScKeyExchangePolicy,
     /// The group the handshake settled on, when the TLS library named one.
     pub key_exchange: Option<ScKeyExchangeGroup>,
+    /// The whole report of the session, when the port captured one.
+    pub session: Option<std::sync::Arc<super::ScTlsSession>>,
 }
 
 impl ScLinkTls {
@@ -257,6 +259,16 @@ impl ScLinkTls {
         Self {
             key_exchange_policy,
             key_exchange,
+            session: None,
+        }
+    }
+
+    /// What `session` reports: its policy, its group and the report itself.
+    pub fn of_session(session: std::sync::Arc<super::ScTlsSession>) -> Self {
+        Self {
+            key_exchange_policy: session.key_exchange_policy(),
+            key_exchange: session.key_exchange(),
+            session: Some(session),
         }
     }
 }

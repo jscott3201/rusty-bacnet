@@ -235,14 +235,19 @@ impl ScServerBuilder {
                 .with_reconnect(rc);
         }
 
-        BACnetServer::start_with_clock_mode_and_bindings(
+        // Read back from the configuration the server dials with, for its
+        // PICS (#2871).
+        let algorithms = tls_config.algorithms();
+        let mut server = BACnetServer::start_with_clock_mode_and_bindings(
             self.config,
             db,
             transport,
             Some(self.clock_zone),
             self.configured_device_bindings,
         )
-        .await
+        .await?;
+        server.sc_tls = Some(algorithms);
+        Ok(server)
     }
 
     /// What `build` refuses before it takes the database or dials: the

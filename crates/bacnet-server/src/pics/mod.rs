@@ -48,6 +48,9 @@ pub struct Pics {
     pub character_sets: Vec<CharacterSet>,
     /// Free-text descriptions of special functionality.
     pub special_functionality: Vec<String>,
+    /// What the device's BACnet/SC TLS configuration supports, from
+    /// [`PicsConfig::sc_tls`]; printed as its own section (#2871).
+    pub sc_tls: Option<bacnet_transport::sc::ScTlsAlgorithms>,
 }
 
 /// Vendor and device identification.
@@ -296,6 +299,14 @@ pub struct PicsConfig {
     pub character_sets: Vec<CharacterSet>,
     /// Free-text descriptions of special functionality.
     pub special_functionality: Vec<String>,
+    /// What the device's BACnet/SC TLS configuration can negotiate (#2871),
+    /// printed as the declaration of what it supports beyond the required
+    /// TLS profile. `None` prints no such section.
+    /// [`BACnetServer::generate_pics`](crate::server::BACnetServer::generate_pics)
+    /// fills it from the running server's own configuration when it is
+    /// `None` and the server runs over BACnet/SC; otherwise take it from
+    /// `ScNodeTlsConfig::algorithms` or `ScHubTlsConfig::algorithms`.
+    pub sc_tls: Option<bacnet_transport::sc::ScTlsAlgorithms>,
 }
 
 impl Default for PicsConfig {
@@ -310,6 +321,7 @@ impl Default for PicsConfig {
             },
             character_sets: vec![CharacterSet::Utf8],
             special_functionality: Vec::new(),
+            sc_tls: None,
         }
     }
 }
@@ -383,6 +395,7 @@ impl<'a> PicsGenerator<'a> {
             network_layer: self.pics_config.network_layer.clone(),
             character_sets: self.pics_config.character_sets.clone(),
             special_functionality: self.pics_config.special_functionality.clone(),
+            sc_tls: self.pics_config.sc_tls.clone(),
         }
     }
 
@@ -610,6 +623,7 @@ pub fn service_display_name(service: ServiceSupported) -> Option<&'static str> {
 mod device_text;
 mod object_types;
 mod render;
+mod sc_tls;
 
 // ─────────────────────────────── Tests ─────────────────────────────────────
 

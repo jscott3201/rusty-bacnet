@@ -176,6 +176,7 @@ pub(super) fn make_pics_config() -> PicsConfig {
         },
         character_sets: vec![CharacterSet::Utf8],
         special_functionality: vec!["Intrinsic event reporting".into()],
+        sc_tls: None,
     }
 }
 

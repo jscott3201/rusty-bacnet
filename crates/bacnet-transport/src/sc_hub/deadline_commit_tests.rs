@@ -93,6 +93,7 @@ async fn connect_commit_survives_ready_expiry_and_blocked_accept_then_cleans_up(
             read,
             write: sink,
             verified_leaf,
+            tls: None,
         },
         super::context::HubConnectionContext {
             hub: ([0x10; 6], [0x10; 16]),

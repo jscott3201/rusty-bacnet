@@ -38,6 +38,8 @@ pub(super) struct PeerConnection {
     pub(super) write: Arc<Mutex<WsSink>>,
     /// TLS-verified client leaf certificate, when one was presented.
     pub(super) verified_leaf: Option<VerifiedLeaf>,
+    /// What the TLS handshake negotiated; `None` only in tests without TLS.
+    pub(super) tls: Option<Arc<crate::sc::ScTlsSession>>,
 }
 
 /// The bound listener with its TLS acceptor and handshake timeouts.

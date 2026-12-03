@@ -58,5 +58,12 @@ pub(super) async fn accept(
         );
         return None;
     }
+    // The report of a direct accept is only logged, so it is only read
+    // when the line would print.
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        let side = crate::sc::ScTlsSide::Accepted;
+        let session = super::session::capture(stream.get_ref().1, side, policy);
+        debug!("direct TLS session from {peer_addr}: {session:?}");
+    }
     Some(stream)
 }

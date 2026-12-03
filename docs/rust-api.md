@@ -1877,6 +1877,41 @@ let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "nod
   protects recorded sessions against later decryption only.
 - The policy types build without `sc-tls`; the setters need it.
 
+The session report (#2871): each TLS connection captures one `ScTlsSession`
+when its handshake finishes, from the TLS library's own connection state.
+
+| Where | How |
+|---|---|
+| a node's hub link | `ScTransport::tls_session()`, `ScLinkMonitor::tls_session()`, `ScTlsPeerInfo::session()`, and `ScLinkTls::session` from a port |
+| a hub's clients | `ScHub::sessions()` (`ScHubSession`: VMAC, device UUID, peer address, `tls`), at most one per registered client; `ScHubStatus::hybrid_sessions` and `classical_sessions` |
+| a direct listener | logged at debug; not otherwise exposed yet |
+
+- `ScTlsSession` gives `side()`, `key_exchange_policy()`, `handshake()`,
+  `hello_retry()` (`None` when resumed: the library does not say),
+  `version()`, `cipher_suite()`, `key_exchange()`, `leaf()`, `presented()`,
+  `presented_omitted()`, and the summaries `key_exchange_kind()` and
+  `authentication_kind()`.
+- Only `leaf()` describes authentication. The library hands over the peer's
+  certificates as sent, not the validated path, so `presented()` is labelled
+  as presented and feeds no summary. The library does not expose the scheme
+  of the peer's handshake signature; the leaf's key algorithm stands for it.
+- Bounds: the leaf plus at most `MAX_PRESENTED` (4) certificates are decoded,
+  the rest counted; an unnamed object identifier is kept as at most
+  `MAX_OID_TEXT` (64) characters; a certificate that does not decode is
+  `Unknown`. No certificate bytes are kept on a hub.
+- `ScCertificateMetadata` gains the typed `public_key_algorithm()` and
+  `signature_algorithm()`. `ScTlsPeerInfo::protocol_version()` and
+  `cipher_suite()` are gone: read `session().version()` and
+  `session().cipher_suite()`, whose `name()` is the registry name.
+- `ScNodeTlsConfig::algorithms()` and `ScHubTlsConfig::algorithms()` return
+  an `ScTlsAlgorithms` read back from the built configuration's provider and
+  key: versions, suites, groups, the schemes it `verifies()` and the one it
+  `signs_with()`, with `covers_required_profile()` and
+  `beyond_required_profile()`. `ScTlsAlgorithms::for_policy` reads the same
+  without a key. `PicsConfig::sc_tls` takes one, and the PICS prints it as
+  the "BACnet/SC TLS (Annex AB.7.4)" section; `BACnetServer::generate_pics`
+  fills it from an SC server's own configuration when it is `None`.
+
 Private-key memory: the `ScNodeTlsConfig` and `ScHubTlsConfig` constructors
 clear the key file's text and every decoded key when they finish, error paths
 included, and rustls's key loader clears each copy it is handed. The

@@ -685,6 +685,7 @@ dependencies = [
  "gpiocdev",
  "libc",
  "nix 0.31.4",
+ "proptest",
  "rcgen",
  "rustls",
  "socket2",

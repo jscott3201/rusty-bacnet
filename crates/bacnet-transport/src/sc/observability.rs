@@ -450,6 +450,10 @@ impl ScObserver {
         }
     }
 
+    pub(super) fn tls_session(&self) -> Option<Arc<super::ScTlsSession>> {
+        self.link().tls.as_ref()?.session.clone()
+    }
+
     fn status(&self, state: ScConnectionState) -> ScLinkStatus {
         let link = self.link();
         ScLinkStatus {
@@ -489,6 +493,12 @@ impl<W: WebSocketPort> ScTransport<W> {
         self.observer.status(*self.state_tx.borrow())
     }
 
+    /// What the hub connection's TLS session negotiated (#2871): `None`
+    /// when not connected, or when the port reports no session.
+    pub fn tls_session(&self) -> Option<Arc<super::ScTlsSession>> {
+        self.observer.tls_session()
+    }
+
     /// A handle on this transport's events and link status that stays with
     /// an owner the transport is handed to (#1946); see [`ScLinkMonitor`].
     pub fn link_monitor(&self) -> ScLinkMonitor {
@@ -520,6 +530,11 @@ impl ScLinkMonitor {
     /// transport starts to see its first connection.
     pub fn connection_events(&self) -> broadcast::Receiver<ScEvent> {
         self.observer.subscribe()
+    }
+
+    /// The report [`ScTransport::tls_session`] returns.
+    pub fn tls_session(&self) -> Option<Arc<super::ScTlsSession>> {
+        self.observer.tls_session()
     }
 
     /// The snapshot [`ScTransport::connection_status`] returns.

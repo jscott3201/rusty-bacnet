@@ -9,6 +9,8 @@ const ENABLE: EnableDisable = EnableDisable::ENABLE;
 mod support;
 use support::{Certificates, Outcome, PASSWORD, PEERS, bounded, run};
 
+#[path = "sc_pics_tests.rs"]
+mod pics;
 #[path = "sc_policy_principal_tests.rs"]
 mod policy_principal;
 #[path = "sc_router_hub_tests.rs"]

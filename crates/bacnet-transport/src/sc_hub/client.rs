@@ -16,6 +16,9 @@ pub(super) struct HubClient {
     pub(super) max_npdu: u16,
     pub(super) last_activity: Arc<AtomicU64>,
     pub(super) heartbeat: HubHeartbeat,
+    /// The TLS session report and its place in the hub's counts (#2871);
+    /// `None` only for a connection a test made without TLS.
+    pub(super) session: Option<super::sessions::RegisteredSession>,
 }
 
 impl HubClient {
@@ -37,6 +40,7 @@ impl HubClient {
             max_npdu,
             last_activity,
             heartbeat: HubHeartbeat::default(),
+            session: None,
         }
     }
 }
@@ -46,6 +50,8 @@ impl HubClient {
 pub(super) struct ClientRegistry {
     entries: Mutex<std::collections::HashMap<super::Vmac, HubClient>>,
     pub(super) outcomes: super::outcomes::OutcomeCounters,
+    /// Registered sessions by key-exchange kind, kept by the entries.
+    pub(super) sessions: Arc<super::sessions::SessionCounts>,
     /// The hub-wide throttle on warnings for relays that failed or timed
     /// out (#1950): a client that stops reading would otherwise set one off
     /// for every frame relayed to it.

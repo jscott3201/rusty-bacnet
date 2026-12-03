@@ -181,6 +181,12 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// so the PICS can't contradict what the device reports.
     pub async fn generate_pics(&self, pics_config: &crate::pics::PicsConfig) -> crate::pics::Pics {
         let (config, execution) = (Arc::clone(&self.config), self.execution);
+        // A server over BACnet/SC declares its own TLS configuration (#2871).
+        let mut filled = pics_config.clone();
+        if filled.sc_tls.is_none() {
+            filled.sc_tls.clone_from(&self.sc_tls);
+        }
+        let pics_config = &filled;
         let owned = pics_config.clone();
         let generate = move |db: OwnedRwLockReadGuard<ObjectDatabase>| {
             crate::pics::PicsGenerator::new(&db, &config, &owned)
