@@ -1,10 +1,35 @@
 //! Tests of the connection doctor's diagnoses.
 
 use super::*;
+use bacnet_transport::sc::ScDisconnectCause;
 use bacnet_types::enums::ErrorClass;
+use bacnet_types::error::Error;
 
 fn tls_fault(rejection: ScCertificateRejection) -> Fault {
     Fault::Tls(ScTlsFailure::PeerCertificate(rejection))
+}
+
+#[test]
+fn faults_sort_from_connect_errors() {
+    let timeout = Error::Timeout(Duration::from_secs(10));
+    assert_eq!(Fault::from_error(&timeout), Fault::ConnectAcceptTimeout);
+    let other = Error::invalid_config("TLS config error");
+    assert!(matches!(Fault::from_error(&other), Fault::Other(_)));
+    let tls = ScDisconnectCause::Tls(ScTlsFailure::PeerCertificate(
+        ScCertificateRejection::UnknownIssuer,
+    ));
+    assert_eq!(
+        Fault::from(tls),
+        tls_fault(ScCertificateRejection::UnknownIssuer)
+    );
+    let alert = ScDisconnectCause::Tls(ScTlsFailure::AlertReceived(ScTlsAlert::UnknownCa));
+    assert!(!Fault::from(alert).is_duplicate_vmac());
+    let duplicate = Fault::Nak {
+        class: ErrorClass::COMMUNICATION,
+        code: ErrorCode::NODE_DUPLICATE_VMAC,
+        reseeded: true,
+    };
+    assert!(duplicate.is_duplicate_vmac());
 }
 
 /// Each typed failure lands on its phase, with marks before and after.

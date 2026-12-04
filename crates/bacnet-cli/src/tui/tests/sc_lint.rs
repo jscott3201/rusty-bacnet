@@ -5,6 +5,7 @@
 
 use super::sc_screen::{identity, sc_app};
 use super::*;
+use crate::sc_doctor::{Fault, ScFailure};
 use crate::tui::app::connection::Connection;
 use crate::tui::app::sc::View;
 use crate::tui::app::watch::Screen;
@@ -13,8 +14,8 @@ use crate::tui::profile::checks::Checks;
 use crate::tui::profile::sc::{DeviceUuid, Vmac};
 use crate::tui::profile::service::{Reply, Request};
 use crate::tui::profile::{Overrides, Profile};
+use crate::tui::sc::ScReport;
 use crate::tui::sc::credentials::{Cert, Credentials, Level};
-use crate::tui::sc::{Fault, ScFailure, ScReport};
 use insta::assert_snapshot;
 
 fn sc(app: &mut App, report: ScReport) {

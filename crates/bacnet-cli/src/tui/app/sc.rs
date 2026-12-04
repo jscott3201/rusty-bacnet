@@ -20,12 +20,10 @@ use bacnet_transport::sc::{ScActiveHub, ScConnectionState};
 use bacnet_types::enums::ErrorCode;
 
 use super::App;
+use crate::sc_doctor::{self as doctor, CertSummary, Diagnosis, Fault, ScFailure};
 use crate::tui::profile::sc::Vmac;
 use crate::tui::sc::credentials::{Credentials, Level};
-use crate::tui::sc::doctor::{self, Diagnosis};
-use crate::tui::sc::{
-    CertSummary, Fault, LinkEvent, LinkSnapshot, ScFailure, ScIdentity, ScReport, hub_name,
-};
+use crate::tui::sc::{LinkEvent, LinkSnapshot, ScIdentity, ScReport, hub_name};
 
 /// Timeline entries kept.
 pub(crate) const TIMELINE: usize = 100;

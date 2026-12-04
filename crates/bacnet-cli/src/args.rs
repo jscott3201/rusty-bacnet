@@ -317,14 +317,22 @@ impl Cli {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// Inspect local SC credential files offline; no hub or transport identity is needed.
+    /// Inspect local SC credential files offline; with --connect, then dial the hub once.
     ///
     /// Requires --sc-cert; --sc-ca and --sc-key are optional. This advisory
     /// inventory does not establish TLS acceptance or change connection policy.
+    /// --connect also needs --sc-ca, --sc-key, --sc-url, --sc-vmac and
+    /// --sc-device-uuid.
     ScCheck {
         /// Inspect at this signed Unix second instead of sampling the clock.
         #[arg(long, value_name = "SECONDS", allow_hyphen_values = true)]
         at_unix: Option<i64>,
+        /// After an inventory without errors, dial the hub at --sc-url once,
+        /// report what TLS negotiated or which phase of the dial failed
+        /// (exit 5), and disconnect. Takes --sc-connect-timeout,
+        /// --sc-key-exchange and --sc-peer-chain-limit.
+        #[arg(long, conflicts_with = "at_unix")]
+        connect: bool,
     },
 
     /// Open the full-screen terminal UI (read-only until W arms writes).
@@ -873,6 +881,12 @@ fn check_sc_hardening(matches: &clap::ArgMatches, named_profile: bool) -> Result
     use clap::error::ErrorKind::ArgumentConflict;
     for (id, flag, what, key) in SC_HARDENING_FLAGS {
         if matches.value_source(id) != Some(clap::parser::ValueSource::CommandLine) {
+            continue;
+        }
+        if let Some(("sc-check", command)) = matches.subcommand()
+            && command.get_flag("connect")
+        {
+            // `sc-check --connect` dials with it (#2889).
             continue;
         }
         if let Some((name @ ("mcp" | "sc-check" | "capture" | "mstp-ports"), _)) =

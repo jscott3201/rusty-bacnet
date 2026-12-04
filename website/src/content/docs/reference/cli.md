@@ -22,6 +22,7 @@ Some commands and options need a Cargo feature; their entries below say which. T
 | 2 | The arguments did not parse; nothing is sent. Also plain `bacnet` where the terminal UI can't open |
 | 3 | `sc-check` could not complete |
 | 4 | The write guard refused the command (`--allow-write` or `--yes` missing); nothing is sent |
+| 5 | `sc-check --connect`: the credentials passed the offline checks, but the hub dial failed |
 
 ## Names and targets
 
@@ -108,7 +109,7 @@ These options go before or after the command, except `--routed-path-limit`, `--n
 
 | Command | Aliases | Summary |
 |---|---|---|
-| [`sc-check`](#bacnet-sc-check) | — | Inspect local SC credential files offline; no hub or transport identity is needed. Needs the `sc-tls` feature. |
+| [`sc-check`](#bacnet-sc-check) | — | Inspect local SC credential files offline; with --connect, then dial the hub once. Needs the `sc-tls` feature. |
 | [`tui`](#bacnet-tui) | — | Open the full-screen terminal UI (read-only until W arms writes). Needs the `tui` feature. |
 | [`mcp`](#bacnet-mcp) | — | Serve an MCP server to an AI agent host (needs the `mcp` feature). |
 | [`mcp serve`](#bacnet-mcp-serve) | — | Serve MCP on stdin and stdout until the agent host closes them. Stdout carries only JSON-RPC; logs go to stderr. Needs the `mcp` feature. |
@@ -147,9 +148,9 @@ These options go before or after the command, except `--routed-path-limit`, `--n
 
 ### bacnet sc-check
 
-Inspect local SC credential files offline; no hub or transport identity is needed.
+Inspect local SC credential files offline; with --connect, then dial the hub once.
 
-Requires --sc-cert; --sc-ca and --sc-key are optional. This advisory inventory does not establish TLS acceptance or change connection policy.
+Requires --sc-cert; --sc-ca and --sc-key are optional. This advisory inventory does not establish TLS acceptance or change connection policy. --connect also needs --sc-ca, --sc-key, --sc-url, --sc-vmac and --sc-device-uuid.
 
 Needs the `sc-tls` feature.
 
@@ -160,6 +161,7 @@ Usage: bacnet sc-check [OPTIONS]
 Options:
 
 - `--at-unix <SECONDS>`: Inspect at this signed Unix second instead of sampling the clock.
+- `--connect`: After an inventory without errors, dial the hub at --sc-url once, report what TLS negotiated or which phase of the dial failed (exit 5), and disconnect. Takes --sc-connect-timeout, --sc-key-exchange and --sc-peer-chain-limit.
 
 ### bacnet tui
 

@@ -25,10 +25,10 @@ use tokio::sync::mpsc;
 
 use super::sc_screen::sc_app;
 use super::*;
+use crate::sc_doctor::Fault;
+use crate::sc_doctor::Phase;
 use crate::transport::TransportArgs;
 use crate::tui::app::Link;
-use crate::tui::sc::Fault;
-use crate::tui::sc::doctor::Phase;
 use crate::tui::worker::session::{self, ConnectPlan, SessionOptions, TransportKind};
 use crate::tui::worker::{EventSink, coordinator};
 
@@ -587,8 +587,8 @@ async fn an_expired_node_certificate_is_refused_before_the_hub() {
 /// the status.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stalls_and_a_refusing_proxy_each_land_on_their_phase() {
-    use crate::tui::sc::ScFailure;
-    use crate::tui::sc::doctor::diagnose;
+    use crate::sc_doctor::ScFailure;
+    use crate::sc_doctor::diagnose;
     use bacnet_transport::sc::{ScDialStage, dial_within};
     use bacnet_transport::sc_tls::TlsWebSocket;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

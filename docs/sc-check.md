@@ -4,6 +4,8 @@
 dates, extension observations, key consistency, whether a CA in the trust file
 issued the identity leaf directly, and advisory Unix key read bits. The same
 checks run before every BACnet/SC dial; see [Before a dial](#before-a-dial).
+With `--connect` it then dials the hub once; see
+[Checking the hub connection](#checking-the-hub-connection).
 It requires the `sc-tls` feature and is available in the development checkout;
 older releases may not include it. Build from the repository with:
 
@@ -15,9 +17,9 @@ bacnet --sc-cert 'credentials/node identity.pem' sc-check \
 bacnet sc-check --sc-cert node.pem --at-unix 1792108800 --json
 ```
 
-The command runs synchronously before runtime, logging and network setup. It does
-not create a client, resolve a host, open a socket, prompt for input or change
-credentials/permissions. Each selected input is opened and bounded-read once.
+Without `--connect`, the command runs synchronously before runtime, logging and
+network setup. It does not create a client, resolve a host, open a socket, prompt
+for input or change credentials/permissions. Each selected input is opened and bounded-read once.
 The result describes those bytes; later connection startup may read other bytes.
 
 `--sc-cert <FILE>` is required. `--sc-ca <FILE>` and `--sc-key <FILE>` are optional;
@@ -33,7 +35,8 @@ file play no part, because Annex AB.7.4's default peer check accepts only a
 leaf signed directly by a configured CA.
 
 `--at-unix <SECONDS>` accepts the full signed 64-bit range, including negative
-values. Omission samples the clock once. This is the only local command option.
+values. Omission samples the clock once. The command's other option is
+`--connect`, which cannot be combined with `--at-unix`: the dial happens now.
 `--format table` forces human output through a pipe; `--format json` forces JSON.
 Otherwise the terminal gets human output and a pipe gets JSON. `--json` takes
 precedence over `--format table`, but an unknown format, or `csv`, is always a
@@ -45,7 +48,10 @@ default: `--interface`, `--port`, `--broadcast`, `--timeout`, `--min-interval-ms
 `--foreign-bbmd`, `--bip-multicast`, `--bip-multicast-ttl`, `--bip-multicast-port`,
 `--ttl`, `--renewal`, `--nat-global-address`, `--ipv6`, `--ipv6-interface`, `--device-instance`, `--sc`,
 `--sc-url`, `--sc-failover-url`, `--sc-reconnect`, `--sc-connect-timeout`,
-`--sc-key-exchange`, `--sc-vmac`, and `--sc-device-uuid`.
+`--sc-key-exchange`, `--sc-peer-chain-limit`, `--sc-vmac`, and `--sc-device-uuid`.
+`--connect` takes `--sc-url`, `--sc-vmac`, `--sc-device-uuid`,
+`--sc-connect-timeout`, `--sc-key-exchange` and `--sc-peer-chain-limit`, and
+refuses the rest.
 Help remains available in builds without `sc-tls`; execution then returns 3 with
 rebuild advice before opening any input.
 
@@ -63,6 +69,7 @@ sub-day remainder. Both formats retain escaped text and explicit truncation.
 | 1 | Completed with local errors; the complete report is still emitted. |
 | 2 | Usage error: missing identity, invalid time/format or explicit transport options. Clap writes stderr; stdout has no result. |
 | 3 | Input/I/O/feature execution failure, or output write/flush failure. |
+| 5 | With `--connect`: the inventory had no local errors, but the hub dial failed. |
 
 An expired, future or invalid-interval identity leaf is a local error. The same
 date observations on other inventory entries are warnings. Seven/thirty-day
@@ -95,6 +102,7 @@ partial output is not a report. Closed pipes follow this rule without a panic.
 | `diagnostics` | Array of objects with string `code`, `severity`, `message`, nullable string `role`, nullable integer `index`. Empty on execution failure. |
 | `unassessed` | Array: `issuer_authorization`, `certificate_path`, `peer_name_matching`, `revocation`, `remote_acceptance`. |
 | `error` | Null when completed; otherwise an execution-error object. |
+| `connection` | Null without `--connect`, and when the inventory has errors (nothing is dialled then); otherwise the connection object below. |
 
 Inspection fields are integer `inspected_at_unix`, boolean `peer_trust_supplied`,
 string `key_consistency`, nullable object `key_file_permissions`, string
@@ -201,6 +209,44 @@ For API behavior and qualification limits, see the
 [shared inspection guide](sc-offline-inspection.md). Consumer tests exercise
 literal statuses and complete JSON, human output, bounded errors, native paths,
 extension limits, hostile text, deterministic ordering and output failures.
+
+## Checking the hub connection
+
+`bacnet sc-check --connect` adds one dial to the inventory, for a credential
+change or a new hub: it needs `--sc-ca`, `--sc-key`, `--sc-url`, `--sc-vmac`
+and `--sc-device-uuid` as well, and dials as a one-shot command would with the
+same files and settings, then disconnects. Only an inventory without local
+errors is followed by a dial; one with errors exits 1 and dials nothing.
+
+```sh
+bacnet sc-check --connect --sc-ca site-ca.pem --sc-cert node.pem \
+  --sc-key node.key --sc-url wss://hub.example.com:4443 \
+  --sc-vmac 02:00:00:00:00:1a --sc-device-uuid 6f1c2a9e44074b3d9a510e7c8821d40b
+```
+
+In text, the connection follows the inventory: on success the TLS version,
+cipher suite and key-exchange group, the handshake, the policy and the hub's
+leaf, as the TUI's connection view shows them; on failure the phase that
+failed (URL, DNS, TCP, TLS, WebSocket, Connect), each phase's mark, the TUI
+doctor's hint, the error's own text with its BACnet/SC error code, and any
+certificates a refused hub presented. A failed dial exits 5.
+
+In JSON the same document carries a `connection` object: string `hub_url`,
+integer `peer_chain_limit` (the limit the dial used), boolean `connected`,
+nullable object `tls` and nullable object `failure`. `tls`, when connected,
+has the fields the TUI and the MCP `transport_security` resource use:
+`side`, `key_exchange_policy`, `key_exchange_policy_note`,
+`key_exchange_fips_fallback`, `key_exchange_group`, `key_exchange_kind`,
+`tls_version`, `cipher_suite`, `handshake`, `hello_retry`, `leaf` (object with
+`public_key` and `signature`), `leaf_authentication`, `presented` and
+`presented_omitted`. `failure`, when the dial failed, has nullable string
+`phase` (`url`, `dns`, `tcp`, `tls`, `websocket` or `connect`; null when the
+error does not say), strings `summary`, `hint` and `detail`, nullable string
+`error_code`, and array `presented` of objects with `subject`, `issuer`,
+integer `not_after_unix` and `signature_algorithm`, untrusted and not
+verified. A connection that succeeds says this node's credentials and
+settings work with that hub now; it says nothing about other hubs, and the
+inventory's `unassessed` list still describes the offline checks.
 
 ## Before a dial
 

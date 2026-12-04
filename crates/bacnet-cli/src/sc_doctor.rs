@@ -7,6 +7,9 @@
 //! Connect-Request and Connect-Accept exchange (Annex AB.6.2). Annex AB.7.5.1
 //! sorts dial errors into the same groups. Every hint comes from a typed
 //! error kind, TLS reason or NAK code; nothing here reads an error's text.
+//!
+//! The TUI's SC screen and `sc-check --connect` both read it, so it builds
+//! with either the `tui` or the `sc-tls` feature (#2889).
 
 use std::time::Duration;
 
@@ -16,7 +19,14 @@ use bacnet_transport::sc::{
 };
 use bacnet_types::enums::ErrorCode;
 
-use super::Fault;
+mod fault;
+
+// The TUI shows the chains; `sc-check --connect` reads them off a failure.
+#[cfg(feature = "tui")]
+pub(crate) use fault::CertSummary;
+#[cfg(all(feature = "sc-tls", feature = "tui"))]
+pub(crate) use fault::summarize;
+pub(crate) use fault::{Fault, ScFailure};
 
 /// One phase of a hub dial.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -555,5 +565,4 @@ fn refused_by_hub(alert: ScTlsAlert) -> (String, String) {
 }
 
 #[cfg(test)]
-#[path = "doctor_tests.rs"]
 mod tests;

@@ -444,6 +444,7 @@ JSON in this shape, which scripts can rely on:
 | 2 | Usage error from the argument parser (an unknown flag, a missing argument, a [format](#output-formats) the command doesn't print, or no command where the terminal UI can't open); nothing is sent |
 | 3 | `sc-check` could not complete (see [the SC check guide](sc-check.md)) |
 | 4 | The write guard refused the command; nothing is sent |
+| 5 | `sc-check --connect`: the credential inventory had no errors, but the hub dial failed |
 
 A usage error (2) is decided before the write guard (4): `write` with a
 format it doesn't print exits 2 whether or not `--allow-write` is given.
@@ -462,9 +463,18 @@ Output is human-readable in a terminal and JSON through a pipe, with explicit
 local inspection errors, 2 rejects usage, and 3 means inspection/output could
 not complete. Transport flags such as `--sc` and `--sc-url` are rejected even
 though credential paths use the existing global flags. With `--sc-ca`, it also
-reports whether a CA in that file issued the certificate directly. Read the
-[command contract and examples](sc-check.md) for diagnostics, JSON fields, the
-same checks before every SC dial, and an OpenSSL recipe for a lab PKI.
+reports whether a CA in that file issued the certificate directly.
+
+`bacnet sc-check --connect` (#2889) goes one step further: after an inventory
+without errors it dials the hub at `--sc-url` once, as a one-shot command
+would, reports what TLS negotiated (the TUI connection view's lines) or the
+phase that failed with the TUI doctor's hint, and disconnects. It also needs
+`--sc-ca`, `--sc-key`, `--sc-vmac` and `--sc-device-uuid`, takes
+`--sc-connect-timeout`, `--sc-key-exchange` and `--sc-peer-chain-limit`, and
+exits 5 when the dial fails; JSON output gains a `connection` object in the
+same document. Read the [command contract and examples](sc-check.md) for
+diagnostics, JSON fields, the same checks before every SC dial, and an
+OpenSSL recipe for a lab PKI.
 
 ### Terminal UI
 
@@ -633,7 +643,8 @@ named with `tui --profile NAME`: a terminal session without a named profile,
 plain `bacnet` included, runs on the flags alone, and a named profile that is
 not a BACnet/SC one refuses the flag when it opens. MS/TP sessions refuse it
 too, and so does every command that makes no BACnet/SC connection from the
-command line, `--sc` or not: `sc-check`, `capture`, `mstp-ports` and `mcp`.
+command line, `--sc` or not: `sc-check` (except with `--connect`, which dials
+with it), `capture`, `mstp-ports` and `mcp`.
 What the hybrid groups protect, and the standards and libraries behind them,
 are in the [post-quantum implementation note](sc-post-quantum.md).
 An MCP server takes its transport, and so the policy, from its profile only
