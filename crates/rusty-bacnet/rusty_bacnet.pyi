@@ -10801,6 +10801,14 @@ class BACnetServer:
         """
         ...
 
+    def sc_peer_info(self) -> Awaitable[ScPeerInfo | None]:
+        """Observe the accepted active SC Hub without I/O, as
+        ``BACnetClient.sc_peer_info()`` does (#2889); None while disconnected.
+        RuntimeError for non-SC or stopped servers. Historical results own
+        data only. Observation time is not certificate validation time.
+        """
+        ...
+
     def request_admission_counters(self) -> Awaitable[RequestAdmissionCounters]:
         """Sample counters; RuntimeError before start and after stop.
 
@@ -11930,6 +11938,14 @@ class ScEndpoint:
         """Snapshot the SC hub link without I/O (#1946), as
         ``BACnetClient.connection_status()`` does. RuntimeError before start
         or after close."""
+        ...
+
+    def sc_peer_info(self) -> Awaitable[ScPeerInfo | None]:
+        """Observe the accepted active SC Hub without I/O, as
+        ``BACnetClient.sc_peer_info()`` does (#2889); None while the hub link
+        is down. RuntimeError before start or after close. Historical results
+        own data only. Observation time is not certificate validation time.
+        """
         ...
 
     @property

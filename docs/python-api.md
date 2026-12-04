@@ -2869,7 +2869,11 @@ print((await hub.status())["outcomes"]["peer_chain_refusals"])
 connection. It returns a frozen `ScPeerInfo`, or `None` while disconnected or
 reconnecting. A non-SC, stopped or closing client raises `RuntimeError`. The
 result and its nested values own data only; keeping them after close keeps no
-client or socket alive.
+client or socket alive. `await server.sc_peer_info()` on a BACnet/SC
+`BACnetServer` (an endpoint's included) and `await endpoint.sc_peer_info()` on
+an `ScEndpoint` read their own hub connection the same way (#2889): `None`
+while the link is down, `RuntimeError` off BACnet/SC, before start and after
+stop or close.
 
 ```python
 peer = await client.sc_peer_info()

@@ -7,12 +7,16 @@ import time
 
 import openssl_fixture
 from rusty_bacnet import (
-    BACnetClient, ScCertificateMetadata, ScPeerCertificate, ScPeerInfo, ScReconnect,
+    BACnetClient, BACnetServer, BipEndpoint, ScCertificateMetadata, ScEndpoint,
+    ScPeerCertificate, ScPeerInfo, ScReconnect,
 )
-from sc_client_fixture import ClientScFixture
+from sc_client_fixture import ClientScFixture, mtls
 
 
 class ScPeerInfoTests(ClientScFixture):
+    async def close_endpoint(self, endpoint):
+        await asyncio.wait_for(endpoint.close(), 5)
+
     async def test_exact_der_metadata_frozen_values_and_no_extra_connection(self):
         hub, _ = await self.serving_hub()
         relay = await self.relay(await hub.url())
@@ -143,3 +147,71 @@ class ScPeerInfoTests(ClientScFixture):
         async with BACnetClient("127.0.0.1", 0) as client:
             with self.assertRaisesRegex(RuntimeError, "requires an SC client"):
                 await client.sc_peer_info()
+
+    async def test_a_server_and_an_endpoint_read_their_own_hub_connection(self):
+        """#2889: what BACnetClient.sc_peer_info() reads, a BACnet/SC server,
+        an endpoint and the endpoint's server read of their own link."""
+        hub = self.hub()
+        self.addAsyncCleanup(self.stop_hub, hub)
+        await asyncio.wait_for(hub.start(), 5)
+        relay = await self.relay(await hub.url())
+        server = BACnetServer(
+            3000, transport="sc", sc_hub=relay.url, sc_vmac=b"\x02\0\0\0\0\4",
+            sc_device_uuid=mtls.SERVER_UUID, sc_ca_cert=self.path("site.pem"),
+            sc_client_cert=self.path("server.pem"), sc_client_key=self.path("server.key"))
+        self.addAsyncCleanup(self.stop_server, server)
+        endpoint = ScEndpoint(
+            device_instance=4105, sc_hub=relay.url, sc_vmac=b"\x02\0\0\0\0\5",
+            sc_ca_cert=self.path("site.pem"), sc_client_cert=self.path("server.pem"),
+            sc_client_key=self.path("server.key"), sc_device_uuid=b"\x5e" * 16)
+        self.addAsyncCleanup(self.close_endpoint, endpoint)
+        for owner in (server, endpoint):
+            with self.assertRaisesRegex(RuntimeError, "not started"):
+                await owner.sc_peer_info()
+        await asyncio.wait_for(server.start(), 5)
+        await asyncio.wait_for(endpoint.start(), 10)
+        seated = await endpoint.server()
+
+        der = ssl.PEM_cert_to_DER_cert((self.root / "hub.pem").read_text())
+        peers = {}
+        for name, owner in (("server", server), ("endpoint", endpoint), ("seated", seated)):
+            with self.subTest(owner=name):
+                peer = peers[name] = await owner.sc_peer_info()
+                self.assertIsInstance(peer, ScPeerInfo)
+                self.assertEqual(peer.server_name, "localhost")
+                self.assertEqual(peer.certificates[0].der, der)
+                self.assertEqual(peer.leaf_sha256, hashlib.sha256(der).digest())
+                self.assertEqual(peer.tls["side"], "dialled")
+                self.assertEqual(peer.key_exchange_policy, "prefer-hybrid")
+        # The endpoint and its server share one hub connection; the
+        # standalone server has its own.
+        self.assertEqual(peers["endpoint"].connection_id, peers["seated"].connection_id)
+        self.assertNotEqual(peers["server"].connection_id, peers["endpoint"].connection_id)
+
+        # A lost link reads None, and the frozen results keep their data.
+        relay.pause()
+        await relay.disconnect()
+
+        async def lost(owner):
+            while await owner.sc_peer_info() is not None:
+                await asyncio.sleep(0.01)
+        for owner in (server, endpoint, seated):
+            await asyncio.wait_for(lost(owner), 5)
+        self.assertEqual(peers["server"].certificates[0].der, der)
+
+        await asyncio.wait_for(server.stop(), 5)
+        await asyncio.wait_for(endpoint.close(), 5)
+        for owner in (server, endpoint, seated):
+            with self.assertRaises(RuntimeError):
+                await owner.sc_peer_info()
+
+    async def test_a_started_non_sc_server_has_an_explicit_error(self):
+        server = BACnetServer(3001, interface="127.0.0.1", port=0)
+        await asyncio.wait_for(server.start(), 5)
+        self.addAsyncCleanup(self.stop_server, server)
+        with self.assertRaisesRegex(RuntimeError, "requires an SC server"):
+            await server.sc_peer_info()
+        async with BipEndpoint(3002, interface="127.0.0.1", port=0,
+                               broadcast_address="127.0.0.1") as endpoint:
+            with self.assertRaisesRegex(RuntimeError, "requires an SC server"):
+                await (await endpoint.server()).sc_peer_info()
