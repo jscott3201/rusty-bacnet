@@ -227,7 +227,7 @@ async fn the_acceptor_closes_each_refused_handshake_by_why() {
             &mut Written(sent.clone()),
             &mut OneFrame(frame),
             &config,
-            loopback_addr(),
+            crate::sc::direct_membership::DirectSession::for_tests(loopback_addr()),
             &membership,
             &super::super::DirectWarnings::default(),
         )

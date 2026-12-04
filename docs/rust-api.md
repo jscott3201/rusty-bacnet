@@ -1853,7 +1853,7 @@ let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "nod
 
 | Policy | Groups | Notes |
 |---|---|---|
-| `PreferHybrid` (default) | hybrids, then classical | a peer without a hybrid connects classically; a hub picks the hybrid whenever the client names one |
+| `PreferHybrid` (default) | hybrids, then classical | a peer without a hybrid connects classically; a hub or direct listener picks the hybrid whenever the client names one |
 | `ClassicalOnly` | x25519, secp256r1, secp384r1 | only for a hub, peer or middlebox confirmed (documentation, PICS, or a capture taken at that peer or middlebox, not at the dialling node, where a station on the path can inject a reset) to mishandle the larger first flight (about 1.5 kB), never because a connection failed; warns at start |
 | `HybridRequired` | X25519MLKEM768, SecP256r1MLKEM768 | outside the required TLS profile; refuses peers without a hybrid; warns at start |
 
@@ -1919,7 +1919,7 @@ when its handshake finishes, from the TLS library's own connection state.
 |---|---|
 | a node's hub link | `ScTransport::tls_session()`, `ScLinkMonitor::tls_session()`, `ScTlsPeerInfo::session()`, and `ScLinkTls::session()` from a port |
 | a hub's clients | `ScHub::sessions()` (`ScHubSession`: VMAC, device UUID, peer address, `tls`), at most one per registered client; `ScHubStatus::hybrid_sessions` and `classical_sessions` |
-| a direct listener | logged at debug; not otherwise exposed yet |
+| a direct listener's peers | `DirectListener::sessions()` (`DirectListenerSession`: VMAC, device UUID, peer address, `tls`), ordered by VMAC, at most one per established accepted peer, so at most its accepted-peer limit; peers the node dialled are not listed |
 
 - `ScTlsSession` gives `side()`, `key_exchange_policy()`,
   `key_exchange_fips_fallback()` (true when that policy is `ClassicalOnly`

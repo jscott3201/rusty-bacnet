@@ -347,13 +347,29 @@ fn setting_the_policy_rebuilds_both_roles_and_keeps_the_identity() {
         [4588, 4587]
     );
     assert_eq!(
-        names(&required.server_inner.crypto_provider().kx_groups),
+        names(&required.server.main().crypto_provider().kx_groups),
         [4588, 4587]
     );
+    // The direct listener chooses as a hub does (#2887): only prefer-hybrid
+    // has a second, hybrid-only list, on the main one's session store.
+    assert!(required.server.hybrid_only().is_none());
+    let hybrid_only = default.server.hybrid_only().expect("prefer-hybrid selects");
+    assert_eq!(
+        names(&hybrid_only.crypto_provider().kx_groups),
+        [4588, 4587]
+    );
+    assert!(Arc::ptr_eq(
+        &hybrid_only.session_storage,
+        &default.server.main().session_storage
+    ));
     // New configurations, so a new session cache; the original is untouched.
     assert!(!Arc::ptr_eq(&default.inner, &required.inner));
     assert_eq!(
         names(&default.inner.crypto_provider().kx_groups),
+        [4588, 4587, 29, 23, 24]
+    );
+    assert_eq!(
+        names(&default.server.main().crypto_provider().kx_groups),
         [4588, 4587, 29, 23, 24]
     );
     // One parsed key serves every configuration; no second copy is made.

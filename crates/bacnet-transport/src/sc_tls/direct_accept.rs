@@ -36,7 +36,9 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use crate::sc::direct_membership::{DirectMembership, DirectRole, Membership, Refusal};
+use crate::sc::direct_membership::{
+    DirectMembership, DirectRole, DirectSession, Membership, Refusal,
+};
 use bacnet_types::error::Error;
 use bytes::{Bytes, BytesMut};
 use futures_util::StreamExt;
@@ -242,8 +244,9 @@ pub struct DirectListener {
     active: Arc<AtomicUsize>,
     #[cfg(test)]
     pending: Arc<AtomicUsize>,
-    #[cfg(test)]
-    membership: Arc<DirectMembership>,
+    /// Shared with a node switch's outbound peers; [`Self::sessions`] lists
+    /// only the accepted ones.
+    pub(super) membership: Arc<DirectMembership>,
     npdu_admission: Arc<ScNpduAdmission>,
 }
 
@@ -335,7 +338,6 @@ impl DirectListener {
                 active,
                 #[cfg(test)]
                 pending,
-                #[cfg(test)]
                 membership,
                 npdu_admission,
             },
@@ -613,7 +615,7 @@ async fn serve_connection(
         tls_deadline,
         &warnings.connection,
     );
-    let Some(tls_stream) = accept.await else {
+    let Some((tls_stream, session)) = accept.await else {
         return;
     };
     let Some(leaf_sha256) = verified_leaf_sha256(tls_stream.get_ref().1.peer_certificates()) else {
@@ -654,7 +656,7 @@ async fn serve_connection(
                 &mut write,
                 &mut read,
                 &config,
-                peer_addr,
+                session,
                 &membership,
                 &warnings,
             ),
@@ -706,13 +708,14 @@ async fn serve_handshake<W>(
     write: &mut W,
     read: &mut W::Read,
     config: &DirectAcceptConfig,
-    peer_addr: SocketAddr,
+    session: DirectSession,
     membership: &Arc<DirectMembership>,
     warnings: &DirectWarnings,
 ) -> Option<(Arc<Membership>, (u16, u16))>
 where
     W: DirectWs,
 {
+    let peer_addr = session.peer_address;
     let data = match tokio::time::timeout(config.connect_timeout, read.next_data()).await {
         Ok(Some(Ok(DirectFrame::Binary(data)))) => data,
         Ok(Some(Ok(_))) => {
@@ -803,7 +806,7 @@ where
     // No await between successful Accept and publication: cancellation cannot
     // expose a successful but unregistered contender at this boundary.
     Some((
-        reservation.commit_with_limits(
+        reservation.with_session(session).commit_with_limits(
             (
                 u16::from_be_bytes([msg.payload[22], msg.payload[23]]),
                 u16::from_be_bytes([msg.payload[24], msg.payload[25]]),

@@ -1,10 +1,11 @@
-//! The hub's TLS accept, and under `prefer-hybrid` its choice between two
-//! server configurations from the ClientHello (#2871).
+//! A server's TLS accept, the hub's and the direct listener's, and under
+//! `prefer-hybrid` its choice between two server configurations from the
+//! ClientHello (#2871; the direct listener since #2887).
 //!
 //! A rustls server takes the first group in the *client's* order that it
 //! supports, so one configuration listing every group would give a classical
 //! session to a client that lists a classical group first and a hybrid
-//! later. Under `prefer-hybrid` the hub therefore reads the ClientHello
+//! later. Under `prefer-hybrid` the server therefore reads the ClientHello
 //! first, with tokio-rustls's own [`LazyConfigAcceptor`], and hands the
 //! handshake to a configuration that lists only the hybrid groups whenever
 //! the client offered one of them. The TLS library then asks the client for
@@ -12,7 +13,7 @@
 //! parsed here: rustls reads the ClientHello and this module compares the
 //! group code points it reports.
 //!
-//! The caller's handshake slot and TLS deadline wrap [`HubTlsAcceptor::accept`]
+//! The caller's accept slot and TLS deadline wrap [`ServerAcceptor::accept`]
 //! as a whole, so they cover the wait for the ClientHello, the retry and the
 //! rest of the handshake.
 
@@ -22,22 +23,28 @@ use rustls::{NamedGroup, ServerConfig};
 use tokio::net::TcpStream;
 use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
 
-use super::TlsStream;
-use crate::sc_tls::key_exchange::KeyExchange;
+use super::ScTlsConfigError;
+use super::key_exchange::{self, KeyExchange};
+use super::material::Material;
+use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
 
-/// How one hub accepts TLS. Clones share the configurations.
+/// The server's side of an accepted TLS connection.
+pub(crate) type TlsStream = tokio_rustls::server::TlsStream<TcpStream>;
+
+/// How one hub or direct listener accepts TLS. Clones share the
+/// configurations.
 #[derive(Clone)]
-pub(super) struct HubTlsAcceptor {
+pub(crate) struct ServerAcceptor {
     main: TlsAcceptor,
     /// Under `prefer-hybrid` only: the choice made from each ClientHello.
     selection: Option<Selection>,
-    /// The hub's policy, for the refusal count, the log and the check after
-    /// the handshake.
-    pub(super) key_exchange: KeyExchange,
+    /// The server's policy, for the hub's refusal count, its log and the
+    /// check after the handshake.
+    pub(crate) key_exchange: KeyExchange,
 }
 
-/// The two configurations a `prefer-hybrid` hub chooses between. They share
-/// one session store and differ only in their key-exchange groups.
+/// The two configurations a `prefer-hybrid` server chooses between. They
+/// share one session store and differ only in their key-exchange groups.
 #[derive(Clone)]
 struct Selection {
     /// Every group of the policy, for a client that names no hybrid.
@@ -48,8 +55,8 @@ struct Selection {
     hybrid_groups: Arc<[NamedGroup]>,
 }
 
-impl HubTlsAcceptor {
-    pub(super) fn new(
+impl ServerAcceptor {
+    pub(crate) fn new(
         main: Arc<ServerConfig>,
         hybrid_only: Option<Arc<ServerConfig>>,
         key_exchange: KeyExchange,
@@ -74,7 +81,7 @@ impl HubTlsAcceptor {
     /// Run the TLS handshake on `tcp`. A failure hands the socket back when
     /// the TLS library still has it, after the library wrote its alert, so
     /// the caller can close it in a way that lets the peer read the alert.
-    pub(super) async fn accept(
+    pub(crate) async fn accept(
         &self,
         tcp: TcpStream,
     ) -> Result<TlsStream, (io::Error, Option<TcpStream>)> {
@@ -104,6 +111,21 @@ impl HubTlsAcceptor {
             .await
             .map_err(returned)
     }
+
+    /// The configuration that lists every group of the policy.
+    #[cfg(test)]
+    pub(crate) fn main(&self) -> &Arc<ServerConfig> {
+        self.main.config()
+    }
+
+    /// The configuration for a client that names a hybrid, when this
+    /// server chooses.
+    #[cfg(test)]
+    pub(crate) fn hybrid_only(&self) -> Option<&Arc<ServerConfig>> {
+        self.selection
+            .as_ref()
+            .map(|selection| &selection.hybrid_only)
+    }
 }
 
 /// Whether the client's `supported_groups` names one of `wanted`. A
@@ -112,16 +134,55 @@ fn offers_any(offered: Option<&[NamedGroup]>, wanted: &[NamedGroup]) -> bool {
     offered.is_some_and(|offered| offered.iter().any(|group| wanted.contains(group)))
 }
 
+/// A server's rustls configurations for `policy`, and nothing else: the
+/// main one and, under `PreferHybrid`, the one that lists only the hybrid
+/// groups. Both come from the same trust and identity and differ only in
+/// their key-exchange groups. They share one session store, so a node
+/// resumes whichever of the two served it before.
+#[allow(clippy::type_complexity)]
+pub(crate) fn server_configs(
+    material: &Material,
+    policy: ScKeyExchangePolicy,
+    chain_limit: ScPeerChainLimit,
+) -> Result<(KeyExchange, Arc<ServerConfig>, Option<Arc<ServerConfig>>), ScTlsConfigError> {
+    let key_exchange = key_exchange::resolve(policy)?;
+    let main = Arc::new(material.server_config(key_exchange.policy, chain_limit)?);
+    let hybrids = key_exchange::has_groups(ScKeyExchangePolicy::HybridRequired);
+    let hybrid_only =
+        hybrid_only_config(material, key_exchange.policy, chain_limit, &main, hybrids)?;
+    Ok((key_exchange, main, hybrid_only))
+}
+
+/// The configuration a `PreferHybrid` server hands a client that names a
+/// hybrid: only the hybrid groups, and `main`'s session store. `None` under
+/// the other policies, which have one list, and when this build has no
+/// hybrid group to list (`hybrids` false: a FIPS-mode module that approves
+/// none), where the server serves every client from `main`.
+pub(crate) fn hybrid_only_config(
+    material: &Material,
+    policy: ScKeyExchangePolicy,
+    chain_limit: ScPeerChainLimit,
+    main: &Arc<ServerConfig>,
+    hybrids: bool,
+) -> Result<Option<Arc<ServerConfig>>, ScTlsConfigError> {
+    if policy != ScKeyExchangePolicy::PreferHybrid || !hybrids {
+        return Ok(None);
+    }
+    let mut config = material.server_config(ScKeyExchangePolicy::HybridRequired, chain_limit)?;
+    config.session_storage = Arc::clone(&main.session_storage);
+    Ok(Some(Arc::new(config)))
+}
+
 /// A lone acceptor under the default policy, for tests that build their own
 /// server configuration.
 #[cfg(test)]
-impl From<TlsAcceptor> for HubTlsAcceptor {
+impl From<TlsAcceptor> for ServerAcceptor {
     fn from(main: TlsAcceptor) -> Self {
         Self {
             main,
             selection: None,
             key_exchange: KeyExchange {
-                policy: crate::sc::ScKeyExchangePolicy::PreferHybrid,
+                policy: ScKeyExchangePolicy::PreferHybrid,
                 fips_fallback: false,
             },
         }

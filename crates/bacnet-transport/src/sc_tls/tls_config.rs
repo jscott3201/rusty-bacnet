@@ -3,11 +3,14 @@
 use std::{fmt, path::Path, sync::Arc};
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use tokio_rustls::{TlsAcceptor, TlsConnector};
+#[cfg(test)]
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::TlsConnector;
 
 use super::ScTlsConfigError;
-use super::key_exchange::{self, KeyExchange};
+use super::key_exchange::KeyExchange;
 use super::material::Material;
+use super::server_accept::{self, ServerAcceptor};
 use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
 
 /// Validated node credentials, explicit server trust, and TLS 1.3-only policy.
@@ -82,7 +85,9 @@ use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
 #[derive(Clone)]
 pub struct ScNodeTlsConfig {
     inner: Arc<rustls::ClientConfig>,
-    server_inner: Arc<rustls::ServerConfig>,
+    /// The direct listener's side: the server configurations and, under
+    /// `PreferHybrid`, the choice between them, shared with the hub (#2887).
+    server: ServerAcceptor,
     /// Trust and the parsed identity, to rebuild from under another policy.
     material: Material,
     key_exchange: KeyExchange,
@@ -187,10 +192,11 @@ impl ScNodeTlsConfig {
         policy: ScKeyExchangePolicy,
         peer_chain_limit: ScPeerChainLimit,
     ) -> Result<Self, ScTlsConfigError> {
-        let key_exchange = key_exchange::resolve(policy)?;
+        let (key_exchange, main, hybrid_only) =
+            server_accept::server_configs(&material, policy, peer_chain_limit)?;
         Ok(Self {
             inner: Arc::new(material.client_config(key_exchange.policy, peer_chain_limit)?),
-            server_inner: Arc::new(material.server_config(key_exchange.policy, peer_chain_limit)?),
+            server: ServerAcceptor::new(main, hybrid_only, key_exchange),
             material,
             key_exchange,
             peer_chain_limit,
@@ -292,12 +298,19 @@ impl ScNodeTlsConfig {
         TlsConnector::from(self.inner)
     }
 
-    /// Acceptor for the opt-in direct listener (server role, same policy).
+    /// The opt-in direct listener's TLS accept (server role, same policy).
     ///
-    /// Clones share the constrained server configuration with mandatory
+    /// Clones share the constrained server configurations with mandatory
     /// operational-client verification; no raw acceptor is exposed.
+    pub(super) fn server(&self) -> &ServerAcceptor {
+        &self.server
+    }
+
+    /// A plain acceptor on the main server configuration, for tests that
+    /// run their own accept.
+    #[cfg(test)]
     pub(super) fn acceptor(&self) -> TlsAcceptor {
-        TlsAcceptor::from(Arc::clone(&self.server_inner))
+        TlsAcceptor::from(Arc::clone(self.server.main()))
     }
 }
 

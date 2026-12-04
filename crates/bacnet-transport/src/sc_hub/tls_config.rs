@@ -4,8 +4,9 @@ use std::{fmt, path::Path, sync::Arc};
 
 use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
 use crate::sc_tls::ScTlsConfigError;
-use crate::sc_tls::key_exchange::{self, KeyExchange};
+use crate::sc_tls::key_exchange::KeyExchange;
 use crate::sc_tls::material::Material;
+use crate::sc_tls::server_accept::{ServerAcceptor, server_configs};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 /// Validated hub credentials with explicit trust, mandatory client authentication,
@@ -184,7 +185,7 @@ impl ScHubTlsConfig {
     fn build(material: Material) -> Result<Self, ScTlsConfigError> {
         let peer_chain_limit = ScPeerChainLimit::default();
         let (key_exchange, inner, hybrid_only) =
-            tls_configs(&material, ScKeyExchangePolicy::default(), peer_chain_limit)?;
+            server_configs(&material, ScKeyExchangePolicy::default(), peer_chain_limit)?;
         Ok(Self {
             inner,
             hybrid_only,
@@ -228,7 +229,7 @@ impl ScHubTlsConfig {
     ) -> Result<Self, ScTlsConfigError> {
         // Only these three fields: every other setting is the caller's.
         (self.key_exchange, self.inner, self.hybrid_only) =
-            tls_configs(&self.material, policy, self.peer_chain_limit)?;
+            server_configs(&self.material, policy, self.peer_chain_limit)?;
         Ok(self)
     }
 
@@ -255,7 +256,7 @@ impl ScHubTlsConfig {
         limit: ScPeerChainLimit,
     ) -> Result<Self, ScTlsConfigError> {
         (self.key_exchange, self.inner, self.hybrid_only) =
-            tls_configs(&self.material, self.key_exchange.requested(), limit)?;
+            server_configs(&self.material, self.key_exchange.requested(), limit)?;
         self.peer_chain_limit = limit;
         Ok(self)
     }
@@ -437,55 +438,9 @@ impl ScHubTlsConfig {
         self.probe_policy
     }
 
-    pub(super) fn into_acceptor(self) -> super::tls_accept::HubTlsAcceptor {
-        super::tls_accept::HubTlsAcceptor::new(self.inner, self.hybrid_only, self.key_exchange)
+    pub(super) fn into_acceptor(self) -> ServerAcceptor {
+        ServerAcceptor::new(self.inner, self.hybrid_only, self.key_exchange)
     }
-}
-
-/// The hub's rustls configurations for `policy`, and nothing else: the main
-/// one and, under `PreferHybrid`, the one that lists only the hybrid groups
-/// (see `tls_accept`). Both come from the same trust and identity and differ
-/// only in their key-exchange groups. They share one session store, so a
-/// node resumes whichever of the two served it before.
-#[allow(clippy::type_complexity)]
-fn tls_configs(
-    material: &Material,
-    policy: ScKeyExchangePolicy,
-    chain_limit: ScPeerChainLimit,
-) -> Result<
-    (
-        KeyExchange,
-        Arc<rustls::ServerConfig>,
-        Option<Arc<rustls::ServerConfig>>,
-    ),
-    ScTlsConfigError,
-> {
-    let key_exchange = key_exchange::resolve(policy)?;
-    let main = Arc::new(material.server_config(key_exchange.policy, chain_limit)?);
-    let hybrids = key_exchange::has_groups(ScKeyExchangePolicy::HybridRequired);
-    let hybrid_only =
-        hybrid_only_config(material, key_exchange.policy, chain_limit, &main, hybrids)?;
-    Ok((key_exchange, main, hybrid_only))
-}
-
-/// The configuration a `PreferHybrid` hub hands a client that names a
-/// hybrid: only the hybrid groups, and `main`'s session store. `None` under
-/// the other policies, which have one list, and when this build has no
-/// hybrid group to list (`hybrids` false: a FIPS-mode module that approves
-/// none), where the hub serves every client from `main`.
-fn hybrid_only_config(
-    material: &Material,
-    policy: ScKeyExchangePolicy,
-    chain_limit: ScPeerChainLimit,
-    main: &Arc<rustls::ServerConfig>,
-    hybrids: bool,
-) -> Result<Option<Arc<rustls::ServerConfig>>, ScTlsConfigError> {
-    if policy != ScKeyExchangePolicy::PreferHybrid || !hybrids {
-        return Ok(None);
-    }
-    let mut config = material.server_config(ScKeyExchangePolicy::HybridRequired, chain_limit)?;
-    config.session_storage = Arc::clone(&main.session_storage);
-    Ok(Some(Arc::new(config)))
 }
 
 impl fmt::Debug for ScHubTlsConfig {

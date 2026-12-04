@@ -198,7 +198,7 @@ impl Drop for Admission {
 pub(super) async fn serve_connection(
     tcp_stream: tokio::net::TcpStream,
     peer_addr: std::net::SocketAddr,
-    acceptor: super::tls_accept::HubTlsAcceptor,
+    acceptor: crate::sc_tls::server_accept::ServerAcceptor,
     ctx: HubConnectionContext,
     timeouts: super::ScHubHandshakeTimeouts,
     admission: Admission,

@@ -90,7 +90,7 @@ Every BACnet/SC connection here is TLS 1.3. A node and a hub offer two hybrid po
 | `ClassicalOnly` | Only the classical groups | A particular hub, peer or middlebox on the path is confirmed to mishandle the larger first message (see below) |
 | `HybridRequired` | Only the two hybrids | Every peer of this node or hub is known to offer a hybrid, and a classical session must never be made |
 
-Under the default, a peer with no hybrid still connects, with a classical group. A peer that has only secp256r1 costs one extra round trip, as it did before this change. A hub that sees a hybrid anywhere in a node's offer ends on the hybrid, even when the node listed a classical group first. A direct listener follows the dialing node's order.
+Under the default, a peer with no hybrid still connects, with a classical group. A peer that has only secp256r1 costs one extra round trip, as it did before this change. A hub or direct listener that sees a hybrid anywhere in a node's offer ends on the hybrid, even when the node listed a classical group first.
 
 `HybridRequired` narrows the TLS profile that BACnet/SC requires, which includes plain secp256r1, so a peer without a hybrid is refused. A hub or node started under it, or under `ClassicalOnly`, logs one warning at start so the choice is visible. Neither end ever lowers its own policy: a refused connection stays refused until the owner changes the setting.
 
@@ -109,7 +109,7 @@ Each end also caps how many certificates the other may present in its handshake,
 
 ## Read what a connection negotiated
 
-Every TLS connection carries a report, `ScTlsSession`, captured once when its handshake finishes. A node reads it from `ScTransport::tls_session()` (or `ScTlsPeerInfo::session()`); a hub lists one per registered client with `ScHub::sessions()`, and counts them in `hybrid_sessions` and `classical_sessions` of `ScHubStatus`.
+Every TLS connection carries a report, `ScTlsSession`, captured once when its handshake finishes. A node reads it from `ScTransport::tls_session()` (or `ScTlsPeerInfo::session()`); a hub lists one per registered client with `ScHub::sessions()`, and counts them in `hybrid_sessions` and `classical_sessions` of `ScHubStatus`; a direct listener lists one per accepted peer with `DirectListener::sessions()`.
 
 | Field | What it tells you |
 |---|---|
