@@ -2,7 +2,7 @@
 //! what a TLS configuration of that policy can negotiate, and nothing else.
 
 use bacnet_objects::database::ObjectDatabase;
-use bacnet_transport::sc::{ScKeyExchangePolicy as Policy, ScTlsAlgorithms};
+use bacnet_transport::sc::{ScHubCheck, ScKeyExchangePolicy as Policy, ScTlsAlgorithms};
 
 use super::*;
 use crate::pics::{PicsConfig, generate_pics};
@@ -78,6 +78,9 @@ fn with_key(key: &'static rcgen::SignatureAlgorithm) -> ScTlsAlgorithms {
     .unwrap()
     .algorithms()
 }
+
+#[path = "sc_tls_hub_check_tests.rs"]
+mod hub_check;
 
 /// PICS and configuration cannot drift: for every policy, each printed list
 /// is the list read back from the provider a configuration of that policy
@@ -500,7 +503,7 @@ fn a_running_servers_node_declaration_is_its_own() {
     // message says so and does not say the policy differs.
     let keyed = with_key(&rcgen::PKCS_ECDSA_P256_SHA256);
     let mut declared = PicsScTls {
-        node: Some(running.clone()),
+        node: Some(running.clone().with_hub_check(ScHubCheck::default())),
         ..PicsScTls::default()
     };
     let refused = declared.declare_running_node(&keyed).unwrap_err();

@@ -78,10 +78,12 @@ async fn a_server_over_sc_declares_the_configuration_it_runs() {
                 assert_eq!(refused.given(), &given);
                 assert_eq!(refused.running(), &expected);
                 // The message names what differs and nothing else: under
-                // the server's own policy that is the signing scheme alone,
+                // the server's own policy that is the signing scheme and
+                // the hub check, both read only from a node configuration,
                 // never "the same policy differs from itself".
                 let signing = "the signing scheme (declared none: read without a key, running \
-                               ecdsa_secp256r1_sha256)";
+                               ecdsa_secp256r1_sha256), the hub check (declared none, running \
+                               name check required, no key pins)";
                 let differs = if other == policy {
                     signing.to_string()
                 } else {

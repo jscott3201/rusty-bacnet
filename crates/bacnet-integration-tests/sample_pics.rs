@@ -74,13 +74,17 @@ type Result<T> = std::result::Result<T, String>;
 
 /// The reference configuration's BACnet/SC TLS declaration: the node role
 /// under the default key-exchange policy, read back from the provider a
-/// configuration of that policy is built with. No key is involved, so the
-/// signing line says it depends on the certificate's key.
+/// configuration of that policy is built with, and the default hub check
+/// (#2855). No key is involved, so the signing line says it depends on the
+/// certificate's key.
 #[cfg(feature = "sc-tls")]
 fn sc_tls() -> Result<PicsScTls> {
-    use bacnet_transport::sc::{ScKeyExchangePolicy, ScTlsAlgorithms};
+    use bacnet_transport::sc::{ScHubCheck, ScKeyExchangePolicy, ScTlsAlgorithms};
     Ok(PicsScTls {
-        node: Some(ScTlsAlgorithms::for_policy(ScKeyExchangePolicy::default())),
+        node: Some(
+            ScTlsAlgorithms::for_policy(ScKeyExchangePolicy::default())
+                .with_hub_check(ScHubCheck::default()),
+        ),
         ..PicsScTls::default()
     })
 }

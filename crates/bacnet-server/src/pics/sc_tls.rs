@@ -11,7 +11,8 @@
 use std::fmt::{self, Display};
 
 use bacnet_transport::sc::{
-    ScKeyExchangePolicy, ScSignatureScheme, ScTlsAlgorithms, ScTlsAlgorithmsPart,
+    ScHubCheck, ScHubNameCheck, ScKeyExchangePolicy, ScSignatureScheme, ScTlsAlgorithms,
+    ScTlsAlgorithmsPart,
 };
 
 /// The section's heading in both renderings; each role's block adds its
@@ -134,6 +135,11 @@ fn worded(
                 name(given.signs_with()),
                 name(running.signs_with())
             )),
+            Part::HubCheck => Some(format!(
+                "the hub check (declared {}, running {})",
+                hub_check(given.hub_check()),
+                hub_check(running.hub_check())
+            )),
             _ => None,
         })
         .collect();
@@ -141,6 +147,23 @@ fn worded(
         differences.push("other settings".into());
     }
     differences
+}
+
+/// A hub check in a mismatch's words: `name check off, 2 key pins`.
+fn hub_check(check: Option<ScHubCheck>) -> String {
+    check.map_or_else(
+        || "none".into(),
+        |check| format!("name check {}, {}", check.name_check, pins(check.key_pins)),
+    )
+}
+
+/// `no key pins`, `1 key pin`, `3 key pins`.
+fn pins(count: usize) -> String {
+    match count {
+        0 => "no key pins".into(),
+        1 => "1 key pin".into(),
+        n => format!("{n} key pins"),
+    }
 }
 
 impl fmt::Display for PicsScTlsMismatch {
@@ -221,7 +244,42 @@ pub(super) fn rows(tls: &ScTlsAlgorithms, generates_own_keys: bool) -> Vec<(&'st
         ),
         ("Key-exchange policy", tls.key_exchange_policy().to_string()),
     ]);
+    // A node's hub dials (#2855). The count of key pins, never their values.
+    if let Some(check) = tls.hub_check() {
+        rows.extend([
+            (
+                "Hub host-name check",
+                hub_name_check(check.name_check).into(),
+            ),
+            ("Hub key pins", check.key_pins.to_string()),
+        ]);
+    }
     rows
+}
+
+/// The host-name check as declared. On is this stack's default and an
+/// addition to Annex AB.7.4, which leaves the hub's name unchecked; it does
+/// not depend on the claimed protocol revision.
+fn hub_name_check(check: ScHubNameCheck) -> &'static str {
+    match check {
+        ScHubNameCheck::Off => "off",
+        _ => "on (an addition to Annex AB.7.4)",
+    }
+}
+
+/// The sentence a hub name check turned off adds: what it then accepts.
+pub(super) fn hub_note(tls: &ScTlsAlgorithms) -> Option<&'static str> {
+    let check = tls.hub_check()?;
+    if check.name_check != ScHubNameCheck::Off {
+        return None;
+    }
+    Some(if check.key_pins == 0 {
+        "The hub host-name check is off and no hub key is pinned: a hub certificate from a \
+         trusted CA is accepted whatever host it names."
+    } else {
+        "The hub host-name check is off: a hub certificate from a trusted CA is accepted \
+         whatever host it names, when its key matches one of the hub key pins."
+    })
 }
 
 /// Printed under a block that lists an ML-DSA scheme as verified. A PICS is
@@ -240,10 +298,12 @@ pub(super) fn ml_dsa_note(verified: &[ScSignatureScheme]) -> Option<&'static str
 }
 
 /// The sentences under one role's block: what a policy other than the
-/// default changes, then the note on ML-DSA.
+/// default changes, what a hub name check turned off accepts, then the note
+/// on ML-DSA.
 pub(super) fn notes(tls: &ScTlsAlgorithms) -> Vec<&'static str> {
     note(tls)
         .into_iter()
+        .chain(hub_note(tls))
         .chain(ml_dsa_note(tls.verifies()))
         .collect()
 }

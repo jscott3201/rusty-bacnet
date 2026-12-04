@@ -1,6 +1,7 @@
 use super::*;
 use bacnet_transport::sc::{
-    ScKeyExchangeGroup, ScPublicKeyAlgorithm, ScSignatureAlgorithm, ScTlsAlert,
+    ScKeyExchangeGroup, ScKeyPinOutcome, ScPeerNameOutcome, ScPublicKeyAlgorithm,
+    ScSignatureAlgorithm, ScTlsAlert,
 };
 use serde_json::json;
 
@@ -40,6 +41,8 @@ fn a_report_serializes_decoded_names_under_stable_field_names() {
             "leaf_authentication": "leaf-classical",
             "presented": [],
             "presented_omitted": 0,
+            "peer_name": "matched",
+            "key_pin": "none-set",
         })
     );
     assert_eq!(
@@ -244,4 +247,64 @@ fn a_refusal_report_names_the_kind_and_carries_the_hint() {
         names.sort();
         assert_eq!(names, ["detail", "hint", "kind", "negotiated", "policy"]);
     }
+}
+
+/// The hub identity outcomes (#2855): each read on its own line, a name
+/// accepted without a match marked, and nothing on the accepting side.
+#[test]
+fn the_identity_line_says_what_the_dial_learned() {
+    let identity = |name, pin| {
+        let report = ScTlsReport::of(&hybrid().with_identity(name, pin));
+        let line = report
+            .lines()
+            .into_iter()
+            .find(|(label, _)| *label == "Identity")
+            .map(|(_, text)| text);
+        assert_eq!(line, report.identity_text());
+        (report.peer_name, report.key_pin, line)
+    };
+    use ScKeyPinOutcome as Pin;
+    use ScPeerNameOutcome as Name;
+    assert_eq!(
+        identity(Name::Matched, Pin::NoneSet),
+        (
+            "matched",
+            "none-set",
+            Some("the certificate names the dialled host".into())
+        )
+    );
+    assert_eq!(
+        identity(Name::NotMatched, Pin::NoneSet),
+        (
+            "not-matched",
+            "none-set",
+            Some(
+                "[!] the certificate does not name the dialled host: accepted with the hub \
+                 name check off; no key pin set"
+                    .into()
+            )
+        )
+    );
+    assert_eq!(
+        identity(Name::NotMatched, Pin::Matched).2.as_deref(),
+        Some(
+            "[!] the certificate does not name the dialled host: accepted with the hub name \
+             check off; the key matched a hub key pin"
+        )
+    );
+    assert_eq!(
+        identity(Name::Matched, Pin::Matched).2.as_deref(),
+        Some("the certificate names the dialled host; the key matched a hub key pin")
+    );
+    assert_eq!(
+        identity(Name::NotObserved, Pin::NoneSet).2.as_deref(),
+        Some("resumed session, checked when it began")
+    );
+    assert_eq!(
+        identity(Name::NotChecked, Pin::NoneSet),
+        ("not-checked", "none-set", None)
+    );
+    // A resumed accepted session has no identity line.
+    let accepted = hybrid().resumed_with_presented(Vec::new(), 0);
+    assert_eq!(ScTlsReport::of(&accepted).identity_text(), None);
 }

@@ -356,13 +356,15 @@ fn certificate<'a>(index: usize, cert: &CertSummary, theme: &Theme) -> Vec<Row<'
 }
 
 /// What TLS negotiated with the hub: the shared report's lines. A policy
-/// other than the default is marked and coloured as a warning.
+/// other than the default, and a hub certificate accepted without naming
+/// the dialled host (#2855), are marked and coloured as warnings.
 fn negotiated<'a>(tls: &ScTlsReport, theme: &Theme) -> Vec<Row<'a>> {
     tls.lines()
         .into_iter()
         .map(|(label, text)| {
             let style = match label {
                 "Policy" if tls.key_exchange_policy_note.is_some() => theme.warn(),
+                "Identity" if tls.peer_name == "not-matched" => theme.warn(),
                 "TLS" => theme.accent(),
                 _ => Style::new(),
             };

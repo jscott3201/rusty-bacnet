@@ -431,6 +431,8 @@ async fn the_session_reports_an_sc_links_tls_and_nothing_on_other_transports() {
             leaf_authentication: "leaf-classical",
             presented: Vec::new(),
             presented_omitted: 0,
+            peer_name: "not-observed",
+            key_pin: "none-set",
         }),
     };
     let body = content(Some(link)).unwrap();
@@ -448,6 +450,8 @@ async fn the_session_reports_an_sc_links_tls_and_nothing_on_other_transports() {
     assert_eq!(tls["hello_retry"], Value::Null);
     assert_eq!(tls["leaf"]["public_key"], json!("ECDSA P-256"));
     assert_eq!(tls["leaf_authentication"], json!("leaf-classical"));
+    assert_eq!(tls["peer_name"], json!("not-observed"));
+    assert_eq!(tls["key_pin"], json!("none-set"));
     let note = body["note"].as_str().unwrap();
     assert!(
         note.contains("never by itself a reason to lower it"),

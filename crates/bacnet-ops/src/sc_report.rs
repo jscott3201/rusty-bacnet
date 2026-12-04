@@ -154,6 +154,15 @@ pub struct ScTlsReport {
     pub presented: Vec<ScCertificateReport>,
     /// Certificates the peer sent beyond `presented`: counted, not decoded.
     pub presented_omitted: u16,
+    /// Whether the peer's certificate named the host this end dialled
+    /// (#2855): `matched`, `not-matched` (a hub dial with the hub name
+    /// check off), `not-observed` (a resumed session, checked when it
+    /// began) or `not-checked` (this end accepted the connection).
+    pub peer_name: &'static str,
+    /// `matched` when the peer's key matched one of the hub key pins, else
+    /// `none-set` (#2855). With pins set, a key that matched none was
+    /// refused.
+    pub key_pin: &'static str,
 }
 
 impl ScTlsReport {
@@ -193,6 +202,8 @@ impl ScTlsReport {
                 .map(ScCertificateReport::of)
                 .collect(),
             presented_omitted: session.presented_omitted(),
+            peer_name: session.peer_name().as_str(),
+            key_pin: session.key_pin().as_str(),
         }
     }
 
@@ -240,14 +251,38 @@ impl ScTlsReport {
         )
     }
 
+    /// What the dial learned of the peer's identity (#2855): whether its
+    /// certificate named the dialled host, and whether its key matched a
+    /// hub key pin. `None` on the accepting side, which checks no name.
+    pub fn identity_text(&self) -> Option<String> {
+        let name = match self.peer_name {
+            "matched" => "the certificate names the dialled host",
+            "not-matched" => {
+                "[!] the certificate does not name the dialled host: accepted with the hub name \
+                 check off"
+            }
+            "not-observed" => "resumed session, checked when it began",
+            _ => return None,
+        };
+        let pin = match (self.key_pin, self.peer_name) {
+            ("matched", _) => "; the key matched a hub key pin",
+            (_, "not-matched") => "; no key pin set",
+            _ => "",
+        };
+        Some(format!("{name}{pin}"))
+    }
+
     /// The report as labelled lines, for a terminal: `(label, text)`.
     pub fn lines(&self) -> Vec<(&'static str, String)> {
         let mut lines = vec![
             ("TLS", self.summary()),
             ("Handshake", self.handshake_text()),
             ("Policy", self.policy_text()),
-            ("Leaf", self.leaf_text()),
         ];
+        if let Some(identity) = self.identity_text() {
+            lines.push(("Identity", identity));
+        }
+        lines.push(("Leaf", self.leaf_text()));
         for (index, certificate) in self.presented.iter().enumerate() {
             lines.push((
                 "Presented",
