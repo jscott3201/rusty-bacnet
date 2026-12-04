@@ -26,7 +26,9 @@ pub(super) const DIAL_FAILED: u8 = 5;
 pub(super) struct Connection {
     /// The hub dialled, `--sc-url`.
     hub_url: String,
-    /// The most certificates the hub could present.
+    /// The peer chain limit the dial was configured with: the most
+    /// certificates the hub could present. `tls.peer_chain_limit` is the
+    /// one the session recorded (#2902).
     peer_chain_limit: usize,
     /// The hub name check the dial ran under (#2855): `required` or `off`.
     hub_name_check: &'static str,
@@ -159,13 +161,18 @@ fn phase_key(phase: Phase) -> &'static str {
     }
 }
 
-/// The connection as text, after the inventory.
+/// The connection as text, after the inventory. The peer chain limit is
+/// the session's own line once connected (#2902); a failed dial has no
+/// session, so the header names the limit it dialled with.
 pub(super) fn human(connection: &Connection, output: &mut impl Write) -> io::Result<()> {
-    writeln!(
-        output,
-        "\nHub connection: {} (peer chain limit {})",
-        connection.hub_url, connection.peer_chain_limit
-    )?;
+    match connection.tls {
+        Some(_) => writeln!(output, "\nHub connection: {}", connection.hub_url)?,
+        None => writeln!(
+            output,
+            "\nHub connection: {} (peer chain limit {})",
+            connection.hub_url, connection.peer_chain_limit
+        )?,
+    }
     if connection.hub_name_check != "required" || connection.hub_key_pins > 0 {
         writeln!(
             output,

@@ -8,7 +8,10 @@ use std::time::Duration;
 use bytes::BytesMut;
 
 use super::*;
-use crate::sc::{ScConnection, ScKeyExchangeGroup, ScKeyExchangeKind, ScTlsSide, WebSocketPort};
+use crate::sc::{
+    ScConnection, ScKeyExchangeGroup, ScKeyExchangeKind, ScPeerChainLimit, ScSignatureScheme,
+    ScTlsSide, WebSocketPort,
+};
 use crate::sc_frame::{ScFunction, ScMessage, decode_sc_message, encode_sc_message};
 use crate::sc_tls::direct_accept::direct_accept_tests::TestCa;
 use crate::sc_tls::{DirectAcceptConfig, TlsWebSocket};
@@ -32,8 +35,15 @@ async fn until(what: &str, check: impl Fn() -> bool) {
     panic!("never happened: {what}");
 }
 
+/// The listener's peer chain limit: not the default, so a session that
+/// recorded the default instead shows (#2902).
+const CHAIN_LIMIT: usize = 5;
+
 async fn start(ca: &TestCa, limit: usize) -> DirectListener {
-    let tls = ca.node_config(vec!["localhost".into(), "127.0.0.1".into()]);
+    let tls = ca
+        .node_config(vec!["localhost".into(), "127.0.0.1".into()])
+        .with_peer_chain_limit(ScPeerChainLimit::new(CHAIN_LIMIT).unwrap())
+        .unwrap();
     let config = DirectAcceptConfig::new(
         "127.0.0.1:0".parse().unwrap(),
         LISTENER_VMAC,
@@ -128,6 +138,14 @@ async fn each_established_peer_is_listed_once_and_never_more_than_the_limit() {
             Some(ScKeyExchangeGroup::X25519Mlkem768)
         );
         assert_eq!(session.tls.key_exchange_kind(), ScKeyExchangeKind::Hybrid);
+        // The listener's own limit, and the scheme the dialling node signed
+        // its full handshake with, as the listener's verifier accepted it
+        // (#2902, #2904).
+        assert_eq!(session.tls.peer_chain_limit().get(), CHAIN_LIMIT);
+        assert_eq!(
+            session.tls.peer_signature_scheme(),
+            Some(ScSignatureScheme::EcdsaSecp256r1Sha256)
+        );
     }
 
     // A third peer is over the limit: refused, and not listed.

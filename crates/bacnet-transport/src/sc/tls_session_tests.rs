@@ -20,6 +20,8 @@ fn session(
         presented_omitted: 0,
         peer_name: ScPeerNameOutcome::NotChecked,
         key_pin: ScKeyPinOutcome::NoneSet,
+        peer_chain_limit: crate::sc::ScPeerChainLimit::DEFAULT,
+        peer_signature_scheme: Some(ScSignatureScheme::EcdsaSecp256r1Sha256),
     }
 }
 

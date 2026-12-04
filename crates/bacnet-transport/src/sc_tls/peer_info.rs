@@ -161,7 +161,7 @@ impl ScTlsPeerInfo {
     /// results (#2871).
     pub(super) fn capture(
         tls: &rustls::CommonState,
-        key_exchange: super::key_exchange::KeyExchange,
+        local: super::session::Local,
         peer_address: SocketAddr,
         server_name: String,
         leaf_sha256: [u8; 32],
@@ -178,7 +178,7 @@ impl ScTlsPeerInfo {
             .collect();
         let summary = super::session::summarize(&certificates, ScPeerCertificate::algorithms);
         let side = crate::sc::ScTlsSide::Dialled;
-        let session = super::session::capture_with(tls, side, key_exchange, summary, identity);
+        let session = super::session::capture_with(tls, side, local, summary, identity);
         Self {
             connection_id: NEXT.fetch_add(1, Ordering::Relaxed),
             peer_address,

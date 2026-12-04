@@ -199,8 +199,9 @@ impl TlsWebSocket {
         disable_nagle(&socket);
         let peer_address = socket.peer_addr().map_err(Error::Transport)?;
         crate::sc::enter_dial_stage(ScDialStage::Tls);
-        let key_exchange = tls_config.key_exchange();
-        let policy = key_exchange.policy;
+        // What the session records of this end (#2902), from this configuration.
+        let local = tls_config.local();
+        let policy = local.key_exchange.policy;
         // The hub configuration for a hub dial, the direct one otherwise
         // (#2855): chosen here, once, by the subprotocol.
         let tls_config::Dial { connector, hub } = tls_config.dial(subprotocol);
@@ -258,13 +259,18 @@ impl TlsWebSocket {
                 hub_identity::unchecked_warning(&addr, &intended_server_name, accepted)
             );
         }
+        let identity = session::Identity {
+            peer_name: name,
+            key_pin: pin,
+            signature_scheme: observed.signature_scheme,
+        };
         let peer_info = std::sync::Arc::new(ScTlsPeerInfo::capture(
             tls_stream.get_ref().1,
-            key_exchange,
+            local,
             peer_address,
             intended_server_name,
             verified_leaf,
-            (name, pin),
+            identity,
         ));
         crate::sc::enter_dial_stage(ScDialStage::WebSocketUpgrade);
         let (ws_stream, response) = boxed(|| {

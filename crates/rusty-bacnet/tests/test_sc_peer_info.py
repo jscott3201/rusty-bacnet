@@ -158,13 +158,15 @@ class ScPeerInfoTests(ClientScFixture):
         server = BACnetServer(
             3000, transport="sc", sc_hub=relay.url, sc_vmac=b"\x02\0\0\0\0\4",
             sc_device_uuid=mtls.SERVER_UUID, sc_ca_cert=self.path("site.pem"),
-            sc_client_cert=self.path("server.pem"), sc_client_key=self.path("server.key"))
+            sc_client_cert=self.path("server.pem"), sc_client_key=self.path("server.key"),
+            sc_peer_chain_limit=3)
         self.addAsyncCleanup(self.stop_server, server)
         endpoint = ScEndpoint(
             device_instance=4105, sc_hub=relay.url, sc_vmac=b"\x02\0\0\0\0\5",
             sc_ca_cert=self.path("site.pem"), sc_client_cert=self.path("server.pem"),
             sc_client_key=self.path("server.key"), sc_device_uuid=b"\x5e" * 16,
-            reconnect=ScReconnect(initial_delay_ms=80, max_delay_ms=80))
+            reconnect=ScReconnect(initial_delay_ms=80, max_delay_ms=80),
+            sc_peer_chain_limit=5)
         self.addAsyncCleanup(self.close_endpoint, endpoint)
         for owner in (server, endpoint):
             with self.assertRaisesRegex(RuntimeError, "not started"):
@@ -175,6 +177,7 @@ class ScPeerInfoTests(ClientScFixture):
 
         der = ssl.PEM_cert_to_DER_cert((self.root / "hub.pem").read_text())
         peers = {}
+        limits = {"server": 3, "endpoint": 5, "seated": 5}
         for name, owner in (("server", server), ("endpoint", endpoint), ("seated", seated)):
             with self.subTest(owner=name):
                 peer = peers[name] = await owner.sc_peer_info()
@@ -184,6 +187,11 @@ class ScPeerInfoTests(ClientScFixture):
                 self.assertEqual(peer.leaf_sha256, hashlib.sha256(der).digest())
                 self.assertEqual(peer.tls["side"], "dialled")
                 self.assertEqual(peer.key_exchange_policy, "prefer-hybrid")
+                # Each link's own limit, and the hub's P-256 handshake
+                # signature on its first, full handshake (#2902, #2904).
+                self.assertEqual(peer.tls["peer_chain_limit"], limits[name])
+                self.assertEqual(peer.tls["handshake"], "full")
+                self.assertEqual(peer.tls["peer_signature_scheme"], "ecdsa_secp256r1_sha256")
         # The endpoint reads the one hub connection its client reads too; the
         # standalone server has its own.
         client = await endpoint.client()
@@ -212,6 +220,11 @@ class ScPeerInfoTests(ClientScFixture):
         again = await asyncio.wait_for(restored(), 5)
         self.assertNotEqual(again.connection_id, peers["endpoint"].connection_id)
         self.assertEqual(again.certificates[0].der, der)
+        # A resumed reconnect carries no handshake signature; either way the
+        # session keeps the endpoint's limit.
+        self.assertEqual(again.tls["peer_chain_limit"], 5)
+        expected = {"resumed": "not-observed", "full": "ecdsa_secp256r1_sha256"}
+        self.assertEqual(again.tls["peer_signature_scheme"], expected[again.tls["handshake"]])
         self.assertEqual(again.connection_id, (await client.sc_peer_info()).connection_id)
 
         await asyncio.wait_for(server.stop(), 5)

@@ -2819,7 +2819,14 @@ server use: `side`, `key_exchange_policy`, `key_exchange_policy_note`,
 `tls_version`, `cipher_suite`, `handshake`, `hello_retry`, `leaf`
 (`public_key`, `signature`), `leaf_authentication`, `presented`,
 `presented_omitted`, `peer_name` and `key_pin` (see "SC hub name check and
-key pins"). `key_exchange_fips_fallback` is true when the policy
+key pins"), `peer_chain_limit` and `peer_signature_scheme`.
+`peer_chain_limit` (#2902) is this end's limit when the connection was
+made (see "SC peer chain limit"); it is kept with the session, so a later
+configuration does not change it. `peer_signature_scheme` (#2904) is the
+scheme the peer signed its handshake with (its CertificateVerify), by IANA
+name such as `"ecdsa_secp256r1_sha256"` or `"mldsa65"`, noted only once
+the TLS library had verified that signature; it reads `"not-observed"` on a
+resumed session, which carries none. `key_exchange_fips_fallback` is true when the policy
 reads `"classical-only"` because a configured `"prefer-hybrid"` fell back:
 the TLS library's FIPS module cannot run ML-KEM on this CPU; the note then
 says so. Group and suite
@@ -2865,10 +2872,17 @@ count and no limit, the same as any other refusal of its certificate. The limit 
 the TLS library already bounds a handshake message at 64 KiB less one byte,
 with no setting.
 
+Each connection keeps the limit it was made under as `peer_chain_limit` in
+its session report (#2902): `(await client.sc_peer_info()).tls` on a
+client, a server and an endpoint, and each `hub.sessions()` entry's `tls`
+on a hub.
+
 ```python
 hub = ScHub("0.0.0.0:47809", "hub.pem", "hub-key.pem", vmac, "site-ca.pem",
             device_uuid=hub_uuid, peer_chain_limit=3)
 print((await hub.status())["outcomes"]["peer_chain_refusals"])
+for session in await hub.sessions():
+    print(session["tls"]["peer_chain_limit"])  # 3
 ```
 
 ### SC hub name check and key pins

@@ -2000,12 +2000,26 @@ when its handshake finishes, from the TLS library's own connection state.
   `hello_retry()` (`None` when resumed: the library does not say),
   `version()`, `cipher_suite()`, `key_exchange()`, `leaf()`, `presented()`,
   `presented_omitted()`, the summaries `key_exchange_kind()` and
-  `leaf_authentication_kind()`, and the identity outcomes `peer_name()` and
-  `key_pin()` (#2855).
+  `leaf_authentication_kind()`, the identity outcomes `peer_name()` and
+  `key_pin()` (#2855), `peer_chain_limit()` and `peer_signature_scheme()`.
+- `peer_chain_limit()` (#2902) is the `ScPeerChainLimit` of the
+  configuration that made the connection, recorded with the session as
+  `key_exchange_policy()` is. A configuration built later with another
+  limit changes nothing a session made before reports; each configuration
+  keeps its own session cache, so a resumed session was counted under the
+  same limit.
+- `peer_signature_scheme()` (#2904) is the `ScSignatureScheme` of the
+  peer's TLS 1.3 CertificateVerify, the handshake signature made with its
+  leaf's key. The TLS library offers no accessor for it, so the wrapper
+  around its certificate verifier notes the scheme once the library's own
+  check of that signature has passed, and hands the library's answer back
+  unchanged: on a node's dials, the wrapper that observes each attempt;
+  on a hub's and a direct listener's accepts, the peer chain limit's.
+  `None` on a resumed session, which carries no such signature (the peer
+  signed when the session began), as `peer_name()` reads `NotObserved`.
 - Only `leaf()` describes authentication. The library hands over the peer's
   certificates as sent, not the validated path, so `presented()` is labelled
-  as presented and feeds no summary. The library does not expose the scheme
-  of the peer's handshake signature; the leaf's key algorithm stands for it.
+  as presented and feeds no summary.
 - `leaf_authentication_kind()` returns an `ScLeafAuthenticationKind`
   (`LeafPostQuantum`, `LeafClassical`, `Unknown`) from the leaf's key and
   the signature on the leaf alone. The path above the leaf is not judged: an

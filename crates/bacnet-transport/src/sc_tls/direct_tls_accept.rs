@@ -31,9 +31,9 @@ pub(super) async fn accept(
 ) -> Option<(tokio_rustls::server::TlsStream<TcpStream>, DirectSession)> {
     let policy = tls.key_exchange().policy;
     let server = tls.server();
-    let stream = match super::boxed(|| tokio::time::timeout_at(deadline, server.accept(tcp))).await
-    {
-        Ok(Ok(stream)) => stream,
+    let accepted = super::boxed(|| tokio::time::timeout_at(deadline, server.accept(tcp))).await;
+    let (stream, signature_scheme) = match accepted {
+        Ok(Ok(accepted)) => accepted,
         Ok(Err((e, tcp))) => {
             if tls_failure::no_common_group(&e) {
                 let failure = ScKeyExchangeFailure::NoCommonGroup { policy };
@@ -73,7 +73,7 @@ pub(super) async fn accept(
     }
     // The report of this session: decoded and bounded, no certificate kept.
     let side = crate::sc::ScTlsSide::Accepted;
-    let session = super::session::capture(stream.get_ref().1, side, tls.key_exchange());
+    let session = super::session::capture(stream.get_ref().1, side, tls.local(), signature_scheme);
     debug!("direct TLS session from {peer_addr}: {session:?}");
     let session = DirectSession {
         peer_address: peer_addr,

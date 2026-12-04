@@ -86,10 +86,24 @@ fn assert_profile(tls: &ScTlsAlgorithms, keys: SiteKeys) {
     );
 }
 
+/// The scheme each end's session reports for the other's CertificateVerify
+/// (#2904): the one an identity of a site of `keys` signs its handshake
+/// with. An RSA key's hash is the provider's choice, so any of the three is
+/// the key's.
+fn assert_signed(scheme: Option<Scheme>, keys: SiteKeys, whose: &str) {
+    let scheme = scheme.unwrap_or_else(|| panic!("{keys:?}: {whose}: no scheme observed"));
+    assert!(signs_for(keys, scheme), "{keys:?}: {whose}: {scheme:?}");
+    match keys {
+        SiteKeys::P256 => assert_eq!(scheme.to_string(), "ecdsa_secp256r1_sha256"),
+        SiteKeys::P384 => assert_eq!(scheme.to_string(), "ecdsa_secp384r1_sha384"),
+        SiteKeys::Rsa3072 => assert!(scheme.to_string().starts_with("rsa_pss_rsae_")),
+    }
+}
+
 /// This stack's node dials this stack's hub, both of `site`, which has keys
 /// of `keys`, and both in the configuration their constructor gives, and
-/// registers. The node reads the hub's leaf from its session report, and
-/// the hub the node's from its session list.
+/// registers. The node reads the hub's leaf and handshake signature from its
+/// session report, and the hub the node's from its session list.
 async fn node_to_hub(site: Site, keys: SiteKeys) {
     let (node, hub) = (site.node(), site.hub());
     assert_profile(&node.algorithms(), keys);
@@ -109,6 +123,7 @@ async fn node_to_hub(site: Site, keys: SiteKeys) {
         ScKeyExchangePolicy::PreferHybrid
     );
     assert_eq!(session.leaf(), &certificates(keys), "the hub's leaf");
+    assert_signed(session.peer_signature_scheme(), keys, "the hub's signature");
 
     let sessions = hub.sessions().await;
     assert_eq!(sessions.len(), 1);
@@ -120,6 +135,11 @@ async fn node_to_hub(site: Site, keys: SiteKeys) {
         sessions[0].tls.leaf(),
         &certificates(keys),
         "the node's leaf"
+    );
+    assert_signed(
+        sessions[0].tls.peer_signature_scheme(),
+        keys,
+        "the node's signature",
     );
 
     bounded(transport.stop()).await.unwrap();

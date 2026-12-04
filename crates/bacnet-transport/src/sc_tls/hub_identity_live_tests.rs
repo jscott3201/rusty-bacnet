@@ -21,7 +21,7 @@ use super::spki_pin;
 use crate::log_capture::LogCapture;
 use crate::sc::{
     ScCertificateRejection, ScConnectError, ScDisconnectCause, ScHubKeyPins, ScHubNameCheck,
-    ScKeyPin, ScKeyPinOutcome, ScPeerNameOutcome, ScTlsFailure,
+    ScKeyPin, ScKeyPinOutcome, ScPeerNameOutcome, ScSignatureScheme, ScTlsFailure,
 };
 use crate::sc_hub::{ScHub, ScHubTlsConfig};
 use bacnet_types::enums::ErrorCode;
@@ -231,11 +231,13 @@ async fn a_relaxed_hub_configuration_resumes_nothing_and_the_defaults_resume() {
     dial(&hub, defaults.clone()).await.unwrap();
     let again = dial(&hub, defaults.clone()).await.unwrap();
     assert_eq!(again.peer_info().handshake_kind(), ScHandshakeKind::Resumed);
-    // Resumed: the name was checked when the session began.
+    // Resumed: the name was checked, and the hub signed, when the session
+    // began (#2904).
     assert_eq!(
         again.peer_info().session().peer_name(),
         ScPeerNameOutcome::NotObserved
     );
+    assert_eq!(again.peer_info().session().peer_signature_scheme(), None);
 
     for (check, pins) in [
         (ScHubNameCheck::Off, vec![]),
@@ -249,6 +251,11 @@ async fn a_relaxed_hub_configuration_resumes_nothing_and_the_defaults_resume() {
         for _ in 0..2 {
             let socket = dial(&hub, relaxed.clone()).await.unwrap();
             assert_eq!(socket.peer_info().handshake_kind(), ScHandshakeKind::Full);
+            // Through the identity wrapper too, the hub's signature is seen.
+            assert_eq!(
+                socket.peer_info().session().peer_signature_scheme(),
+                Some(ScSignatureScheme::EcdsaSecp256r1Sha256)
+            );
         }
     }
     // Two connections with the check off, two warnings; none pinned only.

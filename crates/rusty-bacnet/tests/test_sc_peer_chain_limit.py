@@ -143,7 +143,10 @@ class PeerChainLimitTests(ClientScFixture):
         await self.refusals(hub, 1)
         outcomes = (await hub.status())["outcomes"]
         self.assertEqual(outcomes["key_exchange_refusals"], 0)
-        self.assertEqual(len(await hub.sessions()), 1)
+        sessions = await hub.sessions()
+        self.assertEqual(len(sessions), 1)
+        # The hub's session keeps the limit it accepted the chain under (#2902).
+        self.assertEqual(sessions[0]["tls"]["peer_chain_limit"], 4)
 
         # A higher limit takes the same chain.
         roomy = self.sc_hub(peer_chain_limit=5, vmac=b"\x02\0\0\0\0\x0b",
@@ -153,6 +156,10 @@ class PeerChainLimitTests(ClientScFixture):
                             sc_vmac=b"\x02\0\0\0\0\x08", sc_device_uuid=b"\x08" * 16)
         await asyncio.wait_for(taken.__aenter__(), 5)
         self.assertEqual((await roomy.status())["outcomes"]["peer_chain_refusals"], 0)
+        sessions = await roomy.sessions()
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(sessions[0]["tls"]["peer_chain_limit"], 5)
+        self.assertEqual(sessions[0]["tls"]["peer_signature_scheme"], "ecdsa_secp256r1_sha256")
 
     async def test_each_class_refuses_a_hub_chain_over_its_own_limit(self):
         # The hub presents itself and one more certificate: two.

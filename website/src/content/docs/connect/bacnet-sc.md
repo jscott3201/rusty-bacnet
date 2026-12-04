@@ -115,7 +115,7 @@ To see what a link uses, read `key_exchange_policy` and `key_exchange` in a node
 This section is new on `dev` and ships in the next release. The release does not count a peer's certificates; only the TLS library's cap on a handshake message's size applies.
 :::
 
-Each end also caps how many certificates the other may present in its handshake, its own included: 4 by default, room for a leaf and up to three issuing CAs, where a site chain is usually two or three. Set it from 1 to 16 with `--sc-peer-chain-limit` on the `bacnet` command line (`peer_chain_limit` in a TUI profile's `[sc]` table), `peer_chain_limit=` on Python's `ScHub`, `sc_peer_chain_limit=` on `BACnetClient`, `BACnetServer` and `ScEndpoint`, or `with_peer_chain_limit(ScPeerChainLimit)` on either Rust configuration. A longer chain is refused on its count before any certificate in it is checked, and no session is kept for it. A hub counts each refusal in `peer_chain_refusals` under its status outcomes; a node's failed dial names the count and the limit, and its report of the untrusted peer keeps only the first limit + 1 certificates. Only the refusing end learns the count: a node whose own chain a hub refuses finishes its TLS 1.3 handshake first, then reads a `certificate_unknown` alert, reported as `BadCertificate`, during the WebSocket upgrade, with no count and no limit, the same as any other refusal of its certificate. The setting counts certificates, not bytes: the TLS library already caps each handshake message just under 64 KiB.
+Each end also caps how many certificates the other may present in its handshake, its own included: 4 by default, room for a leaf and up to three issuing CAs, where a site chain is usually two or three. Set it from 1 to 16 with `--sc-peer-chain-limit` on the `bacnet` command line (`peer_chain_limit` in a TUI profile's `[sc]` table), `peer_chain_limit=` on Python's `ScHub`, `sc_peer_chain_limit=` on `BACnetClient`, `BACnetServer` and `ScEndpoint`, or `with_peer_chain_limit(ScPeerChainLimit)` on either Rust configuration. A longer chain is refused on its count before any certificate in it is checked, and no session is kept for it. A hub counts each refusal in `peer_chain_refusals` under its status outcomes; a node's failed dial names the count and the limit, and its report of the untrusted peer keeps only the first limit + 1 certificates. Only the refusing end learns the count: a node whose own chain a hub refuses finishes its TLS 1.3 handshake first, then reads a `certificate_unknown` alert, reported as `BadCertificate`, during the WebSocket upgrade, with no count and no limit, the same as any other refusal of its certificate. The setting counts certificates, not bytes: the TLS library already caps each handshake message just under 64 KiB. Each connection's [report](#read-what-a-connection-negotiated) keeps the limit it was made under, so a limit changed later does not change what an open connection reports.
 
 ## Check the hub's name, or pin its key
 
@@ -152,6 +152,8 @@ Every TLS connection carries a report, `ScTlsSession`, captured once when its ha
 | `leaf()` and `leaf_authentication_kind()` | The key of the certificate that authenticated the peer and the algorithm its issuer signed it with, and which kind of leaf that makes: `LeafClassical`, `LeafPostQuantum` or `Unknown`. It is read from the leaf the peer presents, and the path above the leaf is not judged. |
 | `presented()` and `presented_omitted()` | The other certificates the peer sent, **as presented, not verified**. |
 | `peer_name()` and `key_pin()` | Whether the certificate named the dialled host (`matched`, or `not-matched` when accepted with the [hub name check](#check-the-hubs-name-or-pin-its-key) off), and whether a hub key pin matched (`none-set` or `matched`). |
+| `peer_chain_limit()` | This end's [peer chain limit](#limit-the-certificates-a-peer-presents) when the connection was made. It is kept with the connection, so a configuration changed later does not change it. |
+| `peer_signature_scheme()` | The scheme the peer signed its handshake with (its CertificateVerify), such as `ecdsa_secp256r1_sha256` or `mldsa65`, noted only after the TLS library verified that signature. A resumed connection carries no such signature and reports none (`not-observed`). |
 
 Three things keep the report honest:
 
@@ -180,7 +182,7 @@ bacnet -v --sc --sc-key-exchange hybrid-required \
 
 The line reads `SC: hub connection over TLS 1.3 · TLS_AES_256_GCM_SHA384 · X25519MLKEM768 (hybrid); full handshake, no HelloRetryRequest; policy hybrid-required [!] ...; leaf ECDSA P-256, signed with ecdsa-with-SHA256 (leaf only; the path above it is not judged)`. A dial the policy refuses fails with the typed cause and a hint that says what to check.
 
-**Terminal screen.** The SC screen's **Hub connection** view leads with the same facts (TLS, Handshake, Policy, Leaf), above the certificates the hub sent. The connection view shows the profile's policy before the dial, and the connection doctor explains a refusal. See [the SC screen](/rusty-bacnet/tui/bacnet-sc/#the-sc-screen).
+**Terminal screen.** The SC screen's **Hub connection** view leads with the same facts (TLS, Handshake, Policy, Chain, Signature, Leaf), above the certificates the hub sent. The connection view shows the profile's policy before the dial, and the connection doctor explains a refusal. See [the SC screen](/rusty-bacnet/tui/bacnet-sc/#the-sc-screen).
 
 **An agent (MCP).** On a BACnet/SC profile the `bacnet://session` resource has a `transport_security` object:
 
@@ -207,7 +209,9 @@ The line reads `SC: hub connection over TLS 1.3 · TLS_AES_256_GCM_SHA384 · X25
     "presented": [],
     "presented_omitted": 0,
     "peer_name": "matched",
-    "key_pin": "none-set"
+    "key_pin": "none-set",
+    "peer_chain_limit": 4,
+    "peer_signature_scheme": "ecdsa_secp256r1_sha256"
   },
   "note": "Only tls.leaf describes authentication, and only the leaf certificate. The policy is set in the profile; a failed handshake is never by itself a reason to lower it."
 }

@@ -997,6 +997,9 @@ backoff, and how long ago the hub was last heard with the latest heartbeat
 round trip. Beside it are the local VMAC, the profile's device UUID, the hub
 VMAC and any duplicate-VMAC refusals. Tab and Shift-Tab switch the middle
 panel between **Hub connection** (what the hub connection's TLS negotiated,
+with the peer chain limit the connection was made under on its `Chain`
+line (#2902) and the scheme the hub signed its handshake with on its
+`Signature` line, `not observed` on a resumed session (#2904),
 then the certificates the hub sent, leaf first, with subject, issuer and
 expiry: TLS verified the leaf, and the later entries, labelled `sent`, are
 listed as the hub sent them and may not have been used), the connection

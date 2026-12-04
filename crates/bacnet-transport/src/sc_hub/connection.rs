@@ -212,9 +212,9 @@ pub(super) async fn serve_connection(
     let policy = acceptor.key_exchange.policy;
     // TLS handshake. Under prefer-hybrid the acceptor reads the ClientHello
     // before it chooses a configuration; the deadline covers all of it.
-    let tls_stream =
+    let (tls_stream, signature_scheme) =
         match boxed(|| super::deadlines::before(tls_deadline, acceptor.accept(tcp_stream))).await {
-            Ok(Ok(s)) => s,
+            Ok(Ok(accepted)) => accepted,
             Ok(Err((e, tcp_stream))) => {
                 if crate::sc_tls::tls_failure::no_common_group(&e) {
                     // The ClientHello received offered no group the policy allows.
@@ -268,7 +268,8 @@ pub(super) async fn serve_connection(
     let tls = Some(Arc::new(crate::sc_tls::session::capture(
         tls_stream.get_ref().1,
         crate::sc::ScTlsSide::Accepted,
-        acceptor.key_exchange,
+        acceptor.local(),
+        signature_scheme,
     )));
 
     // WebSocket upgrade — require and echo the BACnet/SC hub subprotocol.
