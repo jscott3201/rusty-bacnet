@@ -26,6 +26,19 @@ printed pp. 1386–1387 (PDF positions 1388–1389). Broadcasts must not elicit 
 BVLC-Result is not a suitable rate-drop response. This note paraphrases the
 source and does not claim the numeric quotas come from it.
 
+## Ahead of it: the control-message limit (#2034)
+
+An Encapsulated-NPDU that carries a network-layer message is first charged
+against its client certificate's control-message budget (`control_rate.rs`,
+the transports' `ScControlRateLimit` and table), once per message, unicast or
+broadcast. Unlike the sender bucket here, that budget is shared by every
+connection under the certificate and outlives them.
+That check runs before both broadcast buckets, so a message it drops debits
+neither of them and counts only in `ScHubOutcomeCounts::control_rate_drops`.
+A message that passes it and is then refused here keeps its spent control
+token, as a sender token is kept when the hub bucket refuses. APDUs and the
+other two forwarding families never touch the control budget.
+
 ## Defaults and derivation
 
 | Bucket | Continuous refill | Initial/maximum burst |

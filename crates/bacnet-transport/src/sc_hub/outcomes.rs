@@ -34,6 +34,14 @@ pub struct ScHubOutcomeCounts {
     pub peer_chain_refusals: u64,
     /// Expired WebSocket upgrade deadlines.
     pub websocket_timeouts: u64,
+    /// WebSocket upgrade requests the hub refused (#2888): no BACnet/SC hub
+    /// subprotocol among those offered, counted once the hub's 400 answer is
+    /// written, or a request that is not a valid upgrade (method, HTTP
+    /// version, an absent or malformed upgrade header or key, an unparseable
+    /// request, or one too large or split across many small reads). A peer
+    /// that resets before the 400 is written, or ends the connection before
+    /// its request is complete, is not counted here.
+    pub websocket_upgrade_refusals: u64,
     /// Expired SC Connect-Request deadlines.
     pub connect_timeouts: u64,
     /// Eligible NPDU or opaque unicast requests without a registered destination.
@@ -46,6 +54,12 @@ pub struct ScHubOutcomeCounts {
     pub unicast_send_error: u64,
     /// Matching-registration heartbeat removals, including generation exhaustion.
     pub heartbeat_retirements: u64,
+    /// Network-layer messages a registered client sent over its
+    /// certificate's rate limit (#2034), dropped before relay: the transports'
+    /// [`ScControlRateLimit`](crate::sc::ScControlRateLimit), set with
+    /// [`ScHubTlsConfig::with_control_rate_limit`](super::ScHubTlsConfig::with_control_rate_limit).
+    /// Unicast and broadcast alike; APDUs are never charged.
+    pub control_rate_drops: u64,
 }
 
 #[derive(Default)]
@@ -59,12 +73,14 @@ pub(super) struct OutcomeCounters {
     pub(super) key_exchange_refusals: AtomicU64,
     pub(super) peer_chain_refusals: AtomicU64,
     pub(super) websocket_timeouts: AtomicU64,
+    pub(super) websocket_upgrade_refusals: AtomicU64,
     pub(super) connect_timeouts: AtomicU64,
     pub(super) unicast_no_target: AtomicU64,
     pub(super) unicast_target_limit: AtomicU64,
     pub(super) unicast_send_timeout: AtomicU64,
     pub(super) unicast_send_error: AtomicU64,
     pub(super) heartbeat_retirements: AtomicU64,
+    pub(super) control_rate_drops: AtomicU64,
 }
 
 impl OutcomeCounters {
@@ -81,12 +97,14 @@ impl OutcomeCounters {
             key_exchange_refusals: self.key_exchange_refusals.load(Ordering::Relaxed),
             peer_chain_refusals: self.peer_chain_refusals.load(Ordering::Relaxed),
             websocket_timeouts: self.websocket_timeouts.load(Ordering::Relaxed),
+            websocket_upgrade_refusals: self.websocket_upgrade_refusals.load(Ordering::Relaxed),
             connect_timeouts: self.connect_timeouts.load(Ordering::Relaxed),
             unicast_no_target: self.unicast_no_target.load(Ordering::Relaxed),
             unicast_target_limit: self.unicast_target_limit.load(Ordering::Relaxed),
             unicast_send_timeout: self.unicast_send_timeout.load(Ordering::Relaxed),
             unicast_send_error: self.unicast_send_error.load(Ordering::Relaxed),
             heartbeat_retirements: self.heartbeat_retirements.load(Ordering::Relaxed),
+            control_rate_drops: self.control_rate_drops.load(Ordering::Relaxed),
         }
     }
 }
