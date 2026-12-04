@@ -5568,6 +5568,14 @@ class ScInspectedCertificate:
     @property
     def sha256(self) -> bytes: ...
     @property
+    def spki_sha256(self) -> str | None:
+        """The key pin of the certificate's public key (#2855), as
+        ``sc_hub_key_pins`` takes it: ``"spki-sha256:"`` and 64 lowercase
+        hex digits; ``None`` when the certificate does not parse. Take a
+        hub's pin from its certificate file this way, never from a dial
+        that was refused."""
+        ...
+    @property
     def metadata(self) -> ScCertificateMetadata | None: ...
     @property
     def validity(self) -> Literal["unavailable", "invalid_interval", "not_yet_valid", "expired", "within_interval"]: ...

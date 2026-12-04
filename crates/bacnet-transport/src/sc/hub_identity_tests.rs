@@ -93,9 +93,15 @@ fn pins_are_at_most_eight_and_never_repeated() {
 fn a_hub_check_declares_the_setting_and_a_count() {
     assert_eq!(
         ScHubCheck::default(),
-        ScHubCheck::new(ScHubNameCheck::Required, 0)
+        ScHubCheck::new(ScHubNameCheck::Required, &ScHubKeyPins::default())
     );
-    let off = ScHubCheck::new(ScHubNameCheck::Off, 2);
-    assert_eq!(off.name_check, ScHubNameCheck::Off);
-    assert_eq!(off.key_pins, 2);
+    let two = ScHubKeyPins::new([pin(1), pin(2)]).unwrap();
+    let off = ScHubCheck::new(ScHubNameCheck::Off, &two);
+    assert_eq!(off.name_check(), ScHubNameCheck::Off);
+    assert_eq!(off.key_pins(), 2);
+    // The count comes from a pin set, so it never passes the most a node
+    // takes.
+    let most = ScHubKeyPins::new((1..=8).map(pin)).unwrap();
+    let full = ScHubCheck::new(ScHubNameCheck::Required, &most);
+    assert_eq!(full.key_pins(), ScHubKeyPins::MAX);
 }

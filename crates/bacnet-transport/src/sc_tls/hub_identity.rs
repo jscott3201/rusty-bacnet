@@ -39,8 +39,11 @@
 //! nothing on the handshake: the CertificateVerify signature is a separate
 //! call, passed through.
 //!
-//! On a rustls or rustls-webpki upgrade (the versions are pinned by the
-//! test `the_reviewed_tls_library_versions_are_the_ones_locked`), recheck:
+//! The test `the_reviewed_tls_library_versions_are_the_ones_locked` holds
+//! this repository's lock file to those versions; a downstream build of the
+//! published crate may resolve a later rustls 0.23 or rustls-webpki 0.103,
+//! which is why the setter's documentation and the changelog name the
+//! reviewed versions. On a rustls or rustls-webpki upgrade here, recheck:
 //! that `WebPkiServerVerifier::verify_server_cert` still matches the name
 //! last, after the chain; that webpki builds `CertNotValidForName` only in
 //! `subject_name/dns_name.rs` and `subject_name/ip_address.rs`, reached only
@@ -254,22 +257,31 @@ impl ServerCertVerifier for HubIdentity<dyn ServerCertVerifier> {
 }
 
 /// The two outcomes a dialled session reports, from what the wrapper
-/// recorded (`recorded`), whether the dial's configuration had the wrapper
-/// (`wrapped`), and the handshake kind. Without the wrapper the library's
+/// recorded (`recorded`), the dial's hub settings (`None` on a direct
+/// dial) and the handshake kind. Without the wrapper the library's
 /// verifier matched the name on any full handshake; a resumed session's
-/// name was checked when it began. With the wrapper, which keeps no
-/// session cache, a missing record is never read as a match.
+/// name was checked when it began. A configuration with the wrapper keeps
+/// no session cache, so each of its connections is a full handshake the
+/// wrapper accepted and recorded; should a record still be missing, the
+/// name is never read as a match, and the pin outcome follows the
+/// settings, since with pins set the wrapper refuses any other key.
 pub(crate) fn dialled(
-    wrapped: bool,
+    hub: Option<&HubSettings>,
     recorded: Option<Accepted>,
     handshake: ScHandshakeKind,
 ) -> (ScPeerNameOutcome, ScKeyPinOutcome) {
-    match (recorded, wrapped, handshake) {
-        (Some(accepted), ..) => (accepted.name, accepted.pin),
-        (None, false, ScHandshakeKind::Full) => {
+    if let Some(accepted) = recorded {
+        return (accepted.name, accepted.pin);
+    }
+    match hub.filter(|hub| hub.relaxed_or_pinned()) {
+        None if matches!(handshake, ScHandshakeKind::Full) => {
             (ScPeerNameOutcome::Matched, ScKeyPinOutcome::NoneSet)
         }
-        (None, ..) => (ScPeerNameOutcome::NotObserved, ScKeyPinOutcome::NoneSet),
+        None => (ScPeerNameOutcome::NotObserved, ScKeyPinOutcome::NoneSet),
+        Some(hub) if hub.pins.is_empty() => {
+            (ScPeerNameOutcome::NotObserved, ScKeyPinOutcome::NoneSet)
+        }
+        Some(_) => (ScPeerNameOutcome::NotObserved, ScKeyPinOutcome::Matched),
     }
 }
 

@@ -14,8 +14,13 @@ use crate::pics::sc_tls::hub_note;
 
 const ON: &str = "on (an addition to Annex AB.7.4)";
 
-fn node(check: ScHubNameCheck, pins: usize) -> ScTlsAlgorithms {
-    with_key(&rcgen::PKCS_ECDSA_P256_SHA256).with_hub_check(ScHubCheck::new(check, pins))
+/// A set of `count` distinct pins.
+fn pin_set(count: u8) -> ScHubKeyPins {
+    ScHubKeyPins::new((0..count).map(|n| ScKeyPin::from_sha256([n; 32]))).unwrap()
+}
+
+fn node(check: ScHubNameCheck, pins: u8) -> ScTlsAlgorithms {
+    with_key(&rcgen::PKCS_ECDSA_P256_SHA256).with_hub_check(ScHubCheck::new(check, &pin_set(pins)))
 }
 
 #[test]
@@ -38,17 +43,17 @@ fn the_node_configuration_reads_back_its_hub_check() {
     .unwrap();
     assert_eq!(
         built.algorithms().hub_check(),
-        Some(ScHubCheck::new(ScHubNameCheck::Required, 0))
+        Some(ScHubCheck::new(ScHubNameCheck::Required, &pin_set(0)))
     );
     let pins = ScHubKeyPins::new([ScKeyPin::from_sha256([0xab; 32])]).unwrap();
     let relaxed = built
         .with_hub_name_check(ScHubNameCheck::Off)
         .unwrap()
-        .with_hub_key_pins(pins)
+        .with_hub_key_pins(pins.clone())
         .unwrap();
     assert_eq!(
         relaxed.algorithms().hub_check(),
-        Some(ScHubCheck::new(ScHubNameCheck::Off, 1))
+        Some(ScHubCheck::new(ScHubNameCheck::Off, &pins))
     );
 }
 
@@ -128,7 +133,7 @@ fn a_running_servers_different_check_is_named() {
         ..PicsScTls::default()
     };
     let running = ScTlsAlgorithms::for_policy(Policy::PreferHybrid)
-        .with_hub_check(ScHubCheck::new(ScHubNameCheck::Required, 1));
+        .with_hub_check(ScHubCheck::new(ScHubNameCheck::Required, &pin_set(1)));
     let refused = undeclared.declare_running_node(&running).unwrap_err();
     assert_eq!(
         refused.differences(),

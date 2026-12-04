@@ -247,22 +247,38 @@ impl ScHubKeyPins {
 
 /// How a node checks the hub it dials, as a PICS declares it (#2855): the
 /// host-name check, and how many key pins are set (never their values).
-#[non_exhaustive]
+/// The count comes from an [`ScHubKeyPins`], so a declaration never claims
+/// more than [`ScHubKeyPins::MAX`].
+///
+/// ```
+/// use bacnet_transport::sc::{ScHubCheck, ScHubKeyPins, ScHubNameCheck, ScKeyPin};
+/// let pins = ScHubKeyPins::new([ScKeyPin::from_sha256([0xab; 32])]).unwrap();
+/// let check = ScHubCheck::new(ScHubNameCheck::Off, &pins);
+/// assert_eq!((check.name_check(), check.key_pins()), (ScHubNameCheck::Off, 1));
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ScHubCheck {
-    /// The host-name check.
-    pub name_check: ScHubNameCheck,
-    /// How many hub key pins are set, 0 to [`ScHubKeyPins::MAX`].
-    pub key_pins: usize,
+    name_check: ScHubNameCheck,
+    key_pins: usize,
 }
 
 impl ScHubCheck {
-    /// A declaration of this check and this many pins.
-    pub const fn new(name_check: ScHubNameCheck, key_pins: usize) -> Self {
+    /// A declaration of this check and as many pins as `pins` holds.
+    pub fn new(name_check: ScHubNameCheck, pins: &ScHubKeyPins) -> Self {
         Self {
             name_check,
-            key_pins,
+            key_pins: pins.len(),
         }
+    }
+
+    /// The host-name check.
+    pub const fn name_check(&self) -> ScHubNameCheck {
+        self.name_check
+    }
+
+    /// How many hub key pins are set, 0 to [`ScHubKeyPins::MAX`].
+    pub const fn key_pins(&self) -> usize {
+        self.key_pins
     }
 }
 

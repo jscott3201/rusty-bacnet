@@ -244,8 +244,11 @@ impl TlsWebSocket {
         // What the hub identity wrapper saw (#2855), or, where the dial ran
         // the library's verifier alone, what that verifier implies.
         let handshake = session::handshake_kind(tls_stream.get_ref().1);
-        let wrapped = hub.as_ref().is_some_and(|hub| hub.relaxed_or_pinned());
-        let (name, pin) = hub_identity::dialled(wrapped, observed.identity, handshake);
+        debug_assert!(
+            observed.identity.is_some() || !hub.as_ref().is_some_and(|hub| hub.relaxed_or_pinned()),
+            "a hub dial through the identity wrapper left no record of its verdict"
+        );
+        let (name, pin) = hub_identity::dialled(hub.as_ref(), observed.identity, handshake);
         if hub
             .as_ref()
             .is_some_and(|hub| hub.name_check == crate::sc::ScHubNameCheck::Off)

@@ -319,6 +319,14 @@ impl ScNodeTlsConfig {
     /// session cache, keeps every other setting, and rebuilds nothing when
     /// the value is already set.
     ///
+    /// The relaxation was reviewed for rustls 0.23.47 and rustls-webpki
+    /// 0.103.17. Its soundness rests on webpki checking the name last, after
+    /// every chain check, and building `CertNotValidForName` only in its name
+    /// matching, so that taking that verdict skips no other check. This
+    /// crate asks for rustls 0.23.47 or any later 0.23 release and names no
+    /// rustls-webpki version (rustls brings it in), so a build of your own
+    /// may resolve newer versions than were reviewed.
+    ///
     /// ```
     /// use bacnet_transport::sc::ScHubNameCheck;
     /// use bacnet_transport::sc_tls::{ScNodeTlsConfig, ScTlsConfigError};
@@ -411,7 +419,7 @@ impl ScNodeTlsConfig {
             self.clients.direct.crypto_provider(),
             Some(&self.material.certified),
         )
-        .with_hub_check(ScHubCheck::new(hub.name_check, hub.pins.len()))
+        .with_hub_check(ScHubCheck::new(hub.name_check, &hub.pins))
     }
 
     /// Tests of the check after the handshake: record `policy` as the one in

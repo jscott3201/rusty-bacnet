@@ -1,4 +1,5 @@
 """Offline installed-extension reports, with independent OpenSSL/hashlib inputs."""
+import base64
 import errno
 import hashlib
 import importlib.util
@@ -17,7 +18,7 @@ from pathlib import Path
 
 from openssl_fixture import run as openssl_run
 from rusty_bacnet import (
-    ScPemInspection, ScInspectedCertificate, ScInspectionFinding,
+    BACnetClient, ScPemInspection, ScInspectedCertificate, ScInspectionFinding,
     ScExtensionInspection, ScKeyFilePermissions, inspect_sc_pem, inspect_sc_pem_files,
 )
 
@@ -90,6 +91,24 @@ class ScPemInspectionTests(unittest.TestCase):
         self.assertEqual(cert.key_usage.values, ("digital_signature",))
         self.assertEqual(cert.extended_key_usage.values, ("server_auth", "client_auth"))
         self.assertEqual(cert.findings, ())
+
+    def test_each_certificate_carries_its_key_pin(self):
+        # #2855: the pin sc_hub_key_pins takes, cross-checked against
+        # openssl, which prints the key as a PEM SubjectPublicKeyInfo whose
+        # DER the pin hashes. Each certificate has its own key's pin.
+        report = self.report(peer_trust_pem=self.trust)
+        for cert, name in zip(report.certificates, ("identity", "other")):
+            public = self.openssl("x509", "-in", f"{name}.pem", "-noout", "-pubkey")
+            body = b"".join(line for line in public.splitlines()
+                            if line and not line.startswith(b"-----"))
+            expected = "spki-sha256:" + hashlib.sha256(base64.b64decode(body)).hexdigest()
+            self.assertEqual(cert.spki_sha256, expected, name)
+        identity, other = report.certificates
+        self.assertNotEqual(identity.spki_sha256, other.spki_sha256)
+        # The pin the bindings take is the one the report gives.
+        BACnetClient(transport="sc", sc_hub="wss://localhost:1", sc_vmac=b"\x02\0\0\0\0\2",
+                     sc_device_uuid=b"a" * 16, sc_ca_cert="/no/ca", sc_client_cert="/no/cert",
+                     sc_client_key="/no/key", sc_hub_key_pins=[identity.spki_sha256])
 
     def test_subject_alt_names_keep_the_certificate_text(self):
         # #2022: exact text, no case folding, wildcards as written; reprs
@@ -279,6 +298,7 @@ class ScPemInspectionTests(unittest.TestCase):
         invalid = b"-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n"
         cert = inspect_sc_pem(invalid).certificates[0]
         self.assertIsNone(cert.metadata)
+        self.assertIsNone(cert.spki_sha256)
         self.assertFalse(cert.san.assessed)
         finding = cert.findings[0]
         self.assertIsInstance(finding, ScInspectionFinding)

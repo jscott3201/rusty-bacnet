@@ -153,7 +153,13 @@ fn worded(
 fn hub_check(check: Option<ScHubCheck>) -> String {
     check.map_or_else(
         || "none".into(),
-        |check| format!("name check {}, {}", check.name_check, pins(check.key_pins)),
+        |check| {
+            format!(
+                "name check {}, {}",
+                check.name_check(),
+                pins(check.key_pins())
+            )
+        },
     )
 }
 
@@ -249,9 +255,9 @@ pub(super) fn rows(tls: &ScTlsAlgorithms, generates_own_keys: bool) -> Vec<(&'st
         rows.extend([
             (
                 "Hub host-name check",
-                hub_name_check(check.name_check).into(),
+                hub_name_check(check.name_check()).into(),
             ),
-            ("Hub key pins", check.key_pins.to_string()),
+            ("Hub key pins", check.key_pins().to_string()),
         ]);
     }
     rows
@@ -270,10 +276,10 @@ fn hub_name_check(check: ScHubNameCheck) -> &'static str {
 /// The sentence a hub name check turned off adds: what it then accepts.
 pub(super) fn hub_note(tls: &ScTlsAlgorithms) -> Option<&'static str> {
     let check = tls.hub_check()?;
-    if check.name_check != ScHubNameCheck::Off {
+    if check.name_check() != ScHubNameCheck::Off {
         return None;
     }
-    Some(if check.key_pins == 0 {
+    Some(if check.key_pins() == 0 {
         "The hub host-name check is off and no hub key is pinned: a hub certificate from a \
          trusted CA is accepted whatever host it names."
     } else {

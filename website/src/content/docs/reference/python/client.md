@@ -2092,6 +2092,7 @@ Properties:
 - `role: Literal["identity", "peer_trust"]`
 - `index: int`
 - `sha256: bytes`
+- `spki_sha256: str | None`: The key pin of the certificate's public key (#2855), as `sc_hub_key_pins` takes it: `"spki-sha256:"` and 64 lowercase hex digits; `None` when the certificate does not parse. Take a hub's pin from its certificate file this way, never from a dial that was refused.
 - `metadata: ScCertificateMetadata | None`
 - `validity: Literal["unavailable", "invalid_interval", "not_yet_valid", "expired", "within_interval"]`
 - `expiry: Literal["not_assessed", "none", "warning", "alarm"]`

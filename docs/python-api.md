@@ -2777,6 +2777,8 @@ date and SAN/KU/EKU findings, key consistency, optional Unix mode observations,
 and `direct_issuer` / `direct_issuer_index`: whether, and which, peer-trust
 certificate signed the identity leaf directly (`"direct"` with its zero-based
 index, `"not_direct"`, `"unknown"`, or `"not_assessed"` without peer trust).
+Each certificate also carries `spki_sha256`, the key pin `sc_hub_key_pins`
+takes (see [SC hub name check and key pins](#sc-hub-name-check-and-key-pins)).
 These are advisory observations and do not change startup acceptance. See
 [the bounds, error contract and examples](sc-offline-inspection.md).
 
@@ -2894,22 +2896,24 @@ TLS session, so each one runs every check.
 With the check off and no pin, any holder of a certificate from a trusted
 CA who can take the hub's address could pose as the hub. Turn it off only
 where the hub's certificate cannot carry the name nodes dial, and pin its
-key. Take the pin from the hub's certificate file, with
-`bacnet sc-check --sc-cert hub.pem` (it prints `spki_sha256`) or OpenSSL,
-never from a dial that was refused:
+key. Take the pin from the hub's certificate file, never from a dial
+that was refused: each `ScInspectedCertificate` of
+`inspect_sc_pem_files("hub.pem")` has it as `spki_sha256` (`None` when the
+certificate does not parse), and `bacnet sc-check --sc-cert hub.pem` prints
+the same. Without either, OpenSSL gives the same text:
 
 ```sh
-openssl x509 -in hub.pem -pubkey -noout | openssl pkey -pubin -outform DER \
-  | openssl dgst -sha256 -hex
+echo "spki-sha256:$(openssl x509 -in hub.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -hex | awk '{print $NF}')"
 ```
 
 ```python
+hub_pin = inspect_sc_pem_files("hub.pem").certificates[0].spki_sha256
 client = BACnetClient(
     transport="sc", sc_hub="wss://10.0.0.5:47809", sc_vmac=vmac,
     sc_device_uuid=node_uuid, sc_ca_cert="site-ca.pem",
     sc_client_cert="node.pem", sc_client_key="node-key.pem",
     sc_hub_name_check="off",
-    sc_hub_key_pins=["spki-sha256:" + hub_pin_hex])
+    sc_hub_key_pins=[hub_pin])
 async with client:
     peer = await client.sc_peer_info()
     if peer is not None:

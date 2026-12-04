@@ -147,6 +147,8 @@ impl fmt::Debug for ScExtensionInspection {
 }
 
 /// One original DER fingerprint with optional interpretation. No DER is retained.
+/// Only inspection builds one, so fields can be added without a break.
+#[non_exhaustive]
 #[derive(Clone, PartialEq, Eq)]
 pub struct ScInspectedCertificate {
     /// Local identity chain or peer-validation trust bundle.

@@ -264,6 +264,7 @@ fn a_name_or_pin_miss_points_at_the_hubs_certificate_file() {
     assert_eq!(pin.failed, Some(Phase::Tls));
     assert_eq!(pin.summary, "hub key matches no pin");
     for part in [
+        "passed every other check",
         presented.to_string().as_str(),
         "bacnet sc-check --sc-cert FILE (spki_sha256)",
         "--sc-hub-key-pin",

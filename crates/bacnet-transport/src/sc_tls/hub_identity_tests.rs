@@ -445,21 +445,43 @@ fn a_dialled_session_reports_what_its_verifier_showed() {
         pin: ScKeyPinOutcome::Matched,
     };
     let (matched, none) = (ScPeerNameOutcome::Matched, ScKeyPinOutcome::NoneSet);
+    let unobserved = ScPeerNameOutcome::NotObserved;
+    let pins = ScHubKeyPins::new([ScKeyPin::from_sha256([7; 32])]).unwrap();
+    let relaxed = HubSettings {
+        name_check: ScHubNameCheck::Off,
+        pins: ScHubKeyPins::default(),
+    };
+    let pinned = HubSettings {
+        name_check: ScHubNameCheck::Required,
+        pins,
+    };
+    let defaults = HubSettings::default();
     // The wrapper's record, whenever there is one.
-    assert_eq!(dialled(true, Some(off), Full), (off.name, off.pin));
-    // The library's verifier alone: a full handshake matched the name.
-    assert_eq!(dialled(false, None, Full), (matched, none));
-    for handshake in [Resumed, Unknown] {
+    assert_eq!(
+        dialled(Some(&relaxed), Some(off), Full),
+        (off.name, off.pin)
+    );
+    // The library's verifier alone, on a direct dial or a hub dial with the
+    // default settings: a full handshake matched the name.
+    for hub in [None, Some(&defaults)] {
+        assert_eq!(dialled(hub, None, Full), (matched, none));
+        for handshake in [Resumed, Unknown] {
+            assert_eq!(dialled(hub, None, handshake), (unobserved, none));
+        }
+    }
+    // A wrapped dial without a record is never read as a match, and its pin
+    // outcome follows the settings: never "none set" while pins are set.
+    assert_eq!(dialled(Some(&relaxed), None, Full), (unobserved, none));
+    for name_check in [ScHubNameCheck::Required, ScHubNameCheck::Off] {
+        let hub = HubSettings {
+            name_check,
+            ..pinned.clone()
+        };
         assert_eq!(
-            dialled(false, None, handshake),
-            (ScPeerNameOutcome::NotObserved, none)
+            dialled(Some(&hub), None, Full),
+            (unobserved, ScKeyPinOutcome::Matched)
         );
     }
-    // A wrapped dial without a record is never read as a match.
-    assert_eq!(
-        dialled(true, None, Full),
-        (ScPeerNameOutcome::NotObserved, none)
-    );
 }
 
 #[test]

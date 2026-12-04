@@ -477,16 +477,17 @@ pub(crate) fn tls(failure: ScTlsFailure) -> (String, String) {
              on by default (docs/sc-check.md, Hub name verification)."
                 .into(),
         ),
-        // The hub passed every check, and its key matched no pin (#2855).
+        // The hub passed every other check, and its key matched no pin
+        // (#2855). With the name check off, its name was not one of them.
         ScTlsFailure::PeerCertificate(R::KeyNotPinned { presented }) => (
             "hub key matches no pin".into(),
             format!(
-                "The hub's certificate passed every check, but its key ({presented}) matches \
-                 none of this node's hub key pins. If the hub's certificate was renewed with \
-                 a new key, take its pin from the certificate file with bacnet sc-check \
-                 --sc-cert FILE (spki_sha256) and add it (--sc-hub-key-pin, or hub_key_pins \
-                 in the profile's [sc] table). Do not pin the key shown here unless the hub's \
-                 owner confirms it out of band: anyone can present a key."
+                "The hub's certificate passed every other check, but its key ({presented}) \
+                 matches none of this node's hub key pins. If the hub's certificate was \
+                 renewed with a new key, take its pin from the certificate file with bacnet \
+                 sc-check --sc-cert FILE (spki_sha256) and add it (--sc-hub-key-pin, or \
+                 hub_key_pins in the profile's [sc] table). Do not pin the key shown here \
+                 unless the hub's owner confirms it out of band: anyone can present a key."
             ),
         ),
         ScTlsFailure::PeerCertificate(R::WrongPurpose) => (

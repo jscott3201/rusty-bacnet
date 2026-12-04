@@ -204,15 +204,17 @@ fn the_defaults_build_one_client_configuration() {
     assert!(config.hub_key_pins().is_empty());
     assert_eq!(
         config.algorithms().hub_check(),
-        Some(ScHubCheck::new(ScHubNameCheck::Required, 0))
+        Some(ScHubCheck::new(
+            ScHubNameCheck::Required,
+            &ScHubKeyPins::default()
+        ))
     );
     let (pinned, pin) = site.hub(0);
-    let relaxed = config
-        .with_hub_key_pins(ScHubKeyPins::new([pin]).unwrap())
-        .unwrap();
+    let pins = ScHubKeyPins::new([pin]).unwrap();
+    let relaxed = config.with_hub_key_pins(pins.clone()).unwrap();
     assert_eq!(
         relaxed.algorithms().hub_check(),
-        Some(ScHubCheck::new(ScHubNameCheck::Required, 1))
+        Some(ScHubCheck::new(ScHubNameCheck::Required, &pins))
     );
     // Pinned with the check on, the name still counts on the hub dial.
     assert_eq!(
