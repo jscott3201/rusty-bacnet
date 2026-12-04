@@ -226,7 +226,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-A dial that this end's policy refuses raises `BacnetTransportError` with `sc_key_exchange_failure` set (a dict: `kind`, `policy`, `negotiated`, `detail`, `hint`); a refused reconnect carries the same dict as `ScEvent.key_exchange_failure`.
+A dial that this end's policy refuses raises `BacnetTransportError` with `sc_key_exchange_failure` set (a dict: `kind`, `policy`, `negotiated`, `detail`, `hint`); a refused reconnect carries the same dict as `ScEvent.key_exchange_failure`. A dial refused because the hub presented more certificates than this end's limit has `sc_peer_chain_refusal` set instead (a dict: `presented`, `limit`), and a refused reconnect carries it as `ScEvent.peer_chain_refusal`. A BACnet/SC `BACnetServer` and an `ScEndpoint` read their own hub connection with the same `sc_peer_info()`.
 
 **Rust.** `bacnet_ops::Client::sc_link()` returns the decoded report (`bacnet_ops::sc_report::ScLinkReport`) that the tools above print; `ScTransport::tls_session()` gives the typed `ScTlsSession` under it.
 

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from rusty_bacnet import (
     BACnetClient, BACnetRouter, BACnetServer, BacnetError, BacnetTransportError, BipRouterPort,
-    ScEndpoint, ScHub,
+    ScEndpoint, ScHub, ScReconnect,
 )
 from sc_client_fixture import ClientScFixture, mtls
 
@@ -120,6 +120,13 @@ class PeerChainLimitTests(ClientScFixture):
     async def close_endpoint(self, endpoint):
         await asyncio.wait_for(endpoint.close(), 5)
 
+    def assert_refusal(self, error, presented, limit):
+        """The typed refusal a dial raises with (#2889)."""
+        self.assertIsInstance(error, BacnetTransportError)
+        refusal = error.sc_peer_chain_refusal
+        self.assertIs(type(refusal), dict)
+        self.assertEqual(refusal, {"presented": presented, "limit": limit})
+
     async def test_the_hub_takes_a_chain_of_its_limit_and_counts_a_longer_one(self):
         hub = self.sc_hub()
         await asyncio.wait_for(hub.start(), 5)
@@ -129,8 +136,10 @@ class PeerChainLimitTests(ClientScFixture):
 
         longer = self.client(url, sc_client_cert=self.chain("client", 4),
                              sc_vmac=b"\x02\0\0\0\0\7", sc_device_uuid=b"\x07" * 16)
-        with self.assertRaises(BacnetTransportError):
+        with self.assertRaises(BacnetTransportError) as caught:
             await asyncio.wait_for(longer.__aenter__(), 5)
+        # Only the refusing end learns the count: this node reads an alert.
+        self.assertIsNone(caught.exception.sc_peer_chain_refusal)
         await self.refusals(hub, 1)
         outcomes = (await hub.status())["outcomes"]
         self.assertEqual(outcomes["key_exchange_refusals"], 0)
@@ -154,7 +163,8 @@ class PeerChainLimitTests(ClientScFixture):
         with self.assertRaises(BacnetTransportError) as caught:
             await asyncio.wait_for(client.__aenter__(), 5)
         self.assertIn(over(2, 1), str(caught.exception))
-        # Not a key-exchange refusal.
+        # The typed refusal (#2889), and not a key-exchange refusal.
+        self.assert_refusal(caught.exception, 2, 1)
         self.assertIsNone(caught.exception.sc_key_exchange_failure)
 
         server = BACnetServer(
@@ -166,6 +176,7 @@ class PeerChainLimitTests(ClientScFixture):
         with self.assertRaises(BacnetError) as caught:
             await asyncio.wait_for(server.start(), 5)
         self.assertIn(over(2, 1), str(caught.exception))
+        self.assert_refusal(caught.exception, 2, 1)
 
         endpoint = ScEndpoint(
             device_instance=4105, sc_hub=url, sc_vmac=ENDPOINT_VMAC,
@@ -176,11 +187,42 @@ class PeerChainLimitTests(ClientScFixture):
         with self.assertRaises(BacnetError) as caught:
             await asyncio.wait_for(endpoint.start(), 10)
         self.assertIn(over(2, 1), str(caught.exception))
+        self.assert_refusal(caught.exception, 2, 1)
 
         # The default takes it, and the hub refused nothing.
         default = self.client(url, sc_vmac=b"\x02\0\0\0\0\x09", sc_device_uuid=b"\x09" * 16)
         await asyncio.wait_for(default.__aenter__(), 5)
         self.assertEqual((await hub.status())["outcomes"]["peer_chain_refusals"], 0)
+
+
+    async def test_a_refused_reconnect_reads_the_refusal_from_its_event(self):
+        first = self.sc_hub()
+        await asyncio.wait_for(first.start(), 5)
+        relay = await self.relay(await first.url())
+        client = self.client(relay.url, sc_peer_chain_limit=1,
+                             reconnect=ScReconnect(initial_delay_ms=20, max_delay_ms=20))
+        await asyncio.wait_for(client.__aenter__(), 5)
+        events = await client.connection_events()
+        connected = await asyncio.wait_for(events.__anext__(), 10)
+        self.assertEqual(connected.kind, "connected")
+        self.assertIsNone(connected.peer_chain_refusal)
+
+        # The next hub presents itself and two more certificates.
+        longer = self.sc_hub(cert=self.chain("hub", 2), vmac=b"\x02\0\0\0\0\x0b",
+                             device_uuid=b"\x0b" * 16)
+        await asyncio.wait_for(longer.start(), 5)
+        relay.resume(await longer.url())
+        await relay.disconnect()
+
+        async def refused():
+            async for event in events:
+                if event.peer_chain_refusal is not None:
+                    return event
+        event = await asyncio.wait_for(refused(), 30)
+        self.assertEqual((event.kind, event.cause), ("connect_failed", "tls"))
+        self.assertEqual(event.peer_chain_refusal, {"presented": 3, "limit": 1})
+        self.assertIsNone(event.key_exchange_failure)
+        await asyncio.wait_for(client.stop(), 10)
 
 
 if __name__ == "__main__":

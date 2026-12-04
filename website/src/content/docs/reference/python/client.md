@@ -216,7 +216,8 @@ certificates the hub may present, its own included. None, the
 default, is 4; a value outside 1 to 16 raises ValueError, a
 negative one OverflowError. A longer chain is refused before any of
 it is checked, and the dial's `BacnetTransportError` names the
-count and the limit. It counts certificates, not bytes.
+count and the limit, which its `sc_peer_chain_refusal` holds
+(#2889). It counts certificates, not bytes.
 
 `bbmd` / `foreign_device` (at most one, else ValueError): run
 the client as a BBMD (B/IP only), or register it with a BBMD on
@@ -2182,6 +2183,7 @@ Properties:
 - `error_class: ErrorClass | None`: The NAK's error class, for a `nak` cause.
 - `error_code: ErrorCode | None`: The NAK's error code, for a `nak` cause.
 - `key_exchange_failure: ScKeyExchangeFailure | None`: For a `tls` cause that is a refusal by this end's key-exchange policy (#2871); None for every other cause.
+- `peer_chain_refusal: ScPeerChainRefusal | None`: For a `tls` cause that is this end refusing the hub's chain for its length (#2889); None for every other cause.
 - `attempt: int | None`: The reconnect round, starting at 1 and saturating at 2\*\*32 - 1. For `reconnect_gave_up`, the last round dialled, or zero.
 - `backoff: float | None`: Seconds waited before the round containing this `reconnect_attempt`.
 
@@ -2496,6 +2498,19 @@ Keys:
 - `negotiated: str | None`: For `outside-policy`: the group the handshake settled on, if named.
 - `detail: str`
 - `hint: str`
+
+## ScPeerChainRefusal
+
+`class ScPeerChainRefusal(TypedDict)`
+
+A peer's certificate chain this end refused for its length (#2891,
+\#2889). Refused on the count alone, before any certificate in it was
+checked, so it says nothing about whether the chain is trusted.
+
+Keys:
+
+- `presented: int`: How many certificates the peer presented, its leaf included.
+- `limit: int`: This end's `sc_peer_chain_limit`.
 
 ## ScHubSession
 

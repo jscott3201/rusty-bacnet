@@ -135,6 +135,20 @@ impl PyScEvent {
         }
     }
 
+    /// For a `"tls"` cause that is this end refusing the hub's certificate
+    /// chain for its length (#2889): a dict with `presented`, the leaf
+    /// included, and `limit`, this end's `sc_peer_chain_limit`. None for
+    /// every other cause.
+    #[getter]
+    fn peer_chain_refusal(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        match self.cause_of() {
+            Some(ScDisconnectCause::Tls(failure)) => {
+                crate::sc_peer::peer_chain_refusal_dict(py, *failure)
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// Diagnostic text for a `"websocket"`, `"tls"` or `"other"` cause. Not
     /// stable: show it, don't match on it.
     #[getter]
