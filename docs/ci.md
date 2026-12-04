@@ -1977,23 +1977,22 @@ the one with MSRV and audit and deny, is green. The release's
 [CI gate](#ci-gate) requires the CI run of the tag's own push, which runs
 them.
 
-### Temporary dependency maintenance exceptions
+### Temporary dependency maintenance exception
 
 Cargo Audit checks the whole workspace lockfile, fails on vulnerabilities and
-reports both accepted maintenance warnings. Cargo Deny is the gate with
-scoped, expiring exceptions.
-Review both exceptions by **2026-12-19 UTC**.
+reports the one accepted maintenance warning. Cargo Deny is the gate; any
+exception it takes is scoped to named parents and expires.
+Review the exception by **2026-12-19 UTC**.
 
-- **chrono (RUSTSEC-2026-0543)**. The MCP server needs `rmcp` 3.9.0,
-  which depends on chrono directly and through `schemars` 1.2.2.
-  Cargo Deny permits those two parents through December 19 and rejects
-  other parents. Remove the exception when a released SDK can build
-  the server without chrono. [Upstream SDK change](https://github.com/modelcontextprotocol/rust-sdk/pull/1474)
 - **humantime (RUSTSEC-2026-0542)**. The stress-test benchmark uses
   `console-subscriber` 0.5.0 for its optional Tokio Console support.
   Cargo Deny excludes the benchmark. Cargo Audit keeps the warning visible.
   Recheck the subscriber for a release that removes humantime by the review
   date. [Tokio Console releases](https://github.com/tokio-rs/console/releases)
+
+`bacnet-mcp` builds `rmcp` without its default `chrono` feature, so the
+lockfile has no chrono (RUSTSEC-2026-0543) and Cargo Deny takes no exception
+for it. Keep that feature off when changing `rmcp`'s features.
 
 ## Release
 
