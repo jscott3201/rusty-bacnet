@@ -18,6 +18,8 @@ fn session(
         leaf,
         presented,
         presented_omitted: 0,
+        peer_name: ScPeerNameOutcome::NotChecked,
+        key_pin: ScKeyPinOutcome::NoneSet,
     }
 }
 

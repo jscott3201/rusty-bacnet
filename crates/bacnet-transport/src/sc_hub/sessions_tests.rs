@@ -1,7 +1,7 @@
 use super::*;
 use crate::sc::{
     ScCertificateAlgorithms, ScHandshakeKind, ScKeyExchangeGroup as Group, ScKeyExchangePolicy,
-    ScTlsSide,
+    ScKeyPinOutcome, ScPeerNameOutcome, ScTlsSide,
 };
 
 fn session(key_exchange: Option<Group>) -> Arc<ScTlsSession> {
@@ -17,6 +17,8 @@ fn session(key_exchange: Option<Group>) -> Arc<ScTlsSession> {
         leaf: ScCertificateAlgorithms::UNKNOWN,
         presented: Vec::new(),
         presented_omitted: 0,
+        peer_name: ScPeerNameOutcome::NotChecked,
+        key_pin: ScKeyPinOutcome::NoneSet,
     })
 }
 

@@ -142,10 +142,10 @@ fn node_tls_factory_owns_material_and_clones_share_the_entire_policy() {
     let config = m.policy();
     drop(m);
     let clone = config.clone();
-    assert!(Arc::ptr_eq(&config.inner, &clone.inner));
+    assert!(Arc::ptr_eq(&config.clients.direct, &clone.clients.direct));
     drop(config);
     assert_eq!(format!("{clone:?}"), "ScNodeTlsConfig { .. }");
-    assert!(!clone.inner.enable_early_data);
+    assert!(!clone.clients.direct.enable_early_data);
 }
 
 #[test]
@@ -256,7 +256,8 @@ fn supported_versions(record: &[u8]) -> Vec<u16> {
 
 fn first_flight(config: &ScNodeTlsConfig) -> (usize, Vec<u16>, Vec<rustls::CipherSuite>) {
     let name = rustls::pki_types::ServerName::try_from("hub.example").unwrap();
-    let mut client = rustls::ClientConnection::new(Arc::clone(&config.inner), name).unwrap();
+    let mut client =
+        rustls::ClientConnection::new(Arc::clone(&config.clients.direct), name).unwrap();
     let mut wire = Vec::new();
     client.write_tls(&mut wire).unwrap();
     // TLS 1.3 (0x0304) is the only version offered, though this test build
@@ -343,7 +344,7 @@ fn setting_the_policy_rebuilds_both_roles_and_keeps_the_identity() {
         groups.iter().map(|group| u16::from(group.name())).collect()
     };
     assert_eq!(
-        names(&required.inner.crypto_provider().kx_groups),
+        names(&required.clients.direct.crypto_provider().kx_groups),
         [4588, 4587]
     );
     assert_eq!(
@@ -363,9 +364,12 @@ fn setting_the_policy_rebuilds_both_roles_and_keeps_the_identity() {
         &default.server.main().session_storage
     ));
     // New configurations, so a new session cache; the original is untouched.
-    assert!(!Arc::ptr_eq(&default.inner, &required.inner));
+    assert!(!Arc::ptr_eq(
+        &default.clients.direct,
+        &required.clients.direct
+    ));
     assert_eq!(
-        names(&default.inner.crypto_provider().kx_groups),
+        names(&default.clients.direct.crypto_provider().kx_groups),
         [4588, 4587, 29, 23, 24]
     );
     assert_eq!(
@@ -383,9 +387,9 @@ fn setting_the_policy_rebuilds_both_roles_and_keeps_the_identity() {
         ScKeyExchangePolicy::HybridRequired
     );
     for config in [&default, &required] {
-        assert!(config.inner.client_auth_cert_resolver.has_certs());
+        assert!(config.clients.direct.client_auth_cert_resolver.has_certs());
         assert_eq!(
-            config.inner.crypto_provider().cipher_suites.len(),
+            config.clients.direct.crypto_provider().cipher_suites.len(),
             3,
             "TLS 1.3 suites only"
         );
@@ -416,7 +420,7 @@ fn the_peer_chain_limit_and_the_policy_each_survive_the_other_being_set() {
         .unwrap();
     assert_eq!(back.peer_chain_limit(), three);
     // A new configuration, from the one parsed key.
-    assert!(!Arc::ptr_eq(&default.inner, &back.inner));
+    assert!(!Arc::ptr_eq(&default.clients.direct, &back.clients.direct));
     assert!(Arc::ptr_eq(
         &default.material.certified,
         &back.material.certified
@@ -437,7 +441,7 @@ fn setters_rebuild_only_on_a_change_and_never_resolve_the_policy_again() {
         .unwrap()
         .with_peer_chain_limit(ScPeerChainLimit::DEFAULT)
         .unwrap();
-    assert!(Arc::ptr_eq(&same.inner, &default.inner));
+    assert!(Arc::ptr_eq(&same.clients.direct, &default.clients.direct));
     // As the FIPS guard leaves a configuration that fell back. On this CPU
     // the guard resolves prefer-hybrid to itself, so a second run shows.
     let fallen = KeyExchange {
@@ -445,12 +449,12 @@ fn setters_rebuild_only_on_a_change_and_never_resolve_the_policy_again() {
         fips_fallback: true,
     };
     let mut fell_back = default;
-    fell_back.key_exchange = fallen;
+    fell_back.settings.key_exchange = fallen;
     let limited = fell_back
         .with_peer_chain_limit(ScPeerChainLimit::new(3).unwrap())
         .unwrap();
-    assert_eq!(limited.key_exchange, fallen);
-    let names: Vec<u16> = (limited.inner.crypto_provider().kx_groups.iter())
+    assert_eq!(limited.settings.key_exchange, fallen);
+    let names: Vec<u16> = (limited.clients.direct.crypto_provider().kx_groups.iter())
         .map(|group| u16::from(group.name()))
         .collect();
     assert_eq!(names, [29, 23, 24]);
@@ -460,7 +464,7 @@ fn setters_rebuild_only_on_a_change_and_never_resolve_the_policy_again() {
         .clone()
         .with_key_exchange_policy(ScKeyExchangePolicy::PreferHybrid)
         .unwrap();
-    assert!(Arc::ptr_eq(&again.inner, &limited.inner));
+    assert!(Arc::ptr_eq(&again.clients.direct, &limited.clients.direct));
     assert!(again.key_exchange_fips_fallback());
 }
 

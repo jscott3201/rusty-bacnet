@@ -155,6 +155,10 @@ pub struct ScInspectedCertificate {
     pub index: usize,
     /// SHA-256 over the exact decoded DER, including any malformed content.
     pub sha256: [u8; 32],
+    /// The key pin of the certificate's public key, as a hub dial computes
+    /// it (#2855): the SHA-256 of its DER SubjectPublicKeyInfo. `None` when
+    /// the TLS library's certificate parser refuses the certificate.
+    pub spki_sha256: Option<crate::sc::ScKeyPin>,
     /// Generic bounded metadata, absent on certificate parse failure.
     pub metadata: Option<ScCertificateMetadata>,
     /// Stated interval compared with the report's exact inspection time.

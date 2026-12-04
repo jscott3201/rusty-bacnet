@@ -226,8 +226,20 @@ pub enum ScCertificateRejection {
     /// Signed with an algorithm this node does not support, so the
     /// signature could not be checked at all.
     UnsupportedSignatureAlgorithm,
-    /// The certificate does not name the host the URL dials.
+    /// The certificate does not name the host the URL dials. Every check
+    /// the TLS library makes before the name passed: the chain is trusted
+    /// and in date. A hub dial with its
+    /// [`ScHubNameCheck`](super::ScHubNameCheck) off never gives this.
     NameMismatch,
+    /// The hub's certificate passed every other check, but its key matches
+    /// none of this node's [`ScHubKeyPins`](super::ScHubKeyPins) (#2855).
+    /// Only a hub dial checks pins.
+    KeyNotPinned {
+        /// The pin of the key the hub presented. It says what the hub
+        /// holds, not what to pin: take a pin from the hub's certificate
+        /// file, confirmed out of band.
+        presented: super::ScKeyPin,
+    },
     /// The certificate's extended key usage does not allow its role.
     WrongPurpose,
     /// Revoked.

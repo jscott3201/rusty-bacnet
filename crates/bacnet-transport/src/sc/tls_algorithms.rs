@@ -7,7 +7,8 @@
 //! nothing here is a second list of what the stack offers.
 
 use super::{
-    ScCipherSuite, ScKeyExchangeGroup, ScKeyExchangePolicy, ScSignatureScheme, ScTlsVersion,
+    ScCipherSuite, ScHubCheck, ScKeyExchangeGroup, ScKeyExchangePolicy, ScSignatureScheme,
+    ScTlsVersion,
 };
 
 /// The TLS profile every BACnet/SC implementation supports: TLS 1.3 with
@@ -34,6 +35,7 @@ pub struct ScTlsAlgorithms {
     pub(crate) key_exchanges: Vec<ScKeyExchangeGroup>,
     pub(crate) verifies: Vec<ScSignatureScheme>,
     pub(crate) signs_with: Option<ScSignatureScheme>,
+    pub(crate) hub_check: Option<ScHubCheck>,
 }
 
 /// One part of an [`ScTlsAlgorithms`], as
@@ -53,6 +55,8 @@ pub enum ScTlsAlgorithmsPart {
     Verifies,
     /// The scheme this end signs with.
     SignsWith,
+    /// How a node's hub dials check the hub (#2855).
+    HubCheck,
 }
 
 /// The part of an [`ScTlsAlgorithms`] outside the required profile.
@@ -106,6 +110,24 @@ impl ScTlsAlgorithms {
         self.signs_with
     }
 
+    /// How the configuration's hub dials check the hub (#2855): its host
+    /// name check and how many key pins are set. `None` for a hub's own
+    /// configuration, which dials no hub, and for a value read without a
+    /// node configuration, unless [`with_hub_check`](Self::with_hub_check)
+    /// declared one.
+    pub fn hub_check(&self) -> Option<ScHubCheck> {
+        self.hub_check
+    }
+
+    /// The same value with `check` declared as its hub check: for a node
+    /// declaration made without a node configuration. A node configuration's
+    /// own value already carries its check.
+    #[must_use]
+    pub fn with_hub_check(mut self, check: ScHubCheck) -> Self {
+        self.hub_check = Some(check);
+        self
+    }
+
     /// Whether the configuration offers the required profile's version,
     /// suite and group and verifies its signature scheme: what it takes to
     /// accept a peer that has the required profile and nothing else.
@@ -140,6 +162,7 @@ impl ScTlsAlgorithms {
             key_exchanges,
             verifies,
             signs_with,
+            hub_check,
         } = self;
         [
             (Part::KeyExchangePolicy, *policy != other.policy),
@@ -148,6 +171,7 @@ impl ScTlsAlgorithms {
             (Part::KeyExchanges, *key_exchanges != other.key_exchanges),
             (Part::Verifies, *verifies != other.verifies),
             (Part::SignsWith, *signs_with != other.signs_with),
+            (Part::HubCheck, *hub_check != other.hub_check),
         ]
         .into_iter()
         .filter_map(|(part, differs)| differs.then_some(part))

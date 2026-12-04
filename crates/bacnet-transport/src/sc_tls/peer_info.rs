@@ -165,6 +165,7 @@ impl ScTlsPeerInfo {
         peer_address: SocketAddr,
         server_name: String,
         leaf_sha256: [u8; 32],
+        identity: super::session::Identity,
     ) -> Self {
         // Process-local physical connection identity; independent of SC retry,
         // endpoint, certificate identity, and TLS session resumption.
@@ -177,7 +178,7 @@ impl ScTlsPeerInfo {
             .collect();
         let summary = super::session::summarize(&certificates, ScPeerCertificate::algorithms);
         let side = crate::sc::ScTlsSide::Dialled;
-        let session = super::session::capture_with(tls, side, key_exchange, summary);
+        let session = super::session::capture_with(tls, side, key_exchange, summary, identity);
         Self {
             connection_id: NEXT.fetch_add(1, Ordering::Relaxed),
             peer_address,

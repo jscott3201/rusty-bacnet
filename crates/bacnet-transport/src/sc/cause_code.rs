@@ -72,8 +72,11 @@ fn tls_code(failure: ScTlsFailure) -> ErrorCode {
                 ErrorCode::TLS_SERVER_CERTIFICATE_EXPIRED
             }
             ScCertificateRejection::Revoked => ErrorCode::TLS_SERVER_CERTIFICATE_REVOKED,
-            // A sound certificate that no configured CA vouches for.
-            ScCertificateRejection::UnknownIssuer | ScCertificateRejection::BadSignature => {
+            // A sound certificate that no configured CA vouches for, or
+            // (#2855) one that a CA vouches for but no hub key pin does.
+            ScCertificateRejection::UnknownIssuer
+            | ScCertificateRejection::BadSignature
+            | ScCertificateRejection::KeyNotPinned { .. } => {
                 ErrorCode::TLS_SERVER_AUTHENTICATION_FAILED
             }
             ScCertificateRejection::UnsupportedSignatureAlgorithm

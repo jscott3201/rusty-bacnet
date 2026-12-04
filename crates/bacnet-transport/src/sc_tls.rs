@@ -18,6 +18,7 @@ mod subject_alt_name;
 pub use subject_alt_name::ScSubjectAltName;
 mod attempt_capture;
 pub(crate) mod chain_limit;
+pub(crate) mod hub_identity;
 pub(crate) mod tls_failure;
 mod untrusted_peer;
 mod websocket_failure;
@@ -144,7 +145,9 @@ impl TlsWebSocket {
     /// upgrade offering only the direct subprotocol. Peer validation reuses
     /// the [`ScNodeTlsConfig`] policy — explicit CA trust, operational
     /// certificate checks during TLS, TLS 1.3 only, and URI-host server-name
-    /// binding — exactly as for hub dial. No BACnet identity (VMAC/UUID)
+    /// binding — as a hub dial with the default hub settings does: the hub
+    /// name check's setting and the hub key pins never apply to a direct
+    /// dial, which always checks the name (#2855). No BACnet identity (VMAC/UUID)
     /// binding is performed here; that belongs to the later connection
     /// exchange. Discovery triggering, routing over the connection, inbound
     /// (accept-side) paths, and hub/failover interaction are out of scope.
@@ -198,21 +201,25 @@ impl TlsWebSocket {
         crate::sc::enter_dial_stage(ScDialStage::Tls);
         let key_exchange = tls_config.key_exchange();
         let policy = key_exchange.policy;
+        // The hub configuration for a hub dial, the direct one otherwise
+        // (#2855): chosen here, once, by the subprotocol.
+        let tls_config::Dial { connector, hub } = tls_config.dial(subprotocol);
+        drop(tls_config);
         // Both constructing and polling Rustls's handshake future happen in
         // this attempt's observation scope. The shared verifier stays stable.
         let (result, observed) = attempt_capture::capture(async move {
-            boxed(|| tls_config.into_connector().connect(server_name, socket)).await
+            boxed(|| connector.connect(server_name, socket)).await
         })
         .await;
         let tls_stream = result.map_err(|e| {
-            let tls = tls_failure::classify_dial(&e, policy, observed.is_some());
+            let tls = tls_failure::classify_dial(&e, policy, observed.chain.is_some());
             // A refusal one of this end's settings made names the setting.
-            let detail = tls_failure::dial_detail(tls, &e);
+            let detail = tls_failure::dial_detail(tls, &e, hub.as_ref().map(|hub| hub.name_check));
             ScConnectError::WebSocket {
                 http_status: None,
                 close_status: None,
                 tls,
-                untrusted_peer: observed.map(|chain| {
+                untrusted_peer: observed.chain.map(|chain| {
                     std::sync::Arc::new(ScUntrustedPeerInfo::new(
                         peer_address,
                         intended_server_name.clone(),
@@ -234,12 +241,29 @@ impl TlsWebSocket {
         let verified_leaf =
             direct_accept::verified_leaf_sha256(tls_stream.get_ref().1.peer_certificates())
                 .ok_or_else(|| tls_failure::no_peer_certificate(&addr))?;
+        // What the hub identity wrapper saw (#2855), or, where the dial ran
+        // the library's verifier alone, what that verifier implies.
+        let handshake = session::handshake_kind(tls_stream.get_ref().1);
+        let wrapped = hub.as_ref().is_some_and(|hub| hub.relaxed_or_pinned());
+        let (name, pin) = hub_identity::dialled(wrapped, observed.identity, handshake);
+        if hub
+            .as_ref()
+            .is_some_and(|hub| hub.name_check == crate::sc::ScHubNameCheck::Off)
+        {
+            // Once per hub connection made with the check off; reconnect
+            // backoff bounds the rate.
+            tracing::warn!(
+                "{}",
+                hub_identity::unchecked_warning(&addr, &intended_server_name, name, pin)
+            );
+        }
         let peer_info = std::sync::Arc::new(ScTlsPeerInfo::capture(
             tls_stream.get_ref().1,
             key_exchange,
             peer_address,
             intended_server_name,
             verified_leaf,
+            (name, pin),
         ));
         crate::sc::enter_dial_stage(ScDialStage::WebSocketUpgrade);
         let (ws_stream, response) = boxed(|| {

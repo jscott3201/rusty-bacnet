@@ -97,12 +97,11 @@ pub(crate) fn of_certificate_error(problem: &CertificateError) -> Option<TooMany
 }
 
 /// The refusal a failed handshake's I/O error carries, when this wrapper
-/// made it: the accepting side's reading of its own failure.
+/// made it: the accepting side's reading of its own failure, and the text
+/// of the dialling side's. The hub key pins' refusal (#2855) travels the
+/// same way and reads back as `None` here.
 pub(crate) fn refusal(error: &io::Error) -> Option<TooManyCertificates> {
-    match error.get_ref()?.downcast_ref::<Error>()? {
-        Error::InvalidCertificate(problem) => of_certificate_error(problem),
-        _ => None,
-    }
+    super::tls_failure::certificate_error(error).and_then(of_certificate_error)
 }
 
 impl ServerCertVerifier for ChainLimited<dyn ServerCertVerifier> {
