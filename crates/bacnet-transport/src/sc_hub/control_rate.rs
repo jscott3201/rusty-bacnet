@@ -98,6 +98,10 @@ impl SourceControl {
         }
         let source = match self.principal {
             Some(principal) => ControlSource::Principal(principal),
+            // Test fixtures only: every hub TLS configuration requires a
+            // verified client certificate (sc_tls/material.rs), so a real
+            // connection always has a principal. A client picks its own
+            // VMAC, so a production path must never key its budget by one.
             None => ControlSource::Vmac(ScIngressPath::Hub, MacAddr::from_slice(&registered_vmac)),
         };
         if clients.control_rate.admit(source) {

@@ -187,7 +187,9 @@ impl Admission {
 
 impl Drop for Admission {
     fn drop(&mut self) {
-        self.counter.fetch_sub(1, Ordering::Relaxed);
+        // Release: whatever the connection counted before its slot is freed
+        // is visible to a `status()` that sees the slot free (Acquire there).
+        self.counter.fetch_sub(1, Ordering::Release);
     }
 }
 

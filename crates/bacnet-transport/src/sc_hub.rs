@@ -402,7 +402,7 @@ impl ScHub {
         let client_count = self.clients.lock().await.len();
         let handshake_count = self
             .active
-            .load(Ordering::Relaxed)
+            .load(Ordering::Acquire)
             .saturating_sub(client_count);
         ScHubStatus {
             listening: self
