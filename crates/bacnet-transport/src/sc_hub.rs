@@ -38,6 +38,7 @@ mod certificate_bindings;
 mod client;
 mod connection;
 mod context;
+mod control_rate;
 mod deadlines;
 mod graceful;
 mod handler;
@@ -294,6 +295,8 @@ impl ScHub {
         let broadcast = Arc::new(broadcast_rate::HubBudget::new(
             tls_config.broadcast_rate_policy(),
         )?);
+        let control_rate = tls_config.control_rate_limit();
+        control_rate.validate()?;
         // A policy other than the default is said once, where an owner reads.
         let key_exchange = tls_config.key_exchange();
         crate::sc_tls::key_exchange::warn_at_start("hub", key_exchange);
@@ -310,7 +313,7 @@ impl ScHub {
 
         debug!("BACnet/SC hub listening on {local_addr}");
 
-        let clients: Clients = Arc::new(client::ClientRegistry::default());
+        let clients: Clients = Arc::new(client::ClientRegistry::new(control_rate));
         let active = Arc::new(AtomicUsize::new(0));
 
         let tasks = tasks::Tasks::new();
@@ -399,7 +402,7 @@ impl ScHub {
         let client_count = self.clients.lock().await.len();
         let handshake_count = self
             .active
-            .load(Ordering::Relaxed)
+            .load(Ordering::Acquire)
             .saturating_sub(client_count);
         ScHubStatus {
             listening: self
@@ -544,6 +547,8 @@ mod connect_validation_tests;
 #[cfg(test)]
 mod connection_warning_tests;
 #[cfg(test)]
+mod control_rate_live_tests;
+#[cfg(test)]
 mod deadline_capacity_tests;
 #[cfg(test)]
 mod deadline_commit_tests;
@@ -569,6 +574,8 @@ mod response_silence_lifecycle_tests;
 mod response_silence_tests;
 #[cfg(test)]
 mod upgrade_key_tests;
+#[cfg(test)]
+mod upgrade_refusal_tests;
 
 #[cfg(test)]
 mod empty_npdu_tests;

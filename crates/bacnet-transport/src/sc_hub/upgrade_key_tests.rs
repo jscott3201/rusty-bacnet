@@ -37,6 +37,9 @@ async fn hub_refuses_a_malformed_websocket_key_and_upgrades_a_valid_one() {
     for event in &refusals {
         assert!(event.fields["message"].ends_with(&refusal()), "{event:?}");
     }
+    // Each is counted as a refused upgrade (#2888).
+    let refused = || async { hub.status().await.outcomes.websocket_upgrade_refusals };
+    assert_eq!(refused().await, MALFORMED_KEYS.len() as u64);
 
     let answer = answer(&tls, &hub, VALID_KEY).await;
     assert!(switched(&answer), "{}", String::from_utf8_lossy(&answer));
@@ -44,5 +47,6 @@ async fn hub_refuses_a_malformed_websocket_key_and_upgrades_a_valid_one() {
         logs.matching("Hub WebSocket upgrade failed").len(),
         MALFORMED_KEYS.len()
     );
+    assert_eq!(refused().await, MALFORMED_KEYS.len() as u64);
     hub.stop().await;
 }

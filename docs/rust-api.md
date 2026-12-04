@@ -2575,11 +2575,42 @@ before I/O. `with_broadcast_rate_policy` applies it unchanged; rates and bursts
 must be in `1..=u64::MAX / 1_000_000_000`. Existing sender/global exhaustion
 counters and silent-drop semantics remain.
 
+The hub's relay also limits the network-layer messages each client
+certificate may have relayed (#2034), with the transports' `ScControlRateLimit`
+(see the BACnet/SC ingress limit under routing below): on by default with a
+burst of 256 refilling at 32 a second, set with
+`ScHubTlsConfig::with_control_rate_limit(limit)` and validated at every startup
+before bind. The budget belongs to the verified leaf certificate, as on the
+direct listener, so reconnects and parallel connections under one certificate
+share it, and so do clients that share a certificate. A certificate's bucket is
+created full on its first network-layer message and outlives its connections;
+the hub keeps at most 256 of them in the transports' table, which drops buckets
+that have refilled when it needs room and otherwise gives new certificates one
+shared overflow bucket. The relay charges a network-layer message once, unicast
+or broadcast, before the broadcast budget and before any fan-out: one over its
+certificate's budget is dropped silently, counted in
+`ScHubOutcomeCounts::control_rate_drops`, spends no broadcast budget and counts
+in no other outcome. APDUs are never charged. A BACnet/SC node behind the hub
+still applies its own limit, keyed by the originating VMAC the hub stamps.
+
 `ScHub::status().await.outcomes` is a fixed `ScHubOutcomeCounts` snapshot:
 committed UUID replacements, selected VMAC/capacity refusals, ordered accept
-limit drops, TLS/WebSocket/Connect timeouts, eligible NPDU/opaque unicast
+limit drops, TLS/WebSocket/Connect timeouts, refused WebSocket upgrades,
+eligible NPDU/opaque unicast
 missing-target/length-limit/send-timeout/send-error outcomes, and actual
-matching-generation heartbeat retirements. Each `u64` saturates, starts at zero
+matching-generation heartbeat retirements, and network-layer messages dropped
+by the control-message rate limit (`control_rate_drops`). `websocket_upgrade_refusals`
+(#2888) counts an upgrade request that offers no BACnet/SC hub subprotocol
+or is not a valid upgrade: the wrong method or HTTP version, a missing or
+malformed `Connection`, `Upgrade`, `Sec-WebSocket-Version` or
+`Sec-WebSocket-Key`, or a request the hub cannot parse, with too many headers,
+over 64 KiB, or split across many small reads. The hub answers a missing
+subprotocol with 400 and counts it once that answer is written; a peer that
+resets the connection first shows as an I/O failure and is not counted. It
+closes the other refusals without an answer. The log line names the reason. A
+peer that ends the connection before its request is complete is not a
+refusal, and an expired upgrade budget counts only in `websocket_timeouts`,
+so a misconfigured client can be told from a slow or vanished one. Each `u64` saturates, starts at zero
 for each Hub, and never controls policy. Refusals count decisions, not delivered
 NAKs; a later Connect timeout can also count. Snapshots are not transactional.
 Malformed, pre-registration, stale-source, self/local, broadcast, and forwarded

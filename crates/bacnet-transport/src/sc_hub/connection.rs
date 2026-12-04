@@ -13,7 +13,9 @@ use crate::sc_tls::boxed;
 
 use super::context::{HubConnectionContext, HubListener, PeerConnection};
 use super::heartbeat;
-use super::helpers::{offers_websocket_subprotocol, websocket_subprotocol_error_response};
+use super::helpers::{
+    offers_websocket_subprotocol, upgrade_refused, websocket_subprotocol_error_response,
+};
 use super::{Clients, DeviceUuid, handle_client};
 
 // ---------------------------------------------------------------------------
@@ -185,7 +187,9 @@ impl Admission {
 
 impl Drop for Admission {
     fn drop(&mut self) {
-        self.counter.fetch_sub(1, Ordering::Relaxed);
+        // Release: whatever the connection counted before its slot is freed
+        // is visible to a `status()` that sees the slot free (Acquire there).
+        self.counter.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -303,6 +307,9 @@ pub(super) async fn serve_connection(
     {
         Ok(Ok(ws)) => ws,
         Ok(Err(e)) => {
+            if upgrade_refused(&e) {
+                super::outcomes::increment(&clients.outcomes.websocket_upgrade_refusals);
+            }
             crate::warn_throttled!(
                 ctx.admission.connection_warning,
                 "Hub WebSocket upgrade failed for {peer_addr}: {e}"

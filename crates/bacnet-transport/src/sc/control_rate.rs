@@ -17,7 +17,9 @@
 //! certificate has one budget across VMACs and reconnects. A hub-relayed
 //! message's source is its originating VMAC, the hub's registration of its
 //! client: a hub client that registers under several VMACs, one after
-//! another or through several hubs, gets a budget for each.
+//! another or through several hubs, gets a budget for each. The hub's own
+//! relay keeps one of these tables for all its clients, keyed by each
+//! client's certificate principal (#2034).
 //!
 //! Bounds: at most [`CONTROL_RATE_SOURCES`] buckets. When the table is full,
 //! buckets that have refilled completely are dropped first (losing nothing,
