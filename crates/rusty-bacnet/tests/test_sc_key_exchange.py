@@ -17,7 +17,7 @@ TLS_KEYS = {
     "side", "key_exchange_policy", "key_exchange_policy_note",
     "key_exchange_fips_fallback", "key_exchange_group",
     "key_exchange_kind", "tls_version", "cipher_suite", "handshake", "hello_retry", "leaf",
-    "leaf_authentication", "presented", "presented_omitted",
+    "leaf_authentication", "presented", "presented_omitted", "peer_name", "key_pin",
 }
 
 
@@ -146,6 +146,7 @@ class KeyExchangeTests(ClientScFixture):
                                        "signature": "ecdsa-with-SHA256"})
         self.assertEqual(tls["leaf_authentication"], "leaf-classical")
         self.assertEqual((tls["presented"], tls["presented_omitted"]), ([], 0))
+        self.assertEqual((tls["peer_name"], tls["key_pin"]), ("matched", "none-set"))
 
         status = await hub.status()
         self.assertEqual(status["key_exchange_policy"], "prefer-hybrid")
@@ -162,6 +163,7 @@ class KeyExchangeTests(ClientScFixture):
         self.assertTrue(session["peer_address"].startswith("127.0.0.1:"))
         self.assertEqual(set(session["tls"]), TLS_KEYS)
         self.assertEqual(session["tls"]["side"], "accepted")
+        self.assertEqual(session["tls"]["peer_name"], "not-checked")
         self.assertEqual(session["tls"]["key_exchange_group"], HYBRID)
         self.assertEqual(session["tls"]["cipher_suite"], tls["cipher_suite"])
 

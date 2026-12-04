@@ -49,9 +49,9 @@ struct ScEndpointConfig {
     failover_hub: Option<String>,
     /// The `sc_connect_timeout_ms` bound, if given; the dialer's 10 s if not.
     connect_timeout_ms: Option<u64>,
-    /// The `sc_key_exchange` policy (#2871) and `sc_peer_chain_limit`
-    /// (#2891) of every hub dial.
-    tls: crate::tls::ScTlsSettings,
+    /// The `sc_key_exchange` policy (#2871), `sc_peer_chain_limit` (#2891),
+    /// `sc_hub_name_check` and `sc_hub_key_pins` (#2855) of every hub dial.
+    tls: crate::tls::ScNodeTlsSettings,
 }
 
 impl ScEndpointConfig {
@@ -67,7 +67,7 @@ impl ScEndpointConfig {
             Some(config.ca_cert.as_str()),
             Some(config.client_cert.as_str()),
             Some(config.client_key.as_str()),
-            config.tls,
+            &config.tls,
         )
         .map_err(|e| PyRuntimeError::new_err(format!("TLS config error: {e}")))?;
         let boxes = build_pending_boxes(&objects)?;
@@ -244,7 +244,9 @@ impl PyScEndpoint {
         sc_failover_hub=None,
         sc_connect_timeout_ms=None,
         sc_key_exchange="prefer-hybrid",
-        sc_peer_chain_limit=4
+        sc_peer_chain_limit=4,
+        sc_hub_name_check="required",
+        sc_hub_key_pins=None
     ))]
     fn new(
         device_instance: u32,
@@ -287,10 +289,16 @@ impl PyScEndpoint {
         sc_connect_timeout_ms: Option<u64>,
         sc_key_exchange: &str,
         sc_peer_chain_limit: usize,
+        sc_hub_name_check: &str,
+        sc_hub_key_pins: Option<Vec<String>>,
     ) -> PyResult<Self> {
-        let tls = crate::tls::ScTlsSettings {
-            key_exchange: crate::tls::key_exchange_arg("sc_key_exchange", sc_key_exchange)?,
-            peer_chain_limit: crate::tls::peer_chain_limit_arg(sc_peer_chain_limit)?,
+        let tls = crate::tls::ScNodeTlsSettings {
+            tls: crate::tls::ScTlsSettings {
+                key_exchange: crate::tls::key_exchange_arg("sc_key_exchange", sc_key_exchange)?,
+                peer_chain_limit: crate::tls::peer_chain_limit_arg(sc_peer_chain_limit)?,
+            },
+            hub_name_check: crate::tls::hub_name_check_arg(sc_hub_name_check)?,
+            hub_key_pins: crate::tls::hub_key_pins_arg(sc_hub_key_pins.unwrap_or_default())?,
         };
         let server = super::server_role::ServerKeywords::parse(
             mutation_policy,

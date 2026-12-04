@@ -1,7 +1,9 @@
 //! TLS configuration helpers for Python bindings: the native PEM
 //! constructors (#2600), with their errors as the bindings report them.
 
-use bacnet_transport::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
+use bacnet_transport::sc::{
+    ScHubKeyPins, ScHubNameCheck, ScKeyExchangePolicy, ScKeyPin, ScPeerChainLimit,
+};
 use bacnet_transport::sc_hub::ScHubTlsConfig;
 use bacnet_transport::sc_tls::ScNodeTlsConfig;
 use bacnet_types::error::{Error, Refusal};
@@ -14,6 +16,15 @@ use pyo3::PyResult;
 pub struct ScTlsSettings {
     pub key_exchange: ScKeyExchangePolicy,
     pub peer_chain_limit: ScPeerChainLimit,
+}
+
+/// A node's TLS settings: the shared ones, and how its hub dials check the
+/// hub (#2855). `ScHub` takes none of the hub dial's: a hub dials no hub.
+#[derive(Clone, Debug, Default)]
+pub struct ScNodeTlsSettings {
+    pub tls: ScTlsSettings,
+    pub hub_name_check: ScHubNameCheck,
+    pub hub_key_pins: ScHubKeyPins,
 }
 
 /// Load Python hub credentials into the constrained native TLS policy: the
@@ -31,29 +42,75 @@ pub fn build_server_tls_config(
     )
 }
 
-/// The `sc_key_exchange` and `sc_peer_chain_limit` keywords of a class
-/// that also runs other transports (`BACnetClient`, `BACnetServer`; #2871,
-/// #2891). `None`, the default of each, is the transport's default. A
-/// value is checked as [`key_exchange_arg`] and [`peer_chain_limit_arg`]
-/// check it, and any value given with a transport that is not BACnet/SC
-/// is a `ValueError`, the default's included, as the other SC-only
-/// keywords are: a hardening setting must not be accepted and then do
+/// The node's TLS keywords as given, before they are checked.
+#[derive(Default)]
+pub struct ScNodeTlsArgs<'a> {
+    pub key_exchange: Option<&'a str>,
+    pub peer_chain_limit: Option<usize>,
+    pub hub_name_check: Option<&'a str>,
+    pub hub_key_pins: Option<Vec<String>>,
+}
+
+/// The `sc_key_exchange`, `sc_peer_chain_limit`, `sc_hub_name_check` and
+/// `sc_hub_key_pins` keywords of a class that also runs other transports
+/// (`BACnetClient`, `BACnetServer`; #2871, #2891, #2855). `None`, the
+/// default of each, is the transport's default. A value is checked as the
+/// `*_arg` functions here check it, and any value given with a transport
+/// that is not BACnet/SC is a `ValueError`, the default's included, as the
+/// other SC-only keywords are: a setting must not be accepted and then do
 /// nothing.
 pub fn sc_tls_settings_arg(
     transport: &str,
-    key_exchange: Option<&str>,
-    peer_chain_limit: Option<usize>,
-) -> PyResult<ScTlsSettings> {
-    let mut settings = ScTlsSettings::default();
-    if let Some(name) = key_exchange {
-        settings.key_exchange = key_exchange_arg("sc_key_exchange", name)?;
+    args: ScNodeTlsArgs<'_>,
+) -> PyResult<ScNodeTlsSettings> {
+    let mut settings = ScNodeTlsSettings::default();
+    if let Some(name) = args.key_exchange {
+        settings.tls.key_exchange = key_exchange_arg("sc_key_exchange", name)?;
         sc_only(transport, "sc_key_exchange")?;
     }
-    if let Some(count) = peer_chain_limit {
-        settings.peer_chain_limit = peer_chain_limit_arg(count)?;
+    if let Some(count) = args.peer_chain_limit {
+        settings.tls.peer_chain_limit = peer_chain_limit_arg(count)?;
         sc_only(transport, "sc_peer_chain_limit")?;
     }
+    if let Some(name) = args.hub_name_check {
+        settings.hub_name_check = hub_name_check_arg(name)?;
+        sc_only(transport, "sc_hub_name_check")?;
+    }
+    if let Some(pins) = args.hub_key_pins {
+        settings.hub_key_pins = hub_key_pins_arg(pins)?;
+        sc_only(transport, "sc_hub_key_pins")?;
+    }
     Ok(settings)
+}
+
+/// The `sc_hub_name_check` keyword (#2855): `"required"` or `"off"`.
+/// Anything else is a `ValueError` naming both.
+pub fn hub_name_check_arg(name: &str) -> PyResult<ScHubNameCheck> {
+    name.parse().map_err(|_| {
+        pyo3::exceptions::PyValueError::new_err(format!(
+            "sc_hub_name_check must be 'required' or 'off', got {name:?}"
+        ))
+    })
+}
+
+/// The `sc_hub_key_pins` keyword (#2855): each `spki-sha256:` and 64 hex
+/// digits, up to 8, none twice. A pin that does not parse, a ninth pin or
+/// a repeated one is a `ValueError`.
+pub fn hub_key_pins_arg(pins: Vec<String>) -> PyResult<ScHubKeyPins> {
+    let parsed = pins
+        .iter()
+        .enumerate()
+        .map(|(index, pin)| {
+            pin.parse::<ScKeyPin>().map_err(|error| {
+                pyo3::exceptions::PyValueError::new_err(format!(
+                    "sc_hub_key_pins[{index}]: {error}, got {pin:?}"
+                ))
+            })
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    ScHubKeyPins::new(parsed).map_err(|error| {
+        pyo3::exceptions::PyValueError::new_err(format!("sc_hub_key_pins: {error}"))
+    })
 }
 
 fn sc_only(transport: &str, keyword: &str) -> PyResult<()> {
@@ -115,14 +172,16 @@ pub fn build_client_tls_config(
     ca_cert_path: Option<&str>,
     client_cert_path: Option<&str>,
     client_key_path: Option<&str>,
-    settings: ScTlsSettings,
+    settings: &ScNodeTlsSettings,
 ) -> Result<ScNodeTlsConfig, Error> {
     let [ca_path, cert_path, key_path] =
         required_sc_credentials(ca_cert_path, client_cert_path, client_key_path)?;
     Ok(
         ScNodeTlsConfig::from_pem_files(ca_path, cert_path, key_path)
-            .and_then(|tls| tls.with_key_exchange_policy(settings.key_exchange))
-            .and_then(|tls| tls.with_peer_chain_limit(settings.peer_chain_limit))?,
+            .and_then(|tls| tls.with_key_exchange_policy(settings.tls.key_exchange))
+            .and_then(|tls| tls.with_peer_chain_limit(settings.tls.peer_chain_limit))
+            .and_then(|tls| tls.with_hub_name_check(settings.hub_name_check))
+            .and_then(|tls| tls.with_hub_key_pins(settings.hub_key_pins.clone()))?,
     )
 }
 
@@ -164,7 +223,7 @@ mod tests {
                 path.0.to_str(),
                 Some("missing-identity.pem"),
                 Some("missing-key.pem"),
-                ScTlsSettings::default(),
+                &ScNodeTlsSettings::default(),
             )
             .err()
             .unwrap()

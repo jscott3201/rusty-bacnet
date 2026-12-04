@@ -49,6 +49,10 @@ LEAF_EXTENSIONS = (
     "extendedKeyUsage=serverAuth,clientAuth\n"
     "subjectAltName=DNS:localhost,IP:127.0.0.1\n"
 )
+# The `elsewhere` leaf: valid in every other way, for a host the tests never
+# dial, so a hub dial to it misses the name (#2855).
+ELSEWHERE_EXTENSIONS = LEAF_EXTENSIONS.replace(
+    "subjectAltName=DNS:localhost,IP:127.0.0.1", "subjectAltName=DNS:hub.elsewhere.example")
 EC = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"]
 
 _lock = threading.RLock()
@@ -124,8 +128,9 @@ class SiteAuthority:
     Leaves are signed by the site CA (two days for the CA, one for a leaf)
     except `wrong`, which the foreign CA signs, and `expired` and `future`,
     which the site CA signs with a validity window in the past and the far
-    future. Any other name is an ordinary valid leaf for localhost and
-    127.0.0.1.
+    future. `elsewhere` is a valid leaf that names only
+    hub.elsewhere.example. Any other name is an ordinary valid leaf for
+    localhost and 127.0.0.1.
     """
 
     def __init__(self):
@@ -170,7 +175,8 @@ class SiteAuthority:
                 if name == "wrong":
                     self._ensure("foreign")
                     ca = "foreign"
-                (self.root / "leaf.cnf").write_text(LEAF_EXTENSIONS)
+                (self.root / "leaf.cnf").write_text(
+                    ELSEWHERE_EXTENSIONS if name == "elsewhere" else LEAF_EXTENSIONS)
                 run(self.root, "x509", "-req", "-in", f"{name}.csr", "-CA", f"{ca}.pem",
                     "-CAkey", f"{ca}.key", "-CAcreateserial", "-days", "1",
                     "-extfile", "leaf.cnf", "-extensions", "leaf", "-out", f"{name}.pem")
