@@ -1,9 +1,10 @@
 # BACnet/SC post-quantum key exchange: implementation note
 
 **As of 2026-12-03**, on `dev` after #2880, #2885 and #2886 (issue #2871).
-Release 0.15.0 has no key-exchange policy, session report or PICS TLS
-section, and lists its one hybrid group last, so two 0.15.0 peers settle on
-a classical group. When a later change moves a fact below, it updates this
+All of it ships in the next release. Release 0.15.0 has no key-exchange
+policy, session report or PICS TLS section, and, built with the project's
+default features, lists its one hybrid group last, so two 0.15.0 peers
+settle on a classical group. When a later change moves a fact below, it updates this
 note and its date; the file's history keeps what was true before.
 
 This note records what the stack implements, against which published
@@ -18,22 +19,21 @@ command-line flag in [the CLI reference](CLI.md#global-options).
 
 ## Standards and drafts
 
-Checked on the date above, against the sources named.
+Each row names its source; the IETF statuses are as the datatracker showed
+them on 2026-12-03, and the NIST FAQ was read again on 2026-12-04.
 
 | Document | Status | Used here |
 |---|---|---|
 | ASHRAE 135-2020 Annex AB.7.4, as addendum cd (approved 2021-08-31, revision 23) amends it | Published | TLS 1.3, mutual certificate authentication and one required profile: the suite TLS_AES_128_GCM_SHA256, signatures with ecdsa_secp256r1_sha256 and key exchange on secp256r1. Anything more is a local matter that the PICS declares (addendum cd's Annex A entries). Every policy but `HybridRequired` keeps the whole profile. |
-| RFC 8446, TLS 1.3 | Published | The protocol. TLS 1.2 is neither offered nor accepted, and the library crates no longer compile it in. |
-| FIPS 203, ML-KEM (NIST, August 2024) | Final | ML-KEM-768, as one half of each hybrid group. Never alone. |
-| RFC 10024, hybrid ECDHE-MLKEM key agreement for TLS 1.3 (August 2026, Proposed Standard; it was draft-ietf-tls-ecdhe-mlkem) | Published | Defines the two hybrid groups offered: X25519MLKEM768 (code point 4588, 0x11EC) and SecP256r1MLKEM768 (4587, 0x11EB). Its third group, SecP384r1MLKEM1024 (0x11ED), is not offered. |
-| draft-ietf-tls-mlkem (ML-KEM alone as a TLS group) | In the RFC Editor's queue | Not used: no group offers ML-KEM without an elliptic-curve half. |
-| FIPS 204, ML-DSA (NIST, August 2024) | Final | Not used for authentication. The TLS library can verify ML-DSA signatures and certificates, so the PICS lists the ML-DSA schemes, with a note that this stack does not issue or deploy ML-DSA certificates yet (#2872). |
-| IANA TLS Supported Groups, SignatureScheme and Cipher Suites registries | Live registries | The names every surface prints (`X25519MLKEM768`, `secp256r1`, `TLS_AES_256_GCM_SHA384` and so on). |
-| NIST's post-quantum FAQ, on doubling AES key lengths | Checked 2026-12-03 | The basis for saying the symmetric suites stay usable: NIST says applications can keep AES with 128-, 192- or 256-bit keys. |
-
-The status of the IETF documents is as the project's research notes recorded
-it on 2026-12-03 from the IETF datatracker; the NIST FAQ was read on that day
-at <https://csrc.nist.gov/projects/post-quantum-cryptography/faqs>.
+| [RFC 8446](https://datatracker.ietf.org/doc/rfc8446/), TLS 1.3 | Published | The protocol. TLS 1.2 is neither offered nor accepted, and the library crates no longer compile it in. |
+| [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final), ML-KEM (NIST, August 2024) | Final | ML-KEM-768, as one half of each hybrid group. Never alone. |
+| [RFC 10024](https://datatracker.ietf.org/doc/rfc10024/), hybrid ECDHE-MLKEM key agreement for TLS 1.3 (August 2026, Proposed Standard; it was draft-ietf-tls-ecdhe-mlkem) | Published | Defines the two hybrid groups offered: X25519MLKEM768 (code point 4588, 0x11EC) and SecP256r1MLKEM768 (4587, 0x11EB). Its third group, SecP384r1MLKEM1024 (0x11ED), is not offered. |
+| [draft-ietf-tls-mlkem](https://datatracker.ietf.org/doc/draft-ietf-tls-mlkem/) (ML-KEM alone as a TLS group) | In the RFC Editor's queue | Not used: no group offers ML-KEM without an elliptic-curve half. |
+| [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), ML-DSA (NIST, August 2024) | Final | Not used for authentication. The TLS library can verify ML-DSA signatures and certificates, so the PICS lists the ML-DSA schemes, with a note that this stack does not issue or deploy ML-DSA certificates yet (#2872). |
+| [draft-ietf-tls-mldsa](https://datatracker.ietf.org/doc/draft-ietf-tls-mldsa/) (ML-DSA signature schemes in TLS 1.3) | In the RFC Editor's queue | The code points the TLS library uses for ML-DSA in a handshake. Not used by this stack; #2872 plans an opt-in mode. |
+| [NIST SP 800-56C Rev. 2](https://csrc.nist.gov/pubs/sp/800/56/c/r2/final), key derivation | Final | Only through the TLS library's FIPS rule for hybrids ([FIPS](#fips)). |
+| [IANA TLS parameters](https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml): Supported Groups, SignatureScheme and Cipher Suites | Live registries | The names every surface prints (`X25519MLKEM768`, `secp256r1`, `TLS_AES_256_GCM_SHA384` and so on). |
+| [NIST's post-quantum FAQ](https://csrc.nist.gov/projects/post-quantum-cryptography/faqs), on AES key lengths | Checked 2026-12-04 | The basis for saying the symmetric suites stay usable: NIST says AES with 128-, 192- or 256-bit keys remains usable, absent new weaknesses. |
 
 ## Libraries
 
@@ -49,7 +49,7 @@ order, and reads back what a handshake negotiated. Versions are those in
 | aws-lc-sys | 0.47.0 | AWS-LC 5.12.0 underneath aws-lc-rs |
 | tokio-rustls | 0.26.6 | The async handshake, and the hub's look at the ClientHello before it picks a configuration; built without TLS 1.2 |
 | rustls-webpki | 0.103.17 | Certificate path validation |
-| x509-parser | 0.18.1 | Decodes certificate algorithms for the session report and `sc-check`; it decides nothing about trust |
+| x509-parser | 0.18.1 | Decodes certificates for the session report, and runs the advisory direct-signing check of the `sc-check` lint; it plays no part in whether a connection is trusted |
 | tokio-tungstenite | 0.30.0 | The WebSocket over the TLS stream |
 
 aws-lc-rs 1.19 carries AWS-LC's fix for ML-KEM on x86-64 processors that
@@ -82,9 +82,9 @@ x25519 share beside it when x25519 is also listed.
 TLS_CHACHA20_POLY1305_SHA256, in that order, under every policy. Two peers of
 this stack settle on TLS_AES_256_GCM_SHA384.
 
-**First flight.** With a hybrid share the node's ClientHello is between
-1,400 and 1,700 bytes (a test pins that range), against under 400 bytes for
-`classical-only`. The server's reply grows by about 1,100 bytes.
+**First flight.** With a hybrid share the node's ClientHello is about 1,500
+bytes (a test pins it between 1,400 and 1,700), against under 400 bytes for
+`classical-only`.
 
 **The hub's choice.** A rustls server takes the first group in the client's
 order that it supports. Under `prefer-hybrid` the hub therefore reads the
@@ -94,8 +94,26 @@ hybrid even when it listed a classical group first, at the cost of one extra
 round trip when it sent no hybrid key share. The direct listener does not do
 this yet: it follows the dialing node's order (#2887).
 
-**No fallback.** Nothing in the stack lowers a policy after a failure.
-Reconnects, failover and redials keep the configured policy. A refusal is
+**A preference, not a guarantee.** Under `prefer-hybrid` a connection still
+ends on a classical group when the peer offers no hybrid, when the other end
+is a hub or listener from another vendor that picks by its own order, when
+it is this stack's direct listener (#2887), or when the FIPS guard lowered
+the policy as the configuration was built. The session report and the hub's
+`hybrid_sessions` and `classical_sessions` counts show what each connection
+got.
+
+**Peers with only the required profile.** A node's first key shares are
+X25519MLKEM768 and x25519, so a peer with only secp256r1 answers with a
+HelloRetryRequest and the handshake finishes on secp256r1 one round trip
+later. Such a peer connects only if it handles that retry. TLS 1.3 requires
+it, but this has been tested against rustls peers only (see
+[What is not tested](#what-is-not-tested)). A profile-only node that dials a
+hub of this stack sends a secp256r1 share and needs no retry.
+
+**No fallback after a failure.** Nothing in the stack lowers a policy after
+a failed handshake. Reconnects, failover and redials keep the configured
+policy. The one lowering is the FIPS guard below, which runs once, when the
+TLS configuration is built, before any peer is involved. A refusal is
 `ScTlsFailure::KeyExchange(ScKeyExchangeFailure)`. The hints the CLI, the
 TUI and Python print with it say that its apparent cause can be forged by a
 station on the path, since the messages that end a handshake this early are
@@ -133,12 +151,15 @@ that turns on the TLS library's `fips` feature runs AWS-LC's FIPS module.
 The stack then keeps only the groups and suites the library itself calls
 FIPS-approved: `prefer-hybrid` offers X25519MLKEM768, SecP256r1MLKEM768,
 secp256r1 and secp384r1, and ChaCha20-Poly1305 drops out. The library counts
-a hybrid as approved when the part that comes first in its shared secret is
-approved, its reading of NIST SP 800-56C Rev. 2.
+ML-KEM as approved while the FIPS module's validation of it is pending (its
+source comment says some regulatory regimes allow that), and a hybrid as
+approved when the part that comes first in its shared secret is approved,
+its reading of NIST SP 800-56C Rev. 2.
 
 The FIPS module's ML-KEM still has the AVX2-without-BMI2 fault. So on an
-x86-64 processor that has AVX2 but not BMI2, in FIPS mode, `prefer-hybrid`
-falls back to `classical-only` with a warning, which the configuration, the
+x86-64 processor that has AVX2 but not BMI2, in FIPS mode, the guard sets
+`prefer-hybrid` to `classical-only` when the configuration is built, with a
+warning, which the configuration, the
 hub status and the session report all show (`key_exchange_fips_fallback`),
 and `hybrid-required` is refused with
 `ScTlsConfigError::KeyExchangeUnavailable`. The guard reads the library's
@@ -159,3 +180,12 @@ release carries the fix.
 - SecP384r1MLKEM1024, ML-KEM alone, and TLS 1.2 in any form.
 - **A measured connect-time cost** of the hybrid: it goes in
   `Benchmarks.md` under #2883 once it has been measured on a quiet machine.
+
+## What is not tested
+
+- **Embedded TLS stacks.** Interoperability, including the HelloRetryRequest
+  a profile-only peer sends and the larger first message, has been tested
+  against rustls peers only, not against the TLS stacks of embedded BACnet/SC
+  devices or against inspecting middleboxes.
+- **A FIPS build.** The FIPS guard's decision and the FIPS filter have unit
+  tests; no FIPS build of the stack has been run.

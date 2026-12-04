@@ -5,7 +5,7 @@ import navigation from '../../src/data/navigation.json' with { type: 'json' };
 import { frontmatter, plainBody } from '../../scripts/content.mjs';
 import { fileURLToPath } from 'node:url';
 import { release } from '../../src/lib/site.mjs';
-import { splitDevSection } from './dev-section.mjs';
+import { devNote, splitDevSection } from './dev-section.mjs';
 
 const root = new URL('../../', import.meta.url);
 async function guidePath(slug) {
@@ -44,23 +44,25 @@ test('integration navigation resolves task guides with release-pinned source lin
     assert.ok(page.title && page.description, slug);
     const body = await plainBody(page.body, path, []);
     assert.ok(body.includes(`https://github.com/jscott3201/rusty-bacnet/blob/v${release}/docs/`), slug);
-    // dev is the release: no page keeps a dev section.
-    const { onDev } = splitDevSection(body, slug);
-    assert.equal(onDev, '', `${slug}: no dev section`);
+    // Release-scoped pages keep no dev heading; what holds only on `dev`
+    // sits in the dev callout, as on the dev-tracking pages.
+    splitDevSection(body, slug);
     assert.ok(body.includes(slug === 'reference/transports' ? '## Which guide next?' : '## Next steps'), slug);
     assert.ok(!body.includes('cargo install bacnet-cli --version'), slug);
   }
 });
 
-// The post-quantum page describes `dev`: it says so, and that the release
-// lacks what it describes, before anything else.
+// The post-quantum page tracks `dev`, so like the other dev-tracking pages
+// it opens with the dev callout, which says the release lacks what it
+// describes.
 test('the post-quantum page is scoped to dev and points at the settings', async () => {
   const path = await guidePath('connect/post-quantum');
   const page = frontmatter(await readFile(path, 'utf8'));
   assert.ok(page.title && page.description);
   const body = await plainBody(page.body, path, []);
-  const scope = body.indexOf(`merged after v${release} and ship in the next release`);
-  assert.ok(scope !== -1 && scope < body.indexOf('\n## '), 'scope stated before the first section');
+  assert.ok(body.trimStart().startsWith(`${devNote}\n`), 'the dev callout opens the page');
+  const { onDev } = splitDevSection(body, 'connect/post-quantum');
+  assert.ok(onDev.includes('ship in the next release'), onDev);
   assert.ok(body.includes('/rusty-bacnet/connect/bacnet-sc/#choose-the-key-exchange-policy'));
   assert.ok(body.includes('\n## Next steps\n'));
 });

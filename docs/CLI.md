@@ -943,8 +943,9 @@ round trip. Beside it are the local VMAC, the profile's device UUID, the hub
 VMAC and any duplicate-VMAC refusals. Tab and Shift-Tab switch the middle
 panel between **Hub connection** (what the hub connection's TLS negotiated,
 then the certificates the hub sent, leaf first, with subject, issuer and
-expiry: TLS verified the leaf, and the entries after it are listed as the hub
-sent them), the connection doctor, and **My credentials**: this node's own
+expiry: TLS verified the leaf, and the later entries, labelled `sent`, are
+listed as the hub sent them and may not have been used), the connection
+doctor, and **My credentials**: this node's own
 certificate, chain and CA file as the pre-dial lint read them (subject, issuer, key
 algorithm, SAN, EKU, days to expiry with a warning at 30 and an alarm at 7),
 the key match, whether a CA in the CA file issued the certificate directly,

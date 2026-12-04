@@ -67,9 +67,11 @@ Python `BACnetClient` and `BACnetServer` with `transport="sc"` require nonempty 
 
 The [Python credential example](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/python-api.md#required-operational-credentials) and [UUID migration](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/python-api.md#sc-device-uuid-migration) are the signature authority. Local TLS configuration errors can be repaired at the same paths and retried within the documented boundary; this does not promise rollback after every later peer/dial failure.
 
-Rust builds an `ScNodeTlsConfig` from the same three PEM files with `ScNodeTlsConfig::from_pem_files(ca, cert, key)` (an error names the file at fault) and uses the transport's configured device identity. Raw `ScTransport::new(ws, vmac)` is initially unconfigured; set a valid UUID before start. Because the caller can dial `ws` first, transport validation cannot undo that earlier connection. A shared endpoint uses `ScEndpointBuilder` with a caller-dialed TLS WebSocket; see [shared endpoints](/rusty-bacnet/integrate/shared-endpoints/).
+Rust uses `ScNodeTlsConfig` and the transport's configured device identity. Raw `ScTransport::new(ws, vmac)` is initially unconfigured; set a valid UUID before start. Because the caller can dial `ws` first, transport validation cannot undo that earlier connection. A shared endpoint uses `ScEndpointBuilder` with a caller-dialed TLS WebSocket; see [shared endpoints](/rusty-bacnet/integrate/shared-endpoints/).
 
-Key memory: the Rust constructors clear the key file's text and every key they decode when they finish, on error paths too, and keep no copy of the key's PEM or DER in the configuration; it holds the parsed private key inside the TLS library, which clears that memory when the configuration drops. Not covered: the PEM decoder's own transient buffers, bytes or text you passed to `from_pem` (clear your own buffer), and Python `str` or `bytes` objects, which the interpreter owns.
+:::note[On `dev` after the release]
+`ScNodeTlsConfig::from_pem_files(ca, cert, key)` builds the configuration from the same three PEM files, and an error names the file at fault. Key memory: the Rust constructors clear the key file's text and every key they decode when they finish, on error paths too, and keep no copy of the key's PEM or DER in the configuration; it holds the parsed private key inside the TLS library, which clears that memory when the configuration drops. Not covered: the PEM decoder's own transient buffers, bytes or text you passed to `from_pem` (clear your own buffer), and Python `str` or `bytes` objects, which the interpreter owns.
+:::
 
 ## Know how idle links stay up
 
@@ -82,7 +84,9 @@ Two bounds on the accepting side are local settings:
 
 ## Choose the key-exchange policy
 
-The policy below and the session report in the next section were merged after v0.15.0 and ship in the next release; v0.15.0 has neither.
+:::note[On `dev` after the release]
+This section is new on `dev` and ships in the next release. The release lists its one hybrid group last and has no policy setting.
+:::
 
 Every BACnet/SC connection here is TLS 1.3. A node and a hub offer two hybrid post-quantum key exchanges, X25519MLKEM768 and SecP256r1MLKEM768, ahead of the classical groups x25519, secp256r1 and secp384r1. A hybrid combines an elliptic-curve exchange with ML-KEM-768, so a session someone records today stays private later unless both parts are broken ([what that protects, and what it does not](/rusty-bacnet/connect/post-quantum/#what-a-quantum-computer-would-change)). The policy is one setting with the same three names everywhere: `--sc-key-exchange` on the `bacnet` command line (`key_exchange` in a TUI profile's `[sc]` table), the `sc_key_exchange=` keyword of Python's `BACnetClient`, `BACnetServer` and `ScEndpoint` (`key_exchange=` on `ScHub`), and in Rust `ScNodeTlsConfig::with_key_exchange_policy` and `ScHubTlsConfig::with_key_exchange_policy`, which take an `ScKeyExchangePolicy`. The command line and Python spell the values `prefer-hybrid`, `classical-only` and `hybrid-required`.
 
@@ -92,22 +96,26 @@ Every BACnet/SC connection here is TLS 1.3. A node and a hub offer two hybrid po
 | `ClassicalOnly` | Only the classical groups | A particular hub, peer or middlebox on the path is confirmed to mishandle the larger first message (see below) |
 | `HybridRequired` | Only the two hybrids | Every peer of this node or hub is known to offer a hybrid, and a classical session must never be made |
 
-Under the default, a peer with no hybrid still connects, with a classical group. A peer that has only secp256r1 costs one extra round trip, as it did before this change. A hub that sees a hybrid anywhere in a node's offer ends on the hybrid, even when the node listed a classical group first. A direct listener follows the dialing node's order.
+`PreferHybrid` is a preference. Under it, a peer with no hybrid still connects with a classical group, provided it handles a HelloRetryRequest: a node's first key shares are for X25519MLKEM768 and x25519, so a peer that has only secp256r1 asks for a retry, which costs one extra round trip. That has been tested against rustls peers only, not embedded TLS stacks. A hub of this stack that sees a hybrid anywhere in a node's offer ends on the hybrid, even when the node listed a classical group first. A direct listener of this stack follows the dialing node's order for now ([#2887](https://github.com/jscott3201/rusty-bacnet/issues/2887)), and a hub or listener from another vendor picks by its own order, so a session can end classical when both ends support a hybrid. The session report below, and a hub's `hybrid_sessions` and `classical_sessions` counts, show what each connection got.
 
-`HybridRequired` narrows the TLS profile that BACnet/SC requires, which includes plain secp256r1, so a peer without a hybrid is refused. A hub or node started under it, or under `ClassicalOnly`, logs one warning at start so the choice is visible. Neither end ever lowers its own policy: a refused connection stays refused until the owner changes the setting.
+`HybridRequired` narrows the TLS profile that BACnet/SC requires, which includes plain secp256r1, so a peer without a hybrid is refused. A hub or node started under it, or under `ClassicalOnly`, logs one warning at start so the choice is visible. Neither end ever lowers its own policy after a failed handshake: a refused connection stays refused until the owner changes the setting. The only lowering is the FIPS guard below, which happens when the configuration is built.
 
 Things to know before changing it:
 
-- **The first message is larger.** With a hybrid key share the node's first TLS message is about 1.5 kB instead of about 0.25 kB, and can span two TCP segments. Some older TLS stacks and inspecting middleboxes mishandle that. `ClassicalOnly` is for a hub, peer or middlebox you have confirmed does so: from its documentation or PICS, or from a packet capture taken at that hub, peer or middlebox itself that shows it resetting the connection on that first message. A capture taken at the dialling node does not count: a station on the path can inject a reset that the node sees. A failed connection alone is never the reason either: a station on the path can cause one. Set it only on the node that dials that hub, and plan to remove it.
+- **The first message is larger.** With a hybrid key share the node's first TLS message is about 1,500 bytes instead of under 400 bytes, and can span two TCP segments. Some older TLS stacks and inspecting middleboxes mishandle that. `ClassicalOnly` is for a hub, peer or middlebox you have confirmed does so: from its documentation or PICS, or from a packet capture taken at that hub, peer or middlebox itself that shows it resetting the connection on that first message. A capture taken at the dialling node does not count: a station on the path can inject a reset that the node sees. A failed connection alone is never the reason either: a station on the path can cause one. Set it only on the node that dials that hub, and plan to remove it.
 - **A refusal's apparent cause can be forged.** The alerts that end a handshake this early are not authenticated, so any station on the network path can send one, or remove the hybrid from the offer and make the handshake fail. A failure that names the key exchange (`ScTlsFailure::KeyExchange`) is therefore a reason to look at the path and the peer, never by itself a reason to lower the policy.
-- **Authentication stays classical.** Certificates and their signatures are still classical, such as ECDSA or RSA, whatever the site's CA issues. The hybrid protects recorded traffic against later decryption; it does not protect a connection against an attacker who can break those signatures while it is being made. The TLS library can already verify ML-DSA certificates, which is why a PICS and `ScTlsAlgorithms::verifies()` list the ML-DSA schemes, but issuing and deploying such certificates with this stack is not supported yet: that work is tracked in [#2872](https://github.com/jscott3201/rusty-bacnet/issues/2872).
-- **FIPS builds on some x86 processors.** When the TLS library runs in FIPS mode on a processor with AVX2 but without BMI2, the default falls back to `ClassicalOnly` with a warning, and the configuration and hub status report it; `HybridRequired` is refused there with a configuration error.
+- **Authentication stays classical by default.** Certificates and their signatures are still classical, such as ECDSA or RSA, whatever the site's CA issues. The hybrid protects recorded traffic against later decryption; it does not protect a connection against an attacker who can break those signatures while it is being made. The TLS library can already verify ML-DSA certificates, which is why a PICS and `ScTlsAlgorithms::verifies()` list the ML-DSA schemes, but issuing and deploying such certificates with this stack is not supported yet: an opt-in ML-DSA mode is planned in [#2872](https://github.com/jscott3201/rusty-bacnet/issues/2872).
+- **FIPS builds on some x86 processors.** When the TLS library runs in FIPS mode on a processor with AVX2 but without BMI2, the FIPS guard sets the default to `ClassicalOnly` when the configuration is built, with a warning, and the configuration and hub status report it; `HybridRequired` is refused there with a configuration error.
 
 To see what a link uses, read `key_exchange_policy` and `key_exchange` in a node's `ScLinkStatus`, and `key_exchange_policy` and the `key_exchange_refusals` count in `ScHubStatus`.
 
 ## Read what a connection negotiated
 
-Every TLS connection carries a report, `ScTlsSession`, captured once when its handshake finishes. A node reads it from `ScTransport::tls_session()` (or `ScTlsPeerInfo::session()`); a hub lists one per registered client with `ScHub::sessions()`, and counts them in `hybrid_sessions` and `classical_sessions` of `ScHubStatus`.
+:::note[On `dev` after the release]
+This section is new on `dev` and ships in the next release.
+:::
+
+Every hub connection and every client a hub registers carries a report, `ScTlsSession`, captured once when its handshake finishes; a direct connection's listener only logs its report at debug level for now ([#2887](https://github.com/jscott3201/rusty-bacnet/issues/2887)). A node reads it from `ScTransport::tls_session()` (or `ScTlsPeerInfo::session()`); a hub lists one per registered client with `ScHub::sessions()`, and counts them in `hybrid_sessions` and `classical_sessions` of `ScHubStatus`.
 
 | Field | What it tells you |
 |---|---|
@@ -240,7 +248,7 @@ These instructions explain configuration boundaries. They are not a certificate-
 
 ## Sources and release scope
 
-These instructions target **v0.15.0**, apart from the key-exchange policy and the session report, which are on `dev` for the next release ([#2871](https://github.com/jscott3201/rusty-bacnet/issues/2871)). Source review is not a claim of hardware qualification.
+These instructions target **v0.15.0**, apart from the notes, and the sections they open, marked as on `dev` after the release. Source review is not a claim of hardware qualification.
 
 [CLI SC transport](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/CLI.md#transport-variants) · [CLI flags](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/crates/bacnet-cli/src/args.rs) · [Python credentials](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/python-api.md#required-operational-credentials) · [SC example](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/examples/python/sc_secure_connect.py).
 
