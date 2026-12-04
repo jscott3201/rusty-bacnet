@@ -69,7 +69,7 @@ macOS and Windows ones don't yet (see [MS/TP](#mstp)).
 | `--sc-failover-url <URL>` | | SC failover hub, used when the primary can't be reached or its reconnects run out; turns on `--sc-reconnect` |
 | `--sc-reconnect` | off (a profile: on) | Redial a lost SC hub with backoff: 10 s doubling to 10 min, 10 attempts |
 | `--sc-connect-timeout <MS>` | 10000 | Bound on each SC hub dial and handshake, 1 to 600000 ms |
-| `--sc-key-exchange <POLICY>` | `prefer-hybrid` | TLS key-exchange policy of the SC hub connection: `prefer-hybrid`, `classical-only` or `hybrid-required` (see below) |
+| `--sc-key-exchange <POLICY>` | `prefer-hybrid` | TLS key-exchange policy of the SC hub connection: `prefer-hybrid`, `classical-only` or `hybrid-required`; refused off BACnet/SC (see below) |
 | `--sc-ca <FILE>` | required for SC | Trusted site CA certificate(s) in PEM; no system-root fallback; read up to 1 MiB |
 | `--sc-cert <FILE>` | | SC TLS certificate PEM (read up to 1 MiB) |
 | `--sc-key <FILE>` | | SC TLS private key PEM: one unencrypted key (read up to 1 MiB) |
@@ -631,8 +631,12 @@ handshake is never by itself a reason to lower the policy. Off BACnet/SC the
 flag would do nothing, so it is refused unless `--sc` is given or a profile is
 named with `tui --profile NAME`: a terminal session without a named profile,
 plain `bacnet` included, runs on the flags alone, and a named profile that is
-not a BACnet/SC one refuses the flag when it opens. MS/TP sessions and
-`sc-check` refuse it too.
+not a BACnet/SC one refuses the flag when it opens. MS/TP sessions refuse it
+too, and so does every command that makes no BACnet/SC connection from the
+command line, `--sc` or not: `sc-check`, `capture`, `mstp-ports` and `mcp`.
+An MCP server takes its transport, and so the policy, from its profile only
+(`mcp serve --profile` refuses every transport flag), and `mcp serve
+--passive`, `mcp connect` and `mcp authorize` build no link.
 
 Before a connection is attempted, the preview checks that each named file
 opens for reading, and on Unix warns when the key file is readable by group or

@@ -4,7 +4,8 @@ import inspect
 import unittest
 
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, BacnetTransportError, ScEndpoint, ScHub, ScReconnect,
+    BACnetClient, BACnetRouter, BACnetServer, BacnetTransportError, BipRouterPort, ScEndpoint,
+    ScHub, ScReconnect,
 )
 from sc_client_fixture import ClientScFixture, mtls
 
@@ -74,22 +75,29 @@ class KeyExchangeKeywordTests(unittest.TestCase):
 class KeyExchangeOffScTests(unittest.TestCase):
     """A policy given off BACnet/SC would do nothing, so any name is
     refused, the default's included, as the other SC-only keywords are;
-    None, the default, is not."""
+    None, the default, is not. Every transport the classes take besides
+    'sc' is covered: B/IP, B/IPv6, MS/TP and a router's application."""
 
     def test_a_policy_on_another_transport_is_refused(self):
-        for cls, settings in ((BACnetClient, {}), (BACnetServer, {"device_instance": 1})):
-            for transport in ("bip", "ipv6"):
+        port = BipRouterPort(1, interface="127.0.0.1", port=0)
+        for cls, settings, application in (
+                (BACnetClient, {}, "client"),
+                (BACnetServer, {"device_instance": 1}, "client_and_server")):
+            router = {"router": BACnetRouter([port], application=application)}
+            for transport, extra in (("bip", {}), ("ipv6", {}), ("mstp", {}),
+                                     ("router", router)):
+                keywords = dict(settings, transport=transport, **extra)
                 with self.subTest(cls=cls.__name__, transport=transport):
-                    cls(**settings, transport=transport)
-                    cls(**settings, transport=transport, sc_key_exchange=None)
+                    cls(**keywords)
+                    cls(**keywords, sc_key_exchange=None)
                     for policy in POLICIES:
                         with self.assertRaises(ValueError) as caught:
-                            cls(**settings, transport=transport, sc_key_exchange=policy)
+                            cls(**keywords, sc_key_exchange=policy)
                         self.assertEqual(str(caught.exception),
                                          "sc_key_exchange applies only to transport='sc'")
                     # A name that is none of the three is refused first.
                     with self.assertRaisesRegex(ValueError, "must be one of"):
-                        cls(**settings, transport=transport, sc_key_exchange="hybrid")
+                        cls(**keywords, sc_key_exchange="hybrid")
 
 
 class KeyExchangeTests(ClientScFixture):

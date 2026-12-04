@@ -154,8 +154,9 @@ impl PyScPeerInfo {
     }
     /// What the TLS handshake negotiated, as a dict with the names every
     /// surface uses (#2871): `side`, `key_exchange_policy`,
-    /// `key_exchange_policy_note`, `key_exchange_group`,
-    /// `key_exchange_kind`, `tls_version`, `cipher_suite`, `handshake`,
+    /// `key_exchange_policy_note`, `key_exchange_fips_fallback`,
+    /// `key_exchange_group`, `key_exchange_kind`, `tls_version`,
+    /// `cipher_suite`, `handshake`,
     /// `hello_retry`, `leaf`, `leaf_authentication`, `presented` and
     /// `presented_omitted`.
     #[getter]

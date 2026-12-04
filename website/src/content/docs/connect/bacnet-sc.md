@@ -110,7 +110,7 @@ Every TLS connection carries a report, `ScTlsSession`, captured once when its ha
 | Field | What it tells you |
 |---|---|
 | `key_exchange()` and `key_exchange_kind()` | The group the handshake settled on, and whether it is hybrid or classical. This is what protects the recorded traffic. |
-| `key_exchange_policy()` | This end's policy when the handshake ran. |
+| `key_exchange_policy()` and `key_exchange_fips_fallback()` | This end's policy when the handshake ran, and whether it reads `ClassicalOnly` only because a configured `PreferHybrid` fell back: the TLS library's FIPS module cannot run ML-KEM on this CPU. |
 | `version()` and `cipher_suite()` | The protocol version and suite, by their registry names. |
 | `handshake()` and `hello_retry()` | Full or resumed, and whether a full handshake took one more round trip because the first key share was for another group. A resumed handshake runs a new key exchange and does not say whether it retried. |
 | `leaf()` and `leaf_authentication_kind()` | The key of the certificate that authenticated the peer and the algorithm its issuer signed it with, and which kind of leaf that makes: `LeafClassical`, `LeafPostQuantum` or `Unknown`. It is read from the leaf the peer presents, and the path above the leaf is not judged. |

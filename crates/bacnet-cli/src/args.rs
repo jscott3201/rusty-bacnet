@@ -205,7 +205,9 @@ pub(crate) struct Cli {
     /// classical-only is for a hub or middlebox known to mishandle the
     /// larger hybrid offer, never an answer to one failed handshake;
     /// hybrid-required refuses a hub without a hybrid group and is outside
-    /// the standard's required profile (default prefer-hybrid).
+    /// the standard's required profile (default prefer-hybrid). Refused off
+    /// BACnet/SC: it needs --sc or a profile named with tui --profile, and
+    /// mcp, sc-check, capture and mstp-ports refuse it.
     #[arg(long, global = true, value_name = "POLICY",
           value_parser = crate::transport::parse_sc_key_exchange_arg)]
     pub(crate) sc_key_exchange: Option<bacnet_transport::sc::ScKeyExchangePolicy>,
@@ -828,6 +830,52 @@ impl TypedValueParser for DevicePassword {
     }
 }
 
+/// Accept `--sc-key-exchange` exactly where it reaches a BACnet/SC TLS
+/// configuration, and refuse it everywhere else (#2871): a hardening setting
+/// must not be accepted and then do nothing.
+///
+/// It reaches one with `--sc`, and through a profile named with
+/// `tui --profile NAME` (resolving a profile that is not an SC one refuses
+/// it). A terminal session without a name, plain `bacnet` included, runs on
+/// the flags alone once a transport flag is given, and the flag is one.
+/// Four commands make no BACnet/SC connection from the command line at all,
+/// `--sc` or not: `sc-check` is offline, `capture` and `mstp-ports` open no
+/// BACnet link, and `mcp` takes its transport from a profile only (`serve
+/// --profile` refuses transport flags, `serve --passive`, `connect` and
+/// `authorize` build no link).
+fn check_sc_key_exchange(
+    matches: &clap::ArgMatches,
+    named_profile: bool,
+) -> Result<(), clap::Error> {
+    use clap::error::ErrorKind::ArgumentConflict;
+    if matches.value_source("sc_key_exchange") != Some(clap::parser::ValueSource::CommandLine) {
+        return Ok(());
+    }
+    if let Some((name @ ("mcp" | "sc-check" | "capture" | "mstp-ports"), _)) = matches.subcommand()
+    {
+        let profile = if name == "mcp" {
+            "; an MCP server takes the policy from its profile's `key_exchange`"
+        } else {
+            ""
+        };
+        return Err(clap::Error::raw(
+            ArgumentConflict,
+            format!(
+                "--sc-key-exchange does nothing with `bacnet {name}`, which makes no BACnet/SC \
+                 connection from the command line{profile}\n"
+            ),
+        ));
+    }
+    if matches.get_flag("sc") || named_profile {
+        return Ok(());
+    }
+    Err(clap::Error::raw(
+        ArgumentConflict,
+        "--sc-key-exchange applies only to BACnet/SC: give --sc, or name a BACnet/SC profile \
+         with `tui --profile NAME`\n",
+    ))
+}
+
 /// Capture global argument provenance and validate cross-command requirements.
 pub(crate) fn capture_sources(matches: &clap::ArgMatches) -> Result<Vec<String>, clap::Error> {
     let explicit: Vec<String> = matches
@@ -853,22 +901,7 @@ pub(crate) fn capture_sources(matches: &clap::ArgMatches) -> Result<Vec<String>,
     }
     crate::mstp::check_matches(matches)?;
     crate::routed_paths::check_matches(matches)?;
-    // A hardening setting must not be accepted and then do nothing (#2871):
-    // off BACnet/SC the policy is refused. Only a profile named with
-    // `--profile NAME` is read when a transport flag is given, and the flag
-    // is one, so a terminal session without a name runs on the flags alone;
-    // a named profile that is not an SC one refuses the flag when it is
-    // resolved. `mcp` and `sc-check` have their own refusals.
-    let may_be_sc = matches.get_flag("sc")
-        || named_profile
-        || matches!(matches.subcommand(), Some(("mcp" | "sc-check", _)));
-    if explicit.iter().any(|id| id == "sc_key_exchange") && !may_be_sc {
-        return Err(clap::Error::raw(
-            clap::error::ErrorKind::ArgumentConflict,
-            "--sc-key-exchange applies only to BACnet/SC: give --sc, or name a BACnet/SC profile \
-             with `tui --profile NAME`\n",
-        ));
-    }
+    check_sc_key_exchange(matches, named_profile)?;
     if matches
         .get_one::<std::net::SocketAddrV4>("nat_global_address")
         .is_some()

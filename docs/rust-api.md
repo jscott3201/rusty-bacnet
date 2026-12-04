@@ -1890,7 +1890,10 @@ when its handshake finishes, from the TLS library's own connection state.
 | a hub's clients | `ScHub::sessions()` (`ScHubSession`: VMAC, device UUID, peer address, `tls`), at most one per registered client; `ScHubStatus::hybrid_sessions` and `classical_sessions` |
 | a direct listener | logged at debug; not otherwise exposed yet |
 
-- `ScTlsSession` gives `side()`, `key_exchange_policy()`, `handshake()`,
+- `ScTlsSession` gives `side()`, `key_exchange_policy()`,
+  `key_exchange_fips_fallback()` (true when that policy is `ClassicalOnly`
+  only because a configured `PreferHybrid` fell back: the TLS library's
+  FIPS module cannot run ML-KEM on this CPU), `handshake()`,
   `hello_retry()` (`None` when resumed: the library does not say),
   `version()`, `cipher_suite()`, `key_exchange()`, `leaf()`, `presented()`,
   `presented_omitted()`, and the summaries `key_exchange_kind()` and
