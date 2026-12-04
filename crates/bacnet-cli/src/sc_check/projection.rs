@@ -98,6 +98,7 @@ pub(super) fn completed(report: &ScPemInspection) -> Document<Inspection<'_>> {
         summary: Some(summary),
         diagnostics,
         error: None,
+        connection: None,
         unassessed: UNASSESSED,
         inspection: Some(Inspection {
             inspected_at_unix: report.inspected_at_unix,

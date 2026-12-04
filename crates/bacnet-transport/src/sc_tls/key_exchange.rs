@@ -170,8 +170,52 @@ fn cpu_avx2_bmi2() -> (bool, bool) {
 
 /// Apply the FIPS guard to the policy a caller asked for.
 pub(crate) fn resolve(policy: Policy) -> Result<KeyExchange, ScTlsConfigError> {
+    #[cfg(test)]
+    if exposure::on() {
+        // The guard's inputs as an exposed machine reports them; the lists
+        // stay this build's own (see `exposure`).
+        let fips = base().secure_random.fips();
+        return resolve_from(policy, true, true, false, |policy| lists(policy, fips).0);
+    }
     let (avx2, bmi2) = cpu_avx2_bmi2();
     resolve_with(policy, base().secure_random.fips(), avx2, bmi2)
+}
+
+/// Tests of a real handshake under the guard's fall-back (#2889): no
+/// machine this suite runs on is exposed, and the guard reads the module
+/// and the CPU, so a test marks its own thread exposed while it builds a
+/// configuration. The guard then decides as on a FIPS-mode module on a CPU
+/// with AVX2 and no BMI2, and the configuration is built from this build's
+/// own lists for the policy the guard resolved: a fallen-back
+/// configuration, as such a machine would build it.
+#[cfg(test)]
+pub(crate) mod exposure {
+    use std::cell::Cell;
+
+    thread_local! {
+        static EXPOSED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Whether this thread is marked exposed.
+    pub(super) fn on() -> bool {
+        EXPOSED.get()
+    }
+
+    /// Marks this thread exposed until the returned value drops.
+    #[must_use]
+    pub(crate) struct Exposed(());
+
+    /// Mark this thread exposed.
+    pub(crate) fn exposed() -> Exposed {
+        EXPOSED.set(true);
+        Exposed(())
+    }
+
+    impl Drop for Exposed {
+        fn drop(&mut self) {
+            EXPOSED.set(false);
+        }
+    }
 }
 
 fn resolve_with(

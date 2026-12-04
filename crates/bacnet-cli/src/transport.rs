@@ -34,6 +34,10 @@ pub struct TransportArgs {
     /// profile's `key_exchange`, or `--sc-key-exchange`; the default
     /// prefers a hybrid group.
     pub sc_key_exchange: bacnet_transport::sc::ScKeyExchangePolicy,
+    /// The most certificates a hub may present in each dial's handshake
+    /// (#2889): from a profile's `peer_chain_limit`, or
+    /// `--sc-peer-chain-limit`; the default is 4.
+    pub sc_peer_chain_limit: bacnet_transport::sc::ScPeerChainLimit,
     pub sc_ca: Option<PathBuf>,
     pub sc_cert: Option<PathBuf>,
     pub sc_key: Option<PathBuf>,
@@ -123,6 +127,7 @@ impl TransportArgs {
                 .then(bacnet_transport::sc::ScReconnectConfig::default),
             sc_connect_timeout_ms: cli.sc_connect_timeout,
             sc_key_exchange: cli.sc_key_exchange.unwrap_or_default(),
+            sc_peer_chain_limit: cli.sc_peer_chain_limit.unwrap_or_default(),
             sc_ca: cli.sc_ca.clone(),
             sc_cert: cli.sc_cert.clone(),
             sc_key: cli.sc_key.clone(),
@@ -297,7 +302,8 @@ pub fn sc_client_builder(
     // certificate or key that decodes but TLS can't use waits for the lint,
     // which explains it better.
     let tls = ScNodeTlsConfig::from_pem_files(ca_path, cert_path, key_path)
-        .and_then(|tls| tls.with_key_exchange_policy(args.sc_key_exchange));
+        .and_then(|tls| tls.with_key_exchange_policy(args.sc_key_exchange))
+        .and_then(|tls| tls.with_peer_chain_limit(args.sc_peer_chain_limit));
     if let Err(error) = &tls
         && !waits_for_lint(error)
     {
@@ -431,6 +437,17 @@ pub(crate) fn parse_sc_key_exchange_arg(
     })
 }
 
+/// `--sc-peer-chain-limit` and a profile's `peer_chain_limit`: a count of
+/// certificates, in the range the transport's own constructor takes.
+pub(crate) fn parse_sc_peer_chain_limit_arg(
+    s: &str,
+) -> Result<bacnet_transport::sc::ScPeerChainLimit, String> {
+    let count = s
+        .parse::<usize>()
+        .map_err(|_| format!("'{s}' is not a number of certificates"))?;
+    bacnet_transport::sc::ScPeerChainLimit::new(count).map_err(|refusal| refusal.to_string())
+}
+
 /// What to print under a failed BACnet/SC connect whose cause is this
 /// end's key-exchange policy: the shared hint, which says what to check and
 /// never offers a lower policy.
@@ -555,6 +572,7 @@ mod tests {
             sc_reconnect: None,
             sc_connect_timeout_ms: None,
             sc_key_exchange: Default::default(),
+            sc_peer_chain_limit: Default::default(),
             sc_ca: Some(PathBuf::from("site-ca.pem")),
             sc_cert: Some(PathBuf::from("cert.pem")),
             sc_key: Some(PathBuf::from("key.pem")),

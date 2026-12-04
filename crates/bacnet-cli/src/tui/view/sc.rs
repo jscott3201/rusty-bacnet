@@ -22,12 +22,13 @@ use bacnet_ops::sc_report::ScTlsReport;
 use bacnet_transport::sc::ScConnectionState;
 
 use super::{Theme, WIDE_WIDTH};
+use crate::sc_doctor::CertSummary;
+use crate::sc_doctor::{CONNECTED, Diagnosis, Mark, PHASES};
 use crate::tui::app::App;
 use crate::tui::app::devices::age_label;
 use crate::tui::app::sc::{ScState, Severity, View};
 use crate::tui::profile::sc::Vmac;
-use crate::tui::sc::doctor::{CONNECTED, Diagnosis, Mark, PHASES};
-use crate::tui::sc::{CertSummary, hub_name, uuid_text};
+use crate::tui::sc::{hub_name, uuid_text};
 pub(super) use layout::Row;
 
 /// The timeline's least height, borders included: one event line.

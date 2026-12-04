@@ -7,7 +7,7 @@ use crate::transport::{
     parse_sc_vmac_arg, same_hub_url,
 };
 use bacnet_ops::octets::{hex, hex_sep};
-use bacnet_transport::sc::{ScKeyExchangePolicy, ScReconnectConfig};
+use bacnet_transport::sc::{ScKeyExchangePolicy, ScPeerChainLimit, ScReconnectConfig};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::path::PathBuf;
@@ -51,6 +51,12 @@ pub(crate) struct Sc {
     /// covers, so it is authorized again.
     #[serde(default, skip_serializing_if = "KeyExchange::is_default")]
     pub(crate) key_exchange: KeyExchange,
+    /// The most certificates the hub may present, its own included
+    /// (#2889): 1 to 16, and 4 by default (left out of a saved profile).
+    /// A profile that sets it changes what MCP consent covers, so it is
+    /// authorized again.
+    #[serde(default, skip_serializing_if = "PeerChainLimit::is_default")]
+    pub(crate) peer_chain_limit: PeerChainLimit,
     /// Redial a lost hub with backoff (#1831). On by default, so a long
     /// session survives a hub restart; `false` leaves a lost connection
     /// down, and is refused with a failover hub.
@@ -193,6 +199,33 @@ impl<'de> Deserialize<'de> for KeyExchange {
     }
 }
 
+/// `peer_chain_limit`: a whole number of certificates, in the range the
+/// transport's own constructor takes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PeerChainLimit(pub(crate) ScPeerChainLimit);
+
+impl PeerChainLimit {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Serialize for PeerChainLimit {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.get().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for PeerChainLimit {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let count = u64::deserialize(deserializer)?;
+        // A count past `usize` is out of range all the same.
+        ScPeerChainLimit::new(usize::try_from(count).unwrap_or(usize::MAX))
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 /// The SC client's default connect timeout.
 fn default_connect_timeout_ms() -> u64 {
     DEFAULT_SC_CONNECT_TIMEOUT_MS
@@ -209,6 +242,7 @@ impl Default for Sc {
             reconnect_max_retries: default_max_retries(),
             connect_timeout_ms: default_connect_timeout_ms(),
             key_exchange: KeyExchange::default(),
+            peer_chain_limit: PeerChainLimit::default(),
             ca: PathBuf::new(),
             cert: PathBuf::new(),
             key: PathBuf::new(),

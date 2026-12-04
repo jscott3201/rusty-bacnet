@@ -7,6 +7,9 @@
 //! Connect-Request and Connect-Accept exchange (Annex AB.6.2). Annex AB.7.5.1
 //! sorts dial errors into the same groups. Every hint comes from a typed
 //! error kind, TLS reason or NAK code; nothing here reads an error's text.
+//!
+//! The TUI's SC screen and `sc-check --connect` both read it, so it builds
+//! with either the `tui` or the `sc-tls` feature (#2889).
 
 use std::time::Duration;
 
@@ -16,7 +19,14 @@ use bacnet_transport::sc::{
 };
 use bacnet_types::enums::ErrorCode;
 
-use super::Fault;
+mod fault;
+
+// The TUI shows the chains; `sc-check --connect` reads them off a failure.
+#[cfg(feature = "tui")]
+pub(crate) use fault::CertSummary;
+#[cfg(all(feature = "sc-tls", feature = "tui"))]
+pub(crate) use fault::summarize;
+pub(crate) use fault::{Fault, ScFailure};
 
 /// One phase of a hub dial.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -475,8 +485,8 @@ pub(crate) fn tls(failure: ScTlsFailure) -> (String, String) {
                 "The hub presented {presented} certificates, its own included; this node \
                  accepts at most {limit} and refused the chain before checking any of it. \
                  Have the hub send only its certificate and the CAs between it and the site \
-                 CA, or raise this node's peer chain limit (sc_peer_chain_limit in Python, \
-                 with_peer_chain_limit in Rust, 1 to 16; this tool uses the default of {}).",
+                 CA, or raise this node's peer chain limit: --sc-peer-chain-limit, or \
+                 peer_chain_limit in the profile's [sc] table, 1 to 16 (default {}).",
                 ScPeerChainLimit::DEFAULT
             ),
         ),
@@ -555,5 +565,4 @@ fn refused_by_hub(alert: ScTlsAlert) -> (String, String) {
 }
 
 #[cfg(test)]
-#[path = "doctor_tests.rs"]
 mod tests;

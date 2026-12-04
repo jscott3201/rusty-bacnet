@@ -512,6 +512,89 @@ fn the_key_exchange_policy_is_a_profile_key_and_a_flag() {
     assert!(error.contains("SC flags"), "{error}");
 }
 
+/// #2889: the peer chain limit is a profile key, a whole number from 1 to
+/// 16. The default of 4 is left out of the file, so an older profile and
+/// its MCP consent are unchanged; another limit is written, reaches the
+/// transport settings and changes what the consent covered.
+/// `--sc-peer-chain-limit` overrides it, and a profile that is not an SC one
+/// refuses the flag.
+#[test]
+fn the_peer_chain_limit_is_a_profile_key_and_a_flag() {
+    use bacnet_transport::sc::ScPeerChainLimit as Limit;
+    let files = tempfile::tempdir().unwrap();
+    let mut p = sc_profile(files.path(), "wss://hub.example");
+    p.sc_mut().assign_identity().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(root.path().into());
+    let path = root.path().join("profiles/site.toml");
+    let consented = p.link();
+
+    store.save("site", &p, true).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("peer_chain_limit"), "{text}");
+    assert_eq!(
+        p.transport_args().unwrap().sc_peer_chain_limit,
+        Limit::DEFAULT
+    );
+
+    let three = Limit::new(3).unwrap();
+    p.sc_mut().peer_chain_limit = sc::PeerChainLimit(three);
+    store.save("site", &p, false).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("peer_chain_limit = 3"), "{text}");
+    assert_eq!(store.load("site").unwrap(), p);
+    assert_eq!(p.transport_args().unwrap().sc_peer_chain_limit, three);
+    assert_ne!(p.link(), consented, "a new limit is authorized again");
+
+    // Out of range is refused with the range; not a whole number, too.
+    for (bad, why) in [
+        ("0", "must be from 1 to 16 certificates, got 0"),
+        ("17", "must be from 1 to 16 certificates, got 17"),
+        ("\"3\"", "peer_chain_limit"),
+        ("-1", "peer_chain_limit"),
+    ] {
+        let line = format!("peer_chain_limit = {bad}");
+        std::fs::write(&path, text.replace("peer_chain_limit = 3", &line)).unwrap();
+        let error = store.load("site").unwrap_err();
+        assert!(error.contains(why), "{bad}: {error}");
+    }
+    std::fs::write(&path, &text).unwrap();
+
+    // The flag overrides the profile; without it the profile's stands.
+    let resolve = |flags: &[&str]| {
+        let mut args = vec!["bacnet"];
+        args.extend_from_slice(flags);
+        args.extend(["tui", "--profile", "site"]);
+        let effective = Overrides::from_cli(&cli(&args)).unwrap().resolve(&p);
+        effective.unwrap().sc.unwrap().peer_chain_limit.0
+    };
+    assert_eq!(resolve(&[]), three);
+    assert_eq!(
+        resolve(&["--sc-peer-chain-limit", "9"]),
+        Limit::new(9).unwrap()
+    );
+    assert!(overrides::has_transport_flags(&cli(&[
+        "bacnet",
+        "--sc",
+        "--sc-peer-chain-limit",
+        "4",
+        "discover"
+    ])));
+    let flags = cli(&[
+        "bacnet",
+        "--sc-peer-chain-limit",
+        "3",
+        "tui",
+        "--profile",
+        "site",
+    ]);
+    let error = Overrides::from_cli(&flags)
+        .unwrap()
+        .resolve(&Profile::default())
+        .unwrap_err();
+    assert!(error.contains("SC flags"), "{error}");
+}
+
 /// A save whose file went in place but was reported failed (its directory
 /// sync failed) can be retried: an edit finds the disk holding exactly
 /// what it saves, a creation finds the same text; anything else on disk is
