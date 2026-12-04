@@ -207,7 +207,8 @@ pub(crate) struct Cli {
     /// hybrid-required refuses a hub without a hybrid group and is outside
     /// the standard's required profile (default prefer-hybrid). Refused off
     /// BACnet/SC: it needs --sc or a profile named with tui --profile, and
-    /// mcp, sc-check, capture and mstp-ports refuse it.
+    /// mcp, offline sc-check, capture and mstp-ports refuse it; sc-check
+    /// --connect takes it.
     #[arg(long, global = true, value_name = "POLICY",
           value_parser = crate::transport::parse_sc_key_exchange_arg)]
     pub(crate) sc_key_exchange: Option<bacnet_transport::sc::ScKeyExchangePolicy>,
@@ -215,7 +216,7 @@ pub(crate) struct Cli {
     /// SC peer chain limit: the most certificates the hub may present in
     /// the TLS handshake, its own included, 1 to 16 (default 4). A longer
     /// chain is refused before any of it is checked. Refused off BACnet/SC,
-    /// as --sc-key-exchange is.
+    /// and taken by sc-check --connect, as --sc-key-exchange is.
     #[arg(long, global = true, value_name = "COUNT",
           value_parser = crate::transport::parse_sc_peer_chain_limit_arg)]
     pub(crate) sc_peer_chain_limit: Option<bacnet_transport::sc::ScPeerChainLimit>,
@@ -872,11 +873,12 @@ const SC_HARDENING_FLAGS: [(&str, &str, &str, &str); 2] = [
 /// `tui --profile NAME` (resolving a profile that is not an SC one refuses
 /// it). A terminal session without a name, plain `bacnet` included, runs on
 /// the flags alone once a transport flag is given, and the flag is one.
+/// `sc-check --connect` dials with both and takes them without `--sc`.
 /// Four commands make no BACnet/SC connection from the command line at all,
-/// `--sc` or not: `sc-check` is offline, `capture` and `mstp-ports` open no
-/// BACnet link, and `mcp` takes its transport from a profile only (`serve
-/// --profile` refuses transport flags, `serve --passive`, `connect` and
-/// `authorize` build no link).
+/// `--sc` or not: `sc-check` without `--connect` is offline, `capture` and
+/// `mstp-ports` open no BACnet link, and `mcp` takes its transport from a
+/// profile only (`serve --profile` refuses transport flags, `serve
+/// --passive`, `connect` and `authorize` build no link).
 fn check_sc_hardening(matches: &clap::ArgMatches, named_profile: bool) -> Result<(), clap::Error> {
     use clap::error::ErrorKind::ArgumentConflict;
     for (id, flag, what, key) in SC_HARDENING_FLAGS {

@@ -75,6 +75,14 @@ fn keys(value: &Value) -> Vec<&str> {
     keys
 }
 
+/// The document's `connection`, which is there and null: indexing a
+/// missing key would read as null too.
+fn assert_no_connection(doc: &Value) {
+    let document = doc.as_object().expect("a JSON object");
+    assert!(document.contains_key("connection"), "{doc}");
+    assert!(document["connection"].is_null(), "{doc}");
+}
+
 fn json(output: &std::process::Output, status: i32) -> Value {
     assert_eq!(
         output.status.code(),
@@ -249,7 +257,7 @@ async fn an_inventory_with_errors_is_not_dialled() {
         1,
     );
     assert!(doc["summary"]["errors"].as_u64().unwrap() > 0);
-    assert!(doc["connection"].is_null());
+    assert_no_connection(&doc);
     let output = Process::spawn(node.check(url).args(["--format", "table"]))
         .output()
         .await;
@@ -259,6 +267,24 @@ async fn an_inventory_with_errors_is_not_dialled() {
         text.contains("Hub connection: not dialled, since the inventory has errors"),
         "{text}"
     );
+}
+
+/// Without `--connect` the document carries the key all the same, null.
+#[tokio::test]
+async fn an_offline_report_carries_a_null_connection() {
+    let site = Site::new();
+    let files = Files::new();
+    let node = Node::new(&files, &site, &site.leaf("cli", ClientAuth, None));
+    let mut cmd = command();
+    cmd.args(["sc-check", "--json", "--sc-cert"])
+        .arg(&node.cert)
+        .arg("--sc-ca")
+        .arg(&node.ca)
+        .arg("--sc-key")
+        .arg(&node.key);
+    let doc = json(&Process::spawn(&mut cmd).output().await, 0);
+    assert_eq!(doc["outcome"], "completed");
+    assert_no_connection(&doc);
 }
 
 /// `--connect` needs the dial's settings, takes only those, and does not

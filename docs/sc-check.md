@@ -69,7 +69,7 @@ sub-day remainder. Both formats retain escaped text and explicit truncation.
 | 1 | Completed with local errors; the complete report is still emitted. |
 | 2 | Usage error: missing identity, invalid time/format or explicit transport options. Clap writes stderr; stdout has no result. |
 | 3 | Input/I/O/feature execution failure, or output write/flush failure. |
-| 5 | With `--connect`: the inventory had no local errors, but the hub dial failed. |
+| 5 | With `--connect`: the inventory had no local errors, but the dial, or its configuration, failed. |
 
 An expired, future or invalid-interval identity leaf is a local error. The same
 date observations on other inventory entries are warnings. Seven/thirty-day
@@ -229,7 +229,8 @@ cipher suite and key-exchange group, the handshake, the policy and the hub's
 leaf, as the TUI's connection view shows them; on failure the phase that
 failed (URL, DNS, TCP, TLS, WebSocket, Connect), each phase's mark, the TUI
 doctor's hint, the error's own text with its BACnet/SC error code, and any
-certificates a refused hub presented. A failed dial exits 5.
+certificates a refused hub presented. A dial that fails, or whose
+configuration is refused before any socket opens, exits 5.
 
 In JSON the same document carries a `connection` object: string `hub_url`,
 integer `peer_chain_limit` (the limit the dial used), boolean `connected`,

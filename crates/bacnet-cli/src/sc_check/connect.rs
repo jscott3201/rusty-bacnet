@@ -14,8 +14,10 @@ use crate::args::Cli;
 use crate::sc_doctor::{self, Mark, PHASES, Phase, ScFailure};
 use crate::transport::{TransportArgs, build_sc_client};
 
-/// The exit status when the inventory had no errors but the dial failed: 4
-/// is the write guard's across the CLI.
+/// The exit status when the inventory had no errors but the dial, or its
+/// configuration, failed: a refusal before any socket opens (a key-exchange
+/// policy this build cannot meet, settings the transport refuses) counts
+/// too. 4 is the write guard's across the CLI.
 pub(super) const DIAL_FAILED: u8 = 5;
 
 /// The hub connection's part of the report. The field names are the JSON
@@ -89,7 +91,9 @@ pub(super) fn dial(cli: &Cli) -> Connection {
 }
 
 fn run(args: &TransportArgs) -> Result<Option<ScTlsReport>, Error> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    // One dial and one disconnect: the client's tasks run while `block_on`
+    // polls, and nothing on the way blocks a worker.
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| {

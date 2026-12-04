@@ -22,7 +22,7 @@ Some commands and options need a Cargo feature; their entries below say which. T
 | 2 | The arguments did not parse; nothing is sent. Also plain `bacnet` where the terminal UI can't open |
 | 3 | `sc-check` could not complete |
 | 4 | The write guard refused the command (`--allow-write` or `--yes` missing); nothing is sent |
-| 5 | `sc-check --connect`: the credentials passed the offline checks, but the hub dial failed |
+| 5 | `sc-check --connect`: the credentials passed the offline checks, but the dial, or its configuration, failed |
 
 ## Names and targets
 
@@ -84,8 +84,8 @@ These options go before or after the command, except `--routed-path-limit`, `--n
 - `--sc-failover-url <URL>`: SC failover hub WebSocket URL, used when the primary hub can't be reached or its reconnects run out. Turns on --sc-reconnect. Needs the `sc-tls` feature.
 - `--sc-reconnect`: Redial a lost SC hub connection with backoff (10 s doubling to 10 min, 10 attempts). A TUI profile does this unless it sets reconnect = false. Needs the `sc-tls` feature.
 - `--sc-connect-timeout <MS>`: SC connect timeout in milliseconds, for each hub dial and handshake (1 to 600000; default 10000). Needs the `sc-tls` feature.
-- `--sc-key-exchange <POLICY>`: SC TLS key-exchange policy: prefer-hybrid offers the hybrid post-quantum groups first and still accepts classical ones; classical-only is for a hub or middlebox known to mishandle the larger hybrid offer, never an answer to one failed handshake; hybrid-required refuses a hub without a hybrid group and is outside the standard's required profile (default prefer-hybrid). Refused off BACnet/SC: it needs --sc or a profile named with tui --profile, and mcp, sc-check, capture and mstp-ports refuse it. Needs the `sc-tls` feature.
-- `--sc-peer-chain-limit <COUNT>`: SC peer chain limit: the most certificates the hub may present in the TLS handshake, its own included, 1 to 16 (default 4). A longer chain is refused before any of it is checked. Refused off BACnet/SC, as --sc-key-exchange is. Needs the `sc-tls` feature.
+- `--sc-key-exchange <POLICY>`: SC TLS key-exchange policy: prefer-hybrid offers the hybrid post-quantum groups first and still accepts classical ones; classical-only is for a hub or middlebox known to mishandle the larger hybrid offer, never an answer to one failed handshake; hybrid-required refuses a hub without a hybrid group and is outside the standard's required profile (default prefer-hybrid). Refused off BACnet/SC: it needs --sc or a profile named with tui --profile, and mcp, offline sc-check, capture and mstp-ports refuse it; sc-check --connect takes it. Needs the `sc-tls` feature.
+- `--sc-peer-chain-limit <COUNT>`: SC peer chain limit: the most certificates the hub may present in the TLS handshake, its own included, 1 to 16 (default 4). A longer chain is refused before any of it is checked. Refused off BACnet/SC, and taken by sc-check --connect, as --sc-key-exchange is. Needs the `sc-tls` feature.
 - `--sc-ca <FILE>`: SC trusted site CA PEM file (required for SC; no system-root fallback; read up to 1 MiB). Needs the `sc-tls` feature.
 - `--sc-cert <SC_CERT>`: SC TLS certificate PEM file (read up to 1 MiB). Needs the `sc-tls` feature.
 - `--sc-key <SC_KEY>`: SC TLS private key PEM file: one unencrypted key (read up to 1 MiB). Needs the `sc-tls` feature.

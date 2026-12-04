@@ -576,8 +576,9 @@ fn device_passwords_over_the_limit_are_refused_at_parse_time() {
 /// takes the transport from the profile only, `serve` alone needs a
 /// profile, and `connect` and `authorize` build no link; the refusal names
 /// the profile key that sets it there. `capture` and `mstp-ports` open no
-/// BACnet link, and `sc-check`, which is offline, refuses each with its
-/// other transport options.
+/// BACnet link, and `sc-check` without `--connect`, which is offline,
+/// refuses each with its other transport options (`sc-check --connect`
+/// takes both: tests/sc_check_connect.rs).
 #[test]
 fn the_sc_hardening_flags_are_refused_where_no_sc_link_is_made() {
     for [flag, value, key] in [

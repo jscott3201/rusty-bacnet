@@ -444,7 +444,7 @@ JSON in this shape, which scripts can rely on:
 | 2 | Usage error from the argument parser (an unknown flag, a missing argument, a [format](#output-formats) the command doesn't print, or no command where the terminal UI can't open); nothing is sent |
 | 3 | `sc-check` could not complete (see [the SC check guide](sc-check.md)) |
 | 4 | The write guard refused the command; nothing is sent |
-| 5 | `sc-check --connect`: the credential inventory had no errors, but the hub dial failed |
+| 5 | `sc-check --connect`: the credential inventory had no errors, but the dial, or its configuration, failed |
 
 A usage error (2) is decided before the write guard (4): `write` with a
 format it doesn't print exits 2 whether or not `--allow-write` is given.
@@ -461,8 +461,8 @@ time. The identity file is required; trust and key inputs are optional.
 Output is human-readable in a terminal and JSON through a pipe, with explicit
 `--format table|json` and `--json` overrides. Exit 0 permits warnings, 1 reports
 local inspection errors, 2 rejects usage, and 3 means inspection/output could
-not complete. Transport flags such as `--sc` and `--sc-url` are rejected even
-though credential paths use the existing global flags. With `--sc-ca`, it also
+not complete. Offline, transport flags such as `--sc` and `--sc-url` are
+rejected even though credential paths use the existing global flags. With `--sc-ca`, it also
 reports whether a CA in that file issued the certificate directly.
 
 `bacnet sc-check --connect` (#2889) goes one step further: after an inventory
@@ -471,7 +471,7 @@ would, reports what TLS negotiated (the TUI connection view's lines) or the
 phase that failed with the TUI doctor's hint, and disconnects. It also needs
 `--sc-ca`, `--sc-key`, `--sc-vmac` and `--sc-device-uuid`, takes
 `--sc-connect-timeout`, `--sc-key-exchange` and `--sc-peer-chain-limit`, and
-exits 5 when the dial fails; JSON output gains a `connection` object in the
+exits 5 when the dial, or its configuration, fails; JSON output gains a `connection` object in the
 same document. Read the [command contract and examples](sc-check.md) for
 diagnostics, JSON fields, the same checks before every SC dial, and an
 OpenSSL recipe for a lab PKI.
