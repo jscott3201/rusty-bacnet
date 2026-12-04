@@ -9,7 +9,9 @@ use bacnet_transport::sc::{ScConnectionState, ScReconnectConfig, ScTransport, We
 use bacnet_transport::sc_hub::{
     ScHub, ScHubCertificateBinding, ScHubCertificateBindings, ScHubTlsConfig,
 };
-use bacnet_transport::sc_tls::{ScHandshakeKind, ScNodeTlsConfig, TlsWebSocket};
+use bacnet_transport::sc_tls::{
+    ScCertificateAlgorithms, ScHandshakeKind, ScNodeTlsConfig, TlsWebSocket,
+};
 use futures_util::{SinkExt, StreamExt};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use tokio::net::TcpListener;
@@ -139,6 +141,17 @@ async fn exact_order_omitted_anchor_and_unparseable_extra_do_not_change_tls_acce
     assert_eq!(meta.subject(), "CN=peer 1");
     assert_eq!(meta.issuer(), "CN=snapshot CA");
     assert!(info.certificates()[2].metadata().is_none());
+    // The report reads the same list: the leaf, then the rest as presented,
+    // with the entry that is no certificate as unknown.
+    let session = info.session();
+    assert_eq!(session.handshake(), ScHandshakeKind::Full);
+    assert_eq!(
+        (&session.leaf().public_key, &session.leaf().signature),
+        (meta.public_key_algorithm(), meta.signature_algorithm())
+    );
+    assert_eq!(session.presented().len(), 2);
+    assert_ne!(session.presented()[0], ScCertificateAlgorithms::UNKNOWN);
+    assert_eq!(session.presented()[1], ScCertificateAlgorithms::UNKNOWN);
     assert_eq!(
         info.leaf_sha256().as_slice(),
         aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &chain[0]).as_ref()

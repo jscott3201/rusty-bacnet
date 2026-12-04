@@ -1874,8 +1874,73 @@ let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "nod
   (`key_exchange_fips_fallback()` on the configuration) and `HybridRequired`
   is refused with `ScTlsConfigError::KeyExchangeUnavailable`.
 - Certificates and signatures stay classical until #2872, so the hybrid
-  protects recorded sessions against later decryption only.
+  protects recorded sessions against later decryption only. The TLS library
+  can already verify ML-DSA certificates, so `ScTlsAlgorithms::verifies()`
+  and the PICS list the ML-DSA schemes; issuing and deploying such
+  certificates with this stack is not supported yet, and the PICS prints a
+  note saying so under any block that lists one.
 - The policy types build without `sc-tls`; the setters need it.
+
+The session report (#2871): each TLS connection captures one `ScTlsSession`
+when its handshake finishes, from the TLS library's own connection state.
+
+| Where | How |
+|---|---|
+| a node's hub link | `ScTransport::tls_session()`, `ScLinkMonitor::tls_session()`, `ScTlsPeerInfo::session()`, and `ScLinkTls::session()` from a port |
+| a hub's clients | `ScHub::sessions()` (`ScHubSession`: VMAC, device UUID, peer address, `tls`), at most one per registered client; `ScHubStatus::hybrid_sessions` and `classical_sessions` |
+| a direct listener | logged at debug; not otherwise exposed yet |
+
+- `ScTlsSession` gives `side()`, `key_exchange_policy()`, `handshake()`,
+  `hello_retry()` (`None` when resumed: the library does not say),
+  `version()`, `cipher_suite()`, `key_exchange()`, `leaf()`, `presented()`,
+  `presented_omitted()`, and the summaries `key_exchange_kind()` and
+  `leaf_authentication_kind()`.
+- Only `leaf()` describes authentication. The library hands over the peer's
+  certificates as sent, not the validated path, so `presented()` is labelled
+  as presented and feeds no summary. The library does not expose the scheme
+  of the peer's handshake signature; the leaf's key algorithm stands for it.
+- `leaf_authentication_kind()` returns an `ScLeafAuthenticationKind`
+  (`LeafPostQuantum`, `LeafClassical`, `Unknown`) from the leaf's key and
+  the signature on the leaf alone. The path above the leaf is not judged: an
+  ML-DSA leaf under a classical issuer or root reads `LeafPostQuantum`, so
+  the value is never a statement that authentication is post-quantum. A key
+  or signature algorithm without a name (`Other`) gives `Unknown`.
+- Bounds: the leaf plus at most `MAX_PRESENTED` (4) certificates are decoded,
+  the rest counted; an unnamed object identifier is kept as at most
+  `MAX_OID_TEXT` (64) characters; a certificate that does not decode is
+  `Unknown`. One report is under 1.5 KiB and holds no certificate bytes.
+  That bounds the report, not the process: the TLS library keeps the chain a
+  peer presented (at most 64 KiB, its limit for a certificate message) for
+  the life of the connection and in each resumption state of a hub's session
+  cache.
+- `ScTlsVersion`, `ScCipherSuite` and `ScSignatureScheme` are made with
+  `from_code_point`; their `Other` variant holds a value only that function
+  makes, never for a code point that has a named variant, so equal code
+  points compare equal. `ScCertificateAlgorithms::new` builds one (the
+  struct is `#[non_exhaustive]`, as is `ScHandshakeKind`).
+- `ScCertificateMetadata` gains the typed `public_key_algorithm()` and
+  `signature_algorithm()`. `ScTlsPeerInfo::protocol_version()` and
+  `cipher_suite()` are gone: read `session().version()` and
+  `session().cipher_suite()`, whose `name()` is the registry name.
+- `ScNodeTlsConfig::algorithms()` and `ScHubTlsConfig::algorithms()` return
+  an `ScTlsAlgorithms` read back from the built configuration's provider and
+  key: versions, suites, groups, the schemes it `verifies()` and the one it
+  `signs_with()`, with `offers_and_verifies_required_profile()`,
+  `signs_with_required_scheme()` (`None` without a key) and
+  `beyond_required_profile()`. `ScTlsAlgorithms::for_policy` reads the same
+  without a key.
+- `PicsConfig::sc_tls` is a `PicsScTls`: one `ScTlsAlgorithms` for each role
+  the device has (`node`, `hub`), and `generates_own_keys` for a product
+  that makes its own keys and signing requests (the stack does not). The
+  PICS prints a "BACnet/SC TLS (Annex AB.7.4)" block per role, labelled.
+  `BACnetServer::generate_pics` now returns a `Result`: a server over
+  BACnet/SC always declares its own node configuration, and a different
+  `sc_tls.node` from the caller is refused with `PicsScTlsMismatch`, whose
+  message and `differences()` name what differs (policy, groups, suites,
+  schemes verified, signing scheme). `PicsConfig::check_claim` counts a
+  declared role as a BACnet/SC link.
+- `ScKeyExchangeGroup::Other` holds an `ScOtherKeyExchangeGroup`, made by
+  `from_code_point` alone, as for the version, suite and scheme types.
 
 Private-key memory: the `ScNodeTlsConfig` and `ScHubTlsConfig` constructors
 clear the key file's text and every decoded key when they finish, error paths
@@ -1990,7 +2055,8 @@ no wait and, unless it implements `close`, no close frame. A custom port that
 implements `close` usually returns `true` there too.
 `WebSocketPort::link_tls()` is the third hook (#2871): a port over TLS returns
 an `ScLinkTls` (the key-exchange policy and the negotiated group, built with
-`ScLinkTls::new`), which the link status below reports. The default is `None`,
+`ScLinkTls::new` and read with `key_exchange_policy()`, `key_exchange()` and
+`session()`), which the link status below reports. The default is `None`,
 for a port with no TLS session of this stack.
 
 `ScTransport::connection_status()` returns an `ScLinkStatus` snapshot: the

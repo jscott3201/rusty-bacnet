@@ -79,7 +79,7 @@
       "name": "NETWORK_SECURITY"
     }
   ],
-  "generatedBy": "crates/bacnet-integration-tests/support_tables.rs; run `cargo run -p bacnet-integration-tests --example support-tables`, do not edit",
+  "generatedBy": "crates/bacnet-integration-tests/support_tables.rs; run `cargo run -p bacnet-integration-tests --features sc-tls --example support-tables`, do not edit",
   "objectTypes": [
     {
       "create": true,

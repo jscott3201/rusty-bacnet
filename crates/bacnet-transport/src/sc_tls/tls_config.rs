@@ -222,6 +222,18 @@ impl ScNodeTlsConfig {
         self.key_exchange.fips_fallback
     }
 
+    /// What this configuration can negotiate, read back from the provider
+    /// the TLS library holds for it and from its own key (#2871): the
+    /// source of a PICS's TLS lines, so they cannot differ from what the
+    /// handshakes do.
+    pub fn algorithms(&self) -> crate::sc::ScTlsAlgorithms {
+        crate::sc_tls::algorithms::read(
+            self.key_exchange.policy,
+            self.inner.crypto_provider(),
+            Some(&self.material.certified),
+        )
+    }
+
     /// Tests of the check after the handshake: record `policy` as the one in
     /// force while the TLS library keeps the lists this was built with, the
     /// only way to make the library settle on a group the policy forbids.

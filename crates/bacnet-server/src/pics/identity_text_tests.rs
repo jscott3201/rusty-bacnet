@@ -403,7 +403,7 @@ async fn the_server_pics_matches_the_served_device() {
         ["Before", "M1", "1.0", "1.1"],
         ["After", "M2", "2.0", "2.1"],
     ] {
-        let pics = server.generate_pics(&PicsConfig::default()).await;
+        let pics = server.generate_pics(&PicsConfig::default()).await.unwrap();
         assert_eq!(strings(&pics), expected);
         for (property, value) in TEXT.into_iter().zip(expected) {
             let served = server.read_local(&oid, property, None).await.unwrap();

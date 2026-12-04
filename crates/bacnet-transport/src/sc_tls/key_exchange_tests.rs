@@ -215,7 +215,11 @@ fn this_build_resolves_every_policy_to_itself() {
 #[test]
 fn the_check_after_the_handshake_passes_only_the_policys_groups() {
     for policy in Policy::ALL.iter().copied() {
-        for group in Group::OFFERED.iter().copied().chain([Group::Other(513)]) {
+        for group in Group::OFFERED
+            .iter()
+            .copied()
+            .chain([Group::from_code_point(513)])
+        {
             let verdict = enforce(policy, Some(group));
             if policy.permits(group) {
                 assert_eq!(verdict, Ok(()), "{policy} {group}");

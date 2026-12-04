@@ -263,6 +263,11 @@ pub struct ScHubStatus {
     /// module cannot run ML-KEM on this CPU, though `PreferHybrid` was asked
     /// for (see [`ScKeyExchangePolicy`](crate::sc::ScKeyExchangePolicy)).
     pub key_exchange_fips_fallback: bool,
+    /// Registered clients whose key exchange is hybrid post-quantum.
+    pub hybrid_sessions: usize,
+    /// Registered clients whose key exchange is classical. Sampled apart
+    /// from `client_count`, so the three need not add up at every instant.
+    pub classical_sessions: usize,
 }
 
 /// Per-hub admission runtime: validated limits, optional shared policy,
@@ -493,6 +498,8 @@ mod tests {
             outcomes: super::super::ScHubOutcomeCounts::default(),
             key_exchange_policy: crate::sc::ScKeyExchangePolicy::PreferHybrid,
             key_exchange_fips_fallback: false,
+            hybrid_sessions: 1,
+            classical_sessions: 0,
         };
         // Exact-match: any future identity field breaks this on purpose.
         assert_eq!(
@@ -500,7 +507,8 @@ mod tests {
             "ScHubStatus { listening: true, limits: ScHubAdmissionLimits { max_clients: 256, max_handshakes: 256 }, \
              client_count: 1, handshake_count: 2, admin_denied: 3, \
              broadcast_drops: ScHubBroadcastDropCounts { sender_exhausted: 4, global_exhausted: 5 }, outcomes: ScHubOutcomeCounts { uuid_replacements: 0, vmac_collision_rejections: 0, registered_capacity_rejections: 0, total_active_accept_drops: 0, handshake_accept_drops: 0, tls_timeouts: 0, key_exchange_refusals: 0, websocket_timeouts: 0, connect_timeouts: 0, unicast_no_target: 0, unicast_target_limit: 0, unicast_send_timeout: 0, unicast_send_error: 0, heartbeat_retirements: 0 }, \
-             key_exchange_policy: PreferHybrid, key_exchange_fips_fallback: false }"
+             key_exchange_policy: PreferHybrid, key_exchange_fips_fallback: false, \
+             hybrid_sessions: 1, classical_sessions: 0 }"
         );
     }
 

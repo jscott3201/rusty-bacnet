@@ -87,6 +87,7 @@ path = "../../examples/rust/readme_server.rs"
 # Rewrites the website's capability tables, website/src/data/support.json,
 # and its sample PICS, website/src/content/docs/project/sample-pics.md
 # (#1496); tests/support_tables.rs fails when either committed file is stale.
+# Run it with `--features sc-tls`: the sample PICS needs the TLS library.
 [[example]]
 name = "support-tables"
 path = "support_tables_write.rs"

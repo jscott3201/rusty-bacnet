@@ -63,7 +63,7 @@ async fn two_of_our_peers_settle_on_the_hybrid_and_a_second_dial_resumes_on_it()
         let node = site.node_under(policy);
         let first = dial(hub.local_addr().unwrap(), node.clone()).await.unwrap();
         assert_eq!(group(&first), Group::X25519Mlkem768, "{policy}");
-        assert_eq!(first.link_tls().unwrap().key_exchange_policy, policy);
+        assert_eq!(first.link_tls().unwrap().key_exchange_policy(), policy);
         assert_eq!(first.peer_info().handshake_kind(), ScHandshakeKind::Full);
         // Every resumed TLS 1.3 handshake runs a new exchange from the
         // policy's list, so a resumption is hybrid too.

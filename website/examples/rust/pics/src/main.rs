@@ -44,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         data_link_layers: vec![DataLinkSupport::BipV4],
         ..PicsConfig::default()
     };
-    let pics = server.generate_pics(&pics_config).await;
+    let pics = server.generate_pics(&pics_config).await?;
     server.stop().await?;
     println!("{}", pics.generate_markdown());
     Ok(())

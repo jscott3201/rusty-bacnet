@@ -2099,7 +2099,7 @@ To release:
    version fields:
 
    ```bash
-   cargo run -p bacnet-integration-tests --example support-tables  # support.json and sample-pics.md
+   cargo run -p bacnet-integration-tests --features sc-tls --example support-tables  # support.json and sample-pics.md (the sample reads its TLS section from the TLS library)
    ```
 
    Unlike the references, both files are checked on every PR: the workspace

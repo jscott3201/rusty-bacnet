@@ -53,6 +53,7 @@ mod relay;
 mod relay_send;
 mod resolution_transit;
 mod retirement;
+mod sessions;
 mod tasks;
 mod timeouts;
 mod timing;
@@ -68,6 +69,7 @@ pub use broadcast_rate::{ScHubBroadcastDropCounts, ScHubBroadcastRatePolicy};
 pub use certificate_bindings::{ScHubCertificateBinding, ScHubCertificateBindings};
 pub use graceful::{ScHubGracefulTimeouts, ScHubShutdownOutcome};
 pub use outcomes::ScHubOutcomeCounts;
+pub use sessions::ScHubSession;
 pub use timeouts::ScHubHandshakeTimeouts;
 pub use timing::{SC_HUB_PROBE_LIVENESS_BOUND, SC_HUB_PROBE_MAX_LIVENESS_BOUND, ScHubProbePolicy};
 pub use tls_config::ScHubTlsConfig;
@@ -413,6 +415,8 @@ impl ScHub {
             outcomes: self.clients.outcomes.snapshot(),
             key_exchange_policy: self.key_exchange.policy,
             key_exchange_fips_fallback: self.key_exchange.fips_fallback,
+            hybrid_sessions: self.clients.sessions.hybrid(),
+            classical_sessions: self.clients.sessions.classical(),
         }
     }
 
@@ -515,6 +519,7 @@ async fn handle_client_observed(
             read,
             write,
             verified_leaf: None,
+            tls: None,
         },
         HubConnectionContext {
             hub: (hub_vmac, hub_uuid),

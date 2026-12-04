@@ -267,6 +267,9 @@ pub struct BACnetServer<T: TransportPort = AnyTransport> {
     broadcaster: Arc<broadcaster::BroadcasterState<T>>,
     transport_cleanup: Option<TransportCleanup<T>>,
     transport_cleanup_error: Option<String>,
+    /// What this server's BACnet/SC TLS configuration can negotiate, for
+    /// its PICS (#2871); `None` on every other link.
+    pub(crate) sc_tls: Option<bacnet_transport::sc::ScTlsAlgorithms>,
     network_number_task: Option<JoinHandle<()>>,
     /// The checks of [`Self::learned_routers`] (#2831).
     router_task: Option<JoinHandle<()>>,

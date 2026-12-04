@@ -10,7 +10,9 @@ pub mod inspection;
 pub(crate) mod key_exchange;
 pub(crate) mod material;
 pub use material::MAX_PEM_FILE_BYTES;
+pub(crate) mod algorithms;
 mod peer_info;
+pub(crate) mod session;
 pub use peer_info::{ScCertificateMetadata, ScHandshakeKind, ScPeerCertificate, ScTlsPeerInfo};
 mod subject_alt_name;
 pub use subject_alt_name::ScSubjectAltName;
@@ -27,8 +29,11 @@ mod tls_config;
 pub use tls_config::ScNodeTlsConfig;
 // The key-exchange policy types live in `sc`, which builds without `sc-tls`.
 pub use crate::sc::{
-    ScKeyExchangeFailure, ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy,
-    ScKeyExchangePolicyParseError,
+    MAX_OID_TEXT, MAX_PRESENTED, ScCertificateAlgorithms, ScCipherSuite, ScKeyExchangeFailure,
+    ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy, ScKeyExchangePolicyParseError,
+    ScLeafAuthenticationKind, ScOid, ScOtherCipherSuite, ScOtherKeyExchangeGroup,
+    ScOtherSignatureScheme, ScOtherTlsVersion, ScPublicKeyAlgorithm, ScSignatureAlgorithm,
+    ScSignatureScheme, ScTlsAlgorithms, ScTlsBeyondProfile, ScTlsSession, ScTlsSide, ScTlsVersion,
 };
 
 pub(crate) mod direct_accept;
@@ -228,6 +233,7 @@ impl TlsWebSocket {
                 .ok_or_else(|| tls_failure::no_peer_certificate(&addr))?;
         let peer_info = std::sync::Arc::new(ScTlsPeerInfo::capture(
             tls_stream.get_ref().1,
+            policy,
             peer_address,
             intended_server_name,
             verified_leaf,
@@ -251,11 +257,12 @@ impl TlsWebSocket {
         }
 
         let (write, read) = ws_stream.split();
+        let link_tls = crate::sc::ScLinkTls::of_session(std::sync::Arc::clone(peer_info.session()));
         Ok(Self {
             verified_leaf,
             peer_info,
             peer_address,
-            link_tls: crate::sc::ScLinkTls::new(policy, negotiated),
+            link_tls,
             write: Mutex::new(write),
             read: Mutex::new(read),
         })

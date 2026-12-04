@@ -197,7 +197,8 @@ async fn assert_profile(wire: &mut Wire, target: ObjectIdentifier, clock: bool) 
     let pics = wire
         .server
         .generate_pics(&crate::pics::PicsConfig::default())
-        .await;
+        .await
+        .unwrap();
     let device = pics
         .supported_object_types
         .iter()

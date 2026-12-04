@@ -108,7 +108,8 @@ async fn default_and_clockless_start_bind_truthful_device_clock() {
 
         let pics = server
             .generate_pics(&crate::pics::PicsConfig::default())
-            .await;
+            .await
+            .unwrap();
         for service_name in ["TimeSynchronization", "UTCTimeSynchronization"] {
             let executed = pics
                 .supported_services

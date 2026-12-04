@@ -44,6 +44,7 @@ impl Peer {
                 read,
                 write: Arc::new(Mutex::new(write)),
                 verified_leaf,
+                tls: None,
             },
             super::context::HubConnectionContext {
                 hub: ([0x10; 6], [0x10; 16]),

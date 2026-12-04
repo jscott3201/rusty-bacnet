@@ -25,12 +25,29 @@ fn each_policy_lists_its_groups_in_offer_order() {
     );
 }
 
+/// `Other` is never a second spelling of a named group: over every code
+/// point a group is `Other` exactly when it has no name, and the group made
+/// from its code point again is equal to it.
+#[test]
+fn other_never_holds_a_named_groups_code_point() {
+    let mut named = 0;
+    for code_point in 0..=u16::MAX {
+        let group = G::from_code_point(code_point);
+        assert_eq!(matches!(group, G::Other(_)), group.name().is_none());
+        assert_eq!(group.code_point(), code_point);
+        assert_eq!(group, G::from_code_point(group.code_point()));
+        named += usize::from(group.name().is_some());
+    }
+    assert_eq!(named, G::OFFERED.len());
+}
+
 #[test]
 fn a_group_this_stack_does_not_offer_is_outside_every_policy() {
     // Pure ML-KEM-768 (513) and a made-up code point.
     for code_point in [513, 0xfeed] {
         let group = G::from_code_point(code_point);
-        assert_eq!(group, G::Other(code_point));
+        assert!(matches!(group, G::Other(other) if other.code_point() == code_point));
+        assert_eq!(group.code_point(), code_point);
         assert_eq!(group.kind(), ScKeyExchangeKind::Unknown);
         assert!(!group.post_quantum());
         for policy in P::ALL.iter().copied() {
@@ -64,8 +81,8 @@ fn groups_carry_the_registry_names_and_code_points() {
         assert_eq!(group.code_point(), code_point);
         assert_eq!(G::from_code_point(code_point), group);
     }
-    assert_eq!(G::Other(0x0201).name(), None);
-    assert_eq!(G::Other(0x0201).to_string(), "group 0x0201");
+    assert_eq!(G::from_code_point(0x0201).name(), None);
+    assert_eq!(G::from_code_point(0x0201).to_string(), "group 0x0201");
 }
 
 #[test]

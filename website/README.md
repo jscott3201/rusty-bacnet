@@ -360,7 +360,7 @@ artifact or fetch a mutable branch in the deployment job.
 - `src/data/support.json`: the capability tables on `project/conformance`
   (#1496), generated from the code by
   `crates/bacnet-integration-tests/support_tables.rs`; don't edit it. Run
-  `cargo run -p bacnet-integration-tests --example support-tables` to
+  `cargo run -p bacnet-integration-tests --features sc-tls --example support-tables` to
   regenerate it. A workspace test fails when it is stale, so a PR that adds
   an object type, a listed service or a transport feature regenerates it.
   `src/lib/support.mjs` turns it into the page's tables, for the

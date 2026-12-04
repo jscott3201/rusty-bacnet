@@ -179,8 +179,22 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// (device profile, data links, network roles, etc.). The vendor and model names, the firmware and
     /// application versions, and the protocol version and revision come from the served Device object,
     /// so the PICS can't contradict what the device reports.
-    pub async fn generate_pics(&self, pics_config: &crate::pics::PicsConfig) -> crate::pics::Pics {
+    ///
+    /// A server over BACnet/SC declares its own node TLS configuration
+    /// (#2871), whatever the caller's `sc_tls.node` is: left out, it is
+    /// filled in; equal, it stands; different, the PICS is refused with
+    /// [`PicsScTlsMismatch`](crate::pics::PicsScTlsMismatch), so a running
+    /// server's PICS cannot state a configuration the server does not run.
+    pub async fn generate_pics(
+        &self,
+        pics_config: &crate::pics::PicsConfig,
+    ) -> Result<crate::pics::Pics, crate::pics::PicsScTlsMismatch> {
         let (config, execution) = (Arc::clone(&self.config), self.execution);
+        let mut filled = pics_config.clone();
+        if let Some(running) = &self.sc_tls {
+            filled.sc_tls.declare_running_node(running)?;
+        }
+        let pics_config = &filled;
         let owned = pics_config.clone();
         let generate = move |db: OwnedRwLockReadGuard<ObjectDatabase>| {
             crate::pics::PicsGenerator::new(&db, &config, &owned)
@@ -192,7 +206,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             .request_tasks
             .for_caller(Arc::clone(&self.db).read_owned(), generate)
             .await;
-        match generated {
+        Ok(match generated {
             Some(pics) => pics,
             // Its runtime dropped the task before it read: read here.
             None => {
@@ -200,7 +214,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                     .for_server(self.execution)
                     .generate()
             }
-        }
+        })
     }
 }
 

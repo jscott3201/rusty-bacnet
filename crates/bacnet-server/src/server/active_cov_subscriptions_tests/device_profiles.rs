@@ -181,7 +181,8 @@ async fn selected_device_profiles_preserve_live_cov_bindings_services_and_pics()
         let pics = wire
             .server
             .generate_pics(&crate::pics::PicsConfig::default())
-            .await;
+            .await
+            .unwrap();
         let device = pics
             .supported_object_types
             .iter()

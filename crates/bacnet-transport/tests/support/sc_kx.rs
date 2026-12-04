@@ -219,7 +219,7 @@ pub async fn dial(
 /// The group a node's connection settled on.
 pub fn group(ws: &TlsWebSocket) -> ScKeyExchangeGroup {
     ws.link_tls()
-        .and_then(|tls| tls.key_exchange)
+        .and_then(|tls| tls.key_exchange())
         .expect("a TLS connection names its group")
 }
 

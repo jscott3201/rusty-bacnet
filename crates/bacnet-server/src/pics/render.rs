@@ -132,6 +132,8 @@ impl Pics {
         }
         out.push('\n');
 
+        out.push_str(&super::sc_tls::text(&self.sc_tls));
+
         out.push_str("--- Network Layer Options ---\n");
         out.push_str(&format!(
             "  Router:         {}\n",
@@ -242,6 +244,8 @@ impl Pics {
             out.push_str(&format!("- {dl}\n"));
         }
         out.push('\n');
+
+        out.push_str(&super::sc_tls::markdown(&self.sc_tls));
 
         out.push_str("## Network Layer Options\n\n");
         out.push_str("| Feature | Supported |\n");

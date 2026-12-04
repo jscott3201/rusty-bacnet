@@ -250,7 +250,7 @@ async fn the_server_pics_and_the_served_device_state_the_identitys_claim() {
         let color = bacnet_objects::color::ColorObject::new(1, "CLR-1").unwrap();
         let added = server.database().write().await.add(Box::new(color));
         assert_eq!(added.is_ok(), claimed >= ProtocolRevision::R24, "{claimed}");
-        let pics = server.generate_pics(&PicsConfig::default()).await;
+        let pics = server.generate_pics(&PicsConfig::default()).await.unwrap();
         assert_eq!(pics.vendor_info.protocol_revision, claimed.get());
         let lists_color = pics
             .supported_object_types
@@ -397,7 +397,7 @@ async fn the_server_pics_matches_the_served_device() {
             };
             *value = u16::try_from(raw).unwrap();
         }
-        let pics = server.generate_pics(&PicsConfig::default()).await;
+        let pics = server.generate_pics(&PicsConfig::default()).await.unwrap();
         assert_eq!(
             served,
             [version, revision].map(|v| u16::try_from(v).unwrap())

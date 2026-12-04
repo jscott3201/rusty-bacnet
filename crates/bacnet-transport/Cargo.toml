@@ -86,6 +86,7 @@ ethernet = []
 test-support = []
 
 [dev-dependencies]
+proptest.workspace = true
 rcgen.workspace = true
 # `tls12` on purpose: the tests then prove that an SC ClientHello lists no
 # TLS 1.2 suite even in a build that compiles TLS 1.2 in (#2871).
