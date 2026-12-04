@@ -30,6 +30,8 @@ Options:
   --mstp-port PORT     live, receive-only MS/TP monitor shots on this port
   --mstp-baud BAUD     the trunk's baud rate (default 38400)
   --tmux-only DIR      no Terminal window: save each shot's text to DIR
+  --crop               open the window larger than every shot and crop each
+                       shot to its pane, as in full screen (no window chrome)
   --terminal-profile N a Terminal settings set for the window's colours
   --font NAME          window font (default Menlo)
   --font-size PT       window font size (default 12)
@@ -118,7 +120,7 @@ SHOTS = {
     "sc-preview": (MAIN, "A BACnet/SC profile preview: hub URL, PEM file paths and first-use authorization."),
     "sc-profile-editor": (MAIN, "The BACnet/SC profile editor."),
     "sc-lint-warning": (MAIN, "An SC profile preview warning that the operational certificate expires within 30 days."),
-    "sc-hub-certs": (MAIN, "The SC screen connected: hub connector, VMAC and UUID, and the hub's certificate chain."),
+    "sc-hub-connection": (MAIN, "The SC screen connected: hub connector, VMAC and UUID, what TLS negotiated with the hub, and the hub's leaf certificate."),
     "sc-doctor": (MAIN, "The connection doctor with every phase passed."),
     "sc-credentials": (MAIN, "My credentials: this node's certificate, the CA bundle, the key match and the issuer check."),
     "sc-devices": (MAIN, "The device table over BACnet/SC, with a VMAC as the address."),
@@ -429,22 +431,32 @@ class Window:
         windows as full-screen tabs that can't be resized; then tmux keeps
         the pane at exactly cols x rows in the top-left corner (window-size
         manual, the rest filled with solid blocks) and each shot is cropped
-        to it."""
+        to it. --crop takes that path in a window: it opens the window a
+        few cells larger than every shot, so the set keeps the full-screen
+        look without full screen."""
         self.size = (cols, rows)
         if getattr(self, "crop", False):
             return
+        want = (cols, rows)
+        if self.opts.crop:
+            # Room right of and below the largest pane for tmux's border and
+            # at least two rows and columns of fill, which find_pane reads.
+            want = (max(size[0] for size, _ in SHOTS.values()) + 4,
+                    max(size[1] for size, _ in SHOTS.values()) + 4)
         osascript('tell application "Terminal"\n  set number of columns of %s to %d\n'
-                  '  set number of rows of %s to %d\nend tell' % (self.tab(), cols, self.tab(), rows))
+                  '  set number of rows of %s to %d\nend tell' % (self.tab(), want[0], self.tab(), want[1]))
         deadline = time.time() + 5
         got = ""
         while time.time() < deadline:
             got = self.cells()
-            if got == (cols, rows):
-                return
+            if got == want:
+                break
             time.sleep(0.2)
+        if got == (cols, rows):
+            return
         if got and got[0] >= cols and got[1] >= rows:
-            log("Terminal keeps its window at %dx%d (full screen?): cropping each shot to %dx%d"
-                % (got[0], got[1], cols, rows))
+            log("Terminal window at %dx%d (%s): cropping each shot to %dx%d"
+                % (got[0], got[1], "--crop" if self.opts.crop else "full screen?", cols, rows))
             self.start_cropping()
             return
         raise Failure("the Terminal window did not take %dx%d (it is %s); is the screen big enough?"
@@ -487,7 +499,10 @@ class Window:
         top, left, bottom, right = box
         # The pane takes cols of the window's columns; a box much wider means
         # the fill wasn't found (not drawn yet, or another colour).
-        cell_w = width / window_cells[0]
+        # Terminal pads both sides of the cells by about `left`. Leave it
+        # out: in a --crop window, only a few cells wider than the pane, it
+        # would push the estimate past the tolerance below.
+        cell_w = (width - 2 * left) / window_cells[0]
         if abs((right - left) - cols * cell_w) > 2 * cell_w:
             raise Failure("found a %d px wide box for the %dx%d pane in %s, expected about %d px"
                           % (right - left, cols, rows, path, cols * cell_w))
@@ -923,7 +938,7 @@ def sc(s, p, lab):
     p.send("a")
     p.wait(r"\| up \|")
     p.send("5")
-    p.shot("sc-hub-certs", wait=r"State\s+connected")
+    p.shot("sc-hub-connection", wait=r"State\s+connected")
     p.send("Tab")
     p.shot("sc-doctor", wait=r"every phase passed")
     p.send("Tab")
@@ -1058,6 +1073,7 @@ def main():
     ap.add_argument("--mstp-port", default="")
     ap.add_argument("--mstp-baud", default="38400")
     ap.add_argument("--tmux-only", default="")
+    ap.add_argument("--crop", action="store_true")
     ap.add_argument("--terminal-profile", default="")
     ap.add_argument("--font", default="Menlo")
     ap.add_argument("--font-size", type=int, default=12)
