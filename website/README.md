@@ -167,7 +167,9 @@ the pages, the manifest and the capture script name the same shots.
 and cwebp (`brew install tmux webp`) and Rust. It shoots its own Terminal
 window; when Terminal is in full screen, that window can't be resized, so the
 script keeps the TUI at the shot's size in the window's top-left corner and
-crops each shot to it.
+crops each shot to it. `--crop` does the same in an ordinary window, opened
+a few cells larger than the largest shot, so a run without full screen
+matches the committed shots.
 From the repository root:
 
 ```sh
@@ -207,10 +209,11 @@ Rerun it after a TUI change that the pages show, and review the new WebP images 
 committing them. A new shot needs an entry in `SHOTS` in `capture.py`, a step
 in one of its scenarios, and a page that uses it.
 
-The committed images were all taken in one run from the 0.15.0 release tree
+The committed images were taken in one run from the 0.15.0 release tree
 (#2110), with Terminal in full screen, so every shot is cropped to the pane
-and none shows window chrome. Take a refresh in one run too, so the set
-keeps one look. When a wait times out, the script names the scenario, the
+and none shows window chrome. The BACnet/SC shots that changed after it were
+retaken in one run with `--crop` (#2890). Take a refresh in one run too, and
+crop it (full screen or `--crop`), so the set keeps one look. When a wait times out, the script names the scenario, the
 text it waited for and the last shot taken, then prints the pane.
 
 ## Retained CI and publication reference
