@@ -30,7 +30,7 @@ test('integration navigation resolves task guides with release-pinned source lin
     'integrate/router', 'integrate/security', 'integrate/pics']);
   assert.deepEqual(navigation.find(group => group.label === 'Connect to a network').items.map(item => item.slug),
     ['connect/overview', 'connect/bacnet-ip', 'connect/across-subnets', 'connect/nat', 'connect/multicast',
-      'connect/ipv6', 'connect/bacnet-sc', 'connect/mstp', 'connect/mstp-realtime']);
+      'connect/ipv6', 'connect/bacnet-sc', 'connect/post-quantum', 'connect/mstp', 'connect/mstp-realtime']);
   assert.deepEqual(navigation.find(group => group.label === 'Contribute').items.map(item => item.slug),
     ['development/build-from-source', 'development/documentation']);
   assert.deepEqual(navigation.find(group => group.label === 'Evaluate and get help').items.map(item => item.slug),
@@ -50,6 +50,19 @@ test('integration navigation resolves task guides with release-pinned source lin
     assert.ok(body.includes(slug === 'reference/transports' ? '## Which guide next?' : '## Next steps'), slug);
     assert.ok(!body.includes('cargo install bacnet-cli --version'), slug);
   }
+});
+
+// The post-quantum page describes `dev`: it says so, and that the release
+// lacks what it describes, before anything else.
+test('the post-quantum page is scoped to dev and points at the settings', async () => {
+  const path = await guidePath('connect/post-quantum');
+  const page = frontmatter(await readFile(path, 'utf8'));
+  assert.ok(page.title && page.description);
+  const body = await plainBody(page.body, path, []);
+  const scope = body.indexOf(`merged after v${release} and ship in the next release`);
+  assert.ok(scope !== -1 && scope < body.indexOf('\n## '), 'scope stated before the first section');
+  assert.ok(body.includes('/rusty-bacnet/connect/bacnet-sc/#choose-the-key-exchange-policy'));
+  assert.ok(body.includes('\n## Next steps\n'));
 });
 
 test('release CLI source path is pinned while the lab remains release-scoped', async () => {

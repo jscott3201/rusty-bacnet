@@ -64,6 +64,10 @@
         "slug": "connect/bacnet-sc"
       },
       {
+        "label": "Post-quantum key exchange",
+        "slug": "connect/post-quantum"
+      },
+      {
         "label": "MS/TP & RS-485",
         "slug": "connect/mstp"
       },

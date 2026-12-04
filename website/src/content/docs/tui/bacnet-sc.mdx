@@ -44,9 +44,11 @@ Each pane takes the height its content needs, and Events gets what is left. A pa
 
 ### Hub connection
 
-What the TLS connection to the hub negotiated: the protocol version, the cipher suite and the key-exchange group with its kind (hybrid or classical), whether the handshake was full or resumed, this profile's key-exchange policy, and the algorithms of the hub's leaf certificate. Only the leaf line describes authentication, and only the leaf. A policy other than the default, `prefer-hybrid`, is marked `[!]` with what it gives up. Set it with `key_exchange` in the profile's `[sc]` table or `--sc-key-exchange`; the [BACnet/SC guide](/rusty-bacnet/connect/bacnet-sc/#choose-the-key-exchange-policy) says when to.
+The negotiated-session lines and the key-exchange policy were merged after v{release} and ship in the next release; in v{release} this view lists the hub's certificates only.
 
-Below that is the certificate chain the connected hub presented, leaf first, with each subject, issuer, expiry and signature algorithm, by name where it is a common one (such as `ecdsa-with-SHA256` or `sha256WithRSAEncryption`) and as its OID otherwise. TLS has already verified it; this view is for reading.
+What the TLS connection to the hub negotiated: the protocol version, the cipher suite and the key-exchange group with its kind (hybrid or classical), whether the handshake was full or resumed, this profile's key-exchange policy, and the algorithms of the hub's leaf certificate. Only the leaf line describes authentication, and only the leaf. A policy other than the default, `prefer-hybrid`, is marked `[!]` with what it gives up. Set it with `key_exchange` in the profile's `[sc]` table or `--sc-key-exchange`; the [BACnet/SC guide](/rusty-bacnet/connect/bacnet-sc/#choose-the-key-exchange-policy) says when to, and [post-quantum key exchange](/rusty-bacnet/connect/post-quantum/) says what a hybrid group protects.
+
+Below that are the certificates the connected hub sent, leaf first, with each subject, issuer, expiry and signature algorithm, by name where it is a common one (such as `ecdsa-with-SHA256` or `sha256WithRSAEncryption`) and as its OID otherwise. TLS verified the leaf, through a path to a CA in the profile's CA file, before the connection was made. The entries after the leaf are listed as the hub sent them, and a hub can send certificates that path never used, so only the leaf line above describes authentication. This view is for reading.
 
 ### The connection doctor
 
@@ -54,7 +56,7 @@ The doctor checks a dial in the order it happens: the URL, DNS, the TCP connecti
 
 ![The connection doctor with every phase passed.](../../../assets/tui/sc-doctor.webp)
 
-When a dial fails, the doctor opens by itself, marks the phase that failed, and says what to try. It recognises an untrusted CA, an expired or future-dated certificate (with clock skew when the dates are close), a key that doesn't match, a certificate without client-authentication key usage, a proxy that drops the upgrade or mangles its WebSocket headers, a hub address with no route, and a duplicate VMAC. Below the hint it names the failure's BACnet error code, such as `TCP_CONNECTION_REFUSED`.
+When a dial fails, the doctor opens by itself, marks the phase that failed, and says what to try. It recognises an untrusted CA, an expired or future-dated certificate (with clock skew when the dates are close), a key that doesn't match, a certificate without client-authentication key usage, a proxy that drops the upgrade or mangles its WebSocket headers, a hub address with no route, a key exchange refused under the session's key-exchange policy, and a duplicate VMAC. For a key-exchange refusal the hint names the policy and what to check; because a station on the network path can cause that failure, it never suggests a lower policy. Below the hint it names the failure's BACnet error code, such as `TCP_CONNECTION_REFUSED`.
 
 ![The connection doctor after a failed dial: TLS failed because the hub's CA is not trusted.](../../../assets/tui/sc-doctor-failure.webp)
 

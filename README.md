@@ -306,11 +306,94 @@ Python package has all but Ethernet.
 |---|---|---|
 | BACnet/IP | none | BBMD, foreign devices, a BBMD behind NAT, multicast |
 | BACnet/IPv6 | `ipv6` | Keeps to one concrete interface and address |
-| BACnet/SC | `sc-tls` | Nodes, direct connections and a hub over TLS 1.3 |
+| BACnet/SC | `sc-tls` | Nodes, direct connections and a hub over TLS 1.3; hybrid post-quantum key exchange by default after 0.15.0 ([below](#cryptography-on-bacnetsc)) |
 | MS/TP | `serial` | Standard and extended frames; on-wire timing not qualified |
 | Ethernet | `ethernet` | Linux only; needs `CAP_NET_RAW` |
 
 More: the [transport matrix](https://jscott3201.github.io/rusty-bacnet/reference/transports/).
+
+## Cryptography on BACnet/SC
+
+As of 0.16 development (the `dev` branch, December 2026). Release 0.15.0
+lists its one hybrid group last, so two 0.15.0 peers settle on a classical
+key exchange, and it has no policy setting or session report.
+
+**What BACnet/SC protects, and with what.** BACnet/SC (Annex AB of the
+standard) carries BACnet messages over a WebSocket inside TLS 1.3. Each end
+proves who it is with a certificate from a certificate authority (CA) that
+the site configures, and checks the other's. The two ends then agree on
+fresh keys that encrypt every message and reveal any change to it. Annex
+AB.7.4, as addendum cd amends it, has every device support one profile: the
+TLS_AES_128_GCM_SHA256 suite, ECDSA signatures on the P-256 curve and key
+exchange on that curve (secp256r1). Anything more is the implementer's
+choice, listed in the PICS.
+
+**What a quantum computer would break, and what it would not.** A large
+enough quantum computer would break the elliptic-curve mathematics behind
+that key exchange and those signatures, and RSA too. Two things follow:
+
+- Traffic recorded today could be decrypted once such a computer exists.
+  That is why the key exchange matters now.
+- Signatures could be forged from then on, so an attacker could pose as a
+  hub or a node in new connections. A recording does not help with that:
+  authentication is checked while a connection is made.
+
+It would not read a recorded session whose key exchange was hybrid, unless
+ML-KEM is broken too, and it would not break the AES encryption that carries
+the traffic: NIST's guidance keeps AES usable at the key sizes TLS uses.
+
+**What this stack does today.**
+
+- **Hybrid key exchange is on by default.** Nodes and hubs offer
+  X25519MLKEM768, then SecP256r1MLKEM768, then the classical groups x25519,
+  secp256r1 and secp384r1. A hybrid runs a classical elliptic-curve exchange
+  and ML-KEM-768 (NIST's FIPS 203) together and takes the keys from both, so
+  a recording stays private unless both are broken. A hub ends on the hybrid
+  whenever a node offers one.
+- **Authentication stays classical.** Certificates and their signatures are
+  ECDSA P-256 in the required profile, or whatever classical key the site's
+  CA issues. Nothing here claims post-quantum authentication. ML-DSA
+  certificates are planned
+  ([#2872](https://github.com/jscott3201/rusty-bacnet/issues/2872)), and so
+  is a P-384 and RSA-3072 option
+  ([#2873](https://github.com/jscott3201/rusty-bacnet/issues/2873)).
+
+**Three key-exchange policies.** `prefer-hybrid` is the default: keep it.
+`classical-only` is for a hub, peer or middlebox confirmed to mishandle the
+larger first message (about 1,500 bytes instead of 250); it turns the
+protection of recorded traffic off. `hybrid-required` is for a site where
+every peer is known to offer a hybrid; it refuses the rest and narrows the
+standard's required profile. A failed handshake is never by itself a reason
+to lower the policy: the messages that end a handshake that early are not
+authenticated, so anyone on the network path can fake one. The stack never
+lowers its policy after a failure.
+
+**Devices with only the required profile** still connect under the default,
+with a classical key exchange. When a node of this stack dials one, that
+costs one extra round trip, since the node's first key shares are for other
+groups.
+
+**FIPS and libraries.** No cryptography is hand-built here: TLS is rustls
+with the aws-lc-rs provider (AWS-LC). The project ships no FIPS build and
+claims none. A build on the library's FIPS module keeps only the algorithms
+the library calls FIPS-approved, both hybrids among them; on an x86-64
+processor with AVX2 but not BMI2, where that module's ML-KEM would crash, the
+default falls back to classical with a warning and `hybrid-required` is
+refused.
+
+**See what a connection negotiated.** A session report gives the group and
+its kind, the policy, the TLS version and suite, and the peer's leaf
+certificate algorithms: `bacnet -v` on the command line, the TUI's SC
+screen, MCP's `bacnet://session`, Python's `ScPeerInfo.tls`, and in Rust
+`ScTransport::tls_session()`. A hub lists every client's (`sessions()`) and
+counts hybrid and classical ones in its status. The PICS declares the
+algorithms beyond the required profile and the policy.
+
+More: [post-quantum key exchange on BACnet/SC](https://jscott3201.github.io/rusty-bacnet/connect/post-quantum/)
+(plain language), [Configure BACnet/SC](https://jscott3201.github.io/rusty-bacnet/connect/bacnet-sc/#choose-the-key-exchange-policy)
+(settings and the report on each surface) and the dated
+[implementation note](docs/sc-post-quantum.md) (standards, drafts and
+library versions).
 
 ## Crates
 
@@ -338,13 +421,17 @@ references at the `v0.15.0` tag; [`docs/`](docs/) tracks `dev`.
 | Writes | [Safe writes](https://jscott3201.github.io/rusty-bacnet/guides/safe-writes/), [mutation policy](docs/mutation-policy.md) |
 | Policies and limits | [Engineering docs index](docs/README.md) |
 | Upgrading | [Upgrade guide](https://jscott3201.github.io/rusty-bacnet/project/upgrading/), [changelog](CHANGELOG.md) |
+| BACnet/SC security | [Cryptography on BACnet/SC](#cryptography-on-bacnetsc), [post-quantum implementation note](docs/sc-post-quantum.md) |
 | Problems | [Troubleshooting](https://jscott3201.github.io/rusty-bacnet/help/troubleshooting/) |
 
 ## Status and roadmap
 
 Rusty BACnet is **not BTL certified**;
 [What's supported](https://jscott3201.github.io/rusty-bacnet/project/support/#whats-supported)
-lists what it implements. Planned work is on the
+lists what it implements. BACnet/SC key exchange is hybrid post-quantum by
+default on `dev`, after 0.15.0; authentication stays classical until
+[#2872](https://github.com/jscott3201/rusty-bacnet/issues/2872)
+([cryptography on BACnet/SC](#cryptography-on-bacnetsc)). Planned work is on the
 **[roadmap board](https://github.com/users/jscott3201/projects/4)**; releases
 have no dates and ship when their milestone is done.
 

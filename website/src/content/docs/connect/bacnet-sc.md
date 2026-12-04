@@ -5,7 +5,7 @@ description: "Treat certificate trust, local identities, and build features as e
 
 BACnet/SC setup combines a WebSocket/TLS connection with BACnet-specific identities and hub behavior. A successful TCP or TLS connection alone does not establish a complete BACnet/SC deployment.
 
-This guide covers CLI, Python and Rust setup, trust roles, durable device identity and failure stages. The [upgrade guide](/rusty-bacnet/project/upgrading/v0-15/#wire-behavior) lists the release's changes to BACnet/SC liveness and timeouts.
+This guide covers CLI, Python and Rust setup, trust roles, durable device identity and failure stages. [Post-quantum key exchange on BACnet/SC](/rusty-bacnet/connect/post-quantum/) explains what the TLS layer protects and what its hybrid key exchange adds. The [upgrade guide](/rusty-bacnet/project/upgrading/v0-15/#wire-behavior) lists the release's changes to BACnet/SC liveness and timeouts.
 
 ## Before connecting
 
@@ -82,7 +82,9 @@ Two bounds on the accepting side are local settings:
 
 ## Choose the key-exchange policy
 
-Every BACnet/SC connection here is TLS 1.3. A node and a hub offer two hybrid post-quantum key exchanges, X25519MLKEM768 and SecP256r1MLKEM768, ahead of the classical groups x25519, secp256r1 and secp384r1. A hybrid combines an elliptic-curve exchange with ML-KEM-768, so a session someone records today stays private later unless both parts are broken. The policy is one setting with the same three names everywhere: `--sc-key-exchange` on the `bacnet` command line (`key_exchange` in a TUI profile's `[sc]` table), the `sc_key_exchange=` keyword of Python's `BACnetClient`, `BACnetServer` and `ScEndpoint` (`key_exchange=` on `ScHub`), and in Rust `ScNodeTlsConfig::with_key_exchange_policy` and `ScHubTlsConfig::with_key_exchange_policy`, which take an `ScKeyExchangePolicy`. The command line and Python spell the values `prefer-hybrid`, `classical-only` and `hybrid-required`.
+The policy below and the session report in the next section were merged after v0.15.0 and ship in the next release; v0.15.0 has neither.
+
+Every BACnet/SC connection here is TLS 1.3. A node and a hub offer two hybrid post-quantum key exchanges, X25519MLKEM768 and SecP256r1MLKEM768, ahead of the classical groups x25519, secp256r1 and secp384r1. A hybrid combines an elliptic-curve exchange with ML-KEM-768, so a session someone records today stays private later unless both parts are broken ([what that protects, and what it does not](/rusty-bacnet/connect/post-quantum/#what-a-quantum-computer-would-change)). The policy is one setting with the same three names everywhere: `--sc-key-exchange` on the `bacnet` command line (`key_exchange` in a TUI profile's `[sc]` table), the `sc_key_exchange=` keyword of Python's `BACnetClient`, `BACnetServer` and `ScEndpoint` (`key_exchange=` on `ScHub`), and in Rust `ScNodeTlsConfig::with_key_exchange_policy` and `ScHubTlsConfig::with_key_exchange_policy`, which take an `ScKeyExchangePolicy`. The command line and Python spell the values `prefer-hybrid`, `classical-only` and `hybrid-required`.
 
 | Policy | Offers and accepts | Use it when |
 |---|---|---|
@@ -98,7 +100,7 @@ Things to know before changing it:
 
 - **The first message is larger.** With a hybrid key share the node's first TLS message is about 1.5 kB instead of about 0.25 kB, and can span two TCP segments. Some older TLS stacks and inspecting middleboxes mishandle that. `ClassicalOnly` is for a hub, peer or middlebox you have confirmed does so: from its documentation or PICS, or from a packet capture taken at that hub, peer or middlebox itself that shows it resetting the connection on that first message. A capture taken at the dialling node does not count: a station on the path can inject a reset that the node sees. A failed connection alone is never the reason either: a station on the path can cause one. Set it only on the node that dials that hub, and plan to remove it.
 - **A refusal's apparent cause can be forged.** The alerts that end a handshake this early are not authenticated, so any station on the network path can send one, or remove the hybrid from the offer and make the handshake fail. A failure that names the key exchange (`ScTlsFailure::KeyExchange`) is therefore a reason to look at the path and the peer, never by itself a reason to lower the policy.
-- **Authentication stays classical.** Certificates and their signatures are still ECDSA or RSA. The hybrid protects recorded traffic against later decryption; it does not protect a connection against an attacker who can break those signatures while it is being made. The TLS library can already verify ML-DSA certificates, which is why a PICS and `ScTlsAlgorithms::verifies()` list the ML-DSA schemes, but issuing and deploying such certificates with this stack is not supported yet: that work is tracked in [#2872](https://github.com/jscott3201/rusty-bacnet/issues/2872).
+- **Authentication stays classical.** Certificates and their signatures are still classical, such as ECDSA or RSA, whatever the site's CA issues. The hybrid protects recorded traffic against later decryption; it does not protect a connection against an attacker who can break those signatures while it is being made. The TLS library can already verify ML-DSA certificates, which is why a PICS and `ScTlsAlgorithms::verifies()` list the ML-DSA schemes, but issuing and deploying such certificates with this stack is not supported yet: that work is tracked in [#2872](https://github.com/jscott3201/rusty-bacnet/issues/2872).
 - **FIPS builds on some x86 processors.** When the TLS library runs in FIPS mode on a processor with AVX2 but without BMI2, the default falls back to `ClassicalOnly` with a warning, and the configuration and hub status report it; `HybridRequired` is refused there with a configuration error.
 
 To see what a link uses, read `key_exchange_policy` and `key_exchange` in a node's `ScLinkStatus`, and `key_exchange_policy` and the `key_exchange_refusals` count in `ScHubStatus`.
@@ -116,7 +118,7 @@ Every TLS connection carries a report, `ScTlsSession`, captured once when its ha
 | `leaf()` and `leaf_authentication_kind()` | The key of the certificate that authenticated the peer and the algorithm its issuer signed it with, and which kind of leaf that makes: `LeafClassical`, `LeafPostQuantum` or `Unknown`. It is read from the leaf the peer presents, and the path above the leaf is not judged. |
 | `presented()` and `presented_omitted()` | The other certificates the peer sent, **as presented, not verified**. |
 
-Two things keep the report honest:
+Three things keep the report honest:
 
 - **Only the leaf is described, and only the leaf.** The TLS library returns the peer's certificates in the order the peer sent them, not the path it validated, so a peer can add certificates that were never used. The leaf is the one the verifier accepted; `leaf_authentication_kind()` reads it alone, and nothing in `presented()` changes it.
 - **A post-quantum leaf is not post-quantum authentication.** `LeafPostQuantum` says the leaf's own key and the signature on the leaf are ML-DSA. It says nothing about the issuer's key or any certificate above it, and a classical link anywhere in that path can be forged by whoever breaks it. Judge the whole path from your own certificate authority's records, not from this value. An algorithm the stack has no name for, in the key or in the signature, reads `Unknown` and is never counted as classical.
@@ -238,10 +240,10 @@ These instructions explain configuration boundaries. They are not a certificate-
 
 ## Sources and release scope
 
-These instructions target **v0.15.0**. Source review is not a claim of hardware qualification.
+These instructions target **v0.15.0**, apart from the key-exchange policy and the session report, which are on `dev` for the next release ([#2871](https://github.com/jscott3201/rusty-bacnet/issues/2871)). Source review is not a claim of hardware qualification.
 
 [CLI SC transport](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/CLI.md#transport-variants) · [CLI flags](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/crates/bacnet-cli/src/args.rs) · [Python credentials](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/python-api.md#required-operational-credentials) · [SC example](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/examples/python/sc_secure_connect.py).
 
 ## Next steps
 
-[SC Rust contracts](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/rust-api.md#bacnetsc-client-transport) · [Shared endpoints](/rusty-bacnet/integrate/shared-endpoints/) · [Transport evidence](/rusty-bacnet/reference/transports/) · [Network Number controls](/rusty-bacnet/integrate/network-ports/)
+[SC Rust contracts](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/rust-api.md#bacnetsc-client-transport) · [Post-quantum key exchange](/rusty-bacnet/connect/post-quantum/) · [Shared endpoints](/rusty-bacnet/integrate/shared-endpoints/) · [Transport evidence](/rusty-bacnet/reference/transports/) · [Network Number controls](/rusty-bacnet/integrate/network-ports/)
