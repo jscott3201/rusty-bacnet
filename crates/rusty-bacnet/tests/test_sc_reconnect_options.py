@@ -57,8 +57,9 @@ class ScReconnectOptionsTests(unittest.TestCase):
 
     def test_client_keyword_is_appended_and_sc_only(self):
         parameters = inspect.signature(BACnetClient).parameters
-        self.assertEqual(list(parameters)[-12:], ["reconnect", "sc_npdu_per_origin_limit",
+        self.assertEqual(list(parameters)[-13:], ["reconnect", "sc_npdu_per_origin_limit",
                                                   "sc_failover_hub", "sc_connect_timeout_ms",
+                                                  "sc_key_exchange",
                                                   "sc_control_rate_limit", "router",
                                                   "write_policy", "resolve_scope",
                                                   "accept_complex_ack_for_simple_services",

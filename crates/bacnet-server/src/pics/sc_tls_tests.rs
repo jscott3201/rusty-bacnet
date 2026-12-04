@@ -486,9 +486,9 @@ fn a_running_servers_node_declaration_is_its_own() {
         let message = refused.to_string();
         assert!(
             message.contains(&format!(
-                "for the node role differs from the configuration this server runs in the \
-                 key-exchange policy (declared {other}, running prefer-hybrid), the \
-                 key-exchange groups;"
+                "for the node role differs from the configuration this server runs; they \
+                 differ in: the key-exchange policy (declared {other}, running \
+                 prefer-hybrid), the key-exchange groups;"
             )),
             "{message}"
         );
@@ -509,6 +509,19 @@ fn a_running_servers_node_declaration_is_its_own() {
         ["the signing scheme (declared none: read without a key, running ecdsa_secp256r1_sha256)"]
     );
     assert!(!refused.to_string().contains("policy"), "{refused}");
+}
+
+/// A mismatch in a part this wording has no words for still names
+/// something: the list is never empty, so the message never ends on its
+/// colon.
+#[test]
+fn a_mismatch_with_no_named_part_says_other_settings() {
+    let running = ScTlsAlgorithms::for_policy(Policy::PreferHybrid);
+    assert_eq!(worded(&[], &running, &running), ["other settings"]);
+    assert_eq!(
+        worded(&[ScTlsAlgorithmsPart::Versions], &running, &running),
+        ["the TLS versions"]
+    );
 }
 
 /// Without a declaration there is no section, and the section never uses a

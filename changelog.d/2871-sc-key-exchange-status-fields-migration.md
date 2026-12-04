@@ -6,4 +6,5 @@ section: Migration notes
   `..`, adds the new key-exchange fields (`..Default::default()` covers the
   counts). `WebSocketPort` gains a defaulted `link_tls` returning the new
   `ScLinkTls`; implementations need no change. Make an unlisted group
-  with `ScKeyExchangeGroup::from_code_point`, not `Other(code)`.
+  with `ScKeyExchangeGroup::from_code_point`, not `Other(code)`; a `match`
+  arm on `Other(code)` reads the number with `code.code_point()`.

@@ -27,6 +27,13 @@ use crate::tui::app::sc::{Severity, describe};
 use crate::tui::message::WorkerEvent;
 use crate::tui::sc::{CertSummary, LinkEvent, LinkSnapshot, ScReport};
 
+/// What one read of the connected hub gives: its certificates and the
+/// report of the TLS session.
+pub(crate) type HubTls = (
+    Vec<CertSummary>,
+    Option<Box<bacnet_ops::sc_report::ScTlsReport>>,
+);
+
 /// How often the link status is polled; heartbeat ages show seconds.
 const STATUS_EVERY: Duration = Duration::from_secs(1);
 
@@ -54,9 +61,11 @@ pub(crate) async fn run<T: TransportPort + 'static>(
             let chain = || async {
                 // A timeout drops the lock wait with the future.
                 let info = tokio::time::timeout(CHAIN_WAIT, sc.hub_peer_info()).await;
-                info.ok()
-                    .flatten()
-                    .map(|info| crate::tui::sc::summarize(info.tls().certificates()))
+                info.ok().flatten().map(|info| {
+                    let tls = bacnet_ops::sc_report::ScTlsReport::of(info.tls().session());
+                    let chain = crate::tui::sc::summarize(info.tls().certificates());
+                    (chain, Some(Box::new(tls)))
+                })
             };
             pump(events, status, chain, sink, stop).await;
         }
@@ -85,7 +94,7 @@ pub(crate) async fn pump<S, C, F>(
 ) where
     S: Fn() -> LinkSnapshot,
     C: Fn() -> F,
-    F: Future<Output = Option<Vec<CertSummary>>>,
+    F: Future<Output = Option<HubTls>>,
 {
     let snapshot = || {
         sink.offer(WorkerEvent::Sc(ScReport::Status(status())));
@@ -97,8 +106,9 @@ pub(crate) async fn pump<S, C, F>(
             _ = stop.recv() => return true,
             read = chain() => read,
         };
-        if let Some(chain) = read {
-            sink.deliver(WorkerEvent::Sc(ScReport::Chain(chain))).await;
+        if let Some((chain, tls)) = read {
+            sink.deliver(WorkerEvent::Sc(ScReport::Chain(chain, tls)))
+                .await;
         }
         false
     };
@@ -163,7 +173,7 @@ mod tests {
         let (sink, _ui) = EventSink::channel(64);
         let (stop_tx, stop) = mpsc::channel(1);
         drop(stop_tx);
-        let stalled = || std::future::pending::<Option<Vec<CertSummary>>>();
+        let stalled = || std::future::pending::<Option<HubTls>>();
         tokio::time::timeout(
             Duration::from_secs(60),
             pump(events, snapshot, stalled, &sink, stop),

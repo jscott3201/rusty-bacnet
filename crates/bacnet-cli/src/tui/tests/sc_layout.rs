@@ -37,7 +37,7 @@ fn fresh() -> App {
         &mut app,
         ScReport::Status(connected(ScActiveHub::Primary, PRIMARY_VMAC)),
     );
-    sc(&mut app, ScReport::Chain(hub_chain()));
+    sc(&mut app, ScReport::Chain(hub_chain(), None));
     sc(
         &mut app,
         ScReport::Event(LinkEvent::Connected {
@@ -90,7 +90,7 @@ fn the_timeline_gets_the_spare_height() {
     let mut app = fresh();
     let text = screen(&mut app, 120, 40);
     let events = row_of("┌ Events", &text);
-    let middle = row_of("[Hub certificates]", &text);
+    let middle = row_of("[Hub connection]", &text);
     // Status bar, panels and the chain above; the rest, bar the footer, is
     // the timeline's.
     assert!(events - middle <= 12, "{text}");
@@ -155,7 +155,7 @@ fn sc_connected_frames() {
     assert_snapshot!("sc_connected_120x40", text);
     let text = screen(&mut app, 200, 50);
     // Side by side: the chain and the credentials on one row.
-    let row = row_of("[Hub certificates]", &text);
+    let row = row_of("[Hub connection]", &text);
     assert!(
         text.lines().nth(row).unwrap().contains("My credentials"),
         "{text}"

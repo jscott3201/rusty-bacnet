@@ -74,6 +74,7 @@ const OPTION_FEATURES: &[(&str, &str, &str)] = &[
     ("", "sc-failover-url", "sc-tls"),
     ("", "sc-reconnect", "sc-tls"),
     ("", "sc-connect-timeout", "sc-tls"),
+    ("", "sc-key-exchange", "sc-tls"),
     ("", "sc-ca", "sc-tls"),
     ("", "sc-cert", "sc-tls"),
     ("", "sc-key", "sc-tls"),

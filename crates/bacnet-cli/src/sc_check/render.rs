@@ -88,6 +88,16 @@ pub(super) fn human(
                 writeln!(output, "  Issuer: {}", meta.issuer)?;
                 writeln!(
                     output,
+                    "  Public key algorithm: {}",
+                    meta.public_key_algorithm
+                )?;
+                writeln!(
+                    output,
+                    "  Signature algorithm: {}",
+                    meta.signature_algorithm
+                )?;
+                writeln!(
+                    output,
                     "  Public key algorithm OID: {}",
                     meta.public_key_algorithm_oid
                 )?;

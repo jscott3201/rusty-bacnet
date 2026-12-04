@@ -7,7 +7,7 @@ use crate::transport::{
     parse_sc_vmac_arg, same_hub_url,
 };
 use bacnet_ops::octets::{hex, hex_sep};
-use bacnet_transport::sc::ScReconnectConfig;
+use bacnet_transport::sc::{ScKeyExchangePolicy, ScReconnectConfig};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::path::PathBuf;
@@ -45,6 +45,12 @@ pub(crate) struct Sc {
     /// The bound on each hub dial and Connect-Request handshake.
     #[serde(default = "default_connect_timeout_ms")]
     pub(crate) connect_timeout_ms: u64,
+    /// The TLS key-exchange policy (#2871): `prefer-hybrid` (the default,
+    /// left out of a saved profile), `classical-only` or
+    /// `hybrid-required`. A profile that sets it changes what MCP consent
+    /// covers, so it is authorized again.
+    #[serde(default, skip_serializing_if = "KeyExchange::is_default")]
+    pub(crate) key_exchange: KeyExchange,
     /// Redial a lost hub with backoff (#1831). On by default, so a long
     /// session survives a hub restart; `false` leaves a lost connection
     /// down, and is refused with a failover hub.
@@ -155,6 +161,38 @@ impl serde::de::Visitor<'_> for RoundsVisitor {
     }
 }
 
+/// `key_exchange`: the transport's policy, written and read by the names
+/// its own `Display` and `FromStr` use.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct KeyExchange(pub(crate) ScKeyExchangePolicy);
+
+impl KeyExchange {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl fmt::Display for KeyExchange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl Serialize for KeyExchange {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyExchange {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        crate::transport::parse_sc_key_exchange_arg(&name)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 /// The SC client's default connect timeout.
 fn default_connect_timeout_ms() -> u64 {
     DEFAULT_SC_CONNECT_TIMEOUT_MS
@@ -170,6 +208,7 @@ impl Default for Sc {
             reconnect_max_delay_ms: default_max_delay_ms(),
             reconnect_max_retries: default_max_retries(),
             connect_timeout_ms: default_connect_timeout_ms(),
+            key_exchange: KeyExchange::default(),
             ca: PathBuf::new(),
             cert: PathBuf::new(),
             key: PathBuf::new(),

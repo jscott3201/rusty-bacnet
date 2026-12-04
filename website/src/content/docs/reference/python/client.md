@@ -131,6 +131,7 @@ def __init__(
     sc_npdu_per_origin_limit: int | None = None,
     sc_failover_hub: str | None = None,
     sc_connect_timeout_ms: int | None = None,
+    sc_key_exchange: ScKeyExchangePolicy | None = None,
     sc_control_rate_limit: tuple[int, int] | None = None,
     router: Optional[BACnetRouter] = None,
     write_policy: Optional[WritePolicy] = None,
@@ -201,6 +202,13 @@ the primary and returns to it. `sc_connect_timeout_ms` (SC only, at
 least 1, default 10000) bounds each hub dial and Connect-Request.
 Follow the link with `connection_events()` and
 `connection_status()` (#1829).
+
+`sc_key_exchange` (#2871, SC only, else ValueError): the TLS
+key-exchange policy of every hub dial, an `ScKeyExchangePolicy`
+name; any other value raises ValueError. None, the default, is
+`"prefer-hybrid"`. Read what a connection negotiated from
+`(await client.sc_peer_info()).tls`. A dial this policy refuses
+raises `BacnetTransportError` with `sc_key_exchange_failure` set.
 
 `bbmd` / `foreign_device` (at most one, else ValueError): run
 the client as a BBMD (B/IP only), or register it with a BBMD on
@@ -2123,6 +2131,11 @@ Properties:
 - `handshake_kind: Literal["full", "resumed", "unknown"]`
 - `protocol_version: str | None`
 - `cipher_suite: str | None`
+- `tls: ScTlsReport`: What the handshake negotiated, with the names every surface uses (#2871). `protocol_version` and `cipher_suite` keep the TLS library's own spellings; `tls` has the IANA names.
+- `key_exchange_group: str | None`: The key-exchange group's IANA name, such as `"X25519MLKEM768"`.
+- `key_exchange_kind: Literal["hybrid", "classical", "unknown"]`
+- `key_exchange_policy: ScKeyExchangePolicy`: This end's policy at the handshake.
+- `hello_retry: bool | None`: Whether a full handshake took a HelloRetryRequest; None when the TLS library does not say.
 - `leaf_sha256: bytes`
 - `certificates: tuple[ScPeerCertificate, ...]`
 
@@ -2156,6 +2169,7 @@ Properties:
 - `cause_detail: str | None`: Diagnostic text for a `websocket`, `tls` or `other` cause; not stable.
 - `error_class: ErrorClass | None`: The NAK's error class, for a `nak` cause.
 - `error_code: ErrorCode | None`: The NAK's error code, for a `nak` cause.
+- `key_exchange_failure: ScKeyExchangeFailure | None`: For a `tls` cause that is a refusal by this end's key-exchange policy (#2871); None for every other cause.
 - `attempt: int | None`: The reconnect round, starting at 1 and saturating at 2\*\*32 - 1. For `reconnect_gave_up`, the last round dialled, or zero.
 - `backoff: float | None`: Seconds waited before the round containing this `reconnect_attempt`.
 
@@ -2413,4 +2427,80 @@ Keys:
 - `request_index: int`
 - `device_instance: int`
 - `error: BacnetError | None`
+
+## ScCertificateAlgorithms
+
+`class ScCertificateAlgorithms(TypedDict)`
+
+One certificate's two algorithms, by name.
+
+Keys:
+
+- `public_key: str`
+- `signature: str`
+
+## ScTlsReport
+
+`class ScTlsReport(TypedDict)`
+
+What one BACnet/SC TLS connection negotiated (#2871). The same names
+are used by the `bacnet` tool and its MCP server.
+
+Only `leaf` describes authentication, and only the leaf certificate:
+the path above it is not judged. `presented` holds the other
+certificates the peer sent, in the order sent and not verified.
+
+Keys:
+
+- `side: Literal["dialled", "accepted"]`
+- `key_exchange_policy: ScKeyExchangePolicy`
+- `key_exchange_policy_note: str | None`: Set for a policy other than the default: what it gives up, or that a configured `"prefer-hybrid"` fell back.
+- `key_exchange_fips_fallback: bool`: True when the policy is `"classical-only"` because the configuration asked for `"prefer-hybrid"` and the TLS library's FIPS module cannot run ML-KEM on this CPU.
+- `key_exchange_group: str | None`: The group's IANA name, such as `"X25519MLKEM768"`; its code point when it has no name here; None when the TLS library named none.
+- `key_exchange_kind: Literal["hybrid", "classical", "unknown"]`
+- `tls_version: str | None`: `"TLS 1.3"`.
+- `cipher_suite: str | None`: The suite's IANA name, such as `"TLS_AES_256_GCM_SHA384"`.
+- `handshake: Literal["full", "resumed", "unknown"]`
+- `hello_retry: bool | None`: Whether a full handshake took a HelloRetryRequest; None when the TLS library does not say (a resumed handshake).
+- `leaf: ScCertificateAlgorithms`
+- `leaf_authentication: Literal["leaf-post-quantum", "leaf-classical", "unknown"]`
+- `presented: list[ScCertificateAlgorithms]`
+- `presented_omitted: int`
+
+## ScKeyExchangeFailure
+
+`class ScKeyExchangeFailure(TypedDict)`
+
+A handshake refused by this end's key-exchange policy (#2871).
+
+The apparent cause travels unauthenticated, so a station on the network
+path can produce it. `hint` says what to check; a failed handshake is
+never by itself a reason to lower the policy.
+
+Keys:
+
+- `kind: Literal["no-common-group", "refused-offer", "outside-policy", "other"]`
+- `policy: ScKeyExchangePolicy`
+- `negotiated: str | None`: For `outside-policy`: the group the handshake settled on, if named.
+- `detail: str`
+- `hint: str`
+
+## ScHubSession
+
+`class ScHubSession(TypedDict)`
+
+One registered hub client and what its TLS handshake negotiated.
+
+Keys:
+
+- `vmac: str`: Six octets as hex, colon-separated.
+- `device_uuid: str`: Sixteen octets as hex.
+- `peer_address: str`
+- `tls: ScTlsReport`
+
+## ScKeyExchangePolicy
+
+```python
+ScKeyExchangePolicy = Literal["prefer-hybrid", "classical-only", "hybrid-required"]
+```
 <!-- generated:end -->

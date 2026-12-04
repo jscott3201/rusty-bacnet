@@ -40,11 +40,13 @@ An expired or not-yet-valid operational certificate, or a key that doesn't match
 - **The middle panel**, which Tab and Shift-Tab switch between three views, below.
 - **Events**, at the bottom: connects, losses, reconnect attempts, failover and the primary's return, starting with the first connect. They also go to the log pane, and the status bar names the hub in use.
 
-Each pane takes the height its content needs, and Events gets what is left. A pane that still runs out of room ends with a `+N more` line. At 80 columns long values such as the device UUID wrap rather than being cut. From 160 columns, My credentials sits beside the hub certificates or the doctor, and Tab still steps through all three.
+Each pane takes the height its content needs, and Events gets what is left. A pane that still runs out of room ends with a `+N more` line. At 80 columns long values such as the device UUID wrap rather than being cut. From 160 columns, My credentials sits beside the hub connection or the doctor, and Tab still steps through all three.
 
-### Hub certificates
+### Hub connection
 
-The certificate chain the connected hub presented, leaf first, with each subject, issuer, expiry and signature algorithm, by name where it is a common one (such as `ecdsa-with-SHA256` or `sha256WithRSAEncryption`) and as its OID otherwise. TLS has already verified it; this view is for reading.
+What the TLS connection to the hub negotiated: the protocol version, the cipher suite and the key-exchange group with its kind (hybrid or classical), whether the handshake was full or resumed, this profile's key-exchange policy, and the algorithms of the hub's leaf certificate. Only the leaf line describes authentication, and only the leaf. A policy other than the default, `prefer-hybrid`, is marked `[!]` with what it gives up. Set it with `key_exchange` in the profile's `[sc]` table or `--sc-key-exchange`; the [BACnet/SC guide](/rusty-bacnet/connect/bacnet-sc/#choose-the-key-exchange-policy) says when to.
+
+Below that is the certificate chain the connected hub presented, leaf first, with each subject, issuer, expiry and signature algorithm, by name where it is a common one (such as `ecdsa-with-SHA256` or `sha256WithRSAEncryption`) and as its OID otherwise. TLS has already verified it; this view is for reading.
 
 ### The connection doctor
 

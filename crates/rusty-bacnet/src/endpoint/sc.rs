@@ -49,6 +49,8 @@ struct ScEndpointConfig {
     failover_hub: Option<String>,
     /// The `sc_connect_timeout_ms` bound, if given; the dialer's 10 s if not.
     connect_timeout_ms: Option<u64>,
+    /// The `sc_key_exchange` policy of every hub dial (#2871).
+    key_exchange: bacnet_transport::sc::ScKeyExchangePolicy,
 }
 
 impl ScEndpointConfig {
@@ -64,6 +66,7 @@ impl ScEndpointConfig {
             Some(config.ca_cert.as_str()),
             Some(config.client_cert.as_str()),
             Some(config.client_key.as_str()),
+            config.key_exchange,
         )
         .map_err(|e| PyRuntimeError::new_err(format!("TLS config error: {e}")))?;
         let boxes = build_pending_boxes(&objects)?;
@@ -238,7 +241,8 @@ impl PyScEndpoint {
         audit_device_bindings=None,
         reconnect=None,
         sc_failover_hub=None,
-        sc_connect_timeout_ms=None
+        sc_connect_timeout_ms=None,
+        sc_key_exchange="prefer-hybrid"
     ))]
     fn new(
         device_instance: u32,
@@ -279,7 +283,9 @@ impl PyScEndpoint {
         reconnect: Option<PyRef<'_, crate::sc_reconnect::PyScReconnect>>,
         sc_failover_hub: Option<String>,
         sc_connect_timeout_ms: Option<u64>,
+        sc_key_exchange: &str,
     ) -> PyResult<Self> {
+        let key_exchange = crate::tls::key_exchange_arg("sc_key_exchange", sc_key_exchange)?;
         let server = super::server_role::ServerKeywords::parse(
             mutation_policy,
             read_work_limit,
@@ -378,6 +384,7 @@ impl PyScEndpoint {
                 reconnect: reconnect.map(|options| options.config.clone()),
                 failover_hub: sc_failover_hub,
                 connect_timeout_ms: sc_connect_timeout_ms,
+                key_exchange,
             },
             first_events: Arc::default(),
         })

@@ -63,6 +63,30 @@ pub(super) fn connected(hub: ScActiveHub, vmac: [u8; 6]) -> LinkSnapshot {
     }
 }
 
+/// A hybrid session with the hub, as the shared report decodes one.
+pub(super) fn hub_tls() -> bacnet_ops::sc_report::ScTlsReport {
+    use bacnet_ops::sc_report::{ScCertificateReport, ScTlsReport};
+    ScTlsReport {
+        side: "dialled",
+        key_exchange_policy: "prefer-hybrid",
+        key_exchange_policy_note: None,
+        key_exchange_fips_fallback: false,
+        key_exchange_group: Some("X25519MLKEM768".into()),
+        key_exchange_kind: "hybrid",
+        tls_version: Some("TLS 1.3".into()),
+        cipher_suite: Some("TLS_AES_256_GCM_SHA384".into()),
+        handshake: "full",
+        hello_retry: Some(false),
+        leaf: ScCertificateReport {
+            public_key: "ECDSA P-256".into(),
+            signature: "ecdsa-with-SHA256".into(),
+        },
+        leaf_authentication: "leaf-classical",
+        presented: Vec::new(),
+        presented_omitted: 0,
+    }
+}
+
 pub(super) fn hub_chain() -> Vec<CertSummary> {
     vec![
         CertSummary {
@@ -70,14 +94,14 @@ pub(super) fn hub_chain() -> Vec<CertSummary> {
             issuer: "CN=site CA".into(),
             not_after_unix: 1_924_992_000,
             not_after: "2031-01-01T00:00:00Z (Unix 1924992000)".into(),
-            signature_algorithm: "1.2.840.10045.4.3.2".into(),
+            signature_algorithm: "ecdsa-with-SHA256".into(),
         },
         CertSummary {
             subject: "CN=site CA".into(),
             issuer: "CN=site CA".into(),
             not_after_unix: 2_240_524_800,
             not_after: "2041-01-01T00:00:00Z (Unix 2240524800)".into(),
-            signature_algorithm: "1.2.840.10045.4.3.2".into(),
+            signature_algorithm: "ecdsa-with-SHA256".into(),
         },
     ]
 }
@@ -106,7 +130,10 @@ fn after_a_failover() -> App {
         &mut app,
         ScReport::Status(connected(ScActiveHub::Primary, PRIMARY_VMAC)),
     );
-    sc(&mut app, ScReport::Chain(hub_chain()));
+    sc(
+        &mut app,
+        ScReport::Chain(hub_chain(), Some(Box::new(hub_tls()))),
+    );
     tick(&mut app, at(60));
     let lost = Fault::WebSocket(ScWebSocketErrorKind::Receive);
     let events = [
@@ -147,7 +174,10 @@ fn after_a_failover() -> App {
         &mut app,
         ScReport::Status(connected(ScActiveHub::Primary, PRIMARY_VMAC)),
     );
-    sc(&mut app, ScReport::Chain(hub_chain()));
+    sc(
+        &mut app,
+        ScReport::Chain(hub_chain(), Some(Box::new(hub_tls()))),
+    );
     tick(&mut app, at(95));
     app
 }
@@ -383,7 +413,7 @@ pub(super) fn refused() -> App {
             issuer: "CN=site CA".into(),
             not_after_unix: 1_735_689_600,
             not_after: "2025-01-01T00:00:00Z (Unix 1735689600)".into(),
-            signature_algorithm: "1.2.840.10045.4.3.2".into(),
+            signature_algorithm: "ecdsa-with-SHA256".into(),
         }],
     };
     sc(&mut app, ScReport::Failed(Box::new(failure)));

@@ -2091,6 +2091,7 @@ client = BACnetClient(
     sc_control_rate_limit=None,  # Keyword-only; SC only, (burst, per_second); None is (256, 32)
     sc_failover_hub=None,        # Keyword-only; SC only, see "SC failover hub"
     sc_connect_timeout_ms=None,  # Keyword-only; SC only, see "SC failover hub"
+    sc_key_exchange=None,        # Keyword-only; SC only, see "SC key exchange"
 )
 ```
 
@@ -2775,6 +2776,60 @@ certificate signed the identity leaf directly (`"direct"` with its zero-based
 index, `"not_direct"`, `"unknown"`, or `"not_assessed"` without peer trust).
 These are advisory observations and do not change startup acceptance. See
 [the bounds, error contract and examples](sc-offline-inspection.md).
+
+### SC key exchange
+
+`sc_key_exchange=` on `BACnetClient`, `BACnetServer` and `ScEndpoint`, and
+`key_exchange=` on `ScHub`, set the TLS key-exchange policy (#2871):
+`"prefer-hybrid"` (the default: hybrid post-quantum groups first, a classical
+group still accepted), `"classical-only"` (for a peer or middlebox confirmed
+to mishandle the larger hybrid offer) or `"hybrid-required"` (refuses a peer
+without a hybrid; outside the TLS profile every BACnet/SC device must
+support). Any other value raises `ValueError` naming the three, at
+construction and before any I/O. On `BACnetClient` and `BACnetServer` the
+keyword defaults to `None`, which is `"prefer-hybrid"` with
+`transport="sc"`; like the other SC-only keywords, any policy given with
+another transport raises `ValueError`, the default's name included, since
+it would do nothing there.
+
+```python
+peer = await client.sc_peer_info()
+if peer is not None:
+    print(peer.key_exchange_group, peer.key_exchange_kind)  # X25519MLKEM768 hybrid
+    print(peer.key_exchange_policy, peer.hello_retry)
+    print(peer.tls)  # the whole report, as a dict
+
+status = await hub.status()
+print(status["key_exchange_policy"], status["hybrid_sessions"], status["classical_sessions"])
+print(status["outcomes"]["key_exchange_refusals"])
+for session in await hub.sessions():  # one per registered client, by VMAC
+    print(session["vmac"], session["device_uuid"], session["peer_address"])
+    print(session["tls"]["key_exchange_group"])
+```
+
+`ScPeerInfo.tls` and each `sessions()` entry's `tls` are the same dict
+(`ScTlsReport` in the stubs), with the names the `bacnet` tool and its MCP
+server use: `side`, `key_exchange_policy`, `key_exchange_policy_note`,
+`key_exchange_fips_fallback`, `key_exchange_group`, `key_exchange_kind`,
+`tls_version`, `cipher_suite`, `handshake`, `hello_retry`, `leaf`
+(`public_key`, `signature`), `leaf_authentication`, `presented` and
+`presented_omitted`. `key_exchange_fips_fallback` is true when the policy
+reads `"classical-only"` because a configured `"prefer-hybrid"` fell back:
+the TLS library's FIPS module cannot run ML-KEM on this CPU; the note then
+says so. Group and suite
+are IANA names; `ScPeerInfo.protocol_version` and `cipher_suite` keep the TLS
+library's spellings. Only `leaf` describes authentication, and only the leaf
+certificate. `status()` also has `key_exchange_policy_note` (set when the
+policy is not the default) and `key_exchange_fips_fallback`.
+
+A dial this end's policy refuses raises `BacnetTransportError` whose
+`sc_key_exchange_failure` is a dict with `kind` (`"no-common-group"`,
+`"refused-offer"`, `"outside-policy"`), `policy`, `negotiated`, `detail` and
+`hint`; it is `None` on every other failure. A refused reconnect has the same
+dict as `ScEvent.key_exchange_failure`. The apparent cause travels
+unauthenticated, so a station on the network path can produce it: the hint
+says what to check, and a failed handshake is never by itself a reason to
+lower the policy.
 
 ### SC peer certificates
 
@@ -9127,12 +9182,15 @@ status = await hub.status()
 print(status["outcomes"]["unicast_no_target"])
 ```
 
-The nested `ScHubOutcomeCounts` typed dictionary has thirteen integer fields:
+The snapshot also names the hub's key-exchange policy and counts its
+sessions by kind; see [SC key exchange](#sc-key-exchange).
+
+The nested `ScHubOutcomeCounts` typed dictionary has fourteen integer fields:
 `uuid_replacements`, `vmac_collision_rejections`,
 `registered_capacity_rejections`, `total_active_accept_drops`,
 `handshake_accept_drops`, `tls_timeouts`, `websocket_timeouts`, `connect_timeouts`,
 `unicast_no_target`, `unicast_target_limit`, `unicast_send_timeout`,
-`unicast_send_error`, and `heartbeat_retirements`.
+`unicast_send_error`, `heartbeat_retirements`, and `key_exchange_refusals`.
 All saturate at `u64::MAX` and are independent for each started Hub. Refusals
 count selected decisions, not delivered NAKs; a later Connect timeout may also
 count. Unicast outcomes aggregate eligible NPDU and addressed opaque traffic;

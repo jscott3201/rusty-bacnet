@@ -496,6 +496,7 @@ pub enum ScLeafAuthenticationKind {
 pub struct ScTlsSession {
     pub(crate) side: ScTlsSide,
     pub(crate) policy: ScKeyExchangePolicy,
+    pub(crate) fips_fallback: bool,
     pub(crate) handshake: ScHandshakeKind,
     pub(crate) hello_retry: Option<bool>,
     pub(crate) version: Option<ScTlsVersion>,
@@ -504,6 +505,57 @@ pub struct ScTlsSession {
     pub(crate) leaf: ScCertificateAlgorithms,
     pub(crate) presented: Vec<ScCertificateAlgorithms>,
     pub(crate) presented_omitted: u16,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl ScTlsSession {
+    /// A report with these values, for a front end's tests: a full
+    /// handshake that dialled, with no certificate beside the leaf. A real
+    /// one comes only from a finished handshake.
+    pub fn for_tests(
+        policy: ScKeyExchangePolicy,
+        key_exchange: Option<ScKeyExchangeGroup>,
+        leaf: ScCertificateAlgorithms,
+    ) -> Self {
+        Self {
+            side: ScTlsSide::Dialled,
+            policy,
+            fips_fallback: false,
+            handshake: ScHandshakeKind::Full,
+            hello_retry: Some(false),
+            version: Some(ScTlsVersion::Tls13),
+            cipher_suite: Some(ScCipherSuite::Aes256GcmSha384),
+            key_exchange,
+            leaf,
+            presented: Vec::new(),
+            presented_omitted: 0,
+        }
+    }
+
+    /// The same report for a configuration that asked for `prefer-hybrid`
+    /// and that the FIPS guard lowered to classical groups.
+    #[must_use]
+    pub fn after_fips_fallback(mut self) -> Self {
+        self.policy = ScKeyExchangePolicy::ClassicalOnly;
+        self.fips_fallback = true;
+        self
+    }
+
+    /// The same report as a resumed handshake that accepted, with these
+    /// certificates presented after the leaf and `omitted` more counted.
+    #[must_use]
+    pub fn resumed_with_presented(
+        mut self,
+        presented: Vec<ScCertificateAlgorithms>,
+        omitted: u16,
+    ) -> Self {
+        self.side = ScTlsSide::Accepted;
+        self.handshake = ScHandshakeKind::Resumed;
+        self.hello_retry = None;
+        self.presented = presented;
+        self.presented_omitted = omitted;
+        self
+    }
 }
 
 impl ScTlsSession {
@@ -515,6 +567,17 @@ impl ScTlsSession {
     /// This end's key-exchange policy when the handshake ran.
     pub fn key_exchange_policy(&self) -> ScKeyExchangePolicy {
         self.policy
+    }
+
+    /// Whether that policy is `ClassicalOnly` because the configuration
+    /// asked for `PreferHybrid` and the TLS library's FIPS module cannot
+    /// run ML-KEM on this CPU: a copy, taken at the handshake, of what
+    /// `ScNodeTlsConfig::key_exchange_fips_fallback` or
+    /// `ScHubTlsConfig::key_exchange_fips_fallback` said, so a report can
+    /// show that `ClassicalOnly` was not the configured policy. A session
+    /// on a configuration that asked for `ClassicalOnly` reads false.
+    pub fn key_exchange_fips_fallback(&self) -> bool {
+        self.fips_fallback
     }
 
     /// Full or resumed. A resumed handshake ran a new key exchange, and

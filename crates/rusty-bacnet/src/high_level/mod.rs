@@ -39,6 +39,7 @@ pub(crate) use discovered::PyDiscovered;
 pub(crate) use errors::ops_err;
 pub(crate) use priorities::{PyPriorityView, PyWritePolicy};
 pub(crate) use specs::target_arg;
+pub(crate) use value::json_to_py;
 pub(crate) use watch::{
     Ended, WatchShared, client_settings, watch_lifetime_arg, watch_poll_arg, watch_subscribe_arg,
 };

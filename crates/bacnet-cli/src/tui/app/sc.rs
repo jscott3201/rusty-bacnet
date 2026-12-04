@@ -130,6 +130,8 @@ pub(crate) struct ScState {
     pub(crate) attempt: Option<(ScActiveHub, u32, Duration)>,
     /// The connected hub's certificates, leaf first.
     pub(crate) chain: Vec<CertSummary>,
+    /// What the TLS handshake with the connected hub negotiated.
+    pub(crate) tls: Option<Box<bacnet_ops::sc_report::ScTlsReport>>,
     /// The latest failure.
     pub(crate) failure: Option<LastFailure>,
     /// Duplicate-VMAC NAKs, oldest first.
@@ -307,6 +309,7 @@ impl ScState {
             }
             LinkEvent::Disconnected { hub, fault, code } => {
                 self.chain.clear();
+                self.tls = None;
                 self.enter(at, ScConnectionState::Disconnected, Some(hub));
                 self.patch(at, ScConnectionState::Disconnected, Some(hub));
                 if fault != Fault::LocalClose {
@@ -403,7 +406,7 @@ impl ScState {
                     format!("... {missed} events missed; status resynced"),
                 );
             }
-            ScReport::Chain(chain) => self.chain = chain,
+            ScReport::Chain(chain, tls) => (self.chain, self.tls) = (chain, tls),
         }
     }
 

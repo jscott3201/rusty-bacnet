@@ -123,7 +123,7 @@ class EndpointStubParityTests(unittest.TestCase):
                           "mutation_policy", "cov_policy", "time_sync_policy", "device_storage_path",
                           "source_audit_reporter",
                           "audit_recipient", "audit_device_bindings", "reconnect",
-                          "sc_failover_hub", "sc_connect_timeout_ms"]),
+                          "sc_failover_hub", "sc_connect_timeout_ms", "sc_key_exchange"]),
             (MstpEndpoint, ["device_instance", "serial_port", "device_name", "vendor_id",
                             "mstp_baud", "mstp_mac", "mstp_max_master",
                             "mstp_max_info_frames", "max_apdu", "segmentation",

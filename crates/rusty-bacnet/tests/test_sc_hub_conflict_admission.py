@@ -4,7 +4,7 @@ import asyncio
 from rusty_bacnet import ScHub
 import test_sc_hub_mtls as mtls
 import test_sc_peer_uuid as peer
-from test_sc_hub_lifecycle import OUTCOME_KEYS
+from test_sc_hub_lifecycle import OUTCOME_KEYS, STATUS_KEYS
 
 
 class HubConflictAdmissionTests(mtls.MtlsFixture):
@@ -66,11 +66,7 @@ class HubConflictAdmissionTests(mtls.MtlsFixture):
                     status = await hub.status()
                     self.assertEqual(status["client_count"], 1)
                     self.assertEqual(status["admin_denied"], denied)
-                    self.assertEqual(set(status), {
-                        "listening", "max_clients", "max_handshakes", "client_count",
-                        "handshake_count", "admin_denied", "broadcast_sender_exhausted",
-                        "broadcast_global_exhausted", "outcomes",
-                    })
+                    self.assertEqual(set(status), STATUS_KEYS)
                     expected = dict.fromkeys(OUTCOME_KEYS, 0)
                     expected["uuid_replacements"] = int(policy == "allow_all")
                     expected["vmac_collision_rejections"] = 1

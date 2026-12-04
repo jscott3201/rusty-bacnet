@@ -189,7 +189,7 @@ pub(crate) struct CertSummary {
     pub(crate) not_after_unix: i64,
     /// Not-after as a UTC date.
     pub(crate) not_after: String,
-    /// The signature algorithm, as an OID.
+    /// The signature algorithm, by the transport's name for it.
     pub(crate) signature_algorithm: String,
 }
 
@@ -245,7 +245,7 @@ pub(crate) fn summarize(
                 issuer: meta.issuer().to_string(),
                 not_after_unix: meta.not_after_unix(),
                 not_after: crate::sc_check::date(meta.not_after_unix()),
-                signature_algorithm: meta.signature_algorithm_oid().to_string(),
+                signature_algorithm: meta.signature_algorithm().to_string(),
             },
             None => CertSummary {
                 subject: "(unparsed certificate)".into(),
@@ -368,8 +368,12 @@ pub(crate) enum ScReport {
         /// Events lost.
         missed: u64,
     },
-    /// The certificates the connected hub presented, leaf first.
-    Chain(Vec<CertSummary>),
+    /// The certificates the connected hub presented, leaf first, and what
+    /// the TLS handshake with it negotiated (#2871).
+    Chain(
+        Vec<CertSummary>,
+        Option<Box<bacnet_ops::sc_report::ScTlsReport>>,
+    ),
     /// This node's credentials as the pre-dial lint read them, or why the
     /// lint could not read them. Sent before the dial.
     #[cfg_attr(not(feature = "sc-tls"), allow(dead_code))]

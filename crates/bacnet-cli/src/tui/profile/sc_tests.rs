@@ -427,6 +427,91 @@ fn sc_failover_reconnect_and_timeout_flags_override_a_profile() {
     assert!(error.contains("differ"), "{error}");
 }
 
+/// #2871: the key-exchange policy is a profile key by the transport's own
+/// names. The default is left out of the file, so a profile written before
+/// the key existed is unchanged and its MCP consent still stands; any other
+/// policy is written, reaches the transport settings and changes what the
+/// consent covered. `--sc-key-exchange` overrides it.
+#[test]
+fn the_key_exchange_policy_is_a_profile_key_and_a_flag() {
+    use bacnet_transport::sc::ScKeyExchangePolicy as Policy;
+    let files = tempfile::tempdir().unwrap();
+    let mut p = sc_profile(files.path(), "wss://hub.example");
+    p.sc_mut().assign_identity().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(root.path().into());
+    let path = root.path().join("profiles/site.toml");
+    let consented = p.link();
+
+    store.save("site", &p, true).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("key_exchange"), "{text}");
+    assert_eq!(
+        p.transport_args().unwrap().sc_key_exchange,
+        Policy::PreferHybrid
+    );
+
+    for policy in [Policy::ClassicalOnly, Policy::HybridRequired] {
+        p.sc_mut().key_exchange = sc::KeyExchange(policy);
+        store.save("site", &p, false).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains(&format!("key_exchange = \"{policy}\"")),
+            "{text}"
+        );
+        assert_eq!(store.load("site").unwrap(), p);
+        assert_eq!(p.transport_args().unwrap().sc_key_exchange, policy);
+        assert_ne!(p.link(), consented, "a new policy is authorized again");
+    }
+
+    // A name that is none of the three is refused, listing them.
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("hybrid-required", "hybrid")).unwrap();
+    let error = store.load("site").unwrap_err();
+    assert!(
+        error.contains("use prefer-hybrid, classical-only, hybrid-required"),
+        "{error}"
+    );
+
+    // The flag overrides the profile; without it the profile's stands.
+    let resolve = |flags: &[&str]| {
+        let mut args = vec!["bacnet"];
+        args.extend_from_slice(flags);
+        args.extend(["tui", "--profile", "site"]);
+        let effective = Overrides::from_cli(&cli(&args)).unwrap().resolve(&p);
+        effective.unwrap().sc.unwrap().key_exchange.0
+    };
+    assert_eq!(resolve(&[]), Policy::HybridRequired);
+    assert_eq!(
+        resolve(&["--sc-key-exchange", "classical-only"]),
+        Policy::ClassicalOnly
+    );
+    assert!(overrides::has_transport_flags(&cli(&[
+        "bacnet",
+        "--sc",
+        "--sc-key-exchange",
+        "prefer-hybrid",
+        "discover"
+    ])));
+    // On a named profile that is not an SC one the flag is refused, not
+    // dropped. Without a name the command line is refused before this
+    // (args/tests.rs).
+    let bip = Profile::default();
+    let flags = cli(&[
+        "bacnet",
+        "--sc-key-exchange",
+        "hybrid-required",
+        "tui",
+        "--profile",
+        "site",
+    ]);
+    let error = Overrides::from_cli(&flags)
+        .unwrap()
+        .resolve(&bip)
+        .unwrap_err();
+    assert!(error.contains("SC flags"), "{error}");
+}
+
 /// A save whose file went in place but was reported failed (its directory
 /// sync failed) can be retried: an edit finds the disk holding exactly
 /// what it saves, a creation finds the same text; anything else on disk is

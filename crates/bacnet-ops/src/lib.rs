@@ -47,6 +47,10 @@
 //!   frame from the transport's frame tap ([`IAmArrivals`]), with its
 //!   arrival time and who put it on the link: the device, a forwarding
 //!   BBMD or a router;
+//! - [`sc_report`]: what a BACnet/SC TLS connection negotiated, decoded
+//!   once for every front end ([`Client::sc_link`]), with the note beside a
+//!   key-exchange policy that is not the default and the hint after a
+//!   refusal;
 //! - [`watch`]: watching points: [`Client::watch`] gives a [`Watch`], a
 //!   stream of each point's [`Update`]s (its latest value, how it came, and
 //!   how its watch goes, [`CovSupport`] included), over the watch hub, one
@@ -73,6 +77,7 @@ pub mod octets;
 pub mod parse;
 pub mod raw;
 pub mod reading;
+pub mod sc_report;
 pub mod target;
 pub mod watch;
 pub mod write;
@@ -105,6 +110,16 @@ pub use bacnet_client::client::Station;
 /// the default, a limit set by hand, or one learned from a router's too-long
 /// reject. The low-level client's type, re-exported as [`Station`] is.
 pub use bacnet_client::client::RoutedPathLimitSource;
+
+/// The BACnet/SC key-exchange policy (`ScNodeTlsConfig::with_key_exchange_policy`
+/// takes one; `prefer-hybrid`, `classical-only` and `hybrid-required` parse
+/// with `FromStr`), the group and kind a handshake settled on, the typed
+/// refusal, and the transport's own report of a session. They build without
+/// `sc-tls`. [`sc_report`] turns them into what a front end shows.
+pub use bacnet_transport::sc::{
+    ScKeyExchangeFailure, ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy,
+    ScKeyExchangePolicyParseError, ScTlsSession,
+};
 
 /// The BACnet/SC TLS configuration [`Client::sc`] takes, and the error its
 /// constructors return with the types its variants name, so an application

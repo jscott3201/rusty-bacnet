@@ -62,7 +62,7 @@ pub(super) async fn accept(
     // when the line would print.
     if tracing::enabled!(tracing::Level::DEBUG) {
         let side = crate::sc::ScTlsSide::Accepted;
-        let session = super::session::capture(stream.get_ref().1, side, policy);
+        let session = super::session::capture(stream.get_ref().1, side, tls.key_exchange());
         debug!("direct TLS session from {peer_addr}: {session:?}");
     }
     Some(stream)

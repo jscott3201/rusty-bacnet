@@ -34,6 +34,62 @@ impl PyScUntrustedPeerInfo {
     }
 }
 
+/// A session report as the plain dict every surface serializes.
+pub(crate) fn tls_dict(
+    py: Python<'_>,
+    session: &bacnet_transport::sc::ScTlsSession,
+) -> PyResult<Py<PyAny>> {
+    let report = bacnet_ops::sc_report::ScTlsReport::of(session);
+    let json = serde_json::to_value(report).unwrap_or_default();
+    crate::high_level::json_to_py(py, &json)
+}
+
+/// A key-exchange refusal as a plain dict: `kind`, `policy`, `negotiated`,
+/// `detail` and `hint`.
+pub(crate) fn key_exchange_failure_dict(
+    py: Python<'_>,
+    failure: bacnet_transport::sc::ScKeyExchangeFailure,
+) -> PyResult<Py<PyAny>> {
+    let report = bacnet_ops::sc_report::ScKeyExchangeFailureReport::of(failure);
+    let json = serde_json::to_value(report).unwrap_or_default();
+    crate::high_level::json_to_py(py, &json)
+}
+
+/// The key-exchange refusal behind a failed BACnet/SC dial, if that is
+/// what `io` carries. `message` then ends with the hint: what to check,
+/// and never a lower policy.
+pub(crate) fn key_exchange_refusal(
+    io: &std::io::Error,
+    message: &mut String,
+) -> Option<bacnet_transport::sc::ScKeyExchangeFailure> {
+    use bacnet_transport::sc::{ScConnectError, ScTlsFailure};
+    let ScConnectError::WebSocket {
+        tls: Some(ScTlsFailure::KeyExchange(failure)),
+        ..
+    } = ScConnectError::from_io_error(io)?
+    else {
+        return None;
+    };
+    message.push_str(". ");
+    message.push_str(&bacnet_ops::sc_report::key_exchange_hint(*failure));
+    Some(*failure)
+}
+
+/// Set `sc_key_exchange_failure`, the typed cause, on a transport error
+/// that has one.
+pub(crate) fn set_key_exchange_failure(
+    error: &Bound<'_, PyAny>,
+    refusal: Option<bacnet_transport::sc::ScKeyExchangeFailure>,
+) -> PyResult<()> {
+    let Some(failure) = refusal else {
+        return Ok(());
+    };
+    error.setattr(
+        "sc_key_exchange_failure",
+        key_exchange_failure_dict(error.py(), failure)?,
+    )
+}
+
 fn certificate_tuple<'py>(
     py: Python<'py>,
     certificates: &[ScPeerCertificate],
@@ -95,6 +151,39 @@ impl PyScPeerInfo {
     fn cipher_suite(&self) -> Option<String> {
         let name = self.0.tls().session().cipher_suite()?.name()?;
         Some(name.replacen("TLS_", "TLS13_", 1))
+    }
+    /// What the TLS handshake negotiated, as a dict with the names every
+    /// surface uses (#2871): `side`, `key_exchange_policy`,
+    /// `key_exchange_policy_note`, `key_exchange_fips_fallback`,
+    /// `key_exchange_group`, `key_exchange_kind`, `tls_version`,
+    /// `cipher_suite`, `handshake`,
+    /// `hello_retry`, `leaf`, `leaf_authentication`, `presented` and
+    /// `presented_omitted`.
+    #[getter]
+    fn tls(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        tls_dict(py, self.0.tls().session())
+    }
+    /// The key-exchange group's IANA name, such as `"X25519MLKEM768"`.
+    #[getter]
+    fn key_exchange_group(&self) -> Option<String> {
+        let group = self.0.tls().session().key_exchange()?;
+        Some(group.to_string())
+    }
+    /// `"hybrid"`, `"classical"` or `"unknown"`.
+    #[getter]
+    fn key_exchange_kind(&self) -> &'static str {
+        self.0.tls().session().key_exchange_kind().as_str()
+    }
+    /// This end's policy at the handshake, such as `"prefer-hybrid"`.
+    #[getter]
+    fn key_exchange_policy(&self) -> &'static str {
+        self.0.tls().session().key_exchange_policy().as_str()
+    }
+    /// Whether a full handshake took a HelloRetryRequest; None when the
+    /// TLS library does not say (a resumed handshake).
+    #[getter]
+    fn hello_retry(&self) -> Option<bool> {
+        self.0.tls().session().hello_retry()
     }
     #[getter]
     fn leaf_sha256<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {

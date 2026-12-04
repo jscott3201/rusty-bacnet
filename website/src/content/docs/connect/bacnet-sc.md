@@ -82,7 +82,7 @@ Two bounds on the accepting side are local settings:
 
 ## Choose the key-exchange policy
 
-Every BACnet/SC connection here is TLS 1.3. A node and a hub offer two hybrid post-quantum key exchanges, X25519MLKEM768 and SecP256r1MLKEM768, ahead of the classical groups x25519, secp256r1 and secp384r1. A hybrid combines an elliptic-curve exchange with ML-KEM-768, so a session someone records today stays private later unless both parts are broken. The policy is a setting of the TLS configuration, in the Rust API for now: `ScNodeTlsConfig::with_key_exchange_policy` and `ScHubTlsConfig::with_key_exchange_policy` take an `ScKeyExchangePolicy`.
+Every BACnet/SC connection here is TLS 1.3. A node and a hub offer two hybrid post-quantum key exchanges, X25519MLKEM768 and SecP256r1MLKEM768, ahead of the classical groups x25519, secp256r1 and secp384r1. A hybrid combines an elliptic-curve exchange with ML-KEM-768, so a session someone records today stays private later unless both parts are broken. The policy is one setting with the same three names everywhere: `--sc-key-exchange` on the `bacnet` command line (`key_exchange` in a TUI profile's `[sc]` table), the `sc_key_exchange=` keyword of Python's `BACnetClient`, `BACnetServer` and `ScEndpoint` (`key_exchange=` on `ScHub`), and in Rust `ScNodeTlsConfig::with_key_exchange_policy` and `ScHubTlsConfig::with_key_exchange_policy`, which take an `ScKeyExchangePolicy`. The command line and Python spell the values `prefer-hybrid`, `classical-only` and `hybrid-required`.
 
 | Policy | Offers and accepts | Use it when |
 |---|---|---|
@@ -110,7 +110,7 @@ Every TLS connection carries a report, `ScTlsSession`, captured once when its ha
 | Field | What it tells you |
 |---|---|
 | `key_exchange()` and `key_exchange_kind()` | The group the handshake settled on, and whether it is hybrid or classical. This is what protects the recorded traffic. |
-| `key_exchange_policy()` | This end's policy when the handshake ran. |
+| `key_exchange_policy()` and `key_exchange_fips_fallback()` | This end's policy when the handshake ran, and whether it reads `ClassicalOnly` only because a configured `PreferHybrid` fell back: the TLS library's FIPS module cannot run ML-KEM on this CPU. |
 | `version()` and `cipher_suite()` | The protocol version and suite, by their registry names. |
 | `handshake()` and `hello_retry()` | Full or resumed, and whether a full handshake took one more round trip because the first key share was for another group. A resumed handshake runs a new key exchange and does not say whether it retried. |
 | `leaf()` and `leaf_authentication_kind()` | The key of the certificate that authenticated the peer and the algorithm its issuer signed it with, and which kind of leaf that makes: `LeafClassical`, `LeafPostQuantum` or `Unknown`. It is read from the leaf the peer presents, and the path above the leaf is not judged. |
@@ -123,6 +123,94 @@ Two things keep the report honest:
 - **The report is bounded; the TLS library's memory is a separate matter.** The report decodes the leaf and at most four more certificates, counts the rest, and keeps algorithm names instead of certificate bytes, so one report is under 1.5 KiB however long a list the peer sends. That is the size of the report only. The TLS library itself holds the list a client presented, up to its limit of 64 KiB for a certificate message, for as long as the connection lives, and holds it again in each resumption state kept in a hub's session cache. A certificate that does not decode shows as `unknown` and never fails the connection.
 
 A hub also logs each registered client's group with its VMAC at debug level.
+
+### See it from the command line, the terminal screen, an agent and Python
+
+Each of these reads the same report, so a group, a suite or a policy is spelled the same way everywhere, but each shows it in its own form: the command line logs it as one line, and only with `-v`; the terminal screen shows it in the SC screen's views; an agent reads it as JSON under the report's field names, with a note; and Python returns it as a dict, `ScPeerInfo.tls` on a client and one per registered client from a hub's `sessions()`. Every form carries the policy, the group and its kind, the TLS version and suite, whether the handshake was full or resumed, and the leaf certificate's algorithms, and marks a policy other than the default.
+
+**Command line.** With `-v`, a one-shot command logs one line when its hub connection is made:
+
+```sh
+bacnet -v --sc --sc-key-exchange hybrid-required \
+  --sc-url wss://hub.example.com/bacnet \
+  --sc-ca site-ca.pem \
+  --sc-cert node-cert.pem \
+  --sc-key node-key.pem \
+  --sc-vmac 22:01:02:03:04:05 \
+  --sc-device-uuid 00112233-4455-6677-8899-aabbccddeeff \
+  read 00:01:02:03:04:05 ai:1 pv
+```
+
+The line reads `SC: hub connection over TLS 1.3 · TLS_AES_256_GCM_SHA384 · X25519MLKEM768 (hybrid); full handshake, no HelloRetryRequest; policy hybrid-required [!] ...; leaf ECDSA P-256, signed with ecdsa-with-SHA256 (leaf only; the path above it is not judged)`. A dial the policy refuses fails with the typed cause and a hint that says what to check.
+
+**Terminal screen.** The SC screen's **Hub connection** view leads with the same facts (TLS, Handshake, Policy, Leaf), above the certificates the hub sent. The connection view shows the profile's policy before the dial, and the connection doctor explains a refusal. See [the SC screen](/rusty-bacnet/tui/bacnet-sc/#the-sc-screen).
+
+**An agent (MCP).** On a BACnet/SC profile the `bacnet://session` resource has a `transport_security` object:
+
+```json
+{
+  "transport": "BACnet/SC",
+  "connected": true,
+  "hub": "primary",
+  "key_exchange_policy": "prefer-hybrid",
+  "key_exchange_policy_note": null,
+  "tls": {
+    "side": "dialled",
+    "key_exchange_policy": "prefer-hybrid",
+    "key_exchange_policy_note": null,
+    "key_exchange_fips_fallback": false,
+    "key_exchange_group": "X25519MLKEM768",
+    "key_exchange_kind": "hybrid",
+    "tls_version": "TLS 1.3",
+    "cipher_suite": "TLS_AES_256_GCM_SHA384",
+    "handshake": "full",
+    "hello_retry": false,
+    "leaf": { "public_key": "ECDSA P-256", "signature": "ecdsa-with-SHA256" },
+    "leaf_authentication": "leaf-classical",
+    "presented": [],
+    "presented_omitted": 0
+  },
+  "note": "Only tls.leaf describes authentication, and only the leaf certificate. The policy is set in the profile; a failed handshake is never by itself a reason to lower it."
+}
+```
+
+The policy is the profile's; an agent can read it and cannot change it.
+
+**Python.** `ScPeerInfo.tls` is that `tls` object as a dict, and a hub lists one per client:
+
+```python
+import asyncio
+
+from rusty_bacnet import BACnetClient, ScHub
+
+
+async def main() -> None:
+    hub = ScHub("127.0.0.1:0", "hub-cert.pem", "hub-key.pem", bytes.fromhex("020000000001"),
+                "site-ca.pem", device_uuid=bytes.fromhex("9a21f1641a15454d9ed7e3a2710d7001"),
+                key_exchange="prefer-hybrid")
+    await hub.start()
+    client = BACnetClient(
+        transport="sc", sc_hub=await hub.url(), sc_vmac=bytes.fromhex("220102030405"),
+        sc_device_uuid=bytes.fromhex("00112233445566778899aabbccddeeff"),
+        sc_ca_cert="site-ca.pem", sc_client_cert="node-cert.pem",
+        sc_client_key="node-key.pem", sc_key_exchange="prefer-hybrid")
+    async with client:
+        peer = await client.sc_peer_info()
+        if peer is not None:
+            print(peer.key_exchange_group, peer.key_exchange_kind, peer.tls["cipher_suite"])
+        status = await hub.status()
+        print(status["key_exchange_policy"], status["hybrid_sessions"], status["classical_sessions"])
+        for session in await hub.sessions():
+            print(session["vmac"], session["tls"]["key_exchange_group"])
+    await hub.stop()
+
+
+asyncio.run(main())
+```
+
+A dial that this end's policy refuses raises `BacnetTransportError` with `sc_key_exchange_failure` set (a dict: `kind`, `policy`, `negotiated`, `detail`, `hint`); a refused reconnect carries the same dict as `ScEvent.key_exchange_failure`.
+
+**Rust.** `bacnet_ops::Client::sc_link()` returns the decoded report (`bacnet_ops::sc_report::ScLinkReport`) that the tools above print; `ScTransport::tls_session()` gives the typed `ScTlsSession` under it.
 
 ## Diagnose the stage that failed
 

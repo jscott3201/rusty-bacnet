@@ -10,7 +10,9 @@
 
 use std::fmt::{self, Display};
 
-use bacnet_transport::sc::{ScKeyExchangePolicy, ScSignatureScheme, ScTlsAlgorithms};
+use bacnet_transport::sc::{
+    ScKeyExchangePolicy, ScSignatureScheme, ScTlsAlgorithms, ScTlsAlgorithmsPart,
+};
 
 /// The section's heading in both renderings; each role's block adds its
 /// label.
@@ -100,45 +102,45 @@ impl PicsScTlsMismatch {
     /// was read without the server's key).
     pub fn differences(&self) -> Vec<String> {
         let (given, running) = (self.given(), self.running());
-        let mut differences = Vec::new();
-        if given.key_exchange_policy() != running.key_exchange_policy() {
-            differences.push(format!(
+        worded(&given.differing_parts(running), given, running)
+    }
+}
+
+/// `parts` in words. A mismatch with no part named (a part this wording
+/// does not know yet) still says that something differs.
+fn worded(
+    parts: &[ScTlsAlgorithmsPart],
+    given: &ScTlsAlgorithms,
+    running: &ScTlsAlgorithms,
+) -> Vec<String> {
+    use ScTlsAlgorithmsPart as Part;
+    let name = |scheme: Option<ScSignatureScheme>| {
+        scheme.map_or_else(|| "none: read without a key".into(), |s| s.to_string())
+    };
+    let mut differences: Vec<String> = parts
+        .iter()
+        .filter_map(|part| match part {
+            Part::KeyExchangePolicy => Some(format!(
                 "the key-exchange policy (declared {}, running {})",
                 given.key_exchange_policy(),
                 running.key_exchange_policy()
-            ));
-        }
-        for (what, differs) in [
-            ("the TLS versions", given.versions() != running.versions()),
-            (
-                "the cipher suites",
-                given.cipher_suites() != running.cipher_suites(),
-            ),
-            (
-                "the key-exchange groups",
-                given.key_exchanges() != running.key_exchanges(),
-            ),
-            (
-                "the signature schemes verified",
-                given.verifies() != running.verifies(),
-            ),
-        ] {
-            if differs {
-                differences.push(what.into());
-            }
-        }
-        if given.signs_with() != running.signs_with() {
-            let name = |scheme: Option<ScSignatureScheme>| {
-                scheme.map_or_else(|| "none: read without a key".into(), |s| s.to_string())
-            };
-            differences.push(format!(
+            )),
+            Part::Versions => Some("the TLS versions".into()),
+            Part::CipherSuites => Some("the cipher suites".into()),
+            Part::KeyExchanges => Some("the key-exchange groups".into()),
+            Part::Verifies => Some("the signature schemes verified".into()),
+            Part::SignsWith => Some(format!(
                 "the signing scheme (declared {}, running {})",
                 name(given.signs_with()),
                 name(running.signs_with())
-            ));
-        }
-        differences
+            )),
+            _ => None,
+        })
+        .collect();
+    if differences.len() < parts.len() || differences.is_empty() {
+        differences.push("other settings".into());
     }
+    differences
 }
 
 impl fmt::Display for PicsScTlsMismatch {
@@ -146,8 +148,8 @@ impl fmt::Display for PicsScTlsMismatch {
         write!(
             f,
             "the PICS configuration's BACnet/SC TLS declaration for the node role differs from \
-             the configuration this server runs in {}; leave the node declaration out and the \
-             server declares its own",
+             the configuration this server runs; they differ in: {}; leave the node declaration \
+             out and the server declares its own",
             self.differences().join(", ")
         )
     }

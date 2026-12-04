@@ -392,3 +392,65 @@ async fn unchanged_alarms_send_no_update() {
     assert!(updates.is_empty(), "{updates:?}");
     lab.stop().await;
 }
+
+/// `transport_security` (#2871): the session of a client that is not a
+/// BACnet/SC client has none; an SC link's report goes in under its own
+/// field names, with the note that a failed handshake is no reason to
+/// lower the policy.
+#[tokio::test(start_paused = true)]
+async fn the_session_reports_an_sc_links_tls_and_nothing_on_other_transports() {
+    use bacnet_ops::sc_report::{ScCertificateReport, ScLinkReport, ScTlsReport};
+    let mut lab = Lab::start(Policy::default()).await;
+    let session = lab.agent.read("bacnet://session").await.unwrap();
+    assert!(session.get("transport_security").is_none(), "{session}");
+    assert!(session.get("level").is_some(), "{session}");
+    lab.stop().await;
+
+    let content = crate::resources::transport_security;
+    assert_eq!(content(None), None);
+    let link = ScLinkReport {
+        connected: true,
+        hub: Some("primary"),
+        key_exchange_policy: Some("hybrid-required"),
+        key_exchange_policy_note: Some("not the default"),
+        tls: Some(ScTlsReport {
+            side: "dialled",
+            key_exchange_policy: "hybrid-required",
+            key_exchange_policy_note: Some("not the default"),
+            key_exchange_fips_fallback: false,
+            key_exchange_group: Some("X25519MLKEM768".into()),
+            key_exchange_kind: "hybrid",
+            tls_version: Some("TLS 1.3".into()),
+            cipher_suite: Some("TLS_AES_256_GCM_SHA384".into()),
+            handshake: "resumed",
+            hello_retry: None,
+            leaf: ScCertificateReport {
+                public_key: "ECDSA P-256".into(),
+                signature: "ecdsa-with-SHA256".into(),
+            },
+            leaf_authentication: "leaf-classical",
+            presented: Vec::new(),
+            presented_omitted: 0,
+        }),
+    };
+    let body = content(Some(link)).unwrap();
+    assert_eq!(body["transport"], json!("BACnet/SC"));
+    assert_eq!(body["connected"], json!(true));
+    assert_eq!(body["hub"], json!("primary"));
+    assert_eq!(body["key_exchange_policy"], json!("hybrid-required"));
+    assert_eq!(body["key_exchange_policy_note"], json!("not the default"));
+    let tls = &body["tls"];
+    assert_eq!(tls["key_exchange_group"], json!("X25519MLKEM768"));
+    assert_eq!(tls["key_exchange_kind"], json!("hybrid"));
+    assert_eq!(tls["tls_version"], json!("TLS 1.3"));
+    assert_eq!(tls["cipher_suite"], json!("TLS_AES_256_GCM_SHA384"));
+    assert_eq!(tls["handshake"], json!("resumed"));
+    assert_eq!(tls["hello_retry"], Value::Null);
+    assert_eq!(tls["leaf"]["public_key"], json!("ECDSA P-256"));
+    assert_eq!(tls["leaf_authentication"], json!("leaf-classical"));
+    let note = body["note"].as_str().unwrap();
+    assert!(
+        note.contains("never by itself a reason to lower it"),
+        "{note}"
+    );
+}

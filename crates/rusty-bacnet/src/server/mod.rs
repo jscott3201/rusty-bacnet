@@ -142,6 +142,8 @@ pub struct BACnetServer {
     sc_client_key: Option<String>,
     sc_heartbeat_interval_ms: Option<u64>,
     sc_heartbeat_timeout_ms: Option<u64>,
+    /// The TLS key-exchange policy of every hub dial (#2871).
+    sc_key_exchange: bacnet_transport::sc::ScKeyExchangePolicy,
     // IPv6 config
     ipv6_interface: Option<String>,
     /// The MS/TP keywords, `serial_port` included.

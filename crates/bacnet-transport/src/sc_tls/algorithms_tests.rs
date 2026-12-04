@@ -170,3 +170,53 @@ fn the_part_beyond_the_required_profile_follows_the_policy() {
         assert_eq!(other.verifies(), default.verifies());
     }
 }
+
+/// Each part of the value is compared, and named when it alone differs:
+/// the list is empty only for equal values.
+#[test]
+fn differing_parts_names_each_part_that_differs() {
+    use crate::sc::ScTlsAlgorithmsPart as Part;
+    use crate::sc::{ScCipherSuite, ScTlsVersion};
+    let base = ScTlsAlgorithms::for_policy(Policy::PreferHybrid);
+    assert_eq!(base.differing_parts(&base.clone()), []);
+    type Change = fn(&mut ScTlsAlgorithms);
+    let cases: [(Part, Change); 6] = [
+        (Part::KeyExchangePolicy, |a| {
+            a.policy = Policy::ClassicalOnly
+        }),
+        (Part::Versions, |a| {
+            a.versions.push(ScTlsVersion::from_code_point(0x0303));
+        }),
+        (Part::CipherSuites, |a| {
+            a.cipher_suites
+                .retain(|s| *s != ScCipherSuite::Aes256GcmSha384);
+        }),
+        (Part::KeyExchanges, |a| {
+            a.key_exchanges.pop();
+        }),
+        (Part::Verifies, |a| {
+            a.verifies.pop();
+        }),
+        (Part::SignsWith, |a| a.signs_with = Some(Scheme::Ed25519)),
+    ];
+    let mut all = base.clone();
+    for (part, change) in cases {
+        let mut other = base.clone();
+        change(&mut other);
+        assert_ne!(other, base, "{part:?}");
+        assert_eq!(base.differing_parts(&other), [part]);
+        assert_eq!(other.differing_parts(&base), [part]);
+        change(&mut all);
+    }
+    assert_eq!(
+        base.differing_parts(&all),
+        [
+            Part::KeyExchangePolicy,
+            Part::Versions,
+            Part::CipherSuites,
+            Part::KeyExchanges,
+            Part::Verifies,
+            Part::SignsWith,
+        ]
+    );
+}

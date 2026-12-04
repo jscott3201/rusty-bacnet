@@ -83,6 +83,7 @@ These options go before or after the command, except `--routed-path-limit`, `--n
 - `--sc-failover-url <URL>`: SC failover hub WebSocket URL, used when the primary hub can't be reached or its reconnects run out. Turns on --sc-reconnect. Needs the `sc-tls` feature.
 - `--sc-reconnect`: Redial a lost SC hub connection with backoff (10 s doubling to 10 min, 10 attempts). A TUI profile does this unless it sets reconnect = false. Needs the `sc-tls` feature.
 - `--sc-connect-timeout <MS>`: SC connect timeout in milliseconds, for each hub dial and handshake (1 to 600000; default 10000). Needs the `sc-tls` feature.
+- `--sc-key-exchange <POLICY>`: SC TLS key-exchange policy: prefer-hybrid offers the hybrid post-quantum groups first and still accepts classical ones; classical-only is for a hub or middlebox known to mishandle the larger hybrid offer, never an answer to one failed handshake; hybrid-required refuses a hub without a hybrid group and is outside the standard's required profile (default prefer-hybrid). Refused off BACnet/SC: it needs --sc or a profile named with tui --profile, and mcp, sc-check, capture and mstp-ports refuse it. Needs the `sc-tls` feature.
 - `--sc-ca <FILE>`: SC trusted site CA PEM file (required for SC; no system-root fallback; read up to 1 MiB). Needs the `sc-tls` feature.
 - `--sc-cert <SC_CERT>`: SC TLS certificate PEM file (read up to 1 MiB). Needs the `sc-tls` feature.
 - `--sc-key <SC_KEY>`: SC TLS private key PEM file: one unencrypted key (read up to 1 MiB). Needs the `sc-tls` feature.

@@ -45,7 +45,7 @@ default: `--interface`, `--port`, `--broadcast`, `--timeout`, `--min-interval-ms
 `--foreign-bbmd`, `--bip-multicast`, `--bip-multicast-ttl`, `--bip-multicast-port`,
 `--ttl`, `--renewal`, `--nat-global-address`, `--ipv6`, `--ipv6-interface`, `--device-instance`, `--sc`,
 `--sc-url`, `--sc-failover-url`, `--sc-reconnect`, `--sc-connect-timeout`,
-`--sc-vmac`, and `--sc-device-uuid`.
+`--sc-key-exchange`, `--sc-vmac`, and `--sc-device-uuid`.
 Help remains available in builds without `sc-tls`; execution then returns 3 with
 rebuild advice before opening any input.
 
@@ -113,8 +113,15 @@ string `expiry`, three extension objects (`san`, `key_usage`,
 `extended_key_usage`), and array `findings`.
 
 Metadata fields are strings `subject`, `issuer`, `public_key_algorithm_oid`,
-`signature_algorithm_oid`; signed integers `not_before_unix`, `not_after_unix`;
-and boolean `text_truncated`. Timestamps are exact signed 64-bit integers. Use an
+`signature_algorithm_oid`, and beside each OID its name as the transport
+decodes it, `public_key_algorithm` and `signature_algorithm` (#2871): a name
+such as `ECDSA P-256` or `ecdsa-with-SHA256`; for an algorithm with no name,
+`OID` and the dotted identifier, such as `OID 1.2.3` (ending in `...` when
+cut short; for an elliptic-curve key on an unnamed curve, the curve's
+identifier); `OID (unreadable)` when no dotted text could be read from it;
+and `unknown` when the transport could not decode the certificate's
+algorithms. The other metadata fields are signed integers `not_before_unix`
+and `not_after_unix` and boolean `text_truncated`. Timestamps are exact signed 64-bit integers. Use an
 integer-capable JSON consumer; floating-point conversion may lose precision.
 
 Validity is `unavailable`, `invalid_interval`, `not_yet_valid`, `expired` or
