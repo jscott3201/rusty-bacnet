@@ -42,25 +42,63 @@ pub fn provider(groups: Groups) -> Arc<CryptoProvider> {
     })
 }
 
+/// The key type of a site's CA and of every identity it issues (#2873).
+/// P-256 is the default: the key of the required profile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SiteKeys {
+    /// ECDSA P-256; the CA signs with SHA-256.
+    #[default]
+    P256,
+    /// ECDSA P-384; the CA signs with SHA-384.
+    P384,
+    /// RSA with a 3072-bit modulus; the CA signs with PKCS #1 and SHA-256.
+    Rsa3072,
+}
+
+impl SiteKeys {
+    /// A new key of this type, from the certificate library's generator.
+    pub fn generate(self) -> KeyPair {
+        match self {
+            Self::P256 => KeyPair::generate(),
+            Self::P384 => KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384),
+            Self::Rsa3072 => {
+                KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, rcgen::RsaKeySize::_3072)
+            }
+        }
+        .unwrap()
+    }
+}
+
 /// One site: a CA and identities it issues. Every identity names
 /// `localhost` and 127.0.0.1, so any of them can serve.
 pub struct Site {
     params: CertificateParams,
     key: KeyPair,
+    keys: SiteKeys,
     pub ca: CertificateDer<'static>,
 }
 
 impl Site {
     pub fn new() -> Self {
+        Self::with_keys(SiteKeys::default())
+    }
+
+    /// A site whose CA and identities all have keys of `keys`.
+    pub fn with_keys(keys: SiteKeys) -> Self {
         let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = KeyPair::generate().unwrap();
+        let key = keys.generate();
         let ca = params.self_signed(&key).unwrap().der().clone();
-        Self { params, key, ca }
+        Self {
+            params,
+            key,
+            keys,
+            ca,
+        }
     }
 
     pub fn identity(&self) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
-        let key = KeyPair::generate().unwrap();
+        let key = self.keys.generate();
         let cert = CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into()])
             .unwrap()
             .signed_by(&key, &Issuer::from_params(&self.params, &self.key))
