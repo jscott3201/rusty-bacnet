@@ -20,6 +20,8 @@ use tokio::time::Instant;
 use super::watch::WatchOptions;
 use super::write::SafetyOptions;
 use super::{COMMAND_CHANNEL_CAPACITY, DeviceFeed, EventSink, passive};
+#[cfg(feature = "sc-tls")]
+use crate::sc_doctor::ScFailure;
 use crate::transport::{self, TransportArgs};
 use crate::tui::message::{
     Command, DirectedTo, OpId, OpOutcome, WhoIsScope, WhoIsSpec, WorkerEvent,
@@ -27,7 +29,7 @@ use crate::tui::message::{
 use crate::tui::network::Foreign;
 use crate::tui::point::BrowseResult;
 #[cfg(feature = "sc-tls")]
-use crate::tui::sc::{ScFailure, ScIdentity, ScReport, credentials::Credentials};
+use crate::tui::sc::{ScIdentity, ScReport, credentials::Credentials};
 
 /// How often the worker checks whether the UI needs a resync.
 const RESYNC_EVERY: Duration = Duration::from_secs(1);

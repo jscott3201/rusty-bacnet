@@ -11,12 +11,10 @@ use bacnet_types::enums::{ErrorClass, ErrorCode};
 use insta::assert_snapshot;
 
 use super::*;
+use crate::sc_doctor::{CertSummary, Fault, Phase, ScFailure};
 use crate::tui::app::sc::View;
 use crate::tui::app::watch::Screen;
-use crate::tui::sc::doctor::Phase;
-use crate::tui::sc::{
-    CertSummary, Fault, LinkEvent, LinkSnapshot, ScFailure, ScIdentity, ScReport,
-};
+use crate::tui::sc::{LinkEvent, LinkSnapshot, ScIdentity, ScReport};
 
 pub(super) const PRIMARY_VMAC: [u8; 6] = [0x10; 6];
 const FAILOVER_VMAC: [u8; 6] = [0x20; 6];

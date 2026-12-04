@@ -5,24 +5,21 @@
 //! are mostly non-exhaustive, so they are converted here once, in the worker,
 //! and the app, the views and the doctor see only these.
 //!
-//! - [`doctor`]: which phase of a hub dial failed, and a plain-language hint.
+//! - [`crate::sc_doctor`]: which phase of a hub dial failed, and a
+//!   plain-language hint; `sc-check --connect` reads it too.
 //! - [`credentials`]: this node's own certificates and key, as the pre-dial
 //!   lint read them (#968).
 
 // Only an `sc-tls` build inspects credentials; without it the view says so.
 #[cfg_attr(not(feature = "sc-tls"), allow(dead_code))]
 pub(crate) mod credentials;
-pub(crate) mod doctor;
 
 use std::time::Duration;
 
-use bacnet_transport::sc::{
-    ScActiveHub, ScConnectError, ScConnectionState, ScDialStage, ScDisconnectCause, ScTlsFailure,
-    ScWebSocketErrorKind,
-};
-use bacnet_transport::sc_frame::ScFunction;
-use bacnet_types::enums::{ErrorClass, ErrorCode};
-use bacnet_types::error::Error;
+use bacnet_transport::sc::{ScActiveHub, ScConnectionState};
+use bacnet_types::enums::ErrorCode;
+
+use crate::sc_doctor::{CertSummary, Fault, ScFailure};
 
 /// What a session dials, from its connection settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,190 +69,6 @@ impl From<bacnet_transport::sc::ScLinkStatus> for LinkSnapshot {
             heartbeat_rtt: status.heartbeat_rtt,
         }
     }
-}
-
-/// Why a connection failed or ended, sorted for the doctor.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Fault {
-    /// A URL, lookup, TCP, TLS or WebSocket failure of this kind.
-    WebSocket(ScWebSocketErrorKind),
-    /// A TLS failure with the TLS library's reason.
-    Tls(ScTlsFailure),
-    /// The hub answered the Connect-Request with a NAK.
-    Nak {
-        /// Error class.
-        class: ErrorClass,
-        /// Error code.
-        code: ErrorCode,
-        /// The transport drew a new random VMAC for the next attempt.
-        reseeded: bool,
-    },
-    /// The dial (TCP, TLS, WebSocket upgrade) ran past the connect
-    /// timeout, in this step when the transport says.
-    DialTimeout(Option<ScDialStage>),
-    /// The WebSocket opened but no Connect-Accept came within the connect
-    /// timeout.
-    ConnectAcceptTimeout,
-    /// The WebSocket upgrade was answered with this HTTP status.
-    UpgradeRefused(u16),
-    /// The hub went silent past the heartbeat timeout.
-    HeartbeatTimeout,
-    /// The hub closed the connection with a Disconnect-Request.
-    PeerClose,
-    /// The hub closed the WebSocket with this close status.
-    WebSocketClosed(u16),
-    /// This node closed it.
-    LocalClose,
-    /// A reply to the Connect-Request that was malformed or not an accept.
-    BadReply,
-    /// Anything else, with its text.
-    Other(String),
-}
-
-impl Fault {
-    /// Sort a connect error.
-    pub(crate) fn from_error(error: &Error) -> Self {
-        let reseeded = matches!(
-            ScConnectError::from_error(error),
-            Some(ScConnectError::HandshakeNak {
-                duplicate_vmac_reseeded: true,
-                ..
-            })
-        );
-        match Self::from(ScDisconnectCause::from_error(error)) {
-            Self::Nak { class, code, .. } => Self::Nak {
-                class,
-                code,
-                reseeded,
-            },
-            other => other,
-        }
-    }
-
-    /// A duplicate-VMAC NAK (Annex AB.6.2.2).
-    pub(crate) fn is_duplicate_vmac(&self) -> bool {
-        matches!(self, Self::Nak { code, .. } if *code == ErrorCode::NODE_DUPLICATE_VMAC)
-    }
-}
-
-impl From<ScDisconnectCause> for Fault {
-    fn from(cause: ScDisconnectCause) -> Self {
-        match cause {
-            ScDisconnectCause::LocalClose => Self::LocalClose,
-            ScDisconnectCause::PeerClose => Self::PeerClose,
-            ScDisconnectCause::HeartbeatTimeout | ScDisconnectCause::RejectionExpired => {
-                Self::HeartbeatTimeout
-            }
-            ScDisconnectCause::WebSocket(kind) => Self::WebSocket(kind),
-            ScDisconnectCause::Tls(failure) => Self::Tls(failure),
-            ScDisconnectCause::Nak {
-                result_for,
-                error_class,
-                error_code,
-                ..
-            } => Self::Nak {
-                class: error_class,
-                code: error_code,
-                // The transport draws a new VMAC on a duplicate-VMAC NAK to
-                // its Connect-Request (Annex AB.6.2.2), and only then.
-                reseeded: error_code == ErrorCode::NODE_DUPLICATE_VMAC
-                    && result_for == ScFunction::ConnectRequest,
-            },
-            ScDisconnectCause::DialTimeout { stage, .. } => Self::DialTimeout(stage),
-            ScDisconnectCause::ConnectAcceptTimeout => Self::ConnectAcceptTimeout,
-            ScDisconnectCause::UpgradeRefused { http_status, .. } => {
-                Self::UpgradeRefused(http_status)
-            }
-            ScDisconnectCause::WebSocketClosed { close_status, .. } => {
-                Self::WebSocketClosed(close_status)
-            }
-            ScDisconnectCause::MalformedResult | ScDisconnectCause::UnexpectedConnectReply => {
-                Self::BadReply
-            }
-            ScDisconnectCause::Other(text) => Self::Other(text),
-            other => Self::Other(format!("{other:?}")),
-        }
-    }
-}
-
-/// One certificate of a chain, for display only.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CertSummary {
-    /// Subject distinguished name, escaped.
-    pub(crate) subject: String,
-    /// Issuer distinguished name, escaped.
-    pub(crate) issuer: String,
-    /// Not-after, in Unix seconds.
-    pub(crate) not_after_unix: i64,
-    /// Not-after as a UTC date.
-    pub(crate) not_after: String,
-    /// The signature algorithm, by the transport's name for it.
-    pub(crate) signature_algorithm: String,
-}
-
-/// A failed client build, for the doctor.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ScFailure {
-    /// Why.
-    pub(crate) fault: Fault,
-    /// The BACnet error code that names it (Annex AB.7.5), when one does.
-    pub(crate) code: Option<ErrorCode>,
-    /// The error's text, shown as is.
-    pub(crate) detail: String,
-    /// The certificates a refused hub presented, leaf first; untrusted.
-    pub(crate) presented: Vec<CertSummary>,
-}
-
-impl ScFailure {
-    /// Sort a failed build's error.
-    pub(crate) fn from_error(error: &Error) -> Self {
-        Self {
-            fault: Fault::from_error(error),
-            code: ScDisconnectCause::from_error(error).error_code(),
-            detail: error.to_string(),
-            presented: presented(error),
-        }
-    }
-}
-
-#[cfg(feature = "sc-tls")]
-fn presented(error: &Error) -> Vec<CertSummary> {
-    ScConnectError::from_error(error)
-        .and_then(ScConnectError::untrusted_peer_info)
-        .map(|info| summarize(info.certificates()))
-        .unwrap_or_default()
-}
-
-#[cfg(not(feature = "sc-tls"))]
-fn presented(_: &Error) -> Vec<CertSummary> {
-    Vec::new()
-}
-
-/// Display summaries of a chain; a certificate the parser could not read
-/// shows as such.
-#[cfg(feature = "sc-tls")]
-pub(crate) fn summarize(
-    certificates: &[bacnet_transport::sc_tls::ScPeerCertificate],
-) -> Vec<CertSummary> {
-    certificates
-        .iter()
-        .map(|certificate| match certificate.metadata() {
-            Some(meta) => CertSummary {
-                subject: meta.subject().to_string(),
-                issuer: meta.issuer().to_string(),
-                not_after_unix: meta.not_after_unix(),
-                not_after: crate::sc_check::date(meta.not_after_unix()),
-                signature_algorithm: meta.signature_algorithm().to_string(),
-            },
-            None => CertSummary {
-                subject: "(unparsed certificate)".into(),
-                issuer: String::new(),
-                not_after_unix: 0,
-                not_after: String::new(),
-                signature_algorithm: String::new(),
-            },
-        })
-        .collect()
 }
 
 /// A hub-connector event, from `ScEvent`.
@@ -405,32 +218,6 @@ pub(crate) fn uuid_text(uuid: &[u8; 16]) -> String {
 mod tests {
     use super::*;
     use crate::tui::profile::sc::Vmac;
-    use bacnet_transport::sc::{ScCertificateRejection, ScTlsAlert};
-
-    #[test]
-    fn faults_sort_from_connect_errors() {
-        let timeout = Error::Timeout(Duration::from_secs(10));
-        assert_eq!(Fault::from_error(&timeout), Fault::ConnectAcceptTimeout);
-        let other = Error::invalid_config("TLS config error");
-        assert!(matches!(Fault::from_error(&other), Fault::Other(_)));
-        let tls = ScDisconnectCause::Tls(ScTlsFailure::PeerCertificate(
-            ScCertificateRejection::UnknownIssuer,
-        ));
-        assert_eq!(
-            Fault::from(tls),
-            Fault::Tls(ScTlsFailure::PeerCertificate(
-                ScCertificateRejection::UnknownIssuer
-            ))
-        );
-        let alert = ScDisconnectCause::Tls(ScTlsFailure::AlertReceived(ScTlsAlert::UnknownCa));
-        assert!(!Fault::from(alert).is_duplicate_vmac());
-        let duplicate = Fault::Nak {
-            class: ErrorClass::COMMUNICATION,
-            code: ErrorCode::NODE_DUPLICATE_VMAC,
-            reseeded: true,
-        };
-        assert!(duplicate.is_duplicate_vmac());
-    }
 
     #[test]
     fn identities_print_as_operators_write_them() {

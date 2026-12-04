@@ -1,0 +1,219 @@
+//! `sc-check --connect` (#2889): once the inventory has no errors, dial the
+//! hub once, as a one-shot command would with the same files and settings,
+//! report what TLS negotiated or which phase of the dial failed, and
+//! disconnect.
+
+use std::io::{self, Write};
+use std::net::Ipv4Addr;
+
+use bacnet_ops::sc_report::ScTlsReport;
+use bacnet_types::error::{Error, Refusal};
+use serde::Serialize;
+
+use crate::args::Cli;
+use crate::sc_doctor::{self, Mark, PHASES, Phase, ScFailure};
+use crate::transport::{TransportArgs, build_sc_client};
+
+/// The exit status when the inventory had no errors but the dial, or its
+/// configuration, failed: a refusal before any socket opens (a key-exchange
+/// policy this build cannot meet, settings the transport refuses) counts
+/// too. 4 is the write guard's across the CLI.
+pub(super) const DIAL_FAILED: u8 = 5;
+
+/// The hub connection's part of the report. The field names are the JSON
+/// names.
+#[derive(Serialize)]
+pub(super) struct Connection {
+    /// The hub dialled, `--sc-url`.
+    hub_url: String,
+    /// The most certificates the hub could present.
+    peer_chain_limit: usize,
+    /// Whether the hub accepted the connection.
+    pub(super) connected: bool,
+    /// What TLS negotiated; null when not connected.
+    tls: Option<ScTlsReport>,
+    /// Why the dial failed; null when connected.
+    failure: Option<Failure>,
+}
+
+/// A failed dial, as the TUI's connection doctor reads it.
+#[derive(Serialize)]
+struct Failure {
+    /// The phase that failed (`url`, `dns`, `tcp`, `tls`, `websocket`,
+    /// `connect`); null when the failure does not say.
+    phase: Option<&'static str>,
+    /// What failed, in a few words.
+    summary: String,
+    /// What to try.
+    hint: String,
+    /// The error's own text.
+    detail: String,
+    /// The BACnet error code that names the failure (Annex AB.7.5), by
+    /// name; null when none does.
+    error_code: Option<String>,
+    /// The certificates a refused hub presented, leaf first; not verified.
+    presented: Vec<Presented>,
+    /// The phase that failed, and each phase's mark, for the human
+    /// timeline.
+    #[serde(skip)]
+    at: Option<Phase>,
+    #[serde(skip)]
+    marks: [Mark; 6],
+}
+
+/// One certificate a refused hub presented.
+#[derive(Serialize)]
+struct Presented {
+    subject: String,
+    issuer: String,
+    not_after_unix: i64,
+    #[serde(skip)]
+    not_after: String,
+    signature_algorithm: String,
+}
+
+/// Dial the hub once with the command line's SC settings, and disconnect.
+pub(super) fn dial(cli: &Cli) -> Connection {
+    let outcome = TransportArgs::from_cli(cli, Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST)
+        .map_err(|why| Error::InvalidConfig(Refusal::text(why)))
+        .and_then(|args| run(&args));
+    let (tls, failure) = match outcome {
+        Ok(tls) => (tls, None),
+        Err(error) => (None, Some(failure(&error))),
+    };
+    Connection {
+        hub_url: cli.sc_url.clone().unwrap_or_default(),
+        peer_chain_limit: cli.sc_peer_chain_limit.unwrap_or_default().get(),
+        connected: failure.is_none(),
+        tls,
+        failure,
+    }
+}
+
+fn run(args: &TransportArgs) -> Result<Option<ScTlsReport>, Error> {
+    // One dial and one disconnect: the client's tasks run while `block_on`
+    // polls, and nothing on the way blocks a worker.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| {
+            Error::InvalidConfig(Refusal::text(format!(
+                "could not start the async runtime: {error}"
+            )))
+        })?;
+    // On the heap, as `cli_main`'s state is: the main thread's stack is
+    // 1 MiB on Windows (#950).
+    runtime.block_on(Box::pin(async {
+        let mut client = build_sc_client(args).await?;
+        let tls = client
+            .transport()
+            .tls_session()
+            .map(|session| ScTlsReport::of(&session));
+        // The report is already taken; a disconnect that goes wrong says
+        // nothing more about whether the hub accepts this node.
+        let _ = client.stop().await;
+        Ok(tls)
+    }))
+}
+
+fn failure(error: &Error) -> Failure {
+    let failure = ScFailure::from_error(error);
+    let diagnosis = sc_doctor::diagnose(&failure.fault);
+    Failure {
+        phase: diagnosis.failed.map(phase_key),
+        summary: diagnosis.summary,
+        hint: diagnosis.hint,
+        detail: failure.detail,
+        error_code: failure.code.map(|code| code.to_string()),
+        presented: failure
+            .presented
+            .into_iter()
+            .map(|cert| Presented {
+                subject: cert.subject,
+                issuer: cert.issuer,
+                not_after_unix: cert.not_after_unix,
+                not_after: cert.not_after,
+                signature_algorithm: cert.signature_algorithm,
+            })
+            .collect(),
+        at: diagnosis.failed,
+        marks: diagnosis.marks,
+    }
+}
+
+/// A phase's JSON name.
+fn phase_key(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Url => "url",
+        Phase::Dns => "dns",
+        Phase::Tcp => "tcp",
+        Phase::Tls => "tls",
+        Phase::WebSocket => "websocket",
+        Phase::Connect => "connect",
+    }
+}
+
+/// The connection as text, after the inventory.
+pub(super) fn human(connection: &Connection, output: &mut impl Write) -> io::Result<()> {
+    writeln!(
+        output,
+        "\nHub connection: {} (peer chain limit {})",
+        connection.hub_url, connection.peer_chain_limit
+    )?;
+    if let Some(failure) = &connection.failure {
+        return failed(failure, output);
+    }
+    writeln!(output, "  Connected, then disconnected.")?;
+    for (label, text) in connection.tls.iter().flat_map(ScTlsReport::lines) {
+        writeln!(output, "  {label}: {text}")?;
+    }
+    Ok(())
+}
+
+fn failed(failure: &Failure, output: &mut impl Write) -> io::Result<()> {
+    match failure.at {
+        Some(phase) => writeln!(output, "  Failed at {}: {}", phase.label(), failure.summary)?,
+        None => writeln!(output, "  Failed: {}", failure.summary)?,
+    }
+    if failure.at.is_some() {
+        let timeline: Vec<String> = PHASES
+            .iter()
+            .zip(failure.marks)
+            .map(|(phase, mark)| {
+                let mark = match mark {
+                    Mark::Passed => "passed",
+                    Mark::Failed => "failed",
+                    Mark::NotReached => "not reached",
+                    Mark::Unknown => "unknown",
+                };
+                format!("{} {mark}", phase.label())
+            })
+            .collect();
+        writeln!(output, "  {}", timeline.join(", "))?;
+    }
+    writeln!(output, "  Hint: {}", failure.hint)?;
+    match &failure.error_code {
+        Some(code) => writeln!(
+            output,
+            "  Detail: {} (BACnet/SC error code {code})",
+            failure.detail
+        )?,
+        None => writeln!(output, "  Detail: {}", failure.detail)?,
+    }
+    for (index, cert) in failure.presented.iter().enumerate() {
+        writeln!(
+            output,
+            "  Presented {}: {}, issued by {}, not after {}, signed with {} (as presented, not verified)",
+            index + 1,
+            cert.subject,
+            cert.issuer,
+            cert.not_after,
+            cert.signature_algorithm
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "connect_tests.rs"]
+mod tests;

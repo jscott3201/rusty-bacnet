@@ -23,9 +23,10 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
 use super::EventSink;
+use crate::sc_doctor::CertSummary;
 use crate::tui::app::sc::{Severity, describe};
 use crate::tui::message::WorkerEvent;
-use crate::tui::sc::{CertSummary, LinkEvent, LinkSnapshot, ScReport};
+use crate::tui::sc::{LinkEvent, LinkSnapshot, ScReport};
 
 /// What one read of the connected hub gives: its certificates and the
 /// report of the TLS session.
@@ -63,7 +64,7 @@ pub(crate) async fn run<T: TransportPort + 'static>(
                 let info = tokio::time::timeout(CHAIN_WAIT, sc.hub_peer_info()).await;
                 info.ok().flatten().map(|info| {
                     let tls = bacnet_ops::sc_report::ScTlsReport::of(info.tls().session());
-                    let chain = crate::tui::sc::summarize(info.tls().certificates());
+                    let chain = crate::sc_doctor::summarize(info.tls().certificates());
                     (chain, Some(Box::new(tls)))
                 })
             };

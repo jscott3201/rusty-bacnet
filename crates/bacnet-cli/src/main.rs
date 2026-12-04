@@ -40,6 +40,11 @@ mod output;
 mod paths;
 mod routed_paths;
 mod sc_check;
+// The TUI's SC screen and `sc-check --connect` (sc-tls) read the doctor; a
+// build with only one of the two uses less of it.
+#[cfg(any(feature = "tui", feature = "sc-tls"))]
+#[cfg_attr(not(all(feature = "tui", feature = "sc-tls")), allow(dead_code))]
+mod sc_doctor;
 mod timestamp;
 mod transport;
 #[cfg(feature = "tui")]
@@ -561,10 +566,11 @@ fn dispatch(
     if let Some(status) = formats::refuse(&cli) {
         return Ok(status);
     }
-    if let Some(Command::ScCheck { at_unix }) = cli.command {
+    if let Some(Command::ScCheck { at_unix, connect }) = cli.command {
         let status = sc_check::execute(
             &cli,
             at_unix,
+            connect,
             formats::output(&cli),
             &mut std::io::stdout().lock(),
             &mut std::io::stderr().lock(),

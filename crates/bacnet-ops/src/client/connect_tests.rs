@@ -190,6 +190,30 @@ fn the_sc_builder_takes_its_settings() {
     };
 }
 
+/// The two hardening settings of the configuration `Client::sc` takes, by
+/// this crate's own names, so an application sets them with no direct
+/// `bacnet-transport` dependency (#2871, #2889); a limit out of range
+/// reaches an `OpsError` by `?` with the transport's message.
+#[cfg(feature = "sc-tls")]
+#[test]
+fn the_sc_hardening_settings_need_only_this_crate() {
+    use crate::{ScKeyExchangePolicy, ScNodeTlsConfig, ScPeerChainLimit};
+    fn harden(tls: ScNodeTlsConfig, count: usize) -> Result<ScNodeTlsConfig, OpsError> {
+        Ok(tls
+            .with_key_exchange_policy(ScKeyExchangePolicy::HybridRequired)?
+            .with_peer_chain_limit(ScPeerChainLimit::new(count)?)?)
+    }
+    let _ = harden;
+    assert_eq!(ScPeerChainLimit::default().get(), 4);
+    let error = OpsError::from(ScPeerChainLimit::new(17).unwrap_err());
+    assert!(
+        error
+            .to_string()
+            .contains("must be from 1 to 16 certificates, got 17"),
+        "{error}"
+    );
+}
+
 /// TLS material the SC configuration refuses reaches an `OpsError` by `?`,
 /// still naming the input at fault (#2600).
 #[cfg(feature = "sc-tls")]

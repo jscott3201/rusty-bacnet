@@ -64,7 +64,7 @@ pub(crate) fn parse_max_info_frames(text: &str) -> Result<u8, String> {
 /// The global flags of the other transports, which MS/TP has no use for:
 /// B/IP's interface, port, broadcast and foreign-device settings, B/IPv6's
 /// and BACnet/SC's.
-const OTHER_TRANSPORT_FLAGS: [&str; 24] = [
+const OTHER_TRANSPORT_FLAGS: [&str; 25] = [
     "interface",
     "port",
     "broadcast",
@@ -84,6 +84,7 @@ const OTHER_TRANSPORT_FLAGS: [&str; 24] = [
     "sc_reconnect",
     "sc_connect_timeout",
     "sc_key_exchange",
+    "sc_peer_chain_limit",
     "sc_ca",
     "sc_cert",
     "sc_key",

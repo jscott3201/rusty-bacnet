@@ -15,10 +15,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::sc_hub::{Leaf, Site, client_leaf, refused};
 use super::sc_screen::{sc, sc_app};
 use super::*;
+use crate::sc_doctor::Fault;
+use crate::sc_doctor::Phase;
 use crate::tui::app::sc::View;
 use crate::tui::app::watch::Screen;
-use crate::tui::sc::doctor::Phase;
-use crate::tui::sc::{Fault, LinkEvent, ScReport};
+use crate::tui::sc::{LinkEvent, ScReport};
 
 /// The doctor view, rendered.
 fn doctor_view(app: &mut App) -> String {

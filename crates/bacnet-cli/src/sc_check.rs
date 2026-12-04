@@ -1,4 +1,5 @@
-//! Offline command boundary, execution diagnostics and fallible result output.
+//! Offline command boundary, execution diagnostics and fallible result output;
+//! with `--connect`, one hub dial after an inventory without errors (#2889).
 
 use crate::{args::Cli, output::OutputFormat};
 use clap::{ArgMatches, CommandFactory, error::ErrorKind, parser::ValueSource};
@@ -6,12 +7,14 @@ use serde::Serialize;
 use std::io::{self, Write};
 
 #[cfg(feature = "sc-tls")]
+mod connect;
+#[cfg(feature = "sc-tls")]
 pub(crate) mod lint;
 #[cfg(feature = "sc-tls")]
 mod projection;
 #[cfg(feature = "sc-tls")]
 mod render;
-#[cfg(all(feature = "sc-tls", feature = "tui"))]
+#[cfg(feature = "sc-tls")]
 pub(crate) use render::date;
 #[cfg(all(test, feature = "sc-tls"))]
 mod tests;
@@ -29,16 +32,54 @@ const UNASSESSED: &[&str] = &[
     "remote_acceptance",
 ];
 
+/// What `--connect` needs besides `--sc-cert`, to dial as a one-shot would.
+const CONNECT_NEEDS: [(&str, &str); 5] = [
+    ("sc_ca", "--sc-ca"),
+    ("sc_key", "--sc-key"),
+    ("sc_url", "--sc-url"),
+    ("sc_vmac", "--sc-vmac"),
+    ("sc_device_uuid", "--sc-device-uuid"),
+];
+
+/// The SC dial settings `--connect` takes; offline they are refused.
+const CONNECT_TAKES: [&str; 6] = [
+    "sc_url",
+    "sc_connect_timeout",
+    "sc_key_exchange",
+    "sc_peer_chain_limit",
+    "sc_vmac",
+    "sc_device_uuid",
+];
+
 /// Validate only this command, retaining Clap's normal usage/help behavior.
 pub(super) fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
-    if matches.subcommand_name() != Some("sc-check") {
+    let Some(("sc-check", command)) = matches.subcommand() else {
         return Ok(());
-    }
+    };
     if matches.get_one::<std::path::PathBuf>("sc_cert").is_none() {
         return Err(Cli::command().error(
             ErrorKind::MissingRequiredArgument,
             "sc-check requires --sc-cert <FILE>; --sc-ca and --sc-key are optional",
         ));
+    }
+    let connect = command.get_flag("connect");
+    if connect {
+        let missing: Vec<&str> = CONNECT_NEEDS
+            .iter()
+            .filter(|(id, _)| matches.value_source(id).is_none())
+            .map(|(_, flag)| *flag)
+            .collect();
+        if !missing.is_empty() {
+            return Err(Cli::command().error(
+                ErrorKind::MissingRequiredArgument,
+                format!(
+                    "sc-check --connect dials the hub as a one-shot command would, so it \
+                     also needs --sc-ca, --sc-key, --sc-url, --sc-vmac and \
+                     --sc-device-uuid; missing: {}",
+                    missing.join(", ")
+                ),
+            ));
+        }
     }
     for (id, flag) in [
         ("interface", "--interface"),
@@ -62,18 +103,38 @@ pub(super) fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
         ("sc_reconnect", "--sc-reconnect"),
         ("sc_connect_timeout", "--sc-connect-timeout"),
         ("sc_key_exchange", "--sc-key-exchange"),
+        ("sc_peer_chain_limit", "--sc-peer-chain-limit"),
         ("sc_vmac", "--sc-vmac"),
         ("sc_device_uuid", "--sc-device-uuid"),
     ] {
-        if matches.value_source(id) == Some(ValueSource::CommandLine) {
-            return Err(Cli::command().error(
-                ErrorKind::ArgumentConflict,
-                format!("{flag} is a transport option and cannot be used with offline sc-check"),
-            ));
+        if matches.value_source(id) != Some(ValueSource::CommandLine) {
+            continue;
         }
+        let dial_setting = CONNECT_TAKES.contains(&id);
+        if connect && dial_setting {
+            continue;
+        }
+        let message = if connect {
+            format!("{flag} is not used by sc-check --connect, which dials --sc-url once")
+        } else if dial_setting {
+            format!(
+                "{flag} is a transport option and cannot be used with offline sc-check; \
+                 add --connect to dial the hub"
+            )
+        } else {
+            format!("{flag} is a transport option and cannot be used with offline sc-check")
+        };
+        return Err(Cli::command().error(ErrorKind::ArgumentConflict, message));
     }
     Ok(())
 }
+
+/// The hub connection `--connect` reports; a build without `sc-tls` makes
+/// none.
+#[cfg(feature = "sc-tls")]
+type Connection = connect::Connection;
+#[cfg(not(feature = "sc-tls"))]
+type Connection = ();
 
 #[derive(Serialize)]
 struct Document<T> {
@@ -83,6 +144,8 @@ struct Document<T> {
     diagnostics: Vec<Diagnostic>,
     unassessed: &'static [&'static str],
     error: Option<ExecutionError>,
+    /// With `--connect`: the dial, once the inventory had no errors.
+    connection: Option<Connection>,
 }
 
 #[derive(Default, Serialize)]
@@ -144,6 +207,7 @@ fn execution_error(
             diagnostics: Vec::new(),
             unassessed: UNASSESSED,
             error: Some(error),
+            connection: None,
         };
         if let Err(error) = json(&document, stdout) {
             return output_failure(error, stderr);
@@ -173,9 +237,12 @@ fn execution_error(
 }
 
 /// Execute once with explicit writers, so output/flush failures control status.
+/// With `connect`, an inventory without errors is followed by one hub dial:
+/// in text after the inventory is written, in JSON in the same document.
 pub(super) fn execute(
     cli: &Cli,
     at_unix: Option<i64>,
+    connect: bool,
     format: OutputFormat,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
@@ -194,11 +261,35 @@ pub(super) fn execute(
                 return execution_error(projection::input_error(error), format, stdout, stderr);
             }
         };
-        let document = projection::completed(&report);
-        let status = u8::from(document.summary.as_ref().is_some_and(|s| s.errors != 0));
+        let mut document = projection::completed(&report);
+        let errors = document.summary.as_ref().is_some_and(|s| s.errors != 0);
+        let dial = connect && !errors;
         let result = match format {
-            OutputFormat::Json => json(&document, stdout),
-            OutputFormat::Table => render::human(&document, stdout).and_then(|()| stdout.flush()),
+            OutputFormat::Json => {
+                document.connection = dial.then(|| connect::dial(cli));
+                json(&document, stdout)
+            }
+            OutputFormat::Table => render::human(&document, stdout)
+                .and_then(|()| stdout.flush())
+                .and_then(|()| {
+                    document.connection = dial.then(|| connect::dial(cli));
+                    match &document.connection {
+                        Some(connection) => connect::human(connection, stdout),
+                        None if connect => writeln!(
+                            stdout,
+                            "\nHub connection: not dialled, since the inventory has errors"
+                        ),
+                        None => Ok(()),
+                    }
+                })
+                .and_then(|()| stdout.flush()),
+        };
+        let status = if errors {
+            1
+        } else if document.connection.as_ref().is_some_and(|c| !c.connected) {
+            connect::DIAL_FAILED
+        } else {
+            0
         };
         match result {
             Ok(()) => status,
@@ -207,7 +298,7 @@ pub(super) fn execute(
     }
     #[cfg(not(feature = "sc-tls"))]
     {
-        let _ = (cli, at_unix);
+        let _ = (cli, at_unix, connect);
         execution_error(
             ExecutionError {
                 category: "feature_unavailable",

@@ -114,11 +114,14 @@ pub use bacnet_client::client::RoutedPathLimitSource;
 /// The BACnet/SC key-exchange policy (`ScNodeTlsConfig::with_key_exchange_policy`
 /// takes one; `prefer-hybrid`, `classical-only` and `hybrid-required` parse
 /// with `FromStr`), the group and kind a handshake settled on, the typed
-/// refusal, and the transport's own report of a session. They build without
-/// `sc-tls`. [`sc_report`] turns them into what a front end shows.
+/// refusal, and the transport's own report of a session; and the peer chain
+/// limit, the most certificates a hub may present
+/// (`ScNodeTlsConfig::with_peer_chain_limit` takes one, 1 to 16, 4 by
+/// default; #2889). They build without `sc-tls`. [`sc_report`] turns them
+/// into what a front end shows.
 pub use bacnet_transport::sc::{
     ScKeyExchangeFailure, ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy,
-    ScKeyExchangePolicyParseError, ScTlsSession,
+    ScKeyExchangePolicyParseError, ScPeerChainLimit, ScTlsSession,
 };
 
 /// The BACnet/SC TLS configuration [`Client::sc`] takes, and the error its
