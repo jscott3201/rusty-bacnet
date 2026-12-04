@@ -9,7 +9,8 @@
 //!   after the inspection time; a key that does not match the leaf or cannot be
 //!   used; and an input that cannot be read or decoded.
 //! - Warnings (expiry within 30 days, a leaf no bundle CA issued directly, a
-//!   chain longer than a peer's default limit of 4 certificates, a key file
+//!   chain longer than a peer's default limit of 4 certificates, a leaf off
+//!   the required profile's P-256 and SHA-256, a key file
 //!   others can read, an unreadable CA or chain entry, a leaf that
 //!   starts within the skew allowance, inputs past the inspection limits, and
 //!   interpretation limits) can be overridden: the TUI asks for an explicit
@@ -326,6 +327,124 @@ mod tests {
                         && finding.text.contains("more than 4"),
                     "{finding:?}"
                 );
+            }
+        }
+    }
+
+    /// A CA with `ca_key` and a leaf with `leaf_key` that it issued, valid
+    /// from NOW for 400 days, as files: the CA, the leaf and its key.
+    fn site(
+        dir: &Path,
+        name: &str,
+        ca_key: rcgen::KeyPair,
+        leaf_key: rcgen::KeyPair,
+    ) -> [std::path::PathBuf; 3] {
+        let mut ca = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        ca.distinguished_name
+            .push(rcgen::DnType::CommonName, format!("{name} CA"));
+        let ca_pem = ca.self_signed(&ca_key).unwrap().pem();
+        let mut leaf = rcgen::CertificateParams::new(vec!["node".into()]).unwrap();
+        leaf.not_before = rcgen::date_time_ymd(2024, 1, 1);
+        leaf.not_after = leaf.not_before + std::time::Duration::from_secs(400 * 86_400);
+        let issuer = rcgen::Issuer::from_params(&ca, &ca_key);
+        let leaf_pem = leaf.signed_by(&leaf_key, &issuer).unwrap().pem();
+        let paths = [
+            dir.join(format!("{name}-ca.pem")),
+            dir.join(format!("{name}.pem")),
+            dir.join(format!("{name}.key")),
+        ];
+        for (path, text) in paths
+            .iter()
+            .zip([ca_pem, leaf_pem, leaf_key.serialize_pem()])
+        {
+            std::fs::write(path, text).unwrap();
+        }
+        paths
+    }
+
+    /// A leaf off the required profile's one signature (#2873) warns, and
+    /// the warning names each part that is off it: the leaf's key, the
+    /// signature on it, and the key of the CA file's CA that signed it. A
+    /// P-256 site does not warn, and none of these refuses a dial.
+    #[test]
+    fn a_leaf_beyond_the_required_profile_warns() {
+        use rcgen::{KeyPair, PKCS_ECDSA_P384_SHA384, PKCS_RSA_SHA256, RsaKeySize};
+        let dir = tempfile::tempdir().unwrap();
+        let p384 = || KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
+        let rsa = || KeyPair::generate_rsa_for(&PKCS_RSA_SHA256, RsaKeySize::_3072).unwrap();
+        let p256 = || KeyPair::generate().unwrap();
+        let leaf_key = "the leaf's key is";
+        let signed = "its CA signed it with";
+        let ca_key = "the --sc-ca CA that signed it has a key of";
+        let cases = [
+            ("p256", p256(), p256(), None),
+            (
+                "p384",
+                p384(),
+                p384(),
+                Some(vec![
+                    "the leaf's key is ECDSA P-384",
+                    "its CA signed it with ecdsa-with-SHA384",
+                    "the --sc-ca CA that signed it has a key of ECDSA P-384",
+                ]),
+            ),
+            (
+                "rsa",
+                rsa(),
+                rsa(),
+                Some(vec![
+                    "the leaf's key is RSA 3072",
+                    "its CA signed it with sha256WithRSAEncryption",
+                    "the --sc-ca CA that signed it has a key of RSA 3072",
+                ]),
+            ),
+            // A P-256 leaf of a P-384 CA: only the CA's part is off.
+            (
+                "mixed",
+                p384(),
+                p256(),
+                Some(vec![
+                    "its CA signed it with ecdsa-with-SHA384",
+                    "the --sc-ca CA that signed it has a key of ECDSA P-384",
+                ]),
+            ),
+        ];
+        for (name, ca, leaf, parts) in cases {
+            let [ca, cert, key] = site(dir.path(), name, ca, leaf);
+            let lint = Lint::run(&cert, Some(&ca), Some(&key), Some(NOW)).unwrap();
+            assert!(lint.refusal().is_none(), "{name}: {:?}", lint.findings);
+            let finding = lint
+                .of(Weight::Warning)
+                .find(|f| f.code == "algorithm.beyond_required_profile");
+            let Some(parts) = parts else {
+                assert!(finding.is_none(), "{name}: {finding:?}");
+                continue;
+            };
+            let text = &finding.expect(name).text;
+            assert!(
+                text.starts_with("Operational certificate [0]: ")
+                    && text.contains("whose one signature is ecdsa_secp256r1_sha256")
+                    && text.contains("peer that implements only that profile cannot"),
+                "{name}: {text}"
+            );
+            for part in [leaf_key, signed, ca_key] {
+                let expected = parts.iter().find(|p| p.starts_with(part));
+                match expected {
+                    Some(expected) => assert!(text.contains(expected), "{name}: {text}"),
+                    None => assert!(!text.contains(part), "{name}: {text}"),
+                }
+            }
+            // Without a CA file the leaf's own parts still warn.
+            if name == "p384" {
+                let lint = Lint::run(&cert, None, Some(&key), Some(NOW)).unwrap();
+                let text = &lint
+                    .of(Weight::Warning)
+                    .find(|f| f.code == "algorithm.beyond_required_profile")
+                    .expect("a warning without a CA file")
+                    .text;
+                assert!(text.contains(leaf_key) && text.contains(signed), "{text}");
+                assert!(!text.contains(ca_key), "{text}");
             }
         }
     }

@@ -177,6 +177,7 @@ sort by index, area and code. Certificate indices retain input order.
 | `key.unknown` | Warning: comparison did not establish a match. |
 | `issuer.not_direct` | Warning: no trust-file CA signed the identity leaf directly. |
 | `issuer.unknown` | Warning: direct issuance could not be established. |
+| `algorithm.beyond_required_profile` | Warning: the identity leaf's key is not P-256, its CA did not sign it with ECDSA and SHA-256, or the `--sc-ca` CA that signed it has a key other than P-256; a peer with the required profile alone cannot verify it. See [P-384 and RSA-3072 sites](#p-384-and-rsa-3072-sites). |
 | `chain.over_default_limit` | Warning: the identity file holds more than 4 certificates, all presented; a peer at the default peer chain limit refuses the chain with a `certificate_unknown` alert that names no count. |
 | `key_permissions.not_assessed` | Notice: Unix read bits unavailable or no key supplied. |
 | `key_permissions.group_readable`, `key_permissions.world_readable` | Warning: the corresponding mode bit was observed. |
@@ -269,7 +270,8 @@ keeps them as errors for auditing.
 - **Warnings** are this command's warnings, plus those reweighed errors:
   expiry within 30 days (`expiry.warning`) or 7 days (`expiry.alarm`), a leaf
   no trust-file CA issued directly (`issuer.not_direct`), a certificate file
-  of more than 4 certificates (`chain.over_default_limit`), a key file others
+  of more than 4 certificates (`chain.over_default_limit`), a leaf off the
+  required profile's P-256 and SHA-256 (`algorithm.beyond_required_profile`), a key file others
   can read, interpretation limits, a leaf that starts at most five minutes ahead
   (likely clock skew), an unreadable CA-file or chain entry (the TLS
   configuration decides about those when it loads them), and files past the
@@ -364,3 +366,62 @@ forge ECDSA signatures while it is made. Issuing and deploying post-quantum
 connection's key exchange is a separate matter, hybrid post-quantum by
 default; the [post-quantum implementation note](sc-post-quantum.md) covers
 both.
+
+### P-384 and RSA-3072 sites
+
+The P-256 recipe above is the default and the one to use. The cost of leaving
+it is interoperability. Annex AB.7.4, as addendum cd changes it, gives
+BACnet/SC a required TLS profile whose one signature algorithm is ECDSA on
+P-256 with SHA-256, and a device may implement that profile and nothing
+more. Such a device cannot verify a P-384 or an RSA chain: its TLS handshake
+with any node or hub of a P-384 or RSA-3072 site fails, whichever side it is
+on. This stack verifies both and signs with both, as do peers whose PICS
+lists them among the signatures supported beyond the profile. Choose one only
+for a site that requires it and whose every node and hub is known to verify
+it, and give the CA, every node and every hub the same key type. Neither is
+post-quantum: a computer that breaks P-256 breaks P-384 and RSA too.
+
+For a P-384 site, every key is on P-384 and every signature uses SHA-384.
+Give `-sha384` to each signing command: OpenSSL otherwise signs with SHA-256,
+even with a P-384 key.
+
+```sh
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -sha384 -nodes \
+  -keyout site-ca.key -out site-ca.pem -days 3650 -subj "/CN=Lab site CA" \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign"
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes \
+  -keyout node.key -out node.csr -subj "/CN=lab-node-1"
+openssl x509 -req -sha384 -in node.csr -CA site-ca.pem -CAkey site-ca.key \
+  -CAcreateserial -days 365 -extfile node.ext -out node.pem
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes \
+  -keyout hub.key -out hub.csr -subj "/CN=lab-hub"
+openssl x509 -req -sha384 -in hub.csr -CA site-ca.pem -CAkey site-ca.key \
+  -CAcreateserial -days 365 -extfile hub.ext -out hub.pem
+```
+
+For an RSA-3072 site, every key is RSA with a 3072-bit modulus and the CA
+signs with SHA-256 (`sha256WithRSAEncryption`). In TLS 1.3 the handshake
+signatures of an RSA key are RSA-PSS, so a peer has to verify both kinds.
+
+```sh
+openssl req -x509 -newkey rsa:3072 -sha256 -nodes \
+  -keyout site-ca.key -out site-ca.pem -days 3650 -subj "/CN=Lab site CA" \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign"
+openssl req -newkey rsa:3072 -nodes \
+  -keyout node.key -out node.csr -subj "/CN=lab-node-1"
+openssl x509 -req -sha256 -in node.csr -CA site-ca.pem -CAkey site-ca.key \
+  -CAcreateserial -days 365 -extfile node.ext -out node.pem
+openssl req -newkey rsa:3072 -nodes \
+  -keyout hub.key -out hub.csr -subj "/CN=lab-hub"
+openssl x509 -req -sha256 -in hub.csr -CA site-ca.pem -CAkey site-ca.key \
+  -CAcreateserial -days 365 -extfile hub.ext -out hub.pem
+```
+
+Write `node.ext` and `hub.ext`, `chmod` the keys and check the result as in
+the P-256 recipe. For such a site `bacnet sc-check`, and the check before
+every dial, warn with `algorithm.beyond_required_profile`, naming what is
+off the profile; the warning never blocks a dial. A PICS of a device of the
+site says the same: its line "Signs with the required profile's scheme"
+reads `no` and names the scheme the device's key signs with.

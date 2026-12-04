@@ -131,6 +131,45 @@ fn io_projection_discards_untrusted_source_text_and_keeps_native_error_code() {
     assert_eq!(native.role, Some("private_key"));
 }
 
+/// The lab recipe in this command's guide stays on P-256 by default
+/// (#2873): its first block makes every key on P-256, and the P-384 and
+/// RSA-3072 blocks after it give every key their type and every signature
+/// its hash (OpenSSL signs with SHA-256 unless told otherwise).
+#[test]
+fn the_lab_recipe_defaults_to_p256() {
+    const GUIDE: &str = include_str!("../../../../docs/sc-check.md");
+    let section = GUIDE
+        .split("\n## A lab PKI with OpenSSL\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .expect("the guide has the lab recipe");
+    let blocks: Vec<&str> = section
+        .split("```sh\n")
+        .skip(1)
+        .map(|block| block.split("```").next().unwrap())
+        .collect();
+    let count = |block: &str, text: &str| block.matches(text).count();
+    let [p256, p384, rsa] = blocks[..] else {
+        panic!("three recipes: {blocks:?}");
+    };
+    // The CA, a node and a hub each get a key; the CA signs three times.
+    assert_eq!(count(p256, "-newkey "), 3);
+    assert_eq!(
+        count(p256, "-newkey ec -pkeyopt ec_paramgen_curve:P-256 "),
+        3
+    );
+    assert_eq!(count(p384, "-newkey "), 3);
+    assert_eq!(
+        count(p384, "-newkey ec -pkeyopt ec_paramgen_curve:P-384 "),
+        3
+    );
+    assert_eq!(count(p384, " -sha384 "), 3);
+    assert_eq!(count(rsa, "-newkey "), 3);
+    assert_eq!(count(rsa, "-newkey rsa:3072 "), 3);
+    assert_eq!(count(rsa, " -sha256 "), 3);
+    assert!(!format!("{p384}{rsa}").contains("P-256"));
+}
+
 #[test]
 fn signed_time_extremes_do_not_overflow_calendar_or_duration_formatting() {
     assert!(render::date(i64::MIN).contains("Unix -9223372036854775808"));

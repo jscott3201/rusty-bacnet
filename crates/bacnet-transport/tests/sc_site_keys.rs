@@ -1,0 +1,193 @@
+//! BACnet/SC sites whose keys are not on P-256 (#2873). A site on P-384 and
+//! a site on RSA-3072 connect node to hub with the default configuration,
+//! and each end's session report names the other's leaf key and the
+//! signature its CA made on it. P-256 stays the default of the test
+//! fixtures: it is the one signature of the required profile (Annex AB.7.4
+//! as addendum cd changes it), so a peer that implements that profile and
+//! nothing more can verify it, and only it.
+#![cfg(feature = "sc-tls")]
+
+#[path = "support/sc_kx.rs"]
+mod sc_kx;
+
+use std::sync::Arc;
+
+use bacnet_transport::port::TransportPort;
+use bacnet_transport::sc::{REQUIRED_SIGNATURE, ScTlsAlgorithms, ScTransport};
+use bacnet_transport::sc_tls::{
+    ScCertificateAlgorithms, ScKeyExchangePolicy, ScPublicKeyAlgorithm as Key,
+    ScSignatureAlgorithm as Signed, ScSignatureScheme as Scheme,
+};
+use rustls::SignatureScheme;
+use rustls::crypto::aws_lc_rs::{cipher_suite, default_provider};
+use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
+use rustls::pki_types::{SignatureVerificationAlgorithm, alg_id};
+use sc_kx::*;
+
+const NODE_VMAC: [u8; 6] = [0x22; 6];
+const NODE_UUID: [u8; 16] = [0x22; 16];
+
+/// What every certificate of a site of `keys` reads as in a session report:
+/// its own key, and the signature the site CA made on it with a key of the
+/// same type.
+fn certificates(keys: SiteKeys) -> ScCertificateAlgorithms {
+    match keys {
+        SiteKeys::P256 => ScCertificateAlgorithms::new(Key::EcP256, Signed::EcdsaSha256),
+        SiteKeys::P384 => ScCertificateAlgorithms::new(Key::EcP384, Signed::EcdsaSha384),
+        SiteKeys::Rsa3072 => {
+            ScCertificateAlgorithms::new(Key::Rsa { bits: 3072 }, Signed::RsaPkcs1Sha256)
+        }
+    }
+}
+
+/// The TLS 1.3 scheme an identity of a site of `keys` signs its handshakes
+/// with when the peer is of this stack: RSA keys sign with PSS in TLS 1.3,
+/// and the library prefers its longest hash.
+fn signs_with(keys: SiteKeys) -> Scheme {
+    match keys {
+        SiteKeys::P256 => Scheme::EcdsaSecp256r1Sha256,
+        SiteKeys::P384 => Scheme::EcdsaSecp384r1Sha384,
+        SiteKeys::Rsa3072 => Scheme::RsaPssRsaeSha512,
+    }
+}
+
+/// What a configuration reads back about the required profile: it still
+/// offers and verifies the profile whatever its own key, and signs with the
+/// profile's scheme only on a P-256 key. A PICS prints these two lines.
+fn assert_profile(tls: &ScTlsAlgorithms, keys: SiteKeys) {
+    assert!(tls.offers_and_verifies_required_profile(), "{keys:?}");
+    assert_eq!(tls.signs_with(), Some(signs_with(keys)), "{keys:?}");
+    assert_eq!(
+        tls.signs_with_required_scheme(),
+        Some(keys == SiteKeys::P256),
+        "{keys:?}"
+    );
+}
+
+/// This stack's node dials this stack's hub, both of `site`, which has keys
+/// of `keys`, and both in the configuration their constructor gives, and
+/// registers. The node reads the hub's leaf from its session report, and
+/// the hub the node's from its session list.
+async fn node_to_hub(site: Site, keys: SiteKeys) {
+    let (node, hub) = (site.node(), site.hub());
+    assert_profile(&node.algorithms(), keys);
+    assert_profile(&hub.algorithms(), keys);
+    let mut hub = start_hub(hub).await;
+    let ws = dial(hub.local_addr().unwrap(), node).await.unwrap();
+    let mut transport = ScTransport::new(ws, NODE_VMAC).with_device_uuid(NODE_UUID);
+    let _rx = bounded(transport.start()).await.unwrap();
+
+    let info = transport
+        .hub_peer_info()
+        .await
+        .expect("connected to the hub");
+    let session = info.tls().session();
+    assert_eq!(
+        session.key_exchange_policy(),
+        ScKeyExchangePolicy::PreferHybrid
+    );
+    assert_eq!(session.leaf(), &certificates(keys), "the hub's leaf");
+
+    let sessions = hub.sessions().await;
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(
+        (sessions[0].vmac, sessions[0].device_uuid),
+        (NODE_VMAC, NODE_UUID)
+    );
+    assert_eq!(
+        sessions[0].tls.leaf(),
+        &certificates(keys),
+        "the node's leaf"
+    );
+
+    bounded(transport.stop()).await.unwrap();
+    bounded(hub.stop()).await;
+}
+
+#[tokio::test]
+async fn a_p384_site_connects_node_to_hub() {
+    node_to_hub(Site::with_keys(SiteKeys::P384), SiteKeys::P384).await;
+}
+
+#[tokio::test]
+async fn an_rsa_3072_site_connects_node_to_hub() {
+    node_to_hub(Site::with_keys(SiteKeys::Rsa3072), SiteKeys::Rsa3072).await;
+}
+
+/// The default stays P-256: the shared site fixture's, read back through a
+/// connection, and the certificate library's own default key, which the
+/// other fixtures of the workspace generate their keys with.
+#[tokio::test]
+async fn the_default_site_is_p256() {
+    assert_eq!(SiteKeys::default(), SiteKeys::P256);
+    assert_eq!(
+        rcgen::KeyPair::generate().unwrap().algorithm(),
+        &rcgen::PKCS_ECDSA_P256_SHA256
+    );
+    assert_eq!(signs_with(SiteKeys::P256), REQUIRED_SIGNATURE);
+    node_to_hub(Site::new(), SiteKeys::P256).await;
+}
+
+/// A peer that implements the required profile and nothing more: TLS 1.3
+/// with TLS_AES_128_GCM_SHA256 and secp256r1, verifying and offering ECDSA
+/// on P-256 with SHA-256 alone. It is the TLS library's own provider with
+/// each list cut down to those entries.
+fn profile_only() -> Arc<CryptoProvider> {
+    let default = default_provider();
+    let p256: Vec<&'static dyn SignatureVerificationAlgorithm> = default
+        .signature_verification_algorithms
+        .all
+        .iter()
+        .copied()
+        .filter(|alg| {
+            alg.public_key_alg_id() == alg_id::ECDSA_P256
+                && alg.signature_alg_id() == alg_id::ECDSA_SHA256
+        })
+        .collect();
+    assert_eq!(p256.len(), 1);
+    // The provider takes static lists; a test leaks these two.
+    let all: &'static [&'static dyn SignatureVerificationAlgorithm] =
+        Box::leak(p256.into_boxed_slice());
+    let mapping = Box::leak(Box::new([(SignatureScheme::ECDSA_NISTP256_SHA256, all)]));
+    Arc::new(CryptoProvider {
+        cipher_suites: vec![cipher_suite::TLS13_AES_128_GCM_SHA256],
+        kx_groups: vec![kx::SECP256R1],
+        signature_verification_algorithms: WebPkiSupportedAlgorithms { all, mapping },
+        ..default
+    })
+}
+
+/// The cost of leaving P-256: a peer with the required profile alone
+/// connects to a P-256 hub and to neither a P-384 nor an RSA-3072 one, whose
+/// keys cannot sign with the one scheme it offers.
+#[tokio::test]
+async fn a_required_profile_peer_reaches_a_p256_hub_alone() {
+    for keys in [SiteKeys::P256, SiteKeys::P384, SiteKeys::Rsa3072] {
+        let site = Site::with_keys(keys);
+        let mut hub = start_hub(site.hub()).await;
+        let addr = hub.local_addr().unwrap();
+        let (cert, key) = site.identity();
+        let provider = profile_only();
+        let identity = Arc::new(rustls::sign::SingleCertAndKey::from(
+            rustls::sign::CertifiedKey::from_der(vec![cert], key, &provider).unwrap(),
+        ));
+        let client = rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(site.roots())
+            .with_client_cert_resolver(identity);
+        let tls = raw_dial(addr, Arc::new(client)).await;
+        if keys == SiteKeys::P256 {
+            let tls = tls.expect("the required profile reaches a P-256 hub");
+            assert_eq!(raw_outcome(&tls).0, rustls::NamedGroup::secp256r1);
+            upgrade(tls, addr).await.expect("and the hub goes on");
+        } else {
+            let error = tls.expect_err("a hub off P-256 is out of the profile's reach");
+            assert!(
+                error.to_string().contains("HandshakeFailure"),
+                "{keys:?}: {error}"
+            );
+        }
+        bounded(hub.stop()).await;
+    }
+}

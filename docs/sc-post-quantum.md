@@ -170,11 +170,12 @@ release carries the fix.
 
 - **Post-quantum authentication.** Certificates and their signatures are
   classical: ECDSA P-256 in the required profile and in the
-  [lab recipe](sc-check.md#a-lab-pki-with-openssl), or whatever classical key
-  a site's CA issues. A party able to forge those signatures while a
-  connection is made can impersonate a hub or node under any policy. An
-  opt-in ML-DSA certificate mode for sites whose peers can all verify it is
-  #2872; a documented P-384 and RSA-3072 option is #2873.
+  [lab recipe](sc-check.md#a-lab-pki-with-openssl), ECDSA P-384 or RSA-3072
+  in its [variants](sc-check.md#p-384-and-rsa-3072-sites) for sites that
+  require them (#2873), or whatever classical key a site's CA issues. A
+  party able to forge those signatures while a connection is made can
+  impersonate a hub or node under any policy. An opt-in ML-DSA certificate
+  mode for sites whose peers can all verify it is #2872.
 - **The report on surfaces that still lack it** (#2889), among them a direct
   listener's session list outside Rust.
 - SecP384r1MLKEM1024, ML-KEM alone, and TLS 1.2 in any form.

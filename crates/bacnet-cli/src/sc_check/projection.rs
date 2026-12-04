@@ -1,8 +1,10 @@
 //! CLI-owned serialization and observation severity; no TLS policy is applied.
 
 use super::{Diagnostic, Document, ExecutionError, Summary, UNASSESSED};
-use bacnet_transport::sc::ScPeerChainLimit;
-use bacnet_transport::sc_tls::{ScCertificateMetadata, inspection::*};
+use bacnet_transport::sc::{REQUIRED_SIGNATURE, ScPeerChainLimit};
+use bacnet_transport::sc_tls::{
+    ScCertificateMetadata, ScPublicKeyAlgorithm, ScSignatureAlgorithm, inspection::*,
+};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -353,6 +355,21 @@ pub(super) fn diagnostics(report: &ScPemInspection) -> Vec<Diagnostic> {
             "Direct issuance by a --sc-ca CA could not be established: the leaf could not be read, or a candidate CA uses a signature algorithm this check does not support.",
         ),
     }
+    if let Some(outside) = beyond_required_profile(report) {
+        result.push(diagnostic(
+            ScInputRole::Identity,
+            Some(0),
+            "algorithm",
+            "beyond_required_profile",
+            "warning",
+            &format!(
+                "Outside the BACnet/SC required profile (Annex AB.7.4, addendum cd), whose one \
+                 signature is {REQUIRED_SIGNATURE}: {outside}. Peers of this stack verify it; a \
+                 peer that implements only that profile cannot, and its TLS handshake with this \
+                 node fails. Keep P-256 unless every peer of the site is known to verify this."
+            ),
+        ));
+    }
     // This node presents every certificate of its identity file. A peer at
     // the default peer chain limit refuses a longer chain on its count, and
     // the refused node reads only certificate_unknown, no count (#2891).
@@ -396,6 +413,53 @@ pub(super) fn diagnostics(report: &ScPemInspection) -> Vec<Diagnostic> {
             .then(a.code.cmp(&b.code))
     });
     result
+}
+
+/// What lies outside the required profile's one signature, ECDSA on P-256
+/// with SHA-256, in words (#2873): the identity leaf's key, which signs this
+/// node's handshakes; the signature on the leaf; and the key of the
+/// trust-file CA that made it, when the direct-issuer check found one. A
+/// peer with that profile alone can verify none of them. `None` when all of
+/// them are P-256 and SHA-256, or the leaf did not decode.
+fn beyond_required_profile(report: &ScPemInspection) -> Option<String> {
+    let metadata = |role, index| {
+        report
+            .certificates
+            .iter()
+            .find(|cert| cert.role == role && cert.index == index)?
+            .metadata
+            .as_ref()
+    };
+    let leaf = metadata(ScInputRole::Identity, 0)?;
+    let p256 = |key: &ScPublicKeyAlgorithm| {
+        matches!(
+            key,
+            ScPublicKeyAlgorithm::EcP256 | ScPublicKeyAlgorithm::Unknown
+        )
+    };
+    let mut outside = Vec::new();
+    if !p256(leaf.public_key_algorithm()) {
+        outside.push(format!("the leaf's key is {}", leaf.public_key_algorithm()));
+    }
+    if !matches!(
+        leaf.signature_algorithm(),
+        ScSignatureAlgorithm::EcdsaSha256 | ScSignatureAlgorithm::Unknown
+    ) {
+        outside.push(format!(
+            "its CA signed it with {}",
+            leaf.signature_algorithm()
+        ));
+    }
+    let ca = report
+        .direct_issuer_index
+        .and_then(|index| metadata(ScInputRole::PeerTrust, index));
+    if let Some(ca) = ca.filter(|ca| !p256(ca.public_key_algorithm())) {
+        outside.push(format!(
+            "the --sc-ca CA that signed it has a key of {}",
+            ca.public_key_algorithm()
+        ));
+    }
+    (!outside.is_empty()).then(|| outside.join(", "))
 }
 
 pub(super) fn input_error(error: ScInspectionError) -> ExecutionError {
