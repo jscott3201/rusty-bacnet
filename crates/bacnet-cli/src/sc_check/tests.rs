@@ -57,6 +57,7 @@ fn write_and_flush_failures_override_completed_success_or_errors() {
                 execute(
                     &cli,
                     Some(1_704_067_200),
+                    false,
                     format,
                     &mut Vec::new(),
                     &mut Vec::new()
@@ -69,6 +70,7 @@ fn write_and_flush_failures_override_completed_success_or_errors() {
                     execute(
                         &cli,
                         Some(1_704_067_200),
+                        false,
                         format,
                         &mut FailingWriter { flush_only },
                         &mut stderr

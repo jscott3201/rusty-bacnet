@@ -1,6 +1,6 @@
 //! Explicit command-line values override profile values, including defaults.
 
-use super::sc::{DeviceUuid, KeyExchange, Vmac};
+use super::sc::{DeviceUuid, KeyExchange, PeerChainLimit, Vmac};
 use super::{Profile, Transport};
 use crate::args::Cli;
 use bacnet_transport::bip::ForeignBbmd;
@@ -57,6 +57,7 @@ struct ScOverrides {
     reconnect: bool,
     connect_timeout_ms: Option<u64>,
     key_exchange: Option<bacnet_transport::sc::ScKeyExchangePolicy>,
+    peer_chain_limit: Option<bacnet_transport::sc::ScPeerChainLimit>,
     ca: Option<PathBuf>,
     cert: Option<PathBuf>,
     key: Option<PathBuf>,
@@ -120,6 +121,9 @@ impl Overrides {
                 reconnect: has("sc_reconnect") && cli.sc_reconnect,
                 connect_timeout_ms: cli.sc_connect_timeout.filter(|_| has("sc_connect_timeout")),
                 key_exchange: cli.sc_key_exchange.filter(|_| has("sc_key_exchange")),
+                peer_chain_limit: cli
+                    .sc_peer_chain_limit
+                    .filter(|_| has("sc_peer_chain_limit")),
                 ca: path("sc_ca", &cli.sc_ca)?,
                 cert: path("sc_cert", &cli.sc_cert)?,
                 key: path("sc_key", &cli.sc_key)?,
@@ -213,6 +217,10 @@ impl Overrides {
                 }
                 set(&mut s.connect_timeout_ms, o.connect_timeout_ms);
                 set(&mut s.key_exchange, o.key_exchange.map(KeyExchange));
+                set(
+                    &mut s.peer_chain_limit,
+                    o.peer_chain_limit.map(PeerChainLimit),
+                );
                 set(&mut s.ca, o.ca.clone());
                 set(&mut s.cert, o.cert.clone());
                 set(&mut s.key, o.key.clone());
@@ -268,6 +276,7 @@ pub(crate) fn has_transport_flags(cli: &Cli) -> bool {
                 | "sc_reconnect"
                 | "sc_connect_timeout"
                 | "sc_key_exchange"
+                | "sc_peer_chain_limit"
                 | "sc_ca"
                 | "sc_cert"
                 | "sc_key"

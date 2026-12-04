@@ -808,6 +808,12 @@ it sent nothing, else `timeout`.
 - Live traffic needs a profile (maintainer decision, 2026-10-25). Without
   one, `serve` runs only with `--passive`; with one, transport flags are
   refused, since they would change the transport that was authorized.
+  A BACnet/SC profile's `key_exchange` and `peer_chain_limit` (the most
+  certificates the hub may present, 1 to 16, 4 by default; #2889) are part
+  of that transport, and every `bacnet mcp` action refuses
+  `--sc-key-exchange` and `--sc-peer-chain-limit`, naming the key to set
+  instead. `transport_security` shows the policy but not the limit: the
+  live connection does not record it.
 - A profile serves MCP only once `bacnet mcp authorize` (a person typing
   the profile's name in a terminal) records, in the `[mcp]` table,
   `authorized_at_unix`, the table it covered as `[mcp.authorized]`, and the

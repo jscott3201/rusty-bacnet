@@ -444,6 +444,7 @@ JSON in this shape, which scripts can rely on:
 | 2 | Usage error from the argument parser (an unknown flag, a missing argument, a [format](#output-formats) the command doesn't print, or no command where the terminal UI can't open); nothing is sent |
 | 3 | `sc-check` could not complete (see [the SC check guide](sc-check.md)) |
 | 4 | The write guard refused the command; nothing is sent |
+| 5 | `sc-check --connect`: the credential inventory had no errors, but the dial, or its configuration, failed |
 
 A usage error (2) is decided before the write guard (4): `write` with a
 format it doesn't print exits 2 whether or not `--allow-write` is given.
@@ -460,11 +461,20 @@ time. The identity file is required; trust and key inputs are optional.
 Output is human-readable in a terminal and JSON through a pipe, with explicit
 `--format table|json` and `--json` overrides. Exit 0 permits warnings, 1 reports
 local inspection errors, 2 rejects usage, and 3 means inspection/output could
-not complete. Transport flags such as `--sc` and `--sc-url` are rejected even
-though credential paths use the existing global flags. With `--sc-ca`, it also
-reports whether a CA in that file issued the certificate directly. Read the
-[command contract and examples](sc-check.md) for diagnostics, JSON fields, the
-same checks before every SC dial, and an OpenSSL recipe for a lab PKI.
+not complete. Offline, transport flags such as `--sc` and `--sc-url` are
+rejected even though credential paths use the existing global flags. With `--sc-ca`, it also
+reports whether a CA in that file issued the certificate directly.
+
+`bacnet sc-check --connect` (#2889) goes one step further: after an inventory
+without errors it dials the hub at `--sc-url` once, as a one-shot command
+would, reports what TLS negotiated (the TUI connection view's lines) or the
+phase that failed with the TUI doctor's hint, and disconnects. It also needs
+`--sc-ca`, `--sc-key`, `--sc-vmac` and `--sc-device-uuid`, takes
+`--sc-connect-timeout`, `--sc-key-exchange` and `--sc-peer-chain-limit`, and
+exits 5 when the dial, or its configuration, fails; JSON output gains a `connection` object in the
+same document. Read the [command contract and examples](sc-check.md) for
+diagnostics, JSON fields, the same checks before every SC dial, and an
+OpenSSL recipe for a lab PKI.
 
 ### Terminal UI
 
@@ -633,12 +643,27 @@ named with `tui --profile NAME`: a terminal session without a named profile,
 plain `bacnet` included, runs on the flags alone, and a named profile that is
 not a BACnet/SC one refuses the flag when it opens. MS/TP sessions refuse it
 too, and so does every command that makes no BACnet/SC connection from the
-command line, `--sc` or not: `sc-check`, `capture`, `mstp-ports` and `mcp`.
+command line, `--sc` or not: `sc-check` (except with `--connect`, which dials
+with it), `capture`, `mstp-ports` and `mcp`.
 What the hybrid groups protect, and the standards and libraries behind them,
 are in the [post-quantum implementation note](sc-post-quantum.md).
 An MCP server takes its transport, and so the policy, from its profile only
 (`mcp serve --profile` refuses every transport flag), and `mcp serve
 --passive`, `mcp connect` and `mcp authorize` build no link.
+
+`--sc-peer-chain-limit <COUNT>` (#2889) sets how many certificates the hub
+may present in each dial's TLS handshake, its own included: 1 to 16, 4 by
+default, which leaves room for a leaf and three issuing CAs. A hub that
+presents more is refused on the count before any of its certificates is
+checked, and the error names the count and the limit. A profile sets it with
+`peer_chain_limit = N` in its `[sc]` table; the default is left out of a
+saved file, any other value is part of what an MCP consent covers, the flag
+overrides it, and the connection view shows it. The profile editor has no
+field for it. It is refused wherever `--sc-key-exchange` is, for the same
+reason, and an MCP server takes it from its profile only. The limit is this
+node's check of the hub's chain; a hub's check of this node's chain is the
+hub's own setting, and `bacnet sc-check` warns when a certificate file holds
+more than 4.
 
 Before a connection is attempted, the preview checks that each named file
 opens for reading, and on Unix warns when the key file is readable by group or
@@ -722,6 +747,8 @@ device_uuid = "6f1c2a9e-4407-4b3d-9a51-0e7c8821d40b" # generated when blank
 timeout_ms = 6000
 min_interval_ms = 0
 connect_timeout_ms = 10000
+# key_exchange = "prefer-hybrid"  # or "classical-only", "hybrid-required"
+# peer_chain_limit = 4            # 1 to 16 certificates the hub may present
 reconnect = true                  # false: a lost hub stays down (no failover then)
 reconnect_initial_delay_ms = 10000
 reconnect_max_delay_ms = 600000
