@@ -2851,9 +2851,9 @@ counted again. A hub counts each refusal in
 `BacnetTransportError` whose message names the count and the limit, and
 whose `sc_untrusted_peer` keeps only the first limit + 1 certificates. Only
 the refusing end learns the count: a node whose own chain a hub refuses
-finishes its TLS 1.3 handshake first and then reads a bad-certificate alert
-during the WebSocket upgrade, with no count and no limit, the same as any
-other refusal of its certificate. The limit counts certificates, not bytes:
+finishes its TLS 1.3 handshake first and then reads a `certificate_unknown`
+alert, reported as `BadCertificate`, during the WebSocket upgrade, with no
+count and no limit, the same as any other refusal of its certificate. The limit counts certificates, not bytes:
 the TLS library already bounds a handshake message at 64 KiB less one byte,
 with no setting.
 

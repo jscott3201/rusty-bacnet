@@ -170,4 +170,4 @@ update the sample.
 | README.md:250 | sh | `bacnet mcp authorize --profile plant-a` | CLI arguments parsed by the CLI (--help) |  |
 | README.md:257 | json | `{` | CLI arguments parsed by the CLI (--help) |  |
 | README.md:286 | toml | `[dependencies]` | dependency table checked against the workspace |  |
-| README.md:459 | bash | `git clone https://github.com/jscott3201/rusty-bacnet.git` | not checked (class F) | installs or builds software |
+| README.md:457 | bash | `git clone https://github.com/jscott3201/rusty-bacnet.git` | not checked (class F) | installs or builds software |

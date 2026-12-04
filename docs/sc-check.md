@@ -169,7 +169,7 @@ sort by index, area and code. Certificate indices retain input order.
 | `key.unknown` | Warning: comparison did not establish a match. |
 | `issuer.not_direct` | Warning: no trust-file CA signed the identity leaf directly. |
 | `issuer.unknown` | Warning: direct issuance could not be established. |
-| `chain.over_default_limit` | Warning: the identity file holds more than 4 certificates, all presented; a peer at the default peer chain limit refuses the chain with only a bad-certificate alert. |
+| `chain.over_default_limit` | Warning: the identity file holds more than 4 certificates, all presented; a peer at the default peer chain limit refuses the chain with a `certificate_unknown` alert that names no count. |
 | `key_permissions.not_assessed` | Notice: Unix read bits unavailable or no key supplied. |
 | `key_permissions.group_readable`, `key_permissions.world_readable` | Warning: the corresponding mode bit was observed. |
 | `peer_trust.not_assessed` | Notice: no peer-trust file supplied. |

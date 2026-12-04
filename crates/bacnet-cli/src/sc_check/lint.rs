@@ -302,7 +302,7 @@ mod tests {
     }
 
     /// This node's chain past a peer's default limit of 4 (#2891) warns:
-    /// the hub would refuse it, telling this node only "bad certificate".
+    /// the hub would refuse it with certificate_unknown, naming no count.
     /// Four certificates do not, and neither refuses the dial.
     #[test]
     fn a_chain_past_the_default_peer_limit_warns() {

@@ -226,6 +226,11 @@ async fn a_node_takes_a_hub_chain_of_the_limit_and_refuses_one_more_every_time()
         .and_then(ScConnectError::untrusted_peer_info)
         .expect("the start of the presented chain");
     assert_eq!(seen.certificates().len(), 5);
+    // The debug form counts what was kept; the error names all ten.
+    assert!(
+        format!("{seen:?}").contains("kept_certificates: 5"),
+        "{seen:?}"
+    );
 }
 
 #[tokio::test]

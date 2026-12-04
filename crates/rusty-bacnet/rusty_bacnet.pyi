@@ -5656,7 +5656,9 @@ class ScUntrustedPeerInfo:
     evidence does not prove that the peer sent no certificates. Metadata is
     informational; retaining this value owns no network resources. It keeps
     the leaf first and at most one certificate more than the node's peer
-    chain limit: a longer chain is refused on its count (#2891).
+    chain limit: a longer chain is refused on its count (#2891), which the
+    error's message names. The repr counts the certificates kept
+    (`kept_certificates`).
     """
     @property
     def peer_address(self) -> str: ...

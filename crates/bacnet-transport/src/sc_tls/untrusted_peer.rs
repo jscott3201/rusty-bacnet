@@ -60,7 +60,7 @@ impl ScUntrustedPeerInfo {
 impl fmt::Debug for ScUntrustedPeerInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScUntrustedPeerInfo")
-            .field("certificate_count", &self.certificates.len())
+            .field("kept_certificates", &self.certificates.len())
             .finish_non_exhaustive()
     }
 }

@@ -354,7 +354,7 @@ pub(super) fn diagnostics(report: &ScPemInspection) -> Vec<Diagnostic> {
     }
     // This node presents every certificate of its identity file. A peer at
     // the default peer chain limit refuses a longer chain on its count, and
-    // the refused node is told only "bad certificate" (#2891).
+    // the refused node reads only certificate_unknown, no count (#2891).
     let presented = report
         .certificates
         .iter()
@@ -371,7 +371,8 @@ pub(super) fn diagnostics(report: &ScPemInspection) -> Vec<Diagnostic> {
             &format!(
                 "The certificate file holds {presented} certificates, all of which this node \
                  presents. A hub or direct peer at the default peer chain limit refuses more \
-                 than {limit}, reporting only a bad certificate. Leave out the root CA and any \
+                 than {limit} with a certificate_unknown alert that names no count. Leave out \
+                 the root CA and any \
                  CA the peers do not need, or have each peer's limit raised."
             ),
         ));
