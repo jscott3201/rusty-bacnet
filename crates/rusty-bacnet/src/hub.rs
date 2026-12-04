@@ -502,6 +502,10 @@ impl PyScHub {
                 )?;
                 outcomes.set_item("tls_timeouts", snapshot.outcomes.tls_timeouts)?;
                 outcomes.set_item("websocket_timeouts", snapshot.outcomes.websocket_timeouts)?;
+                outcomes.set_item(
+                    "websocket_upgrade_refusals",
+                    snapshot.outcomes.websocket_upgrade_refusals,
+                )?;
                 outcomes.set_item("connect_timeouts", snapshot.outcomes.connect_timeouts)?;
                 outcomes.set_item("unicast_no_target", snapshot.outcomes.unicast_no_target)?;
                 outcomes.set_item(

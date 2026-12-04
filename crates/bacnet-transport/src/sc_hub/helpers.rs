@@ -61,6 +61,28 @@ pub(super) fn websocket_subprotocol_error_response()
         .expect("static WebSocket error response is valid")
 }
 
+/// Whether a failed WebSocket upgrade is the hub refusing the request it
+/// read (#2888), as opposed to the peer or the link giving out. tungstenite
+/// reports the subprotocol check's refusal above as the 400 answer it sent;
+/// a request it would not take as an upgrade (method, HTTP version, an
+/// absent or malformed `Connection`, `Upgrade`, `Sec-WebSocket-Version` or
+/// `Sec-WebSocket-Key`, bytes after the request) as a protocol error; and
+/// one it cannot parse, or that holds more headers or bytes than it reads,
+/// as a format, capacity or attack error. A connection that ends before the
+/// request is complete, and an I/O failure, are not refusals.
+pub(super) fn upgrade_refused(error: &tokio_tungstenite::tungstenite::Error) -> bool {
+    use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
+    match error {
+        Error::Protocol(ProtocolError::HandshakeIncomplete) => false,
+        Error::Http(_)
+        | Error::Protocol(_)
+        | Error::HttpFormat(_)
+        | Error::Capacity(_)
+        | Error::AttackAttempt => true,
+        _ => false,
+    }
+}
+
 pub(super) fn unexpected_bvlc_function_error_code(function: ScFunction) -> ErrorCode {
     match function {
         ScFunction::Unknown(_) => ErrorCode::BVLC_FUNCTION_UNKNOWN,

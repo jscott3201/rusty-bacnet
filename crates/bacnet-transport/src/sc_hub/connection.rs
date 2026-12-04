@@ -13,7 +13,9 @@ use crate::sc_tls::boxed;
 
 use super::context::{HubConnectionContext, HubListener, PeerConnection};
 use super::heartbeat;
-use super::helpers::{offers_websocket_subprotocol, websocket_subprotocol_error_response};
+use super::helpers::{
+    offers_websocket_subprotocol, upgrade_refused, websocket_subprotocol_error_response,
+};
 use super::{Clients, DeviceUuid, handle_client};
 
 // ---------------------------------------------------------------------------
@@ -303,6 +305,9 @@ pub(super) async fn serve_connection(
     {
         Ok(Ok(ws)) => ws,
         Ok(Err(e)) => {
+            if upgrade_refused(&e) {
+                super::outcomes::increment(&clients.outcomes.websocket_upgrade_refusals);
+            }
             crate::warn_throttled!(
                 ctx.admission.connection_warning,
                 "Hub WebSocket upgrade failed for {peer_addr}: {e}"

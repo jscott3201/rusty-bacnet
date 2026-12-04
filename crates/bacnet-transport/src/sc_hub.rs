@@ -569,6 +569,8 @@ mod response_silence_lifecycle_tests;
 mod response_silence_tests;
 #[cfg(test)]
 mod upgrade_key_tests;
+#[cfg(test)]
+mod upgrade_refusal_tests;
 
 #[cfg(test)]
 mod empty_npdu_tests;

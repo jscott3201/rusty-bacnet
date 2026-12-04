@@ -225,6 +225,9 @@ async fn hub_phase_error_upgrade_timeout_and_connect_timeout_release_slots() {
     assert_eq!(
         hub.hub.status().await.outcomes,
         ScHubOutcomeCounts {
+            // The bad HTTP request is refused (#2888); the bad TLS record
+            // and the idle upgrade are not refusals.
+            websocket_upgrade_refusals: 1,
             websocket_timeouts: 1,
             connect_timeouts: 1,
             ..ScHubOutcomeCounts::default()

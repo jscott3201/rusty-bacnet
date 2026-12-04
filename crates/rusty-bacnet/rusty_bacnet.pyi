@@ -10822,6 +10822,12 @@ class ScHubOutcomeCounts(TypedDict):
     handshake_accept_drops: int
     tls_timeouts: int
     websocket_timeouts: int
+    websocket_upgrade_refusals: int
+    """WebSocket upgrades the hub refused (#2888): no BACnet/SC hub
+    subprotocol offered, or a request that is not a valid upgrade (method,
+    HTTP version, a missing or malformed upgrade header or key, an
+    unparseable or oversized request). Timeouts and a peer that ends the
+    connection mid-request are not counted here."""
     connect_timeouts: int
     unicast_no_target: int
     unicast_target_limit: int

@@ -9217,13 +9217,21 @@ print(status["outcomes"]["unicast_no_target"])
 The snapshot also names the hub's key-exchange policy and counts its
 sessions by kind; see [SC key exchange](#sc-key-exchange).
 
-The nested `ScHubOutcomeCounts` typed dictionary has fifteen integer fields:
+The nested `ScHubOutcomeCounts` typed dictionary has sixteen integer fields:
 `uuid_replacements`, `vmac_collision_rejections`,
 `registered_capacity_rejections`, `total_active_accept_drops`,
-`handshake_accept_drops`, `tls_timeouts`, `websocket_timeouts`, `connect_timeouts`,
+`handshake_accept_drops`, `tls_timeouts`, `websocket_timeouts`,
+`websocket_upgrade_refusals`, `connect_timeouts`,
 `unicast_no_target`, `unicast_target_limit`, `unicast_send_timeout`,
 `unicast_send_error`, `heartbeat_retirements`, `key_exchange_refusals`, and
 `peer_chain_refusals` (see [SC peer chain limit](#sc-peer-chain-limit)).
+`websocket_upgrade_refusals` (#2888) counts upgrade requests the hub refused:
+one that offers no BACnet/SC hub subprotocol, which gets a 400 answer, or one
+that is not a valid WebSocket upgrade (wrong method or HTTP version, a missing
+or malformed upgrade header or key, or a request the hub cannot parse). A
+peer that ends the connection mid-request is not counted, and an expired
+upgrade budget counts only in `websocket_timeouts`, so a misconfigured client
+shows apart from a slow one.
 All saturate at `u64::MAX` and are independent for each started Hub. Refusals
 count selected decisions, not delivered NAKs; a later Connect timeout may also
 count. Unicast outcomes aggregate eligible NPDU and addressed opaque traffic;

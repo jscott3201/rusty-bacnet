@@ -59,6 +59,7 @@ OUTCOME_KEYS = {
     "uuid_replacements",
     "vmac_collision_rejections",
     "websocket_timeouts",
+    "websocket_upgrade_refusals",
 }
 
 

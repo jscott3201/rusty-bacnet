@@ -34,6 +34,12 @@ pub struct ScHubOutcomeCounts {
     pub peer_chain_refusals: u64,
     /// Expired WebSocket upgrade deadlines.
     pub websocket_timeouts: u64,
+    /// WebSocket upgrade requests the hub refused (#2888): no BACnet/SC hub
+    /// subprotocol among those offered, or a request that is not a valid
+    /// upgrade (method, HTTP version, an absent or malformed upgrade header
+    /// or key, an unparseable or oversized request). A peer that ends the
+    /// connection before its request is complete is not counted here.
+    pub websocket_upgrade_refusals: u64,
     /// Expired SC Connect-Request deadlines.
     pub connect_timeouts: u64,
     /// Eligible NPDU or opaque unicast requests without a registered destination.
@@ -59,6 +65,7 @@ pub(super) struct OutcomeCounters {
     pub(super) key_exchange_refusals: AtomicU64,
     pub(super) peer_chain_refusals: AtomicU64,
     pub(super) websocket_timeouts: AtomicU64,
+    pub(super) websocket_upgrade_refusals: AtomicU64,
     pub(super) connect_timeouts: AtomicU64,
     pub(super) unicast_no_target: AtomicU64,
     pub(super) unicast_target_limit: AtomicU64,
@@ -81,6 +88,7 @@ impl OutcomeCounters {
             key_exchange_refusals: self.key_exchange_refusals.load(Ordering::Relaxed),
             peer_chain_refusals: self.peer_chain_refusals.load(Ordering::Relaxed),
             websocket_timeouts: self.websocket_timeouts.load(Ordering::Relaxed),
+            websocket_upgrade_refusals: self.websocket_upgrade_refusals.load(Ordering::Relaxed),
             connect_timeouts: self.connect_timeouts.load(Ordering::Relaxed),
             unicast_no_target: self.unicast_no_target.load(Ordering::Relaxed),
             unicast_target_limit: self.unicast_target_limit.load(Ordering::Relaxed),
