@@ -4,15 +4,6 @@ use clap::error::ErrorKind;
 
 // The derived parser's debug-build frames nearly fill a 1 MiB test thread,
 // so parse where `main` does: on a thread with a larger stack (#953).
-fn parse_vec(args: &[&'static str]) -> Result<(), clap::Error> {
-    let args = args.to_vec();
-    crate::parse_on_large_stack(move || {
-        use clap::CommandFactory;
-        let matches = Cli::command().try_get_matches_from(args)?;
-        capture_sources(&matches).map(drop)
-    })
-}
-
 fn parse<const N: usize>(args: [&'static str; N]) -> Result<Cli, clap::Error> {
     crate::parse_on_large_stack(move || {
         use clap::{CommandFactory, FromArgMatches};
@@ -23,6 +14,17 @@ fn parse<const N: usize>(args: [&'static str; N]) -> Result<Cli, clap::Error> {
         cli.explicit_args = explicit_args;
         cli.command_name = command_name;
         Ok(cli)
+    })
+}
+
+/// [`parse`]'s checks for a command line of any length, on the same large
+/// stack, without building the [`Cli`].
+fn parse_vec(args: &[&'static str]) -> Result<(), clap::Error> {
+    let args = args.to_vec();
+    crate::parse_on_large_stack(move || {
+        use clap::CommandFactory;
+        let matches = Cli::command().try_get_matches_from(args)?;
+        capture_sources(&matches).map(drop)
     })
 }
 
@@ -263,13 +265,30 @@ fn the_sc_reconnect_flags_reach_the_transport() {
         assert_eq!(args(&cli.unwrap()).unwrap().sc_key_exchange, *policy);
     }
     // Off BACnet/SC the policy would do nothing, so it is refused, the
-    // default's name included: on B/IP, on B/IPv6 and in a terminal session
-    // that reads no profile. A profile may be an SC one, so those parse.
+    // default's name included: on B/IP, on B/IPv6, and in a terminal session
+    // without a named profile, plain `bacnet` included. The flag is a
+    // transport flag, so such a session reads no profile and runs B/IP on
+    // the flags alone. A named profile may be an SC one, so it parses, and
+    // resolving one that is not refuses the flag (tui/profile/sc_tests.rs).
     for refused in [
         vec!["bacnet", "--sc-key-exchange", "hybrid-required", "discover"],
         vec!["bacnet", "discover", "--sc-key-exchange", "prefer-hybrid"],
-        vec!["bacnet", "--ipv6", "--sc-key-exchange", "classical-only", "discover"],
-        vec!["bacnet", "--sc-key-exchange", "hybrid-required", "tui", "--no-profile"],
+        vec![
+            "bacnet",
+            "--ipv6",
+            "--sc-key-exchange",
+            "classical-only",
+            "discover",
+        ],
+        vec![
+            "bacnet",
+            "--sc-key-exchange",
+            "hybrid-required",
+            "tui",
+            "--no-profile",
+        ],
+        vec!["bacnet", "--sc-key-exchange", "hybrid-required", "tui"],
+        vec!["bacnet", "--sc-key-exchange", "hybrid-required"],
     ] {
         let error = parse_vec(&refused).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{refused:?}");
@@ -281,10 +300,30 @@ fn the_sc_reconnect_flags_reach_the_transport() {
         );
     }
     for accepted in [
-        vec!["bacnet", "--sc-key-exchange", "hybrid-required", "tui"],
-        vec!["bacnet", "--sc-key-exchange", "hybrid-required", "tui", "--profile", "site"],
-        vec!["bacnet", "--sc-key-exchange", "hybrid-required"],
-        vec!["bacnet", "--sc", "--sc-key-exchange", "hybrid-required", "tui", "--no-profile"],
+        vec![
+            "bacnet",
+            "--sc-key-exchange",
+            "hybrid-required",
+            "tui",
+            "--profile",
+            "site",
+        ],
+        vec![
+            "bacnet",
+            "--sc",
+            "--sc-key-exchange",
+            "hybrid-required",
+            "tui",
+            "--no-profile",
+        ],
+        vec![
+            "bacnet",
+            "--sc",
+            "--sc-key-exchange",
+            "hybrid-required",
+            "tui",
+        ],
+        vec!["bacnet", "--sc", "--sc-key-exchange", "hybrid-required"],
     ] {
         assert!(parse_vec(&accepted).is_ok(), "{accepted:?}");
     }

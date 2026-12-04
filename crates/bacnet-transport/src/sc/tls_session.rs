@@ -571,8 +571,11 @@ impl ScTlsSession {
 
     /// Whether that policy is `ClassicalOnly` because the configuration
     /// asked for `PreferHybrid` and the TLS library's FIPS module cannot
-    /// run ML-KEM on this CPU, as the configuration's
-    /// `key_exchange_fips_fallback()` says.
+    /// run ML-KEM on this CPU: a copy, taken at the handshake, of what
+    /// `ScNodeTlsConfig::key_exchange_fips_fallback` or
+    /// `ScHubTlsConfig::key_exchange_fips_fallback` said, so a report can
+    /// show that `ClassicalOnly` was not the configured policy. A session
+    /// on a configuration that asked for `ClassicalOnly` reads false.
     pub fn key_exchange_fips_fallback(&self) -> bool {
         self.fips_fallback
     }

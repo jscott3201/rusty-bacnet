@@ -627,8 +627,12 @@ describe the leaf only. The TUI shows the same on the SC screen's Hub
 connection view and the policy in the connection view. A dial the policy
 refuses prints the typed cause and a hint: the apparent cause travels
 unauthenticated, so a station on the path can produce it, and a failed
-handshake is never by itself a reason to lower the policy. MS/TP sessions and
-`sc-check` refuse the flag.
+handshake is never by itself a reason to lower the policy. Off BACnet/SC the
+flag would do nothing, so it is refused unless `--sc` is given or a profile is
+named with `tui --profile NAME`: a terminal session without a named profile,
+plain `bacnet` included, runs on the flags alone, and a named profile that is
+not a BACnet/SC one refuses the flag when it opens. MS/TP sessions and
+`sc-check` refuse it too.
 
 Before a connection is attempted, the preview checks that each named file
 opens for reading, and on Unix warns when the key file is readable by group or

@@ -17,8 +17,7 @@ use x509_parser::public_key::RSAPublicKey;
 
 use crate::sc::{
     MAX_OID_TEXT, MAX_PRESENTED, ScCertificateAlgorithms, ScCipherSuite, ScHandshakeKind,
-    ScKeyExchangePolicy, ScPublicKeyAlgorithm, ScSignatureAlgorithm, ScTlsSession, ScTlsSide,
-    ScTlsVersion,
+    ScPublicKeyAlgorithm, ScSignatureAlgorithm, ScTlsSession, ScTlsSide, ScTlsVersion,
 };
 
 use super::key_exchange::KeyExchange;

@@ -127,7 +127,9 @@ pub struct ScTlsReport {
     pub key_exchange_policy_note: Option<&'static str>,
     /// Whether the policy is `classical-only` because the configuration
     /// asked for `prefer-hybrid` and the TLS library's FIPS module cannot
-    /// run ML-KEM on this CPU.
+    /// run ML-KEM on this CPU ([`ScTlsSession::key_exchange_fips_fallback`]).
+    /// When true, `key_exchange_policy_note` is [`FIPS_FALLBACK_NOTE`], so
+    /// the policy does not read as a chosen `classical-only`.
     pub key_exchange_fips_fallback: bool,
     /// The group's IANA name (`X25519MLKEM768`); its code point when the
     /// transport has no name; `None` when the TLS library named no group.

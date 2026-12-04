@@ -6391,7 +6391,7 @@ class BACnetClient:
         sc_npdu_per_origin_limit: int | None = None,
         sc_failover_hub: str | None = None,
         sc_connect_timeout_ms: int | None = None,
-        sc_key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
+        sc_key_exchange: ScKeyExchangePolicy | None = None,
         sc_control_rate_limit: tuple[int, int] | None = None,
         router: Optional[BACnetRouter] = None,
         write_policy: Optional[WritePolicy] = None,
@@ -6461,10 +6461,10 @@ class BACnetClient:
         Follow the link with ``connection_events()`` and
         ``connection_status()`` (#1829).
 
-        ``sc_key_exchange`` (#2871, SC only): the TLS key-exchange policy of
-        every hub dial, an ``ScKeyExchangePolicy`` name; any other value
-        raises ValueError, as does a policy other than the default with
-        another transport. Read what a connection negotiated from
+        ``sc_key_exchange`` (#2871, SC only, else ValueError): the TLS
+        key-exchange policy of every hub dial, an ``ScKeyExchangePolicy``
+        name; any other value raises ValueError. None, the default, is
+        ``"prefer-hybrid"``. Read what a connection negotiated from
         ``(await client.sc_peer_info()).tls``. A dial this policy refuses
         raises ``BacnetTransportError`` with ``sc_key_exchange_failure`` set.
 
@@ -8498,12 +8498,12 @@ class BACnetServer:
         after_reinitialize: Optional[AfterReinitialize] = None,
         router: Optional[BACnetRouter] = None,
         protocol_revision: int = 22,
-        sc_key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
+        sc_key_exchange: ScKeyExchangePolicy | None = None,
     ) -> None:
-        """``sc_key_exchange`` (#2871, SC only): the TLS key-exchange
-        policy of every hub dial, an ``ScKeyExchangePolicy`` name; any other
-        value raises ValueError, as does a policy other than the default
-        with another transport.
+        """``sc_key_exchange`` (#2871, SC only, else ValueError): the TLS
+        key-exchange policy of every hub dial, an ``ScKeyExchangePolicy``
+        name; any other value raises ValueError. None, the default, is
+        ``"prefer-hybrid"``.
 
         ``dcc_password`` and ``reinit_password`` hold 1 to 20
         characters; a longer one (#2060) or an empty one (#2094) raises

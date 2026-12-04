@@ -854,19 +854,19 @@ pub(crate) fn capture_sources(matches: &clap::ArgMatches) -> Result<Vec<String>,
     crate::mstp::check_matches(matches)?;
     crate::routed_paths::check_matches(matches)?;
     // A hardening setting must not be accepted and then do nothing (#2871):
-    // off BACnet/SC the policy is refused. A profile may be an SC one, and
-    // resolving it refuses the flag when it is not; sc-check has its own
-    // refusal.
+    // off BACnet/SC the policy is refused. Only a profile named with
+    // `--profile NAME` is read when a transport flag is given, and the flag
+    // is one, so a terminal session without a name runs on the flags alone;
+    // a named profile that is not an SC one refuses the flag when it is
+    // resolved. `mcp` and `sc-check` have their own refusals.
     let may_be_sc = matches.get_flag("sc")
-        || match matches.subcommand() {
-            Some(("tui", tui)) => !tui.get_flag("no_profile"),
-            Some(("mcp" | "sc-check", _)) | None => true,
-            Some(_) => false,
-        };
+        || named_profile
+        || matches!(matches.subcommand(), Some(("mcp" | "sc-check", _)));
     if explicit.iter().any(|id| id == "sc_key_exchange") && !may_be_sc {
         return Err(clap::Error::raw(
             clap::error::ErrorKind::ArgumentConflict,
-            "--sc-key-exchange applies only to BACnet/SC: give --sc, or open a BACnet/SC profile\n",
+            "--sc-key-exchange applies only to BACnet/SC: give --sc, or name a BACnet/SC profile \
+             with `tui --profile NAME`\n",
         ));
     }
     if matches

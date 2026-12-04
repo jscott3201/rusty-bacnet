@@ -131,7 +131,7 @@ def __init__(
     sc_npdu_per_origin_limit: int | None = None,
     sc_failover_hub: str | None = None,
     sc_connect_timeout_ms: int | None = None,
-    sc_key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
+    sc_key_exchange: ScKeyExchangePolicy | None = None,
     sc_control_rate_limit: tuple[int, int] | None = None,
     router: Optional[BACnetRouter] = None,
     write_policy: Optional[WritePolicy] = None,
@@ -203,9 +203,10 @@ least 1, default 10000) bounds each hub dial and Connect-Request.
 Follow the link with `connection_events()` and
 `connection_status()` (#1829).
 
-`sc_key_exchange` (#2871): the TLS key-exchange policy of every hub
-dial, an `ScKeyExchangePolicy` name; any other value raises
-ValueError. Read what a connection negotiated from
+`sc_key_exchange` (#2871, SC only, else ValueError): the TLS
+key-exchange policy of every hub dial, an `ScKeyExchangePolicy`
+name; any other value raises ValueError. None, the default, is
+`"prefer-hybrid"`. Read what a connection negotiated from
 `(await client.sc_peer_info()).tls`. A dial this policy refuses
 raises `BacnetTransportError` with `sc_key_exchange_failure` set.
 
@@ -2453,7 +2454,8 @@ Keys:
 
 - `side: Literal["dialled", "accepted"]`
 - `key_exchange_policy: ScKeyExchangePolicy`
-- `key_exchange_policy_note: str | None`: Set for a policy other than the default: what it gives up.
+- `key_exchange_policy_note: str | None`: Set for a policy other than the default: what it gives up, or that a configured `"prefer-hybrid"` fell back.
+- `key_exchange_fips_fallback: bool`: True when the policy is `"classical-only"` because the configuration asked for `"prefer-hybrid"` and the TLS library's FIPS module cannot run ML-KEM on this CPU.
 - `key_exchange_group: str | None`: The group's IANA name, such as `"X25519MLKEM768"`; its code point when it has no name here; None when the TLS library named none.
 - `key_exchange_kind: Literal["hybrid", "classical", "unknown"]`
 - `tls_version: str | None`: `"TLS 1.3"`.

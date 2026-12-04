@@ -126,7 +126,7 @@ A hub also logs each registered client's group with its VMAC at debug level.
 
 ### See it from the command line, the terminal screen, an agent and Python
 
-Each of these shows the same report under the same names: the policy, the group and its kind, the TLS version and suite, whether the handshake was full or resumed, and the leaf certificate's algorithms. A policy other than the default is marked wherever it is shown.
+Each of these reads the same report, so a group, a suite or a policy is spelled the same way everywhere, but each shows it in its own form: the command line logs it as one line, and only with `-v`; the terminal screen shows it in the SC screen's views; an agent reads it as JSON under the report's field names, with a note; and Python returns it as a dict, `ScPeerInfo.tls` on a client and one per registered client from a hub's `sessions()`. Every form carries the policy, the group and its kind, the TLS version and suite, whether the handshake was full or resumed, and the leaf certificate's algorithms, and marks a policy other than the default.
 
 **Command line.** With `-v`, a one-shot command logs one line when its hub connection is made:
 
@@ -158,6 +158,7 @@ The line reads `SC: hub connection over TLS 1.3 · TLS_AES_256_GCM_SHA384 · X25
     "side": "dialled",
     "key_exchange_policy": "prefer-hybrid",
     "key_exchange_policy_note": null,
+    "key_exchange_fips_fallback": false,
     "key_exchange_group": "X25519MLKEM768",
     "key_exchange_kind": "hybrid",
     "tls_version": "TLS 1.3",
@@ -168,7 +169,8 @@ The line reads `SC: hub connection over TLS 1.3 · TLS_AES_256_GCM_SHA384 · X25
     "leaf_authentication": "leaf-classical",
     "presented": [],
     "presented_omitted": 0
-  }
+  },
+  "note": "Only tls.leaf describes authentication, and only the leaf certificate. The policy is set in the profile; a failed handshake is never by itself a reason to lower it."
 }
 ```
 

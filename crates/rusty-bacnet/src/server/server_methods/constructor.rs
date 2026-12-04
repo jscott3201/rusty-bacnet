@@ -80,7 +80,7 @@ impl BACnetServer {
         after_reinitialize=None,
         router=None,
         protocol_revision=22,
-        sc_key_exchange="prefer-hybrid"
+        sc_key_exchange=None
     ))]
     fn new(
         py: Python<'_>,
@@ -160,7 +160,7 @@ impl BACnetServer {
         after_reinitialize: Option<&Bound<'_, PyAny>>,
         router: Option<PyRef<'_, crate::router::PyBACnetRouter>>,
         protocol_revision: i128,
-        sc_key_exchange: &str,
+        sc_key_exchange: Option<&str>,
     ) -> PyResult<Self> {
         // The same check the endpoints make through their identity: an
         // instance past 4194303, or 4194303 itself, which no object may

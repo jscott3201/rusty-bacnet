@@ -160,13 +160,14 @@ def __init__(
     after_reinitialize: Optional[AfterReinitialize] = None,
     router: Optional[BACnetRouter] = None,
     protocol_revision: int = 22,
-    sc_key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
+    sc_key_exchange: ScKeyExchangePolicy | None = None,
 ) -> None
 ```
 
-`sc_key_exchange` (#2871, SC only in effect): the TLS
+`sc_key_exchange` (#2871, SC only, else ValueError): the TLS
 key-exchange policy of every hub dial, an `ScKeyExchangePolicy`
-name; any other value raises ValueError.
+name; any other value raises ValueError. None, the default, is
+`"prefer-hybrid"`.
 
 `dcc_password` and `reinit_password` hold 1 to 20
 characters; a longer one (#2060) or an empty one (#2094) raises

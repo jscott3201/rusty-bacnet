@@ -2091,7 +2091,7 @@ client = BACnetClient(
     sc_control_rate_limit=None,  # Keyword-only; SC only, (burst, per_second); None is (256, 32)
     sc_failover_hub=None,        # Keyword-only; SC only, see "SC failover hub"
     sc_connect_timeout_ms=None,  # Keyword-only; SC only, see "SC failover hub"
-    sc_key_exchange="prefer-hybrid",  # Keyword-only; SC TLS policy, see "SC key exchange"
+    sc_key_exchange=None,        # Keyword-only; SC only, see "SC key exchange"
 )
 ```
 
@@ -2786,7 +2786,11 @@ group still accepted), `"classical-only"` (for a peer or middlebox confirmed
 to mishandle the larger hybrid offer) or `"hybrid-required"` (refuses a peer
 without a hybrid; outside the TLS profile every BACnet/SC device must
 support). Any other value raises `ValueError` naming the three, at
-construction and before any I/O.
+construction and before any I/O. On `BACnetClient` and `BACnetServer` the
+keyword defaults to `None`, which is `"prefer-hybrid"` with
+`transport="sc"`; like the other SC-only keywords, any policy given with
+another transport raises `ValueError`, the default's name included, since
+it would do nothing there.
 
 ```python
 peer = await client.sc_peer_info()
@@ -2806,9 +2810,13 @@ for session in await hub.sessions():  # one per registered client, by VMAC
 `ScPeerInfo.tls` and each `sessions()` entry's `tls` are the same dict
 (`ScTlsReport` in the stubs), with the names the `bacnet` tool and its MCP
 server use: `side`, `key_exchange_policy`, `key_exchange_policy_note`,
-`key_exchange_group`, `key_exchange_kind`, `tls_version`, `cipher_suite`,
-`handshake`, `hello_retry`, `leaf` (`public_key`, `signature`),
-`leaf_authentication`, `presented` and `presented_omitted`. Group and suite
+`key_exchange_fips_fallback`, `key_exchange_group`, `key_exchange_kind`,
+`tls_version`, `cipher_suite`, `handshake`, `hello_retry`, `leaf`
+(`public_key`, `signature`), `leaf_authentication`, `presented` and
+`presented_omitted`. `key_exchange_fips_fallback` is true when the policy
+reads `"classical-only"` because a configured `"prefer-hybrid"` fell back:
+the TLS library's FIPS module cannot run ML-KEM on this CPU; the note then
+says so. Group and suite
 are IANA names; `ScPeerInfo.protocol_version` and `cipher_suite` keep the TLS
 library's spellings. Only `leaf` describes authentication, and only the leaf
 certificate. `status()` also has `key_exchange_policy_note` (set when the

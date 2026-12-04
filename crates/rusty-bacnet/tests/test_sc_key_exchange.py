@@ -26,29 +26,33 @@ def colons(vmac):
 
 class KeyExchangeKeywordTests(unittest.TestCase):
     """Construction reads no file and dials nothing."""
+    # Each class, its keyword, its default, and settings for BACnet/SC. The
+    # classes that also run other transports default to None, so a policy
+    # given off BACnet/SC can be refused (KeyExchangeOffScTests).
     CASES = (
-        (BACnetClient, "sc_key_exchange", dict(
+        (BACnetClient, "sc_key_exchange", None, dict(
             transport="sc", sc_hub="wss://localhost:1", sc_vmac=b"\x02\0\0\0\0\2",
             sc_device_uuid=b"a" * 16, sc_ca_cert="/no/ca", sc_client_cert="/no/cert",
             sc_client_key="/no/key")),
-        (BACnetServer, "sc_key_exchange", dict(
+        (BACnetServer, "sc_key_exchange", None, dict(
             device_instance=1, transport="sc", sc_hub="wss://localhost:1",
             sc_vmac=b"\x02\0\0\0\0\4", sc_device_uuid=b"b" * 16, sc_ca_cert="/no/ca",
             sc_client_cert="/no/cert", sc_client_key="/no/key")),
-        (ScEndpoint, "sc_key_exchange", dict(
+        (ScEndpoint, "sc_key_exchange", "prefer-hybrid", dict(
             device_instance=1, sc_hub="wss://localhost:1", sc_vmac=ENDPOINT_VMAC,
             sc_ca_cert="/no/ca", sc_client_cert="/no/cert", sc_client_key="/no/key",
             sc_device_uuid=b"c" * 16)),
-        (ScHub, "key_exchange", dict(
+        (ScHub, "key_exchange", "prefer-hybrid", dict(
             listen="127.0.0.1:0", cert="/no/cert", key="/no/key", vmac=mtls.HUB_VMAC,
             ca_cert="/no/ca", device_uuid=mtls.HUB_UUID)),
     )
 
     def test_every_sc_class_takes_the_three_names_and_refuses_any_other(self):
-        for cls, keyword, settings in self.CASES:
+        for cls, keyword, default, settings in self.CASES:
             with self.subTest(cls=cls.__name__):
                 parameter = inspect.signature(cls).parameters[keyword]
-                self.assertEqual(parameter.default, "prefer-hybrid")
+                self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
+                self.assertEqual(parameter.default, default)
                 for policy in POLICIES:
                     cls(**settings, **{keyword: policy})
                 for wrong in ("hybrid", "Prefer-Hybrid", "", "classical_only"):
@@ -58,20 +62,27 @@ class KeyExchangeKeywordTests(unittest.TestCase):
                     self.assertTrue(message.startswith(f"{keyword} must be one of"), message)
                     for policy in POLICIES:
                         self.assertIn(f"'{policy}'", message)
-                with self.assertRaises(TypeError):
+                if default is None:
+                    # None is the default policy on BACnet/SC; the dial
+                    # tests read "prefer-hybrid" back from a default client.
                     cls(**settings, **{keyword: None})
+                else:
+                    with self.assertRaises(TypeError):
+                        cls(**settings, **{keyword: None})
 
 
 class KeyExchangeOffScTests(unittest.TestCase):
-    """A policy that would do nothing is refused, as the other SC-only
-    keywords are; the default, which every call carries, is not."""
+    """A policy given off BACnet/SC would do nothing, so any name is
+    refused, the default's included, as the other SC-only keywords are;
+    None, the default, is not."""
 
     def test_a_policy_on_another_transport_is_refused(self):
         for cls, settings in ((BACnetClient, {}), (BACnetServer, {"device_instance": 1})):
             for transport in ("bip", "ipv6"):
                 with self.subTest(cls=cls.__name__, transport=transport):
-                    cls(**settings, transport=transport, sc_key_exchange="prefer-hybrid")
-                    for policy in ("classical-only", "hybrid-required"):
+                    cls(**settings, transport=transport)
+                    cls(**settings, transport=transport, sc_key_exchange=None)
+                    for policy in POLICIES:
                         with self.assertRaises(ValueError) as caught:
                             cls(**settings, transport=transport, sc_key_exchange=policy)
                         self.assertEqual(str(caught.exception),

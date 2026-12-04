@@ -138,7 +138,11 @@ fn a_fips_fall_back_names_the_configured_policy() {
 
     let report = ScTlsReport::of(&chosen);
     assert!(!report.key_exchange_fips_fallback);
-    assert!(report.policy_text().starts_with("classical-only [!] not the default"));
+    assert!(
+        report
+            .policy_text()
+            .starts_with("classical-only [!] not the default")
+    );
     assert_eq!(
         policy_note_after(ScKeyExchangePolicy::ClassicalOnly, true),
         Some(FIPS_FALLBACK_NOTE)

@@ -21,16 +21,19 @@ pub fn build_server_tls_config(
     )
 }
 
-/// The `sc_key_exchange` keyword (`key_exchange` on `ScHub`; #2871): one of the transport's three
-/// policy names. Anything else is a `ValueError` naming them, at
-/// construction and before any I/O.
-/// As [`key_exchange_arg`], for a class that also runs other transports:
-/// a policy other than the default on a transport that is not BACnet/SC
-/// is a `ValueError`, as the other SC-only keywords are, because a
-/// hardening setting must not be accepted and then do nothing.
-pub fn sc_key_exchange_arg(transport: &str, name: &str) -> PyResult<ScKeyExchangePolicy> {
+/// The `sc_key_exchange` keyword of a class that also runs other
+/// transports (`BACnetClient`, `BACnetServer`; #2871). `None`, the
+/// default, is the transport's default policy. A name is checked as
+/// [`key_exchange_arg`] checks it, and any name given with a transport
+/// that is not BACnet/SC is a `ValueError`, the default's name included,
+/// as the other SC-only keywords are: a hardening setting must not be
+/// accepted and then do nothing.
+pub fn sc_key_exchange_arg(transport: &str, name: Option<&str>) -> PyResult<ScKeyExchangePolicy> {
+    let Some(name) = name else {
+        return Ok(ScKeyExchangePolicy::default());
+    };
     let policy = key_exchange_arg("sc_key_exchange", name)?;
-    if transport != "sc" && policy != ScKeyExchangePolicy::default() {
+    if transport != "sc" {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "sc_key_exchange applies only to transport='sc'",
         ));
@@ -38,6 +41,9 @@ pub fn sc_key_exchange_arg(transport: &str, name: &str) -> PyResult<ScKeyExchang
     Ok(policy)
 }
 
+/// The `sc_key_exchange` keyword of `ScEndpoint` and `key_exchange` on
+/// `ScHub` (#2871): one of the transport's three policy names. Anything
+/// else is a `ValueError` naming them, at construction and before any I/O.
 pub fn key_exchange_arg(keyword: &str, name: &str) -> PyResult<ScKeyExchangePolicy> {
     name.parse().map_err(|_| {
         let names: Vec<String> = ScKeyExchangePolicy::ALL

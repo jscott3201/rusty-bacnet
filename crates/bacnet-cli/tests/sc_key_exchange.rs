@@ -183,6 +183,107 @@ async fn the_ops_client_reports_its_hub_connection() {
     .await;
 }
 
+/// The MCP server's `bacnet://session` over a live hub connection:
+/// `transport_security` is `Client::sc_link`'s report spliced in under its
+/// own field names, beside the transport's name and the note that only the
+/// leaf describes authentication and that a failed handshake is no reason
+/// to lower the policy. The resource is read as an agent reads it, through
+/// the server's JSON-RPC on a pipe.
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn the_mcp_session_reports_a_live_hub_connection() {
+    use bacnet_client::client::BACnetClient;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    with_fixture(async |fixture| {
+        let site = Site::new();
+        fixture.start(&site).await;
+        let leaf = site.leaf("mcp", ClientAuth, None);
+        let low = bounded(
+            BACnetClient::sc_builder()
+                .hub_url(&fixture.url)
+                .tls_config(site.client(&leaf))
+                .vmac([2, 0, 0, 0, 0, 0x78])
+                .device_uuid([0x78; 16])
+                .build(),
+        )
+        .await
+        .unwrap();
+        let low = Arc::new(low);
+        let client = bacnet_ops::Client::new(
+            Arc::clone(&low),
+            Arc::new(bacnet_ops::limits::RequestLimits::new(50)),
+        );
+        let link = client.sc_link().expect("an SC client has a link report");
+        let expected = serde_json::to_value(&link).unwrap();
+        let policy = bacnet_mcp::Policy::default();
+        let mcp = bacnet_mcp::McpServer::new(Some(client), policy, "tester").unwrap();
+        let (agent, server) = tokio::io::duplex(1 << 20);
+        let (server_read, server_write) = tokio::io::split(server);
+        let serving = tokio::spawn(mcp.serve(server_read, server_write));
+        let (agent_read, mut agent_write) = tokio::io::split(agent);
+        let request = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "resources/read",
+            "params": {
+                "uri": "bacnet://session",
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": { "name": "sc-agent", "version": "1" },
+                },
+            },
+        });
+        let line = format!("{request}\n");
+        agent_write.write_all(line.as_bytes()).await.unwrap();
+        let mut lines = BufReader::new(agent_read).lines();
+        let reply = loop {
+            let line = bounded(lines.next_line()).await.unwrap();
+            let message: Value = serde_json::from_str(&line.expect("the server answers")).unwrap();
+            if message["id"] == json!(1) {
+                break message;
+            }
+        };
+        let text = reply["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{reply}"));
+        let session: Value = serde_json::from_str(text).unwrap();
+        let mut security = session["transport_security"].clone();
+        assert_eq!(security["transport"], json!("BACnet/SC"), "{session}");
+        let note = security["note"].as_str().unwrap().to_owned();
+        assert!(
+            note.starts_with("Only tls.leaf describes authentication"),
+            "{note}"
+        );
+        assert!(
+            note.ends_with("a failed handshake is never by itself a reason to lower it."),
+            "{note}"
+        );
+        // The rest is the high-level client's report, field for field.
+        let fields = security.as_object_mut().unwrap();
+        fields.remove("transport");
+        fields.remove("note");
+        assert_eq!(security, expected);
+        assert_eq!(security["connected"], json!(true));
+        assert_eq!(security["key_exchange_policy"], json!("prefer-hybrid"));
+        let tls = &security["tls"];
+        assert_eq!(tls["side"], json!("dialled"));
+        assert_eq!(tls["key_exchange_group"], json!("X25519MLKEM768"));
+        assert_eq!(tls["key_exchange_kind"], json!("hybrid"));
+        assert_eq!(tls["key_exchange_fips_fallback"], json!(false));
+        assert_eq!(tls["leaf"]["public_key"], json!("ECDSA P-256"));
+        assert_eq!(tls["leaf_authentication"], json!("leaf-classical"));
+
+        // Closing the pipe ends the session and lets go of the client.
+        drop(agent_write);
+        drop(lines);
+        bounded(serving).await.unwrap().unwrap();
+        let mut low = Arc::try_unwrap(low).ok().expect("the last handle");
+        bounded(low.stop()).await.unwrap();
+    })
+    .await;
+}
+
 /// A name that is none of the three is refused at parse time, listing them.
 #[tokio::test]
 async fn an_unknown_policy_name_lists_the_three() {

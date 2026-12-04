@@ -191,7 +191,8 @@ impl TlsWebSocket {
         disable_nagle(&socket);
         let peer_address = socket.peer_addr().map_err(Error::Transport)?;
         crate::sc::enter_dial_stage(ScDialStage::Tls);
-        let policy = tls_config.key_exchange().policy;
+        let key_exchange = tls_config.key_exchange();
+        let policy = key_exchange.policy;
         // Both constructing and polling Rustls's handshake future happen in
         // this attempt's observation scope. The shared verifier stays stable.
         let (result, observed) = attempt_capture::capture(async move {
@@ -233,7 +234,7 @@ impl TlsWebSocket {
                 .ok_or_else(|| tls_failure::no_peer_certificate(&addr))?;
         let peer_info = std::sync::Arc::new(ScTlsPeerInfo::capture(
             tls_stream.get_ref().1,
-            tls_config.key_exchange(),
+            key_exchange,
             peer_address,
             intended_server_name,
             verified_leaf,

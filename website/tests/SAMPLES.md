@@ -52,7 +52,7 @@ update the sample.
 | connect/bacnet-sc.md:37 | sh | `bacnet --sc \` | CLI arguments parsed by the CLI (--help) |  |
 | connect/bacnet-sc.md:133 | sh | `bacnet -v --sc --sc-key-exchange hybrid-required \` | CLI arguments parsed by the CLI (--help) |  |
 | connect/bacnet-sc.md:150 | json | `{` | not checked (class G) | the content of a resource, shown as an example |
-| connect/bacnet-sc.md:179 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
+| connect/bacnet-sc.md:181 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
 | connect/ipv6.mdx:37 | sh | `bacnet --ipv6 --ipv6-interface 2001:db8::20 --device-inst...` | CLI arguments parsed by the CLI (--help) |  |
 | connect/ipv6.mdx:50 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
 | connect/mstp-realtime.mdx:56 | sh | `cat /sys/bus/usb-serial/devices/ttyUSB0/latency_timer` | not checked (class F) | changes the system: a USB serial adapter's latency timer |

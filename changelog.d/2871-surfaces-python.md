@@ -1,4 +1,4 @@
 ---
 section: Added
 ---
-- **Python API:** `sc_key_exchange=` on `BACnetClient`, `BACnetServer` and `ScEndpoint`, `key_exchange=` on `ScHub`; `ScPeerInfo.tls` and key-exchange getters, `ScHub.sessions()`, policy and session counts in `ScHub.status()`, and `sc_key_exchange_failure` on a refused dial (#2871).
+- **Python API:** `sc_key_exchange=` on `BACnetClient` and `BACnetServer` (SC only; `None` is `prefer-hybrid`) and on `ScEndpoint`, `key_exchange=` on `ScHub`; a refused dial raises with `sc_key_exchange_failure`, and a refused reconnect's `ScEvent.key_exchange_failure` holds the same cause (#2871).
