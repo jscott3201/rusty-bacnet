@@ -3,11 +3,13 @@
 //! The BACnet/SC transports and the direct listener charge each source's
 //! network-layer messages against [`ScControlRateLimit`] (#518). The hub's
 //! relay charges them too, with the same limit and the same table,
-//! [`ControlRate`]: its token buckets, its bound of 256 sources with a
-//! shared overflow bucket, its eviction of buckets that have refilled, and
-//! its test of what counts (an ASHRAE NPDU with the message bit set). An
-//! APDU is never charged, so a control flood cannot hold back anyone's
-//! application traffic.
+//! [`ControlRate`]: its token buckets, its shared overflow bucket, its
+//! eviction of buckets that have refilled, and its test of what counts (an
+//! ASHRAE NPDU with the message bit set). An APDU is never charged, so a
+//! control flood cannot hold back anyone's application traffic. The hub's
+//! table has room for a bucket per client the hub admits, and at least 256
+//! (#2900); a certificate shares the overflow bucket only while buckets of
+//! certificates no longer connected, not yet refilled, take that room.
 //!
 //! A source is a client certificate, as on the direct listener: the
 //! [`ScPrincipal`] of the leaf the TLS handshake verified. Reconnects and
@@ -33,7 +35,7 @@
 //! Cost per relayed NPDU: one comparison on two octets for an APDU. A
 //! network-layer message also takes the hub-wide table's std lock for one
 //! hash lookup and bucket update, never across an await; a certificate's
-//! first message may grow the table, which stays at most 256 sources.
+//! first message may grow the table, which stays within its capacity.
 
 use std::sync::Mutex as StdMutex;
 
@@ -42,6 +44,7 @@ use bacnet_types::sync::MutexExt;
 use tokio::time::Instant;
 
 use crate::port::ScPrincipal;
+use crate::rate_table::RATE_TABLE_SOURCES;
 use crate::sc::ScControlRateLimit;
 use crate::sc::control_rate::{ControlRate, ControlSource, is_network_message};
 use crate::sc::diagnostic_throttle::DiagnosticThrottle;
@@ -54,9 +57,10 @@ use super::Clients;
 pub(super) struct HubControlRate(StdMutex<ControlRate>);
 
 impl HubControlRate {
-    /// Empty budgets under `limit`, which the caller has validated.
-    pub(super) fn new(limit: ScControlRateLimit) -> Self {
-        Self(StdMutex::new(ControlRate::new(limit)))
+    /// Empty budgets under `limit`, which the caller has validated, for at
+    /// most `certificates` certificates.
+    pub(super) fn new(limit: ScControlRateLimit, certificates: usize) -> Self {
+        Self(StdMutex::new(ControlRate::new(limit, certificates)))
     }
 
     /// Whether `source` may relay one more network-layer message now,
@@ -64,11 +68,16 @@ impl HubControlRate {
     fn admit(&self, source: ControlSource) -> bool {
         self.0.locked().admit(source, Instant::now())
     }
+
+    #[cfg(test)]
+    pub(super) fn capacity(&self) -> usize {
+        self.0.locked().capacity()
+    }
 }
 
 impl Default for HubControlRate {
     fn default() -> Self {
-        Self::new(ScControlRateLimit::default())
+        Self::new(ScControlRateLimit::default(), RATE_TABLE_SOURCES)
     }
 }
 

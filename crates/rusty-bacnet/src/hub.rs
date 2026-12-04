@@ -237,7 +237,9 @@ impl PyScHub {
     ///         Probe values must be whole milliseconds in 1..=i64::MAX and
     ///         representable by the platform monotonic clock.
     ///         These local probes do not replace initiating-node keepalive.
-    ///     broadcast_sender_burst: Per-connection broadcast burst (default 1024).
+    ///     broadcast_sender_burst: Broadcast burst per client certificate
+    ///         (default 1024), shared by its reconnects and parallel
+    ///         connections and by clients that share it (#2900).
     ///     broadcast_sender_per_second: Sender refill rate (default 128).
     ///     broadcast_global_burst: Whole-Hub broadcast burst (default 4096).
     ///     broadcast_global_per_second: Aggregate refill rate (default 512).

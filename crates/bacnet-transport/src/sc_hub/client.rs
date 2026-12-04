@@ -61,10 +61,11 @@ pub(super) struct ClientRegistry {
 }
 
 impl ClientRegistry {
-    /// An empty registry whose relay charges under `control_rate`.
-    pub(super) fn new(control_rate: crate::sc::ScControlRateLimit) -> Self {
+    /// An empty registry whose relay charges under `control_rate`, keeping
+    /// budgets for at most `certificates` certificates.
+    pub(super) fn new(control_rate: crate::sc::ScControlRateLimit, certificates: usize) -> Self {
         Self {
-            control_rate: super::control_rate::HubControlRate::new(control_rate),
+            control_rate: super::control_rate::HubControlRate::new(control_rate, certificates),
             ..Self::default()
         }
     }

@@ -87,6 +87,7 @@ use bacnet_types::sync::MutexExt;
 use super::control_rate::{ControlRate, ControlSource, ScControlRateLimit, is_network_message};
 use super::{ScTransport, WebSocketPort, data_attributes};
 use crate::port::{ReceivedNpdu, TransportProvenance};
+use crate::rate_table::RATE_TABLE_SOURCES;
 use crate::sc_frame::{BROADCAST_VMAC, ScMessage, Vmac};
 use crate::warn_throttle::WarnThrottle;
 
@@ -293,7 +294,7 @@ impl ScNpduAdmission {
             state: StdMutex::new(AdmissionState {
                 queued: VecDeque::new(),
                 counts: HashMap::new(),
-                control: ControlRate::new(policy.control_rate),
+                control: ControlRate::new(policy.control_rate, RATE_TABLE_SOURCES),
                 drops: ScNpduDropCounts::default(),
             }),
             drop_warning: WarnThrottle::default(),

@@ -38,8 +38,8 @@ pub(super) async fn run(
     // connection so one peer's flood cannot suppress another connection's
     // first diagnostic. NAK/relay/silence decisions are unchanged.
     let mut malformed_diag = DiagnosticThrottle::new();
-    let mut broadcast_rate = super::broadcast_rate::SenderBudget::for_connection();
     let principal = verified_leaf.as_ref().map(|leaf| leaf.principal());
+    let mut broadcast_rate = super::broadcast_rate::SenderBudget::for_connection(principal);
     let mut control_rate = super::control_rate::SourceControl::for_connection(principal);
     let mut graceful_signal = graceful.signal();
     // A refusal ends the connection on purpose: the lease closes it (#2463).
