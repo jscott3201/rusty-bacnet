@@ -487,6 +487,10 @@ mod key_exchange_live_tests;
 mod chain_limit_live_tests;
 
 #[cfg(test)]
+#[path = "sc_tls/fips_fallback_live_tests.rs"]
+mod fips_fallback_live_tests;
+
+#[cfg(test)]
 pub(crate) mod upgrade_key_test_support;
 
 #[cfg(test)]
