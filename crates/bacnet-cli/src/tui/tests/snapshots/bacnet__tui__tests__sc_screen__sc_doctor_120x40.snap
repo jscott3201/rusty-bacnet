@@ -41,4 +41,4 @@ expression: text
 "│                                                                                                                      │"
 "│                                                                                                                      │"
 "└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘"
-" Connection failed: TLS handshake failed     Tab certificates/doctor/credentials  x disconnect  Esc back  ? help  q quit"
+" Connection failed: TLS handshake failed       Tab connection/doctor/credentials  x disconnect  Esc back  ? help  q quit"

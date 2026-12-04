@@ -470,7 +470,7 @@
    "source": "live",
    "command": "bacnet tui --profile sc-lab",
    "keys": "Escape a 5",
-   "commit": "9f8eb761f"
+   "commit": "3f406b394"
   },
   {
    "name": "sc-doctor",
@@ -480,7 +480,7 @@
    "source": "live",
    "command": "bacnet tui --profile sc-lab",
    "keys": "Tab",
-   "commit": "9f8eb761f"
+   "commit": "3f406b394"
   },
   {
    "name": "sc-credentials",
@@ -490,7 +490,7 @@
    "source": "live",
    "command": "bacnet tui --profile sc-lab",
    "keys": "Tab",
-   "commit": "9f8eb761f"
+   "commit": "3f406b394"
   },
   {
    "name": "sc-devices",
