@@ -142,6 +142,7 @@ pub(super) fn args(dir: &Path, site: &Site, node: &Leaf, url: &str) -> Transport
         sc_reconnect: None,
         sc_connect_timeout_ms: None,
         sc_key_exchange: Default::default(),
+        sc_peer_chain_limit: Default::default(),
         sc_ca: Some(write("ca.pem", &site.pem)),
         sc_cert: Some(write("node.pem", &node.pem)),
         sc_key: Some(write("node.key", &node.key.serialize_pem())),

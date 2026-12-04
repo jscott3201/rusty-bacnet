@@ -218,6 +218,12 @@ fn sc_lines(profile: &Profile, lines: &mut Vec<Line<'_>>) {
         None => s.key_exchange.to_string(),
     };
     lines.push(Line::raw(format!("Key exchange: {policy}")));
+    // The most certificates the hub may present (#2889).
+    let limit = s.peer_chain_limit.0.get();
+    let plural = if limit == 1 { "" } else { "s" };
+    lines.push(Line::raw(format!(
+        "Peer chain limit: {limit} certificate{plural}"
+    )));
 }
 
 fn mstp_lines(profile: &Profile, lines: &mut Vec<Line<'_>>) {

@@ -212,6 +212,14 @@ pub(crate) struct Cli {
           value_parser = crate::transport::parse_sc_key_exchange_arg)]
     pub(crate) sc_key_exchange: Option<bacnet_transport::sc::ScKeyExchangePolicy>,
 
+    /// SC peer chain limit: the most certificates the hub may present in
+    /// the TLS handshake, its own included, 1 to 16 (default 4). A longer
+    /// chain is refused before any of it is checked. Refused off BACnet/SC,
+    /// as --sc-key-exchange is.
+    #[arg(long, global = true, value_name = "COUNT",
+          value_parser = crate::transport::parse_sc_peer_chain_limit_arg)]
+    pub(crate) sc_peer_chain_limit: Option<bacnet_transport::sc::ScPeerChainLimit>,
+
     /// SC trusted site CA PEM file (required for SC; no system-root fallback; read up to 1 MiB).
     // Validate emptiness only when constructing an SC client, not for discovery
     // or a feature-disabled build. Preserve native OS path bytes.
@@ -830,9 +838,27 @@ impl TypedValueParser for DevicePassword {
     }
 }
 
-/// Accept `--sc-key-exchange` exactly where it reaches a BACnet/SC TLS
-/// configuration, and refuse it everywhere else (#2871): a hardening setting
-/// must not be accepted and then do nothing.
+/// The hardening settings of a BACnet/SC TLS configuration, as flags: the
+/// argument id, the flag, what it sets and the profile key that sets it
+/// otherwise (#2871, #2889).
+const SC_HARDENING_FLAGS: [(&str, &str, &str, &str); 2] = [
+    (
+        "sc_key_exchange",
+        "--sc-key-exchange",
+        "policy",
+        "key_exchange",
+    ),
+    (
+        "sc_peer_chain_limit",
+        "--sc-peer-chain-limit",
+        "limit",
+        "peer_chain_limit",
+    ),
+];
+
+/// Accept each of [`SC_HARDENING_FLAGS`] exactly where it reaches a
+/// BACnet/SC TLS configuration, and refuse it everywhere else (#2871,
+/// #2889): a hardening setting must not be accepted and then do nothing.
 ///
 /// It reaches one with `--sc`, and through a profile named with
 /// `tui --profile NAME` (resolving a profile that is not an SC one refuses
@@ -843,37 +869,39 @@ impl TypedValueParser for DevicePassword {
 /// BACnet link, and `mcp` takes its transport from a profile only (`serve
 /// --profile` refuses transport flags, `serve --passive`, `connect` and
 /// `authorize` build no link).
-fn check_sc_key_exchange(
-    matches: &clap::ArgMatches,
-    named_profile: bool,
-) -> Result<(), clap::Error> {
+fn check_sc_hardening(matches: &clap::ArgMatches, named_profile: bool) -> Result<(), clap::Error> {
     use clap::error::ErrorKind::ArgumentConflict;
-    if matches.value_source("sc_key_exchange") != Some(clap::parser::ValueSource::CommandLine) {
-        return Ok(());
+    for (id, flag, what, key) in SC_HARDENING_FLAGS {
+        if matches.value_source(id) != Some(clap::parser::ValueSource::CommandLine) {
+            continue;
+        }
+        if let Some((name @ ("mcp" | "sc-check" | "capture" | "mstp-ports"), _)) =
+            matches.subcommand()
+        {
+            let profile = if name == "mcp" {
+                format!("; an MCP server takes the {what} from its profile's `{key}`")
+            } else {
+                String::new()
+            };
+            return Err(clap::Error::raw(
+                ArgumentConflict,
+                format!(
+                    "{flag} does nothing with `bacnet {name}`, which makes no BACnet/SC \
+                     connection from the command line{profile}\n"
+                ),
+            ));
+        }
+        if !(matches.get_flag("sc") || named_profile) {
+            return Err(clap::Error::raw(
+                ArgumentConflict,
+                format!(
+                    "{flag} applies only to BACnet/SC: give --sc, or name a BACnet/SC profile \
+                     with `tui --profile NAME`\n"
+                ),
+            ));
+        }
     }
-    if let Some((name @ ("mcp" | "sc-check" | "capture" | "mstp-ports"), _)) = matches.subcommand()
-    {
-        let profile = if name == "mcp" {
-            "; an MCP server takes the policy from its profile's `key_exchange`"
-        } else {
-            ""
-        };
-        return Err(clap::Error::raw(
-            ArgumentConflict,
-            format!(
-                "--sc-key-exchange does nothing with `bacnet {name}`, which makes no BACnet/SC \
-                 connection from the command line{profile}\n"
-            ),
-        ));
-    }
-    if matches.get_flag("sc") || named_profile {
-        return Ok(());
-    }
-    Err(clap::Error::raw(
-        ArgumentConflict,
-        "--sc-key-exchange applies only to BACnet/SC: give --sc, or name a BACnet/SC profile \
-         with `tui --profile NAME`\n",
-    ))
+    Ok(())
 }
 
 /// Capture global argument provenance and validate cross-command requirements.
@@ -901,7 +929,7 @@ pub(crate) fn capture_sources(matches: &clap::ArgMatches) -> Result<Vec<String>,
     }
     crate::mstp::check_matches(matches)?;
     crate::routed_paths::check_matches(matches)?;
-    check_sc_key_exchange(matches, named_profile)?;
+    check_sc_hardening(matches, named_profile)?;
     if matches
         .get_one::<std::net::SocketAddrV4>("nat_global_address")
         .is_some()

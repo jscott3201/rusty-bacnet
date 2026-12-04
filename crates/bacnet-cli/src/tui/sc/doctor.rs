@@ -475,8 +475,8 @@ pub(crate) fn tls(failure: ScTlsFailure) -> (String, String) {
                 "The hub presented {presented} certificates, its own included; this node \
                  accepts at most {limit} and refused the chain before checking any of it. \
                  Have the hub send only its certificate and the CAs between it and the site \
-                 CA, or raise this node's peer chain limit (sc_peer_chain_limit in Python, \
-                 with_peer_chain_limit in Rust, 1 to 16; this tool uses the default of {}).",
+                 CA, or raise this node's peer chain limit: --sc-peer-chain-limit, or \
+                 peer_chain_limit in the profile's [sc] table, 1 to 16 (default {}).",
                 ScPeerChainLimit::DEFAULT
             ),
         ),

@@ -189,9 +189,9 @@ fn a_chain_over_a_limit_is_named_from_either_end() {
     for part in [
         "presented 7 certificates",
         "at most 3",
-        "sc_peer_chain_limit",
-        "with_peer_chain_limit",
-        "default of 4",
+        "--sc-peer-chain-limit",
+        "peer_chain_limit in the profile's [sc] table",
+        "(default 4)",
     ] {
         assert!(ours.hint.contains(part), "{part}: {}", ours.hint);
     }

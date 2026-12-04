@@ -62,6 +62,7 @@ pub(super) fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
         ("sc_reconnect", "--sc-reconnect"),
         ("sc_connect_timeout", "--sc-connect-timeout"),
         ("sc_key_exchange", "--sc-key-exchange"),
+        ("sc_peer_chain_limit", "--sc-peer-chain-limit"),
         ("sc_vmac", "--sc-vmac"),
         ("sc_device_uuid", "--sc-device-uuid"),
     ] {

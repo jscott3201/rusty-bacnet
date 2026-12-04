@@ -640,6 +640,20 @@ An MCP server takes its transport, and so the policy, from its profile only
 (`mcp serve --profile` refuses every transport flag), and `mcp serve
 --passive`, `mcp connect` and `mcp authorize` build no link.
 
+`--sc-peer-chain-limit <COUNT>` (#2889) sets how many certificates the hub
+may present in each dial's TLS handshake, its own included: 1 to 16, 4 by
+default, which leaves room for a leaf and three issuing CAs. A hub that
+presents more is refused on the count before any of its certificates is
+checked, and the error names the count and the limit. A profile sets it with
+`peer_chain_limit = N` in its `[sc]` table; the default is left out of a
+saved file, any other value is part of what an MCP consent covers, the flag
+overrides it, and the connection view shows it. The profile editor has no
+field for it. It is refused wherever `--sc-key-exchange` is, for the same
+reason, and an MCP server takes it from its profile only. The limit is this
+node's check of the hub's chain; a hub's check of this node's chain is the
+hub's own setting, and `bacnet sc-check` warns when a certificate file holds
+more than 4.
+
 Before a connection is attempted, the preview checks that each named file
 opens for reading, and on Unix warns when the key file is readable by group or
 others. With `sc-tls` it also runs the credential lint of
@@ -722,6 +736,8 @@ device_uuid = "6f1c2a9e-4407-4b3d-9a51-0e7c8821d40b" # generated when blank
 timeout_ms = 6000
 min_interval_ms = 0
 connect_timeout_ms = 10000
+# key_exchange = "prefer-hybrid"  # or "classical-only", "hybrid-required"
+# peer_chain_limit = 4            # 1 to 16 certificates the hub may present
 reconnect = true                  # false: a lost hub stays down (no failover then)
 reconnect_initial_delay_ms = 10000
 reconnect_max_delay_ms = 600000

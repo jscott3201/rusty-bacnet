@@ -266,68 +266,22 @@ fn the_sc_reconnect_flags_reach_the_transport() {
         ]);
         assert_eq!(args(&cli.unwrap()).unwrap().sc_key_exchange, *policy);
     }
-    // Off BACnet/SC the policy would do nothing, so it is refused, the
-    // default's name included: on B/IP, on B/IPv6, and in a terminal session
-    // without a named profile, plain `bacnet` included. The flag is a
-    // transport flag, so such a session reads no profile and runs B/IP on
-    // the flags alone. A named profile may be an SC one, so it parses, and
-    // resolving one that is not refuses the flag (tui/profile/sc_tests.rs).
-    for refused in [
-        vec!["bacnet", "--sc-key-exchange", "hybrid-required", "discover"],
-        vec!["bacnet", "discover", "--sc-key-exchange", "prefer-hybrid"],
-        vec![
-            "bacnet",
-            "--ipv6",
-            "--sc-key-exchange",
-            "classical-only",
-            "discover",
-        ],
-        vec![
-            "bacnet",
-            "--sc-key-exchange",
-            "hybrid-required",
-            "tui",
-            "--no-profile",
-        ],
-        vec!["bacnet", "--sc-key-exchange", "hybrid-required", "tui"],
-        vec!["bacnet", "--sc-key-exchange", "hybrid-required"],
-    ] {
-        let error = parse_vec(&refused).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{refused:?}");
-        assert!(
-            error
-                .to_string()
-                .contains("--sc-key-exchange applies only to BACnet/SC"),
-            "{error}"
-        );
+    // #2889: the peer chain limit, 1 to 16 and 4 by default.
+    use bacnet_transport::sc::ScPeerChainLimit as Limit;
+    assert_eq!(plain.sc_peer_chain_limit, Limit::DEFAULT);
+    for count in ["1", "3", "16"] {
+        let cli = parse(["bacnet", "--sc", "--sc-peer-chain-limit", count, "discover"]);
+        let limit = args(&cli.unwrap()).unwrap().sc_peer_chain_limit;
+        assert_eq!(limit.to_string(), count);
     }
-    for accepted in [
-        vec![
-            "bacnet",
-            "--sc-key-exchange",
-            "hybrid-required",
-            "tui",
-            "--profile",
-            "site",
-        ],
-        vec![
-            "bacnet",
-            "--sc",
-            "--sc-key-exchange",
-            "hybrid-required",
-            "tui",
-            "--no-profile",
-        ],
-        vec![
-            "bacnet",
-            "--sc",
-            "--sc-key-exchange",
-            "hybrid-required",
-            "tui",
-        ],
-        vec!["bacnet", "--sc", "--sc-key-exchange", "hybrid-required"],
+    for (count, why) in [
+        ("0", "must be from 1 to 16 certificates, got 0"),
+        ("17", "must be from 1 to 16 certificates, got 17"),
+        ("four", "'four' is not a number of certificates"),
     ] {
-        assert!(parse_vec(&accepted).is_ok(), "{accepted:?}");
+        let error = parse_vec(&["bacnet", "--sc", "--sc-peer-chain-limit", count]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ValueValidation, "{count}");
+        assert!(error.to_string().contains(why), "{count}: {error}");
     }
     let error = parse(["bacnet", "--sc-key-exchange", "hybrid", "discover"]).unwrap_err();
     assert!(
@@ -349,6 +303,50 @@ fn the_sc_reconnect_flags_reach_the_transport() {
     for bad in ["0", "600001", "soon"] {
         let error = parse(["bacnet", "--sc-connect-timeout", bad, "discover"]).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ValueValidation, "{bad}");
+    }
+}
+
+/// Off BACnet/SC a hardening setting would do nothing, so its flag is
+/// refused, the default's value included (#2871, #2889): on B/IP, on
+/// B/IPv6, and in a terminal session without a named profile, plain
+/// `bacnet` included. The flag is a transport flag, so such a session reads
+/// no profile and runs B/IP on the flags alone. A named profile may be an SC
+/// one, so it parses, and resolving one that is not refuses the flag
+/// (tui/profile/sc_tests.rs).
+#[test]
+fn the_sc_hardening_flags_are_refused_off_sc() {
+    for (flag, value, default) in [
+        ("--sc-key-exchange", "hybrid-required", "prefer-hybrid"),
+        ("--sc-peer-chain-limit", "3", "4"),
+    ] {
+        let line = |before: &[&'static str], setting: &'static str, after: &[&'static str]| {
+            let mut line = vec!["bacnet"];
+            line.extend_from_slice(before);
+            line.extend([flag, setting]);
+            line.extend_from_slice(after);
+            line
+        };
+        for refused in [
+            line(&[], value, &["discover"]),
+            line(&["discover"], default, &[]),
+            line(&["--ipv6"], value, &["discover"]),
+            line(&[], value, &["tui", "--no-profile"]),
+            line(&[], value, &["tui"]),
+            line(&[], value, &[]),
+        ] {
+            let error = parse_vec(&refused).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{refused:?}");
+            let what = format!("{flag} applies only to BACnet/SC");
+            assert!(error.to_string().contains(&what), "{error}");
+        }
+        for accepted in [
+            line(&[], value, &["tui", "--profile", "site"]),
+            line(&["--sc"], value, &["tui", "--no-profile"]),
+            line(&["--sc"], value, &["tui"]),
+            line(&["--sc"], value, &[]),
+        ] {
+            assert!(parse_vec(&accepted).is_ok(), "{accepted:?}");
+        }
     }
 }
 
@@ -571,61 +569,60 @@ fn device_passwords_over_the_limit_are_refused_at_parse_time() {
     }
 }
 
-/// #2871: `--sc-key-exchange` is refused by every command that makes no
-/// BACnet/SC connection from the command line, `--sc` or not, so it is
-/// never accepted and then dropped. Each `mcp` action: `serve --passive`
-/// builds no client, `serve --profile` takes the transport from the profile
-/// only, `serve` alone needs a profile, and `connect` and `authorize` build
-/// no link. `capture` and `mstp-ports` open no BACnet link, and `sc-check`,
-/// which is offline, refuses it with its other transport options.
+/// #2871, #2889: `--sc-key-exchange` and `--sc-peer-chain-limit` are
+/// refused by every command that makes no BACnet/SC connection from the
+/// command line, `--sc` or not, so neither is accepted and then dropped.
+/// Each `mcp` action: `serve --passive` builds no client, `serve --profile`
+/// takes the transport from the profile only, `serve` alone needs a
+/// profile, and `connect` and `authorize` build no link; the refusal names
+/// the profile key that sets it there. `capture` and `mstp-ports` open no
+/// BACnet link, and `sc-check`, which is offline, refuses each with its
+/// other transport options.
 #[test]
-fn the_key_exchange_flag_is_refused_where_no_sc_link_is_made() {
-    const POLICY: [&str; 2] = ["--sc-key-exchange", "hybrid-required"];
-    for (command, args) in [
-        ("mcp", &["mcp", "serve", "--stdio", "--passive"][..]),
-        ("mcp", &["mcp", "serve", "--stdio", "--profile", "site"]),
-        ("mcp", &["mcp", "serve", "--stdio"]),
-        ("mcp", &["mcp", "connect"]),
-        ("mcp", &["mcp", "connect", "--profile", "site"]),
-        ("mcp", &["mcp", "authorize", "--profile", "site"]),
-        ("capture", &["capture", "--read", "frames.pcap"]),
-        ("mstp-ports", &["mstp-ports"]),
+fn the_sc_hardening_flags_are_refused_where_no_sc_link_is_made() {
+    for [flag, value, key] in [
+        ["--sc-key-exchange", "hybrid-required", "key_exchange"],
+        ["--sc-peer-chain-limit", "3", "peer_chain_limit"],
     ] {
-        for sc in [&[][..], &["--sc"]] {
-            let line: Vec<&'static str> = ["bacnet"]
-                .iter()
-                .chain(sc)
-                .chain(&POLICY)
-                .chain(args)
-                .copied()
-                .collect();
-            let error = parse_vec(&line).unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{line:?}");
-            let text = error.to_string();
-            let what = format!("--sc-key-exchange does nothing with `bacnet {command}`");
-            assert!(text.contains(&what), "{line:?}: {text}");
-            assert_eq!(
-                text.contains("from its profile's `key_exchange`"),
-                command == "mcp",
-                "{text}"
-            );
+        for (command, args) in [
+            ("mcp", &["mcp", "serve", "--stdio", "--passive"][..]),
+            ("mcp", &["mcp", "serve", "--stdio", "--profile", "site"]),
+            ("mcp", &["mcp", "serve", "--stdio"]),
+            ("mcp", &["mcp", "connect"]),
+            ("mcp", &["mcp", "connect", "--profile", "site"]),
+            ("mcp", &["mcp", "authorize", "--profile", "site"]),
+            ("capture", &["capture", "--read", "frames.pcap"]),
+            ("mstp-ports", &["mstp-ports"]),
+        ] {
+            for sc in [&[][..], &["--sc"]] {
+                let line: Vec<&'static str> = ["bacnet"]
+                    .iter()
+                    .chain(sc)
+                    .chain(&[flag, value])
+                    .chain(args)
+                    .copied()
+                    .collect();
+                let error = parse_vec(&line).unwrap_err();
+                assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{line:?}");
+                let text = error.to_string();
+                let what = format!("{flag} does nothing with `bacnet {command}`");
+                assert!(text.contains(&what), "{line:?}: {text}");
+                assert_eq!(
+                    text.contains(&format!("from its profile's `{key}`")),
+                    command == "mcp",
+                    "{text}"
+                );
+            }
+            // Without the flag each line parses.
+            let line: Vec<&'static str> = ["bacnet"].iter().chain(args).copied().collect();
+            assert!(parse_vec(&line).is_ok(), "{line:?}");
         }
-        // Without the flag each line parses.
-        let line: Vec<&'static str> = ["bacnet"].iter().chain(args).copied().collect();
-        assert!(parse_vec(&line).is_ok(), "{line:?}");
+        let error =
+            parse_vec(&["bacnet", flag, value, "sc-check", "--sc-cert", "node.pem"]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+        let offline =
+            format!("{flag} is a transport option and cannot be used with offline sc-check");
+        assert!(error.to_string().contains(&offline), "{error}");
     }
-    let error = parse_vec(&[
-        "bacnet",
-        "--sc-key-exchange",
-        "hybrid-required",
-        "sc-check",
-        "--sc-cert",
-        "node.pem",
-    ])
-    .unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
-    let offline =
-        "--sc-key-exchange is a transport option and cannot be used with offline sc-check";
-    assert!(error.to_string().contains(offline), "{error}");
     assert!(parse_vec(&["bacnet", "sc-check", "--sc-cert", "node.pem"]).is_ok());
 }
