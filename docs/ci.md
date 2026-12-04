@@ -1977,7 +1977,7 @@ the one with MSRV and audit and deny, is green. The release's
 [CI gate](#ci-gate) requires the CI run of the tag's own push, which runs
 them.
 
-### Temporary dependency maintenance exceptions
+### Temporary dependency maintenance exception
 
 Cargo Audit checks the whole workspace lockfile, fails on vulnerabilities and
 reports the one accepted maintenance warning. Cargo Deny is the gate; any

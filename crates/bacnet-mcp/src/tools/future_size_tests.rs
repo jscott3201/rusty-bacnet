@@ -19,14 +19,14 @@
 //! The bounds are the sizes with that change (debug, 64-bit, Rust 1.99.0,
 //! rmcp 3.9.0) on macOS, plus 32 bytes; rmcp 3.12.1 grew only the SDK's
 //! dispatch, from 3,328 to 3,368 bytes on macOS, and its bound moved with
-//! it. Linux and Windows x86_64 are the
-//! same or a few bytes smaller (`tools::call` 896, `call_write` 3,208, a
-//! write attempt 760; the dispatch 3,328 on all three with rmcp 3.9.0), so the bounds hold there without a cfg. A change
-//! that has to grow a future past its bound first shows the stack step
-//! still passes on Windows, then moves the bound. A toolchain or SDK bump
-//! can move these layouts too, either way: one that trips a bound means
-//! measuring the sizes on dev again with the new compiler and setting the
-//! bounds from those, not a regression to chase here.
+//! it. Linux and Windows x86_64 are the same or a few bytes smaller
+//! (`tools::call` 896, `call_write` 3,208, a write attempt 760; the dispatch
+//! 3,328 on all three with rmcp 3.9.0), so the bounds hold there without a
+//! cfg. A change that has to grow a future past its bound first shows the
+//! stack step still passes on Windows, then moves the bound. A toolchain or
+//! SDK bump can move these layouts too, either way: one that trips a bound
+//! means measuring the sizes on dev again with the new compiler and setting
+//! the bounds from those, not a regression to chase here.
 
 use std::future::Future;
 
