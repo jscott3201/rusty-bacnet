@@ -94,8 +94,9 @@ async fn a_server_over_sc_declares_the_configuration_it_runs() {
                     refused.to_string(),
                     format!(
                         "the PICS configuration's BACnet/SC TLS declaration for the node role \
-                         differs from the configuration this server runs in {differs}; leave \
-                         the node declaration out and the server declares its own"
+                         differs from the configuration this server runs; they differ in: \
+                         {differs}; leave the node declaration out and the server declares \
+                         its own"
                     )
                 );
             }

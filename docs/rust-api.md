@@ -1936,8 +1936,9 @@ when its handshake finishes, from the TLS library's own connection state.
   `BACnetServer::generate_pics` now returns a `Result`: a server over
   BACnet/SC always declares its own node configuration, and a different
   `sc_tls.node` from the caller is refused with `PicsScTlsMismatch`, whose
-  message and `differences()` name what differs (policy, groups, suites,
-  schemes verified, signing scheme). `PicsConfig::check_claim` counts a
+  message and `differences()` name what differs (policy, versions, suites,
+  groups, schemes verified, signing scheme), from
+  `ScTlsAlgorithms::differing_parts`. `PicsConfig::check_claim` counts a
   declared role as a BACnet/SC link.
 - `ScKeyExchangeGroup::Other` holds an `ScOtherKeyExchangeGroup`, made by
   `from_code_point` alone, as for the version, suite and scheme types.

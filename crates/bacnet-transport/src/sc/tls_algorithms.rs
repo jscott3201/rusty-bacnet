@@ -36,6 +36,25 @@ pub struct ScTlsAlgorithms {
     pub(crate) signs_with: Option<ScSignatureScheme>,
 }
 
+/// One part of an [`ScTlsAlgorithms`], as
+/// [`differing_parts`](ScTlsAlgorithms::differing_parts) names it.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScTlsAlgorithmsPart {
+    /// The key-exchange policy.
+    KeyExchangePolicy,
+    /// The protocol versions.
+    Versions,
+    /// The cipher suites.
+    CipherSuites,
+    /// The key-exchange groups.
+    KeyExchanges,
+    /// The signature schemes this end verifies.
+    Verifies,
+    /// The scheme this end signs with.
+    SignsWith,
+}
+
 /// The part of an [`ScTlsAlgorithms`] outside the required profile.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,6 +125,33 @@ impl ScTlsAlgorithms {
     /// alone can verify. `None` when the value was read without a key.
     pub fn signs_with_required_scheme(&self) -> Option<bool> {
         self.signs_with.map(|scheme| scheme == REQUIRED_SIGNATURE)
+    }
+
+    /// The parts in which `self` and `other` differ, in the order of
+    /// [`ScTlsAlgorithmsPart`]. Every field of the value is compared here,
+    /// so the list is empty only for equal values.
+    pub fn differing_parts(&self, other: &Self) -> Vec<ScTlsAlgorithmsPart> {
+        use ScTlsAlgorithmsPart as Part;
+        // Destructured, so a new field cannot be left out of the comparison.
+        let Self {
+            policy,
+            versions,
+            cipher_suites,
+            key_exchanges,
+            verifies,
+            signs_with,
+        } = self;
+        [
+            (Part::KeyExchangePolicy, *policy != other.policy),
+            (Part::Versions, *versions != other.versions),
+            (Part::CipherSuites, *cipher_suites != other.cipher_suites),
+            (Part::KeyExchanges, *key_exchanges != other.key_exchanges),
+            (Part::Verifies, *verifies != other.verifies),
+            (Part::SignsWith, *signs_with != other.signs_with),
+        ]
+        .into_iter()
+        .filter_map(|(part, differs)| differs.then_some(part))
+        .collect()
     }
 
     /// What the configuration supports beyond the required profile.
