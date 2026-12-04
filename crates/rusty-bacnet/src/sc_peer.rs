@@ -55,6 +55,41 @@ pub(crate) fn key_exchange_failure_dict(
     crate::high_level::json_to_py(py, &json)
 }
 
+/// The key-exchange refusal behind a failed BACnet/SC dial, if that is
+/// what `io` carries. `message` then ends with the hint: what to check,
+/// and never a lower policy.
+pub(crate) fn key_exchange_refusal(
+    io: &std::io::Error,
+    message: &mut String,
+) -> Option<bacnet_transport::sc::ScKeyExchangeFailure> {
+    use bacnet_transport::sc::{ScConnectError, ScTlsFailure};
+    let ScConnectError::WebSocket {
+        tls: Some(ScTlsFailure::KeyExchange(failure)),
+        ..
+    } = ScConnectError::from_io_error(io)?
+    else {
+        return None;
+    };
+    message.push_str(". ");
+    message.push_str(&bacnet_ops::sc_report::key_exchange_hint(*failure));
+    Some(*failure)
+}
+
+/// Set `sc_key_exchange_failure`, the typed cause, on a transport error
+/// that has one.
+pub(crate) fn set_key_exchange_failure(
+    error: &Bound<'_, PyAny>,
+    refusal: Option<bacnet_transport::sc::ScKeyExchangeFailure>,
+) -> PyResult<()> {
+    let Some(failure) = refusal else {
+        return Ok(());
+    };
+    error.setattr(
+        "sc_key_exchange_failure",
+        key_exchange_failure_dict(error.py(), failure)?,
+    )
+}
+
 fn certificate_tuple<'py>(
     py: Python<'py>,
     certificates: &[ScPeerCertificate],
