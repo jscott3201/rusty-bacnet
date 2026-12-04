@@ -309,3 +309,11 @@ bacnet sc-check --sc-ca site-ca.pem --sc-cert node.pem --sc-key node.key
 
 Keep `site-ca.key` off the nodes. Give every node and hub `site-ca.pem` as its
 CA file, so each side's default check finds the other's issuer directly.
+
+These certificates are classical (ECDSA P-256, the required profile's
+kind), so they authenticate a connection only against an attacker who cannot
+forge ECDSA signatures while it is made. Issuing and deploying post-quantum
+(ML-DSA) certificates with this stack is not supported yet (#2872). A
+connection's key exchange is a separate matter, hybrid post-quantum by
+default; the [post-quantum implementation note](sc-post-quantum.md) covers
+both.

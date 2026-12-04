@@ -25,6 +25,7 @@ These documents follow the `dev` branch. The latest release is **0.15.0**, and t
 - [Target Audit Reporters](target-audit-reporters.md), [Device Audit recipient](device-audit-recipient.md), [delayed target Audit](delayed-target-audit.md) and [Audit Log forwarding](audit-log-forwarding.md).
 - [MS/TP qualification](mstp-qualification.md) separates simulator evidence from serial hardware acceptance.
 - Offline BACnet/SC credential checks: the [`bacnet sc-check` guide](sc-check.md) and [local credential inspection](sc-offline-inspection.md) from Rust and Python.
+- BACnet/SC key exchange: the dated [post-quantum implementation note](sc-post-quantum.md), with the standards, drafts and library versions it follows and what is not done yet.
 
 ## Design
 

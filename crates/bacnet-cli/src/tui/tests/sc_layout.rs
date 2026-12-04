@@ -121,7 +121,7 @@ fn the_identity_panel_reads_whole_at_80_columns() {
         "{text}"
     );
     // The row the hub's URL no longer shares leaves the chain room for the
-    // issuer's details.
+    // second certificate's details.
     assert!(text.contains("expires 2041-01-01T00:00:00Z"), "{text}");
     assert!(!more_marker(&text), "{text}");
     assert_snapshot!("sc_connected_80x24", text);
