@@ -1180,6 +1180,17 @@ Snapshot the SC hub link without I/O (#1946), as
 `BACnetClient.connection_status()` does. RuntimeError before start
 or after close.
 
+### ScEndpoint.sc_peer_info
+
+```python
+def sc_peer_info(self) -> Awaitable[ScPeerInfo | None]
+```
+
+Observe the accepted active SC Hub without I/O, as
+`BACnetClient.sc_peer_info()` does (#2889); None while the hub link
+is down. RuntimeError before start or after close. Historical results
+own data only. Observation time is not certificate validation time.
+
 ## MstpEndpoint
 
 MS/TP endpoint: one serial owner that both initiates and executes.

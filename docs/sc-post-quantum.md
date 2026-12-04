@@ -134,7 +134,7 @@ and signature algorithms, and up to four further certificates labelled as
 presented and not verified. A node reads its hub link's report, and a hub
 lists one per registered client (`ScHub::sessions()`). A direct listener
 lists one per accepted peer (`DirectListener::sessions()`, #2887), in Rust
-only so far. The CLI (with `-v`), the TUI's SC screen, MCP's `bacnet://session` and Python
+only, since no other surface hosts a direct listener. The CLI (with `-v`), the TUI's SC screen, MCP's `bacnet://session` and Python
 show the same report, with one spelling for each group, suite and policy.
 
 **PICS.** A BACnet/SC TLS section per role (node, hub), read back from the
@@ -175,8 +175,9 @@ release carries the fix.
   connection is made can impersonate a hub or node under any policy. An
   opt-in ML-DSA certificate mode for sites whose peers can all verify it is
   #2872; a documented P-384 and RSA-3072 option is #2873.
-- **The report on surfaces that still lack it** (#2889), among them a direct
-  listener's session list outside Rust.
+- **A direct listener's session list outside Rust.** Python, the CLI, the
+  TUI and the MCP server host no direct listener, so only Rust lists its
+  sessions.
 - SecP384r1MLKEM1024, ML-KEM alone, and TLS 1.2 in any form.
 - **A measured connect-time cost** of the hybrid: it goes in
   `Benchmarks.md` under #2883 once it has been measured on a quiet machine.

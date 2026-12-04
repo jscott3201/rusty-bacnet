@@ -5095,6 +5095,10 @@ class BacnetTransportError(BacnetError, OSError):
     sc_key_exchange_failure: ScKeyExchangeFailure | None
     """Set when a BACnet/SC dial was refused by this end's key-exchange
     policy (#2871); None otherwise. The message ends with its ``hint``."""
+    sc_peer_chain_refusal: ScPeerChainRefusal | None
+    """Set when a BACnet/SC dial was refused because the peer presented more
+    certificates than this end's ``sc_peer_chain_limit`` (#2891, #2889);
+    None otherwise."""
 
 class BacnetStateError(BacnetError, RuntimeError):
     """Raised when a call is refused for the state its component is in
@@ -5752,6 +5756,15 @@ class ScKeyExchangeFailure(TypedDict):
     detail: str
     hint: str
 
+class ScPeerChainRefusal(TypedDict):
+    """A peer's certificate chain this end refused for its length (#2891,
+    #2889). Refused on the count alone, before any certificate in it was
+    checked, so it says nothing about whether the chain is trusted."""
+    presented: int
+    """How many certificates the peer presented, its leaf included."""
+    limit: int
+    """This end's ``sc_peer_chain_limit``."""
+
 class ScHubSession(TypedDict):
     """One registered hub client and what its TLS handshake negotiated."""
     vmac: str
@@ -5887,6 +5900,11 @@ class ScEvent:
     def key_exchange_failure(self) -> ScKeyExchangeFailure | None:
         """For a ``tls`` cause that is a refusal by this end's key-exchange
         policy (#2871); None for every other cause."""
+        ...
+    @property
+    def peer_chain_refusal(self) -> ScPeerChainRefusal | None:
+        """For a ``tls`` cause that is this end refusing the hub's chain for
+        its length (#2889); None for every other cause."""
         ...
     @property
     def attempt(self) -> int | None:
@@ -6502,7 +6520,8 @@ class BACnetClient:
         default, is 4; a value outside 1 to 16 raises ValueError, a
         negative one OverflowError. A longer chain is refused before any of
         it is checked, and the dial's ``BacnetTransportError`` names the
-        count and the limit. It counts certificates, not bytes.
+        count and the limit, which its ``sc_peer_chain_refusal`` holds
+        (#2889). It counts certificates, not bytes.
 
         ``sc_hub_name_check`` (#2855, SC only, else ValueError):
         ``"required"`` (None, the default) refuses a hub whose certificate
@@ -10847,6 +10866,14 @@ class BACnetServer:
         """
         ...
 
+    def sc_peer_info(self) -> Awaitable[ScPeerInfo | None]:
+        """Observe the accepted active SC Hub without I/O, as
+        ``BACnetClient.sc_peer_info()`` does (#2889); None while disconnected.
+        RuntimeError for non-SC or stopped servers. Historical results own
+        data only. Observation time is not certificate validation time.
+        """
+        ...
+
     def request_admission_counters(self) -> Awaitable[RequestAdmissionCounters]:
         """Sample counters; RuntimeError before start and after stop.
 
@@ -11981,6 +12008,14 @@ class ScEndpoint:
         """Snapshot the SC hub link without I/O (#1946), as
         ``BACnetClient.connection_status()`` does. RuntimeError before start
         or after close."""
+        ...
+
+    def sc_peer_info(self) -> Awaitable[ScPeerInfo | None]:
+        """Observe the accepted active SC Hub without I/O, as
+        ``BACnetClient.sc_peer_info()`` does (#2889); None while the hub link
+        is down. RuntimeError before start or after close. Historical results
+        own data only. Observation time is not certificate validation time.
+        """
         ...
 
     @property

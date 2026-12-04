@@ -13649,7 +13649,8 @@ negotiated; `None` on any other transport. `sc_report` is the one
 presentation the CLI, the TUI, the MCP server and the Python wheel print and
 serialize: `ScTlsReport::of(&ScTlsSession)` with `summary()`,
 `handshake_text()`, `policy_text()`, `leaf_text()` and `lines()`,
-`hub_sessions(..)` for a hub's list, `policy_note(policy)`,
+`peer_sessions(..)` for a hub's or a direct listener's list of
+`ScPeerSessionReport`, `policy_note(policy)`,
 `ScKeyExchangeFailureReport::of(failure)` and `key_exchange_hint(failure)`,
 whose text never offers a lower policy. Every name is the transport's own.
 `bacnet_ops` re-exports `ScKeyExchangePolicy`, `ScKeyExchangeGroup`,

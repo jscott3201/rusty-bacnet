@@ -323,22 +323,24 @@ pub struct ScLinkReport {
     pub tls: Option<ScTlsReport>,
 }
 
-/// One registered client of a hub.
+/// One peer's session: a client registered at a hub, or a peer a direct
+/// connection listener accepted (#2889).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ScHubSessionReport {
-    /// The client's VMAC, `02:00:00:00:00:1a`.
+pub struct ScPeerSessionReport {
+    /// The peer's VMAC, `02:00:00:00:00:1a`.
     pub vmac: String,
-    /// The client's device UUID, as 32 hex digits.
+    /// The peer's device UUID, as 32 hex digits.
     pub device_uuid: String,
     /// The remote TCP endpoint, which may be a proxy.
     pub peer_address: String,
-    /// What the client's handshake negotiated.
+    /// What the peer's handshake negotiated.
     pub tls: ScTlsReport,
 }
 
-/// The sessions of a hub's registered clients, ordered by VMAC. The hub
-/// keeps one per client, so the list is bounded by its client limit.
-pub fn hub_sessions<'a>(
+/// The sessions of a hub's registered clients or a direct listener's
+/// accepted peers, ordered by VMAC. Each keeps one per peer, so the list
+/// is bounded by its peer limit.
+pub fn peer_sessions<'a>(
     sessions: impl IntoIterator<
         Item = (
             &'a [u8; 6],
@@ -347,11 +349,11 @@ pub fn hub_sessions<'a>(
             &'a ScTlsSession,
         ),
     >,
-) -> Vec<ScHubSessionReport> {
+) -> Vec<ScPeerSessionReport> {
     let mut all: Vec<_> = sessions.into_iter().collect();
     all.sort_by_key(|(vmac, ..)| **vmac);
     all.into_iter()
-        .map(|(vmac, uuid, peer_address, tls)| ScHubSessionReport {
+        .map(|(vmac, uuid, peer_address, tls)| ScPeerSessionReport {
             vmac: crate::octets::hex_sep(vmac, ":"),
             device_uuid: crate::octets::hex(uuid),
             peer_address: peer_address.to_string(),

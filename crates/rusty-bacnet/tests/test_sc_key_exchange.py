@@ -242,6 +242,7 @@ class KeyExchangeTests(ClientScFixture):
         error = caught.exception
         self.assert_refusal(error.sc_key_exchange_failure)
         self.assertTrue(str(error).endswith(error.sc_key_exchange_failure["hint"]), str(error))
+        self.assertIsNone(error.sc_peer_chain_refusal)
         self.assertEqual(await hub.sessions(), [])
 
         # Any other failed dial has no such cause.
