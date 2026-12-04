@@ -3305,7 +3305,6 @@ dependencies = [
  "bacnet-types",
  "bytes",
  "pyo3",
- "rcgen",
  "serde_json",
  "tokio",
  "tokio-rustls",

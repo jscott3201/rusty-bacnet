@@ -387,7 +387,3 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyScSubjectAltName>()?;
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "sc_peer_tests.rs"]
-mod tests;

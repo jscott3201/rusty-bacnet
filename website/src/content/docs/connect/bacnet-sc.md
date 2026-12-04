@@ -123,7 +123,7 @@ Each end also caps how many certificates the other may present in its handshake,
 This section is new on `dev` and ships in the next release.
 :::
 
-Every TLS connection carries a report, `ScTlsSession`, captured once when its handshake finishes. A node reads it from `ScTransport::tls_session()` (or `ScTlsPeerInfo::session()`); a hub lists one per registered client with `ScHub::sessions()`, and counts them in `hybrid_sessions` and `classical_sessions` of `ScHubStatus`. A direct listener lists one per accepted peer with `DirectListener::sessions()`, in Rust only: Python, the CLI, the TUI and the MCP server do not show that list yet ([#2889](https://github.com/jscott3201/rusty-bacnet/issues/2889)).
+Every TLS connection carries a report, `ScTlsSession`, captured once when its handshake finishes. A node reads it from `ScTransport::tls_session()` (or `ScTlsPeerInfo::session()`); a hub lists one per registered client with `ScHub::sessions()`, and counts them in `hybrid_sessions` and `classical_sessions` of `ScHubStatus`. A direct listener lists one per accepted peer with `DirectListener::sessions()`. That list is Rust only, because Python, the CLI, the TUI and the MCP server host no direct listener.
 
 | Field | What it tells you |
 |---|---|

@@ -163,7 +163,8 @@ class ScPeerInfoTests(ClientScFixture):
         endpoint = ScEndpoint(
             device_instance=4105, sc_hub=relay.url, sc_vmac=b"\x02\0\0\0\0\5",
             sc_ca_cert=self.path("site.pem"), sc_client_cert=self.path("server.pem"),
-            sc_client_key=self.path("server.key"), sc_device_uuid=b"\x5e" * 16)
+            sc_client_key=self.path("server.key"), sc_device_uuid=b"\x5e" * 16,
+            reconnect=ScReconnect(initial_delay_ms=80, max_delay_ms=80))
         self.addAsyncCleanup(self.close_endpoint, endpoint)
         for owner in (server, endpoint):
             with self.assertRaisesRegex(RuntimeError, "not started"):
@@ -183,9 +184,11 @@ class ScPeerInfoTests(ClientScFixture):
                 self.assertEqual(peer.leaf_sha256, hashlib.sha256(der).digest())
                 self.assertEqual(peer.tls["side"], "dialled")
                 self.assertEqual(peer.key_exchange_policy, "prefer-hybrid")
-        # The endpoint and its server share one hub connection; the
+        # The endpoint reads the one hub connection its client reads too; the
         # standalone server has its own.
-        self.assertEqual(peers["endpoint"].connection_id, peers["seated"].connection_id)
+        client = await endpoint.client()
+        self.assertEqual(peers["endpoint"].connection_id,
+                         (await client.sc_peer_info()).connection_id)
         self.assertNotEqual(peers["server"].connection_id, peers["endpoint"].connection_id)
 
         # A lost link reads None, and the frozen results keep their data.
@@ -198,6 +201,18 @@ class ScPeerInfoTests(ClientScFixture):
         for owner in (server, endpoint, seated):
             await asyncio.wait_for(lost(owner), 5)
         self.assertEqual(peers["server"].certificates[0].der, der)
+
+        # After a reconnect the endpoint reads the new connection.
+        relay.resume()
+
+        async def restored():
+            while (peer := await endpoint.sc_peer_info()) is None:
+                await asyncio.sleep(0.01)
+            return peer
+        again = await asyncio.wait_for(restored(), 5)
+        self.assertNotEqual(again.connection_id, peers["endpoint"].connection_id)
+        self.assertEqual(again.certificates[0].der, der)
+        self.assertEqual(again.connection_id, (await client.sc_peer_info()).connection_id)
 
         await asyncio.wait_for(server.stop(), 5)
         await asyncio.wait_for(endpoint.close(), 5)

@@ -213,12 +213,11 @@ class PeerChainLimitTests(ClientScFixture):
         relay.resume(await longer.url())
         await relay.disconnect()
 
-        async def refused():
+        async def first_tls_failure():
             async for event in events:
-                if event.peer_chain_refusal is not None:
+                if (event.kind, event.cause) == ("connect_failed", "tls"):
                     return event
-        event = await asyncio.wait_for(refused(), 30)
-        self.assertEqual((event.kind, event.cause), ("connect_failed", "tls"))
+        event = await asyncio.wait_for(first_tls_failure(), 10)
         self.assertEqual(event.peer_chain_refusal, {"presented": 3, "limit": 1})
         self.assertIsNone(event.key_exchange_failure)
         await asyncio.wait_for(client.stop(), 10)
