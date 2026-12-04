@@ -170,6 +170,48 @@ fn the_hubs_alerts_name_this_nodes_side() {
     assert!(incompatible.hint.contains("TLS 1.3"));
 }
 
+/// The peer chain limit seen from each end (#2891). The hub's chain over
+/// this node's limit names the count, the limit and the setting; this
+/// node's chain over the hub's limit comes back as the hub's plain
+/// bad-certificate alert, so that hint names the limit beside trust.
+#[test]
+fn a_chain_over_a_limit_is_named_from_either_end() {
+    let limit = ScPeerChainLimit::new(3).unwrap();
+    let ours = diagnose(&tls_fault(ScCertificateRejection::TooManyCertificates {
+        presented: 7,
+        limit,
+    }));
+    assert_eq!(ours.failed, Some(Phase::Tls));
+    assert_eq!(
+        ours.summary,
+        "hub sent 7 certificates, more than this node's limit of 3"
+    );
+    for part in [
+        "presented 7 certificates",
+        "at most 3",
+        "sc_peer_chain_limit",
+        "with_peer_chain_limit",
+        "default of 4",
+    ] {
+        assert!(ours.hint.contains(part), "{part}: {}", ours.hint);
+    }
+    let other = diagnose(&tls_fault(ScCertificateRejection::Other));
+    assert_ne!(ours.hint, other.hint, "not the generic refusal");
+
+    let theirs = diagnose(&Fault::Tls(ScTlsFailure::AlertReceived(
+        ScTlsAlert::BadCertificate,
+    )));
+    assert_eq!(theirs.failed, Some(Phase::Tls));
+    for part in [
+        "may not trust it",
+        "longer than the hub's",
+        "4 certificates",
+        "sc-check",
+    ] {
+        assert!(theirs.hint.contains(part), "{part}: {}", theirs.hint);
+    }
+}
+
 /// A TLS failure the library did not narrow down reads like one with no
 /// reason at all; an unsupported signature algorithm is not a key mismatch.
 #[test]

@@ -3,6 +3,7 @@ use crate::sc_hub::{
     ScHubAdmissionDecision, ScHubAdmissionLimits, ScHubBroadcastRatePolicy,
     ScHubCertificateBinding, ScHubCertificateBindings, ScHubGracefulTimeouts, ScHubProbePolicy,
 };
+use crate::sc_tls::server_accept::hybrid_only_config;
 use rcgen::{CertificateParams, Issuer, KeyPair};
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use std::time::Duration;
@@ -120,6 +121,70 @@ fn the_policy_setter_keeps_every_other_hub_setting_in_either_order() {
     }
 }
 
+/// The peer chain limit's setter, like the policy's, rebuilds TLS and
+/// nothing else (#2891): every hub setting, the policy and its second
+/// configuration stay, and the policy's setter keeps the limit.
+#[test]
+fn the_peer_chain_limit_setter_keeps_every_other_hub_setting_and_the_policy() {
+    let settings = Settings::new();
+    let five = crate::sc::ScPeerChainLimit::new(5).unwrap();
+    assert_eq!(
+        hub_config().peer_chain_limit(),
+        crate::sc::ScPeerChainLimit::DEFAULT
+    );
+    for policy in ScKeyExchangePolicy::ALL.iter().copied() {
+        let base = hub_config().with_key_exchange_policy(policy).unwrap();
+        let limited = settings
+            .apply(base.clone())
+            .with_peer_chain_limit(five)
+            .unwrap();
+        settings.assert_kept(&limited, policy);
+        assert_eq!(limited.peer_chain_limit(), five);
+        assert_eq!(
+            limited.hybrid_only.is_some(),
+            policy == ScKeyExchangePolicy::PreferHybrid
+        );
+        assert!(!Arc::ptr_eq(
+            &limited.inner.session_storage,
+            &base.inner.session_storage
+        ));
+        let repolicied = limited
+            .with_key_exchange_policy(ScKeyExchangePolicy::ClassicalOnly)
+            .unwrap();
+        assert_eq!(repolicied.peer_chain_limit(), five);
+    }
+}
+
+/// As on a node: a setter asked for what is already set rebuilds nothing,
+/// and the chain limit's setter does not run the FIPS guard again (#2891).
+#[test]
+fn hub_setters_rebuild_only_on_a_change_and_never_resolve_the_policy_again() {
+    let base = hub_config();
+    let same = base
+        .clone()
+        .with_key_exchange_policy(ScKeyExchangePolicy::PreferHybrid)
+        .unwrap()
+        .with_peer_chain_limit(crate::sc::ScPeerChainLimit::DEFAULT)
+        .unwrap();
+    assert!(Arc::ptr_eq(&same.inner, &base.inner));
+    let fallen = crate::sc_tls::key_exchange::KeyExchange {
+        policy: ScKeyExchangePolicy::ClassicalOnly,
+        fips_fallback: true,
+    };
+    let mut fell_back = base;
+    fell_back.key_exchange = fallen;
+    let three = crate::sc::ScPeerChainLimit::new(3).unwrap();
+    let limited = fell_back.with_peer_chain_limit(three).unwrap();
+    assert_eq!(limited.key_exchange, fallen);
+    assert_eq!(groups(&limited.inner), [29, 23, 24]);
+    assert!(limited.hybrid_only.is_none());
+    let again = limited
+        .clone()
+        .with_key_exchange_policy(ScKeyExchangePolicy::PreferHybrid)
+        .unwrap();
+    assert!(Arc::ptr_eq(&again.inner, &limited.inner));
+}
+
 #[test]
 fn each_policy_builds_its_configurations_and_only_prefer_hybrid_has_two() {
     let base = hub_config();
@@ -176,8 +241,10 @@ fn each_policy_builds_its_configurations_and_only_prefer_hybrid_has_two() {
 #[test]
 fn without_a_hybrid_group_to_list_the_hub_does_not_select() {
     let base = hub_config();
-    let only =
-        |policy, hybrids| hybrid_only_config(&base.material, policy, &base.inner, hybrids).unwrap();
+    let only = |policy, hybrids| {
+        let limit = crate::sc::ScPeerChainLimit::default();
+        hybrid_only_config(&base.material, policy, limit, &base.inner, hybrids).unwrap()
+    };
     assert!(only(ScKeyExchangePolicy::PreferHybrid, false).is_none());
     let selected = only(ScKeyExchangePolicy::PreferHybrid, true).expect("selects");
     assert_eq!(groups(&selected), [4588, 4587]);

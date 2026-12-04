@@ -57,7 +57,6 @@ mod sessions;
 mod tasks;
 mod timeouts;
 mod timing;
-mod tls_accept;
 mod tls_config;
 mod unknown_transit;
 

@@ -347,13 +347,29 @@ fn setting_the_policy_rebuilds_both_roles_and_keeps_the_identity() {
         [4588, 4587]
     );
     assert_eq!(
-        names(&required.server_inner.crypto_provider().kx_groups),
+        names(&required.server.main().crypto_provider().kx_groups),
         [4588, 4587]
     );
+    // The direct listener chooses as a hub does (#2887): only prefer-hybrid
+    // has a second, hybrid-only list, on the main one's session store.
+    assert!(required.server.hybrid_only().is_none());
+    let hybrid_only = default.server.hybrid_only().expect("prefer-hybrid selects");
+    assert_eq!(
+        names(&hybrid_only.crypto_provider().kx_groups),
+        [4588, 4587]
+    );
+    assert!(Arc::ptr_eq(
+        &hybrid_only.session_storage,
+        &default.server.main().session_storage
+    ));
     // New configurations, so a new session cache; the original is untouched.
     assert!(!Arc::ptr_eq(&default.inner, &required.inner));
     assert_eq!(
         names(&default.inner.crypto_provider().kx_groups),
+        [4588, 4587, 29, 23, 24]
+    );
+    assert_eq!(
+        names(&default.server.main().crypto_provider().kx_groups),
         [4588, 4587, 29, 23, 24]
     );
     // One parsed key serves every configuration; no second copy is made.
@@ -373,5 +389,96 @@ fn setting_the_policy_rebuilds_both_roles_and_keeps_the_identity() {
             3,
             "TLS 1.3 suites only"
         );
+    }
+}
+
+/// The peer chain limit and the key-exchange policy are set apart and kept
+/// apart (#2891): each rebuild keeps the other, and the identity.
+#[test]
+fn the_peer_chain_limit_and_the_policy_each_survive_the_other_being_set() {
+    let m = Material::new(None);
+    let default = m.policy();
+    assert_eq!(default.peer_chain_limit(), ScPeerChainLimit::DEFAULT);
+    let three = ScPeerChainLimit::new(3).unwrap();
+    let both = default
+        .clone()
+        .with_key_exchange_policy(ScKeyExchangePolicy::HybridRequired)
+        .unwrap()
+        .with_peer_chain_limit(three)
+        .unwrap();
+    assert_eq!(both.peer_chain_limit(), three);
+    assert_eq!(
+        both.key_exchange_policy(),
+        ScKeyExchangePolicy::HybridRequired
+    );
+    let back = both
+        .with_key_exchange_policy(ScKeyExchangePolicy::ClassicalOnly)
+        .unwrap();
+    assert_eq!(back.peer_chain_limit(), three);
+    // A new configuration, from the one parsed key.
+    assert!(!Arc::ptr_eq(&default.inner, &back.inner));
+    assert!(Arc::ptr_eq(
+        &default.material.certified,
+        &back.material.certified
+    ));
+}
+
+/// A setter asked for what is already set rebuilds nothing, and the chain
+/// limit's setter keeps the policy as resolved instead of running the FIPS
+/// guard again, so a fallback, and its warning, happens once per
+/// configuration (#2891).
+#[test]
+fn setters_rebuild_only_on_a_change_and_never_resolve_the_policy_again() {
+    let m = Material::new(None);
+    let default = m.policy();
+    let same = default
+        .clone()
+        .with_key_exchange_policy(ScKeyExchangePolicy::PreferHybrid)
+        .unwrap()
+        .with_peer_chain_limit(ScPeerChainLimit::DEFAULT)
+        .unwrap();
+    assert!(Arc::ptr_eq(&same.inner, &default.inner));
+    // As the FIPS guard leaves a configuration that fell back. On this CPU
+    // the guard resolves prefer-hybrid to itself, so a second run shows.
+    let fallen = KeyExchange {
+        policy: ScKeyExchangePolicy::ClassicalOnly,
+        fips_fallback: true,
+    };
+    let mut fell_back = default;
+    fell_back.key_exchange = fallen;
+    let limited = fell_back
+        .with_peer_chain_limit(ScPeerChainLimit::new(3).unwrap())
+        .unwrap();
+    assert_eq!(limited.key_exchange, fallen);
+    let names: Vec<u16> = (limited.inner.crypto_provider().kx_groups.iter())
+        .map(|group| u16::from(group.name()))
+        .collect();
+    assert_eq!(names, [29, 23, 24]);
+    assert!(limited.server.hybrid_only().is_none());
+    // Prefer-hybrid is what it asked for: nothing to rebuild.
+    let again = limited
+        .clone()
+        .with_key_exchange_policy(ScKeyExchangePolicy::PreferHybrid)
+        .unwrap();
+    assert!(Arc::ptr_eq(&again.inner, &limited.inner));
+    assert!(again.key_exchange_fips_fallback());
+}
+
+/// What a configuration asked for, which the policy setter compares a new
+/// policy with: a fallback the FIPS guard made reads as the prefer-hybrid
+/// it was asked as.
+#[test]
+fn a_rebuild_asks_for_the_policy_that_was_asked_for() {
+    let fell_back = KeyExchange {
+        policy: ScKeyExchangePolicy::ClassicalOnly,
+        fips_fallback: true,
+    };
+    assert_eq!(fell_back.requested(), ScKeyExchangePolicy::PreferHybrid);
+    for policy in ScKeyExchangePolicy::ALL.iter().copied() {
+        let chosen = KeyExchange {
+            policy,
+            fips_fallback: false,
+        };
+        assert_eq!(chosen.requested(), policy);
     }
 }

@@ -34,7 +34,7 @@ What such a computer would not do:
 ## What this stack does
 
 - **Hybrid key exchange first, by default.** Nodes and hubs offer two hybrid groups first, X25519MLKEM768 and then SecP256r1MLKEM768, with the classical groups x25519, secp256r1 and secp384r1 after them. A hybrid group runs a classical elliptic-curve exchange and ML-KEM-768 side by side and derives the session keys from both results. ML-KEM is NIST's post-quantum key-encapsulation standard, FIPS 203. The keys stay private unless both halves are broken: a quantum computer still faces ML-KEM, and a flaw found later in ML-KEM, a young algorithm, still leaves the elliptic-curve half.
-- **A hub of this stack ends on the hybrid.** When a node offers a hybrid anywhere in its list, a hub of this stack completes the handshake on the hybrid, even if the node listed a classical group first.
+- **A hub or direct listener of this stack ends on the hybrid.** When a node offers a hybrid anywhere in its list, a hub or direct-connection listener of this stack completes the handshake on the hybrid, even if the node listed a classical group first.
 - **Authentication stays classical by default.** Certificates and their signatures are unchanged: ECDSA P-256 in the required profile, or whatever classical key type the site's CA issues. Nothing in this stack is a statement of post-quantum authentication. Someone able to forge those signatures while a connection is made can still sit in the middle of that connection under any policy. An opt-in mode with ML-DSA certificates (FIPS 204), for sites whose every peer can verify them, is planned in [#2872](https://github.com/jscott3201/rusty-bacnet/issues/2872); an option for P-384 and RSA-3072 certificates in [#2873](https://github.com/jscott3201/rusty-bacnet/issues/2873).
 - **No fallback after a failure.** The stack never lowers its policy after a failed handshake. Reconnects, failover and redials keep the policy that was set. The one case where the stack lowers a policy is the FIPS guard [below](#the-libraries-underneath-and-fips), and it does so once, when the TLS configuration is built, before any peer is involved.
 
@@ -44,7 +44,6 @@ The default, `prefer-hybrid`, is a preference. A connection under it still ends 
 
 - the peer offers or accepts no hybrid group;
 - the other end is a hub or listener from another vendor, which picks a group by its own order and may choose a classical one even when both ends support a hybrid;
-- the other end is this stack's direct-connection listener, which today follows the dialing node's order ([#2887](https://github.com/jscott3201/rusty-bacnet/issues/2887) will have it choose the hybrid as a hub does);
 - the FIPS guard set the policy to classical-only when the configuration was built.
 
 To see what a site actually got, read the session report and a hub's counts of hybrid and classical sessions ([below](#see-what-a-connection-negotiated)).
@@ -71,13 +70,13 @@ A failed handshake is never by itself a reason to lower the policy. The messages
 
 ## See what a connection negotiated
 
-A node keeps a report of what its hub connection negotiated, and a hub keeps one for each client it registers: the key-exchange group and whether it is hybrid or classical, the policy, the TLS version and cipher suite, and the algorithms of the peer's leaf certificate. A direct connection's report is only logged at debug level for now ([#2887](https://github.com/jscott3201/rusty-bacnet/issues/2887)).
+A node keeps a report of what its hub connection negotiated, and a hub keeps one for each client it registers: the key-exchange group and whether it is hybrid or classical, the policy, the TLS version and cipher suite, and the algorithms of the peer's leaf certificate. A direct-connection listener keeps one for each peer it accepts, which only Rust shows so far ([#2889](https://github.com/jscott3201/rusty-bacnet/issues/2889)).
 
 - **Command line**: a one-shot command with `-v` logs it once the hub connection is made.
 - **Terminal UI**: the SC screen's [Hub connection](/rusty-bacnet/tui/bacnet-sc/#hub-connection) view.
 - **An agent over MCP**: `transport_security` in the `bacnet://session` resource.
 - **Python**: `ScPeerInfo.tls` on a client; `sessions()` and the counts of hybrid and classical sessions in `status()` on an `ScHub`.
-- **Rust**: `ScTransport::tls_session()` on a node; `ScHub::sessions()` and the `hybrid_sessions` and `classical_sessions` counts of `ScHubStatus` on a hub.
+- **Rust**: `ScTransport::tls_session()` on a node; `ScHub::sessions()` and the `hybrid_sessions` and `classical_sessions` counts of `ScHubStatus` on a hub; `DirectListener::sessions()` on a direct listener.
 - **The PICS**: a BACnet/SC TLS section for each role lists the key exchanges, signature schemes and cipher suites beyond the required profile, and the policy; see [Generate a PICS](/rusty-bacnet/integrate/pics/#read-the-output).
 
 The report describes the leaf certificate only, and the [BACnet/SC guide](/rusty-bacnet/connect/bacnet-sc/#read-what-a-connection-negotiated) explains why it reads no further.

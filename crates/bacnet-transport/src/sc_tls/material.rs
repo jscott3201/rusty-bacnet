@@ -33,6 +33,7 @@
 
 use std::{fs::File, io::Read, path::Path, sync::Arc};
 
+use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::pem::{PemObject, SectionKind};
 use rustls::pki_types::{
     CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
@@ -41,8 +42,9 @@ use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls::{InconsistentKeys, RootCertStore};
 use zeroize::Zeroizing;
 
+use super::chain_limit::ChainLimited;
 use super::config_error::{ScCertificateForm, ScKeyForm, ScPemFault, ScTlsConfigError, ScTlsInput};
-use crate::sc::ScKeyExchangePolicy;
+use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
 
 /// The largest file the `from_pem_files` constructors read, in bytes:
 /// 1 MiB, several times a public CA bundle of every root. Reading stops at
@@ -148,36 +150,44 @@ impl Material {
 
     /// The TLS 1.3 client configuration for `policy`: only the supplied CA
     /// certificates are trusted, with normal WebPKI server certificate and
-    /// name verification and no revocation lists.
+    /// name verification and no revocation lists, and a server that
+    /// presents more than `chain_limit` certificates is refused (#2891).
     pub(crate) fn client_config(
         &self,
         policy: ScKeyExchangePolicy,
+        chain_limit: ScPeerChainLimit,
     ) -> Result<rustls::ClientConfig, ScTlsConfigError> {
         let provider = Arc::new(super::key_exchange::provider(policy));
         // Same WebPKI policy as with_root_certificates, including its no-CRL
-        // defaults. The stable wrapper observes evidence without deciding trust.
-        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
-            Arc::clone(&self.roots),
-            Arc::clone(&provider),
-        )
-        .allow_unknown_revocation_status()
-        .build()
-        .map_err(verifier_refused)?;
+        // defaults. The stable wrappers observe the presented chain, then
+        // count it, without deciding trust.
+        let verifier: Arc<dyn ServerCertVerifier> =
+            rustls::client::WebPkiServerVerifier::builder_with_provider(
+                Arc::clone(&self.roots),
+                Arc::clone(&provider),
+            )
+            .allow_unknown_revocation_status()
+            .build()
+            .map_err(verifier_refused)?;
+        let counted: Arc<dyn ServerCertVerifier> =
+            Arc::new(ChainLimited::new(chain_limit, verifier));
+        let observed = super::attempt_capture::ObservingVerifier::new(counted, chain_limit);
         Ok(rustls::ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(refused)?
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(super::attempt_capture::ObservingVerifier(
-                verifier,
-            )))
+            .with_custom_certificate_verifier(Arc::new(observed))
             .with_client_cert_resolver(self.identity_resolver()))
     }
 
     /// The TLS 1.3 server configuration for `policy`: the same explicit CA
-    /// trust as the mandatory client verifier, and the same identity.
+    /// trust as the mandatory client verifier, and the same identity; a
+    /// client that presents more than `chain_limit` certificates is
+    /// refused before that verifier runs (#2891).
     pub(crate) fn server_config(
         &self,
         policy: ScKeyExchangePolicy,
+        chain_limit: ScPeerChainLimit,
     ) -> Result<rustls::ServerConfig, ScTlsConfigError> {
         let provider = Arc::new(super::key_exchange::provider(policy));
         let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
@@ -189,7 +199,7 @@ impl Material {
         Ok(rustls::ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(refused)?
-            .with_client_cert_verifier(verifier)
+            .with_client_cert_verifier(Arc::new(ChainLimited::new(chain_limit, verifier)))
             .with_cert_resolver(self.identity_resolver()))
     }
 }

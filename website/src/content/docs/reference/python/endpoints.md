@@ -717,6 +717,7 @@ def __init__(
     sc_failover_hub: str | None = None,
     sc_connect_timeout_ms: int | None = None,
     sc_key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
+    sc_peer_chain_limit: int = 4,
 ) -> None
 ```
 
@@ -746,6 +747,11 @@ Follow the link with `connection_events()` and
 `sc_key_exchange` (#2871): the TLS key-exchange policy of every
 hub dial, an `ScKeyExchangePolicy` name; any other value raises
 ValueError.
+
+`sc_peer_chain_limit` (#2891): how many certificates the hub may
+present, its own included (default 4, 1 to 16; ValueError outside
+that, OverflowError when negative). A longer chain is refused
+before any of it is checked. It counts certificates, not bytes.
 
 ### ScEndpoint.add_analog_input
 

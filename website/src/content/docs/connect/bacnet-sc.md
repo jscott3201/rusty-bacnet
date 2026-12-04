@@ -96,7 +96,7 @@ Every BACnet/SC connection here is TLS 1.3. A node and a hub offer two hybrid po
 | `ClassicalOnly` | Only the classical groups | A particular hub, peer or middlebox on the path is confirmed to mishandle the larger first message (see below) |
 | `HybridRequired` | Only the two hybrids | Every peer of this node or hub is known to offer a hybrid, and a classical session must never be made |
 
-`PreferHybrid` is a preference. Under it, a peer with no hybrid still connects with a classical group, provided it handles a HelloRetryRequest: a node's first key shares are for X25519MLKEM768 and x25519, so a peer that has only secp256r1 asks for a retry, which costs one extra round trip. That has been tested against rustls peers only, not embedded TLS stacks. A hub of this stack that sees a hybrid anywhere in a node's offer ends on the hybrid, even when the node listed a classical group first. A direct listener of this stack follows the dialing node's order for now ([#2887](https://github.com/jscott3201/rusty-bacnet/issues/2887)), and a hub or listener from another vendor picks by its own order, so a session can end classical when both ends support a hybrid. The session report below, and a hub's `hybrid_sessions` and `classical_sessions` counts, show what each connection got.
+`PreferHybrid` is a preference. Under it, a peer with no hybrid still connects with a classical group, provided it handles a HelloRetryRequest: a node's first key shares are for X25519MLKEM768 and x25519, so a peer that has only secp256r1 asks for a retry, which costs one extra round trip. That has been tested against rustls peers only, not embedded TLS stacks. A hub or direct listener of this stack that sees a hybrid anywhere in a node's offer ends on the hybrid, even when the node listed a classical group first; both use the same code for that choice. A hub or listener from another vendor picks by its own order, so a session can end classical when both ends support a hybrid. The session report below, and a hub's `hybrid_sessions` and `classical_sessions` counts, show what each connection got.
 
 `HybridRequired` narrows the TLS profile that BACnet/SC requires, which includes plain secp256r1, so a peer without a hybrid is refused. A hub or node started under it, or under `ClassicalOnly`, logs one warning at start so the choice is visible. Neither end ever lowers its own policy after a failed handshake: a refused connection stays refused until the owner changes the setting. The only lowering is the FIPS guard below, which happens when the configuration is built.
 
@@ -109,13 +109,21 @@ Things to know before changing it:
 
 To see what a link uses, read `key_exchange_policy` and `key_exchange` in a node's `ScLinkStatus`, and `key_exchange_policy` and the `key_exchange_refusals` count in `ScHubStatus`.
 
+## Limit the certificates a peer presents
+
+:::note[On `dev` after the release]
+This section is new on `dev` and ships in the next release. The release does not count a peer's certificates; only the TLS library's cap on a handshake message's size applies.
+:::
+
+Each end also caps how many certificates the other may present in its handshake, its own included: 4 by default, room for a leaf and up to three issuing CAs, where a site chain is usually two or three. Set it from 1 to 16 with `peer_chain_limit=` on Python's `ScHub`, `sc_peer_chain_limit=` on `BACnetClient`, `BACnetServer` and `ScEndpoint`, or `with_peer_chain_limit(ScPeerChainLimit)` on either Rust configuration. A longer chain is refused on its count before any certificate in it is checked, and no session is kept for it. A hub counts each refusal in `peer_chain_refusals` under its status outcomes; a node's failed dial names the count and the limit, and its report of the untrusted peer keeps only the first limit + 1 certificates. Only the refusing end learns the count: a node whose own chain a hub refuses finishes its TLS 1.3 handshake first, then reads a `certificate_unknown` alert, reported as `BadCertificate`, during the WebSocket upgrade, with no count and no limit, the same as any other refusal of its certificate. The setting counts certificates, not bytes: the TLS library already caps each handshake message just under 64 KiB.
+
 ## Read what a connection negotiated
 
 :::note[On `dev` after the release]
 This section is new on `dev` and ships in the next release.
 :::
 
-Every hub connection and every client a hub registers carries a report, `ScTlsSession`, captured once when its handshake finishes; a direct connection's listener only logs its report at debug level for now ([#2887](https://github.com/jscott3201/rusty-bacnet/issues/2887)). A node reads it from `ScTransport::tls_session()` (or `ScTlsPeerInfo::session()`); a hub lists one per registered client with `ScHub::sessions()`, and counts them in `hybrid_sessions` and `classical_sessions` of `ScHubStatus`.
+Every TLS connection carries a report, `ScTlsSession`, captured once when its handshake finishes. A node reads it from `ScTransport::tls_session()` (or `ScTlsPeerInfo::session()`); a hub lists one per registered client with `ScHub::sessions()`, and counts them in `hybrid_sessions` and `classical_sessions` of `ScHubStatus`. A direct listener lists one per accepted peer with `DirectListener::sessions()`, in Rust only: Python, the CLI, the TUI and the MCP server do not show that list yet ([#2889](https://github.com/jscott3201/rusty-bacnet/issues/2889)).
 
 | Field | What it tells you |
 |---|---|

@@ -534,39 +534,50 @@ async fn direct_connections_follow_both_nodes_policies() {
     }
 }
 
-/// The direct listener has no selection step: it follows the client's
-/// order, so a client that lists x25519 first stays classical under
-/// prefer-hybrid, and is held to the hybrid only under hybrid-required.
+/// The direct listener chooses as a hub does (#2887): under prefer-hybrid a
+/// client that names a hybrid ends on one wherever it lists it (a rustls
+/// server alone follows the client's order); a client with none is served
+/// classically under prefer-hybrid and refused under hybrid-required.
 #[tokio::test]
-async fn the_direct_listener_follows_the_clients_order_within_its_policy() {
+async fn the_direct_listener_picks_the_hybrid_whenever_the_client_names_one() {
     let site = Site::new();
-    let x25519_first = site.raw_client(vec![kx::X25519, kx::X25519MLKEM768]);
-    let secp256r1_only = site.raw_client(vec![kx::SECP256R1]);
+    // A client per row: rustls leads with the group the last server chose.
+    let x25519_first = || site.raw_client(vec![kx::X25519, kx::X25519MLKEM768]);
+    let no_hybrid = || site.raw_client(vec![kx::X25519, kx::SECP256R1]);
+    let secp256r1_only = || site.raw_client(vec![kx::SECP256R1]);
+    use HandshakeKind::{Full, FullWithHelloRetryRequest as Retried};
     for (policy, client, expected) in [
+        // The client sent only an x25519 share, so one retry.
         (
             Policy::PreferHybrid,
-            &x25519_first,
-            Some(NamedGroup::X25519),
+            x25519_first(),
+            Some((NamedGroup::X25519MLKEM768, Retried)),
+        ),
+        (
+            Policy::PreferHybrid,
+            no_hybrid(),
+            Some((NamedGroup::X25519, Full)),
+        ),
+        (
+            Policy::PreferHybrid,
+            secp256r1_only(),
+            Some((NamedGroup::secp256r1, Full)),
         ),
         (
             Policy::HybridRequired,
-            &x25519_first,
-            Some(NamedGroup::X25519MLKEM768),
+            x25519_first(),
+            Some((NamedGroup::X25519MLKEM768, Retried)),
         ),
+        (Policy::HybridRequired, no_hybrid(), None),
         (
-            Policy::PreferHybrid,
-            &secp256r1_only,
-            Some(NamedGroup::secp256r1),
+            Policy::ClassicalOnly,
+            x25519_first(),
+            Some((NamedGroup::X25519, Full)),
         ),
-        (Policy::HybridRequired, &secp256r1_only, None),
     ] {
         let mut listener = direct_listener(&site, policy).await;
-        let outcome = raw_dial(listener.local_addr(), client.clone()).await;
-        assert_eq!(
-            outcome.as_ref().ok().map(|tls| raw_outcome(tls).0),
-            expected,
-            "{policy}"
-        );
+        let outcome = raw_dial(listener.local_addr(), client).await;
+        assert_eq!(outcome.as_ref().ok().map(raw_outcome), expected, "{policy}");
         listener.stop().await;
     }
 }

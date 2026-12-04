@@ -5654,7 +5654,11 @@ class ScUntrustedPeerInfo:
 
     No accepted connection identity or verification result is implied. Missing
     evidence does not prove that the peer sent no certificates. Metadata is
-    informational; retaining this value owns no network resources.
+    informational; retaining this value owns no network resources. It keeps
+    the leaf first and at most one certificate more than the node's peer
+    chain limit: a longer chain is refused on its count (#2891), which the
+    error's message names. The repr counts the certificates kept
+    (`kept_certificates`).
     """
     @property
     def peer_address(self) -> str: ...
@@ -6392,6 +6396,7 @@ class BACnetClient:
         sc_failover_hub: str | None = None,
         sc_connect_timeout_ms: int | None = None,
         sc_key_exchange: ScKeyExchangePolicy | None = None,
+        sc_peer_chain_limit: int | None = None,
         sc_control_rate_limit: tuple[int, int] | None = None,
         router: Optional[BACnetRouter] = None,
         write_policy: Optional[WritePolicy] = None,
@@ -6467,6 +6472,13 @@ class BACnetClient:
         ``"prefer-hybrid"``. Read what a connection negotiated from
         ``(await client.sc_peer_info()).tls``. A dial this policy refuses
         raises ``BacnetTransportError`` with ``sc_key_exchange_failure`` set.
+
+        ``sc_peer_chain_limit`` (#2891, SC only, else ValueError): how many
+        certificates the hub may present, its own included. None, the
+        default, is 4; a value outside 1 to 16 raises ValueError, a
+        negative one OverflowError. A longer chain is refused before any of
+        it is checked, and the dial's ``BacnetTransportError`` names the
+        count and the limit. It counts certificates, not bytes.
 
         ``bbmd`` / ``foreign_device`` (at most one, else ValueError): run
         the client as a BBMD (B/IP only), or register it with a BBMD on
@@ -8499,11 +8511,15 @@ class BACnetServer:
         router: Optional[BACnetRouter] = None,
         protocol_revision: int = 22,
         sc_key_exchange: ScKeyExchangePolicy | None = None,
+        sc_peer_chain_limit: int | None = None,
     ) -> None:
         """``sc_key_exchange`` (#2871, SC only, else ValueError): the TLS
         key-exchange policy of every hub dial, an ``ScKeyExchangePolicy``
         name; any other value raises ValueError. None, the default, is
         ``"prefer-hybrid"``.
+
+        ``sc_peer_chain_limit`` (#2891, SC only, else ValueError): as on
+        ``BACnetClient``.
 
         ``dcc_password`` and ``reinit_password`` hold 1 to 20
         characters; a longer one (#2060) or an empty one (#2094) raises
@@ -10815,6 +10831,10 @@ class ScHubOutcomeCounts(TypedDict):
     key_exchange_refusals: int
     """Handshakes refused because the client offered no group the hub's
     key-exchange policy allows (#2871)."""
+    peer_chain_refusals: int
+    """Handshakes refused because the client presented more certificates
+    than the hub's ``peer_chain_limit`` (#2891), counted before any of
+    them was checked."""
 
 class ScHubStatus(TypedDict):
     """Bounded hub snapshot: counts and kind labels only (no keys/VMAC maps)."""
@@ -10926,6 +10946,11 @@ class ScHub:
     connection, an ``ScKeyExchangePolicy`` name (ValueError otherwise);
     ``status()`` reports it with the sessions by kind and ``sessions()``
     lists what each client negotiated.
+    ``peer_chain_limit`` (#2891, default 4, 1 to 16, ValueError outside
+    that) is how many certificates a client may present, its own included:
+    a longer chain is refused before any of it is checked and counted in
+    ``status()["outcomes"]["peer_chain_refusals"]``. It counts
+    certificates, not bytes.
     ``stop()`` is forceful and idempotent; ``shutdown_gracefully()`` runs the
     Disconnect/Ack/close exchange and consumes the hub; dropping the hub
     without awaiting close only seals admission and cannot guarantee cleanup.
@@ -10961,6 +10986,7 @@ class ScHub:
         relay_send_budget_ms: int = 5000,
         certificate_bindings: Sequence[ScHubCertificateBinding] | None = None,
         key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
+        peer_chain_limit: int = 4,
     ) -> None: ...
 
     def start(self) -> Awaitable[None]:
@@ -11660,6 +11686,7 @@ class ScEndpoint:
         sc_failover_hub: str | None = None,
         sc_connect_timeout_ms: int | None = None,
         sc_key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
+        sc_peer_chain_limit: int = 4,
     ) -> None:
         """``read_work_limit``, ``min_request_interval_ms``,
         ``on_reinitialize``, ``after_reinitialize``, ``reinit_password``,
@@ -11686,7 +11713,12 @@ class ScEndpoint:
 
         ``sc_key_exchange`` (#2871): the TLS key-exchange policy of every
         hub dial, an ``ScKeyExchangePolicy`` name; any other value raises
-        ValueError."""
+        ValueError.
+
+        ``sc_peer_chain_limit`` (#2891): how many certificates the hub may
+        present, its own included (default 4, 1 to 16; ValueError outside
+        that, OverflowError when negative). A longer chain is refused
+        before any of it is checked. It counts certificates, not bytes."""
         ...
 
     def add_analog_input(self, instance: int, name: str, units: EngineeringUnits | int = 62, present_value: float = 0.0, *, tags: Optional[list[NameValue]] = None, profile_location: Optional[str] = None, profile_name: Optional[str] = None, high_limit: float | None = None, low_limit: float | None = None, deadband: float | None = None, limit_enable: BitString | None = None, time_delay: int | None = None, time_delay_normal: int | None = None) -> None:

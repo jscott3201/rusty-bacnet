@@ -219,7 +219,7 @@ async fn a_socket_that_never_sends_connect_request_is_closed_at_the_connect_wait
         &mut sink,
         &mut feed,
         &config,
-        "127.0.0.1:1".parse().unwrap(),
+        crate::sc::direct_membership::DirectSession::for_tests("127.0.0.1:1".parse().unwrap()),
         &membership,
         &warnings,
     )

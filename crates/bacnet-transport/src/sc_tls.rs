@@ -17,6 +17,7 @@ pub use peer_info::{ScCertificateMetadata, ScHandshakeKind, ScPeerCertificate, S
 mod subject_alt_name;
 pub use subject_alt_name::ScSubjectAltName;
 mod attempt_capture;
+pub(crate) mod chain_limit;
 pub(crate) mod tls_failure;
 mod untrusted_peer;
 mod websocket_failure;
@@ -36,12 +37,16 @@ pub use crate::sc::{
     ScSignatureScheme, ScTlsAlgorithms, ScTlsBeyondProfile, ScTlsSession, ScTlsSide, ScTlsVersion,
 };
 
+pub(crate) mod server_accept;
+
 pub(crate) mod direct_accept;
+mod direct_sessions;
 mod direct_tls_accept;
 pub use direct_accept::{
     DIRECT_ACCEPT_IDLE_TIMEOUT, DIRECT_ACCEPT_MAX_ESTABLISHED_PEERS, DirectAcceptConfig,
     DirectListener,
 };
+pub use direct_sessions::DirectListenerSession;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::{net::TcpStream, sync::Mutex};
@@ -201,11 +206,8 @@ impl TlsWebSocket {
         .await;
         let tls_stream = result.map_err(|e| {
             let tls = tls_failure::classify_dial(&e, policy, observed.is_some());
-            // A refusal sorted as one of the offer names the policy in force.
-            let detail = match tls {
-                Some(crate::sc::ScTlsFailure::KeyExchange(failure)) => format!("{failure} ({e})"),
-                _ => e.to_string(),
-            };
+            // A refusal one of this end's settings made names the setting.
+            let detail = tls_failure::dial_detail(tls, &e);
             ScConnectError::WebSocket {
                 http_status: None,
                 close_status: None,
@@ -479,6 +481,10 @@ mod direct_dial_tests;
 #[cfg(test)]
 #[path = "sc_tls/key_exchange_live_tests.rs"]
 mod key_exchange_live_tests;
+
+#[cfg(test)]
+#[path = "sc_tls/chain_limit_live_tests.rs"]
+mod chain_limit_live_tests;
 
 #[cfg(test)]
 pub(crate) mod upgrade_key_test_support;

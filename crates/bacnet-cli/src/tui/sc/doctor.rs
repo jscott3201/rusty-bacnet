@@ -11,7 +11,8 @@
 use std::time::Duration;
 
 use bacnet_transport::sc::{
-    ScCertificateRejection, ScDialStage, ScTlsAlert, ScTlsFailure, ScWebSocketErrorKind,
+    ScCertificateRejection, ScDialStage, ScPeerChainLimit, ScTlsAlert, ScTlsFailure,
+    ScWebSocketErrorKind,
 };
 use bacnet_types::enums::ErrorCode;
 
@@ -467,6 +468,18 @@ pub(crate) fn tls(failure: ScTlsFailure) -> (String, String) {
             "hub certificate revoked".into(),
             "The hub's certificate is revoked; its owner needs a new one.".into(),
         ),
+        // Refused on the count alone (#2891): nothing was checked yet.
+        ScTlsFailure::PeerCertificate(R::TooManyCertificates { presented, limit }) => (
+            format!("hub sent {presented} certificates, more than this node's limit of {limit}"),
+            format!(
+                "The hub presented {presented} certificates, its own included; this node \
+                 accepts at most {limit} and refused the chain before checking any of it. \
+                 Have the hub send only its certificate and the CAs between it and the site \
+                 CA, or raise this node's peer chain limit (sc_peer_chain_limit in Python, \
+                 with_peer_chain_limit in Rust, 1 to 16; this tool uses the default of {}).",
+                ScPeerChainLimit::DEFAULT
+            ),
+        ),
         ScTlsFailure::PeerCertificate(_) => (
             "hub certificate refused".into(),
             "The hub's certificate could not be accepted; the chain below shows what it sent."
@@ -520,10 +533,14 @@ fn refused_by_hub(alert: ScTlsAlert) -> (String, String) {
             "this node's certificate is revoked",
             "The hub refused this node's certificate as revoked; get a new one.",
         ),
+        // A hub's refusal of this node's chain on its count (#2891) arrives
+        // as this alert too, with no count and no limit.
         ScTlsAlert::BadCertificate => (
             "hub refused this node's certificate",
-            "The hub found this node's certificate unacceptable; check it with `bacnet \
-             sc-check`.",
+            "The hub found this node's certificate unacceptable: it may not trust it, or the \
+             chain this node presents (its certificate file) may be longer than the hub's \
+             limit, 4 certificates by default. Check it with `bacnet sc-check`, which warns \
+             past 4.",
         ),
         ScTlsAlert::ProtocolVersion => (
             "no TLS version in common",

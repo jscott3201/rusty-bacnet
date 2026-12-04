@@ -8,7 +8,7 @@ mod sc_kx;
 
 use std::sync::Arc;
 
-use bacnet_transport::sc::WebSocketPort;
+use bacnet_transport::sc::{ScPeerChainLimit, WebSocketPort};
 use bacnet_transport::sc_hub::ScHub;
 use bacnet_transport::sc_tls::{
     MAX_PRESENTED, ScCertificateAlgorithms, ScCipherSuite, ScHandshakeKind,
@@ -251,27 +251,31 @@ async fn a_replaced_registration_keeps_the_counts_right() {
     .await;
 }
 
-/// A client with a valid leaf may send many more certificates, up to the
-/// TLS library's 64 KiB message. The report decodes the leaf and the first
-/// few and counts the rest, so the report stays under a kilobyte here and
-/// holds no certificate. This measures the report alone: the TLS library
-/// still holds the chain it was sent, for the connection and in its
-/// resumption state.
+/// A client with a valid leaf may send more certificates, as many as the
+/// hub's peer chain limit allows (#2891), at most 16: here 16 padded to
+/// over 50 KB together, near the TLS library's cap on one handshake
+/// message. The report decodes the leaf and the first few and counts the
+/// rest, so the report stays under a kilobyte and holds no certificate.
+/// This measures the report alone: the TLS library still holds the chain
+/// it was sent, for the connection and in its resumption state.
 #[tokio::test]
 async fn a_long_presented_chain_gives_a_report_of_bounded_size() {
     let site = Site::new();
-    let hub = start_hub(site.hub()).await;
+    let most = ScPeerChainLimit::new(ScPeerChainLimit::MAX).unwrap();
+    let hub = start_hub(site.hub().with_peer_chain_limit(most).unwrap()).await;
     let addr = hub.local_addr().unwrap();
 
-    // RSA certificates of another CA, nothing to do with the site.
+    // RSA certificates of another CA, nothing to do with the site, each
+    // padded with names to about 3.5 KB.
     let other_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap();
-    let mut other = rcgen::CertificateParams::new(vec!["elsewhere".into()]).unwrap();
+    let names = (0..80).map(|i| format!("unrelated-{i:04}.elsewhere.example"));
+    let mut other = rcgen::CertificateParams::new(names.collect::<Vec<_>>()).unwrap();
     other
         .distinguished_name
         .push(rcgen::DnType::CommonName, "unrelated");
     let other = other.self_signed(&other_key).unwrap().der().to_vec();
-    let extras = 60_000 / other.len();
-    assert!(extras > 10 * MAX_PRESENTED, "{extras}");
+    let extras = ScPeerChainLimit::MAX - 1;
+    assert!(extras > 2 * MAX_PRESENTED, "{extras}");
 
     let (leaf, key) = site.identity();
     let mut chain = vec![leaf];
@@ -280,7 +284,9 @@ async fn a_long_presented_chain_gives_a_report_of_bounded_size() {
         extras,
     ));
     let sent: usize = chain.iter().map(|der| der.len()).sum();
-    assert!(sent > 55_000, "{sent}");
+    // Over 50 KB, and within the library's 64 KiB less one byte, framing
+    // included.
+    assert!((50_000..60_000).contains(&sent), "{sent}");
 
     let default = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let identity = Arc::new(rustls::sign::SingleCertAndKey::from(

@@ -349,8 +349,8 @@ the traffic: NIST's guidance keeps AES usable at the key sizes TLS uses.
   X25519MLKEM768, then SecP256r1MLKEM768, then the classical groups x25519,
   secp256r1 and secp384r1. A hybrid runs a classical elliptic-curve exchange
   and ML-KEM-768 (NIST's FIPS 203) together and takes the keys from both, so
-  a recording stays private unless both are broken. A hub of this stack ends
-  on the hybrid whenever a node offers one.
+  a recording stays private unless both are broken. A hub or direct listener
+  of this stack ends on the hybrid whenever a node offers one.
 - **Authentication stays classical by default.** Certificates and their
   signatures are ECDSA P-256 in the required profile, or whatever classical
   key the site's CA issues. Nothing here claims post-quantum authentication.
@@ -361,11 +361,8 @@ the traffic: NIST's guidance keeps AES usable at the key sizes TLS uses.
 
 **The default is a preference.** Under `prefer-hybrid` a connection still
 ends on a classical group when the peer offers no hybrid; when the other end
-is a hub or listener from another vendor that picks by its own order; when it
-is this stack's direct-connection listener, which follows the dialing node's
-order for now ([#2887](https://github.com/jscott3201/rusty-bacnet/issues/2887));
-or when the FIPS guard (below) lowered the policy as the configuration was
-built. The session report, and a hub's `hybrid_sessions` and
+is a hub or listener from another vendor that picks by its own order; or when
+the FIPS guard (below) lowered the policy as the configuration was built. The session report, and a hub's `hybrid_sessions` and
 `classical_sessions` counts, show what each connection got.
 
 **Three key-exchange policies.** `prefer-hybrid` is the default: keep it.
@@ -399,8 +396,9 @@ certificate algorithms: `bacnet -v` on the command line, the TUI's SC
 screen, MCP's `bacnet://session`, Python's `ScPeerInfo.tls`, and in Rust
 `ScTransport::tls_session()`. A hub lists every registered client's report
 (`sessions()`) and counts hybrid and classical sessions in its status. A
-direct connection's report is only logged at debug level for now
-([#2887](https://github.com/jscott3201/rusty-bacnet/issues/2887)).
+direct listener lists each accepted peer's report with
+`DirectListener::sessions()`, in Rust only so far
+([#2889](https://github.com/jscott3201/rusty-bacnet/issues/2889)).
 The PICS declares the algorithms beyond the required profile and the policy.
 
 More: [post-quantum key exchange on BACnet/SC](https://jscott3201.github.io/rusty-bacnet/connect/post-quantum/)

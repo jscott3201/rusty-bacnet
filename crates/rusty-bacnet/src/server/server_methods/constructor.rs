@@ -80,7 +80,8 @@ impl BACnetServer {
         after_reinitialize=None,
         router=None,
         protocol_revision=22,
-        sc_key_exchange=None
+        sc_key_exchange=None,
+        sc_peer_chain_limit=None
     ))]
     fn new(
         py: Python<'_>,
@@ -161,6 +162,7 @@ impl BACnetServer {
         router: Option<PyRef<'_, crate::router::PyBACnetRouter>>,
         protocol_revision: i128,
         sc_key_exchange: Option<&str>,
+        sc_peer_chain_limit: Option<usize>,
     ) -> PyResult<Self> {
         // The same check the endpoints make through their identity: an
         // instance past 4194303, or 4194303 itself, which no object may
@@ -294,7 +296,11 @@ impl BACnetServer {
             sc_client_key,
             sc_heartbeat_interval_ms,
             sc_heartbeat_timeout_ms,
-            sc_key_exchange: crate::tls::sc_key_exchange_arg(transport, sc_key_exchange)?,
+            sc_tls: crate::tls::sc_tls_settings_arg(
+                transport,
+                sc_key_exchange,
+                sc_peer_chain_limit,
+            )?,
             ipv6_interface,
             mstp: crate::mstp_py::MstpOptions {
                 serial_port,

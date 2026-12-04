@@ -47,7 +47,7 @@ pub(super) struct HubListener {
     /// Bound TCP listener.
     pub(super) listener: TcpListener,
     /// TLS acceptor for new connections.
-    pub(super) tls_acceptor: super::tls_accept::HubTlsAcceptor,
+    pub(super) tls_acceptor: crate::sc_tls::server_accept::ServerAcceptor,
     /// Per-phase handshake timeouts.
     pub(super) timeouts: ScHubHandshakeTimeouts,
 }

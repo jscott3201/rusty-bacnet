@@ -36,6 +36,8 @@ class ScUntrustedPeerTests(ClientScFixture):
         self.assertEqual(info.server_name, "localhost")
         self.assertIsInstance(info.certificates, tuple)
         self.assertEqual(len(info.certificates), 1)
+        # Counts the certificates kept, at most the peer chain limit and one more.
+        self.assertEqual(repr(info), "ScUntrustedPeerInfo(kept_certificates=1)")
         cert = info.certificates[0]
         self.assertIsInstance(cert, ScPeerCertificate)
         der = ssl.PEM_cert_to_DER_cert((self.root / "hub.pem").read_text())

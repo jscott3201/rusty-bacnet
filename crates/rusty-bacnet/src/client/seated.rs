@@ -39,7 +39,7 @@ impl BACnetClient {
             reconnect: None,
             sc_failover_hub: None,
             sc_connect_timeout_ms: None,
-            sc_key_exchange: Default::default(),
+            sc_tls: Default::default(),
             ipv6_interface: None,
             ipv6_device_instance: None,
             mstp: crate::mstp_py::MstpOptions {

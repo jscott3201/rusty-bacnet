@@ -105,6 +105,19 @@ pub(crate) struct KeyExchange {
     pub(crate) fips_fallback: bool,
 }
 
+impl KeyExchange {
+    /// The policy that was asked for: the guard lowers only `PreferHybrid`.
+    /// A configuration rebuilt for another setting resolves this again, so
+    /// the guard's verdict and its note carry over.
+    pub(crate) const fn requested(self) -> Policy {
+        if self.fips_fallback {
+            Policy::PreferHybrid
+        } else {
+            self.policy
+        }
+    }
+}
+
 /// What the FIPS guard does with a policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FipsGuard {

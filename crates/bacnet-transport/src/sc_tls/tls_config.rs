@@ -3,12 +3,15 @@
 use std::{fmt, path::Path, sync::Arc};
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use tokio_rustls::{TlsAcceptor, TlsConnector};
+#[cfg(test)]
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::TlsConnector;
 
 use super::ScTlsConfigError;
 use super::key_exchange::{self, KeyExchange};
 use super::material::Material;
-use crate::sc::ScKeyExchangePolicy;
+use super::server_accept::{self, ServerAcceptor};
+use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
 
 /// Validated node credentials, explicit server trust, and TLS 1.3-only policy.
 /// Available with `sc-tls`; required by the built-in [`super::TlsWebSocket`].
@@ -31,6 +34,11 @@ use crate::sc::ScKeyExchangePolicy;
 /// SecP256r1MLKEM768 are offered first, then x25519, secp256r1 and
 /// secp384r1. Change it with [`Self::with_key_exchange_policy`]. The lists
 /// are fixed here and do not follow the TLS library's feature flags.
+///
+/// A peer that presents more certificates than an [`ScPeerChainLimit`]
+/// (default 4) is refused, in both roles: a hub or direct peer this node
+/// dials, and a client of its direct listener. Change it with
+/// [`Self::with_peer_chain_limit`].
 ///
 /// This does not certify the full Annex AB profile. TLS 1.3-only is local policy;
 /// the base Standard requires TLS 1.3 support. Other implementations of
@@ -77,10 +85,13 @@ use crate::sc::ScKeyExchangePolicy;
 #[derive(Clone)]
 pub struct ScNodeTlsConfig {
     inner: Arc<rustls::ClientConfig>,
-    server_inner: Arc<rustls::ServerConfig>,
+    /// The direct listener's side: the server configurations and, under
+    /// `PreferHybrid`, the choice between them, shared with the hub (#2887).
+    server: ServerAcceptor,
     /// Trust and the parsed identity, to rebuild from under another policy.
     material: Material,
     key_exchange: KeyExchange,
+    peer_chain_limit: ScPeerChainLimit,
 }
 
 impl ScNodeTlsConfig {
@@ -163,22 +174,43 @@ impl ScNodeTlsConfig {
     }
 
     fn build(material: Material) -> Result<Self, ScTlsConfigError> {
-        Self::assemble(material, ScKeyExchangePolicy::default())
+        Self::assemble(
+            material,
+            ScKeyExchangePolicy::default(),
+            ScPeerChainLimit::default(),
+        )
     }
 
-    /// Build the two rustls configurations, and nothing else, for `policy`.
-    /// The client role dials hubs and direct peers. The server role is for
-    /// the opt-in direct listener: the same explicit CA trust becomes the
-    /// mandatory client verifier and the same chain and key the server
-    /// identity, so a peer without a trusted operational certificate fails
-    /// the TLS handshake before any BACnet exchange.
-    fn assemble(material: Material, policy: ScKeyExchangePolicy) -> Result<Self, ScTlsConfigError> {
+    /// Build the two rustls configurations, and nothing else, for `policy`
+    /// and `peer_chain_limit`. The client role dials hubs and direct peers.
+    /// The server role is for the opt-in direct listener: the same explicit
+    /// CA trust becomes the mandatory client verifier and the same chain and
+    /// key the server identity, so a peer without a trusted operational
+    /// certificate fails the TLS handshake before any BACnet exchange.
+    fn assemble(
+        material: Material,
+        policy: ScKeyExchangePolicy,
+        peer_chain_limit: ScPeerChainLimit,
+    ) -> Result<Self, ScTlsConfigError> {
         let key_exchange = key_exchange::resolve(policy)?;
+        Self::assemble_resolved(material, key_exchange, peer_chain_limit)
+    }
+
+    /// [`Self::assemble`] for a policy already resolved: the FIPS guard is
+    /// not run, nor a fall-back logged, again.
+    fn assemble_resolved(
+        material: Material,
+        key_exchange: KeyExchange,
+        peer_chain_limit: ScPeerChainLimit,
+    ) -> Result<Self, ScTlsConfigError> {
+        let (main, hybrid_only) =
+            server_accept::resolved_server_configs(&material, key_exchange, peer_chain_limit)?;
         Ok(Self {
-            inner: Arc::new(material.client_config(key_exchange.policy)?),
-            server_inner: Arc::new(material.server_config(key_exchange.policy)?),
+            inner: Arc::new(material.client_config(key_exchange.policy, peer_chain_limit)?),
+            server: ServerAcceptor::new(main, hybrid_only, key_exchange),
             material,
             key_exchange,
+            peer_chain_limit,
         })
     }
 
@@ -190,7 +222,8 @@ impl ScNodeTlsConfig {
     /// already checked; nothing is read again. The rebuilt configuration
     /// starts a new session cache, so the first connection after it is a
     /// full handshake, and a session made under one policy is never resumed
-    /// under another.
+    /// under another. Asking again for the policy already asked for
+    /// changes and rebuilds nothing.
     ///
     /// The one error is [`ScTlsConfigError::KeyExchangeUnavailable`]: see
     /// [`ScKeyExchangePolicy`] on the FIPS module.
@@ -206,7 +239,42 @@ impl ScNodeTlsConfig {
         self,
         policy: ScKeyExchangePolicy,
     ) -> Result<Self, ScTlsConfigError> {
-        Self::assemble(self.material, policy)
+        if policy == self.key_exchange.requested() {
+            return Ok(self);
+        }
+        Self::assemble(self.material, policy, self.peer_chain_limit)
+    }
+
+    /// Set how many certificates a peer may present (#2891): a hub or
+    /// direct peer this node dials, and a client of its direct listener.
+    /// The default is [`ScPeerChainLimit::DEFAULT`], 4; see
+    /// [`ScPeerChainLimit`] for what is counted and what is not.
+    ///
+    /// As [`Self::with_key_exchange_policy`] does, this rebuilds the TLS
+    /// configurations from what was already checked, with a new session
+    /// cache, and asking again for the limit already set rebuilds nothing.
+    /// It keeps the key-exchange policy as resolved, without running the
+    /// FIPS guard again: a fall-back stays one and is logged once. Its only
+    /// errors are those of building the same configurations, which
+    /// succeeded once already.
+    ///
+    /// ```
+    /// use bacnet_transport::sc::ScPeerChainLimit;
+    /// use bacnet_transport::sc_tls::ScNodeTlsConfig;
+    /// fn strict(tls: ScNodeTlsConfig) -> Result<ScNodeTlsConfig, Box<dyn std::error::Error>> {
+    ///     Ok(tls.with_peer_chain_limit(ScPeerChainLimit::new(3)?)?)
+    /// }
+    /// ```
+    pub fn with_peer_chain_limit(self, limit: ScPeerChainLimit) -> Result<Self, ScTlsConfigError> {
+        if limit == self.peer_chain_limit {
+            return Ok(self);
+        }
+        Self::assemble_resolved(self.material, self.key_exchange, limit)
+    }
+
+    /// How many certificates a peer may present (#2891).
+    pub fn peer_chain_limit(&self) -> ScPeerChainLimit {
+        self.peer_chain_limit
     }
 
     /// The key-exchange policy in force. It is the policy asked for, except
@@ -251,12 +319,19 @@ impl ScNodeTlsConfig {
         TlsConnector::from(self.inner)
     }
 
-    /// Acceptor for the opt-in direct listener (server role, same policy).
+    /// The opt-in direct listener's TLS accept (server role, same policy).
     ///
-    /// Clones share the constrained server configuration with mandatory
+    /// Clones share the constrained server configurations with mandatory
     /// operational-client verification; no raw acceptor is exposed.
+    pub(super) fn server(&self) -> &ServerAcceptor {
+        &self.server
+    }
+
+    /// A plain acceptor on the main server configuration, for tests that
+    /// run their own accept.
+    #[cfg(test)]
     pub(super) fn acceptor(&self) -> TlsAcceptor {
-        TlsAcceptor::from(Arc::clone(&self.server_inner))
+        TlsAcceptor::from(Arc::clone(self.server.main()))
     }
 }
 

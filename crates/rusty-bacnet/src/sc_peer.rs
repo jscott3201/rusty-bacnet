@@ -28,7 +28,7 @@ impl PyScUntrustedPeerInfo {
     }
     fn __repr__(&self) -> String {
         format!(
-            "ScUntrustedPeerInfo(certificate_count={})",
+            "ScUntrustedPeerInfo(kept_certificates={})",
             self.0.certificates().len()
         )
     }

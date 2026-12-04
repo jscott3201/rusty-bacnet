@@ -198,7 +198,7 @@ impl Drop for Admission {
 pub(super) async fn serve_connection(
     tcp_stream: tokio::net::TcpStream,
     peer_addr: std::net::SocketAddr,
-    acceptor: super::tls_accept::HubTlsAcceptor,
+    acceptor: crate::sc_tls::server_accept::ServerAcceptor,
     ctx: HubConnectionContext,
     timeouts: super::ScHubHandshakeTimeouts,
     admission: Admission,
@@ -220,6 +220,14 @@ pub(super) async fn serve_connection(
                     crate::warn_throttled!(
                         ctx.admission.connection_warning,
                         "Hub refused the TLS handshake from {peer_addr}: {failure}"
+                    );
+                } else if let Some(refusal) = crate::sc_tls::chain_limit::refusal(&e) {
+                    // Over the peer chain limit (#2891): refused on the count,
+                    // before the chain was verified.
+                    super::outcomes::increment(&clients.outcomes.peer_chain_refusals);
+                    crate::warn_throttled!(
+                        ctx.admission.connection_warning,
+                        "Hub refused the TLS handshake from {peer_addr}: {refusal}"
                     );
                 } else {
                     crate::warn_throttled!(

@@ -6,7 +6,8 @@
 //! certificate bytes in it. That bounds this report, not the hub: the TLS
 //! library keeps the chain a client presented for the life of its
 //! connection, and in the resumption state of its session cache, up to the
-//! library's limit on a certificate message. The counts cannot
+//! hub's peer chain limit (#2891) and the library's limit on a
+//! certificate message. The counts cannot
 //! drift from the registry: an entry carries a token that adds one when it
 //! is made and takes one away when the entry is dropped, on every path
 //! that removes a client.

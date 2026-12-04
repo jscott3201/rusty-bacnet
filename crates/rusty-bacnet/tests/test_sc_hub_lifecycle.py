@@ -48,6 +48,7 @@ OUTCOME_KEYS = {
     "handshake_accept_drops",
     "heartbeat_retirements",
     "key_exchange_refusals",
+    "peer_chain_refusals",
     "registered_capacity_rejections",
     "tls_timeouts",
     "total_active_accept_drops",

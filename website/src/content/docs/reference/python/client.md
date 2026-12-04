@@ -132,6 +132,7 @@ def __init__(
     sc_failover_hub: str | None = None,
     sc_connect_timeout_ms: int | None = None,
     sc_key_exchange: ScKeyExchangePolicy | None = None,
+    sc_peer_chain_limit: int | None = None,
     sc_control_rate_limit: tuple[int, int] | None = None,
     router: Optional[BACnetRouter] = None,
     write_policy: Optional[WritePolicy] = None,
@@ -209,6 +210,13 @@ name; any other value raises ValueError. None, the default, is
 `"prefer-hybrid"`. Read what a connection negotiated from
 `(await client.sc_peer_info()).tls`. A dial this policy refuses
 raises `BacnetTransportError` with `sc_key_exchange_failure` set.
+
+`sc_peer_chain_limit` (#2891, SC only, else ValueError): how many
+certificates the hub may present, its own included. None, the
+default, is 4; a value outside 1 to 16 raises ValueError, a
+negative one OverflowError. A longer chain is refused before any of
+it is checked, and the dial's `BacnetTransportError` names the
+count and the limit. It counts certificates, not bytes.
 
 `bbmd` / `foreign_device` (at most one, else ValueError): run
 the client as a BBMD (B/IP only), or register it with a BBMD on
@@ -2110,7 +2118,11 @@ Frozen, owned untrusted certificates from one failed outbound TLS attempt.
 
 No accepted connection identity or verification result is implied. Missing
 evidence does not prove that the peer sent no certificates. Metadata is
-informational; retaining this value owns no network resources.
+informational; retaining this value owns no network resources. It keeps
+the leaf first and at most one certificate more than the node's peer
+chain limit: a longer chain is refused on its count (#2891), which the
+error's message names. The repr counts the certificates kept
+(`kept_certificates`).
 
 Properties:
 

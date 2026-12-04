@@ -1,11 +1,20 @@
 //! TLS configuration helpers for Python bindings: the native PEM
 //! constructors (#2600), with their errors as the bindings report them.
 
-use bacnet_transport::sc::ScKeyExchangePolicy;
+use bacnet_transport::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
 use bacnet_transport::sc_hub::ScHubTlsConfig;
 use bacnet_transport::sc_tls::ScNodeTlsConfig;
 use bacnet_types::error::{Error, Refusal};
 use pyo3::PyResult;
+
+/// The TLS settings a Python class applies beside its credentials: the
+/// key-exchange policy (#2871) and the peer chain limit (#2891). The
+/// default is the transport's default for each.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ScTlsSettings {
+    pub key_exchange: ScKeyExchangePolicy,
+    pub peer_chain_limit: ScPeerChainLimit,
+}
 
 /// Load Python hub credentials into the constrained native TLS policy: the
 /// CA bundle first, then the hub's chain and key.
@@ -13,32 +22,55 @@ pub fn build_server_tls_config(
     cert_path: &str,
     key_path: &str,
     ca_cert_path: &str,
-    key_exchange: ScKeyExchangePolicy,
+    settings: ScTlsSettings,
 ) -> Result<ScHubTlsConfig, Error> {
     Ok(
         ScHubTlsConfig::from_pem_files(ca_cert_path, cert_path, key_path)
-            .and_then(|tls| tls.with_key_exchange_policy(key_exchange))?,
+            .and_then(|tls| tls.with_key_exchange_policy(settings.key_exchange))
+            .and_then(|tls| tls.with_peer_chain_limit(settings.peer_chain_limit))?,
     )
 }
 
-/// The `sc_key_exchange` keyword of a class that also runs other
-/// transports (`BACnetClient`, `BACnetServer`; #2871). `None`, the
-/// default, is the transport's default policy. A name is checked as
-/// [`key_exchange_arg`] checks it, and any name given with a transport
-/// that is not BACnet/SC is a `ValueError`, the default's name included,
-/// as the other SC-only keywords are: a hardening setting must not be
-/// accepted and then do nothing.
-pub fn sc_key_exchange_arg(transport: &str, name: Option<&str>) -> PyResult<ScKeyExchangePolicy> {
-    let Some(name) = name else {
-        return Ok(ScKeyExchangePolicy::default());
-    };
-    let policy = key_exchange_arg("sc_key_exchange", name)?;
-    if transport != "sc" {
-        return Err(pyo3::exceptions::PyValueError::new_err(
-            "sc_key_exchange applies only to transport='sc'",
-        ));
+/// The `sc_key_exchange` and `sc_peer_chain_limit` keywords of a class
+/// that also runs other transports (`BACnetClient`, `BACnetServer`; #2871,
+/// #2891). `None`, the default of each, is the transport's default. A
+/// value is checked as [`key_exchange_arg`] and [`peer_chain_limit_arg`]
+/// check it, and any value given with a transport that is not BACnet/SC
+/// is a `ValueError`, the default's included, as the other SC-only
+/// keywords are: a hardening setting must not be accepted and then do
+/// nothing.
+pub fn sc_tls_settings_arg(
+    transport: &str,
+    key_exchange: Option<&str>,
+    peer_chain_limit: Option<usize>,
+) -> PyResult<ScTlsSettings> {
+    let mut settings = ScTlsSettings::default();
+    if let Some(name) = key_exchange {
+        settings.key_exchange = key_exchange_arg("sc_key_exchange", name)?;
+        sc_only(transport, "sc_key_exchange")?;
     }
-    Ok(policy)
+    if let Some(count) = peer_chain_limit {
+        settings.peer_chain_limit = peer_chain_limit_arg(count)?;
+        sc_only(transport, "sc_peer_chain_limit")?;
+    }
+    Ok(settings)
+}
+
+fn sc_only(transport: &str, keyword: &str) -> PyResult<()> {
+    if transport == "sc" {
+        return Ok(());
+    }
+    Err(pyo3::exceptions::PyValueError::new_err(format!(
+        "{keyword} applies only to transport='sc'"
+    )))
+}
+
+/// The `peer_chain_limit` keyword of `ScHub` and `sc_peer_chain_limit` of
+/// `ScEndpoint` (#2891): how many certificates a peer may present, in the
+/// transport's own range (1 to 16), whose refusal is the `ValueError`.
+pub fn peer_chain_limit_arg(count: usize) -> PyResult<ScPeerChainLimit> {
+    ScPeerChainLimit::new(count)
+        .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))
 }
 
 /// The `sc_key_exchange` keyword of `ScEndpoint` and `key_exchange` on
@@ -83,13 +115,14 @@ pub fn build_client_tls_config(
     ca_cert_path: Option<&str>,
     client_cert_path: Option<&str>,
     client_key_path: Option<&str>,
-    key_exchange: ScKeyExchangePolicy,
+    settings: ScTlsSettings,
 ) -> Result<ScNodeTlsConfig, Error> {
     let [ca_path, cert_path, key_path] =
         required_sc_credentials(ca_cert_path, client_cert_path, client_key_path)?;
     Ok(
         ScNodeTlsConfig::from_pem_files(ca_path, cert_path, key_path)
-            .and_then(|tls| tls.with_key_exchange_policy(key_exchange))?,
+            .and_then(|tls| tls.with_key_exchange_policy(settings.key_exchange))
+            .and_then(|tls| tls.with_peer_chain_limit(settings.peer_chain_limit))?,
     )
 }
 
@@ -131,7 +164,7 @@ mod tests {
                 path.0.to_str(),
                 Some("missing-identity.pem"),
                 Some("missing-key.pem"),
-                ScKeyExchangePolicy::default(),
+                ScTlsSettings::default(),
             )
             .err()
             .unwrap()

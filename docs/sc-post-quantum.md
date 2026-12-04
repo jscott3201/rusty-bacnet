@@ -1,6 +1,7 @@
 # BACnet/SC post-quantum key exchange: implementation note
 
-**As of 2026-12-03**, on `dev` after #2880, #2885 and #2886 (issue #2871).
+**As of 2026-12-04**, on `dev` after #2880, #2885 and #2886 (issue #2871)
+and the change for #2887.
 All of it ships in the next release. Release 0.15.0 has no key-exchange
 policy, session report or PICS TLS section, and, built with the project's
 default features, lists its one hybrid group last, so two 0.15.0 peers
@@ -86,19 +87,18 @@ this stack settle on TLS_AES_256_GCM_SHA384.
 bytes (a test pins it between 1,400 and 1,700), against under 400 bytes for
 `classical-only`.
 
-**The hub's choice.** A rustls server takes the first group in the client's
-order that it supports. Under `prefer-hybrid` the hub therefore reads the
-ClientHello first and, when it names either hybrid, completes the handshake
-with a configuration that lists only the hybrids. The client ends on a
-hybrid even when it listed a classical group first, at the cost of one extra
-round trip when it sent no hybrid key share. The direct listener does not do
-this yet: it follows the dialing node's order (#2887).
+**The hub's and the direct listener's choice.** A rustls server takes the
+first group in the client's order that it supports. Under `prefer-hybrid` a
+hub therefore reads the ClientHello first and, when it names either hybrid,
+completes the handshake with a configuration that lists only the hybrids.
+The client ends on a hybrid even when it listed a classical group first, at
+the cost of one extra round trip when it sent no hybrid key share. A direct
+listener makes the same choice through the same code (#2887).
 
 **A preference, not a guarantee.** Under `prefer-hybrid` a connection still
 ends on a classical group when the peer offers no hybrid, when the other end
-is a hub or listener from another vendor that picks by its own order, when
-it is this stack's direct listener (#2887), or when the FIPS guard lowered
-the policy as the configuration was built. The session report and the hub's
+is a hub or listener from another vendor that picks by its own order, or
+when the FIPS guard lowered the policy as the configuration was built. The session report and the hub's
 `hybrid_sessions` and `classical_sessions` counts show what each connection
 got.
 
@@ -133,8 +133,8 @@ handshake), version, suite, group and its kind, the leaf certificate's key
 and signature algorithms, and up to four further certificates labelled as
 presented and not verified. A node reads its hub link's report, and a hub
 lists one per registered client (`ScHub::sessions()`). A direct listener
-logs its report at debug level and exposes it nowhere else yet (#2887). The
-CLI (with `-v`), the TUI's SC screen, MCP's `bacnet://session` and Python
+lists one per accepted peer (`DirectListener::sessions()`, #2887), in Rust
+only so far. The CLI (with `-v`), the TUI's SC screen, MCP's `bacnet://session` and Python
 show the same report, with one spelling for each group, suite and policy.
 
 **PICS.** A BACnet/SC TLS section per role (node, hub), read back from the
@@ -175,8 +175,8 @@ release carries the fix.
   connection is made can impersonate a hub or node under any policy. An
   opt-in ML-DSA certificate mode for sites whose peers can all verify it is
   #2872; a documented P-384 and RSA-3072 option is #2873.
-- **The direct listener**: the hub's hybrid choice and a session list (#2887).
-- **The report on surfaces that still lack it** (#2889).
+- **The report on surfaces that still lack it** (#2889), among them a direct
+  listener's session list outside Rust.
 - SecP384r1MLKEM1024, ML-KEM alone, and TLS 1.2 in any form.
 - **A measured connect-time cost** of the hybrid: it goes in
   `Benchmarks.md` under #2883 once it has been measured on a quiet machine.

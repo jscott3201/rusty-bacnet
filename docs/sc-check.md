@@ -169,6 +169,7 @@ sort by index, area and code. Certificate indices retain input order.
 | `key.unknown` | Warning: comparison did not establish a match. |
 | `issuer.not_direct` | Warning: no trust-file CA signed the identity leaf directly. |
 | `issuer.unknown` | Warning: direct issuance could not be established. |
+| `chain.over_default_limit` | Warning: the identity file holds more than 4 certificates, all presented; a peer at the default peer chain limit refuses the chain with a `certificate_unknown` alert that names no count. |
 | `key_permissions.not_assessed` | Notice: Unix read bits unavailable or no key supplied. |
 | `key_permissions.group_readable`, `key_permissions.world_readable` | Warning: the corresponding mode bit was observed. |
 | `peer_trust.not_assessed` | Notice: no peer-trust file supplied. |
@@ -220,8 +221,9 @@ keeps them as errors for auditing.
   refuse those credentials anyway, later and with a vaguer error.
 - **Warnings** are this command's warnings, plus those reweighed errors:
   expiry within 30 days (`expiry.warning`) or 7 days (`expiry.alarm`), a leaf
-  no trust-file CA issued directly (`issuer.not_direct`), a key file others can
-  read, interpretation limits, a leaf that starts at most five minutes ahead
+  no trust-file CA issued directly (`issuer.not_direct`), a certificate file
+  of more than 4 certificates (`chain.over_default_limit`), a key file others
+  can read, interpretation limits, a leaf that starts at most five minutes ahead
   (likely clock skew), an unreadable CA-file or chain entry (the TLS
   configuration decides about those when it loads them), and files past the
   inspection limits above (`credentials.too_many_certificates` and the like:

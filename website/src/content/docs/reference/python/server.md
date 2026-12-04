@@ -161,6 +161,7 @@ def __init__(
     router: Optional[BACnetRouter] = None,
     protocol_revision: int = 22,
     sc_key_exchange: ScKeyExchangePolicy | None = None,
+    sc_peer_chain_limit: int | None = None,
 ) -> None
 ```
 
@@ -168,6 +169,9 @@ def __init__(
 key-exchange policy of every hub dial, an `ScKeyExchangePolicy`
 name; any other value raises ValueError. None, the default, is
 `"prefer-hybrid"`.
+
+`sc_peer_chain_limit` (#2891, SC only, else ValueError): as on
+`BACnetClient`.
 
 `dcc_password` and `reinit_password` hold 1 to 20
 characters; a longer one (#2060) or an empty one (#2094) raises
@@ -3092,6 +3096,11 @@ This is installation policy, not end-to-end relayed authentication.
 connection, an `ScKeyExchangePolicy` name (ValueError otherwise);
 `status()` reports it with the sessions by kind and `sessions()`
 lists what each client negotiated.
+`peer_chain_limit` (#2891, default 4, 1 to 16, ValueError outside
+that) is how many certificates a client may present, its own included:
+a longer chain is refused before any of it is checked and counted in
+`status()["outcomes"]["peer_chain_refusals"]`. It counts
+certificates, not bytes.
 `stop()` is forceful and idempotent; `shutdown_gracefully()` runs the
 Disconnect/Ack/close exchange and consumes the hub; dropping the hub
 without awaiting close only seals admission and cannot guarantee cleanup.
@@ -3129,6 +3138,7 @@ def __init__(
     relay_send_budget_ms: int = 5000,
     certificate_bindings: Sequence[ScHubCertificateBinding] | None = None,
     key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
+    peer_chain_limit: int = 4,
 ) -> None
 ```
 
@@ -3462,6 +3472,7 @@ Keys:
 - `unicast_send_error: int`
 - `heartbeat_retirements: int`
 - `key_exchange_refusals: int`: Handshakes refused because the client offered no group the hub's key-exchange policy allows (#2871).
+- `peer_chain_refusals: int`: Handshakes refused because the client presented more certificates than the hub's `peer_chain_limit` (#2891), counted before any of them was checked.
 
 ## ScHubStatus
 
