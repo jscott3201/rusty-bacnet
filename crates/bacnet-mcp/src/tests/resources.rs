@@ -417,6 +417,7 @@ async fn the_session_reports_an_sc_links_tls_and_nothing_on_other_transports() {
             side: "dialled",
             key_exchange_policy: "hybrid-required",
             key_exchange_policy_note: Some("not the default"),
+            key_exchange_fips_fallback: false,
             key_exchange_group: Some("X25519MLKEM768".into()),
             key_exchange_kind: "hybrid",
             tls_version: Some("TLS 1.3".into()),

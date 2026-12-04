@@ -13,7 +13,8 @@ HYBRID = "X25519MLKEM768"
 ENDPOINT_VMAC = b"\x02\0\0\0\0\x05"
 NEVER_LOWER = "A failed handshake is never by itself a reason to lower the policy."
 TLS_KEYS = {
-    "side", "key_exchange_policy", "key_exchange_policy_note", "key_exchange_group",
+    "side", "key_exchange_policy", "key_exchange_policy_note",
+    "key_exchange_fips_fallback", "key_exchange_group",
     "key_exchange_kind", "tls_version", "cipher_suite", "handshake", "hello_retry", "leaf",
     "leaf_authentication", "presented", "presented_omitted",
 }
@@ -61,6 +62,25 @@ class KeyExchangeKeywordTests(unittest.TestCase):
                     cls(**settings, **{keyword: None})
 
 
+class KeyExchangeOffScTests(unittest.TestCase):
+    """A policy that would do nothing is refused, as the other SC-only
+    keywords are; the default, which every call carries, is not."""
+
+    def test_a_policy_on_another_transport_is_refused(self):
+        for cls, settings in ((BACnetClient, {}), (BACnetServer, {"device_instance": 1})):
+            for transport in ("bip", "ipv6"):
+                with self.subTest(cls=cls.__name__, transport=transport):
+                    cls(**settings, transport=transport, sc_key_exchange="prefer-hybrid")
+                    for policy in ("classical-only", "hybrid-required"):
+                        with self.assertRaises(ValueError) as caught:
+                            cls(**settings, transport=transport, sc_key_exchange=policy)
+                        self.assertEqual(str(caught.exception),
+                                         "sc_key_exchange applies only to transport='sc'")
+                    # A name that is none of the three is refused first.
+                    with self.assertRaisesRegex(ValueError, "must be one of"):
+                        cls(**settings, transport=transport, sc_key_exchange="hybrid")
+
+
 class KeyExchangeTests(ClientScFixture):
     def sc_hub(self, **overrides):
         settings = dict(listen="127.0.0.1:0", cert=self.path("hub.pem"),
@@ -97,6 +117,7 @@ class KeyExchangeTests(ClientScFixture):
         self.assertEqual(tls["side"], "dialled")
         self.assertEqual(tls["key_exchange_policy"], "prefer-hybrid")
         self.assertIsNone(tls["key_exchange_policy_note"])
+        self.assertIs(tls["key_exchange_fips_fallback"], False)
         self.assertEqual(tls["key_exchange_group"], HYBRID)
         self.assertEqual(tls["key_exchange_kind"], "hybrid")
         self.assertEqual(tls["tls_version"], "TLS 1.3")

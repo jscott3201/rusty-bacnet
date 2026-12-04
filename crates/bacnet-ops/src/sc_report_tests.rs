@@ -29,6 +29,7 @@ fn a_report_serializes_decoded_names_under_stable_field_names() {
             "side": "dialled",
             "key_exchange_policy": "prefer-hybrid",
             "key_exchange_policy_note": null,
+            "key_exchange_fips_fallback": false,
             "key_exchange_group": "X25519MLKEM768",
             "key_exchange_kind": "hybrid",
             "tls_version": "TLS 1.3",
@@ -100,6 +101,47 @@ fn resumed_presented_and_unnamed_values_read_as_what_they_are() {
     assert!(
         policy.starts_with("classical-only [!] not the default"),
         "{policy}"
+    );
+}
+
+/// A configured prefer-hybrid that the FIPS guard lowered is shown as
+/// that: the policy in force, marked, with the configured policy and the
+/// fall-back named, and not as a chosen classical-only.
+#[test]
+fn a_fips_fall_back_names_the_configured_policy() {
+    let chosen = ScTlsSession::for_tests(
+        ScKeyExchangePolicy::ClassicalOnly,
+        Some(ScKeyExchangeGroup::X25519),
+        p256(),
+    );
+    let fell_back = ScTlsSession::for_tests(
+        ScKeyExchangePolicy::PreferHybrid,
+        Some(ScKeyExchangeGroup::X25519),
+        p256(),
+    )
+    .after_fips_fallback();
+    assert!(!chosen.key_exchange_fips_fallback() && fell_back.key_exchange_fips_fallback());
+
+    let report = ScTlsReport::of(&fell_back);
+    assert_eq!(report.key_exchange_policy, "classical-only");
+    assert!(report.key_exchange_fips_fallback);
+    assert_eq!(report.key_exchange_policy_note, Some(FIPS_FALLBACK_NOTE));
+    let text = report.policy_text();
+    assert!(
+        text.starts_with("classical-only [!] configured prefer-hybrid, fell back: "),
+        "{text}"
+    );
+    assert!(text.contains("FIPS module cannot run ML-KEM"), "{text}");
+    assert!(!text.contains("not the default"), "{text}");
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["key_exchange_fips_fallback"], json!(true));
+
+    let report = ScTlsReport::of(&chosen);
+    assert!(!report.key_exchange_fips_fallback);
+    assert!(report.policy_text().starts_with("classical-only [!] not the default"));
+    assert_eq!(
+        policy_note_after(ScKeyExchangePolicy::ClassicalOnly, true),
+        Some(FIPS_FALLBACK_NOTE)
     );
 }
 

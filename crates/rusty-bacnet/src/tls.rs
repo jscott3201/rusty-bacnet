@@ -24,6 +24,20 @@ pub fn build_server_tls_config(
 /// The `sc_key_exchange` keyword (`key_exchange` on `ScHub`; #2871): one of the transport's three
 /// policy names. Anything else is a `ValueError` naming them, at
 /// construction and before any I/O.
+/// As [`key_exchange_arg`], for a class that also runs other transports:
+/// a policy other than the default on a transport that is not BACnet/SC
+/// is a `ValueError`, as the other SC-only keywords are, because a
+/// hardening setting must not be accepted and then do nothing.
+pub fn sc_key_exchange_arg(transport: &str, name: &str) -> PyResult<ScKeyExchangePolicy> {
+    let policy = key_exchange_arg("sc_key_exchange", name)?;
+    if transport != "sc" && policy != ScKeyExchangePolicy::default() {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "sc_key_exchange applies only to transport='sc'",
+        ));
+    }
+    Ok(policy)
+}
+
 pub fn key_exchange_arg(keyword: &str, name: &str) -> PyResult<ScKeyExchangePolicy> {
     name.parse().map_err(|_| {
         let names: Vec<String> = ScKeyExchangePolicy::ALL

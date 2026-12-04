@@ -853,6 +853,22 @@ pub(crate) fn capture_sources(matches: &clap::ArgMatches) -> Result<Vec<String>,
     }
     crate::mstp::check_matches(matches)?;
     crate::routed_paths::check_matches(matches)?;
+    // A hardening setting must not be accepted and then do nothing (#2871):
+    // off BACnet/SC the policy is refused. A profile may be an SC one, and
+    // resolving it refuses the flag when it is not; sc-check has its own
+    // refusal.
+    let may_be_sc = matches.get_flag("sc")
+        || match matches.subcommand() {
+            Some(("tui", tui)) => !tui.get_flag("no_profile"),
+            Some(("mcp" | "sc-check", _)) | None => true,
+            Some(_) => false,
+        };
+    if explicit.iter().any(|id| id == "sc_key_exchange") && !may_be_sc {
+        return Err(clap::Error::raw(
+            clap::error::ErrorKind::ArgumentConflict,
+            "--sc-key-exchange applies only to BACnet/SC: give --sc, or open a BACnet/SC profile\n",
+        ));
+    }
     if matches
         .get_one::<std::net::SocketAddrV4>("nat_global_address")
         .is_some()

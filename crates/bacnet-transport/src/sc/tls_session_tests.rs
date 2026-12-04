@@ -9,6 +9,7 @@ fn session(
     ScTlsSession {
         side: ScTlsSide::Accepted,
         policy: ScKeyExchangePolicy::PreferHybrid,
+        fips_fallback: false,
         handshake: ScHandshakeKind::Full,
         hello_retry: Some(false),
         version: Some(ScTlsVersion::Tls13),

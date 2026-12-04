@@ -294,7 +294,7 @@ impl BACnetServer {
             sc_client_key,
             sc_heartbeat_interval_ms,
             sc_heartbeat_timeout_ms,
-            sc_key_exchange: crate::tls::key_exchange_arg("sc_key_exchange", sc_key_exchange)?,
+            sc_key_exchange: crate::tls::sc_key_exchange_arg(transport, sc_key_exchange)?,
             ipv6_interface,
             mstp: crate::mstp_py::MstpOptions {
                 serial_port,

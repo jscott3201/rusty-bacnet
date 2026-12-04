@@ -262,8 +262,16 @@ class HubLifecycleTests(HubTlsFixture):
             self.assertEqual(status["admin_denied"], 0)
             self.assertEqual(status["outcomes"], dict.fromkeys(OUTCOME_KEYS, 0))
             # Redacted by construction: no key/cert/VMAC/UUID material.
-            # The policy's own field names hold the word "key" (#2871).
-            blob = repr(status).lower().replace("key_exchange", "")
+            # The values are searched without the policy's own fields,
+            # whose names hold the word "key" (#2871) and whose values are
+            # checked above.
+            policy_fields = {"key_exchange_policy", "key_exchange_policy_note",
+                             "key_exchange_fips_fallback"}
+            rest = {key: value for key, value in status.items() if key not in policy_fields}
+            rest["outcomes"] = {key: value for key, value in status["outcomes"].items()
+                                if key != "key_exchange_refusals"}
+            self.assertEqual(status["outcomes"]["key_exchange_refusals"], 0)
+            blob = repr(rest).lower()
             for token in ("key", "cert", "pem", HUB_UUID.hex(), repr(HUB_VMAC).lower(), "begin"):
                 self.assertNotIn(token, blob)
         finally:

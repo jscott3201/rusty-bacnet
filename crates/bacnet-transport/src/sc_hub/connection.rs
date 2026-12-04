@@ -256,7 +256,7 @@ pub(super) async fn serve_connection(
     let tls = Some(Arc::new(crate::sc_tls::session::capture(
         tls_stream.get_ref().1,
         crate::sc::ScTlsSide::Accepted,
-        policy,
+        acceptor.key_exchange,
     )));
 
     // WebSocket upgrade — require and echo the BACnet/SC hub subprotocol.

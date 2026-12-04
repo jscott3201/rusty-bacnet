@@ -521,7 +521,10 @@ impl PyScHub {
                 dict.set_item("key_exchange_policy", policy.as_str())?;
                 dict.set_item(
                     "key_exchange_policy_note",
-                    bacnet_ops::sc_report::policy_note(policy),
+                    bacnet_ops::sc_report::policy_note_after(
+                        policy,
+                        snapshot.key_exchange_fips_fallback,
+                    ),
                 )?;
                 dict.set_item(
                     "key_exchange_fips_fallback",

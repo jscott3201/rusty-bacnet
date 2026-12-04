@@ -4,6 +4,15 @@ use clap::error::ErrorKind;
 
 // The derived parser's debug-build frames nearly fill a 1 MiB test thread,
 // so parse where `main` does: on a thread with a larger stack (#953).
+fn parse_vec(args: &[&'static str]) -> Result<(), clap::Error> {
+    let args = args.to_vec();
+    crate::parse_on_large_stack(move || {
+        use clap::CommandFactory;
+        let matches = Cli::command().try_get_matches_from(args)?;
+        capture_sources(&matches).map(drop)
+    })
+}
+
 fn parse<const N: usize>(args: [&'static str; N]) -> Result<Cli, clap::Error> {
     crate::parse_on_large_stack(move || {
         use clap::{CommandFactory, FromArgMatches};
@@ -252,6 +261,32 @@ fn the_sc_reconnect_flags_reach_the_transport() {
             "discover",
         ]);
         assert_eq!(args(&cli.unwrap()).unwrap().sc_key_exchange, *policy);
+    }
+    // Off BACnet/SC the policy would do nothing, so it is refused, the
+    // default's name included: on B/IP, on B/IPv6 and in a terminal session
+    // that reads no profile. A profile may be an SC one, so those parse.
+    for refused in [
+        vec!["bacnet", "--sc-key-exchange", "hybrid-required", "discover"],
+        vec!["bacnet", "discover", "--sc-key-exchange", "prefer-hybrid"],
+        vec!["bacnet", "--ipv6", "--sc-key-exchange", "classical-only", "discover"],
+        vec!["bacnet", "--sc-key-exchange", "hybrid-required", "tui", "--no-profile"],
+    ] {
+        let error = parse_vec(&refused).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{refused:?}");
+        assert!(
+            error
+                .to_string()
+                .contains("--sc-key-exchange applies only to BACnet/SC"),
+            "{error}"
+        );
+    }
+    for accepted in [
+        vec!["bacnet", "--sc-key-exchange", "hybrid-required", "tui"],
+        vec!["bacnet", "--sc-key-exchange", "hybrid-required", "tui", "--profile", "site"],
+        vec!["bacnet", "--sc-key-exchange", "hybrid-required"],
+        vec!["bacnet", "--sc", "--sc-key-exchange", "hybrid-required", "tui", "--no-profile"],
+    ] {
+        assert!(parse_vec(&accepted).is_ok(), "{accepted:?}");
     }
     let error = parse(["bacnet", "--sc-key-exchange", "hybrid", "discover"]).unwrap_err();
     assert!(

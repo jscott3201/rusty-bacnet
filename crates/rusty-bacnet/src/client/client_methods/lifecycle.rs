@@ -119,7 +119,7 @@ impl BACnetClient {
                 "reconnect applies only to transport='sc'",
             ));
         }
-        let sc_key_exchange = crate::tls::key_exchange_arg("sc_key_exchange", sc_key_exchange)?;
+        let sc_key_exchange = crate::tls::sc_key_exchange_arg(transport, sc_key_exchange)?;
         crate::sc_reconnect::hub_options(
             transport,
             reconnect.is_some(),

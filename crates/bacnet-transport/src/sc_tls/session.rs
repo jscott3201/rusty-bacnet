@@ -21,6 +21,8 @@ use crate::sc::{
     ScTlsVersion,
 };
 
+use super::key_exchange::KeyExchange;
+
 /// The leaf's algorithms, those of the entries after it that were decoded,
 /// and how many more entries there were.
 pub(crate) type Summary = (ScCertificateAlgorithms, Vec<ScCertificateAlgorithms>, u16);
@@ -29,13 +31,13 @@ pub(crate) type Summary = (ScCertificateAlgorithms, Vec<ScCertificateAlgorithms>
 pub(crate) fn capture(
     tls: &rustls::CommonState,
     side: ScTlsSide,
-    policy: ScKeyExchangePolicy,
+    key_exchange: KeyExchange,
 ) -> ScTlsSession {
     let chain = tls.peer_certificates().unwrap_or_default();
     capture_with(
         tls,
         side,
-        policy,
+        key_exchange,
         summarize(chain, |der| algorithms(der.as_ref())),
     )
 }
@@ -45,7 +47,7 @@ pub(crate) fn capture(
 pub(crate) fn capture_with(
     tls: &rustls::CommonState,
     side: ScTlsSide,
-    policy: ScKeyExchangePolicy,
+    key_exchange: KeyExchange,
     certificates: Summary,
 ) -> ScTlsSession {
     let (handshake, hello_retry) = match tls.handshake_kind() {
@@ -60,7 +62,8 @@ pub(crate) fn capture_with(
     let (leaf, presented, presented_omitted) = certificates;
     ScTlsSession {
         side,
-        policy,
+        policy: key_exchange.policy,
+        fips_fallback: key_exchange.fips_fallback,
         handshake,
         hello_retry,
         version: tls

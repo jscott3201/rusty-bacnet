@@ -70,6 +70,7 @@ pub(super) fn hub_tls() -> bacnet_ops::sc_report::ScTlsReport {
         side: "dialled",
         key_exchange_policy: "prefer-hybrid",
         key_exchange_policy_note: None,
+        key_exchange_fips_fallback: false,
         key_exchange_group: Some("X25519MLKEM768".into()),
         key_exchange_kind: "hybrid",
         tls_version: Some("TLS 1.3".into()),

@@ -488,10 +488,16 @@ fn the_key_exchange_policy_is_a_profile_key_and_a_flag() {
     );
     assert!(overrides::has_transport_flags(&cli(&[
         "bacnet",
+        "--sc",
         "--sc-key-exchange",
         "prefer-hybrid",
         "discover"
     ])));
+    // On a profile that is not an SC one the flag is refused, not dropped.
+    let bip = Profile::default();
+    let flags = cli(&["bacnet", "--sc-key-exchange", "hybrid-required", "tui"]);
+    let error = Overrides::from_cli(&flags).unwrap().resolve(&bip).unwrap_err();
+    assert!(error.contains("SC flags"), "{error}");
 }
 
 /// A save whose file went in place but was reported failed (its directory

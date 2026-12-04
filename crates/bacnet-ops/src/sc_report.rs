@@ -25,6 +25,20 @@ use bacnet_transport::sc::{
 /// `hybrid-required` is outside the TLS profile every BACnet/SC device must
 /// support (Annex AB.7.4 as addendum cd to 135-2020 amends it).
 pub const fn policy_note(policy: ScKeyExchangePolicy) -> Option<&'static str> {
+    policy_note_after(policy, false)
+}
+
+/// [`policy_note`] for a policy in force, where `fips_fallback` says the
+/// configuration asked for `prefer-hybrid` and the FIPS guard lowered it:
+/// the note then names the configured policy and why it is not in force,
+/// so `classical-only` is not read as somebody's choice.
+pub const fn policy_note_after(
+    policy: ScKeyExchangePolicy,
+    fips_fallback: bool,
+) -> Option<&'static str> {
+    if fips_fallback {
+        return Some(FIPS_FALLBACK_NOTE);
+    }
     match policy {
         ScKeyExchangePolicy::ClassicalOnly => Some(
             "not the default: classical key exchange only, so a recorded session is not \
@@ -37,6 +51,11 @@ pub const fn policy_note(policy: ScKeyExchangePolicy) -> Option<&'static str> {
         _ => None,
     }
 }
+
+/// The note for a configured `prefer-hybrid` that the FIPS guard lowered.
+pub const FIPS_FALLBACK_NOTE: &str = "configured prefer-hybrid, fell back: the TLS library's FIPS module cannot run ML-KEM on \
+     this CPU, so key exchange is classical only and a recorded session is not protected \
+     against later decryption";
 
 /// What to tell a person after a key-exchange refusal.
 ///
@@ -104,8 +123,12 @@ pub struct ScTlsReport {
     /// This end's policy at the handshake: `prefer-hybrid`,
     /// `classical-only` or `hybrid-required`.
     pub key_exchange_policy: &'static str,
-    /// [`policy_note`] for that policy.
+    /// [`policy_note_after`] for that policy.
     pub key_exchange_policy_note: Option<&'static str>,
+    /// Whether the policy is `classical-only` because the configuration
+    /// asked for `prefer-hybrid` and the TLS library's FIPS module cannot
+    /// run ML-KEM on this CPU.
+    pub key_exchange_fips_fallback: bool,
     /// The group's IANA name (`X25519MLKEM768`); its code point when the
     /// transport has no name; `None` when the TLS library named no group.
     pub key_exchange_group: Option<String>,
@@ -141,7 +164,11 @@ impl ScTlsReport {
                 _ => "accepted",
             },
             key_exchange_policy: policy.as_str(),
-            key_exchange_policy_note: policy_note(policy),
+            key_exchange_policy_note: policy_note_after(
+                policy,
+                session.key_exchange_fips_fallback(),
+            ),
+            key_exchange_fips_fallback: session.key_exchange_fips_fallback(),
             key_exchange_group: session.key_exchange().map(|group| group.to_string()),
             key_exchange_kind: session.key_exchange_kind().as_str(),
             tls_version: session.version().map(|version| version.to_string()),
@@ -240,6 +267,11 @@ impl ScTlsReport {
 }
 
 /// A node's hub connection: its state and what TLS negotiated on it.
+///
+/// The state and the session are read one after the other, not as one
+/// snapshot: across a reconnect a report can say `connected` beside the
+/// session of the connection just before or after. `tls` is `None`
+/// whenever the state read was not connected.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ScLinkReport {
     /// Whether the hub connection is up.
@@ -248,7 +280,7 @@ pub struct ScLinkReport {
     pub hub: Option<&'static str>,
     /// The policy the connection was made under; `None` when not connected.
     pub key_exchange_policy: Option<&'static str>,
-    /// [`policy_note`] for that policy.
+    /// [`policy_note_after`] for that policy.
     pub key_exchange_policy_note: Option<&'static str>,
     /// What the connection negotiated; `None` when not connected.
     pub tls: Option<ScTlsReport>,
@@ -351,6 +383,13 @@ impl<T: bacnet_transport::port::TransportPort + 'static> crate::Client<T> {
             };
             let status = sc.connection_status();
             let connected = status.state == ScConnectionState::Connected;
+            let tls = sc
+                .tls_session()
+                .filter(|_| connected)
+                .map(|session| ScTlsReport::of(&session));
+            let fallback = tls
+                .as_ref()
+                .is_some_and(|tls| tls.key_exchange_fips_fallback);
             Some(ScLinkReport {
                 connected,
                 hub: status.active_hub.map(|hub| match hub {
@@ -358,11 +397,10 @@ impl<T: bacnet_transport::port::TransportPort + 'static> crate::Client<T> {
                     ScActiveHub::Failover => "failover",
                 }),
                 key_exchange_policy: status.key_exchange_policy.map(|policy| policy.as_str()),
-                key_exchange_policy_note: status.key_exchange_policy.and_then(policy_note),
-                tls: sc
-                    .tls_session()
-                    .filter(|_| connected)
-                    .map(|session| ScTlsReport::of(&session)),
+                key_exchange_policy_note: status
+                    .key_exchange_policy
+                    .and_then(|policy| policy_note_after(policy, fallback)),
+                tls,
             })
         }
         #[cfg(not(feature = "sc-tls"))]

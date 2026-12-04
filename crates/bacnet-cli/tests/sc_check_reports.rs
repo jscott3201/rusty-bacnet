@@ -85,6 +85,12 @@ async fn complete_json_preserves_inventory_and_native_paths_without_runtime_cons
                 entry["metadata"]["signature_algorithm_oid"],
                 "1.2.840.10045.4.3.2"
             );
+            // Each algorithm by the transport's name beside its OID (#2871).
+            assert_eq!(entry["metadata"]["public_key_algorithm"], "ECDSA P-256");
+            assert_eq!(
+                entry["metadata"]["signature_algorithm"],
+                "ecdsa-with-SHA256"
+            );
             assert_eq!(entry["validity"], "within_interval");
             assert_eq!(entry["expiry"], "none");
             assert_eq!(
@@ -216,6 +222,10 @@ async fn human_pipe_output_and_json_precedence_preserve_the_same_decision() {
         "SHA-256:",
         "Subject:",
         "Issuer:",
+        "  Public key algorithm: ECDSA P-256\n",
+        "  Signature algorithm: ecdsa-with-SHA256\n",
+        "  Public key algorithm OID: 1.2.840.10045.2.1\n",
+        "  Signature algorithm OID: 1.2.840.10045.4.3.2\n",
         "Not before:",
         "Not after:",
         "SAN: absent",

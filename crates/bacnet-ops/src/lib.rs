@@ -47,6 +47,10 @@
 //!   frame from the transport's frame tap ([`IAmArrivals`]), with its
 //!   arrival time and who put it on the link: the device, a forwarding
 //!   BBMD or a router;
+//! - [`sc_report`]: what a BACnet/SC TLS connection negotiated, decoded
+//!   once for every front end ([`Client::sc_link`]), with the note beside a
+//!   key-exchange policy that is not the default and the hint after a
+//!   refusal;
 //! - [`watch`]: watching points: [`Client::watch`] gives a [`Watch`], a
 //!   stream of each point's [`Update`]s (its latest value, how it came, and
 //!   how its watch goes, [`CovSupport`] included), over the watch hub, one

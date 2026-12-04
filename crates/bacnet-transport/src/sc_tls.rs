@@ -233,7 +233,7 @@ impl TlsWebSocket {
                 .ok_or_else(|| tls_failure::no_peer_certificate(&addr))?;
         let peer_info = std::sync::Arc::new(ScTlsPeerInfo::capture(
             tls_stream.get_ref().1,
-            policy,
+            tls_config.key_exchange(),
             peer_address,
             intended_server_name,
             verified_leaf,

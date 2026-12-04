@@ -5689,7 +5689,12 @@ class ScTlsReport(TypedDict):
     side: Literal["dialled", "accepted"]
     key_exchange_policy: ScKeyExchangePolicy
     key_exchange_policy_note: str | None
-    """Set for a policy other than the default: what it gives up."""
+    """Set for a policy other than the default: what it gives up, or that a
+    configured ``"prefer-hybrid"`` fell back."""
+    key_exchange_fips_fallback: bool
+    """True when the policy is ``"classical-only"`` because the
+    configuration asked for ``"prefer-hybrid"`` and the TLS library's FIPS
+    module cannot run ML-KEM on this CPU."""
     key_exchange_group: str | None
     """The group's IANA name, such as ``"X25519MLKEM768"``; its code point
     when it has no name here; None when the TLS library named none."""
@@ -6456,9 +6461,10 @@ class BACnetClient:
         Follow the link with ``connection_events()`` and
         ``connection_status()`` (#1829).
 
-        ``sc_key_exchange`` (#2871): the TLS key-exchange policy of every hub
-        dial, an ``ScKeyExchangePolicy`` name; any other value raises
-        ValueError. Read what a connection negotiated from
+        ``sc_key_exchange`` (#2871, SC only): the TLS key-exchange policy of
+        every hub dial, an ``ScKeyExchangePolicy`` name; any other value
+        raises ValueError, as does a policy other than the default with
+        another transport. Read what a connection negotiated from
         ``(await client.sc_peer_info()).tls``. A dial this policy refuses
         raises ``BacnetTransportError`` with ``sc_key_exchange_failure`` set.
 
@@ -8494,9 +8500,10 @@ class BACnetServer:
         protocol_revision: int = 22,
         sc_key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
     ) -> None:
-        """``sc_key_exchange`` (#2871, SC only in effect): the TLS
-        key-exchange policy of every hub dial, an ``ScKeyExchangePolicy``
-        name; any other value raises ValueError.
+        """``sc_key_exchange`` (#2871, SC only): the TLS key-exchange
+        policy of every hub dial, an ``ScKeyExchangePolicy`` name; any other
+        value raises ValueError, as does a policy other than the default
+        with another transport.
 
         ``dcc_password`` and ``reinit_password`` hold 1 to 20
         characters; a longer one (#2060) or an empty one (#2094) raises
