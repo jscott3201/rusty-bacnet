@@ -716,6 +716,7 @@ def __init__(
     reconnect: Optional[ScReconnect] = None,
     sc_failover_hub: str | None = None,
     sc_connect_timeout_ms: int | None = None,
+    sc_key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
 ) -> None
 ```
 
@@ -741,6 +742,10 @@ keeps trying the primary and returns to it. `sc_connect_timeout_ms`
 (at least 1, default 10000) bounds each hub dial and Connect-Request.
 Follow the link with `connection_events()` and
 `connection_status()`.
+
+`sc_key_exchange` (#2871): the TLS key-exchange policy of every
+hub dial, an `ScKeyExchangePolicy` name; any other value raises
+ValueError.
 
 ### ScEndpoint.add_analog_input
 

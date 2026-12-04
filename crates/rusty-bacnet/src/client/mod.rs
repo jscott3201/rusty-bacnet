@@ -306,6 +306,8 @@ pub struct BACnetClient {
     sc_failover_hub: Option<String>,
     /// The bound on each hub dial and Connect-Request (#1829).
     sc_connect_timeout_ms: Option<u64>,
+    /// The TLS key-exchange policy of every hub dial (#2871).
+    sc_key_exchange: bacnet_transport::sc::ScKeyExchangePolicy,
     // IPv6 config
     ipv6_interface: Option<String>,
     /// The device instance whose VMAC an ipv6 client uses (H.7.2); `None`

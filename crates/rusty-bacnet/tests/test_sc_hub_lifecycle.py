@@ -35,6 +35,11 @@ STATUS_KEYS = {
     "broadcast_sender_exhausted",
     "broadcast_global_exhausted",
     "outcomes",
+    "key_exchange_policy",
+    "key_exchange_policy_note",
+    "key_exchange_fips_fallback",
+    "hybrid_sessions",
+    "classical_sessions",
 }
 
 
@@ -42,6 +47,7 @@ OUTCOME_KEYS = {
     "connect_timeouts",
     "handshake_accept_drops",
     "heartbeat_retirements",
+    "key_exchange_refusals",
     "registered_capacity_rejections",
     "tls_timeouts",
     "total_active_accept_drops",
@@ -244,14 +250,20 @@ class HubLifecycleTests(HubTlsFixture):
             self.assertIs(status["listening"], True)
             self.assertEqual(status["max_clients"], 7)
             self.assertEqual(status["max_handshakes"], 9)
-            for key in STATUS_KEYS - {"listening", "outcomes"}:
+            for key in STATUS_KEYS - {"listening", "outcomes", "key_exchange_policy",
+                                      "key_exchange_policy_note",
+                                      "key_exchange_fips_fallback"}:
                 self.assertIsInstance(status[key], int)
+            self.assertEqual(status["key_exchange_policy"], "prefer-hybrid")
+            self.assertIsNone(status["key_exchange_policy_note"])
+            self.assertIs(status["key_exchange_fips_fallback"], False)
             self.assertEqual(status["client_count"], 0)
             self.assertEqual(status["handshake_count"], 0)
             self.assertEqual(status["admin_denied"], 0)
             self.assertEqual(status["outcomes"], dict.fromkeys(OUTCOME_KEYS, 0))
             # Redacted by construction: no key/cert/VMAC/UUID material.
-            blob = repr(status).lower()
+            # The policy's own field names hold the word "key" (#2871).
+            blob = repr(status).lower().replace("key_exchange", "")
             for token in ("key", "cert", "pem", HUB_UUID.hex(), repr(HUB_VMAC).lower(), "begin"):
                 self.assertNotIn(token, blob)
         finally:

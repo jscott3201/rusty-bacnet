@@ -148,21 +148,54 @@ fn a_refusal_hint_says_the_cause_can_be_forged_and_never_lowers_the_policy() {
     }
 }
 
-/// The hub list is ordered by VMAC and capped, with the rest counted.
+/// The hub list is ordered by VMAC.
 #[test]
-fn hub_sessions_are_ordered_and_capped() {
+fn hub_sessions_are_ordered() {
     let session = hybrid();
     let address: std::net::SocketAddr = "192.0.2.7:50000".parse().unwrap();
     let uuid = [0x11; 16];
-    let vmacs: Vec<[u8; 6]> = (0..MAX_LISTED_SESSIONS as u8 + 3)
-        .rev()
-        .map(|n| [2, 0, 0, 0, 0, n])
-        .collect();
-    let (listed, omitted) = hub_sessions(vmacs.iter().map(|vmac| (vmac, &uuid, address, &session)));
-    assert_eq!((listed.len(), omitted), (MAX_LISTED_SESSIONS, 3));
+    let vmacs: Vec<[u8; 6]> = (0..5u8).rev().map(|n| [2, 0, 0, 0, 0, n]).collect();
+    let listed = hub_sessions(vmacs.iter().map(|vmac| (vmac, &uuid, address, &session)));
+    assert_eq!(listed.len(), 5);
     assert_eq!(listed[0].vmac, "02:00:00:00:00:00");
     assert_eq!(listed[1].vmac, "02:00:00:00:00:01");
     assert_eq!(listed[0].device_uuid, "11".repeat(16));
     assert_eq!(listed[0].peer_address, "192.0.2.7:50000");
     assert_eq!(listed[0].tls.key_exchange_kind, "hybrid");
+}
+
+/// A refusal as data: the kind by name, the policy, the group for a
+/// handshake that ended outside the policy, and the hint.
+#[test]
+fn a_refusal_report_names_the_kind_and_carries_the_hint() {
+    use bacnet_transport::sc::{ScKeyExchangeGroup, ScTlsAlert};
+    let policy = ScKeyExchangePolicy::HybridRequired;
+    for (failure, kind, negotiated) in [
+        (
+            ScKeyExchangeFailure::no_common_group(policy),
+            "no-common-group",
+            None,
+        ),
+        (
+            ScKeyExchangeFailure::refused_offer(policy, ScTlsAlert::Other(40)),
+            "refused-offer",
+            None,
+        ),
+        (
+            ScKeyExchangeFailure::outside_policy(policy, Some(ScKeyExchangeGroup::X25519)),
+            "outside-policy",
+            Some(ScKeyExchangeGroup::X25519.to_string()),
+        ),
+    ] {
+        let report = ScKeyExchangeFailureReport::of(failure);
+        assert_eq!(report.kind, kind);
+        assert_eq!(report.policy, "hybrid-required");
+        assert_eq!(report.negotiated, negotiated);
+        assert_eq!(report.detail, failure.to_string());
+        assert_eq!(report.hint, key_exchange_hint(failure));
+        let json = serde_json::to_value(&report).unwrap();
+        let mut names: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
+        names.sort();
+        assert_eq!(names, ["detail", "hint", "kind", "negotiated", "policy"]);
+    }
 }

@@ -193,7 +193,7 @@ impl PyValue {
 
 /// `json` as plain Python data: the shape the `bacnet` tool writes, a REAL
 /// as the shortest decimal that reads back as it.
-fn json_to_py(py: Python<'_>, json: &serde_json::Value) -> PyResult<Py<PyAny>> {
+pub(crate) fn json_to_py(py: Python<'_>, json: &serde_json::Value) -> PyResult<Py<PyAny>> {
     use serde_json::Value as Json;
     Ok(match json {
         Json::Null => py.None(),

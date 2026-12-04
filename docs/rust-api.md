@@ -13503,6 +13503,19 @@ over B/IP without naming a transport type (`.interface(ip)`, `.port(..)`,
 `OpsError`. For SC, `tls` is `bacnet_ops::ScNodeTlsConfig::from_pem_files(ca,
 cert, key)?`, whose refusal is `OpsError::Tls(ScTlsConfigError)` (see
 [SC TLS material from PEM](#sc-tls-material-from-pem)).
+`Client::sc_link()` (#2871) reports a BACnet/SC client's hub connection as
+`sc_report::ScLinkReport`: connected or not, the hub in use, the
+key-exchange policy and, in `tls`, an `ScTlsReport` of what the handshake
+negotiated; `None` on any other transport. `sc_report` is the one
+presentation the CLI, the TUI, the MCP server and the Python wheel print and
+serialize: `ScTlsReport::of(&ScTlsSession)` with `summary()`,
+`handshake_text()`, `policy_text()`, `leaf_text()` and `lines()`,
+`hub_sessions(..)` for a hub's list, `policy_note(policy)`,
+`ScKeyExchangeFailureReport::of(failure)` and `key_exchange_hint(failure)`,
+whose text never offers a lower policy. Every name is the transport's own.
+`bacnet_ops` re-exports `ScKeyExchangePolicy`, `ScKeyExchangeGroup`,
+`ScKeyExchangeKind`, `ScKeyExchangeFailure`, `ScKeyExchangePolicyParseError`
+and `ScTlsSession`.
 `Client::over(low)` wraps a `BACnetClient<T>` already built, and
 `Client::new(client, limits)` an `Arc<BACnetClient<T>>` and an
 `Arc<RequestLimits>` (`RequestLimits::new(per_second)`, 0 for no cap); a

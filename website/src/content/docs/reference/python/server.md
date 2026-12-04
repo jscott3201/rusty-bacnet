@@ -160,8 +160,13 @@ def __init__(
     after_reinitialize: Optional[AfterReinitialize] = None,
     router: Optional[BACnetRouter] = None,
     protocol_revision: int = 22,
+    sc_key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
 ) -> None
 ```
+
+`sc_key_exchange` (#2871, SC only in effect): the TLS
+key-exchange policy of every hub dial, an `ScKeyExchangePolicy`
+name; any other value raises ValueError.
 
 `dcc_password` and `reinit_password` hold 1 to 20
 characters; a longer one (#2060) or an empty one (#2094) raises
@@ -3082,6 +3087,10 @@ existing admission\_policy can further deny. Shared native validation rejects
 overlapping ownership and local Hub VMAC conflicts before PEM I/O/bind.
 Inputs are copied; status/repr/errors do not expose certificate contents.
 This is installation policy, not end-to-end relayed authentication.
+`key_exchange` (#2871) is the TLS key-exchange policy of every accepted
+connection, an `ScKeyExchangePolicy` name (ValueError otherwise);
+`status()` reports it with the sessions by kind and `sessions()`
+lists what each client negotiated.
 `stop()` is forceful and idempotent; `shutdown_gracefully()` runs the
 Disconnect/Ack/close exchange and consumes the hub; dropping the hub
 without awaiting close only seals admission and cannot guarantee cleanup.
@@ -3118,6 +3127,7 @@ def __init__(
     broadcast_global_per_second: int = 512,
     relay_send_budget_ms: int = 5000,
     certificate_bindings: Sequence[ScHubCertificateBinding] | None = None,
+    key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
 ) -> None
 ```
 
@@ -3152,6 +3162,16 @@ def status(self) -> Awaitable[ScHubStatus]
 ```
 
 Bounded redacted snapshot (RuntimeError before start/after stop).
+
+### ScHub.sessions
+
+```python
+def sessions(self) -> Awaitable[list[ScHubSession]]
+```
+
+What each registered client's TLS handshake negotiated (#2871),
+ordered by VMAC: one entry per client, so at most `max_clients`.
+RuntimeError before start and after stop.
 
 ### ScHub.__aenter__
 
@@ -3440,6 +3460,7 @@ Keys:
 - `unicast_send_timeout: int`
 - `unicast_send_error: int`
 - `heartbeat_retirements: int`
+- `key_exchange_refusals: int`: Handshakes refused because the client offered no group the hub's key-exchange policy allows (#2871).
 
 ## ScHubStatus
 
@@ -3449,6 +3470,11 @@ Bounded hub snapshot: counts and kind labels only (no keys/VMAC maps).
 
 Keys:
 
+- `key_exchange_policy: ScKeyExchangePolicy`
+- `key_exchange_policy_note: str | None`
+- `key_exchange_fips_fallback: bool`: True when the policy is `"classical-only"` because the TLS library's FIPS module cannot run ML-KEM on this CPU.
+- `hybrid_sessions: int`
+- `classical_sessions: int`
 - `listening: bool`
 - `max_clients: int`
 - `max_handshakes: int`

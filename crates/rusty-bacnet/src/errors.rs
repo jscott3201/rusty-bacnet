@@ -300,6 +300,19 @@ pub(crate) fn routing_table_err(err: bacnet_client::client::RoutingTableError) -
     }
 }
 
+/// The key-exchange refusal behind a failed BACnet/SC dial, if that is
+/// what `io` carries.
+fn key_exchange_failure(io: &std::io::Error) -> Option<bacnet_transport::sc::ScKeyExchangeFailure> {
+    use bacnet_transport::sc::{ScConnectError, ScTlsFailure};
+    match ScConnectError::from_io_error(io)? {
+        ScConnectError::WebSocket {
+            tls: Some(ScTlsFailure::KeyExchange(failure)),
+            ..
+        } => Some(*failure),
+        _ => None,
+    }
+}
+
 /// `BacnetTransportError` for an `io::Error`: `errno` is the operating
 /// system's code when the error or one in its source chain carries one, else
 /// the code for its kind where one exists, else `None`. `strerror` is the
@@ -307,6 +320,12 @@ pub(crate) fn routing_table_err(err: bacnet_client::client::RoutingTableError) -
 /// finalizing.
 fn transport_error(io: std::io::Error) -> PyErr {
     let mut message = io.to_string();
+    // A refusal by this end's key-exchange policy: what to check, and never
+    // a lower policy (#2871). The typed cause is `sc_key_exchange_failure`.
+    if let Some(failure) = key_exchange_failure(&io) {
+        message.push_str(". ");
+        message.push_str(&bacnet_ops::sc_report::key_exchange_hint(failure));
+    }
     // The transport's message can't name the Python keyword (#2691).
     if bacnet_transport::bip::LoopbackBroadcastRefused::from_io_error(&io).is_some() {
         message.push_str(" (the broadcast_address= keyword)");
@@ -326,6 +345,12 @@ fn transport_error(io: std::io::Error) -> PyErr {
             instance.setattr(
                 "sc_untrusted_peer",
                 Py::new(py, crate::sc_peer::PyScUntrustedPeerInfo(info.clone()))?,
+            )?;
+        }
+        if let Some(failure) = key_exchange_failure(&io) {
+            instance.setattr(
+                "sc_key_exchange_failure",
+                crate::sc_peer::key_exchange_failure_dict(py, failure)?,
             )?;
         }
         Ok(PyErr::from_value(instance))
@@ -374,6 +399,7 @@ fn transport_error_type(py: Python<'_>) -> PyResult<&Py<PyType>> {
         let namespace = PyDict::new(py);
         namespace.set_item("__module__", "rusty_bacnet")?;
         namespace.set_item("sc_untrusted_peer", py.None())?;
+        namespace.set_item("sc_key_exchange_failure", py.None())?;
         namespace.set_item(
             "__doc__",
             "A transport I/O failure: a bind, listen, dial or socket error, or a serial \

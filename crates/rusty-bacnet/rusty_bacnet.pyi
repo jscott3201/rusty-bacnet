@@ -5092,6 +5092,9 @@ class BacnetTransportError(BacnetError, OSError):
     None when unavailable at the verification observation point. This is not
     an authenticated peer or a history of background reconnect failures.
     """
+    sc_key_exchange_failure: ScKeyExchangeFailure | None
+    """Set when a BACnet/SC dial was refused by this end's key-exchange
+    policy (#2871); None otherwise. The message ends with its ``hint``."""
 
 class BacnetStateError(BacnetError, RuntimeError):
     """Raised when a call is refused for the state its component is in
@@ -5660,6 +5663,73 @@ class ScUntrustedPeerInfo:
     @property
     def certificates(self) -> tuple[ScPeerCertificate, ...]: ...
 
+ScKeyExchangePolicy = Literal["prefer-hybrid", "classical-only", "hybrid-required"]
+"""The TLS key-exchange policy of a BACnet/SC connection (#2871).
+
+``"prefer-hybrid"`` (the default) offers hybrid post-quantum groups first and
+still accepts a classical one. ``"classical-only"`` is for a peer or a
+middlebox known to mishandle the larger hybrid offer, never an answer to one
+failed handshake. ``"hybrid-required"`` refuses a peer without a hybrid group
+and is outside the profile every BACnet/SC device must support.
+"""
+
+class ScCertificateAlgorithms(TypedDict):
+    """One certificate's two algorithms, by name."""
+    public_key: str
+    signature: str
+
+class ScTlsReport(TypedDict):
+    """What one BACnet/SC TLS connection negotiated (#2871). The same names
+    are used by the ``bacnet`` tool and its MCP server.
+
+    Only ``leaf`` describes authentication, and only the leaf certificate:
+    the path above it is not judged. ``presented`` holds the other
+    certificates the peer sent, in the order sent and not verified.
+    """
+    side: Literal["dialled", "accepted"]
+    key_exchange_policy: ScKeyExchangePolicy
+    key_exchange_policy_note: str | None
+    """Set for a policy other than the default: what it gives up."""
+    key_exchange_group: str | None
+    """The group's IANA name, such as ``"X25519MLKEM768"``; its code point
+    when it has no name here; None when the TLS library named none."""
+    key_exchange_kind: Literal["hybrid", "classical", "unknown"]
+    tls_version: str | None
+    """``"TLS 1.3"``."""
+    cipher_suite: str | None
+    """The suite's IANA name, such as ``"TLS_AES_256_GCM_SHA384"``."""
+    handshake: Literal["full", "resumed", "unknown"]
+    hello_retry: bool | None
+    """Whether a full handshake took a HelloRetryRequest; None when the TLS
+    library does not say (a resumed handshake)."""
+    leaf: ScCertificateAlgorithms
+    leaf_authentication: Literal["leaf-post-quantum", "leaf-classical", "unknown"]
+    presented: list[ScCertificateAlgorithms]
+    presented_omitted: int
+
+class ScKeyExchangeFailure(TypedDict):
+    """A handshake refused by this end's key-exchange policy (#2871).
+
+    The apparent cause travels unauthenticated, so a station on the network
+    path can produce it. ``hint`` says what to check; a failed handshake is
+    never by itself a reason to lower the policy.
+    """
+    kind: Literal["no-common-group", "refused-offer", "outside-policy", "other"]
+    policy: ScKeyExchangePolicy
+    negotiated: str | None
+    """For ``outside-policy``: the group the handshake settled on, if named."""
+    detail: str
+    hint: str
+
+class ScHubSession(TypedDict):
+    """One registered hub client and what its TLS handshake negotiated."""
+    vmac: str
+    """Six octets as hex, colon-separated."""
+    device_uuid: str
+    """Sixteen octets as hex."""
+    peer_address: str
+    tls: ScTlsReport
+
 class ScPeerInfo:
     """Frozen historical observation; does not retain a client or socket."""
     @property
@@ -5676,6 +5746,27 @@ class ScPeerInfo:
     def protocol_version(self) -> str | None: ...
     @property
     def cipher_suite(self) -> str | None: ...
+    @property
+    def tls(self) -> ScTlsReport:
+        """What the handshake negotiated, with the names every surface uses
+        (#2871). ``protocol_version`` and ``cipher_suite`` keep the TLS
+        library's own spellings; ``tls`` has the IANA names."""
+        ...
+    @property
+    def key_exchange_group(self) -> str | None:
+        """The key-exchange group's IANA name, such as ``"X25519MLKEM768"``."""
+        ...
+    @property
+    def key_exchange_kind(self) -> Literal["hybrid", "classical", "unknown"]: ...
+    @property
+    def key_exchange_policy(self) -> ScKeyExchangePolicy:
+        """This end's policy at the handshake."""
+        ...
+    @property
+    def hello_retry(self) -> bool | None:
+        """Whether a full handshake took a HelloRetryRequest; None when the
+        TLS library does not say."""
+        ...
     @property
     def leaf_sha256(self) -> bytes: ...
     @property
@@ -5760,6 +5851,11 @@ class ScEvent:
     @property
     def error_code(self) -> ErrorCode | None:
         """The NAK's error code, for a ``nak`` cause."""
+        ...
+    @property
+    def key_exchange_failure(self) -> ScKeyExchangeFailure | None:
+        """For a ``tls`` cause that is a refusal by this end's key-exchange
+        policy (#2871); None for every other cause."""
         ...
     @property
     def attempt(self) -> int | None:
@@ -6290,6 +6386,7 @@ class BACnetClient:
         sc_npdu_per_origin_limit: int | None = None,
         sc_failover_hub: str | None = None,
         sc_connect_timeout_ms: int | None = None,
+        sc_key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
         sc_control_rate_limit: tuple[int, int] | None = None,
         router: Optional[BACnetRouter] = None,
         write_policy: Optional[WritePolicy] = None,
@@ -6358,6 +6455,12 @@ class BACnetClient:
         least 1, default 10000) bounds each hub dial and Connect-Request.
         Follow the link with ``connection_events()`` and
         ``connection_status()`` (#1829).
+
+        ``sc_key_exchange`` (#2871): the TLS key-exchange policy of every hub
+        dial, an ``ScKeyExchangePolicy`` name; any other value raises
+        ValueError. Read what a connection negotiated from
+        ``(await client.sc_peer_info()).tls``. A dial this policy refuses
+        raises ``BacnetTransportError`` with ``sc_key_exchange_failure`` set.
 
         ``bbmd`` / ``foreign_device`` (at most one, else ValueError): run
         the client as a BBMD (B/IP only), or register it with a BBMD on
@@ -8389,8 +8492,13 @@ class BACnetServer:
         after_reinitialize: Optional[AfterReinitialize] = None,
         router: Optional[BACnetRouter] = None,
         protocol_revision: int = 22,
+        sc_key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
     ) -> None:
-        """``dcc_password`` and ``reinit_password`` hold 1 to 20
+        """``sc_key_exchange`` (#2871, SC only in effect): the TLS
+        key-exchange policy of every hub dial, an ``ScKeyExchangePolicy``
+        name; any other value raises ValueError.
+
+        ``dcc_password`` and ``reinit_password`` hold 1 to 20
         characters; a longer one (#2060) or an empty one (#2094) raises
         ValueError here. None configures no password.
 
@@ -10697,9 +10805,19 @@ class ScHubOutcomeCounts(TypedDict):
     unicast_send_timeout: int
     unicast_send_error: int
     heartbeat_retirements: int
+    key_exchange_refusals: int
+    """Handshakes refused because the client offered no group the hub's
+    key-exchange policy allows (#2871)."""
 
 class ScHubStatus(TypedDict):
     """Bounded hub snapshot: counts and kind labels only (no keys/VMAC maps)."""
+    key_exchange_policy: ScKeyExchangePolicy
+    key_exchange_policy_note: str | None
+    key_exchange_fips_fallback: bool
+    """True when the policy is ``"classical-only"`` because the TLS
+    library's FIPS module cannot run ML-KEM on this CPU."""
+    hybrid_sessions: int
+    classical_sessions: int
     listening: bool
     max_clients: int
     max_handshakes: int
@@ -10797,6 +10915,10 @@ class ScHub:
     overlapping ownership and local Hub VMAC conflicts before PEM I/O/bind.
     Inputs are copied; status/repr/errors do not expose certificate contents.
     This is installation policy, not end-to-end relayed authentication.
+    ``key_exchange`` (#2871) is the TLS key-exchange policy of every accepted
+    connection, an ``ScKeyExchangePolicy`` name (ValueError otherwise);
+    ``status()`` reports it with the sessions by kind and ``sessions()``
+    lists what each client negotiated.
     ``stop()`` is forceful and idempotent; ``shutdown_gracefully()`` runs the
     Disconnect/Ack/close exchange and consumes the hub; dropping the hub
     without awaiting close only seals admission and cannot guarantee cleanup.
@@ -10831,6 +10953,7 @@ class ScHub:
         broadcast_global_per_second: int = 512,
         relay_send_budget_ms: int = 5000,
         certificate_bindings: Sequence[ScHubCertificateBinding] | None = None,
+        key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
     ) -> None: ...
 
     def start(self) -> Awaitable[None]:
@@ -10847,6 +10970,12 @@ class ScHub:
 
     def status(self) -> Awaitable[ScHubStatus]:
         """Bounded redacted snapshot (RuntimeError before start/after stop)."""
+        ...
+
+    def sessions(self) -> Awaitable[list[ScHubSession]]:
+        """What each registered client's TLS handshake negotiated (#2871),
+        ordered by VMAC: one entry per client, so at most ``max_clients``.
+        RuntimeError before start and after stop."""
         ...
 
     def __aenter__(self) -> Awaitable[ScHub]: ...
@@ -11523,6 +11652,7 @@ class ScEndpoint:
         reconnect: Optional[ScReconnect] = None,
         sc_failover_hub: str | None = None,
         sc_connect_timeout_ms: int | None = None,
+        sc_key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
     ) -> None:
         """``read_work_limit``, ``min_request_interval_ms``,
         ``on_reinitialize``, ``after_reinitialize``, ``reinit_password``,
@@ -11545,7 +11675,11 @@ class ScEndpoint:
         keeps trying the primary and returns to it. ``sc_connect_timeout_ms``
         (at least 1, default 10000) bounds each hub dial and Connect-Request.
         Follow the link with ``connection_events()`` and
-        ``connection_status()``."""
+        ``connection_status()``.
+
+        ``sc_key_exchange`` (#2871): the TLS key-exchange policy of every
+        hub dial, an ``ScKeyExchangePolicy`` name; any other value raises
+        ValueError."""
         ...
 
     def add_analog_input(self, instance: int, name: str, units: EngineeringUnits | int = 62, present_value: float = 0.0, *, tags: Optional[list[NameValue]] = None, profile_location: Optional[str] = None, profile_name: Optional[str] = None, high_limit: float | None = None, low_limit: float | None = None, deadband: float | None = None, limit_enable: BitString | None = None, time_delay: int | None = None, time_delay_normal: int | None = None) -> None:

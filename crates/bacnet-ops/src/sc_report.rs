@@ -20,9 +20,6 @@ use bacnet_transport::sc::{
     ScLeafAuthenticationKind, ScTlsSession, ScTlsSide,
 };
 
-/// The most hub sessions an [`ScHubReport`] lists; the rest are counted.
-pub const MAX_LISTED_SESSIONS: usize = 64;
-
 /// What a front end says beside a policy other than the default, or `None`
 /// for `prefer-hybrid`. `classical-only` lowers protection;
 /// `hybrid-required` is outside the TLS profile every BACnet/SC device must
@@ -270,31 +267,8 @@ pub struct ScHubSessionReport {
     pub tls: ScTlsReport,
 }
 
-/// A hub's policy, its sessions by kind, and a bounded list of them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ScHubReport {
-    /// The hub's policy.
-    pub key_exchange_policy: &'static str,
-    /// [`policy_note`] for that policy.
-    pub key_exchange_policy_note: Option<&'static str>,
-    /// Whether the policy is `classical-only` because the TLS library's
-    /// FIPS module cannot run ML-KEM on this CPU.
-    pub key_exchange_fips_fallback: bool,
-    /// Registered clients on a hybrid group.
-    pub hybrid_sessions: usize,
-    /// Registered clients on a classical group.
-    pub classical_sessions: usize,
-    /// Handshakes the hub refused because the client offered no group the
-    /// policy allows.
-    pub key_exchange_refusals: u64,
-    /// At most [`MAX_LISTED_SESSIONS`] sessions, ordered by VMAC.
-    pub sessions: Vec<ScHubSessionReport>,
-    /// Sessions beyond the list.
-    pub sessions_omitted: usize,
-}
-
-/// The sessions of a hub as a bounded, ordered list: at most
-/// [`MAX_LISTED_SESSIONS`], by VMAC, and how many were left out.
+/// The sessions of a hub's registered clients, ordered by VMAC. The hub
+/// keeps one per client, so the list is bounded by its client limit.
 pub fn hub_sessions<'a>(
     sessions: impl IntoIterator<
         Item = (
@@ -304,21 +278,57 @@ pub fn hub_sessions<'a>(
             &'a ScTlsSession,
         ),
     >,
-) -> (Vec<ScHubSessionReport>, usize) {
+) -> Vec<ScHubSessionReport> {
     let mut all: Vec<_> = sessions.into_iter().collect();
     all.sort_by_key(|(vmac, ..)| **vmac);
-    let omitted = all.len().saturating_sub(MAX_LISTED_SESSIONS);
-    let listed = all
-        .into_iter()
-        .take(MAX_LISTED_SESSIONS)
+    all.into_iter()
         .map(|(vmac, uuid, peer_address, tls)| ScHubSessionReport {
             vmac: crate::octets::hex_sep(vmac, ":"),
             device_uuid: crate::octets::hex(uuid),
             peer_address: peer_address.to_string(),
             tls: ScTlsReport::of(tls),
         })
-        .collect();
-    (listed, omitted)
+        .collect()
+}
+
+/// A key-exchange refusal as data: the typed cause by name, the policy
+/// that decided it, the transport's own sentence, and the hint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ScKeyExchangeFailureReport {
+    /// `no-common-group` (the accepting side found no group it allows in
+    /// the offer), `refused-offer` (the dialling side's offer was ended by
+    /// an alert before any certificate; inferred, and forgeable) or
+    /// `outside-policy` (the handshake ended on a group outside the policy).
+    pub kind: &'static str,
+    /// This end's policy.
+    pub policy: &'static str,
+    /// For `outside-policy`: the group the handshake settled on, when named.
+    pub negotiated: Option<String>,
+    /// The transport's sentence for the cause.
+    pub detail: String,
+    /// [`key_exchange_hint`]: what to check; never a lower policy.
+    pub hint: String,
+}
+
+impl ScKeyExchangeFailureReport {
+    /// Decode `failure`.
+    pub fn of(failure: ScKeyExchangeFailure) -> Self {
+        let (kind, negotiated) = match failure {
+            ScKeyExchangeFailure::NoCommonGroup { .. } => ("no-common-group", None),
+            ScKeyExchangeFailure::RefusedOffer { .. } => ("refused-offer", None),
+            ScKeyExchangeFailure::OutsidePolicy { negotiated, .. } => {
+                ("outside-policy", negotiated.map(|group| group.to_string()))
+            }
+            _ => ("other", None),
+        };
+        Self {
+            kind,
+            policy: failure.policy().as_str(),
+            negotiated,
+            detail: failure.to_string(),
+            hint: key_exchange_hint(failure),
+        }
+    }
 }
 
 impl<T: bacnet_transport::port::TransportPort + 'static> crate::Client<T> {

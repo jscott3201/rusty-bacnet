@@ -52,7 +52,7 @@ class ScHubOptionTests(unittest.TestCase):
         for cls, names in (
             ("ScEvent", {"kind", "hub", "hub_vmac", "cause", "cause_code", "cause_detail",
                          "dial_stage", "http_status", "close_status", "error_class",
-                         "error_code", "attempt", "backoff"}),
+                         "error_code", "key_exchange_failure", "attempt", "backoff"}),
             ("ScLinkStatus", {"state", "active_hub", "hub_vmac", "heartbeat_age",
                               "heartbeat_rtt"}),
             ("ScEventIterator", {"missed"}),

@@ -203,6 +203,7 @@ impl super::BACnetServer {
             sc_client_key: None,
             sc_heartbeat_interval_ms: None,
             sc_heartbeat_timeout_ms: None,
+            sc_key_exchange: Default::default(),
             ipv6_interface: None,
             mstp: crate::mstp_py::MstpOptions {
                 serial_port: None,
