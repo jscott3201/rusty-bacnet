@@ -2849,7 +2849,10 @@ checked, and no session is kept for it, so the peer's next attempt is
 counted again. A hub counts each refusal in
 `status()["outcomes"]["peer_chain_refusals"]`; a node's dial raises
 `BacnetTransportError` whose message names the count and the limit, and
-whose `sc_untrusted_peer` keeps only the first limit + 1 certificates. Only
+whose `sc_untrusted_peer` keeps only the first limit + 1 certificates. Its
+`sc_peer_chain_refusal` holds the two as a dict, `presented` (the leaf
+included) and `limit`, and is `None` on every other failure (#2889); a
+refused reconnect has the same dict as `ScEvent.peer_chain_refusal`. Only
 the refusing end learns the count: a node whose own chain a hub refuses
 finishes its TLS 1.3 handshake first and then reads a `certificate_unknown`
 alert, reported as `BadCertificate`, during the WebSocket upgrade, with no
@@ -2869,7 +2872,11 @@ print((await hub.status())["outcomes"]["peer_chain_refusals"])
 connection. It returns a frozen `ScPeerInfo`, or `None` while disconnected or
 reconnecting. A non-SC, stopped or closing client raises `RuntimeError`. The
 result and its nested values own data only; keeping them after close keeps no
-client or socket alive.
+client or socket alive. `await server.sc_peer_info()` on a BACnet/SC
+`BACnetServer` (an endpoint's included) and `await endpoint.sc_peer_info()` on
+an `ScEndpoint` read their own hub connection the same way (#2889): `None`
+while the link is down, `RuntimeError` off BACnet/SC, before start and after
+stop or close.
 
 ```python
 peer = await client.sc_peer_info()

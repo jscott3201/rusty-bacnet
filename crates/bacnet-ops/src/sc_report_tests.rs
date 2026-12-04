@@ -194,14 +194,14 @@ fn a_refusal_hint_says_the_cause_can_be_forged_and_never_lowers_the_policy() {
     }
 }
 
-/// The hub list is ordered by VMAC.
+/// The session list is ordered by VMAC.
 #[test]
-fn hub_sessions_are_ordered() {
+fn peer_sessions_are_ordered() {
     let session = hybrid();
     let address: std::net::SocketAddr = "192.0.2.7:50000".parse().unwrap();
     let uuid = [0x11; 16];
     let vmacs: Vec<[u8; 6]> = (0..5u8).rev().map(|n| [2, 0, 0, 0, 0, n]).collect();
-    let listed = hub_sessions(vmacs.iter().map(|vmac| (vmac, &uuid, address, &session)));
+    let listed = peer_sessions(vmacs.iter().map(|vmac| (vmac, &uuid, address, &session)));
     assert_eq!(listed.len(), 5);
     assert_eq!(listed[0].vmac, "02:00:00:00:00:00");
     assert_eq!(listed[1].vmac, "02:00:00:00:00:01");

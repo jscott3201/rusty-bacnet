@@ -398,8 +398,8 @@ screen, MCP's `bacnet://session`, Python's `ScPeerInfo.tls`, and in Rust
 `ScTransport::tls_session()`. A hub lists every registered client's report
 (`sessions()`) and counts hybrid and classical sessions in its status. A
 direct listener lists each accepted peer's report with
-`DirectListener::sessions()`, in Rust only so far
-([#2889](https://github.com/jscott3201/rusty-bacnet/issues/2889)).
+`DirectListener::sessions()`, in Rust only, since the other surfaces host
+no direct listener.
 The PICS declares the algorithms beyond the required profile and the policy.
 
 More: [post-quantum key exchange on BACnet/SC](https://jscott3201.github.io/rusty-bacnet/connect/post-quantum/)

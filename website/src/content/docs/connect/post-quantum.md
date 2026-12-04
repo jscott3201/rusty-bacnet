@@ -70,7 +70,7 @@ A failed handshake is never by itself a reason to lower the policy. The messages
 
 ## See what a connection negotiated
 
-A node keeps a report of what its hub connection negotiated, and a hub keeps one for each client it registers: the key-exchange group and whether it is hybrid or classical, the policy, the TLS version and cipher suite, and the algorithms of the peer's leaf certificate. A direct-connection listener keeps one for each peer it accepts, which only Rust shows so far ([#2889](https://github.com/jscott3201/rusty-bacnet/issues/2889)).
+A node keeps a report of what its hub connection negotiated, and a hub keeps one for each client it registers: the key-exchange group and whether it is hybrid or classical, the policy, the TLS version and cipher suite, and the algorithms of the peer's leaf certificate. A direct-connection listener keeps one for each peer it accepts, which only Rust shows, because the other surfaces host no direct listener.
 
 - **Command line**: a one-shot command with `-v` logs it once the hub connection is made.
 - **Terminal UI**: the SC screen's [Hub connection](/rusty-bacnet/tui/bacnet-sc/#hub-connection) view.
