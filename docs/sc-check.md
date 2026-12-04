@@ -283,7 +283,10 @@ keeps them as errors for auditing.
   (likely clock skew), an unreadable CA-file or chain entry (the TLS
   configuration decides about those when it loads them), and files past the
   inspection limits above (`credentials.too_many_certificates` and the like:
-  not assessed, still checked by TLS).
+  not assessed, still checked by TLS). Two more come from the node's settings
+  rather than its files, so this command does not report them: the hub name
+  check turned off (`hub_name_check.off`), and that with no key pin
+  (`hub_key_pins.none`).
   - In the TUI, a profile with warnings connects only after `y` on the preview
     accepts the warnings shown. The check runs again just before the dial; a
     warning that was not on the preview (a file changed meanwhile) refuses the
