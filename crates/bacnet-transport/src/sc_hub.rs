@@ -573,6 +573,8 @@ mod response_silence_lifecycle_tests;
 #[cfg(test)]
 mod response_silence_tests;
 #[cfg(test)]
+mod site_test_support;
+#[cfg(test)]
 mod upgrade_key_tests;
 #[cfg(test)]
 mod upgrade_refusal_tests;

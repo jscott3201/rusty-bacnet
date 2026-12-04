@@ -9206,7 +9206,11 @@ nonintegers raise `TypeError`. These are local representation bounds, not
 normative BACnet probe ranges. Broadcast burst/refill fields use the existing
 native rate policy with bounds `1..=(2**64 - 1)//1_000_000_000`; one token admits
 one broadcast request, not one recipient. Exhaustion silently drops and updates
-`broadcast_sender_exhausted` or `broadcast_global_exhausted`. All these settings
+`broadcast_sender_exhausted` or `broadcast_global_exhausted`. The sender budget
+belongs to the client's verified certificate (#2900), as `control_rate_limit`'s
+does: reconnects and parallel connections under one certificate share it, and
+so do clients that share a certificate. The hub keeps at most 256 certificates'
+sender budgets, with the transports' overflow bucket. All these settings
 are validated in the constructor before file I/O or bind. Installed mutual-TLS
 tests cover the probe and the rate and counter settings.
 

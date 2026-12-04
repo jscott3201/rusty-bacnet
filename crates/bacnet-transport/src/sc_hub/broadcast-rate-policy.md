@@ -9,8 +9,9 @@ Only an already-classified `HubRelayTarget::Broadcast` spends tokens. The three
 eligible forwarding families (Encapsulated-NPDU, Unknown, Proprietary) share one
 sender bucket and one hub bucket. Checks occur after existing admission and
 activity accounting, but before relay encoding, recipient collection, copying,
-or fanout. Sender identity is the handler's registered VMAC lease, never a
-peer-supplied origin; the bucket lives in that handler, without a per-VMAC map.
+or fanout. The sender is the client certificate the connection's TLS handshake
+verified (#2900), never a peer-supplied origin or the connection itself; see
+"Sender identity" below.
 
 Unicast is unchanged, including relayed unicast whose destination is removed.
 Address-Resolution/ACK, Advertisement/Solicitation and Results are unicast
@@ -31,19 +32,50 @@ source and does not claim the numeric quotas come from it.
 An Encapsulated-NPDU that carries a network-layer message is first charged
 against its client certificate's control-message budget (`control_rate.rs`,
 the transports' `ScControlRateLimit` and table), once per message, unicast or
-broadcast. Unlike the sender bucket here, that budget is shared by every
-connection under the certificate and outlives them.
+broadcast. Like the sender bucket here, that budget is shared by every
+connection under the certificate and outlives them, in its own table.
 That check runs before both broadcast buckets, so a message it drops debits
 neither of them and counts only in `ScHubOutcomeCounts::control_rate_drops`.
 A message that passes it and is then refused here keeps its spent control
 token, as a sender token is kept when the hub bucket refuses. APDUs and the
 other two forwarding families never touch the control budget.
 
+## Sender identity (#2900)
+
+Each sender bucket belongs to a client certificate: the `ScPrincipal` of the
+leaf the TLS handshake verified, the key the control-message limit and the
+certificate bindings use. Reconnects and parallel connections under one
+certificate spend one sender budget, and so do clients that share a
+certificate. A certificate's bucket is created full on its first broadcast
+and outlives its connections, so reconnecting refills nothing; only time does.
+
+The buckets live in one hub-wide table, the transports' bounded `RateTable`
+(`rate_table.rs`, shared with the control-message limit): at most 256
+certificates, the hub's default client cap. When it is full, buckets that have
+refilled completely are dropped to make room, losing nothing, as a new bucket
+starts full. If none has, new certificates share one overflow bucket with the
+sender limits, so certificates already tracked keep their own budgets. A hub
+with more than 256 certificates all broadcasting at once therefore gives the
+newest ones only the overflow budget until some bucket refills.
+
+A connection without a verified certificate is keyed by its registered VMAC,
+as the control-message limit keys it. Only test fixtures reach that path:
+every hub TLS configuration requires a verified client certificate
+(`sc_tls/material.rs`), and a client picks its own VMAC, so no production
+connection may be keyed by one.
+
+Cost per relayed broadcast: one std lock shared by the hub's connections, one
+hash lookup on a 32-byte key and two bucket updates. A certificate's first
+broadcast may insert into the table. While the table is full, each broadcast
+from a certificate without a bucket of its own first scans the table (256
+entries) for refilled buckets, as the control-message table does. Unicast is
+never charged and takes no lock.
+
 ## Defaults and derivation
 
 | Bucket | Continuous refill | Initial/maximum burst |
 |---|---:|---:|
-| Registered sender connection | 128 broadcasts/s | 1,024 broadcasts |
+| Client certificate (sender) | 128 broadcasts/s | 1,024 broadcasts |
 | Hub aggregate | 512 broadcasts/s | 4,096 broadcasts |
 
 In-repository scale evidence:
@@ -91,13 +123,18 @@ No disable sentinel exists. Raise bursts for measured legitimate discovery
 peaks; lower aggregate rates for large/slow fanouts; review recipient count and
 observed drop counters before raising sustained rates.
 
-There is O(1) state per handler and O(1) state per hub. A new connection starts
-with a fresh sender bucket; replacement/reconnection cannot reset the aggregate.
-Configuration clones start independent hubs. The existing task owner holds the
-aggregate and explicitly scopes each accepted connection to it; no background
-refill task, timer, queue, or lifecycle control is added. Refill uses monotonic
-Tokio time and integer nanotokens, retaining partial tokens exactly. The global
-mutex protects only fixed arithmetic, with no I/O or await while locked.
+There is O(1) state per handler and, per hub, the hub bucket and a sender table
+of at most 256 certificates plus the overflow bucket. Neither replacement nor
+reconnection resets a certificate's bucket or the aggregate. Configuration
+clones start independent hubs, each with its own table. The existing task owner
+holds the hub's budgets and explicitly scopes each accepted connection to them;
+no background refill task, timer, queue, or lifecycle control is added. Refill
+uses monotonic Tokio time and integer nanotokens, retaining partial tokens
+exactly. One std mutex guards the sender table and the hub bucket together. It
+is held only for the sender lookup and the arithmetic of both checks, never
+across an await, and no other lock is held or taken while it is held: the
+control-message table's lock is released before it is taken, and the client
+registry's async lock is not held around it.
 
 The sender check runs first. Sender-rejected requests do not debit the global
 bucket. A request passing the sender check spends that token even if rejected
@@ -105,7 +142,8 @@ globally. `ScHub::broadcast_drop_counts()` exposes two saturating lifetime `u64`
 counters (`sender_exhausted`, `global_exhausted`); each rate drop counts exactly
 once. They are diagnostics only, never admission inputs. Individual reads are
 atomic; the pair is not transactional under active traffic. Counts remain
-readable after stop. No unbounded per-sender metric labels or maps are retained.
+readable after stop. No per-sender metric labels are kept, and the sender
+table is bounded as above.
 Warnings follow the existing `malformed_diag` one-per-second per-handler idiom
 with suppressed-event summaries. A separate throttle keeps malformed-frame
 diagnostics independent of rate-drop diagnostics.
@@ -113,13 +151,20 @@ diagnostics independent of rate-drop diagnostics.
 ## Evidence
 
 `broadcast_rate_tests.rs` covers exact bursts/sub-token boundaries, fractional
-refill under repeated rejection, long-idle clamping, stale clock samples,
-zero/overflow/max bounds, exact and saturating counters, sender isolation,
-unicast bypass, and a 16-thread aggregate admission race.
+refill under repeated rejection, long-idle clamping, stale clock samples, when a
+bucket counts as refilled, zero/overflow/max bounds, exact and saturating
+counters, sender isolation by certificate, one budget for parallel connections
+and reconnects under a certificate, the VMAC key of a connection without one, a
+refused sender check leaving the hub bucket untouched, the table's bound,
+overflow bucket and eviction, unicast bypass, and a 16-thread aggregate
+admission race.
 
 `broadcast_rate_live_tests.rs` exercises public TLS hub startup with frozen
 Tokio time and ordered wire barriers: mixed-family single-sender flooding,
 other sender/registration/heartbeat progress, exact refill boundary, concurrent
-multi-sender aggregate flooding and replacement, high-rate byte-exact unicast
-and control traffic, all four startup APIs rejecting bad bounds, and independent
-cloned-config hubs. Existing hub suites are left unmodified.
+multi-sender aggregate flooding and replacement, a reconnect and a parallel
+connection under one certificate sharing its budget while another certificate
+keeps its own, high-rate byte-exact unicast and control traffic, all four
+startup APIs rejecting bad bounds, and independent cloned-config hubs. Tests
+that need separate senders give each client its own certificate
+(`site_test_support.rs`).

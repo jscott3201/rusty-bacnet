@@ -330,10 +330,16 @@ impl ScHubTlsConfig {
 
     /// Tune the always-on hub broadcast relay budgets without changing TLS policy.
     ///
-    /// Every startup validates these bounds before binding. Zero or overflowing
-    /// bounds are configuration errors, not a way to disable limiting. Each hub
-    /// started from a clone gets independent buckets and drop counters. See
-    /// [`super::ScHubBroadcastRatePolicy`] for defaults, units and tuning guidance.
+    /// The sender budget is per client certificate (#2900), as the
+    /// control-message limit is: reconnects and parallel connections under
+    /// one certificate share one sender budget, and so do clients that share
+    /// a certificate. The hub keeps at most 256 certificates' buckets, with
+    /// the transports' overflow bucket and eviction of buckets that have
+    /// refilled. Every startup validates these bounds before binding. Zero or
+    /// overflowing bounds are configuration errors, not a way to disable
+    /// limiting. Each hub started from a clone gets independent buckets and
+    /// drop counters. See [`super::ScHubBroadcastRatePolicy`] for defaults,
+    /// units and tuning guidance.
     pub fn with_broadcast_rate_policy(mut self, policy: super::ScHubBroadcastRatePolicy) -> Self {
         self.broadcast_rate = policy;
         self

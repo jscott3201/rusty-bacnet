@@ -1,8 +1,11 @@
 //! Public-startup TLS loopback tests with frozen Tokio time and wire barriers.
+//! A sender is a certificate (#2900): tests that need senders with budgets
+//! of their own give each client its own certificate from a [`Site`].
 use super::*;
 use crate::sc_frame::BROADCAST_VMAC;
-use crate::sc_hub::ScHubHandshakeTimeouts;
 use crate::sc_hub::deadline_test_support::{ClientWs, TestTls, poll_io, request};
+use crate::sc_hub::site_test_support::{self as site, Site};
+use crate::sc_hub::{ScHubHandshakeTimeouts, ScHubTlsConfig};
 use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
@@ -80,26 +83,105 @@ async fn drain_broadcasts_to_barrier(peer: &mut ClientWs) -> usize {
     }
 }
 
+async fn start(config: ScHubTlsConfig) -> ScHub {
+    ScHub::start("127.0.0.1:0", config, [16; 6], [16; 16])
+        .await
+        .unwrap()
+}
+
+/// A sender budget of three, refilled once a second, under a roomy hub budget.
+fn per_certificate() -> ScHubBroadcastRatePolicy {
+    ScHubBroadcastRatePolicy {
+        sender_burst: 3,
+        sender_per_second: 1,
+        global_burst: 64,
+        global_per_second: 16,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reconnect_spends_what_its_certificate_left() {
+    let site = Site::new();
+    let (alice, observer) = (site.client(), site.client());
+    let mut hub = start(site.hub().with_broadcast_rate_policy(per_certificate())).await;
+    let mut b = site::connect(&observer, &hub, 43).await;
+    let mut a = site::connect(&alice, &hub, 42).await;
+    broadcast(&mut a, 2).await;
+    barrier(&mut a).await;
+    assert_eq!(drain_broadcasts_to_barrier(&mut b).await, 2);
+
+    // The hub keeps the certificate's bucket past the connection:
+    // reconnecting, at another VMAC and UUID, refills nothing.
+    drop(a);
+    site::until_clients(&hub, 1).await;
+    let mut again = site::connect(&alice, &hub, 45).await;
+    broadcast(&mut again, 3).await;
+    barrier(&mut again).await;
+    assert_eq!(drain_broadcasts_to_barrier(&mut b).await, 1);
+    assert_eq!(
+        hub.broadcast_drop_counts(),
+        ScHubBroadcastDropCounts {
+            sender_exhausted: 2,
+            global_exhausted: 0,
+        }
+    );
+
+    // It refills at its rate, whichever connection then spends it.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    broadcast(&mut again, 2).await;
+    barrier(&mut again).await;
+    assert_eq!(drain_broadcasts_to_barrier(&mut b).await, 1);
+    assert_eq!(hub.broadcast_drop_counts().sender_exhausted, 3);
+    poll_io(hub.stop()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn parallel_connections_with_one_certificate_share_its_sender_budget() {
+    let site = Site::new();
+    let (alice, other, observer) = (site.client(), site.client(), site.client());
+    let mut hub = start(site.hub().with_broadcast_rate_policy(per_certificate())).await;
+    let mut b = site::connect(&observer, &hub, 43).await;
+    let mut a = site::connect(&alice, &hub, 42).await;
+    let mut parallel = site::connect(&alice, &hub, 44).await;
+    broadcast(&mut a, 2).await;
+    barrier(&mut a).await;
+    assert_eq!(drain_broadcasts_to_barrier(&mut b).await, 2);
+    assert_eq!(drain_broadcasts_to_barrier(&mut parallel).await, 2);
+
+    // A second connection with the same certificate, at another VMAC and
+    // UUID, spends what is left of the same budget.
+    broadcast(&mut parallel, 3).await;
+    barrier(&mut parallel).await;
+    assert_eq!(drain_broadcasts_to_barrier(&mut b).await, 1);
+    assert_eq!(drain_broadcasts_to_barrier(&mut a).await, 1);
+    // Another certificate has a budget of its own.
+    let mut d = site::connect(&other, &hub, 46).await;
+    broadcast(&mut d, 3).await;
+    barrier(&mut d).await;
+    assert_eq!(drain_broadcasts_to_barrier(&mut b).await, 3);
+    assert_eq!(
+        hub.broadcast_drop_counts(),
+        ScHubBroadcastDropCounts {
+            sender_exhausted: 2,
+            global_exhausted: 0,
+        }
+    );
+    poll_io(hub.stop()).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn single_sender_flood_is_bounded_others_flow_and_hub_stays_responsive() {
-    let tls = TestTls::new();
+    let site = Site::new();
     let policy = ScHubBroadcastRatePolicy {
         sender_burst: 8,
         sender_per_second: 2,
         global_burst: 64,
         global_per_second: 16,
     };
-    let mut hub = ScHub::start(
-        "127.0.0.1:0",
-        tls.hub_config.clone().with_broadcast_rate_policy(policy),
-        [16; 6],
-        [16; 16],
-    )
-    .await
-    .unwrap();
-    let mut a = connect(&tls, &hub, 42).await;
-    let mut b = connect(&tls, &hub, 43).await;
-    let mut c = connect(&tls, &hub, 44).await;
+    let mut hub = start(site.hub().with_broadcast_rate_policy(policy)).await;
+    let mut a = site::connect(&site.client(), &hub, 42).await;
+    let mut b = site::connect(&site.client(), &hub, 43).await;
+    let mut c = site::connect(&site.client(), &hub, 44).await;
     broadcast(&mut a, 128).await;
     barrier(&mut a).await; // all input processed, no rate-drop NAKs
     for id in 0..8 {
@@ -134,7 +216,7 @@ async fn single_sender_flood_is_bounded_others_flow_and_hub_stays_responsive() {
         assert_eq!(recv(&mut c).await, expected);
     }
     // A new peer can still register while the offending sender is exhausted.
-    let mut d = connect(&tls, &hub, 45).await;
+    let mut d = site::connect(&site.client(), &hub, 45).await;
     barrier(&mut d).await;
     // Exact boundary: 2/s produces its first replacement token at 500ms.
     tokio::time::advance(Duration::from_millis(500) - Duration::from_nanos(1)).await;
@@ -157,24 +239,18 @@ async fn single_sender_flood_is_bounded_others_flow_and_hub_stays_responsive() {
 
 #[tokio::test(start_paused = true)]
 async fn concurrent_multi_sender_flood_and_reconnect_obey_global_budget() {
-    let tls = TestTls::new();
+    let site = Site::new();
+    let alice = site.client();
     let policy = ScHubBroadcastRatePolicy {
         sender_burst: 128,
         sender_per_second: 128,
         global_burst: 10,
         global_per_second: 2,
     };
-    let mut hub = ScHub::start(
-        "127.0.0.1:0",
-        tls.hub_config.clone().with_broadcast_rate_policy(policy),
-        [16; 6],
-        [16; 16],
-    )
-    .await
-    .unwrap();
-    let mut a = connect(&tls, &hub, 42).await;
-    let mut b = connect(&tls, &hub, 43).await;
-    let mut observer = connect(&tls, &hub, 44).await;
+    let mut hub = start(site.hub().with_broadcast_rate_policy(policy)).await;
+    let mut a = site::connect(&alice, &hub, 42).await;
+    let mut b = site::connect(&site.client(), &hub, 43).await;
+    let mut observer = site::connect(&site.client(), &hub, 44).await;
     tokio::join!(broadcast(&mut a, 64), broadcast(&mut b, 64));
     // Stop source traffic with ordered heartbeats before draining the observer.
     let (a_count, b_count) = tokio::join!(
@@ -194,8 +270,10 @@ async fn concurrent_multi_sender_flood_and_reconnect_obey_global_budget() {
             global_exhausted: 118,
         }
     );
-    // Replacing a registered lease replenishes only its connection-local bucket.
-    let mut replacement = connect(&tls, &hub, 42).await;
+    // Replacing a registered lease under the same certificate refills
+    // neither bucket: the replacement spends what is left of alice's 128,
+    // and the drained hub bucket still refuses.
+    let mut replacement = site::connect(&alice, &hub, 42).await;
     broadcast(&mut replacement, 4).await;
     barrier(&mut replacement).await;
     barrier(&mut b).await;

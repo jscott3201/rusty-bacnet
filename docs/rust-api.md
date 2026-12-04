@@ -2637,7 +2637,14 @@ unless the connector sends something first.
 global_per_second)` checks the existing continuously refilled broadcast policy
 before I/O. `with_broadcast_rate_policy` applies it unchanged; rates and bursts
 must be in `1..=u64::MAX / 1_000_000_000`. Existing sender/global exhaustion
-counters and silent-drop semantics remain.
+counters and silent-drop semantics remain. The sender budget belongs to the
+client's verified certificate (#2900), as the control-message budget below does:
+reconnects and parallel connections under one certificate share one sender
+budget, and so do clients that share a certificate. The hub keeps at most 256
+certificates' sender buckets in the same kind of bounded table, which drops
+buckets that have refilled when it needs room and otherwise gives new
+certificates one shared overflow bucket. The sender check runs first; a
+broadcast it refuses spends nothing from the hub-wide budget.
 
 The hub's relay also limits the network-layer messages each client
 certificate may have relayed (#2034), with the transports' `ScControlRateLimit`

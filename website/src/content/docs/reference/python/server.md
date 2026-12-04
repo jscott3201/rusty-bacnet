@@ -3098,6 +3098,8 @@ cleanup and graceful shutdown stay separate. Unicast counters keep their scope.
 These values must be positive whole milliseconds \<=2\*\*63-1 and fit the native
 monotonic clock. Broadcast sender/global burst/per-second settings use native
 token buckets: bounds 1..=(2\*\*64-1)//1\_000\_000\_000, silent drops, existing counters.
+The sender budget is per client certificate (#2900): reconnects and parallel
+connections under one certificate share it, and so do clients that share one.
 All are constructor-validated before I/O. Negative/over-u64 integers raise
 OverflowError, nonintegers TypeError, other invalid bounds ValueError.
 `certificate_bindings=None` retains CA-valid admission. A nonempty group
