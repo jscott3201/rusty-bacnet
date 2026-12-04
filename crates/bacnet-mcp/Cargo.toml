@@ -26,9 +26,12 @@ bacnet-transport = { workspace = true, features = ["ipv6"] }
 bacnet-types = { workspace = true, features = ["std"] }
 bacnet-services = { workspace = true, features = ["std"] }
 # The official MCP SDK, pinned (#2066): it has had three majors in 2026, and
-# a release counts here only once it is two weeks old. Server role only; the
-# stdio transport is the `stdio` feature.
-rmcp = { version = "=3.9.0", default-features = false, features = ["server"] }
+# a release counts here only once it is two weeks old. 3.12.1 is an exception
+# by maintainer decision (2026-12-03, as for 3.9.0 in #2440): it was taken one
+# day old to drop chrono (RUSTSEC-2026-0543, unmaintained). Server role only;
+# the stdio transport is the `stdio` feature. Default features stay off, which
+# keeps chrono out of the build.
+rmcp = { version = "=3.12.1", default-features = false, features = ["server"] }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json.workspace = true
 # `net`: the TUI-attached mode's local socket (#2185) and named pipe
