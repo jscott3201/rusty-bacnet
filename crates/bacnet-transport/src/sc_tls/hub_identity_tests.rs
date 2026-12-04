@@ -398,34 +398,24 @@ async fn the_acceptance_is_left_in_the_attempt() {
         (
             Ok(()),
             ScHubKeyPins::default(),
-            ScPeerNameOutcome::Matched,
+            true,
             ScKeyPinOutcome::NoneSet,
         ),
-        (
-            Ok(()),
-            pins(),
-            ScPeerNameOutcome::Matched,
-            ScKeyPinOutcome::Matched,
-        ),
+        (Ok(()), pins(), true, ScKeyPinOutcome::Matched),
         (
             name_miss(),
             ScHubKeyPins::default(),
-            ScPeerNameOutcome::NotMatched,
+            false,
             ScKeyPinOutcome::NoneSet,
         ),
-        (
-            name_miss(),
-            pins(),
-            ScPeerNameOutcome::NotMatched,
-            ScKeyPinOutcome::Matched,
-        ),
+        (name_miss(), pins(), false, ScKeyPinOutcome::Matched),
     ];
-    for (verdict, pins, name, pin) in cases {
+    for (verdict, pins, named, pin) in cases {
         let verifier = wrap(&Scripted::new(verdict), ScHubNameCheck::Off, pins);
         let (result, attempt) =
             super::super::attempt_capture::capture(async { verify(&verifier, &der) }).await;
         assert!(result.is_ok());
-        assert_eq!(attempt.identity, Some(Accepted { name, pin }));
+        assert_eq!(attempt.identity, Some(Accepted { named, pin }));
     }
     let inner = Scripted::new(Err(Error::InvalidCertificate(
         CertificateError::UnknownIssuer,
@@ -441,69 +431,104 @@ async fn the_acceptance_is_left_in_the_attempt() {
 fn a_dialled_session_reports_what_its_verifier_showed() {
     use ScHandshakeKind::{Full, Resumed, Unknown};
     let off = Accepted {
-        name: ScPeerNameOutcome::NotMatched,
+        named: false,
         pin: ScKeyPinOutcome::Matched,
     };
     let (matched, none) = (ScPeerNameOutcome::Matched, ScKeyPinOutcome::NoneSet);
-    let unobserved = ScPeerNameOutcome::NotObserved;
-    let pins = ScHubKeyPins::new([ScKeyPin::from_sha256([7; 32])]).unwrap();
     let relaxed = HubSettings {
         name_check: ScHubNameCheck::Off,
         pins: ScHubKeyPins::default(),
-    };
-    let pinned = HubSettings {
-        name_check: ScHubNameCheck::Required,
-        pins,
     };
     let defaults = HubSettings::default();
     // The wrapper's record, whenever there is one.
     assert_eq!(
         dialled(Some(&relaxed), Some(off), Full),
-        (off.name, off.pin)
+        Ok((ScPeerNameOutcome::NotMatched, ScKeyPinOutcome::Matched))
+    );
+    let named = Accepted {
+        named: true,
+        pin: none,
+    };
+    assert_eq!(
+        dialled(Some(&relaxed), Some(named), Full),
+        Ok((matched, none))
     );
     // The library's verifier alone, on a direct dial or a hub dial with the
-    // default settings: a full handshake matched the name.
+    // default settings: a full handshake matched the name, and a resumed
+    // session's name was checked when it began.
     for hub in [None, Some(&defaults)] {
-        assert_eq!(dialled(hub, None, Full), (matched, none));
+        assert_eq!(dialled(hub, None, Full), Ok((matched, none)));
         for handshake in [Resumed, Unknown] {
-            assert_eq!(dialled(hub, None, handshake), (unobserved, none));
+            assert_eq!(
+                dialled(hub, None, handshake),
+                Ok((ScPeerNameOutcome::NotObserved, none))
+            );
         }
     }
-    // A wrapped dial without a record is never read as a match, and its pin
-    // outcome follows the settings: never "none set" while pins are set.
-    assert_eq!(dialled(Some(&relaxed), None, Full), (unobserved, none));
-    for name_check in [ScHubNameCheck::Required, ScHubNameCheck::Off] {
-        let hub = HubSettings {
-            name_check,
-            ..pinned.clone()
-        };
-        assert_eq!(
-            dialled(Some(&hub), None, Full),
-            (unobserved, ScKeyPinOutcome::Matched)
-        );
+}
+
+/// A dial through the wrapper that left no record is refused whatever its
+/// settings and handshake: neither its name nor its pin outcome is taken
+/// from the settings.
+#[test]
+fn a_wrapped_dial_without_a_record_is_refused() {
+    use ScHandshakeKind::{Full, Resumed, Unknown};
+    let pins = || ScHubKeyPins::new([ScKeyPin::from_sha256([7; 32])]).unwrap();
+    let wrapped = [
+        (ScHubNameCheck::Off, ScHubKeyPins::default()),
+        (ScHubNameCheck::Off, pins()),
+        (ScHubNameCheck::Required, pins()),
+    ];
+    for (name_check, pins) in wrapped {
+        let hub = HubSettings { name_check, pins };
+        for handshake in [Full, Resumed, Unknown] {
+            assert_eq!(
+                dialled(Some(&hub), None, handshake),
+                Err(Unrecorded),
+                "{hub:?} {handshake:?}"
+            );
+        }
     }
+    let refused = super::super::tls_failure::identity_unrecorded("hub.example:443", Unrecorded);
+    assert!(matches!(&refused, bacnet_types::error::Error::Transport(_)));
+    assert!(matches!(
+        crate::sc::ScConnectError::from_error(&refused),
+        Some(crate::sc::ScConnectError::WebSocket {
+            kind: crate::sc::ScWebSocketErrorKind::TlsHandshake,
+            tls: Some(crate::sc::ScTlsFailure::Other),
+            untrusted_peer: None,
+            ..
+        })
+    ));
+    assert_eq!(
+        crate::sc::ScDisconnectCause::from_error(&refused),
+        crate::sc::ScDisconnectCause::Tls(crate::sc::ScTlsFailure::Other)
+    );
+    assert!(
+        refused.to_string().contains(
+            "WebSocket TLS handshake with hub.example:443 refused: hub identity record missing"
+        ),
+        "{refused}"
+    );
 }
 
 #[test]
 fn the_warning_says_what_the_connection_showed_and_what_no_pin_allows() {
-    let warn = |name, pin| unchecked_warning("hub.example:443", "hub.example", name, pin);
+    let warn =
+        |named, pin| unchecked_warning("hub.example:443", "hub.example", Accepted { named, pin });
     let prefix = "BACnet/SC hub hub.example:443: hub name check off; ";
     let unpinned = "with no key pin set, any holder of a certificate from a trusted CA who can \
                     take the hub's address could pose as the hub";
     assert_eq!(
-        warn(ScPeerNameOutcome::NotMatched, ScKeyPinOutcome::NoneSet),
+        warn(false, ScKeyPinOutcome::NoneSet),
         format!("{prefix}the certificate does not name hub.example; {unpinned}")
     );
     assert_eq!(
-        warn(ScPeerNameOutcome::Matched, ScKeyPinOutcome::NoneSet),
+        warn(true, ScKeyPinOutcome::NoneSet),
         format!("{prefix}the certificate names hub.example; {unpinned}")
     );
     assert_eq!(
-        warn(ScPeerNameOutcome::NotMatched, ScKeyPinOutcome::Matched),
+        warn(false, ScKeyPinOutcome::Matched),
         format!("{prefix}the certificate does not name hub.example; the hub's key matched a pin")
-    );
-    assert_eq!(
-        warn(ScPeerNameOutcome::NotObserved, ScKeyPinOutcome::NoneSet),
-        format!("{prefix}resumed session, checked when it began; {unpinned}")
     );
 }

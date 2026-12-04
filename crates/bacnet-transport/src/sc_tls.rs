@@ -242,22 +242,20 @@ impl TlsWebSocket {
             direct_accept::verified_leaf_sha256(tls_stream.get_ref().1.peer_certificates())
                 .ok_or_else(|| tls_failure::no_peer_certificate(&addr))?;
         // What the hub identity wrapper saw (#2855), or, where the dial ran
-        // the library's verifier alone, what that verifier implies.
+        // the library's verifier alone, what that verifier implies. A dial
+        // through the wrapper that left no record is refused.
         let handshake = session::handshake_kind(tls_stream.get_ref().1);
-        debug_assert!(
-            observed.identity.is_some() || !hub.as_ref().is_some_and(|hub| hub.relaxed_or_pinned()),
-            "a hub dial through the identity wrapper left no record of its verdict"
-        );
-        let (name, pin) = hub_identity::dialled(hub.as_ref(), observed.identity, handshake);
-        if hub
+        let (name, pin) = hub_identity::dialled(hub.as_ref(), observed.identity, handshake)
+            .map_err(|missing| tls_failure::identity_unrecorded(&addr, missing))?;
+        let unchecked = hub
             .as_ref()
-            .is_some_and(|hub| hub.name_check == crate::sc::ScHubNameCheck::Off)
-        {
+            .is_some_and(|hub| hub.name_check == crate::sc::ScHubNameCheck::Off);
+        if let Some(accepted) = observed.identity.filter(|_| unchecked) {
             // Once per hub connection made with the check off; reconnect
             // backoff bounds the rate.
             tracing::warn!(
                 "{}",
-                hub_identity::unchecked_warning(&addr, &intended_server_name, name, pin)
+                hub_identity::unchecked_warning(&addr, &intended_server_name, accepted)
             );
         }
         let peer_info = std::sync::Arc::new(ScTlsPeerInfo::capture(

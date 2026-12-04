@@ -6536,11 +6536,13 @@ class BACnetClient:
         ``sc_hub_key_pins`` (#2855, SC only, else ValueError): up to 8 key
         pins, each ``"spki-sha256:"`` and 64 hex digits, that the hub's key
         must match, in addition to every other check and never instead of
-        one. ``bacnet sc-check`` prints a certificate file's pin as
-        ``spki_sha256``. A pin that does not parse, a ninth or a repeated
-        one raises ValueError. A dial to a hub whose key matches none raises
-        ``BacnetTransportError`` naming the key presented. Pins apply to hub
-        dials only, never to direct connections.
+        one. Take a hub's pin from its certificate file: the
+        ``spki_sha256`` of its ``inspect_sc_pem_files`` certificate, which
+        ``bacnet sc-check`` also prints. A pin that does not parse, a ninth
+        or a repeated one raises ValueError. A dial to a hub whose key
+        matches none raises ``BacnetTransportError`` naming the key
+        presented. Pins apply to hub dials only, never to direct
+        connections.
 
         ``bbmd`` / ``foreign_device`` (at most one, else ValueError): run
         the client as a BBMD (B/IP only), or register it with a BBMD on

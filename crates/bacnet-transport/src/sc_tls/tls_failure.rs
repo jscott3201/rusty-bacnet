@@ -147,6 +147,23 @@ pub(crate) fn no_peer_certificate(addr: &str) -> Error {
     .into_bacnet_error()
 }
 
+/// A dial to `addr` through the hub identity wrapper that finished without
+/// the wrapper's record (#2855). It shouldn't happen: the wrapper runs on
+/// every handshake of its configuration. If it does, the dial fails as a
+/// TLS handshake refusal of the "other" kind, so no session reports a hub
+/// name or key pin check nobody saw.
+pub(crate) fn identity_unrecorded(addr: &str, missing: super::hub_identity::Unrecorded) -> Error {
+    ScConnectError::WebSocket {
+        http_status: None,
+        close_status: None,
+        untrusted_peer: None,
+        tls: Some(ScTlsFailure::Other),
+        kind: ScWebSocketErrorKind::TlsHandshake,
+        message: format!("WebSocket TLS handshake with {addr} refused: {missing}"),
+    }
+    .into_bacnet_error()
+}
+
 fn from_rustls(error: &rustls::Error) -> ScTlsFailure {
     match error {
         rustls::Error::InvalidCertificate(problem) => {

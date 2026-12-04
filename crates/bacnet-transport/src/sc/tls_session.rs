@@ -46,8 +46,11 @@ pub enum ScPeerNameOutcome {
     /// The certificate does not name the dialled host, and was accepted
     /// because the hub name check is off. Every other check passed.
     NotMatched,
-    /// A resumed session: the name was checked when the session began, not
-    /// on this connection.
+    /// Not seen on this connection, which resumed a session (or whose
+    /// handshake kind the TLS library did not report): the library's
+    /// verifier checked the name when the session began. Only a dial with
+    /// the default hub checks, or a direct one, resumes a session; a dial
+    /// with the name check off or a pin set runs every check each time.
     NotObserved,
     /// This end accepted the connection, and the accepting side checks no
     /// name.

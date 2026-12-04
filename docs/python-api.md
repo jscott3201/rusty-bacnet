@@ -2910,7 +2910,10 @@ echo "spki-sha256:$(openssl x509 -in hub.pem -pubkey -noout | openssl pkey -pubi
 ```
 
 ```python
+# certificates[0] is the first certificate in hub.pem: the hub's own.
 hub_pin = inspect_sc_pem_files("hub.pem").certificates[0].spki_sha256
+if hub_pin is None:
+    raise ValueError("hub.pem's first certificate does not parse")
 client = BACnetClient(
     transport="sc", sc_hub="wss://10.0.0.5:47809", sc_vmac=vmac,
     sc_device_uuid=node_uuid, sc_ca_cert="site-ca.pem",

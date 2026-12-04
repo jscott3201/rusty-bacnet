@@ -320,12 +320,15 @@ impl ScNodeTlsConfig {
     /// the value is already set.
     ///
     /// The relaxation was reviewed for rustls 0.23.47 and rustls-webpki
-    /// 0.103.17. Its soundness rests on webpki checking the name last, after
-    /// every chain check, and building `CertNotValidForName` only in its name
-    /// matching, so that taking that verdict skips no other check. This
-    /// crate asks for rustls 0.23.47 or any later 0.23 release and names no
-    /// rustls-webpki version (rustls brings it in), so a build of your own
-    /// may resolve newer versions than were reviewed.
+    /// 0.103.17. Its soundness rests on three things there: rustls's
+    /// `WebPkiServerVerifier::verify_server_cert` checks the name only after
+    /// the chain has passed every check; webpki builds `CertNotValidForName`
+    /// only in its name matching; and rustls's `pki_error` maps only that
+    /// error to its two name-mismatch verdicts. Taking those verdicts
+    /// therefore skips no other check. This crate asks for rustls 0.23.47 or
+    /// any later 0.23 release and names no rustls-webpki version (rustls
+    /// brings it in), so a build of your own may resolve newer versions than
+    /// were reviewed.
     ///
     /// ```
     /// use bacnet_transport::sc::ScHubNameCheck;

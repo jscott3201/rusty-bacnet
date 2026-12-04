@@ -56,7 +56,10 @@
 //! No session is stored for a refused hub: the refusal ends the handshake
 //! before its Finished, and a configuration with this wrapper keeps no
 //! session cache at all (resumption off), so every hub connection it makes
-//! runs the chain and pin checks again.
+//! runs the chain and pin checks again. Each accepted hub is recorded in the
+//! dial attempt's capture; a dial through the wrapper that finishes without
+//! that record is refused ([`dialled`]), so no session reports a check that
+//! was not seen to run.
 
 use std::{fmt, sync::Arc};
 
@@ -90,8 +93,38 @@ impl HubSettings {
 /// How the wrapper accepted a hub, left in the dial attempt's capture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Accepted {
-    pub(crate) name: ScPeerNameOutcome,
+    /// Whether the certificate named the dialled host. When it did not,
+    /// the wrapper accepted it with the name check off.
+    pub(crate) named: bool,
     pub(crate) pin: ScKeyPinOutcome,
+}
+
+impl Accepted {
+    /// The name outcome a session reports: only these two, since the
+    /// wrapper runs on every handshake of its configuration.
+    pub(crate) fn name(self) -> ScPeerNameOutcome {
+        if self.named {
+            ScPeerNameOutcome::Matched
+        } else {
+            ScPeerNameOutcome::NotMatched
+        }
+    }
+}
+
+/// A dial through the wrapper finished without the wrapper's record of how
+/// it accepted the hub (#2855). Each such dial is a full handshake the
+/// wrapper records, so this marks a broken invariant: the dial is refused
+/// rather than reporting a name or pin check that nobody saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Unrecorded;
+
+impl fmt::Display for Unrecorded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "hub identity record missing: this node's hub name check and key pins were not \
+             seen to run on this connection",
+        )
+    }
 }
 
 /// The wrapper. One per hub configuration, built with it, so its identity
@@ -212,16 +245,15 @@ impl ServerCertVerifier for HubIdentity<dyn ServerCertVerifier> {
             ocsp_response,
             now,
         );
-        let (verified, name) = match verdict {
-            Ok(verified) => (verified, ScPeerNameOutcome::Matched),
-            Err(verdict) if self.accepts_without_name(&verdict) => (
-                ServerCertVerified::assertion(),
-                ScPeerNameOutcome::NotMatched,
-            ),
+        let (verified, named) = match verdict {
+            Ok(verified) => (verified, true),
+            Err(verdict) if self.accepts_without_name(&verdict) => {
+                (ServerCertVerified::assertion(), false)
+            }
             Err(verdict) => return Err(verdict),
         };
         let pin = self.pinned(end_entity)?;
-        super::attempt_capture::record_identity(Accepted { name, pin });
+        super::attempt_capture::record_identity(Accepted { named, pin });
         Ok(verified)
     }
 
@@ -256,55 +288,49 @@ impl ServerCertVerifier for HubIdentity<dyn ServerCertVerifier> {
     }
 }
 
-/// The two outcomes a dialled session reports, from what the wrapper
-/// recorded (`recorded`), the dial's hub settings (`None` on a direct
-/// dial) and the handshake kind. Without the wrapper the library's
-/// verifier matched the name on any full handshake; a resumed session's
-/// name was checked when it began. A configuration with the wrapper keeps
-/// no session cache, so each of its connections is a full handshake the
-/// wrapper accepted and recorded; should a record still be missing, the
-/// name is never read as a match, and the pin outcome follows the
-/// settings, since with pins set the wrapper refuses any other key.
+/// The two outcomes a dialled session reports, from the dial's hub
+/// settings (`None` on a direct dial), what the wrapper recorded and the
+/// handshake kind (#2855). A configuration with the wrapper keeps no session
+/// cache, so each of its connections is a full handshake the wrapper
+/// records: a dial through it with no record is refused, never reported
+/// from its settings. Without the wrapper the TLS library's verifier
+/// checked the name: on this connection in a full handshake, or when a
+/// resumed session began.
 pub(crate) fn dialled(
     hub: Option<&HubSettings>,
     recorded: Option<Accepted>,
     handshake: ScHandshakeKind,
-) -> (ScPeerNameOutcome, ScKeyPinOutcome) {
+) -> Result<(ScPeerNameOutcome, ScKeyPinOutcome), Unrecorded> {
     if let Some(accepted) = recorded {
-        return (accepted.name, accepted.pin);
+        return Ok((accepted.name(), accepted.pin));
     }
-    match hub.filter(|hub| hub.relaxed_or_pinned()) {
-        None if matches!(handshake, ScHandshakeKind::Full) => {
-            (ScPeerNameOutcome::Matched, ScKeyPinOutcome::NoneSet)
-        }
-        None => (ScPeerNameOutcome::NotObserved, ScKeyPinOutcome::NoneSet),
-        Some(hub) if hub.pins.is_empty() => {
-            (ScPeerNameOutcome::NotObserved, ScKeyPinOutcome::NoneSet)
-        }
-        Some(_) => (ScPeerNameOutcome::NotObserved, ScKeyPinOutcome::Matched),
+    if hub.is_some_and(HubSettings::relaxed_or_pinned) {
+        return Err(Unrecorded);
     }
+    let name = match handshake {
+        ScHandshakeKind::Full => ScPeerNameOutcome::Matched,
+        _ => ScPeerNameOutcome::NotObserved,
+    };
+    Ok((name, ScKeyPinOutcome::NoneSet))
 }
 
 /// The warning a hub connection made with the name check off logs, once
 /// per connection (#2855): the hub's address, then what this connection's
 /// certificate showed, then what a missing pin allows. `host` is the URL's
-/// host.
-pub(crate) fn unchecked_warning(
-    addr: &str,
-    host: &str,
-    name: ScPeerNameOutcome,
-    pin: ScKeyPinOutcome,
-) -> String {
-    let named = match name {
-        ScPeerNameOutcome::Matched => format!("the certificate names {host}"),
-        ScPeerNameOutcome::NotMatched => format!("the certificate does not name {host}"),
-        _ => "resumed session, checked when it began".to_owned(),
+/// host. Such a connection always went through the wrapper, so its record
+/// is all the warning reads.
+pub(crate) fn unchecked_warning(addr: &str, host: &str, accepted: Accepted) -> String {
+    let named = if accepted.named {
+        format!("the certificate names {host}")
+    } else {
+        format!("the certificate does not name {host}")
     };
-    let pinned = match pin {
-        ScKeyPinOutcome::Matched => "the hub's key matched a pin".to_owned(),
-        _ => "with no key pin set, any holder of a certificate from a trusted CA who can take \
-              the hub's address could pose as the hub"
-            .to_owned(),
+    let pinned = match accepted.pin {
+        ScKeyPinOutcome::Matched => "the hub's key matched a pin",
+        _ => {
+            "with no key pin set, any holder of a certificate from a trusted CA who can take \
+             the hub's address could pose as the hub"
+        }
     };
     format!("BACnet/SC hub {addr}: hub name check off; {named}; {pinned}")
 }
