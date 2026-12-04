@@ -28,6 +28,10 @@ pub(super) struct Connection {
     hub_url: String,
     /// The most certificates the hub could present.
     peer_chain_limit: usize,
+    /// The hub name check the dial ran under (#2855): `required` or `off`.
+    hub_name_check: &'static str,
+    /// How many hub key pins the dial compared the hub's key with.
+    hub_key_pins: usize,
     /// Whether the hub accepted the connection.
     pub(super) connected: bool,
     /// What TLS negotiated; null when not connected.
@@ -84,6 +88,8 @@ pub(super) fn dial(cli: &Cli) -> Connection {
     Connection {
         hub_url: cli.sc_url.clone().unwrap_or_default(),
         peer_chain_limit: cli.sc_peer_chain_limit.unwrap_or_default().get(),
+        hub_name_check: cli.sc_hub_name_check.unwrap_or_default().as_str(),
+        hub_key_pins: cli.sc_hub_key_pin.len(),
         connected: failure.is_none(),
         tls,
         failure,
@@ -160,6 +166,19 @@ pub(super) fn human(connection: &Connection, output: &mut impl Write) -> io::Res
         "\nHub connection: {} (peer chain limit {})",
         connection.hub_url, connection.peer_chain_limit
     )?;
+    if connection.hub_name_check != "required" || connection.hub_key_pins > 0 {
+        writeln!(
+            output,
+            "  Hub name check {}, {} key pin{}",
+            connection.hub_name_check,
+            connection.hub_key_pins,
+            if connection.hub_key_pins == 1 {
+                ""
+            } else {
+                "s"
+            }
+        )?;
+    }
     if let Some(failure) = &connection.failure {
         return failed(failure, output);
     }

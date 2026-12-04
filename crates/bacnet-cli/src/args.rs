@@ -221,6 +221,26 @@ pub(crate) struct Cli {
           value_parser = crate::transport::parse_sc_peer_chain_limit_arg)]
     pub(crate) sc_peer_chain_limit: Option<bacnet_transport::sc::ScPeerChainLimit>,
 
+    /// SC hub name check: required (the default) refuses a hub whose
+    /// certificate does not name the --sc-url host; off accepts it once the
+    /// chain, dates and key usage have passed, and warns for each
+    /// connection. With no --sc-hub-key-pin, any holder of a certificate
+    /// from a trusted CA who can take the hub's address can then pose as
+    /// the hub. Hub dials only. Refused off BACnet/SC, and taken by sc-check
+    /// --connect, as --sc-key-exchange is.
+    #[arg(long, global = true, value_name = "CHECK",
+          value_parser = crate::transport::parse_sc_hub_name_check_arg)]
+    pub(crate) sc_hub_name_check: Option<bacnet_transport::sc::ScHubNameCheck>,
+
+    /// SC hub key pin, repeatable up to 8: spki-sha256: and 64 hex digits
+    /// (sc-check prints a certificate file's as spki_sha256). The hub's key
+    /// must match one, in addition to every other check. Hub dials only.
+    /// Refused off BACnet/SC, and taken by sc-check --connect, as
+    /// --sc-key-exchange is.
+    #[arg(long, global = true, value_name = "PIN",
+          value_parser = crate::transport::parse_sc_key_pin_arg)]
+    pub(crate) sc_hub_key_pin: Vec<bacnet_transport::sc::ScKeyPin>,
+
     /// SC trusted site CA PEM file (required for SC; no system-root fallback; read up to 1 MiB).
     // Validate emptiness only when constructing an SC client, not for discovery
     // or a feature-disabled build. Preserve native OS path bytes.
@@ -331,7 +351,8 @@ pub(crate) enum Command {
         /// After an inventory without errors, dial the hub at --sc-url once,
         /// report what TLS negotiated or which phase of the dial failed
         /// (exit 5), and disconnect. Takes --sc-connect-timeout,
-        /// --sc-key-exchange and --sc-peer-chain-limit.
+        /// --sc-key-exchange, --sc-peer-chain-limit, --sc-hub-name-check and
+        /// --sc-hub-key-pin.
         #[arg(long, conflicts_with = "at_unix")]
         connect: bool,
     },
@@ -849,8 +870,10 @@ impl TypedValueParser for DevicePassword {
 
 /// The hardening settings of a BACnet/SC TLS configuration, as flags: the
 /// argument id, the flag, what it sets and the profile key that sets it
-/// otherwise (#2871, #2889).
-const SC_HARDENING_FLAGS: [(&str, &str, &str, &str); 2] = [
+/// otherwise (#2871, #2889, #2855). The hub name check can weaken a
+/// configuration, which needs the refusal as much: an ignored opt-out would
+/// let an operator believe the stack follows its default when it does not.
+const SC_HARDENING_FLAGS: [(&str, &str, &str, &str); 4] = [
     (
         "sc_key_exchange",
         "--sc-key-exchange",
@@ -862,6 +885,18 @@ const SC_HARDENING_FLAGS: [(&str, &str, &str, &str); 2] = [
         "--sc-peer-chain-limit",
         "limit",
         "peer_chain_limit",
+    ),
+    (
+        "sc_hub_name_check",
+        "--sc-hub-name-check",
+        "hub name check",
+        "hub_name_check",
+    ),
+    (
+        "sc_hub_key_pin",
+        "--sc-hub-key-pin",
+        "hub key pins",
+        "hub_key_pins",
     ),
 ];
 
@@ -946,6 +981,14 @@ pub(crate) fn capture_sources(matches: &clap::ArgMatches) -> Result<Vec<String>,
     crate::mstp::check_matches(matches)?;
     crate::routed_paths::check_matches(matches)?;
     check_sc_hardening(matches, named_profile)?;
+    // The pins as one set, by the transport's rules (#2855): each flag's
+    // value parsed alone, so a ninth or a repeated pin is refused here.
+    if let Some(pins) = matches.get_many::<bacnet_transport::sc::ScKeyPin>("sc_hub_key_pin") {
+        let pins: Vec<_> = pins.copied().collect();
+        crate::transport::sc_hub_key_pins(&pins).map_err(|why| {
+            clap::Error::raw(clap::error::ErrorKind::ValueValidation, format!("{why}\n"))
+        })?;
+    }
     if matches
         .get_one::<std::net::SocketAddrV4>("nat_global_address")
         .is_some()
@@ -967,3 +1010,6 @@ mod reference;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hub_check_tests;

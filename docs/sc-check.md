@@ -116,7 +116,10 @@ issuing CA when `direct`, otherwise null. Permission objects contain booleans `g
 of the opened key file; ACLs are not assessed.
 
 Certificate fields are string `role` (`identity` or `peer_trust`), integer `index`,
-64-character lowercase hex `sha256`, nullable object `metadata`, string `validity`,
+64-character lowercase hex `sha256`, nullable string `spki_sha256` (the key pin
+of the certificate's public key, `spki-sha256:` and 64 hex digits, as
+`--sc-hub-key-pin` takes it; null when the certificate does not parse; #2855),
+nullable object `metadata`, string `validity`,
 string `expiry`, three extension objects (`san`, `key_usage`,
 `extended_key_usage`), and array `findings`.
 
@@ -226,21 +229,26 @@ bacnet sc-check --connect --sc-ca site-ca.pem --sc-cert node.pem \
 
 In text, the connection follows the inventory: on success the TLS version,
 cipher suite and key-exchange group, the handshake, the policy and the hub's
-leaf, as the TUI's connection view shows them; on failure the phase that
+leaf, as the TUI's connection view shows them, and the hub check's line when
+it is not the default; on failure the phase that
 failed (URL, DNS, TCP, TLS, WebSocket, Connect), each phase's mark, the TUI
 doctor's hint, the error's own text with its BACnet/SC error code, and any
 certificates a refused hub presented. A dial that fails, or whose
 configuration is refused before any socket opens, exits 5.
 
 In JSON the same document carries a `connection` object: string `hub_url`,
-integer `peer_chain_limit` (the limit the dial used), boolean `connected`,
+integer `peer_chain_limit` (the limit the dial used), string `hub_name_check`
+(`required` or `off`) and integer `hub_key_pins` (how many pins the dial
+compared the hub's key with; #2855), boolean `connected`,
 nullable object `tls` and nullable object `failure`. `tls`, when connected,
 has the fields the TUI and the MCP `transport_security` resource use:
 `side`, `key_exchange_policy`, `key_exchange_policy_note`,
 `key_exchange_fips_fallback`, `key_exchange_group`, `key_exchange_kind`,
 `tls_version`, `cipher_suite`, `handshake`, `hello_retry`, `leaf` (object with
-`public_key` and `signature`), `leaf_authentication`, `presented` and
-`presented_omitted`. `failure`, when the dial failed, has nullable string
+`public_key` and `signature`), `leaf_authentication`, `presented`,
+`presented_omitted`, `peer_name` (`matched`, or `not-matched` when the hub
+name check is off and the certificate does not name the host) and `key_pin`
+(`none-set` or `matched`). `failure`, when the dial failed, has nullable string
 `phase` (`url`, `dns`, `tcp`, `tls`, `websocket` or `connect`; null when the
 error does not say), strings `summary`, `hint` and `detail`, nullable string
 `error_code`, and array `presented` of objects with `subject`, `issuer`,
@@ -305,8 +313,7 @@ well formed, within its validity dates, not revoked when that is known, and
 signed directly by a configured CA. It leaves name checks (Common Name,
 Distinguished Name or SAN matching) to installations that turn them on.
 
-This node's hub dial checks more than that, and the extra checks are kept on
-purpose:
+By default this node's hub dial checks more than that:
 
 - The hub's certificate must name the host in the hub URL: a DNS SAN for a
   host name, an IP SAN for an address. The subject's Common Name is not used.
@@ -317,11 +324,34 @@ purpose:
 
 A hub certificate issued without the URL's host in its SAN is refused with a
 "hub certificate is for another host" diagnosis, even where a peer using only
-the default check would accept it. Reissue the hub's certificate with that name
-or address, or dial the name it already carries. Accepting any name would let
-any certificate from the site CA impersonate the hub, so there is no switch to
-turn the check off. The direct-issuer check above concerns this node's own
-leaf, which peers using the default check verify.
+the default check would accept it. The TLS library checks the name last, so
+by then the certificate has passed every other check; the error's detail
+lists the names it carries. Reissue the hub's certificate with that name or
+address, or dial a name it already carries.
+
+Where neither is possible, `--sc-hub-name-check off` (`hub_name_check = "off"`
+in a profile, `sc_hub_name_check="off"` in Python,
+`ScNodeTlsConfig::with_hub_name_check(ScHubNameCheck::Off)` in Rust) drops the
+name part for hub dials only; extended key usage, trust, dates and signatures
+are still checked, and direct connections keep their checks. Each hub
+connection made with it off logs a warning. With it off and no key pin, any
+holder of a certificate from a trusted CA who can take the hub's address could
+pose as the hub, so pin the hub's key with it: `--sc-hub-key-pin`, up to 8,
+each `spki-sha256:` and the SHA-256 of the hub certificate's public key. A pin
+is checked in addition to everything else, with the name check on or off; a
+hub whose key matches none is refused with "hub key matches no pin" and the
+key it presented. Take the pin from the hub's certificate file with this
+command, offline:
+
+```sh
+bacnet sc-check --sc-cert hub.pem --json | jq -r '.inspection.certificates[0].spki_sha256'
+```
+
+or read `Key pin:` under the leaf in text output. Never pin the key a refused
+dial reports unless the hub's owner confirms it another way: anyone can present
+a key. With the check off or any pin set, hub dials resume no TLS session, so
+each one runs every check. The direct-issuer check above concerns this node's
+own leaf, which peers using the default check verify.
 
 ## A lab PKI with OpenSSL
 

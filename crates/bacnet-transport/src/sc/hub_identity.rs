@@ -160,7 +160,9 @@ impl FromStr for ScKeyPin {
             .filter(|hex| hex.len() == 64)
             .ok_or(ScKeyPinParseError)?;
         let mut digest = [0u8; 32];
-        for (byte, pair) in digest.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+        // 64 digits: 32 pairs, nothing left over.
+        let (pairs, _) = hex.as_bytes().as_chunks::<2>();
+        for (byte, pair) in digest.iter_mut().zip(pairs) {
             let pair = std::str::from_utf8(pair).map_err(|_| ScKeyPinParseError)?;
             // `from_str_radix` takes a leading sign, which a pin never has.
             if !pair.bytes().all(|digit| digit.is_ascii_hexdigit()) {

@@ -318,6 +318,12 @@ fn the_sc_hardening_flags_are_refused_off_sc() {
     for (flag, value, default) in [
         ("--sc-key-exchange", "hybrid-required", "prefer-hybrid"),
         ("--sc-peer-chain-limit", "3", "4"),
+        ("--sc-hub-name-check", "off", "required"),
+        (
+            "--sc-hub-key-pin",
+            super::hub_check_tests::PIN,
+            super::hub_check_tests::PIN,
+        ),
     ] {
         let line = |before: &[&'static str], setting: &'static str, after: &[&'static str]| {
             let mut line = vec!["bacnet"];
@@ -584,6 +590,12 @@ fn the_sc_hardening_flags_are_refused_where_no_sc_link_is_made() {
     for [flag, value, key] in [
         ["--sc-key-exchange", "hybrid-required", "key_exchange"],
         ["--sc-peer-chain-limit", "3", "peer_chain_limit"],
+        ["--sc-hub-name-check", "off", "hub_name_check"],
+        [
+            "--sc-hub-key-pin",
+            super::hub_check_tests::PIN,
+            "hub_key_pins",
+        ],
     ] {
         for (command, args) in [
             ("mcp", &["mcp", "serve", "--stdio", "--passive"][..]),

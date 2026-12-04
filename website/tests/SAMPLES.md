@@ -25,7 +25,7 @@ update the sample.
 | python | run: builds configuration objects only | 3 |
 | rust | compiled: a Cargo example's exact text | 2 |
 | rust | run or compiled by another CI test | 6 |
-| sh | CLI arguments parsed by the CLI (--help) | 30 |
+| sh | CLI arguments parsed by the CLI (--help) | 31 |
 | sh | host example run with cargo | 1 |
 | sh | not checked (class C) | 1 |
 | sh | not checked (class F) | 18 |
@@ -36,7 +36,7 @@ update the sample.
 | text | run or compiled by another CI test | 9 |
 | toml | dependency table checked against the workspace | 1 |
 | toml | run or compiled by another CI test | 10 |
-| all | | 129 |
+| all | | 130 |
 
 ## Blocks
 
@@ -50,9 +50,10 @@ update the sample.
 | connect/bacnet-ip.md:26 | sh | `bacnet --port 47810 read 192.168.1.100:47809 ai:1 pv` | run against a loopback server |  |
 | connect/bacnet-sc.md:31 | sh | `cargo install --path crates/bacnet-cli --locked --feature...` | not checked (class F) | installs or builds software |
 | connect/bacnet-sc.md:37 | sh | `bacnet --sc \` | CLI arguments parsed by the CLI (--help) |  |
-| connect/bacnet-sc.md:151 | sh | `bacnet -v --sc --sc-key-exchange hybrid-required \` | CLI arguments parsed by the CLI (--help) |  |
-| connect/bacnet-sc.md:168 | json | `{` | not checked (class G) | the content of a resource, shown as an example |
-| connect/bacnet-sc.md:199 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
+| connect/bacnet-sc.md:132 | sh | `bacnet sc-check --sc-cert hub-cert.pem --json` | CLI arguments parsed by the CLI (--help) |  |
+| connect/bacnet-sc.md:170 | sh | `bacnet -v --sc --sc-key-exchange hybrid-required \` | CLI arguments parsed by the CLI (--help) |  |
+| connect/bacnet-sc.md:187 | json | `{` | not checked (class G) | the content of a resource, shown as an example |
+| connect/bacnet-sc.md:220 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
 | connect/ipv6.mdx:37 | sh | `bacnet --ipv6 --ipv6-interface 2001:db8::20 --device-inst...` | CLI arguments parsed by the CLI (--help) |  |
 | connect/ipv6.mdx:50 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
 | connect/mstp-realtime.mdx:56 | sh | `cat /sys/bus/usb-serial/devices/ttyUSB0/latency_timer` | not checked (class F) | changes the system: a USB serial adapter's latency timer |

@@ -178,6 +178,47 @@ fn a_peer_chain_limit_is_authorized_and_reaches_the_server() {
     assert_eq!(args.sc_peer_chain_limit, three);
 }
 
+/// #2855: the hub name check and the hub key pins come from the profile
+/// only, as the chain limit does. Turning the check off, and changing the
+/// pins, each changes the transport a consent covers, so each is
+/// authorized again before an MCP server dials with it.
+#[test]
+fn a_hub_check_change_is_authorized_again_and_reaches_the_server() {
+    use crate::tui::profile::sc::{HubKeyPins, HubNameCheck};
+    use bacnet_transport::sc::{ScHubKeyPins, ScHubNameCheck, ScKeyPin};
+    let files = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().to_path_buf());
+    let mut profile =
+        crate::tui::profile::sc_tests::sc_profile(files.path(), "wss://hub.example.com");
+    profile.sc_mut().assign_identity().unwrap();
+    profile.mcp = Some(Box::default());
+    store.save("site", &profile, true).unwrap();
+    authorize(&store, "site", &mut typed(true, Some("site"))).unwrap();
+    assert!(authorized(&store));
+
+    let mut profile = store.load("site").unwrap();
+    profile.sc_mut().hub_name_check = HubNameCheck(ScHubNameCheck::Off);
+    store.save("site", &profile, false).unwrap();
+    assert!(
+        !authorized(&store),
+        "turning the check off is authorized again"
+    );
+    authorize(&store, "site", &mut typed(true, Some("site"))).unwrap();
+    assert!(authorized(&store));
+
+    let pins = ScHubKeyPins::new([ScKeyPin::from_sha256([3; 32])]).unwrap();
+    let mut profile = store.load("site").unwrap();
+    profile.sc_mut().hub_key_pins = HubKeyPins(pins.clone());
+    store.save("site", &profile, false).unwrap();
+    assert!(!authorized(&store), "a new pin is authorized again");
+    authorize(&store, "site", &mut typed(true, Some("site"))).unwrap();
+    assert!(authorized(&store));
+    let args = store.load("site").unwrap().transport_args().unwrap();
+    assert_eq!(args.sc_hub_name_check, ScHubNameCheck::Off);
+    assert_eq!(args.sc_hub_key_pins, pins);
+}
+
 /// A consent time without the table and transport it covered, as a hand
 /// edit might leave, authorizes nothing.
 #[test]

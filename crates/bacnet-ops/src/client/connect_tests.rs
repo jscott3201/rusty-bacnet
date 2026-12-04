@@ -190,19 +190,32 @@ fn the_sc_builder_takes_its_settings() {
     };
 }
 
-/// The two hardening settings of the configuration `Client::sc` takes, by
+/// The hardening settings of the configuration `Client::sc` takes, by
 /// this crate's own names, so an application sets them with no direct
-/// `bacnet-transport` dependency (#2871, #2889); a limit out of range
-/// reaches an `OpsError` by `?` with the transport's message.
+/// `bacnet-transport` dependency (#2871, #2889, #2855); a limit out of
+/// range, or a bad set of pins, reaches an `OpsError` by `?` with the
+/// transport's message.
 #[cfg(feature = "sc-tls")]
 #[test]
 fn the_sc_hardening_settings_need_only_this_crate() {
-    use crate::{ScKeyExchangePolicy, ScNodeTlsConfig, ScPeerChainLimit};
-    fn harden(tls: ScNodeTlsConfig, count: usize) -> Result<ScNodeTlsConfig, OpsError> {
+    use crate::{
+        ScHubKeyPins, ScHubNameCheck, ScKeyExchangePolicy, ScKeyPin, ScNodeTlsConfig,
+        ScPeerChainLimit,
+    };
+    fn harden(
+        tls: ScNodeTlsConfig,
+        count: usize,
+        pin: ScKeyPin,
+    ) -> Result<ScNodeTlsConfig, OpsError> {
         Ok(tls
             .with_key_exchange_policy(ScKeyExchangePolicy::HybridRequired)?
-            .with_peer_chain_limit(ScPeerChainLimit::new(count)?)?)
+            .with_peer_chain_limit(ScPeerChainLimit::new(count)?)?
+            .with_hub_name_check(ScHubNameCheck::Off)?
+            .with_hub_key_pins(ScHubKeyPins::new([pin])?)?)
     }
+    let pin = ScKeyPin::from_sha256([1; 32]);
+    let error = OpsError::from(ScHubKeyPins::new([pin, pin]).unwrap_err());
+    assert!(error.to_string().contains("is given twice"), "{error}");
     let _ = harden;
     assert_eq!(ScPeerChainLimit::default().get(), 4);
     let error = OpsError::from(ScPeerChainLimit::new(17).unwrap_err());

@@ -162,6 +162,8 @@ def __init__(
     protocol_revision: int = 22,
     sc_key_exchange: ScKeyExchangePolicy | None = None,
     sc_peer_chain_limit: int | None = None,
+    sc_hub_name_check: ScHubNameCheck | None = None,
+    sc_hub_key_pins: Sequence[str] | None = None,
 ) -> None
 ```
 
@@ -170,7 +172,8 @@ key-exchange policy of every hub dial, an `ScKeyExchangePolicy`
 name; any other value raises ValueError. None, the default, is
 `"prefer-hybrid"`.
 
-`sc_peer_chain_limit` (#2891, SC only, else ValueError): as on
+`sc_peer_chain_limit` (#2891), `sc_hub_name_check` and
+`sc_hub_key_pins` (#2855), each SC only, else ValueError: as on
 `BACnetClient`.
 
 `dcc_password` and `reinit_password` hold 1 to 20

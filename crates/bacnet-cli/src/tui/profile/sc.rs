@@ -7,7 +7,10 @@ use crate::transport::{
     parse_sc_vmac_arg, same_hub_url,
 };
 use bacnet_ops::octets::{hex, hex_sep};
-use bacnet_transport::sc::{ScKeyExchangePolicy, ScPeerChainLimit, ScReconnectConfig};
+use bacnet_transport::sc::{
+    ScHubKeyPins, ScHubNameCheck, ScKeyExchangePolicy, ScKeyPin, ScPeerChainLimit,
+    ScReconnectConfig,
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::path::PathBuf;
@@ -57,6 +60,17 @@ pub(crate) struct Sc {
     /// authorized again.
     #[serde(default, skip_serializing_if = "PeerChainLimit::is_default")]
     pub(crate) peer_chain_limit: PeerChainLimit,
+    /// Whether each hub dial checks that the hub's certificate names the
+    /// URL's host (#2855): `required` (the default, left out of a saved
+    /// profile) or `off`. A profile that sets it changes what MCP consent
+    /// covers, so it is authorized again.
+    #[serde(default, skip_serializing_if = "HubNameCheck::is_default")]
+    pub(crate) hub_name_check: HubNameCheck,
+    /// Keys the hub's certificate must carry one of (#2855), each
+    /// `spki-sha256:` and 64 hex digits, up to 8; none by default (left out
+    /// of a saved profile). A change is authorized again for MCP.
+    #[serde(default, skip_serializing_if = "HubKeyPins::is_empty")]
+    pub(crate) hub_key_pins: HubKeyPins,
     /// Redial a lost hub with backoff (#1831). On by default, so a long
     /// session survives a hub restart; `false` leaves a lost connection
     /// down, and is refused with a failover hub.
@@ -226,6 +240,61 @@ impl<'de> Deserialize<'de> for PeerChainLimit {
     }
 }
 
+/// `hub_name_check`: the transport's setting, by its own names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct HubNameCheck(pub(crate) ScHubNameCheck);
+
+impl HubNameCheck {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Serialize for HubNameCheck {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for HubNameCheck {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        crate::transport::parse_sc_hub_name_check_arg(&name)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// `hub_key_pins`: a list of pins, by the transport's own parser and its
+/// own rules for the set (at most 8, none twice).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct HubKeyPins(pub(crate) ScHubKeyPins);
+
+impl HubKeyPins {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Serialize for HubKeyPins {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.as_slice().iter().map(ToString::to_string))
+    }
+}
+
+impl<'de> Deserialize<'de> for HubKeyPins {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let pins = Vec::<String>::deserialize(deserializer)?
+            .iter()
+            .map(|pin| crate::transport::parse_sc_key_pin_arg(pin))
+            .collect::<Result<Vec<ScKeyPin>, String>>()
+            .map_err(serde::de::Error::custom)?;
+        ScHubKeyPins::new(pins)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 /// The SC client's default connect timeout.
 fn default_connect_timeout_ms() -> u64 {
     DEFAULT_SC_CONNECT_TIMEOUT_MS
@@ -243,6 +312,8 @@ impl Default for Sc {
             connect_timeout_ms: default_connect_timeout_ms(),
             key_exchange: KeyExchange::default(),
             peer_chain_limit: PeerChainLimit::default(),
+            hub_name_check: HubNameCheck::default(),
+            hub_key_pins: HubKeyPins::default(),
             ca: PathBuf::new(),
             cert: PathBuf::new(),
             key: PathBuf::new(),

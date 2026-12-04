@@ -54,6 +54,11 @@ pub(crate) fn inspect_at(profile: &Profile, at_unix: Option<i64>) -> Checks {
 }
 
 fn inspect_sc(sc: &Sc, checks: &mut Checks, at_unix: Option<i64>) {
+    // The hub check (#2855): turned off, it is confirmed like any warning.
+    #[cfg(feature = "sc-tls")]
+    for finding in crate::sc_check::lint::hub_check(sc.hub_name_check.0, &sc.hub_key_pins.0) {
+        checks.warnings.push(finding.text);
+    }
     for (label, path) in [
         ("CA file", &sc.ca),
         ("Certificate file", &sc.cert),

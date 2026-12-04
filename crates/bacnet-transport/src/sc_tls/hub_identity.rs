@@ -16,8 +16,9 @@
 //!   SubjectPublicKeyInfo (as the library's own certificate parser gives
 //!   it, hashed by aws-lc) must be one of the pins when any is set. A miss
 //!   is refused with a typed [`NotPinned`], which the dialling end reads
-//!   back as [`ScCertificateRejection::KeyNotPinned`]; like the chain
-//!   count's refusal it travels as a certificate error of the library's
+//!   back as
+//!   [`ScCertificateRejection::KeyNotPinned`](crate::sc::ScCertificateRejection::KeyNotPinned);
+//!   like the chain count's refusal it travels as a certificate error of the library's
 //!   "other" kind, answered with certificate_unknown.
 //!
 //! Every other method, the handshake signature check included, passes

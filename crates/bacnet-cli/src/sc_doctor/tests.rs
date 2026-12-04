@@ -237,6 +237,45 @@ fn a_chain_over_a_limit_is_named_from_either_end() {
     }
 }
 
+/// The hub identity refusals (#2855): a name miss says the chain passed and
+/// how to turn the check off with a pin taken from the hub's certificate
+/// file, never from a refused dial; a pin miss shows the key presented and
+/// says not to pin it unconfirmed.
+#[test]
+fn a_name_or_pin_miss_points_at_the_hubs_certificate_file() {
+    let name = diagnose(&tls_fault(ScCertificateRejection::NameMismatch));
+    assert_eq!(name.failed, Some(Phase::Tls));
+    assert_eq!(name.summary, "hub certificate is for another host");
+    for part in [
+        "passed every other check",
+        "names it carries are in the detail",
+        "--sc-hub-name-check off",
+        "hub_name_check = \"off\"",
+        "bacnet sc-check --sc-cert FILE (spki_sha256)",
+        "never from a refused dial",
+    ] {
+        assert!(name.hint.contains(part), "{part}: {}", name.hint);
+    }
+
+    let presented = bacnet_transport::sc::ScKeyPin::from_sha256([0x5a; 32]);
+    let pin = diagnose(&tls_fault(ScCertificateRejection::KeyNotPinned {
+        presented,
+    }));
+    assert_eq!(pin.failed, Some(Phase::Tls));
+    assert_eq!(pin.summary, "hub key matches no pin");
+    for part in [
+        presented.to_string().as_str(),
+        "bacnet sc-check --sc-cert FILE (spki_sha256)",
+        "--sc-hub-key-pin",
+        "hub_key_pins in the profile's [sc] table",
+        "confirms it out of band",
+    ] {
+        assert!(pin.hint.contains(part), "{part}: {}", pin.hint);
+    }
+    let other = diagnose(&tls_fault(ScCertificateRejection::Other));
+    assert_ne!(pin.hint, other.hint, "not the generic refusal");
+}
+
 /// A TLS failure the library did not narrow down reads like one with no
 /// reason at all; an unsupported signature algorithm is not a key mismatch.
 #[test]

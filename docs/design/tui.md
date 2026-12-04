@@ -931,6 +931,9 @@ wrappers.
 - **Audit log:** on by default for mutations and safety events.
 - **Certificates:** x509-parser behind `sc-tls`; where our hostname and IP check
   is stricter than the Annex AB.7.4 default, explain it rather than relax it.
+  Since #2855 the operator can turn the hub name check off; the TUI asks for
+  that to be confirmed, and the doctor names it only beside a key pin taken
+  from the hub's certificate file.
 - **MS/TP release status:** in the Linux CLI release for 0.12.0; experimental in
   macOS and Windows CI until there is hardware evidence for at least one USB
   adapter per OS.

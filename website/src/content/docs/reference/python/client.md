@@ -133,6 +133,8 @@ def __init__(
     sc_connect_timeout_ms: int | None = None,
     sc_key_exchange: ScKeyExchangePolicy | None = None,
     sc_peer_chain_limit: int | None = None,
+    sc_hub_name_check: ScHubNameCheck | None = None,
+    sc_hub_key_pins: Sequence[str] | None = None,
     sc_control_rate_limit: tuple[int, int] | None = None,
     router: Optional[BACnetRouter] = None,
     write_policy: Optional[WritePolicy] = None,
@@ -217,6 +219,25 @@ default, is 4; a value outside 1 to 16 raises ValueError, a
 negative one OverflowError. A longer chain is refused before any of
 it is checked, and the dial's `BacnetTransportError` names the
 count and the limit. It counts certificates, not bytes.
+
+`sc_hub_name_check` (#2855, SC only, else ValueError):
+`"required"` (None, the default) refuses a hub whose certificate
+does not name the host of `sc_hub` (or `sc_failover_hub`);
+`"off"` accepts it once the chain, dates and key usage have
+passed, and logs a warning for each connection. Any other value
+raises ValueError. Turned off with no key pin, any holder of a
+certificate from the site CA who can take the hub's address can pose
+as the hub. `(await client.sc_peer_info()).tls["peer_name"]` says
+what a connection showed.
+
+`sc_hub_key_pins` (#2855, SC only, else ValueError): up to 8 key
+pins, each `"spki-sha256:"` and 64 hex digits, that the hub's key
+must match, in addition to every other check and never instead of
+one. `bacnet sc-check` prints a certificate file's pin as
+`spki_sha256`. A pin that does not parse, a ninth or a repeated
+one raises ValueError. A dial to a hub whose key matches none raises
+`BacnetTransportError` naming the key presented. Pins apply to hub
+dials only, never to direct connections.
 
 `bbmd` / `foreign_device` (at most one, else ValueError): run
 the client as a BBMD (B/IP only), or register it with a BBMD on
@@ -2478,6 +2499,8 @@ Keys:
 - `leaf_authentication: Literal["leaf-post-quantum", "leaf-classical", "unknown"]`
 - `presented: list[ScCertificateAlgorithms]`
 - `presented_omitted: int`
+- `peer_name: Literal["matched", "not-matched", "not-observed", "not-checked"]`: Whether the peer's certificate named the host this end dialled (#2855): `"not-matched"` only on a hub dial with the hub name check off, `"not-observed"` on a resumed session (checked when it began), `"not-checked"` when this end accepted the connection.
+- `key_pin: Literal["matched", "none-set"]`: `"matched"` when the peer's key matched one of the hub key pins. With pins set, a key that matched none was refused.
 
 ## ScKeyExchangeFailure
 
@@ -2509,6 +2532,12 @@ Keys:
 - `device_uuid: str`: Sixteen octets as hex.
 - `peer_address: str`
 - `tls: ScTlsReport`
+
+## ScHubNameCheck
+
+```python
+ScHubNameCheck = Literal["required", "off"]
+```
 
 ## ScKeyExchangePolicy
 
