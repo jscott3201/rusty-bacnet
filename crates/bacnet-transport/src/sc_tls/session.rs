@@ -17,7 +17,8 @@ use x509_parser::public_key::RSAPublicKey;
 
 use crate::sc::{
     MAX_OID_TEXT, MAX_PRESENTED, ScCertificateAlgorithms, ScCipherSuite, ScHandshakeKind,
-    ScPublicKeyAlgorithm, ScSignatureAlgorithm, ScTlsSession, ScTlsSide, ScTlsVersion,
+    ScKeyPinOutcome, ScPeerNameOutcome, ScPublicKeyAlgorithm, ScSignatureAlgorithm, ScTlsSession,
+    ScTlsSide, ScTlsVersion,
 };
 
 use super::key_exchange::KeyExchange;
@@ -26,7 +27,11 @@ use super::key_exchange::KeyExchange;
 /// and how many more entries there were.
 pub(crate) type Summary = (ScCertificateAlgorithms, Vec<ScCertificateAlgorithms>, u16);
 
-/// What `tls` negotiated, read once after the handshake.
+/// What a connection learned of the peer's name and key (#2855).
+pub(crate) type Identity = (ScPeerNameOutcome, ScKeyPinOutcome);
+
+/// What `tls`, a connection this end accepted, negotiated, read once after
+/// the handshake. The accepting side checks no name and no pin.
 pub(crate) fn capture(
     tls: &rustls::CommonState,
     side: ScTlsSide,
@@ -38,27 +43,40 @@ pub(crate) fn capture(
         side,
         key_exchange,
         summarize(chain, |der| algorithms(der.as_ref())),
+        (ScPeerNameOutcome::NotChecked, ScKeyPinOutcome::NoneSet),
     )
 }
 
+/// Full, resumed or unknown, as the TLS library says.
+pub(crate) fn handshake_kind(tls: &rustls::CommonState) -> ScHandshakeKind {
+    match tls.handshake_kind() {
+        Some(rustls::HandshakeKind::Full | rustls::HandshakeKind::FullWithHelloRetryRequest) => {
+            ScHandshakeKind::Full
+        }
+        Some(rustls::HandshakeKind::Resumed) => ScHandshakeKind::Resumed,
+        None => ScHandshakeKind::Unknown,
+    }
+}
+
 /// As [`capture`], for a caller that has already decoded the peer's
-/// certificates: `certificates` is their summary, so none is parsed again.
+/// certificates: `certificates` is their summary, so none is parsed again;
+/// `identity` is what the connection learned of the peer's name and key.
 pub(crate) fn capture_with(
     tls: &rustls::CommonState,
     side: ScTlsSide,
     key_exchange: KeyExchange,
     certificates: Summary,
+    identity: Identity,
 ) -> ScTlsSession {
-    let (handshake, hello_retry) = match tls.handshake_kind() {
-        Some(rustls::HandshakeKind::Full) => (ScHandshakeKind::Full, Some(false)),
-        Some(rustls::HandshakeKind::FullWithHelloRetryRequest) => {
-            (ScHandshakeKind::Full, Some(true))
-        }
+    let handshake = handshake_kind(tls);
+    let hello_retry = match tls.handshake_kind() {
+        Some(rustls::HandshakeKind::Full) => Some(false),
+        Some(rustls::HandshakeKind::FullWithHelloRetryRequest) => Some(true),
         // The library forgets a retry once the handshake resumes.
-        Some(rustls::HandshakeKind::Resumed) => (ScHandshakeKind::Resumed, None),
-        None => (ScHandshakeKind::Unknown, None),
+        Some(rustls::HandshakeKind::Resumed) | None => None,
     };
     let (leaf, presented, presented_omitted) = certificates;
+    let (peer_name, key_pin) = identity;
     ScTlsSession {
         side,
         policy: key_exchange.policy,
@@ -75,6 +93,8 @@ pub(crate) fn capture_with(
         leaf,
         presented,
         presented_omitted,
+        peer_name,
+        key_pin,
     }
 }
 

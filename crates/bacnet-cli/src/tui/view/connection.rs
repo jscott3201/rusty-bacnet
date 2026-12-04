@@ -224,6 +224,16 @@ fn sc_lines(profile: &Profile, lines: &mut Vec<Line<'_>>) {
     lines.push(Line::raw(format!(
         "Peer chain limit: {limit} certificate{plural}"
     )));
+    // How the hub dials check the hub (#2855); the preview's warnings say
+    // what turning the name check off allows.
+    let pins = match s.hub_key_pins.0.len() {
+        0 => "none".to_owned(),
+        n => n.to_string(),
+    };
+    lines.push(Line::raw(format!(
+        "Hub name check: {}   Hub key pins: {pins}",
+        s.hub_name_check.0
+    )));
 }
 
 fn mstp_lines(profile: &Profile, lines: &mut Vec<Line<'_>>) {

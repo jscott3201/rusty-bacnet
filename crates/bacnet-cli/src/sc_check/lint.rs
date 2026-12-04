@@ -185,6 +185,38 @@ impl Lint {
     }
 }
 
+/// The pre-dial warnings of a node's hub check (#2855): `hub_name_check.off`
+/// when the check is off, and `hub_key_pins.none` when it is off with no
+/// pin, saying what that allows. None at the default. They are warnings,
+/// never refusals: off is a setting the operator chose, and AB.7.4 itself
+/// does not check the name. The TUI asks for them to be confirmed;
+/// one-shots log them.
+pub(crate) fn hub_check(
+    name_check: bacnet_transport::sc::ScHubNameCheck,
+    pins: &bacnet_transport::sc::ScHubKeyPins,
+) -> Vec<Finding> {
+    if name_check != bacnet_transport::sc::ScHubNameCheck::Off {
+        return Vec::new();
+    }
+    let mut findings = vec![Finding {
+        weight: Weight::Warning,
+        code: "hub_name_check.off".into(),
+        text: "Hub name check off: the hub's certificate need not name the host in the hub \
+               URL; every other check still applies."
+            .into(),
+    }];
+    if pins.is_empty() {
+        findings.push(Finding {
+            weight: Weight::Warning,
+            code: "hub_key_pins.none".into(),
+            text: "No key pin: with the hub name check off, any holder of a certificate from \
+                   a trusted CA who can take the hub's address could pose as the hub."
+                .into(),
+        });
+    }
+    findings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,5 +509,33 @@ mod tests {
             codes(&lint, Weight::Warning),
             ["credentials.too_many_certificates"]
         );
+    }
+
+    /// The hub check warns only when off (#2855), and says what no pin
+    /// allows only when there is none; never a refusal.
+    #[test]
+    fn a_hub_name_check_turned_off_warns() {
+        use bacnet_transport::sc::{ScHubKeyPins, ScHubNameCheck, ScKeyPin};
+        let none = ScHubKeyPins::default();
+        let one = ScHubKeyPins::new([ScKeyPin::from_sha256([7; 32])]).unwrap();
+        let codes = |check, pins: &ScHubKeyPins| -> Vec<String> {
+            let findings = super::hub_check(check, pins);
+            assert!(findings.iter().all(|f| f.weight == Weight::Warning));
+            findings.into_iter().map(|f| f.code).collect()
+        };
+        assert!(codes(ScHubNameCheck::Required, &none).is_empty());
+        assert!(codes(ScHubNameCheck::Required, &one).is_empty());
+        assert_eq!(codes(ScHubNameCheck::Off, &one), ["hub_name_check.off"]);
+        assert_eq!(
+            codes(ScHubNameCheck::Off, &none),
+            ["hub_name_check.off", "hub_key_pins.none"]
+        );
+        let texts: Vec<String> = super::hub_check(ScHubNameCheck::Off, &none)
+            .into_iter()
+            .map(|f| f.text)
+            .collect();
+        assert!(texts[0].starts_with("Hub name check off:"), "{texts:?}");
+        assert!(texts[1].starts_with("No key pin:"), "{texts:?}");
+        assert!(texts[1].contains("could pose as the hub"), "{texts:?}");
     }
 }

@@ -470,8 +470,8 @@ without errors it dials the hub at `--sc-url` once, as a one-shot command
 would, reports what TLS negotiated (the TUI connection view's lines) or the
 phase that failed with the TUI doctor's hint, and disconnects. It also needs
 `--sc-ca`, `--sc-key`, `--sc-vmac` and `--sc-device-uuid`, takes
-`--sc-connect-timeout`, `--sc-key-exchange` and `--sc-peer-chain-limit`, and
-exits 5 when the dial, or its configuration, fails; JSON output gains a `connection` object in the
+`--sc-connect-timeout`, `--sc-key-exchange`, `--sc-peer-chain-limit`,
+`--sc-hub-name-check` and `--sc-hub-key-pin`, and exits 5 when the dial, or its configuration, fails; JSON output gains a `connection` object in the
 same document. Read the [command contract and examples](sc-check.md) for
 diagnostics, JSON fields, the same checks before every SC dial, and an
 OpenSSL recipe for a lab PKI.
@@ -665,6 +665,32 @@ node's check of the hub's chain; a hub's check of this node's chain is the
 hub's own setting, and `bacnet sc-check` warns when a certificate file holds
 more than 4.
 
+`--sc-hub-name-check required|off` and `--sc-hub-key-pin PIN` (#2855) set how
+each hub dial checks the hub. By default the hub's certificate must name the
+`--sc-url` host (and the failover URL's, on a failover dial), which goes past
+the Annex AB.7.4 default. `off` accepts a hub certificate that passes every
+other check (trusted issuer, dates, signature, server authentication) whatever
+host it names; the command logs a warning before the dial, and the transport
+logs one for each hub connection. `--sc-hub-key-pin`, repeatable up to 8,
+takes `spki-sha256:` and 64 hex digits, the SHA-256 of the hub certificate's
+public key: the hub's key must then match one, in addition to every other
+check, and a miss fails the dial naming the key the hub presented. A pin never
+stands in for the name check. With the check off and no pin, any holder of a
+certificate from a trusted CA who can take the hub's address could pose as the
+hub, so turn it off only where the hub's certificate cannot carry the name
+nodes dial, and pin its key. Take the pin from the hub's certificate file with
+`bacnet sc-check --sc-cert hub.pem` (`spki_sha256`, or `Key pin:` in text),
+never from a dial that was refused. Neither setting touches direct
+connections. A profile sets them with `hub_name_check = "off"` and
+`hub_key_pins = ["spki-sha256:..."]` in its `[sc]` table; the defaults are
+left out of a saved file, any other value is part of what an MCP consent
+covers, the flags override them (pins given on the command line replace the
+profile's), and the connection view shows both. The profile editor has no
+field for them. The preview asks for `y` on "Hub name check off" and, without
+a pin, on "No key pin". Both flags are refused wherever `--sc-key-exchange`
+is, a ninth or repeated pin at parse time, and an MCP server takes them from
+its profile only.
+
 Before a connection is attempted, the preview checks that each named file
 opens for reading, and on Unix warns when the key file is readable by group or
 others. With `sc-tls` it also runs the credential lint of
@@ -749,6 +775,8 @@ min_interval_ms = 0
 connect_timeout_ms = 10000
 # key_exchange = "prefer-hybrid"  # or "classical-only", "hybrid-required"
 # peer_chain_limit = 4            # 1 to 16 certificates the hub may present
+# hub_name_check = "required"     # or "off": see --sc-hub-name-check
+# hub_key_pins = ["spki-sha256:..."]  # up to 8; the hub's key must match one
 reconnect = true                  # false: a lost hub stays down (no failover then)
 reconnect_initial_delay_ms = 10000
 reconnect_max_delay_ms = 600000
@@ -977,11 +1005,13 @@ certificate, chain and CA file as the pre-dial lint read them (subject, issuer, 
 algorithm, SAN, EKU, days to expiry with a warning at 30 and an alarm at 7),
 the key match, whether a CA in the CA file issued the certificate directly,
 and every finding, with a note on where the hub name check is stricter than
-the Annex AB.7.4 default. A dial the lint refused opens that view. The doctor walks a failed dial through its phases (URL,
+the Annex AB.7.4 default and how to turn it off. A dial the lint refused opens that view. The doctor walks a failed dial through its phases (URL,
 DNS, TCP, TLS, the WebSocket upgrade with the hub subprotocol, and
 Connect-Request/Accept), marks the one that failed and says what to try: an
 untrusted CA, an expired or future-dated certificate (with clock skew when it
-is close), a key mismatch, a missing client-authentication key usage, a proxy
+is close), a hub certificate for another host (the hint says every other check
+passed, and how to pin the hub's key if the check is turned off), a hub key
+that matches no pin, a key mismatch, a missing client-authentication key usage, a proxy
 that drops the upgrade or refuses it with an HTTP status (which the hint
 names), an upgrade answer with a bad WebSocket header, a malformed one or
 one with an HTTP version or status it cannot accept, an address with no

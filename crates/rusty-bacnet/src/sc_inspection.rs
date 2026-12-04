@@ -86,6 +86,13 @@ impl PyScInspectedCertificate {
     fn sha256<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
         PyBytes::new(py, &self.0.sha256)
     }
+    /// The key pin of the certificate's public key (#2855), as
+    /// `sc_hub_key_pins` takes it: `"spki-sha256:"` and 64 lowercase hex
+    /// digits; `None` when the certificate does not parse.
+    #[getter]
+    fn spki_sha256(&self) -> Option<String> {
+        self.0.spki_sha256.map(|pin| pin.to_string())
+    }
     #[getter]
     fn metadata(&self) -> Option<PyScCertificateMetadata> {
         self.0.metadata.clone().map(PyScCertificateMetadata)

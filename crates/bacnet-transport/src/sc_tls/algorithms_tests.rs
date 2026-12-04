@@ -41,8 +41,24 @@ fn a_configuration_reports_the_lists_its_handshakes_use() {
         let node = node.clone().with_key_exchange_policy(policy).unwrap();
         let hub = hub.clone().with_key_exchange_policy(policy).unwrap();
         let algorithms = node.algorithms();
-        // Node and hub build on the same lists.
-        assert_eq!(algorithms, hub.algorithms(), "{policy}");
+        // Node and hub build on the same lists. Only the node dials a hub,
+        // so only it declares a hub check (#2855).
+        assert_eq!(
+            algorithms.hub_check(),
+            Some(crate::sc::ScHubCheck::default())
+        );
+        assert_eq!(hub.algorithms().hub_check(), None);
+        assert_eq!(
+            algorithms.differing_parts(&hub.algorithms()),
+            [crate::sc::ScTlsAlgorithmsPart::HubCheck],
+            "{policy}"
+        );
+        assert_eq!(
+            algorithms,
+            hub.algorithms()
+                .with_hub_check(crate::sc::ScHubCheck::default()),
+            "{policy}"
+        );
         assert_eq!(algorithms.key_exchange_policy(), policy);
         assert_eq!(algorithms.versions(), [REQUIRED_VERSION]);
         assert_eq!(

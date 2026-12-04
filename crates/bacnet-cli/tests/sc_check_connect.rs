@@ -118,9 +118,19 @@ async fn a_hub_that_accepts_is_reported_and_left() {
     let connection = &doc["connection"];
     assert_eq!(
         keys(connection),
-        ["connected", "failure", "hub_url", "peer_chain_limit", "tls"]
+        [
+            "connected",
+            "failure",
+            "hub_key_pins",
+            "hub_name_check",
+            "hub_url",
+            "peer_chain_limit",
+            "tls"
+        ]
     );
     assert_eq!(connection["hub_url"], url.as_str());
+    assert_eq!(connection["hub_name_check"], "required");
+    assert_eq!(connection["hub_key_pins"], 0);
     assert_eq!(connection["peer_chain_limit"], 3);
     assert_eq!(connection["connected"], true);
     assert!(connection["failure"].is_null());
@@ -136,14 +146,19 @@ async fn a_hub_that_accepts_is_reported_and_left() {
             "key_exchange_kind",
             "key_exchange_policy",
             "key_exchange_policy_note",
+            "key_pin",
             "leaf",
             "leaf_authentication",
+            "peer_name",
             "presented",
             "presented_omitted",
             "side",
             "tls_version"
         ]
     );
+    // The hub's certificate names the dialled host (#2855).
+    assert_eq!(tls["peer_name"], "matched");
+    assert_eq!(tls["key_pin"], "none-set");
     assert_eq!(tls["side"], "dialled");
     assert_eq!(tls["tls_version"], "TLS 1.3");
     assert_eq!(tls["key_exchange_policy"], "classical-only");
@@ -163,6 +178,14 @@ async fn a_hub_that_accepts_is_reported_and_left() {
         .unwrap_or_else(|| panic!("{text}"));
     assert!(at < connected, "{text}");
     assert!(text.contains("\n  Policy: prefer-hybrid"), "{text}");
+    assert!(
+        text.contains("\n  Identity: the certificate names the dialled host\n"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Hub name check"),
+        "the default is not named: {text}"
+    );
 
     // Each run disconnected: the hub has no client left.
     for _ in 0..200 {

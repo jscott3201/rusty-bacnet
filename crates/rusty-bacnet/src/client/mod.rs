@@ -308,7 +308,7 @@ pub struct BACnetClient {
     sc_connect_timeout_ms: Option<u64>,
     /// The TLS key-exchange policy (#2871) and peer chain limit (#2891)
     /// of every hub dial.
-    sc_tls: crate::tls::ScTlsSettings,
+    sc_tls: crate::tls::ScNodeTlsSettings,
     // IPv6 config
     ipv6_interface: Option<String>,
     /// The device instance whose VMAC an ipv6 client uses (H.7.2); `None`

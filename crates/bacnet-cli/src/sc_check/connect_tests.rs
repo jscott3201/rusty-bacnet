@@ -9,6 +9,8 @@ fn failed(error: &Error) -> Connection {
     Connection {
         hub_url: "wss://hub.example.com:4443".into(),
         peer_chain_limit: 4,
+        hub_name_check: "required",
+        hub_key_pins: 0,
         connected: false,
         tls: None,
         failure: Some(failure(error)),
@@ -34,8 +36,18 @@ fn a_failed_dial_keeps_its_json_names() {
     let json = serde_json::to_value(&connection).unwrap();
     assert_eq!(
         keys(&json),
-        ["connected", "failure", "hub_url", "peer_chain_limit", "tls"]
+        [
+            "connected",
+            "failure",
+            "hub_key_pins",
+            "hub_name_check",
+            "hub_url",
+            "peer_chain_limit",
+            "tls"
+        ]
     );
+    assert_eq!(json["hub_name_check"], "required");
+    assert_eq!(json["hub_key_pins"], 0);
     assert_eq!(json["hub_url"], "wss://hub.example.com:4443");
     assert_eq!(json["peer_chain_limit"], 4);
     assert_eq!(json["connected"], false);
@@ -95,4 +107,31 @@ fn an_unplaced_failure_has_no_phase() {
     assert!(text.contains("  Failed: "), "{text}");
     assert!(!text.contains(" passed"), "{text}");
     assert!(text.contains("no such setting"), "{text}");
+}
+
+/// The hub check the dial ran under (#2855) is a line of its own only
+/// when it is not the default, so a default report reads as before.
+#[test]
+fn a_hub_check_other_than_the_default_is_named() {
+    let line = |check: &'static str, pins: usize| {
+        let mut connection = failed(&Error::Timeout(Duration::from_secs(10)));
+        connection.hub_name_check = check;
+        connection.hub_key_pins = pins;
+        let mut text = Vec::new();
+        human(&connection, &mut text).unwrap();
+        String::from_utf8(text)
+            .unwrap()
+            .lines()
+            .find(|line| line.starts_with("  Hub name check"))
+            .map(str::to_owned)
+    };
+    assert_eq!(line("required", 0), None);
+    assert_eq!(
+        line("off", 0).as_deref(),
+        Some("  Hub name check off, 0 key pins")
+    );
+    assert_eq!(
+        line("required", 1).as_deref(),
+        Some("  Hub name check required, 1 key pin")
+    );
 }

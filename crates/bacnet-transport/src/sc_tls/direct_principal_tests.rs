@@ -139,8 +139,8 @@ async fn direct_principal_verified_leaf_survives_real_tls_resumption() {
     for _ in 0..2 {
         let tcp = connect_loopback(addr).await;
         let mut tls = client
-            .clone()
-            .into_connector()
+            .dial(crate::sc_frame::BACNET_SC_DIRECT_SUBPROTOCOL)
+            .connector
             .connect("localhost".try_into().unwrap(), tcp)
             .await
             .unwrap();

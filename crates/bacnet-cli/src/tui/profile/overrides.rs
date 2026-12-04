@@ -1,6 +1,6 @@
 //! Explicit command-line values override profile values, including defaults.
 
-use super::sc::{DeviceUuid, KeyExchange, PeerChainLimit, Vmac};
+use super::sc::{DeviceUuid, HubKeyPins, HubNameCheck, KeyExchange, PeerChainLimit, Vmac};
 use super::{Profile, Transport};
 use crate::args::Cli;
 use bacnet_transport::bip::ForeignBbmd;
@@ -58,6 +58,8 @@ struct ScOverrides {
     connect_timeout_ms: Option<u64>,
     key_exchange: Option<bacnet_transport::sc::ScKeyExchangePolicy>,
     peer_chain_limit: Option<bacnet_transport::sc::ScPeerChainLimit>,
+    hub_name_check: Option<bacnet_transport::sc::ScHubNameCheck>,
+    hub_key_pins: Option<bacnet_transport::sc::ScHubKeyPins>,
     ca: Option<PathBuf>,
     cert: Option<PathBuf>,
     key: Option<PathBuf>,
@@ -124,6 +126,11 @@ impl Overrides {
                 peer_chain_limit: cli
                     .sc_peer_chain_limit
                     .filter(|_| has("sc_peer_chain_limit")),
+                hub_name_check: cli.sc_hub_name_check.filter(|_| has("sc_hub_name_check")),
+                // Given at all, the flags' pins replace the profile's.
+                hub_key_pins: has("sc_hub_key_pin")
+                    .then(|| crate::transport::sc_hub_key_pins(&cli.sc_hub_key_pin))
+                    .transpose()?,
                 ca: path("sc_ca", &cli.sc_ca)?,
                 cert: path("sc_cert", &cli.sc_cert)?,
                 key: path("sc_key", &cli.sc_key)?,
@@ -221,6 +228,8 @@ impl Overrides {
                     &mut s.peer_chain_limit,
                     o.peer_chain_limit.map(PeerChainLimit),
                 );
+                set(&mut s.hub_name_check, o.hub_name_check.map(HubNameCheck));
+                set(&mut s.hub_key_pins, o.hub_key_pins.clone().map(HubKeyPins));
                 set(&mut s.ca, o.ca.clone());
                 set(&mut s.cert, o.cert.clone());
                 set(&mut s.key, o.key.clone());
@@ -277,6 +286,8 @@ pub(crate) fn has_transport_flags(cli: &Cli) -> bool {
                 | "sc_connect_timeout"
                 | "sc_key_exchange"
                 | "sc_peer_chain_limit"
+                | "sc_hub_name_check"
+                | "sc_hub_key_pin"
                 | "sc_ca"
                 | "sc_cert"
                 | "sc_key"

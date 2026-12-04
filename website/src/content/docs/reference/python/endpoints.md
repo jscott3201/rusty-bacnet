@@ -718,6 +718,8 @@ def __init__(
     sc_connect_timeout_ms: int | None = None,
     sc_key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
     sc_peer_chain_limit: int = 4,
+    sc_hub_name_check: ScHubNameCheck = "required",
+    sc_hub_key_pins: Sequence[str] | None = None,
 ) -> None
 ```
 
@@ -752,6 +754,9 @@ ValueError.
 present, its own included (default 4, 1 to 16; ValueError outside
 that, OverflowError when negative). A longer chain is refused
 before any of it is checked. It counts certificates, not bytes.
+
+`sc_hub_name_check` and `sc_hub_key_pins` (#2855): as on
+`BACnetClient`, on dials to either hub URL.
 
 ### ScEndpoint.add_analog_input
 

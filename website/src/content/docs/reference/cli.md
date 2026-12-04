@@ -86,6 +86,8 @@ These options go before or after the command, except `--routed-path-limit`, `--n
 - `--sc-connect-timeout <MS>`: SC connect timeout in milliseconds, for each hub dial and handshake (1 to 600000; default 10000). Needs the `sc-tls` feature.
 - `--sc-key-exchange <POLICY>`: SC TLS key-exchange policy: prefer-hybrid offers the hybrid post-quantum groups first and still accepts classical ones; classical-only is for a hub or middlebox known to mishandle the larger hybrid offer, never an answer to one failed handshake; hybrid-required refuses a hub without a hybrid group and is outside the standard's required profile (default prefer-hybrid). Refused off BACnet/SC: it needs --sc or a profile named with tui --profile, and mcp, offline sc-check, capture and mstp-ports refuse it; sc-check --connect takes it. Needs the `sc-tls` feature.
 - `--sc-peer-chain-limit <COUNT>`: SC peer chain limit: the most certificates the hub may present in the TLS handshake, its own included, 1 to 16 (default 4). A longer chain is refused before any of it is checked. Refused off BACnet/SC, and taken by sc-check --connect, as --sc-key-exchange is. Needs the `sc-tls` feature.
+- `--sc-hub-name-check <CHECK>`: SC hub name check: required (the default) refuses a hub whose certificate does not name the --sc-url host; off accepts it once the chain, dates and key usage have passed, and warns for each connection. With no --sc-hub-key-pin, any holder of a certificate from a trusted CA who can take the hub's address can then pose as the hub. Hub dials only. Refused off BACnet/SC, and taken by sc-check --connect, as --sc-key-exchange is. Needs the `sc-tls` feature.
+- `--sc-hub-key-pin <PIN>`: SC hub key pin, repeatable up to 8: spki-sha256: and 64 hex digits (sc-check prints a certificate file's as spki\_sha256). The hub's key must match one, in addition to every other check. Hub dials only. Refused off BACnet/SC, and taken by sc-check --connect, as --sc-key-exchange is. Needs the `sc-tls` feature.
 - `--sc-ca <FILE>`: SC trusted site CA PEM file (required for SC; no system-root fallback; read up to 1 MiB). Needs the `sc-tls` feature.
 - `--sc-cert <SC_CERT>`: SC TLS certificate PEM file (read up to 1 MiB). Needs the `sc-tls` feature.
 - `--sc-key <SC_KEY>`: SC TLS private key PEM file: one unencrypted key (read up to 1 MiB). Needs the `sc-tls` feature.
@@ -161,7 +163,7 @@ Usage: bacnet sc-check [OPTIONS]
 Options:
 
 - `--at-unix <SECONDS>`: Inspect at this signed Unix second instead of sampling the clock.
-- `--connect`: After an inventory without errors, dial the hub at --sc-url once, report what TLS negotiated or which phase of the dial failed (exit 5), and disconnect. Takes --sc-connect-timeout, --sc-key-exchange and --sc-peer-chain-limit.
+- `--connect`: After an inventory without errors, dial the hub at --sc-url once, report what TLS negotiated or which phase of the dial failed (exit 5), and disconnect. Takes --sc-connect-timeout, --sc-key-exchange, --sc-peer-chain-limit, --sc-hub-name-check and --sc-hub-key-pin.
 
 ### bacnet tui
 

@@ -58,7 +58,7 @@ async fn nested_and_cancelled_scopes_restore_the_previous_observation() {
             reject(b"inner");
         })
         .await;
-        assert_eq!(inner.unwrap(), vec![b"inner".to_vec()]);
+        assert_eq!(inner.chain.unwrap(), vec![b"inner".to_vec()]);
         {
             let cancelled = capture(async {
                 reject(b"cancelled");
@@ -72,14 +72,14 @@ async fn nested_and_cancelled_scopes_restore_the_previous_observation() {
             }
         }
         assert_eq!(
-            OBSERVED.with(|data| data.borrow().clone()).unwrap(),
+            OBSERVED.with(|data| data.borrow().clone()).chain.unwrap(),
             vec![b"outer".to_vec()]
         );
     })
     .await;
-    assert_eq!(outer.unwrap(), vec![b"outer".to_vec()]);
+    assert_eq!(outer.chain.unwrap(), vec![b"outer".to_vec()]);
     assert!(OBSERVED.try_with(|_| ()).is_err());
-    assert!(capture(async {}).await.1.is_none());
+    assert_eq!(capture(async {}).await.1, Attempt::default());
 }
 
 #[tokio::test]
@@ -93,7 +93,7 @@ async fn interleaved_futures_on_one_task_do_not_mix_certificates() {
         reject(b"right");
     });
     let (((), left), ((), right)) = tokio::join!(left, right);
-    assert_eq!(left.unwrap(), vec![b"left".to_vec()]);
-    assert_eq!(right.unwrap(), vec![b"right".to_vec()]);
+    assert_eq!(left.chain.unwrap(), vec![b"left".to_vec()]);
+    assert_eq!(right.chain.unwrap(), vec![b"right".to_vec()]);
     assert!(OBSERVED.try_with(|_| ()).is_err());
 }

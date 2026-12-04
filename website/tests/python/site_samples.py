@@ -295,6 +295,7 @@ SAMPLES: dict[str, object] = {
     "connect/bacnet-sc.md::cargo install --path crates/bacnet-cli --locked --features sc-tls": Skip("F", INSTALL),
     "connect/bacnet-sc.md::bacnet --sc \\": Parse(),
     "connect/bacnet-sc.md::bacnet -v --sc --sc-key-exchange hybrid-required \\": Parse(),
+    "connect/bacnet-sc.md::bacnet sc-check --sc-cert hub-cert.pem --json": Parse(),
     "connect/bacnet-sc.md::{": Skip("G", "the content of a resource, shown as an example"),
     "connect/bacnet-sc.md::import asyncio": ApiCheck(),
     "connect/ipv6.mdx::bacnet --ipv6 --ipv6-interface 2001:db8::20 --device-instance 4321 read "

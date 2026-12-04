@@ -27,6 +27,9 @@ pub(super) struct Certificate<'a> {
     pub(super) role: &'static str,
     pub(super) index: usize,
     pub(super) sha256: String,
+    /// The key pin of the certificate's public key (#2855), as a hub dial
+    /// compares it: take a hub's pin from its certificate file here.
+    pub(super) spki_sha256: Option<String>,
     pub(super) metadata: Option<Metadata<'a>>,
     pub(super) validity: &'static str,
     pub(super) expiry: &'static str,
@@ -119,6 +122,7 @@ pub(super) fn completed(report: &ScPemInspection) -> Document<Inspection<'_>> {
                     role: value.role.as_str(),
                     index: value.index,
                     sha256: bacnet_ops::octets::hex(&value.sha256),
+                    spki_sha256: value.spki_sha256.map(|pin| pin.to_string()),
                     metadata: value.metadata.as_ref().map(Metadata::from),
                     validity: value.validity.as_str(),
                     expiry: value.expiry.as_str(),

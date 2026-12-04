@@ -117,11 +117,16 @@ pub use bacnet_client::client::RoutedPathLimitSource;
 /// refusal, and the transport's own report of a session; and the peer chain
 /// limit, the most certificates a hub may present
 /// (`ScNodeTlsConfig::with_peer_chain_limit` takes one, 1 to 16, 4 by
-/// default; #2889). They build without `sc-tls`. [`sc_report`] turns them
-/// into what a front end shows.
+/// default; #2889); and the hub check of a node's hub dials, its name check
+/// (`ScNodeTlsConfig::with_hub_name_check`, required by default) and key
+/// pins (`with_hub_key_pins`, at most 8), with what a session learned of
+/// each (#2855). They build without `sc-tls`. [`sc_report`] turns them into
+/// what a front end shows.
 pub use bacnet_transport::sc::{
-    ScKeyExchangeFailure, ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy,
-    ScKeyExchangePolicyParseError, ScPeerChainLimit, ScTlsSession,
+    ScHubKeyPins, ScHubNameCheck, ScHubNameCheckParseError, ScKeyExchangeFailure,
+    ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy, ScKeyExchangePolicyParseError,
+    ScKeyPin, ScKeyPinOutcome, ScKeyPinParseError, ScPeerChainLimit, ScPeerNameOutcome,
+    ScTlsSession,
 };
 
 /// The BACnet/SC TLS configuration [`Client::sc`] takes, and the error its

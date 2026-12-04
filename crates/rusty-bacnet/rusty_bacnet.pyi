@@ -5572,6 +5572,14 @@ class ScInspectedCertificate:
     @property
     def sha256(self) -> bytes: ...
     @property
+    def spki_sha256(self) -> str | None:
+        """The key pin of the certificate's public key (#2855), as
+        ``sc_hub_key_pins`` takes it: ``"spki-sha256:"`` and 64 lowercase
+        hex digits; ``None`` when the certificate does not parse. Take a
+        hub's pin from its certificate file this way, never from a dial
+        that was refused."""
+        ...
+    @property
     def metadata(self) -> ScCertificateMetadata | None: ...
     @property
     def validity(self) -> Literal["unavailable", "invalid_interval", "not_yet_valid", "expired", "within_interval"]: ...
@@ -5671,6 +5679,12 @@ class ScUntrustedPeerInfo:
     @property
     def certificates(self) -> tuple[ScPeerCertificate, ...]: ...
 
+ScHubNameCheck = Literal["required", "off"]
+"""Whether a BACnet/SC node's hub dials check that the hub's certificate
+names the host its URL dials (#2855). ``"required"``, the default, refuses a
+certificate that does not; ``"off"`` accepts it once every other check has
+passed, and logs a warning for each connection."""
+
 ScKeyExchangePolicy = Literal["prefer-hybrid", "classical-only", "hybrid-required"]
 """The TLS key-exchange policy of a BACnet/SC connection (#2871).
 
@@ -5719,6 +5733,14 @@ class ScTlsReport(TypedDict):
     leaf_authentication: Literal["leaf-post-quantum", "leaf-classical", "unknown"]
     presented: list[ScCertificateAlgorithms]
     presented_omitted: int
+    peer_name: Literal["matched", "not-matched", "not-observed", "not-checked"]
+    """Whether the peer's certificate named the host this end dialled
+    (#2855): ``"not-matched"`` only on a hub dial with the hub name check
+    off, ``"not-observed"`` on a resumed session (checked when it began),
+    ``"not-checked"`` when this end accepted the connection."""
+    key_pin: Literal["matched", "none-set"]
+    """``"matched"`` when the peer's key matched one of the hub key pins.
+    With pins set, a key that matched none was refused."""
 
 class ScKeyExchangeFailure(TypedDict):
     """A handshake refused by this end's key-exchange policy (#2871).
@@ -6415,6 +6437,8 @@ class BACnetClient:
         sc_connect_timeout_ms: int | None = None,
         sc_key_exchange: ScKeyExchangePolicy | None = None,
         sc_peer_chain_limit: int | None = None,
+        sc_hub_name_check: ScHubNameCheck | None = None,
+        sc_hub_key_pins: Sequence[str] | None = None,
         sc_control_rate_limit: tuple[int, int] | None = None,
         router: Optional[BACnetRouter] = None,
         write_policy: Optional[WritePolicy] = None,
@@ -6498,6 +6522,27 @@ class BACnetClient:
         it is checked, and the dial's ``BacnetTransportError`` names the
         count and the limit, which its ``sc_peer_chain_refusal`` holds
         (#2889). It counts certificates, not bytes.
+
+        ``sc_hub_name_check`` (#2855, SC only, else ValueError):
+        ``"required"`` (None, the default) refuses a hub whose certificate
+        does not name the host of ``sc_hub`` (or ``sc_failover_hub``);
+        ``"off"`` accepts it once the chain, dates and key usage have
+        passed, and logs a warning for each connection. Any other value
+        raises ValueError. Turned off with no key pin, any holder of a
+        certificate from the site CA who can take the hub's address can pose
+        as the hub. ``(await client.sc_peer_info()).tls["peer_name"]`` says
+        what a connection showed.
+
+        ``sc_hub_key_pins`` (#2855, SC only, else ValueError): up to 8 key
+        pins, each ``"spki-sha256:"`` and 64 hex digits, that the hub's key
+        must match, in addition to every other check and never instead of
+        one. Take a hub's pin from its certificate file: the
+        ``spki_sha256`` of its ``inspect_sc_pem_files`` certificate, which
+        ``bacnet sc-check`` also prints. A pin that does not parse, a ninth
+        or a repeated one raises ValueError. A dial to a hub whose key
+        matches none raises ``BacnetTransportError`` naming the key
+        presented. Pins apply to hub dials only, never to direct
+        connections.
 
         ``bbmd`` / ``foreign_device`` (at most one, else ValueError): run
         the client as a BBMD (B/IP only), or register it with a BBMD on
@@ -8531,13 +8576,16 @@ class BACnetServer:
         protocol_revision: int = 22,
         sc_key_exchange: ScKeyExchangePolicy | None = None,
         sc_peer_chain_limit: int | None = None,
+        sc_hub_name_check: ScHubNameCheck | None = None,
+        sc_hub_key_pins: Sequence[str] | None = None,
     ) -> None:
         """``sc_key_exchange`` (#2871, SC only, else ValueError): the TLS
         key-exchange policy of every hub dial, an ``ScKeyExchangePolicy``
         name; any other value raises ValueError. None, the default, is
         ``"prefer-hybrid"``.
 
-        ``sc_peer_chain_limit`` (#2891, SC only, else ValueError): as on
+        ``sc_peer_chain_limit`` (#2891), ``sc_hub_name_check`` and
+        ``sc_hub_key_pins`` (#2855), each SC only, else ValueError: as on
         ``BACnetClient``.
 
         ``dcc_password`` and ``reinit_password`` hold 1 to 20
@@ -11737,6 +11785,8 @@ class ScEndpoint:
         sc_connect_timeout_ms: int | None = None,
         sc_key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
         sc_peer_chain_limit: int = 4,
+        sc_hub_name_check: ScHubNameCheck = "required",
+        sc_hub_key_pins: Sequence[str] | None = None,
     ) -> None:
         """``read_work_limit``, ``min_request_interval_ms``,
         ``on_reinitialize``, ``after_reinitialize``, ``reinit_password``,
@@ -11768,7 +11818,10 @@ class ScEndpoint:
         ``sc_peer_chain_limit`` (#2891): how many certificates the hub may
         present, its own included (default 4, 1 to 16; ValueError outside
         that, OverflowError when negative). A longer chain is refused
-        before any of it is checked. It counts certificates, not bytes."""
+        before any of it is checked. It counts certificates, not bytes.
+
+        ``sc_hub_name_check`` and ``sc_hub_key_pins`` (#2855): as on
+        ``BACnetClient``, on dials to either hub URL."""
         ...
 
     def add_analog_input(self, instance: int, name: str, units: EngineeringUnits | int = 62, present_value: float = 0.0, *, tags: Optional[list[NameValue]] = None, profile_location: Optional[str] = None, profile_name: Optional[str] = None, high_limit: float | None = None, low_limit: float | None = None, deadband: float | None = None, limit_enable: BitString | None = None, time_delay: int | None = None, time_delay_normal: int | None = None) -> None:

@@ -72,6 +72,11 @@ use observability::{ScDisconnectCause as Cause, ScObserver};
 pub(crate) mod npdu_admission;
 mod peer_chain_limit;
 pub use peer_chain_limit::ScPeerChainLimit;
+mod hub_identity;
+pub use hub_identity::{
+    ScHubCheck, ScHubKeyPins, ScHubNameCheck, ScHubNameCheckParseError, ScKeyPin,
+    ScKeyPinParseError,
+};
 mod proprietary;
 mod random48;
 mod reconnect;

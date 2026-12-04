@@ -73,6 +73,7 @@ pub(crate) fn read(
         ),
         verifies,
         signs_with,
+        hub_check: None,
     }
 }
 

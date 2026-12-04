@@ -18,6 +18,8 @@ An SC profile reconnects on its own after it loses its hub, so a long session su
 
 :::note[On `dev` after the release]
 The file also takes `peer_chain_limit`, the most certificates the hub may present in the handshake, its own included: 1 to 16, 4 by default. A hub that presents more is refused before any of its certificates is checked, and the doctor names the count and the limit. The connection view shows the limit, and `--sc-peer-chain-limit` overrides it for one run.
+
+It also takes `hub_name_check` (`"required"` by default, or `"off"`) and `hub_key_pins`, a list of up to 8 `spki-sha256:` pins of the hub's key. Off accepts a hub certificate that does not name the hub URL's host once every other check passes; a pin must then match the hub's key. The preview asks for `y` on "Hub name check off" and, without a pin, on "No key pin", and the connection view shows both settings. `--sc-hub-name-check` and `--sc-hub-key-pin` override them for one run. The [BACnet/SC guide](/rusty-bacnet/connect/bacnet-sc/#check-the-hubs-name-or-pin-its-key) says when to turn the check off and where to take a pin from.
 :::
 
 Flags work too: `bacnet --sc --sc-url wss://hub:443 --sc-ca ca.pem --sc-cert me.pem --sc-key me.key tui`. Add `--sc-failover-url wss://hub2:443` for a failover hub, or `--sc-reconnect` to reconnect to the one hub; without either, a flags-only session doesn't reconnect. `--sc-connect-timeout` sets the connect timeout in milliseconds. The same flags override a profile's settings.
@@ -64,6 +66,8 @@ When a dial fails, the doctor opens by itself, marks the phase that failed, and 
 
 :::note[On `dev` after the release]
 The doctor also recognises a key exchange refused under the session's key-exchange policy. Its hint names the policy and what to check, and never suggests a lower policy, because a station on the network path can cause that failure.
+
+For a hub certificate for another host, the hint now says every other check passed and that the error's detail lists the names the certificate carries, and, where site policy allows turning the hub name check off, to pin the hub's key taken from its certificate file. A hub key that matches no pin gets its own hint, naming the key the hub presented. The Hub connection view's Identity line says whether the hub's certificate named the host and whether a pin matched.
 :::
 
 ![The connection doctor after a failed dial: TLS failed because the hub's CA is not trusted.](../../../assets/tui/sc-doctor-failure.webp)
@@ -77,6 +81,10 @@ What the pre-dial lint found, first: every finding, the key match, and whether a
 ![My credentials: this node's certificate, the CA bundle, the key match and the issuer check.](../../../assets/tui/sc-credentials.webp)
 
 The note at the bottom says that this node also requires the hub's certificate to name the hub URL's host and to allow server authentication. That is stricter than the Annex AB.7.4 default, on purpose.
+
+:::note[On `dev` after the release]
+The note says this is the default, and that `--sc-hub-name-check off` drops the name part.
+:::
 
 ## Devices over SC
 

@@ -19,10 +19,11 @@ pub(crate) use render::date;
 #[cfg(all(test, feature = "sc-tls"))]
 mod tests;
 
-/// Where this node's hub check goes past the Annex AB.7.4 default, kept on
-/// purpose. Printed by sc-check and shown on the TUI's credentials view.
+/// Where this node's hub check goes past the Annex AB.7.4 default by
+/// default, and the setting that turns the name part off (#2855). Printed
+/// by sc-check and shown on the TUI's credentials view.
 #[cfg(any(feature = "sc-tls", feature = "tui"))]
-pub(crate) const HUB_NAME_NOTE: &str = "Hub name: this node also requires the hub's certificate to name the host in the hub URL (a DNS or IP SAN) and to permit server authentication. That is stricter than the Annex AB.7.4 default and is kept on purpose; see https://github.com/jscott3201/rusty-bacnet/blob/dev/docs/sc-check.md#hub-name-verification";
+pub(crate) const HUB_NAME_NOTE: &str = "Hub name: by default this node also requires the hub's certificate to name the hub URL's host (a DNS or IP SAN) and to permit server authentication, stricter than the Annex AB.7.4 default. --sc-hub-name-check off drops the name part; see https://github.com/jscott3201/rusty-bacnet/blob/dev/docs/sc-check.md#hub-name-verification";
 
 const UNASSESSED: &[&str] = &[
     "issuer_authorization",
@@ -42,11 +43,13 @@ const CONNECT_NEEDS: [(&str, &str); 5] = [
 ];
 
 /// The SC dial settings `--connect` takes; offline they are refused.
-const CONNECT_TAKES: [&str; 6] = [
+const CONNECT_TAKES: [&str; 8] = [
     "sc_url",
     "sc_connect_timeout",
     "sc_key_exchange",
     "sc_peer_chain_limit",
+    "sc_hub_name_check",
+    "sc_hub_key_pin",
     "sc_vmac",
     "sc_device_uuid",
 ];
@@ -104,6 +107,8 @@ pub(super) fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
         ("sc_connect_timeout", "--sc-connect-timeout"),
         ("sc_key_exchange", "--sc-key-exchange"),
         ("sc_peer_chain_limit", "--sc-peer-chain-limit"),
+        ("sc_hub_name_check", "--sc-hub-name-check"),
+        ("sc_hub_key_pin", "--sc-hub-key-pin"),
         ("sc_vmac", "--sc-vmac"),
         ("sc_device_uuid", "--sc-device-uuid"),
     ] {

@@ -1921,6 +1921,69 @@ let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "nod
   takes a handshake message of at most 64 KiB less one byte and has no
   setting for it.
 
+Hub name check and key pins (#2855): a node's hub dials check, by default,
+that the hub's certificate names the host in the hub URL, a DNS SAN for a
+host name or an IP SAN for an address. That goes past the Annex AB.7.4
+default, which leaves name checks to the installation. Two settings on
+`ScNodeTlsConfig` change it, on dials to either hub URL only;
+direct dials, and a hub's own checks of its clients, keep theirs.
+
+- `with_hub_name_check(ScHubNameCheck)`: `Required` (the default) or `Off`.
+  With it off, a hub certificate that passes every other check (trusted
+  issuer, validity dates, a valid signature, server authentication when
+  extended key usages are listed) is accepted whatever host it names. The
+  TLS library's own verifier still runs; a wrapper around it turns only its
+  name-mismatch errors into success, so every other refusal stands. Each
+  hub connection made with it off logs a warning naming the host, whether
+  the certificate named it, and whether a pin matched.
+- `with_hub_key_pins(ScHubKeyPins)`: up to 8 `ScKeyPin`s, SHA-256 digests of
+  a certificate's DER `SubjectPublicKeyInfo`, written
+  `spki-sha256:` and 64 lowercase hex digits (`FromStr` and `Display`).
+  `ScHubKeyPins::new` refuses more than 8, or a pin given twice, with
+  `Error::InvalidConfig`. With pins set, the hub's leaf key must match one,
+  in addition to every chain check and, unless it is off, the name check; a
+  pin never replaces either. A miss fails the dial with
+  `ScTlsFailure::PeerCertificate(ScCertificateRejection::KeyNotPinned
+  { presented })`, the key's own pin (cause
+  `TLS_SERVER_AUTHENTICATION_FAILED`). Take a pin from the hub's
+  certificate file (`bacnet sc-check --sc-cert hub.pem` prints it as
+  `spki_sha256`), never from a dial that was refused.
+- A relaxed configuration (check off, or any pin) resumes no TLS session on
+  its hub dials, so each one runs every check. The default configuration
+  is shared by hub and direct dials as before.
+- The setters rebuild like the chain limit's: from what was already
+  checked, with a new session cache, keeping every other setting, in any
+  order; asked for the value already set, they rebuild nothing.
+  `hub_name_check()` and `hub_key_pins()` read them back, and
+  `ScTlsAlgorithms::hub_check()` (an `ScHubCheck`: the name check and the
+  pin count) carries them to the PICS, which lists them as "Hub host-name
+  check" and "Hub key pins" and adds a note when the check is off.
+- A refused name, with the check required, reads "... (this node's hub
+  name check is required)" in the dial's error text.
+- `ScTlsSession::peer_name()` (an `ScPeerNameOutcome`: `Matched`,
+  `NotMatched` when accepted with the check off, `NotObserved` on a resumed
+  session, `NotChecked` on the accepting side) and `key_pin()` (an
+  `ScKeyPinOutcome`: `NoneSet` or `Matched`) say what the connection
+  learned.
+- The types build without `sc-tls`; the setters need it. `bacnet-ops`
+  re-exports them.
+
+```rust
+use bacnet_transport::sc::{ScHubKeyPins, ScHubNameCheck, ScKeyPin};
+use bacnet_transport::sc_tls::ScNodeTlsConfig;
+
+let pin: ScKeyPin =
+    "spki-sha256:3b1f6c2e9a0d4f5b8c7e1a2d3f4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b".parse()?;
+let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "node.key")?
+    .with_hub_name_check(ScHubNameCheck::Off)?
+    .with_hub_key_pins(ScHubKeyPins::new([pin])?)?;
+```
+
+With the check off and no pin, any holder of a certificate from a trusted
+CA who can take the hub's address could pose as the hub. Turn it off only
+where the hub's certificate cannot carry the name the nodes dial, and pin
+the hub's key with it.
+
 The session report (#2871): each TLS connection captures one `ScTlsSession`
 when its handshake finishes, from the TLS library's own connection state.
 
@@ -1936,8 +1999,9 @@ when its handshake finishes, from the TLS library's own connection state.
   FIPS module cannot run ML-KEM on this CPU), `handshake()`,
   `hello_retry()` (`None` when resumed: the library does not say),
   `version()`, `cipher_suite()`, `key_exchange()`, `leaf()`, `presented()`,
-  `presented_omitted()`, and the summaries `key_exchange_kind()` and
-  `leaf_authentication_kind()`.
+  `presented_omitted()`, the summaries `key_exchange_kind()` and
+  `leaf_authentication_kind()`, and the identity outcomes `peer_name()` and
+  `key_pin()` (#2855).
 - Only `leaf()` describes authentication. The library hands over the peer's
   certificates as sent, not the validated path, so `presented()` is labelled
   as presented and feeds no summary. The library does not expose the scheme
@@ -2702,8 +2766,9 @@ let ws = TlsWebSocket::connect(hub_url, tls.clone()).await?;
 
 The factory accepts nonempty explicit CA and leaf-first operational chains plus a
 matching usable key. It checks every DER entry before any I/O, uses the fixed
-built-in aws-lc provider, normal WebPKI server CA/name verification, and TLS 1.3
-only. It does not preflight local certificate dates, issuer relationships, EKU,
+built-in aws-lc provider, normal WebPKI server CA/name verification (a hub
+dial's name check can be turned off, and key pins added: "Hub name check and
+key pins" above), and TLS 1.3 only. It does not preflight local certificate dates, issuer relationships, EKU,
 or authorization. No raw constructor, getter, mutable access, or unchecked
 conversion exposes the underlying configuration. Clones share one configuration,
 including its verifier, identity resolver and normal resumption cache; reconnects

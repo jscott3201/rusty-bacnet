@@ -237,6 +237,8 @@ fn inspect_certificate(
         role,
         index,
         sha256: digest.as_ref().try_into().expect("SHA256 size"),
+        // The one function a hub dial's pin check uses, so the two agree.
+        spki_sha256: super::hub_identity::spki_pin(&CertificateDer::from(der)).ok(),
         metadata: None,
         validity: ScValidity::Unavailable,
         expiry: ScExpiry::NotAssessed,

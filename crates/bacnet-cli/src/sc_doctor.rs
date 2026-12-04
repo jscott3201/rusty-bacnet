@@ -463,12 +463,32 @@ pub(crate) fn tls(failure: ScTlsFailure) -> (String, String) {
              P-256 with SHA-256, RSA with SHA-256, or Ed25519."
                 .into(),
         ),
+        // The library checks the name last, so every other check passed
+        // (#2855): the certificate is trusted, in date and for server use.
         ScTlsFailure::PeerCertificate(R::NameMismatch) => (
             "hub certificate is for another host".into(),
-            "The certificate does not name the host in the URL. Dial the host name the \
-             certificate was issued for. This name check goes past the Annex AB.7.4 default \
-             and is kept on purpose (docs/sc-check.md, Hub name verification)."
+            "The hub's certificate passed every other check (trusted, in date, for server \
+             use) but does not name the host in the URL; the names it carries are in the \
+             detail. Dial a name it carries, or have it reissued for this one. Where site \
+             policy allows, turn the check off (--sc-hub-name-check off, or hub_name_check \
+             = \"off\" in the profile's [sc] table) and pin the hub's key: take the pin from \
+             the hub's certificate file with bacnet sc-check --sc-cert FILE (spki_sha256), \
+             never from a refused dial. This check goes past the Annex AB.7.4 default and is \
+             on by default (docs/sc-check.md, Hub name verification)."
                 .into(),
+        ),
+        // The hub passed every other check, and its key matched no pin
+        // (#2855). With the name check off, its name was not one of them.
+        ScTlsFailure::PeerCertificate(R::KeyNotPinned { presented }) => (
+            "hub key matches no pin".into(),
+            format!(
+                "The hub's certificate passed every other check, but its key ({presented}) \
+                 matches none of this node's hub key pins. If the hub's certificate was \
+                 renewed with a new key, take its pin from the certificate file with bacnet \
+                 sc-check --sc-cert FILE (spki_sha256) and add it (--sc-hub-key-pin, or \
+                 hub_key_pins in the profile's [sc] table). Do not pin the key shown here \
+                 unless the hub's owner confirms it out of band: anyone can present a key."
+            ),
         ),
         ScTlsFailure::PeerCertificate(R::WrongPurpose) => (
             "hub certificate not for server use".into(),

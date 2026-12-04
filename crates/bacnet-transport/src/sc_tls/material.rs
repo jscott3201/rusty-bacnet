@@ -44,7 +44,16 @@ use zeroize::Zeroizing;
 
 use super::chain_limit::ChainLimited;
 use super::config_error::{ScCertificateForm, ScKeyForm, ScPemFault, ScTlsConfigError, ScTlsInput};
+use super::hub_identity::{HubIdentity, HubSettings};
 use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
+
+/// A node's two client configurations (#2855): the hub dial's, and the
+/// direct dial's. With default hub settings they are one `Arc`.
+#[derive(Clone)]
+pub(crate) struct ClientConfigs {
+    pub(crate) hub: Arc<rustls::ClientConfig>,
+    pub(crate) direct: Arc<rustls::ClientConfig>,
+}
 
 /// The largest file the `from_pem_files` constructors read, in bytes:
 /// 1 MiB, several times a public CA bundle of every root. Reading stops at
@@ -148,29 +157,75 @@ impl Material {
         Arc::new(SingleCertAndKey::from(Arc::clone(&self.certified)))
     }
 
-    /// The TLS 1.3 client configuration for `policy`: only the supplied CA
-    /// certificates are trusted, with normal WebPKI server certificate and
-    /// name verification and no revocation lists, and a server that
-    /// presents more than `chain_limit` certificates is refused (#2891).
-    pub(crate) fn client_config(
+    /// The two TLS 1.3 client configurations for `policy`: the hub dial's
+    /// and the direct dial's (#2855). With the default `hub` settings both
+    /// are one configuration. Otherwise the hub's has the hub identity
+    /// wrapper and keeps no session cache, and the direct one is as with
+    /// the defaults: the hub settings never reach a direct dial.
+    pub(crate) fn client_configs(
         &self,
         policy: ScKeyExchangePolicy,
         chain_limit: ScPeerChainLimit,
-    ) -> Result<rustls::ClientConfig, ScTlsConfigError> {
-        let provider = Arc::new(super::key_exchange::provider(policy));
+        hub: &HubSettings,
+    ) -> Result<ClientConfigs, ScTlsConfigError> {
+        let direct = Arc::new(self.client_config(policy, chain_limit, None)?);
+        if !hub.relaxed_or_pinned() {
+            return Ok(ClientConfigs {
+                hub: Arc::clone(&direct),
+                direct,
+            });
+        }
+        let mut relaxed = self.client_config(policy, chain_limit, Some(hub))?;
+        // Every hub connection runs the chain and pin checks, and its
+        // report says what this connection's certificate showed.
+        relaxed.resumption = rustls::client::Resumption::disabled();
+        Ok(ClientConfigs {
+            hub: Arc::new(relaxed),
+            direct,
+        })
+    }
+
+    /// The verifier stack a client configuration installs, below the
+    /// observation: the chain count, then the hub identity wrapper when
+    /// `hub` is given, then the TLS library's own verifier.
+    pub(crate) fn server_verifier(
+        &self,
+        provider: &Arc<rustls::crypto::CryptoProvider>,
+        chain_limit: ScPeerChainLimit,
+        hub: Option<&HubSettings>,
+    ) -> Result<Arc<dyn ServerCertVerifier>, ScTlsConfigError> {
         // Same WebPKI policy as with_root_certificates, including its no-CRL
-        // defaults. The stable wrappers observe the presented chain, then
-        // count it, without deciding trust.
+        // defaults.
         let verifier: Arc<dyn ServerCertVerifier> =
             rustls::client::WebPkiServerVerifier::builder_with_provider(
                 Arc::clone(&self.roots),
-                Arc::clone(&provider),
+                Arc::clone(provider),
             )
             .allow_unknown_revocation_status()
             .build()
             .map_err(verifier_refused)?;
-        let counted: Arc<dyn ServerCertVerifier> =
-            Arc::new(ChainLimited::new(chain_limit, verifier));
+        let checked: Arc<dyn ServerCertVerifier> = match hub {
+            Some(settings) => Arc::new(HubIdentity::new(settings.clone(), verifier)),
+            None => verifier,
+        };
+        Ok(Arc::new(ChainLimited::new(chain_limit, checked)))
+    }
+
+    /// One TLS 1.3 client configuration for `policy`: only the supplied CA
+    /// certificates are trusted, with normal WebPKI server certificate and
+    /// name verification and no revocation lists, and a server that
+    /// presents more than `chain_limit` certificates is refused (#2891).
+    /// With `hub`, the hub identity wrapper applies those settings.
+    fn client_config(
+        &self,
+        policy: ScKeyExchangePolicy,
+        chain_limit: ScPeerChainLimit,
+        hub: Option<&HubSettings>,
+    ) -> Result<rustls::ClientConfig, ScTlsConfigError> {
+        let provider = Arc::new(super::key_exchange::provider(policy));
+        // The stable wrappers observe the presented chain, then count it,
+        // without deciding trust.
+        let counted = self.server_verifier(&provider, chain_limit, hub)?;
         let observed = super::attempt_capture::ObservingVerifier::new(counted, chain_limit);
         Ok(rustls::ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])

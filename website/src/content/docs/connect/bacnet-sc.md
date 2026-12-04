@@ -117,6 +117,24 @@ This section is new on `dev` and ships in the next release. The release does not
 
 Each end also caps how many certificates the other may present in its handshake, its own included: 4 by default, room for a leaf and up to three issuing CAs, where a site chain is usually two or three. Set it from 1 to 16 with `--sc-peer-chain-limit` on the `bacnet` command line (`peer_chain_limit` in a TUI profile's `[sc]` table), `peer_chain_limit=` on Python's `ScHub`, `sc_peer_chain_limit=` on `BACnetClient`, `BACnetServer` and `ScEndpoint`, or `with_peer_chain_limit(ScPeerChainLimit)` on either Rust configuration. A longer chain is refused on its count before any certificate in it is checked, and no session is kept for it. A hub counts each refusal in `peer_chain_refusals` under its status outcomes; a node's failed dial names the count and the limit, and its report of the untrusted peer keeps only the first limit + 1 certificates. Only the refusing end learns the count: a node whose own chain a hub refuses finishes its TLS 1.3 handshake first, then reads a `certificate_unknown` alert, reported as `BadCertificate`, during the WebSocket upgrade, with no count and no limit, the same as any other refusal of its certificate. The setting counts certificates, not bytes: the TLS library already caps each handshake message just under 64 KiB.
 
+## Check the hub's name, or pin its key
+
+:::note[On `dev` after the release]
+This section is new on `dev` and ships in the next release. The release always checks the hub's name and has no setting for it or for key pins.
+:::
+
+By default a node's hub dial also checks that the hub's certificate names the host in the hub URL: a DNS name for a host name, an IP address for an address. Annex AB.7.4 leaves name checks to the installation, so this goes past its default. A hub certificate without that name is refused with "hub certificate is for another host"; every other check has passed by then, and the error lists the names the certificate carries. Reissue the certificate with the name, or dial a name it carries.
+
+Where neither is possible, the hub name check can be turned off for hub dials only: `--sc-hub-name-check off` on the `bacnet` command line (`hub_name_check = "off"` in a TUI profile's `[sc]` table), `sc_hub_name_check="off"` on Python's `BACnetClient`, `BACnetServer` and `ScEndpoint`, or `with_hub_name_check(ScHubNameCheck::Off)` on Rust's `ScNodeTlsConfig`. Trust, dates, signatures and server authentication are still checked, direct connections keep their checks, and each hub connection logs a warning. With the check off and nothing else, any holder of a certificate from a trusted CA who can take the hub's address could pose as the hub, so pin the hub's key as well: `--sc-hub-key-pin` (`hub_key_pins` in a profile, `sc_hub_key_pins=` in Python, `with_hub_key_pins` in Rust), up to 8 pins, each `spki-sha256:` and the SHA-256 of the hub certificate's public key. A pin is checked in addition to every other check, with the name check on or off, and a hub whose key matches none is refused with the key it presented.
+
+Take the pin from the hub's certificate file, never from a dial that was refused:
+
+```sh
+bacnet sc-check --sc-cert hub-cert.pem --json
+```
+
+Each certificate in the report has its `spki_sha256`. With the check off or a pin set, hub dials resume no TLS session, so each one runs every check. The session report's `peer_name` and `key_pin` say what each connection learned, and the TUI's preview asks for `y` on "Hub name check off" and, without a pin, on "No key pin".
+
 ## Read what a connection negotiated
 
 :::note[On `dev` after the release]
@@ -133,6 +151,7 @@ Every TLS connection carries a report, `ScTlsSession`, captured once when its ha
 | `handshake()` and `hello_retry()` | Full or resumed, and whether a full handshake took one more round trip because the first key share was for another group. A resumed handshake runs a new key exchange and does not say whether it retried. |
 | `leaf()` and `leaf_authentication_kind()` | The key of the certificate that authenticated the peer and the algorithm its issuer signed it with, and which kind of leaf that makes: `LeafClassical`, `LeafPostQuantum` or `Unknown`. It is read from the leaf the peer presents, and the path above the leaf is not judged. |
 | `presented()` and `presented_omitted()` | The other certificates the peer sent, **as presented, not verified**. |
+| `peer_name()` and `key_pin()` | Whether the certificate named the dialled host (`matched`, or `not-matched` when accepted with the [hub name check](#check-the-hubs-name-or-pin-its-key) off), and whether a hub key pin matched (`none-set` or `matched`). |
 
 Three things keep the report honest:
 
@@ -186,7 +205,9 @@ The line reads `SC: hub connection over TLS 1.3 · TLS_AES_256_GCM_SHA384 · X25
     "leaf": { "public_key": "ECDSA P-256", "signature": "ecdsa-with-SHA256" },
     "leaf_authentication": "leaf-classical",
     "presented": [],
-    "presented_omitted": 0
+    "presented_omitted": 0,
+    "peer_name": "matched",
+    "key_pin": "none-set"
   },
   "note": "Only tls.leaf describes authentication, and only the leaf certificate. The policy is set in the profile; a failed handshake is never by itself a reason to lower it."
 }

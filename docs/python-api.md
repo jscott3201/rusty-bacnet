@@ -2093,6 +2093,8 @@ client = BACnetClient(
     sc_connect_timeout_ms=None,  # Keyword-only; SC only, see "SC failover hub"
     sc_key_exchange=None,        # Keyword-only; SC only, see "SC key exchange"
     sc_peer_chain_limit=None,    # Keyword-only; SC only, see "SC peer chain limit"
+    sc_hub_name_check=None,      # Keyword-only; SC only, see "SC hub name check and key pins"
+    sc_hub_key_pins=None,        # Keyword-only; SC only, see "SC hub name check and key pins"
 )
 ```
 
@@ -2775,6 +2777,8 @@ date and SAN/KU/EKU findings, key consistency, optional Unix mode observations,
 and `direct_issuer` / `direct_issuer_index`: whether, and which, peer-trust
 certificate signed the identity leaf directly (`"direct"` with its zero-based
 index, `"not_direct"`, `"unknown"`, or `"not_assessed"` without peer trust).
+Each certificate also carries `spki_sha256`, the key pin `sc_hub_key_pins`
+takes (see [SC hub name check and key pins](#sc-hub-name-check-and-key-pins)).
 These are advisory observations and do not change startup acceptance. See
 [the bounds, error contract and examples](sc-offline-inspection.md).
 
@@ -2813,8 +2817,9 @@ for session in await hub.sessions():  # one per registered client, by VMAC
 server use: `side`, `key_exchange_policy`, `key_exchange_policy_note`,
 `key_exchange_fips_fallback`, `key_exchange_group`, `key_exchange_kind`,
 `tls_version`, `cipher_suite`, `handshake`, `hello_retry`, `leaf`
-(`public_key`, `signature`), `leaf_authentication`, `presented` and
-`presented_omitted`. `key_exchange_fips_fallback` is true when the policy
+(`public_key`, `signature`), `leaf_authentication`, `presented`,
+`presented_omitted`, `peer_name` and `key_pin` (see "SC hub name check and
+key pins"). `key_exchange_fips_fallback` is true when the policy
 reads `"classical-only"` because a configured `"prefer-hybrid"` fell back:
 the TLS library's FIPS module cannot run ML-KEM on this CPU; the note then
 says so. Group and suite
@@ -2865,6 +2870,68 @@ hub = ScHub("0.0.0.0:47809", "hub.pem", "hub-key.pem", vmac, "site-ca.pem",
             device_uuid=hub_uuid, peer_chain_limit=3)
 print((await hub.status())["outcomes"]["peer_chain_refusals"])
 ```
+
+### SC hub name check and key pins
+
+By default a node's hub dials check that the hub's certificate names the
+host in `sc_hub` (and `sc_failover_hub`): a DNS name for a host name, an IP
+address for an address (#2855). That goes past the Annex AB.7.4 default,
+which leaves name checks to the installation. Two keyword-only arguments on
+`BACnetClient`, `BACnetServer` and `ScEndpoint` change it, for hub dials
+only; direct connections keep their checks, and `ScHub` takes neither.
+
+- `sc_hub_name_check=`: `"required"` (the default) or `"off"`. Off accepts a
+  hub certificate that passes every other check (trusted issuer, validity
+  dates, signature, server authentication when extended key usages are
+  listed) whatever host it names, and logs a warning for each hub
+  connection.
+- `sc_hub_key_pins=`: a list of up to 8 key pins, each `"spki-sha256:"` and
+  64 hex digits, the SHA-256 of a certificate's public key. With pins set,
+  the hub's key must match one, in addition to every other check; a pin
+  never stands in for the name check. A plain `str` is refused, as is more
+  than 8 pins or a pin given twice.
+
+A bad name or pin raises `ValueError` naming the keyword and the value, and
+either keyword given with another transport raises `ValueError`, the
+default included. With the check off, or any pin set, hub dials resume no
+TLS session, so each one runs every check.
+
+With the check off and no pin, any holder of a certificate from a trusted
+CA who can take the hub's address could pose as the hub. Turn it off only
+where the hub's certificate cannot carry the name nodes dial, and pin its
+key. Take the pin from the hub's certificate file, never from a dial
+that was refused: each `ScInspectedCertificate` of
+`inspect_sc_pem_files("hub.pem")` has it as `spki_sha256` (`None` when the
+certificate does not parse), and `bacnet sc-check --sc-cert hub.pem` prints
+the same. Without either, OpenSSL gives the same text:
+
+```sh
+echo "spki-sha256:$(openssl x509 -in hub.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -hex | awk '{print $NF}')"
+```
+
+```python
+# certificates[0] is the first certificate in hub.pem: the hub's own.
+hub_pin = inspect_sc_pem_files("hub.pem").certificates[0].spki_sha256
+if hub_pin is None:
+    raise ValueError("hub.pem's first certificate does not parse")
+client = BACnetClient(
+    transport="sc", sc_hub="wss://10.0.0.5:47809", sc_vmac=vmac,
+    sc_device_uuid=node_uuid, sc_ca_cert="site-ca.pem",
+    sc_client_cert="node.pem", sc_client_key="node-key.pem",
+    sc_hub_name_check="off",
+    sc_hub_key_pins=[hub_pin])
+async with client:
+    peer = await client.sc_peer_info()
+    if peer is not None:
+        print(peer.tls["peer_name"], peer.tls["key_pin"])  # not-matched matched
+```
+
+A refused name raises `BacnetTransportError` whose message ends with
+"(this node's hub name check is required)"; a pin miss names the key the
+hub presented and how many pins this node holds. The report's `peer_name`
+is `"matched"`, `"not-matched"` (accepted with the check off),
+`"not-observed"` (a resumed session) or `"not-checked"` (the accepting
+side), and `key_pin` is `"none-set"` or `"matched"`.
 
 ### SC peer certificates
 
@@ -2925,7 +2992,8 @@ names the kind only, so logging one never prints the name. The underlying TLS im
 
 Certificate display does not authorize a VMAC/UUID, identify a relayed BACnet
 origin, establish current validity, or report a revocation check. Existing
-WebPKI path building and URI-name checks are unchanged; this is not a claim of
+WebPKI path building and URI-name checks are unchanged (the hub name check
+can be turned off: "SC hub name check and key pins"); this is not a claim of
 complete Annex AB certificate-profile conformance. Credential files remain
 loaded at client entry. Recreate the client to load replacement material, then
 inspect its newly accepted connection.

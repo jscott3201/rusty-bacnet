@@ -36,6 +36,60 @@ pub enum ScTlsSide {
     Accepted,
 }
 
+/// What a connection learned about the peer's certificate and the host name
+/// this end dialled (#2855).
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScPeerNameOutcome {
+    /// The certificate names the host the URL dialled.
+    Matched,
+    /// The certificate does not name the dialled host, and was accepted
+    /// because the hub name check is off. Every other check passed.
+    NotMatched,
+    /// Not seen on this connection, which resumed a session (or whose
+    /// handshake kind the TLS library did not report): the library's
+    /// verifier checked the name when the session began. Only a dial with
+    /// the default hub checks, or a direct one, resumes a session; a dial
+    /// with the name check off or a pin set runs every check each time.
+    NotObserved,
+    /// This end accepted the connection, and the accepting side checks no
+    /// name.
+    NotChecked,
+}
+
+impl ScPeerNameOutcome {
+    /// `matched`, `not-matched`, `not-observed` or `not-checked`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Matched => "matched",
+            Self::NotMatched => "not-matched",
+            Self::NotObserved => "not-observed",
+            Self::NotChecked => "not-checked",
+        }
+    }
+}
+
+/// Whether a connection's peer key was checked against the hub key pins
+/// (#2855). A connection with pins set either matched one or was refused.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScKeyPinOutcome {
+    /// No pin applied: none is set, or the connection is not a hub dial.
+    NoneSet,
+    /// The peer's key matched one of the hub key pins.
+    Matched,
+}
+
+impl ScKeyPinOutcome {
+    /// `none-set` or `matched`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoneSet => "none-set",
+            Self::Matched => "matched",
+        }
+    }
+}
+
 macro_rules! other_code {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
@@ -505,13 +559,16 @@ pub struct ScTlsSession {
     pub(crate) leaf: ScCertificateAlgorithms,
     pub(crate) presented: Vec<ScCertificateAlgorithms>,
     pub(crate) presented_omitted: u16,
+    pub(crate) peer_name: ScPeerNameOutcome,
+    pub(crate) key_pin: ScKeyPinOutcome,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl ScTlsSession {
     /// A report with these values, for a front end's tests: a full
-    /// handshake that dialled, with no certificate beside the leaf. A real
-    /// one comes only from a finished handshake.
+    /// handshake that dialled, whose certificate named the host and whose
+    /// key no pin was checked against, with no certificate beside the
+    /// leaf. A real one comes only from a finished handshake.
     pub fn for_tests(
         policy: ScKeyExchangePolicy,
         key_exchange: Option<ScKeyExchangeGroup>,
@@ -529,7 +586,17 @@ impl ScTlsSession {
             leaf,
             presented: Vec::new(),
             presented_omitted: 0,
+            peer_name: ScPeerNameOutcome::Matched,
+            key_pin: ScKeyPinOutcome::NoneSet,
         }
+    }
+
+    /// The same report with these hub identity outcomes (#2855).
+    #[must_use]
+    pub fn with_identity(mut self, peer_name: ScPeerNameOutcome, key_pin: ScKeyPinOutcome) -> Self {
+        self.peer_name = peer_name;
+        self.key_pin = key_pin;
+        self
     }
 
     /// The same report for a configuration that asked for `prefer-hybrid`
@@ -554,6 +621,8 @@ impl ScTlsSession {
         self.hello_retry = None;
         self.presented = presented;
         self.presented_omitted = omitted;
+        self.peer_name = ScPeerNameOutcome::NotChecked;
+        self.key_pin = ScKeyPinOutcome::NoneSet;
         self
     }
 }
@@ -623,6 +692,19 @@ impl ScTlsSession {
     /// [`presented`](Self::presented) holds. They were counted, not decoded.
     pub fn presented_omitted(&self) -> u16 {
         self.presented_omitted
+    }
+
+    /// Whether the peer's certificate named the host this end dialled
+    /// (#2855). A hub dial with the hub name check off can read
+    /// [`NotMatched`](ScPeerNameOutcome::NotMatched); every other dial
+    /// either matched or was refused.
+    pub fn peer_name(&self) -> ScPeerNameOutcome {
+        self.peer_name
+    }
+
+    /// Whether the peer's key matched one of the hub key pins (#2855).
+    pub fn key_pin(&self) -> ScKeyPinOutcome {
+        self.key_pin
     }
 
     /// Whether the key exchange has a post-quantum part. `Unknown` when the

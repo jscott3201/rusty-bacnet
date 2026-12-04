@@ -8,26 +8,37 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::TlsConnector;
 
 use super::ScTlsConfigError;
+use super::hub_identity::HubSettings;
 use super::key_exchange::{self, KeyExchange};
-use super::material::Material;
+use super::material::{ClientConfigs, Material};
 use super::server_accept::{self, ServerAcceptor};
-use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
+use crate::sc::{ScHubCheck, ScHubKeyPins, ScHubNameCheck, ScKeyExchangePolicy, ScPeerChainLimit};
+use crate::sc_frame::BACNET_SC_HUB_SUBPROTOCOL;
 
 /// Validated node credentials, explicit server trust, and TLS 1.3-only policy.
 /// Available with `sc-tls`; required by the built-in [`super::TlsWebSocket`].
 ///
 /// Only supplied CA certificates are trusted, with normal WebPKI server
-/// certificate and name verification. The factory checks every certificate's
-/// syntax and the matching operational key before any I/O, not local certificate
-/// dates, issuer relationships, EKU, revocation, or BACnet identity authorization.
-/// Peers perform certificate validation during TLS.
+/// certificate verification. The factory checks every certificate's syntax
+/// and the matching operational key before any I/O, not local certificate
+/// dates, issuer relationships, EKU, revocation, or BACnet identity
+/// authorization. Peers perform certificate validation during TLS.
+///
+/// A dial also checks that the peer's certificate names the URL's host, a
+/// check beyond Annex AB.7.4's defaults. Direct dials always make it. Hub
+/// dials (primary and failover) make it unless
+/// [`Self::with_hub_name_check`] turns it off, which logs a warning on each
+/// hub connection; [`Self::with_hub_key_pins`] adds key pins that a hub's
+/// certificate must also match (#2855). The accepting side checks no name.
 ///
 /// This is a **local configuration contract**, not proof that a remote hub
 /// requests or verifies the node's identity. Credentials are supplied when
 /// requested and compatible; a trusted server without a CertificateRequest can
 /// complete the handshake. Normal TLS resumption is preserved and may not
-/// retransmit certificates. Clones share the same configuration, verifier,
-/// credential resolver, and resumption cache, including across reconnects.
+/// retransmit certificates, except on hub dials with the hub name check off
+/// or key pins set, which resume nothing. Clones share the same
+/// configurations, verifiers, credential resolver, and resumption cache,
+/// including across reconnects.
 ///
 /// Key exchange follows a [`ScKeyExchangePolicy`], by default
 /// `PreferHybrid`: the hybrid post-quantum groups X25519MLKEM768 and
@@ -74,24 +85,45 @@ use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
 /// ```
 /// ```compile_fail,E0451
 /// use bacnet_transport::sc_tls::ScNodeTlsConfig;
-/// fn bypass(inner: std::sync::Arc<rustls::ClientConfig>) -> ScNodeTlsConfig {
-///     ScNodeTlsConfig { inner }
+/// fn bypass(clients: std::sync::Arc<rustls::ClientConfig>) -> ScNodeTlsConfig {
+///     ScNodeTlsConfig { clients }
 /// }
 /// ```
 /// ```compile_fail,E0616
 /// use bacnet_transport::sc_tls::ScNodeTlsConfig;
-/// fn extract(config: ScNodeTlsConfig) -> std::sync::Arc<rustls::ClientConfig> { config.inner }
+/// fn extract(config: ScNodeTlsConfig) -> std::sync::Arc<rustls::ClientConfig> {
+///     config.clients.hub
+/// }
 /// ```
 #[derive(Clone)]
 pub struct ScNodeTlsConfig {
-    inner: Arc<rustls::ClientConfig>,
+    /// The hub dial's client configuration and the direct dial's (#2855):
+    /// one configuration with the default hub settings.
+    clients: ClientConfigs,
     /// The direct listener's side: the server configurations and, under
     /// `PreferHybrid`, the choice between them, shared with the hub (#2887).
     server: ServerAcceptor,
-    /// Trust and the parsed identity, to rebuild from under another policy.
+    /// Trust and the parsed identity, to rebuild from under other settings.
     material: Material,
-    key_exchange: KeyExchange,
-    peer_chain_limit: ScPeerChainLimit,
+    settings: Settings,
+}
+
+/// Every setting a configuration is built from. Each setter builds from a
+/// copy of these with one value changed, so it carries every other one
+/// whatever the order of the calls: a rebuild that dropped the hub key pins
+/// would fail open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Settings {
+    pub(super) key_exchange: KeyExchange,
+    pub(super) peer_chain_limit: ScPeerChainLimit,
+    pub(super) hub: HubSettings,
+}
+
+/// The client side of one dial: its configuration's connector, and the hub
+/// settings that configuration applies (`None` for a direct dial).
+pub(super) struct Dial {
+    pub(super) connector: TlsConnector,
+    pub(super) hub: Option<HubSettings>,
 }
 
 impl ScNodeTlsConfig {
@@ -174,43 +206,38 @@ impl ScNodeTlsConfig {
     }
 
     fn build(material: Material) -> Result<Self, ScTlsConfigError> {
-        Self::assemble(
-            material,
-            ScKeyExchangePolicy::default(),
-            ScPeerChainLimit::default(),
-        )
+        let settings = Settings {
+            key_exchange: key_exchange::resolve(ScKeyExchangePolicy::default())?,
+            peer_chain_limit: ScPeerChainLimit::default(),
+            hub: HubSettings::default(),
+        };
+        Self::assemble(material, settings)
     }
 
-    /// Build the two rustls configurations, and nothing else, for `policy`
-    /// and `peer_chain_limit`. The client role dials hubs and direct peers.
-    /// The server role is for the opt-in direct listener: the same explicit
-    /// CA trust becomes the mandatory client verifier and the same chain and
-    /// key the server identity, so a peer without a trusted operational
-    /// certificate fails the TLS handshake before any BACnet exchange.
-    fn assemble(
-        material: Material,
-        policy: ScKeyExchangePolicy,
-        peer_chain_limit: ScPeerChainLimit,
-    ) -> Result<Self, ScTlsConfigError> {
-        let key_exchange = key_exchange::resolve(policy)?;
-        Self::assemble_resolved(material, key_exchange, peer_chain_limit)
-    }
-
-    /// [`Self::assemble`] for a policy already resolved: the FIPS guard is
-    /// not run, nor a fall-back logged, again.
-    fn assemble_resolved(
-        material: Material,
-        key_exchange: KeyExchange,
-        peer_chain_limit: ScPeerChainLimit,
-    ) -> Result<Self, ScTlsConfigError> {
-        let (main, hybrid_only) =
-            server_accept::resolved_server_configs(&material, key_exchange, peer_chain_limit)?;
+    /// Build the rustls configurations, and nothing else, from `settings`,
+    /// whose key-exchange policy is already resolved: the FIPS guard is not
+    /// run, nor a fall-back logged, again. The client role dials hubs and
+    /// direct peers, in two configurations when the hub settings are not
+    /// the defaults (#2855). The server role is for the opt-in direct
+    /// listener: the same explicit CA trust becomes the mandatory client
+    /// verifier and the same chain and key the server identity, so a peer
+    /// without a trusted operational certificate fails the TLS handshake
+    /// before any BACnet exchange.
+    fn assemble(material: Material, settings: Settings) -> Result<Self, ScTlsConfigError> {
+        let (main, hybrid_only) = server_accept::resolved_server_configs(
+            &material,
+            settings.key_exchange,
+            settings.peer_chain_limit,
+        )?;
         Ok(Self {
-            inner: Arc::new(material.client_config(key_exchange.policy, peer_chain_limit)?),
-            server: ServerAcceptor::new(main, hybrid_only, key_exchange),
+            clients: material.client_configs(
+                settings.key_exchange.policy,
+                settings.peer_chain_limit,
+                &settings.hub,
+            )?,
+            server: ServerAcceptor::new(main, hybrid_only, settings.key_exchange),
             material,
-            key_exchange,
-            peer_chain_limit,
+            settings,
         })
     }
 
@@ -239,10 +266,14 @@ impl ScNodeTlsConfig {
         self,
         policy: ScKeyExchangePolicy,
     ) -> Result<Self, ScTlsConfigError> {
-        if policy == self.key_exchange.requested() {
+        if policy == self.settings.key_exchange.requested() {
             return Ok(self);
         }
-        Self::assemble(self.material, policy, self.peer_chain_limit)
+        let settings = Settings {
+            key_exchange: key_exchange::resolve(policy)?,
+            ..self.settings
+        };
+        Self::assemble(self.material, settings)
     }
 
     /// Set how many certificates a peer may present (#2891): a hub or
@@ -266,40 +297,132 @@ impl ScNodeTlsConfig {
     /// }
     /// ```
     pub fn with_peer_chain_limit(self, limit: ScPeerChainLimit) -> Result<Self, ScTlsConfigError> {
-        if limit == self.peer_chain_limit {
+        if limit == self.settings.peer_chain_limit {
             return Ok(self);
         }
-        Self::assemble_resolved(self.material, self.key_exchange, limit)
+        let settings = Settings {
+            peer_chain_limit: limit,
+            ..self.settings
+        };
+        Self::assemble(self.material, settings)
+    }
+
+    /// Set whether hub dials check that the hub's certificate names the
+    /// URL's host (#2855). The default is [`ScHubNameCheck::Required`]; see
+    /// [`ScHubNameCheck`] for what [`Off`](ScHubNameCheck::Off) allows.
+    ///
+    /// It applies to the primary and failover hub dials, never to a direct
+    /// dial. With it off, every other check still runs, each hub connection
+    /// logs a warning, and hub dials resume no TLS session, so each one runs
+    /// every check. As [`Self::with_peer_chain_limit`] does, this rebuilds
+    /// the TLS configurations from what was already checked, with a new
+    /// session cache, keeps every other setting, and rebuilds nothing when
+    /// the value is already set.
+    ///
+    /// The relaxation was reviewed for rustls 0.23.47 and rustls-webpki
+    /// 0.103.17. Its soundness rests on three things there: rustls's
+    /// `WebPkiServerVerifier::verify_server_cert` checks the name only after
+    /// the chain has passed every check; webpki builds `CertNotValidForName`
+    /// only in its name matching; and rustls's `pki_error` maps only that
+    /// error to its two name-mismatch verdicts. Taking those verdicts
+    /// therefore skips no other check. This crate asks for rustls 0.23.47 or
+    /// any later 0.23 release and names no rustls-webpki version (rustls
+    /// brings it in), so a build of your own may resolve newer versions than
+    /// were reviewed.
+    ///
+    /// ```
+    /// use bacnet_transport::sc::ScHubNameCheck;
+    /// use bacnet_transport::sc_tls::{ScNodeTlsConfig, ScTlsConfigError};
+    /// fn unnamed_hub(tls: ScNodeTlsConfig) -> Result<ScNodeTlsConfig, ScTlsConfigError> {
+    ///     tls.with_hub_name_check(ScHubNameCheck::Off)
+    /// }
+    /// ```
+    pub fn with_hub_name_check(self, check: ScHubNameCheck) -> Result<Self, ScTlsConfigError> {
+        if check == self.settings.hub.name_check {
+            return Ok(self);
+        }
+        let hub = HubSettings {
+            name_check: check,
+            ..self.settings.hub.clone()
+        };
+        let settings = Settings {
+            hub,
+            ..self.settings
+        };
+        Self::assemble(self.material, settings)
+    }
+
+    /// Set the key pins a hub's certificate must also match (#2855): see
+    /// [`ScHubKeyPins`]. The default is none. Pins apply to the primary and
+    /// failover hub dials, with the name check on or off, in addition to
+    /// every chain check; never to a direct dial. With pins set, hub dials
+    /// resume no TLS session. It rebuilds as [`Self::with_hub_name_check`]
+    /// does.
+    ///
+    /// ```
+    /// use bacnet_transport::sc::{ScHubKeyPins, ScKeyPin};
+    /// use bacnet_transport::sc_tls::ScNodeTlsConfig;
+    /// fn pinned(tls: ScNodeTlsConfig, pin: &str)
+    ///     -> Result<ScNodeTlsConfig, Box<dyn std::error::Error>> {
+    ///     let pins = ScHubKeyPins::new([pin.parse::<ScKeyPin>()?])?;
+    ///     Ok(tls.with_hub_key_pins(pins)?)
+    /// }
+    /// ```
+    pub fn with_hub_key_pins(self, pins: ScHubKeyPins) -> Result<Self, ScTlsConfigError> {
+        if pins == self.settings.hub.pins {
+            return Ok(self);
+        }
+        let hub = HubSettings {
+            pins,
+            ..self.settings.hub.clone()
+        };
+        let settings = Settings {
+            hub,
+            ..self.settings
+        };
+        Self::assemble(self.material, settings)
     }
 
     /// How many certificates a peer may present (#2891).
     pub fn peer_chain_limit(&self) -> ScPeerChainLimit {
-        self.peer_chain_limit
+        self.settings.peer_chain_limit
+    }
+
+    /// Whether hub dials check the hub's host name (#2855).
+    pub fn hub_name_check(&self) -> ScHubNameCheck {
+        self.settings.hub.name_check
+    }
+
+    /// The key pins of hub dials (#2855).
+    pub fn hub_key_pins(&self) -> &ScHubKeyPins {
+        &self.settings.hub.pins
     }
 
     /// The key-exchange policy in force. It is the policy asked for, except
     /// where [`Self::key_exchange_fips_fallback`] says otherwise.
     pub fn key_exchange_policy(&self) -> ScKeyExchangePolicy {
-        self.key_exchange.policy
+        self.settings.key_exchange.policy
     }
 
     /// Whether `PreferHybrid` was lowered to `ClassicalOnly` because the TLS
     /// library's FIPS module cannot run ML-KEM on this CPU; see
     /// [`ScKeyExchangePolicy`]. A warning was logged when it happened.
     pub fn key_exchange_fips_fallback(&self) -> bool {
-        self.key_exchange.fips_fallback
+        self.settings.key_exchange.fips_fallback
     }
 
     /// What this configuration can negotiate, read back from the provider
-    /// the TLS library holds for it and from its own key (#2871): the
-    /// source of a PICS's TLS lines, so they cannot differ from what the
-    /// handshakes do.
+    /// the TLS library holds for it and from its own key (#2871), and how
+    /// its hub dials check the hub (#2855): the source of a PICS's TLS
+    /// lines, so they cannot differ from what the handshakes do.
     pub fn algorithms(&self) -> crate::sc::ScTlsAlgorithms {
+        let hub = &self.settings.hub;
         crate::sc_tls::algorithms::read(
-            self.key_exchange.policy,
-            self.inner.crypto_provider(),
+            self.settings.key_exchange.policy,
+            self.clients.direct.crypto_provider(),
             Some(&self.material.certified),
         )
+        .with_hub_check(ScHubCheck::new(hub.name_check, &hub.pins))
     }
 
     /// Tests of the check after the handshake: record `policy` as the one in
@@ -307,16 +430,42 @@ impl ScNodeTlsConfig {
     /// only way to make the library settle on a group the policy forbids.
     #[cfg(test)]
     pub(crate) fn recorded_as(mut self, policy: ScKeyExchangePolicy) -> Self {
-        self.key_exchange.policy = policy;
+        self.settings.key_exchange.policy = policy;
         self
     }
 
     pub(crate) fn key_exchange(&self) -> KeyExchange {
-        self.key_exchange
+        self.settings.key_exchange
     }
 
-    pub(super) fn into_connector(self) -> TlsConnector {
-        TlsConnector::from(self.inner)
+    /// The client side of a dial offering `subprotocol`: the hub
+    /// configuration for the hub subprotocol, the direct one for any other
+    /// (#2855). The one place a dial's configuration is chosen, so the hub
+    /// settings cannot reach a direct dial.
+    pub(super) fn dial(&self, subprotocol: &str) -> Dial {
+        if subprotocol == BACNET_SC_HUB_SUBPROTOCOL {
+            Dial {
+                connector: TlsConnector::from(Arc::clone(&self.clients.hub)),
+                hub: Some(self.settings.hub.clone()),
+            }
+        } else {
+            Dial {
+                connector: TlsConnector::from(Arc::clone(&self.clients.direct)),
+                hub: None,
+            }
+        }
+    }
+
+    /// Both client configurations, for tests that read what was built.
+    #[cfg(test)]
+    pub(super) fn clients(&self) -> &ClientConfigs {
+        &self.clients
+    }
+
+    /// Every setting, for tests that compare configurations.
+    #[cfg(test)]
+    pub(super) fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     /// The opt-in direct listener's TLS accept (server role, same policy).
@@ -344,3 +493,7 @@ impl fmt::Debug for ScNodeTlsConfig {
 #[cfg(test)]
 #[path = "tls_config_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tls_config_order_tests.rs"]
+mod order_tests;

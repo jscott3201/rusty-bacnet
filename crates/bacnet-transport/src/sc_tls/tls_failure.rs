@@ -9,8 +9,8 @@ use bacnet_types::error::Error;
 use rustls::{AlertDescription, CertificateError};
 
 use crate::sc::{
-    ScCertificateRejection, ScConnectError, ScKeyExchangeFailure, ScKeyExchangePolicy, ScTlsAlert,
-    ScTlsFailure, ScWebSocketErrorKind,
+    ScCertificateRejection, ScConnectError, ScHubNameCheck, ScKeyExchangeFailure,
+    ScKeyExchangePolicy, ScTlsAlert, ScTlsFailure, ScWebSocketErrorKind,
 };
 
 /// The reason a TLS stream's I/O error carries, or `None` when the error is
@@ -51,17 +51,43 @@ pub(crate) fn classify_dial(
 
 /// The text a failed dial's message gives for `error`, which
 /// [`classify_dial`] sorted as `tls`: a refusal that one of this end's own
-/// settings made is told in this stack's words.
-pub(crate) fn dial_detail(tls: Option<ScTlsFailure>, error: &io::Error) -> String {
+/// settings made is told in this stack's words. `hub_name_check` is the
+/// setting a hub dial ran under, `None` for a direct dial.
+pub(crate) fn dial_detail(
+    tls: Option<ScTlsFailure>,
+    error: &io::Error,
+    hub_name_check: Option<ScHubNameCheck>,
+) -> String {
+    use ScCertificateRejection as R;
     match tls {
         Some(ScTlsFailure::KeyExchange(failure)) => format!("{failure} ({error})"),
-        // The library prints this error's inner value raw; the sentence
-        // says all it holds.
-        Some(ScTlsFailure::PeerCertificate(ScCertificateRejection::TooManyCertificates {
-            ..
-        })) => super::chain_limit::refusal(error)
-            .map_or_else(|| error.to_string(), |refused| refused.to_string()),
+        // The library prints these errors' inner values raw; the sentence
+        // says all they hold.
+        Some(ScTlsFailure::PeerCertificate(R::TooManyCertificates { .. })) => {
+            super::chain_limit::refusal(error)
+                .map_or_else(|| error.to_string(), |refused| refused.to_string())
+        }
+        Some(ScTlsFailure::PeerCertificate(R::KeyNotPinned { .. })) => {
+            super::hub_identity::refusal(error)
+                .map_or_else(|| error.to_string(), |refused| refused.to_string())
+        }
+        // The setting that made it (#2855): only a hub dial has one.
+        Some(ScTlsFailure::PeerCertificate(R::NameMismatch))
+            if hub_name_check == Some(ScHubNameCheck::Required) =>
+        {
+            format!("{error} (this node's hub name check is required)")
+        }
         _ => error.to_string(),
+    }
+}
+
+/// The certificate error inside a failed handshake's I/O error, when it
+/// is one: where both ends read back the typed refusals this stack's own
+/// verifier wrappers make (#2891, #2855).
+pub(crate) fn certificate_error(error: &io::Error) -> Option<&CertificateError> {
+    match error.get_ref()?.downcast_ref::<rustls::Error>()? {
+        rustls::Error::InvalidCertificate(problem) => Some(problem),
+        _ => None,
     }
 }
 
@@ -121,6 +147,23 @@ pub(crate) fn no_peer_certificate(addr: &str) -> Error {
     .into_bacnet_error()
 }
 
+/// A dial to `addr` through the hub identity wrapper that finished without
+/// the wrapper's record (#2855). It shouldn't happen: the wrapper runs on
+/// every handshake of its configuration. If it does, the dial fails as a
+/// TLS handshake refusal of the "other" kind, so no session reports a hub
+/// name or key pin check nobody saw.
+pub(crate) fn identity_unrecorded(addr: &str, missing: super::hub_identity::Unrecorded) -> Error {
+    ScConnectError::WebSocket {
+        http_status: None,
+        close_status: None,
+        untrusted_peer: None,
+        tls: Some(ScTlsFailure::Other),
+        kind: ScWebSocketErrorKind::TlsHandshake,
+        message: format!("WebSocket TLS handshake with {addr} refused: {missing}"),
+    }
+    .into_bacnet_error()
+}
+
 fn from_rustls(error: &rustls::Error) -> ScTlsFailure {
     match error {
         rustls::Error::InvalidCertificate(problem) => {
@@ -160,15 +203,23 @@ fn rejection(problem: &CertificateError) -> ScCertificateRejection {
         }
         C::InvalidPurpose | C::InvalidPurposeContext { .. } => ScCertificateRejection::WrongPurpose,
         C::Revoked => ScCertificateRejection::Revoked,
-        // The peer chain limit's refusal (#2891) is the only "other" error
-        // given a name of its own.
-        C::Other(_) => super::chain_limit::of_certificate_error(problem).map_or(
-            ScCertificateRejection::Other,
-            |refused| ScCertificateRejection::TooManyCertificates {
-                presented: refused.presented,
-                limit: refused.limit,
-            },
-        ),
+        // The refusals of this stack's own wrappers, the peer chain limit's
+        // (#2891) and the hub key pins' (#2855), are the only "other"
+        // errors given names of their own.
+        C::Other(_) => {
+            if let Some(refused) = super::chain_limit::of_certificate_error(problem) {
+                ScCertificateRejection::TooManyCertificates {
+                    presented: refused.presented,
+                    limit: refused.limit,
+                }
+            } else if let Some(refused) = super::hub_identity::of_certificate_error(problem) {
+                ScCertificateRejection::KeyNotPinned {
+                    presented: refused.presented,
+                }
+            } else {
+                ScCertificateRejection::Other
+            }
+        }
         _ => ScCertificateRejection::Other,
     }
 }

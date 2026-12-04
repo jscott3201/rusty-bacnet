@@ -38,6 +38,13 @@ pub struct TransportArgs {
     /// (#2889): from a profile's `peer_chain_limit`, or
     /// `--sc-peer-chain-limit`; the default is 4.
     pub sc_peer_chain_limit: bacnet_transport::sc::ScPeerChainLimit,
+    /// Whether each hub dial checks that the hub's certificate names the
+    /// URL's host (#2855): from a profile's `hub_name_check`, or
+    /// `--sc-hub-name-check`; required by default.
+    pub sc_hub_name_check: bacnet_transport::sc::ScHubNameCheck,
+    /// The keys a hub's certificate must carry one of (#2855): from a
+    /// profile's `hub_key_pins`, or `--sc-hub-key-pin`; none by default.
+    pub sc_hub_key_pins: bacnet_transport::sc::ScHubKeyPins,
     pub sc_ca: Option<PathBuf>,
     pub sc_cert: Option<PathBuf>,
     pub sc_key: Option<PathBuf>,
@@ -128,6 +135,8 @@ impl TransportArgs {
             sc_connect_timeout_ms: cli.sc_connect_timeout,
             sc_key_exchange: cli.sc_key_exchange.unwrap_or_default(),
             sc_peer_chain_limit: cli.sc_peer_chain_limit.unwrap_or_default(),
+            sc_hub_name_check: cli.sc_hub_name_check.unwrap_or_default(),
+            sc_hub_key_pins: sc_hub_key_pins(&cli.sc_hub_key_pin)?,
             sc_ca: cli.sc_ca.clone(),
             sc_cert: cli.sc_cert.clone(),
             sc_key: cli.sc_key.clone(),
@@ -303,7 +312,9 @@ pub fn sc_client_builder(
     // which explains it better.
     let tls = ScNodeTlsConfig::from_pem_files(ca_path, cert_path, key_path)
         .and_then(|tls| tls.with_key_exchange_policy(args.sc_key_exchange))
-        .and_then(|tls| tls.with_peer_chain_limit(args.sc_peer_chain_limit));
+        .and_then(|tls| tls.with_peer_chain_limit(args.sc_peer_chain_limit))
+        .and_then(|tls| tls.with_hub_name_check(args.sc_hub_name_check))
+        .and_then(|tls| tls.with_hub_key_pins(args.sc_hub_key_pins.clone()));
     if let Err(error) = &tls
         && !waits_for_lint(error)
     {
@@ -326,6 +337,11 @@ pub fn sc_client_builder(
         )));
     }
     for warning in lint.of(crate::sc_check::lint::Weight::Warning) {
+        tracing::warn!("{}", warning.text);
+    }
+    // The hub check (#2855), before any socket; each connection made with
+    // the check off logs its own warning too.
+    for warning in crate::sc_check::lint::hub_check(args.sc_hub_name_check, &args.sc_hub_key_pins) {
         tracing::warn!("{}", warning.text);
     }
 
@@ -446,6 +462,31 @@ pub(crate) fn parse_sc_peer_chain_limit_arg(
         .parse::<usize>()
         .map_err(|_| format!("'{s}' is not a number of certificates"))?;
     bacnet_transport::sc::ScPeerChainLimit::new(count).map_err(|refusal| refusal.to_string())
+}
+
+/// `--sc-hub-name-check` and a profile's `hub_name_check`: `required` or
+/// `off`, by the transport's own names.
+pub(crate) fn parse_sc_hub_name_check_arg(
+    s: &str,
+) -> Result<bacnet_transport::sc::ScHubNameCheck, String> {
+    s.parse()
+        .map_err(|_| format!("'{s}' is not a hub name check: use required or off"))
+}
+
+/// `--sc-hub-key-pin` and each of a profile's `hub_key_pins`:
+/// `spki-sha256:` and 64 hex digits, by the transport's own parser.
+pub(crate) fn parse_sc_key_pin_arg(s: &str) -> Result<bacnet_transport::sc::ScKeyPin, String> {
+    s.parse()
+        .map_err(|error| format!("'{s}' is not a key pin: {error}"))
+}
+
+/// The `--sc-hub-key-pin` values as the transport's set: at most 8, none
+/// twice, by its own rules.
+pub(crate) fn sc_hub_key_pins(
+    pins: &[bacnet_transport::sc::ScKeyPin],
+) -> Result<bacnet_transport::sc::ScHubKeyPins, String> {
+    bacnet_transport::sc::ScHubKeyPins::new(pins.iter().copied())
+        .map_err(|refusal| format!("--sc-hub-key-pin: {refusal}"))
 }
 
 /// What to print under a failed BACnet/SC connect whose cause is this
@@ -573,6 +614,8 @@ mod tests {
             sc_connect_timeout_ms: None,
             sc_key_exchange: Default::default(),
             sc_peer_chain_limit: Default::default(),
+            sc_hub_name_check: Default::default(),
+            sc_hub_key_pins: Default::default(),
             sc_ca: Some(PathBuf::from("site-ca.pem")),
             sc_cert: Some(PathBuf::from("cert.pem")),
             sc_key: Some(PathBuf::from("key.pem")),

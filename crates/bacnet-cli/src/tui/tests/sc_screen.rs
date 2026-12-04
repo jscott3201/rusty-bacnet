@@ -82,6 +82,8 @@ pub(super) fn hub_tls() -> bacnet_ops::sc_report::ScTlsReport {
         leaf_authentication: "leaf-classical",
         presented: Vec::new(),
         presented_omitted: 0,
+        peer_name: "matched",
+        key_pin: "none-set",
     }
 }
 

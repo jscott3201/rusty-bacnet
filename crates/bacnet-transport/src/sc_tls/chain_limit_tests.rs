@@ -245,8 +245,10 @@ fn the_refusal_is_read_back_typed_and_nothing_else_is_taken_for_it() {
         ))
     );
     // The dial's message is the sentence, not the library's raw value.
-    let detail = super::super::tls_failure::dial_detail(tls, &io);
-    assert_eq!(detail, refusal.to_string());
+    for hub in [None, Some(crate::sc::ScHubNameCheck::Required)] {
+        let detail = super::super::tls_failure::dial_detail(tls, &io, hub);
+        assert_eq!(detail, refusal.to_string());
+    }
 
     let other = io::Error::new(
         io::ErrorKind::InvalidData,

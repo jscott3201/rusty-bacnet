@@ -6,24 +6,39 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, DistinguishedName, Error, SignatureScheme};
 
+use super::hub_identity::Accepted;
 use crate::sc::ScPeerChainLimit;
 
 type Chain = Vec<Vec<u8>>;
 
+/// What one dial attempt's verifiers left: the chain the peer presented,
+/// and, from the hub identity wrapper (#2855), how it accepted the hub.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Attempt {
+    pub(super) chain: Option<Chain>,
+    pub(super) identity: Option<Accepted>,
+}
+
 tokio::task_local! {
     // Scoped per future poll, not per OS thread or configuration. Concurrent,
     // nested and cancelled attempts cannot borrow another attempt's evidence.
-    static OBSERVED: RefCell<Option<Chain>>;
+    static OBSERVED: RefCell<Attempt>;
 }
 
-pub(super) async fn capture<F: Future>(future: F) -> (F::Output, Option<Chain>) {
+pub(super) async fn capture<F: Future>(future: F) -> (F::Output, Attempt) {
     OBSERVED
-        .scope(RefCell::new(None), async {
+        .scope(RefCell::new(Attempt::default()), async {
             let result = future.await;
-            let chain = OBSERVED.with(|observed| observed.borrow_mut().take());
-            (result, chain)
+            let attempt = OBSERVED.with(|observed| std::mem::take(&mut *observed.borrow_mut()));
+            (result, attempt)
         })
         .await
+}
+
+/// Record how the hub identity wrapper accepted the hub, in the attempt
+/// being captured. No scope records nothing and changes no decision.
+pub(super) fn record_identity(accepted: Accepted) {
+    let _ = OBSERVED.try_with(|observed| observed.borrow_mut().identity = Some(accepted));
 }
 
 /// One stable wrapper per node configuration, shared with its resumption cache.
@@ -66,7 +81,7 @@ impl ServerCertVerifier for ObservingVerifier {
         // No scope means no observation, never a change to the normal verifier
         // decision.
         let _ = OBSERVED.try_with(|observed| {
-            *observed.borrow_mut() = Some(
+            observed.borrow_mut().chain = Some(
                 std::iter::once(end_entity)
                     .chain(intermediates)
                     .take(self.keep)

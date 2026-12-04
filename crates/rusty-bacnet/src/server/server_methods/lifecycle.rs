@@ -117,7 +117,7 @@ impl BACnetServer {
                     self.sc_ca_cert.as_deref(),
                     self.sc_client_cert.as_deref(),
                     self.sc_client_key.as_deref(),
-                    self.sc_tls,
+                    &self.sc_tls,
                 )
                 .map_err(|e| PyRuntimeError::new_err(format!("TLS config error: {e}")))?,
             )
