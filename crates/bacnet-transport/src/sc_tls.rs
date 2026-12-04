@@ -31,9 +31,9 @@ pub use tls_config::ScNodeTlsConfig;
 pub use crate::sc::{
     MAX_OID_TEXT, MAX_PRESENTED, ScCertificateAlgorithms, ScCipherSuite, ScKeyExchangeFailure,
     ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy, ScKeyExchangePolicyParseError,
-    ScLeafAuthenticationKind, ScOid, ScOtherCipherSuite, ScOtherSignatureScheme, ScOtherTlsVersion,
-    ScPublicKeyAlgorithm, ScSignatureAlgorithm, ScSignatureScheme, ScTlsAlgorithms,
-    ScTlsBeyondProfile, ScTlsSession, ScTlsSide, ScTlsVersion,
+    ScLeafAuthenticationKind, ScOid, ScOtherCipherSuite, ScOtherKeyExchangeGroup,
+    ScOtherSignatureScheme, ScOtherTlsVersion, ScPublicKeyAlgorithm, ScSignatureAlgorithm,
+    ScSignatureScheme, ScTlsAlgorithms, ScTlsBeyondProfile, ScTlsSession, ScTlsSide, ScTlsVersion,
 };
 
 pub(crate) mod direct_accept;

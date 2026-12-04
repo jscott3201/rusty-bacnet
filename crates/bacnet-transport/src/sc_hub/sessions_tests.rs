@@ -36,7 +36,7 @@ fn the_counts_follow_the_entries() {
     let hybrid_a = register(&counts, 1, Some(Group::X25519Mlkem768));
     let hybrid_b = register(&counts, 2, Some(Group::Secp256r1Mlkem768));
     let classical = register(&counts, 3, Some(Group::Secp256r1));
-    let other = register(&counts, 4, Some(Group::Other(0x6399)));
+    let other = register(&counts, 4, Some(Group::from_code_point(0x6399)));
     let unnamed = register(&counts, 5, None);
     assert_eq!((counts.hybrid(), counts.classical()), (2, 1));
 

@@ -19,7 +19,7 @@ The PICS below comes from `BACnetServer::generate_pics` on a full server built f
 - **Objects:** one of each type that `bacnet_objects::catalogue::representatives()` constructs and revision 23 defines, each instance 1 with the catalogue's placeholder names and units. Color and Color Temperature are left out: a device has to claim revision 24 to hold them, and is refused them otherwise. The catalogue's Device is replaced by Device 1 with vendor identifier 0, a placeholder.
 - **Data links:** BACnet/IP and BACnet/SC, as declared in its `PicsConfig`. The generator doesn't detect data links; the server that produced this page ran on BACnet/IP on loopback.
 - **Network layer:** router, BBMD and foreign-device registration off.
-- **BACnet/SC TLS:** the node role under the default key-exchange policy, as a TLS configuration of that policy reads back in this build. The sample has no certificate, so the two lines about signing say they depend on the key.
+- **BACnet/SC TLS:** the node role under the default key-exchange policy, as a TLS configuration of that policy reads back in this build. The sample has no certificate, so the line about signing says it depends on the key. The note under the table is the generator's own, printed because ML-DSA schemes are in the list.
 - **Device fields:** the Device's vendor name and model name are placeholders, and its firmware and application versions name v0.15.0, the release this site describes. The PICS takes these, and the protocol version and revision, from that Device object.
 - **Declared fields:** the device profile is left unclaimed.
 
@@ -1797,11 +1797,12 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | Additional cipher suites | TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256 |
 | Additional signature schemes verified | ecdsa_secp384r1_sha384, ecdsa_secp521r1_sha512, ed25519, rsa_pss_rsae_sha512, rsa_pss_rsae_sha384, rsa_pss_rsae_sha256, mldsa44, mldsa65, mldsa87 |
 | Verified in certificates only | rsa_pkcs1_sha512, rsa_pkcs1_sha384, rsa_pkcs1_sha256 |
-| Signature scheme signed with | depends on the operational certificate's key |
 | Additional key exchanges | X25519MLKEM768, SecP256r1MLKEM768, x25519, secp384r1 |
 | Additional TLS versions | none |
 | Generates its own keys and signing requests | no |
 | Key-exchange policy | prefer-hybrid |
+
+The ML-DSA schemes are listed because the TLS library in this build can verify ML-DSA signatures and certificates. Issuing and deploying ML-DSA certificates with this stack is not supported yet, so the list is not a statement of post-quantum authentication.
 
 ### Network Layer Options
 

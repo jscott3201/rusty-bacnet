@@ -20,8 +20,9 @@
 //! The file tracks `dev`: it is regenerated whenever one of those sources
 //! changes, and the page says so. The freshness test in
 //! `tests/support_tables.rs` fails when the committed file differs from a
-//! fresh run; `cargo run -p bacnet-integration-tests --example support-tables`
-//! rewrites it.
+//! fresh run;
+//! `cargo run -p bacnet-integration-tests --features sc-tls --example support-tables`
+//! rewrites it (the feature is for the sample PICS written beside it).
 //!
 //! JSON objects are built through [`object`], which sorts their keys, so the
 //! output doesn't depend on whether serde_json's `preserve_order` feature is on
@@ -169,7 +170,7 @@ pub fn generate(repo: &Path) -> Result<String> {
         (
             "generatedBy",
             json!(
-                "crates/bacnet-integration-tests/support_tables.rs; run `cargo run -p bacnet-integration-tests --example support-tables`, do not edit"
+                "crates/bacnet-integration-tests/support_tables.rs; run `cargo run -p bacnet-integration-tests --features sc-tls --example support-tables`, do not edit"
             ),
         ),
         ("release", json!(release)),

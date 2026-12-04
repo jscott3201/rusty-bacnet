@@ -312,7 +312,9 @@ impl PicsConfig {
     /// claim past
     /// [`HIGHEST_WITH_SECURE_CONNECT`](bacnet_types::protocol_revision::ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT)
     /// beside [`DataLinkSupport::BacnetSc`] is refused, as a server is at
-    /// its start on that link (#2852).
+    /// its start on that link (#2852). A BACnet/SC TLS role declared in
+    /// [`sc_tls`](Self::sc_tls) is such a link too, listed or not: the PICS
+    /// would print its block (#2871).
     ///
     /// The generator prints what it is given and does not call this: call
     /// it with the Device identity's revision before generating a PICS for
@@ -321,7 +323,9 @@ impl PicsConfig {
         &self,
         claimed: bacnet_types::protocol_revision::ProtocolRevision,
     ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
-        if self.data_link_layers.contains(&DataLinkSupport::BacnetSc) {
+        if self.data_link_layers.contains(&DataLinkSupport::BacnetSc)
+            || self.sc_tls.declares_a_role()
+        {
             claimed.check_data_link(bacnet_types::data_link::DataLink::Sc)?;
         }
         Ok(())

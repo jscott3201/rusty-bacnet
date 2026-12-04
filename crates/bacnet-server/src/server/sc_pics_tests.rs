@@ -77,6 +77,27 @@ async fn a_server_over_sc_declares_the_configuration_it_runs() {
                 let refused = f.server().generate_pics(&config).await.unwrap_err();
                 assert_eq!(refused.given(), &given);
                 assert_eq!(refused.running(), &expected);
+                // The message names what differs and nothing else: under
+                // the server's own policy that is the signing scheme alone,
+                // never "the same policy differs from itself".
+                let signing = "the signing scheme (declared none: read without a key, running \
+                               ecdsa_secp256r1_sha256)";
+                let differs = if other == policy {
+                    signing.to_string()
+                } else {
+                    format!(
+                        "the key-exchange policy (declared {other}, running {policy}), the \
+                         key-exchange groups, {signing}"
+                    )
+                };
+                assert_eq!(
+                    refused.to_string(),
+                    format!(
+                        "the PICS configuration's BACnet/SC TLS declaration for the node role \
+                         differs from the configuration this server runs in {differs}; leave \
+                         the node declaration out and the server declares its own"
+                    )
+                );
             }
 
             // The hub role is the caller's to declare: it is printed beside

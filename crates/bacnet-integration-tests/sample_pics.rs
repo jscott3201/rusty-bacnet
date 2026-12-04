@@ -75,7 +75,7 @@ type Result<T> = std::result::Result<T, String>;
 /// The reference configuration's BACnet/SC TLS declaration: the node role
 /// under the default key-exchange policy, read back from the provider a
 /// configuration of that policy is built with. No key is involved, so the
-/// signing lines say they depend on the certificate's key.
+/// signing line says it depends on the certificate's key.
 #[cfg(feature = "sc-tls")]
 fn sc_tls() -> Result<PicsScTls> {
     use bacnet_transport::sc::{ScKeyExchangePolicy, ScTlsAlgorithms};
@@ -221,7 +221,7 @@ The PICS below comes from `BACnetServer::generate_pics` on a full server built f
 - **Objects:** one of each type that `bacnet_objects::catalogue::representatives()` constructs and revision {CLAIMED} defines, each instance 1 with the catalogue's placeholder names and units. Color and Color Temperature are left out: a device has to claim revision 24 to hold them, and is refused them otherwise. The catalogue's Device is replaced by Device {DEVICE_INSTANCE} with vendor identifier {VENDOR_ID}, a placeholder.
 - **Data links:** BACnet/IP and BACnet/SC, as declared in its `PicsConfig`. The generator doesn't detect data links; the server that produced this page ran on BACnet/IP on loopback.
 - **Network layer:** router, BBMD and foreign-device registration off.
-- **BACnet/SC TLS:** the node role under the default key-exchange policy, as a TLS configuration of that policy reads back in this build. The sample has no certificate, so the two lines about signing say they depend on the key.
+- **BACnet/SC TLS:** the node role under the default key-exchange policy, as a TLS configuration of that policy reads back in this build. The sample has no certificate, so the line about signing says it depends on the key. The note under the table is the generator's own, printed because ML-DSA schemes are in the list.
 - **Device fields:** the Device's vendor name and model name are placeholders, and its firmware and application versions name v{release}, the release this site describes. The PICS takes these, and the protocol version and revision, from that Device object.
 - **Declared fields:** the device profile is left unclaimed.
 

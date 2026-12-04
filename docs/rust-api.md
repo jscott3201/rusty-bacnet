@@ -1874,7 +1874,11 @@ let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "nod
   (`key_exchange_fips_fallback()` on the configuration) and `HybridRequired`
   is refused with `ScTlsConfigError::KeyExchangeUnavailable`.
 - Certificates and signatures stay classical until #2872, so the hybrid
-  protects recorded sessions against later decryption only.
+  protects recorded sessions against later decryption only. The TLS library
+  can already verify ML-DSA certificates, so `ScTlsAlgorithms::verifies()`
+  and the PICS list the ML-DSA schemes; issuing and deploying such
+  certificates with this stack is not supported yet, and the PICS prints a
+  note saying so under any block that lists one.
 - The policy types build without `sc-tls`; the setters need it.
 
 The session report (#2871): each TLS connection captures one `ScTlsSession`
@@ -1931,7 +1935,12 @@ when its handshake finishes, from the TLS library's own connection state.
   PICS prints a "BACnet/SC TLS (Annex AB.7.4)" block per role, labelled.
   `BACnetServer::generate_pics` now returns a `Result`: a server over
   BACnet/SC always declares its own node configuration, and a different
-  `sc_tls.node` from the caller is refused with `PicsScTlsMismatch`.
+  `sc_tls.node` from the caller is refused with `PicsScTlsMismatch`, whose
+  message and `differences()` name what differs (policy, groups, suites,
+  schemes verified, signing scheme). `PicsConfig::check_claim` counts a
+  declared role as a BACnet/SC link.
+- `ScKeyExchangeGroup::Other` holds an `ScOtherKeyExchangeGroup`, made by
+  `from_code_point` alone, as for the version, suite and scheme types.
 
 Private-key memory: the `ScNodeTlsConfig` and `ScHubTlsConfig` constructors
 clear the key file's text and every decoded key when they finish, error paths

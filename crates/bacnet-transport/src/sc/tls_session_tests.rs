@@ -259,7 +259,7 @@ fn the_summaries_read_the_leaf_and_the_group_only() {
     assert_eq!(undecoded.key_exchange_kind(), ScKeyExchangeKind::Unknown);
     assert_eq!(
         session(
-            Some(ScKeyExchangeGroup::Other(0x6399)),
+            Some(ScKeyExchangeGroup::from_code_point(0x6399)),
             CLASSICAL_LEAF,
             vec![]
         )

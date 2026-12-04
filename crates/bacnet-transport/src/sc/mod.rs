@@ -52,7 +52,7 @@ mod heartbeat;
 mod key_exchange;
 pub use key_exchange::{
     ScKeyExchangeFailure, ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy,
-    ScKeyExchangePolicyParseError, ScLinkTls,
+    ScKeyExchangePolicyParseError, ScLinkTls, ScOtherKeyExchangeGroup,
 };
 mod algorithm_names;
 mod tls_algorithms;

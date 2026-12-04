@@ -144,6 +144,21 @@ impl ScKeyExchangeKind {
     }
 }
 
+/// The code point of a key-exchange group this stack does not offer.
+///
+/// Only [`ScKeyExchangeGroup::from_code_point`] makes one, and never for a
+/// code point that has a named variant, so two equal code points are always
+/// equal values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ScOtherKeyExchangeGroup(u16);
+
+impl ScOtherKeyExchangeGroup {
+    /// The code point.
+    pub const fn code_point(self) -> u16 {
+        self.0
+    }
+}
+
 /// A TLS key-exchange group, by its IANA "TLS Supported Groups" entry.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -158,8 +173,10 @@ pub enum ScKeyExchangeGroup {
     Secp256r1,
     /// secp384r1 (code point 24).
     Secp384r1,
-    /// Any other group, by its code point. This stack never offers one.
-    Other(u16),
+    /// Any other group, by its code point; made by
+    /// [`from_code_point`](Self::from_code_point) alone. This stack never
+    /// offers one.
+    Other(ScOtherKeyExchangeGroup),
 }
 
 impl ScKeyExchangeGroup {
@@ -181,7 +198,7 @@ impl ScKeyExchangeGroup {
             29 => Self::X25519,
             23 => Self::Secp256r1,
             24 => Self::Secp384r1,
-            other => Self::Other(other),
+            other => Self::Other(ScOtherKeyExchangeGroup(other)),
         }
     }
 
@@ -193,7 +210,7 @@ impl ScKeyExchangeGroup {
             Self::X25519 => 29,
             Self::Secp256r1 => 23,
             Self::Secp384r1 => 24,
-            Self::Other(code_point) => code_point,
+            Self::Other(other) => other.code_point(),
         }
     }
 

@@ -10,7 +10,7 @@
 
 use std::fmt::{self, Display};
 
-use bacnet_transport::sc::{ScKeyExchangePolicy, ScTlsAlgorithms};
+use bacnet_transport::sc::{ScKeyExchangePolicy, ScSignatureScheme, ScTlsAlgorithms};
 
 /// The section's heading in both renderings; each role's block adds its
 /// label.
@@ -42,6 +42,12 @@ pub struct PicsScTls {
 }
 
 impl PicsScTls {
+    /// Whether any role is declared. A declared role is a BACnet/SC link
+    /// of the device, whatever its list of data links says.
+    pub fn declares_a_role(&self) -> bool {
+        self.node.is_some() || self.hub.is_some()
+    }
+
     /// The roles that are declared, with their labels, in print order.
     fn roles(&self) -> impl Iterator<Item = (&'static str, &ScTlsAlgorithms)> {
         [("node", &self.node), ("hub", &self.hub)]
@@ -87,15 +93,62 @@ impl PicsScTlsMismatch {
     }
 }
 
+impl PicsScTlsMismatch {
+    /// Each part of the node declaration that differs from what the server
+    /// runs, in words: the whole value is compared, so two declarations
+    /// under one policy can still differ (in the signing scheme, when one
+    /// was read without the server's key).
+    pub fn differences(&self) -> Vec<String> {
+        let (given, running) = (self.given(), self.running());
+        let mut differences = Vec::new();
+        if given.key_exchange_policy() != running.key_exchange_policy() {
+            differences.push(format!(
+                "the key-exchange policy (declared {}, running {})",
+                given.key_exchange_policy(),
+                running.key_exchange_policy()
+            ));
+        }
+        for (what, differs) in [
+            ("the TLS versions", given.versions() != running.versions()),
+            (
+                "the cipher suites",
+                given.cipher_suites() != running.cipher_suites(),
+            ),
+            (
+                "the key-exchange groups",
+                given.key_exchanges() != running.key_exchanges(),
+            ),
+            (
+                "the signature schemes verified",
+                given.verifies() != running.verifies(),
+            ),
+        ] {
+            if differs {
+                differences.push(what.into());
+            }
+        }
+        if given.signs_with() != running.signs_with() {
+            let name = |scheme: Option<ScSignatureScheme>| {
+                scheme.map_or_else(|| "none: read without a key".into(), |s| s.to_string())
+            };
+            differences.push(format!(
+                "the signing scheme (declared {}, running {})",
+                name(given.signs_with()),
+                name(running.signs_with())
+            ));
+        }
+        differences
+    }
+}
+
 impl fmt::Display for PicsScTlsMismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "the PICS configuration declares a BACnet/SC node TLS configuration (key-exchange \
-             policy {}) that differs from the one this server runs (key-exchange policy {}); \
-             leave the node declaration out and the server declares its own",
-            self.given().key_exchange_policy(),
-            self.running().key_exchange_policy()
+            "the PICS configuration's BACnet/SC TLS declaration for the node role differs from \
+             the configuration this server runs in {}; leave the node declaration out and the \
+             server declares its own",
+            self.differences().join(", ")
         )
     }
 }
@@ -136,7 +189,7 @@ pub(super) fn rows(tls: &ScTlsAlgorithms, generates_own_keys: bool) -> Vec<(&'st
         "no: not offered in this configuration"
     };
     let yes_no = |value: bool| if value { "yes" } else { "no" };
-    vec![
+    let mut rows = vec![
         ("Required profile offered and verified", offered.into()),
         (
             "Signs with the required profile's scheme",
@@ -151,11 +204,13 @@ pub(super) fn rows(tls: &ScTlsAlgorithms, generates_own_keys: bool) -> Vec<(&'st
             "Verified in certificates only",
             list(&beyond.certificate_signatures),
         ),
-        (
-            "Signature scheme signed with",
-            tls.signs_with()
-                .map_or_else(|| SIGNS_WITH_UNKNOWN.into(), |scheme| scheme.to_string()),
-        ),
+    ];
+    // Read without a key, the line above has already said that the signing
+    // scheme depends on the key: it is not said twice.
+    if let Some(scheme) = tls.signs_with() {
+        rows.push(("Signature scheme signed with", scheme.to_string()));
+    }
+    rows.extend([
         ("Additional key exchanges", list(&beyond.key_exchanges)),
         ("Additional TLS versions", list(&beyond.versions)),
         (
@@ -163,7 +218,32 @@ pub(super) fn rows(tls: &ScTlsAlgorithms, generates_own_keys: bool) -> Vec<(&'st
             yes_no(generates_own_keys).into(),
         ),
         ("Key-exchange policy", tls.key_exchange_policy().to_string()),
-    ]
+    ]);
+    rows
+}
+
+/// Printed under a block that lists an ML-DSA scheme as verified. A PICS is
+/// read on its own, and that list alone would read as a statement about
+/// post-quantum authentication, which the stack does not make.
+pub(super) const ML_DSA_NOTE: &str = "The ML-DSA schemes are listed because the TLS library in this build can verify \
+     ML-DSA signatures and certificates. Issuing and deploying ML-DSA certificates with this \
+     stack is not supported yet, so the list is not a statement of post-quantum authentication.";
+
+/// [`ML_DSA_NOTE`] when `verified` holds an ML-DSA scheme, and only then.
+pub(super) fn ml_dsa_note(verified: &[ScSignatureScheme]) -> Option<&'static str> {
+    verified
+        .iter()
+        .any(|scheme| scheme.post_quantum())
+        .then_some(ML_DSA_NOTE)
+}
+
+/// The sentences under one role's block: what a policy other than the
+/// default changes, then the note on ML-DSA.
+pub(super) fn notes(tls: &ScTlsAlgorithms) -> Vec<&'static str> {
+    note(tls)
+        .into_iter()
+        .chain(ml_dsa_note(tls.verifies()))
+        .collect()
 }
 
 /// The sentence a policy other than the default adds, in plain words.
@@ -190,7 +270,7 @@ pub(super) fn text(declared: &PicsScTls) -> String {
         for (item, value) in rows(tls, declared.generates_own_keys) {
             out.push_str(&format!("  {:<45} {value}\n", format!("{item}:")));
         }
-        if let Some(note) = note(tls) {
+        for note in notes(tls) {
             out.push_str(&format!("  {note}\n"));
         }
         out.push('\n');
@@ -209,7 +289,7 @@ pub(super) fn markdown(declared: &PicsScTls) -> String {
             out.push_str(&format!("| {item} | {value} |\n"));
         }
         out.push('\n');
-        if let Some(note) = note(tls) {
+        for note in notes(tls) {
             out.push_str(&format!("{note}\n\n"));
         }
     }

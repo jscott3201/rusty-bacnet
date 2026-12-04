@@ -116,16 +116,26 @@ fn the_section_prints_what_the_configuration_negotiates() {
         assert!(!node.contains("0x"), "{node}");
         // Every policy but the default says what it changes.
         assert_eq!(note(&tls).is_some(), policy != Policy::PreferHybrid);
-        // Read without a key, so both signing lines say so and neither
-        // claims the required scheme.
-        assert_eq!(
-            declared(node, "Signature scheme signed with"),
-            SIGNS_WITH_UNKNOWN
-        );
+        // Read without a key: the signing line says so, once, and the line
+        // that would name the scheme is left out of both renderings.
         assert_eq!(
             declared(node, "Signs with the required profile's scheme"),
             SIGNS_WITH_UNKNOWN
         );
+        assert_eq!(text.matches(SIGNS_WITH_UNKNOWN).count(), 1);
+        assert_eq!(markdown.matches(SIGNS_WITH_UNKNOWN).count(), 1);
+        assert!(!text.contains("Signature scheme signed with"));
+        assert!(!markdown.contains("Signature scheme signed with"));
+        // The note on ML-DSA is printed exactly when the block lists one.
+        let lists_ml_dsa = declared(node, "Additional signature schemes verified")
+            .split(", ")
+            .any(|name| name.starts_with("mldsa"));
+        assert_eq!(
+            lists_ml_dsa,
+            tls.verifies().iter().any(|s| s.post_quantum())
+        );
+        assert_eq!(node.contains(ML_DSA_NOTE), lists_ml_dsa);
+        assert_eq!(markdown.contains(ML_DSA_NOTE), lists_ml_dsa);
         assert_eq!(
             declared(node, "Required profile offered and verified"),
             if tls.offers_and_verifies_required_profile() {
@@ -234,6 +244,92 @@ fn the_declared_lists_by_policy() {
         assert_eq!(declared(&classical, item), declared(&default, item));
         assert_eq!(declared(&required, item), declared(&default, item));
     }
+}
+
+/// The note on ML-DSA follows the list of schemes verified: any ML-DSA
+/// scheme in it prints the note, and a list without one prints none. It
+/// says what the library can do and what the stack does not support, and
+/// names no issue.
+#[test]
+fn the_ml_dsa_note_is_printed_exactly_when_a_scheme_is_listed() {
+    use bacnet_transport::sc::ScSignatureScheme as Scheme;
+    let classical = [
+        Scheme::EcdsaSecp256r1Sha256,
+        Scheme::EcdsaSecp384r1Sha384,
+        Scheme::Ed25519,
+        Scheme::RsaPssRsaeSha256,
+        Scheme::RsaPkcs1Sha256,
+        Scheme::from_code_point(0x0201),
+    ];
+    assert_eq!(ml_dsa_note(&classical), None);
+    assert_eq!(ml_dsa_note(&[]), None);
+    for scheme in [Scheme::MlDsa44, Scheme::MlDsa65, Scheme::MlDsa87] {
+        let mut listed = classical.to_vec();
+        listed.push(scheme);
+        assert_eq!(ml_dsa_note(&listed), Some(ML_DSA_NOTE));
+        assert_eq!(ml_dsa_note(&[scheme]), Some(ML_DSA_NOTE));
+    }
+    assert!(ML_DSA_NOTE.contains("can verify"));
+    assert!(ML_DSA_NOTE.contains("not supported yet"));
+    assert!(ML_DSA_NOTE.contains("not a statement of post-quantum authentication"));
+    assert!(!ML_DSA_NOTE.contains('#'));
+
+    // A policy's own sentence comes first, and both are printed.
+    let tls = ScTlsAlgorithms::for_policy(Policy::ClassicalOnly);
+    let expected: Vec<&str> = note(&tls)
+        .into_iter()
+        .chain(ml_dsa_note(tls.verifies()))
+        .collect();
+    assert_eq!(notes(&tls), expected);
+    assert_eq!(
+        notes(&tls).len(),
+        1 + usize::from(ml_dsa_note(tls.verifies()).is_some())
+    );
+}
+
+/// A declared BACnet/SC TLS role is a BACnet/SC link for the claim check,
+/// whether or not the list of data links names one: a claim the link does
+/// not allow is refused, and without a role the claim passes.
+#[test]
+fn a_declared_role_counts_as_a_secure_connect_link_for_the_claim() {
+    use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
+    let tls = ScTlsAlgorithms::for_policy(Policy::PreferHybrid);
+    for sc_tls in [
+        PicsScTls {
+            node: Some(tls.clone()),
+            ..PicsScTls::default()
+        },
+        PicsScTls {
+            hub: Some(tls.clone()),
+            ..PicsScTls::default()
+        },
+    ] {
+        assert!(sc_tls.declares_a_role());
+        // The default lists BACnet/IP alone.
+        let config = PicsConfig {
+            sc_tls,
+            ..PicsConfig::default()
+        };
+        config
+            .check_claim(ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT)
+            .unwrap();
+        assert_eq!(
+            config.check_claim(ProtocolRevision::R24),
+            Err(RevisionError::SecureConnectPort {
+                claimed: ProtocolRevision::R24,
+                highest: ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT,
+            })
+        );
+    }
+    let no_role = PicsConfig {
+        sc_tls: PicsScTls {
+            generates_own_keys: true,
+            ..PicsScTls::default()
+        },
+        ..PicsConfig::default()
+    };
+    assert!(!no_role.sc_tls.declares_a_role());
+    no_role.check_claim(ProtocolRevision::R24).unwrap();
 }
 
 /// Offering and verifying the required profile is declared apart from
@@ -378,13 +474,41 @@ fn a_running_servers_node_declaration_is_its_own() {
         assert_eq!((refused.given(), refused.running()), (&given, &running));
         // Refused, not overwritten in passing.
         assert_eq!(declared.node.as_ref(), Some(&given));
+        // The message names what differs: the policy and, with it, the
+        // groups; nothing that is the same.
+        assert_eq!(
+            refused.differences(),
+            [
+                format!("the key-exchange policy (declared {other}, running prefer-hybrid)"),
+                "the key-exchange groups".to_string(),
+            ]
+        );
         let message = refused.to_string();
         assert!(
-            message.contains(&format!("policy {other})"))
-                && message.contains("policy prefer-hybrid)"),
+            message.contains(&format!(
+                "for the node role differs from the configuration this server runs in the \
+                 key-exchange policy (declared {other}, running prefer-hybrid), the \
+                 key-exchange groups;"
+            )),
             "{message}"
         );
+        assert!(!message.contains("cipher suites") && !message.contains("signing scheme"));
     }
+
+    // Under one policy the signing scheme can be all that differs: a
+    // declaration read without a key beside a server that has one. The
+    // message says so and does not say the policy differs.
+    let keyed = with_key(&rcgen::PKCS_ECDSA_P256_SHA256);
+    let mut declared = PicsScTls {
+        node: Some(running.clone()),
+        ..PicsScTls::default()
+    };
+    let refused = declared.declare_running_node(&keyed).unwrap_err();
+    assert_eq!(
+        refused.differences(),
+        ["the signing scheme (declared none: read without a key, running ecdsa_secp256r1_sha256)"]
+    );
+    assert!(!refused.to_string().contains("policy"), "{refused}");
 }
 
 /// Without a declaration there is no section, and the section never uses a
