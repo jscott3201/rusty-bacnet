@@ -254,11 +254,16 @@ async fn delayed_timeout_cleanup_preserves_newer_segmented_response() {
     server.stop().await.unwrap();
 }
 
-// The test thread holds the TSM lock across the cancellation, so the
-// dispatch task, which takes it to clean up, must run on a worker of its own:
-// the lock blocks, and on one thread it would wait for the test forever.
-#[allow(clippy::await_holding_lock)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// The test polls the request itself rather than spawning it, so the request
+// is never part-way through a poll when the test takes the TSM lock (#2894).
+// A spawned one could be: the SegmentACK shows only that the dispatch task
+// took segment zero, not that the request had gone on to wait, and on its
+// way there the request takes the lock to read its timeouts. Blocked on the
+// lock in a poll, it can't be cancelled until the lock is free. Nothing is
+// awaited while the test holds the lock, so the dispatch task, which takes
+// it to clean up, runs once the test lets it go, and no worker has to stay
+// free meanwhile.
+#[tokio::test]
 async fn caller_cancellation_reclaims_reassembly_after_tsm_lock_contention() {
     let (client_transport, mut server) =
         LoopbackTransport::pair(CLIENT_MAC.to_vec(), SERVER_MAC.to_vec());
@@ -270,26 +275,41 @@ async fn caller_cancellation_reclaims_reassembly_after_tsm_lock_contention() {
     );
 
     let request_client = Arc::clone(&client);
-    let request = tokio::spawn(async move {
+    let mut request = Box::pin(async move {
         request_client
             .confirmed_request(SERVER_MAC, ConfirmedServiceChoice::READ_PROPERTY, &[0x01])
             .await
     });
-    let invoke_id = match recv_apdu(&mut rx, "the request before cancellation").await {
-        Apdu::ConfirmedRequest(request) => request.invoke_id,
-        other => panic!("expected ConfirmedRequest, got {other:?}"),
+    // `biased` polls the request first, so it has taken in what the
+    // dispatch task told it before the test reads the PDU that followed.
+    let invoke_id = tokio::select! {
+        biased;
+        result = &mut request => panic!("the request ended before cancellation: {result:?}"),
+        apdu = recv_apdu(&mut rx, "the request before cancellation") => match apdu {
+            Apdu::ConfirmedRequest(sent) => sent.invoke_id,
+            other => panic!("expected ConfirmedRequest, got {other:?}"),
+        },
     };
     send_to_client(&server, &response_segment(invoke_id, 0, true, b"partial")).await;
-    expect_segment_ack(&mut rx, invoke_id, 0).await;
+    tokio::select! {
+        biased;
+        result = &mut request => panic!("the request ended before cancellation: {result:?}"),
+        () = expect_segment_ack(&mut rx, invoke_id, 0) => {}
+    }
 
     // Cancellation itself must not need the TSM lock: the dropped request
-    // hands its cleanup to the dispatch task, which waits for the lock.
+    // hands its cleanup to the dispatch task, which takes the lock later.
+    // The request is dropped on a thread of its own, so a drop that took the
+    // lock would wait there and miss the deadline instead of hanging this one.
     let tsm_lock = client.tsm.lock();
-    request.abort();
-    let cancelled = timeout(Duration::from_secs(2), request)
-        .await
+    let (dropped_tx, dropped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(request);
+        let _ = dropped_tx.send(());
+    });
+    dropped
+        .recv_timeout(Duration::from_secs(2))
         .expect("cancelling the request waited for the TSM lock");
-    assert!(cancelled.unwrap_err().is_cancelled());
     drop(tsm_lock);
 
     assert!(
@@ -310,7 +330,8 @@ async fn caller_cancellation_reclaims_reassembly_after_tsm_lock_contention() {
 
     send_to_client(&server, &response_segment(invoke_id, 1, true, b"late")).await;
     expect_client_abort(&mut rx, invoke_id, "a segment after caller cancellation").await;
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("task retained client"));
+    let mut client =
+        Arc::try_unwrap(client).unwrap_or_else(|_| panic!("the dropped request retained client"));
     client.stop().await.unwrap();
     server.stop().await.unwrap();
 }
