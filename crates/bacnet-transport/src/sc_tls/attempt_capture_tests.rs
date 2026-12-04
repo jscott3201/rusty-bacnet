@@ -36,7 +36,7 @@ impl ServerCertVerifier for Reject {
 }
 
 fn reject(bytes: &[u8]) {
-    let error = ObservingVerifier(Arc::new(Reject))
+    let error = ObservingVerifier::new(Arc::new(Reject), crate::sc::ScPeerChainLimit::DEFAULT)
         .verify_server_cert(
             &CertificateDer::from(bytes),
             &[],

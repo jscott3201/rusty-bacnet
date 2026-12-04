@@ -50,8 +50,8 @@ pub(super) async fn accept(
             } else {
                 crate::warn_throttled!(warning, "direct TLS handshake failed for {peer_addr}: {e}");
             }
-            // Without the socket (the ClientHello could not be read) there
-            // is no alert to deliver.
+            // The socket comes back after every failure (see
+            // `ServerAcceptor::accept`), so each refusal closes here.
             if let Some(tcp) = tcp {
                 crate::tls_reject::close_after_alert(tcp, deadline).await;
             }

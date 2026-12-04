@@ -78,9 +78,12 @@ impl ServerAcceptor {
         }
     }
 
-    /// Run the TLS handshake on `tcp`. A failure hands the socket back when
-    /// the TLS library still has it, after the library wrote its alert, so
-    /// the caller can close it in a way that lets the peer read the alert.
+    /// Run the TLS handshake on `tcp`. A failure hands the socket back after
+    /// the library wrote its alert, so the caller can close it in a way that
+    /// lets the peer read the alert. tokio-rustls 0.26 gives the socket back
+    /// after every failure, an unreadable ClientHello's included (its
+    /// `LazyConfigAcceptor` parts with the socket only on success); the
+    /// `Option` stays so that a later release cannot make this panic.
     pub(crate) async fn accept(
         &self,
         tcp: TcpStream,
@@ -146,11 +149,23 @@ pub(crate) fn server_configs(
     chain_limit: ScPeerChainLimit,
 ) -> Result<(KeyExchange, Arc<ServerConfig>, Option<Arc<ServerConfig>>), ScTlsConfigError> {
     let key_exchange = key_exchange::resolve(policy)?;
+    let (main, hybrid_only) = resolved_server_configs(material, key_exchange, chain_limit)?;
+    Ok((key_exchange, main, hybrid_only))
+}
+
+/// [`server_configs`] for a policy already resolved. A rebuild that keeps
+/// the policy uses it, so the FIPS guard runs, and a fall-back is logged,
+/// once per configuration however often it is rebuilt.
+pub(crate) fn resolved_server_configs(
+    material: &Material,
+    key_exchange: KeyExchange,
+    chain_limit: ScPeerChainLimit,
+) -> Result<(Arc<ServerConfig>, Option<Arc<ServerConfig>>), ScTlsConfigError> {
     let main = Arc::new(material.server_config(key_exchange.policy, chain_limit)?);
     let hybrids = key_exchange::has_groups(ScKeyExchangePolicy::HybridRequired);
     let hybrid_only =
         hybrid_only_config(material, key_exchange.policy, chain_limit, &main, hybrids)?;
-    Ok((key_exchange, main, hybrid_only))
+    Ok((main, hybrid_only))
 }
 
 /// The configuration a `PreferHybrid` server hands a client that names a

@@ -6,7 +6,7 @@ use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
 use crate::sc_tls::ScTlsConfigError;
 use crate::sc_tls::key_exchange::KeyExchange;
 use crate::sc_tls::material::Material;
-use crate::sc_tls::server_accept::{ServerAcceptor, server_configs};
+use crate::sc_tls::server_accept::{ServerAcceptor, resolved_server_configs, server_configs};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 /// Validated hub credentials with explicit trust, mandatory client authentication,
@@ -210,7 +210,8 @@ impl ScHubTlsConfig {
     /// limits, the broadcast, probe and graceful settings and the relay
     /// budget stay as they are, whether they were set before or are set
     /// after. The TLS configurations are rebuilt from the trust and identity
-    /// already checked, with a new session store.
+    /// already checked, with a new session store. Asking again for the
+    /// policy already asked for changes and rebuilds nothing.
     ///
     /// The one error is [`ScTlsConfigError::KeyExchangeUnavailable`]: see
     /// [`ScKeyExchangePolicy`] on the FIPS module.
@@ -227,6 +228,9 @@ impl ScHubTlsConfig {
         mut self,
         policy: ScKeyExchangePolicy,
     ) -> Result<Self, ScTlsConfigError> {
+        if policy == self.key_exchange.requested() {
+            return Ok(self);
+        }
         // Only these three fields: every other setting is the caller's.
         (self.key_exchange, self.inner, self.hybrid_only) =
             server_configs(&self.material, policy, self.peer_chain_limit)?;
@@ -240,9 +244,11 @@ impl ScHubTlsConfig {
     ///
     /// As [`Self::with_key_exchange_policy`] does, this rebuilds the TLS
     /// configurations from what was already checked, with a new session
-    /// store, and changes no other setting. The one error is
-    /// [`ScTlsConfigError::KeyExchangeUnavailable`], from the key-exchange
-    /// policy in force.
+    /// store, and changes no other setting; asking again for the limit
+    /// already set rebuilds nothing. It keeps the key-exchange policy as
+    /// resolved, without running the FIPS guard again: a fall-back stays
+    /// one and is logged once. Its only errors are those of building the
+    /// same configurations, which succeeded once already.
     ///
     /// ```
     /// use bacnet_transport::sc::ScPeerChainLimit;
@@ -255,8 +261,11 @@ impl ScHubTlsConfig {
         mut self,
         limit: ScPeerChainLimit,
     ) -> Result<Self, ScTlsConfigError> {
-        (self.key_exchange, self.inner, self.hybrid_only) =
-            server_configs(&self.material, self.key_exchange.requested(), limit)?;
+        if limit == self.peer_chain_limit {
+            return Ok(self);
+        }
+        (self.inner, self.hybrid_only) =
+            resolved_server_configs(&self.material, self.key_exchange, limit)?;
         self.peer_chain_limit = limit;
         Ok(self)
     }

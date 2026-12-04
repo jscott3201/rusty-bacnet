@@ -423,8 +423,50 @@ fn the_peer_chain_limit_and_the_policy_each_survive_the_other_being_set() {
     ));
 }
 
-/// A rebuild asks again for the policy that was asked for, so a fallback
-/// the FIPS guard made stays a fallback, with its note.
+/// A setter asked for what is already set rebuilds nothing, and the chain
+/// limit's setter keeps the policy as resolved instead of running the FIPS
+/// guard again, so a fallback, and its warning, happens once per
+/// configuration (#2891).
+#[test]
+fn setters_rebuild_only_on_a_change_and_never_resolve_the_policy_again() {
+    let m = Material::new(None);
+    let default = m.policy();
+    let same = default
+        .clone()
+        .with_key_exchange_policy(ScKeyExchangePolicy::PreferHybrid)
+        .unwrap()
+        .with_peer_chain_limit(ScPeerChainLimit::DEFAULT)
+        .unwrap();
+    assert!(Arc::ptr_eq(&same.inner, &default.inner));
+    // As the FIPS guard leaves a configuration that fell back. On this CPU
+    // the guard resolves prefer-hybrid to itself, so a second run shows.
+    let fallen = KeyExchange {
+        policy: ScKeyExchangePolicy::ClassicalOnly,
+        fips_fallback: true,
+    };
+    let mut fell_back = default;
+    fell_back.key_exchange = fallen;
+    let limited = fell_back
+        .with_peer_chain_limit(ScPeerChainLimit::new(3).unwrap())
+        .unwrap();
+    assert_eq!(limited.key_exchange, fallen);
+    let names: Vec<u16> = (limited.inner.crypto_provider().kx_groups.iter())
+        .map(|group| u16::from(group.name()))
+        .collect();
+    assert_eq!(names, [29, 23, 24]);
+    assert!(limited.server.hybrid_only().is_none());
+    // Prefer-hybrid is what it asked for: nothing to rebuild.
+    let again = limited
+        .clone()
+        .with_key_exchange_policy(ScKeyExchangePolicy::PreferHybrid)
+        .unwrap();
+    assert!(Arc::ptr_eq(&again.inner, &limited.inner));
+    assert!(again.key_exchange_fips_fallback());
+}
+
+/// What a configuration asked for, which the policy setter compares a new
+/// policy with: a fallback the FIPS guard made reads as the prefer-hybrid
+/// it was asked as.
 #[test]
 fn a_rebuild_asks_for_the_policy_that_was_asked_for() {
     let fell_back = KeyExchange {

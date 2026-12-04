@@ -1854,7 +1854,7 @@ let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "nod
 | Policy | Groups | Notes |
 |---|---|---|
 | `PreferHybrid` (default) | hybrids, then classical | a peer without a hybrid connects classically; a hub or direct listener picks the hybrid whenever the client names one |
-| `ClassicalOnly` | x25519, secp256r1, secp384r1 | only for a hub, peer or middlebox confirmed (documentation, PICS, or a capture taken at that peer or middlebox, not at the dialling node, where a station on the path can inject a reset) to mishandle the larger first flight (about 1.5 kB), never because a connection failed; warns at start |
+| `ClassicalOnly` | x25519, secp256r1, secp384r1 | only for a hub, peer or middlebox confirmed (documentation, PICS, or a capture taken at that peer or middlebox, not at the dialling node, where a station on the path can inject a reset) to mishandle the larger first flight (about 1,500 bytes), never because a connection failed; warns at start |
 | `HybridRequired` | X25519MLKEM768, SecP256r1MLKEM768 | outside the required TLS profile; refuses peers without a hybrid; warns at start |
 
 - A policy is never lowered automatically. A dial refused over the key
@@ -1873,8 +1873,9 @@ let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "nod
   BMI2, `PreferHybrid` falls back to classical with a warning
   (`key_exchange_fips_fallback()` on the configuration) and `HybridRequired`
   is refused with `ScTlsConfigError::KeyExchangeUnavailable`.
-- Certificates and signatures stay classical until #2872, so the hybrid
-  protects recorded sessions against later decryption only. The TLS library
+- Certificates and signatures are classical by default; an opt-in ML-DSA
+  mode is planned (#2872). The hybrid protects recorded sessions against
+  later decryption only. The TLS library
   can already verify ML-DSA certificates, so `ScTlsAlgorithms::verifies()`
   and the PICS list the ML-DSA schemes; issuing and deploying such
   certificates with this stack is not supported yet, and the PICS prints a
@@ -1888,7 +1889,8 @@ clients, a node the hub or direct peer it dials and the nodes its direct
 listener accepts. `ScPeerChainLimit::new(count)` takes 1 to 16 and refuses
 anything else with `Error::InvalidConfig`; the default, `ScPeerChainLimit::DEFAULT`,
 is 4. The setter rebuilds TLS like the policy's setter, and each keeps the
-other.
+other; either setter asked for the value already set rebuilds nothing, and
+the limit's setter does not run the FIPS guard again.
 
 ```rust
 use bacnet_transport::sc::ScPeerChainLimit;
@@ -1907,7 +1909,14 @@ let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "nod
   `ScTlsFailure::PeerCertificate(ScCertificateRejection::TooManyCertificates
   { presented, limit })`; a hub counts the refusal in
   `ScHubOutcomeCounts::peer_chain_refusals` and logs it; a direct listener
-  logs it.
+  logs it. The refused dial's `untrusted_peer_info()` keeps only the first
+  limit + 1 certificates, the only ones it copies and parses.
+- Only the refusing end learns the count. A node whose own chain a hub
+  refuses finishes its TLS 1.3 handshake first and then reads the alert
+  during the WebSocket upgrade, as
+  `ScTlsFailure::AlertReceived(ScTlsAlert::BadCertificate)` (cause
+  `TLS_CLIENT_CERTIFICATE_ERROR`): no count, no limit, the same as any
+  other refusal of its certificate.
 - It counts certificates, not bytes. The TLS library (rustls 0.23) already
   takes a handshake message of at most 64 KiB less one byte and has no
   setting for it.

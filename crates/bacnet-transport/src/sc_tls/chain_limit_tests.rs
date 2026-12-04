@@ -26,6 +26,13 @@ impl Stub {
 
 const SCHEMES: [SignatureScheme; 1] = [SignatureScheme::ED448];
 
+/// The stub's root hints, in both roles: neither trait's default.
+fn hints() -> &'static [DistinguishedName] {
+    static HINTS: std::sync::LazyLock<Vec<DistinguishedName>> =
+        std::sync::LazyLock::new(|| vec![DistinguishedName::from(vec![0x30, 0x00])]);
+    &HINTS
+}
+
 impl ServerCertVerifier for Stub {
     fn verify_server_cert(
         &self,
@@ -61,19 +68,22 @@ impl ServerCertVerifier for Stub {
         true
     }
     fn root_hint_subjects(&self) -> Option<&[DistinguishedName]> {
-        None
+        Some(hints())
     }
 }
 
+/// Each answer differs from the trait's default, and the two client-auth
+/// answers from each other, since the default of the second reads the
+/// first: a call the wrapper does not pass through shows.
 impl ClientCertVerifier for Stub {
     fn offer_client_auth(&self) -> bool {
-        true
-    }
-    fn client_auth_mandatory(&self) -> bool {
         false
     }
+    fn client_auth_mandatory(&self) -> bool {
+        true
+    }
     fn root_hint_subjects(&self) -> &[DistinguishedName] {
-        &[]
+        hints()
     }
     fn verify_client_cert(
         &self,
@@ -189,12 +199,15 @@ fn every_other_call_passes_through_unchanged() {
     assert_eq!(server.supported_verify_schemes(), SCHEMES);
     assert_eq!(client.supported_verify_schemes(), SCHEMES);
     assert!(server.requires_raw_public_keys() && client.requires_raw_public_keys());
-    assert!(ServerCertVerifier::root_hint_subjects(&server).is_none());
-    assert!(ClientCertVerifier::root_hint_subjects(&client).is_empty());
+    // The stub's own slice, not a copy or a default.
+    let server_hints = ServerCertVerifier::root_hint_subjects(&server);
+    assert!(server_hints.is_some_and(|hints_seen| std::ptr::eq(hints_seen, hints())));
+    let client_hints = ClientCertVerifier::root_hint_subjects(&client);
+    assert!(std::ptr::eq(client_hints, hints()));
     // Whether a certificate is asked for, and whether it must come, are
     // the wrapped verifier's answers: the stub's differ from the defaults.
-    assert!(client.offer_client_auth());
-    assert!(!client.client_auth_mandatory());
+    assert!(!client.offer_client_auth());
+    assert!(client.client_auth_mandatory());
 }
 
 /// The refusal comes back typed on each side: from the TLS stream's I/O

@@ -155,6 +155,36 @@ fn the_peer_chain_limit_setter_keeps_every_other_hub_setting_and_the_policy() {
     }
 }
 
+/// As on a node: a setter asked for what is already set rebuilds nothing,
+/// and the chain limit's setter does not run the FIPS guard again (#2891).
+#[test]
+fn hub_setters_rebuild_only_on_a_change_and_never_resolve_the_policy_again() {
+    let base = hub_config();
+    let same = base
+        .clone()
+        .with_key_exchange_policy(ScKeyExchangePolicy::PreferHybrid)
+        .unwrap()
+        .with_peer_chain_limit(crate::sc::ScPeerChainLimit::DEFAULT)
+        .unwrap();
+    assert!(Arc::ptr_eq(&same.inner, &base.inner));
+    let fallen = crate::sc_tls::key_exchange::KeyExchange {
+        policy: ScKeyExchangePolicy::ClassicalOnly,
+        fips_fallback: true,
+    };
+    let mut fell_back = base;
+    fell_back.key_exchange = fallen;
+    let three = crate::sc::ScPeerChainLimit::new(3).unwrap();
+    let limited = fell_back.with_peer_chain_limit(three).unwrap();
+    assert_eq!(limited.key_exchange, fallen);
+    assert_eq!(groups(&limited.inner), [29, 23, 24]);
+    assert!(limited.hybrid_only.is_none());
+    let again = limited
+        .clone()
+        .with_key_exchange_policy(ScKeyExchangePolicy::PreferHybrid)
+        .unwrap();
+    assert!(Arc::ptr_eq(&again.inner, &limited.inner));
+}
+
 #[test]
 fn each_policy_builds_its_configurations_and_only_prefer_hybrid_has_two() {
     let base = hub_config();

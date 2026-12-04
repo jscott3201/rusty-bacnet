@@ -9,7 +9,8 @@
 //!   after the inspection time; a key that does not match the leaf or cannot be
 //!   used; and an input that cannot be read or decoded.
 //! - Warnings (expiry within 30 days, a leaf no bundle CA issued directly, a
-//!   key file others can read, an unreadable CA or chain entry, a leaf that
+//!   chain longer than a peer's default limit of 4 certificates, a key file
+//!   others can read, an unreadable CA or chain entry, a leaf that
 //!   starts within the skew allowance, inputs past the inspection limits, and
 //!   interpretation limits) can be overridden: the TUI asks for an explicit
 //!   confirmation, one-shots log them and go on.
@@ -298,6 +299,35 @@ mod tests {
         std::fs::write(&leaf_bad, format!("{malformed}{good}")).unwrap();
         let lint = Lint::run(&leaf_bad, Some(&cert), None, Some(NOW)).unwrap();
         assert_eq!(codes(&lint, Weight::Hard), ["certificate.malformed"]);
+    }
+
+    /// This node's chain past a peer's default limit of 4 (#2891) warns:
+    /// the hub would refuse it, telling this node only "bad certificate".
+    /// Four certificates do not, and neither refuses the dial.
+    #[test]
+    fn a_chain_past_the_default_peer_limit_warns() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = files(dir.path(), 400);
+        let leaf = std::fs::read_to_string(&cert).unwrap();
+        for (cas, warned) in [(3, false), (4, true)] {
+            let chain = dir.path().join(format!("chain-{cas}.pem"));
+            let extra: String = (0..cas).map(|i| ca_pem(&format!("CA {i}"))).collect();
+            std::fs::write(&chain, format!("{leaf}{extra}")).unwrap();
+            let lint = Lint::run(&chain, Some(&cert), Some(&key), Some(NOW)).unwrap();
+            assert!(lint.refusal().is_none(), "{cas}: {:?}", lint.findings);
+            let finding = lint
+                .of(Weight::Warning)
+                .find(|f| f.code == "chain.over_default_limit");
+            assert_eq!(finding.is_some(), warned, "{cas}: {:?}", lint.findings);
+            if let Some(finding) = finding {
+                assert!(
+                    finding.text.starts_with("Operational certificate: ")
+                        && finding.text.contains("holds 5 certificates")
+                        && finding.text.contains("more than 4"),
+                    "{finding:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -5654,7 +5654,9 @@ class ScUntrustedPeerInfo:
 
     No accepted connection identity or verification result is implied. Missing
     evidence does not prove that the peer sent no certificates. Metadata is
-    informational; retaining this value owns no network resources.
+    informational; retaining this value owns no network resources. It keeps
+    the leaf first and at most one certificate more than the node's peer
+    chain limit: a longer chain is refused on its count (#2891).
     """
     @property
     def peer_address(self) -> str: ...

@@ -8,7 +8,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::TlsConnector;
 
 use super::ScTlsConfigError;
-use super::key_exchange::KeyExchange;
+use super::key_exchange::{self, KeyExchange};
 use super::material::Material;
 use super::server_accept::{self, ServerAcceptor};
 use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
@@ -192,8 +192,19 @@ impl ScNodeTlsConfig {
         policy: ScKeyExchangePolicy,
         peer_chain_limit: ScPeerChainLimit,
     ) -> Result<Self, ScTlsConfigError> {
-        let (key_exchange, main, hybrid_only) =
-            server_accept::server_configs(&material, policy, peer_chain_limit)?;
+        let key_exchange = key_exchange::resolve(policy)?;
+        Self::assemble_resolved(material, key_exchange, peer_chain_limit)
+    }
+
+    /// [`Self::assemble`] for a policy already resolved: the FIPS guard is
+    /// not run, nor a fall-back logged, again.
+    fn assemble_resolved(
+        material: Material,
+        key_exchange: KeyExchange,
+        peer_chain_limit: ScPeerChainLimit,
+    ) -> Result<Self, ScTlsConfigError> {
+        let (main, hybrid_only) =
+            server_accept::resolved_server_configs(&material, key_exchange, peer_chain_limit)?;
         Ok(Self {
             inner: Arc::new(material.client_config(key_exchange.policy, peer_chain_limit)?),
             server: ServerAcceptor::new(main, hybrid_only, key_exchange),
@@ -211,7 +222,8 @@ impl ScNodeTlsConfig {
     /// already checked; nothing is read again. The rebuilt configuration
     /// starts a new session cache, so the first connection after it is a
     /// full handshake, and a session made under one policy is never resumed
-    /// under another.
+    /// under another. Asking again for the policy already asked for
+    /// changes and rebuilds nothing.
     ///
     /// The one error is [`ScTlsConfigError::KeyExchangeUnavailable`]: see
     /// [`ScKeyExchangePolicy`] on the FIPS module.
@@ -227,6 +239,9 @@ impl ScNodeTlsConfig {
         self,
         policy: ScKeyExchangePolicy,
     ) -> Result<Self, ScTlsConfigError> {
+        if policy == self.key_exchange.requested() {
+            return Ok(self);
+        }
         Self::assemble(self.material, policy, self.peer_chain_limit)
     }
 
@@ -237,8 +252,11 @@ impl ScNodeTlsConfig {
     ///
     /// As [`Self::with_key_exchange_policy`] does, this rebuilds the TLS
     /// configurations from what was already checked, with a new session
-    /// cache, keeping the key-exchange policy. The one error is
-    /// [`ScTlsConfigError::KeyExchangeUnavailable`], from that policy.
+    /// cache, and asking again for the limit already set rebuilds nothing.
+    /// It keeps the key-exchange policy as resolved, without running the
+    /// FIPS guard again: a fall-back stays one and is logged once. Its only
+    /// errors are those of building the same configurations, which
+    /// succeeded once already.
     ///
     /// ```
     /// use bacnet_transport::sc::ScPeerChainLimit;
@@ -248,7 +266,10 @@ impl ScNodeTlsConfig {
     /// }
     /// ```
     pub fn with_peer_chain_limit(self, limit: ScPeerChainLimit) -> Result<Self, ScTlsConfigError> {
-        Self::assemble(self.material, self.key_exchange.requested(), limit)
+        if limit == self.peer_chain_limit {
+            return Ok(self);
+        }
+        Self::assemble_resolved(self.material, self.key_exchange, limit)
     }
 
     /// How many certificates a peer may present (#2891).

@@ -9,7 +9,10 @@ use super::ScPeerCertificate;
 /// This is diagnostic input from the peer, **not** an authenticated identity,
 /// accepted SC connection, verified chain, or revocation verdict. The list is
 /// leaf first as presented to the normal verifier, including any unused extra
-/// certificates. Metadata parsing never changes the original TLS result.
+/// certificates, up to the dialling node's peer chain limit and one more: a
+/// longer chain is refused on its count, and only that much of it is kept
+/// and parsed (#2891). Metadata parsing never changes the original TLS
+/// result.
 ///
 /// Created only when certificate verification was reached. Failures before
 /// that observation point and resumed handshakes can have no such evidence;

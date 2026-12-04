@@ -1,6 +1,7 @@
 //! CLI-owned serialization and observation severity; no TLS policy is applied.
 
 use super::{Diagnostic, Document, ExecutionError, Summary, UNASSESSED};
+use bacnet_transport::sc::ScPeerChainLimit;
 use bacnet_transport::sc_tls::{ScCertificateMetadata, inspection::*};
 use serde::Serialize;
 
@@ -350,6 +351,30 @@ pub(super) fn diagnostics(report: &ScPemInspection) -> Vec<Diagnostic> {
             "unknown",
             "Direct issuance by a --sc-ca CA could not be established: the leaf could not be read, or a candidate CA uses a signature algorithm this check does not support.",
         ),
+    }
+    // This node presents every certificate of its identity file. A peer at
+    // the default peer chain limit refuses a longer chain on its count, and
+    // the refused node is told only "bad certificate" (#2891).
+    let presented = report
+        .certificates
+        .iter()
+        .filter(|cert| cert.role == ScInputRole::Identity)
+        .count();
+    let limit = ScPeerChainLimit::DEFAULT;
+    if presented > limit.get() {
+        result.push(diagnostic(
+            ScInputRole::Identity,
+            None,
+            "chain",
+            "over_default_limit",
+            "warning",
+            &format!(
+                "The certificate file holds {presented} certificates, all of which this node \
+                 presents. A hub or direct peer at the default peer chain limit refuses more \
+                 than {limit}, reporting only a bad certificate. Leave out the root CA and any \
+                 CA the peers do not need, or have each peer's limit raised."
+            ),
+        ));
     }
     if !report.peer_trust_supplied {
         result.push(diagnostic(ScInputRole::PeerTrust, None, "peer_trust", "not_assessed", "notice",

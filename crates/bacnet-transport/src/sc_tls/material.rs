@@ -171,13 +171,12 @@ impl Material {
             .map_err(verifier_refused)?;
         let counted: Arc<dyn ServerCertVerifier> =
             Arc::new(ChainLimited::new(chain_limit, verifier));
+        let observed = super::attempt_capture::ObservingVerifier::new(counted, chain_limit);
         Ok(rustls::ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(refused)?
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(super::attempt_capture::ObservingVerifier(
-                counted,
-            )))
+            .with_custom_certificate_verifier(Arc::new(observed))
             .with_client_cert_resolver(self.identity_resolver()))
     }
 

@@ -211,10 +211,21 @@ async fn a_node_takes_a_hub_chain_of_the_limit_and_refuses_one_more_every_time()
 
     // No session was stored: the next dial is refused the same way, which
     // only a full handshake can do.
-    let error = dial(addr, node).await.err().expect("refused again");
+    let error = dial(addr, node.clone()).await.err().expect("refused again");
     assert_eq!(refused_chain(&error), (5, limit(4)));
     // The hub itself refused nothing.
     assert_eq!(chain_refusals(&hub).await, 0);
+
+    // A longer chain is kept only up to the limit and one more: enough to
+    // show the refusal, without copying or parsing the rest of it.
+    let hub = start_hub(site.hub(9)).await;
+    let error = dial(hub.local_addr().unwrap(), node).await.err();
+    let error = error.expect("refused");
+    assert_eq!(refused_chain(&error), (10, limit(4)));
+    let seen = ScConnectError::from_error(&error)
+        .and_then(ScConnectError::untrusted_peer_info)
+        .expect("the start of the presented chain");
+    assert_eq!(seen.certificates().len(), 5);
 }
 
 #[tokio::test]

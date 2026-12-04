@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// traffic. No successful-send count is inferred from retired-sink skips.
 /// Fields are individually sampled, not a transactional snapshot; none controls
 /// policy. A new Hub starts at zero even when it reuses the same configuration.
+#[non_exhaustive]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ScHubOutcomeCounts {
     /// Committed incumbent UUID replacements.
