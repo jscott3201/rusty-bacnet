@@ -322,14 +322,6 @@ fn transport_error(io: std::io::Error) -> PyErr {
             Some(errno) => class.call1((errno, &message))?,
             None => class.call1((&message,))?,
         };
-        if let Some(info) = bacnet_transport::sc::ScConnectError::from_io_error(&io)
-            .and_then(|error| error.untrusted_peer_info())
-        {
-            instance.setattr(
-                "sc_untrusted_peer",
-                Py::new(py, crate::sc_peer::PyScUntrustedPeerInfo(info.clone()))?,
-            )?;
-        }
         crate::sc_peer::set_causes(&instance, &io, refusal)?;
         Ok(PyErr::from_value(instance))
     })

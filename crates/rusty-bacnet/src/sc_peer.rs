@@ -111,6 +111,7 @@ pub(crate) fn declare_causes(namespace: &Bound<'_, PyDict>) -> PyResult<()> {
 }
 
 /// Set the typed causes of a failed BACnet/SC dial on its transport error:
+/// `sc_untrusted_peer` when `io` kept the peer's certificates,
 /// `sc_key_exchange_failure` for `refusal`, and `sc_peer_chain_refusal`
 /// when `io` is this end refusing the peer's chain for its length.
 pub(crate) fn set_causes(
@@ -119,13 +120,18 @@ pub(crate) fn set_causes(
     refusal: Option<bacnet_transport::sc::ScKeyExchangeFailure>,
 ) -> PyResult<()> {
     let py = error.py();
+    let connect = ScConnectError::from_io_error(io);
+    if let Some(info) = connect.and_then(ScConnectError::untrusted_peer_info) {
+        let info = Py::new(py, PyScUntrustedPeerInfo(info.clone()))?;
+        error.setattr("sc_untrusted_peer", info)?;
+    }
     if let Some(failure) = refusal {
         error.setattr(
             "sc_key_exchange_failure",
             key_exchange_failure_dict(py, failure)?,
         )?;
     }
-    let chain = match ScConnectError::from_io_error(io).and_then(ScConnectError::tls_failure) {
+    let chain = match connect.and_then(ScConnectError::tls_failure) {
         Some(failure) => peer_chain_refusal_dict(py, failure)?,
         None => None,
     };

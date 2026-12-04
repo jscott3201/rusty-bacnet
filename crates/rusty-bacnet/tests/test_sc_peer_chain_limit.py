@@ -194,7 +194,6 @@ class PeerChainLimitTests(ClientScFixture):
         await asyncio.wait_for(default.__aenter__(), 5)
         self.assertEqual((await hub.status())["outcomes"]["peer_chain_refusals"], 0)
 
-
     async def test_a_refused_reconnect_reads_the_refusal_from_its_event(self):
         first = self.sc_hub()
         await asyncio.wait_for(first.start(), 5)
