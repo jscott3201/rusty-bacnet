@@ -10,7 +10,7 @@ fn vmac(id: u16) -> MacAddr {
 }
 
 fn small() -> ControlRate {
-    ControlRate::new(ScControlRateLimit::new(4, 2))
+    ControlRate::new(ScControlRateLimit::new(4, 2), RATE_TABLE_SOURCES)
 }
 
 /// `ControlRate::admit` for a hub-path VMAC.
@@ -93,6 +93,27 @@ fn the_table_stays_bounded_and_tracked_sources_keep_their_budgets() {
     let later = now + Duration::from_secs(10);
     assert!(rate.admit_vmac(HUB, &vmac(2000), later));
     assert_eq!(rate.tracked(), 1);
+}
+
+#[test]
+fn a_larger_table_gives_source_257_its_own_bucket() {
+    let mut rate = ControlRate::new(ScControlRateLimit::new(4, 2), 300);
+    let now = Instant::now();
+    // Every one of 300 flooding sources, the 257th included, gets a whole
+    // burst of its own rather than a share of the overflow bucket.
+    for id in 0..300 {
+        let admitted = (0..10)
+            .filter(|_| rate.admit_vmac(HUB, &vmac(id), now))
+            .count();
+        assert_eq!(admitted, 4, "source {id}");
+    }
+    assert_eq!(rate.tracked(), 300);
+    // The 301st shares the overflow bucket.
+    let newcomers = (1000..1100)
+        .filter(|id| rate.admit_vmac(HUB, &vmac(*id), now))
+        .count();
+    assert_eq!(newcomers, 4);
+    assert_eq!(rate.tracked(), 300);
 }
 
 #[test]

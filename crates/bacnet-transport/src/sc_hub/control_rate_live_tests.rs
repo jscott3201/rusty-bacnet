@@ -297,3 +297,18 @@ async fn every_startup_rejects_an_invalid_control_rate_limit_before_bind() {
         }
     }
 }
+
+/// Both per-certificate tables, this limit's and the broadcast sender
+/// budget's, have room for every client the hub admits, and at least 256
+/// (#2900): a hub admitting 300 gives certificate 257 a bucket of its own.
+#[tokio::test]
+async fn the_certificate_tables_have_room_for_every_client_the_hub_admits() {
+    let tls = TestTls::new();
+    for (max_clients, certificates) in [(10, 256), (256, 256), (300, 300)] {
+        let limits = ScHubAdmissionLimits::new(max_clients, 256).unwrap();
+        let mut hub = start(tls.hub_config.clone().with_admission_limits(limits)).await;
+        assert_eq!(hub.tasks.broadcast.sender_capacity(), certificates);
+        assert_eq!(hub.clients.control_rate.capacity(), certificates);
+        hub.stop().await;
+    }
+}

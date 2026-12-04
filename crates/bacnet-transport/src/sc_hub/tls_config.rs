@@ -333,9 +333,12 @@ impl ScHubTlsConfig {
     /// The sender budget is per client certificate (#2900), as the
     /// control-message limit is: reconnects and parallel connections under
     /// one certificate share one sender budget, and so do clients that share
-    /// a certificate. The hub keeps at most 256 certificates' buckets, with
-    /// the transports' overflow bucket and eviction of buckets that have
-    /// refilled. Every startup validates these bounds before binding. Zero or
+    /// a certificate. The hub keeps a bucket for each client it admits
+    /// ([`ScHubAdmissionLimits::max_clients`](super::ScHubAdmissionLimits::max_clients)),
+    /// and room for at least 256; buckets that have refilled make way for
+    /// new certificates, and only while buckets of certificates no longer
+    /// connected fill the rest do new certificates share one budget. Every
+    /// startup validates these bounds before binding. Zero or
     /// overflowing bounds are configuration errors, not a way to disable
     /// limiting. Each hub started from a clone gets independent buckets and
     /// drop counters. See [`super::ScHubBroadcastRatePolicy`] for defaults,
@@ -356,9 +359,10 @@ impl ScHubTlsConfig {
     ///
     /// The budget is per client certificate, as on the direct listener:
     /// reconnects and parallel connections under one certificate share it,
-    /// and so do clients that share a certificate. The hub keeps at most 256
-    /// certificates' budgets, with the transports' overflow bucket and
-    /// eviction of budgets that have refilled. The relay charges each
+    /// and so do clients that share a certificate. The hub keeps a budget
+    /// for each client it admits, and room for at least 256, as for the
+    /// broadcast budget ([`Self::with_broadcast_rate_policy`]). The relay
+    /// charges each
     /// network-layer message once, unicast or broadcast, before the
     /// broadcast budget and before any fan-out; one over its certificate's
     /// budget is dropped silently and counted in

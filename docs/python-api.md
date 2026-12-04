@@ -9209,8 +9209,10 @@ one broadcast request, not one recipient. Exhaustion silently drops and updates
 `broadcast_sender_exhausted` or `broadcast_global_exhausted`. The sender budget
 belongs to the client's verified certificate (#2900), as `control_rate_limit`'s
 does: reconnects and parallel connections under one certificate share it, and
-so do clients that share a certificate. The hub keeps at most 256 certificates'
-sender budgets, with the transports' overflow bucket. All these settings
+so do clients that share a certificate. The hub keeps a budget for each of
+`max_clients` certificates, or 256 if `max_clients` is lower; past that many
+certificates whose budgets have not refilled, the rest share one budget. All
+these settings
 are validated in the constructor before file I/O or bind. Installed mutual-TLS
 tests cover the probe and the rate and counter settings.
 
@@ -9226,8 +9228,10 @@ broadcast budget: one over its certificate's budget is dropped without a
 reply, spends no broadcast budget and counts in `control_rate_drops`. APDUs are
 never charged. The budget belongs to the client's verified certificate, as on a
 direct listener: reconnects and parallel connections under one certificate
-share it, and so do clients that share a certificate. The hub keeps at most 256
-certificates' budgets, with the transports' overflow bucket.
+share it, and so do clients that share a certificate. As for the broadcast
+budget, the hub keeps a budget for each of `max_clients` certificates, or 256 if
+`max_clients` is lower; past that many certificates whose budgets have not
+refilled, the rest share one budget.
 
 The UUID identifies the hosting **device**, while VMAC identifies its hosting
 **port**; Connect-Accept carries their exact configured bytes (base 2020 AB.2.11,

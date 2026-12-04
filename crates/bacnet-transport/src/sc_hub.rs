@@ -292,8 +292,14 @@ impl ScHub {
             admission::AdmissionRuntime::new(admission_limits, tls_config.admission_policy());
         admission.bindings = bindings;
         let admission = Arc::new(admission);
+        // The per-certificate tables have room for every client the hub
+        // admits, and never fewer than the transports' 256 (#2900).
+        let certificates = admission_limits
+            .max_clients
+            .max(crate::rate_table::RATE_TABLE_SOURCES);
         let broadcast = Arc::new(broadcast_rate::HubBudget::new(
             tls_config.broadcast_rate_policy(),
+            certificates,
         )?);
         let control_rate = tls_config.control_rate_limit();
         control_rate.validate()?;
@@ -313,7 +319,7 @@ impl ScHub {
 
         debug!("BACnet/SC hub listening on {local_addr}");
 
-        let clients: Clients = Arc::new(client::ClientRegistry::new(control_rate));
+        let clients: Clients = Arc::new(client::ClientRegistry::new(control_rate, certificates));
         let active = Arc::new(AtomicUsize::new(0));
 
         let tasks = tasks::Tasks::new();

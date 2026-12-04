@@ -19,9 +19,11 @@
 //! client: a hub client that registers under several VMACs, one after
 //! another or through several hubs, gets a budget for each. The hub's own
 //! relay keeps one of these tables for all its clients, keyed by each
-//! client's certificate principal (#2034).
+//! client's certificate principal (#2034), with room for every client it
+//! admits (#2900).
 //!
-//! Bounds: the buckets live in a [`RateTable`], which keeps at most 256
+//! Bounds: the buckets live in a [`RateTable`], which here keeps at most
+//! [`RATE_TABLE_SOURCES`](crate::rate_table::RATE_TABLE_SOURCES) (256)
 //! sources and one shared overflow bucket, and drops buckets that have
 //! refilled when it needs room. New VMACs therefore cannot take the budgets
 //! of sources already tracked; once the table is full of drained buckets,

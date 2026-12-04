@@ -49,14 +49,17 @@ certificate spend one sender budget, and so do clients that share a
 certificate. A certificate's bucket is created full on its first broadcast
 and outlives its connections, so reconnecting refills nothing; only time does.
 
-The buckets live in one hub-wide table, the transports' bounded `RateTable`
-(`rate_table.rs`, shared with the control-message limit): at most 256
-certificates, the hub's default client cap. When it is full, buckets that have
-refilled completely are dropped to make room, losing nothing, as a new bucket
-starts full. If none has, new certificates share one overflow bucket with the
-sender limits, so certificates already tracked keep their own budgets. A hub
-with more than 256 certificates all broadcasting at once therefore gives the
-newest ones only the overflow budget until some bucket refills.
+The buckets live in one hub-wide table, the bounded `RateTable`
+(`rate_table.rs`, shared with the control-message limit). Its capacity is the
+hub's `ScHubAdmissionLimits::max_clients`, and never less than 256, the
+transports' table size and the default client cap; the hub's control-message
+table gets the same capacity. When it is full, buckets that have refilled
+completely are dropped to make room, losing nothing, as a new bucket starts
+full. If none has, new certificates share one overflow bucket with the sender
+limits, so certificates already tracked keep their own budgets. Registered
+clients never outnumber the table's room, so a certificate lands in the
+overflow bucket only while buckets of certificates no longer connected, not yet
+refilled, hold that room.
 
 A connection without a verified certificate is keyed by its registered VMAC,
 as the control-message limit keys it. Only test fixtures reach that path:
@@ -67,9 +70,14 @@ connection may be keyed by one.
 Cost per relayed broadcast: one std lock shared by the hub's connections, one
 hash lookup on a 32-byte key and two bucket updates. A certificate's first
 broadcast may insert into the table. While the table is full, each broadcast
-from a certificate without a bucket of its own first scans the table (256
-entries) for refilled buckets, as the control-message table does. Unicast is
-never charged and takes no lock.
+from a certificate without a bucket of its own first scans the whole table for
+refilled buckets, as the control-message table does. Unicast is never charged
+and takes no lock.
+
+Memory: one small bucket (a credit, a timestamp and the certificate key) per
+certificate in the table, so at most one per client the hub admits, or 256 if
+the cap is lower. Buckets are created on a certificate's first broadcast, not
+reserved at start.
 
 ## Defaults and derivation
 
@@ -106,7 +114,7 @@ The factors 128, eight-second burst, and four sender streams are deliberately
 generous local choices, **not measured safe limits for every deployment**.
 
 For any elapsed interval `t` seconds, admissions are at most `burst + rate*t`
-(rounded down to whole tokens), not a fixed-window reset quota. The existing
+(rounded down to whole tokens), not a fixed-window reset quota. The default
 256-client cap means aggregate fanout attempts are at most
 `255 * (4096 + 512*t)` by default. Tokens count broadcast requests, not bytes
 or actual recipients; even no-recipient/oversized-recipient requests spend a
@@ -124,7 +132,7 @@ peaks; lower aggregate rates for large/slow fanouts; review recipient count and
 observed drop counters before raising sustained rates.
 
 There is O(1) state per handler and, per hub, the hub bucket and a sender table
-of at most 256 certificates plus the overflow bucket. Neither replacement nor
+sized as above, plus the overflow bucket. Neither replacement nor
 reconnection resets a certificate's bucket or the aggregate. Configuration
 clones start independent hubs, each with its own table. The existing task owner
 holds the hub's budgets and explicitly scopes each accepted connection to them;
@@ -156,7 +164,8 @@ bucket counts as refilled, zero/overflow/max bounds, exact and saturating
 counters, sender isolation by certificate, one budget for parallel connections
 and reconnects under a certificate, the VMAC key of a connection without one, a
 refused sender check leaving the hub bucket untouched, the table's bound,
-overflow bucket and eviction, unicast bypass, and a 16-thread aggregate
+overflow bucket and eviction, a table sized for 300 clients giving the 257th
+certificate a bucket of its own, unicast bypass, and a 16-thread aggregate
 admission race.
 
 `broadcast_rate_live_tests.rs` exercises public TLS hub startup with frozen
@@ -167,4 +176,5 @@ connection under one certificate sharing its budget while another certificate
 keeps its own, high-rate byte-exact unicast and control traffic, all four
 startup APIs rejecting bad bounds, and independent cloned-config hubs. Tests
 that need separate senders give each client its own certificate
-(`site_test_support.rs`).
+(`site_test_support.rs`). `control_rate_live_tests.rs` checks that a started
+hub sizes both certificate tables from its client cap, never below 256.

@@ -1,6 +1,10 @@
 use super::*;
-use crate::rate_table::RATE_TABLE_SOURCES;
 use std::time::Duration;
+
+/// A hub budget under `policy` with the smallest hub sender table.
+fn budget(policy: ScHubBroadcastRatePolicy) -> Result<HubBudget, Error> {
+    HubBudget::new(policy, RATE_TABLE_SOURCES)
+}
 
 fn policy() -> ScHubBroadcastRatePolicy {
     ScHubBroadcastRatePolicy {
@@ -42,15 +46,13 @@ fn bounds_reject_zero_and_overflow_in_every_field() {
                 &mut p.global_per_second,
             ];
             *fields.into_iter().nth(index).unwrap() = invalid;
-            assert!(
-                matches!(HubBudget::new(p), Err(Error::InvalidConfig(message))
-                if message.to_string().starts_with("hub broadcast "))
-            );
+            assert!(matches!(budget(p), Err(Error::InvalidConfig(message))
+                if message.to_string().starts_with("hub broadcast ")));
         }
     }
     let maximum = u64::MAX / TOKEN;
     assert!(
-        HubBudget::new(ScHubBroadcastRatePolicy {
+        budget(ScHubBroadcastRatePolicy {
             sender_burst: maximum,
             sender_per_second: maximum,
             global_burst: maximum,
@@ -141,7 +143,7 @@ fn maximum_arithmetic_stays_bounded_after_long_idle() {
 
 #[test]
 fn sender_isolation_global_accounting_and_unicast_bypass() {
-    let hub = Arc::new(HubBudget::new(policy()).unwrap());
+    let hub = Arc::new(budget(policy()).unwrap());
     let now = Instant::now();
     let a = SenderBudget::new(hub.clone(), cert(1));
     let b = SenderBudget::new(hub.clone(), cert(2));
@@ -174,7 +176,7 @@ fn sender_isolation_global_accounting_and_unicast_bypass() {
 
 #[test]
 fn a_parallel_connection_under_one_certificate_shares_its_sender_bucket() {
-    let hub = Arc::new(HubBudget::new(policy()).unwrap());
+    let hub = Arc::new(budget(policy()).unwrap());
     let now = Instant::now();
     let first = SenderBudget::new(hub.clone(), cert(1));
     let parallel = SenderBudget::new(hub.clone(), cert(1));
@@ -195,7 +197,7 @@ fn a_parallel_connection_under_one_certificate_shares_its_sender_bucket() {
 
 #[test]
 fn a_reconnect_starts_with_what_its_certificate_left() {
-    let hub = Arc::new(HubBudget::new(policy()).unwrap());
+    let hub = Arc::new(budget(policy()).unwrap());
     let now = Instant::now();
     let first = SenderBudget::new(hub.clone(), cert(1));
     assert!(broadcast(&first, now));
@@ -216,7 +218,7 @@ fn a_reconnect_starts_with_what_its_certificate_left() {
 #[test]
 fn certificates_have_separate_sender_buckets() {
     let hub = Arc::new(
-        HubBudget::new(ScHubBroadcastRatePolicy {
+        budget(ScHubBroadcastRatePolicy {
             global_burst: 100,
             ..policy()
         })
@@ -233,7 +235,7 @@ fn certificates_have_separate_sender_buckets() {
 #[test]
 fn a_connection_without_a_certificate_spends_its_registered_vmacs_bucket() {
     let hub = Arc::new(
-        HubBudget::new(ScHubBroadcastRatePolicy {
+        budget(ScHubBroadcastRatePolicy {
             global_burst: 100,
             ..policy()
         })
@@ -254,7 +256,7 @@ fn a_connection_without_a_certificate_spends_its_registered_vmacs_bucket() {
 
 #[test]
 fn a_refused_sender_check_leaves_the_hub_bucket_untouched() {
-    let hub = Arc::new(HubBudget::new(policy()).unwrap());
+    let hub = Arc::new(budget(policy()).unwrap());
     let now = Instant::now();
     let a = SenderBudget::new(hub.clone(), cert(1));
     for _ in 0..3 {
@@ -283,7 +285,7 @@ fn a_refused_sender_check_leaves_the_hub_bucket_untouched() {
 fn the_sender_table_is_bounded_and_newcomers_share_an_overflow_bucket() {
     let maximum = u64::MAX / TOKEN;
     let hub = Arc::new(
-        HubBudget::new(ScHubBroadcastRatePolicy {
+        budget(ScHubBroadcastRatePolicy {
             sender_burst: 2,
             sender_per_second: 1,
             global_burst: maximum,
@@ -320,9 +322,35 @@ fn the_sender_table_is_bounded_and_newcomers_share_an_overflow_bucket() {
 }
 
 #[test]
+fn a_hub_admitting_300_clients_gives_certificate_257_its_own_bucket() {
+    let maximum = u64::MAX / TOKEN;
+    let policy = ScHubBroadcastRatePolicy {
+        sender_burst: 2,
+        sender_per_second: 1,
+        global_burst: maximum,
+        global_per_second: maximum,
+    };
+    let hub = Arc::new(HubBudget::new(policy, 300).unwrap());
+    let now = Instant::now();
+    // Every one of 300 flooding certificates, the 257th included, gets a
+    // whole burst of its own rather than a share of the overflow bucket.
+    for id in 0..300 {
+        let sender = SenderBudget::new(hub.clone(), cert(id));
+        let admitted = (0..10).filter(|_| broadcast(&sender, now)).count();
+        assert_eq!(admitted, 2, "certificate {id}");
+    }
+    assert_eq!(hub.buckets.locked().senders.tracked(), 300);
+    // The 301st shares the overflow bucket.
+    let newcomers = (1000..1100)
+        .filter(|id| broadcast(&SenderBudget::new(hub.clone(), cert(*id)), now))
+        .count();
+    assert_eq!(newcomers, 2);
+}
+
+#[test]
 fn concurrent_senders_share_one_fixed_global_bucket() {
     let hub = Arc::new(
-        HubBudget::new(ScHubBroadcastRatePolicy {
+        budget(ScHubBroadcastRatePolicy {
             sender_burst: 100,
             sender_per_second: 1,
             global_burst: 37,
@@ -359,7 +387,7 @@ fn concurrent_senders_share_one_fixed_global_bucket() {
 #[test]
 fn drop_counters_saturate_without_affecting_admission() {
     let hub = Arc::new(
-        HubBudget::new(ScHubBroadcastRatePolicy {
+        budget(ScHubBroadcastRatePolicy {
             sender_burst: 2,
             global_burst: 1,
             ..policy()

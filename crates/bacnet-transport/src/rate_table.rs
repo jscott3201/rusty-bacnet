@@ -7,13 +7,15 @@
 //! which counts integer nanotokens. Both get the same bound and eviction
 //! from here.
 //!
-//! Bounds: at most [`RATE_TABLE_SOURCES`] buckets. When the table is full,
-//! buckets that have refilled completely are dropped first (losing nothing,
-//! as a new bucket starts full). If none has, a new source shares one
-//! overflow bucket, so sources already tracked keep their own budgets
-//! however many new sources appear. The price: a sender holding all 256
-//! buckets drained (256 VMACs or certificates, each flooding) leaves every
-//! new source only the shared overflow budget until some bucket refills.
+//! Bounds: at most `capacity` buckets, set when the table is made:
+//! [`RATE_TABLE_SOURCES`] for an SC NPDU queue, and at least as many as the
+//! hub admits clients for a hub's tables. When the table is full, buckets
+//! that have refilled completely are dropped first (losing nothing, as a new
+//! bucket starts full). If none has, a new source shares one overflow
+//! bucket, so sources already tracked keep their own budgets however many
+//! new sources appear. The price: a sender holding every bucket drained
+//! (that many VMACs or certificates, each flooding) leaves every new source
+//! only the shared overflow budget until some bucket refills.
 
 use std::collections::HashMap;
 use std::fmt::Debug;
@@ -21,7 +23,8 @@ use std::hash::Hash;
 
 use tokio::time::Instant;
 
-/// Most sources with a bucket of their own in one [`RateTable`].
+/// Most sources with a bucket of their own in the table of one SC NPDU
+/// queue, and the fewest in a hub's.
 pub(crate) const RATE_TABLE_SOURCES: usize = 256;
 
 /// One source's token bucket, refilled continuously up to its burst.
@@ -44,15 +47,18 @@ pub(crate) trait TokenBucket {
 #[derive(Debug)]
 pub(crate) struct RateTable<K, B: TokenBucket> {
     limit: B::Limit,
+    capacity: usize,
     sources: HashMap<K, B>,
     overflow: Option<B>,
 }
 
 impl<K: Eq + Hash, B: TokenBucket> RateTable<K, B> {
-    /// An empty table whose buckets all follow `limit`.
-    pub(crate) fn new(limit: B::Limit) -> Self {
+    /// An empty table of at most `capacity` sources, whose buckets all
+    /// follow `limit`.
+    pub(crate) fn new(limit: B::Limit, capacity: usize) -> Self {
         Self {
             limit,
+            capacity,
             sources: HashMap::new(),
             overflow: None,
         }
@@ -65,10 +71,10 @@ impl<K: Eq + Hash, B: TokenBucket> RateTable<K, B> {
         if let Some(bucket) = self.sources.get_mut(&key) {
             return bucket.take(limit, now);
         }
-        if self.sources.len() >= RATE_TABLE_SOURCES {
+        if self.sources.len() >= self.capacity {
             self.sources.retain(|_, bucket| !bucket.is_full(limit, now));
         }
-        if self.sources.len() < RATE_TABLE_SOURCES {
+        if self.sources.len() < self.capacity {
             let mut bucket = B::full(limit, now);
             let admitted = bucket.take(limit, now);
             self.sources.insert(key, bucket);
@@ -82,5 +88,10 @@ impl<K: Eq + Hash, B: TokenBucket> RateTable<K, B> {
     #[cfg(test)]
     pub(crate) fn tracked(&self) -> usize {
         self.sources.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.capacity
     }
 }

@@ -2640,10 +2640,13 @@ must be in `1..=u64::MAX / 1_000_000_000`. Existing sender/global exhaustion
 counters and silent-drop semantics remain. The sender budget belongs to the
 client's verified certificate (#2900), as the control-message budget below does:
 reconnects and parallel connections under one certificate share one sender
-budget, and so do clients that share a certificate. The hub keeps at most 256
-certificates' sender buckets in the same kind of bounded table, which drops
-buckets that have refilled when it needs room and otherwise gives new
-certificates one shared overflow bucket. The sender check runs first; a
+budget, and so do clients that share a certificate. The hub keeps the sender
+buckets in the same kind of bounded table, with room for one per client it
+admits (`ScHubAdmissionLimits::max_clients`) and never fewer than 256; it drops
+buckets that have refilled when it needs room, and otherwise gives new
+certificates one shared overflow bucket, which happens only while buckets of
+certificates no longer connected, not yet refilled, hold the room. The memory
+is one small bucket per certificate in the table. The sender check runs first; a
 broadcast it refuses spends nothing from the hub-wide budget.
 
 The hub's relay also limits the network-layer messages each client
@@ -2655,9 +2658,10 @@ before bind. The budget belongs to the verified leaf certificate, as on the
 direct listener, so reconnects and parallel connections under one certificate
 share it, and so do clients that share a certificate. A certificate's bucket is
 created full on its first network-layer message and outlives its connections;
-the hub keeps at most 256 of them in the transports' table, which drops buckets
-that have refilled when it needs room and otherwise gives new certificates one
-shared overflow bucket. The relay charges a network-layer message once, unicast
+the hub keeps them in a table sized as the broadcast sender table is (one per
+admitted client, never fewer than 256), which drops buckets that have refilled
+when it needs room and otherwise gives new certificates one shared overflow
+bucket. The relay charges a network-layer message once, unicast
 or broadcast, before the broadcast budget and before any fan-out: one over its
 certificate's budget is dropped silently, counted in
 `ScHubOutcomeCounts::control_rate_drops`, spends no broadcast budget and counts

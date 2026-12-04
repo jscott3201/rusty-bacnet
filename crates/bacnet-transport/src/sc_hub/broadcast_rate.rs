@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use super::{HubRelayTarget, ScHub};
 use crate::port::ScPrincipal;
-use crate::rate_table::{RateTable, TokenBucket};
+use crate::rate_table::{RATE_TABLE_SOURCES, RateTable, TokenBucket};
 use crate::sc::diagnostic_throttle::DiagnosticThrottle;
 use crate::sc_frame::Vmac;
 
@@ -40,9 +40,12 @@ const TOKEN: u64 = 1_000_000_000;
 /// never a peer-supplied origin or a connection (#2900). Reconnects and
 /// parallel connections under one certificate spend one sender budget, and
 /// so do clients that share a certificate. A certificate's bucket starts
-/// full and outlives its connections; the hub keeps at most 256 of them,
-/// dropping buckets that have refilled when it needs room, and otherwise
-/// gives new certificates one shared overflow bucket. Nothing resets the hub
+/// full and outlives its connections. The hub keeps one for each client it
+/// admits ([`ScHubAdmissionLimits::max_clients`](super::ScHubAdmissionLimits::max_clients)),
+/// and room for at least 256, dropping buckets that have refilled when it
+/// needs room; only when buckets of certificates no longer connected, not
+/// yet refilled, take that room do new certificates share one overflow
+/// bucket. Nothing resets the hub
 /// aggregate. NPDU, Unknown and Proprietary broadcasts share both budgets.
 /// Unicast (including destination-stripped relays) and control processing
 /// are excluded. Existing activity/heartbeat policy is unchanged.
@@ -225,14 +228,19 @@ pub(super) struct HubBudget {
 }
 
 impl HubBudget {
-    pub(super) fn new(policy: ScHubBroadcastRatePolicy) -> Result<Self, Error> {
+    /// Full buckets under `policy`, with sender buckets for at most
+    /// `certificates` certificates.
+    pub(super) fn new(
+        policy: ScHubBroadcastRatePolicy,
+        certificates: usize,
+    ) -> Result<Self, Error> {
         policy.validate()?;
         let hub_rate = Rate::new(policy.global_burst, policy.global_per_second);
         let sender_rate = Rate::new(policy.sender_burst, policy.sender_per_second);
         Ok(Self {
             hub_rate,
             buckets: Mutex::new(Buckets {
-                senders: RateTable::new(sender_rate),
+                senders: RateTable::new(sender_rate, certificates),
                 hub: Bucket::full(hub_rate, Instant::now()),
             }),
             sender_drops: AtomicU64::new(0),
@@ -267,11 +275,17 @@ impl HubBudget {
         increment(counter);
         false
     }
+
+    #[cfg(test)]
+    pub(super) fn sender_capacity(&self) -> usize {
+        self.buckets.locked().senders.capacity()
+    }
 }
 
 impl Default for HubBudget {
     fn default() -> Self {
-        Self::new(ScHubBroadcastRatePolicy::default()).expect("valid default broadcast policy")
+        Self::new(ScHubBroadcastRatePolicy::default(), RATE_TABLE_SOURCES)
+            .expect("valid default broadcast policy")
     }
 }
 
