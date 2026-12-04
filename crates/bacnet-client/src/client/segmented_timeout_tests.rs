@@ -307,9 +307,15 @@ async fn caller_cancellation_reclaims_reassembly_after_tsm_lock_contention() {
         drop(request);
         let _ = dropped_tx.send(());
     });
-    dropped
-        .recv_timeout(Duration::from_secs(2))
-        .expect("cancelling the request waited for the TSM lock");
+    match dropped.recv_timeout(Duration::from_secs(2)) {
+        Ok(()) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("cancelling the request waited for the TSM lock")
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("dropping the request panicked on its thread")
+        }
+    }
     drop(tsm_lock);
 
     assert!(
