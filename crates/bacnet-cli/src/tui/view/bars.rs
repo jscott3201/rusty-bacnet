@@ -338,7 +338,7 @@ fn screen_hints(app: &App, theme: &Theme, tab_focus: bool) -> Vec<Part> {
         }
         Screen::Sc if app.transport == "SC" => {
             parts.push(
-                h(4, "Tab", "certificates/doctor/credentials").or_hint(theme, 6, "Tab", "view"),
+                h(4, "Tab", "connection/doctor/credentials").or_hint(theme, 6, "Tab", "view"),
             );
             parts.push(h(4, "p", "profiles"));
             parts.push(h(5, "x", "disconnect"));

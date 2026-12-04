@@ -25,4 +25,4 @@ expression: text
 "┌ Events ──────────────────────────────────────────────────────────────────────┐"
 "│   3s ago info  connected to the primary hub (hub VMAC 10:10:10:10:10:10)     │"
 "└──────────────────────────────────────────────────────────────────────────────┘"
-" Tab certificates/doctor/credentials  x disconnect  Esc back  ? help  q quit    "
+" Tab connection/doctor/credentials  x disconnect  Esc back  ? help  q quit      "

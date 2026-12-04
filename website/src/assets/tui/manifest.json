@@ -440,7 +440,7 @@
    "source": "live",
    "command": "bacnet tui --profile sc-lab",
    "keys": "",
-   "commit": "9a12e1c6a"
+   "commit": "9f8eb761f"
   },
   {
    "name": "sc-profile-editor",
@@ -460,17 +460,17 @@
    "source": "live",
    "command": "bacnet tui --profile sc-expiring",
    "keys": "",
-   "commit": "9a12e1c6a"
+   "commit": "9f8eb761f"
   },
   {
-   "name": "sc-hub-certs",
-   "file": "sc-hub-certs.webp",
-   "alt": "The SC screen connected: hub connector, VMAC and UUID, and the hub's certificate chain.",
+   "name": "sc-hub-connection",
+   "file": "sc-hub-connection.webp",
+   "alt": "The SC screen connected: hub connector, VMAC and UUID, what TLS negotiated with the hub, and the hub's leaf certificate.",
    "size": "120x36",
    "source": "live",
    "command": "bacnet tui --profile sc-lab",
    "keys": "Escape a 5",
-   "commit": "9a12e1c6a"
+   "commit": "3f406b394"
   },
   {
    "name": "sc-doctor",
@@ -480,7 +480,7 @@
    "source": "live",
    "command": "bacnet tui --profile sc-lab",
    "keys": "Tab",
-   "commit": "9a12e1c6a"
+   "commit": "3f406b394"
   },
   {
    "name": "sc-credentials",
@@ -490,7 +490,7 @@
    "source": "live",
    "command": "bacnet tui --profile sc-lab",
    "keys": "Tab",
-   "commit": "9a12e1c6a"
+   "commit": "3f406b394"
   },
   {
    "name": "sc-devices",
@@ -500,7 +500,7 @@
    "source": "live",
    "command": "bacnet tui --profile sc-lab",
    "keys": "1 d Enter Enter",
-   "commit": "9a12e1c6a"
+   "commit": "9f8eb761f"
   },
   {
    "name": "sc-doctor-failure",
@@ -510,7 +510,7 @@
    "source": "live",
    "command": "bacnet tui --profile sc-untrusted",
    "keys": "y a 5",
-   "commit": "9a12e1c6a"
+   "commit": "9f8eb761f"
   },
   {
    "name": "mstp-monitor-stations",
