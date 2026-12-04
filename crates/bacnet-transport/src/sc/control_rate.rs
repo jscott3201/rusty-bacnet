@@ -21,16 +21,12 @@
 //! relay keeps one of these tables for all its clients, keyed by each
 //! client's certificate principal (#2034).
 //!
-//! Bounds: at most [`CONTROL_RATE_SOURCES`] buckets. When the table is full,
-//! buckets that have refilled completely are dropped first (losing nothing,
-//! as a new bucket starts full). If none has, a new source shares one
-//! overflow bucket, so sources already tracked keep their own budgets
-//! however many new VMACs appear. The price: a sender holding all 256
-//! buckets drained (256 VMACs or certificates, each flooding) leaves every
-//! new source only the shared overflow budget for its control messages until
-//! some bucket refills.
-
-use std::collections::HashMap;
+//! Bounds: the buckets live in a [`RateTable`], which keeps at most 256
+//! sources and one shared overflow bucket, and drops buckets that have
+//! refilled when it needs room. New VMACs therefore cannot take the budgets
+//! of sources already tracked; once the table is full of drained buckets,
+//! they share the overflow budget for their control messages until some
+//! bucket refills.
 
 use bacnet_types::MacAddr;
 use bacnet_types::error::{Error, Refusal};
@@ -39,9 +35,7 @@ use tokio::time::Instant;
 use crate::port::ScPrincipal;
 
 use super::npdu_admission::ScIngressPath;
-
-/// Most sources with their own control-message bucket per SC NPDU queue.
-pub(crate) const CONTROL_RATE_SOURCES: usize = 256;
+use crate::rate_table::{RateTable, TokenBucket};
 
 /// Per-source limit on inbound network-layer messages for one SC NPDU queue.
 ///
@@ -89,25 +83,30 @@ impl ScControlRateLimit {
     }
 }
 
+/// One source's control-message bucket, in `f64` tokens.
 #[derive(Debug, Clone, Copy)]
-struct Bucket {
+pub(crate) struct Bucket {
     tokens: f64,
     refilled: Instant,
 }
 
 impl Bucket {
-    fn full(limit: ScControlRateLimit, now: Instant) -> Self {
-        Self {
-            tokens: f64::from(limit.burst),
-            refilled: now,
-        }
-    }
-
     fn refill(&mut self, limit: ScControlRateLimit, now: Instant) {
         let elapsed = now.saturating_duration_since(self.refilled).as_secs_f64();
         self.tokens =
             (self.tokens + elapsed * f64::from(limit.per_second)).min(f64::from(limit.burst));
         self.refilled = now;
+    }
+}
+
+impl TokenBucket for Bucket {
+    type Limit = ScControlRateLimit;
+
+    fn full(limit: ScControlRateLimit, now: Instant) -> Self {
+        Self {
+            tokens: f64::from(limit.burst),
+            refilled: now,
+        }
     }
 
     fn take(&mut self, limit: ScControlRateLimit, now: Instant) -> bool {
@@ -136,49 +135,10 @@ pub(crate) enum ControlSource {
     Vmac(ScIngressPath, MacAddr),
 }
 
-/// The buckets of one SC NPDU queue. Guarded by the admission lock.
-#[derive(Debug)]
-pub(crate) struct ControlRate {
-    limit: ScControlRateLimit,
-    sources: HashMap<ControlSource, Bucket>,
-    overflow: Option<Bucket>,
-}
-
-impl ControlRate {
-    pub(crate) fn new(limit: ScControlRateLimit) -> Self {
-        Self {
-            limit,
-            sources: HashMap::new(),
-            overflow: None,
-        }
-    }
-
-    /// Whether `key` may hand in one more network-layer message now,
-    /// charging its bucket if so.
-    pub(crate) fn admit(&mut self, key: ControlSource, now: Instant) -> bool {
-        let limit = self.limit;
-        if let Some(bucket) = self.sources.get_mut(&key) {
-            return bucket.take(limit, now);
-        }
-        if self.sources.len() >= CONTROL_RATE_SOURCES {
-            self.sources.retain(|_, bucket| !bucket.is_full(limit, now));
-        }
-        if self.sources.len() < CONTROL_RATE_SOURCES {
-            let mut bucket = Bucket::full(limit, now);
-            let admitted = bucket.take(limit, now);
-            self.sources.insert(key, bucket);
-            return admitted;
-        }
-        self.overflow
-            .get_or_insert_with(|| Bucket::full(limit, now))
-            .take(limit, now)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn tracked(&self) -> usize {
-        self.sources.len()
-    }
-}
+/// The control-message buckets of one SC NPDU queue (guarded by its
+/// admission lock) or of a hub's relay: whether a source may hand in one
+/// more network-layer message is [`RateTable::admit`].
+pub(crate) type ControlRate = RateTable<ControlSource, Bucket>;
 
 /// Whether `npdu` carries a network-layer message rather than an APDU: an
 /// ASHRAE NPDU (version 1) with the control octet's message bit set

@@ -1,4 +1,5 @@
 use super::*;
+use crate::rate_table::RATE_TABLE_SOURCES;
 use std::time::Duration;
 
 const HUB: ScIngressPath = ScIngressPath::Hub;
@@ -76,16 +77,16 @@ fn the_table_stays_bounded_and_tracked_sources_keep_their_budgets() {
     let mut rate = small();
     let now = Instant::now();
     // Fill the table with sources that have each spent their burst.
-    for id in 0..CONTROL_RATE_SOURCES as u16 {
+    for id in 0..RATE_TABLE_SOURCES as u16 {
         while rate.admit_vmac(HUB, &vmac(id), now) {}
     }
-    assert_eq!(rate.tracked(), CONTROL_RATE_SOURCES);
+    assert_eq!(rate.tracked(), RATE_TABLE_SOURCES);
     // New VMACs share one overflow bucket rather than growing the table.
     let newcomers = (1000..1100)
         .filter(|id| rate.admit_vmac(HUB, &vmac(*id), now))
         .count();
     assert_eq!(newcomers, 4);
-    assert_eq!(rate.tracked(), CONTROL_RATE_SOURCES);
+    assert_eq!(rate.tracked(), RATE_TABLE_SOURCES);
     // A tracked source is still limited by its own bucket, not the overflow.
     assert!(!rate.admit_vmac(HUB, &vmac(0), now));
     // Once buckets refill, they are dropped to make room for new sources.

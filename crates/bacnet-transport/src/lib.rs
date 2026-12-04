@@ -91,6 +91,7 @@ mod port_ownership;
 #[path = "../../bacnet-endpoint/tests/support/port_retry.rs"]
 mod port_retry;
 mod principal;
+mod rate_table;
 mod runtime_clock;
 pub mod sc;
 pub mod sc_frame;
