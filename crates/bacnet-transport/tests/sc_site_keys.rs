@@ -40,23 +40,45 @@ fn certificates(keys: SiteKeys) -> ScCertificateAlgorithms {
     }
 }
 
-/// The TLS 1.3 scheme an identity of a site of `keys` signs its handshakes
-/// with when the peer is of this stack: RSA keys sign with PSS in TLS 1.3,
-/// and the library prefers its longest hash.
-fn signs_with(keys: SiteKeys) -> Scheme {
+/// Whether an identity of a site of `keys` may sign its TLS 1.3 handshakes
+/// with `scheme`. An RSA key signs with RSA-PSS in TLS 1.3; which hash is the
+/// provider's preference, so any of the three is the key's.
+fn signs_for(keys: SiteKeys, scheme: Scheme) -> bool {
     match keys {
-        SiteKeys::P256 => Scheme::EcdsaSecp256r1Sha256,
-        SiteKeys::P384 => Scheme::EcdsaSecp384r1Sha384,
-        SiteKeys::Rsa3072 => Scheme::RsaPssRsaeSha512,
+        SiteKeys::P256 => scheme == Scheme::EcdsaSecp256r1Sha256,
+        SiteKeys::P384 => scheme == Scheme::EcdsaSecp384r1Sha384,
+        SiteKeys::Rsa3072 => matches!(
+            scheme,
+            Scheme::RsaPssRsaeSha256 | Scheme::RsaPssRsaeSha384 | Scheme::RsaPssRsaeSha512
+        ),
     }
 }
 
-/// What a configuration reads back about the required profile: it still
-/// offers and verifies the profile whatever its own key, and signs with the
-/// profile's scheme only on a P-256 key. A PICS prints these two lines.
+/// The scheme of the signature a site CA of `keys` puts on a certificate.
+fn ca_signs_with(keys: SiteKeys) -> Scheme {
+    match keys {
+        SiteKeys::P256 => Scheme::EcdsaSecp256r1Sha256,
+        SiteKeys::P384 => Scheme::EcdsaSecp384r1Sha384,
+        SiteKeys::Rsa3072 => Scheme::RsaPkcs1Sha256,
+    }
+}
+
+/// The `ScTlsAlgorithms` values a PICS of a device of the site is built
+/// from: the configuration still offers and verifies the required profile
+/// whatever its own key; it verifies the scheme its key signs with and the
+/// one its CA signs certificates with, so a peer of the same site and of
+/// this stack accepts both; and it signs with the profile's scheme only on a
+/// P-256 key.
 fn assert_profile(tls: &ScTlsAlgorithms, keys: SiteKeys) {
     assert!(tls.offers_and_verifies_required_profile(), "{keys:?}");
-    assert_eq!(tls.signs_with(), Some(signs_with(keys)), "{keys:?}");
+    let scheme = tls.signs_with().expect("read with its key");
+    assert!(signs_for(keys, scheme), "{keys:?}: {scheme:?}");
+    assert!(tls.verifies().contains(&scheme), "{keys:?}: {scheme:?}");
+    assert!(
+        tls.verifies().contains(&ca_signs_with(keys)),
+        "{keys:?}: {:?}",
+        tls.verifies()
+    );
     assert_eq!(
         tls.signs_with_required_scheme(),
         Some(keys == SiteKeys::P256),
@@ -124,7 +146,7 @@ async fn the_default_site_is_p256() {
         rcgen::KeyPair::generate().unwrap().algorithm(),
         &rcgen::PKCS_ECDSA_P256_SHA256
     );
-    assert_eq!(signs_with(SiteKeys::P256), REQUIRED_SIGNATURE);
+    assert!(signs_for(SiteKeys::P256, REQUIRED_SIGNATURE));
     node_to_hub(Site::new(), SiteKeys::P256).await;
 }
 

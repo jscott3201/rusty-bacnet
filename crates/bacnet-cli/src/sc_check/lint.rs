@@ -9,13 +9,14 @@
 //!   after the inspection time; a key that does not match the leaf or cannot be
 //!   used; and an input that cannot be read or decoded.
 //! - Warnings (expiry within 30 days, a leaf no bundle CA issued directly, a
-//!   chain longer than a peer's default limit of 4 certificates, a leaf off
-//!   the required profile's P-256 and SHA-256, a key file
-//!   others can read, an unreadable CA or chain entry, a leaf that
-//!   starts within the skew allowance, inputs past the inspection limits, and
+//!   chain longer than a peer's default limit of 4 certificates, a key file
+//!   others can read, an unreadable CA or chain entry, a leaf that starts
+//!   within the skew allowance, inputs past the inspection limits, and
 //!   interpretation limits) can be overridden: the TUI asks for an explicit
 //!   confirmation, one-shots log them and go on.
-//! - Notices only record what was not assessed.
+//! - Notices record what was not assessed, and sc-check's warning on a leaf
+//!   off the required profile's P-256 and SHA-256: a site picks its key type
+//!   on purpose, so a dial neither logs that nor asks to confirm it (#2873).
 
 use super::{Diagnostic, projection};
 use bacnet_transport::sc_tls::inspection::{
@@ -99,6 +100,8 @@ fn weigh(report: &ScPemInspection, diagnostic: Diagnostic) -> Finding {
             _ => Weight::Hard,
         },
         ("error", _) => Weight::Hard,
+        // A site's chosen key type, not a fault: sc-check warns, a dial notes it.
+        ("warning", "algorithm.beyond_required_profile") => Weight::Notice,
         ("warning", _) => Weight::Warning,
         _ => Weight::Notice,
     };
@@ -363,17 +366,19 @@ mod tests {
         paths
     }
 
-    /// A leaf off the required profile's one signature (#2873) warns, and
-    /// the warning names each part that is off it: the leaf's key, the
-    /// signature on it, and the key of the CA file's CA that signed it. A
-    /// P-256 site does not warn, and none of these refuses a dial.
+    /// A leaf off the required profile's one signature (#2873) is a warning
+    /// in sc-check and a notice before a dial, and the finding names each
+    /// part that is off it: the leaf's key, the signature on it, and the key
+    /// of the CA file's CA that signed it. A P-256 site has no such finding,
+    /// and none of these refuses a dial.
     #[test]
-    fn a_leaf_beyond_the_required_profile_warns() {
+    fn a_leaf_beyond_the_required_profile_is_a_notice_before_a_dial() {
         use rcgen::{KeyPair, PKCS_ECDSA_P384_SHA384, PKCS_RSA_SHA256, RsaKeySize};
         let dir = tempfile::tempdir().unwrap();
         let p384 = || KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
         let rsa = || KeyPair::generate_rsa_for(&PKCS_RSA_SHA256, RsaKeySize::_3072).unwrap();
         let p256 = || KeyPair::generate().unwrap();
+        const CODE: &str = "algorithm.beyond_required_profile";
         let leaf_key = "the leaf's key is";
         let signed = "its CA signed it with";
         let ca_key = "the --sc-ca CA that signed it has a key of";
@@ -414,14 +419,23 @@ mod tests {
             let [ca, cert, key] = site(dir.path(), name, ca, leaf);
             let lint = Lint::run(&cert, Some(&ca), Some(&key), Some(NOW)).unwrap();
             assert!(lint.refusal().is_none(), "{name}: {:?}", lint.findings);
-            let finding = lint
-                .of(Weight::Warning)
-                .find(|f| f.code == "algorithm.beyond_required_profile");
+            let found: Vec<&Finding> = lint.findings.iter().filter(|f| f.code == CODE).collect();
+            // sc-check's own diagnostic, which the lint reweighs.
+            let audit: Vec<&str> = projection::diagnostics(lint.report.as_ref().unwrap())
+                .into_iter()
+                .filter(|d| d.code == CODE)
+                .map(|d| d.severity)
+                .collect();
             let Some(parts) = parts else {
-                assert!(finding.is_none(), "{name}: {finding:?}");
+                assert!(found.is_empty() && audit.is_empty(), "{name}: {found:?}");
                 continue;
             };
-            let text = &finding.expect(name).text;
+            assert_eq!(audit, ["warning"], "{name}");
+            let [finding] = found[..] else {
+                panic!("{name}: {found:?}")
+            };
+            assert_eq!(finding.weight, Weight::Notice, "{name}");
+            let text = &finding.text;
             assert!(
                 text.starts_with("Operational certificate [0]: ")
                     && text.contains("whose one signature is ecdsa_secp256r1_sha256")
@@ -435,13 +449,13 @@ mod tests {
                     None => assert!(!text.contains(part), "{name}: {text}"),
                 }
             }
-            // Without a CA file the leaf's own parts still warn.
+            // Without a CA file the leaf's own parts are still found.
             if name == "p384" {
                 let lint = Lint::run(&cert, None, Some(&key), Some(NOW)).unwrap();
                 let text = &lint
-                    .of(Weight::Warning)
-                    .find(|f| f.code == "algorithm.beyond_required_profile")
-                    .expect("a warning without a CA file")
+                    .of(Weight::Notice)
+                    .find(|f| f.code == CODE)
+                    .expect("a notice without a CA file")
                     .text;
                 assert!(text.contains(leaf_key) && text.contains(signed), "{text}");
                 assert!(!text.contains(ca_key), "{text}");
