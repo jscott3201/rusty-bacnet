@@ -634,6 +634,8 @@ plain `bacnet` included, runs on the flags alone, and a named profile that is
 not a BACnet/SC one refuses the flag when it opens. MS/TP sessions refuse it
 too, and so does every command that makes no BACnet/SC connection from the
 command line, `--sc` or not: `sc-check`, `capture`, `mstp-ports` and `mcp`.
+What the hybrid groups protect, and the standards and libraries behind them,
+are in the [post-quantum implementation note](sc-post-quantum.md).
 An MCP server takes its transport, and so the policy, from its profile only
 (`mcp serve --profile` refuses every transport flag), and `mcp serve
 --passive`, `mcp connect` and `mcp authorize` build no link.
@@ -939,9 +941,12 @@ use (primary or failover) and its VMAC, the latest reconnect attempt and its
 backoff, and how long ago the hub was last heard with the latest heartbeat
 round trip. Beside it are the local VMAC, the profile's device UUID, the hub
 VMAC and any duplicate-VMAC refusals. Tab and Shift-Tab switch the middle
-panel between the connected hub's certificate chain (subject, issuer, expiry),
-the connection doctor, and **My credentials**: this node's own certificate,
-chain and CA file as the pre-dial lint read them (subject, issuer, key
+panel between **Hub connection** (what the hub connection's TLS negotiated,
+then the certificates the hub sent, leaf first, with subject, issuer and
+expiry: TLS verified the leaf, and the later entries, labelled `sent`, are
+listed as the hub sent them and may not have been used), the connection
+doctor, and **My credentials**: this node's own
+certificate, chain and CA file as the pre-dial lint read them (subject, issuer, key
 algorithm, SAN, EKU, days to expiry with a warning at 30 and an alarm at 7),
 the key match, whether a CA in the CA file issued the certificate directly,
 and every finding, with a note on where the hub name check is stricter than
@@ -954,8 +959,9 @@ that drops the upgrade or refuses it with an HTTP status (which the hint
 names), an upgrade answer with a bad WebSocket header, a malformed one or
 one with an HTTP version or status it cannot accept, an address with no
 route (#2463), a dial that stalls (placed on the step it stalled in), a hub
-that never answers the Connect-Request, or a duplicate VMAC. Below the hint it
-names the failure's BACnet error code (Annex AB.7.5), such as
+that never answers the Connect-Request, a key exchange refused under the
+session's policy (the hint names the policy and never suggests a lower one),
+or a duplicate VMAC. Below the hint it names the failure's BACnet error code (Annex AB.7.5), such as
 `TCP_CONNECTION_REFUSED` or `WEBSOCKET_ENDPOINT_LEAVES` for a hub that closed
 the WebSocket going away, and the timeline's line for a failure ends with it
 (#2438). A failed connect opens

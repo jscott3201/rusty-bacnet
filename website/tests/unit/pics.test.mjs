@@ -9,6 +9,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { frontmatter, plainBody } from '../../scripts/content.mjs';
 import { release, repository } from '../../src/lib/site.mjs';
+import { splitDevSection } from './dev-section.mjs';
 
 const site = 'https://jscott3201.github.io/rusty-bacnet/';
 const forbidden = /\b(conformant|compliant|certified)\b/i;
@@ -74,8 +75,11 @@ test('the task page covers each surface and links the sample and the tables', ()
     assert.equal(task.body.split(`\n${heading}\n`).length, 2, heading);
   }
   assert.ok(task.body.includes('server.generate_pics(&PicsConfig)'));
-  // One release-scoped page: no dev section, no pointer to one.
-  assert.ok(!task.body.includes('On `dev`') && !task.body.includes('on-dev-after-the-release'));
+  // A release-scoped page: no dev heading and no pointer to one; what holds
+  // only on `dev` (the BACnet/SC TLS section) sits in the dev callout.
+  const { onDev } = splitDevSection(task.body, 'integrate/pics');
+  assert.ok(!task.body.includes('on-dev-after-the-release'));
+  assert.ok(onDev.includes('**BACnet/SC TLS section.**'), onDev);
   assert.ok(task.body.includes('PicsGenerator::INITIATED_SERVICES'));
   // The program claims no profile and takes the product and protocol details
   // from its Device (#2125, #2137): its PicsConfig sets none of them.

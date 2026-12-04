@@ -50,9 +50,9 @@ update the sample.
 | connect/bacnet-ip.md:26 | sh | `bacnet --port 47810 read 192.168.1.100:47809 ai:1 pv` | run against a loopback server |  |
 | connect/bacnet-sc.md:31 | sh | `cargo install --path crates/bacnet-cli --locked --feature...` | not checked (class F) | installs or builds software |
 | connect/bacnet-sc.md:37 | sh | `bacnet --sc \` | CLI arguments parsed by the CLI (--help) |  |
-| connect/bacnet-sc.md:133 | sh | `bacnet -v --sc --sc-key-exchange hybrid-required \` | CLI arguments parsed by the CLI (--help) |  |
-| connect/bacnet-sc.md:150 | json | `{` | not checked (class G) | the content of a resource, shown as an example |
-| connect/bacnet-sc.md:181 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
+| connect/bacnet-sc.md:143 | sh | `bacnet -v --sc --sc-key-exchange hybrid-required \` | CLI arguments parsed by the CLI (--help) |  |
+| connect/bacnet-sc.md:160 | json | `{` | not checked (class G) | the content of a resource, shown as an example |
+| connect/bacnet-sc.md:191 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
 | connect/ipv6.mdx:37 | sh | `bacnet --ipv6 --ipv6-interface 2001:db8::20 --device-inst...` | CLI arguments parsed by the CLI (--help) |  |
 | connect/ipv6.mdx:50 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
 | connect/mstp-realtime.mdx:56 | sh | `cat /sys/bus/usb-serial/devices/ttyUSB0/latency_timer` | not checked (class F) | changes the system: a USB serial adapter's latency timer |
@@ -170,4 +170,4 @@ update the sample.
 | README.md:250 | sh | `bacnet mcp authorize --profile plant-a` | CLI arguments parsed by the CLI (--help) |  |
 | README.md:257 | json | `{` | CLI arguments parsed by the CLI (--help) |  |
 | README.md:286 | toml | `[dependencies]` | dependency table checked against the workspace |  |
-| README.md:357 | bash | `git clone https://github.com/jscott3201/rusty-bacnet.git` | not checked (class F) | installs or builds software |
+| README.md:459 | bash | `git clone https://github.com/jscott3201/rusty-bacnet.git` | not checked (class F) | installs or builds software |

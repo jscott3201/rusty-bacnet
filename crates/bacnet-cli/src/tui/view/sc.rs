@@ -335,8 +335,11 @@ fn identity_rows<'a>(sc: &ScState, now: Instant, theme: &Theme) -> Vec<Row<'a>> 
     rows
 }
 
+/// One certificate as the hub sent it. The leaf is labelled `leaf`: TLS
+/// verified it. A later entry is labelled `sent`, not `issuer`: TLS built
+/// the leaf's path from whichever of them it needed, and may have used none.
 fn certificate<'a>(index: usize, cert: &CertSummary, theme: &Theme) -> Vec<Row<'a>> {
-    let role = if index == 0 { "leaf" } else { "issuer" };
+    let role = if index == 0 { "leaf" } else { "sent" };
     let detail = |text: String| Row::hang(format!("{:CERT_INDENT$}{text}", ""), CERT_INDENT);
     vec![
         Row::hang(
@@ -377,7 +380,9 @@ fn chain<'a>(chain: &[CertSummary], tls: Option<&ScTlsReport>, theme: &Theme) ->
     }
     let mut rows = tls.map_or_else(Vec::new, |tls| negotiated(tls, theme));
     rows.push(Row::flow(Line::styled(
-        "As the connected hub presented them, leaf first. Display only: TLS verified the chain.",
+        // Short enough for one row at 120 columns and under half of 200, so
+        // neither the timeline nor the credentials beside it lose room.
+        "As the hub sent them, leaf first. TLS verified the leaf; it may not have used the rest.",
         theme.dim(),
     )));
     for (index, cert) in chain.iter().enumerate() {
