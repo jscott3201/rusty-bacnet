@@ -123,7 +123,7 @@ Each end also caps how many certificates the other may present in its handshake,
 This section is new on `dev` and ships in the next release.
 :::
 
-Every TLS connection carries a report, `ScTlsSession`, captured once when its handshake finishes. A node reads it from `ScTransport::tls_session()` (or `ScTlsPeerInfo::session()`); a hub lists one per registered client with `ScHub::sessions()`, and counts them in `hybrid_sessions` and `classical_sessions` of `ScHubStatus`. A direct listener lists one per accepted peer with `DirectListener::sessions()`, in Rust only: Python, the CLI, the TUI and the MCP server do not show that list yet ([#2889](https://github.com/jscott3201/rusty-bacnet/issues/2889)).
+Every TLS connection carries a report, `ScTlsSession`, captured once when its handshake finishes. A node reads it from `ScTransport::tls_session()` (or `ScTlsPeerInfo::session()`); a hub lists one per registered client with `ScHub::sessions()`, and counts them in `hybrid_sessions` and `classical_sessions` of `ScHubStatus`. A direct listener lists one per accepted peer with `DirectListener::sessions()`. That list is Rust only, because Python, the CLI, the TUI and the MCP server host no direct listener.
 
 | Field | What it tells you |
 |---|---|
@@ -226,7 +226,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-A dial that this end's policy refuses raises `BacnetTransportError` with `sc_key_exchange_failure` set (a dict: `kind`, `policy`, `negotiated`, `detail`, `hint`); a refused reconnect carries the same dict as `ScEvent.key_exchange_failure`.
+A dial that this end's policy refuses raises `BacnetTransportError` with `sc_key_exchange_failure` set (a dict: `kind`, `policy`, `negotiated`, `detail`, `hint`); a refused reconnect carries the same dict as `ScEvent.key_exchange_failure`. A dial refused because the hub presented more certificates than this end's limit has `sc_peer_chain_refusal` set instead (a dict: `presented`, `limit`), and a refused reconnect carries it as `ScEvent.peer_chain_refusal`. A BACnet/SC `BACnetServer` and an `ScEndpoint` read their own hub connection with the same `sc_peer_info()`.
 
 **Rust.** `bacnet_ops::Client::sc_link()` returns the decoded report (`bacnet_ops::sc_report::ScLinkReport`) that the tools above print; `ScTransport::tls_session()` gives the typed `ScTlsSession` under it.
 

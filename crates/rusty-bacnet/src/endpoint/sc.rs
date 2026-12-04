@@ -10,11 +10,13 @@ use std::sync::Arc;
 use bacnet_endpoint::identity::DeviceIdentity;
 use bacnet_endpoint::sc::ScEndpointBuilder;
 use bacnet_endpoint::session::SessionRole;
+use bacnet_transport::any::AnyTransport;
 use bacnet_transport::sc::{ScHubDialer, ScLinkMonitor, ScReconnectConfig};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
+use crate::app_transport::AppTransport;
 use crate::endpoint::common::{
     PendingObject, build_database, build_identity, build_pending_boxes, not_running, owner_error,
     parse_device_uuid, parse_segmentation, pending_group, with_sc_port,
@@ -576,6 +578,33 @@ impl PyScEndpoint {
         let inner = self.lifecycle.session.clone();
         crate::py_async::future_into_py(py, async move {
             Ok(PyScLinkStatus(sc_link(&inner).await?.connection_status()))
+        })
+    }
+
+    /// Observe the accepted active SC Hub without network I/O, as
+    /// `BACnetClient.sc_peer_info()` does (#2889). Returns None while the
+    /// hub link is down; raises RuntimeError before start or after close.
+    /// The frozen result is historical and does not keep the endpoint alive.
+    fn sc_peer_info<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let inner = self.lifecycle.session.clone();
+        crate::py_async::future_into_py(py, async move {
+            let info = {
+                let guard = inner.read().await;
+                // The session's server runs on the endpoint's one link.
+                let Some(AnyTransport::Sc(transport)) = guard
+                    .as_ref()
+                    .and_then(|session| session.server())
+                    .and_then(|server| server.transport())
+                    .and_then(AppTransport::link)
+                else {
+                    return Err(not_running(
+                        "endpoint not started — use 'async with' or await start()",
+                    ));
+                };
+                transport.hub_peer_info().await
+            };
+            // No lifecycle lease or runtime object crosses the Python return.
+            Ok(info.map(crate::sc_peer::PyScPeerInfo))
         })
     }
 

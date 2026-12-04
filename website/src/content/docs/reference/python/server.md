@@ -3006,6 +3006,17 @@ Copy SC ingress counters; requires a started SC owner.
 Available while disconnected. Each call returns an independent dictionary;
 a new transport starts fresh counters. No network I/O is performed.
 
+### BACnetServer.sc_peer_info
+
+```python
+def sc_peer_info(self) -> Awaitable[ScPeerInfo | None]
+```
+
+Observe the accepted active SC Hub without I/O, as
+`BACnetClient.sc_peer_info()` does (#2889); None while disconnected.
+RuntimeError for non-SC or stopped servers. Historical results own
+data only. Observation time is not certificate validation time.
+
 ### BACnetServer.request_admission_counters
 
 ```python

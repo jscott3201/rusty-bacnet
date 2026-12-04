@@ -1,12 +1,12 @@
 //! Frozen Python copies of the shared Rust certificate interpretation.
 
-use bacnet_transport::sc::ScHubPeerInfo;
+use bacnet_transport::sc::{ScCertificateRejection, ScConnectError, ScHubPeerInfo, ScTlsFailure};
 use bacnet_transport::sc_tls::{
     ScCertificateMetadata, ScHandshakeKind, ScPeerCertificate, ScSubjectAltName,
     ScUntrustedPeerInfo,
 };
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyTuple};
 
 /// Untrusted historical evidence from one rejected outbound TLS attempt.
 #[pyclass(name = "ScUntrustedPeerInfo", module = "rusty_bacnet", frozen)]
@@ -62,7 +62,6 @@ pub(crate) fn key_exchange_refusal(
     io: &std::io::Error,
     message: &mut String,
 ) -> Option<bacnet_transport::sc::ScKeyExchangeFailure> {
-    use bacnet_transport::sc::{ScConnectError, ScTlsFailure};
     let ScConnectError::WebSocket {
         tls: Some(ScTlsFailure::KeyExchange(failure)),
         ..
@@ -75,19 +74,71 @@ pub(crate) fn key_exchange_refusal(
     Some(*failure)
 }
 
-/// Set `sc_key_exchange_failure`, the typed cause, on a transport error
-/// that has one.
-pub(crate) fn set_key_exchange_failure(
+/// A certificate chain this end refused for its length (#2891), as a plain
+/// dict (#2889): `presented`, how many certificates the peer presented,
+/// its leaf included, and `limit`, this end's peer chain limit. None for
+/// any other TLS failure.
+pub(crate) fn peer_chain_refusal_dict(
+    py: Python<'_>,
+    failure: ScTlsFailure,
+) -> PyResult<Option<Py<PyAny>>> {
+    let ScTlsFailure::PeerCertificate(ScCertificateRejection::TooManyCertificates {
+        presented,
+        limit,
+    }) = failure
+    else {
+        return Ok(None);
+    };
+    let dict = PyDict::new(py);
+    dict.set_item("presented", presented)?;
+    dict.set_item("limit", limit.get())?;
+    Ok(Some(dict.into_any().unbind()))
+}
+
+/// The BACnet/SC causes `BacnetTransportError` carries, each None on the
+/// class: `sc_untrusted_peer`, `sc_key_exchange_failure` and
+/// `sc_peer_chain_refusal`.
+pub(crate) fn declare_causes(namespace: &Bound<'_, PyDict>) -> PyResult<()> {
+    let py = namespace.py();
+    for name in [
+        "sc_untrusted_peer",
+        "sc_key_exchange_failure",
+        "sc_peer_chain_refusal",
+    ] {
+        namespace.set_item(name, py.None())?;
+    }
+    Ok(())
+}
+
+/// Set the typed causes of a failed BACnet/SC dial on its transport error:
+/// `sc_untrusted_peer` when `io` kept the peer's certificates,
+/// `sc_key_exchange_failure` for `refusal`, and `sc_peer_chain_refusal`
+/// when `io` is this end refusing the peer's chain for its length.
+pub(crate) fn set_causes(
     error: &Bound<'_, PyAny>,
+    io: &std::io::Error,
     refusal: Option<bacnet_transport::sc::ScKeyExchangeFailure>,
 ) -> PyResult<()> {
-    let Some(failure) = refusal else {
-        return Ok(());
+    let py = error.py();
+    let connect = ScConnectError::from_io_error(io);
+    if let Some(info) = connect.and_then(ScConnectError::untrusted_peer_info) {
+        let info = Py::new(py, PyScUntrustedPeerInfo(info.clone()))?;
+        error.setattr("sc_untrusted_peer", info)?;
+    }
+    if let Some(failure) = refusal {
+        error.setattr(
+            "sc_key_exchange_failure",
+            key_exchange_failure_dict(py, failure)?,
+        )?;
+    }
+    let chain = match connect.and_then(ScConnectError::tls_failure) {
+        Some(failure) => peer_chain_refusal_dict(py, failure)?,
+        None => None,
     };
-    error.setattr(
-        "sc_key_exchange_failure",
-        key_exchange_failure_dict(error.py(), failure)?,
-    )
+    if let Some(chain) = chain {
+        error.setattr("sc_peer_chain_refusal", chain)?;
+    }
+    Ok(())
 }
 
 fn certificate_tuple<'py>(

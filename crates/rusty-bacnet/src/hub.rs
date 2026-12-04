@@ -588,7 +588,7 @@ impl PyScHub {
                 let hub = guard.as_ref().ok_or_else(not_started)?;
                 hub.sessions().await
             };
-            let report = bacnet_ops::sc_report::hub_sessions(sessions.iter().map(|session| {
+            let report = bacnet_ops::sc_report::peer_sessions(sessions.iter().map(|session| {
                 (
                     &session.vmac,
                     &session.device_uuid,
