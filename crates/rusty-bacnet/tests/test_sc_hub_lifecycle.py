@@ -45,6 +45,7 @@ STATUS_KEYS = {
 
 OUTCOME_KEYS = {
     "connect_timeouts",
+    "control_rate_drops",
     "handshake_accept_drops",
     "heartbeat_retirements",
     "key_exchange_refusals",

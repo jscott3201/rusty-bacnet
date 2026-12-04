@@ -39,6 +39,7 @@ pub(super) async fn run(
     // first diagnostic. NAK/relay/silence decisions are unchanged.
     let mut malformed_diag = DiagnosticThrottle::new();
     let mut broadcast_rate = super::broadcast_rate::SenderBudget::for_connection();
+    let mut control_rate = super::control_rate::SourceControl::for_connection(timing.control_rate);
     let mut graceful_signal = graceful.signal();
     // A refusal ends the connection on purpose: the lease closes it (#2463).
     let refused = |lease: &mut super::retirement::Lease, why| {
@@ -243,14 +244,8 @@ pub(super) async fn run(
                     break;
                 }
             } else {
-                if let Some(nak) = super::unknown_transit::local_nak(&sc_msg) {
-                    let mut buf = BytesMut::new();
-                    encode_sc_message(&mut buf, &nak);
-                    // Same socket only, including supplied response address metadata.
-                    // Retain the fallback's ignored immediate send error and existing
-                    // supervised retirement/absolute pre-registration deadline.
-                    let _ = write.lock().await.send(Message::Binary(buf.freeze())).await;
-                }
+                // Including supplied response address metadata.
+                send_local_nak(&write, super::unknown_transit::local_nak(&sc_msg)).await;
             }
             continue;
         }
@@ -288,13 +283,7 @@ pub(super) async fn run(
                     break;
                 }
             } else {
-                if let Some(nak) = super::resolution_transit::local_nak(&sc_msg) {
-                    let mut buf = BytesMut::new();
-                    encode_sc_message(&mut buf, &nak);
-                    // Same socket only. Keep ignored immediate write failures and
-                    // the existing retirement/absolute Connect deadline owners.
-                    let _ = write.lock().await.send(Message::Binary(buf.freeze())).await;
-                }
+                send_local_nak(&write, super::resolution_transit::local_nak(&sc_msg)).await;
             }
             continue;
         }
@@ -333,13 +322,8 @@ pub(super) async fn run(
                     break;
                 }
             } else {
-                if let Some(nak) = super::advertisement_transit::local_nak(&sc_msg, &data) {
-                    let mut buf = BytesMut::new();
-                    encode_sc_message(&mut buf, &nak);
-                    // Same socket only. Keep ignored immediate write failures and
-                    // the existing retirement/absolute Connect deadline owners.
-                    let _ = write.lock().await.send(Message::Binary(buf.freeze())).await;
-                }
+                let nak = super::advertisement_transit::local_nak(&sc_msg, &data);
+                send_local_nak(&write, nak).await;
             }
             continue;
         }
@@ -381,13 +365,8 @@ pub(super) async fn run(
                     break;
                 }
             } else {
-                if let Some(nak) = super::proprietary_transit::local_nak(&sc_msg, &data) {
-                    let mut buf = BytesMut::new();
-                    encode_sc_message(&mut buf, &nak);
-                    // Same socket only. Keep ignored immediate write failures and
-                    // the existing retirement/absolute Connect deadline owners.
-                    let _ = write.lock().await.send(Message::Binary(buf.freeze())).await;
-                }
+                let nak = super::proprietary_transit::local_nak(&sc_msg, &data);
+                send_local_nak(&write, nak).await;
             }
             continue;
         }
@@ -651,6 +630,11 @@ pub(super) async fn run(
 
                 let npdu_len = sc_msg.payload.len();
 
+                // Charged once per message, before the broadcast budget and
+                // any fan-out, so a drop here spends no broadcast budget (#2034).
+                if !control_rate.admit(&sc_msg.payload, registered_vmac, &clients) {
+                    continue;
+                }
                 if !broadcast_rate.admit(relay_target, registered_vmac) {
                     continue;
                 }

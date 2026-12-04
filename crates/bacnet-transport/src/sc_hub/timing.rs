@@ -164,6 +164,9 @@ pub(super) struct HubTiming {
     pub(super) origin: Instant,
     pub policy: ScHubProbePolicy,
     pub relay_send_budget: Duration,
+    /// Each registered connection's limit on relayed network-layer
+    /// messages (#2034), validated at startup.
+    pub control_rate: crate::sc::ScControlRateLimit,
 }
 
 impl HubTiming {
@@ -172,6 +175,7 @@ impl HubTiming {
             origin: Instant::now(),
             policy,
             relay_send_budget: Duration::from_secs(5),
+            control_rate: crate::sc::ScControlRateLimit::default(),
         }
     }
     pub fn now_ms(self) -> u64 {

@@ -34,7 +34,7 @@ mod connect_result;
 mod connection;
 mod connector;
 mod control_admission;
-mod control_rate;
+pub(crate) mod control_rate;
 mod data_attributes;
 pub(crate) mod diagnostic_throttle;
 pub(crate) mod direct_discovery;

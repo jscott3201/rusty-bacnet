@@ -204,6 +204,18 @@ pub(super) fn build_bvlc_result_nak(
     }
 }
 
+/// Send a hub-local NAK, when there is one, on this connection's socket
+/// only. A failed write is ignored: the connection's retirement and its
+/// Connect deadline own what happens to it next.
+pub(super) async fn send_local_nak(sink: &Arc<Mutex<WsSink>>, nak: Option<ScMessage>) {
+    let Some(nak) = nak else {
+        return;
+    };
+    let mut buf = BytesMut::new();
+    encode_sc_message(&mut buf, &nak);
+    let _ = sink.lock().await.send(Message::Binary(buf.freeze())).await;
+}
+
 /// Preserve the selected refusal's wire response outside the registration lock.
 pub(super) async fn send_connect_nak(
     sink: &Arc<Mutex<WsSink>>,

@@ -52,6 +52,12 @@ pub struct ScHubOutcomeCounts {
     pub unicast_send_error: u64,
     /// Matching-registration heartbeat removals, including generation exhaustion.
     pub heartbeat_retirements: u64,
+    /// Network-layer messages a registered connection sent over its
+    /// per-source rate limit (#2034), dropped before relay: the transports'
+    /// [`ScControlRateLimit`](crate::sc::ScControlRateLimit), set with
+    /// [`ScHubTlsConfig::with_control_rate_limit`](super::ScHubTlsConfig::with_control_rate_limit).
+    /// Unicast and broadcast alike; APDUs are never charged.
+    pub control_rate_drops: u64,
 }
 
 #[derive(Default)]
@@ -72,6 +78,7 @@ pub(super) struct OutcomeCounters {
     pub(super) unicast_send_timeout: AtomicU64,
     pub(super) unicast_send_error: AtomicU64,
     pub(super) heartbeat_retirements: AtomicU64,
+    pub(super) control_rate_drops: AtomicU64,
 }
 
 impl OutcomeCounters {
@@ -95,6 +102,7 @@ impl OutcomeCounters {
             unicast_send_timeout: self.unicast_send_timeout.load(Ordering::Relaxed),
             unicast_send_error: self.unicast_send_error.load(Ordering::Relaxed),
             heartbeat_retirements: self.heartbeat_retirements.load(Ordering::Relaxed),
+            control_rate_drops: self.control_rate_drops.load(Ordering::Relaxed),
         }
     }
 }

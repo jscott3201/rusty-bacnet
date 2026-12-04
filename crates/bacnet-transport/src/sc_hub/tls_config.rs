@@ -115,6 +115,7 @@ pub struct ScHubTlsConfig {
     peer_chain_limit: ScPeerChainLimit,
     certificate_bindings: Option<super::ScHubCertificateBindings>,
     broadcast_rate: super::ScHubBroadcastRatePolicy,
+    control_rate: crate::sc::ScControlRateLimit,
     admission_limits: super::ScHubAdmissionLimits,
     admission_policy: Option<super::ScHubAdmissionPolicy>,
     graceful_timeouts: super::ScHubGracefulTimeouts,
@@ -194,6 +195,7 @@ impl ScHubTlsConfig {
             peer_chain_limit,
             certificate_bindings: None,
             broadcast_rate: super::ScHubBroadcastRatePolicy::default(),
+            control_rate: crate::sc::ScControlRateLimit::default(),
             admission_limits: super::ScHubAdmissionLimits::default(),
             admission_policy: None,
             graceful_timeouts: super::ScHubGracefulTimeouts::default(),
@@ -340,6 +342,31 @@ impl ScHubTlsConfig {
     /// The broadcast policy that will be validated at startup.
     pub fn broadcast_rate_policy(&self) -> super::ScHubBroadcastRatePolicy {
         self.broadcast_rate
+    }
+
+    /// Set the per-source limit on relayed network-layer messages (#2034):
+    /// the BACnet/SC transports' [`ScControlRateLimit`](crate::sc::ScControlRateLimit),
+    /// on by default with its default, a burst of 256 then 32 a second.
+    ///
+    /// Each registered connection is one source with its own budget, kept
+    /// with the connection and dropped when it ends, so a reconnect starts
+    /// full. The relay charges each network-layer message once, unicast or
+    /// broadcast, before the broadcast budget and before any fan-out; one
+    /// over its source's budget is dropped silently and counted in
+    /// [`ScHubOutcomeCounts::control_rate_drops`](super::ScHubOutcomeCounts::control_rate_drops),
+    /// and spends no broadcast budget. APDUs are never charged. Every
+    /// startup validates the limit before binding, with the transports'
+    /// rules: a burst of 1 to 4,096 and a rate of at least 1; there is no
+    /// setting that turns it off.
+    pub fn with_control_rate_limit(mut self, limit: crate::sc::ScControlRateLimit) -> Self {
+        self.control_rate = limit;
+        self
+    }
+
+    /// The per-source network-layer message limit that will be validated at
+    /// startup.
+    pub fn control_rate_limit(&self) -> crate::sc::ScControlRateLimit {
+        self.control_rate
     }
 
     /// Tune hub admission bounds without changing TLS policy.

@@ -12,6 +12,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use tokio::sync::Mutex;
 
+use bacnet_transport::sc::ScControlRateLimit;
 use bacnet_transport::sc_hub::{
     ScHub, ScHubAdmissionDecision, ScHubAdmissionLimits, ScHubBroadcastRatePolicy,
     ScHubGracefulTimeouts, ScHubHandshakeTimeouts, ScHubProbePolicy, ScHubRegistrationKind,
@@ -111,6 +112,7 @@ struct HubConfig {
     admission_policy: AdmissionPolicy,
     probe_policy: ScHubProbePolicy,
     broadcast_rate: ScHubBroadcastRatePolicy,
+    control_rate: ScControlRateLimit,
     relay_send_budget: Duration,
     certificate_bindings: Option<bacnet_transport::sc_hub::ScHubCertificateBindings>,
     /// The `key_exchange` policy (#2871) and `peer_chain_limit` (#2891) of
@@ -140,6 +142,7 @@ impl HubConfig {
                 .with_graceful_timeouts(self.graceful_timeouts)
                 .with_probe_policy(self.probe_policy)
                 .with_broadcast_rate_policy(self.broadcast_rate)
+                .with_control_rate_limit(self.control_rate)
                 .with_relay_send_budget(self.relay_send_budget)
                 .map_err(to_py_err)?;
         if let Some(bindings) = &self.certificate_bindings {
@@ -178,7 +181,8 @@ impl PyScHub {
     /// before bind, in this order: `ca_cert` presence, VMAC length (the
     /// existing `RuntimeError`), reserved VMACs, `device_uuid`, admission
     /// limits, admission policy, graceful and handshake timeouts, probe policy,
-    /// transit relay send budget, broadcast rates, then certificate bindings.
+    /// transit relay send budget, broadcast rates, the control-message rate,
+    /// then certificate bindings.
     ///
     /// Args:
     ///     listen: Bind address, e.g. ``"127.0.0.1:0"`` for a random port.
@@ -239,6 +243,15 @@ impl PyScHub {
     ///     broadcast_global_per_second: Aggregate refill rate (default 512).
     ///         Rate fields must be in 1..=u64::MAX/1_000_000_000. Exhaustion
     ///         silently drops and increments the existing redacted counters.
+    ///     control_rate_limit: ``(burst, per_second)``, the network-layer
+    ///         messages each registered client may have relayed back to back
+    ///         and then each second (#2034); None (default) is the BACnet/SC
+    ///         transports' 256 then 32 a second. The burst must be 1 to 4096
+    ///         and the rate at least 1, else ValueError; a negative value
+    ///         raises OverflowError. One over its client's budget is dropped
+    ///         before relay, unicast or broadcast, spends no broadcast budget,
+    ///         and counts in ``status()["outcomes"]["control_rate_drops"]``.
+    ///         APDUs are never charged; a reconnect starts with a full budget.
     ///     certificate_bindings: Optional nonempty sequence of frozen
     ///         ScHubCertificateBinding groups. Mapped-only admission with offline
     ///         UUID/VMAC reservations; shape, ownership and local VMAC overlap
@@ -262,7 +275,7 @@ impl PyScHub {
     ///         certificates, not bytes. Out of range raises ValueError;
     ///         a negative value raises OverflowError.
     #[new]
-    #[pyo3(signature = (listen, cert, key, vmac, ca_cert=None, *, device_uuid=None, max_clients=256, max_handshakes=256, admission_policy="allow_all", graceful_disconnect_ack_ms=5000, graceful_ws_close_ms=5000, graceful_overall_ms=15000, handshake_tls_ms=10000, handshake_websocket_upgrade_ms=10000, handshake_connect_request_ms=10000, probe_scan_interval_ms=30000, probe_idle_age_ms=60000, probe_ack_age_ms=5000, probe_send_budget_ms=5000, probe_liveness_bound_ms=360000, broadcast_sender_burst=1024, broadcast_sender_per_second=128, broadcast_global_burst=4096, broadcast_global_per_second=512, relay_send_budget_ms=5000, certificate_bindings=None, key_exchange="prefer-hybrid", peer_chain_limit=4))]
+    #[pyo3(signature = (listen, cert, key, vmac, ca_cert=None, *, device_uuid=None, max_clients=256, max_handshakes=256, admission_policy="allow_all", graceful_disconnect_ack_ms=5000, graceful_ws_close_ms=5000, graceful_overall_ms=15000, handshake_tls_ms=10000, handshake_websocket_upgrade_ms=10000, handshake_connect_request_ms=10000, probe_scan_interval_ms=30000, probe_idle_age_ms=60000, probe_ack_age_ms=5000, probe_send_budget_ms=5000, probe_liveness_bound_ms=360000, broadcast_sender_burst=1024, broadcast_sender_per_second=128, broadcast_global_burst=4096, broadcast_global_per_second=512, control_rate_limit=None, relay_send_budget_ms=5000, certificate_bindings=None, key_exchange="prefer-hybrid", peer_chain_limit=4))]
     fn new(
         listen: &str,
         cert: &str,
@@ -288,6 +301,7 @@ impl PyScHub {
         broadcast_sender_per_second: u64,
         broadcast_global_burst: u64,
         broadcast_global_per_second: u64,
+        control_rate_limit: Option<(u32, u32)>,
         relay_send_budget_ms: u64,
         certificate_bindings: Option<
             Vec<PyRef<'_, crate::hub_bindings::PyScHubCertificateBinding>>,
@@ -363,6 +377,13 @@ impl PyScHub {
             broadcast_global_per_second,
         )
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let control_rate = control_rate_limit
+            .map_or_else(ScControlRateLimit::default, |(burst, per_second)| {
+                ScControlRateLimit::new(burst, per_second)
+            });
+        control_rate
+            .validate()
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
         let certificate_bindings = crate::hub_bindings::bindings(certificate_bindings, vmac_arr)?;
         Ok(Self {
             inner: Arc::new(Mutex::new(None)),
@@ -379,6 +400,7 @@ impl PyScHub {
                 admission_policy,
                 probe_policy,
                 broadcast_rate,
+                control_rate,
                 relay_send_budget,
                 certificate_bindings,
                 tls,
@@ -526,6 +548,7 @@ impl PyScHub {
                     snapshot.outcomes.key_exchange_refusals,
                 )?;
                 outcomes.set_item("peer_chain_refusals", snapshot.outcomes.peer_chain_refusals)?;
+                outcomes.set_item("control_rate_drops", snapshot.outcomes.control_rate_drops)?;
                 dict.set_item("outcomes", outcomes)?;
                 // The policy in force and the registered sessions by the
                 // kind of their key exchange (#2871).

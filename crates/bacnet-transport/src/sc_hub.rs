@@ -38,6 +38,7 @@ mod certificate_bindings;
 mod client;
 mod connection;
 mod context;
+mod control_rate;
 mod deadlines;
 mod graceful;
 mod handler;
@@ -294,6 +295,8 @@ impl ScHub {
         let broadcast = Arc::new(broadcast_rate::HubBudget::new(
             tls_config.broadcast_rate_policy(),
         )?);
+        let control_rate = tls_config.control_rate_limit();
+        control_rate.validate()?;
         // A policy other than the default is said once, where an owner reads.
         let key_exchange = tls_config.key_exchange();
         crate::sc_tls::key_exchange::warn_at_start("hub", key_exchange);
@@ -318,6 +321,7 @@ impl ScHub {
         let tasks = tasks.with_graceful_timeouts(graceful_timeouts);
         let mut tasks = tasks.with_probe_policy(probe_policy);
         tasks.timing.relay_send_budget = relay_send_budget;
+        tasks.timing.control_rate = control_rate;
         let task = tokio::spawn(connection::accept_loop_with_counter(
             HubListener {
                 listener,
@@ -543,6 +547,8 @@ mod admission_tests;
 mod connect_validation_tests;
 #[cfg(test)]
 mod connection_warning_tests;
+#[cfg(test)]
+mod control_rate_live_tests;
 #[cfg(test)]
 mod deadline_capacity_tests;
 #[cfg(test)]

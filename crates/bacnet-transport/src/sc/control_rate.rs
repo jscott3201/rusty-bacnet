@@ -178,6 +178,33 @@ impl ControlRate {
     }
 }
 
+/// One source's budget, held by an owner that keeps each source's state
+/// itself: the hub relay gives each registered connection its own (#2034).
+/// The same limit and bucket as each source of a [`ControlRate`].
+#[cfg(feature = "sc-tls")]
+#[derive(Debug)]
+pub(crate) struct ControlBudget {
+    limit: ScControlRateLimit,
+    bucket: Bucket,
+}
+
+#[cfg(feature = "sc-tls")]
+impl ControlBudget {
+    /// A full budget under `limit`, which the caller has validated.
+    pub(crate) fn new(limit: ScControlRateLimit, now: Instant) -> Self {
+        Self {
+            limit,
+            bucket: Bucket::full(limit, now),
+        }
+    }
+
+    /// Whether one more network-layer message may pass now, charging the
+    /// budget if so.
+    pub(crate) fn admit(&mut self, now: Instant) -> bool {
+        self.bucket.take(self.limit, now)
+    }
+}
+
 /// Whether `npdu` carries a network-layer message rather than an APDU: an
 /// ASHRAE NPDU (version 1) with the control octet's message bit set
 /// (Clause 6.2.2). Anything shorter or of another version is left to the

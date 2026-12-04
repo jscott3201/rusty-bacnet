@@ -2575,12 +2575,27 @@ before I/O. `with_broadcast_rate_policy` applies it unchanged; rates and bursts
 must be in `1..=u64::MAX / 1_000_000_000`. Existing sender/global exhaustion
 counters and silent-drop semantics remain.
 
+The hub's relay also limits the network-layer messages each registered
+connection may have relayed (#2034), with the transports' `ScControlRateLimit`
+(see the BACnet/SC ingress limit under routing below): on by default with a
+burst of 256 refilling at 32 a second, set with
+`ScHubTlsConfig::with_control_rate_limit(limit)` and validated at every startup
+before bind. Each connection keeps its own bucket, created full when it
+registers and dropped when it ends, so the hub holds at most one per registered
+client and a reconnect starts full. The relay charges a network-layer message
+once, unicast or broadcast, before the broadcast budget and before any fan-out:
+one over its sender's budget is dropped silently, counted in
+`ScHubOutcomeCounts::control_rate_drops`, spends no broadcast budget and counts
+in no other outcome. APDUs are never charged. A BACnet/SC node behind the hub
+still applies its own limit, keyed by the originating VMAC the hub stamps.
+
 `ScHub::status().await.outcomes` is a fixed `ScHubOutcomeCounts` snapshot:
 committed UUID replacements, selected VMAC/capacity refusals, ordered accept
 limit drops, TLS/WebSocket/Connect timeouts, refused WebSocket upgrades,
 eligible NPDU/opaque unicast
 missing-target/length-limit/send-timeout/send-error outcomes, and actual
-matching-generation heartbeat retirements. `websocket_upgrade_refusals`
+matching-generation heartbeat retirements, and network-layer messages dropped
+by the control-message rate limit (`control_rate_drops`). `websocket_upgrade_refusals`
 (#2888) counts an upgrade request that offers no BACnet/SC hub subprotocol
 (the hub answers 400) or is not a valid upgrade: the wrong method or HTTP
 version, a missing or malformed `Connection`, `Upgrade`,

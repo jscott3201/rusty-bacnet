@@ -506,7 +506,7 @@ mod tests {
             format!("{status:?}"),
             "ScHubStatus { listening: true, limits: ScHubAdmissionLimits { max_clients: 256, max_handshakes: 256 }, \
              client_count: 1, handshake_count: 2, admin_denied: 3, \
-             broadcast_drops: ScHubBroadcastDropCounts { sender_exhausted: 4, global_exhausted: 5 }, outcomes: ScHubOutcomeCounts { uuid_replacements: 0, vmac_collision_rejections: 0, registered_capacity_rejections: 0, total_active_accept_drops: 0, handshake_accept_drops: 0, tls_timeouts: 0, key_exchange_refusals: 0, peer_chain_refusals: 0, websocket_timeouts: 0, websocket_upgrade_refusals: 0, connect_timeouts: 0, unicast_no_target: 0, unicast_target_limit: 0, unicast_send_timeout: 0, unicast_send_error: 0, heartbeat_retirements: 0 }, \
+             broadcast_drops: ScHubBroadcastDropCounts { sender_exhausted: 4, global_exhausted: 5 }, outcomes: ScHubOutcomeCounts { uuid_replacements: 0, vmac_collision_rejections: 0, registered_capacity_rejections: 0, total_active_accept_drops: 0, handshake_accept_drops: 0, tls_timeouts: 0, key_exchange_refusals: 0, peer_chain_refusals: 0, websocket_timeouts: 0, websocket_upgrade_refusals: 0, connect_timeouts: 0, unicast_no_target: 0, unicast_target_limit: 0, unicast_send_timeout: 0, unicast_send_error: 0, heartbeat_retirements: 0, control_rate_drops: 0 }, \
              key_exchange_policy: PreferHybrid, key_exchange_fips_fallback: false, \
              hybrid_sessions: 1, classical_sessions: 0 }"
         );
