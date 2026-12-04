@@ -353,11 +353,12 @@ the traffic: NIST's guidance keeps AES usable at the key sizes TLS uses.
   of this stack ends on the hybrid whenever a node offers one.
 - **Authentication stays classical by default.** Certificates and their
   signatures are ECDSA P-256 in the required profile, or whatever classical
-  key the site's CA issues. Nothing here claims post-quantum authentication.
+  key the site's CA issues. The lab recipe makes P-256 sites, and
+  [P-384 and RSA-3072 sites](docs/sc-check.md#p-384-and-rsa-3072-sites)
+  for a site that requires them, at the cost of devices that implement the
+  required profile alone. Nothing here claims post-quantum authentication.
   An opt-in ML-DSA mode is planned
-  ([#2872](https://github.com/jscott3201/rusty-bacnet/issues/2872)), and so
-  is a P-384 and RSA-3072 option
-  ([#2873](https://github.com/jscott3201/rusty-bacnet/issues/2873)).
+  ([#2872](https://github.com/jscott3201/rusty-bacnet/issues/2872)).
 
 **The default is a preference.** Under `prefer-hybrid` a connection still
 ends on a classical group when the peer offers no hybrid; when the other end
