@@ -344,15 +344,18 @@ impl ScHubTlsConfig {
         self.broadcast_rate
     }
 
-    /// Set the per-source limit on relayed network-layer messages (#2034):
+    /// Set the per-certificate limit on relayed network-layer messages (#2034):
     /// the BACnet/SC transports' [`ScControlRateLimit`](crate::sc::ScControlRateLimit),
     /// on by default with its default, a burst of 256 then 32 a second.
     ///
-    /// Each registered connection is one source with its own budget, kept
-    /// with the connection and dropped when it ends, so a reconnect starts
-    /// full. The relay charges each network-layer message once, unicast or
-    /// broadcast, before the broadcast budget and before any fan-out; one
-    /// over its source's budget is dropped silently and counted in
+    /// The budget is per client certificate, as on the direct listener:
+    /// reconnects and parallel connections under one certificate share it,
+    /// and so do clients that share a certificate. The hub keeps at most 256
+    /// certificates' budgets, with the transports' overflow bucket and
+    /// eviction of budgets that have refilled. The relay charges each
+    /// network-layer message once, unicast or broadcast, before the
+    /// broadcast budget and before any fan-out; one over its certificate's
+    /// budget is dropped silently and counted in
     /// [`ScHubOutcomeCounts::control_rate_drops`](super::ScHubOutcomeCounts::control_rate_drops),
     /// and spends no broadcast budget. APDUs are never charged. Every
     /// startup validates the limit before binding, with the transports'
@@ -363,7 +366,7 @@ impl ScHubTlsConfig {
         self
     }
 
-    /// The per-source network-layer message limit that will be validated at
+    /// The per-certificate network-layer message limit that will be validated at
     /// startup.
     pub fn control_rate_limit(&self) -> crate::sc::ScControlRateLimit {
         self.control_rate

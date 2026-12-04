@@ -155,6 +155,13 @@ impl VerifiedLeaf {
                 .expect("SHA-256 output length"),
         ))
     }
+
+    /// The certificate principal of this leaf: the same SHA-256, so the
+    /// hub's control-message budget (#2034) and a direct listener's key a
+    /// certificate alike.
+    pub(super) fn principal(&self) -> crate::port::ScPrincipal {
+        crate::port::ScPrincipal::from_leaf_sha256(self.0)
+    }
 }
 
 #[cfg(test)]

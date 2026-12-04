@@ -35,10 +35,12 @@ pub struct ScHubOutcomeCounts {
     /// Expired WebSocket upgrade deadlines.
     pub websocket_timeouts: u64,
     /// WebSocket upgrade requests the hub refused (#2888): no BACnet/SC hub
-    /// subprotocol among those offered, or a request that is not a valid
-    /// upgrade (method, HTTP version, an absent or malformed upgrade header
-    /// or key, an unparseable or oversized request). A peer that ends the
-    /// connection before its request is complete is not counted here.
+    /// subprotocol among those offered, counted once the hub's 400 answer is
+    /// written, or a request that is not a valid upgrade (method, HTTP
+    /// version, an absent or malformed upgrade header or key, an unparseable
+    /// request, or one too large or split across many small reads). A peer
+    /// that resets before the 400 is written, or ends the connection before
+    /// its request is complete, is not counted here.
     pub websocket_upgrade_refusals: u64,
     /// Expired SC Connect-Request deadlines.
     pub connect_timeouts: u64,
@@ -52,8 +54,8 @@ pub struct ScHubOutcomeCounts {
     pub unicast_send_error: u64,
     /// Matching-registration heartbeat removals, including generation exhaustion.
     pub heartbeat_retirements: u64,
-    /// Network-layer messages a registered connection sent over its
-    /// per-source rate limit (#2034), dropped before relay: the transports'
+    /// Network-layer messages a registered client sent over its
+    /// certificate's rate limit (#2034), dropped before relay: the transports'
     /// [`ScControlRateLimit`](crate::sc::ScControlRateLimit), set with
     /// [`ScHubTlsConfig::with_control_rate_limit`](super::ScHubTlsConfig::with_control_rate_limit).
     /// Unicast and broadcast alike; APDUs are never charged.

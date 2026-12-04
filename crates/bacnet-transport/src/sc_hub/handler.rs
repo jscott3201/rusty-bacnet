@@ -39,7 +39,8 @@ pub(super) async fn run(
     // first diagnostic. NAK/relay/silence decisions are unchanged.
     let mut malformed_diag = DiagnosticThrottle::new();
     let mut broadcast_rate = super::broadcast_rate::SenderBudget::for_connection();
-    let mut control_rate = super::control_rate::SourceControl::for_connection(timing.control_rate);
+    let principal = verified_leaf.as_ref().map(|leaf| leaf.principal());
+    let mut control_rate = super::control_rate::SourceControl::for_connection(principal);
     let mut graceful_signal = graceful.signal();
     // A refusal ends the connection on purpose: the lease closes it (#2463).
     let refused = |lease: &mut super::retirement::Lease, why| {

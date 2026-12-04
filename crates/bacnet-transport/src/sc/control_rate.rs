@@ -17,7 +17,9 @@
 //! certificate has one budget across VMACs and reconnects. A hub-relayed
 //! message's source is its originating VMAC, the hub's registration of its
 //! client: a hub client that registers under several VMACs, one after
-//! another or through several hubs, gets a budget for each.
+//! another or through several hubs, gets a budget for each. The hub's own
+//! relay keeps one of these tables for all its clients, keyed by each
+//! client's certificate principal (#2034).
 //!
 //! Bounds: at most [`CONTROL_RATE_SOURCES`] buckets. When the table is full,
 //! buckets that have refilled completely are dropped first (losing nothing,
@@ -175,33 +177,6 @@ impl ControlRate {
     #[cfg(test)]
     pub(crate) fn tracked(&self) -> usize {
         self.sources.len()
-    }
-}
-
-/// One source's budget, held by an owner that keeps each source's state
-/// itself: the hub relay gives each registered connection its own (#2034).
-/// The same limit and bucket as each source of a [`ControlRate`].
-#[cfg(feature = "sc-tls")]
-#[derive(Debug)]
-pub(crate) struct ControlBudget {
-    limit: ScControlRateLimit,
-    bucket: Bucket,
-}
-
-#[cfg(feature = "sc-tls")]
-impl ControlBudget {
-    /// A full budget under `limit`, which the caller has validated.
-    pub(crate) fn new(limit: ScControlRateLimit, now: Instant) -> Self {
-        Self {
-            limit,
-            bucket: Bucket::full(limit, now),
-        }
-    }
-
-    /// Whether one more network-layer message may pass now, charging the
-    /// budget if so.
-    pub(crate) fn admit(&mut self, now: Instant) -> bool {
-        self.bucket.take(self.limit, now)
     }
 }
 

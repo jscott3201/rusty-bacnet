@@ -1,14 +1,66 @@
-//! The relay's per-source network-layer message limit (#2034), over public
-//! startup and TLS loopback with frozen Tokio time and wire barriers.
+//! The relay's per-certificate network-layer message limit (#2034), over
+//! public startup and TLS loopback with frozen Tokio time and wire barriers.
+//! Each test site has one CA and gives every client a certificate of its
+//! own, so a test chooses which connections share a budget.
 use super::*;
 use crate::sc::ScControlRateLimit;
-use crate::sc_frame::BROADCAST_VMAC;
+use crate::sc_frame::{BACNET_SC_HUB_SUBPROTOCOL, BROADCAST_VMAC};
 use crate::sc_hub::ScHubHandshakeTimeouts;
 use crate::sc_hub::deadline_test_support::{ClientWs, TestTls, poll_io, request};
+use crate::sc_tls::boxed;
 use bacnet_types::error::Error;
 use futures_util::{SinkExt, StreamExt};
+use rcgen::{CertificateParams, Issuer, KeyPair};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::ClientRequestBuilder;
+
+/// One CA, the hub's certificate for localhost, and a fresh client
+/// certificate for each [`Site::client`].
+struct Site {
+    params: CertificateParams,
+    key: KeyPair,
+    ca: CertificateDer<'static>,
+}
+
+impl Site {
+    fn new() -> Self {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let key = KeyPair::generate().unwrap();
+        let ca = params.self_signed(&key).unwrap().der().clone();
+        Self { params, key, ca }
+    }
+
+    fn leaf(&self, name: &str) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
+        let key = KeyPair::generate().unwrap();
+        let leaf = CertificateParams::new(vec![name.into()])
+            .unwrap()
+            .signed_by(&key, &Issuer::from_params(&self.params, &self.key))
+            .unwrap();
+        let key = PrivatePkcs8KeyDer::from(key.serialize_der()).into();
+        (leaf.der().clone(), key)
+    }
+
+    fn hub(&self) -> ScHubTlsConfig {
+        let (leaf, key) = self.leaf("localhost");
+        ScHubTlsConfig::from_der(vec![self.ca.clone()], vec![leaf], key).unwrap()
+    }
+
+    /// A client presenting a certificate no other client has.
+    fn client(&self) -> Arc<rustls::ClientConfig> {
+        let (leaf, key) = self.leaf("bacnet-client");
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(self.ca.clone()).unwrap();
+        let config = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_client_auth_cert(vec![leaf], key)
+            .unwrap();
+        Arc::new(config)
+    }
+}
 
 /// Network-layer message type 0x00, the router query: the message bit is set.
 const CONTROL: &[u8] = &[1, 0x80, 0x00];
@@ -28,8 +80,29 @@ async fn recv(peer: &mut ClientWs) -> Vec<u8> {
     }
 }
 
-async fn connect(tls: &TestTls, hub: &ScHub, id: u8) -> ClientWs {
-    let mut peer = poll_io(tls.websocket(hub.local_addr().unwrap())).await;
+/// TLS with `client`'s certificate, the hub upgrade, and Connect as VMAC
+/// and UUID `id`.
+async fn connect(client: &Arc<rustls::ClientConfig>, hub: &ScHub, id: u8) -> ClientWs {
+    let address = hub.local_addr().unwrap();
+    let mut peer = poll_io(boxed(|| async {
+        let tcp = crate::port_ownership::connect_loopback(address).await;
+        tcp.set_nodelay(true).unwrap();
+        let tls = tokio_rustls::TlsConnector::from(client.clone())
+            .connect(ServerName::try_from("localhost").unwrap(), tcp)
+            .await
+            .unwrap();
+        let request = ClientRequestBuilder::new(
+            format!("wss://localhost:{}", address.port())
+                .parse()
+                .unwrap(),
+        )
+        .with_sub_protocol(BACNET_SC_HUB_SUBPROTOCOL);
+        tokio_tungstenite::client_async(request, tls)
+            .await
+            .unwrap()
+            .0
+    }))
+    .await;
     poll_io(peer.send(request([id; 6], [id; 16])))
         .await
         .unwrap();
@@ -90,14 +163,23 @@ async fn drops(hub: &ScHub) -> u64 {
     hub.status().await.outcomes.control_rate_drops
 }
 
+async fn until_clients(hub: &ScHub, count: usize) {
+    poll_io(async {
+        while hub.status().await.client_count != count {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
-async fn an_over_limit_source_is_dropped_and_counted_while_others_relay() {
-    let tls = TestTls::new();
+async fn an_over_limit_certificate_is_dropped_and_counted_while_others_relay() {
+    let site = Site::new();
     let limit = ScControlRateLimit::new(4, 2);
-    let mut hub = start(tls.hub_config.clone().with_control_rate_limit(limit)).await;
-    let mut a = connect(&tls, &hub, 42).await;
-    let mut b = connect(&tls, &hub, 43).await;
-    let mut c = connect(&tls, &hub, 44).await;
+    let mut hub = start(site.hub().with_control_rate_limit(limit)).await;
+    let mut a = connect(&site.client(), &hub, 42).await;
+    let mut b = connect(&site.client(), &hub, 43).await;
+    let mut c = connect(&site.client(), &hub, 44).await;
 
     // Unicast: the first four of a's ten pass, byte for byte.
     burst(&mut a, 0, 10, [43; 6], CONTROL).await;
@@ -112,7 +194,7 @@ async fn an_over_limit_source_is_dropped_and_counted_while_others_relay() {
     burst(&mut a, 100, 8, [43; 6], APDU).await;
     barrier(&mut a).await;
     assert_eq!(relayed_ids(&mut b).await, (100..108).collect::<Vec<_>>());
-    // Another source has its own budget.
+    // Another certificate has its own budget.
     burst(&mut c, 200, 4, [43; 6], CONTROL).await;
     barrier(&mut c).await;
     assert_eq!(relayed_ids(&mut b).await, (200..204).collect::<Vec<_>>());
@@ -150,10 +232,9 @@ async fn an_over_limit_source_is_dropped_and_counted_while_others_relay() {
 
 #[tokio::test(start_paused = true)]
 async fn a_message_the_limit_drops_spends_no_broadcast_budget() {
-    let tls = TestTls::new();
-    let config = tls
-        .hub_config
-        .clone()
+    let site = Site::new();
+    let config = site
+        .hub()
         .with_control_rate_limit(ScControlRateLimit::new(2, 1))
         .with_broadcast_rate_policy(ScHubBroadcastRatePolicy {
             sender_burst: 4,
@@ -162,8 +243,8 @@ async fn a_message_the_limit_drops_spends_no_broadcast_budget() {
             global_per_second: 16,
         });
     let mut hub = start(config).await;
-    let mut a = connect(&tls, &hub, 42).await;
-    let mut b = connect(&tls, &hub, 43).await;
+    let mut a = connect(&site.client(), &hub, 42).await;
+    let mut b = connect(&site.client(), &hub, 43).await;
 
     burst(&mut a, 0, 4, BROADCAST_VMAC, CONTROL).await;
     barrier(&mut a).await;
@@ -185,43 +266,75 @@ async fn a_message_the_limit_drops_spends_no_broadcast_budget() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_closed_connection_takes_its_budget_and_a_reconnect_starts_full() {
-    let tls = TestTls::new();
+async fn parallel_connections_with_one_certificate_share_its_budget() {
+    let site = Site::new();
+    let (alice, other, observer) = (site.client(), site.client(), site.client());
     let limit = ScControlRateLimit::new(3, 1);
-    let mut hub = start(tls.hub_config.clone().with_control_rate_limit(limit)).await;
-    let mut b = connect(&tls, &hub, 43).await;
-    let mut a = connect(&tls, &hub, 42).await;
+    let mut hub = start(site.hub().with_control_rate_limit(limit)).await;
+    let mut b = connect(&observer, &hub, 43).await;
+    let mut a = connect(&alice, &hub, 42).await;
+    burst(&mut a, 0, 2, [43; 6], CONTROL).await;
+    barrier(&mut a).await;
+    assert_eq!(relayed_ids(&mut b).await, [0, 1]);
+
+    // A second connection with the same certificate, at another VMAC and
+    // UUID, spends what is left of the same budget.
+    let mut parallel = connect(&alice, &hub, 44).await;
+    burst(&mut parallel, 10, 3, [43; 6], CONTROL).await;
+    barrier(&mut parallel).await;
+    assert_eq!(relayed_ids(&mut b).await, [10]);
+    assert_eq!(drops(&hub).await, 2);
+    // So does the first, and another certificate has a budget of its own.
+    let mut d = connect(&other, &hub, 46).await;
+    burst(&mut a, 20, 1, [43; 6], CONTROL).await;
+    burst(&mut d, 30, 3, [43; 6], CONTROL).await;
+    barrier(&mut a).await;
+    barrier(&mut d).await;
+    assert_eq!(relayed_ids(&mut b).await, [30, 31, 32]);
+    assert_eq!(drops(&hub).await, 3);
+    poll_io(hub.stop()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reconnect_spends_the_same_certificates_budget() {
+    let site = Site::new();
+    let (alice, observer) = (site.client(), site.client());
+    let limit = ScControlRateLimit::new(3, 1);
+    let mut hub = start(site.hub().with_control_rate_limit(limit)).await;
+    let mut b = connect(&observer, &hub, 43).await;
+    let mut a = connect(&alice, &hub, 42).await;
     burst(&mut a, 0, 5, [43; 6], CONTROL).await;
     barrier(&mut a).await;
     assert_eq!(relayed_ids(&mut b).await, [0, 1, 2]);
     assert_eq!(drops(&hub).await, 2);
 
-    // Disconnect: the hub keeps nothing for the closed connection.
+    // The hub keeps the budget past the connection: reconnecting, at
+    // another VMAC and UUID, refills nothing.
     drop(a);
-    poll_io(async {
-        while hub.status().await.client_count != 1 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    let mut a = connect(&tls, &hub, 42).await;
-    burst(&mut a, 10, 5, [43; 6], CONTROL).await;
-    barrier(&mut a).await;
-    assert_eq!(relayed_ids(&mut b).await, [10, 11, 12]);
+    until_clients(&hub, 1).await;
+    let mut again = connect(&alice, &hub, 45).await;
+    burst(&mut again, 10, 2, [43; 6], CONTROL).await;
+    barrier(&mut again).await;
+    assert!(relayed_ids(&mut b).await.is_empty());
     assert_eq!(drops(&hub).await, 4);
+
+    // It refills at its rate, whichever connection then spends it.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    burst(&mut again, 20, 2, [43; 6], CONTROL).await;
+    barrier(&mut again).await;
+    assert_eq!(relayed_ids(&mut b).await, [20]);
+    assert_eq!(drops(&hub).await, 5);
     poll_io(hub.stop()).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_default_limit_is_the_transports_and_passes_a_burst_of_256() {
-    let tls = TestTls::new();
-    assert_eq!(
-        tls.hub_config.control_rate_limit(),
-        ScControlRateLimit::default()
-    );
-    let mut hub = start(tls.hub_config.clone()).await;
-    let mut a = connect(&tls, &hub, 42).await;
-    let mut b = connect(&tls, &hub, 43).await;
+    let site = Site::new();
+    let config = site.hub();
+    assert_eq!(config.control_rate_limit(), ScControlRateLimit::default());
+    let mut hub = start(config).await;
+    let mut a = connect(&site.client(), &hub, 42).await;
+    let mut b = connect(&site.client(), &hub, 43).await;
     burst(&mut a, 0, 257, [43; 6], CONTROL).await;
     barrier(&mut a).await;
     assert_eq!(relayed_ids(&mut b).await.len(), 256);

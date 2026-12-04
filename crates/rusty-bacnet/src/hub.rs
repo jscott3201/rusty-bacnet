@@ -244,14 +244,16 @@ impl PyScHub {
     ///         Rate fields must be in 1..=u64::MAX/1_000_000_000. Exhaustion
     ///         silently drops and increments the existing redacted counters.
     ///     control_rate_limit: ``(burst, per_second)``, the network-layer
-    ///         messages each registered client may have relayed back to back
+    ///         messages each client certificate may have relayed back to back
     ///         and then each second (#2034); None (default) is the BACnet/SC
     ///         transports' 256 then 32 a second. The burst must be 1 to 4096
     ///         and the rate at least 1, else ValueError; a negative value
-    ///         raises OverflowError. One over its client's budget is dropped
-    ///         before relay, unicast or broadcast, spends no broadcast budget,
-    ///         and counts in ``status()["outcomes"]["control_rate_drops"]``.
-    ///         APDUs are never charged; a reconnect starts with a full budget.
+    ///         raises OverflowError. One over its certificate's budget is
+    ///         dropped before relay, unicast or broadcast, spends no broadcast
+    ///         budget, and counts in
+    ///         ``status()["outcomes"]["control_rate_drops"]``. APDUs are never
+    ///         charged. Reconnects and parallel connections under one
+    ///         certificate share its budget.
     ///     certificate_bindings: Optional nonempty sequence of frozen
     ///         ScHubCertificateBinding groups. Mapped-only admission with offline
     ///         UUID/VMAC reservations; shape, ownership and local VMAC overlap

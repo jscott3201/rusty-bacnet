@@ -56,9 +56,19 @@ pub(super) struct ClientRegistry {
     /// out (#1950): a client that stops reading would otherwise set one off
     /// for every frame relayed to it.
     pub(super) relay_warning: crate::warn_throttle::WarnThrottle,
+    /// Network-layer message budgets by client certificate (#2034).
+    pub(super) control_rate: super::control_rate::HubControlRate,
 }
 
 impl ClientRegistry {
+    /// An empty registry whose relay charges under `control_rate`.
+    pub(super) fn new(control_rate: crate::sc::ScControlRateLimit) -> Self {
+        Self {
+            control_rate: super::control_rate::HubControlRate::new(control_rate),
+            ..Self::default()
+        }
+    }
+
     pub(super) async fn lock(
         &self,
     ) -> tokio::sync::MutexGuard<'_, std::collections::HashMap<super::Vmac, HubClient>> {

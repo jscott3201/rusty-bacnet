@@ -43,7 +43,14 @@ class HubUpgradeRefusalTests(mtls.MtlsFixture):
             await self.close_raw(writer)
 
     async def refusals(self, hub):
-        return (await hub.status())["outcomes"]["websocket_upgrade_refusals"]
+        """The count once the hub has finished with every connection: a
+        connection's slot is released after its outcome is counted, so the
+        peer's own view of the socket closing is not enough."""
+        deadline = asyncio.get_running_loop().time() + 5
+        while (status := await hub.status())["handshake_count"] != 0:
+            self.assertLess(asyncio.get_running_loop().time(), deadline,
+                            "the hub kept a connection slot")
+        return status["outcomes"]["websocket_upgrade_refusals"]
 
     async def test_a_refused_upgrade_is_counted_and_a_valid_one_is_not(self):
         hub = self.hub()

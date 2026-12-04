@@ -284,7 +284,6 @@ pub(super) fn probe_runtime() -> super::timing::HubTiming {
         origin: tokio::time::Instant::now() - Duration::from_secs(100),
         policy: ack_bound_policy(),
         relay_send_budget: Duration::from_secs(5),
-        control_rate: crate::sc::ScControlRateLimit::default(),
     }
 }
 

@@ -1,10 +1,11 @@
 """The hub relay's per-client network-layer message limit (#2034).
 
 ``ScHub(control_rate_limit=(burst, per_second))`` takes the BACnet/SC
-transports' limit and rules; raw stdlib TLS peers against the installed
-native hub show one client's excess dropped and counted in
-``status()["outcomes"]["control_rate_drops"]`` while its APDUs and another
-client's control messages still relay. The Rust tests pin the timing.
+transports' limit and rules, and charges it per client certificate. Raw
+stdlib TLS peers against the installed native hub show one certificate's
+excess dropped and counted in ``status()["outcomes"]["control_rate_drops"]``
+while its APDUs and another certificate's control messages still relay.
+The Rust tests pin the timing and the sharing across connections.
 """
 import asyncio
 import inspect
@@ -50,12 +51,12 @@ class HubControlRateConfigTests(mtls.MtlsFixture):
 
 
 class HubControlRateWireTests(mtls.MtlsFixture):
-    async def open_peer(self, address, vmac, uuid):
+    async def open_peer(self, address, vmac, uuid, certificate):
         """A registered raw hub connector: TLS, WebSocket upgrade, Connect."""
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_3
         context.load_verify_locations(self.path("site.pem"))
-        context.load_cert_chain(self.path("client.pem"), self.path("client.key"))
+        context.load_cert_chain(self.path(f"{certificate}.pem"), self.path(f"{certificate}.key"))
         reader, writer = await asyncio.wait_for(asyncio.open_connection(
             "127.0.0.1", int(address.rsplit(":", 1)[1]), ssl=context,
             server_hostname="localhost"), 3)
@@ -107,9 +108,10 @@ class HubControlRateWireTests(mtls.MtlsFixture):
         self.addAsyncCleanup(self.stop_hub, hub)
         await asyncio.wait_for(hub.start(), 3)
         address = await hub.address()
-        a = await self.open_peer(address, A_VMAC, b"\xaa" * 16)
-        b = await self.open_peer(address, B_VMAC, b"\xbb" * 16)
-        c = await self.open_peer(address, C_VMAC, b"\xcc" * 16)
+        # The budget is per certificate: c presents another one than a.
+        a = await self.open_peer(address, A_VMAC, b"\xaa" * 16, "client")
+        b = await self.open_peer(address, B_VMAC, b"\xbb" * 16, "server")
+        c = await self.open_peer(address, C_VMAC, b"\xcc" * 16, "server")
 
         # A burst of 2 refilling at 1 a second: of six sent in one write, 4
         # are over budget, 3 if a refill lands while they are read.
@@ -127,7 +129,7 @@ class HubControlRateWireTests(mtls.MtlsFixture):
         self.assertEqual(outcomes["control_rate_drops"], 6 - len(control))
         self.assertEqual(outcomes["unicast_no_target"], 0)
 
-        # Another client has its own budget.
+        # Another certificate has its own budget.
         await self.send(c[1], *(self.npdu(20 + i, B_VMAC, CONTROL) for i in range(2)))
         self.assertEqual(await self.relayed(c), [])
         self.assertEqual(await self.relayed(b), [(20, C_VMAC, CONTROL), (21, C_VMAC, CONTROL)])

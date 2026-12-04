@@ -313,7 +313,7 @@ impl ScHub {
 
         debug!("BACnet/SC hub listening on {local_addr}");
 
-        let clients: Clients = Arc::new(client::ClientRegistry::default());
+        let clients: Clients = Arc::new(client::ClientRegistry::new(control_rate));
         let active = Arc::new(AtomicUsize::new(0));
 
         let tasks = tasks::Tasks::new();
@@ -321,7 +321,6 @@ impl ScHub {
         let tasks = tasks.with_graceful_timeouts(graceful_timeouts);
         let mut tasks = tasks.with_probe_policy(probe_policy);
         tasks.timing.relay_send_budget = relay_send_budget;
-        tasks.timing.control_rate = control_rate;
         let task = tokio::spawn(connection::accept_loop_with_counter(
             HubListener {
                 listener,

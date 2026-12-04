@@ -1,19 +1,22 @@
-//! Per-source limit on relayed network-layer messages (#2034).
+//! Per-certificate limit on relayed network-layer messages (#2034).
 //!
 //! The BACnet/SC transports and the direct listener charge each source's
 //! network-layer messages against [`ScControlRateLimit`] (#518). The hub's
-//! relay charges them too, with the same limit, the same token bucket and
-//! the same test of what counts (an ASHRAE NPDU with the message bit set);
-//! an APDU is never charged, so a control flood cannot hold back anyone's
+//! relay charges them too, with the same limit and the same table,
+//! [`ControlRate`]: its token buckets, its bound of 256 sources with a
+//! shared overflow bucket, its eviction of buckets that have refilled, and
+//! its test of what counts (an ASHRAE NPDU with the message bit set). An
+//! APDU is never charged, so a control flood cannot hold back anyone's
 //! application traffic.
 //!
-//! A source is one registered connection. Its bucket lives in that
-//! connection's handler, as its broadcast sender bucket does, so the hub
-//! keeps no map: a connection relays only once registered, so at most the
-//! registered-client cap of buckets are ever charged, and a bucket goes when
-//! its connection ends. A reconnect therefore starts with a full bucket, the
-//! same trade the broadcast budget makes; it costs the sender a whole TLS,
-//! WebSocket and Connect handshake under the hub's handshake caps. A
+//! A source is a client certificate, as on the direct listener: the
+//! [`ScPrincipal`] of the leaf the TLS handshake verified. Reconnects and
+//! parallel connections under one certificate share its budget, and so do
+//! clients that share a certificate. A budget outlives its connections
+//! until it has refilled and the table needs its slot. The hub's TLS
+//! policy verifies every client's certificate, so every registered
+//! connection has a principal; one without (only test fixtures build such
+//! a connection) would spend a budget keyed by its registered VMAC. A
 //! transport behind the hub still keys its own budget by the originating
 //! VMAC the hub stamps.
 //!
@@ -27,39 +30,77 @@
 //! the hub-wide broadcast budget refuses. Drops are silent on the wire, as
 //! broadcast drops are, and warn at most once a second per connection.
 //!
-//! Cost per relayed NPDU: one comparison on two octets for an APDU, and one
-//! bucket update in handler-owned state for a network-layer message. No
-//! lock, allocation or await is added.
+//! Cost per relayed NPDU: one comparison on two octets for an APDU. A
+//! network-layer message also takes the hub-wide table's std lock for one
+//! hash lookup and bucket update, never across an await; a certificate's
+//! first message may grow the table, which stays at most 256 sources.
 
+use std::sync::Mutex as StdMutex;
+
+use bacnet_types::MacAddr;
+use bacnet_types::sync::MutexExt;
 use tokio::time::Instant;
 
+use crate::port::ScPrincipal;
 use crate::sc::ScControlRateLimit;
-use crate::sc::control_rate::{ControlBudget, is_network_message};
+use crate::sc::control_rate::{ControlRate, ControlSource, is_network_message};
 use crate::sc::diagnostic_throttle::DiagnosticThrottle;
+use crate::sc::npdu_admission::ScIngressPath;
 use crate::sc_frame::Vmac;
 
 use super::Clients;
 
-/// One connection's network-layer message budget and its drop warnings.
+/// The hub's control-message budgets, one table for all its connections.
+pub(super) struct HubControlRate(StdMutex<ControlRate>);
+
+impl HubControlRate {
+    /// Empty budgets under `limit`, which the caller has validated.
+    pub(super) fn new(limit: ScControlRateLimit) -> Self {
+        Self(StdMutex::new(ControlRate::new(limit)))
+    }
+
+    /// Whether `source` may relay one more network-layer message now,
+    /// charging its bucket if so. The lock is held for this call only.
+    fn admit(&self, source: ControlSource) -> bool {
+        self.0.locked().admit(source, Instant::now())
+    }
+}
+
+impl Default for HubControlRate {
+    fn default() -> Self {
+        Self::new(ScControlRateLimit::default())
+    }
+}
+
+/// One connection's handle on its certificate's budget, and its own drop
+/// warnings.
 pub(super) struct SourceControl {
-    budget: ControlBudget,
+    principal: Option<ScPrincipal>,
     diagnostic: DiagnosticThrottle,
 }
 
 impl SourceControl {
-    /// A full budget for a new connection.
-    pub(super) fn for_connection(limit: ScControlRateLimit) -> Self {
+    /// The handle for a connection whose TLS handshake verified `principal`.
+    pub(super) fn for_connection(principal: Option<ScPrincipal>) -> Self {
         Self {
-            budget: ControlBudget::new(limit, Instant::now()),
+            principal,
             diagnostic: DiagnosticThrottle::new(),
         }
     }
 
     /// Whether the connection registered as `registered_vmac` may relay
     /// `npdu` now. An APDU always may; a network-layer message spends one
-    /// token, and without one it is counted and dropped.
+    /// of its certificate's tokens, and without one it is counted and
+    /// dropped.
     pub(super) fn admit(&mut self, npdu: &[u8], registered_vmac: Vmac, clients: &Clients) -> bool {
-        if !is_network_message(npdu) || self.budget.admit(Instant::now()) {
+        if !is_network_message(npdu) {
+            return true;
+        }
+        let source = match self.principal {
+            Some(principal) => ControlSource::Principal(principal),
+            None => ControlSource::Vmac(ScIngressPath::Hub, MacAddr::from_slice(&registered_vmac)),
+        };
+        if clients.control_rate.admit(source) {
             return true;
         }
         super::outcomes::increment(&clients.outcomes.control_rate_drops);

@@ -10824,10 +10824,12 @@ class ScHubOutcomeCounts(TypedDict):
     websocket_timeouts: int
     websocket_upgrade_refusals: int
     """WebSocket upgrades the hub refused (#2888): no BACnet/SC hub
-    subprotocol offered, or a request that is not a valid upgrade (method,
-    HTTP version, a missing or malformed upgrade header or key, an
-    unparseable or oversized request). Timeouts and a peer that ends the
-    connection mid-request are not counted here."""
+    subprotocol offered, counted once the hub's 400 answer is written, or a
+    request that is not a valid upgrade (method, HTTP version, a missing or
+    malformed upgrade header or key, an unparseable request, or one too
+    large or split across many small reads). Timeouts, a peer that resets
+    before the 400 is written and a peer that ends the connection
+    mid-request are not counted here."""
     connect_timeouts: int
     unicast_no_target: int
     unicast_target_limit: int
@@ -10842,9 +10844,9 @@ class ScHubOutcomeCounts(TypedDict):
     than the hub's ``peer_chain_limit`` (#2891), counted before any of
     them was checked."""
     control_rate_drops: int
-    """Network-layer messages a registered client sent over the hub's
-    ``control_rate_limit`` (#2034), dropped before relay, unicast or
-    broadcast alike. APDUs are never charged."""
+    """Network-layer messages over their client certificate's budget
+    under the hub's ``control_rate_limit`` (#2034), dropped before relay,
+    unicast or broadcast alike. APDUs are never charged."""
 
 class ScHubStatus(TypedDict):
     """Bounded hub snapshot: counts and kind labels only (no keys/VMAC maps)."""
@@ -10963,14 +10965,14 @@ class ScHub:
     certificates, not bytes.
     ``control_rate_limit`` (#2034, default None: the BACnet/SC transports'
     256 then 32 a second) is ``(burst, per_second)``, the network-layer
-    messages each registered client may have relayed back to back and then
+    messages each client certificate may have relayed back to back and then
     each second. The burst must be 1 to 4096 and the rate at least 1
     (ValueError otherwise; negative values raise OverflowError). A message
-    over its client's budget is dropped before relay, unicast or broadcast,
-    spends no broadcast budget, and counts in
+    over its certificate's budget is dropped before relay, unicast or
+    broadcast, spends no broadcast budget, and counts in
     ``status()["outcomes"]["control_rate_drops"]``. APDUs are never
-    charged; each connection has its own budget, so a reconnect starts with
-    a full one.
+    charged. Reconnects and parallel connections under one certificate
+    share its budget, and so do clients that share a certificate.
     ``stop()`` is forceful and idempotent; ``shutdown_gracefully()`` runs the
     Disconnect/Ack/close exchange and consumes the hub; dropping the hub
     without awaiting close only seals admission and cannot guarantee cleanup.
