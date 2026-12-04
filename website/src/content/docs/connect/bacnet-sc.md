@@ -103,6 +103,10 @@ Things to know before changing it:
 
 To see what a link uses, read `key_exchange_policy` and `key_exchange` in a node's `ScLinkStatus`, and `key_exchange_policy` and the `key_exchange_refusals` count in `ScHubStatus`.
 
+## Limit the certificates a peer presents
+
+Each end also caps how many certificates the other may present in its handshake, its own included: 4 by default, room for a leaf and up to three issuing CAs, where a site chain is usually two or three. Set it from 1 to 16 with `peer_chain_limit=` on Python's `ScHub`, `sc_peer_chain_limit=` on `BACnetClient`, `BACnetServer` and `ScEndpoint`, or `with_peer_chain_limit(ScPeerChainLimit)` on either Rust configuration. A longer chain is refused on its count before any certificate in it is checked, and no session is kept for it. A hub counts each refusal in `peer_chain_refusals` under its status outcomes; a node's failed dial names the count and the limit. The setting counts certificates, not bytes: the TLS library already caps each handshake message just under 64 KiB.
+
 ## Read what a connection negotiated
 
 Every TLS connection carries a report, `ScTlsSession`, captured once when its handshake finishes. A node reads it from `ScTransport::tls_session()` (or `ScTlsPeerInfo::session()`); a hub lists one per registered client with `ScHub::sessions()`, and counts them in `hybrid_sessions` and `classical_sessions` of `ScHubStatus`.

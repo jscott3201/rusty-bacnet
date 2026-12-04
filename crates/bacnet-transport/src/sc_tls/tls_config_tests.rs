@@ -375,3 +375,52 @@ fn setting_the_policy_rebuilds_both_roles_and_keeps_the_identity() {
         );
     }
 }
+
+/// The peer chain limit and the key-exchange policy are set apart and kept
+/// apart (#2891): each rebuild keeps the other, and the identity.
+#[test]
+fn the_peer_chain_limit_and_the_policy_each_survive_the_other_being_set() {
+    let m = Material::new(None);
+    let default = m.policy();
+    assert_eq!(default.peer_chain_limit(), ScPeerChainLimit::DEFAULT);
+    let three = ScPeerChainLimit::new(3).unwrap();
+    let both = default
+        .clone()
+        .with_key_exchange_policy(ScKeyExchangePolicy::HybridRequired)
+        .unwrap()
+        .with_peer_chain_limit(three)
+        .unwrap();
+    assert_eq!(both.peer_chain_limit(), three);
+    assert_eq!(
+        both.key_exchange_policy(),
+        ScKeyExchangePolicy::HybridRequired
+    );
+    let back = both
+        .with_key_exchange_policy(ScKeyExchangePolicy::ClassicalOnly)
+        .unwrap();
+    assert_eq!(back.peer_chain_limit(), three);
+    // A new configuration, from the one parsed key.
+    assert!(!Arc::ptr_eq(&default.inner, &back.inner));
+    assert!(Arc::ptr_eq(
+        &default.material.certified,
+        &back.material.certified
+    ));
+}
+
+/// A rebuild asks again for the policy that was asked for, so a fallback
+/// the FIPS guard made stays a fallback, with its note.
+#[test]
+fn a_rebuild_asks_for_the_policy_that_was_asked_for() {
+    let fell_back = KeyExchange {
+        policy: ScKeyExchangePolicy::ClassicalOnly,
+        fips_fallback: true,
+    };
+    assert_eq!(fell_back.requested(), ScKeyExchangePolicy::PreferHybrid);
+    for policy in ScKeyExchangePolicy::ALL.iter().copied() {
+        let chosen = KeyExchange {
+            policy,
+            fips_fallback: false,
+        };
+        assert_eq!(chosen.requested(), policy);
+    }
+}

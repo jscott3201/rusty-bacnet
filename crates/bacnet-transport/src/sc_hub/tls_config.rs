@@ -2,7 +2,7 @@
 
 use std::{fmt, path::Path, sync::Arc};
 
-use crate::sc::ScKeyExchangePolicy;
+use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
 use crate::sc_tls::ScTlsConfigError;
 use crate::sc_tls::key_exchange::{self, KeyExchange};
 use crate::sc_tls::material::Material;
@@ -25,6 +25,11 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 /// SecP256r1MLKEM768 and the classical x25519, secp256r1 and secp384r1, and
 /// settles on a hybrid with every client that offers one, wherever the
 /// client lists it. Change it with [`Self::with_key_exchange_policy`].
+///
+/// A client that presents more certificates than an [`ScPeerChainLimit`]
+/// (default 4) is refused before its chain is verified, and counted in
+/// [`ScHubOutcomeCounts::peer_chain_refusals`](super::ScHubOutcomeCounts::peer_chain_refusals).
+/// Change it with [`Self::with_peer_chain_limit`].
 ///
 /// Clones share the same constrained configuration. There is no raw configuration
 /// getter, mutable access, or unchecked conversion from caller-managed TLS.
@@ -106,6 +111,7 @@ pub struct ScHubTlsConfig {
     /// Trust and the parsed identity, to rebuild from under another policy.
     material: Material,
     key_exchange: KeyExchange,
+    peer_chain_limit: ScPeerChainLimit,
     certificate_bindings: Option<super::ScHubCertificateBindings>,
     broadcast_rate: super::ScHubBroadcastRatePolicy,
     admission_limits: super::ScHubAdmissionLimits,
@@ -176,13 +182,15 @@ impl ScHubTlsConfig {
     }
 
     fn build(material: Material) -> Result<Self, ScTlsConfigError> {
+        let peer_chain_limit = ScPeerChainLimit::default();
         let (key_exchange, inner, hybrid_only) =
-            tls_configs(&material, ScKeyExchangePolicy::default())?;
+            tls_configs(&material, ScKeyExchangePolicy::default(), peer_chain_limit)?;
         Ok(Self {
             inner,
             hybrid_only,
             material,
             key_exchange,
+            peer_chain_limit,
             certificate_bindings: None,
             broadcast_rate: super::ScHubBroadcastRatePolicy::default(),
             admission_limits: super::ScHubAdmissionLimits::default(),
@@ -219,8 +227,42 @@ impl ScHubTlsConfig {
         policy: ScKeyExchangePolicy,
     ) -> Result<Self, ScTlsConfigError> {
         // Only these three fields: every other setting is the caller's.
-        (self.key_exchange, self.inner, self.hybrid_only) = tls_configs(&self.material, policy)?;
+        (self.key_exchange, self.inner, self.hybrid_only) =
+            tls_configs(&self.material, policy, self.peer_chain_limit)?;
         Ok(self)
+    }
+
+    /// Set how many certificates a client may present (#2891). The default
+    /// is [`ScPeerChainLimit::DEFAULT`], 4; see [`ScPeerChainLimit`] for
+    /// what is counted and what is not. A refused client is counted in
+    /// [`ScHubOutcomeCounts::peer_chain_refusals`](super::ScHubOutcomeCounts::peer_chain_refusals).
+    ///
+    /// As [`Self::with_key_exchange_policy`] does, this rebuilds the TLS
+    /// configurations from what was already checked, with a new session
+    /// store, and changes no other setting. The one error is
+    /// [`ScTlsConfigError::KeyExchangeUnavailable`], from the key-exchange
+    /// policy in force.
+    ///
+    /// ```
+    /// use bacnet_transport::sc::ScPeerChainLimit;
+    /// use bacnet_transport::sc_hub::ScHubTlsConfig;
+    /// fn strict(tls: ScHubTlsConfig) -> Result<ScHubTlsConfig, Box<dyn std::error::Error>> {
+    ///     Ok(tls.with_peer_chain_limit(ScPeerChainLimit::new(3)?)?)
+    /// }
+    /// ```
+    pub fn with_peer_chain_limit(
+        mut self,
+        limit: ScPeerChainLimit,
+    ) -> Result<Self, ScTlsConfigError> {
+        (self.key_exchange, self.inner, self.hybrid_only) =
+            tls_configs(&self.material, self.key_exchange.requested(), limit)?;
+        self.peer_chain_limit = limit;
+        Ok(self)
+    }
+
+    /// How many certificates a client may present (#2891).
+    pub fn peer_chain_limit(&self) -> ScPeerChainLimit {
+        self.peer_chain_limit
     }
 
     /// The key-exchange policy in force. It is the policy asked for, except
@@ -409,6 +451,7 @@ impl ScHubTlsConfig {
 fn tls_configs(
     material: &Material,
     policy: ScKeyExchangePolicy,
+    chain_limit: ScPeerChainLimit,
 ) -> Result<
     (
         KeyExchange,
@@ -418,9 +461,10 @@ fn tls_configs(
     ScTlsConfigError,
 > {
     let key_exchange = key_exchange::resolve(policy)?;
-    let main = Arc::new(material.server_config(key_exchange.policy)?);
+    let main = Arc::new(material.server_config(key_exchange.policy, chain_limit)?);
     let hybrids = key_exchange::has_groups(ScKeyExchangePolicy::HybridRequired);
-    let hybrid_only = hybrid_only_config(material, key_exchange.policy, &main, hybrids)?;
+    let hybrid_only =
+        hybrid_only_config(material, key_exchange.policy, chain_limit, &main, hybrids)?;
     Ok((key_exchange, main, hybrid_only))
 }
 
@@ -432,13 +476,14 @@ fn tls_configs(
 fn hybrid_only_config(
     material: &Material,
     policy: ScKeyExchangePolicy,
+    chain_limit: ScPeerChainLimit,
     main: &Arc<rustls::ServerConfig>,
     hybrids: bool,
 ) -> Result<Option<Arc<rustls::ServerConfig>>, ScTlsConfigError> {
     if policy != ScKeyExchangePolicy::PreferHybrid || !hybrids {
         return Ok(None);
     }
-    let mut config = material.server_config(ScKeyExchangePolicy::HybridRequired)?;
+    let mut config = material.server_config(ScKeyExchangePolicy::HybridRequired, chain_limit)?;
     config.session_storage = Arc::clone(&main.session_storage);
     Ok(Some(Arc::new(config)))
 }

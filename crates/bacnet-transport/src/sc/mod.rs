@@ -70,6 +70,8 @@ pub use observability::ScLinkMonitor;
 pub use observability::{SC_EVENT_CAPACITY, ScActiveHub, ScDisconnectCause, ScEvent, ScLinkStatus};
 use observability::{ScDisconnectCause as Cause, ScObserver};
 pub(crate) mod npdu_admission;
+mod peer_chain_limit;
+pub use peer_chain_limit::ScPeerChainLimit;
 mod proprietary;
 mod random48;
 mod reconnect;

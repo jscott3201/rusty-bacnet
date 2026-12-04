@@ -49,6 +49,22 @@ pub(crate) fn classify_dial(
     }
 }
 
+/// The text a failed dial's message gives for `error`, which
+/// [`classify_dial`] sorted as `tls`: a refusal that one of this end's own
+/// settings made is told in this stack's words.
+pub(crate) fn dial_detail(tls: Option<ScTlsFailure>, error: &io::Error) -> String {
+    match tls {
+        Some(ScTlsFailure::KeyExchange(failure)) => format!("{failure} ({error})"),
+        // The library prints this error's inner value raw; the sentence
+        // says all it holds.
+        Some(ScTlsFailure::PeerCertificate(ScCertificateRejection::TooManyCertificates {
+            ..
+        })) => super::chain_limit::refusal(error)
+            .map_or_else(|| error.to_string(), |refused| refused.to_string()),
+        _ => error.to_string(),
+    }
+}
+
 /// The alerts a TLS 1.3 server answers an offer it cannot use with:
 /// handshake_failure (40), illegal_parameter (47), insufficient_security (71).
 fn refuses_an_offer(alert: ScTlsAlert) -> bool {
@@ -144,6 +160,15 @@ fn rejection(problem: &CertificateError) -> ScCertificateRejection {
         }
         C::InvalidPurpose | C::InvalidPurposeContext { .. } => ScCertificateRejection::WrongPurpose,
         C::Revoked => ScCertificateRejection::Revoked,
+        // The peer chain limit's refusal (#2891) is the only "other" error
+        // given a name of its own.
+        C::Other(_) => super::chain_limit::of_certificate_error(problem).map_or(
+            ScCertificateRejection::Other,
+            |refused| ScCertificateRejection::TooManyCertificates {
+                presented: refused.presented,
+                limit: refused.limit,
+            },
+        ),
         _ => ScCertificateRejection::Other,
     }
 }

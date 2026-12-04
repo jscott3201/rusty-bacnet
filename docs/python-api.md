@@ -2092,6 +2092,7 @@ client = BACnetClient(
     sc_failover_hub=None,        # Keyword-only; SC only, see "SC failover hub"
     sc_connect_timeout_ms=None,  # Keyword-only; SC only, see "SC failover hub"
     sc_key_exchange=None,        # Keyword-only; SC only, see "SC key exchange"
+    sc_peer_chain_limit=None,    # Keyword-only; SC only, see "SC peer chain limit"
 )
 ```
 
@@ -2830,6 +2831,32 @@ dict as `ScEvent.key_exchange_failure`. The apparent cause travels
 unauthenticated, so a station on the network path can produce it: the hint
 says what to check, and a failed handshake is never by itself a reason to
 lower the policy.
+
+### SC peer chain limit
+
+`sc_peer_chain_limit=` on `BACnetClient`, `BACnetServer` and `ScEndpoint`,
+and `peer_chain_limit=` on `ScHub`, cap how many certificates the peer may
+present in its TLS handshake, its own leaf included (#2891). The default is
+4, room for a leaf and up to three issuing CAs; a site chain is usually two
+or three. A value from 1 to 16 is taken; anything else raises `ValueError`
+with the transport's own message (`OverflowError` for a negative number),
+at construction and before any I/O. On `BACnetClient` and `BACnetServer` the
+keyword defaults to `None`, which is 4 with `transport="sc"`, and any value
+given with another transport raises `ValueError`.
+
+A longer chain is refused on its count, before any certificate in it is
+checked, and no session is kept for it, so the peer's next attempt is
+counted again. A hub counts each refusal in
+`status()["outcomes"]["peer_chain_refusals"]`; a node's dial raises
+`BacnetTransportError` whose message names the count and the limit. The
+limit counts certificates, not bytes: the TLS library already bounds a
+handshake message at 64 KiB less one byte, with no setting.
+
+```python
+hub = ScHub("0.0.0.0:47809", "hub.pem", "hub-key.pem", vmac, "site-ca.pem",
+            device_uuid=hub_uuid, peer_chain_limit=3)
+print((await hub.status())["outcomes"]["peer_chain_refusals"])
+```
 
 ### SC peer certificates
 
@@ -9185,12 +9212,13 @@ print(status["outcomes"]["unicast_no_target"])
 The snapshot also names the hub's key-exchange policy and counts its
 sessions by kind; see [SC key exchange](#sc-key-exchange).
 
-The nested `ScHubOutcomeCounts` typed dictionary has fourteen integer fields:
+The nested `ScHubOutcomeCounts` typed dictionary has fifteen integer fields:
 `uuid_replacements`, `vmac_collision_rejections`,
 `registered_capacity_rejections`, `total_active_accept_drops`,
 `handshake_accept_drops`, `tls_timeouts`, `websocket_timeouts`, `connect_timeouts`,
 `unicast_no_target`, `unicast_target_limit`, `unicast_send_timeout`,
-`unicast_send_error`, `heartbeat_retirements`, and `key_exchange_refusals`.
+`unicast_send_error`, `heartbeat_retirements`, `key_exchange_refusals`, and
+`peer_chain_refusals` (see [SC peer chain limit](#sc-peer-chain-limit)).
 All saturate at `u64::MAX` and are independent for each started Hub. Refusals
 count selected decisions, not delivered NAKs; a later Connect timeout may also
 count. Unicast outcomes aggregate eligible NPDU and addressed opaque traffic;

@@ -232,6 +232,16 @@ pub enum ScCertificateRejection {
     WrongPurpose,
     /// Revoked.
     Revoked,
+    /// The peer presented more certificates than this node's
+    /// [`ScPeerChainLimit`](super::ScPeerChainLimit) allows (#2891). Refused
+    /// on the count alone, before any certificate was checked: this says
+    /// nothing about whether the chain is trusted.
+    TooManyCertificates {
+        /// How many the peer presented, the leaf included.
+        presented: usize,
+        /// This node's limit.
+        limit: super::ScPeerChainLimit,
+    },
     /// Any other certificate problem, such as a malformed one.
     Other,
 }

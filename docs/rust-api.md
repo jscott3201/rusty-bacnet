@@ -1881,6 +1881,37 @@ let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "nod
   note saying so under any block that lists one.
 - The policy types build without `sc-tls`; the setters need it.
 
+Peer chain limit (#2891): `with_peer_chain_limit(ScPeerChainLimit)` on
+either configuration caps how many certificates the peer may present, its
+leaf included, for both roles the configuration plays: a hub checks its
+clients, a node the hub or direct peer it dials and the nodes its direct
+listener accepts. `ScPeerChainLimit::new(count)` takes 1 to 16 and refuses
+anything else with `Error::InvalidConfig`; the default, `ScPeerChainLimit::DEFAULT`,
+is 4. The setter rebuilds TLS like the policy's setter, and each keeps the
+other.
+
+```rust
+use bacnet_transport::sc::ScPeerChainLimit;
+use bacnet_transport::sc_tls::ScNodeTlsConfig;
+
+let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "node.key")?
+    .with_peer_chain_limit(ScPeerChainLimit::new(3)?)?;
+```
+
+- The count is made in a wrapper around the TLS library's own certificate
+  verifier, before it runs; a chain within the limit reaches the verifier
+  unchanged. A refused chain is never verified, and the TLS library keeps no
+  session for it, so the peer's next attempt is a full handshake, counted
+  again.
+- A node's dial fails with
+  `ScTlsFailure::PeerCertificate(ScCertificateRejection::TooManyCertificates
+  { presented, limit })`; a hub counts the refusal in
+  `ScHubOutcomeCounts::peer_chain_refusals` and logs it; a direct listener
+  logs it.
+- It counts certificates, not bytes. The TLS library (rustls 0.23) already
+  takes a handshake message of at most 64 KiB less one byte and has no
+  setting for it.
+
 The session report (#2871): each TLS connection captures one `ScTlsSession`
 when its handshake finishes, from the TLS library's own connection state.
 

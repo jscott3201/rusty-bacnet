@@ -38,6 +38,12 @@ pub(super) async fn accept(
                     warning,
                     "direct listener refused the TLS handshake from {peer_addr}: {failure}"
                 );
+            } else if let Some(refusal) = super::chain_limit::refusal(&e) {
+                // Over the peer chain limit (#2891), before any check.
+                crate::warn_throttled!(
+                    warning,
+                    "direct listener refused the TLS handshake from {peer_addr}: {refusal}"
+                );
             } else {
                 crate::warn_throttled!(warning, "direct TLS handshake failed for {peer_addr}: {e}");
             }

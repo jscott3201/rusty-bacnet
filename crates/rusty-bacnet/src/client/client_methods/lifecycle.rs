@@ -42,6 +42,7 @@ impl BACnetClient {
         sc_failover_hub=None,
         sc_connect_timeout_ms=None,
         sc_key_exchange=None,
+        sc_peer_chain_limit=None,
         sc_control_rate_limit=None,
         router=None,
         write_policy=None,
@@ -90,6 +91,7 @@ impl BACnetClient {
         sc_failover_hub: Option<String>,
         sc_connect_timeout_ms: Option<u64>,
         sc_key_exchange: Option<&str>,
+        sc_peer_chain_limit: Option<usize>,
         sc_control_rate_limit: Option<(u32, u32)>,
         router: Option<PyRef<'_, crate::router::PyBACnetRouter>>,
         write_policy: Option<PyRef<'_, crate::high_level::PyWritePolicy>>,
@@ -119,7 +121,8 @@ impl BACnetClient {
                 "reconnect applies only to transport='sc'",
             ));
         }
-        let sc_key_exchange = crate::tls::sc_key_exchange_arg(transport, sc_key_exchange)?;
+        let sc_tls =
+            crate::tls::sc_tls_settings_arg(transport, sc_key_exchange, sc_peer_chain_limit)?;
         crate::sc_reconnect::hub_options(
             transport,
             reconnect.is_some(),
@@ -189,7 +192,7 @@ impl BACnetClient {
             reconnect: reconnect.map(|options| options.config.clone()),
             sc_failover_hub,
             sc_connect_timeout_ms,
-            sc_key_exchange,
+            sc_tls,
             ipv6_interface,
             ipv6_device_instance,
             mstp: crate::mstp_py::MstpOptions {
@@ -246,7 +249,7 @@ impl BACnetClient {
         let sc_ca_cert = slf.borrow().sc_ca_cert.clone();
         let sc_client_cert = slf.borrow().sc_client_cert.clone();
         let sc_client_key = slf.borrow().sc_client_key.clone();
-        let sc_key_exchange = slf.borrow().sc_key_exchange;
+        let sc_tls = slf.borrow().sc_tls;
         let sc_heartbeat_interval_ms = slf.borrow().sc_heartbeat_interval_ms;
         let sc_heartbeat_timeout_ms = slf.borrow().sc_heartbeat_timeout_ms;
         let reconnect = slf.borrow().reconnect.clone();
@@ -322,7 +325,7 @@ impl BACnetClient {
                         sc_ca_cert.as_deref(),
                         sc_client_cert.as_deref(),
                         sc_client_key.as_deref(),
-                        sc_key_exchange,
+                        sc_tls,
                     )
                     .map_err(|e| PyRuntimeError::new_err(format!("TLS config error: {e}")))?;
 

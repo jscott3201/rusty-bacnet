@@ -221,6 +221,14 @@ pub(super) async fn serve_connection(
                         ctx.admission.connection_warning,
                         "Hub refused the TLS handshake from {peer_addr}: {failure}"
                     );
+                } else if let Some(refusal) = crate::sc_tls::chain_limit::refusal(&e) {
+                    // Over the peer chain limit (#2891): refused on the count,
+                    // before the chain was verified.
+                    super::outcomes::increment(&clients.outcomes.peer_chain_refusals);
+                    crate::warn_throttled!(
+                        ctx.admission.connection_warning,
+                        "Hub refused the TLS handshake from {peer_addr}: {refusal}"
+                    );
                 } else {
                     crate::warn_throttled!(
                         ctx.admission.connection_warning,

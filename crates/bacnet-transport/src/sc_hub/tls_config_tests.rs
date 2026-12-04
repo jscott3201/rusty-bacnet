@@ -120,6 +120,40 @@ fn the_policy_setter_keeps_every_other_hub_setting_in_either_order() {
     }
 }
 
+/// The peer chain limit's setter, like the policy's, rebuilds TLS and
+/// nothing else (#2891): every hub setting, the policy and its second
+/// configuration stay, and the policy's setter keeps the limit.
+#[test]
+fn the_peer_chain_limit_setter_keeps_every_other_hub_setting_and_the_policy() {
+    let settings = Settings::new();
+    let five = crate::sc::ScPeerChainLimit::new(5).unwrap();
+    assert_eq!(
+        hub_config().peer_chain_limit(),
+        crate::sc::ScPeerChainLimit::DEFAULT
+    );
+    for policy in ScKeyExchangePolicy::ALL.iter().copied() {
+        let base = hub_config().with_key_exchange_policy(policy).unwrap();
+        let limited = settings
+            .apply(base.clone())
+            .with_peer_chain_limit(five)
+            .unwrap();
+        settings.assert_kept(&limited, policy);
+        assert_eq!(limited.peer_chain_limit(), five);
+        assert_eq!(
+            limited.hybrid_only.is_some(),
+            policy == ScKeyExchangePolicy::PreferHybrid
+        );
+        assert!(!Arc::ptr_eq(
+            &limited.inner.session_storage,
+            &base.inner.session_storage
+        ));
+        let repolicied = limited
+            .with_key_exchange_policy(ScKeyExchangePolicy::ClassicalOnly)
+            .unwrap();
+        assert_eq!(repolicied.peer_chain_limit(), five);
+    }
+}
+
 #[test]
 fn each_policy_builds_its_configurations_and_only_prefer_hybrid_has_two() {
     let base = hub_config();
@@ -176,8 +210,10 @@ fn each_policy_builds_its_configurations_and_only_prefer_hybrid_has_two() {
 #[test]
 fn without_a_hybrid_group_to_list_the_hub_does_not_select() {
     let base = hub_config();
-    let only =
-        |policy, hybrids| hybrid_only_config(&base.material, policy, &base.inner, hybrids).unwrap();
+    let only = |policy, hybrids| {
+        let limit = crate::sc::ScPeerChainLimit::default();
+        hybrid_only_config(&base.material, policy, limit, &base.inner, hybrids).unwrap()
+    };
     assert!(only(ScKeyExchangePolicy::PreferHybrid, false).is_none());
     let selected = only(ScKeyExchangePolicy::PreferHybrid, true).expect("selects");
     assert_eq!(groups(&selected), [4588, 4587]);

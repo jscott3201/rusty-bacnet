@@ -113,8 +113,9 @@ struct HubConfig {
     broadcast_rate: ScHubBroadcastRatePolicy,
     relay_send_budget: Duration,
     certificate_bindings: Option<bacnet_transport::sc_hub::ScHubCertificateBindings>,
-    /// The `key_exchange` policy of every accepted connection (#2871).
-    key_exchange: bacnet_transport::sc::ScKeyExchangePolicy,
+    /// The `key_exchange` policy (#2871) and `peer_chain_limit` (#2891) of
+    /// every accepted connection.
+    tls: crate::tls::ScTlsSettings,
 }
 
 /// A call that needs the running hub, before its start or after its stop
@@ -132,19 +133,15 @@ impl HubConfig {
     /// and static policy, and bind. Sync file reads happen here (at start),
     /// never in the constructor.
     async fn start(&self) -> PyResult<(ScHub, String)> {
-        let mut server_tls = crate::tls::build_server_tls_config(
-            &self.cert,
-            &self.key,
-            &self.ca_cert,
-            self.key_exchange,
-        )
-        .map_err(to_py_err)?
-        .with_admission_limits(self.admission_limits)
-        .with_graceful_timeouts(self.graceful_timeouts)
-        .with_probe_policy(self.probe_policy)
-        .with_broadcast_rate_policy(self.broadcast_rate)
-        .with_relay_send_budget(self.relay_send_budget)
-        .map_err(to_py_err)?;
+        let mut server_tls =
+            crate::tls::build_server_tls_config(&self.cert, &self.key, &self.ca_cert, self.tls)
+                .map_err(to_py_err)?
+                .with_admission_limits(self.admission_limits)
+                .with_graceful_timeouts(self.graceful_timeouts)
+                .with_probe_policy(self.probe_policy)
+                .with_broadcast_rate_policy(self.broadcast_rate)
+                .with_relay_send_budget(self.relay_send_budget)
+                .map_err(to_py_err)?;
         if let Some(bindings) = &self.certificate_bindings {
             server_tls = server_tls.with_certificate_bindings(bindings.clone());
         }
@@ -258,8 +255,14 @@ impl PyScHub {
     ///         an answer to one failed handshake. "hybrid-required" refuses a
     ///         client without a hybrid group and is outside the standard's
     ///         required profile. Any other name raises ValueError.
+    ///     peer_chain_limit: How many certificates a client may present, its
+    ///         own included (default 4; 1 to 16). A longer chain is refused
+    ///         before any of it is checked and counted in
+    ///         ``status()["outcomes"]["peer_chain_refusals"]``. It counts
+    ///         certificates, not bytes. Out of range raises ValueError;
+    ///         a negative value raises OverflowError.
     #[new]
-    #[pyo3(signature = (listen, cert, key, vmac, ca_cert=None, *, device_uuid=None, max_clients=256, max_handshakes=256, admission_policy="allow_all", graceful_disconnect_ack_ms=5000, graceful_ws_close_ms=5000, graceful_overall_ms=15000, handshake_tls_ms=10000, handshake_websocket_upgrade_ms=10000, handshake_connect_request_ms=10000, probe_scan_interval_ms=30000, probe_idle_age_ms=60000, probe_ack_age_ms=5000, probe_send_budget_ms=5000, probe_liveness_bound_ms=360000, broadcast_sender_burst=1024, broadcast_sender_per_second=128, broadcast_global_burst=4096, broadcast_global_per_second=512, relay_send_budget_ms=5000, certificate_bindings=None, key_exchange="prefer-hybrid"))]
+    #[pyo3(signature = (listen, cert, key, vmac, ca_cert=None, *, device_uuid=None, max_clients=256, max_handshakes=256, admission_policy="allow_all", graceful_disconnect_ack_ms=5000, graceful_ws_close_ms=5000, graceful_overall_ms=15000, handshake_tls_ms=10000, handshake_websocket_upgrade_ms=10000, handshake_connect_request_ms=10000, probe_scan_interval_ms=30000, probe_idle_age_ms=60000, probe_ack_age_ms=5000, probe_send_budget_ms=5000, probe_liveness_bound_ms=360000, broadcast_sender_burst=1024, broadcast_sender_per_second=128, broadcast_global_burst=4096, broadcast_global_per_second=512, relay_send_budget_ms=5000, certificate_bindings=None, key_exchange="prefer-hybrid", peer_chain_limit=4))]
     fn new(
         listen: &str,
         cert: &str,
@@ -290,8 +293,12 @@ impl PyScHub {
             Vec<PyRef<'_, crate::hub_bindings::PyScHubCertificateBinding>>,
         >,
         key_exchange: &str,
+        peer_chain_limit: usize,
     ) -> PyResult<Self> {
-        let key_exchange = crate::tls::key_exchange_arg("key_exchange", key_exchange)?;
+        let tls = crate::tls::ScTlsSettings {
+            key_exchange: crate::tls::key_exchange_arg("key_exchange", key_exchange)?,
+            peer_chain_limit: crate::tls::peer_chain_limit_arg(peer_chain_limit)?,
+        };
         let ca_cert = ca_cert.filter(|path| !path.is_empty()).ok_or_else(|| {
             PyValueError::new_err("ca_cert must be a nonempty CA certificate path for mutual TLS")
         })?;
@@ -374,7 +381,7 @@ impl PyScHub {
                 broadcast_rate,
                 relay_send_budget,
                 certificate_bindings,
-                key_exchange,
+                tls,
             },
             address: Arc::new(Mutex::new(None)),
         })
@@ -514,6 +521,7 @@ impl PyScHub {
                     "key_exchange_refusals",
                     snapshot.outcomes.key_exchange_refusals,
                 )?;
+                outcomes.set_item("peer_chain_refusals", snapshot.outcomes.peer_chain_refusals)?;
                 dict.set_item("outcomes", outcomes)?;
                 // The policy in force and the registered sessions by the
                 // kind of their key exchange (#2871).

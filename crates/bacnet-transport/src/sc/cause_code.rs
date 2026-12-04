@@ -79,6 +79,7 @@ fn tls_code(failure: ScTlsFailure) -> ErrorCode {
             ScCertificateRejection::UnsupportedSignatureAlgorithm
             | ScCertificateRejection::NameMismatch
             | ScCertificateRejection::WrongPurpose
+            | ScCertificateRejection::TooManyCertificates { .. }
             | ScCertificateRejection::Other => ErrorCode::TLS_SERVER_CERTIFICATE_ERROR,
         },
         ScTlsFailure::AlertReceived(alert) => match alert {
