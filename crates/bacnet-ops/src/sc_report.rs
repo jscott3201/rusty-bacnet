@@ -1,0 +1,365 @@
+//! What a BACnet/SC TLS connection negotiated, as every front end shows it
+//! (#2871): the command line, the terminal screen, the MCP server and the
+//! Python wheel print and serialize these values, so a group, a suite or a
+//! policy is spelled one way and a field has one name everywhere.
+//!
+//! Nothing here is a second name table. Every name is the transport's own
+//! (`bacnet_transport::sc`): a group and a suite by their IANA names, a
+//! certificate algorithm by its usual name, and a code point or an object
+//! identifier only for a value the transport has no name for.
+//!
+//! The types build without `sc-tls`; only [`Client::sc_link`], which reads
+//! a live connection, needs it to return anything.
+//!
+//! [`Client::sc_link`]: crate::Client::sc_link
+
+use serde::Serialize;
+
+use bacnet_transport::sc::{
+    ScCertificateAlgorithms, ScHandshakeKind, ScKeyExchangeFailure, ScKeyExchangePolicy,
+    ScLeafAuthenticationKind, ScTlsSession, ScTlsSide,
+};
+
+/// The most hub sessions an [`ScHubReport`] lists; the rest are counted.
+pub const MAX_LISTED_SESSIONS: usize = 64;
+
+/// What a front end says beside a policy other than the default, or `None`
+/// for `prefer-hybrid`. `classical-only` lowers protection;
+/// `hybrid-required` is outside the TLS profile every BACnet/SC device must
+/// support (Annex AB.7.4 as addendum cd to 135-2020 amends it).
+pub const fn policy_note(policy: ScKeyExchangePolicy) -> Option<&'static str> {
+    match policy {
+        ScKeyExchangePolicy::ClassicalOnly => Some(
+            "not the default: classical key exchange only, so a recorded session is not \
+             protected against later decryption",
+        ),
+        ScKeyExchangePolicy::HybridRequired => Some(
+            "not the default, and outside the standard's required profile: a peer without a \
+             hybrid group is refused",
+        ),
+        _ => None,
+    }
+}
+
+/// What to tell a person after a key-exchange refusal.
+///
+/// It names the policy and says what to check. It never offers a lower
+/// policy as the remedy: the apparent cause of a refusal travels
+/// unauthenticated, so a station on the network path can produce it.
+pub fn key_exchange_hint(failure: ScKeyExchangeFailure) -> String {
+    let policy = failure.policy();
+    let what = match failure {
+        ScKeyExchangeFailure::NoCommonGroup { .. } => {
+            "The peer's offer held no key-exchange group this end's policy allows."
+        }
+        ScKeyExchangeFailure::RefusedOffer { .. } => {
+            "The handshake ended before the peer sent a certificate, which is what a peer \
+             without a group of this policy does."
+        }
+        _ => "The handshake ended on a group outside this end's policy, and this end closed it.",
+    };
+    format!(
+        "Key-exchange policy {policy}: {what} {FORGEABLE} Check which groups the peer supports, \
+         in its documentation or its PICS. {NEVER_LOWER}"
+    )
+}
+
+/// The half of the hint that says the cause may be forged.
+const FORGEABLE: &str = "A station on the network path can cause the same failure, because this \
+     part of the handshake is not authenticated.";
+
+/// The half of the hint that keeps a failure from lowering the policy.
+pub const NEVER_LOWER: &str = "A failed handshake is never by itself a reason to lower the policy.";
+
+/// One certificate's two algorithms, by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ScCertificateReport {
+    /// The certificate's own key (`ECDSA P-256`).
+    pub public_key: String,
+    /// The algorithm its issuer signed it with (`ecdsa-with-SHA256`).
+    pub signature: String,
+}
+
+impl ScCertificateReport {
+    fn of(algorithms: &ScCertificateAlgorithms) -> Self {
+        Self {
+            public_key: algorithms.public_key.to_string(),
+            signature: algorithms.signature.to_string(),
+        }
+    }
+
+    /// `ECDSA P-256, signed with ecdsa-with-SHA256`.
+    pub fn text(&self) -> String {
+        format!("{}, signed with {}", self.public_key, self.signature)
+    }
+}
+
+/// What one TLS connection negotiated, decoded. The field names are the
+/// JSON names on every surface.
+///
+/// Only `leaf` describes authentication, and only the leaf: the path above
+/// it is not judged. `presented` holds the other certificates the peer
+/// sent, in the order sent, which the verifier may never have used.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ScTlsReport {
+    /// `dialled` (this end was the TLS client) or `accepted`.
+    pub side: &'static str,
+    /// This end's policy at the handshake: `prefer-hybrid`,
+    /// `classical-only` or `hybrid-required`.
+    pub key_exchange_policy: &'static str,
+    /// [`policy_note`] for that policy.
+    pub key_exchange_policy_note: Option<&'static str>,
+    /// The group's IANA name (`X25519MLKEM768`); its code point when the
+    /// transport has no name; `None` when the TLS library named no group.
+    pub key_exchange_group: Option<String>,
+    /// `hybrid`, `classical` or `unknown`.
+    pub key_exchange_kind: &'static str,
+    /// `TLS 1.3`.
+    pub tls_version: Option<String>,
+    /// The suite's IANA name (`TLS_AES_256_GCM_SHA384`).
+    pub cipher_suite: Option<String>,
+    /// `full`, `resumed` or `unknown`.
+    pub handshake: &'static str,
+    /// Whether a full handshake took a HelloRetryRequest; `None` when the
+    /// TLS library does not say (a resumed handshake).
+    pub hello_retry: Option<bool>,
+    /// The certificate that authenticated the peer.
+    pub leaf: ScCertificateReport,
+    /// `leaf-post-quantum`, `leaf-classical` or `unknown`: the leaf's key
+    /// and the signature on it, and nothing above the leaf.
+    pub leaf_authentication: &'static str,
+    /// The other certificates, as presented and not verified.
+    pub presented: Vec<ScCertificateReport>,
+    /// Certificates the peer sent beyond `presented`: counted, not decoded.
+    pub presented_omitted: u16,
+}
+
+impl ScTlsReport {
+    /// Decode `session`.
+    pub fn of(session: &ScTlsSession) -> Self {
+        let policy = session.key_exchange_policy();
+        Self {
+            side: match session.side() {
+                ScTlsSide::Dialled => "dialled",
+                _ => "accepted",
+            },
+            key_exchange_policy: policy.as_str(),
+            key_exchange_policy_note: policy_note(policy),
+            key_exchange_group: session.key_exchange().map(|group| group.to_string()),
+            key_exchange_kind: session.key_exchange_kind().as_str(),
+            tls_version: session.version().map(|version| version.to_string()),
+            cipher_suite: session.cipher_suite().map(|suite| suite.to_string()),
+            handshake: match session.handshake() {
+                ScHandshakeKind::Full => "full",
+                ScHandshakeKind::Resumed => "resumed",
+                _ => "unknown",
+            },
+            hello_retry: session.hello_retry(),
+            leaf: ScCertificateReport::of(session.leaf()),
+            leaf_authentication: match session.leaf_authentication_kind() {
+                ScLeafAuthenticationKind::LeafPostQuantum => "leaf-post-quantum",
+                ScLeafAuthenticationKind::LeafClassical => "leaf-classical",
+                _ => "unknown",
+            },
+            presented: session
+                .presented()
+                .iter()
+                .map(ScCertificateReport::of)
+                .collect(),
+            presented_omitted: session.presented_omitted(),
+        }
+    }
+
+    /// `TLS 1.3 · TLS_AES_256_GCM_SHA384 · X25519MLKEM768 (hybrid)`.
+    pub fn summary(&self) -> String {
+        let or_unknown = |value: &Option<String>| value.clone().unwrap_or("unknown".into());
+        format!(
+            "{} · {} · {} ({})",
+            or_unknown(&self.tls_version),
+            or_unknown(&self.cipher_suite),
+            self.key_exchange_group
+                .as_deref()
+                .unwrap_or("no group named"),
+            self.key_exchange_kind
+        )
+    }
+
+    /// `full handshake, after a HelloRetryRequest`, with the retry only
+    /// when the TLS library says.
+    pub fn handshake_text(&self) -> String {
+        let retry = match self.hello_retry {
+            Some(true) => ", after a HelloRetryRequest",
+            Some(false) => ", no HelloRetryRequest",
+            None => "",
+        };
+        match self.handshake {
+            "unknown" => "handshake kind unknown".into(),
+            kind => format!("{kind} handshake{retry}"),
+        }
+    }
+
+    /// The policy, with its note when it is not the default.
+    pub fn policy_text(&self) -> String {
+        match self.key_exchange_policy_note {
+            Some(note) => format!("{} [!] {note}", self.key_exchange_policy),
+            None => self.key_exchange_policy.to_string(),
+        }
+    }
+
+    /// The leaf line, labelled as the leaf alone.
+    pub fn leaf_text(&self) -> String {
+        format!(
+            "{} (leaf only; the path above it is not judged)",
+            self.leaf.text()
+        )
+    }
+
+    /// The report as labelled lines, for a terminal: `(label, text)`.
+    pub fn lines(&self) -> Vec<(&'static str, String)> {
+        let mut lines = vec![
+            ("TLS", self.summary()),
+            ("Handshake", self.handshake_text()),
+            ("Policy", self.policy_text()),
+            ("Leaf", self.leaf_text()),
+        ];
+        for (index, certificate) in self.presented.iter().enumerate() {
+            lines.push((
+                "Presented",
+                format!(
+                    "{} {} (as presented, not verified)",
+                    index + 1,
+                    certificate.text()
+                ),
+            ));
+        }
+        if self.presented_omitted > 0 {
+            lines.push((
+                "Presented",
+                format!("{} more, not decoded", self.presented_omitted),
+            ));
+        }
+        lines
+    }
+}
+
+/// A node's hub connection: its state and what TLS negotiated on it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ScLinkReport {
+    /// Whether the hub connection is up.
+    pub connected: bool,
+    /// `primary` or `failover`: the hub in use, or being dialled.
+    pub hub: Option<&'static str>,
+    /// The policy the connection was made under; `None` when not connected.
+    pub key_exchange_policy: Option<&'static str>,
+    /// [`policy_note`] for that policy.
+    pub key_exchange_policy_note: Option<&'static str>,
+    /// What the connection negotiated; `None` when not connected.
+    pub tls: Option<ScTlsReport>,
+}
+
+/// One registered client of a hub.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ScHubSessionReport {
+    /// The client's VMAC, `02:00:00:00:00:1a`.
+    pub vmac: String,
+    /// The client's device UUID, as 32 hex digits.
+    pub device_uuid: String,
+    /// The remote TCP endpoint, which may be a proxy.
+    pub peer_address: String,
+    /// What the client's handshake negotiated.
+    pub tls: ScTlsReport,
+}
+
+/// A hub's policy, its sessions by kind, and a bounded list of them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ScHubReport {
+    /// The hub's policy.
+    pub key_exchange_policy: &'static str,
+    /// [`policy_note`] for that policy.
+    pub key_exchange_policy_note: Option<&'static str>,
+    /// Whether the policy is `classical-only` because the TLS library's
+    /// FIPS module cannot run ML-KEM on this CPU.
+    pub key_exchange_fips_fallback: bool,
+    /// Registered clients on a hybrid group.
+    pub hybrid_sessions: usize,
+    /// Registered clients on a classical group.
+    pub classical_sessions: usize,
+    /// Handshakes the hub refused because the client offered no group the
+    /// policy allows.
+    pub key_exchange_refusals: u64,
+    /// At most [`MAX_LISTED_SESSIONS`] sessions, ordered by VMAC.
+    pub sessions: Vec<ScHubSessionReport>,
+    /// Sessions beyond the list.
+    pub sessions_omitted: usize,
+}
+
+/// The sessions of a hub as a bounded, ordered list: at most
+/// [`MAX_LISTED_SESSIONS`], by VMAC, and how many were left out.
+pub fn hub_sessions<'a>(
+    sessions: impl IntoIterator<
+        Item = (
+            &'a [u8; 6],
+            &'a [u8; 16],
+            std::net::SocketAddr,
+            &'a ScTlsSession,
+        ),
+    >,
+) -> (Vec<ScHubSessionReport>, usize) {
+    let mut all: Vec<_> = sessions.into_iter().collect();
+    all.sort_by_key(|(vmac, ..)| **vmac);
+    let omitted = all.len().saturating_sub(MAX_LISTED_SESSIONS);
+    let listed = all
+        .into_iter()
+        .take(MAX_LISTED_SESSIONS)
+        .map(|(vmac, uuid, peer_address, tls)| ScHubSessionReport {
+            vmac: crate::octets::hex_sep(vmac, ":"),
+            device_uuid: crate::octets::hex(uuid),
+            peer_address: peer_address.to_string(),
+            tls: ScTlsReport::of(tls),
+        })
+        .collect();
+    (listed, omitted)
+}
+
+impl<T: bacnet_transport::port::TransportPort + 'static> crate::Client<T> {
+    /// This client's BACnet/SC hub connection and what TLS negotiated on
+    /// it. `None` when the client is not a BACnet/SC client, and in a build
+    /// without `sc-tls`.
+    pub fn sc_link(&self) -> Option<ScLinkReport> {
+        #[cfg(feature = "sc-tls")]
+        {
+            use bacnet_transport::any::AnyTransport;
+            use bacnet_transport::sc::{ScActiveHub, ScConnectionState, ScTransport};
+            use bacnet_transport::sc_tls::TlsWebSocket;
+            use std::any::Any;
+
+            let port = self.low_level().transport() as &dyn Any;
+            let sc: &ScTransport<TlsWebSocket> = match port.downcast_ref::<AnyTransport>() {
+                Some(AnyTransport::Sc(sc)) => sc,
+                Some(_) => return None,
+                None => port.downcast_ref()?,
+            };
+            let status = sc.connection_status();
+            let connected = status.state == ScConnectionState::Connected;
+            Some(ScLinkReport {
+                connected,
+                hub: status.active_hub.map(|hub| match hub {
+                    ScActiveHub::Primary => "primary",
+                    ScActiveHub::Failover => "failover",
+                }),
+                key_exchange_policy: status.key_exchange_policy.map(|policy| policy.as_str()),
+                key_exchange_policy_note: status.key_exchange_policy.and_then(policy_note),
+                tls: sc
+                    .tls_session()
+                    .filter(|_| connected)
+                    .map(|session| ScTlsReport::of(&session)),
+            })
+        }
+        #[cfg(not(feature = "sc-tls"))]
+        None
+    }
+}
+
+#[cfg(test)]
+#[path = "sc_report_tests.rs"]
+mod tests;

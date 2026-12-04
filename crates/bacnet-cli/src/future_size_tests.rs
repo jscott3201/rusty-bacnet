@@ -44,9 +44,11 @@ const BIP_DISPATCH_BOUND: usize = 232 + 32;
 /// 1.99.0, with and without the CLI's optional features), measured on
 /// macOS arm64 as every bound here was. Linux checks it too: the 2,448
 /// bound, measured the same way, held there (#2656), and CI's first run
-/// of this one is its check on Linux.
+/// of this one is its check on Linux. The transport arguments it holds
+/// gained the BACnet/SC key-exchange policy (#2871), one byte that rounds
+/// to 8: 1,360 bytes on the same toolchain, so the base moved by 8.
 #[cfg(not(windows))]
-const MAIN_BOUND: usize = 1_320 + 32;
+const MAIN_BOUND: usize = 1_328 + 32;
 
 /// The size of the future `f` returns, without calling it.
 #[cfg(not(windows))]

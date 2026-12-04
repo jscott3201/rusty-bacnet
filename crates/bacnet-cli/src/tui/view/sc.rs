@@ -18,6 +18,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
+use bacnet_ops::sc_report::ScTlsReport;
 use bacnet_transport::sc::ScConnectionState;
 
 use super::{Theme, WIDE_WIDTH};
@@ -25,7 +26,6 @@ use crate::tui::app::App;
 use crate::tui::app::devices::age_label;
 use crate::tui::app::sc::{ScState, Severity, View};
 use crate::tui::profile::sc::Vmac;
-use crate::tui::sc::credentials::signature_algorithm;
 use crate::tui::sc::doctor::{CONNECTED, Diagnosis, Mark, PHASES};
 use crate::tui::sc::{CertSummary, hub_name, uuid_text};
 pub(super) use layout::Row;
@@ -85,7 +85,7 @@ fn narrow_middle(frame: &mut Frame, rest: Rect, room: u16, app: &App, theme: &Th
     let height = fit(&rows, inner, room);
     let area = Rect { height, ..rest };
     let names = [
-        (View::Status, "Hub certificates"),
+        (View::Status, "Hub connection"),
         (View::Doctor, "Doctor"),
         (View::Credentials, credentials_name(&app.sc)),
     ];
@@ -119,7 +119,7 @@ fn wide_middle(frame: &mut Frame, rest: Rect, room: u16, app: &App, theme: &Them
     let [left_area, right_area] =
         Layout::horizontal([Constraint::Length(left_width), Constraint::Min(0)])
             .areas(Rect { height, ..rest });
-    let names = [(View::Status, "Hub certificates"), (View::Doctor, "Doctor")];
+    let names = [(View::Status, "Hub connection"), (View::Doctor, "Doctor")];
     let selected = if sc.view == View::Credentials {
         None
     } else {
@@ -148,7 +148,7 @@ fn fit(rows: &[Row], inner: usize, room: u16) -> u16 {
 /// fit in `room`, so the error text stays on screen.
 fn view_rows<'a>(sc: &ScState, view: View, inner: usize, room: u16, theme: &Theme) -> Vec<Row<'a>> {
     match view {
-        View::Status => chain(&sc.chain, theme),
+        View::Status => chain(&sc.chain, sc.tls.as_deref(), theme),
         View::Credentials => super::sc_credentials::rows(sc.credentials.as_ref(), theme),
         View::Doctor => {
             let full = doctor(sc, false, theme);
@@ -348,24 +348,38 @@ fn certificate<'a>(index: usize, cert: &CertSummary, theme: &Theme) -> Vec<Row<'
         ),
         detail(format!("issued by {}", cert.issuer)),
         detail(format!("expires {}", cert.not_after)),
-        detail(format!(
-            "signed with {}",
-            signature_algorithm(&cert.signature_algorithm)
-        )),
+        detail(format!("signed with {}", cert.signature_algorithm)),
     ]
 }
 
-fn chain<'a>(chain: &[CertSummary], theme: &Theme) -> Vec<Row<'a>> {
-    if chain.is_empty() {
+/// What TLS negotiated with the hub: the shared report's lines. A policy
+/// other than the default is marked and coloured as a warning.
+fn negotiated<'a>(tls: &ScTlsReport, theme: &Theme) -> Vec<Row<'a>> {
+    tls.lines()
+        .into_iter()
+        .map(|(label, text)| {
+            let style = match label {
+                "Policy" if tls.key_exchange_policy_note.is_some() => theme.warn(),
+                "TLS" => theme.accent(),
+                _ => Style::new(),
+            };
+            field(label, CERT_INDENT, text, style, theme)
+        })
+        .collect()
+}
+
+fn chain<'a>(chain: &[CertSummary], tls: Option<&ScTlsReport>, theme: &Theme) -> Vec<Row<'a>> {
+    if chain.is_empty() && tls.is_none() {
         return vec![Row::flow(Line::styled(
-            "No hub certificate: not connected to a hub.",
+            "No hub connection: not connected to a hub.",
             theme.dim(),
         ))];
     }
-    let mut rows = vec![Row::flow(Line::styled(
+    let mut rows = tls.map_or_else(Vec::new, |tls| negotiated(tls, theme));
+    rows.push(Row::flow(Line::styled(
         "As the connected hub presented them, leaf first. Display only: TLS verified the chain.",
         theme.dim(),
-    ))];
+    )));
     for (index, cert) in chain.iter().enumerate() {
         rows.extend(certificate(index, cert, theme));
     }
@@ -476,10 +490,7 @@ fn doctor<'a>(sc: &ScState, compact: bool, theme: &Theme) -> Vec<Row<'a>> {
             theme.dim(),
             Span::raw(format!(
                 "subject {}, issued by {}, expires {}, signed with {}",
-                leaf.subject,
-                leaf.issuer,
-                leaf.not_after,
-                signature_algorithm(&leaf.signature_algorithm)
+                leaf.subject, leaf.issuer, leaf.not_after, leaf.signature_algorithm
             )),
         ));
     }

@@ -239,6 +239,27 @@ fn the_sc_reconnect_flags_reach_the_transport() {
     let cli = parse(["bacnet", "--sc", "discover"]).unwrap();
     let plain = args(&cli).unwrap();
     assert!(plain.sc_reconnect.is_none() && plain.sc_connect_timeout_ms.is_none());
+    // #2871: the key-exchange policy, by the transport's names; the default
+    // prefers a hybrid.
+    use bacnet_transport::sc::ScKeyExchangePolicy as Policy;
+    assert_eq!(plain.sc_key_exchange, Policy::PreferHybrid);
+    for policy in Policy::ALL {
+        let cli = parse([
+            "bacnet",
+            "--sc",
+            "--sc-key-exchange",
+            policy.as_str(),
+            "discover",
+        ]);
+        assert_eq!(args(&cli.unwrap()).unwrap().sc_key_exchange, *policy);
+    }
+    let error = parse(["bacnet", "--sc-key-exchange", "hybrid", "discover"]).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("use prefer-hybrid, classical-only, hybrid-required"),
+        "{error}"
+    );
     let same = parse([
         "bacnet",
         "--sc-url",

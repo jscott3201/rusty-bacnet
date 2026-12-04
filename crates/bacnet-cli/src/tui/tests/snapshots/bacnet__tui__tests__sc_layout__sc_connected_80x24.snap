@@ -10,7 +10,7 @@ expression: text
 "│Heartbeat  heard 6 s ago, round trip 12 ms   ││Hub VMAC    10:10:10:10:10:10  │"
 "│Failover   wss://hub2.site.example:443/bacnet││Dup. VMAC   no NAK seen        │"
 "└─────────────────────────────────────────────┘└───────────────────────────────┘"
-"┌ [Hub certificates] Doctor My credentials | no failure recorded ──────────────┐"
+"┌ [Hub connection] Doctor My credentials | no failure recorded ────────────────┐"
 "│As the connected hub presented them, leaf first. Display only: TLS verified   │"
 "│the chain.                                                                    │"
 "│0 leaf    subject CN=primary hub                                              │"

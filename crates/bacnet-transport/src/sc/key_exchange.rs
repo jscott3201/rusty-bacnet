@@ -345,6 +345,29 @@ pub enum ScKeyExchangeFailure {
     },
 }
 
+/// The three failures, for a front end's tests: outside this crate the
+/// variants cannot be built, and a real one comes only from a handshake.
+#[cfg(any(test, feature = "test-support"))]
+impl ScKeyExchangeFailure {
+    /// [`NoCommonGroup`](Self::NoCommonGroup) under `policy`.
+    pub const fn no_common_group(policy: ScKeyExchangePolicy) -> Self {
+        Self::NoCommonGroup { policy }
+    }
+
+    /// [`RefusedOffer`](Self::RefusedOffer) under `policy`, ended by `alert`.
+    pub const fn refused_offer(policy: ScKeyExchangePolicy, alert: ScTlsAlert) -> Self {
+        Self::RefusedOffer { policy, alert }
+    }
+
+    /// [`OutsidePolicy`](Self::OutsidePolicy) under `policy`.
+    pub const fn outside_policy(
+        policy: ScKeyExchangePolicy,
+        negotiated: Option<ScKeyExchangeGroup>,
+    ) -> Self {
+        Self::OutsidePolicy { policy, negotiated }
+    }
+}
+
 impl ScKeyExchangeFailure {
     /// The policy that decided the outcome.
     pub const fn policy(self) -> ScKeyExchangePolicy {

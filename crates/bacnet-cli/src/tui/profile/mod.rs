@@ -316,6 +316,7 @@ impl Profile {
             sc_failover_url: None,
             sc_reconnect: None,
             sc_connect_timeout_ms: None,
+            sc_key_exchange: Default::default(),
             sc_ca: None,
             sc_cert: None,
             sc_key: None,
@@ -347,6 +348,7 @@ impl Profile {
             args.sc_failover_url = sc.failover_hub_url.clone();
             args.sc_reconnect = sc.reconnect();
             args.sc_connect_timeout_ms = Some(sc.connect_timeout_ms);
+            args.sc_key_exchange = sc.key_exchange.0;
             args.sc_ca = Some(sc.ca.clone());
             args.sc_cert = Some(sc.cert.clone());
             args.sc_key = Some(sc.key.clone());

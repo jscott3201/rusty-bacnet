@@ -470,6 +470,13 @@ pub(super) fn session<T: TransportPort + 'static>(ctx: &Ctx<T>) -> Value {
         body["routed_paths"] =
             serde_json::to_value(client.routed_paths()).expect("routed paths serialize");
     }
+    // On BACnet/SC: the hub connection, and what TLS negotiated on it
+    // (#2871). Read-only: the policy is set in the profile.
+    if let Some(security) =
+        transport_security(ctx.client.as_ref().and_then(|client| client.sc_link()))
+    {
+        body["transport_security"] = security;
+    }
     // Attached to the TUI: whether a write could be confirmed there now
     // (#2185). Read-only: only the person at the TUI arms it.
     if let Some(pane) = &ctx.pane {
@@ -491,6 +498,22 @@ pub(super) fn session<T: TransportPort + 'static>(ctx: &Ctx<T>) -> Value {
         });
     }
     body
+}
+
+/// `transport_security` of the session resource: the client's BACnet/SC
+/// link as `bacnet_ops` reports it, under that report's own field names,
+/// with the note for an agent that a failure is no reason to ask for a
+/// lower policy. Absent on every other transport.
+pub(crate) fn transport_security(
+    link: Option<bacnet_ops::sc_report::ScLinkReport>,
+) -> Option<Value> {
+    let mut security = serde_json::to_value(link?).expect("an SC link report serializes");
+    security["transport"] = json!("BACnet/SC");
+    security["note"] = json!(
+        "Only tls.leaf describes authentication, and only the leaf certificate. The policy is \
+         set in the profile; a failed handshake is never by itself a reason to lower it."
+    );
+    Some(security)
 }
 
 /// This principal's ledger entries in effect, read from the workspace's

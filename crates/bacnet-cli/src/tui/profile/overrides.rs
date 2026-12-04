@@ -1,6 +1,6 @@
 //! Explicit command-line values override profile values, including defaults.
 
-use super::sc::{DeviceUuid, Vmac};
+use super::sc::{DeviceUuid, KeyExchange, Vmac};
 use super::{Profile, Transport};
 use crate::args::Cli;
 use bacnet_transport::bip::ForeignBbmd;
@@ -56,6 +56,7 @@ struct ScOverrides {
     /// `--sc-reconnect` turns reconnect on; there is no flag to turn it off.
     reconnect: bool,
     connect_timeout_ms: Option<u64>,
+    key_exchange: Option<bacnet_transport::sc::ScKeyExchangePolicy>,
     ca: Option<PathBuf>,
     cert: Option<PathBuf>,
     key: Option<PathBuf>,
@@ -118,6 +119,7 @@ impl Overrides {
                     .filter(|_| has("sc_failover_url")),
                 reconnect: has("sc_reconnect") && cli.sc_reconnect,
                 connect_timeout_ms: cli.sc_connect_timeout.filter(|_| has("sc_connect_timeout")),
+                key_exchange: cli.sc_key_exchange.filter(|_| has("sc_key_exchange")),
                 ca: path("sc_ca", &cli.sc_ca)?,
                 cert: path("sc_cert", &cli.sc_cert)?,
                 key: path("sc_key", &cli.sc_key)?,
@@ -210,6 +212,7 @@ impl Overrides {
                     s.reconnect = true;
                 }
                 set(&mut s.connect_timeout_ms, o.connect_timeout_ms);
+                set(&mut s.key_exchange, o.key_exchange.map(KeyExchange));
                 set(&mut s.ca, o.ca.clone());
                 set(&mut s.cert, o.cert.clone());
                 set(&mut s.key, o.key.clone());
@@ -264,6 +267,7 @@ pub(crate) fn has_transport_flags(cli: &Cli) -> bool {
                 | "sc_failover_url"
                 | "sc_reconnect"
                 | "sc_connect_timeout"
+                | "sc_key_exchange"
                 | "sc_ca"
                 | "sc_cert"
                 | "sc_key"

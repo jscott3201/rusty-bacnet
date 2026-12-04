@@ -506,6 +506,47 @@ pub struct ScTlsSession {
     pub(crate) presented_omitted: u16,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl ScTlsSession {
+    /// A report with these values, for a front end's tests: a full
+    /// handshake that dialled, with no certificate beside the leaf. A real
+    /// one comes only from a finished handshake.
+    pub fn for_tests(
+        policy: ScKeyExchangePolicy,
+        key_exchange: Option<ScKeyExchangeGroup>,
+        leaf: ScCertificateAlgorithms,
+    ) -> Self {
+        Self {
+            side: ScTlsSide::Dialled,
+            policy,
+            handshake: ScHandshakeKind::Full,
+            hello_retry: Some(false),
+            version: Some(ScTlsVersion::Tls13),
+            cipher_suite: Some(ScCipherSuite::Aes256GcmSha384),
+            key_exchange,
+            leaf,
+            presented: Vec::new(),
+            presented_omitted: 0,
+        }
+    }
+
+    /// The same report as a resumed handshake that accepted, with these
+    /// certificates presented after the leaf and `omitted` more counted.
+    #[must_use]
+    pub fn resumed_with_presented(
+        mut self,
+        presented: Vec<ScCertificateAlgorithms>,
+        omitted: u16,
+    ) -> Self {
+        self.side = ScTlsSide::Accepted;
+        self.handshake = ScHandshakeKind::Resumed;
+        self.hello_retry = None;
+        self.presented = presented;
+        self.presented_omitted = omitted;
+        self
+    }
+}
+
 impl ScTlsSession {
     /// Which end this stack was.
     pub fn side(&self) -> ScTlsSide {

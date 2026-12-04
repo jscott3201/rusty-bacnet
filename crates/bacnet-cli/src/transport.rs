@@ -30,6 +30,10 @@ pub struct TransportArgs {
     /// The bound on each hub dial and handshake; `None` keeps the client's
     /// default.
     pub sc_connect_timeout_ms: Option<u64>,
+    /// The TLS key-exchange policy of every hub dial (#2871): from a
+    /// profile's `key_exchange`, or `--sc-key-exchange`; the default
+    /// prefers a hybrid group.
+    pub sc_key_exchange: bacnet_transport::sc::ScKeyExchangePolicy,
     pub sc_ca: Option<PathBuf>,
     pub sc_cert: Option<PathBuf>,
     pub sc_key: Option<PathBuf>,
@@ -118,6 +122,7 @@ impl TransportArgs {
             sc_reconnect: (cli.sc_reconnect || cli.sc_failover_url.is_some())
                 .then(bacnet_transport::sc::ScReconnectConfig::default),
             sc_connect_timeout_ms: cli.sc_connect_timeout,
+            sc_key_exchange: cli.sc_key_exchange.unwrap_or_default(),
             sc_ca: cli.sc_ca.clone(),
             sc_cert: cli.sc_cert.clone(),
             sc_key: cli.sc_key.clone(),
@@ -215,7 +220,41 @@ pub async fn build_sc_client(
     BACnetClient<bacnet_transport::sc::ScTransport<bacnet_transport::sc_tls::TlsWebSocket>>,
     Error,
 > {
-    sc_client_builder(args)?.build().await
+    // Both steps after the dial are plain calls, so this future holds
+    // nothing but the dial (`future_size_tests`).
+    sc_client_builder(args)?
+        .build()
+        .await
+        .inspect(log_sc_session)
+        .inspect_err(log_sc_key_exchange_hint)
+}
+
+/// Log what the hub connection negotiated, at info level (`-v`).
+#[cfg(feature = "sc-tls")]
+fn log_sc_session(
+    client: &BACnetClient<
+        bacnet_transport::sc::ScTransport<bacnet_transport::sc_tls::TlsWebSocket>,
+    >,
+) {
+    if let Some(session) = client.transport().tls_session() {
+        let report = bacnet_ops::sc_report::ScTlsReport::of(&session);
+        tracing::info!(
+            "SC: hub connection over {}; {}; policy {}; leaf {}",
+            report.summary(),
+            report.handshake_text(),
+            report.policy_text(),
+            report.leaf_text()
+        );
+    }
+}
+
+/// Under a refusal by this end's key-exchange policy, log the hint: the
+/// typed cause is in the error itself.
+#[cfg(feature = "sc-tls")]
+fn log_sc_key_exchange_hint(error: &Error) {
+    if let Some(hint) = sc_key_exchange_hint(error) {
+        tracing::error!("{hint}");
+    }
 }
 
 /// The BACnet/SC client builder for CLI transport arguments, before it
@@ -257,7 +296,8 @@ pub fn sc_client_builder(
     // anything wrong with the CA bundle, is refused here; a chain
     // certificate or key that decodes but TLS can't use waits for the lint,
     // which explains it better.
-    let tls = ScNodeTlsConfig::from_pem_files(ca_path, cert_path, key_path);
+    let tls = ScNodeTlsConfig::from_pem_files(ca_path, cert_path, key_path)
+        .and_then(|tls| tls.with_key_exchange_policy(args.sc_key_exchange));
     if let Err(error) = &tls
         && !waits_for_lint(error)
     {
@@ -374,6 +414,37 @@ pub(crate) fn check_sc_connect_timeout(ms: u64) -> Result<(), String> {
     }
 }
 
+/// `--sc-key-exchange` and a profile's `key_exchange`: one of the names
+/// the transport's own parser takes.
+pub(crate) fn parse_sc_key_exchange_arg(
+    s: &str,
+) -> Result<bacnet_transport::sc::ScKeyExchangePolicy, String> {
+    s.parse().map_err(|_| {
+        let names: Vec<&str> = bacnet_transport::sc::ScKeyExchangePolicy::ALL
+            .iter()
+            .map(|policy| policy.as_str())
+            .collect();
+        format!(
+            "'{s}' is not a key-exchange policy: use {}",
+            names.join(", ")
+        )
+    })
+}
+
+/// What to print under a failed BACnet/SC connect whose cause is this
+/// end's key-exchange policy: the shared hint, which says what to check and
+/// never offers a lower policy.
+#[cfg(feature = "sc-tls")]
+pub(crate) fn sc_key_exchange_hint(error: &Error) -> Option<String> {
+    use bacnet_transport::sc::{ScDisconnectCause, ScTlsFailure};
+    match ScDisconnectCause::from_error(error) {
+        ScDisconnectCause::Tls(ScTlsFailure::KeyExchange(failure)) => {
+            Some(bacnet_ops::sc_report::key_exchange_hint(failure))
+        }
+        _ => None,
+    }
+}
+
 /// `--sc-connect-timeout`: milliseconds, 1 to [`MAX_SC_CONNECT_TIMEOUT_MS`].
 pub(crate) fn parse_sc_connect_timeout_arg(s: &str) -> Result<u64, String> {
     let ms = s
@@ -483,6 +554,7 @@ mod tests {
             sc_failover_url: None,
             sc_reconnect: None,
             sc_connect_timeout_ms: None,
+            sc_key_exchange: Default::default(),
             sc_ca: Some(PathBuf::from("site-ca.pem")),
             sc_cert: Some(PathBuf::from("cert.pem")),
             sc_key: Some(PathBuf::from("key.pem")),

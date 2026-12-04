@@ -212,6 +212,12 @@ fn sc_lines(profile: &Profile, lines: &mut Vec<Line<'_>>) {
         "APDU timeout: {} ms   Pacing: {} ms   Connect timeout: {} ms",
         s.timeout_ms, s.min_interval_ms, s.connect_timeout_ms
     )));
+    // The policy, with its marker when it is not the default.
+    let policy = match bacnet_ops::sc_report::policy_note(s.key_exchange.0) {
+        Some(note) => format!("{} [!] {note}", s.key_exchange),
+        None => s.key_exchange.to_string(),
+    };
+    lines.push(Line::raw(format!("Key exchange: {policy}")));
 }
 
 fn mstp_lines(profile: &Profile, lines: &mut Vec<Line<'_>>) {

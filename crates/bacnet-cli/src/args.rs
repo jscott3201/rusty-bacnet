@@ -200,6 +200,16 @@ pub(crate) struct Cli {
           value_parser = crate::transport::parse_sc_connect_timeout_arg)]
     pub(crate) sc_connect_timeout: Option<u64>,
 
+    /// SC TLS key-exchange policy: prefer-hybrid offers the hybrid
+    /// post-quantum groups first and still accepts classical ones;
+    /// classical-only is for a hub or middlebox known to mishandle the
+    /// larger hybrid offer, never an answer to one failed handshake;
+    /// hybrid-required refuses a hub without a hybrid group and is outside
+    /// the standard's required profile (default prefer-hybrid).
+    #[arg(long, global = true, value_name = "POLICY",
+          value_parser = crate::transport::parse_sc_key_exchange_arg)]
+    pub(crate) sc_key_exchange: Option<bacnet_transport::sc::ScKeyExchangePolicy>,
+
     /// SC trusted site CA PEM file (required for SC; no system-root fallback; read up to 1 MiB).
     // Validate emptiness only when constructing an SC client, not for discovery
     // or a feature-disabled build. Preserve native OS path bytes.

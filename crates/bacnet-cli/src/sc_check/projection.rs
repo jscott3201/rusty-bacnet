@@ -40,6 +40,10 @@ pub(super) struct Metadata<'a> {
     pub(super) not_after_unix: i64,
     pub(super) public_key_algorithm_oid: &'a str,
     pub(super) signature_algorithm_oid: &'a str,
+    /// The algorithms by the transport's names (#2871); an object
+    /// identifier only where it has none.
+    pub(super) public_key_algorithm: String,
+    pub(super) signature_algorithm: String,
     pub(super) text_truncated: bool,
 }
 impl<'a> From<&'a ScCertificateMetadata> for Metadata<'a> {
@@ -51,6 +55,8 @@ impl<'a> From<&'a ScCertificateMetadata> for Metadata<'a> {
             not_after_unix: value.not_after_unix(),
             public_key_algorithm_oid: value.public_key_algorithm_oid(),
             signature_algorithm_oid: value.signature_algorithm_oid(),
+            public_key_algorithm: value.public_key_algorithm().to_string(),
+            signature_algorithm: value.signature_algorithm().to_string(),
             text_truncated: value.text_truncated(),
         }
     }

@@ -27,6 +27,8 @@ use rmcp::model::{ReadResourceResult, Resource, ResourceContents, ResourceTempla
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
+pub(crate) use self::content::transport_security;
 pub(crate) use self::content::{Cache, point_body, refresh_alarms};
 use self::uri::{ALARMS, DEVICES, LEDGER, SESSION, Uri};
 use crate::context::{Call, Ctx};
@@ -57,7 +59,7 @@ pub(crate) fn list<T: TransportPort + 'static>(ctx: &Ctx<T>) -> Vec<Resource> {
             SESSION,
             "session",
             "MCP session",
-            "The server's level, limits, rate and watch footprint",
+            "The server's level, limits, rate and watch footprint; on BACnet/SC, what the hub connection's TLS negotiated (transport_security)",
         ),
         (
             LEDGER,

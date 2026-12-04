@@ -473,6 +473,12 @@ pub(crate) fn tls(failure: ScTlsFailure) -> (String, String) {
                 .into(),
         ),
         ScTlsFailure::AlertReceived(alert) => return refused_by_hub(alert),
+        // This end's key-exchange policy decided it (#2871). The hint is
+        // the shared one: what to check, and never a lower policy.
+        ScTlsFailure::KeyExchange(failure) => (
+            format!("key exchange refused under policy {}", failure.policy()),
+            bacnet_ops::sc_report::key_exchange_hint(failure),
+        ),
         ScTlsFailure::PeerIncompatible => (
             "no TLS version in common".into(),
             "BACnet/SC needs TLS 1.3 (AB.7.4); the hub may offer only TLS 1.2.".into(),
@@ -644,6 +650,36 @@ mod tests {
         let day = Some(SKEW_WINDOW + Duration::from_secs(1));
         let late = diagnose(&tls_fault(ScCertificateRejection::NotYetValid { by: day }));
         assert!(!late.hint.contains("clock skew"));
+    }
+
+    /// A refusal by this end's key-exchange policy lands on the TLS phase
+    /// with the shared hint: the cause can be forged, and nothing names a
+    /// lower policy as the remedy (#2871).
+    #[test]
+    fn a_key_exchange_refusal_gets_the_hint_that_never_lowers_the_policy() {
+        use bacnet_transport::sc::{ScKeyExchangeFailure, ScKeyExchangePolicy};
+        let policy = ScKeyExchangePolicy::HybridRequired;
+        for failure in [
+            ScKeyExchangeFailure::refused_offer(policy, ScTlsAlert::Other(40)),
+            ScKeyExchangeFailure::no_common_group(policy),
+            ScKeyExchangeFailure::outside_policy(policy, None),
+        ] {
+            let read = diagnose(&Fault::Tls(ScTlsFailure::KeyExchange(failure)));
+            assert_eq!(read.failed, Some(Phase::Tls));
+            assert_eq!(
+                read.summary,
+                "key exchange refused under policy hybrid-required"
+            );
+            assert_eq!(read.hint, bacnet_ops::sc_report::key_exchange_hint(failure));
+            assert!(
+                read.hint
+                    .contains("A station on the network path can cause")
+            );
+            assert!(read.hint.ends_with(bacnet_ops::sc_report::NEVER_LOWER));
+            for lower in ["classical-only", "prefer-hybrid", "--sc-key-exchange"] {
+                assert!(!read.hint.contains(lower), "{}", read.hint);
+            }
+        }
     }
 
     #[test]
