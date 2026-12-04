@@ -87,6 +87,9 @@ proptest.workspace = true
 # The scripted MS/TP ring the monitor screen's tests play (#970).
 bacnet-transport = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
+# The TLS 1.2 acceptor of the handshake-refusal test: library builds leave
+# TLS 1.2 out since #2880, so a run of this crate alone needs it here.
+rustls = { workspace = true, features = ["tls12"] }
 
 # The MS/TP one-shot test's pseudo-terminal pair (#969).
 [target.'cfg(target_os = "linux")'.dev-dependencies]

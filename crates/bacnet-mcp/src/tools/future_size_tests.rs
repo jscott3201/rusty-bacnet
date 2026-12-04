@@ -17,14 +17,16 @@
 //! them.
 //!
 //! The bounds are the sizes with that change (debug, 64-bit, Rust 1.99.0,
-//! rmcp 3.9.0) on macOS, plus 32 bytes. Linux and Windows x86_64 are the
-//! same or a few bytes smaller (`tools::call` 896, `call_write` 3,208, a
-//! write attempt 760; the dispatch 3,328 on all three), so the bounds hold there without a cfg. A change
-//! that has to grow a future past its bound first shows the stack step
-//! still passes on Windows, then moves the bound. A toolchain or SDK bump
-//! can move these layouts too, either way: one that trips a bound means
-//! measuring the sizes on dev again with the new compiler and setting the
-//! bounds from those, not a regression to chase here.
+//! rmcp 3.9.0) on macOS, plus 32 bytes; rmcp 3.12.1 grew only the SDK's
+//! dispatch, from 3,328 to 3,368 bytes on macOS, and its bound moved with
+//! it. Linux and Windows x86_64 are the same or a few bytes smaller
+//! (`tools::call` 896, `call_write` 3,208, a write attempt 760; the dispatch
+//! 3,328 on all three with rmcp 3.9.0), so the bounds hold there without a
+//! cfg. A change that has to grow a future past its bound first shows the
+//! stack step still passes on Windows, then moves the bound. A toolchain or
+//! SDK bump can move these layouts too, either way: one that trips a bound
+//! means measuring the sizes on dev again with the new compiler and setting
+//! the bounds from those, not a regression to chase here.
 
 use std::future::Future;
 
@@ -40,8 +42,9 @@ type Server = McpServer<T>;
 /// A box: the three network handlers hand the SDK nothing else.
 const HANDLER_BOUND: usize = size_of::<usize>();
 
-/// The SDK's dispatch over this server's handlers was 3,328 bytes.
-const DISPATCH_BOUND: usize = 3_328 + 32;
+/// The SDK's dispatch over this server's handlers was 3,368 bytes with
+/// rmcp 3.12.1 (3,328 with 3.9.0).
+const DISPATCH_BOUND: usize = 3_368 + 32;
 
 /// `serve_call`'s future, behind `call_tool`'s box, was 4,176 bytes.
 const SERVE_CALL_BOUND: usize = 4_176 + 32;
