@@ -91,12 +91,21 @@ fn present(password: Option<String>) -> Option<String> {
     password.filter(|pw| !pw.is_empty())
 }
 
+/// How a request's `Debug` output shows its password: `Some("***")` when it
+/// carries one, `None` when not, as the server's configuration shows its own.
+fn masked(password: &Option<String>) -> Option<&'static str> {
+    password.as_ref().map(|_| "***")
+}
+
 // ---------------------------------------------------------------------------
 // DeviceCommunicationControlRequest
 // ---------------------------------------------------------------------------
 
 /// DeviceCommunicationControl-Request service parameters.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Its `Debug` output shows whether a password is present, never the
+/// password itself (#2915).
+#[derive(Clone, PartialEq, Eq)]
 pub struct DeviceCommunicationControlRequest {
     /// Minutes the requested state lasts; `None` means until changed by a later request.
     pub time_duration: Option<u16>,
@@ -105,6 +114,16 @@ pub struct DeviceCommunicationControlRequest {
     /// Password the device may require before honoring the request, 1 to 20 characters; `None`
     /// when not supplied.
     pub password: Option<String>,
+}
+
+impl core::fmt::Debug for DeviceCommunicationControlRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DeviceCommunicationControlRequest")
+            .field("time_duration", &self.time_duration)
+            .field("enable_disable", &self.enable_disable)
+            .field("password", &masked(&self.password))
+            .finish()
+    }
 }
 
 impl DeviceCommunicationControlRequest {
@@ -167,13 +186,25 @@ impl DeviceCommunicationControlRequest {
 // ---------------------------------------------------------------------------
 
 /// ReinitializeDevice-Request service parameters.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Its `Debug` output shows whether a password is present, never the
+/// password itself (#2915).
+#[derive(Clone, PartialEq, Eq)]
 pub struct ReinitializeDeviceRequest {
     /// Restart or backup/restore action the device is asked to perform.
     pub reinitialized_state: ReinitializedState,
     /// Password the device may require before honoring the request, 1 to 20 characters; `None`
     /// when not supplied.
     pub password: Option<String>,
+}
+
+impl core::fmt::Debug for ReinitializeDeviceRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ReinitializeDeviceRequest")
+            .field("reinitialized_state", &self.reinitialized_state)
+            .field("password", &masked(&self.password))
+            .finish()
+    }
 }
 
 impl ReinitializeDeviceRequest {
@@ -258,6 +289,10 @@ impl TimeSynchronizationRequest {
         Ok(Self { date, time })
     }
 }
+
+#[cfg(test)]
+#[path = "device_mgmt_debug_tests.rs"]
+mod debug_tests;
 
 #[cfg(test)]
 mod tests {
