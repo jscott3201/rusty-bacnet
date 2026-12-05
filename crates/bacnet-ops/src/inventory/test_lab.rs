@@ -207,9 +207,7 @@ fn scripted(script: Scripted, rest: &[u8]) -> Option<Vec<u8>> {
                         property_identifier: property,
                         property_array_index: None,
                         error: value.is_none().then_some(unknown),
-                        property_value: value
-                            .and_then(|value| row(property, value).1.ok())
-                            .map(bytes::Bytes::from),
+                        property_value: value.and_then(|value| row(property, value).1.ok()),
                     }
                 })
                 .collect(),
@@ -226,10 +224,7 @@ fn scripted(script: Scripted, rest: &[u8]) -> Option<Vec<u8>> {
             let element = ReadResultElement {
                 property_identifier: pv,
                 property_array_index: None,
-                property_value: row(pv, PropertyValue::Real(99.0))
-                    .1
-                    .ok()
-                    .map(bytes::Bytes::from),
+                property_value: row(pv, PropertyValue::Real(99.0)).1.ok(),
                 error: None,
             };
             let unasked = ReadAccessResult {
