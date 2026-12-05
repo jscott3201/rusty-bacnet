@@ -3,7 +3,7 @@
 use std::io;
 use std::sync::Arc;
 
-use bacnet_test_pki::{Ca, Spec};
+use bacnet_test_pki::{Ca, Leaf, Spec};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls;
@@ -99,15 +99,27 @@ fn generate_test_certs_profile(
     // Install the default crypto provider (ignore if already installed).
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
-    // Both CAs of a two-site test keep the test PKI's default subject, so
-    // a leaf of one offered to the other fails on its signature.
     let ca = Ca::new();
     let server = ca.leaf(with_validity(Spec::names(server_sans), server_validity));
     let client = ca.leaf(with_validity(
         Spec::names(["bacnet-client"]),
         client_validity,
     ));
+    material(&ca, &server, &client)
+}
 
+/// Generate certs whose client certificate comes from a CA with the site
+/// CA's subject and another key: a hub finds the issuer by its name, but
+/// the trusted key does not verify the client's certificate.
+pub fn generate_test_certs_with_namesake_client() -> CertMaterial {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let ca = Ca::new();
+    let server = ca.leaf(Spec::names(["localhost", "127.0.0.1"]));
+    let client = ca.impostor().leaf(Spec::names(["bacnet-client"]));
+    material(&ca, &server, &client)
+}
+
+fn material(ca: &Ca, server: &Leaf, client: &Leaf) -> CertMaterial {
     CertMaterial {
         ca_cert_pem: ca.pem(),
         server_cert_pem: server.pem(),

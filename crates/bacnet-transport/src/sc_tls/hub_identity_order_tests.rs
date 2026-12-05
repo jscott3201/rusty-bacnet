@@ -8,7 +8,7 @@
 use bacnet_test_pki::{Ca, Spec, Usage};
 use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{CertificateError, Error};
+use rustls::{CertificateError, Error, OtherError};
 
 use super::*;
 use crate::sc::{ScHubKeyPins, ScHubNameCheck, ScKeyExchangePolicy, ScPeerChainLimit};
@@ -75,10 +75,13 @@ fn certificate_error(error: &Error) -> &CertificateError {
     }
 }
 
-/// A verdict the TLS library builds from a webpki error it has no variant
-/// for: the webpki error's name is in its debug text.
-fn webpki_other(problem: &CertificateError, name: &str) -> bool {
-    matches!(problem, CertificateError::Other(other) if format!("{other:?}").contains(name))
+/// The webpki error a verdict carries when the TLS library has no variant
+/// of its own for it.
+fn webpki_error(problem: &CertificateError) -> Option<&webpki::Error> {
+    match problem {
+        CertificateError::Other(OtherError(other)) => other.downcast_ref::<webpki::Error>(),
+        _ => None,
+    }
 }
 
 /// Each fault on a leaf for `hub.example`, dialled as `other.example`: the
@@ -89,8 +92,8 @@ fn webpki_other(problem: &CertificateError, name: &str) -> bool {
 fn a_chain_fault_comes_before_the_name_with_the_check_off() {
     type Kind = fn(&CertificateError) -> bool;
     let site = Ca::new();
-    // Its own name: a CA named as the site's would fail on the signature.
-    let stranger = Ca::root(Spec::new().common_name("stranger CA"));
+    // Another CA, with a subject of its own.
+    let stranger = Ca::new();
     // The site CA's name, another key: the signature does not verify.
     let impostor = site.impostor();
     let name = || Spec::names(["hub.example"]);
@@ -138,7 +141,7 @@ fn a_chain_fault_comes_before_the_name_with_the_check_off() {
         {
             let (der, pin) = leaf(&site, name().marked_ca());
             ("CA as leaf", vec![der], pin, |e| {
-                webpki_other(e, "CaUsedAsEndEntity")
+                matches!(webpki_error(e), Some(webpki::Error::CaUsedAsEndEntity))
             })
         },
         {
@@ -186,7 +189,10 @@ fn a_name_constraint_still_refuses_with_the_check_off() {
     let expected = verify(&plain, &chain, "hub.excluded.example").unwrap_err();
     assert!(!is_name_verdict(&expected), "{expected:?}");
     assert!(
-        webpki_other(certificate_error(&expected), "NameConstraintViolation"),
+        matches!(
+            webpki_error(certificate_error(&expected)),
+            Some(webpki::Error::NameConstraintViolation)
+        ),
         "{expected:?}"
     );
     for pins in [ScHubKeyPins::default(), ScHubKeyPins::new([own]).unwrap()] {

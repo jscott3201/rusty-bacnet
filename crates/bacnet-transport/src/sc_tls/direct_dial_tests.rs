@@ -214,9 +214,8 @@ async fn direct_dial_rejects_missing_subprotocol_offer() {
 #[tokio::test]
 async fn direct_dial_rejects_untrusted_peer_certificate() {
     let client_ca = TestCa::generate();
-    // Named apart from the client's CA, which has the default subject: a
-    // namesake would be refused for its signature instead.
-    let server_ca = TestCa(Ca::root(Spec::new().common_name("other site CA")));
+    // Another CA, with a subject of its own.
+    let server_ca = TestCa::generate();
     let server = server_ca.issue(peer());
     let addr = spawn_echo_peer(server_config(&server), respond_with_direct).await;
 
@@ -225,11 +224,24 @@ async fn direct_dial_rejects_untrusted_peer_certificate() {
     assert_eq!(peer_rejection(&err), ScCertificateRejection::UnknownIssuer);
 }
 
+/// A CA with the trusted CA's subject and another key: the peer's chain
+/// names a trusted issuer, but that issuer's key does not verify it.
+#[tokio::test]
+async fn direct_dial_rejects_a_namesake_ca() {
+    let client_ca = TestCa::generate();
+    let namesake = TestCa(client_ca.0.impostor());
+    let server = namesake.issue(peer());
+    let addr = spawn_echo_peer(server_config(&server), respond_with_direct).await;
+
+    let err = expect_direct_err(&direct_url(&addr), client_ca.client_config(&["node"])).await;
+
+    assert_eq!(peer_rejection(&err), ScCertificateRejection::BadSignature);
+}
+
 #[tokio::test]
 async fn direct_dial_rejects_self_signed_untrusted_peer() {
     let client_ca = TestCa::generate();
-    // Its own subject is its issuer, so it too needs a name of its own.
-    let server = Leaf::self_signed(peer().common_name("self-signed peer"));
+    let server = Leaf::self_signed(peer());
     let addr = spawn_echo_peer(server_config(&server), respond_with_direct).await;
 
     let err = expect_direct_err(&direct_url(&addr), client_ca.client_config(&["node"])).await;

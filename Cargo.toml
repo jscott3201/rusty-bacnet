@@ -147,6 +147,11 @@ tokio-tungstenite = "0.30"
 # (another crate in a build can still turn it on; nothing depends on it).
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "logging"] }
 rustls = { version = "0.23.47", default-features = false, features = ["aws_lc_rs", "logging", "std"] }
+# rustls's own certificate types and path checker, for the tests (#2917):
+# the test PKI hands out the types, and tests read the checker's errors by
+# type. rustls already builds both with these features.
+rustls-pki-types = { version = "1.12", default-features = false, features = ["std"] }
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["std"] }
 # Clears private-key buffers on drop (#2621); already in the lock file via rustls.
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 futures-core = "0.3"

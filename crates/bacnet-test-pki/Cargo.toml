@@ -13,7 +13,11 @@ publish = false
 [dependencies]
 rcgen.workspace = true
 # The certificate and key types rustls takes; rcgen already builds on them.
-rustls-pki-types = "1.12"
+rustls-pki-types.workspace = true
+
+[dev-dependencies]
+# The crate's own tests check its certificates with rustls's verifiers.
+rustls.workspace = true
 
 [lints]
 workspace = true

@@ -8,13 +8,18 @@
 //! and keys come out as PEM, as DER bytes, and as the types rustls takes,
 //! [`CertificateDer`] and [`PrivateKeyDer`].
 //!
-//! A certificate without a [`Spec::common_name`] keeps rcgen's default
-//! subject, as the fixtures this crate replaced did. Two CAs built alike
-//! then share a subject name and differ only in their keys, so a leaf of one
-//! offered to a peer trusting the other fails on its signature, not on an
-//! unknown issuer; tests rely on that. A stranger CA, whose leaves a peer
-//! is to refuse as of an issuer it does not know, needs a common name of
-//! its own; so does a self-signed leaf.
+//! A certificate without a [`Spec::common_name`] gets a subject of its own,
+//! numbered from a counter in the process ("bacnet-test-pki CA 17",
+//! "bacnet-test-pki leaf 18"). Two CAs therefore never share a name by
+//! accident: a leaf of one offered to a peer trusting the other is refused
+//! for an unknown issuer. [`Ca::impostor`] is the one way to get a CA with
+//! another's name and a key of its own, whose leaves a peer refuses for
+//! their signature. Names given with [`Spec::common_name`] are the caller's
+//! to keep apart.
+//!
+//! A spec option that has no meaning for the certificate it builds, such as
+//! [`Spec::marked_ca`] for a CA or [`Spec::excluding_dns`] for a leaf,
+//! panics rather than being dropped.
 //!
 //! ```
 //! use bacnet_test_pki::{Ca, KeyAlg, Spec, Usage};
@@ -31,12 +36,28 @@
 //! ```
 #![forbid(unsafe_code)]
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rcgen::{
-    BasicConstraints, Certificate, CertificateParams, DnType, ExtendedKeyUsagePurpose,
-    GeneralSubtree, IsCa, Issuer, KeyPair, NameConstraints, RsaKeySize,
+    BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType,
+    ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, Issuer, KeyPair, NameConstraints, RsaKeySize,
 };
+
+#[cfg(test)]
+mod tests;
+
+/// The number in the next default subject name.
+static NEXT_NAME: AtomicU64 = AtomicU64::new(1);
+
+/// Which kind of certificate a spec builds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    /// A root or intermediate CA.
+    Ca,
+    /// A leaf, self-signed or issued.
+    Leaf,
+}
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
 /// A calendar date as (year, month, day); a validity bound is midnight UTC
@@ -106,9 +127,9 @@ enum Validity {
 /// What one certificate holds besides its issuer, built up from
 /// [`Spec::new`] or [`Spec::names`].
 ///
-/// The default is a P-256 key, no subject alternative names, rcgen's default
-/// subject, no extended key usage extension (any purpose), and rcgen's
-/// validity window, 1975 to 4096.
+/// The default is a P-256 key, no subject alternative names, a numbered
+/// subject name of its own (see the crate documentation), no extended key
+/// usage extension (any purpose), and rcgen's validity window, 1975 to 4096.
 #[derive(Clone, Debug, Default)]
 pub struct Spec {
     key: KeyAlg,
@@ -145,7 +166,7 @@ impl Spec {
         self
     }
 
-    /// With `name` as the subject's common name, in place of rcgen's.
+    /// With `name` as the subject's common name, in place of a numbered one.
     pub fn common_name(mut self, name: impl Into<String>) -> Self {
         self.common_name = Some(name.into());
         self
@@ -180,28 +201,46 @@ impl Spec {
     }
 
     /// For a leaf: basic constraints marking it a CA, which a verifier
-    /// refuses in an end entity.
+    /// refuses in an end entity. A CA built from this spec panics.
     pub fn marked_ca(mut self) -> Self {
         self.marked_ca = true;
         self
     }
 
-    /// For a CA: a name constraint excluding the DNS subtree `name`.
+    /// For a CA: a name constraint excluding the DNS subtree `name`. A leaf
+    /// built from this spec panics.
     pub fn excluding_dns(mut self, name: impl Into<String>) -> Self {
         self.excluded_dns.push(name.into());
         self
     }
 
-    /// The certificate parameters, with basic constraints marking a CA when
-    /// `ca` is set or the spec asks for them.
-    fn params(&self, ca: bool) -> CertificateParams {
+    /// The parameters of a certificate in `role`: a CA's have basic
+    /// constraints marking it a CA, and a leaf's only when the spec asks.
+    /// Panics on an option that has no meaning in `role`.
+    fn params(&self, role: Role) -> CertificateParams {
+        match role {
+            Role::Ca => assert!(
+                !self.marked_ca,
+                "Spec::marked_ca is for a leaf: a CA's certificate is marked a CA already"
+            ),
+            Role::Leaf => assert!(
+                self.excluded_dns.is_empty(),
+                "Spec::excluding_dns is for a CA: a leaf issues no certificate a name \
+                 constraint could bind"
+            ),
+        }
         let mut params = CertificateParams::new(self.names.clone())
             .expect("subject alternative names the certificate library takes");
-        if let Some(name) = &self.common_name {
-            params
-                .distinguished_name
-                .push(DnType::CommonName, name.as_str());
-        }
+        let name = self.common_name.clone().unwrap_or_else(|| {
+            let kind = match role {
+                Role::Ca => "CA",
+                Role::Leaf => "leaf",
+            };
+            let number = NEXT_NAME.fetch_add(1, Ordering::Relaxed);
+            format!("bacnet-test-pki {kind} {number}")
+        });
+        params.distinguished_name = DistinguishedName::new();
+        params.distinguished_name.push(DnType::CommonName, name);
         params.extended_key_usages = self.usages.iter().map(|u| u.purpose()).collect();
         let at = |(year, month, day): Ymd| rcgen::date_time_ymd(year, month, day);
         match self.validity {
@@ -215,7 +254,7 @@ impl Spec {
             }
             None => {}
         }
-        if ca || self.marked_ca {
+        if role == Role::Ca || self.marked_ca {
             params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         }
         if !self.excluded_dns.is_empty() {
@@ -287,14 +326,14 @@ impl Default for Ca {
 }
 
 impl Ca {
-    /// A root CA with a P-256 key and rcgen's default subject.
+    /// A root CA with a P-256 key and a numbered subject name of its own.
     pub fn new() -> Self {
         Self::root(Spec::new())
     }
 
     /// A self-signed root CA as `spec` describes.
     pub fn root(spec: Spec) -> Self {
-        let params = spec.params(true);
+        let params = spec.params(Role::Ca);
         let key = Key::generate(spec.key);
         let cert = params.self_signed(&key.pair).expect("a self-signed CA");
         Self {
@@ -307,7 +346,7 @@ impl Ca {
 
     /// An intermediate CA this CA issues, as `spec` describes.
     pub fn intermediate(&self, spec: Spec) -> Self {
-        let params = spec.params(true);
+        let params = spec.params(Role::Ca);
         let key = Key::generate(spec.key);
         let cert = params
             .signed_by(&key.pair, &self.issuer())
@@ -344,7 +383,7 @@ impl Ca {
     pub fn leaf(&self, spec: Spec) -> Leaf {
         let key = Key::generate(spec.key);
         let cert = spec
-            .params(false)
+            .params(Role::Leaf)
             .signed_by(&key.pair, &self.issuer())
             .expect("a leaf certificate");
         Leaf {
@@ -383,7 +422,7 @@ impl Leaf {
     pub fn self_signed(spec: Spec) -> Self {
         let key = Key::generate(spec.key);
         let cert = spec
-            .params(false)
+            .params(Role::Leaf)
             .self_signed(&key.pair)
             .expect("a self-signed leaf");
         Self {

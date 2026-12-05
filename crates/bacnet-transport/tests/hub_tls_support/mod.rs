@@ -28,6 +28,9 @@ pub struct Fixture {
     pub expired: Identity,
     #[allow(dead_code)]
     pub future: Identity,
+    /// Signed by a CA with the site CA's subject and another key.
+    #[allow(dead_code)]
+    pub namesake: Identity,
 }
 
 impl Fixture {
@@ -49,6 +52,7 @@ impl Fixture {
             wrong: leaf(&foreign, localhost()),
             expired: leaf(&site, localhost().expired()),
             future: leaf(&site, localhost().not_yet_valid()),
+            namesake: leaf(&site.impostor(), localhost()),
         }
     }
 
