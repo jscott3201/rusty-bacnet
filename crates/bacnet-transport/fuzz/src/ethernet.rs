@@ -10,18 +10,24 @@
 //!   padded with zeros to the 60-octet minimum, and that decodes to the
 //!   same addresses and payload.
 //! - [`check_llc_control`] gives the control octet exactly when the length
-//!   is in range and both access points are BACnet's, which every decoded
-//!   frame passes with the UI control.
-//! - The XID and TEST responses to a frame carrying those commands swap the
-//!   addresses, set the response bit in the source access point, and for
-//!   TEST echo the octets after the LLC header, as the receive loop sends
-//!   them.
+//!   is in range, the octets cover it, and both access points are BACnet's.
+//!   It agrees with the decoder: a frame decodes exactly when it gives the
+//!   UI control.
+//! - The receive loop's decision ([`classify_frame`], as the station the
+//!   frame is addressed to) answers an XID or TEST command from a station
+//!   only when that check gives its control, so a frame shorter than its
+//!   length field is not answered, and a TEST echoes its information field:
+//!   the octets the length field covers past the LLC header, without the
+//!   padding behind them (#2851).
+//! - The XID and TEST responses swap the addresses, set the response bit in
+//!   the source access point, and carry the XID information or the echo.
 //! - Any input of at most 1,497 octets, sent as an NPDU, decodes back.
 
 use bacnet_transport::ethernet::{
-    BACNET_LLC_DSAP, BACNET_LLC_SSAP, LLC_CONTROL_TEST_CMD, LLC_CONTROL_TEST_RSP, LLC_CONTROL_UI,
-    LLC_CONTROL_XID_CMD, LLC_CONTROL_XID_RSP, build_test_response, build_xid_response,
-    check_llc_control, decode_ethernet_frame, encode_ethernet_frame, is_group_mac,
+    BACNET_LLC_DSAP, BACNET_LLC_SSAP, FrameIngress, LLC_CONTROL_TEST_CMD, LLC_CONTROL_TEST_RSP,
+    LLC_CONTROL_UI, LLC_CONTROL_XID_CMD, LLC_CONTROL_XID_RSP, build_test_response,
+    build_xid_response, check_llc_control, classify_frame, decode_ethernet_frame,
+    encode_ethernet_frame, is_group_mac,
 };
 use bytes::BytesMut;
 
@@ -78,13 +84,15 @@ pub fn check(input: &[u8]) {
     }
 
     let control = check_llc_control(input);
-    let expected = llc_length(input)
-        .filter(|_| input[14] == BACNET_LLC_DSAP && input[15] == BACNET_LLC_SSAP)
-        .map(|_| input[16]);
-    assert_eq!(control, expected, "{input:02x?}");
-    if decoded.is_ok() {
-        assert_eq!(control, Some(LLC_CONTROL_UI));
-    }
+    let information = llc_length(input)
+        .and_then(|length| input.get(17..14 + length))
+        .filter(|_| input[14] == BACNET_LLC_DSAP && input[15] == BACNET_LLC_SSAP);
+    assert_eq!(control, information.map(|_| input[16]), "{input:02x?}");
+    assert_eq!(
+        decoded.is_ok(),
+        control == Some(LLC_CONTROL_UI),
+        "{input:02x?}: the decoder and the control check disagree"
+    );
 
     if let Some(addresses) = input.get(..12) {
         for mac in addresses.chunks(6) {
@@ -92,8 +100,8 @@ pub fn check(input: &[u8]) {
         }
     }
 
-    if control == Some(LLC_CONTROL_XID_CMD) || control == Some(LLC_CONTROL_TEST_CMD) {
-        responses(input, control == Some(LLC_CONTROL_TEST_CMD));
+    if let Some(local) = input.first_chunk::<6>() {
+        decision(input, local, control.zip(information));
     }
 
     if input.len() <= MAX_NPDU {
@@ -125,29 +133,57 @@ fn round_trip(input: &[u8], destination: &[u8; 6], source: &[u8; 6], payload: &[
     assert_eq!(&again.payload[..], payload);
 }
 
-/// The XID or TEST response the receive loop sends to the frame in `input`,
-/// as from the station it was sent to.
-fn responses(input: &[u8], test: bool) {
-    let local: [u8; 6] = input[..6].try_into().unwrap();
-    let remote: [u8; 6] = input[6..12].try_into().unwrap();
-    let (response, control, info) = if test {
-        let echoed = &input[17..];
-        (
-            build_test_response(&local, &remote, echoed),
+/// The receive loop's decision on `input` at `local`, the station it is
+/// addressed to, given the control octet and information field the length
+/// field covers (`fields`, `None` when the control check refuses the
+/// frame), and the response it sends to an XID or TEST command.
+fn decision(input: &[u8], local: &[u8; 6], fields: Option<(u8, &[u8])>) {
+    let decided = classify_frame(input, local);
+    let Some(remote) = input.get(6..12).map(|source| <[u8; 6]>::try_from(source).unwrap()) else {
+        assert_eq!(decided, FrameIngress::Ignore, "{input:02x?}");
+        return;
+    };
+    let expected = if is_group_mac(&remote) {
+        FrameIngress::GroupSource { source: remote }
+    } else if remote == *local {
+        FrameIngress::Ignore
+    } else {
+        match fields {
+            Some((LLC_CONTROL_XID_CMD, _)) => FrameIngress::Xid { source: remote },
+            Some((LLC_CONTROL_TEST_CMD, information)) => FrameIngress::Test {
+                source: remote,
+                data: information,
+            },
+            _ => FrameIngress::Decode { source: remote },
+        }
+    };
+    assert_eq!(decided, expected, "{input:02x?}");
+    match decided {
+        FrameIngress::Xid { source } => responses(local, &source, None),
+        FrameIngress::Test { source, data } => responses(local, &source, Some(data)),
+        _ => {}
+    }
+}
+
+/// The XID response, or with `echo` the TEST response, that the station at
+/// `local` sends to `remote`.
+fn responses(local: &[u8; 6], remote: &[u8; 6], echo: Option<&[u8]>) {
+    let (response, control, info) = match echo {
+        Some(echoed) => (
+            build_test_response(local, remote, echoed),
             LLC_CONTROL_TEST_RSP,
             echoed,
-        )
-    } else {
-        (
-            build_xid_response(&local, &remote),
+        ),
+        None => (
+            build_xid_response(local, remote),
             LLC_CONTROL_XID_RSP,
             &[0x81, 0x01, 0x01][..],
-        )
+        ),
     };
     let end = 17 + info.len();
     assert_eq!(response.len(), end.max(MIN_FRAME));
-    assert_eq!(&response[..6], &remote);
-    assert_eq!(&response[6..12], &local);
+    assert_eq!(&response[..6], remote);
+    assert_eq!(&response[6..12], local);
     assert_eq!(
         usize::from(u16::from_be_bytes([response[12], response[13]])),
         info.len() + 3

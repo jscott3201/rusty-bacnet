@@ -266,6 +266,18 @@ fn ethernet_seeds() -> Vec<Seed> {
             "test-command",
             frame(local, remote, 8, &[0x82, 0x82, 0xE3, 1, 2, 3, 4, 5]),
         ),
+        // Padded to 60 octets, which the echo leaves out (#2851).
+        seed("test-command-padded", {
+            let mut wire = frame(local, remote, 7, &[0x82, 0x82, 0xE3, 1, 2, 3, 4]);
+            wire.resize(60, 0xA5);
+            wire
+        }),
+        // A length field of 47 in 60 octets: not answered.
+        seed("test-command-short", {
+            let mut wire = frame(local, remote, 47, &[0x82, 0x82, 0xE3, 1, 2, 3, 4]);
+            wire.resize(60, 0xA5);
+            wire
+        }),
         seed(
             "group-source",
             frame(

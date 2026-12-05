@@ -12,8 +12,7 @@ use tracing::debug;
 use super::egress::{LlcReply, ReplyFailures};
 use super::{
     EthernetFrame, LLC_CONTROL_TEST_CMD, LLC_CONTROL_XID_CMD, accepts_ethernet_destination,
-    build_test_response, build_xid_response, check_llc_control, decode_ethernet_frame,
-    is_group_mac,
+    build_test_response, build_xid_response, decode_ethernet_frame, is_group_mac, llc_fields,
 };
 use crate::tap::{FrameTap, TapDirection, TapPeer};
 use crate::warn_throttle::WarnThrottle;
@@ -34,7 +33,7 @@ pub(super) fn npdu_channel_full(warning: &WarnThrottle) -> Option<u64> {
 /// The receive loop's decision on one raw frame.
 #[derive(Debug, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(super) enum FrameIngress<'a> {
+pub enum FrameIngress<'a> {
     /// Not addressed to this station, sent by it, or too short to name a
     /// source: dropped without a trace.
     Ignore,
@@ -55,7 +54,9 @@ pub(super) enum FrameIngress<'a> {
     Test {
         /// The station to answer.
         source: [u8; 6],
-        /// The octets after the LLC header, sent back as they came.
+        /// The information field: the octets after the LLC header that the
+        /// length field covers, sent back as they came. Padding behind them
+        /// is not LLC data and is not echoed (#2851).
         data: &'a [u8],
     },
     /// Anything else: decode it as a UI frame, which drops what isn't one.
@@ -84,7 +85,7 @@ impl FrameIngress<'_> {
 /// and only then the LLC commands, so no command from a group source is
 /// ever answered.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(super) fn classify_frame<'a>(data: &'a [u8], local_mac: &[u8; 6]) -> FrameIngress<'a> {
+pub fn classify_frame<'a>(data: &'a [u8], local_mac: &[u8; 6]) -> FrameIngress<'a> {
     if !accepts_ethernet_destination(data, local_mac) {
         return FrameIngress::Ignore;
     }
@@ -97,11 +98,13 @@ pub(super) fn classify_frame<'a>(data: &'a [u8], local_mac: &[u8; 6]) -> FrameIn
     if source == *local_mac {
         return FrameIngress::Ignore;
     }
-    match check_llc_control(data) {
-        Some(LLC_CONTROL_XID_CMD) => FrameIngress::Xid { source },
-        Some(LLC_CONTROL_TEST_CMD) => FrameIngress::Test {
+    // A command shorter than its length field is no command: it goes to
+    // the decoder, which drops it.
+    match llc_fields(data) {
+        Some((LLC_CONTROL_XID_CMD, _)) => FrameIngress::Xid { source },
+        Some((LLC_CONTROL_TEST_CMD, information)) => FrameIngress::Test {
             source,
-            data: data.get(17..).unwrap_or_default(),
+            data: information,
         },
         _ => FrameIngress::Decode { source },
     }
