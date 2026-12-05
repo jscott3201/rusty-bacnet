@@ -4,57 +4,49 @@
 
 use std::path::PathBuf;
 
+use bacnet_test_pki::{Ca, Key, KeyAlg, Spec};
 use bacnet_transport::sc_hub::ScHubTlsConfig;
 use bacnet_transport::sc_tls::{ScNodeTlsConfig, ScTlsConfigError};
-use rcgen::{CertificateParams, Issuer, KeyPair};
 
 /// A root CA, an intermediate it issued, and leaves the intermediate issued.
 pub struct Site {
     pub root: String,
-    pub intermediate: String,
-    pub issuer: Issuer<'static, KeyPair>,
+    intermediate: Ca,
 }
 
-/// A leaf's certificate PEM, its chain (leaf then intermediate) and its key.
+/// A leaf's chain (leaf then intermediate) as PEM, and its key.
 pub struct Leaf {
     pub chain: String,
-    pub key: KeyPair,
+    issued: bacnet_test_pki::Leaf,
+}
+
+impl Leaf {
+    pub fn key(&self) -> &Key {
+        self.issued.key()
+    }
 }
 
 impl Site {
     pub fn new() -> Self {
-        let mut root = CertificateParams::new(Vec::<String>::new()).unwrap();
-        root.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        root.distinguished_name
-            .push(rcgen::DnType::CommonName, "PEM root");
-        let root_key = KeyPair::generate().unwrap();
-        let root_pem = root.self_signed(&root_key).unwrap().pem();
-        let root_issuer = Issuer::from_params(&root, &root_key);
-        let mut middle = CertificateParams::new(Vec::<String>::new()).unwrap();
-        middle.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        middle
-            .distinguished_name
-            .push(rcgen::DnType::CommonName, "PEM intermediate");
-        let middle_key = KeyPair::generate().unwrap();
-        let intermediate = middle.signed_by(&middle_key, &root_issuer).unwrap().pem();
+        let root = Ca::root(Spec::new().common_name("PEM root"));
+        let intermediate = root.intermediate(Spec::new().common_name("PEM intermediate"));
         Self {
-            root: root_pem,
+            root: root.pem(),
             intermediate,
-            issuer: Issuer::new(middle, middle_key),
         }
     }
 
-    pub fn leaf_with(&self, key: KeyPair) -> Leaf {
-        let params = CertificateParams::new(vec!["localhost".into()]).unwrap();
-        let cert = params.signed_by(&key, &self.issuer).unwrap().pem();
+    /// A leaf for `localhost` with a key of `alg`.
+    pub fn leaf_with(&self, alg: KeyAlg) -> Leaf {
+        let issued = self.intermediate.leaf(Spec::names(["localhost"]).key(alg));
         Leaf {
-            chain: format!("{cert}{}", self.intermediate),
-            key,
+            chain: issued.chain_pem(),
+            issued,
         }
     }
 
     pub fn leaf(&self) -> Leaf {
-        self.leaf_with(KeyPair::generate().unwrap())
+        self.leaf_with(KeyAlg::P256)
     }
 }
 

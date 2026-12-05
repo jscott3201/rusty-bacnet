@@ -6,43 +6,28 @@
 
 use std::sync::Arc;
 
-use rcgen::{CertificateParams, Issuer, KeyPair};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+use bacnet_test_pki::{Ca, Spec};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 
 use super::*;
 use crate::sc::{ScCertificateRejection, ScKeyPin, ScTlsFailure};
 use crate::sc_tls::hub_identity::spki_pin;
 
-struct Site {
-    params: CertificateParams,
-    key: KeyPair,
-    ca: CertificateDer<'static>,
-}
+struct Site(Ca);
 
 impl Site {
     fn new() -> Self {
-        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = KeyPair::generate().unwrap();
-        let ca = params.self_signed(&key).unwrap().der().clone();
-        Self { params, key, ca }
+        Self(Ca::new())
     }
 
     fn identity(&self, name: &str) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
-        let key = KeyPair::generate().unwrap();
-        let leaf = CertificateParams::new(vec![name.to_string()])
-            .unwrap()
-            .signed_by(&key, &Issuer::from_params(&self.params, &self.key))
-            .unwrap();
-        (
-            leaf.der().clone(),
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )
+        let leaf = self.0.leaf(Spec::names([name]));
+        (leaf.der(), leaf.key().der())
     }
 
     fn node(&self) -> ScNodeTlsConfig {
         let (leaf, key) = self.identity("node");
-        ScNodeTlsConfig::from_der(vec![self.ca.clone()], vec![leaf], key).unwrap()
+        ScNodeTlsConfig::from_der(vec![self.0.der()], vec![leaf], key).unwrap()
     }
 
     /// A server for `hub.example` presenting `extra` certificates after its
@@ -51,7 +36,7 @@ impl Site {
         let (leaf, key) = self.identity("hub.example");
         let pin = spki_pin(&leaf).unwrap();
         let mut chain = vec![leaf];
-        chain.extend((0..extra).map(|_| Site::new().ca));
+        chain.extend((0..extra).map(|_| Ca::new().der()));
         let config =
             rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
                 .with_no_client_auth()

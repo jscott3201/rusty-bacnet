@@ -11,8 +11,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rcgen::{CertificateParams, Issuer, KeyPair};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use bacnet_test_pki::{Ca, Key, KeyAlg, Spec};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 use super::super::{
     DirectAcceptConfig, DirectListener, ScHandshakeKind, ScNodeTlsConfig, TlsWebSocket,
@@ -27,19 +27,11 @@ use crate::sc_hub::{ScHub, ScHubTlsConfig};
 use bacnet_types::enums::ErrorCode;
 use bacnet_types::error::Error;
 
-struct Site {
-    params: CertificateParams,
-    key: KeyPair,
-    ca: CertificateDer<'static>,
-}
+struct Site(Ca);
 
 impl Site {
     fn new() -> Self {
-        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = KeyPair::generate().unwrap();
-        let ca = params.self_signed(&key).unwrap().der().clone();
-        Self { params, key, ca }
+        Self(Ca::new())
     }
 
     /// A leaf for `names`, its key, and the pin of that key.
@@ -47,30 +39,20 @@ impl Site {
         &self,
         names: &[&str],
     ) -> (CertificateDer<'static>, PrivateKeyDer<'static>, ScKeyPin) {
-        let key = KeyPair::generate().unwrap();
-        let leaf = CertificateParams::new(names.iter().map(|n| n.to_string()).collect::<Vec<_>>())
-            .unwrap()
-            .signed_by(&key, &Issuer::from_params(&self.params, &self.key))
-            .unwrap()
-            .der()
-            .clone();
-        let pin = spki_pin(&leaf).unwrap();
-        (
-            leaf,
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-            pin,
-        )
+        let leaf = self.0.leaf(Spec::names(names.iter().copied()));
+        let pin = spki_pin(&leaf.der()).unwrap();
+        (leaf.der(), leaf.key().der(), pin)
     }
 
     fn node(&self) -> ScNodeTlsConfig {
         let (leaf, key, _) = self.identity(&["node"]);
-        ScNodeTlsConfig::from_der(vec![self.ca.clone()], vec![leaf], key).unwrap()
+        ScNodeTlsConfig::from_der(vec![self.0.der()], vec![leaf], key).unwrap()
     }
 
     /// A hub whose certificate names `names`, and the pin of its key.
     async fn hub(&self, names: &[&str]) -> (ScHub, ScKeyPin) {
         let (leaf, key, pin) = self.identity(names);
-        let tls = ScHubTlsConfig::from_der(vec![self.ca.clone()], vec![leaf], key).unwrap();
+        let tls = ScHubTlsConfig::from_der(vec![self.0.der()], vec![leaf], key).unwrap();
         let hub = bounded(ScHub::start("127.0.0.1:0", tls, [0x10; 6], [0x10; 16]))
             .await
             .unwrap();
@@ -80,7 +62,7 @@ impl Site {
     /// A direct listener whose certificate names `names`.
     async fn direct(&self, names: &[&str]) -> DirectListener {
         let (leaf, key, _) = self.identity(names);
-        let tls = ScNodeTlsConfig::from_der(vec![self.ca.clone()], vec![leaf], key).unwrap();
+        let tls = ScNodeTlsConfig::from_der(vec![self.0.der()], vec![leaf], key).unwrap();
         let config =
             DirectAcceptConfig::new("127.0.0.1:0".parse().unwrap(), [0x21; 6], [0x21; 16], tls);
         bounded(DirectListener::start(config)).await.unwrap().0
@@ -335,8 +317,7 @@ async fn direct_dials_check_the_name_and_ignore_pins() {
 async fn a_hub_signing_with_another_key_is_refused_with_the_check_off() {
     let site = Site::new();
     let (leaf, _, pin) = site.identity(&["hub.example"]);
-    let other = KeyPair::generate().unwrap();
-    let other: PrivateKeyDer<'static> = PrivatePkcs8KeyDer::from(other.serialize_der()).into();
+    let other = Key::generate(KeyAlg::P256).der();
     let provider = rustls::crypto::aws_lc_rs::default_provider();
     let signer = provider.key_provider.load_private_key(other).unwrap();
     let mismatched = Arc::new(rustls::sign::CertifiedKey::new(vec![leaf], signer));

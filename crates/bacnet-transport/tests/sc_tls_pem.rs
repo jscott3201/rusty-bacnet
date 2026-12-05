@@ -4,10 +4,10 @@
 //! and a real connect are in `sc_tls_pem_files.rs`.
 #![cfg(feature = "sc-tls")]
 
+use bacnet_test_pki::KeyAlg;
 use bacnet_transport::sc_tls::{
     ScCertificateForm, ScKeyForm, ScNodeTlsConfig, ScPemFault, ScTlsConfigError, ScTlsInput,
 };
-use rcgen::KeyPair;
 
 #[allow(dead_code)]
 #[path = "support/sc_pem_materials.rs"]
@@ -22,25 +22,19 @@ use site::{Site, both, cr, crlf, hub, lf, node, text, unwrap_pkcs8};
 fn pem_constructors_read_pkcs8_sec1_and_pkcs1_keys_with_an_intermediate() {
     let site = Site::new();
     let ec = site.leaf();
-    let rsa = site.leaf_with(KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap());
-    let ed = site.leaf_with(KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap());
-    let sec1 = text(pem(
-        "EC PRIVATE KEY",
-        &unwrap_pkcs8(&ec.key.serialize_der()),
-    ));
+    let rsa = site.leaf_with(KeyAlg::Rsa2048);
+    let ed = site.leaf_with(KeyAlg::Ed25519);
+    let sec1 = text(pem("EC PRIVATE KEY", &unwrap_pkcs8(ec.key().pkcs8())));
     // ECParameters naming prime256v1 (OID 1.2.840.10045.3.1.7).
     const EC_P256_PARAMETERS: [u8; 10] =
         [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
-    let pkcs1 = text(pem(
-        "RSA PRIVATE KEY",
-        &unwrap_pkcs8(&rsa.key.serialize_der()),
-    ));
+    let pkcs1 = text(pem("RSA PRIVATE KEY", &unwrap_pkcs8(rsa.key().pkcs8())));
     for (form, leaf, key) in [
-        ("PKCS#8 P-256", &ec, ec.key.serialize_pem()),
+        ("PKCS#8 P-256", &ec, ec.key().pem()),
         ("SEC1 P-256", &ec, sec1.clone()),
-        ("PKCS#8 RSA", &rsa, rsa.key.serialize_pem()),
+        ("PKCS#8 RSA", &rsa, rsa.key().pem()),
         ("PKCS#1 RSA", &rsa, pkcs1),
-        ("PKCS#8 Ed25519", &ed, ed.key.serialize_pem()),
+        ("PKCS#8 Ed25519", &ed, ed.key().pem()),
         // openssl ecparam -genkey writes the curve before the key.
         (
             "EC PARAMETERS then SEC1",
@@ -56,7 +50,7 @@ fn pem_constructors_read_pkcs8_sec1_and_pkcs1_keys_with_an_intermediate() {
 fn pem_text_around_sections_crlf_and_other_sections_are_taken() {
     let site = Site::new();
     let leaf = site.leaf();
-    let key = leaf.key.serialize_pem();
+    let key = leaf.key().pem();
     // openssl pkcs12 writes "Bag Attributes" before each section; text after
     // the last section and a certificate beside the key are ignored too.
     let ca = format!(
@@ -108,7 +102,7 @@ fn legacy_encrypted_keys_are_named_encrypted() {
     }
     // Beside a readable key, in either order, it is a second key.
     let legacy = legacy_encrypted_pem("RSA PRIVATE KEY", "bm90IGEga2V5");
-    let key = leaf.key.serialize_pem();
+    let key = leaf.key().pem();
     for both_keys in [format!("{key}{legacy}"), format!("{legacy}{key}")] {
         let error = both(&site.root, &leaf.chain, &both_keys).unwrap_err();
         assert!(
@@ -166,7 +160,7 @@ fn legacy_encrypted_keys_are_named_encrypted() {
 fn trusted_certificate_and_pkcs7_only_inputs_name_their_form() {
     let site = Site::new();
     let leaf = site.leaf();
-    let key = leaf.key.serialize_pem();
+    let key = leaf.key().pem();
     let trusted = text(pem("TRUSTED CERTIFICATE", b"cert and trust"));
     let pkcs7 = text(pem("PKCS7", b"signed data"));
     let cms = text(pem("CMS", b"signed data"));
@@ -208,7 +202,7 @@ fn trusted_certificate_and_pkcs7_only_inputs_name_their_form() {
 fn each_pem_fault_is_its_own_variant_naming_the_input() {
     let site = Site::new();
     let leaf = site.leaf();
-    let key = leaf.key.serialize_pem();
+    let key = leaf.key().pem();
     let bad_der = "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n";
     let unended = "-----BEGIN CERTIFICATE-----\nAQID\n";
     let bad_begin = "-----BEGIN CERTIFICATE----\nAQID\n-----END CERTIFICATE-----\n";
@@ -228,7 +222,7 @@ fn each_pem_fault_is_its_own_variant_naming_the_input() {
                 if *i == input && *n == index)
         }
     };
-    let other_key = KeyPair::generate().unwrap().serialize_pem();
+    let other_key = bacnet_test_pki::Key::generate(KeyAlg::P256).pem();
     let encrypted = text(pem("ENCRYPTED PRIVATE KEY", b"sealed"));
     let openssh = text(pem("OPENSSH PRIVATE KEY", b"openssh"));
     let dsa = text(pem("DSA PRIVATE KEY", b"dsa"));
@@ -398,7 +392,7 @@ fn each_pem_fault_is_its_own_variant_naming_the_input() {
 fn inputs_are_checked_ca_first_then_decoded_before_der_checks() {
     let site = Site::new();
     let leaf = site.leaf();
-    let key = leaf.key.serialize_pem();
+    let key = leaf.key().pem();
     let bad_der = "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n";
     let bad_pem = "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n";
     // A later CA block is not decoded before an earlier one is checked.
@@ -444,8 +438,7 @@ fn inputs_are_checked_ca_first_then_decoded_before_der_checks() {
         "{error:?}"
     );
     // DER too: an empty CA list before an empty chain.
-    let key_der = rustls::pki_types::PrivatePkcs8KeyDer::from(leaf.key.serialize_der());
-    let error = ScNodeTlsConfig::from_der(vec![], vec![], key_der.into()).unwrap_err();
+    let error = ScNodeTlsConfig::from_der(vec![], vec![], leaf.key().der()).unwrap_err();
     assert!(
         matches!(
             error,
@@ -469,7 +462,7 @@ fn no_error_or_configuration_shows_key_material() {
     // here on every platform. The malformed forms start from LF text: the
     // parser takes a lone CR as a line end, so removing only the LFs from
     // CRLF text would leave a key that still loads.
-    let generated = leaf.key.serialize_pem();
+    let generated = leaf.key().pem();
     for (ending, key) in [("LF", lf(&generated)), ("CRLF", crlf(&generated))] {
         let body: String = key.lines().nth(1).unwrap().chars().take(24).collect();
         let one_line = key.replace(['\r', '\n'], "");
@@ -539,14 +532,10 @@ fn key_verdicts_are_the_ones_rustls_reaches() {
     let roots = Arc::new(roots);
     let unloadable = "-----BEGIN PRIVATE KEY-----\nAQID\n-----END PRIVATE KEY-----\n";
     let cases = [
-        (
-            "the leaf's key",
-            leaf.key.serialize_pem(),
-            ScKeyConsistency::Match,
-        ),
+        ("the leaf's key", leaf.key().pem(), ScKeyConsistency::Match),
         (
             "another leaf's key",
-            site.leaf().key.serialize_pem(),
+            site.leaf().key().pem(),
             ScKeyConsistency::Mismatch,
         ),
         (

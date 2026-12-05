@@ -528,11 +528,10 @@ pub(crate) mod upgrade_key_test_support;
 mod tests {
     use super::*;
     use crate::port_ownership::connect_loopback;
+    use bacnet_test_pki::{Ca, Spec};
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_rustls::TlsAcceptor;
-    use tokio_rustls::rustls::pki_types::pem::PemObject;
-    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
     #[tokio::test]
     async fn disable_nagle_sets_tcp_nodelay_on_both_ends() {
@@ -692,46 +691,18 @@ mod tests {
     pub(super) fn test_tls_pair() -> (ScNodeTlsConfig, Arc<tokio_rustls::rustls::ServerConfig>) {
         let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
 
-        let mut ca_params =
-            rcgen::CertificateParams::new(Vec::<String>::new()).expect("empty SANs are valid");
-        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let ca_key = rcgen::KeyPair::generate().unwrap();
-        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
-        let ca_issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
-
-        let server_params =
-            rcgen::CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
-        let server_key = rcgen::KeyPair::generate().unwrap();
-        let server_cert = server_params.signed_by(&server_key, &ca_issuer).unwrap();
-
-        let server_chain: Vec<CertificateDer<'static>> =
-            CertificateDer::pem_slice_iter(server_cert.pem().as_bytes())
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-        let server_key =
-            PrivateKeyDer::from_pem_slice(server_key.serialize_pem().as_bytes()).unwrap();
+        let ca = Ca::new();
+        let server = ca.leaf(Spec::names(["localhost", "127.0.0.1"]));
         let server_config = tokio_rustls::rustls::ServerConfig::builder_with_protocol_versions(&[
             &tokio_rustls::rustls::version::TLS13,
         ])
         .with_no_client_auth()
-        .with_single_cert(server_chain, server_key)
+        .with_single_cert(server.chain(), server.key().der())
         .unwrap();
 
-        let ca_certs: Vec<CertificateDer<'static>> =
-            CertificateDer::pem_slice_iter(ca_cert.pem().as_bytes())
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-        let client_key = rcgen::KeyPair::generate().unwrap();
-        let client_cert = rcgen::CertificateParams::new(vec!["node".into()])
-            .unwrap()
-            .signed_by(&client_key, &ca_issuer)
-            .unwrap();
-        let client_config = ScNodeTlsConfig::from_der(
-            ca_certs,
-            vec![client_cert.der().clone()],
-            rustls::pki_types::PrivatePkcs8KeyDer::from(client_key.serialize_der()).into(),
-        )
-        .unwrap();
+        let client = ca.leaf(Spec::names(["node"]));
+        let client_config =
+            ScNodeTlsConfig::from_der(vec![ca.der()], client.chain(), client.key().der()).unwrap();
 
         (client_config, Arc::new(server_config))
     }

@@ -97,12 +97,8 @@ fn wrap(
 
 /// A real certificate, so a pin check can parse its key, and its pin.
 fn leaf() -> (CertificateDer<'static>, ScKeyPin) {
-    let key = rcgen::KeyPair::generate().unwrap();
-    let cert = rcgen::CertificateParams::new(vec!["hub.example".into()])
-        .unwrap()
-        .self_signed(&key)
-        .unwrap();
-    let der = cert.der().clone();
+    let der =
+        bacnet_test_pki::Leaf::self_signed(bacnet_test_pki::Spec::names(["hub.example"])).der();
     let pin = spki_pin(&der).unwrap();
     (der, pin)
 }

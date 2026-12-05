@@ -1,9 +1,9 @@
 use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
 
+use bacnet_test_pki::{Ca, Spec};
 use bacnet_transport::sc_hub::ScHub;
 use futures_util::{SinkExt, StreamExt};
-use rcgen::{CertificateParams, Issuer, KeyPair};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
@@ -32,36 +32,23 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn new() -> Self {
-        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = KeyPair::generate().unwrap();
-        let ca = params.self_signed(&key).unwrap().der().clone();
-        let issuer = Issuer::from_params(&params, &key);
-        let foreign_key = KeyPair::generate().unwrap();
-        let mut foreign_params = params.clone();
-        foreign_params
-            .distinguished_name
-            .push(rcgen::DnType::CommonName, "foreign CA");
-        let foreign = Issuer::from_params(&foreign_params, &foreign_key);
-        let leaf = |issuer: &Issuer<'_, &KeyPair>, dates: Option<(i32, i32)>| {
-            let mut params = CertificateParams::new(vec!["localhost".into()]).unwrap();
-            if let Some((start, end)) = dates {
-                params.not_before = rcgen::date_time_ymd(start, 1, 1);
-                params.not_after = rcgen::date_time_ymd(end, 1, 1);
-            }
-            let key = KeyPair::generate().unwrap();
+        let site = Ca::new();
+        let foreign = Ca::root(Spec::new().common_name("foreign CA"));
+        let leaf = |ca: &Ca, spec: Spec| {
+            let leaf = ca.leaf(spec);
             Identity {
-                cert: params.signed_by(&key, issuer).unwrap().der().clone(),
-                key: PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+                cert: leaf.der(),
+                key: leaf.key().der(),
             }
         };
+        let localhost = || Spec::names(["localhost"]);
         Self {
-            ca,
-            server: leaf(&issuer, None),
-            good: leaf(&issuer, None),
-            wrong: leaf(&foreign, None),
-            expired: leaf(&issuer, Some((2000, 2001))),
-            future: leaf(&issuer, Some((2099, 2100))),
+            ca: site.der(),
+            server: leaf(&site, localhost()),
+            good: leaf(&site, localhost()),
+            wrong: leaf(&foreign, localhost()),
+            expired: leaf(&site, localhost().expired()),
+            future: leaf(&site, localhost().not_yet_valid()),
         }
     }
 

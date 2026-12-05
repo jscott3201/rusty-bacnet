@@ -7,27 +7,16 @@ use crate::sc_hub::ScHubTlsConfig;
 use crate::sc_tls::ScNodeTlsConfig;
 use ScKeyExchangePolicy as Policy;
 use ScSignatureScheme as Scheme;
+use bacnet_test_pki::{Ca, KeyAlg, Spec};
 
-/// A site CA with a node and a hub configuration whose keys are `key`.
-fn configs(key: &'static rcgen::SignatureAlgorithm) -> (ScNodeTlsConfig, ScHubTlsConfig) {
-    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let ca_key = rcgen::KeyPair::generate().unwrap();
-    let ca = ca_params.self_signed(&ca_key).unwrap().der().clone();
-    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
-    let identity = || {
-        let key = rcgen::KeyPair::generate_for(key).unwrap();
-        let cert = rcgen::CertificateParams::new(vec!["localhost".into()])
-            .unwrap()
-            .signed_by(&key, &issuer)
-            .unwrap();
-        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der());
-        (cert.der().clone(), key.into())
-    };
-    let (cert, key) = identity();
-    let node = ScNodeTlsConfig::from_der(vec![ca.clone()], vec![cert], key).unwrap();
-    let (cert, key) = identity();
-    let hub = ScHubTlsConfig::from_der(vec![ca], vec![cert], key).unwrap();
+/// A P-256 site CA with a node and a hub configuration whose keys are `key`.
+fn configs(key: KeyAlg) -> (ScNodeTlsConfig, ScHubTlsConfig) {
+    let ca = Ca::new();
+    let identity = || ca.leaf(Spec::names(["localhost"]).key(key));
+    let node = identity();
+    let node = ScNodeTlsConfig::from_der(vec![ca.der()], node.chain(), node.key().der()).unwrap();
+    let hub = identity();
+    let hub = ScHubTlsConfig::from_der(vec![ca.der()], hub.chain(), hub.key().der()).unwrap();
     (node, hub)
 }
 
@@ -36,7 +25,7 @@ fn configs(key: &'static rcgen::SignatureAlgorithm) -> (ScNodeTlsConfig, ScHubTl
 /// verification schemes under every policy.
 #[test]
 fn a_configuration_reports_the_lists_its_handshakes_use() {
-    let (node, hub) = configs(&rcgen::PKCS_ECDSA_P256_SHA256);
+    let (node, hub) = configs(KeyAlg::P256);
     for policy in Policy::ALL.iter().copied() {
         let node = node.clone().with_key_exchange_policy(policy).unwrap();
         let hub = hub.clone().with_key_exchange_policy(policy).unwrap();
@@ -104,8 +93,8 @@ fn a_configuration_reports_the_lists_its_handshakes_use() {
 #[test]
 fn the_signing_scheme_is_the_keys_own() {
     for (key, scheme) in [
-        (&rcgen::PKCS_ECDSA_P384_SHA384, Scheme::EcdsaSecp384r1Sha384),
-        (&rcgen::PKCS_ED25519, Scheme::Ed25519),
+        (KeyAlg::P384, Scheme::EcdsaSecp384r1Sha384),
+        (KeyAlg::Ed25519, Scheme::Ed25519),
     ] {
         let (node, hub) = configs(key);
         assert_eq!(node.algorithms().signs_with(), Some(scheme));
@@ -117,7 +106,7 @@ fn the_signing_scheme_is_the_keys_own() {
         );
     }
     // An RSA key signs with a PSS scheme, never one kept to certificates.
-    let (node, _) = configs(&rcgen::PKCS_RSA_SHA256);
+    let (node, _) = configs(KeyAlg::Rsa2048);
     let scheme = node.algorithms().signs_with().unwrap();
     assert!(
         matches!(

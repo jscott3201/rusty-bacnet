@@ -2,19 +2,20 @@
 //!
 //! Direct dial is WebSocket + mutual TLS to an arbitrary peer `wss` URI with
 //! the direct subprotocol, reusing the node operational-certificate policy.
-//! All credentials here are generated in-test with `rcgen`; no keys or
-//! certificates are committed. Loopback fixtures only.
+//! All credentials here are generated in-test by the workspace's test PKI;
+//! no keys or certificates are committed. Loopback fixtures only.
 
 use super::{ScNodeTlsConfig, TlsWebSocket};
-use crate::sc::{ScConnectError, ScWebSocketErrorKind, WebSocketPort};
+use crate::sc::{
+    ScCertificateRejection, ScConnectError, ScTlsFailure, ScWebSocketErrorKind, WebSocketPort,
+};
 use crate::sc_frame::{BACNET_SC_DIRECT_SUBPROTOCOL, BACNET_SC_HUB_SUBPROTOCOL};
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use bacnet_test_pki::{Ca, Leaf, Spec};
 use futures_util::{SinkExt, StreamExt};
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use tokio_rustls::TlsAcceptor;
 
 type ServerResponse = tokio_tungstenite::tungstenite::handshake::server::Response;
@@ -24,75 +25,55 @@ type ServerError = tokio_tungstenite::tungstenite::handshake::server::ErrorRespo
 #[allow(clippy::result_large_err)]
 type ServerCallback = fn(&ServerRequest, ServerResponse) -> Result<ServerResponse, ServerError>;
 
-struct TestCa {
-    params: rcgen::CertificateParams,
-    key: rcgen::KeyPair,
-    ca: CertificateDer<'static>,
-}
+struct TestCa(Ca);
 
 impl TestCa {
     fn generate() -> Self {
-        let mut params =
-            rcgen::CertificateParams::new(Vec::<String>::new()).expect("empty SANs are valid");
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.self_signed(&key).unwrap();
-        Self {
-            params,
-            key,
-            ca: cert.der().clone(),
-        }
+        Self(Ca::new())
     }
 
-    fn issue(&self, sans: Vec<String>) -> (Vec<CertificateDer<'static>>, rcgen::KeyPair) {
-        let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
-        let params = rcgen::CertificateParams::new(sans).unwrap();
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.signed_by(&key, &issuer).unwrap();
-        let chain: Vec<CertificateDer<'static>> =
-            CertificateDer::pem_slice_iter(cert.pem().as_bytes())
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-        (chain, key)
+    fn issue(&self, spec: Spec) -> Leaf {
+        self.0.leaf(spec)
     }
 
-    fn issue_expired(&self, sans: Vec<String>) -> (Vec<CertificateDer<'static>>, rcgen::KeyPair) {
-        let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
-        let mut params = rcgen::CertificateParams::new(sans).unwrap();
-        params.not_before = rcgen::date_time_ymd(2000, 1, 1);
-        params.not_after = rcgen::date_time_ymd(2001, 1, 1);
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.signed_by(&key, &issuer).unwrap();
-        let chain: Vec<CertificateDer<'static>> =
-            CertificateDer::pem_slice_iter(cert.pem().as_bytes())
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-        (chain, key)
-    }
-
-    fn client_config(&self, sans: Vec<String>) -> ScNodeTlsConfig {
-        let (chain, key) = self.issue(sans);
-        ScNodeTlsConfig::from_der(
-            vec![self.ca.clone()],
-            chain,
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )
-        .unwrap()
+    fn client_config(&self, names: &[&str]) -> ScNodeTlsConfig {
+        let leaf = self.issue(Spec::names(names.iter().copied()));
+        ScNodeTlsConfig::from_der(vec![self.0.der()], leaf.chain(), leaf.key().der()).unwrap()
     }
 }
 
-fn server_config(
-    chain: Vec<CertificateDer<'static>>,
-    key: &rcgen::KeyPair,
-) -> Arc<rustls::ServerConfig> {
-    let key =
-        rustls::pki_types::PrivateKeyDer::from_pem_slice(key.serialize_pem().as_bytes()).unwrap();
+/// The dialled peer's certificate for `localhost` and `127.0.0.1`.
+fn peer() -> Spec {
+    Spec::names(["localhost", "127.0.0.1"])
+}
+
+fn server_config(leaf: &Leaf) -> Arc<rustls::ServerConfig> {
     Arc::new(
         rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
             .with_no_client_auth()
-            .with_single_cert(chain, key)
+            .with_single_cert(leaf.chain(), leaf.key().der())
             .unwrap(),
     )
+}
+
+/// What the dial found wrong with the peer's certificate. A refusal of the
+/// certificate is a TLS handshake error too.
+fn peer_rejection(err: &bacnet_types::error::Error) -> ScCertificateRejection {
+    let sc = ScConnectError::from_error(err);
+    assert!(
+        matches!(
+            sc,
+            Some(ScConnectError::WebSocket {
+                kind: ScWebSocketErrorKind::TlsHandshake,
+                ..
+            })
+        ),
+        "expected TLS handshake error, got {err:?}"
+    );
+    match sc.and_then(ScConnectError::tls_failure) {
+        Some(ScTlsFailure::PeerCertificate(rejection)) => rejection,
+        other => panic!("not a refusal of the peer's certificate: {other:?} ({err})"),
+    }
 }
 
 #[allow(clippy::result_large_err)]
@@ -166,16 +147,12 @@ fn direct_url(addr: &std::net::SocketAddr) -> String {
 #[tokio::test]
 async fn direct_dial_accepts_trusted_peer_with_direct_subprotocol() {
     let ca = TestCa::generate();
-    let (server_chain, server_key) = ca.issue(vec!["localhost".into(), "127.0.0.1".into()]);
-    let addr = spawn_echo_peer(
-        server_config(server_chain, &server_key),
-        respond_with_direct,
-    )
-    .await;
+    let server = ca.issue(peer());
+    let addr = spawn_echo_peer(server_config(&server), respond_with_direct).await;
 
     let ws = tokio::time::timeout(
         Duration::from_secs(5),
-        TlsWebSocket::connect_direct(&direct_url(&addr), ca.client_config(vec!["node".into()])),
+        TlsWebSocket::connect_direct(&direct_url(&addr), ca.client_config(&["node"])),
     )
     .await
     .expect("direct dial timed out")
@@ -192,10 +169,10 @@ async fn direct_dial_accepts_trusted_peer_with_direct_subprotocol() {
 #[tokio::test]
 async fn direct_dial_rejects_hub_subprotocol_offer() {
     let ca = TestCa::generate();
-    let (server_chain, server_key) = ca.issue(vec!["localhost".into(), "127.0.0.1".into()]);
-    let addr = spawn_echo_peer(server_config(server_chain, &server_key), respond_with_hub).await;
+    let server = ca.issue(peer());
+    let addr = spawn_echo_peer(server_config(&server), respond_with_hub).await;
 
-    let err = expect_direct_err(&direct_url(&addr), ca.client_config(vec!["node".into()])).await;
+    let err = expect_direct_err(&direct_url(&addr), ca.client_config(&["node"])).await;
 
     // The upgrade itself rejects a subprotocol the dial did not offer, so no
     // connection is established, and the failure names a wrong one (#2438).
@@ -214,10 +191,10 @@ async fn direct_dial_rejects_hub_subprotocol_offer() {
 #[tokio::test]
 async fn direct_dial_rejects_missing_subprotocol_offer() {
     let ca = TestCa::generate();
-    let (server_chain, server_key) = ca.issue(vec!["localhost".into(), "127.0.0.1".into()]);
-    let addr = spawn_echo_peer(server_config(server_chain, &server_key), respond_with_none).await;
+    let server = ca.issue(peer());
+    let addr = spawn_echo_peer(server_config(&server), respond_with_none).await;
 
-    let err = expect_direct_err(&direct_url(&addr), ca.client_config(vec!["node".into()])).await;
+    let err = expect_direct_err(&direct_url(&addr), ca.client_config(&["node"])).await;
 
     // The upgrade requires the server to echo an offered subprotocol, so a
     // missing one also fails at the handshake with no connection, told
@@ -237,109 +214,53 @@ async fn direct_dial_rejects_missing_subprotocol_offer() {
 #[tokio::test]
 async fn direct_dial_rejects_untrusted_peer_certificate() {
     let client_ca = TestCa::generate();
-    let server_ca = TestCa::generate();
-    let (server_chain, server_key) = server_ca.issue(vec!["localhost".into(), "127.0.0.1".into()]);
-    let addr = spawn_echo_peer(
-        server_config(server_chain, &server_key),
-        respond_with_direct,
-    )
-    .await;
+    // Named apart from the client's CA, which has the default subject: a
+    // namesake would be refused for its signature instead.
+    let server_ca = TestCa(Ca::root(Spec::new().common_name("other site CA")));
+    let server = server_ca.issue(peer());
+    let addr = spawn_echo_peer(server_config(&server), respond_with_direct).await;
 
-    let err = expect_direct_err(
-        &direct_url(&addr),
-        client_ca.client_config(vec!["node".into()]),
-    )
-    .await;
+    let err = expect_direct_err(&direct_url(&addr), client_ca.client_config(&["node"])).await;
 
-    assert!(
-        matches!(
-            ScConnectError::from_error(&err),
-            Some(ScConnectError::WebSocket {
-                kind: ScWebSocketErrorKind::TlsHandshake,
-                ..
-            })
-        ),
-        "expected TLS handshake error, got {err:?}"
-    );
+    assert_eq!(peer_rejection(&err), ScCertificateRejection::UnknownIssuer);
 }
 
 #[tokio::test]
 async fn direct_dial_rejects_self_signed_untrusted_peer() {
     let client_ca = TestCa::generate();
-    let mut params =
-        rcgen::CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
-    params.is_ca = rcgen::IsCa::NoCa;
-    let key = rcgen::KeyPair::generate().unwrap();
-    let cert = params.self_signed(&key).unwrap();
-    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert.pem().as_bytes())
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    let addr = spawn_echo_peer(server_config(chain, &key), respond_with_direct).await;
+    // Its own subject is its issuer, so it too needs a name of its own.
+    let server = Leaf::self_signed(peer().common_name("self-signed peer"));
+    let addr = spawn_echo_peer(server_config(&server), respond_with_direct).await;
 
-    let err = expect_direct_err(
-        &direct_url(&addr),
-        client_ca.client_config(vec!["node".into()]),
-    )
-    .await;
+    let err = expect_direct_err(&direct_url(&addr), client_ca.client_config(&["node"])).await;
 
-    assert!(
-        matches!(
-            ScConnectError::from_error(&err),
-            Some(ScConnectError::WebSocket {
-                kind: ScWebSocketErrorKind::TlsHandshake,
-                ..
-            })
-        ),
-        "expected TLS handshake error, got {err:?}"
-    );
+    assert_eq!(peer_rejection(&err), ScCertificateRejection::UnknownIssuer);
 }
 
 #[tokio::test]
 async fn direct_dial_rejects_expired_peer_certificate() {
     let ca = TestCa::generate();
-    let (server_chain, server_key) = ca.issue_expired(vec!["localhost".into(), "127.0.0.1".into()]);
-    let addr = spawn_echo_peer(
-        server_config(server_chain, &server_key),
-        respond_with_direct,
-    )
-    .await;
+    let server = ca.issue(peer().expired());
+    let addr = spawn_echo_peer(server_config(&server), respond_with_direct).await;
 
-    let err = expect_direct_err(&direct_url(&addr), ca.client_config(vec!["node".into()])).await;
+    let err = expect_direct_err(&direct_url(&addr), ca.client_config(&["node"])).await;
 
+    let rejection = peer_rejection(&err);
     assert!(
-        matches!(
-            ScConnectError::from_error(&err),
-            Some(ScConnectError::WebSocket {
-                kind: ScWebSocketErrorKind::TlsHandshake,
-                ..
-            })
-        ),
-        "expected TLS handshake error, got {err:?}"
+        matches!(rejection, ScCertificateRejection::Expired { .. }),
+        "{rejection:?}"
     );
 }
 
 #[tokio::test]
 async fn direct_dial_rejects_peer_name_mismatch() {
     let ca = TestCa::generate();
-    let (server_chain, server_key) = ca.issue(vec!["wrong.example".into()]);
-    let addr = spawn_echo_peer(
-        server_config(server_chain, &server_key),
-        respond_with_direct,
-    )
-    .await;
+    let server = ca.issue(Spec::names(["wrong.example"]));
+    let addr = spawn_echo_peer(server_config(&server), respond_with_direct).await;
 
-    let err = expect_direct_err(&direct_url(&addr), ca.client_config(vec!["node".into()])).await;
+    let err = expect_direct_err(&direct_url(&addr), ca.client_config(&["node"])).await;
 
-    assert!(
-        matches!(
-            ScConnectError::from_error(&err),
-            Some(ScConnectError::WebSocket {
-                kind: ScWebSocketErrorKind::TlsHandshake,
-                ..
-            })
-        ),
-        "expected TLS handshake error, got {err:?}"
-    );
+    assert_eq!(peer_rejection(&err), ScCertificateRejection::NameMismatch);
 }
 
 #[tokio::test]
@@ -358,7 +279,7 @@ async fn direct_dial_rejects_malformed_uri_before_any_socket() {
         ("wss://[::1", ScWebSocketErrorKind::InvalidUrl),
         ("not-a-uri", ScWebSocketErrorKind::UnsupportedScheme),
     ] {
-        let err = expect_direct_err(url, ca.client_config(vec!["node".into()])).await;
+        let err = expect_direct_err(url, ca.client_config(&["node"])).await;
         assert!(
             matches!(
                 ScConnectError::from_error(&err),
