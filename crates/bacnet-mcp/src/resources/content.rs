@@ -136,15 +136,18 @@ pub(crate) fn point_body<T: TransportPort + 'static>(
                 object: point.object,
                 property: *property,
                 index,
-                value: value.clone().map(|raw| {
-                    tool_value(
-                        point.object.object_type(),
-                        *property,
-                        index,
-                        raw.to_vec(),
-                        units,
-                    )
-                }),
+                value: value
+                    .as_ref()
+                    .map(|raw| {
+                        tool_value(
+                            point.object.object_type(),
+                            *property,
+                            index,
+                            raw.to_vec(),
+                            units,
+                        )
+                    })
+                    .map_err(Clone::clone),
             };
             result_row(
                 point.device,

@@ -602,6 +602,11 @@ impl std::fmt::Display for ListStop {
 /// error for it, as the rows every read here returns. For a caller that
 /// sends ReadPropertyMultiple itself through the client, such as the CLI's
 /// one-shot reads.
+///
+/// Each value is a slice of `ack`'s buffer, not a copy: keeping one keeps
+/// the whole answer's buffer alive. Copy a value out
+/// ([`Bytes::copy_from_slice`](bytes::Bytes::copy_from_slice)) before
+/// keeping it past the read.
 pub fn rpm_rows(ack: ReadPropertyMultipleACK) -> Vec<RawRow> {
     ack.list_of_read_access_results
         .into_iter()
