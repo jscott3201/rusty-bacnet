@@ -223,6 +223,7 @@ impl super::BACnetServer {
             dcc_source_restriction: None,
             dcc_disable_rate_limit: None,
             reinit_password: None,
+            password_throttle: server::PasswordThrottle::default(),
             reinitialize: None,
             request_admission_policy: server::RequestAdmissionPolicy::default(),
             read_property_multiple_budget:

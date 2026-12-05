@@ -117,6 +117,8 @@ mod list_elements;
 mod local_write_cov;
 #[path = "server/notification_forwarder.rs"]
 mod notification_forwarder;
+#[path = "server/password_throttle.rs"]
+mod password_throttle;
 #[path = "server/routing_alarm.rs"]
 mod routing_alarm;
 #[path = "server/segmentation_rx.rs"]

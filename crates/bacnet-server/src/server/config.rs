@@ -152,6 +152,11 @@ pub struct ServerConfig {
     pub dcc_disable_rate_limit: Option<DccDisableRateLimit>,
     /// Optional password required for ReinitializeDevice.
     pub reinit_password: Option<String>,
+    /// The throttle on wrong DeviceCommunicationControl and
+    /// ReinitializeDevice passwords, per source and for the whole server
+    /// (#2915). Always on; see [`PasswordThrottle`] for its defaults and
+    /// why its global bucket can lock an operator out during an attack.
+    pub password_throttle: PasswordThrottle,
     /// Enable periodic fault detection / reliability evaluation.
     /// When true, the server invokes every object's opt-in, object-owned
     /// reliability evaluation hook every 10 seconds. Stock objects currently
@@ -277,6 +282,7 @@ impl std::fmt::Debug for ServerConfig {
                 "reinit_password",
                 &self.reinit_password.as_ref().map(|_| "***"),
             )
+            .field("password_throttle", &self.password_throttle)
             .field("enable_fault_detection", &self.enable_fault_detection)
             .field("enable_event_enrollment", &self.enable_event_enrollment)
             .field(
@@ -357,6 +363,7 @@ impl Default for ServerConfig {
             dcc_source_restriction: None,
             dcc_disable_rate_limit: None,
             reinit_password: None,
+            password_throttle: PasswordThrottle::default(),
             enable_fault_detection: false,
             enable_event_enrollment: true,
             event_enrollment_interval_secs: 10,

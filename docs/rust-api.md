@@ -12737,8 +12737,8 @@ The server automatically dispatches:
   step): decoded and password-validated, then carried out by the
   `on_reinitialize` handler (see [The ReinitializeDevice handler](#the-reinitializedevice-handler));
   refused with `SERVICES / SERVICE_REQUEST_DENIED` when no handler is set or
-  the state is undefined, with password and decode errors keeping their
-  precedence
+  the state is undefined, before the password is compared (#2938), with
+  decode errors keeping their precedence
 - GetEventInformation, AcknowledgeAlarm
 - GetAlarmSummary, GetEnrollmentSummary
 - ConfirmedTextMessage

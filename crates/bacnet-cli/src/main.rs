@@ -260,7 +260,7 @@ async fn execute_command<T: TransportPort + 'static>(
                     &to,
                     action,
                     *duration,
-                    password.as_deref(),
+                    password.value(),
                     format,
                 )
             })
@@ -272,7 +272,7 @@ async fn execute_command<T: TransportPort + 'static>(
             password,
         } => {
             let to = resolve_destination(client, target).await?;
-            boxed(|| commands::device::reinit_cmd(client, &to, state, password.as_deref(), format))
+            boxed(|| commands::device::reinit_cmd(client, &to, state, password.value(), format))
                 .await?;
         }
         Command::Alarms { target, max } => {
@@ -557,7 +557,7 @@ fn sc_error_code(
 /// behind this boundary makes offline dispatch testable without any of them,
 /// and the write guard runs here, before any of them (#972).
 fn dispatch(
-    cli: Cli,
+    mut cli: Cli,
     confirm: &mut dyn guard::Confirm,
     network: impl FnOnce(Cli) -> CliResult,
 ) -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
@@ -593,6 +593,14 @@ fn dispatch(
             OutputFormat::Table => output::print_error(&refusal.message),
         }
         return Ok(std::process::ExitCode::from(guard::EXIT_REFUSED));
+    }
+    // A password from stdin, the prompt or the environment (#2915), after
+    // the guard so a refused command asks for none; a usage error, as clap's.
+    // The stdin lock is let go of here, before the command runs.
+    let resolved = args::password::resolve(&mut cli, &mut args::password::ProcessPasswords::new());
+    if let Err(refusal) = resolved {
+        eprintln!("error: {refusal}");
+        return Ok(std::process::ExitCode::from(2));
     }
     network(cli).map(|()| std::process::ExitCode::SUCCESS)
 }

@@ -177,6 +177,7 @@ impl super::ServerConfig {
         if let Some(limit) = self.dcc_disable_rate_limit {
             limit.validate()?;
         }
+        self.password_throttle.validate()?;
         Ok(())
     }
 }

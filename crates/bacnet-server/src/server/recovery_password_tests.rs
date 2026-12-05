@@ -38,6 +38,8 @@ async fn recovery_noneligible_requests_cannot_borrow_and_password_capacity_prece
                 confirmed_recovery_reserve: 1,
                 ..Default::default()
             },
+            // The password is checked only past DenyAll (#2938).
+            dcc_policy: DccPolicy::RequirePassword,
             dcc_password: Some("required".into()),
             ..Default::default()
         },
