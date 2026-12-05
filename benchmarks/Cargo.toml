@@ -22,7 +22,8 @@ tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }
 criterion = { version = "0.8", features = ["async_tokio"] }
 bytes = "1"
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+# The certificates the SC benchmarks and stress runs build (#2917).
+bacnet-test-pki.workspace = true
 tokio-rustls = "0.26.6"
 rustls = { version = "0.23.47", default-features = false, features = ["aws_lc_rs", "logging", "std", "tls12"] }
 sysinfo = "0.39"
