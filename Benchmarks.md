@@ -252,6 +252,45 @@ size. A log whose clock stepped back can't be searched by halving, so the
 time lookup scans it, and grows with the log: still under a fifth of a
 millisecond at 100,000 records.
 
+### 3.4 Event summaries of a 4,000-object device
+
+Suite `event_summary`. The server's cost to answer one GetEventInformation,
+one GetAlarmSummary and one GetEnrollmentSummary request, with each handler
+running directly on the object database and no transport: the work the
+server does while it holds the database's read lock. The device has 4,000
+objects: the Device object, 20 Notification Class objects and 3,979 Analog
+and Binary Inputs that report their own events, each through one of the 20
+classes. One input in 50, 80 in all (2 percent), is in alarm with the alarm
+not yet acknowledged; the rest are normal. Every request reads every
+object. GetEventInformation and GetAlarmSummary each answer with the 80
+inputs in alarm, and GetEnrollmentSummary, asked for every enrollment,
+with all 3,979 inputs.
+
+| Request | Median time before #2920 (microseconds, two runs) | Median time after #2920 (microseconds, two runs) |
+| --- | --- | --- |
+| GetEventInformation | 2,044 and 2,063 | 829 and 825 |
+| GetAlarmSummary | 117 and 117 | 117 and 119 |
+| GetEnrollmentSummary | 324 and 322 | 326 and 322 |
+
+Before [#2920](https://github.com/jscott3201/rusty-bacnet/issues/2920),
+GetEventInformation found the Notification Class of each input it
+summarized by reading the class number of all 20 classes again: 20 reads
+per input, about 80,000 per request here. It now reads each class's number
+once per request, and each class's priorities once, which makes the
+request two and a half times faster. GetAlarmSummary reads no class, and
+GetEnrollmentSummary finds a class directly by its instance number, so
+neither changed. What GetEventInformation still spends is reading every
+object's event properties, in alarm or not, which is why it costs more
+than the other two.
+
+Measured on 2026-12-05 on the machine of [section 2](#2-test-environment),
+with Rust 1.99.0. The two builds ran one after the other, twice each
+(before, after, before, after), with other work on the machine at a load of
+2 to 4 on its 10 cores. Within a run, half the samples lay within 20
+microseconds of the median. Two earlier pairs, with a first version of the
+change and a busier machine, gave 1,964 and 2,310 microseconds before and
+973 and 1,068 after.
+
 ## 4. Transports
 
 ### 4.1 How these were measured
@@ -1716,6 +1755,7 @@ checkout with its own target directory, and alternate runs of the two
 cargo bench -p bacnet-benchmarks --bench encoding
 cargo bench -p bacnet-benchmarks --bench codecs
 cargo bench -p bacnet-benchmarks --bench read_range
+cargo bench -p bacnet-benchmarks --bench event_summary
 cargo bench -p bacnet-benchmarks --bench bip_latency
 cargo bench -p bacnet-benchmarks --bench bip_throughput
 cargo bench -p bacnet-benchmarks --bench bip6_latency
