@@ -97,10 +97,14 @@ impl<const R: usize, const H: usize> Table<R, H> {
         timing: &Timing,
     ) -> Learned {
         // Only a stored route can have a pending claim.
-        let Ok(index) = self.find(network) else {
+        let Some(slot) = self
+            .find(network)
+            .ok()
+            .and_then(|index| self.slots.get_mut(index))
+        else {
             return self.learn(network, port, next_hop, now);
         };
-        let pending = self.slots[index].pending.take();
+        let pending = slot.pending.take();
         if self.convergence == Convergence::Standard {
             return self.learn(network, port, next_hop, now);
         }
@@ -114,12 +118,12 @@ impl<const R: usize, const H: usize> Table<R, H> {
             }
             live => live,
         };
-        let route = self.slots[index].route;
+        let route = slot.route;
         if !route.direct && route.port != port {
             if pending.is_some_and(|pending| pending.port == port) {
                 counters.corroborated_applied = counters.corroborated_applied.saturating_add(1);
             } else {
-                self.slots[index].pending = Some(Pending {
+                slot.pending = Some(Pending {
                     port,
                     first_seen: now,
                 });
@@ -205,7 +209,7 @@ impl<const R: usize, const H: usize> Table<R, H> {
     #[must_use]
     pub fn pending(&self, network: u16) -> Option<Pending> {
         let index = self.find(network).ok()?;
-        self.slots[index].pending
+        self.slots.get(index)?.pending
     }
 
     /// How many claims are pending: at most one per learned route.

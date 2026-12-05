@@ -255,7 +255,12 @@ impl<'a, T: TableEntry> Entries<'a, T> {
 
     /// Octets the table takes on the wire.
     pub(crate) const fn wire_length(&self) -> usize {
-        self.len() * ENTRY_LENGTH
+        // A slice spans at most isize::MAX octets and an entry takes at
+        // least half its wire length in memory, so this never wraps. An
+        // overflow-checked multiply would link a 64-bit multiply routine on
+        // ARMv6-M (74 octets in the bip image, #2916).
+        const { assert!(size_of::<T>() >= ENTRY_LENGTH / 2) };
+        self.len().wrapping_mul(ENTRY_LENGTH)
     }
 
     /// Write the table's octets to `sink`.

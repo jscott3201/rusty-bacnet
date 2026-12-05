@@ -267,7 +267,7 @@ impl<'a> Bvll<'a> {
             | Self::ReadBroadcastDistributionTableAck(table) => table.wire_length(),
             Self::ReadForeignDeviceTableAck(table) => table.wire_length(),
             Self::DeleteForeignDeviceTableEntry(_) => 6,
-            Self::ForwardedNpdu { npdu, .. } => 6 + npdu.len(),
+            Self::ForwardedNpdu { npdu, .. } => npdu.len().saturating_add(6),
             Self::DistributeBroadcastToNetwork(npdu)
             | Self::OriginalUnicastNpdu(npdu)
             | Self::OriginalBroadcastNpdu(npdu) => npdu.len(),
@@ -289,7 +289,7 @@ impl<'a> Bvll<'a> {
                 code: code.to_raw(),
             });
         }
-        let length = HEADER_LENGTH + self.payload_length();
+        let length = HEADER_LENGTH.saturating_add(self.payload_length());
         if length > MAX_BVLL_LENGTH {
             return Err(BvllError::TooLong { length });
         }
