@@ -184,8 +184,9 @@ class DccNativeTests(unittest.IsolatedAsyncioTestCase):
         ]
         try:
             for kind, restriction in enumerate(restrictions):
-                # Six wrong passwords per source: room past the password
-                # throttle's five (#2915), which would refuse the right one.
+                # Up to six wrong passwords per source: room past the
+                # password throttle's five (#2915), which would refuse the
+                # right one.
                 server = BACnetServer(123, interface="127.0.0.1", port=0,
                                       broadcast_address="127.0.0.1", dcc_policy="require_password",
                                       dcc_password="required", dcc_source_restriction=restriction,
@@ -202,9 +203,11 @@ class DccNativeTests(unittest.IsolatedAsyncioTestCase):
                                 before = await server.comm_state()
                                 reply = await self.exchange(server, sock, invoke, mode, password, routed)
                                 allowed = kind == 0 or (kind == 2 and not routed) or (kind == 3 and routed)
-                                outcome = ("password_failure" if password != "required" else
-                                           "deprecated_denied" if mode == 1 else
-                                           "policy_denied" if not allowed else "accepted")
+                                # An excluded source is denied before its
+                                # password is compared (#2938).
+                                outcome = ("policy_denied" if not allowed else
+                                           "password_failure" if password != "required" else
+                                           "deprecated_denied" if mode == 1 else "accepted")
                                 expected[outcome + "_total"] += 1
                                 if outcome == "accepted":
                                     self.assertEqual(reply, bytes([0x20, invoke, 17]))
@@ -297,7 +300,10 @@ class DccNativeTests(unittest.IsolatedAsyncioTestCase):
                                 invoke += 1
                                 before = await server.comm_state()
                                 reply = await self.exchange(server, sock, invoke, mode, password, routed)
-                                bad_password = configured is not None and password != configured
+                                # The default DenyAll refuses before the
+                                # password is compared (#2938).
+                                bad_password = (policy is not None and configured is not None
+                                                and password != configured)
                                 denied = bad_password or policy is None or mode == 1
                                 with self.subTest(policy=policy, configured=configured, mode=mode,
                                                   password=password, routed=routed):

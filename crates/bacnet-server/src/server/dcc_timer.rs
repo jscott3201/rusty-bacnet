@@ -106,21 +106,9 @@ pub(super) async fn replace<T: TransportPort + 'static>(
     } = request;
     // Decode and validate once, retaining only non-secret proposed state and
     // metadata. Never change live state before a cancellable await.
-    // The password goes through the throttle both services share (#2915).
-    let check_password = |supplied: Option<&str>| {
-        let configured = config.dcc_password.as_deref();
-        (dcc_outcomes.passwords).check(configured, supplied, source_mac, source)
-    };
-    let (proposed, duration) =
-        handlers::device_mgmt::validate_dcc(service_data, check_password, config.dcc_policy)?;
-    let mode = bacnet_types::enums::EnableDisable::from(proposed).to_raw();
-    // Short-circuit source refusal, then the installed ServerPolicy (#1964; a
-    // panic in it denies), before touching the shared disable budget, so a
-    // refused requester never spends it. ENABLE never checks the budget. A
-    // successful charge precedes every cancellable await.
-    // The policy is asked on Tokio's blocking pool (#2032), so a policy that
-    // blocks can't hold up stop(), unless it declared itself inline (#2049);
-    // nothing has changed before that await.
+    // A source the exact-source restriction excludes is refused before its
+    // password is compared (#2938); a restriction outside RequirePassword,
+    // which configuration refuses, fails closed.
     let source_refused = config
         .dcc_source_restriction
         .as_ref()
@@ -128,8 +116,28 @@ pub(super) async fn replace<T: TransportPort + 'static>(
             config.dcc_policy != DccPolicy::RequirePassword
                 || !restriction.allows(source_mac, source, local_network)
         });
-    let policy_refused = match (&config.policy, source_refused) {
-        (Some(policy), false) => {
+    // The password goes through the throttle both services share (#2915).
+    let check_password = |supplied: Option<&str>| {
+        let configured = config.dcc_password.as_deref();
+        (dcc_outcomes.passwords).check(configured, supplied, source_mac, source)
+    };
+    let (proposed, duration) = handlers::device_mgmt::validate_dcc(
+        service_data,
+        config.dcc_policy,
+        source_refused,
+        check_password,
+    )?;
+    let mode = bacnet_types::enums::EnableDisable::from(proposed).to_raw();
+    // The installed ServerPolicy (#1964; a panic in it denies) sees only
+    // requests with a verified password, and is asked before the shared
+    // disable budget is touched, so a refused requester never spends it.
+    // ENABLE never checks the budget. A successful charge precedes every
+    // cancellable await.
+    // The policy is asked on Tokio's blocking pool (#2032), so a policy that
+    // blocks can't hold up stop(), unless it declared itself inline (#2049);
+    // nothing has changed before that await.
+    let policy_refused = match &config.policy {
+        Some(policy) => {
             let context = DeviceCommunicationControlAuthorizationContext {
                 source_mac: MacAddr::from_slice(source_mac),
                 source_network: source.cloned(),
@@ -143,10 +151,9 @@ pub(super) async fn replace<T: TransportPort + 'static>(
             })
             .await
         }
-        _ => false,
+        None => false,
     };
-    if source_refused
-        || policy_refused
+    if policy_refused
         || (proposed == DccState::DisableInitiation && !request_tasks.admit_dcc_disable())
     {
         return Err(handlers::device_mgmt::DccFailure {

@@ -45,7 +45,9 @@ server. A source is the claimed requester request admission uses, the routed
 source when a router relayed the request, else the link address. Each wrong or
 missing password spends a token from both buckets; while either is empty, the
 request gets SECURITY/PASSWORD_FAILURE without its password being compared, so
-the right password is refused too until a token comes back. The reply is the
+the right password is refused too until a token comes back. A DCC request that
+DenyAll or the source restriction refuses never reaches the password check, so
+it spends nothing (#2938). The reply is the
 one a wrong password gets. A throttled refusal still does compare work, against
 a password unrelated to the configured one, but spends no token, so it is a
 little faster than a wrong-password refusal: its timing can tell that the
@@ -167,17 +169,38 @@ password guessing). It does not authenticate sources, provide fair allocation, o
 ### Validation and timer order
 
 Existing admission, duplicate handling and DCC ingress discards are unchanged.
-After admission: decode, the [password throttle](#password-throttle) and the
-constant-time password check, deprecated DISABLE
-rejection, then local policy and optional source restriction for ENABLE/DISABLE_INITIATION,
-then an installed `ServerPolicy`'s `authorize_device_communication_control`
-([server authorization policy](mutation-policy.md), #1964), then optional rate admission for DISABLE_INITIATION, then live state/timer
-commit. Missing/wrong configured passwords return SECURITY/PASSWORD_FAILURE even
-under DenyAll or for DISABLE. Otherwise denied valid requests return
-SERVICES/SERVICE_REQUEST_DENIED. Unknown-mode decoding/encoding errors retain
-their existing precedence. Deprecated DISABLE remains denied in **every** policy.
-Malformed, wrong-password, deprecated-mode, DenyAll and source-denied requests
-never check or charge the rate bucket.
+After admission, a request is checked in this order (#2938):
+
+1. Decode, the enable-disable mode included: a malformed request and an
+   undefined mode are refused as before, whatever the password.
+2. Local policy that refuses the request whatever its password: DenyAll, and a
+   source restriction that excludes the requester. These answer
+   SERVICES/SERVICE_REQUEST_DENIED without comparing the password, so nothing
+   is spent from the [password throttle](#password-throttle) and the answer
+   says nothing about the password.
+3. The password, through the password throttle and the constant-time compare:
+   a missing or wrong configured password, or a throttled request, gets
+   SECURITY/PASSWORD_FAILURE.
+4. The deprecated DISABLE, refused with SERVICES/SERVICE_REQUEST_DENIED in
+   **every** policy.
+5. An installed `ServerPolicy`'s `authorize_device_communication_control`
+   ([server authorization policy](mutation-policy.md), #1964), which so sees
+   only requests whose password checked out.
+6. Optional rate admission for DISABLE_INITIATION.
+7. The live state/timer commit.
+
+Before #2938 the password came first: a wrong or missing password got
+PASSWORD_FAILURE even under DenyAll or from an excluded source. Malformed,
+policy-denied, source-denied, wrong-password and deprecated-mode requests never
+check or charge the rate bucket.
+
+Clause 16.1 has no step for local authorization; it answers a missing or wrong
+required password with SECURITY/PASSWORD_FAILURE, and Clause 18.6 describes
+SERVICES/SERVICE_REQUEST_DENIED as the answer to a requester without
+authorization. Refusing a policy-refused request before its password is
+compared departs from Clause 16.1.2 for such a request with a wrong or missing
+password, just as DenyAll's refusal of a right password already does: both
+are local operator policy beyond the clause.
 
 Denial happens before the live timer lock, cancellation or state mutation.
 Repeated denied requests cannot create, cancel or extend a timer, including when
@@ -209,8 +232,9 @@ are rejected, while trusted peers complete SC connection establishment and
 successful ReadProperty exchanges before DCC assertions.
 
 The tests check exact DCC response identity, error class/code and counter
-deltas: default denial (including a correct configured password), password
-precedence, deprecated DISABLE, explicit RequirePassword with exact direct VMAC
+deltas: default denial whatever the password, an excluded peer denied before
+its password, password precedence over deprecated DISABLE for an allowed peer,
+explicit RequirePassword with exact direct VMAC
 or routed-source restrictions, an empty restriction, and the shared three-token
 disable budget. They cover earlier malformed/password/deprecated/source failures
 not consuming that budget, authorized ENABLE exemption without a reset, and
@@ -272,11 +296,11 @@ of tracing filters. The dedicated structured DEBUG target
 `bacnet_server::dcc_outcome` emits one event at that same completion boundary,
 before response construction/send or any further await. `accepted` means live
 state/timer replacement committed, not successful response delivery or the
-current communication state. Other outcomes follow existing validation order:
-decode failure → `malformed`; refused by the password throttle → `throttled`;
-configured password failure → `password_failure`;
-deprecated DISABLE → `deprecated_denied`; unknown mode → `malformed`; valid mode
-refused by local policy → `policy_denied`.
+current communication state. Other outcomes follow the validation order above:
+decode failure or unknown mode → `malformed`; refused by DenyAll, the source
+restriction, a `ServerPolicy` or the disable rate → `policy_denied`; refused by
+the password throttle → `throttled`; configured password failure →
+`password_failure`; deprecated DISABLE → `deprecated_denied`.
 
 Event fields are fixed: `outcome`, `invoke_id`, `service` (17), optional
 `decoded_mode` (raw u32) and `duration_minutes` (u16), `source_kind`

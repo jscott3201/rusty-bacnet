@@ -19,7 +19,8 @@ class DccOutcomeTests(unittest.IsolatedAsyncioTestCase):
         server = BACnetServer(123, interface="127.0.0.1", port=0,
                               broadcast_address="127.0.0.1", dcc_password="sentinel")
         other = BACnetServer(124, interface="127.0.0.1", port=0,
-                             broadcast_address="127.0.0.1", dcc_policy="legacy_permissive")
+                             broadcast_address="127.0.0.1", dcc_policy="legacy_permissive",
+                             dcc_password="sentinel")
         with self.assertRaisesRegex(RuntimeError, "^server not started$"):
             await server.dcc_outcome_counters()
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -31,12 +32,15 @@ class DccOutcomeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await server.dcc_outcome_counters(), dict.fromkeys(FIELDS, 0))
             self.assertEqual(await other.dcc_outcome_counters(), dict.fromkeys(FIELDS, 0))
             correct = b"\x2d\x09\x00sentinel"
+            # DenyAll refuses before the password is compared, a missing
+            # one included (#2938).
             cases = [(server, b"\x19\x00" + correct, "policy_denied_total"),
-                     (server, b"\x19\x01" + correct, "deprecated_denied_total"),
-                     (server, b"\x19\x01", "password_failure_total"),
+                     (server, b"\x19\x01", "policy_denied_total"),
+                     (other, b"\x19\x01" + correct, "deprecated_denied_total"),
+                     (other, b"\x19\x01", "password_failure_total"),
                      (server, b"\x19\x63" + correct, "malformed_total"),
                      (server, b"\x19\x00\x2d\x02\x00\xff", "malformed_total"),
-                     (other, b"\x19\x02", "accepted_total")]
+                     (other, b"\x19\x02" + correct, "accepted_total")]
             for invoke, (target, payload, outcome) in enumerate(cases, 1):
                 before = await target.dcc_outcome_counters()
                 ip, port = (await target.local_address()).rsplit(":", 1)
@@ -50,7 +54,8 @@ class DccOutcomeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await target.dcc_outcome_counters(), expected)
             self.assertEqual((await server.dcc_outcome_counters())["accepted_total"], 0)
             self.assertEqual(await other.dcc_outcome_counters(), {
-                **dict.fromkeys(FIELDS, 0), "accepted_total": 1})
+                **dict.fromkeys(FIELDS, 0), "accepted_total": 1, "deprecated_denied_total": 1,
+                "password_failure_total": 1})
         finally:
             await server.stop()
             await other.stop()

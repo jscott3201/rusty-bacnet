@@ -1,11 +1,14 @@
 //! The throttle on wrong DeviceCommunicationControl and ReinitializeDevice
 //! passwords (#2915), over loopback UDP: a source out of guesses gets the
 //! wrong-password error for the right password too, on both services, and
-//! another source is unaffected.
+//! another source is unaffected. A DCC request that local policy refuses
+//! whatever its password (DenyAll, a source the restriction excludes) is
+//! denied before the password is compared, and spends nothing (#2938).
 
 use super::*;
 use bacnet_server::server::{
-    DccOutcomeCounters, DccPolicy, PasswordFailureLimit, PasswordThrottle, ReinitOutcomeCounters,
+    DccOutcomeCounters, DccPolicy, DccSource, DccSourceRestriction, PasswordFailureLimit,
+    PasswordThrottle, ReinitOutcomeCounters,
 };
 use bacnet_types::enums::{EnableDisable, ErrorClass, ErrorCode, ReinitializedState};
 use bacnet_types::error::{Error, RemoteError};
@@ -36,10 +39,60 @@ async fn guarded_server() -> BACnetServer<BipTransport> {
 }
 
 async fn dcc(client: &BACnetClient<BipTransport>, to: &[u8], password: &str) -> Result<(), Error> {
-    let password = Some(password.to_owned());
+    dcc_with(client, to, EnableDisable::ENABLE, Some(password)).await
+}
+
+async fn dcc_with(
+    client: &BACnetClient<BipTransport>,
+    to: &[u8],
+    mode: EnableDisable,
+    password: Option<&str>,
+) -> Result<(), Error> {
+    let password = password.map(str::to_owned);
     client
-        .device_communication_control(to, EnableDisable::ENABLE, None, password)
+        .device_communication_control(to, mode, None, password)
         .await
+}
+
+/// One token per source and one for the server, none back within a test:
+/// a single charge anywhere shows.
+fn one_guess() -> PasswordThrottle {
+    let one = PasswordFailureLimit {
+        capacity: 1,
+        refill_interval_ms: 3_600_000,
+    };
+    PasswordThrottle {
+        per_source: one,
+        global: one,
+        ..PasswordThrottle::default()
+    }
+}
+
+fn is_denied(result: &Result<(), Error>) -> bool {
+    matches!(
+        result,
+        Err(Error::Remote(RemoteError::Error { class, code }))
+            if *class == ErrorClass::SERVICES && *code == ErrorCode::SERVICE_REQUEST_DENIED
+    )
+}
+
+/// Every DCC mode, with no password, a wrong one and the right one: twelve
+/// requests, each refused by local policy before its password is compared.
+async fn all_denied(client: &BACnetClient<BipTransport>, to: &[u8]) -> u64 {
+    let mut sent = 0;
+    for round in 0..2 {
+        for mode in [EnableDisable::ENABLE, EnableDisable::DISABLE_INITIATION] {
+            for password in [None, Some("guess"), Some(RIGHT)] {
+                let result = dcc_with(client, to, mode, password).await;
+                assert!(
+                    is_denied(&result),
+                    "{round} {mode:?} {password:?}: {result:?}"
+                );
+                sent += 1;
+            }
+        }
+    }
+    sent
 }
 
 async fn reinit(
@@ -101,5 +154,97 @@ async fn a_source_out_of_guesses_is_refused_the_right_password_on_both_services(
 
     guesser.stop().await.unwrap();
     operator.stop().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// A host the source restriction excludes is denied whatever its password,
+/// and its requests spend nothing from the throttle: its own bucket and the
+/// server's single token are still there afterwards (#2938).
+#[tokio::test]
+async fn an_excluded_host_is_denied_before_its_password_and_spends_nothing() {
+    let mut operator = make_client().await;
+    let allowed = DccSource::Direct(operator.local_mac().to_vec());
+    let mut server = BACnetServer::bip_builder()
+        .interface(Ipv4Addr::LOCALHOST)
+        .port(0)
+        .broadcast_address(Ipv4Addr::LOCALHOST)
+        .device(bacnet_objects::DeviceIdentity::new(1234, 555).unwrap())
+        .dcc_policy(DccPolicy::RequirePassword)
+        .dcc_password(RIGHT)
+        .dcc_source_restriction(Some(DccSourceRestriction::new(vec![allowed]).unwrap()))
+        .reinit_password(RIGHT)
+        .on_reinitialize(|_, _| Ok(()))
+        .password_throttle(one_guess())
+        .build()
+        .await
+        .unwrap();
+    let server_mac = server.local_mac().to_vec();
+    let mut excluded = make_client().await;
+
+    let denied = all_denied(&excluded, &server_mac).await;
+    // Nothing was spent: the excluded host's one token is there for a
+    // ReinitializeDevice, which has no source restriction, and the server's
+    // one token is still there for the operator.
+    reinit(&excluded, &server_mac, RIGHT).await.unwrap();
+    dcc(&operator, &server_mac, RIGHT).await.unwrap();
+    assert_eq!(
+        server.dcc_outcome_counters(),
+        DccOutcomeCounters {
+            accepted_total: 1,
+            policy_denied_total: denied,
+            ..DccOutcomeCounters::default()
+        }
+    );
+
+    // The throttle is live with these settings: one wrong Reinit password
+    // spends the server's token, and the operator is throttled.
+    let wrong = reinit(&excluded, &server_mac, "guess").await;
+    assert!(is_password_failure(&wrong), "{wrong:?}");
+    let throttled = dcc(&operator, &server_mac, RIGHT).await;
+    assert!(is_password_failure(&throttled), "{throttled:?}");
+    assert_eq!(server.dcc_outcome_counters().throttled_total, 1);
+    assert_eq!(server.dcc_outcome_counters().password_failure_total, 0);
+
+    excluded.stop().await.unwrap();
+    operator.stop().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// DenyAll answers SERVICE_REQUEST_DENIED whatever the password, which it
+/// never compares, so nothing is spent from the throttle (#2938).
+#[tokio::test]
+async fn deny_all_is_denied_whatever_the_password_and_spends_nothing() {
+    let mut server = BACnetServer::bip_builder()
+        .interface(Ipv4Addr::LOCALHOST)
+        .port(0)
+        .broadcast_address(Ipv4Addr::LOCALHOST)
+        .device(bacnet_objects::DeviceIdentity::new(1234, 555).unwrap())
+        .dcc_policy(DccPolicy::DenyAll)
+        .dcc_password(RIGHT)
+        .reinit_password(RIGHT)
+        .on_reinitialize(|_, _| Ok(()))
+        .password_throttle(one_guess())
+        .build()
+        .await
+        .unwrap();
+    let server_mac = server.local_mac().to_vec();
+    let mut client = make_client().await;
+
+    let denied = all_denied(&client, &server_mac).await;
+    assert_eq!(
+        server.dcc_outcome_counters(),
+        DccOutcomeCounters {
+            policy_denied_total: denied,
+            ..DccOutcomeCounters::default()
+        }
+    );
+    // The source's one token and the server's are both still there.
+    reinit(&client, &server_mac, RIGHT).await.unwrap();
+    assert_eq!(
+        server.reinit_outcome_counters(),
+        ReinitOutcomeCounters::default()
+    );
+
+    client.stop().await.unwrap();
     server.stop().await.unwrap();
 }

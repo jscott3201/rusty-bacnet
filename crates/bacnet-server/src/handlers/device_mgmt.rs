@@ -84,14 +84,17 @@ pub(crate) struct DccFailure {
     pub metadata: crate::server::dcc_outcomes::DccMetadata,
 }
 
-/// Decode a DeviceCommunicationControl request and check its password with
-/// `check_password`, then its mode and the local policy, returning the state
+/// Decode a DeviceCommunicationControl request and check its mode, then the
+/// local policy that refuses it whatever its password (`DenyAll`, or
+/// `source_refused` by the exact-source restriction), then its password with
+/// `check_password`, then the deprecated DISABLE (#2938). Returns the state
 /// to commit and the duration in minutes. Nothing is stored here:
 /// `dcc_timer::replace` commits the result.
 pub(crate) fn validate_dcc(
     service_data: &[u8],
-    check_password: impl FnOnce(Option<&str>) -> Result<(), PasswordRefusal>,
     policy: crate::server::DccPolicy,
+    source_refused: bool,
+    check_password: impl FnOnce(Option<&str>) -> Result<(), PasswordRefusal>,
 ) -> Result<(crate::server::DccState, Option<u16>), DccFailure> {
     use crate::server::dcc_outcomes::{DccMetadata, DccOutcome};
     let request =
@@ -109,25 +112,14 @@ pub(crate) fn validate_dcc(
         outcome,
         metadata,
     };
-    check_password(request.password.as_deref()).map_err(|refusal| {
-        let outcome = match refusal {
-            PasswordRefusal::Wrong => DccOutcome::PasswordFailure,
-            PasswordRefusal::Throttled => DccOutcome::Throttled,
-        };
-        failure(password_failure(), outcome)
-    })?;
+    // `None` is the deprecated DISABLE, refused once the password is
+    // checked.
     let state = if request.enable_disable == EnableDisable::ENABLE {
-        crate::server::DccState::Enable
+        Some(crate::server::DccState::Enable)
     } else if request.enable_disable == EnableDisable::DISABLE {
-        // ASHRAE 135-2020 Clause 16.1: reject deprecated DISABLE after
-        // password validation, without changing state or the caller's timer.
-        // No DccPolicy admits it, so DccState has no DISABLE.
-        return Err(failure(
-            Error::protocol(ErrorClass::SERVICES, ErrorCode::SERVICE_REQUEST_DENIED),
-            DccOutcome::DeprecatedDenied,
-        ));
+        None
     } else if request.enable_disable == EnableDisable::DISABLE_INITIATION {
-        crate::server::DccState::DisableInitiation
+        Some(crate::server::DccState::DisableInitiation)
     } else {
         // A mode the service doesn't define: the peer's data, refused as
         // out of range (#1833). It goes out as the Error PDU any refusal of
@@ -142,12 +134,32 @@ pub(crate) fn validate_dcc(
             DccOutcome::Malformed,
         ));
     };
-    if policy == crate::server::DccPolicy::DenyAll {
+    // Local policy that refuses the request whatever its password goes
+    // first (#2938): the password is never compared, so the throttle is
+    // neither consulted nor charged, and a refused host learns nothing
+    // about the password from the answer.
+    if policy == crate::server::DccPolicy::DenyAll || source_refused {
         return Err(failure(
             Error::protocol(ErrorClass::SERVICES, ErrorCode::SERVICE_REQUEST_DENIED),
             DccOutcome::PolicyDenied,
         ));
     }
+    check_password(request.password.as_deref()).map_err(|refusal| {
+        let outcome = match refusal {
+            PasswordRefusal::Wrong => DccOutcome::PasswordFailure,
+            PasswordRefusal::Throttled => DccOutcome::Throttled,
+        };
+        failure(password_failure(), outcome)
+    })?;
+    // ASHRAE 135-2020 Clause 16.1: reject deprecated DISABLE after password
+    // validation, without changing state or the caller's timer. No
+    // DccPolicy admits it, so DccState has no DISABLE.
+    let Some(state) = state else {
+        return Err(failure(
+            Error::protocol(ErrorClass::SERVICES, ErrorCode::SERVICE_REQUEST_DENIED),
+            DccOutcome::DeprecatedDenied,
+        ));
+    };
     Ok((state, request.time_duration))
 }
 
