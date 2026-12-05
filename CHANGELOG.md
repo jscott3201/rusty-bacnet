@@ -1141,10 +1141,9 @@ full-conformance or BTL certification claim.
   `ScUntrustedPeerInfo` (Python `sc_untrusted_peer`) keeps at most limit + 1
   of the certificates; the error still names the true count. ([9f8eb76](https://github.com/jscott3201/rusty-bacnet/commit/9f8eb761fae31d37bec81318c43352d3906c9369))
 
-- **TsmConfig (Rust API, #2896):** drop `apdu_timeout_ms` and `apdu_retries`
-  from a `TsmConfig` you build. A client's APDU timeout and retries are its
-  `ClientConfig`'s, and `BACnetClient::apdu_timeout` and `apdu_retries` read
-  them. ([377f8b7](https://github.com/jscott3201/rusty-bacnet/commit/377f8b776cfb0ad420301844f7b564d339c06160))
+- **APDU timeout and retries (Rust API, #2896):** set them on the client's
+  `ClientConfig` or builder, not on a `TsmConfig`, which is private from
+  #2924; `BACnetClient::apdu_timeout` and `apdu_retries` read them. ([377f8b7](https://github.com/jscott3201/rusty-bacnet/commit/377f8b776cfb0ad420301844f7b564d339c06160))
 
 - **BACnet/SC hub broadcast sender budget (wire, #2900):** the budget of 1,024
   then 128 a second now belongs to a client certificate, shared by all its
@@ -1192,16 +1191,16 @@ full-conformance or BTL certification claim.
 - **Client TSM (Rust API, #2924):** code that built a `Tsm` itself, or took
   invoke IDs from one, sends its requests through `BACnetClient`'s own
   request methods. They lease each invoke ID from the node's coordinator, as
-  they did in 0.15.0, so a running client's behaviour does not change. ([4063058](https://github.com/jscott3201/rusty-bacnet/commit/4063058a146a8318419e3ed7d2449dae80eb32c5))
+  they did in 0.15.0, so a running client's behaviour does not change. ([1c9458a](https://github.com/jscott3201/rusty-bacnet/commit/1c9458a0d24375025891e53c7f8b96bbba1ae5ec))
 
 - **COV type names (Rust API, #2924):** rename each `COV` prefix to `Cov`,
   for example `COVNotificationRequest` to `CovNotificationRequest` and
   `COVReference` to `CovReference`; nothing else about the types changed.
-  The Python names were already `Cov*`. ([4063058](https://github.com/jscott3201/rusty-bacnet/commit/4063058a146a8318419e3ed7d2449dae80eb32c5))
+  The Python names were already `Cov*`. ([1c9458a](https://github.com/jscott3201/rusty-bacnet/commit/1c9458a0d24375025891e53c7f8b96bbba1ae5ec))
 
 - **Test hooks (Rust API, #2924):** a test that calls
   `ReinitializeContext::run_after_reply_for_test` turns on `bacnet-server`'s
-  `test-support` feature in its dev-dependencies. ([4063058](https://github.com/jscott3201/rusty-bacnet/commit/4063058a146a8318419e3ed7d2449dae80eb32c5))
+  `test-support` feature in its dev-dependencies. ([1c9458a](https://github.com/jscott3201/rusty-bacnet/commit/1c9458a0d24375025891e53c7f8b96bbba1ae5ec))
 
 - **Server handlers (Rust API, #2924):** send these requests to a running
   `BACnetServer`, which applies its budgets. A test or benchmark that ran a
@@ -1209,7 +1208,7 @@ full-conformance or BTL certification claim.
   and calls the hidden `handle_*_configured` form of the file, ReadRange,
   GetAlarmSummary or GetEnrollmentSummary handler with a budget. Those are
   test seams: `test-support` is not a stable API and may change in any
-  release. ([4063058](https://github.com/jscott3201/rusty-bacnet/commit/4063058a146a8318419e3ed7d2449dae80eb32c5))
+  release. ([1c9458a](https://github.com/jscott3201/rusty-bacnet/commit/1c9458a0d24375025891e53c7f8b96bbba1ae5ec))
 
 - **Direct BACnet/SC peer limits (#2936):** direct peers that present one
   certificate now share one per-peer share of the server's request and
@@ -1856,7 +1855,7 @@ full-conformance or BTL certification claim.
 
 - **Python API:** `BacnetPagingError`, a `BacnetError` naming the `service`,
   for a device that breaks the rules of a paged read, so that reading on
-  would repeat itself or never end; no call raises it yet (#2561). ([4063058](https://github.com/jscott3201/rusty-bacnet/commit/4063058a146a8318419e3ed7d2449dae80eb32c5))
+  would repeat itself or never end; no call raises it yet (#2561). ([a84ff3f](https://github.com/jscott3201/rusty-bacnet/commit/a84ff3f0617aa24604366c120cbb23e61c8f7361))
 
 - **Python API:** `Device.relinquish(object, priority)` releases one command
   slot and returns the slots read back (`BacnetReadBackError` if that read
@@ -3805,27 +3804,27 @@ full-conformance or BTL certification claim.
 - **Breaking (Rust API):** the `bacnet_client::tsm` module is private to
   the crate, and `Tsm`, `TsmConfig`, `TsmResponse` and `CompletionOutcome`
   with it; no public client API handed them out. `Tsm`'s own
-  per-destination invoke-ID path is gone (#2924). ([4063058](https://github.com/jscott3201/rusty-bacnet/commit/4063058a146a8318419e3ed7d2449dae80eb32c5))
+  per-destination invoke-ID path is gone (#2924). ([1c9458a](https://github.com/jscott3201/rusty-bacnet/commit/1c9458a0d24375025891e53c7f8b96bbba1ae5ec))
 
 - **Breaking (Rust API):** the COV types take the `Cov` case the other 20
   do: `CovNotificationRequest`, `CovNotificationDelivery`, `CovReference`,
   `CovSubscriptionSpecification`, `CovNotificationValue`,
   `CovNotificationItem`, `CovNotificationMultipleRequest` and
-  `CovNotificationDecodeError` (#2924). ([4063058](https://github.com/jscott3201/rusty-bacnet/commit/4063058a146a8318419e3ed7d2449dae80eb32c5))
+  `CovNotificationDecodeError` (#2924). ([1c9458a](https://github.com/jscott3201/rusty-bacnet/commit/1c9458a0d24375025891e53c7f8b96bbba1ae5ec))
 
 - The frame decoder's field tree rounds the Real and Double values it reads
   tag by tag to six significant digits, as its named values already were, in
   the TUI's capture screen, Python's frame tree and the MCP decode tool
-  (#2924). ([4063058](https://github.com/jscott3201/rusty-bacnet/commit/4063058a146a8318419e3ed7d2449dae80eb32c5))
+  (#2924). ([1c9458a](https://github.com/jscott3201/rusty-bacnet/commit/1c9458a0d24375025891e53c7f8b96bbba1ae5ec))
 
 - **Breaking (Rust API):** `ReinitializeContext::run_after_reply_for_test`,
   a hidden test hook, is built only with `bacnet-server`'s `test-support`
-  feature (#2924). ([4063058](https://github.com/jscott3201/rusty-bacnet/commit/4063058a146a8318419e3ed7d2449dae80eb32c5))
+  feature (#2924). ([1c9458a](https://github.com/jscott3201/rusty-bacnet/commit/1c9458a0d24375025891e53c7f8b96bbba1ae5ec))
 
 - **Breaking (Rust API):** `bacnet_server::handlers` no longer exports the
   unconfigured CreateObject, DeleteObject, file, SubscribeCOV, ReadRange,
   event-summary, AuditLogQuery and list-element handlers, which skipped the
-  server's budgets. A running server answers these services (#2924). ([4063058](https://github.com/jscott3201/rusty-bacnet/commit/4063058a146a8318419e3ed7d2449dae80eb32c5))
+  server's budgets. A running server answers these services (#2924). ([1c9458a](https://github.com/jscott3201/rusty-bacnet/commit/1c9458a0d24375025891e53c7f8b96bbba1ae5ec))
 
 - A server no longer makes a malformed ReadProperty request wait behind a
   writer: when a writer holds the database or waits for it, the request is
@@ -3884,9 +3883,10 @@ full-conformance or BTL certification claim.
   Device's Object_List and Database_Revision (`ObjectDatabase::object_list`,
   `ObjectDatabase::set_database_revision`) (#2669). ([171799d](https://github.com/jscott3201/rusty-bacnet/commit/171799d3c704bad52968ff9e99ade26080b1b752))
 
-- **Breaking (Rust API):** `TsmConfig` loses `apdu_timeout_ms` and
-  `apdu_retries`, which the transaction state machine never used: a request
-  reads both from the client's configuration (#2896). ([377f8b7](https://github.com/jscott3201/rusty-bacnet/commit/377f8b776cfb0ad420301844f7b564d339c06160))
+- A client request takes its APDU timeout and retries from the client's
+  configuration alone, which `BACnetClient::apdu_timeout` and `apdu_retries`
+  read; the transaction state machine's own copies, which it never used, are
+  gone with it, before #2924 made it private (#2896). ([377f8b7](https://github.com/jscott3201/rusty-bacnet/commit/377f8b776cfb0ad420301844f7b564d339c06160))
 
 - **Breaking (Rust API):** `bacnet_server::handlers::handle_reinitialize_device`
   is no longer public: it checked the password without the server's password
