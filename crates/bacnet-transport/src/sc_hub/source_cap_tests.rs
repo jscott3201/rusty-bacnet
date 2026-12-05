@@ -1,5 +1,6 @@
-//! The hub's cap on pending handshakes per source address (#2914), over
-//! real TLS on loopback. A test can't bind a second loopback address on
+//! The hub's cap on pending handshakes per source address (#2914), which
+//! applies from half of its handshake slots, over real TLS on loopback.
+//! A test can't bind a second loopback address on
 //! every platform (macOS has only 127.0.0.1 until an alias is added), so a
 //! flooding source's sockets are bound first and their ports aliased to a
 //! documentation address in the hub's table; other peers stay 127.0.0.1.
@@ -94,7 +95,7 @@ fn limits(max_handshakes: usize, per_source: usize) -> ScHubAdmissionLimits {
 }
 
 #[tokio::test]
-async fn a_source_at_its_cap_cannot_stop_another_sources_handshake() {
+async fn a_quiet_hub_admits_a_burst_from_one_source() {
     let tls = TestTls::new();
     let mut hub = CountedHub::start_with_limits(
         &tls,
@@ -102,28 +103,49 @@ async fn a_source_at_its_cap_cannot_stop_another_sources_handshake() {
         ScHubAdmissionLimits::default(),
     )
     .await;
-    let _stalled = stall(&hub, ip(FLOODER), DEFAULT_MAX_HANDSHAKES_PER_SOURCE).await;
-    // The source's next connection is dropped at accept, whatever its port.
-    assert_refused(aliased(&hub, ip(FLOODER)).await).await;
+    // Half of the default 256 handshake slots is far off, so the source's
+    // share of 8 does not apply yet.
+    let burst = DEFAULT_MAX_HANDSHAKES_PER_SOURCE + 4;
+    let _stalled = stall(&hub, ip(FLOODER), burst).await;
     let status = hub.hub.status().await;
-    assert_eq!(status.handshake_count, DEFAULT_MAX_HANDSHAKES_PER_SOURCE);
-    assert_eq!(
-        status.outcomes,
-        ScHubOutcomeCounts {
-            source_handshake_accept_drops: 1,
-            ..ScHubOutcomeCounts::default()
-        }
-    );
-    // Another source still completes TLS, the upgrade and registration.
-    let _registered = register(&tls, &hub, None, [0x42; 6]).await;
-    let status = hub.hub.status().await;
-    assert_eq!((status.client_count, status.handshake_count), (1, 8));
+    assert_eq!(status.handshake_count, burst);
+    assert_eq!(status.outcomes, ScHubOutcomeCounts::default());
     stopped(&mut hub).await;
     assert_eq!(
         hub.admission.pending.total(),
         0,
         "stop gives every slot back"
     );
+}
+
+#[tokio::test]
+async fn a_busy_hub_refuses_a_source_over_its_share_and_serves_another() {
+    let tls = TestTls::new();
+    // Two per source once 4 of the 8 handshake slots are held.
+    let hub =
+        CountedHub::start_with_limits(&tls, ScHubHandshakeTimeouts::default(), limits(8, 2)).await;
+    // Under the threshold, one source fills half the slots.
+    let _flood = stall(&hub, ip(FLOODER), 4).await;
+    // From it, the source's next connection is dropped at accept, whatever
+    // its port.
+    at_cap(&hub, ip(FLOODER), 1).await;
+    // A second source gets its share of two, and no more.
+    let second = ip("192.0.2.67");
+    let _second = stall(&hub, second, 2).await;
+    at_cap(&hub, second, 2).await;
+    let status = hub.hub.status().await;
+    assert_eq!(status.handshake_count, 6);
+    assert_eq!(
+        status.outcomes,
+        ScHubOutcomeCounts {
+            source_handshake_accept_drops: 2,
+            ..ScHubOutcomeCounts::default()
+        }
+    );
+    // Another source still completes TLS, the upgrade and registration.
+    let _registered = register(&tls, &hub, None, [0x42; 6]).await;
+    let status = hub.hub.status().await;
+    assert_eq!((status.client_count, status.handshake_count), (1, 6));
 }
 
 #[tokio::test]
@@ -135,7 +157,9 @@ async fn the_cap_frees_its_slots_however_handshakes_end() {
         Duration::from_secs(5),
     )
     .unwrap();
-    let hub = CountedHub::start_with_limits(&tls, timeouts, limits(64, 2)).await;
+    // Two per source once 2 of the 4 handshake slots are held: one source
+    // at its share is also at the threshold.
+    let hub = CountedHub::start_with_limits(&tls, timeouts, limits(4, 2)).await;
     let flooder = ip(FLOODER);
 
     // A failed TLS handshake gives its slot back.

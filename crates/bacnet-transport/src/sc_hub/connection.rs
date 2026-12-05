@@ -97,13 +97,16 @@ pub(super) async fn accept_loop_with_counter(
         };
 
         // Three caps, in order: unregistered connections from this source
-        // (#2914), so a refused source holds nothing; all active accepted
-        // connections; and all unregistered connections. Established clients
-        // keep their slots, so only handshakes count against the first and
-        // last. No check reads the client registry: this loop never waits
-        // on its lock. Only this loop takes slots, so the counts it reads
-        // can only fall before it acts on them.
-        let admitted = admission.pending.admit(peer_addr, || {
+        // (#2914), once half the handshake slots are held, so a refused
+        // source holds nothing; all active accepted connections; and all
+        // unregistered connections. Established clients keep their slots,
+        // so only handshakes count against the first and last. No check
+        // reads the client registry: this loop never waits on its lock.
+        // Only this loop takes slots, so the counts it reads can only fall
+        // before it acts on them. The local address tells an on-link IPv6
+        // peer from an off-link one.
+        let local = tcp_stream.local_addr().ok().map(|local| local.ip());
+        let admitted = admission.pending.admit((peer_addr, local), || {
             (active_connections.load(Ordering::Relaxed) < total_active).then_some(())
         });
         let pending = match admitted {
@@ -175,7 +178,7 @@ fn refuse(
     let (counter, cap, limit) = match refusal {
         PendingRefusal::Source => (
             &clients.outcomes.source_handshake_accept_drops,
-            "max handshakes from one source",
+            "max handshakes from one source while busy",
             limits.max_handshakes_per_source,
         ),
         PendingRefusal::Total => (

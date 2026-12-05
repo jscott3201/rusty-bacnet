@@ -56,12 +56,13 @@ pub const DEFAULT_MAX_CLIENTS: usize = 256;
 /// handshake pressure.
 pub const DEFAULT_MAX_HANDSHAKES: usize = 256;
 
-/// Default cap on in-progress handshakes from one source address (#2914).
+/// Default cap on in-progress handshakes from one source address (#2914),
+/// applied once the hub holds half of its handshake cap.
 ///
-/// A source is an IPv4 address or an IPv6 /64; an IPv4-mapped IPv6 address
-/// counts as its IPv4 address. Eight leaves room for a few nodes behind one
-/// address to reconnect at once, while one host without a certificate holds
-/// at most 8 of the default 256 handshake slots.
+/// See [`ScHubAdmissionLimits::max_handshakes_per_source`] for what a
+/// source is and when the cap applies. With the default 256 handshake
+/// slots, one host without a certificate holds at most about 128 + 8 of
+/// them, and a busy site behind one address still gets 8.
 pub const DEFAULT_MAX_HANDSHAKES_PER_SOURCE: usize = 8;
 
 /// Validated hub admission bounds.
@@ -73,8 +74,9 @@ pub const DEFAULT_MAX_HANDSHAKES_PER_SOURCE: usize = 8;
 /// enforced by dropping the TCP connection at accept; the handshake bound
 /// is enforced the same way against unregistered connections only, and
 /// `max_handshakes_per_source` against those from one source address,
-/// checked first. Rejections at accept are silent TCP drops (existing
-/// behavior); only registration-time outcomes produce wire NAKs.
+/// checked first while the hub holds at least half of `max_handshakes`.
+/// Rejections at accept are silent TCP drops (existing behavior); only
+/// registration-time outcomes produce wire NAKs.
 ///
 /// Construct with [`Self::new`] for an early error, or set pub fields and
 /// rely on startup validation: every public [`super::ScHub`] startup API
@@ -87,12 +89,23 @@ pub struct ScHubAdmissionLimits {
     /// Maximum simultaneously unregistered (handshake) connections.
     pub max_handshakes: usize,
     /// Maximum simultaneously unregistered connections from one source
-    /// address: an IPv4 address or an IPv6 /64, an IPv4-mapped IPv6 address
-    /// counting as its IPv4 address (#2914). A connection holds its place
-    /// from TCP accept until it registers or ends, so one host cannot fill
-    /// the `max_handshakes` slots with handshakes it never finishes. Hosts
-    /// behind one NAT address, or in one IPv6 /64, share it. A value at or
-    /// above `max_handshakes` leaves only the hub-wide cap in force.
+    /// address while the hub is under pressure (#2914).
+    ///
+    /// A connection holds its place from TCP accept, through TLS, the
+    /// WebSocket upgrade and the Connect-Request, until it registers or
+    /// ends. The cap applies only while the hub holds at least
+    /// `max_handshakes / 2` unregistered connections: below that, a burst
+    /// from one source is admitted, since a refusal at accept looks to a
+    /// client like a dead hub and costs it a whole reconnect round. So one
+    /// host without a certificate can hold at most about half of the
+    /// `max_handshakes` slots plus this share, never all of them.
+    ///
+    /// A source is an IPv4 address (an IPv4-mapped IPv6 address counting
+    /// as its IPv4 address), the /64 of an off-link IPv6 address, or the
+    /// whole address of an on-link IPv6 peer: link-local, or in the /64 of
+    /// the hub address it connected to. Hosts behind one NAT address, or in
+    /// one off-link /64, share it. A value at or above half of
+    /// `max_handshakes` leaves only the hub-wide cap in force.
     pub max_handshakes_per_source: usize,
 }
 
@@ -335,9 +348,12 @@ impl AdmissionRuntime {
             policy,
             denied: AtomicU64::new(0),
             connection_warning: Default::default(),
+            // The cap per source is soft: it applies from half of the
+            // hub's handshake slots (#2914).
             pending: Arc::new(crate::sc_tls::pending_handshakes::PendingHandshakes::new(
                 limits.max_handshakes_per_source,
                 limits.max_handshakes,
+                limits.max_handshakes / 2,
             )),
             #[cfg(test)]
             upgrade_deadlines_armed: std::sync::atomic::AtomicUsize::new(0),

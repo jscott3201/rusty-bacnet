@@ -3072,8 +3072,11 @@ Admission and timeout policy is constructor-validated, before bind:
 `max_clients`/`max_handshakes`/`max_handshakes_per_source` caps
 (zero/overflowing raise ValueError, negative values raise OverflowError);
 `max_handshakes_per_source` (default 8) caps unregistered connections
-from one source address, an IPv4 address or an IPv6 /64, and is checked
-first at accept (#2914); `admission_policy` is the static
+from one source address, checked first at accept but only while the hub
+holds at least half of `max_handshakes` of them, so a burst from one
+site reaches a quiet hub (#2914). A source is an IPv4 address, the /64
+of an off-link IPv6 address, or the whole address of a link-local peer
+or one in the hub's own /64; `admission_policy` is the static
 string `"allow_all"` (default), `"deny_all"` or
 `"deny_uuid_replacement"` (unknown strings raise
 ValueError, non-strings including callables raise TypeError — no Python
@@ -3492,7 +3495,7 @@ Keys:
 - `uuid_replacements: int`
 - `vmac_collision_rejections: int`
 - `registered_capacity_rejections: int`
-- `source_handshake_accept_drops: int`: TCP accepts dropped because their source address already held `max_handshakes_per_source` unregistered connections (#2914). Checked first, so these are not also counted in the two drops below.
+- `source_handshake_accept_drops: int`: TCP accepts dropped because their source address already held `max_handshakes_per_source` unregistered connections while the hub held at least half of `max_handshakes` (#2914). Checked first, so these are not also counted in the two drops below.
 - `total_active_accept_drops: int`
 - `handshake_accept_drops: int`
 - `tls_timeouts: int`

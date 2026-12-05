@@ -1,27 +1,39 @@
 //! Pending handshakes by source address, for the BACnet/SC hub and the
 //! direct-connection listener (#2914).
 //!
-//! The TLS phase runs before any certificate is checked and may last the
-//! whole handshake budget, so without a cap per source one host with no
-//! certificate could hold every handshake slot, and every client that
-//! reconnects would be dropped at accept. Each listener keeps one
-//! [`PendingHandshakes`]: a count per source and the listener-wide total,
-//! both taken at TCP accept and given back by the [`PendingSlot`] the
-//! connection's task holds, however its handshake ends.
+//! A connection is pending from TCP accept until it is established: through
+//! TLS, the WebSocket upgrade and the Connect exchange. TLS runs before any
+//! certificate is checked and each stage may last its whole budget, so
+//! without a cap per source one host with no certificate could hold every
+//! pending slot, and every client that reconnects would be dropped at
+//! accept. Each listener keeps one [`PendingHandshakes`]: a count per source
+//! and the listener-wide total, both taken at TCP accept and given back by
+//! the [`PendingSlot`] the connection's task holds, however it ends.
 //!
-//! A source is an IPv4 address or an IPv6 /64. An IPv4-mapped IPv6 address
-//! counts as its IPv4 address, so a dual-stack listener cannot be used to
-//! double a host's share. IPv6 is grouped by /64 because a host is usually
-//! given a whole /64 and can use any address in it; a cap per address would
-//! not hold such a host back. The price: hosts that share one /64, like
-//! hosts behind one IPv4 NAT, share one cap.
+//! The cap per source can be soft: a listener may apply it only once it
+//! holds a given number of pending handshakes. The hub applies it from half
+//! of its handshake cap, because a refusal at accept looks to a client like
+//! a dead hub and costs it a whole reconnect round, so a burst from one site
+//! is refused only while the hub is under pressure. A direct listener's
+//! pending total is small, so it applies its cap always.
+//!
+//! A source is an IPv4 address, an off-link IPv6 /64, or a whole on-link
+//! IPv6 address. An IPv4-mapped IPv6 address counts as its IPv4 address, so
+//! a dual-stack listener cannot be used to double a host's share. An
+//! off-link IPv6 peer is grouped by /64 because a host is usually given a
+//! whole /64 and can use any address in it; a cap per address would not
+//! hold such a host back. The price: hosts that share one /64, like hosts
+//! behind one IPv4 NAT, share one cap. On-link peers are not grouped: a
+//! link-local address (`fe80::/10`), or one in the /64 of the address the
+//! listener accepted on, belongs to a neighbour, and all neighbours share
+//! that prefix, so grouping them would put the whole link under one cap.
 //!
 //! Memory is bounded by the listener-wide cap: a source is in the table only
 //! while it holds a pending handshake, so there are never more sources than
 //! pending handshakes.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -32,18 +44,36 @@ use bacnet_types::sync::MutexExt;
 pub(crate) enum Source {
     /// An IPv4 address, or the IPv4 address in an IPv4-mapped IPv6 one.
     V4(Ipv4Addr),
-    /// The first 64 bits of any other IPv6 address.
-    V6(u64),
+    /// The first 64 bits of an off-link IPv6 address.
+    V6Net(u64),
+    /// A whole on-link IPv6 address.
+    V6Host(Ipv6Addr),
 }
 
 impl Source {
-    /// The source of `ip`. The port of a socket address never takes part:
-    /// one host can open a connection from every port it has.
-    pub(crate) fn of(ip: IpAddr) -> Self {
-        match ip.to_canonical() {
+    /// The source of `peer`, accepted on the local address `local`. The
+    /// port of a socket address never takes part: one host can open a
+    /// connection from every port it has.
+    pub(crate) fn of(peer: IpAddr, local: Option<IpAddr>) -> Self {
+        match peer.to_canonical() {
             IpAddr::V4(v4) => Self::V4(v4),
-            IpAddr::V6(v6) => Self::V6((v6.to_bits() >> 64) as u64),
+            IpAddr::V6(v6) if v6.is_unicast_link_local() || on_link(v6, local) => Self::V6Host(v6),
+            IpAddr::V6(v6) => Self::V6Net(net(v6)),
         }
+    }
+}
+
+/// The /64 of an IPv6 address.
+fn net(v6: Ipv6Addr) -> u64 {
+    (v6.to_bits() >> 64) as u64
+}
+
+/// Whether `peer` is in the /64 of the IPv6 address the listener accepted
+/// it on.
+fn on_link(peer: Ipv6Addr, local: Option<IpAddr>) -> bool {
+    match local.map(|local| local.to_canonical()) {
+        Some(IpAddr::V6(local)) if !local.is_unspecified() => net(local) == net(peer),
+        _ => false,
     }
 }
 
@@ -63,6 +93,9 @@ pub(crate) enum PendingRefusal {
 pub(crate) struct PendingHandshakes {
     per_source: usize,
     limit: usize,
+    /// The pending total from which the cap per source applies; zero
+    /// applies it always.
+    source_cap_from: usize,
     state: Mutex<State>,
     /// Test seam: the address to count a connection from a given local
     /// port under, since a loopback test has only one source address on
@@ -78,33 +111,38 @@ struct State {
 }
 
 impl PendingHandshakes {
-    /// An empty table allowing `per_source` pending handshakes from one
-    /// source and `limit` in all.
-    pub(crate) fn new(per_source: usize, limit: usize) -> Self {
+    /// An empty table allowing `limit` pending handshakes in all, and
+    /// `per_source` from one source once it holds `source_cap_from` (zero
+    /// for always).
+    pub(crate) fn new(per_source: usize, limit: usize, source_cap_from: usize) -> Self {
         Self {
             per_source,
             limit,
+            source_cap_from,
             state: Mutex::default(),
             #[cfg(test)]
             aliases: Mutex::default(),
         }
     }
 
-    /// Admit one connection accepted from `peer`.
+    /// Admit one connection accepted from `peer` on the local address
+    /// `local`.
     ///
     /// The checks run in order under one lock, and the first that fails
-    /// refuses: the source's share, then `room` (the listener's own cap on
-    /// connections, which hands back what it reserved), then the
+    /// refuses: the source's share (only once the listener holds
+    /// `source_cap_from` pending handshakes), then `room` (the listener's
+    /// own cap on connections, which hands back what it reserved), then the
     /// listener-wide share. The source's share comes first, so a refused
     /// source holds nothing; nothing is taken unless every check passes.
     pub(crate) fn admit<R>(
         self: &Arc<Self>,
-        peer: SocketAddr,
+        (peer, local): (SocketAddr, Option<IpAddr>),
         room: impl FnOnce() -> Option<R>,
     ) -> Result<(PendingSlot, R), PendingRefusal> {
-        let source = self.source(peer);
+        let source = self.source(peer, local);
         let mut state = self.state.locked();
-        if state.sources.get(&source).copied().unwrap_or(0) >= self.per_source {
+        let capped = state.total >= self.source_cap_from;
+        if capped && state.sources.get(&source).copied().unwrap_or(0) >= self.per_source {
             return Err(PendingRefusal::Source);
         }
         let reserved = room().ok_or(PendingRefusal::Total)?;
@@ -132,12 +170,12 @@ impl PendingHandshakes {
         self.per_source
     }
 
-    fn source(&self, peer: SocketAddr) -> Source {
+    fn source(&self, peer: SocketAddr, local: Option<IpAddr>) -> Source {
         #[cfg(test)]
         if let Some(ip) = self.aliases.locked().get(&peer.port()) {
-            return Source::of(*ip);
+            return Source::of(*ip, local);
         }
-        Source::of(peer.ip())
+        Source::of(peer.ip(), local)
     }
 
     fn release(&self, source: Source) {

@@ -68,12 +68,13 @@ use super::pending_handshakes::{PendingHandshakes, PendingSlot};
 /// accepted sockets (including retiring generations) at twice this limit.
 pub const DIRECT_ACCEPT_MAX_ESTABLISHED_PEERS: usize = 16;
 
-/// Default cap on pending handshakes from one source address (#2914):
-/// an IPv4 address or an IPv6 /64, an IPv4-mapped IPv6 address counting as
-/// its IPv4 address. The same default as the hub's, so one host holds at
-/// most half of the default [`DIRECT_ACCEPT_MAX_ESTABLISHED_PEERS`] pending
-/// slots. Set it with [`DirectAcceptConfig::with_max_handshakes_per_source`].
-pub const DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE: usize = 8;
+/// Default cap on pending handshakes from one source address (#2914),
+/// applied always. One host holds at most a quarter of the default
+/// [`DIRECT_ACCEPT_MAX_ESTABLISHED_PEERS`] pending slots; a node's direct
+/// peers rarely share an address. Set it with
+/// [`DirectAcceptConfig::with_max_handshakes_per_source`], which says what
+/// a source is.
+pub const DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE: usize = 4;
 
 /// Default idle bound for an established accepted direct connection
 /// (owner-local policy, #2133): 360 seconds.
@@ -219,16 +220,20 @@ impl DirectAcceptConfig {
 
     /// Set the cap on pending handshakes from one source address
     /// (builder-style; default [`DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE`],
-    /// 8; #2914).
+    /// 4; #2914).
     ///
-    /// A source is an IPv4 address or an IPv6 /64, and an IPv4-mapped IPv6
-    /// address counts as its IPv4 address. A connection holds its place
-    /// from TCP accept until its Connect handshake completes or it ends, and
-    /// this cap is checked before the others, so one host without a
-    /// certificate cannot take every pending slot. Hosts behind one NAT
-    /// address, or in one IPv6 /64, share it. A value at or above the
-    /// established-peer limit leaves only that cap on pending handshakes.
-    /// [`DirectListener::start`] rejects zero before binding.
+    /// A source is an IPv4 address (an IPv4-mapped IPv6 address counting
+    /// as its IPv4 address), the /64 of an off-link IPv6 address, or the
+    /// whole address of an on-link IPv6 peer: link-local, or in the /64 of
+    /// the listener address it connected to. A connection holds its place
+    /// from TCP accept, through TLS, the WebSocket upgrade and the Connect
+    /// exchange, until it is established or ends. Unlike the hub's, this
+    /// cap applies always and is checked before the others, so one host
+    /// without a certificate cannot take more than its share of the few
+    /// pending slots. Hosts behind one NAT address, or in one off-link /64,
+    /// share it. A value at or above the established-peer limit leaves only
+    /// that cap on pending handshakes. [`DirectListener::start`] rejects
+    /// zero before binding.
     pub fn with_max_handshakes_per_source(mut self, max: usize) -> Self {
         self.max_handshakes_per_source = max;
         self
@@ -346,9 +351,12 @@ impl DirectListener {
         let (npdu_tx, npdu_rx) = mpsc::channel(DIRECT_ACCEPT_NPDU_CHANNEL_CAPACITY);
         let (shutdown, shutdown_rx) = watch::channel(false);
         let active = Arc::new(AtomicUsize::new(0));
+        // A hard cap per source: it applies from the first pending
+        // handshake (#2914).
         let pending = Arc::new(PendingHandshakes::new(
             config.max_handshakes_per_source,
             config.max_established_peers,
+            0,
         ));
         let task = tokio::spawn(accept_loop(AcceptLoop {
             listener,
@@ -507,12 +515,17 @@ async fn accept_loop(state: AcceptLoop) {
             }
         };
         let sockets = (&active, config.max_established_peers * 2);
+        // The local address tells an on-link IPv6 peer from an off-link one.
+        let peer = (peer_addr, tcp.local_addr().ok().map(|local| local.ip()));
         let Some((pending_guard, guard)) =
-            admission::admit(&pending, sockets, peer_addr, &shared.warnings)
+            admission::admit(&pending, sockets, peer, &shared.warnings)
         else {
             drop(tcp);
             continue;
         };
+        // The TLS budget runs from admission, as at the hub, not from the
+        // task's first poll.
+        let tls_deadline = tokio::time::Instant::now() + config.connect_timeout;
         crate::sc_tls::disable_nagle(&tcp);
         let peer_config = config.clone();
         let peer_shared = shared.clone();
@@ -524,7 +537,7 @@ async fn accept_loop(state: AcceptLoop) {
             let established = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let serve = serve_connection(
                 tcp,
-                peer_addr,
+                (peer_addr, tls_deadline),
                 peer_config,
                 peer_shared,
                 (
@@ -586,7 +599,7 @@ fn verified_leaf_certificate(
 // the peer loop all put their whole futures in this debug-build frame (#953).
 async fn serve_connection(
     tcp: tokio::net::TcpStream,
-    peer_addr: SocketAddr,
+    (peer_addr, tls_deadline): (SocketAddr, tokio::time::Instant),
     config: DirectAcceptConfig,
     shared: ListenerShared,
     (pending, established, shutdown): (
@@ -601,7 +614,6 @@ async fn serve_connection(
         membership,
         warnings,
     } = shared;
-    let tls_deadline = tokio::time::Instant::now() + config.connect_timeout;
     let accept = super::direct_tls_accept::accept(
         &config.tls,
         tcp,

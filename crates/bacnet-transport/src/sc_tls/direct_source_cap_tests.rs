@@ -1,5 +1,6 @@
 //! The direct listener's cap on pending handshakes per source address
-//! (#2914), over real TLS on loopback. As in the hub's tests, a flooding
+//! (#2914), which applies always, unlike the hub's, over real TLS on
+//! loopback. As in the hub's tests, a flooding
 //! source's sockets are bound first and their ports aliased to a
 //! documentation address in the listener's table, since macOS has only
 //! 127.0.0.1 until an alias is added; every other peer stays 127.0.0.1.
@@ -116,13 +117,15 @@ async fn connect(
 async fn a_source_at_its_cap_cannot_stop_another_sources_handshake() {
     let ca = TestCa::generate();
     let mut listener = start(&ca, |config| config).await;
+    assert_eq!(DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE, 4);
     let _stalled = stall(
         &listener,
         ip(FLOODER),
         DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE,
     )
     .await;
-    // The source's next connection is dropped at accept, whatever its port.
+    // The source's next connection is dropped at accept, whatever its port,
+    // though 12 of the 16 pending slots are free: the cap is hard here.
     assert_refused(aliased(&listener, ip(FLOODER)).await).await;
     assert_eq!(
         listener.pending.total(),
@@ -161,10 +164,9 @@ async fn the_cap_frees_its_slots_however_handshakes_end() {
     // So does an expired one.
     let stalled = stall(&listener, flooder, 2).await;
     assert_refused(aliased(&listener, flooder).await).await;
-    // Each connection's task sets its deadline when it first runs.
-    for _ in 0..8 {
-        tokio::task::yield_now().await;
-    }
+    // The accept loop sets each connection's TLS deadline as it admits it,
+    // which `stall` saw, so the advance passes it whether or not the
+    // connection's task has run yet.
     tokio::time::pause();
     tokio::time::advance(Duration::from_millis(10_001)).await;
     until(|| listener.pending.total() == 0).await;

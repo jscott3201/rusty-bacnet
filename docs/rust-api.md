@@ -2241,10 +2241,15 @@ otherwise a distinct valid Connect at accepted capacity receives the local
 `RESOURCES/OTHER` NAK. Saturation does not guarantee reconnect admission.
 `DirectAcceptConfig::with_max_handshakes_per_source(n)` caps the pending
 handshakes from one source address (#2914), checked before the two bounds above;
-its default is `DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE` (8) and zero fails
-before binding. A source is an IPv4 address or an IPv6 /64, and an
-IPv4-mapped IPv6 address counts as its IPv4 address. A refused source holds
-nothing; its connection is dropped at accept with a throttled warning.
+its default is `DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE` (4) and zero fails
+before binding. Unlike the hub's, this cap applies always: the listener's
+pending total is small, and a node's direct peers rarely share an address. A
+connection is pending from accept until its Connect exchange completes or it
+ends. A source is an IPv4 address (an IPv4-mapped IPv6 address counts as its
+IPv4 address), the /64 of an off-link IPv6 address, or the whole address of an
+on-link IPv6 peer: link-local, or in the /64 of the listener address it reached.
+A refused source holds nothing; its connection is dropped at accept with a
+throttled warning. The TLS budget runs from admission, as at the hub.
 
 Direct links close as hub connections do (#2520). An outbound link closes
 with 1000 after its Disconnect-Request, which `stop()` sends too, once the
@@ -2656,15 +2661,22 @@ unless the connector sends something first.
 `ScHubAdmissionLimits` holds three accept-time bounds: `max_clients`
 registrations, `max_handshakes` connections that have not registered yet, and
 `max_handshakes_per_source` of those from one source address (#2914; default
-`DEFAULT_MAX_HANDSHAKES_PER_SOURCE`, 8). A source is an IPv4 address or an IPv6
-/64, and an IPv4-mapped IPv6 address counts as its IPv4 address, so one host
-without a certificate cannot hold every handshake slot through the TLS budget.
-The per-source check runs first, so a refused source takes nothing, and the
-accept loop reads no registry lock: a connection counts from accept until it
-registers or ends, however it ends. Refusals count in
+`DEFAULT_MAX_HANDSHAKES_PER_SOURCE`, 8). A connection counts from accept,
+through TLS, the WebSocket upgrade and the Connect-Request, until it registers
+or ends, however it ends. The per-source cap is soft: it applies only while
+the hub holds at least `max_handshakes / 2` unregistered connections (128 of
+the default 256). Below that a burst from one source is admitted, because a
+refusal at accept looks to a client like a dead hub and costs it a whole
+reconnect round; under pressure, one host without a certificate holds at most
+about half of the slots plus its share, never all of them. A source is an IPv4
+address (an IPv4-mapped IPv6 address counts as its IPv4 address), the /64 of an
+off-link IPv6 address, or the whole address of an on-link IPv6 peer:
+link-local, or in the /64 of the hub address it reached. The per-source check
+runs first, so a refused source takes nothing, and the accept loop reads no
+registry lock. Refusals count in
 `ScHubOutcomeCounts::source_handshake_accept_drops`, apart from the hub-wide
-`handshake_accept_drops`. Clients behind one NAT address, or in one /64, share
-the cap; raise it where many reconnect at once.
+`handshake_accept_drops`. Clients behind one NAT address, or in one off-link
+/64, share the cap; raise it where many reconnect at once to a busy hub.
 
 `ScHubBroadcastRatePolicy::new(sender_burst, sender_per_second, global_burst,
 global_per_second)` checks the existing continuously refilled broadcast policy

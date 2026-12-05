@@ -9152,7 +9152,7 @@ hub = ScHub(
     device_uuid=hub_uuid,
     max_clients=256,              # registered-client cap (zero/overflow: ValueError)
     max_handshakes=256,           # pre-handshake cap (same error mapping)
-    max_handshakes_per_source=8,  # pre-handshake cap per source address (#2914)
+    max_handshakes_per_source=8,  # per source address, from max_handshakes/2 (#2914)
     admission_policy="allow_all", # also "deny_all" or "deny_uuid_replacement"
     graceful_disconnect_ack_ms=5000,   # per-peer Disconnect-Ack budget
     graceful_ws_close_ms=5000,         # per-peer AB.7.5.5 close budget
@@ -9169,6 +9169,17 @@ hub = ScHub(
     control_rate_limit=None,              # (burst, per_second); None is (256, 32)
 )
 ```
+
+`max_handshakes_per_source` (#2914) caps the connections from one source
+address that have not registered yet, from accept through TLS, the WebSocket
+upgrade and the Connect-Request. It applies only while the hub holds at least
+half of `max_handshakes` such connections, so a burst from one site reaches a
+quiet hub; under pressure, one host can hold about half of the slots plus its
+share, never all of them. A source is an IPv4 address, the /64 of an off-link
+IPv6 address, or the whole address of a link-local peer or one in the hub's own
+/64; an IPv4-mapped IPv6 address counts as its IPv4 address. A refused
+connection is dropped at accept and counted in
+`status()["outcomes"]["source_handshake_accept_drops"]`.
 
 Out-of-range durations raise `ValueError` mirroring the native
 `ScHubGracefulTimeouts::new` / `ScHubHandshakeTimeouts::new` errors;

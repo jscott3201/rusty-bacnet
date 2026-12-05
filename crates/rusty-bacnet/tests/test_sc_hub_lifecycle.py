@@ -288,9 +288,11 @@ class HubLifecycleTests(HubTlsFixture):
 
     async def test_one_source_over_its_handshake_share_is_dropped_at_accept(self):
         # #2914: a connection that never sends a ClientHello holds one of its
-        # source's pending slots; the next from the same address is dropped
-        # at accept and counted apart from the hub-wide handshake cap.
-        hub = self.make_hub(max_handshakes_per_source=1)
+        # source's pending slots. With two handshake slots the share applies
+        # from the first pending one (half of two), so the next from the same
+        # address is dropped at accept and counted apart from the hub-wide
+        # handshake cap.
+        hub = self.make_hub(max_handshakes=2, max_handshakes_per_source=1)
         await asyncio.wait_for(hub.start(), 10)
         try:
             host, port = (await hub.address()).rsplit(":", 1)

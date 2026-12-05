@@ -1,7 +1,7 @@
 //! Direct-listener admission at TCP accept: the per-source cap on pending
 //! handshakes (#2914), the physical-socket cap and the listener-wide cap on
 //! pending handshakes.
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -42,19 +42,20 @@ impl Drop for AcceptGuard {
     }
 }
 
-/// Admit one socket accepted from `peer`, or refuse it: when its source
-/// already holds its share of pending handshakes (checked first, so a
-/// refused source holds nothing), when `active` holds `sockets` physical
-/// sockets, or when the listener holds its whole share of pending
-/// handshakes. The first two refusals warn through the listener's
-/// connection throttle; the last stays silent, as it always was.
+/// Admit one socket accepted from `peer` on the local address `local`, or
+/// refuse it: when its source already holds its share of pending
+/// handshakes (checked first, so a refused source holds nothing), when
+/// `active` holds `sockets` physical sockets, or when the listener holds
+/// its whole share of pending handshakes. The first two refusals warn
+/// through the listener's connection throttle; the last stays silent, as it
+/// always was.
 pub(super) fn admit(
     pending: &Arc<PendingHandshakes>,
     (active, sockets): (&Arc<AtomicUsize>, usize),
-    peer: SocketAddr,
+    (peer, local): (SocketAddr, Option<IpAddr>),
     warnings: &super::DirectWarnings,
 ) -> Option<(PendingSlot, AcceptGuard)> {
-    match pending.admit(peer, || AcceptGuard::acquire(active, sockets)) {
+    match pending.admit((peer, local), || AcceptGuard::acquire(active, sockets)) {
         Ok(admitted) => Some(admitted),
         Err(PendingRefusal::Source) => {
             crate::warn_throttled!(

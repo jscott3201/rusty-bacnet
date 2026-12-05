@@ -204,11 +204,15 @@ impl PyScHub {
     ///     max_handshakes: Keyword-only cap on simultaneously unregistered
     ///         (handshake) connections. Same error mapping as `max_clients`.
     ///     max_handshakes_per_source: Keyword-only cap on unregistered
-    ///         connections from one source address (default 8): an IPv4
-    ///         address or an IPv6 /64, an IPv4-mapped IPv6 address counting as
-    ///         its IPv4 address. Checked first at accept, so one host cannot
-    ///         fill the handshake slots; hosts behind one NAT address share
-    ///         it. A refused connection is dropped and counted in
+    ///         connections from one source address (default 8), checked first
+    ///         at accept but only while the hub holds at least half of
+    ///         `max_handshakes` of them: a burst from one site reaches a quiet
+    ///         hub, and under pressure one host cannot fill the handshake
+    ///         slots. A source is an IPv4 address (an IPv4-mapped IPv6
+    ///         address counting as its IPv4 address), the /64 of an off-link
+    ///         IPv6 address, or the whole address of a link-local peer or one
+    ///         in the hub's own /64; hosts behind one NAT address share it. A
+    ///         refused connection is dropped and counted in
     ///         ``status()["outcomes"]["source_handshake_accept_drops"]``.
     ///         Zero raises ValueError; a negative value raises OverflowError.
     ///     admission_policy: Keyword-only static policy, `"allow_all"`
