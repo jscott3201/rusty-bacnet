@@ -34,7 +34,7 @@ Before an agent host can use the profile, a person consents in a terminal. The c
 bacnet mcp authorize --profile plant-a
 ```
 
-The authorization covers the table and the profile's transport settings. Widening the table later (another network or device, broad discovery, a higher rate or a larger cap, a network no longer marked slow or fast, or turning on writes or arming), adding or changing a plan in any way, or changing the transport clears it, so the server refuses to start until it is given again. Narrowing the table's reach doesn't; narrowing a plan does.
+The authorization covers the table and the profile's transport settings. Widening the table later (another network or device, broad discovery, a higher rate or a larger cap, a network no longer marked slow or fast, turning on writes or arming, or turning the TUI's agent listener, `tui_listener`, back on), adding or changing a plan in any way, or changing the transport clears it, so the server refuses to start until it is given again. Narrowing the table's reach doesn't; narrowing a plan does.
 
 A Who-Is is broad when it is global, has no range, or asks more than 1000 instances, and needs `broad_discovery`. A directed Who-Is without a range counts as broad too, unless its address is a device already discovered: an unknown address may be a subnet's broadcast address. When the table names `devices`, a Who-Is must also ask a range inside them, and when it names `networks`, a global Who-Is is refused.
 

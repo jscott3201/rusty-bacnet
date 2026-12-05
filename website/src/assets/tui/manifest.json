@@ -400,7 +400,7 @@
    "source": "live",
    "command": "bacnet tui",
    "keys": "Tab",
-   "commit": "9a12e1c6a"
+   "commit": "bb5a79326"
   },
   {
    "name": "network-matrix",
@@ -440,7 +440,7 @@
    "source": "live",
    "command": "bacnet tui --profile sc-lab",
    "keys": "",
-   "commit": "9f8eb761f"
+   "commit": "bb5a79326"
   },
   {
    "name": "sc-profile-editor",
@@ -450,7 +450,7 @@
    "source": "live",
    "command": "bacnet tui --profile sc-lab",
    "keys": "e",
-   "commit": "9a12e1c6a"
+   "commit": "bb5a79326"
   },
   {
    "name": "sc-lint-warning",
@@ -460,7 +460,7 @@
    "source": "live",
    "command": "bacnet tui --profile sc-expiring",
    "keys": "",
-   "commit": "9f8eb761f"
+   "commit": "bb5a79326"
   },
   {
    "name": "sc-hub-connection",
@@ -470,7 +470,7 @@
    "source": "live",
    "command": "bacnet tui --profile sc-lab",
    "keys": "Escape a 5",
-   "commit": "3f406b394"
+   "commit": "bb5a79326"
   },
   {
    "name": "sc-doctor",
@@ -490,7 +490,7 @@
    "source": "live",
    "command": "bacnet tui --profile sc-lab",
    "keys": "Tab",
-   "commit": "3f406b394"
+   "commit": "bb5a79326"
   },
   {
    "name": "sc-devices",

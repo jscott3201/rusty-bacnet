@@ -2096,11 +2096,10 @@ To release:
    unreleased, linking its source instead of docs.rs. Set that key on a
    crate that is new since the last release. Pages that link to source
    files at the release tag (`v${release}/crates/...`) follow the tag too,
-   and no test checks that those paths exist: when files have moved between
-   crates since the last release, retarget the links in the same PR (for
-   0.16.0: `tui/network.mdx` and `tui/writes.mdx` link `bbmd` and `safety`
-   files that moved from `bacnet-ops` to `bacnet-tool`, #2560). Each script rewrites the
-   generated part of its pages and leaves the authored text around it;
+   and no test checks that those paths exist; the guide prose audit below
+   retargets links to files that moved since the last release. Each script
+   rewrites the generated part of its pages and leaves the authored text
+   around it;
    `--check` changes nothing and fails when a page is stale:
 
    ```bash
@@ -2137,6 +2136,54 @@ To release:
    that the sample still opens with its banner naming the reference
    configuration. The files change rarely, so concurrent PRs seldom
    conflict over them.
+
+   **Guide prose audit (#2798).** A PR that changes behaviour updates the
+   guide pages with it, so between releases their text follows `dev` while
+   their version claims (a page that "describes v0.15.0", links at the
+   release tag) stay on the last release. The audit is split between two
+   PRs.
+
+   Before this PR, once the release's scope is merged, a docs PR with the
+   versions unchanged:
+   - reads the guide pages against `dev` as it will be released, and
+     checks each flag, method, keyword, default, limit and output field
+     against the code, not against the changelog fragments. Start from the
+     pages changed since the last release's tag and the API the fragments
+     name:
+
+     ```bash
+     git diff --stat <last tag> origin/dev -- website/src/content/docs
+     ls changelog.d/
+     ```
+   - fixes what is wrong, and retargets links at the release tag to files
+     that have moved since it (for 0.16.0, #2560 moved the `bbmd` and
+     `safety` modules from `bacnet-ops` to `bacnet-tool`, and #2889 moved
+     the connection doctor within `bacnet-cli`, from `tui/sc/doctor.rs` to
+     `sc_doctor.rs`);
+   - measures the firmware images again and updates the size table on
+     `start/embedded.md` from the flash and static RAM each image prints
+     (the website test only checks that each size is 80 to 100% of its
+     budget; `--suggest` prints budgets, not sizes):
+
+     ```bash
+     bash scripts/ci/check-firmware-link.sh thumbv6m-none-eabi
+     ```
+   - lists what only the version change decides, for this PR.
+
+   This PR then changes the version claims, folds the
+   `` :::note[On `dev` after the release] `` callouts into the text,
+   rewrites text that says "after this release" or "on `dev`" outside them,
+   and checks that every path the pages link at the release tag exists in
+   the commit to be tagged, since no test does. Run on this PR's branch,
+   the check prints each missing path; the release's own copy of
+   `start/python.md`, which `start/python.mdx` links until the samples are
+   pinned, is expected among them before that:
+
+   ```bash
+   grep -rhoE '(blob|tree)/v(\$\{release\}|[0-9]+\.[0-9]+\.[0-9]+)/[^)`"#? ]+' website/src/content/docs \
+     | sed -E 's#^(blob|tree)/v[^/]+/#HEAD:#' | sort -u \
+     | git cat-file --batch-check | grep missing
+   ```
 
    **README site links and versions (#2105).** GitHub shows the `dev`
    README, but the website is published from the release, so the README
@@ -2210,10 +2257,16 @@ To release:
    ```
 
    Dispatch Pages (`docs-pages.yml`, publish) only after both pass, so the
-   site never says a sample pins a release before that is checked. A
-   dispatch between releases publishes `dev`'s page text under the release's
-   version claims; until the release audit of the pages' prose is done, keep
-   to dispatches at a release.
+   site never says a sample pins a release before that is checked.
+
+   Pages is dispatched at a release and not between releases. The site
+   builds from `dev`, whose guide pages describe `dev` under the last
+   release's version claims (see the guide prose audit in step 1) and link
+   files at the release tag that may exist only from the next one, so a
+   dispatch between releases would publish both. A correction that can't
+   wait is the one exception: dispatch it knowing that every guide page then
+   describes `dev` while it names the last release, until the next release
+   is published.
 
 ### Jobs
 

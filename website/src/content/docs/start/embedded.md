@@ -41,12 +41,12 @@ CI links each image below for four targets, `thumbv7m-none-eabi`, `thumbv6m-none
 
 | Image | What it links | Flash (bytes) | Static RAM (bytes) | Stack budget (bytes) |
 | --- | --- | --- | --- | --- |
-| `mstp` | MS/TP codec and master core, standard frames | 18,388 | 5,528 | 2,560 |
-| `mstp-extended` | the same with extended frames | 17,220 | 7,696 | 3,776 |
-| `node` | B/IP foreign-device node and its port | 16,164 | 240 | 6,816 |
-| `bbmd` | a BBMD's port and tables | 13,284 | 240 | 2,976 |
-| `device` | a whole MS/TP device with Who-Is and ReadProperty | 30,912 | 3,496 | 3,328 |
-| `router` | a B/IP-to-MS/TP router whose B/IP port is the BBMD | 45,900 | 15,632 | 5,584 |
+| `mstp` | MS/TP codec and master core, standard frames | 18,292 | 5,528 | 2,560 |
+| `mstp-extended` | the same with extended frames | 17,152 | 7,696 | 3,776 |
+| `node` | B/IP foreign-device node and its port | 17,772 | 240 | 6,816 |
+| `bbmd` | a BBMD's port and tables | 13,528 | 240 | 2,976 |
+| `device` | a whole MS/TP device with Who-Is and ReadProperty | 30,984 | 3,496 | 3,328 |
+| `router` | a B/IP-to-MS/TP router whose B/IP port is the BBMD | 49,856 | 15,640 | 5,584 |
 
 What drives the RAM:
 

@@ -66,6 +66,8 @@ bacnet --foreign-bbmd 203.0.113.1:47809 --ttl 600 --renewal 20 discover
 
 In Python, that is `ForeignDevice("203.0.113.1:47809", ttl=600, renewal=20)`; in Rust, `ForeignDeviceConfig::renewal_interval`.
 
+The terminal UI's [Network screen](/rusty-bacnet/tui/network/#the-foreign-device-panel) looks for this device's entry in the BBMD's FDT. Behind NAT the BBMD lists it under the router's address, so give the TUI that address and port with `--nat-global-address`, or `nat_global_address` in a profile, and it marks the entry as this device's. The option changes only that display, not the registration.
+
 Such a device hears only what comes back through its own BBMD. A router that forwards nothing inbound drops a unicast reply that another site sends it directly, such as an I-Am answering its Who-Is, and servers answer a Who-Is with a directed I-Am by default. To reach it, have the remote devices answer with a broadcast I-Am, which travels back through the BBMDs (`DiscoveryPolicy::prefer_directed_responses` set to false, in Rust), or give the device a port forward of its own.
 
 ## What is tested
