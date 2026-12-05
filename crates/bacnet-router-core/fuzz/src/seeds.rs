@@ -327,6 +327,24 @@ fn engine_seeds() -> Vec<Seed> {
                 ],
             ),
         ),
+        // Onto a directly attached network the DADR is the link
+        // destination; one past the longest MAC once went out as a unicast
+        // to no one (#2851).
+        seed(
+            "regression-originate-19-octet-direct-dadr",
+            script(
+                &three_ports(0, 0),
+                &[at(
+                    1,
+                    Step::Originate {
+                        dnet: 2,
+                        dadr: &[9; 19],
+                        apdu: &[0x00, 0x05, 0x01, 0x0C],
+                        flags: 0x01,
+                    },
+                )],
+            ),
+        ),
         seed(
             "congestion",
             script(

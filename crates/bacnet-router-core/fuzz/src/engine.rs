@@ -15,7 +15,8 @@
 //!   broadcast (every send is measured when it is polled), to a MAC of 1 to
 //!   18 octets when it is a unicast; a send with a DNET has a hop count left
 //!   (one that would reach zero goes no further);
-//! - polling ends: no call yields [`MAX_SENDS`] sends or more.
+//! - polling ends: no call yields [`MAX_SENDS`] sends or more;
+//! - the router's own request to a DADR longer than 18 octets is refused.
 //!
 //! Then the state:
 //!
@@ -236,7 +237,12 @@ impl Run {
                 if flags & 0x08 != 0 {
                     request.source = SourceSelection::Port(PortId((flags >> 4) & 0x03));
                 }
-                let _ = router.originate(&request, now);
+                let result = router.originate(&request, now);
+                assert!(
+                    dadr.len() <= MAX_MAC_LEN || result.is_err(),
+                    "an originate to a {}-octet DADR: {result:?}",
+                    dadr.len()
+                );
             }
             Step::Start => router.start(),
             Step::RefusedLater => router.refused_later(why(timed.why), self.last_origin),

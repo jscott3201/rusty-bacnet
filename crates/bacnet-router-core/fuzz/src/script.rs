@@ -179,7 +179,8 @@ pub enum Step<'a> {
     Originate {
         /// DNET.
         dnet: u16,
-        /// DADR, 0 to 6 octets.
+        /// DADR, 0 to 20 octets: up to two past the longest MAC, which the
+        /// router must refuse.
         dadr: &'a [u8],
         /// The APDU.
         apdu: &'a [u8],
@@ -216,6 +217,10 @@ const ORIGINATE: u8 = 7;
 const START: u8 = 8;
 const REFUSED_LATER: u8 = 9;
 
+/// The longest DADR an originate step carries: two octets past
+/// [`MAX_MAC_LEN`](bacnet_router_core::npdu::MAX_MAC_LEN).
+const MAX_DADR: usize = 20;
+
 impl<'a> Timed<'a> {
     /// Read a step.
     pub fn read(reader: &mut Reader<'a>) -> Self {
@@ -235,7 +240,7 @@ impl<'a> Timed<'a> {
             },
             ORIGINATE => {
                 let dnet = reader.u16();
-                let dadr_len = usize::from(reader.u8()) % 7;
+                let dadr_len = usize::from(reader.u8()) % (MAX_DADR + 1);
                 let dadr = reader.take(dadr_len);
                 let apdu_len = usize::from(reader.u8());
                 let apdu = reader.take(apdu_len);
@@ -316,7 +321,7 @@ impl<'a> Timed<'a> {
                 apdu,
                 flags,
             } => {
-                assert!(dadr.len() < 7);
+                assert!(dadr.len() <= MAX_DADR);
                 out.extend_from_slice(&dnet.to_be_bytes());
                 out.push(u8::try_from(dadr.len()).unwrap());
                 out.extend_from_slice(dadr);
