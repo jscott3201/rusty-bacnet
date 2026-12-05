@@ -56,7 +56,9 @@ pub(crate) const BIP_LABELS: [&str; 13] = [
 ];
 
 /// BACnet/SC editor fields. Files are paths; their contents are never read here.
-pub(crate) const SC_LABELS: [&str; 14] = [
+/// The three TLS settings after `Reconnect` (#2903, #2872) take the values
+/// the profile file and the flags do, by the same parsers.
+pub(crate) const SC_LABELS: [&str; 17] = [
     "Name",
     "Hub URL",
     "Failover URL",
@@ -69,6 +71,9 @@ pub(crate) const SC_LABELS: [&str; 14] = [
     "Pacing ms",
     "Connect ms",
     "Reconnect",
+    "Key exchange",
+    "Chain limit",
+    "Auth policy",
     "Writes",
     "Dangerous",
 ];
@@ -91,6 +96,25 @@ pub(crate) const MSTP_LABELS: [&str; 10] = [
 pub(crate) const VMAC_FIELD: usize = 6;
 /// See [`VMAC_FIELD`].
 pub(crate) const UUID_FIELD: usize = 7;
+/// Positions of the key-exchange policy, the peer chain limit and the
+/// authentication policy in [`SC_LABELS`].
+pub(crate) const KEY_EXCHANGE_FIELD: usize = 12;
+/// See [`KEY_EXCHANGE_FIELD`].
+pub(crate) const CHAIN_LIMIT_FIELD: usize = 13;
+/// See [`KEY_EXCHANGE_FIELD`].
+pub(crate) const AUTHENTICATION_FIELD: usize = 14;
+
+/// One of the SC editor's TLS settings from its text, by the parser the
+/// flag and the profile key use. The refusal is the editor's own and short:
+/// at 80 columns one row is left for it.
+fn sc_setting<T>(
+    label: &str,
+    text: &str,
+    parse: impl Fn(&str) -> Result<T, String>,
+    values: &str,
+) -> Result<T, String> {
+    parse(text).map_err(|_| format!("{label}: use {values}"))
+}
 
 /// An SC identity adopted for the profile `name` (see
 /// [`Connection::adopted`]): the editor's VMAC and device UUID texts.
@@ -281,6 +305,9 @@ impl Connection {
                 s.min_interval_ms.to_string(),
                 s.connect_timeout_ms.to_string(),
                 if s.reconnect { "on" } else { "off" }.to_string(),
+                s.key_exchange.to_string(),
+                s.peer_chain_limit.0.get().to_string(),
+                s.authentication.to_string(),
             ]);
         }
         if let Some(m) = &p.mstp {
@@ -380,6 +407,50 @@ impl Connection {
                 "off" => false,
                 _ => return Err("Reconnect must be on or off".into()),
             };
+            use crate::transport::{
+                parse_sc_authentication_arg, parse_sc_key_exchange_arg,
+                parse_sc_peer_chain_limit_arg,
+            };
+            use bacnet_transport::sc::{ScAuthenticationPolicy, ScKeyExchangePolicy};
+            let names = |all: &[&str]| all.join(", ");
+            let exchanges: Vec<&str> = ScKeyExchangePolicy::ALL
+                .iter()
+                .map(|policy| policy.as_str())
+                .collect();
+            let policies: Vec<&str> = ScAuthenticationPolicy::ALL
+                .iter()
+                .map(|policy| policy.as_str())
+                .collect();
+            s.key_exchange.0 = sc_setting(
+                SC_LABELS[KEY_EXCHANGE_FIELD],
+                &f[KEY_EXCHANGE_FIELD],
+                parse_sc_key_exchange_arg,
+                &names(&exchanges),
+            )?;
+            s.peer_chain_limit.0 = sc_setting(
+                SC_LABELS[CHAIN_LIMIT_FIELD],
+                &f[CHAIN_LIMIT_FIELD],
+                parse_sc_peer_chain_limit_arg,
+                "1 to 16 certificates",
+            )?;
+            s.authentication.0 = sc_setting(
+                SC_LABELS[AUTHENTICATION_FIELD],
+                &f[AUTHENTICATION_FIELD],
+                parse_sc_authentication_arg,
+                &names(&policies),
+            )?;
+            // The pairing rule in the editor's labels; the profile's own
+            // check below names the keys.
+            if let Some(needed) =
+                bacnet_ops::sc_report::authentication_needs(s.authentication.0, s.key_exchange.0)
+            {
+                return Err(format!(
+                    "{} {} needs {} {needed}",
+                    SC_LABELS[AUTHENTICATION_FIELD],
+                    s.authentication,
+                    SC_LABELS[KEY_EXCHANGE_FIELD],
+                ));
+            }
         }
         if let Some(m) = &mut profile.mstp {
             m.port = f[1].trim().to_string();
