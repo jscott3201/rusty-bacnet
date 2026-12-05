@@ -8,9 +8,11 @@ use std::time::Duration;
 use bacnet_types::error::Error;
 use rustls::{AlertDescription, CertificateError};
 
+use super::session::Local;
 use crate::sc::{
-    ScCertificateRejection, ScConnectError, ScHubNameCheck, ScKeyExchangeFailure,
-    ScKeyExchangePolicy, ScTlsAlert, ScTlsFailure, ScWebSocketErrorKind,
+    ScAuthenticationFailure, ScAuthenticationPolicy, ScCertificateRejection, ScConnectError,
+    ScHubNameCheck, ScKeyExchangeFailure, ScKeyExchangePolicy, ScTlsAlert, ScTlsFailure, ScTlsSide,
+    ScWebSocketErrorKind,
 };
 
 /// The reason a TLS stream's I/O error carries, or `None` when the error is
@@ -20,33 +22,54 @@ pub(crate) fn classify(error: &io::Error) -> Option<ScTlsFailure> {
     Some(from_rustls(tls))
 }
 
-/// The reason a failed dial carries, under this end's key-exchange `policy`.
+/// The reason a failed dial carries, under the policies of `local`, this
+/// end's settings.
 ///
-/// A policy that narrows the offer (`ClassicalOnly`, `HybridRequired`) can
-/// be the reason a peer ends the handshake: a server with none of the
-/// offered groups answers the ClientHello with an alert, before it sends a
-/// certificate. So such an alert, with no server certificate seen, is sorted
-/// as [`ScKeyExchangeFailure::RefusedOffer`]. That is an inference. Alerts
-/// at that point are not authenticated, so a station on the path can send
-/// one; the caller must not treat it as a reason to lower the policy.
+/// A policy that narrows the offer can be the reason a peer ends the
+/// handshake: a server with none of the offered key-exchange groups
+/// (`ClassicalOnly`, `HybridRequired`), or with no certificate key for the
+/// offered signature schemes (`ml-dsa-required`, #2872), answers the
+/// ClientHello with an alert, before it sends a certificate. So such an
+/// alert, with no server certificate seen, is sorted as a refused offer.
+/// The two causes send the same alert, and `ml-dsa-required` always runs
+/// with `HybridRequired`, so under it the verdict is
+/// [`ScAuthenticationFailure::RefusedOffer`], which names both policies;
+/// otherwise it is [`ScKeyExchangeFailure::RefusedOffer`]. Either is an
+/// inference. Alerts at that point are not authenticated, so a station on
+/// the path can send one; the caller must not treat it as a reason to lower
+/// a policy.
+///
+/// A refusal this end's own authentication policy made, of the peer's
+/// certificates or its handshake signature, is named by that policy.
 pub(crate) fn classify_dial(
     error: &io::Error,
-    policy: ScKeyExchangePolicy,
+    local: Local,
     certificate_seen: bool,
 ) -> Option<ScTlsFailure> {
-    let failure = classify(error)?;
-    match failure {
-        ScTlsFailure::AlertReceived(alert)
-            if policy != ScKeyExchangePolicy::PreferHybrid
-                && !certificate_seen
-                && refuses_an_offer(alert) =>
-        {
-            Some(ScTlsFailure::KeyExchange(
-                ScKeyExchangeFailure::RefusedOffer { policy, alert },
-            ))
-        }
-        other => Some(other),
+    let policy = local.key_exchange.policy;
+    let authentication = local.authentication;
+    let side = ScTlsSide::Dialled;
+    if let Some(failure) = super::authentication::refusal_of(error, authentication, side) {
+        return Some(ScTlsFailure::Authentication(failure));
     }
+    let failure = classify(error)?;
+    let ScTlsFailure::AlertReceived(alert) = failure else {
+        return Some(failure);
+    };
+    if certificate_seen || !refuses_an_offer(alert) {
+        return Some(failure);
+    }
+    Some(if authentication != ScAuthenticationPolicy::AnySupported {
+        ScTlsFailure::Authentication(ScAuthenticationFailure::RefusedOffer {
+            policy: authentication,
+            key_exchange_policy: policy,
+            alert,
+        })
+    } else if policy != ScKeyExchangePolicy::PreferHybrid {
+        ScTlsFailure::KeyExchange(ScKeyExchangeFailure::RefusedOffer { policy, alert })
+    } else {
+        failure
+    })
 }
 
 /// The text a failed dial's message gives for `error`, which
@@ -61,6 +84,7 @@ pub(crate) fn dial_detail(
     use ScCertificateRejection as R;
     match tls {
         Some(ScTlsFailure::KeyExchange(failure)) => format!("{failure} ({error})"),
+        Some(ScTlsFailure::Authentication(failure)) => format!("{failure} ({error})"),
         // The library prints these errors' inner values raw; the sentence
         // says all they hold.
         Some(ScTlsFailure::PeerCertificate(R::TooManyCertificates { .. })) => {
@@ -119,6 +143,21 @@ pub(crate) fn outside_policy(addr: &str, failure: ScKeyExchangeFailure) -> Error
         close_status: None,
         untrusted_peer: None,
         tls: Some(ScTlsFailure::KeyExchange(failure)),
+        kind: ScWebSocketErrorKind::TlsHandshake,
+        message: format!("WebSocket TLS handshake with {addr} refused: {failure}"),
+    }
+    .into_bacnet_error()
+}
+
+/// A dial to `addr` whose handshake finished with a peer outside this end's
+/// authentication policy (#2872): the check behind the library's own
+/// fired, and the connection is dropped before any WebSocket upgrade.
+pub(crate) fn outside_authentication(addr: &str, failure: ScAuthenticationFailure) -> Error {
+    ScConnectError::WebSocket {
+        http_status: None,
+        close_status: None,
+        untrusted_peer: None,
+        tls: Some(ScTlsFailure::Authentication(failure)),
         kind: ScWebSocketErrorKind::TlsHandshake,
         message: format!("WebSocket TLS handshake with {addr} refused: {failure}"),
     }

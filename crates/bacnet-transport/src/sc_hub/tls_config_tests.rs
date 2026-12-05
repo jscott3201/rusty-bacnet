@@ -160,10 +160,10 @@ fn hub_setters_rebuild_only_on_a_change_and_never_resolve_the_policy_again() {
         fips_fallback: true,
     };
     let mut fell_back = base;
-    fell_back.key_exchange = fallen;
+    fell_back.local.key_exchange = fallen;
     let three = crate::sc::ScPeerChainLimit::new(3).unwrap();
     let limited = fell_back.with_peer_chain_limit(three).unwrap();
-    assert_eq!(limited.key_exchange, fallen);
+    assert_eq!(limited.local.key_exchange, fallen);
     assert_eq!(groups(&limited.inner), [29, 23, 24]);
     assert!(limited.hybrid_only.is_none());
     let again = limited
@@ -230,8 +230,15 @@ fn each_policy_builds_its_configurations_and_only_prefer_hybrid_has_two() {
 fn without_a_hybrid_group_to_list_the_hub_does_not_select() {
     let base = hub_config();
     let only = |policy, hybrids| {
-        let limit = crate::sc::ScPeerChainLimit::default();
-        hybrid_only_config(&base.material, policy, limit, &base.inner, hybrids).unwrap()
+        let key_exchange = crate::sc_tls::key_exchange::KeyExchange {
+            policy,
+            fips_fallback: false,
+        };
+        let local = crate::sc_tls::session::Local {
+            key_exchange,
+            ..base.local
+        };
+        hybrid_only_config(&base.material, local, &base.inner, hybrids).unwrap()
     };
     assert!(only(ScKeyExchangePolicy::PreferHybrid, false).is_none());
     let selected = only(ScKeyExchangePolicy::PreferHybrid, true).expect("selects");

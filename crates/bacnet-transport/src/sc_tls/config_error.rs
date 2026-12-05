@@ -133,6 +133,73 @@ impl fmt::Display for ScCertificateForm {
     }
 }
 
+/// Why an authentication policy cannot be used at all in this process,
+/// whatever the certificates (#2872).
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScAuthenticationUnavailable {
+    /// The configuration's key-exchange policy is not `hybrid-required`,
+    /// which `ml-dsa-required` needs: set that policy first. A
+    /// configuration whose key exchange fell back to classical groups on
+    /// the TLS library's FIPS module is refused the same way.
+    #[non_exhaustive]
+    KeyExchange {
+        /// The key-exchange policy in force.
+        policy: crate::sc::ScKeyExchangePolicy,
+    },
+    /// The TLS library runs its FIPS module. `ml-dsa-required` is refused
+    /// there until that module's validation covers ML-DSA; the library's
+    /// own report of what is approved is not evidence of it.
+    FipsModule,
+    /// This build of the TLS library verifies none of the policy's
+    /// signature algorithms.
+    NoAlgorithms,
+}
+
+impl fmt::Display for ScAuthenticationUnavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::KeyExchange { policy } => write!(
+                f,
+                "it needs the hybrid-required key-exchange policy, and this configuration's \
+                 is {policy}; set hybrid-required first"
+            ),
+            Self::FipsModule => f.write_str(
+                "the TLS library runs its FIPS module, whose validation is not known to \
+                 cover ML-DSA",
+            ),
+            Self::NoAlgorithms => f.write_str(
+                "this build of the TLS library verifies none of the policy's signature \
+                 algorithms",
+            ),
+        }
+    }
+}
+
+/// How a certificate or key fails an authentication policy (#2872).
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScAuthenticationMismatch {
+    /// The certificate's public key is not of an algorithm the policy
+    /// allows. For a CA certificate that is the key it signs with.
+    PublicKey,
+    /// The signature on the certificate is not of an algorithm the policy
+    /// allows: a peer under the same policy would refuse the chain.
+    Signature,
+    /// The private key signs with no scheme the policy allows.
+    SigningKey,
+}
+
+impl fmt::Display for ScAuthenticationMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::PublicKey => "its public key is not ML-DSA-65 or ML-DSA-87",
+            Self::Signature => "it is not signed with ML-DSA-65 or ML-DSA-87",
+            Self::SigningKey => "it signs with neither ML-DSA-65 nor ML-DSA-87",
+        })
+    }
+}
+
 /// Why an SC TLS configuration could not be built.
 ///
 /// Every variant names the input at fault ([`ScTlsConfigError::input`]).
@@ -240,6 +307,35 @@ pub enum ScTlsConfigError {
         /// The policy asked for.
         policy: crate::sc::ScKeyExchangePolicy,
     },
+    /// The authentication policy cannot be used in this process, whatever
+    /// the certificates (#2872). The configuration is refused rather than
+    /// run under another policy than the one asked for.
+    #[non_exhaustive]
+    AuthenticationUnavailable {
+        /// The policy asked for.
+        policy: crate::sc::ScAuthenticationPolicy,
+        /// Why it cannot be used.
+        reason: ScAuthenticationUnavailable,
+    },
+    /// A certificate or the private key is outside the authentication
+    /// policy (#2872): under `ml-dsa-required`, a trusted CA certificate or
+    /// a certificate of this end's chain whose key or signature is not
+    /// ML-DSA-65 or ML-DSA-87, or a private key that signs with neither.
+    /// The policy's guarantee rests on the TLS library's own checks during
+    /// each handshake; this turns a configuration that could never connect
+    /// under the policy, or that trusts a classical CA beside it, into an
+    /// error at start-up.
+    #[non_exhaustive]
+    AuthenticationPolicy {
+        /// The policy asked for.
+        policy: crate::sc::ScAuthenticationPolicy,
+        /// The input at fault.
+        input: ScTlsInput,
+        /// The certificate's position in that input, from 0; 0 for the key.
+        index: usize,
+        /// How it fails the policy.
+        mismatch: ScAuthenticationMismatch,
+    },
     /// rustls refused the assembled configuration for another reason.
     #[non_exhaustive]
     Tls {
@@ -250,8 +346,10 @@ pub enum ScTlsConfigError {
 
 impl ScTlsConfigError {
     /// The input at fault: the private key for a key that doesn't match the
-    /// leaf, and `None` for [`ScTlsConfigError::Tls`] and
-    /// [`ScTlsConfigError::KeyExchangeUnavailable`], which no input causes.
+    /// leaf, and `None` for [`ScTlsConfigError::Tls`],
+    /// [`ScTlsConfigError::KeyExchangeUnavailable`] and
+    /// [`ScTlsConfigError::AuthenticationUnavailable`], which no input
+    /// causes.
     pub fn input(&self) -> Option<ScTlsInput> {
         match self {
             Self::Read { input, .. }
@@ -259,13 +357,16 @@ impl ScTlsConfigError {
             | Self::MalformedPem { input, .. }
             | Self::NoCertificate { input }
             | Self::UnsupportedCertificate { input, .. }
-            | Self::UnusableCertificate { input, .. } => Some(*input),
+            | Self::UnusableCertificate { input, .. }
+            | Self::AuthenticationPolicy { input, .. } => Some(*input),
             Self::NoPrivateKey
             | Self::MultiplePrivateKeys { .. }
             | Self::UnsupportedKey { .. }
             | Self::UnusableKey { .. }
             | Self::KeyMismatch => Some(ScTlsInput::PrivateKey),
-            Self::KeyExchangeUnavailable { .. } | Self::Tls { .. } => None,
+            Self::KeyExchangeUnavailable { .. }
+            | Self::AuthenticationUnavailable { .. }
+            | Self::Tls { .. } => None,
         }
     }
 }
@@ -320,6 +421,29 @@ impl fmt::Display for ScTlsConfigError {
                 "the {policy} key-exchange policy can't be used here: the TLS library's FIPS \
                  module can't run ML-KEM on this CPU (AVX2 without BMI2), or this build of \
                  the library has none of the policy's groups"
+            ),
+            Self::AuthenticationUnavailable { policy, reason } => write!(
+                f,
+                "the {policy} authentication policy can't be used here: {reason}"
+            ),
+            Self::AuthenticationPolicy {
+                policy,
+                input: ScTlsInput::PrivateKey,
+                mismatch,
+                ..
+            } => write!(
+                f,
+                "the private key is outside the {policy} authentication policy: {mismatch}"
+            ),
+            Self::AuthenticationPolicy {
+                policy,
+                input,
+                index,
+                mismatch,
+            } => write!(
+                f,
+                "certificate {index} of the {input} is outside the {policy} authentication \
+                 policy: {mismatch}"
             ),
             Self::Tls { source } => write!(f, "TLS configuration refused: {source}"),
         }

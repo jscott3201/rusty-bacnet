@@ -21,7 +21,8 @@ use super::ScTlsAlert;
 ///
 /// The hybrid groups protect a recorded session against later decryption by
 /// a quantum computer. Authentication (certificates and their signatures) is
-/// not changed by any policy.
+/// not changed by any of these policies: it follows an
+/// [`ScAuthenticationPolicy`](super::ScAuthenticationPolicy).
 ///
 /// A build on the FIPS module of the TLS library, on an x86-64 CPU that has
 /// AVX2 without BMI2, cannot run ML-KEM (the module stops with an illegal
@@ -414,7 +415,7 @@ impl fmt::Display for ScKeyExchangeFailure {
 }
 
 /// An alert as its TLS name and number, for the alerts that refuse an offer.
-struct AlertName(ScTlsAlert);
+pub(super) struct AlertName(pub(super) ScTlsAlert);
 
 impl fmt::Display for AlertName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

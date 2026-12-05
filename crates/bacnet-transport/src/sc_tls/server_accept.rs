@@ -24,10 +24,10 @@ use tokio::net::TcpStream;
 use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
 
 use super::ScTlsConfigError;
-use super::key_exchange::{self, KeyExchange};
+use super::key_exchange;
 use super::material::Material;
 use super::session::Local;
-use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit, ScSignatureScheme};
+use crate::sc::{ScKeyExchangePolicy, ScSignatureScheme};
 
 /// The server's side of an accepted TLS connection.
 pub(crate) type TlsStream = tokio_rustls::server::TlsStream<TcpStream>;
@@ -45,12 +45,10 @@ pub(crate) struct ServerAcceptor {
     main: TlsAcceptor,
     /// Under `prefer-hybrid` only: the choice made from each ClientHello.
     selection: Option<Selection>,
-    /// The server's policy, for the hub's refusal count, its log and the
-    /// check after the handshake.
-    pub(crate) key_exchange: KeyExchange,
-    /// The limit the configurations were built with, which each session
-    /// they accept records (#2902).
-    peer_chain_limit: ScPeerChainLimit,
+    /// The settings the configurations were built from: the server's
+    /// policies, for the hub's refusal counts, its log and the checks after
+    /// the handshake, and what each session they accept records (#2902).
+    local: Local,
 }
 
 /// The two configurations a `prefer-hybrid` server chooses between. They
@@ -69,8 +67,7 @@ impl ServerAcceptor {
     pub(crate) fn new(
         main: Arc<ServerConfig>,
         hybrid_only: Option<Arc<ServerConfig>>,
-        key_exchange: KeyExchange,
-        peer_chain_limit: ScPeerChainLimit,
+        local: Local,
     ) -> Self {
         let selection = hybrid_only.map(|hybrid_only| Selection {
             main: Arc::clone(&main),
@@ -85,17 +82,14 @@ impl ServerAcceptor {
         Self {
             main: TlsAcceptor::from(main),
             selection,
-            key_exchange,
-            peer_chain_limit,
+            local,
         }
     }
 
-    /// The settings each session this server accepts records (#2902).
+    /// The settings the configurations were built from, which each session
+    /// this server accepts records (#2902).
     pub(crate) fn local(&self) -> Local {
-        Local {
-            key_exchange: self.key_exchange,
-            peer_chain_limit: self.peer_chain_limit,
-        }
+        self.local
     }
 
     /// Run the TLS handshake on `tcp`. A failure hands the socket back after
@@ -165,34 +159,23 @@ fn offers_any(offered: Option<&[NamedGroup]>, wanted: &[NamedGroup]) -> bool {
     offered.is_some_and(|offered| offered.iter().any(|group| wanted.contains(group)))
 }
 
-/// A server's rustls configurations for `policy`, and nothing else: the
+/// A server's rustls configurations for `local`, and nothing else: the
 /// main one and, under `PreferHybrid`, the one that lists only the hybrid
-/// groups. Both come from the same trust and identity and differ only in
-/// their key-exchange groups. They share one session store, so a node
-/// resumes whichever of the two served it before.
-#[allow(clippy::type_complexity)]
-pub(crate) fn server_configs(
-    material: &Material,
-    policy: ScKeyExchangePolicy,
-    chain_limit: ScPeerChainLimit,
-) -> Result<(KeyExchange, Arc<ServerConfig>, Option<Arc<ServerConfig>>), ScTlsConfigError> {
-    let key_exchange = key_exchange::resolve(policy)?;
-    let (main, hybrid_only) = resolved_server_configs(material, key_exchange, chain_limit)?;
-    Ok((key_exchange, main, hybrid_only))
-}
-
-/// [`server_configs`] for a policy already resolved. A rebuild that keeps
-/// the policy uses it, so the FIPS guard runs, and a fall-back is logged,
-/// once per configuration however often it is rebuilt.
+/// groups. Both come from the same trust and identity and from the one
+/// `local`, so they differ only in their key-exchange groups. They share
+/// one session store, so a node resumes whichever of the two served it
+/// before.
+///
+/// The key-exchange policy in `local` is already resolved: a rebuild that
+/// keeps it runs the FIPS guard, and logs a fall-back, once per
+/// configuration however often it is rebuilt.
 pub(crate) fn resolved_server_configs(
     material: &Material,
-    key_exchange: KeyExchange,
-    chain_limit: ScPeerChainLimit,
+    local: Local,
 ) -> Result<(Arc<ServerConfig>, Option<Arc<ServerConfig>>), ScTlsConfigError> {
-    let main = Arc::new(material.server_config(key_exchange.policy, chain_limit)?);
+    let main = Arc::new(material.server_config(local.key_exchange.policy, local)?);
     let hybrids = key_exchange::has_groups(ScKeyExchangePolicy::HybridRequired);
-    let hybrid_only =
-        hybrid_only_config(material, key_exchange.policy, chain_limit, &main, hybrids)?;
+    let hybrid_only = hybrid_only_config(material, local, &main, hybrids)?;
     Ok((main, hybrid_only))
 }
 
@@ -201,17 +184,21 @@ pub(crate) fn resolved_server_configs(
 /// the other policies, which have one list, and when this build has no
 /// hybrid group to list (`hybrids` false: a FIPS-mode module that approves
 /// none), where the server serves every client from `main`.
+///
+/// It shares `main`'s session store and takes every client that names a
+/// hybrid, so it is built from the same `local` as `main`: were its
+/// authentication policy another, that policy would be the one such
+/// clients met (#2872).
 pub(crate) fn hybrid_only_config(
     material: &Material,
-    policy: ScKeyExchangePolicy,
-    chain_limit: ScPeerChainLimit,
+    local: Local,
     main: &Arc<ServerConfig>,
     hybrids: bool,
 ) -> Result<Option<Arc<ServerConfig>>, ScTlsConfigError> {
-    if policy != ScKeyExchangePolicy::PreferHybrid || !hybrids {
+    if local.key_exchange.policy != ScKeyExchangePolicy::PreferHybrid || !hybrids {
         return Ok(None);
     }
-    let mut config = material.server_config(ScKeyExchangePolicy::HybridRequired, chain_limit)?;
+    let mut config = material.server_config(ScKeyExchangePolicy::HybridRequired, local)?;
     config.session_storage = Arc::clone(&main.session_storage);
     Ok(Some(Arc::new(config)))
 }
@@ -228,11 +215,14 @@ impl From<TlsAcceptor> for ServerAcceptor {
         Self {
             main,
             selection: None,
-            key_exchange: KeyExchange {
-                policy: ScKeyExchangePolicy::PreferHybrid,
-                fips_fallback: false,
+            local: Local {
+                key_exchange: key_exchange::KeyExchange {
+                    policy: ScKeyExchangePolicy::PreferHybrid,
+                    fips_fallback: false,
+                },
+                authentication: crate::sc::ScAuthenticationPolicy::AnySupported,
+                peer_chain_limit: crate::sc::ScPeerChainLimit::DEFAULT,
             },
-            peer_chain_limit: ScPeerChainLimit::DEFAULT,
         }
     }
 }

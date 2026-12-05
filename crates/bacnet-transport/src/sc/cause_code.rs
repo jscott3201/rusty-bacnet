@@ -18,8 +18,8 @@
 use bacnet_types::enums::ErrorCode;
 
 use super::{
-    ScCertificateRejection, ScDialStage, ScDisconnectCause, ScTlsAlert, ScTlsFailure,
-    ScWebSocketErrorKind,
+    ScAuthenticationCertificateFault, ScAuthenticationFailure, ScCertificateRejection, ScDialStage,
+    ScDisconnectCause, ScTlsAlert, ScTlsFailure, ScWebSocketErrorKind,
 };
 
 impl ScDisconnectCause {
@@ -102,6 +102,26 @@ fn tls_code(failure: ScTlsFailure) -> ErrorCode {
         ScTlsFailure::PeerIncompatible | ScTlsFailure::KeyExchange(_) | ScTlsFailure::Other => {
             ErrorCode::TLS_ERROR
         }
+        // The authentication policy's refusals (#2872) keep the code the
+        // same refusal has without the policy.
+        ScTlsFailure::Authentication(failure) => match failure {
+            ScAuthenticationFailure::PeerCertificate {
+                fault: ScAuthenticationCertificateFault::UnknownIssuer,
+                ..
+            }
+            | ScAuthenticationFailure::HandshakeSignature { .. }
+            | ScAuthenticationFailure::OutsidePolicy { .. } => {
+                ErrorCode::TLS_SERVER_AUTHENTICATION_FAILED
+            }
+            ScAuthenticationFailure::PeerCertificate { .. } => {
+                ErrorCode::TLS_SERVER_CERTIFICATE_ERROR
+            }
+            // An offer the hub could not use is a parameter mismatch; the
+            // other two arise only where this end accepts.
+            ScAuthenticationFailure::RefusedOffer { .. }
+            | ScAuthenticationFailure::NoClientCertificate { .. }
+            | ScAuthenticationFailure::NoCommonScheme { .. } => ErrorCode::TLS_ERROR,
+        },
     }
 }
 

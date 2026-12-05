@@ -29,6 +29,7 @@ fn stack(ca: &Ca, hub: Option<&HubSettings>) -> Arc<dyn ServerCertVerifier> {
     let material = Material::from_der(vec![ca.der()], node.chain(), node.key().der()).unwrap();
     let provider = Arc::new(super::super::key_exchange::provider(
         ScKeyExchangePolicy::default(),
+        crate::sc::ScAuthenticationPolicy::default(),
     ));
     material
         .server_verifier(&provider, ScPeerChainLimit::DEFAULT, hub)

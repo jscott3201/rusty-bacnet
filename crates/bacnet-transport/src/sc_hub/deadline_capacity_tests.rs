@@ -121,6 +121,7 @@ impl CountedHub {
                 clients,
                 active,
                 key_exchange: tls.hub_config.key_exchange(),
+                authentication: tls.hub_config.authentication_policy(),
             },
         }
     }
