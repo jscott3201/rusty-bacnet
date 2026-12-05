@@ -217,6 +217,16 @@ fn from_rustls(error: &rustls::Error) -> ScTlsFailure {
     }
 }
 
+/// Why the TLS library's certificate verifier refused a chain, sorted as a
+/// live handshake's refusal is. An error that is not a verdict on a
+/// certificate is [`ScCertificateRejection::Other`].
+pub(crate) fn certificate_rejection(error: &rustls::Error) -> ScCertificateRejection {
+    match error {
+        rustls::Error::InvalidCertificate(problem) => rejection(problem),
+        _ => ScCertificateRejection::Other,
+    }
+}
+
 fn gap(later: u64, earlier: u64) -> Option<Duration> {
     later.checked_sub(earlier).map(Duration::from_secs)
 }

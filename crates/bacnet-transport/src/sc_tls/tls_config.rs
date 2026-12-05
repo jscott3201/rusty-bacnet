@@ -356,6 +356,49 @@ impl ScNodeTlsConfig {
         Self::assemble(self.material, settings)
     }
 
+    /// What a peer that trusts this configuration's CAs, and runs
+    /// `policy`, answers to this configuration's own certificate chain at
+    /// `at` (#2872): the files of one site checked against each other
+    /// before any connection.
+    ///
+    /// The verdicts are the TLS library's own. Its client and server
+    /// certificate verifiers, the ones this configuration installs, are
+    /// built over the trusted CAs with the signature algorithms of
+    /// `policy` and handed the chain: every signature from the leaf to a
+    /// trusted CA is verified, with the validity dates and the extended
+    /// key usage of each role. `policy` need not be the one this
+    /// configuration runs, so files that
+    /// [`Self::with_authentication_policy`] refuses can still be asked
+    /// about; the key-exchange policy plays no part.
+    ///
+    /// It says nothing of what a real peer trusts, of the host name a
+    /// dialling peer matches, of revocation, or of a peer's chain limit.
+    /// The error is the library's refusal to build a verifier
+    /// ([`ScTlsConfigError::Tls`]); none is expected for a configuration
+    /// that was built.
+    ///
+    /// ```
+    /// use bacnet_transport::sc::ScAuthenticationPolicy;
+    /// use bacnet_transport::sc_tls::ScNodeTlsConfig;
+    /// use rustls::pki_types::UnixTime;
+    /// fn usable_to_dial(tls: &ScNodeTlsConfig) -> bool {
+    ///     tls.own_chain_acceptance(ScAuthenticationPolicy::MlDsaRequired, UnixTime::now())
+    ///         .is_ok_and(|verdicts| verdicts.as_client.is_ok())
+    /// }
+    /// ```
+    pub fn own_chain_acceptance(
+        &self,
+        policy: ScAuthenticationPolicy,
+        at: rustls::pki_types::UnixTime,
+    ) -> Result<super::ScChainAcceptance, ScTlsConfigError> {
+        super::acceptance::of(
+            &self.material,
+            self.settings.key_exchange.policy,
+            policy,
+            at,
+        )
+    }
+
     /// Set how many certificates a peer may present (#2891): a hub or
     /// direct peer this node dials, and a client of its direct listener.
     /// The default is [`ScPeerChainLimit::DEFAULT`], 4; see
