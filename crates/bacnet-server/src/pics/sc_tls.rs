@@ -11,8 +11,8 @@
 use std::fmt::{self, Display};
 
 use bacnet_transport::sc::{
-    ScHubCheck, ScHubNameCheck, ScKeyExchangePolicy, ScSignatureScheme, ScTlsAlgorithms,
-    ScTlsAlgorithmsPart,
+    ScAuthenticationPolicy, ScHubCheck, ScHubNameCheck, ScKeyExchangePolicy, ScSignatureScheme,
+    ScTlsAlgorithms, ScTlsAlgorithmsPart,
 };
 
 /// The section's heading in both renderings; each role's block adds its
@@ -125,6 +125,11 @@ fn worded(
                 "the key-exchange policy (declared {}, running {})",
                 given.key_exchange_policy(),
                 running.key_exchange_policy()
+            )),
+            Part::AuthenticationPolicy => Some(format!(
+                "the authentication policy (declared {}, running {})",
+                given.authentication_policy(),
+                running.authentication_policy()
             )),
             Part::Versions => Some("the TLS versions".into()),
             Part::CipherSuites => Some("the cipher suites".into()),
@@ -249,6 +254,10 @@ pub(super) fn rows(tls: &ScTlsAlgorithms, generates_own_keys: bool) -> Vec<(&'st
             yes_no(generates_own_keys).into(),
         ),
         ("Key-exchange policy", tls.key_exchange_policy().to_string()),
+        (
+            "Authentication policy",
+            tls.authentication_policy().to_string(),
+        ),
     ]);
     // A node's hub dials (#2855). The count of key pins, never their values.
     if let Some(check) = tls.hub_check() {
@@ -288,19 +297,39 @@ pub(super) fn hub_note(tls: &ScTlsAlgorithms) -> Option<&'static str> {
     })
 }
 
-/// Printed under a block that lists an ML-DSA scheme as verified. A PICS is
-/// read on its own, and that list alone would read as a statement about
-/// post-quantum authentication, which the stack does not make.
+/// Printed under a block of the default authentication policy that lists
+/// an ML-DSA scheme as verified. A PICS is read on its own, and that list
+/// alone would read as a statement about post-quantum authentication, which
+/// a configuration that also verifies classical signatures does not make.
 pub(super) const ML_DSA_NOTE: &str = "The ML-DSA schemes are listed because the TLS library in this build can verify \
-     ML-DSA signatures and certificates. Issuing and deploying ML-DSA certificates with this \
-     stack is not supported yet, so the list is not a statement of post-quantum authentication.";
+     ML-DSA signatures and certificates. This configuration verifies classical signatures \
+     as well and accepts a peer with either kind of certificate, so the list is not a \
+     statement of post-quantum authentication.";
 
-/// [`ML_DSA_NOTE`] when `verified` holds an ML-DSA scheme, and only then.
-pub(super) fn ml_dsa_note(verified: &[ScSignatureScheme]) -> Option<&'static str> {
-    verified
-        .iter()
-        .any(|scheme| scheme.post_quantum())
-        .then_some(ML_DSA_NOTE)
+/// Printed under a block of the `ml-dsa-required` authentication policy
+/// (#2872): what the device runs, and that it is outside the required
+/// profile.
+pub(super) const ML_DSA_ONLY_NOTE: &str = "This configuration runs the ml-dsa-required authentication policy: it verifies ML-DSA-65 \
+     and ML-DSA-87 signatures alone, in certificates and in the handshake, its own \
+     certificate chain and key are of those algorithms, and it refuses a peer whose \
+     certificate is of any other. It is outside the required profile, whose one signature \
+     scheme it neither offers nor verifies.";
+
+/// The sentence on ML-DSA for a configuration under `policy` that verifies
+/// `verified`: [`ML_DSA_ONLY_NOTE`] under `ml-dsa-required`, and under the
+/// default [`ML_DSA_NOTE`] when the list holds an ML-DSA scheme, and only
+/// then.
+pub(super) fn ml_dsa_note(
+    policy: ScAuthenticationPolicy,
+    verified: &[ScSignatureScheme],
+) -> Option<&'static str> {
+    match policy {
+        ScAuthenticationPolicy::MlDsaRequired => Some(ML_DSA_ONLY_NOTE),
+        _ => verified
+            .iter()
+            .any(|scheme| scheme.post_quantum())
+            .then_some(ML_DSA_NOTE),
+    }
 }
 
 /// The sentences under one role's block: what a policy other than the
@@ -310,7 +339,7 @@ pub(super) fn notes(tls: &ScTlsAlgorithms) -> Vec<&'static str> {
     note(tls)
         .into_iter()
         .chain(hub_note(tls))
-        .chain(ml_dsa_note(tls.verifies()))
+        .chain(ml_dsa_note(tls.authentication_policy(), tls.verifies()))
         .collect()
 }
 

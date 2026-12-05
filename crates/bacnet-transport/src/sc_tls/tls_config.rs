@@ -504,6 +504,7 @@ impl ScNodeTlsConfig {
         let hub = &self.settings.hub;
         crate::sc_tls::algorithms::read(
             self.settings.key_exchange.policy,
+            self.settings.authentication,
             self.clients.direct.crypto_provider(),
             Some(&self.material.certified),
         )
