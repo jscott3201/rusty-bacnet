@@ -64,6 +64,7 @@ impl BACnetServer {
         registered_network_port=None,
         cov_policy=None,
         time_sync_policy=None,
+        password_throttle=None,
         utc_offset_minutes=0,
         daylight_savings=false,
         clock_zone_writable=false,
@@ -148,6 +149,7 @@ impl BACnetServer {
         registered_network_port: Option<u32>,
         cov_policy: Option<&Bound<'_, pyo3::types::PyDict>>,
         time_sync_policy: Option<&Bound<'_, pyo3::types::PyDict>>,
+        password_throttle: Option<&Bound<'_, pyo3::types::PyDict>>,
         utc_offset_minutes: i16,
         daylight_savings: bool,
         clock_zone_writable: bool,
@@ -265,6 +267,7 @@ impl BACnetServer {
         })?;
         let cov_policy = super::cov_policy::cov_policy(cov_policy)?;
         let time_sync_policy = super::time_sync_policy::time_sync_policy(time_sync_policy)?;
+        let password_throttle = super::password_throttle::password_throttle(password_throttle)?;
         let clock_zone = server::ClockConfig::new(utc_offset_minutes, daylight_savings)
             .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
         let device_storage = crate::object_options::device_storage(device_storage_path)?;
@@ -335,6 +338,7 @@ impl BACnetServer {
             dcc_source_restriction,
             dcc_disable_rate_limit,
             reinit_password,
+            password_throttle,
             reinitialize,
             request_admission_policy,
             read_property_multiple_budget,

@@ -447,7 +447,7 @@ impl<const R: usize, const H: usize> Table<R, H> {
     /// The slot for `network`, if it is stored.
     fn slot_mut(&mut self, network: u16) -> Option<&mut Slot> {
         let index = self.find(network).ok()?;
-        Some(&mut self.slots[index])
+        self.slots.get_mut(index)
     }
 
     /// Store `route` for `network`, replacing any route and pending claim it
@@ -459,12 +459,19 @@ impl<const R: usize, const H: usize> Table<R, H> {
             pending: None,
         };
         match self.find(network) {
-            Ok(index) => self.slots[index] = slot,
-            Err(_) if self.len == R => return false,
+            Ok(index) => {
+                if let Some(stored) = self.slots.get_mut(index) {
+                    *stored = slot;
+                }
+            }
             Err(index) => {
                 // Into the free slot at the end, then back to its place one
-                // swap at a time, with no memmove (`swap_apart`).
-                self.slots[self.len] = slot;
+                // swap at a time, with no memmove (`swap_apart`). There is
+                // none when the table is full.
+                let Some(free) = self.slots.get_mut(self.len) else {
+                    return false;
+                };
+                *free = slot;
                 for at in (index..self.len).rev() {
                     swap_apart(&mut self.slots, at, at + 1);
                 }
@@ -478,21 +485,23 @@ impl<const R: usize, const H: usize> Table<R, H> {
     #[must_use]
     pub fn lookup(&self, network: u16) -> Option<Route> {
         let index = self.find(network).ok()?;
-        Some(self.slots[index].route)
+        self.slots.get(index).map(|slot| slot.route)
     }
 
     /// Remove the route to `network`, with its pending claim and its
     /// hold-down records.
     pub fn remove(&mut self, network: u16) -> Option<Route> {
         let index = self.find(network).ok()?;
-        let route = self.slots[index].route;
+        let route = self.slots.get(index)?.route;
         // The emptied slot moves to the end one swap at a time, with no
         // memmove (`swap_apart`).
         for at in index + 1..self.len {
             swap_apart(&mut self.slots, at - 1, at);
         }
         self.len -= 1;
-        self.slots[self.len] = VACANT;
+        if let Some(last) = self.slots.get_mut(self.len) {
+            *last = VACANT;
+        }
         self.holds.forget(network);
         Some(route)
     }
@@ -697,8 +706,9 @@ impl<const R: usize, const H: usize> Table<R, H> {
         // with no memmove (`swap_apart`).
         let mut kept = 0;
         for index in 0..self.len {
-            if stale(&self.slots[index]) {
-                self.holds.forget(self.slots[index].network);
+            let purged = self.slots.get(index).filter(|slot| stale(slot));
+            if let Some(slot) = purged {
+                self.holds.forget(slot.network);
             } else {
                 swap_apart(&mut self.slots, kept, index);
                 kept += 1;

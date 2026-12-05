@@ -7,6 +7,10 @@
 //! the wire. The register itself, which the worked examples of Annex G give
 //! octet by octet, is its bitwise complement.
 
+#[allow(
+    clippy::indexing_slicing,
+    reason = "evaluated as the crate compiles: an index past the end fails the build, not a run"
+)]
 const CRC8_TABLE: [u8; 256] = {
     let mut table = [0u8; 256];
     let mut i = 0;
@@ -27,6 +31,10 @@ const CRC8_TABLE: [u8; 256] = {
     table
 };
 
+#[allow(
+    clippy::indexing_slicing,
+    reason = "evaluated as the crate compiles: an index past the end fails the build, not a run"
+)]
 const CRC16_TABLE: [u16; 256] = {
     let mut table = [0u16; 256];
     let mut i = 0;
@@ -52,7 +60,11 @@ const CRC16_TABLE: [u16; 256] = {
 pub fn crc8(data: &[u8]) -> u8 {
     let mut crc = 0xFF;
     for &byte in data {
-        crc = CRC8_TABLE[(crc ^ byte) as usize];
+        // An octet always indexes a 256-entry table.
+        crc = CRC8_TABLE
+            .get(usize::from(crc ^ byte))
+            .copied()
+            .unwrap_or_default();
     }
     !crc
 }
@@ -64,8 +76,9 @@ pub fn crc8(data: &[u8]) -> u8 {
 /// codec only calls it on a whole header, which always has its five fields.
 #[must_use]
 pub fn crc8_valid(data_with_crc: &[u8]) -> bool {
-    !data_with_crc.is_empty()
-        && crc8(&data_with_crc[..data_with_crc.len() - 1]) == data_with_crc[data_with_crc.len() - 1]
+    data_with_crc
+        .split_last()
+        .is_some_and(|(&crc, data)| crc8(data) == crc)
 }
 
 /// Compute the reflected BACnet data CRC-16.
@@ -73,7 +86,9 @@ pub fn crc8_valid(data_with_crc: &[u8]) -> bool {
 pub fn crc16(data: &[u8]) -> u16 {
     let mut crc = 0xFFFF;
     for &byte in data {
-        crc = (crc >> 8) ^ CRC16_TABLE[((crc ^ byte as u16) & 0xFF) as usize];
+        // The low octet always indexes a 256-entry table.
+        let entry = CRC16_TABLE.get(usize::from((crc ^ u16::from(byte)) & 0xFF));
+        crc = (crc >> 8) ^ entry.copied().unwrap_or_default();
     }
     !crc
 }
@@ -85,12 +100,10 @@ pub fn crc16(data: &[u8]) -> u16 {
 /// non-empty data field, so two octets alone are never a valid data field.
 #[must_use]
 pub fn crc16_valid(data_with_crc: &[u8]) -> bool {
-    if data_with_crc.len() < 3 {
-        return false;
+    match data_with_crc.split_last_chunk::<2>() {
+        Some((data, &stored)) if !data.is_empty() => crc16(data) == u16::from_le_bytes(stored),
+        _ => false,
     }
-    let split = data_with_crc.len() - 2;
-    let stored = u16::from_le_bytes([data_with_crc[split], data_with_crc[split + 1]]);
-    crc16(&data_with_crc[..split]) == stored
 }
 
 /// The CRC-32K (Koopman) generator of Clause 9.6.3, bit-reversed for a
@@ -114,6 +127,10 @@ const fn crc32k_shift(mut crc: u32, bits: u32) -> u32 {
 /// One entry per octet value: 1 KiB, one lookup per octet. Unit tests build
 /// both tables, whichever the features pick.
 #[cfg(any(feature = "crc32k-table", test))]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "evaluated as the crate compiles: an index past the end fails the build, not a run"
+)]
 const CRC32K_TABLE: [u32; 256] = {
     let mut table = [0u32; 256];
     let mut i = 0;
@@ -126,6 +143,10 @@ const CRC32K_TABLE: [u32; 256] = {
 
 /// One entry per nibble value: 64 octets, two lookups per octet.
 #[cfg(any(not(feature = "crc32k-table"), test))]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "evaluated as the crate compiles: an index past the end fails the build, not a run"
+)]
 const CRC32K_NIBBLES: [u32; 16] = {
     let mut table = [0u32; 16];
     let mut i = 0;
@@ -139,15 +160,19 @@ const CRC32K_NIBBLES: [u32; 16] = {
 /// Accumulate one octet into the register with the 256-entry table.
 #[cfg(any(feature = "crc32k-table", test))]
 fn crc32k_octet_by_table(crc: u32, byte: u8) -> u32 {
-    (crc >> 8) ^ CRC32K_TABLE[((crc ^ u32::from(byte)) & 0xFF) as usize]
+    // The low octet always indexes a 256-entry table.
+    let entry = CRC32K_TABLE.get(((crc ^ u32::from(byte)) & 0xFF) as usize);
+    (crc >> 8) ^ entry.copied().unwrap_or_default()
 }
 
 /// Accumulate one octet into the register with the 16-entry table.
 #[cfg(any(not(feature = "crc32k-table"), test))]
 fn crc32k_octet_by_nibbles(crc: u32, byte: u8) -> u32 {
+    // The low nibble always indexes a 16-entry table.
+    let entry = |crc: u32| CRC32K_NIBBLES.get((crc & 0x0F) as usize).copied();
     let crc = crc ^ u32::from(byte);
-    let crc = (crc >> 4) ^ CRC32K_NIBBLES[(crc & 0x0F) as usize];
-    (crc >> 4) ^ CRC32K_NIBBLES[(crc & 0x0F) as usize]
+    let crc = (crc >> 4) ^ entry(crc).unwrap_or_default();
+    (crc >> 4) ^ entry(crc).unwrap_or_default()
 }
 
 /// Accumulate `data` into the CRC-32K register `crc`.

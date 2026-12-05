@@ -501,7 +501,12 @@ impl<
         let Ok(offer) = ICouldBeRouter::parse(npdu.payload) else {
             return self.bad_message();
         };
-        let named = Networks::parse(&npdu.payload[..2]).unwrap_or(Networks::EMPTY);
+        // The offer parsed, so its network is there.
+        let named = npdu
+            .payload
+            .get(..2)
+            .and_then(|network| Networks::parse(network).ok())
+            .unwrap_or(Networks::EMPTY);
         if !self.authorize(
             at,
             npdu,
@@ -548,7 +553,12 @@ impl<
         let Ok(reject) = RejectMessageToNetwork::decode(npdu.payload) else {
             return self.bad_message();
         };
-        let named = Networks::parse(&npdu.payload[1..]).unwrap_or(Networks::EMPTY);
+        // The reject decoded, so its reason octet is there.
+        let named = npdu
+            .payload
+            .get(1..)
+            .and_then(|network| Networks::parse(network).ok())
+            .unwrap_or(Networks::EMPTY);
         if !self.authorize(
             at,
             npdu,
@@ -719,10 +729,10 @@ impl<const R: usize> Claimed<R> {
             Ok(_) => false,
             Err(at) => {
                 // Full can't happen: the table holds at most R networks.
-                if self.len < R {
+                if let Some(free) = self.networks.get_mut(self.len) {
                     // Swapped back into place from the end, with no
                     // memmove (`swap_apart`).
-                    self.networks[self.len] = network;
+                    *free = network;
                     for index in (at..self.len).rev() {
                         swap_apart(&mut self.networks, index, index + 1);
                     }

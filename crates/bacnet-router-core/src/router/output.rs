@@ -375,13 +375,13 @@ impl Outputs {
 
     /// The task at the front.
     pub(super) fn front(&self) -> Option<Task> {
-        self.tasks[..self.len].first().copied()
+        self.tasks.get(..self.len)?.first().copied()
     }
 
     /// Move the front task's cursor on.
     pub(super) fn advance(&mut self, cursor: u32) {
         self.front_is_continuation = false;
-        if let Some(task) = self.tasks[..self.len].first_mut() {
+        if let Some(task) = self.tasks.get_mut(..self.len).and_then(<[Task]>::first_mut) {
             task.cursor = cursor;
         }
     }
@@ -396,7 +396,9 @@ impl Outputs {
                 swap_apart(&mut self.tasks, at - 1, at);
             }
             self.len -= 1;
-            self.tasks[self.len] = Task::EMPTY;
+            if let Some(last) = self.tasks.get_mut(self.len) {
+                *last = Task::EMPTY;
+            }
         }
     }
 }
@@ -527,9 +529,15 @@ impl<
         }
         let mut write = BARE_HEADER;
         for read in (BARE_HEADER..self.out.current.len).step_by(2) {
-            let network = u16::from_be_bytes([self.scratch[read], self.scratch[read + 1]]);
+            // The list is whole pairs within the scratch.
+            let Some(&[high, low]) = self.scratch.get(read..read + 2) else {
+                break;
+            };
+            let network = u16::from_be_bytes([high, low]);
             if !self.isolated_network(network) {
-                self.scratch[write..write + 2].copy_from_slice(&network.to_be_bytes());
+                if let Some(pair) = self.scratch.get_mut(write..write + 2) {
+                    pair.copy_from_slice(&network.to_be_bytes());
+                }
                 write += 2;
             }
         }

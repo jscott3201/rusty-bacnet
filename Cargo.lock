@@ -248,6 +248,7 @@ version = "0.9.0"
 dependencies = [
  "bacnet-bip-codec",
  "bacnet-client",
+ "bacnet-device-core",
  "bacnet-encoding",
  "bacnet-mstp-codec",
  "bacnet-network",
@@ -256,6 +257,7 @@ dependencies = [
  "bacnet-server",
  "bacnet-services",
  "bacnet-test-pki",
+ "bacnet-time",
  "bacnet-transport",
  "bacnet-types",
  "bytes",
@@ -617,6 +619,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "rcgen",
+ "subtle",
  "tokio",
  "tokio-rustls",
  "tracing",

@@ -16,6 +16,8 @@ bacnet-transport = { path = "../crates/bacnet-transport", features = ["sc-tls", 
 bacnet-network = { path = "../crates/bacnet-network" }
 bacnet-client = { path = "../crates/bacnet-client", features = ["sc-tls", "ipv6"] }
 bacnet-objects = { path = "../crates/bacnet-objects" }
+bacnet-device-core = { path = "../crates/bacnet-device-core" }
+bacnet-time = { path = "../crates/bacnet-time" }
 bacnet-server = { path = "../crates/bacnet-server", features = ["sc-tls"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "signal"] }
 tokio-tungstenite = { workspace = true }
@@ -103,6 +105,10 @@ harness = false
 
 [[bench]]
 name = "read_range"
+harness = false
+
+[[bench]]
+name = "event_summary"
 harness = false
 
 [lints]

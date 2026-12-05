@@ -296,8 +296,10 @@ impl<'a> Npdu<'a> {
             let kind = NetworkMessageType::from_raw(*frame.get(at).ok_or(Malformed::Truncated)?);
             at += 1;
             if kind.is_proprietary() {
-                let vendor = octets(frame, at, 2)?;
-                vendor_id = Some(u16::from_be_bytes([vendor[0], vendor[1]]));
+                let &[high, low] = octets(frame, at, 2)? else {
+                    return Err(Malformed::Truncated.into());
+                };
+                vendor_id = Some(u16::from_be_bytes([high, low]));
                 at += 2;
             }
             message_type = Some(kind);
@@ -311,7 +313,9 @@ impl<'a> Npdu<'a> {
             hop_count,
             message_type,
             vendor_id,
-            payload: &frame[at..],
+            // Every field before it was read from the frame, so `at` is
+            // within it.
+            payload: frame.get(at..).ok_or(Malformed::Truncated)?,
             payload_offset: at,
         })
     }

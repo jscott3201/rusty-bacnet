@@ -157,6 +157,7 @@ impl BACnetServer {
         let dcc_source_restriction = self.dcc_source_restriction.clone();
         let dcc_disable_rate_limit = self.dcc_disable_rate_limit;
         let reinit_password = self.reinit_password.clone();
+        let password_throttle = self.password_throttle;
         let reinitialize = self.reinitialize.clone();
         if let Some(reinitialize) = &reinitialize {
             reinitialize.bind_event_loop(py)?;
@@ -370,7 +371,8 @@ impl BACnetServer {
             builder = builder
                 .dcc_policy(dcc_policy)
                 .dcc_source_restriction(dcc_source_restriction)
-                .dcc_disable_rate_limit(dcc_disable_rate_limit);
+                .dcc_disable_rate_limit(dcc_disable_rate_limit)
+                .password_throttle(password_throttle);
             if let Some(pw) = reinit_password {
                 builder = builder.reinit_password(pw);
             }

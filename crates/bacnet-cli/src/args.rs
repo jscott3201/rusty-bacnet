@@ -16,9 +16,11 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 mod export;
 mod mcp;
+pub(crate) mod password;
 
 pub(crate) use export::ExportFormat;
 pub(crate) use mcp::McpAction;
+use password::PasswordArgs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum FileReadAccess {
@@ -614,9 +616,8 @@ pub(crate) enum Command {
         /// Duration in minutes.
         #[arg(long)]
         duration: Option<u16>,
-        /// Password, at most 20 characters.
-        #[arg(long, value_parser = DevicePassword)]
-        password: Option<String>,
+        #[command(flatten)]
+        password: PasswordArgs,
     },
 
     /// Reinitialize device.
@@ -625,9 +626,8 @@ pub(crate) enum Command {
         target: String,
         /// State: coldstart, warmstart.
         state: String,
-        /// Password, at most 20 characters.
-        #[arg(long, value_parser = DevicePassword)]
-        password: Option<String>,
+        #[command(flatten)]
+        password: PasswordArgs,
     },
 
     /// List the objects with an active event or an unacknowledged
@@ -834,38 +834,6 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 65535)]
         snaplen: u32,
     },
-}
-
-/// The `--password` of `control` and `reinit`: refused at parse time when
-/// longer than the requests carry (#2085) or empty (#2094), so nothing is
-/// resolved or sent.
-/// Its error names the limit but never echoes the password, which clap's
-/// mapped parsers would.
-#[derive(Clone, Copy)]
-struct DevicePassword;
-
-impl TypedValueParser for DevicePassword {
-    type Value = String;
-
-    fn parse_ref(
-        &self,
-        cmd: &clap::Command,
-        arg: Option<&clap::Arg>,
-        value: &std::ffi::OsStr,
-    ) -> Result<String, clap::Error> {
-        use bacnet_services::device_mgmt::{MAX_PASSWORD_CHARS, password_valid};
-        let password = clap::builder::StringValueParser::new().parse_ref(cmd, arg, value)?;
-        if password_valid(&password) {
-            return Ok(password);
-        }
-        let name = arg.map_or_else(|| "--password".to_owned(), ToString::to_string);
-        let why = if password.is_empty() {
-            format!("{name} is empty; leave it out to send no password\n")
-        } else {
-            format!("{name} exceeds the {MAX_PASSWORD_CHARS}-character limit\n")
-        };
-        Err(clap::Error::raw(clap::error::ErrorKind::ValueValidation, why).with_cmd(cmd))
-    }
 }
 
 /// The hardening settings of a BACnet/SC TLS configuration, as flags: the

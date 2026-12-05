@@ -48,7 +48,11 @@ pub(crate) fn advertisement_message_error(msg: &ScMessage) -> Option<ErrorCode> 
         // AB.2.8.1 enumerates hub-status 0..2 and accept-direct 0..1.
         // Maximum lengths stay opaque: no positive floor and no
         // BVLC/NPDU relationship is imposed here.
-        if msg.payload[0] > 2 || msg.payload[1] > 1 {
+        if msg
+            .payload
+            .first_chunk::<2>()
+            .is_some_and(|&[hub_status, accept_direct]| hub_status > 2 || accept_direct > 1)
+        {
             return Some(ErrorCode::PARAMETER_OUT_OF_RANGE);
         }
     }

@@ -154,6 +154,9 @@ rustls-pki-types = { version = "1.12", default-features = false, features = ["st
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["std"] }
 # Clears private-key buffers on drop (#2621); already in the lock file via rustls.
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
+# Constant-time password comparison (#2915); already in the lock file via
+# rustls. No default features: the server needs neither `std` nor `i128`.
+subtle = { version = "2.6.1", default-features = false }
 futures-core = "0.3"
 futures-util = "0.3"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }

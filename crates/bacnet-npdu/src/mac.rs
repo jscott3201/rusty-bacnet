@@ -48,17 +48,13 @@ impl Mac {
     /// A copy of `octets`, or [`MacTooLong`] when there are more than
     /// [`MAX_MAC_LEN`] of them.
     pub const fn from_slice(octets: &[u8]) -> Result<Self, MacTooLong> {
-        if octets.len() > MAX_MAC_LEN {
+        let mut mac = Self::EMPTY;
+        let Some((head, _)) = mac.octets.split_at_mut_checked(octets.len()) else {
             return Err(MacTooLong {
                 length: octets.len(),
             });
-        }
-        let mut mac = Self::EMPTY;
-        let mut at = 0;
-        while at < octets.len() {
-            mac.octets[at] = octets[at];
-            at += 1;
-        }
+        };
+        head.copy_from_slice(octets);
         mac.len = octets.len() as u8;
         Ok(mac)
     }
@@ -77,7 +73,8 @@ impl Mac {
     /// The octets.
     #[must_use]
     pub fn as_slice(&self) -> &[u8] {
-        &self.octets[..usize::from(self.len)]
+        // `len` is at most MAX_MAC_LEN, as `from_slice` alone sets it.
+        self.octets.get(..usize::from(self.len)).unwrap_or_default()
     }
 
     /// How many octets there are.

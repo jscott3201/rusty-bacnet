@@ -56,6 +56,19 @@ fn golden_crc_vectors() {
     assert!(crc8_valid(&[crc8(&[])]));
 }
 
+/// Input too short to hold its CRC is invalid. The length guards refused it
+/// before #2916 too; this pins that they still run before any CRC is
+/// taken. Two zero octets would match the CRC-16 of nothing, so only the
+/// rule that a data CRC follows at least one data octet refuses them.
+#[test]
+fn crc_checks_refuse_input_too_short_for_a_crc() {
+    assert!(!crc8_valid(&[]));
+    assert_eq!(crc16(&[]), 0x0000);
+    for short in [&[][..], &[0x00], &[0x00, 0x00], &[0x9F, 0x16]] {
+        assert!(!crc16_valid(short), "{short:02x?}");
+    }
+}
+
 /// The worked header CRC example of Annex G.1: a Token from station 0x05 to
 /// station 0x10.
 #[test]
