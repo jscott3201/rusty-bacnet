@@ -2136,27 +2136,50 @@ To release:
    **Guide prose audit (#2798).** A PR that changes behaviour updates the
    guide pages with it, so between releases their text follows `dev` while
    their version claims (a page that "describes v0.15.0", links at the
-   release tag) stay on the last release. Before this PR, a docs PR with
-   the versions unchanged reads the guide pages against `dev` as it will be
-   released, and checks each flag, method, keyword, default, limit and
-   output field against the code, not against the changelog fragments.
-   Start from the pages changed since the last tag and the API the
-   fragments name:
+   release tag) stay on the last release. The audit is split between two
+   PRs.
+
+   Before this PR, once the release's scope is merged, a docs PR with the
+   versions unchanged:
+   - reads the guide pages against `dev` as it will be released, and
+     checks each flag, method, keyword, default, limit and output field
+     against the code, not against the changelog fragments. Start from the
+     pages changed since the last release's tag and the API the fragments
+     name:
+
+     ```bash
+     git diff --stat <last tag> origin/dev -- website/src/content/docs
+     ls changelog.d/
+     ```
+   - fixes what is wrong, and retargets links at the release tag to files
+     that have moved since it (for 0.16.0, #2560 moved the `bbmd` and
+     `safety` modules from `bacnet-ops` to `bacnet-tool`, and #2889 moved
+     the connection doctor within `bacnet-cli`, from `tui/sc/doctor.rs` to
+     `sc_doctor.rs`);
+   - measures the firmware images again and updates the size table on
+     `start/embedded.md` from the flash and static RAM each image prints
+     (the website test only checks that each size is 80 to 100% of its
+     budget; `--suggest` prints budgets, not sizes):
+
+     ```bash
+     bash scripts/ci/check-firmware-link.sh thumbv6m-none-eabi
+     ```
+   - lists what only the version change decides, for this PR.
+
+   This PR then changes the version claims, folds the
+   `` :::note[On `dev` after the release] `` callouts into the text,
+   rewrites text that says "after this release" or "on `dev`" outside them,
+   and checks that every path the pages link at the release tag exists in
+   the commit to be tagged, since no test does. Run on this PR's branch,
+   the check prints each missing path; the release's own copy of
+   `start/python.md`, which `start/python.mdx` links until the samples are
+   pinned, is expected among them before that:
 
    ```bash
-   git diff --stat v0.15.0 origin/dev -- website/src/content/docs
-   ls changelog.d/
+   grep -rhoE '(blob|tree)/v(\$\{release\}|[0-9]+\.[0-9]+\.[0-9]+)/[^)`"#? ]+' website/src/content/docs \
+     | sed -E 's#^(blob|tree)/v[^/]+/#HEAD:#' | sort -u \
+     | git cat-file --batch-check | grep missing
    ```
-
-   That PR fixes what is wrong, retargets `v${release}` links to files that
-   moved since the last release (for 0.16.0, #2560 moved the `bbmd` and
-   `safety` modules from `bacnet-ops` to `bacnet-tool` and the connection
-   doctor into `bacnet-cli`), and lists what only the version change
-   decides, for this PR to do: the version claims, the
-   `` :::note[On `dev` after the release] `` callouts to fold into the text,
-   and text that says "after this release" or "on `dev`" outside them. Run
-   it when the release's scope is merged: a later PR that changes a page
-   updates its text as usual.
 
    **README site links and versions (#2105).** GitHub shows the `dev`
    README, but the website is published from the release, so the README
