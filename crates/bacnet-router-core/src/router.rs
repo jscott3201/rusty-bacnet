@@ -346,8 +346,9 @@ where
                     network: port.network,
                 });
             }
-            if ports[..index]
+            if ports
                 .iter()
+                .take(index)
                 .any(|other| other.network == port.network)
             {
                 return Err(ConfigError::DuplicateNetwork(port.network));

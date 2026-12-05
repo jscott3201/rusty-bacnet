@@ -153,7 +153,8 @@ impl<const D: usize> Discovery<D> {
         };
         match self.find(network) {
             Ok(index) => {
-                let last = &mut self.entries[index];
+                // `find` gave the index of a stored search.
+                let last = self.entries.get_mut(index)?;
                 if now.saturating_duration_since(last.solicited) < cooldown {
                     if last.omitted == Omitted::NONE || last.omitted == omitted {
                         return None;
@@ -165,11 +166,11 @@ impl<const D: usize> Discovery<D> {
                 }
                 *last = entry;
             }
-            Err(_) if self.len == D => return None,
             Err(index) => {
                 // Into the free slot at the end, then back to its place one
-                // swap at a time, with no memmove (`swap_apart`).
-                self.entries[self.len] = entry;
+                // swap at a time, with no memmove (`swap_apart`). There is
+                // none when `D` networks are being looked for already.
+                *self.entries.get_mut(self.len)? = entry;
                 for at in (index..self.len).rev() {
                     swap_apart(&mut self.entries, at, at + 1);
                 }
@@ -198,7 +199,7 @@ impl<const D: usize> Discovery<D> {
         // with no memmove (`swap_apart`).
         let mut kept = 0;
         for index in 0..self.len {
-            if !old(&self.entries[index]) {
+            if self.entries.get(index).is_some_and(|entry| !old(entry)) {
                 swap_apart(&mut self.entries, kept, index);
                 kept += 1;
             }
@@ -233,7 +234,7 @@ impl<const D: usize> Discovery<D> {
     #[must_use]
     pub fn last_solicited(&self, network: u16) -> Option<Instant> {
         let index = self.find(network).ok()?;
-        Some(self.entries[index].solicited)
+        self.entries.get(index).map(|entry| entry.solicited)
     }
 
     /// How many networks are being looked for.

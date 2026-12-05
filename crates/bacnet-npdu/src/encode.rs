@@ -137,8 +137,13 @@ struct Cursor<'o> {
 
 impl Cursor<'_> {
     fn put(&mut self, octets: &[u8]) {
-        self.out[self.at..self.at + octets.len()].copy_from_slice(octets);
-        self.at += octets.len();
+        let end = self.at + octets.len();
+        // The buffer is cut to the NPDU's length, so this always fits; the
+        // caller's debug assertion on `at` checks it.
+        if let Some(slot) = self.out.get_mut(self.at..end) {
+            slot.copy_from_slice(octets);
+        }
+        self.at = end;
     }
 
     fn put_address(&mut self, address: Address<'_>) {

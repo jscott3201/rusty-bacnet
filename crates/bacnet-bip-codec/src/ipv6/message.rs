@@ -444,7 +444,7 @@ impl<'a> Bvll6<'a> {
             Some(PayloadShape::Table { .. }) | None => 0,
         };
         match self.npdu() {
-            Some(npdu) => fixed + npdu.len(),
+            Some(npdu) => fixed.saturating_add(npdu.len()),
             None => fixed,
         }
     }
@@ -464,7 +464,7 @@ impl<'a> Bvll6<'a> {
                 code: code.to_raw(),
             });
         }
-        let length = HEADER_LENGTH + self.payload_length();
+        let length = HEADER_LENGTH.saturating_add(self.payload_length());
         if length > MAX_BVLL_LENGTH {
             return Err(Bvll6Error::TooLong { length });
         }

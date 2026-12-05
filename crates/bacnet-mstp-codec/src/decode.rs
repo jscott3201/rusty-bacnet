@@ -29,24 +29,30 @@ pub(crate) struct ValidFrame {
 /// (34-127) whose header passes is accepted, so that its encoded fields are
 /// checked as an extended frame's are.
 pub(crate) fn check_header(input: &[u8], reserved_cobs: bool) -> Result<GoodHeader, FrameError> {
-    if input.len() < DATA_OFFSET {
+    let Some(head) = input.first_chunk::<DATA_OFFSET>() else {
         return Err(FrameError::TooShort {
             needed: DATA_OFFSET,
             available: input.len(),
         });
+    };
+    let &[
+        first,
+        second,
+        raw_type,
+        destination,
+        source,
+        length_high,
+        length_low,
+        crc,
+    ] = head;
+    if [first, second] != PREAMBLE {
+        return Err(FrameError::InvalidPreamble { first, second });
     }
-    if input[..PREAMBLE.len()] != PREAMBLE {
-        return Err(FrameError::InvalidPreamble {
-            first: input[0],
-            second: input[1],
-        });
-    }
-    if !crc8_valid(&input[PREAMBLE.len()..DATA_OFFSET]) {
+    if !crc8_valid(&[raw_type, destination, source, length_high, length_low, crc]) {
         return Err(FrameError::HeaderCrcMismatch);
     }
-    let frame_type = FrameType::from_raw(input[2]);
-    let (destination, source) = (input[3], input[4]);
-    let length = usize::from(u16::from_be_bytes([input[5], input[6]]));
+    let frame_type = FrameType::from_raw(raw_type);
+    let length = usize::from(u16::from_be_bytes([length_high, length_low]));
     match check_header_fields(frame_type, source, length) {
         Err(FrameError::UnsupportedCobsFrame { .. }) if reserved_cobs => {}
         result => result?,
@@ -62,13 +68,12 @@ pub(crate) fn check_header(input: &[u8], reserved_cobs: bool) -> Result<GoodHead
 pub(crate) fn check_frame(input: &[u8], reserved_cobs: bool) -> Result<ValidFrame, FrameError> {
     let GoodHeader { header, length } = check_header(input, reserved_cobs)?;
     let consumed = wire_length(length);
-    if input.len() < consumed {
+    let Some(body) = input.get(DATA_OFFSET..consumed) else {
         return Err(FrameError::Truncated {
             length,
             available: input.len() - DATA_OFFSET,
         });
-    }
-    let body = &input[DATA_OFFSET..consumed];
+    };
     let data_length = if header.frame_type.is_cobs() {
         cobs::check_fields(body).ok_or(FrameError::DataCrcMismatch { length })?
     } else {
@@ -87,9 +92,21 @@ pub(crate) fn check_frame(input: &[u8], reserved_cobs: bool) -> Result<ValidFram
 /// Decode the COBS-encoded frame that [`check_frame`] accepted at the start
 /// of `input` in place, so its data starts where its Encoded Data field did.
 pub(crate) fn decode_extended_in_place(input: &mut [u8], valid: &ValidFrame) {
-    if valid.header.frame_type.is_cobs() {
-        cobs::decode_data_in_place(&mut input[DATA_OFFSET..valid.consumed]);
+    if valid.header.frame_type.is_cobs()
+        && let Some(fields) = input.get_mut(DATA_OFFSET..valid.consumed)
+    {
+        cobs::decode_data_in_place(fields);
     }
+}
+
+/// The `data_length` octets of data of a frame [`check_frame`] accepted at
+/// the start of `input`, decoded in place first if it is extended. A
+/// frame's data never runs past its own octets, so all of them are there.
+pub(crate) fn frame_data(input: &[u8], data_length: usize) -> &[u8] {
+    input
+        .get(DATA_OFFSET..)
+        .and_then(|data| data.get(..data_length))
+        .unwrap_or_default()
 }
 
 /// Decode one frame from `input`, which must start with the preamble, and
@@ -134,7 +151,7 @@ pub fn decode_frame(input: &[u8]) -> Result<(Frame<'_>, usize), FrameError> {
     let valid = check_frame(input, false)?;
     let frame = Frame {
         header: valid.header,
-        data: &input[DATA_OFFSET..DATA_OFFSET + valid.data_length],
+        data: frame_data(input, valid.data_length),
     };
     Ok((frame, valid.consumed))
 }
@@ -167,7 +184,7 @@ pub fn decode_frame_in_place(input: &mut [u8]) -> Result<(Frame<'_>, usize), Fra
     decode_extended_in_place(input, &valid);
     let frame = Frame {
         header: valid.header,
-        data: &input[DATA_OFFSET..DATA_OFFSET + valid.data_length],
+        data: frame_data(input, valid.data_length),
     };
     Ok((frame, valid.consumed))
 }

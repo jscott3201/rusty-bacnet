@@ -405,3 +405,92 @@ fn sc_options_reject_unterminated_chain() {
     let data = [0x01, 0x02, 0x00, 0x01, 0x81];
     assert!(decode_sc_message(&data).is_err());
 }
+
+/// The error a decode refused its input with, which must be a decoding
+/// error.
+fn refusal<T: core::fmt::Debug>(result: Result<T, Error>) -> bacnet_types::error::DecodeError {
+    match result {
+        Err(Error::Decoding(refused)) => refused,
+        other => panic!("not a decoding error: {other:?}"),
+    }
+}
+
+/// Each fault is refused at the offset where it was found, with the same
+/// error as before the decoder read without unchecked indexes (#2916).
+#[test]
+fn refusals_keep_their_offsets() {
+    use bacnet_types::error::{DecodeError, DecodingKind};
+    let cases: [(&[u8], usize, &str); 9] = [
+        (&[0x01, 0x00, 0x00], 0, "BACnet/SC message too short"),
+        (
+            &[0x01, 0x10, 0x00, 0x01],
+            1,
+            "reserved BACnet/SC control bits set",
+        ),
+        (
+            &[0x01, 0x08, 0x00, 0x01, 1, 2, 3, 4, 5],
+            4,
+            "truncated originating VMAC",
+        ),
+        (
+            &[0x01, 0x0C, 0x00, 0x01, 1, 2, 3, 4, 5, 6, 1, 2, 3],
+            10,
+            "truncated destination VMAC",
+        ),
+        (&[0x01, 0x02, 0x00, 0x01], 4, "SC option truncated"),
+        (&[0x01, 0x02, 0x00, 0x01, 0x81], 5, "SC option truncated"),
+        (
+            &[0x01, 0x02, 0x00, 0x01, 0x00],
+            4,
+            "invalid SC option type 0",
+        ),
+        (
+            &[0x01, 0x02, 0x00, 0x01, 0x21, 0x00],
+            5,
+            "SC option length truncated",
+        ),
+        (
+            &[0x01, 0x02, 0x00, 0x01, 0x21, 0x00, 0x03, 0xAA],
+            7,
+            "SC option data truncated",
+        ),
+    ];
+    for (data, offset, label) in cases {
+        assert_eq!(
+            refusal(decode_sc_message(data)),
+            DecodeError::new(DecodingKind::InvalidEncoding, offset, label),
+            "{data:02x?}"
+        );
+    }
+
+    let results: [(&[u8], usize, &str); 4] = [
+        (&[], 0, "BVLC-Result payload too short"),
+        (&[0x06], 0, "BVLC-Result payload too short"),
+        (
+            &[0x06, 0x01, 0x00, 0x00, 0x07, 0x01],
+            2,
+            "BVLC-Result NAK payload too short",
+        ),
+        (
+            &[0x06, 0x01, 0x00, 0x00, 0x07, 0x01, 0x11, 0xFF],
+            7,
+            "BVLC-Result error details are not UTF-8",
+        ),
+    ];
+    for (payload, offset, label) in results {
+        let msg = ScMessage {
+            function: ScFunction::Result,
+            message_id: 1,
+            originating_vmac: None,
+            destination_vmac: None,
+            dest_options: Vec::new(),
+            data_options: Vec::new(),
+            payload: Bytes::copy_from_slice(payload),
+        };
+        assert_eq!(
+            refusal(decode_sc_bvlc_result(&msg)),
+            DecodeError::new(DecodingKind::InvalidEncoding, offset, label),
+            "{payload:02x?}"
+        );
+    }
+}

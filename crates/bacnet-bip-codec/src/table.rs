@@ -255,7 +255,7 @@ impl<'a, T: TableEntry> Entries<'a, T> {
 
     /// Octets the table takes on the wire.
     pub(crate) const fn wire_length(&self) -> usize {
-        self.len() * ENTRY_LENGTH
+        self.len().saturating_mul(ENTRY_LENGTH)
     }
 
     /// Write the table's octets to `sink`.

@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use crate::decode::{check_frame, decode_extended_in_place};
+use crate::decode::{check_frame, decode_extended_in_place, frame_data};
 use crate::frame::{DATA_OFFSET, wire_length};
 use crate::{Frame, FrameError, FrameHeader, PREAMBLE};
 
@@ -290,7 +290,7 @@ impl<'a> StreamDecoder<'a> {
         if self.length == 1 {
             return StreamPhase::Preamble;
         }
-        if buffered[1] != PREAMBLE[1] {
+        if buffered.get(1) != Some(&PREAMBLE[1]) {
             return StreamPhase::Sync;
         }
         if self.length < DATA_OFFSET {
@@ -320,7 +320,7 @@ impl<'a> StreamDecoder<'a> {
     pub fn push_slice(&mut self, input: &[u8]) -> DecodeEvent<'_> {
         self.commit_pending();
         let skipped = self.skip.min(input.len());
-        let rest = &input[skipped..];
+        let rest = input.get(skipped..).unwrap_or_default();
         let free = self.storage.len() - self.length;
         if rest.len() > free {
             return DecodeEvent::Error(FrameError::BufferExhausted {
@@ -333,7 +333,15 @@ impl<'a> StreamDecoder<'a> {
             self.compact();
         }
         let end = self.start + self.length;
-        self.storage[end..end + rest.len()].copy_from_slice(rest);
+        // There are `free` octets, and compact moved them all behind the
+        // buffered ones if they weren't already.
+        let Some(slot) = self.storage.get_mut(end..end + rest.len()) else {
+            return DecodeEvent::Error(FrameError::BufferExhausted {
+                needed: rest.len(),
+                available: free,
+            });
+        };
+        slot.copy_from_slice(rest);
         self.length += rest.len();
         match self.try_decode() {
             InternalEvent::NeedMore => DecodeEvent::NeedMore,
@@ -344,7 +352,7 @@ impl<'a> StreamDecoder<'a> {
             } => DecodeEvent::Frame {
                 frame: Frame {
                     header,
-                    data: &self.buffered()[DATA_OFFSET..DATA_OFFSET + data_length],
+                    data: frame_data(self.buffered(), data_length),
                 },
                 consumed,
             },
@@ -371,14 +379,16 @@ impl<'a> StreamDecoder<'a> {
 
     fn try_decode(&mut self) -> InternalEvent {
         let buffered = self.buffered();
-        let Some(&first) = buffered.first() else {
+        let Some((&first, after_first)) = buffered.split_first() else {
             return InternalEvent::NeedMore;
         };
-        let may_start_preamble =
-            first == PREAMBLE[0] && buffered.get(1).is_none_or(|&second| second == PREAMBLE[1]);
+        let may_start_preamble = first == PREAMBLE[0]
+            && after_first
+                .first()
+                .is_none_or(|&second| second == PREAMBLE[1]);
         if !may_start_preamble {
             // Noise, up to the next octet that might start a preamble.
-            let discard = buffered[1..]
+            let discard = after_first
                 .iter()
                 .position(|&octet| octet == PREAMBLE[0])
                 .map_or(buffered.len(), |index| index + 1);
@@ -387,8 +397,7 @@ impl<'a> StreamDecoder<'a> {
         }
         let error = match check_frame(buffered, self.reserved_cobs) {
             Ok(valid) => {
-                let end = self.start + self.length;
-                decode_extended_in_place(&mut self.storage[self.start..end], &valid);
+                decode_extended_in_place(self.buffered_mut(), &valid);
                 self.pending = valid.consumed;
                 return InternalEvent::Frame {
                     header: valid.header,
@@ -410,7 +419,7 @@ impl<'a> StreamDecoder<'a> {
             | FrameError::Oversize { .. }
             | FrameError::UnsupportedCobsFrame { .. }
             | FrameError::Truncated { .. }
-            | FrameError::DataCrcMismatch { .. } => Some(self.buffered()[DESTINATION_INDEX]),
+            | FrameError::DataCrcMismatch { .. } => self.buffered().get(DESTINATION_INDEX).copied(),
             // check_frame never returns these: they come from decode_frame,
             // from encoding or from the stream decoder itself.
             FrameError::ExtendedFrame { .. }
@@ -469,11 +478,10 @@ impl<'a> StreamDecoder<'a> {
 
     /// The Length field of the header at the front, which is complete.
     fn declared_length(&self) -> usize {
-        let buffered = self.buffered();
-        usize::from(u16::from_be_bytes([
-            buffered[LENGTH_INDEX],
-            buffered[LENGTH_INDEX + 1],
-        ]))
+        match self.buffered().get(LENGTH_INDEX..LENGTH_INDEX + 2) {
+            Some(&[high, low]) => usize::from(u16::from_be_bytes([high, low])),
+            _ => 0,
+        }
     }
 
     /// Drop the candidate at the front, whose good header declares `total`
@@ -499,9 +507,19 @@ impl<'a> StreamDecoder<'a> {
         }
     }
 
-    /// The buffered octets.
+    /// The buffered octets. `start` and `length` never reach past the
+    /// storage, so this is all of them.
     fn buffered(&self) -> &[u8] {
-        &self.storage[self.start..self.start + self.length]
+        self.storage
+            .get(self.start..self.start + self.length)
+            .unwrap_or_default()
+    }
+
+    /// The buffered octets, to decode an extended frame over them.
+    fn buffered_mut(&mut self) -> &mut [u8] {
+        self.storage
+            .get_mut(self.start..self.start + self.length)
+            .unwrap_or_default()
     }
 
     /// Drop the first `count` buffered octets, without moving the rest.
@@ -527,8 +545,11 @@ impl<'a> StreamDecoder<'a> {
         let mut from = gap;
         while from < end {
             let count = gap.min(end - from);
+            let to = from - gap;
             let (front, back) = self.storage.split_at_mut(from);
-            front[from - gap..from - gap + count].copy_from_slice(&back[..count]);
+            if let (Some(to), Some(piece)) = (front.get_mut(to..to + count), back.get(..count)) {
+                to.copy_from_slice(piece);
+            }
             from += count;
         }
         self.start = 0;

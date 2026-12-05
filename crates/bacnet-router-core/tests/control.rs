@@ -476,6 +476,27 @@ fn ptp_messages_change_nothing() {
     );
 }
 
+/// An I-Could-Be-Router too short to name its network and performance
+/// index is a bad message: refused before the host is asked, and before
+/// the network it names is read (#2916).
+#[test]
+fn a_short_i_could_be_router_is_a_bad_message() {
+    let mut router = router();
+    let mut host = Recorder::default();
+    for short in [&[][..], &[0x00], &[0x00, 0x2C]] {
+        let frame = message(NetworkMessageType::I_COULD_BE_ROUTER_TO_NETWORK, short);
+        let (outcome, sent) = deliver(&mut router, &mut host, 1, R8, &frame, at(1));
+        assert_eq!(
+            outcome,
+            Outcome::Discarded(Discard::BadMessage),
+            "{short:02x?}"
+        );
+        assert!(sent.is_empty());
+    }
+    assert!(host.asked.is_empty());
+    assert!(router.table().lookup(44).is_none());
+}
+
 /// Clause 6.4.3: an I-Could-Be-Router is stored as a learned route only
 /// where the table has none (control_messages.rs:617-642).
 #[test]

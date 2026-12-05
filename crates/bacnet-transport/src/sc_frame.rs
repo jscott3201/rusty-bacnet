@@ -9,6 +9,28 @@
 //! [data_opts?] [payload...]
 //! ```
 
+// The module reads frames off the wire, so nothing it reads may make it
+// panic (#2916): no unchecked index or slice, no unwrap, expect or panic!,
+// and no arithmetic that can overflow. A site that can't panic says why in
+// an allow. Tests may do all of these.
+#![deny(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::arithmetic_side_effects
+    )
+)]
+
 use bacnet_types::error::Error;
 use bytes::{BufMut, Bytes, BytesMut};
 
@@ -269,8 +291,9 @@ pub fn encode_sc_message(buf: &mut BytesMut, msg: &ScMessage) {
 
 /// Encode SC header options.
 fn encode_sc_options(buf: &mut BytesMut, options: &[ScOption]) {
-    for (i, opt) in options.iter().enumerate() {
-        let more_follows = i + 1 < options.len();
+    let mut options = options.iter().peekable();
+    while let Some(opt) = options.next() {
+        let more_follows = options.peek().is_some();
         let has_data = !opt.data.is_empty();
         let mut marker = opt.option_type & 0x1F; // bits 4..0
         if more_follows {
@@ -297,41 +320,37 @@ fn encode_sc_options(buf: &mut BytesMut, options: &[ScOption]) {
 
 /// Decode a BACnet/SC BVLC message from raw bytes.
 pub fn decode_sc_message(data: &[u8]) -> Result<ScMessage, Error> {
-    if data.len() < SC_MIN_HEADER {
+    let Some(&[function, control, id_high, id_low]) = data.first_chunk::<SC_MIN_HEADER>() else {
         return Err(Error::decoding(0, "BACnet/SC message too short"));
-    }
+    };
 
-    let function = ScFunction::from_raw(data[0]);
-    if !ScControl::has_valid_reserved_bits(data[1]) {
+    let function = ScFunction::from_raw(function);
+    if !ScControl::has_valid_reserved_bits(control) {
         return Err(Error::decoding(1, "reserved BACnet/SC control bits set"));
     }
-    let control = ScControl::from_byte(data[1]);
-    let message_id = u16::from_be_bytes([data[2], data[3]]);
+    let control = ScControl::from_byte(control);
+    let message_id = u16::from_be_bytes([id_high, id_low]);
 
     let mut offset = SC_MIN_HEADER;
 
     // Originating VMAC
     let originating_vmac = if control.has_originating_vmac {
-        if data.len() < offset + 6 {
-            return Err(Error::decoding(offset, "truncated originating VMAC"));
-        }
-        let mut vmac = [0u8; 6];
-        vmac.copy_from_slice(&data[offset..offset + 6]);
-        offset += 6;
-        Some(vmac)
+        Some(decode_vmac(
+            data,
+            &mut offset,
+            "truncated originating VMAC",
+        )?)
     } else {
         None
     };
 
     // Destination VMAC
     let destination_vmac = if control.has_destination_vmac {
-        if data.len() < offset + 6 {
-            return Err(Error::decoding(offset, "truncated destination VMAC"));
-        }
-        let mut vmac = [0u8; 6];
-        vmac.copy_from_slice(&data[offset..offset + 6]);
-        offset += 6;
-        Some(vmac)
+        Some(decode_vmac(
+            data,
+            &mut offset,
+            "truncated destination VMAC",
+        )?)
     } else {
         None
     };
@@ -348,8 +367,9 @@ pub fn decode_sc_message(data: &[u8]) -> Result<ScMessage, Error> {
         Vec::new()
     };
 
-    // Remaining data is payload
-    let payload = Bytes::copy_from_slice(&data[offset..]);
+    // Remaining data is payload. Every field before it was read from
+    // `data`, so the offset is within it.
+    let payload = Bytes::copy_from_slice(data.get(offset..).unwrap_or_default());
 
     Ok(ScMessage {
         function,
@@ -362,37 +382,49 @@ pub fn decode_sc_message(data: &[u8]) -> Result<ScMessage, Error> {
     })
 }
 
+/// The six-octet VMAC at `offset`, which moves past it, or `truncated` at
+/// `offset` when `data` ends first.
+fn decode_vmac(data: &[u8], offset: &mut usize, truncated: &'static str) -> Result<[u8; 6], Error> {
+    let vmac = data
+        .get(*offset..)
+        .and_then(<[u8]>::first_chunk::<6>)
+        .ok_or_else(|| Error::decoding(*offset, truncated))?;
+    // Within `data`, as the six octets were there.
+    *offset = offset.saturating_add(6);
+    Ok(*vmac)
+}
+
 /// Decode SC header options.
 fn decode_sc_options(data: &[u8], offset: &mut usize) -> Result<Vec<ScOption>, Error> {
     const MAX_SC_OPTIONS: usize = 64;
     let mut options = Vec::new();
     loop {
-        if *offset >= data.len() {
-            return Err(Error::decoding(*offset, "SC option truncated"));
-        }
-        let marker = data[*offset];
+        let marker_offset = *offset;
+        let Some(&marker) = data.get(marker_offset) else {
+            return Err(Error::decoding(marker_offset, "SC option truncated"));
+        };
         let option_type = marker & 0x1F; // bits 4..0
         let must_understand = marker & 0x40 != 0; // bit 6
         let has_data = marker & 0x20 != 0; // bit 5
         let more_follows = marker & 0x80 != 0; // bit 7
-        *offset += 1;
+        // Each step stays within `data`, as the octets it passes were there.
+        *offset = marker_offset.saturating_add(1);
 
         if !is_valid_sc_option_type(option_type) {
-            return Err(Error::decoding(*offset - 1, "invalid SC option type 0"));
+            return Err(Error::decoding(marker_offset, "invalid SC option type 0"));
         }
 
         let option_data = if has_data {
-            if *offset + 2 > data.len() {
+            let Some(&[high, low]) = data.get(*offset..).and_then(<[u8]>::first_chunk::<2>) else {
                 return Err(Error::decoding(*offset, "SC option length truncated"));
-            }
-            let length = u16::from_be_bytes([data[*offset], data[*offset + 1]]) as usize;
-            *offset += 2;
-            if *offset + length > data.len() {
+            };
+            let length = usize::from(u16::from_be_bytes([high, low]));
+            *offset = offset.saturating_add(2);
+            let Some(d) = data.get(*offset..).and_then(|rest| rest.get(..length)) else {
                 return Err(Error::decoding(*offset, "SC option data truncated"));
-            }
-            let d = data[*offset..*offset + length].to_vec();
-            *offset += length;
-            d
+            };
+            *offset = offset.saturating_add(length);
+            d.to_vec()
         } else {
             Vec::new()
         };
@@ -415,11 +447,12 @@ fn decode_sc_options(data: &[u8], offset: &mut usize) -> Result<Vec<ScOption>, E
 /// Reads the wire marker because [`ScOption`] does not retain chain position or
 /// an empty Header Data field after decoding.
 pub(crate) fn first_must_understand_destination_option_marker(data: &[u8]) -> Option<u8> {
-    if data.len() < SC_MIN_HEADER || !ScControl::has_valid_reserved_bits(data[1]) {
+    let &[_, control, _, _] = data.first_chunk::<SC_MIN_HEADER>()?;
+    if !ScControl::has_valid_reserved_bits(control) {
         return None;
     }
 
-    let control = ScControl::from_byte(data[1]);
+    let control = ScControl::from_byte(control);
     if !control.has_dest_options {
         return None;
     }
@@ -440,8 +473,8 @@ pub(crate) fn first_must_understand_destination_option_marker(data: &[u8]) -> Op
         offset = offset.checked_add(1)?;
 
         if marker & 0x20 != 0 {
-            let length_bytes = data.get(offset..offset.checked_add(2)?)?;
-            let length = u16::from_be_bytes([length_bytes[0], length_bytes[1]]) as usize;
+            let &[high, low] = data.get(offset..)?.first_chunk::<2>()?;
+            let length = usize::from(u16::from_be_bytes([high, low]));
             offset = offset.checked_add(2)?.checked_add(length)?;
             if offset > data.len() {
                 return None;
