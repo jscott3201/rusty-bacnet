@@ -1,6 +1,6 @@
 [
   {
-    "label": "Start with v0.15",
+    "label": "Start with v0.16",
     "items": [
       {
         "label": "Choose your path",
@@ -273,6 +273,10 @@
       {
         "label": "Upgrade notes",
         "slug": "project/upgrading"
+      },
+      {
+        "label": "Upgrade to v0.16.0",
+        "slug": "project/upgrading/v0-16"
       },
       {
         "label": "Upgrade to v0.15.0",
