@@ -1,7 +1,7 @@
-//! BACnet/SC sites whose keys are not on P-256 (#2873). A site on P-384 and
-//! a site on RSA-3072 connect node to hub with the default configuration,
-//! and each end's session report names the other's leaf key and the
-//! signature its CA made on it. P-256 stays the default of the test
+//! BACnet/SC sites whose keys are not on P-256 (#2873). A site on P-384, a
+//! site on RSA-3072 and sites on ML-DSA-65 and ML-DSA-87 (#2872) connect
+//! node to hub with the default configuration, and each end's session
+//! report names the other's leaf key and the signature its CA made on it. P-256 stays the default of the test
 //! fixtures: it is the one signature of the required profile (Annex AB.7.4
 //! as addendum cd changes it), so a peer that implements that profile and
 //! nothing more can verify it, and only it.
@@ -37,11 +37,13 @@ fn certificates(keys: KeyAlg) -> ScCertificateAlgorithms {
         KeyAlg::Rsa3072 => {
             ScCertificateAlgorithms::new(Key::Rsa { bits: 3072 }, Signed::RsaPkcs1Sha256)
         }
-        KeyAlg::Rsa2048 | KeyAlg::Ed25519 => not_a_site(keys),
+        KeyAlg::MlDsa65 => ScCertificateAlgorithms::new(Key::MlDsa65, Signed::MlDsa65),
+        KeyAlg::MlDsa87 => ScCertificateAlgorithms::new(Key::MlDsa87, Signed::MlDsa87),
+        KeyAlg::Rsa2048 | KeyAlg::Ed25519 | KeyAlg::MlDsa44 => not_a_site(keys),
     }
 }
 
-/// The tests here run P-256, P-384 and RSA-3072 sites. Each match names the
+/// The tests here run P-256, P-384, RSA-3072, ML-DSA-65 and ML-DSA-87 sites. Each match names the
 /// test PKI's other algorithms, so one added there stops this file compiling
 /// until the tests say what a site of it reads as.
 fn not_a_site(keys: KeyAlg) -> ! {
@@ -59,7 +61,9 @@ fn signs_for(keys: KeyAlg, scheme: Scheme) -> bool {
             scheme,
             Scheme::RsaPssRsaeSha256 | Scheme::RsaPssRsaeSha384 | Scheme::RsaPssRsaeSha512
         ),
-        KeyAlg::Rsa2048 | KeyAlg::Ed25519 => not_a_site(keys),
+        KeyAlg::MlDsa65 => scheme == Scheme::MlDsa65,
+        KeyAlg::MlDsa87 => scheme == Scheme::MlDsa87,
+        KeyAlg::Rsa2048 | KeyAlg::Ed25519 | KeyAlg::MlDsa44 => not_a_site(keys),
     }
 }
 
@@ -69,7 +73,9 @@ fn ca_signs_with(keys: KeyAlg) -> Scheme {
         KeyAlg::P256 => Scheme::EcdsaSecp256r1Sha256,
         KeyAlg::P384 => Scheme::EcdsaSecp384r1Sha384,
         KeyAlg::Rsa3072 => Scheme::RsaPkcs1Sha256,
-        KeyAlg::Rsa2048 | KeyAlg::Ed25519 => not_a_site(keys),
+        KeyAlg::MlDsa65 => Scheme::MlDsa65,
+        KeyAlg::MlDsa87 => Scheme::MlDsa87,
+        KeyAlg::Rsa2048 | KeyAlg::Ed25519 | KeyAlg::MlDsa44 => not_a_site(keys),
     }
 }
 
@@ -107,7 +113,9 @@ fn assert_signed(scheme: Option<Scheme>, keys: KeyAlg, whose: &str) {
         KeyAlg::P256 => assert_eq!(scheme.to_string(), "ecdsa_secp256r1_sha256"),
         KeyAlg::P384 => assert_eq!(scheme.to_string(), "ecdsa_secp384r1_sha384"),
         KeyAlg::Rsa3072 => assert!(scheme.to_string().starts_with("rsa_pss_rsae_")),
-        KeyAlg::Rsa2048 | KeyAlg::Ed25519 => not_a_site(keys),
+        KeyAlg::MlDsa65 => assert_eq!(scheme.to_string(), "mldsa65"),
+        KeyAlg::MlDsa87 => assert_eq!(scheme.to_string(), "mldsa87"),
+        KeyAlg::Rsa2048 | KeyAlg::Ed25519 | KeyAlg::MlDsa44 => not_a_site(keys),
     }
 }
 
@@ -165,6 +173,18 @@ async fn a_p384_site_connects_node_to_hub() {
 #[tokio::test]
 async fn an_rsa_3072_site_connects_node_to_hub() {
     node_to_hub(Site::with_keys(KeyAlg::Rsa3072), KeyAlg::Rsa3072).await;
+}
+
+/// An ML-DSA site needs no setting: the default configuration verifies and
+/// signs ML-DSA (#2872), which is what a site's change-over relies on.
+#[tokio::test]
+async fn an_ml_dsa_65_site_connects_node_to_hub() {
+    node_to_hub(Site::with_keys(KeyAlg::MlDsa65), KeyAlg::MlDsa65).await;
+}
+
+#[tokio::test]
+async fn an_ml_dsa_87_site_connects_node_to_hub() {
+    node_to_hub(Site::with_keys(KeyAlg::MlDsa87), KeyAlg::MlDsa87).await;
 }
 
 /// The default stays P-256: the test PKI's, which every fixture of the
