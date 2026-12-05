@@ -1922,7 +1922,16 @@ let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "nod
   included.
 - **Status.** `ScHubStatus::authentication_policy`, the hub's
   `outcomes.authentication_refusals`, and `ScTlsSession::authentication_policy()`
-  on each session report.
+  on each session report. `ScTlsAlgorithms::authentication_policy()` is what
+  the PICS reads, and `bacnet_ops::sc_report::ScTlsReport` carries
+  `authentication_policy` and `authentication_policy_note` to every front
+  end.
+- **The pairing rule in one place.**
+  `ScAuthenticationPolicy::required_key_exchange()` returns the key-exchange
+  policy a policy needs (`Some(HybridRequired)` for `MlDsaRequired`), for
+  code that checks settings before it builds a configuration;
+  `bacnet_ops::sc_report::authentication_needs` applies it to a pair, and
+  `authentication_hint` is the text shown for a refusal.
 - **Changing a site over.** Trust both issuers (the old CA and the ML-DSA CA
   in one bundle) under the default policy, reissue every device's
   certificate from the ML-DSA CA, then set `MlDsaRequired` with the ML-DSA

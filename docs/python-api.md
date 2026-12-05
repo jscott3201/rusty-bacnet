@@ -2095,6 +2095,7 @@ client = BACnetClient(
     sc_peer_chain_limit=None,    # Keyword-only; SC only, see "SC peer chain limit"
     sc_hub_name_check=None,      # Keyword-only; SC only, see "SC hub name check and key pins"
     sc_hub_key_pins=None,        # Keyword-only; SC only, see "SC hub name check and key pins"
+    sc_authentication=None,      # Keyword-only; SC only, see "SC authentication policy"
 )
 ```
 
@@ -2815,7 +2816,9 @@ for session in await hub.sessions():  # one per registered client, by VMAC
 `ScPeerInfo.tls` and each `sessions()` entry's `tls` are the same dict
 (`ScTlsReport` in the stubs), with the names the `bacnet` tool and its MCP
 server use: `side`, `key_exchange_policy`, `key_exchange_policy_note`,
-`key_exchange_fips_fallback`, `key_exchange_group`, `key_exchange_kind`,
+`key_exchange_fips_fallback`, `authentication_policy` and
+`authentication_policy_note` (see "SC authentication policy"),
+`key_exchange_group`, `key_exchange_kind`,
 `tls_version`, `cipher_suite`, `handshake`, `hello_retry`, `leaf`
 (`public_key`, `signature`), `leaf_authentication`, `presented`,
 `presented_omitted`, `peer_name` and `key_pin` (see "SC hub name check and
@@ -2843,6 +2846,49 @@ dict as `ScEvent.key_exchange_failure`. The apparent cause travels
 unauthenticated, so a station on the network path can produce it: the hint
 says what to check, and a failed handshake is never by itself a reason to
 lower the policy.
+
+### SC authentication policy
+
+`sc_authentication=` on `BACnetClient`, `BACnetServer` and `ScEndpoint`, and
+`authentication=` on `ScHub`, set the TLS authentication policy (#2872):
+`"any-supported"` (the default: every signature scheme the stack supports,
+ML-DSA and classical alike) or `"ml-dsa-required"`, which signs with and
+verifies ML-DSA-65 and ML-DSA-87 alone. Any other value raises `ValueError`
+naming the two, at construction and before any I/O. `"ml-dsa-required"`
+needs the `"hybrid-required"` key-exchange policy beside it and raises
+`ValueError` without it, naming both keywords. On `BACnetClient` and
+`BACnetServer` the keyword defaults to `None`, which is `"any-supported"`
+with `transport="sc"`; a policy given with another transport raises
+`ValueError`.
+
+```python
+hub = ScHub("0.0.0.0:4443", "hub.pem", "hub.key", vmac, "site-ca.pem",
+            device_uuid=uuid, key_exchange="hybrid-required",
+            authentication="ml-dsa-required")
+client = BACnetClient(transport="sc", sc_hub="wss://hub.example.com:4443",
+                      sc_ca_cert="site-ca.pem", sc_client_cert="node.pem",
+                      sc_client_key="node.key", sc_vmac=node_vmac,
+                      sc_device_uuid=node_uuid, sc_key_exchange="hybrid-required",
+                      sc_authentication="ml-dsa-required")
+async with client:
+    peer = await client.sc_peer_info()
+    print(peer.authentication_policy, peer.tls["peer_signature_scheme"])
+print((await hub.status())["outcomes"]["authentication_refusals"])
+```
+
+The mode is never a default and does not interoperate with other vendors'
+devices, whose required profile signs with ECDSA on P-256. Under it the CA
+file, the certificate chain and the key must all be ML-DSA-65 or ML-DSA-87;
+a file of another kind is refused when the TLS configuration is built
+(`start()`, or entering the client), before any dial, by an error that names
+the file. `ScPeerInfo.authentication_policy`, the `tls` dict's
+`authentication_policy` and `authentication_policy_note`, and the same two
+keys of `ScHub.status()` report the policy; the note is set when it is not
+the default. A hub counts the handshakes it refused under the policy in
+`status()["outcomes"]["authentication_refusals"]`. A dial this end's policy
+refuses raises `BacnetTransportError` whose message ends with a hint naming
+both policies and what to check: ML-DSA files on the peer, never a lower
+policy.
 
 ### SC peer chain limit
 

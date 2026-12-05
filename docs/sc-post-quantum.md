@@ -141,13 +141,15 @@ show the same report, with one spelling for each group, suite and policy.
 built TLS configuration: whether the required profile is offered and
 verified, whether this device's own key signs with the profile's scheme, the
 additional suites, signature schemes and key exchanges by IANA name, the
-TLS versions beyond 1.3 (none) and the policy, with a sentence for a
-non-default one.
+TLS versions beyond 1.3 (none), the key-exchange policy, with a sentence for
+a non-default one, and the authentication policy: under `ml-dsa-required` the
+section says the device signs with and verifies ML-DSA alone, and under the
+default that it verifies ML-DSA beside the classical schemes and so claims no
+post-quantum authentication.
 
 ## ML-DSA authentication
 
-Opt-in, in the Rust API (#2872); the CLI, Python, TUI and MCP settings
-follow in a second change. `ScAuthenticationPolicy::MlDsaRequired`
+Opt-in (#2872). `ScAuthenticationPolicy::MlDsaRequired`
 (`ml-dsa-required`) on a node or hub TLS configuration cuts the TLS
 library's own verification lists down to its ML-DSA-65 and ML-DSA-87
 entries, so that end offers and asks for those two signature schemes alone
@@ -183,6 +185,22 @@ authenticated. A hub counts `authentication_refusals`. After every
 handshake, resumed ones included, the stack checks the peer's leaf key
 against the policy, as a backstop behind the library's own verification.
 
+**Where it is set and shown.** In Rust,
+`with_authentication_policy` on a node or hub TLS configuration. On the
+command line, `--sc-authentication ml-dsa-required` beside `--sc-key-exchange
+hybrid-required`; in a profile, `authentication` beside `key_exchange` in
+the `[sc]` table, which the TUI's profile editor edits and an MCP server
+reads (a changed policy is authorized again). In Python,
+`sc_authentication=` on `BACnetClient`, `BACnetServer` and `ScEndpoint` and
+`authentication=` on `ScHub`. Each refuses the policy without
+`hybrid-required` before anything is read or dialled. The session report
+every front end shares carries `authentication_policy`, the TUI doctor and
+the CLI print one hint for every refusal, naming both policies, and the PICS
+states the mode. `bacnet sc-check --sc-authentication ml-dsa-required`
+checks a set of files against the policy offline, and
+[sc-check](sc-check.md#an-ml-dsa-site) has an OpenSSL recipe for an ML-DSA
+site CA.
+
 **Cost.** ML-DSA certificates and signatures are several kilobytes each, so
 a handshake carries more bytes and the accepting end signs more slowly than
 with P-256; `authentication_cost_tests.rs` in `bacnet-transport` prints the
@@ -212,9 +230,8 @@ release carries the fix.
 
 ## What is not implemented
 
-- **ML-DSA authentication outside Rust.** The policy is in the Rust API
-  only so far (#2872): the CLI, Python, TUI, MCP, the PICS line and a lab
-  recipe for an ML-DSA CA are a second change. Sites on the default policy
+- **Post-quantum authentication by default.** ML-DSA authentication is
+  opt-in (#2872). Sites on the default policy
   are as before: ECDSA P-256 in the required profile and in the
   [lab recipe](sc-check.md#a-lab-pki-with-openssl), ECDSA P-384 or RSA-3072
   in its [variants](sc-check.md#p-384-and-rsa-3072-sites) (#2873). A party

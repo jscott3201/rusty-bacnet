@@ -51,7 +51,11 @@ default: `--interface`, `--port`, `--broadcast`, `--timeout`, `--min-interval-ms
 `--sc-key-exchange`, `--sc-peer-chain-limit`, `--sc-vmac`, and `--sc-device-uuid`.
 `--connect` takes `--sc-url`, `--sc-vmac`, `--sc-device-uuid`,
 `--sc-connect-timeout`, `--sc-key-exchange` and `--sc-peer-chain-limit`, and
-refuses the rest.
+refuses the rest. `--sc-authentication` is the one policy flag the offline
+check takes as well, since it checks the files against it
+([below](#checking-files-against-an-authentication-policy)); with `--connect`
+it also sets the dial's policy, and `ml-dsa-required` then needs
+`--sc-key-exchange hybrid-required`.
 Help remains available in builds without `sc-tls`; execution then returns 3 with
 rebuild advice before opening any input.
 
@@ -182,6 +186,10 @@ sort by index, area and code. Certificate indices retain input order.
 | `issuer.unknown` | Warning: direct issuance could not be established. |
 | `algorithm.beyond_required_profile` | Warning: the identity leaf's key is not P-256, its CA did not sign it with ECDSA and SHA-256, or the `--sc-ca` CA that signed it has a key other than P-256; a peer with the required profile alone cannot verify it. See [P-384 and RSA-3072 sites](#p-384-and-rsa-3072-sites). |
 | `chain.over_default_limit` | Warning: the identity file holds more than 4 certificates, all presented; a peer at the default peer chain limit refuses the chain with a `certificate_unknown` alert that names no count. |
+| `authentication.fits_policy` | Notice: with `--sc-authentication`, the CA file, the chain and the key all fit the policy. |
+| `authentication.outside_policy` | Error: with `--sc-authentication`, a CA certificate (role `peer_trust`), a certificate of the chain (role `identity`), each with its index, or the key (role `private_key`) is outside the policy. |
+| `authentication.unavailable` | Error: this build cannot run the policy (a FIPS build refuses `ml-dsa-required`). |
+| `authentication.not_assessed` | Error: `--sc-ca` or `--sc-key` was not given, or the files do not load as a TLS configuration, so they were not checked against the policy. |
 | `key_permissions.not_assessed` | Notice: Unix read bits unavailable or no key supplied. |
 | `key_permissions.group_readable`, `key_permissions.world_readable` | Warning: the corresponding mode bit was observed. |
 | `peer_trust.not_assessed` | Notice: no peer-trust file supplied. |
@@ -214,6 +222,30 @@ For API behavior and qualification limits, see the
 literal statuses and complete JSON, human output, bounded errors, native paths,
 extension limits, hostile text, deterministic ordering and output failures.
 
+## Checking files against an authentication policy
+
+`--sc-authentication ml-dsa-required` (#2872) adds one diagnostic to the
+inventory: whether the files fit the policy. The policy covers the trusted
+CAs and the key as much as the chain, so give all three:
+
+```sh
+bacnet --sc-authentication ml-dsa-required sc-check \
+  --sc-ca site-ca.pem --sc-cert node.pem --sc-key node.key
+```
+
+The command decides nothing itself. It loads the files into the TLS
+configuration a node would start with, under the `hybrid-required` key
+exchange the policy needs, and sets the policy on it; the diagnostic is that
+configuration's own answer. `authentication.fits_policy` is a notice.
+`authentication.outside_policy` is an error (exit 1) that names the file, the
+certificate's position and its algorithm: every CA in the CA file, every
+certificate of the chain and the key must be ML-DSA-65 or ML-DSA-87, and
+ML-DSA-44 is outside the policy like a classical key. A CA file that still
+holds the site's old classical CA is refused the same way, as a node or hub
+started with it would be. Without the flag the inventory says nothing about
+a policy. With `--connect` the dial runs under the policy too, and a
+connection reports it as `authentication_policy`.
+
 ## Checking the hub connection
 
 `bacnet sc-check --connect` adds one dial to the inventory, for a credential
@@ -229,7 +261,8 @@ bacnet sc-check --connect --sc-ca site-ca.pem --sc-cert node.pem \
 ```
 
 In text, the connection follows the inventory: on success the TLS version,
-cipher suite and key-exchange group, the handshake, the policy, the peer
+cipher suite and key-exchange group, the handshake, the policy, the
+authentication policy when it is not the default (#2872), the peer
 chain limit the connection was made under (#2902), the scheme the hub
 signed its handshake with (#2904) and the hub's leaf, as the TUI's
 connection view shows them, and the hub check's line when it is not the
@@ -240,13 +273,15 @@ certificates a refused hub presented. A dial that fails, or whose
 configuration is refused before any socket opens, exits 5.
 
 In JSON the same document carries a `connection` object: string `hub_url`,
-integer `peer_chain_limit` (the limit the dial used), string `hub_name_check`
+integer `peer_chain_limit` (the limit the dial used), string
+`authentication_policy` (the policy the dial used; #2872), string `hub_name_check`
 (`required` or `off`) and integer `hub_key_pins` (how many pins the dial
 compared the hub's key with; #2855), boolean `connected`,
 nullable object `tls` and nullable object `failure`. `tls`, when connected,
 has the fields the TUI and the MCP `transport_security` resource use:
 `side`, `key_exchange_policy`, `key_exchange_policy_note`,
-`key_exchange_fips_fallback`, `key_exchange_group`, `key_exchange_kind`,
+`key_exchange_fips_fallback`, `authentication_policy`,
+`authentication_policy_note`, `key_exchange_group`, `key_exchange_kind`,
 `tls_version`, `cipher_suite`, `handshake`, `hello_retry`, `leaf` (object with
 `public_key` and `signature`), `leaf_authentication`, `presented`,
 `presented_omitted`, `peer_name` (`matched`, or `not-matched` when the hub
@@ -404,8 +439,9 @@ CA file, so each side's default check finds the other's issuer directly.
 
 These certificates are classical (ECDSA P-256, the required profile's
 kind), so they authenticate a connection only against an attacker who cannot
-forge ECDSA signatures while it is made. Issuing and deploying post-quantum
-(ML-DSA) certificates with this stack is not supported yet (#2872). A
+forge ECDSA signatures while it is made. A site whose every BACnet/SC device
+verifies ML-DSA can issue post-quantum certificates instead and require them
+([an ML-DSA site](#an-ml-dsa-site), #2872). A
 connection's key exchange is a separate matter, hybrid post-quantum by
 default; the [post-quantum implementation note](sc-post-quantum.md) covers
 both.
@@ -492,3 +528,49 @@ check before a dial neither logs it nor asks for it to be confirmed, and it
 never blocks a dial. A PICS of a device of the site says what its key does:
 the line "Signs with the required profile's scheme" reads `no` and names the
 scheme the device's key signs with.
+
+### An ML-DSA site
+
+For a site that runs the `ml-dsa-required` authentication policy. It does not
+interoperate with other vendors' devices, whose required profile signs with
+ECDSA on P-256, so use it only where every BACnet/SC device verifies ML-DSA.
+The recipe needs OpenSSL 3.5 or later, the first release that makes ML-DSA
+keys. ML-DSA-65 is the one to use; `mldsa87` in place of `mldsa65` gives
+larger certificates (about 7.5 KB each, against 5.5 KB) for a higher security
+level, and ML-DSA-44 is refused by the policy.
+
+```sh
+# The site CA, self-signed for ten years.
+openssl req -x509 -newkey mldsa65 -nodes -days 3650 -subj "/CN=Site ML-DSA CA" \
+  -keyout site-ca.key -out site-ca.pem \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign"
+
+# A node: a key and a request, then a certificate signed by the site CA.
+openssl req -newkey mldsa65 -nodes -subj "/CN=node-1a" \
+  -keyout node.key -out node.csr
+printf "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth,clientAuth\n" > node.ext
+openssl x509 -req -in node.csr -CA site-ca.pem -CAkey site-ca.key \
+  -CAcreateserial -days 365 -extfile node.ext -out node.pem
+
+# A hub: the same, naming the host or address in its URL.
+openssl req -newkey mldsa65 -nodes -subj "/CN=hub.example.com" \
+  -keyout hub.key -out hub.csr
+printf "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth,clientAuth\nsubjectAltName=DNS:hub.example.com\n" > hub.ext
+openssl x509 -req -in hub.csr -CA site-ca.pem -CAkey site-ca.key \
+  -CAcreateserial -days 365 -extfile hub.ext -out hub.pem
+
+chmod 600 site-ca.key node.key hub.key
+bacnet --sc-authentication ml-dsa-required sc-check \
+  --sc-ca site-ca.pem --sc-cert node.pem --sc-key node.key
+```
+
+The last command reports `authentication.fits_policy` when all three files
+fit. Run the node with `--sc-key-exchange hybrid-required
+--sc-authentication ml-dsa-required` (or the two profile keys), and the hub
+with the same two policies. The inventory still warns with
+`algorithm.beyond_required_profile`, as it does for any key that is not
+P-256, since a peer with the required profile alone cannot verify these
+certificates, and with `issuer.unknown`, because its offline issuer check
+does not verify ML-DSA signatures; the TLS configuration does. To change an existing site over, follow the order in the
+[post-quantum implementation note](sc-post-quantum.md#ml-dsa-authentication).
