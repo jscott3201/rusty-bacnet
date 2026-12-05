@@ -311,3 +311,34 @@ fn reinit_counters_count_each_refusal_and_saturate() {
         }
     );
 }
+
+/// In a full table, a known source failing again keeps its own bucket and
+/// evicts nobody, and its failure counts as its latest, so the next new
+/// source replaces the other one.
+#[tokio::test(start_paused = true)]
+async fn a_known_source_failing_again_in_a_full_table_evicts_nobody() {
+    // Source 1 fails, then source 2 twice (now empty), then source 1 again
+    // (now empty too), a second apart.
+    let bench = Bench::new(per_source_only(2, 2));
+    for mac in [1, 2, 2, 1] {
+        assert_eq!(bench.from(mac, Some(WRONG)), Err(PasswordRefusal::Wrong));
+        advance(Duration::from_secs(1)).await;
+    }
+    // Source 1's second failure found it in the table: no source was
+    // replaced, its own bucket included.
+    assert_eq!(bench.guard.sources(), 2);
+    for mac in [1, 2] {
+        assert_eq!(
+            bench.from(mac, Some(RIGHT)),
+            Err(PasswordRefusal::Throttled),
+            "{mac}"
+        );
+    }
+    // Source 1 failed last, so source 3 replaces source 2, which starts
+    // afresh.
+    assert_eq!(bench.from(3, Some(WRONG)), Err(PasswordRefusal::Wrong));
+    assert_eq!(bench.guard.sources(), 2);
+    assert_eq!(bench.from(1, Some(RIGHT)), Err(PasswordRefusal::Throttled));
+    assert_eq!(bench.from(2, Some(RIGHT)), Ok(()));
+    assert_eq!(bench.from(3, Some(RIGHT)), Ok(()));
+}

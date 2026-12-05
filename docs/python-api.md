@@ -4905,6 +4905,7 @@ server = BACnetServer(
     dcc_source_restriction=None, # optional list[(network_or_None, bytes)]; [] denies all; requires require_password
     dcc_disable_rate_limit=None, # optional (capacity, refill_interval_ms); (3, 20000) enables default rate
     reinit_password=None,        # password for ReinitializeDevice, 1 to 20 characters
+    password_throttle=None,      # keyword-only dict; throttles wrong DCC and Reinit passwords, see DCC policy
     sc_control_rate_limit=None,  # keyword-only; SC only, see "SC ingress quotas and drop counters"
     on_reinitialize=None,        # keyword-only; see "ReinitializeDevice"
     after_reinitialize=None,     # keyword-only; runs after the SimpleACK
@@ -7803,10 +7804,23 @@ counters[1]["failed_saves"]  # refused saves of forwarder 1's lists
 
 Sample the server's lifetime DeviceCommunicationControl outcome totals: a dict
 with `accepted_total`, `policy_denied_total`, `password_failure_total`,
-`deprecated_denied_total` and `malformed_total`, typed as the
+`deprecated_denied_total`, `malformed_total` and `throttled_total` (refused by
+`password_throttle` without the password being compared, #2915), typed as the
 `DccOutcomeCounters` TypedDict in the stub. Each field saturates and is read on
 its own. Like `cov_counters()`, it raises `RuntimeError` before start and after
 stop. See [DCC policy](dcc-policy.md) for what each total counts.
+
+#### `reinit_outcome_counters() -> ReinitOutcomeCounters`
+
+Sample the server's lifetime ReinitializeDevice password refusals (#2915): a
+dict with `password_failure_total` (a wrong or missing password) and
+`throttled_total` (refused by `password_throttle` without the password being
+compared), typed as the `ReinitOutcomeCounters` TypedDict in the stub. A
+request that fails to decode isn't counted. Each field saturates and is read on
+its own; zero at each start. Like `cov_counters()`, it raises `RuntimeError`
+before start and after stop. The `password_throttle` dict (`per_source` and
+`global` as `(capacity, refill_interval_ms)` pairs, `max_sources`) is described
+in [DCC policy](dcc-policy.md#password-throttle).
 
 #### `device_binding_conflicts() -> int`
 

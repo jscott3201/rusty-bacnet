@@ -8187,8 +8187,9 @@ class TimeSyncPolicy(TypedDict, total=False):
 # address. The throttle is always on, and applies only to a service with a
 # configured password. The global bucket is there because source addresses
 # can be forged; the price is that while an attacker keeps it empty, the
-# operator's right password is refused too. Declared in this form because
-# ``global`` is a Python keyword.
+# operator's right password is refused too. Likewise, forging one operator's
+# address keeps that operator out with a wrong password per refill interval.
+# Declared in this form because ``global`` is a Python keyword.
 PasswordThrottle = TypedDict(
     "PasswordThrottle",
     {"per_source": tuple[int, int], "global": tuple[int, int], "max_sources": int},

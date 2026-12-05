@@ -1,8 +1,9 @@
-//! `control` and `reinit` take the password from `--password-stdin` or
-//! `BACNET_PASSWORD` as well as `--password` (#2915), from real CLI
-//! processes: each reaches a password-protected lab device, a wrong one is
-//! refused by the device, and an empty or over-long one is refused before
-//! anything is sent.
+//! `control` and `reinit` take the password from `--password-stdin`, or
+//! from `BACNET_PASSWORD` for a bare `--password`, as well as from a
+//! `--password` value (#2915), from real CLI processes: each reaches a
+//! password-protected lab device, a wrong one is refused by the device, an
+//! empty or over-long one is refused before anything is sent, and without a
+//! flag the exported password is never sent.
 #[allow(dead_code)]
 mod support;
 
@@ -42,12 +43,14 @@ async fn lab(reinitialized: Arc<AtomicUsize>) -> (BACnetServer<BipTransport>, St
     (server, target)
 }
 
-/// Where a run takes its password from: a `BACNET_PASSWORD` value, and
-/// standard input's content for `--password-stdin`.
+/// Where a run takes its password from: a `BACNET_PASSWORD` value for a
+/// bare `--password`, standard input's content for `--password-stdin`, or
+/// a `BACNET_PASSWORD` value with no flag at all.
 #[derive(Clone, Copy)]
 enum Source<'a> {
     Env(&'a str),
     Stdin(&'a str),
+    EnvWithoutFlag(&'a str),
 }
 
 /// Run `bacnet` with `args`, the password coming `from` there.
@@ -57,6 +60,9 @@ async fn run(args: &[&str], from: Source<'_>) -> Output {
     cmd.args(args.iter().map(OsStr::new));
     match from {
         Source::Env(value) => {
+            cmd.arg("--password").env("BACNET_PASSWORD", value);
+        }
+        Source::EnvWithoutFlag(value) => {
             cmd.env("BACNET_PASSWORD", value);
         }
         Source::Stdin(input) => {
@@ -114,6 +120,26 @@ async fn stdin_and_the_environment_reach_a_password_protected_device() {
     }
     server.stop().await.unwrap();
     assert_eq!(reinitialized.load(Ordering::SeqCst), 2);
+}
+
+/// An exported password is not sent unless the command line asks for it:
+/// with no flag the device gets no password and refuses the request.
+#[tokio::test]
+async fn without_a_flag_the_exported_password_is_not_sent() {
+    let reinitialized = Arc::new(AtomicUsize::new(0));
+    let (mut server, target) = lab(reinitialized.clone()).await;
+    for command in ["control", "reinit"] {
+        let output = run(
+            &line(command, &target, "0"),
+            Source::EnvWithoutFlag(PASSWORD),
+        )
+        .await;
+        assert!(!output.status.success(), "{command}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("password-failure"), "{command}: {stderr}");
+    }
+    server.stop().await.unwrap();
+    assert_eq!(reinitialized.load(Ordering::SeqCst), 0);
 }
 
 /// An empty or over-long password from either source is a usage error

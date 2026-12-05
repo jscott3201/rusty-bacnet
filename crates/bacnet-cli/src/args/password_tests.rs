@@ -1,6 +1,6 @@
-//! `control` and `reinit` take the password from `--password-stdin`,
-//! a bare `--password`'s prompt or `BACNET_PASSWORD`, with the flag's
-//! refusals on each (#2915).
+//! `control` and `reinit` take the password from `--password-stdin`, or
+//! for a bare `--password` from `BACNET_PASSWORD` and else a prompt, with
+//! the flag's refusals on each (#2915). Without a flag none is sent.
 
 use std::io::Cursor;
 
@@ -130,16 +130,40 @@ fn password_stdin_reads_the_first_line_without_its_ending() {
     }
 }
 
+/// An exported password is never sent unless the command line asks for
+/// one: with neither flag nothing is read, the environment and the prompt
+/// included.
 #[test]
-fn the_environment_variable_gives_the_password_when_no_flag_does() {
-    for result in resolved(&[], || Fake::with_env("lab-pass")) {
-        assert_eq!(result.unwrap().as_deref(), Some("lab-pass"));
+fn without_a_flag_no_password_is_sent_whatever_the_environment_holds() {
+    for line in heads(&[]) {
+        let mut args = password_args(parse(line).unwrap());
+        let mut sources = Fake {
+            env: Some("lab-pass".into()),
+            ..Fake::with_prompt("typed-pass")
+        };
+        args.resolve(&mut sources).unwrap();
+        assert_eq!(args.value(), None);
+        assert!(!sources.prompted);
     }
-    // Unset, no password is sent.
     for result in resolved(&[], Fake::new) {
         assert_eq!(result.unwrap(), None);
     }
-    // Either flag wins over the environment.
+}
+
+#[test]
+fn a_bare_password_flag_reads_the_environment_variable_first() {
+    for line in heads(&["--password"]) {
+        let mut args = password_args(parse(line).unwrap());
+        assert_eq!(args.password, Some(None));
+        let mut sources = Fake {
+            env: Some("from-env".into()),
+            ..Fake::with_prompt("typed-pass")
+        };
+        args.resolve(&mut sources).unwrap();
+        assert!(!sources.prompted);
+        assert_eq!(args.value(), Some("from-env"));
+    }
+    // The other flags ignore the environment.
     let both = || Fake {
         env: Some("from-env".into()),
         ..Fake::with_stdin("from-stdin\n")
@@ -153,14 +177,10 @@ fn the_environment_variable_gives_the_password_when_no_flag_does() {
 }
 
 #[test]
-fn a_bare_password_flag_asks_at_the_prompt() {
+fn a_bare_password_flag_asks_at_the_prompt_when_the_variable_is_unset() {
     for line in heads(&["--password"]) {
         let mut args = password_args(parse(line).unwrap());
-        assert_eq!(args.password, Some(None));
-        let mut sources = Fake {
-            env: Some("from-env".into()),
-            ..Fake::with_prompt("typed-pass")
-        };
+        let mut sources = Fake::with_prompt("typed-pass");
         args.resolve(&mut sources).unwrap();
         assert!(sources.prompted);
         assert_eq!(args.value(), Some("typed-pass"));
@@ -199,7 +219,7 @@ fn every_source_refuses_an_empty_or_over_long_password() {
         (&["--password-stdin"], |text| {
             Fake::with_stdin(&format!("{text}\n"))
         }),
-        (&[], Fake::with_env),
+        (&["--password"], Fake::with_env),
         (&["--password"], Fake::with_prompt),
     ];
     for (options, source) in sources {
@@ -234,7 +254,7 @@ fn a_password_variable_that_is_not_unicode_is_refused() {
         env: Some(OsString::from_vec(vec![b'p', 0xff, b'w'])),
         ..Fake::new()
     };
-    for result in resolved(&[], bad) {
+    for result in resolved(&["--password"], bad) {
         let text = result.unwrap_err().to_string();
         assert!(text.contains("not valid Unicode"), "{text}");
     }
@@ -291,6 +311,22 @@ mod prompt_keys {
         )));
         events.push(press(KeyCode::Enter));
         assert_eq!(typed(events).unwrap(), "aC");
+    }
+
+    /// Windows reports AltGr as Control and Alt together: with a character,
+    /// that is the character, not a control key.
+    #[test]
+    fn altgr_characters_are_typed() {
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        let events = vec![
+            Event::Key(KeyEvent::new(KeyCode::Char('@'), altgr)),
+            Event::Key(KeyEvent::new(KeyCode::Char('c'), altgr)),
+            Event::Key(KeyEvent::new(KeyCode::Char('€'), altgr)),
+            // Control alone is still not a character.
+            Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL)),
+            press(KeyCode::Enter),
+        ];
+        assert_eq!(typed(events).unwrap(), "@c€");
     }
 
     #[test]

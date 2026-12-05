@@ -12,8 +12,10 @@ pub(crate) enum PasswordRefusal {
     Throttled,
 }
 
-/// The password check with no throttle: `supplied` must be `configured`,
-/// compared by [`password_matches`]; no configured password admits any.
+/// The password check with no throttle, for tests: `supplied` must be
+/// `configured`, compared by [`password_matches`]; no configured password
+/// admits any. The server always checks through its throttle.
+#[cfg(test)]
 pub(crate) fn unthrottled(
     configured: Option<&str>,
     supplied: Option<&str>,
@@ -149,15 +151,12 @@ pub(crate) fn validate_dcc(
     Ok((state, request.time_duration))
 }
 
-/// Handle a ReinitializeDevice request: decode it, check the password, and return the
-/// requested state. A state Clause 16.4 does not define is refused, after the password
-/// check, with SERVICES / SERVICE_REQUEST_DENIED.
-///
-/// This compares the password alone. The server's own dispatch puts the
-/// comparison behind its [`PasswordThrottle`](crate::server::PasswordThrottle)
-/// (#2915); a caller dispatching requests itself should throttle wrong
-/// passwords too.
-pub fn handle_reinitialize_device(
+/// Handle a ReinitializeDevice request with an unthrottled password check,
+/// for tests: decode it, check the password, and return the requested
+/// state. A state Clause 16.4 does not define is refused, after the
+/// password check, with SERVICES / SERVICE_REQUEST_DENIED.
+#[cfg(test)]
+pub(crate) fn handle_reinitialize_device(
     service_data: &[u8],
     reinit_password: &Option<String>,
 ) -> Result<bacnet_types::enums::ReinitializedState, Error> {
@@ -166,8 +165,11 @@ pub fn handle_reinitialize_device(
     })
 }
 
-/// [`handle_reinitialize_device`] with the password checked by
-/// `check_password`, which the server runs through its throttle.
+/// Decode a ReinitializeDevice request, check its password with
+/// `check_password`, which the server runs through its throttle, and
+/// return the requested state. A state Clause 16.4 does not define is
+/// refused, after the password check, with SERVICES /
+/// SERVICE_REQUEST_DENIED.
 pub(crate) fn reinitialize_state(
     service_data: &[u8],
     check_password: impl FnOnce(Option<&str>) -> Result<(), PasswordRefusal>,

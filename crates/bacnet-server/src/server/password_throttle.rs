@@ -6,11 +6,12 @@
 //! and from the global one. While either bucket is empty, a request from
 //! that source is answered SECURITY / PASSWORD_FAILURE without its password
 //! being compared, so even the right one is refused until a token comes
-//! back. The answer is the one a wrong password gets, and the refusal does
-//! the same compare work against a password unrelated to the configured
-//! one, so neither the reply nor its timing says which check refused it.
-//! A service with no configured password has nothing to guess and is never
-//! throttled.
+//! back. The answer is the one a wrong password gets. A throttled refusal
+//! does the compare work against a password unrelated to the configured
+//! one but spends no token, so it is a little faster than a wrong-password
+//! refusal: its timing can tell that the throttle is active, never anything
+//! about the password. A service with no configured password has nothing to
+//! guess and is never throttled.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -62,13 +63,16 @@ impl PasswordFailureLimit {
 /// The defaults let a source make 5 wrong guesses at once and then one a
 /// minute, and the whole server 50 at once and then one every 6 seconds.
 ///
-/// **The global bucket can lock an operator out.** Source addresses are
+/// **Forged addresses can lock an operator out.** Source addresses are
 /// claims anyone on the network can forge, so per-source buckets alone
 /// would let an attacker guess at line rate from ever new addresses. The
 /// global bucket caps that, and the price is that someone who keeps it
 /// empty refuses every password, the operator's right one included, until
 /// the attack stops and a token comes back. Raise its capacity for a site
-/// where that matters more than the guess rate.
+/// where that matters more than the guess rate. In the same way, forging
+/// one operator's address can keep that operator out: after the first
+/// burst, one wrong password per refill interval (a packet a minute by
+/// default) keeps that source's bucket empty.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PasswordThrottle {
     /// Each source's bucket (default: 5 tokens, one back every 60 s).

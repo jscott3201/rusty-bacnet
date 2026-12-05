@@ -2,6 +2,6 @@
 section: Added
 ---
 - `bacnet control` and `bacnet reinit` take the device password from
-  `--password-stdin`, from `BACNET_PASSWORD`, or from a prompt that doesn't
-  echo when `--password` has no value, so it needn't sit in `ps` or shell
-  history; each source refuses an empty or over-long password (#2915).
+  `--password-stdin`, or for `--password` with no value from
+  `BACNET_PASSWORD` and else a prompt that doesn't echo, so it needn't sit in
+  `ps` or shell history; with no flag none is sent (#2915).

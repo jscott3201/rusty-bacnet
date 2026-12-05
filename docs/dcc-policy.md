@@ -46,9 +46,15 @@ source when a router relayed the request, else the link address. Each wrong or
 missing password spends a token from both buckets; while either is empty, the
 request gets SECURITY/PASSWORD_FAILURE without its password being compared, so
 the right password is refused too until a token comes back. The reply is the
-one a wrong password gets, and the refusal does the same compare work, so
-neither says which check refused it. A right password spends nothing, and a
-service with no configured password is never throttled.
+one a wrong password gets. A throttled refusal still does compare work, against
+a password unrelated to the configured one, but spends no token, so it is a
+little faster than a wrong-password refusal: its timing can tell that the
+throttle is active, never anything about the password. A right password spends
+nothing, and a service with no configured password is never throttled.
+
+Refusing a request whose password is right, while the throttle is active,
+departs from the service procedures of Clauses 16.1.2 and 16.4.2. It is a
+deliberate local hardening choice.
 
 Rust: `ServerConfig::password_throttle` or a builder's `.password_throttle(...)`
 takes a `PasswordThrottle`; Python: the keyword-only `password_throttle` dict
@@ -60,7 +66,10 @@ whose last wrong password is oldest. Out-of-range settings fail before startup.
 The global bucket is there because source addresses are claims anyone can
 forge: per-source buckets alone would let an attacker guess from ever new
 addresses. Its price is that while an attacker keeps it empty, an operator's
-right password is refused too; raise its capacity where that matters more.
+right password is refused too; raise its capacity where that matters more. In
+the same way, forging one operator's address can keep that operator out:
+after the first burst, one wrong password per refill interval (a packet a
+minute by default) keeps that source's bucket empty.
 
 `DccOutcomeCounters::throttled_total` counts throttled DCC requests, apart from
 `password_failure_total`; `BACnetServer::reinit_outcome_counters()` (Python

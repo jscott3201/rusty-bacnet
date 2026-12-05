@@ -4,10 +4,14 @@
 //! in shell history, so the password can also come from:
 //! - `--password-stdin`: the first line of standard input, without its line
 //!   ending;
-//! - `--password` with no value: typed at a prompt that doesn't echo it.
-//!   Only builds with the `tui` feature, which carry crossterm, have the
-//!   prompt; any other build refuses the bare flag;
-//! - the `BACNET_PASSWORD` environment variable, when neither flag is given.
+//! - `--password` with no value: the `BACNET_PASSWORD` environment variable
+//!   when it is set, else typed at a prompt that doesn't echo it. Only builds
+//!   with the `tui` feature, which carry crossterm, have the prompt; any
+//!   other build refuses the bare flag when the variable isn't set.
+//!
+//! With neither flag no password is sent, whatever the environment holds:
+//! an exported password is never sent to a target unless the command line
+//! asks for it.
 //!
 //! Each source has the flag's refusals: an empty password and one over
 //! [`MAX_PASSWORD_CHARS`] characters are refused before anything is sent,
@@ -20,24 +24,24 @@ use std::io::BufRead;
 use bacnet_services::device_mgmt::{MAX_PASSWORD_CHARS, password_valid};
 use clap::builder::TypedValueParser;
 
-/// The environment variable a password is taken from when neither flag
-/// gives one.
+/// The environment variable a bare `--password` reads the password from.
 pub(crate) const PASSWORD_ENV: &str = "BACNET_PASSWORD";
 
 /// Why a bare `--password` is refused in a build without the prompt.
 #[cfg(any(test, not(feature = "tui")))]
-pub(crate) const NO_PROMPT: &str = "--password with no value asks for the password at a \
-     prompt, which this build of bacnet lacks (it needs the tui feature); use --password-stdin \
-     or set BACNET_PASSWORD";
+pub(crate) const NO_PROMPT: &str = "--password with no value reads BACNET_PASSWORD, which \
+     isn't set, or asks at a prompt, which this build of bacnet lacks (it needs the tui \
+     feature); set BACNET_PASSWORD or use --password-stdin";
 
 /// The password options of `control` and `reinit`.
 #[derive(Clone, Default, clap::Args)]
 pub(crate) struct PasswordArgs {
     /// Password, at most 20 characters. Give the flag with no value (last,
-    /// after the target) to type the password at a prompt that doesn't echo
-    /// it. A value given here can be read by other local users and stays in
-    /// shell history: prefer the prompt, --password-stdin or BACNET_PASSWORD,
-    /// which is read when neither flag is given.
+    /// after the target) to read BACNET_PASSWORD or, when it isn't set, to
+    /// type the password at a prompt that doesn't echo it. A value given here
+    /// can be read by other local users and stays in shell history: prefer
+    /// the bare flag or --password-stdin. Without either flag no password is
+    /// sent.
     #[arg(long, value_name = "PASSWORD", num_args = 0..=1, value_parser = DevicePassword)]
     password: Option<Option<String>>,
     /// Read the password from the first line of standard input.
@@ -134,7 +138,8 @@ impl std::error::Error for PasswordRefusal {}
 
 impl PasswordArgs {
     /// Read the password from where the options say: `--password-stdin`,
-    /// the value or prompt of `--password`, else [`PASSWORD_ENV`]. Called
+    /// the value of `--password`, or for a bare `--password`
+    /// [`PASSWORD_ENV`] and else the prompt. Neither flag sends none. Called
     /// once, after the write guard and before anything is sent.
     pub(crate) fn resolve(
         &mut self,
@@ -143,16 +148,16 @@ impl PasswordArgs {
         self.resolved = match (&self.password, self.password_stdin) {
             (_, true) => Some(checked("--password-stdin", first_line(sources.stdin())?)?),
             (Some(Some(value)), false) => Some(checked("--password", value.clone())?),
-            (Some(None), false) => Some(checked("the password prompt", sources.prompt()?)?),
-            (None, false) => match sources.env() {
-                None => None,
+            (Some(None), false) => match sources.env() {
                 Some(value) => {
                     let value = value.into_string().map_err(|_| {
                         PasswordRefusal(format!("{PASSWORD_ENV} is not valid Unicode"))
                     })?;
                     Some(checked(PASSWORD_ENV, value)?)
                 }
+                None => Some(checked("the password prompt", sources.prompt()?)?),
             },
+            (None, false) => None,
         };
         Ok(())
     }
@@ -240,8 +245,9 @@ mod prompt {
     pub(super) fn ask() -> Result<String, PasswordRefusal> {
         if !std::io::stdin().is_terminal() {
             return Err(PasswordRefusal(
-                "--password with no value needs a terminal to ask at; use --password-stdin \
-                 or set BACNET_PASSWORD"
+                "--password with no value reads BACNET_PASSWORD, which isn't set, or asks at \
+                 a terminal, which standard input isn't; set BACNET_PASSWORD or use \
+                 --password-stdin"
                     .to_owned(),
             ));
         }
@@ -261,9 +267,10 @@ mod prompt {
     }
 
     /// The text typed up to Enter, from `next`'s events. Backspace erases a
-    /// character; Ctrl+C, Ctrl+D and Esc cancel. A character past one over
-    /// the limit is dropped: the refusal of an over-long password needs
-    /// only to see that there were more.
+    /// character; Ctrl+C, Ctrl+D and Esc cancel. Control and Alt together
+    /// with a character are that character: Windows reports AltGr so. A
+    /// character past one over the limit is dropped: the refusal of an
+    /// over-long password needs only to see that there were more.
     pub(super) fn collect(
         mut next: impl FnMut() -> std::io::Result<Event>,
     ) -> Result<String, Result<PasswordRefusal, std::io::Error>> {
@@ -275,7 +282,9 @@ mod prompt {
             if key.kind == KeyEventKind::Release {
                 continue;
             }
-            let control = key.modifiers.contains(KeyModifiers::CONTROL);
+            // AltGr arrives as Control and Alt together on Windows.
+            let control = key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT);
             match key.code {
                 KeyCode::Enter => return Ok(typed),
                 KeyCode::Backspace => {
