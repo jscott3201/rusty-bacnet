@@ -25,9 +25,10 @@ pub(crate) type SegKey = (
 /// Short, synchronous registry sections permit cleanup during future drop.
 pub(super) struct SegmentedSendRegistry {
     senders: Mutex<HashMap<SegKey, Arc<SegmentedSendHandle>>>,
-    /// Live senders for each logical peer, keyed as request admission keys
-    /// a peer (#2913). Its own lock, never taken while `senders`'s is held
-    /// or the other way round, and never held across an await.
+    /// Live senders for each logical peer, keyed by the identity request
+    /// admission gives a peer (#2913). This map has its own lock: it is never
+    /// taken while the `senders` lock is held, nor that one while this one
+    /// is, and it is never held across an await.
     peers: Mutex<HashMap<CanonicalRequester, usize>>,
     /// The most live senders one peer may have.
     peer_limit: usize,

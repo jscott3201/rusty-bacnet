@@ -256,6 +256,31 @@ async fn a_replaced_sender_gives_its_place_back() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_replacement_from_a_peer_at_its_share_is_refused() {
+    // A share of one, held by the answer under Invoke ID 1: a newer answer
+    // under the same requester and Invoke ID needs a place of its own first.
+    let bench = Bench::new(
+        segmented_send::SegmentedSendRegistry::new(1),
+        MAX_SEG_SENDERS,
+    );
+    let mac = test_mac(38);
+    let peer = (&mac, None);
+    let old = bench.accepted(peer, 1, NEVER).await;
+    bench.refused(peer, 1).await;
+    assert_eq!(bench.registry.refusals(), (0, 1), "counted as the peer's");
+    assert_eq!(bench.live(peer), 1);
+    assert_eq!(bench.registry.lock().len(), 1);
+    assert_eq!(bench.permits.available_permits(), MAX_SEG_SENDERS - 1);
+
+    // The older answer was not replaced: it goes on to its last segment.
+    assert!(!old.is_finished());
+    bench.acknowledge_all(peer, 1).await;
+    ended(old).await;
+    assert_eq!(bench.live(peer), 0);
+    assert_eq!(bench.permits.available_permits(), MAX_SEG_SENDERS);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_routed_source_is_the_peer_request_admission_counts() {
     let bench = Bench::new(
         segmented_send::SegmentedSendRegistry::new(1),

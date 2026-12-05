@@ -166,6 +166,12 @@ global pool. COV, reassembly, and endpoint-core identity contracts are not chang
   from capacity exhaustion. This does not promise async Drop joining, arbitrary
   blocking-code preemption, or rollback of effects already performed.
 
+The Abort reason follows the resource-exhaustion meaning in ASHRAE 135-2020
+§18.10, with local server Abort behavior described in §5.4.5.3. The ultimate
+silent-drop fallback is an owner-approved **known extreme-overload limitation**,
+not a claim that §5.4.5.1 permits silently dropping valid confirmed requests or
+that this policy establishes full protocol conformance.
+
 ## Segmented responses
 
 A response too long for one APDU is sent in segments by a task of its own,
@@ -177,7 +183,8 @@ bound these transfers (#2913):
 - at most 128 at once on the server, a fixed limit;
 - at most `max_segmented_responses_per_peer` (default 8) for one logical
   peer, the same identity request admission uses: a valid routed source's
-  network and MAC, otherwise the immediate source MAC.
+  network and MAC, otherwise the immediate source MAC. A value of 128 or
+  more puts no per-peer limit inside the server's total.
 
 The peer's share is checked first, so a transfer refused there never holds
 one of the 128. A peer that never acknowledges a segment therefore holds at
@@ -187,14 +194,10 @@ an Abort (BUFFER_OVERFLOW), and counted in `segmented_peer_overloaded_total`
 or `segmented_global_overloaded_total`. Its place is given back however the
 transfer ends: its last segment acknowledged, an Abort from either side, its
 retries spent, a newer transfer under the same requester and Invoke ID, or
-the server stopping. Like the other quotas, the share partitions capacity by
-identity; spoofed or multiplied identities can still fill the 128.
-
-The Abort reason follows the resource-exhaustion meaning in ASHRAE 135-2020
-§18.10, with local server Abort behavior described in §5.4.5.3. The ultimate
-silent-drop fallback is an owner-approved **known extreme-overload limitation**,
-not a claim that §5.4.5.1 permits silently dropping valid confirmed requests or
-that this policy establishes full protocol conformance.
+the server stopping. That newer transfer needs a place of its own first: a
+peer already at its share has it refused, and the older transfer goes on.
+Like the other quotas, the share partitions capacity by identity; spoofed or
+multiplied identities can still fill the 128.
 
 ## Counter contract
 

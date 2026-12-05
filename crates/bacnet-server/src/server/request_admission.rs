@@ -99,7 +99,8 @@ pub struct RequestAdmissionPolicy {
     pub max_recovery_in_flight_per_peer: usize,
     /// Maximum live segmented responses to one logical peer (default 8),
     /// within the server's fixed total of 128 (#2913). Each holds its place
-    /// until its last segment is acknowledged or the transfer ends.
+    /// until its last segment is acknowledged or the transfer ends. A value
+    /// of 128 or more puts no per-peer limit inside that total.
     pub max_segmented_responses_per_peer: usize,
 }
 

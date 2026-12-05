@@ -9818,8 +9818,9 @@ for counting rules, Rust configuration, compatibility, and protocol rationale.
 `max_confirmed_in_flight_per_peer=16`, `max_unconfirmed_in_flight_per_peer=8`,
 `confirmed_recovery_reserve=4`, and `max_recovery_in_flight_per_peer=1`.
 `max_segmented_responses_per_peer=8` caps the segmented responses one peer
-may have under way at once, inside the server's fixed 128; a response past
-it is refused with an Abort (BUFFER_OVERFLOW) and counted in
+may have under way at once, inside the server's fixed 128 (a value of 128
+or more puts no per-peer limit inside that total); a response past it is
+refused with an Abort (BUFFER_OVERFLOW) and counted in
 `segmented_peer_overloaded_total` (#2913).
 Existing positional arguments and global defaults are unchanged.
 All except the reserve must be positive and within the native semaphore range; zero is rejected during
