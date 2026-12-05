@@ -192,11 +192,19 @@ fn checked(source: &str, password: String) -> Result<String, PasswordRefusal> {
     if password_valid(&password) {
         return Ok(password);
     }
-    Err(PasswordRefusal(if password.is_empty() {
-        format!("{source} gave an empty password; give none to send no password")
-    } else {
-        format!("{source} gave a password over the {MAX_PASSWORD_CHARS}-character limit")
-    }))
+    Err(PasswordRefusal(
+        if password.is_empty() && source == PASSWORD_ENV {
+            // The variable is read only for a bare --password.
+            format!(
+                "{source} holds an empty password; set the password there, or leave out \
+                 --password to send none"
+            )
+        } else if password.is_empty() {
+            format!("{source} gave an empty password; give none to send no password")
+        } else {
+            format!("{source} gave a password over the {MAX_PASSWORD_CHARS}-character limit")
+        },
+    ))
 }
 
 /// The `--password` value parser: refused at parse time when longer than

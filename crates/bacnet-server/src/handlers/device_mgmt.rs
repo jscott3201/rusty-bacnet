@@ -172,24 +172,35 @@ pub(crate) fn handle_reinitialize_device(
     service_data: &[u8],
     reinit_password: &Option<String>,
 ) -> Result<bacnet_types::enums::ReinitializedState, Error> {
-    reinitialize_state(service_data, |supplied| {
+    reinitialize_state(service_data, false, |supplied| {
         unthrottled(reinit_password.as_deref(), supplied)
     })
 }
 
 /// Decode a ReinitializeDevice request, check its password with
 /// `check_password`, which the server runs through its throttle, and
-/// return the requested state. A state Clause 16.4 does not define is
-/// refused, after the password check, with SERVICES /
-/// SERVICE_REQUEST_DENIED.
+/// return the requested state. A request the server refuses whatever its
+/// password (`refused`: it has no handler) is refused with SERVICES /
+/// SERVICE_REQUEST_DENIED before the password is compared (#2938). A state
+/// Clause 16.4 does not define is refused the same way, after the password
+/// check.
 pub(crate) fn reinitialize_state(
     service_data: &[u8],
+    refused: bool,
     check_password: impl FnOnce(Option<&str>) -> Result<(), PasswordRefusal>,
 ) -> Result<bacnet_types::enums::ReinitializedState, Error> {
     use bacnet_types::enums::ReinitializedState;
 
     let request =
         ReinitializeDeviceRequest::decode(service_data).map_err(Error::into_request_reject)?;
+    // Never compared, so nothing is spent from the throttle and the answer
+    // says nothing about the password.
+    if refused {
+        return Err(Error::protocol(
+            ErrorClass::SERVICES,
+            ErrorCode::SERVICE_REQUEST_DENIED,
+        ));
+    }
     check_password(request.password.as_deref()).map_err(|_| password_failure())?;
     // ACTIVATE_CHANGES (7) is the highest state Clause 16.4 defines.
     if request.reinitialized_state.to_raw() > ReinitializedState::ACTIVATE_CHANGES.to_raw() {

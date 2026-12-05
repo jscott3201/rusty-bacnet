@@ -331,8 +331,10 @@ impl Requester {
 
 /// Answer a ReinitializeDevice request: decode it, check its password with
 /// `check_password` and its state, then run `handler` with the database
-/// write-locked. A valid request with no handler is refused with
-/// SERVICES / SERVICE_REQUEST_DENIED.
+/// write-locked. With no handler, a request that decodes is refused with
+/// SERVICES / SERVICE_REQUEST_DENIED before its password is compared
+/// (#2938): every state needs the handler, so the answer can't depend on
+/// the password.
 ///
 /// `on_accepted` runs only once the request is accepted, meaning the handler
 /// accepted it and any Network Port activation succeeded, under the same
@@ -350,9 +352,11 @@ pub(in crate::server) async fn response(
     requester: Requester,
     on_accepted: impl FnOnce(&ReinitializeContext, &mut ObjectDatabase),
 ) -> (Apdu, AfterReply) {
-    let checked = handlers::device_mgmt::reinitialize_state(&request.service_request, |supplied| {
-        check_password(&requester, supplied)
-    });
+    let checked = handlers::device_mgmt::reinitialize_state(
+        &request.service_request,
+        handler.is_none(),
+        |supplied| check_password(&requester, supplied),
+    );
     let outcome = match checked {
         Ok(state) => match handler {
             Some(handler) => {
@@ -375,6 +379,7 @@ pub(in crate::server) async fn response(
                     hooks
                 })
             }
+            // Refused above already; kept so no path accepts without one.
             None => Err(services_error(ErrorCode::SERVICE_REQUEST_DENIED)),
         },
         Err(error) => Err(error),

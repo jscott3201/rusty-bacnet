@@ -2,8 +2,9 @@
 //! passwords (#2915), over loopback UDP: a source out of guesses gets the
 //! wrong-password error for the right password too, on both services, and
 //! another source is unaffected. A DCC request that local policy refuses
-//! whatever its password (DenyAll, a source the restriction excludes) is
-//! denied before the password is compared, and spends nothing (#2938).
+//! whatever its password (DenyAll, a source the restriction excludes), and
+//! a ReinitializeDevice to a server with no handler, is denied before the
+//! password is compared, and spends nothing (#2938).
 
 use super::*;
 use bacnet_server::server::{
@@ -100,10 +101,17 @@ async fn reinit(
     to: &[u8],
     password: &str,
 ) -> Result<(), Error> {
-    let password = Some(password.to_owned());
-    client
-        .reinitialize_device(to, ReinitializedState::WARMSTART, password)
-        .await
+    reinit_with(client, to, ReinitializedState::WARMSTART, Some(password)).await
+}
+
+async fn reinit_with(
+    client: &BACnetClient<BipTransport>,
+    to: &[u8],
+    state: ReinitializedState,
+    password: Option<&str>,
+) -> Result<(), Error> {
+    let password = password.map(str::to_owned);
+    client.reinitialize_device(to, state, password).await
 }
 
 fn is_password_failure(result: &Result<(), Error>) -> bool {
@@ -243,6 +251,60 @@ async fn deny_all_is_denied_whatever_the_password_and_spends_nothing() {
     assert_eq!(
         server.reinit_outcome_counters(),
         ReinitOutcomeCounters::default()
+    );
+
+    client.stop().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// With no `on_reinitialize` handler every ReinitializeDevice is refused, so
+/// it is refused before its password is compared: a wrong, missing and
+/// right password all get SERVICE_REQUEST_DENIED, and nothing is spent from
+/// the throttle the server shares with DCC (#2938).
+#[tokio::test]
+async fn a_reinit_without_a_handler_is_denied_before_its_password_and_spends_nothing() {
+    let mut server = BACnetServer::bip_builder()
+        .interface(Ipv4Addr::LOCALHOST)
+        .port(0)
+        .broadcast_address(Ipv4Addr::LOCALHOST)
+        .device(bacnet_objects::DeviceIdentity::new(1234, 555).unwrap())
+        .dcc_policy(DccPolicy::RequirePassword)
+        .dcc_password(RIGHT)
+        .reinit_password(RIGHT)
+        .password_throttle(one_guess())
+        .build()
+        .await
+        .unwrap();
+    let server_mac = server.local_mac().to_vec();
+    let mut client = make_client().await;
+
+    for state in [
+        ReinitializedState::WARMSTART,
+        ReinitializedState::COLDSTART,
+        ReinitializedState::START_BACKUP,
+        ReinitializedState::ACTIVATE_CHANGES,
+    ] {
+        for password in [None, Some("guess"), Some(RIGHT)] {
+            let result = reinit_with(&client, &server_mac, state, password).await;
+            assert!(is_denied(&result), "{state:?} {password:?}: {result:?}");
+        }
+    }
+    assert_eq!(
+        server.reinit_outcome_counters(),
+        ReinitOutcomeCounters::default()
+    );
+    // The source's one token and the server's are both still there.
+    dcc(&client, &server_mac, RIGHT).await.unwrap();
+    // The DCC password is still checked, and spends the tokens.
+    let wrong = dcc(&client, &server_mac, "guess").await;
+    assert!(is_password_failure(&wrong), "{wrong:?}");
+    assert_eq!(
+        server.dcc_outcome_counters(),
+        DccOutcomeCounters {
+            accepted_total: 1,
+            password_failure_total: 1,
+            ..DccOutcomeCounters::default()
+        }
     );
 
     client.stop().await.unwrap();

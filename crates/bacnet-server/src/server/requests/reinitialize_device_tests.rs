@@ -130,7 +130,7 @@ fn assert_error(apdu: Apdu, class: ErrorClass, code: ErrorCode) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn reinitialize_device_refuses_all_states_after_password_validation() {
+async fn reinitialize_device_without_a_handler_refuses_every_state() {
     for state in every_state() {
         for (configured, supplied) in [
             (Some("reinit-pw"), Some("reinit-pw")),
@@ -148,16 +148,26 @@ async fn reinitialize_device_refuses_all_states_after_password_validation() {
     }
 }
 
+/// With no handler every request is refused whatever its password, so the
+/// password is never compared (#2938). With one, a wrong or missing
+/// password is refused first, an undefined state's included.
 #[tokio::test(start_paused = true)]
-async fn reinitialize_device_password_failure_precedes_refusal() {
+async fn reinitialize_device_without_a_handler_is_refused_before_its_password() {
     for state in every_state() {
         for supplied in [None, Some("wrong")] {
             for initial in [DccState::Enable, DccState::DisableInitiation] {
                 assert_error(
                     dispatch(request_data(state, supplied), Some("reinit-pw"), initial).await,
+                    ErrorClass::SERVICES,
+                    ErrorCode::SERVICE_REQUEST_DENIED,
+                );
+                let (config, received) = recording_config(Some("reinit-pw"), || Ok(()));
+                assert_error(
+                    dispatch_with(request_data(state, supplied), config, initial).await,
                     ErrorClass::SECURITY,
                     ErrorCode::PASSWORD_FAILURE,
                 );
+                assert!(received.lock().unwrap().is_empty());
             }
         }
     }

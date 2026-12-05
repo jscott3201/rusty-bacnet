@@ -236,6 +236,12 @@ fn every_source_refuses_an_empty_or_over_long_password() {
             assert!(text.contains("empty password"), "{options:?}: {text}");
         }
     }
+    // An empty variable is read only for a bare --password: leaving the
+    // flag out sends none.
+    for result in resolved(&["--password"], || Fake::with_env("")) {
+        let text = result.unwrap_err().to_string();
+        assert!(text.contains("leave out --password"), "{text}");
+    }
 }
 
 #[test]

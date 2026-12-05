@@ -45,14 +45,17 @@ server. A source is the claimed requester request admission uses, the routed
 source when a router relayed the request, else the link address. Each wrong or
 missing password spends a token from both buckets; while either is empty, the
 request gets SECURITY/PASSWORD_FAILURE without its password being compared, so
-the right password is refused too until a token comes back. A DCC request that
-DenyAll or the source restriction refuses never reaches the password check, so
-it spends nothing (#2938). The reply is the
+the right password is refused too until a token comes back. The reply is the
 one a wrong password gets. A throttled refusal still does compare work, against
 a password unrelated to the configured one, but spends no token, so it is a
 little faster than a wrong-password refusal: its timing can tell that the
 throttle is active, never anything about the password. A right password spends
 nothing, and a service with no configured password is never throttled.
+
+A request refused whatever its password never reaches the password check, so
+it spends nothing and its answer says nothing about the password (#2938): a DCC
+request that DenyAll or the source restriction refuses, and a
+ReinitializeDevice request to a server with no `on_reinitialize` handler.
 
 Refusing a request whose password is right, while the throttle is active,
 departs from the service procedures of Clauses 16.1.2 and 16.4.2. It is a
@@ -71,7 +74,10 @@ addresses. Its price is that while an attacker keeps it empty, an operator's
 right password is refused too; raise its capacity where that matters more. In
 the same way, forging one operator's address can keep that operator out:
 after the first burst, one wrong password per refill interval (a packet a
-minute by default) keeps that source's bucket empty.
+minute by default) keeps that source's bucket empty. DCC and
+ReinitializeDevice share the server-wide bucket, so wrong ReinitializeDevice
+passwords from any host can throttle a DCC operator, as forged DCC requests
+can.
 
 `DccOutcomeCounters::throttled_total` counts throttled DCC requests, apart from
 `password_failure_total`; `BACnetServer::reinit_outcome_counters()` (Python
@@ -171,8 +177,10 @@ password guessing). It does not authenticate sources, provide fair allocation, o
 Existing admission, duplicate handling and DCC ingress discards are unchanged.
 After admission, a request is checked in this order (#2938):
 
-1. Decode, the enable-disable mode included: a malformed request and an
-   undefined mode are refused as before, whatever the password.
+1. Decode, the enable-disable mode included: a malformed request is refused
+   as before, and an undefined mode is answered as malformed before the
+   password is checked, whatever the password. Before #2938 a wrong password
+   took precedence over an undefined mode.
 2. Local policy that refuses the request whatever its password: DenyAll, and a
    source restriction that excludes the requester. These answer
    SERVICES/SERVICE_REQUEST_DENIED without comparing the password, so nothing

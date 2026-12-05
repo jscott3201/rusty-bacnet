@@ -12696,9 +12696,9 @@ The server automatically dispatches:
 - ReinitializeDevice (restart, apply changes, or a Clause 19 backup or restore
   step): decoded and password-validated, then carried out by the
   `on_reinitialize` handler (see [The ReinitializeDevice handler](#the-reinitializedevice-handler));
-  refused with `SERVICES / SERVICE_REQUEST_DENIED` when no handler is set or
-  the state is undefined, with password and decode errors keeping their
-  precedence
+  refused with `SERVICES / SERVICE_REQUEST_DENIED` when no handler is set
+  (before the password is compared, #2938) or the state is undefined (after
+  it), with decode errors keeping their precedence
 - GetEventInformation, AcknowledgeAlarm
 - GetAlarmSummary, GetEnrollmentSummary
 - ConfirmedTextMessage
