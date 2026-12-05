@@ -26,10 +26,44 @@ pub(super) enum CanonicalRequester {
     /// [`admission_requester`] builds it. It holds neither the VMAC, which
     /// the peer chooses, nor the connection's incarnation, so the key
     /// follows the certificate across VMACs and reconnections. A third
-    /// variant rather than a field on `Direct`: it is no larger than
-    /// `Routed`, so the type keeps its size, and the other two variants
-    /// keep their bytes, their hash and their copy.
-    DirectSc(ScPrincipal),
+    /// variant rather than a field on `Direct`, so the other two keep
+    /// their bytes, their hash and their copy.
+    DirectSc(CertificateKey),
+}
+
+/// A verified leaf certificate's SHA-256, as [`CanonicalRequester`] holds
+/// it: in a [`MacAddr`], like the other two variants' addresses, although
+/// it is no address.
+///
+/// The shape is for the requests that never build one. With the 32 bytes
+/// held inline (an `ScPrincipal`), one variant owned no heap and the
+/// other two might, so every drop, comparison and move of a requester
+/// first had to tell them apart: 10 to 12 more instructions for every
+/// confirmed request on every link (perf-counts run 47559673263, mostly
+/// the admission guard's drop, the duplicate tracker's entry and
+/// `try_spawn`). Three variants that each own one `MacAddr` are handled
+/// alike. The cost moves to the direct BACnet/SC requests alone: 32
+/// bytes are past a `MacAddr`'s inline room, so each key and each copy
+/// of one is an allocation.
+#[derive(PartialEq, Eq, Hash)]
+pub(super) struct CertificateKey(MacAddr);
+
+impl CertificateKey {
+    fn of(principal: ScPrincipal) -> Self {
+        Self(MacAddr::from_slice(&principal.leaf_sha256()))
+    }
+}
+
+impl std::fmt::Debug for CertificateKey {
+    /// The first eight hex digits, as `ScPrincipal` shows.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CertificateKey(sha256:")?;
+        self.0
+            .iter()
+            .take(4)
+            .try_for_each(|octet| write!(f, "{octet:02x}"))?;
+        write!(f, "..)")
+    }
 }
 
 impl CanonicalRequester {
@@ -46,7 +80,7 @@ impl CanonicalRequester {
         match self {
             Self::Direct(mac) => Self::Direct(MacAddr::from_slice(mac)),
             Self::Routed(source) => Self::Routed(copy_address(source)),
-            Self::DirectSc(principal) => Self::DirectSc(*principal),
+            Self::DirectSc(key) => Self::DirectSc(CertificateKey(MacAddr::from_slice(&key.0))),
         }
     }
 
@@ -68,7 +102,7 @@ impl CanonicalRequester {
                 network: source.network,
                 mac_address: MacAddr::from_slice(&source.mac_address),
             }),
-            Self::DirectSc(principal) => Self::DirectSc(*principal),
+            Self::DirectSc(key) => Self::DirectSc(CertificateKey(MacAddr::from_slice(&key.0))),
         }
     }
 }
@@ -109,8 +143,10 @@ pub(super) fn canonical_requester(
 ///
 /// A link that carries no verified peer pays one test of the provenance
 /// here; the direct BACnet/SC case is kept out of line so that it adds
-/// nothing else to those requests' path (#2817, #2913).
-#[inline]
+/// nothing else to those requests' path (#2817, #2913). Always inlined:
+/// under `#[inline]` alone the test stayed a call of its own on every
+/// request (perf-counts run 47559673263).
+#[inline(always)]
 pub(super) fn admission_requester(
     source_mac: &[u8],
     source_network: Option<&NpduAddress>,
@@ -136,7 +172,9 @@ fn direct_sc_requester(
         canonical_requester(source_mac, source_network),
         provenance.principal(),
     ) {
-        (CanonicalRequester::Direct(_), Some(principal)) => CanonicalRequester::DirectSc(principal),
+        (CanonicalRequester::Direct(_), Some(principal)) => {
+            CanonicalRequester::DirectSc(CertificateKey::of(principal))
+        }
         (claimed, _) => claimed,
     }
 }
@@ -214,7 +252,9 @@ mod tests {
     /// The certificate variant costs the type no bytes (#2936): it is as
     /// large as it was with the two claimed variants alone, so the guards
     /// and maps that hold one keep their size. Both copies keep a
-    /// certificate key whole, and it equals no claimed key.
+    /// certificate key whole and own their bytes, and it equals no claimed
+    /// key, not even a link MAC of the same 32 bytes. Its `Debug` shows a
+    /// prefix of the digest only.
     #[test]
     fn a_certificate_key_keeps_the_type_its_size_and_copies_whole() {
         #[allow(dead_code, reason = "measured, never built")]
@@ -226,7 +266,11 @@ mod tests {
             std::mem::size_of::<CanonicalRequester>(),
             std::mem::size_of::<Claimed>()
         );
-        let key = |octet| CanonicalRequester::DirectSc(ScPrincipal::from_leaf_sha256([octet; 32]));
+        let key = |octet| {
+            CanonicalRequester::DirectSc(CertificateKey::of(ScPrincipal::from_leaf_sha256(
+                [octet; 32],
+            )))
+        };
         for copy in [
             CanonicalRequester::copy_for_admission,
             CanonicalRequester::copied,
@@ -235,6 +279,10 @@ mod tests {
             assert_ne!(copy(&key(7)), key(8));
         }
         assert_ne!(key(7), canonical_requester(&[7; 32], None));
+        assert_eq!(
+            format!("{:?}", key(0xab)),
+            "DirectSc(CertificateKey(sha256:abababab..))"
+        );
     }
 
     /// A request with no verified direct peer behind it keeps its claimed
