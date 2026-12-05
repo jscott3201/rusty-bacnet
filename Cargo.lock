@@ -255,6 +255,7 @@ dependencies = [
  "bacnet-router-core",
  "bacnet-server",
  "bacnet-services",
+ "bacnet-test-pki",
  "bacnet-transport",
  "bacnet-types",
  "bytes",
@@ -264,7 +265,6 @@ dependencies = [
  "futures-util",
  "hdrhistogram",
  "rand",
- "rcgen",
  "rustls",
  "serde",
  "serde_json",
@@ -309,6 +309,7 @@ dependencies = [
  "bacnet-ops",
  "bacnet-server",
  "bacnet-services",
+ "bacnet-test-pki",
  "bacnet-tool",
  "bacnet-transport",
  "bacnet-types",
@@ -355,11 +356,11 @@ dependencies = [
  "bacnet-objects",
  "bacnet-router-core",
  "bacnet-services",
+ "bacnet-test-pki",
  "bacnet-transport",
  "bacnet-types",
  "bytes",
  "futures-util",
- "rcgen",
  "tokio",
  "tokio-rustls",
  "tracing",
@@ -402,12 +403,12 @@ dependencies = [
  "bacnet-objects",
  "bacnet-server",
  "bacnet-services",
+ "bacnet-test-pki",
  "bacnet-time",
  "bacnet-transport",
  "bacnet-types",
  "bytes",
  "futures-util",
- "rcgen",
  "rustls",
  "socket2",
  "tokio",
@@ -609,6 +610,7 @@ dependencies = [
  "bacnet-npdu",
  "bacnet-objects",
  "bacnet-services",
+ "bacnet-test-pki",
  "bacnet-time",
  "bacnet-transport",
  "bacnet-types",
@@ -627,6 +629,14 @@ dependencies = [
  "bacnet-encoding",
  "bacnet-types",
  "bytes",
+]
+
+[[package]]
+name = "bacnet-test-pki"
+version = "0.15.0"
+dependencies = [
+ "rcgen",
+ "rustls-pki-types",
 ]
 
 [[package]]
@@ -668,6 +678,7 @@ dependencies = [
  "bacnet-mstp-codec",
  "bacnet-mstp-core",
  "bacnet-npdu",
+ "bacnet-test-pki",
  "bacnet-time",
  "bacnet-types",
  "bytes",
