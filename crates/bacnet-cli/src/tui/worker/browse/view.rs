@@ -167,16 +167,16 @@ pub(crate) fn object_view(object: ObjectIdentifier, rows: &[RawRow], via: ReadVi
 #[cfg(test)]
 mod tests {
     use bacnet_encoding::primitives::encode_property_value;
-    use bytes::BytesMut;
+    use bytes::{Bytes, BytesMut};
 
     use super::*;
 
-    fn encoded(values: &[PropertyValue]) -> Vec<u8> {
+    fn encoded(values: &[PropertyValue]) -> Bytes {
         let mut buf = BytesMut::new();
         for value in values {
             encode_property_value(&mut buf, value).unwrap();
         }
-        buf.to_vec()
+        buf.freeze()
     }
 
     #[test]
@@ -227,14 +227,14 @@ mod tests {
 #[cfg(test)]
 mod card_tests {
     use bacnet_encoding::primitives::encode_property_value;
-    use bytes::BytesMut;
+    use bytes::{Bytes, BytesMut};
 
     use super::*;
 
-    fn encoded(value: &PropertyValue) -> Vec<u8> {
+    fn encoded(value: &PropertyValue) -> Bytes {
         let mut buf = BytesMut::new();
         encode_property_value(&mut buf, value).unwrap();
-        buf.to_vec()
+        buf.freeze()
     }
 
     #[test]
@@ -275,7 +275,7 @@ mod card_tests {
                     for slot in &slots {
                         encode_property_value(&mut buf, slot).unwrap();
                     }
-                    buf.to_vec()
+                    buf.freeze()
                 }),
             ),
             (

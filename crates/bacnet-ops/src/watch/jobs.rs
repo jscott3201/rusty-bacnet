@@ -25,6 +25,7 @@ use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ErrorCode, ObjectType, PropertyIdentifier};
 use bacnet_types::error::{Error, RemoteError};
 use bacnet_types::primitives::ObjectIdentifier;
+use bytes::Bytes;
 
 use super::hub::Inner;
 use super::hub::first::first_read;
@@ -37,7 +38,7 @@ use crate::client::{device_error, failed_locally, unreachable};
 pub(super) use crate::device::Answer;
 use crate::device::confirm::{left_silence, named, silence};
 use crate::device::{DeviceAddress, Settled, path_to};
-use crate::format::{PropertyError, RawRow};
+use crate::format::{PropertyError, RawRow, owned_octets};
 
 /// How long one cancel may take before it is given up.
 const CANCEL_WAIT: Duration = Duration::from_secs(30);
@@ -318,7 +319,8 @@ async fn read<T: TransportPort + 'static>(
             .await
             .map_err(device_error)
         {
-            Ok(data) => Ok(vec![(property, Ok(data))]),
+            // The client's own buffer, of this value alone: kept as it is.
+            Ok(data) => Ok(vec![(property, Ok(Bytes::from(data)))]),
             // A request never sent fails the first read as it does for a
             // whole object's (`Reader::properties`, #2610), not as a row.
             Err(error) if unreachable(&error) || failed_locally(&error) => Err(error),
@@ -336,7 +338,21 @@ async fn read<T: TransportPort + 'static>(
     )
     .await;
     client.settle(&reader);
-    read.map_err(device_error)
+    // The hub keeps these rows past the read: an RPM answer's values are
+    // copied out of it, a ReadProperty value keeps its own buffer.
+    read.map(kept).map_err(device_error)
+}
+
+/// `rows` with each value in a buffer of its own, for the hub to keep
+/// ([`owned_octets`]): a ReadPropertyMultiple value is a slice of that whole
+/// answer, which a point's snapshot and its samples would otherwise keep
+/// alive for as long as they hold the value, so it is copied out at its own
+/// size; a ReadProperty value already holds the client's buffer alone and
+/// is kept as it is.
+pub(super) fn kept(rows: Vec<RawRow>) -> Vec<RawRow> {
+    rows.into_iter()
+        .map(|(property, value)| (property, value.map(|raw| Bytes::from(owned_octets(raw)))))
+        .collect()
 }
 
 /// Ask for the managed subscription: SubscribeCOV for an object,
@@ -489,7 +505,12 @@ pub(super) async fn poll<T: TransportPort + 'static>(
         None => Vec::new(),
     };
     Polled {
-        rows: read_rows,
+        // The hub keeps these rows past the poll: an RPM answer's values are
+        // copied out of it, a ReadProperty value keeps its own buffer.
+        rows: read_rows
+            .into_iter()
+            .map(|(key, rows)| (key, rows.map(kept)))
+            .collect(),
         stopped,
         unread,
         answered,

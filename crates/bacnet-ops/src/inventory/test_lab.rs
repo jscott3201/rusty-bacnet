@@ -207,9 +207,7 @@ fn scripted(script: Scripted, rest: &[u8]) -> Option<Vec<u8>> {
                         property_identifier: property,
                         property_array_index: None,
                         error: value.is_none().then_some(unknown),
-                        property_value: value
-                            .and_then(|value| row(property, value).1.ok())
-                            .map(bytes::Bytes::from),
+                        property_value: value.and_then(|value| row(property, value).1.ok()),
                     }
                 })
                 .collect(),
@@ -226,10 +224,7 @@ fn scripted(script: Scripted, rest: &[u8]) -> Option<Vec<u8>> {
             let element = ReadResultElement {
                 property_identifier: pv,
                 property_array_index: None,
-                property_value: row(pv, PropertyValue::Real(99.0))
-                    .1
-                    .ok()
-                    .map(bytes::Bytes::from),
+                property_value: row(pv, PropertyValue::Real(99.0)).1.ok(),
                 error: None,
             };
             let unasked = ReadAccessResult {
@@ -475,7 +470,7 @@ pub(crate) async fn stop(
 pub(crate) fn row(property: PropertyIdentifier, value: PropertyValue) -> crate::format::RawRow {
     let mut data = bytes::BytesMut::new();
     bacnet_encoding::primitives::encode_property_value(&mut data, &value).unwrap();
-    (property, Ok(data.to_vec()))
+    (property, Ok(data.freeze()))
 }
 
 /// One property the device answered with an error: that it is unknown.
