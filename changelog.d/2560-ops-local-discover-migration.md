@@ -5,5 +5,5 @@ section: Migration notes
   `client.discover(Discover::from(scope).range(low..=high).wait(wait))`, or as
   `bacnet_ops::raw::who_is(client.low_level(), &scope, range)`, which carries
   no rate cap. `WhoIsScope` is `Scope`, and `Scope::Directed` takes a
-  `DeviceAddress`: build it with
-  `DeviceAddress::local(&client.station_mac(text).await?)`.
+  `bacnet_ops::Station` where it took a target string: convert a
+  `DeviceAddress` with `.into()` (#2599).
