@@ -1,6 +1,6 @@
 ---
-section: Changed
+section: Added
 ---
-- **Python API:** a request to a `RoutedTarget` that its router refuses
-  raises `BacnetNetworkRejectError`, with new `router` and `reached_device`
-  attributes, instead of a `BacnetAbortError` for a timeout (#2724).
+- **Python API:** a request to a `RoutedTarget` that its router refuses raises
+  the new `BacnetNetworkRejectError`, with `router` and `reached_device`
+  attributes (#2724).
