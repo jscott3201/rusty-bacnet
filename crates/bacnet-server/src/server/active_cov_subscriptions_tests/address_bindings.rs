@@ -179,6 +179,7 @@ fn bindings_row(results: Vec<bacnet_services::rpm::ReadAccessResult>) -> Vec<u8>
         .find(|row| row.property_identifier == BINDINGS)
         .and_then(|row| row.property_value)
         .expect("a Device_Address_Binding row")
+        .to_vec()
 }
 
 /// An observation is listed until its binding lapses, exactly
@@ -243,7 +244,10 @@ async fn configured_bindings_are_listed_through_every_read_path() {
         .read(group, PropertyIdentifier::PRESENT_VALUE, None)
         .await
         .unwrap();
-    let members = bacnet_services::rpm::ReadPropertyMultipleACK::decode(&present_value).unwrap();
+    let members = bacnet_services::rpm::ReadPropertyMultipleACK::decode(
+        &bytes::Bytes::copy_from_slice(&present_value),
+    )
+    .unwrap();
     assert_eq!(bindings_row(members.list_of_read_access_results), read);
 
     // ReadRange pages it one binding per item.

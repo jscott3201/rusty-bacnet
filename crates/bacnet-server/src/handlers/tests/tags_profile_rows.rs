@@ -493,7 +493,7 @@ fn read_output_at(
     .unwrap();
     let mut reply = BytesMut::new();
     handle_read_property_multiple(db, &request, &mut reply)?;
-    let reply = ReadPropertyMultipleACK::decode(&reply).unwrap();
+    let reply = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&reply)).unwrap();
     assert_eq!(reply.list_of_read_access_results.len(), 1);
     let result = &reply.list_of_read_access_results[0];
     assert_eq!(result.object_identifier, oid);
@@ -502,7 +502,7 @@ fn read_output_at(
     assert_eq!(row.property_identifier, property);
     assert_eq!(row.property_array_index, index);
     assert_eq!(row.error, None);
-    assert_eq!(row.property_value, Some(value.clone()));
+    assert_eq!(row.property_value.as_deref(), Some(&value[..]));
     Ok(value)
 }
 

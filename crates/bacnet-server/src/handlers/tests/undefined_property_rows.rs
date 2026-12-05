@@ -168,7 +168,8 @@ fn rpm(db: &ObjectDatabase, oid: ObjectIdentifier, references: &[P]) -> Vec<Read
     .unwrap();
     let mut response = BytesMut::new();
     handle_read_property_multiple(db, &request, &mut response).unwrap();
-    let mut ack = ReadPropertyMultipleACK::decode(&response).unwrap();
+    let mut ack =
+        ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&response)).unwrap();
     ack.list_of_read_access_results.remove(0).list_of_results
 }
 

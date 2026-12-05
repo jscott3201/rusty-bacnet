@@ -322,7 +322,7 @@ fn rpm_log_indexed_property_list_and_list_gates_preserve_bytes() {
         db.add(object).unwrap();
         let mut legacy = BytesMut::new();
         handle_read_property_multiple(&db, &bytes, &mut legacy).unwrap();
-        let ack = ReadPropertyMultipleACK::decode(&legacy).unwrap();
+        let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&legacy)).unwrap();
         let results = &ack.list_of_read_access_results[0].list_of_results;
         assert_eq!(results.len(), references.len());
         for (result, &(p, index)) in results.iter().zip(&references) {
@@ -425,7 +425,7 @@ fn rpm_and_rp_refuse_log_buffer_while_read_range_serves_framed_records() {
         let bytes = request(oid, &references);
         let mut legacy = BytesMut::new();
         handle_read_property_multiple(&db, &bytes, &mut legacy).unwrap();
-        let ack = ReadPropertyMultipleACK::decode(&legacy).unwrap();
+        let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&legacy)).unwrap();
         let results = &ack.list_of_read_access_results[0].list_of_results;
         assert_eq!(results.len(), 3);
         for (result, &(p, _)) in results.iter().zip(&references) {
@@ -466,7 +466,8 @@ fn rpm_and_rp_refuse_log_buffer_while_read_range_serves_framed_records() {
             let mut response = BytesMut::new();
             handle_read_property_multiple(&db, &request(oid, &[(selector, None)]), &mut response)
                 .unwrap();
-            let ack = ReadPropertyMultipleACK::decode(&response).unwrap();
+            let ack =
+                ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&response)).unwrap();
             let results = &ack.list_of_read_access_results[0].list_of_results;
             let log_buffer = results
                 .iter()

@@ -94,6 +94,22 @@ impl EventNotification {
     }
 }
 
+/// ReadPropertyMultiple-ACK, whose decoder takes the ACK as `Bytes` so that
+/// its values are slices of it (#2918), as a type whose `decode` takes the
+/// octets the table hands it.
+#[derive(Debug)]
+struct RpmAck(ReadPropertyMultipleACK);
+
+impl RpmAck {
+    fn decode(data: &[u8]) -> Result<Self, Error> {
+        ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(data)).map(Self)
+    }
+
+    fn encode(&self, buf: &mut bytes::BytesMut) -> Result<(), Error> {
+        self.0.encode(buf)
+    }
+}
+
 /// Builds the codec table from service types, each with its `decode` and
 /// `encode` methods, then the decoders with no encoder.
 macro_rules! services {
@@ -133,7 +149,7 @@ services! {
     "VT-Open-Request": VTOpenRequest;
     "VT-Close-Request": VTCloseRequest;
     "VT-Data-Request": VTDataRequest;
-    "ReadPropertyMultiple-ACK (24 is reserved)": ReadPropertyMultipleACK;
+    "ReadPropertyMultiple-ACK (24 is reserved)": RpmAck;
     "ReadRange-ACK (25 is reserved)": ReadRangeAck;
     "ReadRange-Request": ReadRangeRequest;
     "LifeSafetyOperation-Request": LifeSafetyOperationRequest;

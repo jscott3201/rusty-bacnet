@@ -39,7 +39,8 @@ fn rpm_file_indexed_property_list_and_scalar_gates_preserve_bytes() {
         request.encode(&mut bytes).unwrap();
         let mut unlimited = BytesMut::new();
         handle_read_property_multiple(&db, &bytes, &mut unlimited).unwrap();
-        let ack = ReadPropertyMultipleACK::decode(&unlimited).unwrap();
+        let ack =
+            ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&unlimited)).unwrap();
         let results = &ack.list_of_read_access_results[0].list_of_results;
         assert_eq!(results.len(), references.len());
         for (result, (p, index)) in results.iter().zip(references) {

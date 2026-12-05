@@ -73,7 +73,7 @@ fn success(request: &ReadPropertyMultipleRequest) -> ReadPropertyMultipleACK {
                     .map(|p| ReadResultElement {
                         property_identifier: p.property_identifier,
                         property_array_index: p.property_array_index,
-                        property_value: Some(vec![0x21, 42]),
+                        property_value: Some(bytes::Bytes::from(vec![0x21, 42])),
                         error: None,
                     })
                     .collect(),

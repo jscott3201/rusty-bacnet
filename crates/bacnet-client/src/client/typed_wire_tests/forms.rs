@@ -167,7 +167,9 @@ async fn multiple_reads_and_writes() {
                     list_of_results: vec![ReadResultElement {
                         property_identifier: PV,
                         property_array_index: None,
-                        property_value: Some(vec![0x44, 0x41, 0xA8, 0x00, 0x00]),
+                        property_value: Some(bytes::Bytes::from(vec![
+                            0x44, 0x41, 0xA8, 0x00, 0x00,
+                        ])),
                         error: None,
                     }],
                 }],

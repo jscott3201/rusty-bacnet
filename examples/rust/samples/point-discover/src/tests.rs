@@ -135,7 +135,7 @@ fn result(property_value: Option<Vec<u8>>) -> ReadResultElement {
     ReadResultElement {
         property_identifier: PropertyIdentifier::PRIORITY_ARRAY,
         property_array_index: None,
-        property_value,
+        property_value: property_value.map(bytes::Bytes::from),
         error: None,
     }
 }

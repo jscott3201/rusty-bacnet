@@ -275,7 +275,7 @@ fn an_rpm_answer_that_does_not_follow_the_request() {
             .map(|property_identifier| ReadResultElement {
                 property_identifier,
                 property_array_index: None,
-                property_value: Some(vec![0x21, 1]),
+                property_value: Some(bytes::Bytes::from(vec![0x21, 1])),
                 error: None,
             })
             .to_vec(),

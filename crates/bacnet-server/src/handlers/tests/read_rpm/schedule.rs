@@ -199,7 +199,8 @@ fn rpm_schedule_indexed_reads_and_reference_wire_bytes() {
         .unwrap();
         let mut unlimited = BytesMut::new();
         handle_read_property_multiple(&db, &request, &mut unlimited).unwrap();
-        let ack = ReadPropertyMultipleACK::decode(&unlimited).unwrap();
+        let ack =
+            ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&unlimited)).unwrap();
         assert_eq!(ack.list_of_read_access_results.len(), 1);
         let access = &ack.list_of_read_access_results[0];
         assert_eq!(access.object_identifier, oid);

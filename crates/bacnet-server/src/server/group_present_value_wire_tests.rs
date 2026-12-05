@@ -39,7 +39,7 @@ fn member(
 
 /// Split a Present_Value into its ReadAccessResult elements' octets.
 fn elements(present_value: &[u8]) -> Vec<Vec<u8>> {
-    ReadPropertyMultipleACK::decode(present_value)
+    ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(present_value))
         .unwrap()
         .list_of_read_access_results
         .iter()

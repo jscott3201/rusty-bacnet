@@ -345,7 +345,8 @@ fn rpm_migrated_metadata_device_wildcard_and_index_unlimited_parity() {
         }]);
         let mut unlimited = BytesMut::new();
         handle_read_property_multiple(&db, &data, &mut unlimited).unwrap();
-        let ack = ReadPropertyMultipleACK::decode(&unlimited).unwrap();
+        let ack =
+            ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&unlimited)).unwrap();
         let count = ack.list_of_read_access_results[0].list_of_results.len();
         assert_eq!(
             ack.list_of_read_access_results[0].object_identifier,
@@ -401,7 +402,8 @@ fn rpm_device_result_identity_errors_and_exact_byte_budget() {
         );
         let mut unlimited = BytesMut::new();
         handle_read_property_multiple(&db, &data, &mut unlimited).unwrap();
-        let ack = ReadPropertyMultipleACK::decode(&unlimited).unwrap();
+        let ack =
+            ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&unlimited)).unwrap();
         assert_eq!(ack.list_of_read_access_results.len(), 2);
         for result in ack.list_of_read_access_results {
             assert_eq!(result.object_identifier, selected);
@@ -474,7 +476,7 @@ fn rpm_unresolved_device_and_network_port_wildcards_keep_requested_identity() {
     let mut bounded = BytesMut::new();
     handle_rpm_budgeted(&db, &data, &mut bounded, budget(6, unlimited.len())).unwrap();
     assert_eq!(bounded, unlimited);
-    let ack = ReadPropertyMultipleACK::decode(&bounded).unwrap();
+    let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&bounded)).unwrap();
     assert_eq!(ack.list_of_read_access_results.len(), requested.len());
     for (result, expected) in ack.list_of_read_access_results.iter().zip(requested) {
         assert_eq!(result.object_identifier, expected);

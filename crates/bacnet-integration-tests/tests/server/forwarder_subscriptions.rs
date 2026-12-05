@@ -250,7 +250,7 @@ async fn forwarder_subscribed_recipients_list_services_and_reads_reach_the_clien
         .list_of_results
         .iter()
         .find(|result| result.property_identifier == SUBSCRIBED_RECIPIENTS)
-        .and_then(|result| result.property_value.clone());
+        .and_then(|result| result.property_value.as_deref().map(<[u8]>::to_vec));
     assert_eq!(served, Some(framed(&[renewal])));
 
     server.stop().await.unwrap();

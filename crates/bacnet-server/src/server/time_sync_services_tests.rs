@@ -227,7 +227,7 @@ async fn by_read_range(lab: &Lab) -> Vec<u8> {
     .unwrap();
     let service_ack = ack(lab, ConfirmedServiceChoice::READ_RANGE, &body).await;
     let items = ReadRangeAck::decode(&service_ack).unwrap().item_data;
-    let ack = ReadPropertyMultipleACK::decode(&items).unwrap();
+    let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&items)).unwrap();
     let [result] = ack.list_of_read_access_results.as_slice() else {
         panic!("one member: {ack:?}")
     };

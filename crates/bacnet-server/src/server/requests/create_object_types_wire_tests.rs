@@ -297,7 +297,8 @@ async fn a_freshly_created_object_of_each_type_reads_whole_with_rpm_all() {
             .payload
             .to_vec();
         assert_eq!(&response[..3], &[0x30, 6, rpm.to_raw()], "{kind:?}");
-        let ack = ReadPropertyMultipleACK::decode(&response[3..]).unwrap();
+        let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&response[3..]))
+            .unwrap();
         let [result] = ack.list_of_read_access_results.as_slice() else {
             panic!("{kind:?}: one object asked for");
         };

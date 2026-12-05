@@ -128,7 +128,10 @@ async fn audit_reporter_monitored_objects_rp_rpm_property_list_and_pics_agree() 
                 results[0].property_array_index,
                 if configured { index } else { None }
             );
-            assert_eq!(results[0].property_value, expected.clone().ok());
+            assert_eq!(
+                results[0].property_value.as_deref(),
+                expected.as_deref().ok()
+            );
             assert_eq!(results[0].error, expected.err());
         }
         let required = vec![
@@ -167,11 +170,11 @@ async fn audit_reporter_monitored_objects_rp_rpm_property_list_and_pics_agree() 
             for row in results {
                 assert_eq!(row.error, None);
                 assert_eq!(
-                    row.property_value,
+                    row.property_value.as_deref(),
                     Some(
-                        read_wire(&fixture.server, row.property_identifier, None)
+                        &read_wire(&fixture.server, row.property_identifier, None)
                             .await
-                            .unwrap()
+                            .unwrap()[..]
                     )
                 );
             }

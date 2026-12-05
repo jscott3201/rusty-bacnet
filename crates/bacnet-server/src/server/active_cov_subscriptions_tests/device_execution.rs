@@ -446,7 +446,9 @@ fn device_execution_view_rpm_budgets_count_canonical_rows_and_preserve_output() 
     .unwrap()
     .read(&db, Some(&view), &mut out, 4096, |_, _, _, _| {})
     .unwrap();
-    let ack = bacnet_services::rpm::ReadPropertyMultipleACK::decode(&out).unwrap();
+    let ack =
+        bacnet_services::rpm::ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&out))
+            .unwrap();
     let properties: Vec<_> = ack.list_of_read_access_results[0]
         .list_of_results
         .iter()
@@ -499,7 +501,9 @@ fn device_execution_view_keeps_context_free_helpers_on_raw_declared_profile() {
     .unwrap();
     let mut raw = BytesMut::new();
     crate::handlers::handle_read_property_multiple(&db, &request, &mut raw).unwrap();
-    let ack = bacnet_services::rpm::ReadPropertyMultipleACK::decode(&raw).unwrap();
+    let ack =
+        bacnet_services::rpm::ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&raw))
+            .unwrap();
     let rows = &ack.list_of_read_access_results[0].list_of_results;
     assert!(
         !rows

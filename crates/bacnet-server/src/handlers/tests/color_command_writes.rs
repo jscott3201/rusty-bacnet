@@ -378,7 +378,7 @@ fn color_properties_over_read_property_multiple() {
     );
     let mut response = BytesMut::new();
     handle_read_property_multiple(&db, &request, &mut response).unwrap();
-    let ack = ReadPropertyMultipleACK::decode(&response).unwrap();
+    let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&response)).unwrap();
     let results = &ack.list_of_read_access_results[0].list_of_results;
     let properties: Vec<_> = results.iter().map(|r| r.property_identifier).collect();
     assert_eq!(properties, references.map(|r| r.property_identifier));

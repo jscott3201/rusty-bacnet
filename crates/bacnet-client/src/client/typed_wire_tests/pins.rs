@@ -311,12 +311,12 @@ pub(super) const PINS: &[(&str, &str, &str)] = &[
     (
         "rpm/local",
         "02 01040205000e0c000000011e0955095719031f",
-        r#"Ok(ReadPropertyMultipleACK { list_of_read_access_results: [ReadAccessResult { object_identifier: ObjectIdentifier(ObjectType::ANALOG_INPUT, 1), list_of_results: [ReadResultElement { property_identifier: PropertyIdentifier::PRESENT_VALUE, property_array_index: None, property_value: Some([68, 65, 168, 0, 0]), error: None }] }] })"#,
+        r#"Ok(ReadPropertyMultipleACK { list_of_read_access_results: [ReadAccessResult { object_identifier: ObjectIdentifier(ObjectType::ANALOG_INPUT, 1), list_of_results: [ReadResultElement { property_identifier: PropertyIdentifier::PRESENT_VALUE, property_array_index: None, property_value: Some(b"DA\xa8\0\0"), error: None }] }] })"#,
     ),
     (
         "rpm/routed",
         "09 012400020105ff0204000e0c000000011e0955095719031f",
-        r#"Ok(ReadPropertyMultipleACK { list_of_read_access_results: [ReadAccessResult { object_identifier: ObjectIdentifier(ObjectType::ANALOG_INPUT, 1), list_of_results: [ReadResultElement { property_identifier: PropertyIdentifier::PRESENT_VALUE, property_array_index: None, property_value: Some([68, 65, 168, 0, 0]), error: None }] }] })"#,
+        r#"Ok(ReadPropertyMultipleACK { list_of_read_access_results: [ReadAccessResult { object_identifier: ObjectIdentifier(ObjectType::ANALOG_INPUT, 1), list_of_results: [ReadResultElement { property_identifier: PropertyIdentifier::PRESENT_VALUE, property_array_index: None, property_value: Some(b"DA\xa8\0\0"), error: None }] }] })"#,
     ),
     (
         "rr-lenient/local",

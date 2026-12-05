@@ -71,6 +71,8 @@ pub use object_mgmt::*;
 pub(crate) use read_property::*;
 pub use read_range::*;
 #[cfg(test)]
+pub(crate) use rpm_budget::{handle_rpm_budgeted, handle_rpm_budgeted_observed};
+#[cfg(test)]
 pub(crate) use write_property::*;
 
 #[cfg(test)]
