@@ -4,6 +4,7 @@ use bacnet_ops::format::PropertyError;
 use bacnet_types::enums::{ErrorClass, ErrorCode, ObjectType};
 use bacnet_types::error::RemoteError;
 use bacnet_types::primitives::ObjectIdentifier;
+use bytes::Bytes;
 
 use super::*;
 
@@ -22,16 +23,19 @@ fn ao1() -> Vec<RawRow> {
     vec![
         (
             PropertyIdentifier::PRESENT_VALUE,
-            Ok(encoded(&[PropertyValue::Real(55.0)])),
+            Ok(Bytes::from(encoded(&[PropertyValue::Real(55.0)]))),
         ),
-        (PropertyIdentifier::PRIORITY_ARRAY, Ok(encoded(&slots))),
+        (
+            PropertyIdentifier::PRIORITY_ARRAY,
+            Ok(Bytes::from(encoded(&slots))),
+        ),
         (
             PropertyIdentifier::RELINQUISH_DEFAULT,
-            Ok(encoded(&[PropertyValue::Real(0.0)])),
+            Ok(Bytes::from(encoded(&[PropertyValue::Real(0.0)]))),
         ),
         (
             PropertyIdentifier::OUT_OF_SERVICE,
-            Ok(encoded(&[PropertyValue::Boolean(false)])),
+            Ok(Bytes::from(encoded(&[PropertyValue::Boolean(false)]))),
         ),
     ]
 }
@@ -85,12 +89,15 @@ fn a_binary_preview_names_the_states() {
     let rows = vec![
         (
             PropertyIdentifier::PRESENT_VALUE,
-            Ok(encoded(&[PropertyValue::Enumerated(1)])),
+            Ok(Bytes::from(encoded(&[PropertyValue::Enumerated(1)]))),
         ),
-        (PropertyIdentifier::PRIORITY_ARRAY, Ok(encoded(&slots))),
+        (
+            PropertyIdentifier::PRIORITY_ARRAY,
+            Ok(Bytes::from(encoded(&slots))),
+        ),
         (
             PropertyIdentifier::RELINQUISH_DEFAULT,
-            Ok(encoded(&[PropertyValue::Enumerated(0)])),
+            Ok(Bytes::from(encoded(&[PropertyValue::Enumerated(0)]))),
         ),
     ];
     let spec = WriteSpec {
@@ -289,7 +296,7 @@ fn a_slot_is_ours_only_by_its_current_value() {
 #[test]
 fn a_priority_array_that_does_not_decode_refuses_the_write() {
     let mut rows = ao1();
-    rows[1].1 = Ok(encoded(&vec![PropertyValue::Null; 4]));
+    rows[1].1 = Ok(Bytes::from(encoded(&vec![PropertyValue::Null; 4])));
     let error = preview(
         &[spec(Some("1"), 12)],
         &[rows.clone().into()],
@@ -299,7 +306,7 @@ fn a_priority_array_that_does_not_decode_refuses_the_write() {
     )
     .unwrap_err();
     assert!(error.contains("Priority_Array"), "{error}");
-    rows[1].1 = Ok(vec![0xFF]);
+    rows[1].1 = Ok(Bytes::from_static(&[0xFF]));
     assert!(
         preview(
             &[spec(Some("1"), 12)],
@@ -332,7 +339,9 @@ fn a_non_commandable_property_keeps_its_old_value_as_the_pre_image() {
     let mut rows = ao1();
     rows.push((
         PropertyIdentifier::DESCRIPTION,
-        Ok(encoded(&[PropertyValue::CharacterString("old".into())])),
+        Ok(Bytes::from(encoded(&[PropertyValue::CharacterString(
+            "old".into(),
+        )]))),
     ));
     let mut description = spec(Some("\"new\""), 12);
     description.property = PropertyIdentifier::DESCRIPTION;
@@ -470,7 +479,7 @@ fn a_date_time_value_previews_its_commanded_slot() {
         let value = object.read_property(property, None).unwrap();
         let mut buf = BytesMut::new();
         encode_property_value(&mut buf, &value).unwrap();
-        (property, Ok(buf.to_vec()))
+        (property, Ok(buf.freeze()))
     };
     let plain = {
         let mut buf = BytesMut::new();

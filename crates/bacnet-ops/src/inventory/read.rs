@@ -9,6 +9,7 @@ use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
+use bytes::Bytes;
 
 use super::record::record;
 use super::{Inventory, InventoryOptions, PointRecord, properties};
@@ -58,7 +59,7 @@ pub async fn read_inventory<T: TransportPort + 'static>(
             .readings
             .iter()
             .map(|reading| {
-                let value = reading.value.clone().map(|value| value.raw);
+                let value = reading.value.clone().map(|value| Bytes::from(value.raw));
                 (reading.property, value)
             })
             .collect(),

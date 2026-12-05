@@ -214,14 +214,17 @@ async fn a_first_read_skips_only_what_a_notification_set() {
     let real = |v: f32| {
         let mut buf = bytes::BytesMut::new();
         bacnet_encoding::primitives::encode_app_real(&mut buf, v);
-        buf.to_vec()
+        buf.freeze()
     };
     let notify = |value: f32, at: Instant| {
         let mut state = shared.lock();
         super::shared::fold(&mut state.snapshot.rows, &[(pv, Ok(real(value)))]);
         state.mark_notified(pv, at);
     };
-    let read = vec![(pv, Ok(real(10.0))), (units, Ok(vec![0x91, 98]))];
+    let read = vec![
+        (pv, Ok(real(10.0))),
+        (units, Ok(bytes::Bytes::from_static(&[0x91, 98]))),
+    ];
 
     // A notification before the read ended is older.
     notify(50.0, Instant::now());
