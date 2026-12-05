@@ -35,7 +35,9 @@ Under every policy, a configured `dcc_password` (or `reinit_password`) that is
 empty or longer than 20 characters fails the same way, since no request could
 match it; leave it unset for no password (#2060, #2094).
 
-ReinitializeDevice's separate password and handler are unchanged.
+`DccPolicy` does not apply to ReinitializeDevice, which keeps its own password
+(`reinit_password`) and handler; the [password throttle](#password-throttle)
+below covers both services.
 
 ## Password throttle
 
@@ -55,7 +57,8 @@ nothing, and a service with no configured password is never throttled.
 A request refused whatever its password never reaches the password check, so
 it spends nothing and its answer says nothing about the password (#2938): a DCC
 request that DenyAll or the source restriction refuses, and a
-ReinitializeDevice request to a server with no `on_reinitialize` handler.
+ReinitializeDevice request to a server with no `on_reinitialize` handler or for
+a state Clause 16.4 does not define.
 
 Refusing a request whose password is right, while the throttle is active,
 departs from the service procedures of Clauses 16.1.2 and 16.4.2. It is a

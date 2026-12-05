@@ -331,10 +331,10 @@ impl Requester {
 
 /// Answer a ReinitializeDevice request: decode it, check its password with
 /// `check_password` and its state, then run `handler` with the database
-/// write-locked. With no handler, a request that decodes is refused with
-/// SERVICES / SERVICE_REQUEST_DENIED before its password is compared
-/// (#2938): every state needs the handler, so the answer can't depend on
-/// the password.
+/// write-locked. With no handler, or for a state Clause 16.4 does not
+/// define, a request that decodes is refused with SERVICES /
+/// SERVICE_REQUEST_DENIED before its password is compared (#2938): it is
+/// refused whatever the password, so the answer can't depend on it.
 ///
 /// `on_accepted` runs only once the request is accepted, meaning the handler
 /// accepted it and any Network Port activation succeeded, under the same
@@ -368,6 +368,8 @@ pub(in crate::server) async fn response(
                     request.invoke_id,
                 );
                 let mut db = db.write().await;
+                // After the password (#2938): this refusal depends on the
+                // device's pending Network Port settings, not the request.
                 let outcome = check_network_ports(state, &mut db)
                     .and_then(|()| invoke(handler, &context, &mut db))
                     .and_then(|()| activate_network_ports(state, &mut db));

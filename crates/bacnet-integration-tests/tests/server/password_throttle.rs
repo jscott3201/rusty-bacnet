@@ -3,8 +3,9 @@
 //! wrong-password error for the right password too, on both services, and
 //! another source is unaffected. A DCC request that local policy refuses
 //! whatever its password (DenyAll, a source the restriction excludes), and
-//! a ReinitializeDevice to a server with no handler, is denied before the
-//! password is compared, and spends nothing (#2938).
+//! a ReinitializeDevice to a server with no handler or for an undefined
+//! state, is denied before the password is compared, and spends nothing
+//! (#2938).
 
 use super::*;
 use bacnet_server::server::{
@@ -13,6 +14,7 @@ use bacnet_server::server::{
 };
 use bacnet_types::enums::{EnableDisable, ErrorClass, ErrorCode, ReinitializedState};
 use bacnet_types::error::{Error, RemoteError};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const RIGHT: &str = "lab-pass";
 
@@ -306,6 +308,57 @@ async fn a_reinit_without_a_handler_is_denied_before_its_password_and_spends_not
             ..DccOutcomeCounters::default()
         }
     );
+
+    client.stop().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// An undefined ReinitializeDevice state is refused whatever its password,
+/// so with a handler installed too it is refused before the password is
+/// compared: a wrong, missing and right password all get
+/// SERVICE_REQUEST_DENIED, the handler never runs, and nothing is spent
+/// from the throttle (#2938).
+#[tokio::test]
+async fn an_undefined_reinit_state_is_denied_before_its_password_and_spends_nothing() {
+    let handled = Arc::new(AtomicUsize::new(0));
+    let counted = handled.clone();
+    let mut server = BACnetServer::bip_builder()
+        .interface(Ipv4Addr::LOCALHOST)
+        .port(0)
+        .broadcast_address(Ipv4Addr::LOCALHOST)
+        .device(bacnet_objects::DeviceIdentity::new(1234, 555).unwrap())
+        .dcc_policy(DccPolicy::RequirePassword)
+        .dcc_password(RIGHT)
+        .reinit_password(RIGHT)
+        .on_reinitialize(move |_, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .password_throttle(one_guess())
+        .build()
+        .await
+        .unwrap();
+    let server_mac = server.local_mac().to_vec();
+    let mut client = make_client().await;
+
+    for raw in [8, u32::MAX] {
+        let state = ReinitializedState::from_raw(raw);
+        for password in [None, Some("guess"), Some(RIGHT)] {
+            let result = reinit_with(&client, &server_mac, state, password).await;
+            assert!(is_denied(&result), "{raw} {password:?}: {result:?}");
+        }
+    }
+    assert_eq!(handled.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        server.reinit_outcome_counters(),
+        ReinitOutcomeCounters::default()
+    );
+    // The source's one token and the server's are both still there.
+    dcc(&client, &server_mac, RIGHT).await.unwrap();
+    // A defined state with a wrong password is still checked, and spends.
+    let wrong = reinit(&client, &server_mac, "guess").await;
+    assert!(is_password_failure(&wrong), "{wrong:?}");
+    assert_eq!(handled.load(Ordering::SeqCst), 0);
 
     client.stop().await.unwrap();
     server.stop().await.unwrap();

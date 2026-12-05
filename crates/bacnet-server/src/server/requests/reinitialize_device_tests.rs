@@ -149,18 +149,29 @@ async fn reinitialize_device_without_a_handler_refuses_every_state() {
 }
 
 /// With no handler every request is refused whatever its password, so the
-/// password is never compared (#2938). With one, a wrong or missing
-/// password is refused first, an undefined state's included.
+/// password is never compared (#2938).
 #[tokio::test(start_paused = true)]
 async fn reinitialize_device_without_a_handler_is_refused_before_its_password() {
     for state in every_state() {
-        for supplied in [None, Some("wrong")] {
+        for supplied in [None, Some("wrong"), Some("reinit-pw")] {
             for initial in [DccState::Enable, DccState::DisableInitiation] {
                 assert_error(
                     dispatch(request_data(state, supplied), Some("reinit-pw"), initial).await,
                     ErrorClass::SERVICES,
                     ErrorCode::SERVICE_REQUEST_DENIED,
                 );
+            }
+        }
+    }
+}
+
+/// With a handler, a defined state's wrong or missing password is refused
+/// before the handler runs.
+#[tokio::test(start_paused = true)]
+async fn reinitialize_device_with_a_handler_checks_a_defined_states_password() {
+    for state in DEFINED_STATES {
+        for supplied in [None, Some("wrong")] {
+            for initial in [DccState::Enable, DccState::DisableInitiation] {
                 let (config, received) = recording_config(Some("reinit-pw"), || Ok(()));
                 assert_error(
                     dispatch_with(request_data(state, supplied), config, initial).await,
@@ -258,22 +269,22 @@ async fn reinitialize_device_accepts_a_twenty_character_multi_octet_password() {
     assert!(states(&received).is_empty());
 }
 
+/// An undefined state is refused whatever its password, so even with a
+/// handler the password is never compared (#2938), and the handler never
+/// runs.
 #[tokio::test(start_paused = true)]
-async fn reinitialize_device_refuses_an_undefined_state_without_the_handler() {
+async fn reinitialize_device_refuses_an_undefined_state_before_its_password() {
     for state in UNDEFINED_STATES {
-        let (config, received) = recording_config(Some("reinit-pw"), || Ok(()));
+        for supplied in [None, Some("wrong"), Some("reinit-pw")] {
+            let (config, received) = recording_config(Some("reinit-pw"), || Ok(()));
 
-        assert_error(
-            dispatch_with(
-                request_data(state, Some("reinit-pw")),
-                config,
-                DccState::Enable,
-            )
-            .await,
-            ErrorClass::SERVICES,
-            ErrorCode::SERVICE_REQUEST_DENIED,
-        );
-        assert!(received.lock().unwrap().is_empty());
+            assert_error(
+                dispatch_with(request_data(state, supplied), config, DccState::Enable).await,
+                ErrorClass::SERVICES,
+                ErrorCode::SERVICE_REQUEST_DENIED,
+            );
+            assert!(received.lock().unwrap().is_empty());
+        }
     }
 }
 

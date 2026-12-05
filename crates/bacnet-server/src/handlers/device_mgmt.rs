@@ -180,10 +180,9 @@ pub(crate) fn handle_reinitialize_device(
 /// Decode a ReinitializeDevice request, check its password with
 /// `check_password`, which the server runs through its throttle, and
 /// return the requested state. A request the server refuses whatever its
-/// password (`refused`: it has no handler) is refused with SERVICES /
-/// SERVICE_REQUEST_DENIED before the password is compared (#2938). A state
-/// Clause 16.4 does not define is refused the same way, after the password
-/// check.
+/// password is refused with SERVICES / SERVICE_REQUEST_DENIED before the
+/// password is compared (#2938): one to a server with no handler
+/// (`refused`), and one for a state Clause 16.4 does not define.
 pub(crate) fn reinitialize_state(
     service_data: &[u8],
     refused: bool,
@@ -193,22 +192,18 @@ pub(crate) fn reinitialize_state(
 
     let request =
         ReinitializeDeviceRequest::decode(service_data).map_err(Error::into_request_reject)?;
-    // Never compared, so nothing is spent from the throttle and the answer
-    // says nothing about the password.
-    if refused {
+    // ACTIVATE_CHANGES (7) is the highest state Clause 16.4 defines. Never
+    // compared, so nothing is spent from the throttle and the answer says
+    // nothing about the password.
+    let undefined =
+        request.reinitialized_state.to_raw() > ReinitializedState::ACTIVATE_CHANGES.to_raw();
+    if refused || undefined {
         return Err(Error::protocol(
             ErrorClass::SERVICES,
             ErrorCode::SERVICE_REQUEST_DENIED,
         ));
     }
     check_password(request.password.as_deref()).map_err(|_| password_failure())?;
-    // ACTIVATE_CHANGES (7) is the highest state Clause 16.4 defines.
-    if request.reinitialized_state.to_raw() > ReinitializedState::ACTIVATE_CHANGES.to_raw() {
-        return Err(Error::protocol(
-            ErrorClass::SERVICES,
-            ErrorCode::SERVICE_REQUEST_DENIED,
-        ));
-    }
     Ok(request.reinitialized_state)
 }
 
