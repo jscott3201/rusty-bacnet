@@ -43,7 +43,7 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::{Bytes, BytesMut};
 
-use crate::objects::{self, ANALOG_VALUES, DEVICE, MAX_REPLY, VENDOR};
+use crate::objects::{self, ANALOG_VALUES, CLAIMED_REVISION, DEVICE, MAX_REPLY, VENDOR};
 
 /// The heap the scenario runs in, in octets: the objects image's
 /// ([`crate::objects::ARENA`]) and 12 KiB, for the seven more objects and the
@@ -216,6 +216,7 @@ pub fn list() -> Result<PointList, Error> {
 /// objects image's.
 pub fn identity() -> Result<DeviceIdentity, Error> {
     Ok(DeviceIdentity::new(DEVICE, VENDOR)?
+        .with_protocol_revision(CLAIMED_REVISION)
         .with_segmentation(bacnet_types::enums::Segmentation::NO_SEGMENTATION)
         .with_services(SERVICES))
 }
