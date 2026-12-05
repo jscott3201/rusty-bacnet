@@ -237,10 +237,11 @@ impl<
             }
             Group::Broadcast | Group::Refuse => return Err(OriginateError::GroupDestination),
         }
-        let source = from.filter(|&port| port != route.port()).map(|port| {
-            let config = &self.ports[usize::from(port.0)];
-            (config.network, config.mac)
-        });
+        // `from` is one of the ports, checked above.
+        let source = from
+            .filter(|&port| port != route.port())
+            .and_then(|port| self.ports.get(usize::from(port.0)))
+            .map(|config| (config.network, config.mac));
         npdu.source = source.as_ref().map(|(network, mac)| Address {
             network: *network,
             mac: mac.as_slice(),
@@ -299,10 +300,9 @@ impl<
         let ports = &self.ports[..self.port_count];
         // Only another port needs the source fields.
         let named = from.filter(|_| ports.len() > 1);
-        let source = named.map(|port| {
-            let config = &ports[usize::from(port.0)];
-            (config.network, config.mac)
-        });
+        let source = named
+            .and_then(|port| ports.get(usize::from(port.0)))
+            .map(|config| (config.network, config.mac));
         npdu.source = source.as_ref().map(|(network, mac)| Address {
             network: *network,
             mac: mac.as_slice(),

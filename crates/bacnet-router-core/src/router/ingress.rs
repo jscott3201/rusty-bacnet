@@ -120,7 +120,8 @@ pub enum Discard {
     /// its DNET is 0xFFFF or the arrival network, or has no route.
     Unroutable,
     /// Its rewrite can't be written: longer than the scratch, or with a
-    /// field no NPDU may carry, such as an SNET of 0.
+    /// field no NPDU may carry, such as an SNET of 0. Or, for a local
+    /// delivery, its reply can't be addressed.
     Unwritable,
     /// A global broadcast, or an I-Am-Router, Router-Busy,
     /// Router-Available or Who-Is-Router the router would pass on, seen
@@ -164,9 +165,23 @@ pub(super) struct Arrival<'f> {
     pub(super) now: Instant,
 }
 
-/// The local delivery of `npdu`'s APDU.
-fn local<'f>(at: &Arrival<'_>, npdu: &Npdu<'f>, group: bool, global: bool) -> Local<'f> {
-    Local {
+/// The local delivery of `npdu`'s APDU, or `None` when its reply can't be
+/// addressed ([`ReplyPlan::new`](super::ReplyPlan::new) refuses it).
+///
+/// A received frame never gets `None`. The reply goes to the SNET and SADR,
+/// which the decoder refuses as 0, 0xFFFF, empty or too long, and comes
+/// from the DNET and DADR only when they name the router itself: a DNET the
+/// decoder found nonzero, not 0xFFFF, and a DADR that is neither empty nor
+/// too long. The link source was admitted as a [`Mac`] already.
+fn local<'f>(at: &Arrival<'_>, npdu: &Npdu<'f>, group: bool, global: bool) -> Option<Local<'f>> {
+    let reply = super::ReplyPlan::new(
+        at.port,
+        at.source,
+        (!group).then_some(npdu.destination).flatten(),
+        npdu.source,
+    )
+    .ok()?;
+    Some(Local {
         apdu: npdu.payload,
         apdu_offset: npdu.payload_offset,
         source: npdu.source,
@@ -174,14 +189,13 @@ fn local<'f>(at: &Arrival<'_>, npdu: &Npdu<'f>, group: bool, global: bool) -> Lo
         global,
         expecting_reply: npdu.expecting_reply,
         priority: npdu.priority,
-        reply: super::ReplyPlan::new(
-            at.port,
-            at.source,
-            (!group).then_some(npdu.destination).flatten(),
-            npdu.source,
-        )
-        .expect("local delivery has valid bounded node addresses"),
-    }
+        reply,
+    })
+}
+
+/// A delivery, or one [`local`] refused, discarded as unwritable.
+fn delivery(local: Option<Local<'_>>) -> Received<'_> {
+    local.map_or(Received::Discarded(Discard::Unwritable), Received::Local)
 }
 
 impl<
@@ -269,7 +283,7 @@ impl<
         host: &mut impl Host,
     ) -> Received<'f> {
         let Some(destination) = npdu.destination else {
-            return Received::Local(local(at, npdu, at.link_group, false));
+            return delivery(self.deliver(at, npdu, at.link_group, false));
         };
         if destination.network == GLOBAL_NETWORK {
             if self.dropped_as_own(npdu) {
@@ -290,13 +304,13 @@ impl<
                 }
             }
             self.forward_global(at, npdu, host);
-            return Received::Local(local(at, npdu, true, true));
+            return delivery(self.deliver(at, npdu, true, true));
         }
         // The router's own address on any of its networks is its own
         // application's, before any route is looked up (Clause 6.1, Figure
         // 6-12). A DLEN 0 broadcast names no one node, so it is never that.
         if !destination.mac.is_empty() && self.is_own(destination) {
-            return Received::Local(local(at, npdu, false, false));
+            return delivery(self.deliver(at, npdu, false, false));
         }
         let route = match self.find_route(at, npdu, destination.network, options, host) {
             Ok(route) => route,
@@ -304,9 +318,12 @@ impl<
         };
         let mut delivered = None;
         if route.port() == at.port && route.is_direct() {
-            let own = &self.ports[usize::from(at.port.0)].mac;
-            if !destination.mac.is_empty() && *own == *destination.mac {
-                return Received::Local(local(at, npdu, false, false));
+            let own = self
+                .ports
+                .get(usize::from(at.port.0))
+                .map(|config| &config.mac);
+            if !destination.mac.is_empty() && own.is_some_and(|own| *own == *destination.mac) {
+                return delivery(self.deliver(at, npdu, false, false));
             }
             // A DLEN 0 broadcast on the arrival network is delivered, and
             // also sent back out the arrival port below, as the hosted
@@ -314,7 +331,7 @@ impl<
             // the port's limit is delivered and also draws reason 4, since
             // the relay gains SNET and SADR.
             if destination.mac.is_empty() {
-                delivered = Some(local(at, npdu, true, false));
+                delivered = self.deliver(at, npdu, true, false);
             }
         }
         let mut npdu = *npdu;
@@ -330,13 +347,29 @@ impl<
                     mac: &[],
                 });
                 if route.port() == at.port {
-                    delivered = Some(local(at, &npdu, true, false));
+                    delivered = self.deliver(at, &npdu, true, false);
                 }
             }
             Group::Broadcast | Group::Refuse => return self.group_drop(),
         }
         let forwarded = self.forward(at, &npdu, &route, host);
         delivered.map_or(forwarded, Received::Local)
+    }
+
+    /// [`local`], counting a delivery whose reply can't be addressed as a
+    /// write failure.
+    fn deliver<'f>(
+        &mut self,
+        at: &Arrival<'f>,
+        npdu: &Npdu<'f>,
+        group: bool,
+        global: bool,
+    ) -> Option<Local<'f>> {
+        let delivered = local(at, npdu, group, global);
+        if delivered.is_none() {
+            bump(&mut self.counters.write_failures);
+        }
+        delivered
     }
 
     /// Whether `npdu`'s SNET and SADR name the router itself; if so, it is
@@ -516,3 +549,7 @@ impl<
         Received::Discarded(Discard::GroupDadr)
     }
 }
+
+#[cfg(test)]
+#[path = "ingress_tests.rs"]
+mod tests;

@@ -195,7 +195,7 @@ fn write_with_header(
     data: impl FnOnce(&mut [u8]) -> Option<usize>,
 ) -> Option<usize> {
     let at = header.encode_into(scratch).ok()?;
-    Some(at + data(&mut scratch[at..])?)
+    Some(at + data(scratch.get_mut(at..)?)?)
 }
 
 /// The routes from network `from` on that have a wire Port ID, ascending,
@@ -323,7 +323,12 @@ impl<
                     ..Npdu::message(message, &[])
                 };
                 let port = task.port;
-                let link_limit = self.ports[usize::from(port.0)].max_npdu.get(false);
+                // The request came in on one of the ports. An unknown one
+                // would leave no room, so the answer would fail to write.
+                let link_limit = self
+                    .ports
+                    .get(usize::from(port.0))
+                    .map_or(0, |config| config.max_npdu.get(false));
                 let budget = link_limit.min(self.scratch.len()).min(501);
                 // A relay may retain the destination and add its ingress source.
                 // Reserve that header on the 501-octet path even on a larger link.
