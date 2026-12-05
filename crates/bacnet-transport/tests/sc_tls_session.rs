@@ -8,6 +8,7 @@ mod sc_kx;
 
 use std::sync::Arc;
 
+use bacnet_test_pki::{Leaf, Spec};
 use bacnet_transport::sc::{ScPeerChainLimit, WebSocketPort};
 use bacnet_transport::sc_hub::ScHub;
 use bacnet_transport::sc_tls::{
@@ -17,7 +18,6 @@ use bacnet_transport::sc_tls::{
     ScTlsSession, ScTlsSide, ScTlsVersion,
 };
 use futures_util::{SinkExt, StreamExt};
-use rustls::pki_types::CertificateDer;
 use sc_kx::*;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -345,22 +345,19 @@ async fn a_long_presented_chain_gives_a_report_of_bounded_size() {
 
     // RSA certificates of another CA, nothing to do with the site, each
     // padded with names to about 3.5 KB.
-    let other_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap();
     let names = (0..80).map(|i| format!("unrelated-{i:04}.elsewhere.example"));
-    let mut other = rcgen::CertificateParams::new(names.collect::<Vec<_>>()).unwrap();
-    other
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, "unrelated");
-    let other = other.self_signed(&other_key).unwrap().der().to_vec();
+    let other = Leaf::self_signed(
+        Spec::names(names)
+            .key(KeyAlg::Rsa2048)
+            .common_name("unrelated"),
+    )
+    .der();
     let extras = ScPeerChainLimit::MAX - 1;
     assert!(extras > 2 * MAX_PRESENTED, "{extras}");
 
     let (leaf, key) = site.identity();
     let mut chain = vec![leaf];
-    chain.extend(std::iter::repeat_n(
-        CertificateDer::from(other.clone()),
-        extras,
-    ));
+    chain.extend(std::iter::repeat_n(other, extras));
     let sent: usize = chain.iter().map(|der| der.len()).sum();
     // Over 50 KB, and within the library's 64 KiB less one byte, framing
     // included.

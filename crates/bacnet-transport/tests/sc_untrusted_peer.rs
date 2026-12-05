@@ -3,62 +3,45 @@
 
 use std::{sync::Arc, time::Duration};
 
+use bacnet_test_pki::{Key, KeyAlg, Leaf, Spec};
 use bacnet_transport::sc::{ScConnectError, ScWebSocketErrorKind};
 use bacnet_transport::sc_tls::{ScNodeTlsConfig, ScUntrustedPeerInfo, TlsWebSocket};
 use bacnet_types::error::Error;
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::CertificateDer;
 use tokio::net::TcpListener;
 
+/// A CA named `name`, whose leaves all have the subject "diagnostic peer".
 struct Ca {
-    params: rcgen::CertificateParams,
-    key: rcgen::KeyPair,
+    pki: bacnet_test_pki::Ca,
     der: CertificateDer<'static>,
 }
 
 impl Ca {
     fn new(name: &str) -> Self {
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        params.distinguished_name = rcgen::DistinguishedName::new();
-        params
-            .distinguished_name
-            .push(rcgen::DnType::CommonName, name);
-        let key = rcgen::KeyPair::generate().unwrap();
-        let der = params.self_signed(&key).unwrap().der().clone();
-        Self { params, key, der }
+        let pki = bacnet_test_pki::Ca::root(Spec::new().common_name(name));
+        Self {
+            der: pki.der(),
+            pki,
+        }
     }
 
-    fn leaf(&self, name: &str, expired: bool) -> (CertificateDer<'static>, rcgen::KeyPair) {
-        let mut params = rcgen::CertificateParams::new(vec![name.into()]).unwrap();
-        params.distinguished_name = rcgen::DistinguishedName::new();
-        params
-            .distinguished_name
-            .push(rcgen::DnType::CommonName, "diagnostic peer");
-        if expired {
-            params.not_before = rcgen::date_time_ymd(2000, 1, 1);
-            params.not_after = rcgen::date_time_ymd(2001, 1, 1);
-        }
-        let key = rcgen::KeyPair::generate().unwrap();
-        let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
-        (params.signed_by(&key, &issuer).unwrap().der().clone(), key)
+    fn leaf(&self, name: &str, expired: bool) -> Leaf {
+        let spec = Spec::names([name]).common_name("diagnostic peer");
+        self.pki.leaf(if expired { spec.expired() } else { spec })
     }
 
     fn node(&self) -> ScNodeTlsConfig {
-        let (der, key) = self.leaf("node", false);
-        ScNodeTlsConfig::from_der(
-            vec![self.der.clone()],
-            vec![der],
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )
-        .unwrap()
+        let leaf = self.leaf("node", false);
+        ScNodeTlsConfig::from_der(vec![self.der.clone()], vec![leaf.der()], leaf.key().der())
+            .unwrap()
     }
 }
 
-fn server(chain: Vec<CertificateDer<'static>>, key: &rcgen::KeyPair) -> Arc<rustls::ServerConfig> {
+fn server(chain: Vec<CertificateDer<'static>>, key: &Key) -> Arc<rustls::ServerConfig> {
     Arc::new(
         rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
             .with_no_client_auth()
-            .with_single_cert(chain, PrivatePkcs8KeyDer::from(key.serialize_der()).into())
+            .with_single_cert(chain, key.der())
             .unwrap(),
     )
 }
@@ -120,14 +103,14 @@ fn info(error: &Error) -> &ScUntrustedPeerInfo {
 #[tokio::test]
 async fn wrong_ca_keeps_exact_leaf_extras_and_malformed_metadata() {
     let ca = Ca::new("untrusted fixture CA");
-    let (leaf, key) = ca.leaf("localhost", false);
+    let leaf = ca.leaf("localhost", false);
     let malformed = CertificateDer::from(vec![0xff, 0, 1]);
-    let chain = vec![leaf, ca.der.clone(), malformed];
+    let chain = vec![leaf.der(), ca.der.clone(), malformed];
     let node = Ca::new("foreign fixture CA").node();
-    let clean = reject(server(chain[..2].to_vec(), &key), node.clone(), false).await;
+    let clean = reject(server(chain[..2].to_vec(), leaf.key()), node.clone(), false).await;
     assert!(clean.to_string().contains("UnknownIssuer"), "{clean}");
     assert_eq!(info(&clean).certificates()[0].der(), chain[0].as_ref());
-    let error = reject(server(chain.clone(), &key), node, false).await;
+    let error = reject(server(chain.clone(), leaf.key()), node, false).await;
     // WebPKI sees the malformed extra while trying to build this untrusted
     // chain. Display parsing must preserve that original BadEncoding reason.
     assert!(error.to_string().contains("BadEncoding"), "{error}");
@@ -160,17 +143,20 @@ async fn wrong_ca_keeps_exact_leaf_extras_and_malformed_metadata() {
 async fn concurrent_name_and_date_rejections_share_config_without_mixing_chains() {
     let ca = Ca::new("untrusted fixture CA");
     let node = ca.node();
-    let (name_der, name_key) = ca.leaf("different.invalid", false);
-    let (date_der, date_key) = ca.leaf("localhost", true);
+    let (name_leaf, date_leaf) = (
+        ca.leaf("different.invalid", false),
+        ca.leaf("localhost", true),
+    );
+    let (name_der, date_der) = (name_leaf.der(), date_leaf.der());
     // Both futures are polled by one task: thread/task-wide mutable slots would mix them.
     let (name, date) = tokio::join!(
         reject(
-            server(vec![name_der.clone()], &name_key),
+            server(vec![name_der.clone()], name_leaf.key()),
             node.clone(),
             false
         ),
         reject(
-            server(vec![date_der.clone()], &date_key),
+            server(vec![date_der.clone()], date_leaf.key()),
             node.clone(),
             true
         ),
@@ -218,15 +204,9 @@ impl rustls::server::ResolvesServerCert for DeliberatelyInvalidIdentity {
     }
 }
 
-fn invalid_server(
-    chain: Vec<CertificateDer<'static>>,
-    key: rcgen::KeyPair,
-) -> Arc<rustls::ServerConfig> {
+fn invalid_server(chain: Vec<CertificateDer<'static>>, key: &Key) -> Arc<rustls::ServerConfig> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let signing_key = provider
-        .key_provider
-        .load_private_key(PrivatePkcs8KeyDer::from(key.serialize_der()).into())
-        .unwrap();
+    let signing_key = provider.key_provider.load_private_key(key.der()).unwrap();
     Arc::new(
         rustls::ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
@@ -244,7 +224,7 @@ async fn malformed_leaf_and_signature_rejections_preserve_original_failure() {
     let node = ca.node();
     let malformed = CertificateDer::from(vec![0xff, 0, 1]);
     let error = reject(
-        invalid_server(vec![malformed.clone()], rcgen::KeyPair::generate().unwrap()),
+        invalid_server(vec![malformed.clone()], &Key::generate(KeyAlg::P256)),
         node.clone(),
         false,
     )
@@ -255,9 +235,9 @@ async fn malformed_leaf_and_signature_rejections_preserve_original_failure() {
 
     // The certificate verifier accepts this trusted leaf; CertificateVerify
     // is signed by a different key and must still be rejected afterwards.
-    let (leaf, _) = ca.leaf("localhost", false);
+    let leaf = ca.leaf("localhost", false).der();
     let error = reject(
-        invalid_server(vec![leaf.clone()], rcgen::KeyPair::generate().unwrap()),
+        invalid_server(vec![leaf.clone()], &Key::generate(KeyAlg::P256)),
         node,
         true,
     )

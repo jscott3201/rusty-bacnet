@@ -9,9 +9,8 @@ mod support;
 
 use std::path::PathBuf;
 
+use bacnet_test_pki::Usage::{ClientAuth, ServerAuth};
 use bacnet_transport::sc_hub::{ScHub, ScHubHandshakeTimeouts, ScHubTlsConfig};
-use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, ServerAuth};
-use rustls::pki_types::PrivatePkcs8KeyDer;
 use serde_json::Value;
 use support::sc::{Leaf, Site};
 use support::{Files, Process, bounded, command};
@@ -41,8 +40,8 @@ impl Node {
     fn new(files: &Files, site: &Site, leaf: &Leaf) -> Self {
         Self {
             ca: files.write("site.pem", site.ca.pem()),
-            cert: files.write("node.pem", leaf.cert.pem()),
-            key: files.write("node.key", leaf.key.serialize_pem()),
+            cert: files.write("node.pem", leaf.pem()),
+            key: files.write("node.key", leaf.key().pem()),
         }
     }
 
@@ -222,9 +221,9 @@ async fn a_failed_dial_names_its_phase_and_exits_5() {
     // The hub presents its own certificate and another site's CA.
     let leaf = site.leaf("127.0.0.1", ServerAuth, None);
     let tls = ScHubTlsConfig::from_der(
-        vec![site.ca.der().clone()],
-        vec![leaf.cert.der().clone(), Site::new().ca.der().clone()],
-        PrivatePkcs8KeyDer::from(leaf.key.serialize_der()).into(),
+        vec![site.ca.der()],
+        vec![leaf.der(), Site::new().ca.der()],
+        leaf.key().der(),
     )
     .unwrap();
     let (mut hub, url) = start_hub(tls).await;

@@ -8,9 +8,10 @@ use bacnet_transport::sc::{
     ScTlsAlgorithms,
 };
 
-use super::{declared, pics, pics_of, with_key};
+use super::{declared, node_config, pics, pics_of, with_key};
 use crate::pics::PicsScTls;
 use crate::pics::sc_tls::hub_note;
+use bacnet_test_pki::KeyAlg;
 
 const ON: &str = "on (an addition to Annex AB.7.4)";
 
@@ -20,27 +21,12 @@ fn pin_set(count: u8) -> ScHubKeyPins {
 }
 
 fn node(check: ScHubNameCheck, pins: u8) -> ScTlsAlgorithms {
-    with_key(&rcgen::PKCS_ECDSA_P256_SHA256).with_hub_check(ScHubCheck::new(check, &pin_set(pins)))
+    with_key(KeyAlg::P256).with_hub_check(ScHubCheck::new(check, &pin_set(pins)))
 }
 
 #[test]
 fn the_node_configuration_reads_back_its_hub_check() {
-    use bacnet_transport::sc_tls::ScNodeTlsConfig;
-    let ca_key = rcgen::KeyPair::generate().unwrap();
-    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let ca = ca_params.self_signed(&ca_key).unwrap();
-    let leaf_key = rcgen::KeyPair::generate().unwrap();
-    let leaf = rcgen::CertificateParams::new(vec!["node".into()])
-        .unwrap()
-        .signed_by(&leaf_key, &rcgen::Issuer::from_params(&ca_params, &ca_key))
-        .unwrap();
-    let built = ScNodeTlsConfig::from_der(
-        vec![ca.der().clone()],
-        vec![leaf.der().clone()],
-        tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
-    )
-    .unwrap();
+    let built = node_config(KeyAlg::P256);
     assert_eq!(
         built.algorithms().hub_check(),
         Some(ScHubCheck::new(ScHubNameCheck::Required, &pin_set(0)))

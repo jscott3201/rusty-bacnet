@@ -20,7 +20,7 @@ fn client(ca: &TestCa) -> tokio_rustls::TlsConnector {
     .with_protocol_versions(&[&rustls::version::TLS13])
     .unwrap()
     .with_root_certificates(roots)
-    .with_client_auth_cert(chain, PrivatePkcs8KeyDer::from(key.serialize_der()).into())
+    .with_client_auth_cert(chain, key)
     .unwrap();
     tokio_rustls::TlsConnector::from(Arc::new(config))
 }

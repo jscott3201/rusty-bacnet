@@ -5,7 +5,7 @@
 #[allow(dead_code)]
 mod support;
 
-use rcgen::ExtendedKeyUsagePurpose::ClientAuth;
+use bacnet_test_pki::Usage::ClientAuth;
 use support::sc::{Site, cli, read};
 use support::{Files, Process};
 
@@ -63,8 +63,8 @@ fn mcp_serve_on_a_refused_hub_names_the_error_code() {
     let files = Files::new();
     let ca = files.write("site.pem", site.ca.pem());
     let leaf = site.leaf("mcp", ClientAuth, None);
-    let cert = files.write("node.pem", leaf.cert.pem());
-    let key = files.write("node.key", leaf.key.serialize_pem());
+    let cert = files.write("node.pem", leaf.pem());
+    let key = files.write("node.key", leaf.key().pem());
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();

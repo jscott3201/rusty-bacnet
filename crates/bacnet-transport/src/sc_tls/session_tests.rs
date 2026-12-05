@@ -9,26 +9,15 @@ use crate::sc::ScOid;
 /// Certificates under one P-384 CA: P-256, P-384, Ed25519, RSA 2048 and
 /// RSA 3072 leaves, then the CA itself.
 static FIXTURES: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
-    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
-    let ca = ca_params.self_signed(&ca_key).unwrap();
-    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
-    let leaf = |key: rcgen::KeyPair| {
-        rcgen::CertificateParams::new(vec!["node".into()])
-            .unwrap()
-            .signed_by(&key, &issuer)
-            .unwrap()
-            .der()
-            .to_vec()
-    };
-    let rsa = |size| rcgen::KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, size).unwrap();
+    use bacnet_test_pki::{Ca, KeyAlg, Spec};
+    let ca = Ca::root(Spec::new().key(KeyAlg::P384));
+    let leaf = |key| ca.leaf(Spec::names(["node"]).key(key)).der().to_vec();
     vec![
-        leaf(rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap()),
-        leaf(rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap()),
-        leaf(rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap()),
-        leaf(rsa(rcgen::RsaKeySize::_2048)),
-        leaf(rsa(rcgen::RsaKeySize::_3072)),
+        leaf(KeyAlg::P256),
+        leaf(KeyAlg::P384),
+        leaf(KeyAlg::Ed25519),
+        leaf(KeyAlg::Rsa2048),
+        leaf(KeyAlg::Rsa3072),
         ca.der().to_vec(),
     ]
 });

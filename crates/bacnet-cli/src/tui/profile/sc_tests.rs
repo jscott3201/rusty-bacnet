@@ -15,11 +15,7 @@ fn cli(args: &[&str]) -> crate::args::Cli {
 /// Real PEM files: a self-signed certificate, used as CA and node cert, and
 /// its private key. Returns (ca, cert, key) paths and the key's PEM text.
 pub(crate) fn pem_files(dir: &Path) -> (PathBuf, PathBuf, PathBuf, String) {
-    let pair = rcgen::KeyPair::generate().unwrap();
-    let cert = rcgen::CertificateParams::new(vec!["127.0.0.1".into()])
-        .unwrap()
-        .self_signed(&pair)
-        .unwrap();
+    let cert = bacnet_test_pki::Leaf::self_signed(bacnet_test_pki::Spec::names(["127.0.0.1"]));
     let (ca, crt, key) = (
         dir.join("ca.pem"),
         dir.join("node.pem"),
@@ -27,13 +23,13 @@ pub(crate) fn pem_files(dir: &Path) -> (PathBuf, PathBuf, PathBuf, String) {
     );
     std::fs::write(&ca, cert.pem()).unwrap();
     std::fs::write(&crt, cert.pem()).unwrap();
-    std::fs::write(&key, pair.serialize_pem()).unwrap();
+    std::fs::write(&key, cert.key().pem()).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    (ca, crt, key, pair.serialize_pem())
+    (ca, crt, key, cert.key().pem())
 }
 
 /// An SC profile naming `dir`'s files, with no identity yet.

@@ -13,6 +13,7 @@ use bacnet_client::client::BACnetClient;
 use bacnet_endpoint::identity::DeviceIdentity;
 use bacnet_endpoint::sc::ScEndpointBuilder;
 use bacnet_endpoint::session::EndpointSession;
+use bacnet_test_pki::{Ca, Leaf, Spec};
 use bacnet_transport::sc::{
     ScActiveHub, ScConnectError, ScConnectionState, ScDisconnectCause, ScEvent, ScHubDialer,
     ScLinkMonitor, ScLinkStatus, ScReconnectConfig, ScTransport, ScWebSocketErrorKind,
@@ -21,7 +22,7 @@ use bacnet_transport::sc_hub::{ScHub, ScHubTlsConfig};
 use bacnet_transport::sc_tls::{ScNodeTlsConfig, TlsWebSocket};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier, Segmentation, ServiceSupported};
 use bacnet_types::primitives::ObjectIdentifier;
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::CertificateDer;
 use tokio::sync::broadcast;
 
 const PRIMARY_VMAC: [u8; 6] = [0x10; 6];
@@ -42,48 +43,29 @@ type Link = (ScConnectionState, Option<ScActiveHub>, Option<[u8; 6]>);
 struct Pki {
     ca: CertificateDer<'static>,
     node: ScNodeTlsConfig,
-    hubs: Vec<(CertificateDer<'static>, Vec<u8>)>,
+    hubs: Vec<Leaf>,
 }
 
 impl Pki {
     fn new() -> Self {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = rcgen::KeyPair::generate().unwrap();
-        let ca = params.self_signed(&key).unwrap().der().clone();
-        let issuer = rcgen::Issuer::from_params(&params, &key);
-        let leaf = |name: &str| {
-            let mut params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
-            params.distinguished_name = rcgen::DistinguishedName::new();
-            params
-                .distinguished_name
-                .push(rcgen::DnType::CommonName, name);
-            let key = rcgen::KeyPair::generate().unwrap();
-            (
-                params.signed_by(&key, &issuer).unwrap().der().clone(),
-                key.serialize_der(),
-            )
-        };
-        let (node_der, node_key) = leaf("endpoint node");
-        let node = ScNodeTlsConfig::from_der(
-            vec![ca.clone()],
-            vec![node_der],
-            PrivatePkcs8KeyDer::from(node_key).into(),
-        )
-        .unwrap();
+        let ca = Ca::new();
+        let leaf = |name: &str| ca.leaf(Spec::names(["localhost"]).common_name(name));
+        let node = leaf("endpoint node");
+        let node =
+            ScNodeTlsConfig::from_der(vec![ca.der()], node.chain(), node.key().der()).unwrap();
         let hubs = vec![leaf("primary hub"), leaf("failover hub")];
-        Self { ca, node, hubs }
+        Self {
+            ca: ca.der(),
+            node,
+            hubs,
+        }
     }
 
     async fn hub(&self, index: usize, addr: &str, vmac: [u8; 6]) -> std::io::Result<ScHub> {
-        let (der, key) = &self.hubs[index];
-        let config = ScHubTlsConfig::from_der(
-            vec![self.ca.clone()],
-            vec![der.clone()],
-            PrivatePkcs8KeyDer::from(key.clone()).into(),
-        )
-        .unwrap();
+        let hub = &self.hubs[index];
+        let config =
+            ScHubTlsConfig::from_der(vec![self.ca.clone()], hub.chain(), hub.key().der()).unwrap();
         ScHub::start(addr, config, vmac, [index as u8 + 1; 16])
             .await
             .map_err(|e| std::io::Error::other(e.to_string()))

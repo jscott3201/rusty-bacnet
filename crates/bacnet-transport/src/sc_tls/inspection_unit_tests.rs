@@ -97,37 +97,16 @@ fn every_key_type_the_pinned_provider_loads_names_its_public_key() {
     }
 }
 
-fn ca(name: &str) -> (rcgen::CertificateParams, rcgen::KeyPair) {
-    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    params.distinguished_name = rcgen::DistinguishedName::new();
-    params
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, name);
-    (params, rcgen::KeyPair::generate().unwrap())
-}
-
-fn signed(
-    params: &rcgen::CertificateParams,
-    key: &rcgen::KeyPair,
-    by: &(rcgen::CertificateParams, rcgen::KeyPair),
-) -> String {
-    params
-        .signed_by(key, &rcgen::Issuer::from_params(&by.0, &by.1))
-        .unwrap()
-        .pem()
-}
-
 #[test]
 fn direct_issuer_needs_a_bundle_ca_that_signed_the_leaf_itself() {
-    let root = ca("site root");
-    let root_pem = root.0.self_signed(&root.1).unwrap().pem();
-    let intermediate = ca("site issuing");
-    let intermediate_pem = signed(&intermediate.0, &intermediate.1, &root);
-    let node = || rcgen::CertificateParams::new(vec!["node".into()]).unwrap();
-    let node_key = rcgen::KeyPair::generate().unwrap();
-    let leaf = signed(&node(), &node_key, &intermediate);
-    let direct = signed(&node(), &node_key, &root);
+    use bacnet_test_pki::{Ca, Spec};
+    let root = Ca::root(Spec::new().common_name("site root"));
+    let root_pem = root.pem();
+    let intermediate = root.intermediate(Spec::new().common_name("site issuing"));
+    let intermediate_pem = intermediate.pem();
+    let node = || Spec::names(["node"]);
+    let leaf = intermediate.leaf(node()).pem();
+    let direct = root.leaf(node()).pem();
     let check = |identity: &str, trust: Option<&str>| {
         let report =
             inspect_sc_pem(identity.as_bytes(), trust.map(str::as_bytes), None, Some(0)).unwrap();
@@ -151,8 +130,7 @@ fn direct_issuer_needs_a_bundle_ca_that_signed_the_leaf_itself() {
     );
     assert_eq!(check(&leaf, Some(&both)), (ScDirectIssuer::Direct, Some(1)));
     // Same subject name, another key: the signature decides.
-    let namesake = ca("site root");
-    let namesake_pem = namesake.0.self_signed(&namesake.1).unwrap().pem();
+    let namesake_pem = root.impostor().pem();
     assert_eq!(
         check(&direct, Some(&namesake_pem)),
         (ScDirectIssuer::NotDirect, None)

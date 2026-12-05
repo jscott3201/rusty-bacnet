@@ -447,35 +447,22 @@ fn sc_tls() -> (
     bacnet_transport::sc_hub::ScHubTlsConfig,
     bacnet_transport::sc_tls::ScNodeTlsConfig,
 ) {
-    use rcgen::{CertificateParams, Issuer, KeyPair};
-    use rustls::pki_types::PrivatePkcs8KeyDer;
+    use bacnet_test_pki::{Ca, Spec};
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let ca_key = KeyPair::generate().unwrap();
-    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
-    let issuer = Issuer::from_params(&ca_params, &ca_key);
-    let leaf = |names: Vec<String>| {
-        let key = KeyPair::generate().unwrap();
-        let cert = CertificateParams::new(names)
-            .unwrap()
-            .signed_by(&key, &issuer)
-            .unwrap();
-        (cert, PrivatePkcs8KeyDer::from(key.serialize_der()))
-    };
-    let (hub_cert, hub_key) = leaf(vec!["localhost".into(), "127.0.0.1".into()]);
-    let (node_cert, node_key) = leaf(vec!["node".into()]);
+    let ca = Ca::new();
+    let hub = ca.leaf(Spec::names(["localhost", "127.0.0.1"]));
+    let node = ca.leaf(Spec::names(["node"]));
     (
         bacnet_transport::sc_hub::ScHubTlsConfig::from_der(
-            vec![ca_cert.der().clone()],
-            vec![hub_cert.der().clone()],
-            hub_key.into(),
+            vec![ca.der()],
+            hub.chain(),
+            hub.key().der(),
         )
         .unwrap(),
         bacnet_transport::sc_tls::ScNodeTlsConfig::from_der(
-            vec![ca_cert.der().clone()],
-            vec![node_cert.der().clone()],
-            node_key.into(),
+            vec![ca.der()],
+            node.chain(),
+            node.key().der(),
         )
         .unwrap(),
     )

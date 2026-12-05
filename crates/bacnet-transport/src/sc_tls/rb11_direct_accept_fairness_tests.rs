@@ -1,7 +1,7 @@
 //! RB-11 listener-path fairness over real TLS peers (Refs #518).
 //!
-//! Loopback TLS fixtures only; all credentials are generated in-test with
-//! `rcgen` and no keys or certificates are committed. Asserts the
+//! Loopback TLS fixtures only; all credentials are generated in-test by the
+//! test PKI and no keys or certificates are committed. Asserts the
 //! per-origin quota caps a bursty peer while another peer progresses, and
 //! that startup validation rejects bad limits before binding.
 
@@ -14,44 +14,19 @@ use crate::sc_tls::ScNodeTlsConfig;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use bacnet_test_pki::{Ca, Spec};
 use bytes::BytesMut;
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 
-struct TestCa {
-    params: rcgen::CertificateParams,
-    key: rcgen::KeyPair,
-    ca: CertificateDer<'static>,
-}
+struct TestCa(Ca);
 
 impl TestCa {
     fn generate() -> Self {
-        let mut params =
-            rcgen::CertificateParams::new(Vec::<String>::new()).expect("empty SANs are valid");
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.self_signed(&key).unwrap();
-        Self {
-            params,
-            key,
-            ca: cert.der().clone(),
-        }
+        Self(Ca::new())
     }
 
-    fn node_config(&self, sans: Vec<String>) -> ScNodeTlsConfig {
-        let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
-        let params = rcgen::CertificateParams::new(sans).unwrap();
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.signed_by(&key, &issuer).unwrap();
-        let chain: Vec<CertificateDer<'static>> =
-            rustls::pki_types::pem::PemObject::pem_slice_iter(cert.pem().as_bytes())
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-        ScNodeTlsConfig::from_der(
-            vec![self.ca.clone()],
-            chain,
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )
-        .unwrap()
+    fn node_config(&self, names: &[&str]) -> ScNodeTlsConfig {
+        let leaf = self.0.leaf(Spec::names(names.iter().copied()));
+        ScNodeTlsConfig::from_der(vec![self.0.der()], leaf.chain(), leaf.key().der()).unwrap()
     }
 }
 
@@ -81,24 +56,7 @@ async fn start_listener_with(
     DirectListener,
     tokio::sync::mpsc::Receiver<crate::port::ReceivedNpdu>,
 ) {
-    let (chain, key) = {
-        let issuer = rcgen::Issuer::from_params(&ca.params, &ca.key);
-        let params =
-            rcgen::CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.signed_by(&key, &issuer).unwrap();
-        let chain: Vec<CertificateDer<'static>> =
-            rustls::pki_types::pem::PemObject::pem_slice_iter(cert.pem().as_bytes())
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-        (chain, key)
-    };
-    let tls = ScNodeTlsConfig::from_der(
-        vec![ca.ca.clone()],
-        chain,
-        PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-    )
-    .unwrap();
+    let tls = ca.node_config(&["localhost", "127.0.0.1"]);
     let config = DirectAcceptConfig::new(loopback_addr(), LISTENER_VMAC, LISTENER_UUID, tls);
     DirectListener::start(configure(config)).await.unwrap()
 }
@@ -111,7 +69,7 @@ async fn dialed_peer(
     let url = format!("wss://localhost:{}/.bacnet/sc", addr.port());
     let ws = tokio::time::timeout(
         Duration::from_secs(5),
-        super::super::TlsWebSocket::connect_direct(&url, ca.node_config(vec!["node".into()])),
+        super::super::TlsWebSocket::connect_direct(&url, ca.node_config(&["node"])),
     )
     .await
     .expect("direct dial timed out")
@@ -235,7 +193,7 @@ async fn the_listener_control_rate_limit_drops_a_peers_excess_control_messages()
 async fn invalid_per_origin_limit_rejected_before_bind() {
     let ca = TestCa::generate();
     for limit in [0, SC_NPDU_QUEUE_CAPACITY + 1, usize::MAX] {
-        let tls = ca.node_config(vec!["localhost".into(), "127.0.0.1".into()]);
+        let tls = ca.node_config(&["localhost", "127.0.0.1"]);
         let config = DirectAcceptConfig::new(loopback_addr(), LISTENER_VMAC, LISTENER_UUID, tls)
             .with_npdu_per_origin_limit(limit);
         match DirectListener::start(config).await {

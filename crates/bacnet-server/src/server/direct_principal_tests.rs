@@ -17,7 +17,6 @@ use bacnet_transport::sc_tls::{DirectAcceptConfig, DirectListener, ScNodeTlsConf
 use bacnet_types::enums::LifeSafetyState;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::AtomicUsize;
-use tokio_rustls::rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 
 #[path = "direct_principal_certificate_tests.rs"]
 mod certificates;
@@ -40,31 +39,14 @@ use super::warn_spy;
 const PEER_MAC: [u8; 6] = [0x22; 6];
 const PEER_UUID: [u8; 16] = [7; 16];
 
-struct TestCa {
-    params: rcgen::CertificateParams,
-    key: rcgen::KeyPair,
-    der: CertificateDer<'static>,
-}
+struct TestCa(bacnet_test_pki::Ca);
 impl TestCa {
     fn new() -> Self {
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = rcgen::KeyPair::generate().unwrap();
-        let der = params.self_signed(&key).unwrap().der().clone();
-        Self { params, key, der }
+        Self(bacnet_test_pki::Ca::new())
     }
     fn tls(&self, name: &str) -> ScNodeTlsConfig {
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = rcgen::CertificateParams::new(vec![name.into()])
-            .unwrap()
-            .signed_by(&key, &rcgen::Issuer::from_params(&self.params, &self.key))
-            .unwrap();
-        ScNodeTlsConfig::from_der(
-            vec![self.der.clone()],
-            vec![cert.der().clone()],
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )
-        .unwrap()
+        let leaf = self.0.leaf(bacnet_test_pki::Spec::names([name]));
+        ScNodeTlsConfig::from_der(vec![self.0.der()], leaf.chain(), leaf.key().der()).unwrap()
     }
 }
 

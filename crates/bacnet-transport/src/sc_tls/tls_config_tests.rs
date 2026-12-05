@@ -1,6 +1,6 @@
 use super::*;
 use crate::sc_tls::ScTlsInput;
-use rcgen::{CertificateParams, Issuer, KeyPair};
+use bacnet_test_pki::{Ca, Key, KeyAlg, Spec};
 use rustls::pki_types::{PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer};
 
 struct Material {
@@ -11,23 +11,16 @@ struct Material {
 
 impl Material {
     fn new(years: Option<(i32, i32)>) -> Self {
-        let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
-        ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let ca_key = KeyPair::generate().unwrap();
-        let cert = ca.self_signed(&ca_key).unwrap();
-        let mut params = CertificateParams::new(vec!["node".into()]).unwrap();
+        let ca = Ca::new();
+        let mut spec = Spec::names(["node"]);
         if let Some((start, end)) = years {
-            params.not_before = rcgen::date_time_ymd(start, 1, 1);
-            params.not_after = rcgen::date_time_ymd(end, 1, 1);
+            spec = spec.valid((start, 1, 1), (end, 1, 1));
         }
-        let key = KeyPair::generate().unwrap();
-        let leaf = params
-            .signed_by(&key, &Issuer::from_params(&ca, &ca_key))
-            .unwrap();
+        let leaf = ca.leaf(spec);
         Self {
-            ca: cert.der().clone(),
-            leaf: leaf.der().clone(),
-            key: PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+            ca: ca.der(),
+            leaf: leaf.der(),
+            key: leaf.key().der(),
         }
     }
 
@@ -164,9 +157,9 @@ fn node_tls_factory_does_not_preflight_local_dates_or_issuer_authorization() {
 /// business (zeroize changed that text in 1.9.2).
 #[test]
 fn a_decoded_key_prints_no_key_bytes() {
-    let pair = KeyPair::generate().unwrap();
-    let der = pair.serialize_der();
-    let key = crate::sc_tls::material::single_key(pair.serialize_pem().as_bytes()).unwrap();
+    let pair = Key::generate(KeyAlg::P256);
+    let der = pair.pkcs8();
+    let key = crate::sc_tls::material::single_key(pair.pem().as_bytes()).unwrap();
     let shown = format!("{key:?}").to_lowercase();
     let inner = |text: String| text.trim_matches(['[', ']']).to_lowercase();
     // Every 8-byte run of the key's DER, so no part of it is left out.
@@ -190,7 +183,7 @@ fn a_decoded_key_prints_no_key_bytes() {
         }
     }
     // The check can see bytes: a plain slice does print them.
-    assert!(format!("{:?}", &der[..]).contains(&inner(format!("{:?}", &der[..8]))));
+    assert!(format!("{der:?}").contains(&inner(format!("{:?}", &der[..8]))));
 }
 
 /// A reader that hands out at most `chunk` bytes per call, as a pipe does.

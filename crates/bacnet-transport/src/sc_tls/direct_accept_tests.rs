@@ -1,7 +1,7 @@
 //! Accept-side matrix for the opt-in direct listener (Refs #615).
 //!
-//! Loopback TLS fixtures only; all credentials are generated in-test with
-//! `rcgen` and no keys or certificates are committed.
+//! Loopback TLS fixtures only; all credentials are generated in-test by the
+//! workspace's test PKI and no keys or certificates are committed.
 
 use super::{DirectAcceptConfig, DirectListener};
 use crate::port::TransportPort;
@@ -16,49 +16,29 @@ use bacnet_types::enums::{ErrorClass, ErrorCode};
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use bacnet_test_pki::{Ca, Spec};
 use bytes::{Bytes, BytesMut};
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 pub(crate) struct TestCa {
-    params: rcgen::CertificateParams,
-    key: rcgen::KeyPair,
+    pki: Ca,
     ca: CertificateDer<'static>,
 }
 
 impl TestCa {
     pub(crate) fn generate() -> Self {
-        let mut params =
-            rcgen::CertificateParams::new(Vec::<String>::new()).expect("empty SANs are valid");
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.self_signed(&key).unwrap();
-        Self {
-            params,
-            key,
-            ca: cert.der().clone(),
-        }
+        let pki = Ca::new();
+        Self { ca: pki.der(), pki }
     }
 
-    fn issue(&self, sans: Vec<String>) -> (Vec<CertificateDer<'static>>, rcgen::KeyPair) {
-        let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
-        let params = rcgen::CertificateParams::new(sans).unwrap();
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.signed_by(&key, &issuer).unwrap();
-        let chain: Vec<CertificateDer<'static>> =
-            rustls::pki_types::pem::PemObject::pem_slice_iter(cert.pem().as_bytes())
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-        (chain, key)
+    fn issue(&self, sans: Vec<String>) -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
+        let leaf = self.pki.leaf(Spec::names(sans));
+        (leaf.chain(), leaf.key().der())
     }
 
     pub(crate) fn node_config(&self, sans: Vec<String>) -> ScNodeTlsConfig {
         let (chain, key) = self.issue(sans);
-        ScNodeTlsConfig::from_der(
-            vec![self.ca.clone()],
-            chain,
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )
-        .unwrap()
+        ScNodeTlsConfig::from_der(vec![self.ca.clone()], chain, key).unwrap()
     }
 }
 
@@ -106,12 +86,7 @@ async fn start_listener(
     tokio::sync::mpsc::Receiver<crate::port::ReceivedNpdu>,
 ) {
     let (chain, key) = ca.issue(vec!["localhost".into(), "127.0.0.1".into()]);
-    let tls = ScNodeTlsConfig::from_der(
-        vec![ca.ca.clone()],
-        chain,
-        PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-    )
-    .unwrap();
+    let tls = ScNodeTlsConfig::from_der(vec![ca.ca.clone()], chain, key).unwrap();
     let config = configure(DirectAcceptConfig::new(
         loopback_addr(),
         LISTENER_VMAC,
@@ -288,17 +263,37 @@ async fn accept_untrusted_client_cert_fails_tls_before_bacnet() {
     let client_ca = TestCa::generate();
     let (mut listener, mut rx) = start_listener(&server_ca, |c| c).await;
     let url = direct_url(&listener.local_addr());
+    let tls_failure = |err: &bacnet_types::error::Error| {
+        crate::sc::ScConnectError::from_error(err).and_then(|e| e.tls_failure())
+    };
+    // Each side trusts only its own CA, so the client refuses the
+    // listener's certificate before the listener reads the client's.
     let refused = super::super::TlsWebSocket::connect_direct(
         &url,
         client_ca.node_config(vec!["node".into()]),
     )
     .await;
-    match refused {
-        Ok(_) => panic!("untrusted client must fail TLS"),
-        Err(err) => {
-            assert!(err.to_string().contains("TLS") || err.to_string().contains("WebSocket"))
-        }
-    }
+    let err = refused.err().expect("untrusted client must fail TLS");
+    assert_eq!(
+        tls_failure(&err),
+        Some(crate::sc::ScTlsFailure::PeerCertificate(
+            crate::sc::ScCertificateRejection::UnknownIssuer
+        )),
+        "{err}"
+    );
+    // A client that trusts the listener but presents a certificate of a CA
+    // the listener does not know: the listener refuses it.
+    let (chain, key) = client_ca.issue(vec!["node".into()]);
+    let stranger = ScNodeTlsConfig::from_der(vec![server_ca.ca.clone()], chain, key).unwrap();
+    let refused = super::super::TlsWebSocket::connect_direct(&url, stranger).await;
+    let err = refused.err().expect("untrusted client must fail TLS");
+    assert_eq!(
+        tls_failure(&err),
+        Some(crate::sc::ScTlsFailure::AlertReceived(
+            crate::sc::ScTlsAlert::UnknownCa
+        )),
+        "{err}"
+    );
     assert!(rx.try_recv().is_err());
     listener.stop().await;
 }

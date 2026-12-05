@@ -46,7 +46,8 @@ sc-tls = ["bacnet-transport/sc-tls", "dep:tokio-rustls"]
 test-support = []
 
 [dev-dependencies]
-rcgen.workspace = true
+# The tests' certificates (#2917).
+bacnet-test-pki.workspace = true
 # The COV table's test hooks, for the table tests (#2303).
 bacnet-device-core = { workspace = true, features = ["std", "test-support"] }
 bacnet-client.workspace = true

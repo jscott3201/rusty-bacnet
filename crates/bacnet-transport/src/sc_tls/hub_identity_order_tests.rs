@@ -5,55 +5,19 @@
 //! because the library matches the name last. And the library versions this
 //! order was read from are the ones locked.
 
-use rcgen::{
-    BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, Issuer,
-    KeyPair, NameConstraints,
-};
+use bacnet_test_pki::{Ca, Spec, Usage};
 use rustls::client::danger::ServerCertVerifier;
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
-use rustls::{CertificateError, Error};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{CertificateError, Error, OtherError};
 
 use super::*;
 use crate::sc::{ScHubKeyPins, ScHubNameCheck, ScKeyExchangePolicy, ScPeerChainLimit};
+use crate::sc_tls::chain_limit;
 use crate::sc_tls::material::Material;
 
-struct Ca {
-    params: CertificateParams,
-    key: KeyPair,
-    der: CertificateDer<'static>,
-}
-
-impl Ca {
-    fn new(constraints: Option<NameConstraints>) -> Self {
-        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        params.name_constraints = constraints;
-        let key = KeyPair::generate().unwrap();
-        let der = params.self_signed(&key).unwrap().der().clone();
-        Self { params, key, der }
-    }
-
-    fn issuer(&self) -> Issuer<'_, &KeyPair> {
-        Issuer::from_params(&self.params, &self.key)
-    }
-}
-
-/// A leaf for `names`, changed by `edit`, signed by `issuer`, and its pin.
-fn leaf(
-    names: &[&str],
-    issuer: &Issuer<'_, &KeyPair>,
-    edit: impl FnOnce(&mut CertificateParams),
-) -> (CertificateDer<'static>, ScKeyPin) {
-    let mut params = CertificateParams::new(
-        names
-            .iter()
-            .map(|name| name.to_string())
-            .collect::<Vec<_>>(),
-    )
-    .unwrap();
-    edit(&mut params);
-    let key = KeyPair::generate().unwrap();
-    let der = params.signed_by(&key, issuer).unwrap().der().clone();
+/// A leaf `ca` issues from `spec`, and its pin.
+fn leaf(ca: &Ca, spec: Spec) -> (CertificateDer<'static>, ScKeyPin) {
+    let der = ca.leaf(spec).der();
     let pin = spki_pin(&der).unwrap();
     (der, pin)
 }
@@ -61,17 +25,8 @@ fn leaf(
 /// The verifier stack of a configuration trusting `ca`, with `hub`
 /// settings or (`None`) as a direct dial's.
 fn stack(ca: &Ca, hub: Option<&HubSettings>) -> Arc<dyn ServerCertVerifier> {
-    let key = KeyPair::generate().unwrap();
-    let node = CertificateParams::new(vec!["node".to_string()])
-        .unwrap()
-        .signed_by(&key, &ca.issuer())
-        .unwrap();
-    let material = Material::from_der(
-        vec![ca.der.clone()],
-        vec![node.der().clone()],
-        PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-    )
-    .unwrap();
+    let node = ca.leaf(Spec::names(["node"]));
+    let material = Material::from_der(vec![ca.der()], node.chain(), node.key().der()).unwrap();
     let provider = Arc::new(super::super::key_exchange::provider(
         ScKeyExchangePolicy::default(),
     ));
@@ -112,63 +67,98 @@ fn off(pins: ScHubKeyPins) -> HubSettings {
     }
 }
 
+/// The certificate error the library's verdict carries, or a panic.
+fn certificate_error(error: &Error) -> &CertificateError {
+    match error {
+        Error::InvalidCertificate(problem) => problem,
+        other => panic!("not a certificate error: {other:?}"),
+    }
+}
+
+/// The webpki error a verdict carries when the TLS library has no variant
+/// of its own for it.
+fn webpki_error(problem: &CertificateError) -> Option<&webpki::Error> {
+    match problem {
+        CertificateError::Other(OtherError(other)) => other.downcast_ref::<webpki::Error>(),
+        _ => None,
+    }
+}
+
 /// Each fault on a leaf for `hub.example`, dialled as `other.example`: the
 /// stack with the check off, pinned to the leaf's own key or not, refuses
 /// with the very error the library's verifier alone gives, which is the
-/// fault and not the name.
+/// fault's own and not the name.
 #[test]
 fn a_chain_fault_comes_before_the_name_with_the_check_off() {
-    let site = Ca::new(None);
-    let stranger = Ca::new(None);
+    type Kind = fn(&CertificateError) -> bool;
+    let site = Ca::new();
+    // Another CA, with a subject of its own.
+    let stranger = Ca::new();
     // The site CA's name, another key: the signature does not verify.
-    let impostor_key = KeyPair::generate().unwrap();
-    let impostor = Issuer::from_params(&site.params, &impostor_key);
-    let at = |year| rcgen::date_time_ymd(year, 1, 1);
-    let name = ["hub.example"];
-    let faults: Vec<(&str, Vec<CertificateDer<'static>>, ScKeyPin)> = vec![
+    let impostor = site.impostor();
+    let name = || Spec::names(["hub.example"]);
+    let faults: Vec<(&str, Vec<CertificateDer<'static>>, ScKeyPin, Kind)> = vec![
         {
-            let (der, pin) = leaf(&name, &stranger.issuer(), |_| {});
-            ("unknown issuer", vec![der], pin)
+            let (der, pin) = leaf(&stranger, name());
+            ("unknown issuer", vec![der], pin, |e| {
+                matches!(e, CertificateError::UnknownIssuer)
+            })
         },
         {
-            let (der, pin) = leaf(&name, &site.issuer(), |p| {
-                (p.not_before, p.not_after) = (at(2000), at(2001));
-            });
-            ("expired", vec![der], pin)
+            let (der, pin) = leaf(&site, name().expired());
+            ("expired", vec![der], pin, |e| {
+                matches!(
+                    e,
+                    CertificateError::Expired | CertificateError::ExpiredContext { .. }
+                )
+            })
         },
         {
-            let (der, pin) = leaf(&name, &site.issuer(), |p| {
-                (p.not_before, p.not_after) = (at(2090), at(2091));
-            });
-            ("not yet valid", vec![der], pin)
+            let (der, pin) = leaf(&site, name().not_yet_valid());
+            ("not yet valid", vec![der], pin, |e| {
+                matches!(
+                    e,
+                    CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. }
+                )
+            })
         },
         {
-            let (der, pin) = leaf(&name, &impostor, |_| {});
-            ("bad signature", vec![der], pin)
+            let (der, pin) = leaf(&impostor, name());
+            ("bad signature", vec![der], pin, |e| {
+                matches!(e, CertificateError::BadSignature)
+            })
         },
         {
-            let (der, pin) = leaf(&name, &site.issuer(), |p| {
-                p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-            });
-            ("client-only EKU", vec![der], pin)
+            let (der, pin) = leaf(&site, name().usage(Usage::ClientAuth));
+            ("client-only EKU", vec![der], pin, |e| {
+                matches!(
+                    e,
+                    CertificateError::InvalidPurpose
+                        | CertificateError::InvalidPurposeContext { .. }
+                )
+            })
         },
         {
-            let (der, pin) = leaf(&name, &site.issuer(), |p| {
-                p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-            });
-            ("CA as leaf", vec![der], pin)
+            let (der, pin) = leaf(&site, name().marked_ca());
+            ("CA as leaf", vec![der], pin, |e| {
+                matches!(webpki_error(e), Some(webpki::Error::CaUsedAsEndEntity))
+            })
         },
         {
-            let (der, pin) = leaf(&name, &site.issuer(), |_| {});
+            let (der, pin) = leaf(&site, name());
             let mut chain = vec![der];
-            chain.extend((0..4).map(|_| Ca::new(None).der));
-            ("over the count", chain, pin)
+            chain.extend((0..4).map(|_| Ca::new().der()));
+            ("over the count", chain, pin, |e| {
+                chain_limit::of_certificate_error(e).is_some()
+            })
         },
     ];
     let plain = stack(&site, None);
-    for (fault, chain, own) in faults {
+    for (fault, chain, own, kind) in faults {
         let expected = verify(&plain, &chain, "other.example").expect_err(fault);
         assert!(!is_name_verdict(&expected), "{fault}: {expected:?}");
+        // The fault's own error, not some other refusal of the chain.
+        assert!(kind(certificate_error(&expected)), "{fault}: {expected:?}");
         // With the right name the fault is the same: it is not the name.
         let named = verify(&plain, &chain, "hub.example").expect_err(fault);
         assert_eq!(format!("{named:?}"), format!("{expected:?}"), "{fault}");
@@ -192,15 +182,19 @@ fn a_chain_fault_comes_before_the_name_with_the_check_off() {
 /// dials that name or another.
 #[test]
 fn a_name_constraint_still_refuses_with_the_check_off() {
-    let constrained = Ca::new(Some(NameConstraints {
-        permitted_subtrees: Vec::new(),
-        excluded_subtrees: vec![GeneralSubtree::DnsName("excluded.example".into())],
-    }));
-    let (der, own) = leaf(&["hub.excluded.example"], &constrained.issuer(), |_| {});
+    let constrained = Ca::root(Spec::new().excluding_dns("excluded.example"));
+    let (der, own) = leaf(&constrained, Spec::names(["hub.excluded.example"]));
     let chain = [der];
     let plain = stack(&constrained, None);
     let expected = verify(&plain, &chain, "hub.excluded.example").unwrap_err();
     assert!(!is_name_verdict(&expected), "{expected:?}");
+    assert!(
+        matches!(
+            webpki_error(certificate_error(&expected)),
+            Some(webpki::Error::NameConstraintViolation)
+        ),
+        "{expected:?}"
+    );
     for pins in [ScHubKeyPins::default(), ScHubKeyPins::new([own]).unwrap()] {
         let relaxed = stack(&constrained, Some(&off(pins)));
         for host in ["hub.excluded.example", "other.example"] {
@@ -210,7 +204,7 @@ fn a_name_constraint_still_refuses_with_the_check_off() {
     }
     // The same CA accepts a name outside the excluded subtree, so the
     // refusal above is the constraint.
-    let (der, _) = leaf(&["hub.example"], &constrained.issuer(), |_| {});
+    let (der, _) = leaf(&constrained, Spec::names(["hub.example"]));
     verify(&plain, &[der], "hub.example").unwrap();
 }
 
@@ -218,9 +212,9 @@ fn a_name_constraint_still_refuses_with_the_check_off() {
 /// decides the name, the pins decide the key, and neither touches the other.
 #[test]
 fn a_sound_leaf_meets_the_settings_as_designed() {
-    let site = Ca::new(None);
-    let (der, own) = leaf(&["hub.example"], &site.issuer(), |_| {});
-    let (_, other) = leaf(&["hub.example"], &site.issuer(), |_| {});
+    let site = Ca::new();
+    let (der, own) = leaf(&site, Spec::names(["hub.example"]));
+    let (_, other) = leaf(&site, Spec::names(["hub.example"]));
     let chain = [der];
     for (check, pins, host, accepted) in [
         (ScHubNameCheck::Required, vec![], "hub.example", true),

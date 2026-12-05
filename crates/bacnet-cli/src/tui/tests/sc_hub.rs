@@ -1,4 +1,4 @@
-//! The SC screen against real mutual-TLS hubs on loopback, with an rcgen
+//! The SC screen against real mutual-TLS hubs on loopback, with a test
 //! PKI as in `tests/sc_handshake.rs` (#967): the status reaches Connected
 //! on the primary with the hub's chain shown as issued, a failover and the
 //! primary's return in order, and the doctor's reading of hubs whose
@@ -13,14 +13,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bacnet_client::client::BACnetClient;
+pub(super) use bacnet_test_pki::Leaf;
+use bacnet_test_pki::{Ca, Spec, Usage};
 use bacnet_transport::sc::{
     ScActiveHub, ScCertificateRejection, ScConnectionState, ScReconnectConfig, ScTlsAlert,
     ScTlsFailure,
 };
 use bacnet_transport::sc_hub::{ScHub, ScHubTlsConfig};
 use bacnet_transport::sc_tls::ScNodeTlsConfig;
-use rcgen::{CertificateParams, DnType, ExtendedKeyUsagePurpose, Issuer, KeyPair};
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+
 use tokio::sync::mpsc;
 
 use super::sc_screen::sc_app;
@@ -42,84 +43,46 @@ pub(super) const FAILOVER_VMAC: [u8; 6] = [0x20; 6];
 /// 2031-01-01T00:00:00Z: the primary hub certificate's not-after.
 const HUB_NOT_AFTER: i64 = 1_924_992_000;
 
-/// A leaf certificate and its key.
-pub(super) struct Leaf {
-    pub(super) der: CertificateDer<'static>,
-    pem: String,
-    pub(super) key: KeyPair,
-}
-
 /// A site CA that issues leaves.
 pub(super) struct Site {
-    params: CertificateParams,
-    key: KeyPair,
-    der: CertificateDer<'static>,
-    pem: String,
+    ca: Ca,
 }
 
 impl Site {
     pub(super) fn new(name: &str) -> Self {
-        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        params.distinguished_name = rcgen::DistinguishedName::new();
-        params.distinguished_name.push(DnType::CommonName, name);
-        let key = KeyPair::generate().unwrap();
-        let cert = params.self_signed(&key).unwrap();
         Self {
-            der: cert.der().clone(),
-            pem: cert.pem(),
-            params,
-            key,
+            ca: Ca::root(Spec::new().common_name(name)),
         }
     }
 
-    /// A leaf named `cn` for 127.0.0.1, signed by `signer` (this CA's key
-    /// unless another is given: the key-mismatch case).
+    /// A leaf named `cn` for 127.0.0.1, signed by `signer` (this CA unless
+    /// another is given: the key-mismatch case).
     pub(super) fn leaf(
         &self,
         cn: &str,
-        usage: ExtendedKeyUsagePurpose,
+        usage: Usage,
         dates: Option<(Ymd, Ymd)>,
-        signer: Option<&KeyPair>,
+        signer: Option<&Ca>,
     ) -> Leaf {
-        let mut params = CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
-        params.distinguished_name = rcgen::DistinguishedName::new();
-        params.distinguished_name.push(DnType::CommonName, cn);
-        params.extended_key_usages = vec![usage];
-        let ((y0, m0, d0), (y1, m1, d1)) = dates.unwrap_or(((2020, 1, 1), (2031, 1, 1)));
-        params.not_before = rcgen::date_time_ymd(y0, m0, d0);
-        params.not_after = rcgen::date_time_ymd(y1, m1, d1);
-        let key = KeyPair::generate().unwrap();
-        let issuer = Issuer::from_params(&self.params, signer.unwrap_or(&self.key));
-        let cert = params.signed_by(&key, &issuer).unwrap();
-        Leaf {
-            der: cert.der().clone(),
-            pem: cert.pem(),
-            key,
-        }
+        let (from, to) = dates.unwrap_or(((2020, 1, 1), (2031, 1, 1)));
+        let spec = Spec::names(["127.0.0.1"])
+            .common_name(cn)
+            .usage(usage)
+            .valid(from, to);
+        signer.unwrap_or(&self.ca).leaf(spec)
     }
 
     fn hub_config(&self, hub: &Leaf) -> ScHubTlsConfig {
-        ScHubTlsConfig::from_der(
-            vec![self.der.clone()],
-            vec![hub.der.clone()],
-            PrivatePkcs8KeyDer::from(hub.key.serialize_der()).into(),
-        )
-        .unwrap()
+        ScHubTlsConfig::from_der(vec![self.ca.der()], hub.chain(), hub.key().der()).unwrap()
     }
 
     fn node_config(&self, node: &Leaf) -> ScNodeTlsConfig {
-        ScNodeTlsConfig::from_der(
-            vec![self.der.clone()],
-            vec![node.der.clone()],
-            PrivatePkcs8KeyDer::from(node.key.serialize_der()).into(),
-        )
-        .unwrap()
+        ScNodeTlsConfig::from_der(vec![self.ca.der()], node.chain(), node.key().der()).unwrap()
     }
 }
 
 pub(super) fn client_leaf(site: &Site) -> Leaf {
-    site.leaf("tui node", ExtendedKeyUsagePurpose::ClientAuth, None, None)
+    site.leaf("tui node", Usage::ClientAuth, None, None)
 }
 
 /// Flags for an SC session trusting `site`, as `node`, dialling `url`.
@@ -145,9 +108,9 @@ pub(super) fn args(dir: &Path, site: &Site, node: &Leaf, url: &str) -> Transport
         sc_peer_chain_limit: Default::default(),
         sc_hub_name_check: Default::default(),
         sc_hub_key_pins: Default::default(),
-        sc_ca: Some(write("ca.pem", &site.pem)),
-        sc_cert: Some(write("node.pem", &node.pem)),
-        sc_key: Some(write("node.key", &node.key.serialize_pem())),
+        sc_ca: Some(write("ca.pem", &site.ca.pem())),
+        sc_cert: Some(write("node.pem", &node.pem())),
+        sc_key: Some(write("node.key", &node.key().pem())),
         sc_vmac: Some([0x02, 0, 0, 0, 0, 0x67]),
         sc_device_uuid: Some([0x67; 16]),
         ipv6: false,
@@ -229,12 +192,7 @@ async fn session(args: TransportArgs, done: impl Fn(&App) -> bool) -> App {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_status_reaches_connected_on_the_primary_with_its_chain() {
     let site = Site::new("tui site CA");
-    let cert = site.leaf(
-        "primary hub",
-        ExtendedKeyUsagePurpose::ServerAuth,
-        None,
-        None,
-    );
+    let cert = site.leaf("primary hub", Usage::ServerAuth, None, None);
     let mut primary = hub(&site, &cert, "127.0.0.1:0", PRIMARY_VMAC)
         .await
         .unwrap();
@@ -277,18 +235,8 @@ async fn the_status_reaches_connected_on_the_primary_with_its_chain() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stopping_the_primary_fails_over_and_its_return_restores_it_in_order() {
     let site = Site::new("tui failover CA");
-    let primary_cert = site.leaf(
-        "primary hub",
-        ExtendedKeyUsagePurpose::ServerAuth,
-        None,
-        None,
-    );
-    let failover_cert = site.leaf(
-        "failover hub",
-        ExtendedKeyUsagePurpose::ServerAuth,
-        None,
-        None,
-    );
+    let primary_cert = site.leaf("primary hub", Usage::ServerAuth, None, None);
+    let failover_cert = site.leaf("failover hub", Usage::ServerAuth, None, None);
     let mut primary = hub(&site, &primary_cert, "127.0.0.1:0", PRIMARY_VMAC)
         .await
         .unwrap();
@@ -391,10 +339,7 @@ async fn stopping_the_primary_fails_over_and_its_return_restores_it_in_order() {
 async fn presenting(cert: &Leaf) -> (String, tokio::task::JoinHandle<()>) {
     let config = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_no_client_auth()
-        .with_single_cert(
-            vec![cert.der.clone()],
-            PrivatePkcs8KeyDer::from(cert.key.serialize_der()).into(),
-        )
+        .with_single_cert(cert.chain(), cert.key().der())
         .unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -422,8 +367,8 @@ async fn refused_hub_certificates_each_land_on_tls_with_their_own_hint() {
     let site = Site::new("tui doctor CA");
     let node = client_leaf(&site);
     let other = Site::new("some other CA");
-    let impostor = KeyPair::generate().unwrap();
-    let server = || ExtendedKeyUsagePurpose::ServerAuth;
+    let impostor = site.ca.impostor();
+    let server = || Usage::ServerAuth;
     let cases = [
         (
             "rogue hub",
@@ -519,17 +464,12 @@ async fn refused_hub_certificates_each_land_on_tls_with_their_own_hint() {
 async fn a_hub_refusing_this_nodes_certificate_lands_on_tls() {
     use crate::tui::sc::credentials::Level;
     let site = Site::new("tui alert CA");
-    let cert = site.leaf("alert hub", ExtendedKeyUsagePurpose::ServerAuth, None, None);
+    let cert = site.leaf("alert hub", Usage::ServerAuth, None, None);
     let mut hub = hub(&site, &cert, "127.0.0.1:0", PRIMARY_VMAC)
         .await
         .unwrap();
     let url = format!("wss://{}", hub.local_addr().unwrap());
-    let rogue = Site::new("rogue CA").leaf(
-        "rogue node",
-        ExtendedKeyUsagePurpose::ClientAuth,
-        None,
-        None,
-    );
+    let rogue = Site::new("rogue CA").leaf("rogue node", Usage::ClientAuth, None, None);
     let app = refused(&site, &rogue, &url).await;
     let last = app.sc.failure.as_ref().unwrap();
     assert_eq!(
@@ -559,7 +499,7 @@ async fn an_expired_node_certificate_is_refused_before_the_hub() {
     let url = format!("wss://{}", hub.local_addr().unwrap());
     let expired = site.leaf(
         "expired node",
-        ExtendedKeyUsagePurpose::ClientAuth,
+        Usage::ClientAuth,
         Some(((2000, 1, 1), (2001, 1, 1))),
         None,
     );
@@ -619,13 +559,10 @@ async fn stalls_and_a_refusing_proxy_each_land_on_their_phase() {
     assert_eq!(diagnose(&silent.fault).failed, Some(Phase::Connect));
 
     // TLS completes; the "proxy" answers the upgrade with 502.
-    let cert = site.leaf("proxy", ExtendedKeyUsagePurpose::ServerAuth, None, None);
+    let cert = site.leaf("proxy", Usage::ServerAuth, None, None);
     let config = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_no_client_auth()
-        .with_single_cert(
-            vec![cert.der.clone()],
-            PrivatePkcs8KeyDer::from(cert.key.serialize_der()).into(),
-        )
+        .with_single_cert(cert.chain(), cert.key().der())
         .unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,7 +1,6 @@
 use super::*;
 use crate::sc_tls::boxed;
-use rcgen::{CertificateParams, Issuer, KeyPair};
-use rustls::pki_types::PrivatePkcs8KeyDer;
+use bacnet_test_pki::{Ca, Spec};
 use std::time::Duration;
 
 pub(super) type ClientWs = WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>;
@@ -252,53 +251,35 @@ impl TestTls {
 
     pub fn new() -> Self {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let ca_key = KeyPair::generate().unwrap();
-        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
-        let issuer = Issuer::from_params(&ca_params, &ca_key);
-        let server_key = KeyPair::generate().unwrap();
-        let server_cert = CertificateParams::new(vec!["localhost".into()])
-            .unwrap()
-            .signed_by(&server_key, &issuer)
-            .unwrap();
-        let client_key = KeyPair::generate().unwrap();
-        let client_cert = CertificateParams::new(vec!["bacnet-client".into()])
-            .unwrap()
-            .signed_by(&client_key, &issuer)
-            .unwrap();
+        let ca = Ca::new();
+        let server_cert = ca.leaf(Spec::names(["localhost"]));
+        let client_cert = ca.leaf(Spec::names(["bacnet-client"]));
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(ca_cert.der().clone()).unwrap();
+        roots.add(ca.der()).unwrap();
         let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots.clone()))
             .build()
             .unwrap();
         let server = rustls::ServerConfig::builder()
             .with_client_cert_verifier(verifier)
-            .with_single_cert(
-                vec![server_cert.der().clone()],
-                PrivatePkcs8KeyDer::from(server_key.serialize_der()).into(),
-            )
+            .with_single_cert(server_cert.chain(), server_cert.key().der())
             .unwrap();
         let client = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
-            .with_client_auth_cert(
-                vec![client_cert.der().clone()],
-                PrivatePkcs8KeyDer::from(client_key.serialize_der()).into(),
-            )
+            .with_client_auth_cert(client_cert.chain(), client_cert.key().der())
             .unwrap();
         Self {
             acceptor: TlsAcceptor::from(Arc::new(server)),
             hub_config: ScHubTlsConfig::from_der(
-                vec![ca_cert.der().clone()],
-                vec![server_cert.der().clone()],
-                PrivatePkcs8KeyDer::from(server_key.serialize_der()).into(),
+                vec![ca.der()],
+                server_cert.chain(),
+                server_cert.key().der(),
             )
             .unwrap(),
             client: Arc::new(client),
             node: crate::sc_tls::ScNodeTlsConfig::from_der(
-                vec![ca_cert.der().clone()],
-                vec![client_cert.der().clone()],
-                PrivatePkcs8KeyDer::from(client_key.serialize_der()).into(),
+                vec![ca.der()],
+                client_cert.chain(),
+                client_cert.key().der(),
             )
             .unwrap(),
             listener: Mutex::new(None),
