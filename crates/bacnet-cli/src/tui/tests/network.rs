@@ -3,9 +3,11 @@
 //! and a Who-Is that reaches the BBMD's subnet through it.
 //!
 //! The UI side runs as the event loop runs it: worker events go through
-//! `update`, and the commands it returns go back to the worker. The
-//! registration test runs on paused time, so its minute of renewals takes
-//! no wall-clock time; tokio only moves the clock while every task waits.
+//! `update`, and the commands it returns go back to the worker. Every test
+//! here runs on real time: on paused time, tokio moves the clock to the next
+//! timer whenever every task waits, so a reply still crossing loopback could
+//! be timed out (#2835, #2876). The registration test asks for a three-second
+//! time-to-live, so its renewals take seconds.
 
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
@@ -35,9 +37,14 @@ use bacnet_tool::bbmd::{Cell, Finding};
 /// Long enough for any step here, short of a hang.
 const STEP: Duration = Duration::from_secs(10);
 
-/// The longest one wait for a state may take, of tokio time: more than a
-/// renewal interval, which the registration test waits out on paused time.
+/// The longest one wait for a state may take, short of a hang: status polls
+/// keep arriving, so [`STEP`] alone would never end a wait for a state that
+/// doesn't come.
 const PUMP_LIMIT: Duration = Duration::from_secs(45);
+
+/// The registration test's time-to-live: short, so the client renews every
+/// 1.5 s and a lease that lapsed would show within seconds.
+const TTL: u16 = 3;
 
 /// A BBMD on loopback whose own device is `instance`; it takes foreign
 /// devices when `accept` is set.
@@ -97,12 +104,17 @@ fn set_bdt(transport: &BipTransport, peers: &[SocketAddrV4]) {
 /// A flags-only B/IP connection on loopback, registering with `bbmd` when
 /// given, for a 60 s time-to-live.
 pub(super) fn plan(bbmd: Option<SocketAddrV4>) -> ConnectPlan {
+    plan_for(bbmd, 60)
+}
+
+/// [`plan`], for a time-to-live of `ttl` seconds.
+fn plan_for(bbmd: Option<SocketAddrV4>, ttl: u16) -> ConnectPlan {
     let mut profile = Profile::default();
     profile.bip_mut().interface = Ipv4Addr::LOCALHOST;
     profile.bip_mut().port = 0;
     profile.bip_mut().broadcast = Ipv4Addr::LOCALHOST;
     profile.bip_mut().bbmd = bbmd.map(Into::into);
-    profile.bip_mut().ttl = 60;
+    profile.bip_mut().ttl = ttl;
     ConnectPlan {
         kind: TransportKind::Bip,
         args: profile.transport_args().unwrap(),
@@ -192,6 +204,9 @@ impl Net {
                 .await
                 .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
                 .expect("the worker is running");
+            // The clock as the event comes, as the event loop's frame ticks
+            // keep it: the app times a registration snapshot from then.
+            tick(&mut self.app, Self::now());
             let commands = worker(&mut self.app, event);
             self.send(commands).await;
         }
@@ -338,15 +353,19 @@ async fn silent_and_refusing_peers_are_named() {
     plain.stop().await.unwrap();
 }
 
-#[tokio::test(start_paused = true)]
+/// On real time with a short time-to-live, as the surveys run since #2835:
+/// paused time would move the clock past a response timeout while the
+/// BBMD's answer is still on its way (#2876).
+#[tokio::test]
 async fn registration_counts_down_renews_in_time_and_finds_our_fdt_entry() {
+    let ttl = Duration::from_secs(u64::from(TTL));
     let mut server = bbmd_server(3301, true).await;
     let bbmd = server_address(&server);
-    let mut net = Net::start(plan(Some(bbmd))).await;
+    let mut net = Net::start(plan_for(Some(bbmd), TTL)).await;
     net.press(KeyCode::Char('4')).await;
     let foreign = net.app.network.foreign.clone().unwrap();
-    assert_eq!((foreign.bbmd, foreign.ttl), (Some(bbmd), 60));
-    assert_eq!(foreign.renewal, Duration::from_secs(30));
+    assert_eq!((foreign.bbmd, foreign.ttl), (Some(bbmd), TTL));
+    assert_eq!(foreign.renewal, ttl / 2);
 
     // Accepted: the FDT is read once, and our entry is the one marked.
     net.pump_until("our FDT entry", |app| app.network.own.is_some())
@@ -364,35 +383,52 @@ async fn registration_counts_down_renews_in_time_and_finds_our_fdt_entry() {
         .clone()
         .unwrap();
     assert_eq!(fdt[own].address, local(&net.app));
-    assert_eq!(fdt[own].ttl, 60);
+    assert_eq!(fdt[own].ttl, TTL);
     net.press(KeyCode::Tab).await;
     assert_eq!(net.app.network.view, View::Fdt);
     let text = screen(&mut net.app, 120, 40);
     assert!(text.contains("this client"), "{text}");
     assert!(text.contains("As the BBMD sees us"), "{text}");
 
-    // The countdown runs down with the clock.
-    let first = net.app.network.next_attempt(net.app.now).unwrap();
-    let mark = net.app.now;
-    net.pump_until("five seconds", |app| {
-        app.now.duration_since(mark) >= Duration::from_secs(5)
-    })
-    .await;
-    let later = net.app.network.next_attempt(net.app.now).unwrap();
-    assert!(
-        later + Duration::from_secs(4) <= first,
-        "{first:?} then {later:?}"
-    );
+    // The countdown runs down with the clock: from one status poll to the
+    // next it falls by most of the time between them. An attempt between
+    // the two starts it again, so that pair is passed over; with a poll a
+    // second and an attempt every 1.5 s, of three pairs in a row at least
+    // one has none.
+    let mut passed_over = 0;
+    loop {
+        let (before, at) = net.app.network.registration.unwrap();
+        let first = net.app.network.next_attempt(net.app.now).unwrap();
+        let mark = net.app.now;
+        net.pump_until("a status poll", |app| {
+            app.network
+                .registration
+                .is_some_and(|(_, polled)| polled != at)
+        })
+        .await;
+        if net.app.network.registration.unwrap().0.attempts == before.attempts {
+            let later = net.app.network.next_attempt(net.app.now).unwrap();
+            let passed = net.app.now.duration_since(mark);
+            assert!(
+                later + passed * 4 / 5 <= first,
+                "{first:?} then {later:?}, {passed:?} later"
+            );
+            break;
+        }
+        passed_over += 1;
+        assert!(passed_over < 4, "an attempt came between every two polls");
+    }
 
-    // Over three minutes the client re-registers every renewal interval,
-    // well before the 60 s time-to-live runs out: the lease never lapses.
+    // Over a time-to-live and more the client re-registers every renewal
+    // interval, before the time-to-live runs out: the lease never lapses.
     let start = net.app.now;
     let mut accepted_at = Vec::new();
-    while net.app.now.duration_since(start) < Duration::from_secs(180) {
+    while accepted_at.len() < 2 || net.app.now.duration_since(start) < ttl {
         let before = net.app.network.registration.unwrap().0.accepted;
-        net.pump_until("a status poll", |app| {
+        let enough = accepted_at.len() >= 2;
+        net.pump_until("a renewal", |app| {
             app.network.registration.unwrap().0.accepted != before
-                || app.now.duration_since(start) >= Duration::from_secs(180)
+                || (enough && app.now.duration_since(start) >= ttl)
         })
         .await;
         let (snapshot, _) = net.app.network.registration.unwrap();
@@ -402,23 +438,21 @@ async fn registration_counts_down_renews_in_time_and_finds_our_fdt_entry() {
             accepted_at.push(net.app.now);
         }
     }
-    assert!(
-        accepted_at.len() >= 5,
-        "renewed {} times",
-        accepted_at.len()
-    );
     for pair in accepted_at.windows(2) {
-        assert!(pair[1].duration_since(pair[0]) < Duration::from_secs(60));
+        assert!(pair[1].duration_since(pair[0]) < ttl, "{accepted_at:?}");
     }
-    assert_eq!(
-        server
-            .transport()
-            .unwrap()
-            .fdt_counters()
-            .unwrap()
-            .registrations_accepted,
-        net.app.network.registration.unwrap().0.accepted
-    );
+
+    // The BBMD accepted every registration the client counts, and no more.
+    // The client's count is the last status poll's, so the two agree from
+    // the first poll with no renewal on its way.
+    let bbmd_accepted = || {
+        let transport = server.transport().unwrap();
+        transport.fdt_counters().unwrap().registrations_accepted
+    };
+    net.pump_until("the BBMD's count", |app| {
+        app.network.registration.unwrap().0.accepted == bbmd_accepted()
+    })
+    .await;
     net.stop().await;
     server.stop().await.unwrap();
 }
