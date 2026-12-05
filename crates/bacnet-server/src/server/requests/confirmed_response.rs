@@ -54,10 +54,11 @@ pub(in crate::server) async fn address_bindings(
 }
 
 /// Budgeted ReadPropertyMultiple under one database read guard. The request
-/// is planned first; when the plan reads one of the Device's server-owned
-/// lists, one request-local projection serves every such row, a Group's
-/// member rows included (#1171, #1213). A request past its work limit fails
-/// in planning, before any table is sampled.
+/// is decoded before the guard is taken, since decoding reads no object
+/// (#2918), then planned; when the plan reads one of the Device's
+/// server-owned lists, one request-local projection serves every such row,
+/// a Group's member rows included (#1171, #1213). A request past its work
+/// limit fails in planning, before any table is sampled.
 pub(super) async fn read_property_multiple_observed(
     db: &RwLock<ObjectDatabase>,
     tables: LiveTables<'_>,
@@ -73,9 +74,9 @@ pub(super) async fn read_property_multiple_observed(
         Option<(ErrorClass, ErrorCode)>,
     ),
 ) -> Result<(), ReadFailure> {
-    let db = db.read().await;
     let request = bacnet_services::rpm::ReadPropertyMultipleRequest::decode(service_request)
         .map_err(|error| ReadFailure::Service(error.into_request_reject()))?;
+    let db = db.read().await;
     let budget = config.read_property_multiple_budget;
     let view = DeviceReadContext::new(&db, execution).with_identity(Some(&config.device));
     let scope = ReadScope {

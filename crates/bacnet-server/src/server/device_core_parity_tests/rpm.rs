@@ -251,3 +251,6 @@ async fn rpm_byte_limit_matches() {
     assert!(is_rpm_ack(&reply), "{reply:?}");
     parity.server.stop().await.unwrap();
 }
+
+#[path = "rpm_pins.rs"]
+mod pins;

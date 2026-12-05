@@ -172,7 +172,7 @@ fn a_groups_member_reads_the_database() {
     };
     let mut ack = BytesMut::new();
     ack.extend_from_slice(encoded);
-    let result = ReadPropertyMultipleACK::decode(&ack).unwrap();
+    let result = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&ack)).unwrap();
     let rows = &result.list_of_read_access_results[0].list_of_results;
     let values: Vec<_> = rows
         .iter()
@@ -210,7 +210,7 @@ fn rpm_all_reads_both_from_the_database() {
         |_, _, _, _| {},
     )
     .unwrap_or_else(|_| panic!("read"));
-    let ack = ReadPropertyMultipleACK::decode(&out).unwrap();
+    let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&out)).unwrap();
     let row = |property| {
         let row = ack.list_of_read_access_results[0]
             .list_of_results
@@ -229,5 +229,5 @@ fn rpm_all_reads_both_from_the_database() {
     }
     assert_eq!(row(LIST), list.to_vec());
     // 3 added, one removed.
-    assert_eq!(row(REVISION), [0x21, 4]);
+    assert_eq!(row(REVISION)[..], [0x21, 4]);
 }

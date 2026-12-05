@@ -218,13 +218,13 @@ read-property-multiple parameters @4..17
                 ReadResultElement {
                     property_identifier: P::PRESENT_VALUE,
                     property_array_index: None,
-                    property_value: Some(REAL_72_5.to_vec()),
+                    property_value: Some(Bytes::copy_from_slice(&REAL_72_5)),
                     error: None,
                 },
                 ReadResultElement {
                     property_identifier: P::STATUS_FLAGS,
                     property_array_index: None,
-                    property_value: Some(NO_FLAGS.to_vec()),
+                    property_value: Some(Bytes::copy_from_slice(&NO_FLAGS)),
                     error: None,
                 },
                 ReadResultElement {

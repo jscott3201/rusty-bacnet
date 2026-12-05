@@ -118,7 +118,12 @@ async fn verify(client: &BACnetClient<BipTransport>, workload: Workload, r: &Req
                 assert_eq!(element.property_identifier, pv);
                 assert_eq!(element.property_array_index, None);
                 assert_eq!(element.error, None);
-                assert_eq!(element.property_value, Some(real(20.0 + i as f32)));
+                // A slice on both sides: the value is a Vec before #2918
+                // and Bytes after, and this harness builds against both.
+                assert_eq!(
+                    element.property_value.as_deref(),
+                    Some(&real(20.0 + i as f32)[..])
+                );
             }
         }
     }

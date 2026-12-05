@@ -375,8 +375,8 @@ async fn rows_without_a_write_route_refuse_writes_over_the_wire() {
             let value = results
                 .iter()
                 .find(|result| result.property_identifier == property)
-                .and_then(|result| result.property_value.clone())
-                .unwrap_or_else(|| vec![0x00]);
+                .and_then(|result| result.property_value.as_deref())
+                .map_or_else(|| vec![0x00], <[u8]>::to_vec);
             match wire.write(*oid, property, value).await {
                 Reply::Error(ErrorClass::PROPERTY, ErrorCode::WRITE_ACCESS_DENIED) => refused += 1,
                 other => failures.push(format!("{oid:?} {property:?}: {other:?}")),

@@ -97,7 +97,7 @@ fn tags_failed_typed_decode_preserves_generic_fallback_and_rpm_framing_errors() 
             list_of_results: vec![ReadResultElement {
                 property_identifier: PropertyIdentifier::TAGS,
                 property_array_index: None,
-                property_value: Some(broken.clone()),
+                property_value: Some(bytes::Bytes::from(broken.clone())),
                 error: None,
             }],
         };

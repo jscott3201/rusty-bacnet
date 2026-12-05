@@ -142,19 +142,17 @@ pub(crate) fn value<O: ReadOverlay>(
                 .as_ref()
                 .map(|served| served as &dyn BACnetObject)
                 .or(stored);
-            let result = ReadAccessResult {
-                object_identifier: member.lookup_oid,
-                list_of_results: member
-                    .properties
-                    .into_iter()
-                    .map(|row| rpm::read_row(db, overlay, object, row))
-                    .collect(),
-            };
+            // Each member's ReadAccessResult, its rows encoded in place as a
+            // ReadPropertyMultiple's are.
             let mut encoded = BytesMut::new();
-            result.encode(&mut encoded)?;
-            Ok(PropertyValue::ApplicationData(encoded.to_vec()))
+            ReadAccessResult::encode_header(&mut encoded, &member.lookup_oid);
+            for row in member.properties {
+                rpm::encode_row(db, overlay, object, row, &mut encoded);
+            }
+            ReadAccessResult::encode_footer(&mut encoded);
+            PropertyValue::ApplicationData(Vec::from(encoded))
         })
-        .collect::<Result<_, Error>>()?;
+        .collect();
     Ok(PropertyValue::List(results))
 }
 

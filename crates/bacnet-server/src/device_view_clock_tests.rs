@@ -220,7 +220,7 @@ fn rpm_repeated_service_rows_share_one_availability_sample() {
         .unwrap();
         assert_eq!(observed, 3);
         assert_eq!(clock.reads(), 1);
-        let ack = ReadPropertyMultipleACK::decode(&out).unwrap();
+        let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&out)).unwrap();
         let rows = &ack.list_of_read_access_results[0].list_of_results;
         assert_eq!(rows.len(), 3);
         for row in rows {

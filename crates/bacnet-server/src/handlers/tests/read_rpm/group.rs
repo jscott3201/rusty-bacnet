@@ -37,7 +37,7 @@ pub(super) fn assert_cases(
     .unwrap();
     let mut unlimited = BytesMut::new();
     handle_read_property_multiple(db, &request, &mut unlimited).unwrap();
-    let ack = ReadPropertyMultipleACK::decode(&unlimited).unwrap();
+    let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&unlimited)).unwrap();
     assert_eq!(ack.list_of_read_access_results.len(), 1);
     let access = &ack.list_of_read_access_results[0];
     assert_eq!(access.object_identifier, oid);
@@ -468,7 +468,7 @@ fn rpm_all_global_group_serves_the_array_productions() {
     .unwrap();
     let mut ack = BytesMut::new();
     handle_read_property_multiple(&db, &request, &mut ack).unwrap();
-    let ack = ReadPropertyMultipleACK::decode(&ack).unwrap();
+    let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&ack)).unwrap();
     let results = &ack.list_of_read_access_results[0].list_of_results;
     let value = |p: P| {
         let result = results
