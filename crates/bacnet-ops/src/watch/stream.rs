@@ -344,7 +344,7 @@ fn update(shared: &Shared, mark: Mark) -> Update {
         )
     };
     let (value, error) = match rows.iter().find(|(p, _)| *p == property) {
-        Some((_, Ok(raw))) => (Some(value(&point, &rows, raw.clone())), failure),
+        Some((_, Ok(raw))) => (Some(value(&point, &rows, raw.to_vec())), failure),
         Some((_, Err(error))) => (None, Some(error.clone())),
         None => (None, failure),
     };

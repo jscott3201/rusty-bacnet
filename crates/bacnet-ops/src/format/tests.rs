@@ -348,9 +348,9 @@ fn special_date_values_are_named() {
 fn the_name_is_the_object_name_with_its_control_characters_as_spaces() {
     let named = vec![(
         P::OBJECT_NAME,
-        Ok(encoded(&[PropertyValue::CharacterString(
+        Ok(Bytes::from(encoded(&[PropertyValue::CharacterString(
             "Zone\nTemp\u{1b}".into(),
-        )])),
+        )]))),
     )];
     assert_eq!(object_name(&named).as_deref(), Some("Zone Temp "));
     // An error for the name alone, or no name at all: no name.
@@ -465,9 +465,16 @@ fn state_text_positions_hold_past_a_value_that_is_not_text() {
     let rows = vec![
         (
             P::STATE_TEXT,
-            Ok(encoded(&[text("Off"), PropertyValue::Null, text("High")])),
+            Ok(Bytes::from(encoded(&[
+                text("Off"),
+                PropertyValue::Null,
+                text("High"),
+            ]))),
         ),
-        (P::ACTIVE_TEXT, Ok(encoded(&[PropertyValue::Null]))),
+        (
+            P::ACTIVE_TEXT,
+            Ok(Bytes::from(encoded(&[PropertyValue::Null]))),
+        ),
     ];
     let texts = StateTexts::from_rows(&rows);
     assert_eq!(texts.states, ["Off", "", "High"]);
@@ -521,4 +528,31 @@ fn state_texts_clean_like_names() {
     assert_eq!(cleaned.active.as_deref(), Some("On"));
     assert_eq!(cleaned.inactive.as_deref(), Some("Off line"));
     assert_eq!(cleaned.states, ["Low"]);
+}
+
+/// A row's value becomes a [`Value`]'s own octets: moved when it alone holds
+/// its buffer (a ReadProperty value), copied when it shares one (a slice of
+/// an RPM answer still in use), and trimmed when it was the last slice left
+/// of an answer, so it doesn't keep that answer's buffer (#2944).
+#[test]
+fn a_value_s_octets_are_its_own() {
+    let alone = Bytes::from(vec![0x44, 0x42, 0x91, 0x00, 0x00]);
+    let at = alone.as_ptr();
+    let octets = owned_octets(alone);
+    assert_eq!(octets.as_ptr(), at, "moved, not copied");
+
+    let answer = Bytes::from(vec![7_u8; 4096]);
+    let range = answer.as_ptr_range();
+    let octets = owned_octets(answer.slice(100..105));
+    assert_eq!(octets, [7; 5]);
+    assert!(
+        !range.contains(&octets.as_ptr()),
+        "a slice in use is copied"
+    );
+
+    let last = answer.slice(200..205);
+    drop(answer);
+    let octets = owned_octets(last);
+    assert_eq!(octets, [7; 5]);
+    assert_eq!(octets.capacity(), 5, "the rest of the answer is given back");
 }

@@ -190,10 +190,10 @@ fn a_log_line_puts_a_routed_device_network_in_its_own_column() {
     assert_eq!(line, "7,2001,analog-input 1,present-value,72.5,,cov,");
 }
 
-fn encoded(value: &PropertyValue) -> Vec<u8> {
+fn encoded(value: &PropertyValue) -> bytes::Bytes {
     let mut buf = bytes::BytesMut::new();
     bacnet_encoding::primitives::encode_property_value(&mut buf, value).unwrap();
-    buf.to_vec()
+    buf.freeze()
 }
 
 fn present_value(value: f32) -> RawRow {

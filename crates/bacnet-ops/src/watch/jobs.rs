@@ -25,6 +25,7 @@ use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ErrorCode, ObjectType, PropertyIdentifier};
 use bacnet_types::error::{Error, RemoteError};
 use bacnet_types::primitives::ObjectIdentifier;
+use bytes::Bytes;
 
 use super::hub::Inner;
 use super::hub::first::first_read;
@@ -318,7 +319,8 @@ async fn read<T: TransportPort + 'static>(
             .await
             .map_err(device_error)
         {
-            Ok(data) => Ok(vec![(property, Ok(data))]),
+            // The client's own buffer, of this value alone: kept as it is.
+            Ok(data) => Ok(vec![(property, Ok(Bytes::from(data)))]),
             // A request never sent fails the first read as it does for a
             // whole object's (`Reader::properties`, #2610), not as a row.
             Err(error) if unreachable(&error) || failed_locally(&error) => Err(error),
@@ -336,7 +338,18 @@ async fn read<T: TransportPort + 'static>(
     )
     .await;
     client.settle(&reader);
-    read.map_err(device_error)
+    // The hub keeps these rows past the read: copied out of its answer.
+    read.map(kept).map_err(device_error)
+}
+
+/// `rows` with each value copied out of the answer it came in, for the hub
+/// to keep: a ReadPropertyMultiple value is a slice of that whole answer,
+/// which a point's snapshot and its samples would otherwise keep alive for
+/// as long as they hold the value.
+fn kept(rows: Vec<RawRow>) -> Vec<RawRow> {
+    rows.into_iter()
+        .map(|(property, value)| (property, value.map(|raw| Bytes::copy_from_slice(&raw))))
+        .collect()
 }
 
 /// Ask for the managed subscription: SubscribeCOV for an object,
@@ -489,7 +502,11 @@ pub(super) async fn poll<T: TransportPort + 'static>(
         None => Vec::new(),
     };
     Polled {
-        rows: read_rows,
+        // The hub keeps these rows past the poll: copied out of its answers.
+        rows: read_rows
+            .into_iter()
+            .map(|(key, rows)| (key, rows.map(kept)))
+            .collect(),
         stopped,
         unread,
         answered,

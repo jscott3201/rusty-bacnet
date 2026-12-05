@@ -23,6 +23,7 @@ use std::sync::atomic::Ordering;
 
 use bacnet_client::client::{COVEvent, ReceivedCOVNotification, Station};
 use bacnet_types::constructed::BACnetPropertyValue;
+use bytes::Bytes;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -233,7 +234,8 @@ pub(super) fn merge(
             continue;
         }
         let property = value.property_identifier;
-        let row = (property, Ok(value.value.clone()));
+        // The notification is borrowed; the rows and the sample share one copy.
+        let row = (property, Ok(Bytes::copy_from_slice(&value.value)));
         if let Some(slot) = rows.iter_mut().find(|(p, _)| *p == property) {
             *slot = row.clone();
             merged.push(row);

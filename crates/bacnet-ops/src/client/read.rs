@@ -20,6 +20,7 @@ use bacnet_types::constructed::{PropertyReference, ReadAccessSpecification};
 use bacnet_types::enums::{AbortReason, ErrorClass, ObjectType, PropertyIdentifier, RejectReason};
 use bacnet_types::error::{Error, RangeError, RemoteError, SegmentationError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
+use bytes::Bytes;
 
 use crate::device::{DeviceAddress, path_to};
 use crate::format::{PropertyError, RawRow, decode_all};
@@ -445,7 +446,8 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
         let mut rows = Vec::with_capacity(properties.len());
         for property in properties {
             let value = match self.rp(object, property, None).await {
-                Ok(value) => Ok(value),
+                // The client's owned value becomes the row's without a copy.
+                Ok(value) => Ok(Bytes::from(value)),
                 // A device that stopped answering fails the read once, and
                 // so does a request that was never sent.
                 Err(Halt::Device(error)) if unreachable(&error) || failed_locally(&error) => {
@@ -606,7 +608,8 @@ pub fn rpm_rows(ack: ReadPropertyMultipleACK) -> Vec<RawRow> {
         .flat_map(|result| result.list_of_results)
         .map(|element| {
             let value = match (element.property_value, element.error) {
-                (Some(value), _) => Ok(Vec::from(value)),
+                // A slice of the received answer, kept without a copy.
+                (Some(value), _) => Ok(value),
                 (None, Some((class, code))) => {
                     Err(PropertyError::Remote(RemoteError::Error { class, code }))
                 }

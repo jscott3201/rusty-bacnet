@@ -51,6 +51,7 @@ use bacnet_types::enums::{
 };
 use bacnet_types::error::{Error, RemoteError};
 use bacnet_types::primitives::{Date, PropertyValue, Time};
+use bytes::Bytes;
 
 pub(crate) use units::unit_symbol;
 
@@ -58,7 +59,12 @@ pub(crate) use units::unit_symbol;
 /// gave none. The rows the raw readers ([`Reader`](crate::raw::Reader))
 /// and the watch hub keep, undecoded; a [`Device`](crate::Device) read
 /// returns each as a [`Reading`](crate::Reading).
-pub type RawRow = (PropertyIdentifier, Result<Vec<u8>, PropertyError>);
+///
+/// A value read by ReadPropertyMultiple is a slice of the answer the client
+/// received, not a copy, so it keeps that whole answer's buffer alive while
+/// it lives. A holder that keeps a value past the read that fetched it
+/// copies it out first ([`Bytes::copy_from_slice`]), as the watch hub does.
+pub type RawRow = (PropertyIdentifier, Result<Bytes, PropertyError>);
 
 /// Why one property of a read has no value, while the rest of the read
 /// stands: the device refused that property, or the object (an unknown
@@ -551,6 +557,18 @@ impl ValueFormat<'_> {
 /// Octets that don't decode, as every front end writes them: `[raw 0e 0f]`.
 pub fn raw_text(data: &[u8]) -> String {
     primitive::raw(data)
+}
+
+/// A row's value as octets of its own, for a [`Value`] (whose
+/// [`raw`](Value::raw) outlives the read): moved out when the value alone
+/// holds its buffer, as one read by ReadProperty does, else copied. Then
+/// trimmed to its length, so the last value left of a ReadPropertyMultiple
+/// answer, which would take over that answer's whole buffer, gives the rest
+/// back.
+pub(crate) fn owned_octets(raw: Bytes) -> Vec<u8> {
+    let mut octets = Vec::from(raw);
+    octets.shrink_to_fit();
+    octets
 }
 
 /// The Object_Name among properties as read; `None` when the device

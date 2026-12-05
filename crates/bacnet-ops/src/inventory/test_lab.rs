@@ -475,7 +475,7 @@ pub(crate) async fn stop(
 pub(crate) fn row(property: PropertyIdentifier, value: PropertyValue) -> crate::format::RawRow {
     let mut data = bytes::BytesMut::new();
     bacnet_encoding::primitives::encode_property_value(&mut data, &value).unwrap();
-    (property, Ok(data.to_vec()))
+    (property, Ok(data.freeze()))
 }
 
 /// One property the device answered with an error: that it is unknown.
