@@ -83,6 +83,7 @@ SERVER_KEYWORD_ONLY = ["mutation_policy", "dcc_policy", "dcc_source_restriction"
     "max_confirmed_in_flight", "max_unconfirmed_in_flight",
     "max_confirmed_in_flight_per_peer", "max_unconfirmed_in_flight_per_peer",
     "confirmed_recovery_reserve", "max_recovery_in_flight_per_peer",
+    "max_segmented_responses_per_peer",
     "rpm_max_result_elements", "rpm_max_service_ack_bytes",
     "alarm_summary_max_objects", "alarm_summary_max_service_ack_bytes",
     "enrollment_summary_max_objects", "enrollment_summary_max_service_ack_bytes",

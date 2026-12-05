@@ -46,6 +46,9 @@ protocol expiry is not yet due, so the local cap sends `OTHER`. A noninitial
 segment received after removal still gets the normal invalid-state Abort;
 segment zero can start a fresh transfer. The existing 128 global / 16 per-peer
 slots, 4 MiB saved-payload budget and 256-segment limit remain in force.
+Segmented responses have caps of their own: at most 128 senders live at once,
+and at most `max_segmented_responses_per_peer` (8 by default) for one peer
+([request admission](request-admission.md#segmented-responses)).
 
 The full server reassembles with `bacnet_endpoint_core::segmented_request`,
 the receiver its clients use too (#2742). It acknowledges segment zero at

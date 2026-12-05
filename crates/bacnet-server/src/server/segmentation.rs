@@ -1,3 +1,4 @@
+use super::request_peer::canonical_requester;
 use super::*;
 
 /// The handles a segmented ComplexAck transfer runs on: the network it sends
@@ -165,22 +166,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                     error = %e,
                     "Response requires too many segments, aborting"
                 );
-                let abort = Apdu::Abort(AbortPdu {
-                    sent_by_server: true,
-                    invoke_id,
-                    abort_reason: AbortReason::BUFFER_OVERFLOW,
-                });
-                let mut buf = BytesMut::new();
-                encode_apdu(&mut buf, &abort).expect("valid APDU encoding");
-                let _ = Self::issue_terminal_response(
-                    network,
-                    &buf,
-                    source_mac,
-                    source_network,
-                    route,
-                    pending.take(),
-                )
-                .await;
+                Self::refuse_segmented(network, target, invoke_id, pending).await;
                 return;
             }
         };
@@ -195,22 +181,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 max_segments,
                 "Response exceeds client's max-segments-accepted, aborting"
             );
-            let abort = Apdu::Abort(AbortPdu {
-                sent_by_server: true,
-                invoke_id,
-                abort_reason: AbortReason::BUFFER_OVERFLOW,
-            });
-            let mut buf = BytesMut::new();
-            encode_apdu(&mut buf, &abort).expect("valid APDU encoding");
-            let _ = Self::issue_terminal_response(
-                network,
-                &buf,
-                source_mac,
-                source_network,
-                route,
-                pending.take(),
-            )
-            .await;
+            Self::refuse_segmented(network, target, invoke_id, pending).await;
             return;
         }
 
@@ -220,50 +191,37 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 total_segments,
                 "Response requires too many segments, aborting"
             );
-            let abort = Apdu::Abort(AbortPdu {
-                sent_by_server: true,
-                invoke_id,
-                abort_reason: AbortReason::BUFFER_OVERFLOW,
-            });
-            let mut buf = BytesMut::new();
-            encode_apdu(&mut buf, &abort).expect("valid APDU encoding");
-            let _ = Self::issue_terminal_response(
-                network,
-                &buf,
-                source_mac,
-                source_network,
-                route,
-                pending.take(),
-            )
-            .await;
+            Self::refuse_segmented(network, target, invoke_id, pending).await;
             return;
         }
 
+        // The peer's share before the server's permit (#2913): a peer at its
+        // share never holds one of the permits, so one that leaves its
+        // segments unacknowledged can't keep other peers' answers out.
+        let Some(peer_share) =
+            seg_ack_senders.take_peer_share(canonical_requester(source_mac, source_network))
+        else {
+            warn_throttled!(
+                seg_ack_senders.warning,
+                invoke_id,
+                limit = seg_ack_senders.peer_limit(),
+                "Too many live segmented ComplexAck senders for one peer, aborting"
+            );
+            Self::refuse_segmented(network, target, invoke_id, pending).await;
+            return;
+        };
         let _sender_permit = match Arc::clone(seg_send_permits).try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => {
+                drop(peer_share);
+                seg_ack_senders.refused_globally();
                 warn_throttled!(
                     seg_ack_senders.warning,
                     invoke_id,
                     limit = MAX_SEG_SENDERS,
                     "Too many live segmented ComplexAck senders, aborting"
                 );
-                let abort = Apdu::Abort(AbortPdu {
-                    sent_by_server: true,
-                    invoke_id,
-                    abort_reason: AbortReason::BUFFER_OVERFLOW,
-                });
-                let mut buf = BytesMut::new();
-                encode_apdu(&mut buf, &abort).expect("valid APDU encoding");
-                let _ = Self::issue_terminal_response(
-                    network,
-                    &buf,
-                    source_mac,
-                    source_network,
-                    route,
-                    pending.take(),
-                )
-                .await;
+                Self::refuse_segmented(network, target, invoke_id, pending).await;
                 return;
             }
         };
@@ -297,28 +255,15 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         let replaced = match insert_result {
             Ok(replaced) => replaced,
             Err(()) => {
+                drop(peer_share);
+                seg_ack_senders.refused_globally();
                 warn_throttled!(
                     seg_ack_senders.warning,
                     invoke_id,
                     limit = MAX_SEG_SENDERS,
                     "Too many active segmented ComplexAck senders, aborting"
                 );
-                let abort = Apdu::Abort(AbortPdu {
-                    sent_by_server: true,
-                    invoke_id,
-                    abort_reason: AbortReason::BUFFER_OVERFLOW,
-                });
-                let mut buf = BytesMut::new();
-                encode_apdu(&mut buf, &abort).expect("valid APDU encoding");
-                let _ = Self::issue_terminal_response(
-                    network,
-                    &buf,
-                    source_mac,
-                    source_network,
-                    route,
-                    pending.take(),
-                )
-                .await;
+                Self::refuse_segmented(network, target, invoke_id, pending).await;
                 return;
             }
         };
@@ -327,6 +272,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             key,
             sender: seg_ack_tx,
             _permit: _sender_permit,
+            _peer_share: peer_share,
         };
         if let Some(replaced) = replaced {
             warn_throttled!(
@@ -581,5 +527,31 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             )
             .await;
         }
+    }
+
+    /// Refuse the answer with an Abort (BUFFER_OVERFLOW): too long for the
+    /// requester, or no sender free for it.
+    async fn refuse_segmented(
+        network: &NetworkLayer<T>,
+        target: ResponseTarget<'_>,
+        invoke_id: u8,
+        pending: Option<PendingConfirmedRequest>,
+    ) {
+        let abort = Apdu::Abort(AbortPdu {
+            sent_by_server: true,
+            invoke_id,
+            abort_reason: AbortReason::BUFFER_OVERFLOW,
+        });
+        let mut buf = BytesMut::new();
+        encode_apdu(&mut buf, &abort).expect("valid APDU encoding");
+        let _ = Self::issue_terminal_response(
+            network,
+            &buf,
+            target.source_mac,
+            target.source_network,
+            target.route,
+            pending,
+        )
+        .await;
     }
 }

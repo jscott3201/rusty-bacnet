@@ -95,6 +95,7 @@ pub(super) struct BudgetKeywords {
     pub max_unconfirmed_in_flight_per_peer: usize,
     pub confirmed_recovery_reserve: usize,
     pub max_recovery_in_flight_per_peer: usize,
+    pub max_segmented_responses_per_peer: usize,
     pub rpm_max_result_elements: usize,
     pub rpm_max_service_ack_bytes: usize,
     pub alarm_summary_max_objects: usize,
@@ -137,6 +138,7 @@ pub(super) fn budgets(keywords: BudgetKeywords) -> PyResult<Budgets> {
         max_unconfirmed_in_flight_per_peer: keywords.max_unconfirmed_in_flight_per_peer,
         confirmed_recovery_reserve: keywords.confirmed_recovery_reserve,
         max_recovery_in_flight_per_peer: keywords.max_recovery_in_flight_per_peer,
+        max_segmented_responses_per_peer: keywords.max_segmented_responses_per_peer,
     };
     request_admission_policy.validate().map_err(invalid)?;
     let read_property_multiple_budget = bacnet_device_core::read::ReadPropertyMultipleBudget {
