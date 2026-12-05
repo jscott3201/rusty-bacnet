@@ -10,9 +10,13 @@ guides (`guides/`). [Engineering
 docs](../docs/README.md) remain the contract authority.
 
 The site is published to GitHub Pages by a manual dispatch of `docs-pages.yml`
-from a reviewed `dev` commit. A successful local build or browser check does not
-publish anything or show that the hosted site contains a change; publishing
-requires separate explicit authority.
+from a reviewed `dev` commit, at a release only: between releases the guide
+pages describe `dev` under the last release's version claims, so a dispatch then
+would publish that mix. The one exception is a correction that can't wait,
+dispatched knowing the site then describes `dev` until the next release
+([release steps](../docs/ci.md#release)). A successful local build or browser
+check does not publish anything or show that the hosted site contains a change;
+publishing requires separate explicit authority.
 
 ## Local build and validation
 

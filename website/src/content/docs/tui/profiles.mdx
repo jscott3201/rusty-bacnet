@@ -37,7 +37,7 @@ Tab and Shift-Tab (or Up and Down) move between fields, Backspace erases, and En
 
 Some fields change the mode as well as a value:
 
-- **B/IP BBMD.** Blank runs in normal mode. An address (`IP` or `IP:port`) registers as a foreign device with that BBMD. A blank renewal renews at half the TTL. Interface `0.0.0.0` binds every interface, and port `0` takes any free port.
+- **B/IP BBMD.** Blank runs in normal mode. An address or a host name, either with `:port`, registers as a foreign device with that BBMD; a host name is looked up when the session starts and again alongside the registrations. A blank renewal renews at half the TTL. Interface `0.0.0.0` binds every interface, and port `0` takes any free port.
 - **SC files.** Only the paths of the PEM files are saved, never their contents, and relative paths are made absolute. A blank VMAC and device UUID are generated once, when the profile is first saved or first connected, and then kept, so the device UUID stays the same across restarts. After that the editor shows them read-only.
 - **MS/TP port.** Use the name `bacnet mstp-ports` lists, and a MAC no other station on the trunk uses.
 
