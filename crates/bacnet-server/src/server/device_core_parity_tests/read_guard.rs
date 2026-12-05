@@ -1,0 +1,49 @@
+//! A read that doesn't decode is answered while a writer holds the
+//! database: ReadProperty (#2943) and ReadPropertyMultiple (#2918) decode
+//! their request before they take its read guard, and the answer is the
+//! Reject they give with no writer. A read that decodes waits for the
+//! writer, and is answered once it is done.
+use super::*;
+
+/// An object identifier and nothing after it: no property identifier for a
+/// ReadProperty, no list of references for a ReadPropertyMultiple.
+const OBJECT_ONLY: [u8; 5] = [0x0C, 0x00, 0x00, 0x00, 0x01];
+
+/// The APDU of the one frame in `sent`.
+fn only_answer(sent: &[test_transport::SentFrame]) -> Bytes {
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    sent[0].decode_npdu().payload
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_that_does_not_decode_is_answered_while_a_writer_holds_the_database() {
+    let mut parity = Parity::start().await;
+    let database = Arc::clone(parity.server.database());
+    for service in [
+        ConfirmedServiceChoice::READ_PROPERTY,
+        ConfirmedServiceChoice::READ_PROPERTY_MULTIPLE,
+    ] {
+        let malformed = confirmed(10, service, &OBJECT_ONLY, 1476);
+        let unheld = only_answer(&parity.deliver(&malformed).await);
+        // Reject, invoke ID 10, MISSING_REQUIRED_PARAMETER.
+        assert_eq!(&unheld[..], [0x60, 0x0A, 0x05], "{service:?}");
+        let writer = database.write().await;
+        let held = parity.deliver(&malformed).await;
+        drop(writer);
+        assert_eq!(only_answer(&held), unheld, "{service:?}");
+    }
+
+    // A ReadProperty that decodes waits for the writer.
+    let writer = database.write().await;
+    let read = read_property(11, oid(ObjectType::ANALOG_INPUT, 1), P::PRESENT_VALUE, None);
+    let held = parity.deliver(&read).await;
+    assert!(held.is_empty(), "answered under the writer: {held:?}");
+    drop(writer);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let answer = bacnet_encoding::apdu::decode_apdu(only_answer(&parity.sent.take())).unwrap();
+    assert!(
+        matches!(&answer, Apdu::ComplexAck(ack) if ack.invoke_id == 11),
+        "{answer:?}"
+    );
+    parity.server.stop().await.unwrap();
+}

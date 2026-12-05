@@ -114,8 +114,11 @@ pub(super) struct ReadProfile<'a> {
 }
 
 /// ReadProperty under one database read guard, planned before any table is
-/// sampled (#1213). A Group's Present_Value counts against `work_limit` as
-/// a ReadPropertyMultiple naming only it would, and a read past it is aborted
+/// sampled (#1213). The request is decoded before the guard is taken, as
+/// ReadPropertyMultiple's is: decoding reads no object, so a request that
+/// doesn't decode is rejected without waiting behind a writer (#2943). A
+/// Group's Present_Value counts against `work_limit` as a
+/// ReadPropertyMultiple naming only it would, and a read past it is aborted
 /// as that request would be.
 pub(super) async fn read_property_response_observed(
     db: &RwLock<ObjectDatabase>,
@@ -130,11 +133,11 @@ pub(super) async fn read_property_response_observed(
     ),
 ) -> Apdu {
     let mut service_ack = BytesMut::with_capacity(512);
-    let db = db.read().await;
     let result = match ReadPropertyRequest::decode(&request.service_request)
         .map_err(Error::into_request_reject)
     {
         Ok(decoded) => {
+            let db = db.read().await;
             let view = DeviceReadContext::new(&db, profile.execution)
                 .with_identity(Some(profile.identity));
             let scope = ReadScope {
