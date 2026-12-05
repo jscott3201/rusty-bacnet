@@ -1,14 +1,31 @@
 # GetEnrollmentSummary local response policy
 
-The deprecated GetEnrollmentSummary interoperability service now defaults to
-4096 **total database objects** and 16384 **encoded service-ACK logical bytes**.
+The deprecated GetEnrollmentSummary interoperability service defaults to
+4096 **objects read per request** and 16384 **encoded service-ACK logical bytes**.
 These are owner-selected local policy values, not BACnet normative thresholds.
 
 The request is decoded first, preserving existing malformed-request Error/Reject
-behavior. Under the same database read view, a total object count above the cap
-causes a whole-service server Abort `OUT_OF_RESOURCES`, before any capability,
-identifier, metadata, property or Notification Class callback. Noncandidates and
-Notification Class objects count too.
+behavior. Under the same database read view, the objects the request would read
+are counted before any capability, identifier, metadata, property or Notification
+Class callback, and more than the cap causes a whole-service server Abort
+`OUT_OF_RESOURCES`.
+
+Since #2920 a request reads the objects the database's event index gives it
+(`ObjectDatabase::event_walk`), not the whole database. Built-in objects with no
+event state (Notification Classes among them) are never read and don't count. A
+request whose acknowledgment or event-state filter leaves out objects in NORMAL
+with nothing to acknowledge (`NOT_ACKED`, or a state filter of `OFFNORMAL`,
+`FAULT` or `ACTIVE`) reads only the objects that are out of NORMAL or hold an
+unacknowledged transition, the objects that don't say where they stand (custom
+objects keeping `BACnetObject::event_standing`'s default), and at most the one
+object last borrowed mutably. Any other request reads the quiet event-reporting
+objects too, since they are in its answer.
+
+An object such a filter leaves out for being quiet is not validated: its
+Notification Class is not resolved, so a missing class no longer refuses the
+request. Every object the request does summarize is projected strictly, as before.
+The answer lists its entries in object-identifier order; before #2920 the order
+was the database's own, which wasn't fixed.
 
 Matching entries are encoded incrementally into scratch storage using the service
 codec. If the next entry would exceed the byte limit, the service returns server
@@ -39,7 +56,7 @@ remain unchanged.
 
 Within-budget projection, all conjunctive filters, disabled detection omission,
 latest-transition priority selection, recipient membership, strict Notification
-Class failures, iteration order and response routing retain their existing semantics.
+Class failures and response routing retain their existing semantics.
 The shared Notification Class resolver is unchanged.
 
 This is **not** full work preemption or a conformance guarantee. Exclusions include

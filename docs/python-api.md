@@ -9824,8 +9824,11 @@ in 0.12.0 and add no Python direct-connection entry point. See the
 ## Request admission limits
 
 GetAlarmSummary has positive keyword-only `alarm_summary_max_objects=4096`
-and `alarm_summary_max_service_ack_bytes=16384`. The work preflight includes
-all database objects, even non-alarming objects, before any projection callback.
+and `alarm_summary_max_service_ack_bytes=16384`. The work preflight counts the
+objects the request would read, before any projection callback: since #2920
+the ones in alarm or with a transition to acknowledge and the custom objects
+that don't say where they stand, not the whole database. The same holds for
+`enrollment_summary_max_objects` and `event_information_max_objects`.
 Overflow returns whole-service server Abort OUT_OF_RESOURCES; encoded service
 byte overflow returns BUFFER_OVERFLOW, never a partial successful ACK. Bytes
 exclude APDU/NPDU and are independent of peer APDU size. See
