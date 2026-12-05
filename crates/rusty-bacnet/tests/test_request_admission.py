@@ -23,6 +23,7 @@ FIELDS = {
     "unconfirmed_admitted_total", "unconfirmed_overloaded_total",
     "unconfirmed_shutdown_rejected_total", "abort_active", "abort_admitted_total",
     "confirmed_fallback_dropped_total", "abort_shutdown_rejected_total",
+    "segmented_global_overloaded_total", "segmented_peer_overloaded_total",
 }
 
 
@@ -37,7 +38,8 @@ class AdmissionSignatureTests(unittest.TestCase):
         signature = inspect.signature(BACnetServer)
         for name, value in [("max_confirmed_in_flight", 64), ("max_unconfirmed_in_flight", 32),
                             ("max_confirmed_in_flight_per_peer", 16), ("max_unconfirmed_in_flight_per_peer", 8),
-                            ("confirmed_recovery_reserve", 4), ("max_recovery_in_flight_per_peer", 1)]:
+                            ("confirmed_recovery_reserve", 4), ("max_recovery_in_flight_per_peer", 1),
+                            ("max_segmented_responses_per_peer", 8)]:
             self.assertEqual(signature.parameters[name].kind, inspect.Parameter.KEYWORD_ONLY)
             self.assertEqual(signature.parameters[name].default, value)
             default = defaults[name]
@@ -52,7 +54,8 @@ class AdmissionSignatureTests(unittest.TestCase):
     def test_invalid_limits_rejected_at_constructor_for_all_transports(self):
         for transport in ["bip", "ipv6", "sc", "mstp"]:
             for name in ["max_confirmed_in_flight", "max_unconfirmed_in_flight",
-                         "max_confirmed_in_flight_per_peer", "max_unconfirmed_in_flight_per_peer"]:
+                         "max_confirmed_in_flight_per_peer", "max_unconfirmed_in_flight_per_peer",
+                         "max_segmented_responses_per_peer"]:
                 for value, error in [(0, ValueError), (-1, OverflowError), (1 << 200, OverflowError), ((1 << 64) - 1, ValueError)]:
                     with self.subTest(transport=transport, name=name, value=value):
                         with self.assertRaises(error):

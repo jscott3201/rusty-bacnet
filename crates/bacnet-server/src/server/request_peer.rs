@@ -20,6 +20,27 @@ impl Clone for CanonicalRequester {
     }
 }
 
+impl CanonicalRequester {
+    /// The same copy as `clone`, for the segmented senders' per-peer count
+    /// (#2913), so that `clone` keeps request admission as its one caller
+    /// and stays inlined there. A second caller of `clone` stopped it
+    /// inlining and cost every confirmed request a call, about 11
+    /// instructions (perf-counts run 47473777870). Not inlined itself: it
+    /// runs once per segmented transfer. Not `#[cold]` either (#2820). It
+    /// spells the copy out rather than calling `copy_address`, which the
+    /// request path calls too.
+    #[inline(never)]
+    pub(super) fn copied(&self) -> Self {
+        match self {
+            Self::Direct(mac) => Self::Direct(MacAddr::from_slice(mac)),
+            Self::Routed(source) => Self::Routed(NpduAddress {
+                network: source.network,
+                mac_address: MacAddr::from_slice(&source.mac_address),
+            }),
+        }
+    }
+}
+
 fn copy_address(source: &NpduAddress) -> NpduAddress {
     NpduAddress {
         network: source.network,
@@ -41,44 +62,48 @@ pub(super) fn canonical_requester(
 mod tests {
     use super::*;
 
-    /// A copied requester keeps the variant, the network and every address
-    /// length, inline or spilled, and owns its bytes (#1978: `Clone` is by
-    /// hand).
+    /// A copied requester, by `clone` or by `copied`, keeps the variant, the
+    /// network and every address length, inline or spilled, and owns its
+    /// bytes (#1978: `Clone` is by hand; #2913: `copied` is its twin).
     #[test]
     fn copied_requesters_preserve_address_network_variant_and_ownership() {
-        let mut identities = std::collections::HashMap::new();
-        for len in [0, 1, 3, 6, 7, 18, 23, 64] {
-            let bytes: Vec<u8> = (0..len).map(|index| index as u8).collect();
-            let routed = |network| {
-                CanonicalRequester::Routed(NpduAddress {
-                    network,
-                    mac_address: MacAddr::from_slice(&bytes),
-                })
-            };
-            for mut original in [
-                CanonicalRequester::Direct(MacAddr::from_slice(&bytes)),
-                routed(42),
-                routed(43),
-            ] {
-                let copied = original.clone();
-                assert_eq!(copied, original);
-                assert!(identities.insert(copied.clone(), len).is_none());
-                let (original_mac, copied_mac) = match (&mut original, &copied) {
-                    (CanonicalRequester::Direct(a), CanonicalRequester::Direct(b)) => (a, b),
-                    (CanonicalRequester::Routed(a), CanonicalRequester::Routed(b)) => {
-                        (&mut a.mac_address, &b.mac_address)
-                    }
-                    _ => unreachable!(),
+        let copies: [fn(&CanonicalRequester) -> CanonicalRequester; 2] =
+            [CanonicalRequester::clone, CanonicalRequester::copied];
+        for copy in copies {
+            let mut identities = std::collections::HashMap::new();
+            for len in [0, 1, 3, 6, 7, 18, 23, 64] {
+                let bytes: Vec<u8> = (0..len).map(|index| index as u8).collect();
+                let routed = |network| {
+                    CanonicalRequester::Routed(NpduAddress {
+                        network,
+                        mac_address: MacAddr::from_slice(&bytes),
+                    })
                 };
-                assert_eq!(copied_mac.as_slice(), bytes);
-                assert_eq!(copied_mac.spilled(), len > 6);
-                original_mac.push(0xff);
-                assert_ne!(original, copied);
-                assert_eq!(identities.get(&copied), Some(&len));
-                assert!(!identities.contains_key(&original));
+                for mut original in [
+                    CanonicalRequester::Direct(MacAddr::from_slice(&bytes)),
+                    routed(42),
+                    routed(43),
+                ] {
+                    let copied = copy(&original);
+                    assert_eq!(copied, original);
+                    assert!(identities.insert(copy(&copied), len).is_none());
+                    let (original_mac, copied_mac) = match (&mut original, &copied) {
+                        (CanonicalRequester::Direct(a), CanonicalRequester::Direct(b)) => (a, b),
+                        (CanonicalRequester::Routed(a), CanonicalRequester::Routed(b)) => {
+                            (&mut a.mac_address, &b.mac_address)
+                        }
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(copied_mac.as_slice(), bytes);
+                    assert_eq!(copied_mac.spilled(), len > 6);
+                    original_mac.push(0xff);
+                    assert_ne!(original, copied);
+                    assert_eq!(identities.get(&copied), Some(&len));
+                    assert!(!identities.contains_key(&original));
+                }
             }
+            assert_eq!(identities.len(), 24);
         }
-        assert_eq!(identities.len(), 24);
     }
 
     /// A valid routed source is copied whole; any other falls back to the
