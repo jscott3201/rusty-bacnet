@@ -254,10 +254,15 @@ millisecond at 100,000 records.
 
 ### 3.4 Event summaries of a 4,000-object device
 
-Suite `event_summary`. The server's cost to answer one GetEventInformation,
-one GetAlarmSummary and one GetEnrollmentSummary request, with each handler
-running directly on the object database and no transport: the work the
-server does while it holds the database's read lock. The device has 4,000
+Suite `event_summary`. The cost of answering one GetEventInformation, one
+GetAlarmSummary and one GetEnrollmentSummary request, with each handler
+running directly on the object database and no transport. GetEventInformation
+runs the handler the server uses, with its default limits. The two summaries
+run `bacnet-server`'s public `handle_get_alarm_summary` and
+`handle_get_enrollment_summary`. They build the same answers as the
+server's own versions, which are internal to the crate, but skip those
+versions' limits on the object count and the reply size, so the two rows
+leave those checks out. The device has 4,000
 objects: the Device object, 20 Notification Class objects and 3,979 Analog
 and Binary Inputs that report their own events, each through one of the 20
 classes. One input in 50, 80 in all (2 percent), is in alarm with the alarm
@@ -279,17 +284,15 @@ per input, about 80,000 per request here. It now reads each class's number
 once per request, and each class's priorities once, which makes the
 request two and a half times faster. GetAlarmSummary reads no class, and
 GetEnrollmentSummary finds a class directly by its instance number, so
-neither changed. What GetEventInformation still spends is reading every
-object's event properties, in alarm or not, which is why it costs more
-than the other two.
+neither changed. GetEventInformation still reads every object's event
+properties, in alarm or not, sorts the 4,000 object identifiers into the
+order it answers in, and encodes the 80 summaries.
 
 Measured on 2026-12-05 on the machine of [section 2](#2-test-environment),
 with Rust 1.99.0. The two builds ran one after the other, twice each
 (before, after, before, after), with other work on the machine at a load of
 2 to 4 on its 10 cores. Within a run, half the samples lay within 20
-microseconds of the median. Two earlier pairs, with a first version of the
-change and a busier machine, gave 1,964 and 2,310 microseconds before and
-973 and 1,068 after.
+microseconds of the median.
 
 ## 4. Transports
 

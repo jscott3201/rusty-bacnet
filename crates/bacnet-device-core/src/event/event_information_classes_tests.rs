@@ -2,7 +2,9 @@
 //! request reads each class's number once and each named class's Priority
 //! once, however many summaries name it, and a request with no summary to
 //! give a priority reads no class at all. The classes here count their own
-//! reads, so the tests see the lookup without a hook in the handler.
+//! reads, so the tests see the lookup without a hook in the handler. The
+//! last test fills the map in descending order, each class going in at the
+//! front, and looks up every number in and around it.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -12,6 +14,7 @@ use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_types::enums::ObjectType;
 
 use super::super::*;
+use super::NotificationClasses;
 
 /// The reads one class has served.
 #[derive(Default)]
@@ -158,10 +161,11 @@ impl BACnetObject for InAlarm {
     }
 }
 
-/// Class `number`'s priorities: no two classes alike.
+/// Class `number`'s priorities, for numbers below 128: no two classes
+/// alike.
 fn priorities(number: u32) -> [u8; 3] {
-    let base = u8::try_from(number * 10).unwrap();
-    [base, base + 1, base + 2]
+    let base = u8::try_from(number).unwrap();
+    [base, base + 64, base + 128]
 }
 
 fn input(instance: u32) -> ObjectIdentifier {
@@ -251,4 +255,50 @@ fn a_request_with_no_summary_to_project_reads_no_class() {
             .is_empty()
     );
     assert_eq!(reads(&classes), [(0, 0); 4]);
+}
+
+/// Classes numbered 2, 4 and so on to 60, added from the highest number
+/// down, so each goes in ahead of all the others in the map. Every even
+/// number then finds its own class, and every odd number between them, as
+/// well as 0 and 61 past either end, finds none.
+#[test]
+fn classes_added_in_descending_order_are_found_by_number() {
+    let mut db = ObjectDatabase::new();
+    let mut counts = Vec::new();
+    for number in (1..=30).rev().map(|half| half * 2) {
+        let counted = Arc::new(Reads::default());
+        db.add(Box::new(CountedClass {
+            oid: ObjectIdentifier::new(ObjectType::NOTIFICATION_CLASS, 1000 - number).unwrap(),
+            name: format!("CLASS-{number}"),
+            number,
+            reads: counted.clone(),
+        }))
+        .unwrap();
+        counts.push(counted);
+    }
+
+    let mut classes = NotificationClasses::new(&db);
+    for number in 0..=61 {
+        let found = classes.priorities(input(number), number);
+        if number > 0 && number % 2 == 0 {
+            assert_eq!(
+                found.unwrap(),
+                priorities(number).map(u32::from),
+                "class {number}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    &found,
+                    Err(EventSummaryProblem {
+                        object_identifier,
+                        fault: EventSummaryFault::MissingClass(missing),
+                    }) if *missing == number && *object_identifier == input(number)
+                ),
+                "class {number}: {found:?}"
+            );
+        }
+    }
+    // One build for all the lookups, and each Priority read once.
+    assert_eq!(reads(&counts), [(1, 1); 30]);
 }
