@@ -2,7 +2,8 @@
 //! constructors (#2600), with their errors as the bindings report them.
 
 use bacnet_transport::sc::{
-    ScHubKeyPins, ScHubNameCheck, ScKeyExchangePolicy, ScKeyPin, ScPeerChainLimit,
+    ScAuthenticationPolicy, ScHubKeyPins, ScHubNameCheck, ScKeyExchangePolicy, ScKeyPin,
+    ScPeerChainLimit,
 };
 use bacnet_transport::sc_hub::ScHubTlsConfig;
 use bacnet_transport::sc_tls::ScNodeTlsConfig;
@@ -10,11 +11,13 @@ use bacnet_types::error::{Error, Refusal};
 use pyo3::PyResult;
 
 /// The TLS settings a Python class applies beside its credentials: the
-/// key-exchange policy (#2871) and the peer chain limit (#2891). The
-/// default is the transport's default for each.
+/// key-exchange policy (#2871), the authentication policy (#2872) and the
+/// peer chain limit (#2891). The default is the transport's default for
+/// each.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ScTlsSettings {
     pub key_exchange: ScKeyExchangePolicy,
+    pub authentication: ScAuthenticationPolicy,
     pub peer_chain_limit: ScPeerChainLimit,
 }
 
@@ -38,6 +41,8 @@ pub fn build_server_tls_config(
     Ok(
         ScHubTlsConfig::from_pem_files(ca_cert_path, cert_path, key_path)
             .and_then(|tls| tls.with_key_exchange_policy(settings.key_exchange))
+            // After the key exchange, which this policy is checked against.
+            .and_then(|tls| tls.with_authentication_policy(settings.authentication))
             .and_then(|tls| tls.with_peer_chain_limit(settings.peer_chain_limit))?,
     )
 }
@@ -46,14 +51,16 @@ pub fn build_server_tls_config(
 #[derive(Default)]
 pub struct ScNodeTlsArgs<'a> {
     pub key_exchange: Option<&'a str>,
+    pub authentication: Option<&'a str>,
     pub peer_chain_limit: Option<usize>,
     pub hub_name_check: Option<&'a str>,
     pub hub_key_pins: Option<Vec<String>>,
 }
 
-/// The `sc_key_exchange`, `sc_peer_chain_limit`, `sc_hub_name_check` and
-/// `sc_hub_key_pins` keywords of a class that also runs other transports
-/// (`BACnetClient`, `BACnetServer`; #2871, #2891, #2855). `None`, the
+/// The `sc_key_exchange`, `sc_authentication`, `sc_peer_chain_limit`,
+/// `sc_hub_name_check` and `sc_hub_key_pins` keywords of a class that also
+/// runs other transports (`BACnetClient`, `BACnetServer`; #2871, #2872,
+/// #2891, #2855). `None`, the
 /// default of each, is the transport's default. A value is checked as the
 /// `*_arg` functions here check it, and any value given with a transport
 /// that is not BACnet/SC is a `ValueError`, the default's included, as the
@@ -67,6 +74,13 @@ pub fn sc_tls_settings_arg(
     if let Some(name) = args.key_exchange {
         settings.tls.key_exchange = key_exchange_arg("sc_key_exchange", name)?;
         sc_only(transport, "sc_key_exchange")?;
+    }
+    if let Some(name) = args.authentication {
+        settings.tls.authentication = authentication_arg(
+            ("sc_authentication", name),
+            ("sc_key_exchange", settings.tls.key_exchange),
+        )?;
+        sc_only(transport, "sc_authentication")?;
     }
     if let Some(count) = args.peer_chain_limit {
         settings.tls.peer_chain_limit = peer_chain_limit_arg(count)?;
@@ -146,6 +160,36 @@ pub fn key_exchange_arg(keyword: &str, name: &str) -> PyResult<ScKeyExchangePoli
     })
 }
 
+/// The `sc_authentication` keyword of `BACnetClient`, `BACnetServer` and
+/// `ScEndpoint`, and `authentication` on `ScHub` (#2872): one of the
+/// transport's two policy names, and a policy that may be set beside the
+/// key-exchange policy given with it, by the transport's own rule. Anything
+/// else is a `ValueError` at construction and before any I/O, naming the
+/// two keywords; the TLS configuration refuses the pairing again when it is
+/// built.
+pub fn authentication_arg(
+    (keyword, name): (&str, &str),
+    (key_exchange_keyword, key_exchange): (&str, ScKeyExchangePolicy),
+) -> PyResult<ScAuthenticationPolicy> {
+    let policy: ScAuthenticationPolicy = name.parse().map_err(|_| {
+        let names: Vec<String> = ScAuthenticationPolicy::ALL
+            .iter()
+            .map(|policy| format!("'{policy}'"))
+            .collect();
+        pyo3::exceptions::PyValueError::new_err(format!(
+            "{keyword} must be one of {}, got {name:?}",
+            names.join(", ")
+        ))
+    })?;
+    match bacnet_ops::sc_report::authentication_needs(policy, key_exchange) {
+        Some(needed) => Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "{keyword}='{policy}' needs {key_exchange_keyword}='{needed}', got \
+             {key_exchange_keyword}='{key_exchange}'"
+        ))),
+        None => Ok(policy),
+    }
+}
+
 /// Require explicit SC credential paths without performing file I/O.
 pub fn required_sc_credentials<'a>(
     ca_cert_path: Option<&'a str>,
@@ -179,6 +223,8 @@ pub fn build_client_tls_config(
     Ok(
         ScNodeTlsConfig::from_pem_files(ca_path, cert_path, key_path)
             .and_then(|tls| tls.with_key_exchange_policy(settings.tls.key_exchange))
+            // After the key exchange, which this policy is checked against.
+            .and_then(|tls| tls.with_authentication_policy(settings.tls.authentication))
             .and_then(|tls| tls.with_peer_chain_limit(settings.tls.peer_chain_limit))
             .and_then(|tls| tls.with_hub_name_check(settings.hub_name_check))
             .and_then(|tls| tls.with_hub_key_pins(settings.hub_key_pins.clone()))?,

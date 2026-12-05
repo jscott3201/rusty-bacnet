@@ -115,8 +115,8 @@ struct HubConfig {
     control_rate: ScControlRateLimit,
     relay_send_budget: Duration,
     certificate_bindings: Option<bacnet_transport::sc_hub::ScHubCertificateBindings>,
-    /// The `key_exchange` policy (#2871) and `peer_chain_limit` (#2891) of
-    /// every accepted connection.
+    /// The `key_exchange` policy (#2871), the `authentication` policy
+    /// (#2872) and `peer_chain_limit` (#2891) of every accepted connection.
     tls: crate::tls::ScTlsSettings,
 }
 
@@ -286,6 +286,15 @@ impl PyScHub {
     ///         an answer to one failed handshake. "hybrid-required" refuses a
     ///         client without a hybrid group and is outside the standard's
     ///         required profile. Any other name raises ValueError.
+    ///     authentication: The TLS authentication policy (default
+    ///         "any-supported": every signature algorithm the TLS library
+    ///         supports). "ml-dsa-required" verifies ML-DSA-65 and ML-DSA-87
+    ///         alone: it needs key_exchange="hybrid-required" (ValueError
+    ///         otherwise) and an ML-DSA CA file, certificate and key
+    ///         (start() fails otherwise), and it refuses every client that
+    ///         has only the standard's required profile, counted in
+    ///         ``status()["outcomes"]["authentication_refusals"]``. Any
+    ///         other name raises ValueError.
     ///     peer_chain_limit: How many certificates a client may present, its
     ///         own included (default 4; 1 to 16). A longer chain is refused
     ///         before any of it is checked and counted in
@@ -293,7 +302,7 @@ impl PyScHub {
     ///         certificates, not bytes. Out of range raises ValueError;
     ///         a negative value raises OverflowError.
     #[new]
-    #[pyo3(signature = (listen, cert, key, vmac, ca_cert=None, *, device_uuid=None, max_clients=256, max_handshakes=256, max_handshakes_per_source=8, admission_policy="allow_all", graceful_disconnect_ack_ms=5000, graceful_ws_close_ms=5000, graceful_overall_ms=15000, handshake_tls_ms=10000, handshake_websocket_upgrade_ms=10000, handshake_connect_request_ms=10000, probe_scan_interval_ms=30000, probe_idle_age_ms=60000, probe_ack_age_ms=5000, probe_send_budget_ms=5000, probe_liveness_bound_ms=360000, broadcast_sender_burst=1024, broadcast_sender_per_second=128, broadcast_global_burst=4096, broadcast_global_per_second=512, control_rate_limit=None, relay_send_budget_ms=5000, certificate_bindings=None, key_exchange="prefer-hybrid", peer_chain_limit=4))]
+    #[pyo3(signature = (listen, cert, key, vmac, ca_cert=None, *, device_uuid=None, max_clients=256, max_handshakes=256, max_handshakes_per_source=8, admission_policy="allow_all", graceful_disconnect_ack_ms=5000, graceful_ws_close_ms=5000, graceful_overall_ms=15000, handshake_tls_ms=10000, handshake_websocket_upgrade_ms=10000, handshake_connect_request_ms=10000, probe_scan_interval_ms=30000, probe_idle_age_ms=60000, probe_ack_age_ms=5000, probe_send_budget_ms=5000, probe_liveness_bound_ms=360000, broadcast_sender_burst=1024, broadcast_sender_per_second=128, broadcast_global_burst=4096, broadcast_global_per_second=512, control_rate_limit=None, relay_send_budget_ms=5000, certificate_bindings=None, key_exchange="prefer-hybrid", peer_chain_limit=4, authentication="any-supported"))]
     fn new(
         listen: &str,
         cert: &str,
@@ -327,9 +336,15 @@ impl PyScHub {
         >,
         key_exchange: &str,
         peer_chain_limit: usize,
+        authentication: &str,
     ) -> PyResult<Self> {
+        let key_exchange = crate::tls::key_exchange_arg("key_exchange", key_exchange)?;
         let tls = crate::tls::ScTlsSettings {
-            key_exchange: crate::tls::key_exchange_arg("key_exchange", key_exchange)?,
+            key_exchange,
+            authentication: crate::tls::authentication_arg(
+                ("authentication", authentication),
+                ("key_exchange", key_exchange),
+            )?,
             peer_chain_limit: crate::tls::peer_chain_limit_arg(peer_chain_limit)?,
         };
         let ca_cert = ca_cert.filter(|path| !path.is_empty()).ok_or_else(|| {
@@ -575,6 +590,10 @@ impl PyScHub {
                     "key_exchange_refusals",
                     snapshot.outcomes.key_exchange_refusals,
                 )?;
+                outcomes.set_item(
+                    "authentication_refusals",
+                    snapshot.outcomes.authentication_refusals,
+                )?;
                 outcomes.set_item("peer_chain_refusals", snapshot.outcomes.peer_chain_refusals)?;
                 outcomes.set_item("control_rate_drops", snapshot.outcomes.control_rate_drops)?;
                 dict.set_item("outcomes", outcomes)?;
@@ -592,6 +611,13 @@ impl PyScHub {
                 dict.set_item(
                     "key_exchange_fips_fallback",
                     snapshot.key_exchange_fips_fallback,
+                )?;
+                // The authentication policy in force (#2872).
+                let authentication = snapshot.authentication_policy;
+                dict.set_item("authentication_policy", authentication.as_str())?;
+                dict.set_item(
+                    "authentication_policy_note",
+                    bacnet_ops::sc_report::authentication_note(authentication),
                 )?;
                 dict.set_item("hybrid_sessions", snapshot.hybrid_sessions)?;
                 dict.set_item("classical_sessions", snapshot.classical_sessions)?;
