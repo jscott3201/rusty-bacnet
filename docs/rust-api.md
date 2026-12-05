@@ -1873,14 +1873,68 @@ let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "nod
   BMI2, `PreferHybrid` falls back to classical with a warning
   (`key_exchange_fips_fallback()` on the configuration) and `HybridRequired`
   is refused with `ScTlsConfigError::KeyExchangeUnavailable`.
-- Certificates and signatures are classical by default; an opt-in ML-DSA
-  mode is planned (#2872). The hybrid protects recorded sessions against
-  later decryption only. The TLS library
-  can already verify ML-DSA certificates, so `ScTlsAlgorithms::verifies()`
-  and the PICS list the ML-DSA schemes; issuing and deploying such
-  certificates with this stack is not supported yet, and the PICS prints a
-  note saying so under any block that lists one.
+- The hybrid protects recorded sessions against later decryption only; who
+  a peer is rests on its certificate. Certificates of any algorithm the TLS
+  library verifies are accepted by default, ML-DSA among them; the
+  authentication policy below narrows that.
 - The policy types build without `sc-tls`; the setters need it.
+
+Authentication policy (#2872): `with_authentication_policy(ScAuthenticationPolicy)`
+on either configuration, returning `Result`. `AnySupported` (`any-supported`,
+the default) verifies every signature algorithm the TLS library supports.
+`MlDsaRequired` (`ml-dsa-required`) verifies ML-DSA-65 and ML-DSA-87 only, in
+certificate chains and in the handshake's own signature. Every dial and
+listener built from a configuration value follows its policy; a node's hub
+dialer (failover dials included), `with_direct_tls` and its direct listener
+each take a configuration, so pass the same value to each.
+
+```rust
+use bacnet_transport::sc_tls::{ScAuthenticationPolicy, ScKeyExchangePolicy, ScNodeTlsConfig};
+
+let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "node.key")?
+    .with_key_exchange_policy(ScKeyExchangePolicy::HybridRequired)? // first
+    .with_authentication_policy(ScAuthenticationPolicy::MlDsaRequired)?;
+```
+
+- **Not interoperable with other vendors, and never a default.** The one
+  signature of the required TLS profile is ECDSA on P-256, so a device that
+  implements that profile and nothing more cannot join an `ml-dsa-required`
+  site. Set it only where every BACnet/SC device is known to verify ML-DSA.
+  A hub, hub dialer and direct listener each warn once at start under it.
+- **Refused at configuration**, each with a typed `ScTlsConfigError` and
+  never by falling back to `AnySupported`: without `HybridRequired` in force
+  (`AuthenticationUnavailable`, reason `KeyExchange`; set the key exchange
+  first, and it cannot be changed away afterwards); on a build that runs the
+  TLS library's FIPS module (reason `FipsModule`); and when a trusted CA
+  certificate, a certificate of this end's chain or its private key is not
+  ML-DSA-65 or ML-DSA-87 (`AuthenticationPolicy`, naming the input and the
+  certificate's position). ML-DSA-44 is refused like a classical key.
+- **Refused on the wire** with `ScTlsFailure::Authentication(ScAuthenticationFailure)`,
+  which names the policy. `RefusedOffer` is a dial that ended with an alert
+  before any server certificate: a peer with no ML-DSA key sends the same
+  alert as a peer with no hybrid group, so it names both policies, and like
+  every alert that early it can be forged by a station on the path.
+  `PeerCertificate` carries what was wrong with the peer's chain (a
+  signature algorithm outside the policy, a key that cannot have made the
+  signature, an issuer that is not trusted), `HandshakeSignature` is a peer
+  that signed with a scheme this end did not offer, and `OutsidePolicy` is
+  the stack's own check of the leaf key after every handshake, resumed ones
+  included.
+- **Status.** `ScHubStatus::authentication_policy`, the hub's
+  `outcomes.authentication_refusals`, and `ScTlsSession::authentication_policy()`
+  on each session report.
+- **Changing a site over.** Trust both issuers (the old CA and the ML-DSA CA
+  in one bundle) under the default policy, reissue every device's
+  certificate from the ML-DSA CA, then set `MlDsaRequired` with the ML-DSA
+  CA alone: the policy refuses a bundle that still holds the old CA. While
+  both issuers are trusted a classical certificate is still accepted, so
+  keep that window short. A rebuilt configuration starts new session stores,
+  so no session made before the switch is resumed after it.
+- ML-DSA certificates are large (about 5.5 KB at ML-DSA-65 and 7.5 KB at
+  ML-DSA-87). A chain of four at ML-DSA-87 is within what the TLS library
+  takes in one Certificate message (64 KiB less one byte); nine are not, and
+  the end that receives them fails the handshake with
+  `ScTlsFailure::HandshakeMessageTooLarge`.
 
 Peer chain limit (#2891): `with_peer_chain_limit(ScPeerChainLimit)` on
 either configuration caps how many certificates the peer may present, its

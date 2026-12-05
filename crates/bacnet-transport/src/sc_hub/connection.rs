@@ -251,7 +251,8 @@ pub(super) async fn serve_connection(
 ) {
     let clients = &ctx.clients;
     let tls_deadline = admission.tls_deadline;
-    let policy = acceptor.key_exchange.policy;
+    let policy = acceptor.local().key_exchange.policy;
+    let authentication = acceptor.local().authentication;
     // TLS handshake. Under prefer-hybrid the acceptor reads the ClientHello
     // before it chooses a configuration; the deadline covers all of it.
     let (tls_stream, signature_scheme) =
@@ -263,6 +264,18 @@ pub(super) async fn serve_connection(
                     // Named by the policy, since the library's text names none.
                     super::outcomes::increment(&clients.outcomes.key_exchange_refusals);
                     let failure = crate::sc::ScKeyExchangeFailure::NoCommonGroup { policy };
+                    crate::warn_throttled!(
+                        ctx.admission.connection_warning,
+                        "Hub refused the TLS handshake from {peer_addr}: {failure}"
+                    );
+                } else if let Some(failure) = crate::sc_tls::authentication::refusal_of(
+                    &e,
+                    authentication,
+                    crate::sc::ScTlsSide::Accepted,
+                ) {
+                    // A refusal the authentication policy made (#2872), or a
+                    // client that offered no scheme the hub's key signs with.
+                    super::outcomes::increment(&clients.outcomes.authentication_refusals);
                     crate::warn_throttled!(
                         ctx.admission.connection_warning,
                         "Hub refused the TLS handshake from {peer_addr}: {failure}"
@@ -297,6 +310,17 @@ pub(super) async fn serve_connection(
     let negotiated = crate::sc_tls::key_exchange::negotiated(tls_stream.get_ref().1);
     if let Err(failure) = crate::sc_tls::key_exchange::enforce(policy, negotiated) {
         super::outcomes::increment(&clients.outcomes.key_exchange_refusals);
+        crate::warn_throttled!(
+            ctx.admission.connection_warning,
+            "Hub closed the connection from {peer_addr}: {failure}"
+        );
+        return;
+    }
+    // The same for the authentication policy (#2872), resumed sessions
+    // included.
+    let peer_chain = tls_stream.get_ref().1.peer_certificates();
+    if let Err(failure) = crate::sc_tls::authentication::enforce(authentication, peer_chain) {
+        super::outcomes::increment(&clients.outcomes.authentication_refusals);
         crate::warn_throttled!(
             ctx.admission.connection_warning,
             "Hub closed the connection from {peer_addr}: {failure}"

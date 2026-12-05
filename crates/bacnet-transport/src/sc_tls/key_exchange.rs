@@ -18,7 +18,10 @@ use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::{CommonState, SupportedCipherSuite};
 
 use super::ScTlsConfigError;
-use crate::sc::{ScKeyExchangeFailure, ScKeyExchangeGroup as Group, ScKeyExchangePolicy as Policy};
+use crate::sc::{
+    ScAuthenticationPolicy, ScKeyExchangeFailure, ScKeyExchangeGroup as Group,
+    ScKeyExchangePolicy as Policy,
+};
 
 /// Every group an SC connection may use, in offer order: the library's
 /// static beside this stack's name for it. Policies only filter the list.
@@ -73,11 +76,17 @@ fn lists(
     (groups, suites)
 }
 
-/// The provider an SC configuration under `policy` is built with: the
-/// built-in one with its two negotiation lists replaced. The signature
-/// verification algorithms, the key loader and the random source are the
+/// The provider an SC configuration under `policy` and `authentication` is
+/// built with: the built-in one with its two negotiation lists replaced,
+/// and its signature verification list as the authentication policy has it
+/// (#2872): the library's default list, or that list's ML-DSA-65 and
+/// ML-DSA-87 entries alone. The key loader and the random source are the
 /// library's defaults, untouched.
-pub(crate) fn provider(policy: Policy) -> CryptoProvider {
+///
+/// Every rustls configuration of this stack takes its provider from here,
+/// and its verifiers are built on the same provider, so the schemes a
+/// configuration offers and the algorithms it verifies with cannot differ.
+pub(crate) fn provider(policy: Policy, authentication: ScAuthenticationPolicy) -> CryptoProvider {
     let base = base();
     // The library's own run-time signal for a FIPS-mode module.
     let fips = base.secure_random.fips();
@@ -85,6 +94,10 @@ pub(crate) fn provider(policy: Policy) -> CryptoProvider {
     CryptoProvider {
         kx_groups,
         cipher_suites,
+        signature_verification_algorithms: super::authentication::verification(
+            base.signature_verification_algorithms,
+            authentication,
+        ),
         ..base
     }
 }
@@ -92,7 +105,7 @@ pub(crate) fn provider(policy: Policy) -> CryptoProvider {
 /// Whether `policy` leaves any group to negotiate with in this build. A
 /// FIPS-mode module can approve none of a policy's groups.
 pub(crate) fn has_groups(policy: Policy) -> bool {
-    !provider(policy).kx_groups.is_empty()
+    !lists(policy, base().secure_random.fips()).0.is_empty()
 }
 
 /// The policy a configuration runs under, after the FIPS guard.

@@ -16,8 +16,8 @@ use x509_parser::prelude::*;
 use x509_parser::public_key::RSAPublicKey;
 
 use crate::sc::{
-    MAX_OID_TEXT, MAX_PRESENTED, ScCertificateAlgorithms, ScCipherSuite, ScHandshakeKind,
-    ScKeyPinOutcome, ScPeerChainLimit, ScPeerNameOutcome, ScPublicKeyAlgorithm,
+    MAX_OID_TEXT, MAX_PRESENTED, ScAuthenticationPolicy, ScCertificateAlgorithms, ScCipherSuite,
+    ScHandshakeKind, ScKeyPinOutcome, ScPeerChainLimit, ScPeerNameOutcome, ScPublicKeyAlgorithm,
     ScSignatureAlgorithm, ScSignatureScheme, ScTlsSession, ScTlsSide, ScTlsVersion,
 };
 
@@ -27,12 +27,16 @@ use super::key_exchange::KeyExchange;
 /// and how many more entries there were.
 pub(crate) type Summary = (ScCertificateAlgorithms, Vec<ScCertificateAlgorithms>, u16);
 
-/// This end's settings a session records (#2902), copied from the
-/// configuration whose TLS objects ran the handshake: a configuration built
-/// later changes nothing a session reports.
+/// This end's settings that every rustls configuration of one SC
+/// configuration is built from, and that a session records (#2902): one
+/// value, so the client, the server and the hybrid-only server
+/// configurations cannot be built from different policies (#2872), and
+/// copied from the configuration whose TLS objects ran the handshake, so a
+/// configuration built later changes nothing a session reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Local {
     pub(crate) key_exchange: KeyExchange,
+    pub(crate) authentication: ScAuthenticationPolicy,
     pub(crate) peer_chain_limit: ScPeerChainLimit,
 }
 
@@ -103,6 +107,7 @@ pub(crate) fn capture_with(
     ScTlsSession {
         side,
         policy: local.key_exchange.policy,
+        authentication: local.authentication,
         fips_fallback: local.key_exchange.fips_fallback,
         handshake,
         hello_retry,

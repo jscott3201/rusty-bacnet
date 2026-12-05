@@ -33,6 +33,15 @@ pub struct ScHubOutcomeCounts {
     /// the hub received offered no group its policy allows, whatever the
     /// policy, or a handshake settled outside it.
     pub key_exchange_refusals: u64,
+    /// TLS handshakes refused over authentication (#2872). Under any
+    /// policy: the ClientHello the hub received offered no signature scheme
+    /// the hub's own key signs with, as a client under `ml-dsa-required`
+    /// does to a hub with a classical key. Under `ml-dsa-required` also: a
+    /// client whose certificate chain is signed outside the policy or by no
+    /// trusted CA, whose handshake signature is outside it, or that
+    /// presented no certificate, and a handshake that finished with a leaf
+    /// key outside the policy.
+    pub authentication_refusals: u64,
     /// TLS handshakes refused because the client presented more
     /// certificates than the hub's peer chain limit (#2891), counted before
     /// its chain was verified.
@@ -77,6 +86,7 @@ pub(super) struct OutcomeCounters {
     pub(super) handshake_accept_drops: AtomicU64,
     pub(super) tls_timeouts: AtomicU64,
     pub(super) key_exchange_refusals: AtomicU64,
+    pub(super) authentication_refusals: AtomicU64,
     pub(super) peer_chain_refusals: AtomicU64,
     pub(super) websocket_timeouts: AtomicU64,
     pub(super) websocket_upgrade_refusals: AtomicU64,
@@ -104,6 +114,7 @@ impl OutcomeCounters {
             handshake_accept_drops: self.handshake_accept_drops.load(Ordering::Relaxed),
             tls_timeouts: self.tls_timeouts.load(Ordering::Relaxed),
             key_exchange_refusals: self.key_exchange_refusals.load(Ordering::Relaxed),
+            authentication_refusals: self.authentication_refusals.load(Ordering::Relaxed),
             peer_chain_refusals: self.peer_chain_refusals.load(Ordering::Relaxed),
             websocket_timeouts: self.websocket_timeouts.load(Ordering::Relaxed),
             websocket_upgrade_refusals: self.websocket_upgrade_refusals.load(Ordering::Relaxed),
