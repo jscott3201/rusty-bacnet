@@ -9174,11 +9174,13 @@ hub = ScHub(
 address that have not registered yet, from accept through TLS, the WebSocket
 upgrade and the Connect-Request. It applies only while the hub holds at least
 half of `max_handshakes` such connections, so a burst from one site reaches a
-quiet hub; under pressure, one host can hold about half of the slots plus its
-share, never all of them. A source is an IPv4 address, the /64 of an off-link
-IPv6 address, or the whole address of a link-local peer or one in the hub's own
-/64; an IPv4-mapped IPv6 address counts as its IPv4 address. A refused
-connection is dropped at accept and counted in
+quiet hub. One source holds at most the larger of half of `max_handshakes` and
+its share (128 with the defaults), and k sources together at most half plus k
+times the share; when `max_handshakes_per_source` is below `max_handshakes`,
+one host never holds every slot. A source is an IPv4 address, the /64 of an
+off-link IPv6 address, or the whole address of a link-local peer or one in the
+hub's own /64; an IPv4-mapped IPv6 address counts as its IPv4 address. A
+refused connection is dropped at accept and counted in
 `status()["outcomes"]["source_handshake_accept_drops"]`.
 
 Out-of-range durations raise `ValueError` mirroring the native

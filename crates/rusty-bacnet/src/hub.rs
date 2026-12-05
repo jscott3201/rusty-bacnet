@@ -207,8 +207,10 @@ impl PyScHub {
     ///         connections from one source address (default 8), checked first
     ///         at accept but only while the hub holds at least half of
     ///         `max_handshakes` of them: a burst from one site reaches a quiet
-    ///         hub, and under pressure one host cannot fill the handshake
-    ///         slots. A source is an IPv4 address (an IPv4-mapped IPv6
+    ///         hub. One source holds at most the larger of half of
+    ///         `max_handshakes` and this share, so when it is below
+    ///         `max_handshakes` one host cannot fill the handshake slots. A
+    ///         source is an IPv4 address (an IPv4-mapped IPv6
     ///         address counting as its IPv4 address), the /64 of an off-link
     ///         IPv6 address, or the whole address of a link-local peer or one
     ///         in the hub's own /64; hosts behind one NAT address share it. A

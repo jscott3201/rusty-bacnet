@@ -61,8 +61,9 @@ pub const DEFAULT_MAX_HANDSHAKES: usize = 256;
 ///
 /// See [`ScHubAdmissionLimits::max_handshakes_per_source`] for what a
 /// source is and when the cap applies. With the default 256 handshake
-/// slots, one host without a certificate holds at most about 128 + 8 of
-/// them, and a busy site behind one address still gets 8.
+/// slots, one host without a certificate holds at most 128 of them (the
+/// larger of half the slots and this share), and a site behind one address
+/// still gets 8 while the hub is busy.
 pub const DEFAULT_MAX_HANDSHAKES_PER_SOURCE: usize = 8;
 
 /// Validated hub admission bounds.
@@ -97,15 +98,17 @@ pub struct ScHubAdmissionLimits {
     /// `max_handshakes / 2` unregistered connections: below that, a burst
     /// from one source is admitted, since a refusal at accept looks to a
     /// client like a dead hub and costs it a whole reconnect round. So one
-    /// host without a certificate can hold at most about half of the
-    /// `max_handshakes` slots plus this share, never all of them.
+    /// source holds at most the larger of `max_handshakes / 2` and this
+    /// share, and k sources together at most `max_handshakes / 2` plus k
+    /// times this share. When this share is below `max_handshakes`, one
+    /// host without a certificate never holds all of the slots.
     ///
     /// A source is an IPv4 address (an IPv4-mapped IPv6 address counting
     /// as its IPv4 address), the /64 of an off-link IPv6 address, or the
     /// whole address of an on-link IPv6 peer: link-local, or in the /64 of
     /// the hub address it connected to. Hosts behind one NAT address, or in
-    /// one off-link /64, share it. A value at or above half of
-    /// `max_handshakes` leaves only the hub-wide cap in force.
+    /// one off-link /64, share it. A value at or above `max_handshakes`
+    /// leaves only the hub-wide cap in force.
     pub max_handshakes_per_source: usize,
 }
 

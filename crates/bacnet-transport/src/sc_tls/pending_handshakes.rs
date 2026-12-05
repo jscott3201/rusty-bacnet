@@ -27,6 +27,11 @@
 //! link-local address (`fe80::/10`), or one in the /64 of the address the
 //! listener accepted on, belongs to a neighbour, and all neighbours share
 //! that prefix, so grouping them would put the whole link under one cap.
+//! The trade-off: a host on that link that can claim many addresses gets
+//! no per-source limit there; the hub-wide cap, or a direct listener's
+//! pending total, still holds. That is the same exposure an IPv4 LAN has
+//! to ARP spoofing. Peers translated through NAT64 (`64:ff9b::/96`) are
+//! off-link and share one source.
 //!
 //! Memory is bounded by the listener-wide cap: a source is in the table only
 //! while it holds a pending handshake, so there are never more sources than
