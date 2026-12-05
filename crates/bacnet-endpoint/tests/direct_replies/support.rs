@@ -5,6 +5,7 @@ use bacnet_encoding::{
 };
 use bacnet_objects::{database::ObjectDatabase, value_types::CharacterStringValueObject};
 use bacnet_services::read_property::ReadPropertyRequest;
+use bacnet_test_pki::{Ca, Spec};
 use bacnet_transport::{
     port::ReceivedNpdu,
     sc::{ScConnection, WebSocketPort},
@@ -17,7 +18,6 @@ use bacnet_types::{
     primitives::ObjectIdentifier,
 };
 use bytes::{Bytes, BytesMut};
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use std::{future::Future, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
@@ -27,52 +27,28 @@ pub async fn bounded<T>(future: impl Future<Output = T>) -> T {
         .await
         .expect("fixture made no progress")
 }
-pub struct TestCa {
-    params: rcgen::CertificateParams,
-    key: rcgen::KeyPair,
-    der: CertificateDer<'static>,
-}
+pub struct TestCa(Ca);
 impl TestCa {
     pub fn new() -> Self {
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = rcgen::KeyPair::generate().unwrap();
-        let der = params.self_signed(&key).unwrap().der().clone();
-        Self { params, key, der }
+        Self(Ca::new())
     }
     pub fn server_tls(&self) -> Arc<rustls::ServerConfig> {
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = rcgen::CertificateParams::new(vec!["localhost".into()])
-            .unwrap()
-            .signed_by(&key, &rcgen::Issuer::from_params(&self.params, &self.key))
-            .unwrap();
+        let leaf = self.0.leaf(Spec::names(["localhost"]));
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(self.der.clone()).unwrap();
+        roots.add(self.0.der()).unwrap();
         let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
             .build()
             .unwrap();
         Arc::new(
             rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
                 .with_client_cert_verifier(verifier)
-                .with_single_cert(
-                    vec![cert.der().clone()],
-                    PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-                )
+                .with_single_cert(leaf.chain(), leaf.key().der())
                 .unwrap(),
         )
     }
     pub fn tls(&self, name: &str) -> ScNodeTlsConfig {
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = rcgen::CertificateParams::new(vec![name.into()])
-            .unwrap()
-            .signed_by(&key, &rcgen::Issuer::from_params(&self.params, &self.key))
-            .unwrap();
-        ScNodeTlsConfig::from_der(
-            vec![self.der.clone()],
-            vec![cert.der().clone()],
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )
-        .unwrap()
+        let leaf = self.0.leaf(Spec::names([name]));
+        ScNodeTlsConfig::from_der(vec![self.0.der()], leaf.chain(), leaf.key().der()).unwrap()
     }
 }
 type Attributes = Arc<std::sync::Mutex<Vec<Vec<bacnet_transport::port::DataAttribute>>>>;
