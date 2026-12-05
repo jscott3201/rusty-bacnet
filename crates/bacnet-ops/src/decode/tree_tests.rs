@@ -46,6 +46,46 @@ fn a_boolean_is_one_octet_and_leaves_the_closing_tag_alone() {
     );
 }
 
+/// A Real or Double the walk reads shows rounded for display, as the
+/// tree's named values do, never every digit.
+#[test]
+fn walked_floats_are_rounded_as_named_values_are() {
+    let mut real = vec![0x44];
+    real.extend_from_slice(&53.33391f32.to_be_bytes());
+    let mut value = real.clone();
+    value.extend_from_slice(&real);
+    let frame = bip(&npdu(&rp_ack_with(7, value), false), false);
+    let labels: Vec<String> = flat(&decode_tree(Framing::Bip, &frame))
+        .into_iter()
+        .map(|(label, _)| label)
+        .collect();
+    assert!(labels.contains(&"Value: [53.3339, 53.3339]".to_string()));
+    assert_eq!(
+        labels
+            .iter()
+            .filter(|label| *label == "Real: 53.3339")
+            .count(),
+        2,
+        "{labels:#?}"
+    );
+
+    let mut params = vec![0x3E, 0x55, 0x08];
+    params.extend_from_slice(&(1.0f64 / 3.0).to_be_bytes());
+    params.push(0x3F);
+    let frame = bip(&npdu(&unconfirmed(&params), false), false);
+    let double = flat(&decode_tree(Framing::Bip, &frame))
+        .into_iter()
+        .find(|(label, _)| label.starts_with("Double:"))
+        .expect("the walk reads the Double");
+    assert_eq!(
+        double,
+        (
+            "Double: 0.333333".to_string(),
+            frame.len() - 11..frame.len() - 1
+        )
+    );
+}
+
 /// Tag numbers from 15 up take a second header octet, closing tags too.
 #[test]
 fn a_two_octet_closing_tag_ends_its_node() {

@@ -53,6 +53,7 @@ use bacnet_types::error::{Error, RemoteError};
 use bacnet_types::primitives::{Date, PropertyValue, Time};
 use bytes::Bytes;
 
+pub(crate) use primitive::float_text;
 pub(crate) use units::unit_symbol;
 
 /// A property as read: its raw application-tagged value, or why the device
