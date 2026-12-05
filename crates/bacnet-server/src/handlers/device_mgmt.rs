@@ -1,15 +1,15 @@
 use super::*;
+use bacnet_services::device_mgmt::MAX_PASSWORD_CHARS;
 
-/// Validate a request password against the configured password.
-///
-/// Uses constant-time comparison to prevent timing side-channel attacks.
+/// Validate a request password against the configured password, in time
+/// that reveals neither password ([`password_matches`]).
 fn validate_password(
     configured: &Option<String>,
     request_pw: &Option<String>,
 ) -> Result<(), Error> {
     if let Some(expected) = configured {
         match request_pw {
-            Some(pw) if constant_time_eq(pw.as_bytes(), expected.as_bytes()) => Ok(()),
+            Some(pw) if password_matches(pw, expected) => Ok(()),
             _ => Err(Error::protocol(
                 ErrorClass::SECURITY,
                 ErrorCode::PASSWORD_FAILURE,
@@ -20,16 +20,40 @@ fn validate_password(
     }
 }
 
-/// Constant-time byte-slice comparison to prevent timing attacks.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let len = a.len().max(b.len());
-    let mut diff = (a.len() != b.len()) as u8;
-    for i in 0..len {
-        let x = if i < a.len() { a[i] } else { 0 };
-        let y = if i < b.len() { b[i] } else { 0 };
-        diff |= x ^ y;
-    }
-    diff == 0
+/// Room for the longest password either service carries: at most
+/// [`MAX_PASSWORD_CHARS`] characters, each at most four octets of UTF-8.
+const PASSWORD_ROOM: usize = MAX_PASSWORD_CHARS * 4;
+
+/// Whether `supplied` is `expected`, compared with `subtle`.
+///
+/// subtle's slice comparison returns early when the two lengths differ, so
+/// comparing the passwords directly would let a requester time the
+/// configured password's length. Both are copied into zeroed buffers of the
+/// same fixed size instead, the whole buffers are compared, and the length
+/// comparison is folded into the result with a constant-time AND. Neither
+/// the work done nor its duration depends on where the two first differ.
+/// The copies cost time in proportion to each password's length, but the
+/// configured one's cost is the same for every guess, so a guess learns
+/// nothing from it.
+///
+/// A password past the room is never equal; neither the decoder nor the
+/// server's configuration lets one through.
+fn password_matches(supplied: &str, expected: &str) -> bool {
+    use subtle::ConstantTimeEq;
+    let (Some(supplied_room), Some(expected_room)) = (padded(supplied), padded(expected)) else {
+        return false;
+    };
+    let same_length = (supplied.len() as u64).ct_eq(&(expected.len() as u64));
+    bool::from(supplied_room.ct_eq(&expected_room) & same_length)
+}
+
+/// `password`'s octets at the start of a zeroed buffer of [`PASSWORD_ROOM`]
+/// octets, or `None` when they don't fit.
+fn padded(password: &str) -> Option<[u8; PASSWORD_ROOM]> {
+    let octets = password.as_bytes();
+    let mut room = [0; PASSWORD_ROOM];
+    room.get_mut(..octets.len())?.copy_from_slice(octets);
+    Some(room)
 }
 
 /// Where a decoded DeviceCommunicationControl request's enable-disable
@@ -130,3 +154,7 @@ pub fn handle_reinitialize_device(
     }
     Ok(request.reinitialized_state)
 }
+
+#[cfg(test)]
+#[path = "device_mgmt_tests.rs"]
+mod tests;
