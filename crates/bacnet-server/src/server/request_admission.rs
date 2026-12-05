@@ -46,6 +46,22 @@ pub(super) use recovery_classifier::confirmed_class;
 /// headroom. The measured curve of clients against Aborts is in
 /// [`benchmarks/results/perf-s2`](https://github.com/jscott3201/rusty-bacnet/tree/dev/benchmarks/results/perf-s2).
 ///
+/// # What one peer is
+///
+/// The per-peer limits count a request under one of three keys (#2936):
+///
+/// - a valid routed source's network and address, on any link;
+/// - otherwise, on a direct BACnet/SC connection, the certificate the
+///   peer's TLS handshake verified, whatever VMAC it claims: another
+///   certificate on that VMAC has a share of its own, and one certificate
+///   under several VMACs has one share;
+/// - otherwise the immediate source MAC, which for a BACnet/SC peer behind
+///   a hub is the VMAC the hub relayed.
+///
+/// Only the certificate is an authenticated principal. The other keys are
+/// claims: a peer that multiplies them is bounded by the global limits
+/// alone.
+///
 /// # Segmented responses
 ///
 /// A response too long for one APDU is sent in segments by a task of its

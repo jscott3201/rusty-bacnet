@@ -109,7 +109,8 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         let mac = MacAddr::from_slice(source_mac);
         let source = received.source_network.clone();
         let route = received.response_route();
-        let peer = super::request_peer::canonical_requester(&mac, source.as_ref());
+        let peer =
+            super::request_peer::admission_requester(&mac, source.as_ref(), &received.provenance);
         let _ = ctx
             .request_tasks
             .try_spawn(Class::Abort, peer, || async move {
@@ -242,9 +243,10 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 let requester_mac = MacAddr::from_slice(source_mac);
                 let source_network = received.source_network.clone();
                 let descendants = request_tasks.spawner();
-                let peer = super::request_peer::canonical_requester(
+                let peer = super::request_peer::admission_requester(
                     &requester_mac,
                     source_network.as_ref(),
+                    &received.provenance,
                 );
                 let class = super::request_admission::confirmed_class(
                     req.service_choice,
@@ -331,9 +333,10 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 }
 
                 let services = ctx.unconfirmed_services();
-                let peer = super::request_peer::canonical_requester(
+                let peer = super::request_peer::admission_requester(
                     source_mac,
                     received.source_network.as_ref(),
+                    &received.provenance,
                 );
                 let _ = request_tasks.try_spawn(Class::Unconfirmed, peer, || async move {
                     Self::handle_unconfirmed_request(&services, req, &received).await;

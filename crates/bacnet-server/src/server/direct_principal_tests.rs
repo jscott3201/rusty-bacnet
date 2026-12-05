@@ -18,6 +18,8 @@ use bacnet_types::enums::LifeSafetyState;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::AtomicUsize;
 
+#[path = "direct_principal_admission_tests.rs"]
+mod admission;
 #[path = "direct_principal_certificate_tests.rs"]
 mod certificates;
 #[path = "direct_principal_complete_tests.rs"]
@@ -77,6 +79,15 @@ struct Fixture {
 }
 impl Fixture {
     async fn new(ca: &TestCa, config: ServerConfig, db: ObjectDatabase) -> Self {
+        Self::with_peers(ca, config, db, 1).await
+    }
+    /// A fixture whose listener keeps up to `peers` connections at once.
+    async fn with_peers(
+        ca: &TestCa,
+        config: ServerConfig,
+        db: ObjectDatabase,
+        peers: usize,
+    ) -> Self {
         let (listener, admitted) = DirectListener::start(
             DirectAcceptConfig::new(
                 "127.0.0.1:0".parse().unwrap(),
@@ -84,7 +95,7 @@ impl Fixture {
                 [9; 16],
                 ca.tls("localhost"),
             )
-            .with_max_established_peers(1),
+            .with_max_established_peers(peers),
         )
         .await
         .unwrap();
@@ -110,6 +121,19 @@ impl Fixture {
         tls: ScNodeTlsConfig,
         configure: impl FnOnce(&mut ScConnection),
     ) -> Peer {
+        self.connect(tls, PEER_MAC, PEER_UUID, configure).await
+    }
+    /// A peer that claims `vmac` and `uuid` in place of the usual pair.
+    async fn peer_as(&mut self, tls: ScNodeTlsConfig, vmac: [u8; 6], uuid: [u8; 16]) -> Peer {
+        self.connect(tls, vmac, uuid, |_| {}).await
+    }
+    async fn connect(
+        &mut self,
+        tls: ScNodeTlsConfig,
+        vmac: [u8; 6],
+        uuid: [u8; 16],
+        configure: impl FnOnce(&mut ScConnection),
+    ) -> Peer {
         let url = format!(
             "wss://localhost:{}/.bacnet/sc",
             self.listener.local_addr().port()
@@ -117,7 +141,7 @@ impl Fixture {
         let ws = bounded(TlsWebSocket::connect_direct(&url, tls))
             .await
             .unwrap();
-        let mut connection = ScConnection::new(PEER_MAC, PEER_UUID);
+        let mut connection = ScConnection::new(vmac, uuid);
         configure(&mut connection);
         let mut wire = BytesMut::new();
         encode_sc_message(&mut wire, &connection.build_connect_request());
@@ -167,7 +191,7 @@ impl Fixture {
         );
         peer.ws.send(&wire).await.unwrap();
         let admitted = bounded(self.admitted.recv()).await.unwrap();
-        assert_eq!(admitted.source_mac.as_ref(), PEER_MAC);
+        assert_eq!(admitted.source_mac.as_ref(), peer.connection.local_vmac);
         assert!(admitted.provenance.direct_sc_identity().is_some());
         admitted
     }

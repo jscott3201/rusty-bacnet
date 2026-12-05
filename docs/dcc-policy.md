@@ -43,8 +43,10 @@ below covers both services.
 
 Wrong DCC and ReinitializeDevice passwords are throttled (#2915), always, by
 two token buckets both services share: one per source and one for the whole
-server. A source is the claimed requester request admission uses, the routed
-source when a router relayed the request, else the link address. Each wrong or
+server. A source is the address a request claims: the routed source when it
+names a valid one, else the link address (on BACnet/SC, the VMAC). It is not
+[request admission](request-admission.md#admission-and-overload)'s key, which
+counts a direct BACnet/SC peer by its certificate. Each wrong or
 missing password spends a token from both buckets; while either is empty, the
 request gets SECURITY/PASSWORD_FAILURE whatever its password, so the right
 password is refused too until a token comes back. The reply is the one a wrong

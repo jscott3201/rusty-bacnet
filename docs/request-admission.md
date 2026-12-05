@@ -116,13 +116,49 @@ password logging, or mutating handler call in classification.
 
 ## Admission and overload
 
-The shared private inbound duplicate/admission identity uses a routed source's
-network and MAC when the network is 1 through 65534 and the MAC is nonempty.
-Otherwise it uses the immediate source MAC. Thus one routed origin through two
-routers shares a quota, while distinct origins have separate quotas. On SC this
-is the supplied VMAC/logical source, **not an authenticated principal**. Spoofed
-or multiplied identities can bypass a single identity's quota and exhaust the
-global pool. COV, reassembly, and endpoint-core identity contracts are not changed.
+The admission identity of a request, its logical peer, is one of three
+(#2936):
+
+- **A routed origin:** the source network and MAC, when the network is 1
+  through 65534 and the MAC is nonempty. One routed origin through two
+  routers shares a quota, while distinct origins have separate quotas. This
+  holds on every data link, a direct BACnet/SC connection included: the
+  direct peer is then the router, and the origin it names keeps this key.
+- **A direct BACnet/SC peer:** the certificate its TLS handshake verified
+  (the SHA-256 of the leaf certificate, the `ScPrincipal`), for a request
+  that carries no valid routed source. The VMAC and device UUID are not part
+  of it.
+- **Any other peer:** the immediate source MAC. This covers B/IP, B/IPv6,
+  MS/TP and Ethernet, and a BACnet/SC peer reached through a hub, whose key
+  is the VMAC the hub relayed.
+
+Only the second is an **authenticated principal**. On a direct BACnet/SC
+connection the peer chooses its VMAC and UUID, so they can't bound it; its
+certificate can. Two consequences are deliberate:
+
+- Two connections with **different certificates and one VMAC** have
+  **separate** quotas. A node allows one direct connection per VMAC at a
+  time, but a certificate holder can use a VMAC another just used: once
+  that peer has left, or once its connection has been replaced, which a
+  connection that claims its device UUID does (binding those claims to the
+  certificate is a follow-up, see #2954). Requests the earlier holder
+  still has in flight no longer count against the later one, nor the
+  reverse.
+- **One certificate under several VMACs** has **one** quota, whether the
+  connections follow each other or run side by side. Reconnecting under a new
+  VMAC gives no fresh quota. Nodes that share one certificate therefore share
+  one quota as well: give each node its own certificate, or raise the per-peer
+  limits to cover the group.
+
+Everywhere else the identity is a claim, **not an authenticated principal**:
+a routed source address (also when a direct BACnet/SC peer forwards it), a
+hub-relayed VMAC, or a link MAC. Spoofed or multiplied identities there can
+bypass a single identity's quota and exhaust the global pool. A direct
+BACnet/SC peer can do the same by presenting itself as a router and naming
+routed sources. The exact-duplicate detection of confirmed requests keeps its
+own identity (the routed source or immediate MAC, with the direct connection
+it arrived on); COV, reassembly, and endpoint-core identity contracts are not
+changed.
 
 - Capacity is acquired synchronously before a handler is spawned. No queue of
   rejected work or capacity-waiting tasks is created. A slot lasts through the
@@ -182,8 +218,9 @@ bound these transfers (#2913):
 
 - at most 128 at once on the server, a fixed limit;
 - at most `max_segmented_responses_per_peer` (default 8) for one logical
-  peer, the same identity request admission uses: a valid routed source's
-  network and MAC, otherwise the immediate source MAC. A value of 128 or
+  peer, the same identity [request admission](#admission-and-overload) uses:
+  a valid routed source's network and MAC; otherwise a direct BACnet/SC
+  peer's certificate; otherwise the immediate source MAC. A value of 128 or
   more puts no per-peer limit inside the server's total.
 
 The peer's share is checked first, so a transfer refused there never holds
@@ -196,8 +233,9 @@ transfer ends: its last segment acknowledged, an Abort from either side, its
 retries spent, a newer transfer under the same requester and Invoke ID, or
 the server stopping. That newer transfer needs a place of its own first: a
 peer already at its share has it refused, and the older transfer goes on.
-Like the other quotas, the share partitions capacity by identity; spoofed or
-multiplied identities can still fill the 128.
+Like the other quotas, the share partitions capacity by identity; outside a
+direct BACnet/SC peer's certificate, spoofed or multiplied identities can
+still fill the 128.
 
 ## Counter contract
 
@@ -250,7 +288,7 @@ implementation and tests; they do not imply live-network or performance testing.
 
 | #521 literal request | Accepted delivery and evidence | Qualification |
 | --- | --- | --- |
-| Configurable global and per-peer request admission limits | [PR568](https://github.com/jscott3201/rusty-bacnet/pull/568), [PR569](https://github.com/jscott3201/rusty-bacnet/pull/569), and PR578; [admission source][admission-source], [global tests][admission-tests], [peer tests][peer-tests] | Top-level handler futures; logical identities, not authenticated principals. |
+| Configurable global and per-peer request admission limits | [PR568](https://github.com/jscott3201/rusty-bacnet/pull/568), [PR569](https://github.com/jscott3201/rusty-bacnet/pull/569), and PR578; [admission source][admission-source], [global tests][admission-tests], [peer tests][peer-tests] | Top-level handler futures; logical identities, not authenticated principals, except a direct BACnet/SC peer's certificate (#2936). |
 | Separate confirmed, unconfirmed, and operationally critical budgets | [PR570](https://github.com/jscott3201/rusty-bacnet/pull/570) and PR578; [recovery tests][recovery-tests] | DCC ENABLE is the sole designated critical service. PR578 replaces PR570's inclusive peer ceiling with independent ordinary/recovery quotas. |
 | Deterministic overload: bounded queue, drop, or protocol-appropriate Reject/Abort | PR568/569/570; [admission tests][admission-tests] and [recovery tests][recovery-tests] | No waiting queue. Confirmed overload normally schedules server OUT_OF_RESOURCES via eight owned Abort workers; a full Abort pool causes a counted silent drop, an accepted extreme-overload limitation, **not protocol-conformant reply permission**. Unconfirmed overload is a counted drop. |
 | Track child tasks under cancellation and join during shutdown | [PR563](https://github.com/jscott3201/rusty-bacnet/pull/563)–[PR567](https://github.com/jscott3201/rusty-bacnet/pull/567); [request owner][request-owner], [stop source][stop-source], lifecycle evidence below | Explicit stop covers owned requests, Abort workers, known descendants and producers, not every transport task or arbitrary blocking work. |
@@ -286,8 +324,9 @@ remaining requirement beyond this owner-accepted scope.
 
 ## Accepted limits and separate scope
 
-Peer quotas do not provide fair queues, Sybil resistance, authenticated-principal
-isolation or availability when the relevant pool is full. ENABLE classification
+Peer quotas do not provide fair queues, Sybil resistance or availability when
+the relevant pool is full, and they isolate an authenticated principal only
+for a direct BACnet/SC peer making its own requests (#2936). ENABLE classification
 is not authorization: wrong passwords can occupy protected slots, and exhausted
 protected capacity still denies recovery. There is no lending; `R=0` retains
 ordinary fallback. Only DCC ENABLE is designated critical in this accepted scope;
