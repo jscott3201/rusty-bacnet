@@ -16,6 +16,7 @@
 use serde::Serialize;
 
 use bacnet_transport::sc::{
+    ScAuthenticationCertificateFault, ScAuthenticationFailure, ScAuthenticationPolicy,
     ScCertificateAlgorithms, ScHandshakeKind, ScKeyExchangeFailure, ScKeyExchangePolicy,
     ScLeafAuthenticationKind, ScTlsSession, ScTlsSide,
 };
@@ -87,6 +88,145 @@ const FORGEABLE: &str = "A station on the network path can cause the same failur
 /// The half of the hint that keeps a failure from lowering the policy.
 pub const NEVER_LOWER: &str = "A failed handshake is never by itself a reason to lower the policy.";
 
+/// What a front end says beside an authentication policy other than the
+/// default (#2872), or `None` for `any-supported`. `ml-dsa-required` is
+/// outside the TLS profile every BACnet/SC device must support (Annex
+/// AB.7.4 as addendum cd to 135-2020 amends it), whose one signature is
+/// ECDSA on P-256.
+pub const fn authentication_note(policy: ScAuthenticationPolicy) -> Option<&'static str> {
+    match policy {
+        ScAuthenticationPolicy::MlDsaRequired => Some(
+            "not the default, and outside the standard's required profile: a peer whose \
+             certificates or key are not ML-DSA-65 or ML-DSA-87 is refused",
+        ),
+        _ => None,
+    }
+}
+
+/// The key-exchange policy `authentication` needs and `key_exchange` is
+/// not, by the transport's own rule
+/// ([`ScAuthenticationPolicy::required_key_exchange`]); `None` when the two
+/// may be set together. A front end refuses the pairing where its settings
+/// are given, in its own words; the TLS configuration refuses it whatever a
+/// front end does.
+pub fn authentication_needs(
+    authentication: ScAuthenticationPolicy,
+    key_exchange: ScKeyExchangePolicy,
+) -> Option<ScKeyExchangePolicy> {
+    authentication
+        .required_key_exchange()
+        .filter(|needed| *needed != key_exchange)
+}
+
+/// What to tell a person after a refusal by this end's authentication
+/// policy (#2872).
+///
+/// It names the authentication policy and the key-exchange policy it runs
+/// with, says what the peer did, and gives the remedy: certificates of the
+/// policy's algorithms for the peer, and, for the one refusal that does not
+/// say which policy the peer could not meet, a hybrid key-exchange group on
+/// the peer as the other possibility. It never offers a lower policy or a
+/// classical certificate. Under the default policy the one refusal is an
+/// offer this end's key cannot answer, whatever the two algorithms are.
+pub fn authentication_hint(failure: ScAuthenticationFailure) -> String {
+    use ScAuthenticationCertificateFault as Fault;
+    use ScAuthenticationFailure as F;
+    let policy = failure.policy();
+    let policies = match failure
+        .key_exchange_policy()
+        .or(policy.required_key_exchange())
+    {
+        Some(key_exchange) => {
+            format!("Authentication policy {policy}, with key-exchange policy {key_exchange}")
+        }
+        None => format!("Authentication policy {policy}"),
+    };
+    let what = match failure {
+        F::RefusedOffer { .. } => format!(
+            "The handshake ended before the peer sent a certificate, which is what a peer \
+             without a key for this end's signature schemes does, and what a peer without a \
+             hybrid key-exchange group does. {FORGEABLE}"
+        ),
+        F::PeerCertificate {
+            fault: Fault::SignatureAlgorithm,
+            ..
+        } => "A certificate the peer presented is signed with an algorithm this end does not \
+              verify."
+            .into(),
+        F::PeerCertificate {
+            fault: Fault::UnknownIssuer,
+            ..
+        } => "No CA this end trusts issued the peer's certificate. Every CA this end trusts \
+              signs with the policy's algorithms, so a certificate from the site's earlier \
+              CA ends here."
+            .into(),
+        F::PeerCertificate { .. } => {
+            "A signature from the peer names an algorithm of the policy, but the key it should \
+             verify with is of another kind."
+                .into()
+        }
+        F::HandshakeSignature { .. } => {
+            "The peer signed the handshake with a scheme this end did not offer.".into()
+        }
+        F::NoClientCertificate { .. } => {
+            "The client presented no certificate, which is what a client does whose key signs \
+             with none of this end's schemes."
+                .into()
+        }
+        F::NoCommonScheme {
+            policy: ScAuthenticationPolicy::MlDsaRequired,
+            ..
+        } => "The client's offer held no signature scheme this end's own key signs with: the \
+              client verifies no ML-DSA signature. That offer is not authenticated when it is \
+              read."
+            .into(),
+        F::NoCommonScheme { .. } => {
+            "The client's offer held no signature scheme this end's own key signs with: the \
+             client does not verify the algorithm of this end's certificate. A client with \
+             only the standard's required profile (ECDSA on P-256) does this to a P-384, RSA \
+             or ML-DSA certificate, and a client under ml-dsa-required does it to a classical \
+             one. That offer is not authenticated when it is read."
+                .into()
+        }
+        _ => "The handshake finished with a peer whose key is outside the policy, and this \
+              end closed the connection."
+            .into(),
+    };
+    let remedy = match (policy, failure) {
+        // The refusal does not say which of the two policies the peer could
+        // not meet, so both remedies are given.
+        (ScAuthenticationPolicy::MlDsaRequired, F::RefusedOffer { .. }) => {
+            "The remedy is at the peer, and this failure does not say which of two it is: an \
+             ML-DSA-65 or ML-DSA-87 certificate chain and key for the peer, from an ML-DSA CA \
+             this end trusts, or a hybrid key-exchange group on the peer. For either, a \
+             classical certificate is never the answer. Check a set of files before deploying \
+             it with bacnet sc-check --sc-authentication ml-dsa-required."
+        }
+        // The client's offer shows it verifies no ML-DSA, so new files
+        // for it are not enough by themselves.
+        (ScAuthenticationPolicy::MlDsaRequired, F::NoCommonScheme { .. }) => {
+            "The remedy is a peer that verifies ML-DSA signatures (a stack that supports \
+             them, with its own authentication policy allowing them), and then an ML-DSA-65 \
+             or ML-DSA-87 certificate chain and key for the peer, from an ML-DSA CA this end \
+             trusts; a classical certificate is never the answer. Check a set of files \
+             before deploying it with bacnet sc-check --sc-authentication ml-dsa-required."
+        }
+        (ScAuthenticationPolicy::MlDsaRequired, _) => {
+            "The remedy is an ML-DSA-65 or ML-DSA-87 certificate chain and key for the peer, \
+             from an ML-DSA CA this end trusts; a classical certificate is never the answer. \
+             Check a set of files before deploying it with bacnet sc-check --sc-authentication \
+             ml-dsa-required."
+        }
+        _ => {
+            "The remedy is a certificate for this end of an algorithm the client verifies \
+             (every BACnet/SC device verifies ECDSA on P-256), or a client that verifies this \
+             one. A site changes over to ML-DSA with every device's certificate reissued \
+             first, and ml-dsa-required set on each end only after."
+        }
+    };
+    format!("{policies}: {what} {remedy} {NEVER_LOWER}")
+}
+
 /// One certificate's two algorithms, by name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ScCertificateReport {
@@ -131,6 +271,11 @@ pub struct ScTlsReport {
     /// When true, `key_exchange_policy_note` is [`FIPS_FALLBACK_NOTE`], so
     /// the policy does not read as a chosen `classical-only`.
     pub key_exchange_fips_fallback: bool,
+    /// This end's authentication policy at the handshake (#2872):
+    /// `any-supported` or `ml-dsa-required`.
+    pub authentication_policy: &'static str,
+    /// [`authentication_note`] for that policy.
+    pub authentication_policy_note: Option<&'static str>,
     /// The group's IANA name (`X25519MLKEM768`); its code point when the
     /// transport has no name; `None` when the TLS library named no group.
     pub key_exchange_group: Option<String>,
@@ -198,6 +343,8 @@ impl ScTlsReport {
                 session.key_exchange_fips_fallback(),
             ),
             key_exchange_fips_fallback: session.key_exchange_fips_fallback(),
+            authentication_policy: session.authentication_policy().as_str(),
+            authentication_policy_note: authentication_note(session.authentication_policy()),
             key_exchange_group: session.key_exchange().map(|group| group.to_string()),
             key_exchange_kind: session.key_exchange_kind().as_str(),
             tls_version: session.version().map(|version| version.to_string()),
@@ -265,6 +412,15 @@ impl ScTlsReport {
         }
     }
 
+    /// The authentication policy (#2872), with its note when it is not
+    /// the default.
+    pub fn authentication_text(&self) -> String {
+        match self.authentication_policy_note {
+            Some(note) => format!("{} [!] {note}", self.authentication_policy),
+            None => self.authentication_policy.to_string(),
+        }
+    }
+
     /// The leaf line, labelled as the leaf alone.
     pub fn leaf_text(&self) -> String {
         format!(
@@ -316,14 +472,20 @@ impl ScTlsReport {
         }
     }
 
-    /// The report as labelled lines, for a terminal: `(label, text)`.
+    /// The report as labelled lines, for a terminal: `(label, text)`. The
+    /// authentication policy has a line, under the key-exchange policy's,
+    /// only when it is not the default (#2872): the 24-row view has no
+    /// room for a line that says nothing was changed.
     pub fn lines(&self) -> Vec<(&'static str, String)> {
         let mut lines = vec![
             ("TLS", self.summary()),
             ("Handshake", self.handshake_text()),
             ("Policy", self.policy_text()),
-            ("Chain", self.chain_limit_text()),
         ];
+        if self.authentication_policy_note.is_some() {
+            lines.push(("Auth", self.authentication_text()));
+        }
+        lines.push(("Chain", self.chain_limit_text()));
         if let Some(identity) = self.identity_text() {
             lines.push(("Identity", identity));
         }
@@ -365,6 +527,11 @@ pub struct ScLinkReport {
     pub key_exchange_policy: Option<&'static str>,
     /// [`policy_note_after`] for that policy.
     pub key_exchange_policy_note: Option<&'static str>,
+    /// The authentication policy the connection was made under (#2872);
+    /// `None` when not connected.
+    pub authentication_policy: Option<&'static str>,
+    /// [`authentication_note`] for that policy.
+    pub authentication_policy_note: Option<&'static str>,
     /// What the connection negotiated; `None` when not connected.
     pub tls: Option<ScTlsReport>,
 }
@@ -485,6 +652,10 @@ impl<T: bacnet_transport::port::TransportPort + 'static> crate::Client<T> {
                 key_exchange_policy_note: status
                     .key_exchange_policy
                     .and_then(|policy| policy_note_after(policy, fallback)),
+                authentication_policy: tls.as_ref().map(|tls| tls.authentication_policy),
+                authentication_policy_note: tls
+                    .as_ref()
+                    .and_then(|tls| tls.authentication_policy_note),
                 tls,
             })
         }
@@ -493,6 +664,9 @@ impl<T: bacnet_transport::port::TransportPort + 'static> crate::Client<T> {
     }
 }
 
+#[cfg(test)]
+#[path = "sc_report_authentication_tests.rs"]
+mod authentication_tests;
 #[cfg(test)]
 #[path = "sc_report_tests.rs"]
 mod tests;

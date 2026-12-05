@@ -50,7 +50,7 @@ class HubIdentityTests(unittest.TestCase):
                   "graceful_disconnect_ack_ms", "graceful_ws_close_ms", "graceful_overall_ms",
                   "handshake_tls_ms", "handshake_websocket_upgrade_ms",
                   "handshake_connect_request_ms",
-                  'probe_scan_interval_ms', 'probe_idle_age_ms', 'probe_ack_age_ms', 'probe_send_budget_ms', 'probe_liveness_bound_ms', 'broadcast_sender_burst', 'broadcast_sender_per_second', 'broadcast_global_burst', 'broadcast_global_per_second', 'control_rate_limit', 'relay_send_budget_ms', 'certificate_bindings', 'key_exchange', 'peer_chain_limit']
+                  'probe_scan_interval_ms', 'probe_idle_age_ms', 'probe_ack_age_ms', 'probe_send_budget_ms', 'probe_liveness_bound_ms', 'broadcast_sender_burst', 'broadcast_sender_per_second', 'broadcast_global_burst', 'broadcast_global_per_second', 'control_rate_limit', 'relay_send_budget_ms', 'certificate_bindings', 'key_exchange', 'peer_chain_limit', 'authentication']
         self.assertEqual([arg.arg for arg in init.args.kwonlyargs], kwonly)
         defaults = {arg.arg: default for arg, default in
                     zip(init.args.kwonlyargs, init.args.kw_defaults)}
@@ -64,7 +64,8 @@ class HubIdentityTests(unittest.TestCase):
              "graceful_disconnect_ack_ms": 5000, "graceful_ws_close_ms": 5000,
              "graceful_overall_ms": 15000, "handshake_tls_ms": 10000,
              "handshake_websocket_upgrade_ms": 10000, "handshake_connect_request_ms": 10000,
-             'probe_scan_interval_ms': 30000, 'probe_idle_age_ms': 60000, 'probe_ack_age_ms': 5000, 'probe_send_budget_ms': 5000, 'probe_liveness_bound_ms': 360000, 'broadcast_sender_burst': 1024, 'broadcast_sender_per_second': 128, 'broadcast_global_burst': 4096, 'broadcast_global_per_second': 512, 'control_rate_limit': None, 'relay_send_budget_ms': 5000, 'certificate_bindings': None, 'key_exchange': 'prefer-hybrid', 'peer_chain_limit': 4})
+             'probe_scan_interval_ms': 30000, 'probe_idle_age_ms': 60000, 'probe_ack_age_ms': 5000, 'probe_send_budget_ms': 5000, 'probe_liveness_bound_ms': 360000, 'broadcast_sender_burst': 1024, 'broadcast_sender_per_second': 128, 'broadcast_global_burst': 4096, 'broadcast_global_per_second': 512, 'control_rate_limit': None, 'relay_send_budget_ms': 5000, 'certificate_bindings': None, 'key_exchange': 'prefer-hybrid', 'peer_chain_limit': 4,
+             'authentication': 'any-supported'})
         uuid_type = init.args.kwonlyargs[0].annotation
         assert uuid_type is not None
         annotation = ast.unparse(uuid_type)

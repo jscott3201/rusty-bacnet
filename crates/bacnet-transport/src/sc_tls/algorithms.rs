@@ -9,8 +9,8 @@ use rustls::crypto::CryptoProvider;
 use rustls::sign::CertifiedKey;
 
 use crate::sc::{
-    ScCipherSuite, ScKeyExchangeGroup, ScKeyExchangePolicy, ScSignatureScheme, ScTlsAlgorithms,
-    ScTlsVersion,
+    ScAuthenticationPolicy, ScCipherSuite, ScKeyExchangeGroup, ScKeyExchangePolicy,
+    ScSignatureScheme, ScTlsAlgorithms, ScTlsVersion,
 };
 
 /// `items` without repeats, in first-seen order.
@@ -27,6 +27,7 @@ fn unique<T: PartialEq>(items: impl Iterator<Item = T>) -> Vec<T> {
 /// What a configuration built on `provider` negotiates, signing with `key`.
 pub(crate) fn read(
     policy: ScKeyExchangePolicy,
+    authentication: ScAuthenticationPolicy,
     provider: &CryptoProvider,
     key: Option<&CertifiedKey>,
 ) -> ScTlsAlgorithms {
@@ -52,6 +53,7 @@ pub(crate) fn read(
         .map(|signer| ScSignatureScheme::from_code_point(u16::from(signer.scheme())));
     ScTlsAlgorithms {
         policy,
+        authentication,
         // A version is negotiable only through a suite of that version.
         versions: unique(
             provider
@@ -84,9 +86,9 @@ impl ScTlsAlgorithms {
     /// [`signs_with`](Self::signs_with) is `None`: for a sample PICS and
     /// for documentation.
     pub fn for_policy(policy: ScKeyExchangePolicy) -> Self {
-        let authentication = crate::sc::ScAuthenticationPolicy::AnySupported;
+        let authentication = ScAuthenticationPolicy::AnySupported;
         let provider = super::key_exchange::provider(policy, authentication);
-        read(policy, &provider, None)
+        read(policy, authentication, &provider, None)
     }
 }
 

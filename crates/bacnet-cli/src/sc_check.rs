@@ -7,6 +7,8 @@ use serde::Serialize;
 use std::io::{self, Write};
 
 #[cfg(feature = "sc-tls")]
+mod authentication;
+#[cfg(feature = "sc-tls")]
 mod connect;
 #[cfg(feature = "sc-tls")]
 pub(crate) mod lint;
@@ -33,6 +35,17 @@ const UNASSESSED: &[&str] = &[
     "remote_acceptance",
 ];
 
+/// [`UNASSESSED`] after the acceptance row of `--sc-authentication` gave a
+/// verdict (#2872): the TLS library then built and verified the path to a
+/// CA of the CA file.
+#[cfg(feature = "sc-tls")]
+const UNASSESSED_AFTER_PATH: &[&str] = &[
+    "issuer_authorization",
+    "peer_name_matching",
+    "revocation",
+    "remote_acceptance",
+];
+
 /// What `--connect` needs besides `--sc-cert`, to dial as a one-shot would.
 const CONNECT_NEEDS: [(&str, &str); 5] = [
     ("sc_ca", "--sc-ca"),
@@ -43,6 +56,8 @@ const CONNECT_NEEDS: [(&str, &str); 5] = [
 ];
 
 /// The SC dial settings `--connect` takes; offline they are refused.
+/// `--sc-authentication` is in neither list (#2872): offline it is the
+/// policy the files are checked against, and `--connect` dials under it.
 const CONNECT_TAKES: [&str; 8] = [
     "sc_url",
     "sc_connect_timeout",
@@ -160,6 +175,18 @@ struct Summary {
     notices: usize,
 }
 
+impl Summary {
+    /// Count one diagnostic of `severity`.
+    #[cfg(feature = "sc-tls")]
+    fn count(&mut self, severity: &str) {
+        match severity {
+            "error" => self.errors += 1,
+            "warning" => self.warnings += 1,
+            _ => self.notices += 1,
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct Diagnostic {
     code: String,
@@ -267,6 +294,19 @@ pub(super) fn execute(
             }
         };
         let mut document = projection::completed(&report);
+        // The files against `--sc-authentication` (#2872), in the one
+        // order every diagnostic has.
+        let policy = authentication::check(cli, &report);
+        if authentication::path_assessed(&policy) {
+            document.unassessed = UNASSESSED_AFTER_PATH;
+        }
+        for found in policy {
+            if let Some(summary) = &mut document.summary {
+                summary.count(found.severity);
+            }
+            document.diagnostics.push(found);
+        }
+        projection::sort(&mut document.diagnostics);
         let errors = document.summary.as_ref().is_some_and(|s| s.errors != 0);
         let dial = connect && !errors;
         let result = match format {

@@ -720,6 +720,7 @@ def __init__(
     sc_peer_chain_limit: int = 4,
     sc_hub_name_check: ScHubNameCheck = "required",
     sc_hub_key_pins: Sequence[str] | None = None,
+    sc_authentication: ScAuthenticationPolicy = "any-supported",
 ) -> None
 ```
 
@@ -757,6 +758,11 @@ before any of it is checked. It counts certificates, not bytes.
 
 `sc_hub_name_check` and `sc_hub_key_pins` (#2855): as on
 `BACnetClient`, on dials to either hub URL.
+
+`sc_authentication` (#2872): the TLS authentication policy of
+every hub dial, an `ScAuthenticationPolicy` name; any other value
+raises ValueError, and so does `"ml-dsa-required"` without
+`sc_key_exchange="hybrid-required"`.
 
 ### ScEndpoint.add_analog_input
 

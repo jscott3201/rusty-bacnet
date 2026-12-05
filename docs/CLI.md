@@ -70,6 +70,7 @@ macOS and Windows ones don't yet (see [MS/TP](#mstp)).
 | `--sc-reconnect` | off (a profile: on) | Redial a lost SC hub with backoff: 10 s doubling to 10 min, 10 attempts |
 | `--sc-connect-timeout <MS>` | 10000 | Bound on each SC hub dial and handshake, 1 to 600000 ms |
 | `--sc-key-exchange <POLICY>` | `prefer-hybrid` | TLS key-exchange policy of the SC hub connection: `prefer-hybrid`, `classical-only` or `hybrid-required`; refused off BACnet/SC (see below) |
+| `--sc-authentication <POLICY>` | `any-supported` | TLS authentication policy of the SC hub connection: `any-supported` or `ml-dsa-required`, which needs `--sc-key-exchange hybrid-required`; refused off BACnet/SC (see below) |
 | `--sc-ca <FILE>` | required for SC | Trusted site CA certificate(s) in PEM; no system-root fallback; read up to 1 MiB |
 | `--sc-cert <FILE>` | | SC TLS certificate PEM (read up to 1 MiB) |
 | `--sc-key <FILE>` | | SC TLS private key PEM: one unencrypted key (read up to 1 MiB) |
@@ -470,8 +471,8 @@ without errors it dials the hub at `--sc-url` once, as a one-shot command
 would, reports what TLS negotiated (the TUI connection view's lines) or the
 phase that failed with the TUI doctor's hint, and disconnects. It also needs
 `--sc-ca`, `--sc-key`, `--sc-vmac` and `--sc-device-uuid`, takes
-`--sc-connect-timeout`, `--sc-key-exchange`, `--sc-peer-chain-limit`,
-`--sc-hub-name-check` and `--sc-hub-key-pin`, and exits 5 when the dial, or its configuration, fails; JSON output gains a `connection` object in the
+`--sc-connect-timeout`, `--sc-key-exchange`, `--sc-authentication`,
+`--sc-peer-chain-limit`, `--sc-hub-name-check` and `--sc-hub-key-pin`, and exits 5 when the dial, or its configuration, fails; JSON output gains a `connection` object in the
 same document. Read the [command contract and examples](sc-check.md) for
 diagnostics, JSON fields, the same checks before every SC dial, and an
 OpenSSL recipe for a lab PKI.
@@ -629,10 +630,12 @@ hybrid offer) or `hybrid-required` (refuses a hub without a hybrid, and is
 outside the TLS profile every BACnet/SC device must support). A profile sets
 it with `key_exchange = "..."` in its `[sc]` table; the default is left out of
 a saved file, any other value is part of what an MCP consent covers, and the
-flag overrides it. The profile editor has no field for it. With `-v` a
+flag overrides it. The profile editor's "Key exchange" field sets it
+(#2903). With `-v` a
 one-shot command logs what the hub connection negotiated: version, suite,
 group and kind, full or resumed, the policy (marked `[!]` with what it gives
-up when it is not the default) and the leaf certificate's algorithms, which
+up when it is not the default), the authentication policy and the leaf
+certificate's algorithms, which
 describe the leaf only. The TUI shows the same on the SC screen's Hub
 connection view and the policy in the connection view. A dial the policy
 refuses prints the typed cause and a hint: the apparent cause travels
@@ -651,6 +654,40 @@ An MCP server takes its transport, and so the policy, from its profile only
 (`mcp serve --profile` refuses every transport flag), and `mcp serve
 --passive`, `mcp connect` and `mcp authorize` build no link.
 
+`--sc-authentication any-supported|ml-dsa-required` (#2872) sets the TLS
+authentication policy of the hub connection. `any-supported`, the default,
+verifies every signature scheme the stack supports, ML-DSA and classical
+alike. `ml-dsa-required` signs with and verifies ML-DSA-65 and ML-DSA-87
+alone: the files given with `--sc-ca`, `--sc-cert` and `--sc-key` must all be
+one of the two, and a hub whose certificates or key are not is refused. It is
+never a default and does not interoperate with other vendors' devices, whose
+required profile signs with ECDSA on P-256; set it only where every
+BACnet/SC device of the site verifies ML-DSA. It needs `--sc-key-exchange
+hybrid-required`: with any other key-exchange policy the command line is
+refused before anything is read or dialled, and the error names the flag to
+add. A profile sets it with `authentication = "ml-dsa-required"` beside
+`key_exchange = "hybrid-required"` in its `[sc]` table, and a profile with
+one and not the other does not load; the default is left out of a saved
+file, any other value is part of what an MCP consent covers, and the flag
+overrides it, with the resolved pair held to the same rule. The profile
+editor's "Auth policy" field sets it. The connection view and the `-v` log
+show the policy a connection ran under, and the SC screen's Hub connection
+view adds an "Auth" line under "Policy" when it is not the default, marked
+`[!]` with what the policy refuses.
+A dial the policy refuses prints a hint that names both policies and the
+fix, ML-DSA files on the peer and never a lower policy, and the TUI doctor
+gives the same hint; a hub chain too long for the TLS library to take in
+one message, which ML-DSA-87 certificates reach after about eight, gets its
+own diagnosis. `bacnet sc-check --sc-authentication ml-dsa-required` checks
+the three files against the policy before they are deployed, and has the TLS
+library verify the chain against the CA file
+([sc-check](sc-check.md#checking-files-against-an-authentication-policy)).
+The flag is refused wherever `--sc-key-exchange` is, for the same reason,
+except that offline `sc-check` takes it for that file check; an MCP server
+takes the policy from its profile only. The
+[post-quantum implementation note](sc-post-quantum.md#ml-dsa-authentication)
+has the operator's notes and how to change a site over.
+
 `--sc-peer-chain-limit <COUNT>` (#2889) sets how many certificates the hub
 may present in each dial's TLS handshake, its own included: 1 to 16, 4 by
 default, which leaves room for a leaf and three issuing CAs. A hub that
@@ -658,8 +695,8 @@ presents more is refused on the count before any of its certificates is
 checked, and the error names the count and the limit. A profile sets it with
 `peer_chain_limit = N` in its `[sc]` table; the default is left out of a
 saved file, any other value is part of what an MCP consent covers, the flag
-overrides it, and the connection view shows it. The profile editor has no
-field for it. It is refused wherever `--sc-key-exchange` is, for the same
+overrides it, and the connection view shows it. The profile editor's
+"Chain limit" field sets it (#2903). It is refused wherever `--sc-key-exchange` is, for the same
 reason, and an MCP server takes it from its profile only. The limit is this
 node's check of the hub's chain; a hub's check of this node's chain is the
 hub's own setting, and `bacnet sc-check` warns when a certificate file holds
@@ -774,6 +811,7 @@ timeout_ms = 6000
 min_interval_ms = 0
 connect_timeout_ms = 10000
 # key_exchange = "prefer-hybrid"  # or "classical-only", "hybrid-required"
+# authentication = "any-supported"  # or "ml-dsa-required", with "hybrid-required"
 # peer_chain_limit = 4            # 1 to 16 certificates the hub may present
 # hub_name_check = "required"     # or "off": see --sc-hub-name-check
 # hub_key_pins = ["spki-sha256:..."]  # up to 8; the hub's key must match one

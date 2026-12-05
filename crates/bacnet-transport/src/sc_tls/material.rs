@@ -191,6 +191,41 @@ impl Material {
         })
     }
 
+    /// The TLS library's own server certificate verifier over this trust,
+    /// with the signature algorithms of `provider`: the one every client
+    /// configuration installs under its wrappers, and the one the chain
+    /// acceptance check asks (#2872), so the two cannot differ.
+    pub(crate) fn library_server_verifier(
+        &self,
+        provider: &Arc<rustls::crypto::CryptoProvider>,
+    ) -> Result<Arc<rustls::client::WebPkiServerVerifier>, ScTlsConfigError> {
+        // Same WebPKI policy as with_root_certificates, including its no-CRL
+        // defaults.
+        rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::clone(&self.roots),
+            Arc::clone(provider),
+        )
+        .allow_unknown_revocation_status()
+        .build()
+        .map_err(verifier_refused)
+    }
+
+    /// The TLS library's own client certificate verifier over this trust,
+    /// with the signature algorithms of `provider`: the one every server
+    /// configuration installs under the chain count, and the one the chain
+    /// acceptance check asks (#2872).
+    pub(crate) fn library_client_verifier(
+        &self,
+        provider: &Arc<rustls::crypto::CryptoProvider>,
+    ) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>, ScTlsConfigError> {
+        rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::clone(&self.roots),
+            Arc::clone(provider),
+        )
+        .build()
+        .map_err(verifier_refused)
+    }
+
     /// The verifier stack a client configuration installs, below the
     /// observation: the chain count, then the hub identity wrapper when
     /// `hub` is given, then the TLS library's own verifier.
@@ -200,16 +235,7 @@ impl Material {
         chain_limit: ScPeerChainLimit,
         hub: Option<&HubSettings>,
     ) -> Result<Arc<dyn ServerCertVerifier>, ScTlsConfigError> {
-        // Same WebPKI policy as with_root_certificates, including its no-CRL
-        // defaults.
-        let verifier: Arc<dyn ServerCertVerifier> =
-            rustls::client::WebPkiServerVerifier::builder_with_provider(
-                Arc::clone(&self.roots),
-                Arc::clone(provider),
-            )
-            .allow_unknown_revocation_status()
-            .build()
-            .map_err(verifier_refused)?;
+        let verifier: Arc<dyn ServerCertVerifier> = self.library_server_verifier(provider)?;
         let checked: Arc<dyn ServerCertVerifier> = match hub {
             Some(settings) => Arc::new(HubIdentity::new(settings.clone(), verifier)),
             None => verifier,
@@ -258,12 +284,7 @@ impl Material {
     ) -> Result<rustls::ServerConfig, ScTlsConfigError> {
         let chain_limit = local.peer_chain_limit;
         let provider = Arc::new(super::key_exchange::provider(groups, local.authentication));
-        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
-            Arc::clone(&self.roots),
-            Arc::clone(&provider),
-        )
-        .build()
-        .map_err(verifier_refused)?;
+        let verifier = self.library_client_verifier(&provider)?;
         Ok(rustls::ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(refused)?

@@ -7,8 +7,8 @@
 //! nothing here is a second list of what the stack offers.
 
 use super::{
-    ScCipherSuite, ScHubCheck, ScKeyExchangeGroup, ScKeyExchangePolicy, ScSignatureScheme,
-    ScTlsVersion,
+    ScAuthenticationPolicy, ScCipherSuite, ScHubCheck, ScKeyExchangeGroup, ScKeyExchangePolicy,
+    ScSignatureScheme, ScTlsVersion,
 };
 
 /// The TLS profile every BACnet/SC implementation supports: TLS 1.3 with
@@ -30,6 +30,7 @@ pub const REQUIRED_KEY_EXCHANGE: ScKeyExchangeGroup = ScKeyExchangeGroup::Secp25
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScTlsAlgorithms {
     pub(crate) policy: ScKeyExchangePolicy,
+    pub(crate) authentication: ScAuthenticationPolicy,
     pub(crate) versions: Vec<ScTlsVersion>,
     pub(crate) cipher_suites: Vec<ScCipherSuite>,
     pub(crate) key_exchanges: Vec<ScKeyExchangeGroup>,
@@ -45,6 +46,8 @@ pub struct ScTlsAlgorithms {
 pub enum ScTlsAlgorithmsPart {
     /// The key-exchange policy.
     KeyExchangePolicy,
+    /// The authentication policy (#2872).
+    AuthenticationPolicy,
     /// The protocol versions.
     Versions,
     /// The cipher suites.
@@ -80,6 +83,13 @@ impl ScTlsAlgorithms {
     /// The key-exchange policy the configuration runs under.
     pub fn key_exchange_policy(&self) -> ScKeyExchangePolicy {
         self.policy
+    }
+
+    /// The authentication policy the configuration runs under (#2872).
+    /// Under `ml-dsa-required`, [`verifies`](Self::verifies) holds the
+    /// policy's schemes alone.
+    pub fn authentication_policy(&self) -> ScAuthenticationPolicy {
+        self.authentication
     }
 
     /// The protocol versions.
@@ -157,6 +167,7 @@ impl ScTlsAlgorithms {
         // Destructured, so a new field cannot be left out of the comparison.
         let Self {
             policy,
+            authentication,
             versions,
             cipher_suites,
             key_exchanges,
@@ -166,6 +177,10 @@ impl ScTlsAlgorithms {
         } = self;
         [
             (Part::KeyExchangePolicy, *policy != other.policy),
+            (
+                Part::AuthenticationPolicy,
+                *authentication != other.authentication,
+            ),
             (Part::Versions, *versions != other.versions),
             (Part::CipherSuites, *cipher_suites != other.cipher_suites),
             (Part::KeyExchanges, *key_exchanges != other.key_exchanges),
