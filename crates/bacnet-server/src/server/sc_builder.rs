@@ -300,13 +300,11 @@ pub(super) const TEST_DEVICE_UUID: [u8; 16] = [
 
 #[cfg(test)]
 pub(super) fn test_tls_config() -> bacnet_transport::sc_tls::ScNodeTlsConfig {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["node".into()]).unwrap();
+    let node = bacnet_test_pki::Leaf::self_signed(bacnet_test_pki::Spec::names(["node"]));
     bacnet_transport::sc_tls::ScNodeTlsConfig::from_der(
-        vec![cert.der().clone()],
-        vec![cert.der().clone()],
-        tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der())
-            .into(),
+        vec![node.der()],
+        vec![node.der()],
+        node.key().der(),
     )
     .unwrap()
 }

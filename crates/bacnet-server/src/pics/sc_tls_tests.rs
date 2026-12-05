@@ -2,6 +2,7 @@
 //! what a TLS configuration of that policy can negotiate, and nothing else.
 
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_test_pki::{Ca, KeyAlg, Spec};
 use bacnet_transport::sc::{ScHubCheck, ScKeyExchangePolicy as Policy, ScTlsAlgorithms};
 
 use super::*;
@@ -55,28 +56,24 @@ fn names<T: ToString>(items: &[T]) -> String {
         .join(", ")
 }
 
+/// A node configuration of the default policy under a P-256 CA, whose own
+/// key is of `key`.
+fn node_config(key: KeyAlg) -> bacnet_transport::sc_tls::ScNodeTlsConfig {
+    let ca = Ca::new();
+    let leaf = ca.leaf(Spec::names(["node"]).key(key));
+    bacnet_transport::sc_tls::ScNodeTlsConfig::from_der(
+        vec![ca.der()],
+        leaf.chain(),
+        leaf.key().der(),
+    )
+    .unwrap()
+}
+
 /// A configuration of the default policy whose own key is of `key`: the
 /// lists of the provider, and the scheme a certified key of that algorithm
 /// signs with, read by the transport as it reads a running configuration.
-fn with_key(key: &'static rcgen::SignatureAlgorithm) -> ScTlsAlgorithms {
-    use bacnet_transport::sc_tls::ScNodeTlsConfig;
-    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let ca = ca_params.self_signed(&ca_key).unwrap();
-    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
-    let leaf_key = rcgen::KeyPair::generate_for(key).unwrap();
-    let leaf = rcgen::CertificateParams::new(vec!["node".into()])
-        .unwrap()
-        .signed_by(&leaf_key, &issuer)
-        .unwrap();
-    ScNodeTlsConfig::from_der(
-        vec![ca.der().clone()],
-        vec![leaf.der().clone()],
-        tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
-    )
-    .unwrap()
-    .algorithms()
+fn with_key(key: KeyAlg) -> ScTlsAlgorithms {
+    node_config(key).algorithms()
 }
 
 #[path = "sc_tls_hub_check_tests.rs"]
@@ -342,17 +339,13 @@ fn a_declared_role_counts_as_a_secure_connect_link_for_the_claim() {
 #[test]
 fn signing_with_the_required_scheme_follows_the_devices_own_key() {
     for (key, signs, scheme) in [
+        (KeyAlg::P256, "yes", "ecdsa_secp256r1_sha256"),
         (
-            &rcgen::PKCS_ECDSA_P256_SHA256,
-            "yes",
-            "ecdsa_secp256r1_sha256",
-        ),
-        (
-            &rcgen::PKCS_ECDSA_P384_SHA384,
+            KeyAlg::P384,
             "no (signs with ecdsa_secp384r1_sha384)",
             "ecdsa_secp384r1_sha384",
         ),
-        (&rcgen::PKCS_ED25519, "no (signs with ed25519)", "ed25519"),
+        (KeyAlg::Ed25519, "no (signs with ed25519)", "ed25519"),
     ] {
         let tls = with_key(key);
         assert_eq!(
@@ -501,7 +494,7 @@ fn a_running_servers_node_declaration_is_its_own() {
     // Under one policy the signing scheme can be all that differs: a
     // declaration read without a key beside a server that has one. The
     // message says so and does not say the policy differs.
-    let keyed = with_key(&rcgen::PKCS_ECDSA_P256_SHA256);
+    let keyed = with_key(KeyAlg::P256);
     let mut declared = PicsScTls {
         node: Some(running.clone().with_hub_check(ScHubCheck::default())),
         ..PicsScTls::default()

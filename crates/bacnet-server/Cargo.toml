@@ -44,6 +44,9 @@ sc-tls = ["bacnet-transport/sc-tls", "dep:tokio-rustls"]
 test-support = []
 
 [dev-dependencies]
+# The tests' certificates (#2917); rcgen itself only for the DCC mutual-TLS
+# support, which has not moved to it yet.
+bacnet-test-pki.workspace = true
 rcgen.workspace = true
 # The COV table's test hooks, for the table tests (#2303).
 bacnet-device-core = { workspace = true, features = ["std", "test-support"] }
