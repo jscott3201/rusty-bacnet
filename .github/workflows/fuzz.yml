@@ -54,6 +54,7 @@ on:
       - crates/bacnet-transport/src/sc_frame.rs
       - crates/bacnet-transport/src/sc_frame/**
       - crates/bacnet-transport/src/sc/connection.rs
+      - crates/bacnet-transport/src/sc/diagnostic_throttle.rs
       - crates/bacnet-transport/src/sc/source_admission.rs
       - crates/bacnet-transport/src/sc_limits.rs
       - crates/bacnet-transport/src/ethernet/**

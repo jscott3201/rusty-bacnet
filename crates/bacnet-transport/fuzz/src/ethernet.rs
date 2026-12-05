@@ -139,7 +139,10 @@ fn round_trip(input: &[u8], destination: &[u8; 6], source: &[u8; 6], payload: &[
 /// frame), and the response it sends to an XID or TEST command.
 fn decision(input: &[u8], local: &[u8; 6], fields: Option<(u8, &[u8])>) {
     let decided = classify_frame(input, local);
-    let Some(remote) = input.get(6..12).map(|source| <[u8; 6]>::try_from(source).unwrap()) else {
+    let Some(remote) = input
+        .get(6..12)
+        .map(|source| <[u8; 6]>::try_from(source).unwrap())
+    else {
         assert_eq!(decided, FrameIngress::Ignore, "{input:02x?}");
         return;
     };

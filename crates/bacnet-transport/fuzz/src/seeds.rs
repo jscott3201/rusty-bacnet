@@ -102,6 +102,12 @@ fn sc_seeds() -> Vec<Seed> {
         seed("options-65", sc(0x01, 0x02, &[&too_many, &who_is])),
         seed("connect-request", sc(0x06, 0x00, &[&connect])),
         seed("connect-accept", sc(0x07, 0x00, &[&connect])),
+        // An even message ID, kept: a reply to no request of ours.
+        seed("connect-accept-other-id", {
+            let mut wire = sc(0x07, 0x00, &[&connect]);
+            wire[3] = 0x34;
+            wire
+        }),
         seed(
             "connect-accept-options",
             sc(0x07, 0x02, &[&[0x9E, 0x3E, 0x00, 0x00], &connect]),

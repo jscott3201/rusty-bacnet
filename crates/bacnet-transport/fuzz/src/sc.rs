@@ -18,8 +18,9 @@
 //! - Each admission check ([`crate::admission`]) passes exactly the messages
 //!   whose envelope and payload its reference accepts, and one that refuses
 //!   a Must-Understand option can find that option's marker in the octets.
-//! - A connecting [`ScConnection`] takes a Connect-Accept exactly when the
-//!   Connect check passes it, and then holds the hub's VMAC, UUID and
+//! - A connecting [`ScConnection`] takes a Connect-Accept exactly when it
+//!   carries the request's message ID and the Connect check passes it,
+//!   and then holds the hub's VMAC, UUID and
 //!   limits from its payload; a connected one hands up an NPDU only from an
 //!   Encapsulated-NPDU that passes every check its docs give, unchanged,
 //!   with the source it names, and moves state only as the message's
@@ -269,15 +270,24 @@ fn connecting() -> (ScConnection, u16) {
 }
 
 /// `msg` as the answer to a Connect-Request: taken exactly when it is a
-/// Connect-Accept the Connect check passes, and then the connection holds
-/// what its payload says.
+/// Connect-Accept that carries the request's message ID and that the
+/// Connect check passes, and then the connection holds what its payload
+/// says; anything else leaves it connecting with no hub.
+///
+/// The low bit of the input's message ID picks which ID the answer
+/// carries: an odd one is replaced by the request's, so the payload is
+/// what decides; an even one is kept as the fuzzer chose it, so replies
+/// to no request of ours are tried too.
 fn connect_accept(msg: &ScMessage) {
     let (mut connection, id) = connecting();
     let mut answer = msg.clone();
-    answer.message_id = id;
+    if msg.message_id & 1 != 0 {
+        answer.message_id = id;
+    }
     let taken = connection.handle_connect_accept(&answer);
-    let expected =
-        answer.function == ScFunction::ConnectAccept && connect_message_error(&answer).is_none();
+    let expected = answer.function == ScFunction::ConnectAccept
+        && answer.message_id == id
+        && connect_message_error(&answer).is_none();
     assert_eq!(taken, expected, "{answer:?}");
     if !taken {
         assert_eq!(connection.state, ScConnectionState::Connecting);

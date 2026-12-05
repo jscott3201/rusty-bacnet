@@ -101,7 +101,10 @@ impl Config {
             .map(|_| {
                 let network = reader.u16();
                 let mac_len = 1 + usize::from(reader.u8()) % 6;
-                let mac = reader.take(mac_len).to_vec();
+                // Zeros past the end, as the reader's other reads give, so
+                // a port's MAC holds 1 to 6 octets even from a cut input.
+                let mut mac = reader.take(mac_len).to_vec();
+                mac.resize(mac_len, 0);
                 PortSpec {
                     network,
                     mac,
