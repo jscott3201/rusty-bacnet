@@ -28,7 +28,7 @@ update the sample.
 | sh | CLI arguments parsed by the CLI (--help) | 31 |
 | sh | host example run with cargo | 1 |
 | sh | not checked (class C) | 1 |
-| sh | not checked (class F) | 18 |
+| sh | not checked (class F) | 19 |
 | sh | run against a loopback server | 14 |
 | sh | run or compiled by another CI test | 8 |
 | sh | script options parsed by the script's own parser | 1 |
@@ -36,7 +36,7 @@ update the sample.
 | text | run or compiled by another CI test | 9 |
 | toml | dependency table checked against the workspace | 1 |
 | toml | run or compiled by another CI test | 10 |
-| all | | 130 |
+| all | | 131 |
 
 ## Blocks
 
@@ -115,6 +115,7 @@ update the sample.
 | project/performance.mdx:78 | sh | `cargo bench -p bacnet-benchmarks --bench bip_latency` | not checked (class F) | benchmarks; run sequentially by hand |
 | project/upgrading/v0-14.md:20 | sh | `python -m pip install --upgrade rusty-bacnet==0.14.0` | not checked (class F) | installs or builds software |
 | project/upgrading/v0-15.md:20 | sh | `python -m pip install --upgrade rusty-bacnet==0.15.0` | not checked (class F) | installs or builds software |
+| project/upgrading/v0-16.md:20 | sh | `python -m pip install --upgrade rusty-bacnet==0.16.0` | not checked (class F) | installs or builds software |
 | start/embedded.md:72 | sh | `cargo run -p bacnet-mstp-core --example node` | host example run with cargo |  |
 | start/first-read.md:14 | sh | `bacnet --version` | run against a loopback server |  |
 | start/first-read.md:25 | sh | `bacnet discover --target 192.168.1.100 --wait 3` | run against a loopback server |  |

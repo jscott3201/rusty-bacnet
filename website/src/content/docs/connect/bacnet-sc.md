@@ -5,7 +5,7 @@ description: "Treat certificate trust, local identities, and build features as e
 
 BACnet/SC setup combines a WebSocket/TLS connection with BACnet-specific identities and hub behavior. A successful TCP or TLS connection alone does not establish a complete BACnet/SC deployment.
 
-This guide covers CLI, Python and Rust setup, trust roles, durable device identity and failure stages. [Post-quantum key exchange on BACnet/SC](/rusty-bacnet/connect/post-quantum/) explains what the TLS layer protects and what its hybrid key exchange adds. The [upgrade guide](/rusty-bacnet/project/upgrading/v0-15/#wire-behavior) lists the release's changes to BACnet/SC liveness and timeouts.
+This guide covers CLI, Python and Rust setup, trust roles, durable device identity and failure stages. [Post-quantum key exchange on BACnet/SC](/rusty-bacnet/connect/post-quantum/) explains what the TLS layer protects and what its hybrid key exchange adds. The [upgrade guide](/rusty-bacnet/project/upgrading/v0-16/#wire-behavior) lists what the release changes for BACnet/SC on the wire: the hybrid key exchange, the new limits on certificate chains, control messages, broadcasts and pending handshakes, and per-peer limits counted by certificate.
 
 ## Before connecting
 

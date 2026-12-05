@@ -9025,10 +9025,9 @@ The answer the router relays from the station completes the call. A
 request no one answers ends as a typed call's does, with `BacnetAbortError`
 for the transaction's timeout. Routed calls are paced as direct ones are,
 and every request of a `read_log_page`, the count reads included, goes to
-the same target. To reach a routed device with a service that takes no
-`RoutedTarget` yet, use a `device(target)` handle or the `_from_device`
-and `_to_device` forms, by its instance (#2588 brings a routed form to
-every service).
+the same target. A `device(target)` handle and the `_from_device` and
+`_to_device` forms reach a routed device by its instance for reads and
+writes. The typed calls outside the thirteen take a local address only.
 
 `RoutedTarget` is frozen, compares and hashes by its network, octets and
 one-station mark however they were written, and copies and pickles. A bad value raises
@@ -9073,9 +9072,14 @@ on the endpoint's link. Its calls keep their names and result shapes:
 | a call after the endpoint closed: `BacnetError` | `RuntimeError` naming the endpoint; a request the close cut off raises `BacnetError` saying whether it went out and may have been carried out |
 | an endpoint with `source_audit_reporter`: audited reads and `write_property(..., commandability=...)` | the same reads, audited, plus the other reads and writes listed under [The endpoint's client](#the-endpoints-client); a write's `priority` makes it a command at that priority |
 
-Not yet routed on the full client: the COV subscriptions and the other
-typed calls take a local address only; reach a routed device through a `device()` handle or the `_from_device` and
-`_to_device` forms. #2588 brings a routed form to every service.
+On the full client, the thirteen calls listed under
+[Routed targets](#routed-targets) take a `str` or a `RoutedTarget`: the
+property reads and writes, `read_range`, `read_log_page`, the two file
+transfers and the five COV subscribe and unsubscribe calls. The other typed
+calls, such as `create_object`, `delete_object`, `acknowledge_alarm`,
+`get_event_information`, the list-element, text-message, private-transfer
+and audit calls, take a local address only. A `device()` handle and the
+`_from_device` and `_to_device` forms reach a device by its instance.
 
 ### Migration: `EndpointServer` to the endpoint's `BACnetServer` (#2617)
 
