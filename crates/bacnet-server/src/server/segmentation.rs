@@ -1,4 +1,4 @@
-use super::request_peer::canonical_requester;
+use super::request_peer::admission_requester;
 use super::*;
 
 /// The handles a segmented ComplexAck transfer runs on: the network it sends
@@ -197,10 +197,14 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
 
         // The peer's share before the server's permit (#2913): a peer at its
         // share never holds one of the permits, so one that leaves its
-        // segments unacknowledged can't keep other peers' answers out.
-        let Some(peer_share) =
-            seg_ack_senders.take_peer_share(canonical_requester(source_mac, source_network))
-        else {
+        // segments unacknowledged can't keep other peers' answers out. The
+        // peer is request admission's: a direct BACnet/SC peer's verified
+        // certificate, not the VMAC it claims (#2936).
+        let Some(peer_share) = seg_ack_senders.take_peer_share(admission_requester(
+            source_mac,
+            source_network,
+            &route.provenance(),
+        )) else {
             warn_throttled!(
                 seg_ack_senders.warning,
                 invoke_id,

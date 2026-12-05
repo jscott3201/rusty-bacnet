@@ -1,8 +1,11 @@
 use bacnet_encoding::npdu::NpduAddress;
+use bacnet_transport::port::{ScPrincipal, TransportProvenance};
 use bacnet_types::MacAddr;
 
-/// Logical inbound source, not an authenticated principal (including on SC).
-/// Shared only by exact duplicate detection and top-level request admission.
+/// Logical inbound source. [`canonical_requester`] builds the two claimed
+/// forms, shared by exact duplicate detection, the password throttle and the
+/// replay caches; [`admission_requester`] builds the key of the per-peer
+/// shares, which adds the one authenticated form, `DirectSc` (#2936).
 ///
 /// Not `Clone` (#2945): a copy is [`copy_for_admission`] on request
 /// admission's path and [`copied`] everywhere else, so each caller names
@@ -12,8 +15,21 @@ use bacnet_types::MacAddr;
 /// [`copied`]: Self::copied
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub(super) enum CanonicalRequester {
+    /// The immediate source MAC: a claim, not an authenticated principal
+    /// (a hub-relayed BACnet/SC VMAC included).
     Direct(MacAddr),
+    /// A valid routed source's network and address: a claim too, whichever
+    /// link and peer forwarded it.
     Routed(NpduAddress),
+    /// A direct BACnet/SC peer making its own request (#2936): the leaf
+    /// certificate its TLS handshake verified. Only
+    /// [`admission_requester`] builds it. It holds neither the VMAC, which
+    /// the peer chooses, nor the connection's incarnation, so the key
+    /// follows the certificate across VMACs and reconnections. A third
+    /// variant rather than a field on `Direct`: it is no larger than
+    /// `Routed`, so the type keeps its size, and the other two variants
+    /// keep their bytes, their hash and their copy.
+    DirectSc(ScPrincipal),
 }
 
 impl CanonicalRequester {
@@ -30,6 +46,7 @@ impl CanonicalRequester {
         match self {
             Self::Direct(mac) => Self::Direct(MacAddr::from_slice(mac)),
             Self::Routed(source) => Self::Routed(copy_address(source)),
+            Self::DirectSc(principal) => Self::DirectSc(*principal),
         }
     }
 
@@ -51,6 +68,7 @@ impl CanonicalRequester {
                 network: source.network,
                 mac_address: MacAddr::from_slice(&source.mac_address),
             }),
+            Self::DirectSc(principal) => Self::DirectSc(*principal),
         }
     }
 }
@@ -62,6 +80,8 @@ fn copy_address(source: &NpduAddress) -> NpduAddress {
     }
 }
 
+/// The claimed source of a request: a valid routed source's network and
+/// address, otherwise the immediate source MAC. Never `DirectSc`.
 pub(super) fn canonical_requester(
     source_mac: &[u8],
     source_network: Option<&NpduAddress>,
@@ -70,6 +90,55 @@ pub(super) fn canonical_requester(
         .filter(|source| (1..=0xfffe).contains(&source.network) && !source.mac_address.is_empty())
         .map(|source| CanonicalRequester::Routed(copy_address(source)))
         .unwrap_or_else(|| CanonicalRequester::Direct(MacAddr::from_slice(source_mac)))
+}
+
+/// The key of a request's per-peer shares: request admission's and the
+/// segmented senders' (#2936). It is [`canonical_requester`]'s, except for
+/// a direct BACnet/SC peer making its own request, which is keyed by its
+/// verified certificate:
+///
+/// - two connections with different certificates and one VMAC have
+///   separate shares, so neither holder's in-flight work counts against
+///   the other when one takes over the VMAC;
+/// - one certificate under several VMACs has one share, at once or in turn,
+///   so a new VMAC is no fresh share.
+///
+/// Every other source keeps its claimed key: B/IP, B/IPv6, MS/TP and
+/// Ethernet peers, a BACnet/SC peer behind a hub (its relayed VMAC), and
+/// any valid routed source, also one a direct BACnet/SC peer forwards.
+///
+/// A link that carries no verified peer pays one test of the provenance
+/// here; the direct BACnet/SC case is kept out of line so that it adds
+/// nothing else to those requests' path (#2817, #2913).
+#[inline]
+pub(super) fn admission_requester(
+    source_mac: &[u8],
+    source_network: Option<&NpduAddress>,
+    provenance: &TransportProvenance,
+) -> CanonicalRequester {
+    if provenance.is_direct_peer() {
+        return direct_sc_requester(source_mac, source_network, provenance);
+    }
+    canonical_requester(source_mac, source_network)
+}
+
+/// [`admission_requester`] for a request from a verified direct BACnet/SC
+/// connection: the routed source it forwards, otherwise its certificate.
+/// Not inlined, so the callers on every request's path hold only its call
+/// (#2817); not `#[cold]`, which can move a caller's layout (#2820).
+#[inline(never)]
+fn direct_sc_requester(
+    source_mac: &[u8],
+    source_network: Option<&NpduAddress>,
+    provenance: &TransportProvenance,
+) -> CanonicalRequester {
+    match (
+        canonical_requester(source_mac, source_network),
+        provenance.principal(),
+    ) {
+        (CanonicalRequester::Direct(_), Some(principal)) => CanonicalRequester::DirectSc(principal),
+        (claimed, _) => claimed,
+    }
 }
 
 #[cfg(test)]
@@ -139,6 +208,53 @@ mod tests {
                 }
             }
             assert_eq!(identities.len(), 24);
+        }
+    }
+
+    /// The certificate variant costs the type no bytes (#2936): it is as
+    /// large as it was with the two claimed variants alone, so the guards
+    /// and maps that hold one keep their size. Both copies keep a
+    /// certificate key whole, and it equals no claimed key.
+    #[test]
+    fn a_certificate_key_keeps_the_type_its_size_and_copies_whole() {
+        #[allow(dead_code, reason = "measured, never built")]
+        enum Claimed {
+            Direct(MacAddr),
+            Routed(NpduAddress),
+        }
+        assert_eq!(
+            std::mem::size_of::<CanonicalRequester>(),
+            std::mem::size_of::<Claimed>()
+        );
+        let key = |octet| CanonicalRequester::DirectSc(ScPrincipal::from_leaf_sha256([octet; 32]));
+        for copy in [
+            CanonicalRequester::copy_for_admission,
+            CanonicalRequester::copied,
+        ] {
+            assert_eq!(copy(&key(7)), key(7));
+            assert_ne!(copy(&key(7)), key(8));
+        }
+        assert_ne!(key(7), canonical_requester(&[7; 32], None));
+    }
+
+    /// A request with no verified direct peer behind it keeps its claimed
+    /// key in the per-peer shares: its link MAC, or its valid routed source
+    /// (#2936). The direct BACnet/SC cases run over real TLS in
+    /// `direct_principal_admission_tests`, and a hub's relayed origin in
+    /// `rb07_provenance_tests`.
+    #[test]
+    fn an_unverified_request_keeps_its_claimed_admission_key() {
+        let unverified = TransportProvenance::unverified();
+        let routed = |network| NpduAddress {
+            network,
+            mac_address: MacAddr::from_slice(&[1, 2, 3]),
+        };
+        for mac in [&[9][..], &[10, 0, 0, 1, 0xBA, 0xC0], &[0x22; 6]] {
+            for source in [None, Some(routed(7)), Some(routed(0)), Some(routed(0xffff))] {
+                let key = admission_requester(mac, source.as_ref(), &unverified);
+                assert_eq!(key, canonical_requester(mac, source.as_ref()));
+                assert!(!matches!(key, CanonicalRequester::DirectSc(_)));
+            }
         }
     }
 
