@@ -9,8 +9,8 @@ use bacnet_router_core::npdu::{NetworkMessageType, RejectMessageReason};
 use bacnet_router_core::router::{Discard, Kind, Options};
 use fixture::{
     CONFIRMED, NODE_A, OWN_0, OWN_1, Outcome, R7, Recorder, UNCONFIRMED, addr, apdu_to, at, bytes,
-    deliver, deliver_broadcast, learn_9_via_r7, port_on, router, router_counts, router_with,
-    sent_reject,
+    deliver, deliver_broadcast, learn_9_via_r7, message, port_on, router, router_counts,
+    router_with, sent_reject,
 };
 
 /// An NPDU with a DLEN or SLEN of 19, one past the bound, for DNET `dnet`
@@ -164,6 +164,39 @@ fn an_over_long_link_source_is_dropped_unanswered() {
         &apdu_to(9, &[5], CONFIRMED),
         at(1),
     );
+    assert_eq!(outcome, Outcome::Handled);
+}
+
+/// #2851: an empty link source is dropped the same way, before the NPDU is
+/// read. Nothing is sent back: the answer to a routing-table query, or a
+/// reject, would be a unicast to no node at all. A network message for the
+/// router and an APDU to route are each refused and counted, and nothing
+/// goes out; from a one-octet source the same frames are taken.
+#[test]
+fn an_empty_link_source_is_dropped_unanswered() {
+    let mut router = router();
+    let mut host = Recorder::default();
+    let table_query = message(NetworkMessageType::INITIALIZE_ROUTING_TABLE, &[0]);
+    let routed = apdu_to(9, &[5], CONFIRMED);
+    for npdu in [&table_query, &routed] {
+        let (outcome, sent) = deliver(&mut router, &mut host, 0, &[], npdu, at(1));
+        assert_eq!(
+            outcome,
+            Outcome::Discarded(Discard::SourceTooLong { length: 0 }),
+            "{npdu:02x?}"
+        );
+        assert!(sent.is_empty(), "{npdu:02x?}: {sent:?}");
+    }
+    assert_eq!(router.counters().address_length_drops, 2);
+    // The query from a one-octet source is answered, to that source.
+    let (outcome, sent) = deliver(&mut router, &mut host, 0, &[7], &table_query, at(1));
+    assert_eq!(outcome, Outcome::Handled);
+    assert!(!sent.is_empty(), "the routing table answered");
+    assert!(
+        sent.iter().all(|send| send.to.as_deref() == Some(&[7][..])),
+        "{sent:?}"
+    );
+    let (outcome, _) = deliver(&mut router, &mut host, 0, &[7], &routed, at(1));
     assert_eq!(outcome, Outcome::Handled);
 }
 

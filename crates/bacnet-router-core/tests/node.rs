@@ -124,11 +124,16 @@ fn admission_refusals_are_named_and_counted() {
     long_dadr.extend_from_slice(&[0xAA; 19]);
     long_dadr.push(255);
     long_dadr.extend_from_slice(CONFIRMED);
-    let cases: [(&[u8], Vec<u8>, Discard); 6] = [
+    let cases: [(&[u8], Vec<u8>, Discard); 7] = [
         (
             &[1; 19],
             bytes(&Npdu::apdu(CONFIRMED)),
             Discard::SourceTooLong { length: 19 },
+        ),
+        (
+            &[],
+            bytes(&Npdu::apdu(CONFIRMED)),
+            Discard::SourceTooLong { length: 0 },
         ),
         (
             NODE_A,
@@ -165,7 +170,7 @@ fn admission_refusals_are_named_and_counted() {
     assert_eq!(
         node.take_counters(),
         counts(|c| {
-            c.address_length_drops = 2;
+            c.address_length_drops = 3;
             c.malformed = 1;
             c.global_broadcast_dadr_drops = 1;
             c.broadcast_pdu_type_drops = 2;

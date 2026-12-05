@@ -218,7 +218,7 @@ fn log_discard(reason: Discard, port: u8, source_len: usize) {
         Discard::SourceTooLong { .. } => warn!(
             octets = source_len,
             limit = MAX_MAC_LEN,
-            "Dropping a frame whose link-layer source MAC is over the limit"
+            "Dropping a frame whose link-layer source MAC is empty or over the limit"
         ),
         Discard::AddressTooLong { field, length } => {
             warn!(

@@ -21,6 +21,8 @@ pub struct Frame<'f> {
     pub port: PortId,
     /// The link-layer source address. For a B/IP Forwarded-NPDU it is the
     /// origin the BBMD names, so the SADR the router adds names the origin.
+    /// One of no octets, or more than [`MAX_MAC_LEN`](crate::MAX_MAC_LEN),
+    /// is dropped as [`Discard::SourceTooLong`].
     pub source: &'f [u8],
     /// Whether it arrived as a link-layer broadcast or multicast.
     pub link_group: bool,
@@ -83,7 +85,8 @@ pub enum Discard {
     /// (a route written through [`Router::table_mut`](super::Router::table_mut)).
     UnknownPort,
     /// Its link source is longer than [`MAX_MAC_LEN`](crate::MAX_MAC_LEN)
-    /// (#1198). Nothing is sent back to such a source.
+    /// (#1198), or empty (`length` 0), which names no node (#2851).
+    /// Nothing is sent back to such a source.
     SourceTooLong {
         /// The source's length.
         length: usize,

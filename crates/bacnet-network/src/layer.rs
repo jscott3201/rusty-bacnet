@@ -796,8 +796,8 @@ impl<T: TransportPort + 'static> NetworkLayer<T> {
 
     /// Inbound NPDUs dropped since this layer was created because an address
     /// in them was past [`MAX_MAC_LEN`](bacnet_npdu::MAX_MAC_LEN): their DLEN or SLEN
-    /// (#1141), or the link-layer source MAC the transport reported (#1198).
-    /// Saturates at `u64::MAX`.
+    /// (#1141), or the link-layer source MAC the transport reported (#1198);
+    /// also those from an empty source MAC (#2851). Saturates at `u64::MAX`.
     ///
     /// Only routers answer an NPDU with Reject-Message-To-Network (Clause
     /// 6.6.3.5), so this non-router layer discards the NPDU and counts it.

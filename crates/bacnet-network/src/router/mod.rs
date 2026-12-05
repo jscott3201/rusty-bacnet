@@ -437,7 +437,8 @@ impl BACnetRouter {
     /// NPDUs refused on any port since start because an address in them was
     /// past [`MAX_MAC_LEN`](bacnet_npdu::MAX_MAC_LEN):
     /// their DLEN or SLEN (#1141), or the link-layer source MAC the port's
-    /// transport reported (#1198). Saturates at `u64::MAX`.
+    /// transport reported (#1198); also those from an empty source MAC
+    /// (#2851). Saturates at `u64::MAX`.
     ///
     /// Such an NPDU is neither forwarded nor delivered locally, and a network
     /// message in it changes no route. When its DLEN or SLEN is the long one

@@ -242,16 +242,21 @@ fn proprietary_messages_route_opaquely() {
 }
 
 /// What the writer can't write goes nowhere and is counted, as an encode
-/// failure is logged and dropped today: an empty SADR from an empty link
-/// source, and a global broadcast whose rewrite outgrows the scratch. A
-/// port's limit is at most the scratch, so anything routed toward one
-/// network meets that limit first.
+/// failure is logged and dropped today: a global broadcast whose rewrite
+/// outgrows the scratch. A port's limit is at most the scratch, so anything
+/// routed toward one network meets that limit first.
+///
+/// A forwarding rewrite can no longer fail on its source field: the SADR it
+/// adds is the link source, which admission now bounds to 1 to 18 octets
+/// (#2851), and a port's network is never 0. An empty link source, which
+/// once made an empty SADR here, is refused before the NPDU is read, so the
+/// forwarding branch that reports `Unwritable` is defensive; a unit test in
+/// `src/router/forward_tests.rs` drives it with an arrival built by hand.
 #[test]
 fn unwritable_rewrites_are_dropped_and_counted() {
     let mut router = router_with(&two_ports(), Options::HOSTED);
     let mut host = Recorder::default();
-    let unwritable = Outcome::Discarded(Discard::Unwritable);
-    let (outcome, _) = deliver(
+    let (outcome, sent) = deliver(
         &mut router,
         &mut host,
         0,
@@ -259,7 +264,12 @@ fn unwritable_rewrites_are_dropped_and_counted() {
         &apdu_to(2, &[5], CONFIRMED),
         at(1),
     );
-    assert_eq!(outcome, unwritable);
+    assert_eq!(
+        outcome,
+        Outcome::Discarded(Discard::SourceTooLong { length: 0 })
+    );
+    assert!(sent.is_empty());
+    assert_eq!(router.counters().write_failures, 0);
     // 1,497 octets in, 1,506 out: the source fields (3 + 6 octets) come
     // in, past the scratch. The router still takes its own copy.
     let mut long = Npdu::apdu(&[0x10; 1497 - 6]);
@@ -269,7 +279,7 @@ fn unwritable_rewrites_are_dropped_and_counted() {
     let (outcome, sent) = deliver(&mut router, &mut host, 0, NODE_A, &frame, at(1));
     assert!(matches!(outcome, Outcome::Local { global: true, .. }));
     assert!(sent.is_empty());
-    assert_eq!(router.counters().write_failures, 2);
+    assert_eq!(router.counters().write_failures, 1);
 }
 
 /// #1665 (Clauses 6.4.4 and 6.6.3.5, Table 6-1): an NPDU too long for
