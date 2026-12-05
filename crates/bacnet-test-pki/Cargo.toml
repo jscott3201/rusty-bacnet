@@ -16,8 +16,10 @@ rcgen.workspace = true
 rustls-pki-types.workspace = true
 
 [dev-dependencies]
-# The crate's own tests check its certificates with rustls's verifiers.
+# The crate's own tests check its certificates with rustls's verifiers, and
+# read the webpki errors rustls passes through without a variant of its own.
 rustls.workspace = true
+rustls-webpki.workspace = true
 
 [lints]
 workspace = true

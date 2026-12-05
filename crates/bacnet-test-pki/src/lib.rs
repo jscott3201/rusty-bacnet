@@ -43,6 +43,7 @@ use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType,
     ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, Issuer, KeyPair, NameConstraints, RsaKeySize,
 };
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
 #[cfg(test)]
 mod tests;
@@ -58,7 +59,6 @@ enum Role {
     /// A leaf, self-signed or issued.
     Leaf,
 }
-use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
 /// A calendar date as (year, month, day); a validity bound is midnight UTC
 /// at its start.
