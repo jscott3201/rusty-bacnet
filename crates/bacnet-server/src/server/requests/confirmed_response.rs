@@ -114,12 +114,13 @@ pub(super) struct ReadProfile<'a> {
 }
 
 /// ReadProperty under one database read guard, planned before any table is
-/// sampled (#1213). The request is decoded before the guard is taken, as
-/// ReadPropertyMultiple's is: decoding reads no object, so a request that
-/// doesn't decode is rejected without waiting behind a writer (#2943). A
-/// Group's Present_Value counts against `work_limit` as a
-/// ReadPropertyMultiple naming only it would, and a read past it is aborted
-/// as that request would be.
+/// sampled (#1213). The guard is taken at once when no writer holds the
+/// database or waits for it, and the request is decoded under it. Otherwise
+/// the request is decoded first, as ReadPropertyMultiple's is: decoding
+/// reads no object, so a request that doesn't decode is rejected without
+/// waiting behind the writer (#2943). A Group's Present_Value counts
+/// against `work_limit` as a ReadPropertyMultiple naming only it would, and
+/// a read past it is aborted as that request would be.
 pub(super) async fn read_property_response_observed(
     db: &RwLock<ObjectDatabase>,
     tables: LiveTables<'_>,
@@ -133,11 +134,28 @@ pub(super) async fn read_property_response_observed(
     ),
 ) -> Apdu {
     let mut service_ack = BytesMut::with_capacity(512);
+    // The common case takes the guard without waiting and decodes under it:
+    // a decoded request held across the guard's wait raised every
+    // ReadProperty's instruction count (#2943), so only a request that has
+    // to wait for a writer is decoded first.
+    //
+    // `try_read` doesn't pass a queued writer. In tokio 1.54.1's
+    // `sync/batch_semaphore.rs`, a writer that has to wait takes every free
+    // permit (`poll_acquire`, line 466), and permits that readers release go
+    // to queued waiters, reaching the free count only once none is left
+    // (`add_permits_locked`, lines 342 and 370). So `try_acquire` finds no
+    // permit (line 309) until the writer is done.
+    let uncontended = db.try_read().ok();
     let result = match ReadPropertyRequest::decode(&request.service_request)
         .map_err(Error::into_request_reject)
     {
         Ok(decoded) => {
-            let db = db.read().await;
+            let db = match uncontended {
+                Some(db) => db,
+                // A writer holds the database or waits for it: this request
+                // decoded, so it waits its turn.
+                None => db.read().await,
+            };
             let view = DeviceReadContext::new(&db, profile.execution)
                 .with_identity(Some(profile.identity));
             let scope = ReadScope {
@@ -178,7 +196,12 @@ pub(super) async fn read_property_response_observed(
                 Err(failure) => Err(failure),
             }
         }
-        Err(error) => Err(ReadFailure::Service(error)),
+        // Answered at once, without waiting for a writer. Dropping the guard
+        // here, if one was taken, leaves no drop flag for the path above.
+        Err(error) => {
+            drop(uncontended);
+            Err(ReadFailure::Service(error))
+        }
     };
     match result {
         Ok(()) => Apdu::ComplexAck(ComplexAck {
