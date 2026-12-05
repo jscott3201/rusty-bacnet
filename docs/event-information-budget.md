@@ -31,10 +31,14 @@ object stands (`ObjectDatabase::event_walk`), and a request reads:
 - at most one more: the object last borrowed mutably, until the next borrow of
   another object.
 
-Built-in objects in NORMAL with nothing to acknowledge, and built-in objects
-with no event state at all (Notification Classes among them), are not read and
-don't count. Objects before the cursor do count. More than `max_objects` of
-them produces a whole server Abort `OUT_OF_RESOURCES`, even when none remains
+Every Notification Class counts as well: a request reads each one's number to
+find the classes its summaries name, and CreateObject can add classes, so the
+limit bounds that work too.
+
+Built-in objects in NORMAL with nothing to acknowledge, and other built-in
+objects with no event state at all, are not read and don't count. Objects
+before the cursor do count. More than `max_objects` of them, classes included,
+produces a whole server Abort `OUT_OF_RESOURCES`, even when none remains
 after the cursor. So `max_objects` bounds the work of one request, not the size
 of the database: a device with 20,000 quiet points and 50 alarms answers.
 

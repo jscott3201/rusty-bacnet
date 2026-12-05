@@ -1,6 +1,7 @@
 ---
 section: Changed
 ---
-- **Breaking (wire):** an object in NORMAL with nothing to acknowledge no longer
-  fails GetEventInformation, or a GetEnrollmentSummary whose filters leave it out,
-  by naming a missing Notification Class. It fails them once it is in alarm (#2920).
+- **Breaking (wire):** an object in NORMAL with nothing to acknowledge that names a
+  missing Notification Class no longer fails GetEventInformation, nor a
+  GetEnrollmentSummary whose filters leave it out. A GetEnrollmentSummary that
+  lists it, as an unfiltered one does, still fails (#2920).

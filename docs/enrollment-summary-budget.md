@@ -23,7 +23,11 @@ objects too, since they are in its answer.
 
 An object such a filter leaves out for being quiet is not validated: its
 Notification Class is not resolved, so a missing class no longer refuses the
-request. Every object the request does summarize is projected strictly, as before.
+request. Nor is the class of a quiet object that the event-type filter or the
+notification-class filter leaves out, though the request still reads and counts
+that object. A quiet object that is in the answer, as every one is for an
+unfiltered request, is validated and refuses the request when its class is
+missing. Every object the request does summarize is projected strictly, as before.
 The answer lists its entries in object-identifier order; before #2920 the order
 was the database's own, which wasn't fixed.
 

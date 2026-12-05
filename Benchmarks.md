@@ -275,16 +275,15 @@ which answers with the inputs in alarm.
 
 Median times in microseconds, before and after the event index of
 [#2920](https://github.com/jscott3201/rusty-bacnet/issues/2920). The
-"before" column is one run; the "after" column gives two runs. Other work
-was running on the machine during these runs, so read differences under a
-fifth as noise.
+"before" and "after" columns are one run each. Other work was running on
+the machine during these runs, so read differences under a fifth as noise.
 
 | Request | 4,000 objects, before | 4,000 objects, after | 10,000 objects, before | 10,000 objects, after |
 | --- | --- | --- | --- | --- |
-| GetEventInformation | 970 | 42 and 32 | 2,491 | 84 and 83 |
-| GetAlarmSummary | 128 | 7.6 and 6.3 | 296 | 14 and 16 |
-| GetEnrollmentSummary, every enrollment | 358 | 527 and 429 | 863 | 1,046 and 1,175 |
-| GetEnrollmentSummary, active only | 277 | 12 and 9.9 | 707 | 21 and 22 |
+| GetEventInformation | 970 | 32 | 2,491 | 78 |
+| GetAlarmSummary | 128 | 5.2 | 296 | 14 |
+| GetEnrollmentSummary, every enrollment | 358 | 377 | 863 | 962 |
+| GetEnrollmentSummary, active only | 277 | 8.5 | 707 | 23 |
 
 Before the index, every request read every object of the device. The
 object database now keeps a list of the objects that are in alarm or have
@@ -297,11 +296,13 @@ They also answer on a device larger than the 4,096-object limit, which
 now counts the objects a request reads.
 
 A GetEnrollmentSummary for every enrollment still has every input in its
-answer. It now finds each one by its identifier, in identifier order,
-where it used to pass over the database's storage once in storage order,
-and it is 20 to 45 percent slower in these runs. Finding a way to walk
-all the reporting objects in order without a lookup for each is the next
-step for this request.
+answer. It passes over the database's storage once, as before, then sorts
+the objects it will read by identifier so the answer comes in identifier
+order. That sort is extra work: the request is about 5 percent slower on
+the 4,000-object device and 11 percent slower on the 10,000-object one in
+these runs, which is within the noise of this machine but in the direction
+the extra work predicts. Keeping the reporting objects in identifier order
+in storage would remove the sort, and is the next step for this request.
 
 An earlier step of #2920 had already made GetEventInformation two and a
 half times faster on the 4,000-object device (2,044 to 829 microseconds
