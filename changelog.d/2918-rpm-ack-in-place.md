@@ -1,7 +1,8 @@
 ---
 section: Changed
 ---
-- A server encodes each ReadPropertyMultiple result straight into its reply,
-  without four buffers per result row, looks each object up once for all its
-  rows and checks each value once; a client decodes the values without
-  copying them (#2918).
+- A server encodes ReadPropertyMultiple results straight into its reply
+  (no four buffers per row), looks each object up once and checks each value
+  once, and decodes the request before the database read guard, so a
+  malformed one isn't kept waiting by a writer. Clients don't copy the
+  values (#2918).

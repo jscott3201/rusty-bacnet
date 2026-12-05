@@ -87,7 +87,9 @@ pub struct ReadResultElement {
     pub property_array_index: Option<u32>,
     /// Success: raw application-tagged value bytes. Mutually exclusive with `error`.
     /// [`ReadPropertyMultipleACK::decode`] gives a slice of the ACK it decodes,
-    /// not a copy.
+    /// not a copy, so a value kept keeps the whole ACK's allocation alive (for a
+    /// reassembled segmented ACK, far more than the value): to hold one long,
+    /// copy it out with `Bytes::copy_from_slice`.
     pub property_value: Option<Bytes>,
     /// Failure: (ErrorClass, ErrorCode). Mutually exclusive with `property_value`.
     pub error: Option<(ErrorClass, ErrorCode)>,

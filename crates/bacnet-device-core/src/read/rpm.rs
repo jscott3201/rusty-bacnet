@@ -210,6 +210,8 @@ fn encode_objects<O: ReadOverlay>(
     } in objects
     {
         ReadAccessResult::encode_header(buf, &lookup_oid);
+        // An early exit only: a limit this fails, the first row's check (or
+        // the footer's) fails too, with the same error and no row reported.
         limit.check(buf, FOOTER_LEN)?;
         let stored = property::read_target_object(db, &lookup_oid);
         let served = stored.and_then(|object| overlay.and_then(|overlay| overlay.view(object)));
