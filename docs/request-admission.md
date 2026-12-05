@@ -13,8 +13,10 @@ Rust exposes `server::RequestAdmissionPolicy` through
 `ServerConfig::request_admission_policy` and the generic, BIP, and SC builders'
 `request_admission_policy(policy)` method. The fields
 `max_confirmed_in_flight`, `max_unconfirmed_in_flight`,
-`max_confirmed_in_flight_per_peer`, `max_unconfirmed_in_flight_per_peer`, and
-`max_recovery_in_flight_per_peer` (default 1), must be positive and
+`max_confirmed_in_flight_per_peer`, `max_unconfirmed_in_flight_per_peer`,
+`max_recovery_in_flight_per_peer` (default 1), and
+`max_segmented_responses_per_peer` (default 8, see
+[Segmented responses](#segmented-responses)), must be positive and
 no greater than `tokio::sync::Semaphore::MAX_PERMITS`. Invalid values return an
 error before server transport startup (and before SC TLS dialing). Validation
 does not undo work already performed by a caller constructing its own transport.
@@ -47,7 +49,8 @@ tiny-global migration above. Total global defaults and the private Abort cap are
 Python appends keyword-only `max_confirmed_in_flight=64` and
 `max_unconfirmed_in_flight=32`, followed by
 `max_confirmed_in_flight_per_peer=16` and `max_unconfirmed_in_flight_per_peer=8`,
-then `confirmed_recovery_reserve=4` and `max_recovery_in_flight_per_peer=1`,
+then `confirmed_recovery_reserve=4`, `max_recovery_in_flight_per_peer=1`
+and `max_segmented_responses_per_peer=8`,
 to `BACnetServer(...)`, preserving old positional arguments. Invalid reserve/global
 relationships, zero positive-only limits, or a representable
 value above the semaphore bound raises `ValueError`; negative or integer values
@@ -155,12 +158,37 @@ global pool. COV, reassembly, and endpoint-core identity contracts are not chang
 - Inline SimpleAck, Error, Reject, Abort, and SegmentAck handling does not acquire
   these slots. Incoming reassembly retains its existing session/peer/byte bounds
   and acquires one global and logical-peer handler slot only on completed dispatch. Segmented ComplexAck
-  descendants remain owned and governed by their separate existing sender cap;
-  they are not charged another confirmed global or peer slot.
+  descendants remain owned and governed by their own sender caps (see
+  [Segmented responses](#segmented-responses)); they are not charged another
+  confirmed global or peer slot.
 - Explicit stop seals registration and cancels/joins owned handlers and overload
   workers using the existing request-task owner. Shutdown rejection is distinct
   from capacity exhaustion. This does not promise async Drop joining, arbitrary
   blocking-code preemption, or rollback of effects already performed.
+
+## Segmented responses
+
+A response too long for one APDU is sent in segments by a task of its own,
+which the handler starts and leaves: the handler's slot is free again once
+the transfer starts. Each transfer waits for the requester's SegmentACKs, so
+it can last a segment timeout times the retries for each segment. Two caps
+bound these transfers (#2913):
+
+- at most 128 at once on the server, a fixed limit;
+- at most `max_segmented_responses_per_peer` (default 8) for one logical
+  peer, the same identity request admission uses: a valid routed source's
+  network and MAC, otherwise the immediate source MAC.
+
+The peer's share is checked first, so a transfer refused there never holds
+one of the 128. A peer that never acknowledges a segment therefore holds at
+most its share of the senders until their retries run out, and other peers'
+segmented replies still go out. A transfer past either cap is refused with
+an Abort (BUFFER_OVERFLOW), and counted in `segmented_peer_overloaded_total`
+or `segmented_global_overloaded_total`. Its place is given back however the
+transfer ends: its last segment acknowledged, an Abort from either side, its
+retries spent, a newer transfer under the same requester and Invoke ID, or
+the server stopping. Like the other quotas, the share partitions capacity by
+identity; spoofed or multiplied identities can still fill the 128.
 
 The Abort reason follows the resource-exhaustion meaning in ASHRAE 135-2020
 §18.10, with local server Abort behavior described in §5.4.5.3. The ultimate
@@ -188,6 +216,8 @@ stable fields, described by the shipped `RequestAdmissionCounters` TypedDict:
 | `abort_admitted_total` | Cumulative Abort registrations, **not send completions** |
 | `confirmed_fallback_dropped_total` | Confirmed overloads dropped because all eight Abort workers were busy |
 | `abort_shutdown_rejected_total` | Abort registrations denied by the sealed owner |
+| `segmented_global_overloaded_total` | Segmented responses refused because the server's 128 segmented senders were all live |
+| `segmented_peer_overloaded_total` | Segmented responses refused because the peer already had its share live |
 
 Fields are sampled independently from bounded atomic counters; the aggregate is
 not a transactionally consistent snapshot. Totals cover one server lifetime,

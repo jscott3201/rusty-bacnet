@@ -46,6 +46,19 @@ pub(super) use recovery_classifier::confirmed_class;
 /// headroom. The measured curve of clients against Aborts is in
 /// [`benchmarks/results/perf-s2`](https://github.com/jscott3201/rusty-bacnet/tree/dev/benchmarks/results/perf-s2).
 ///
+/// # Segmented responses
+///
+/// A response too long for one APDU is sent in segments by a task of its
+/// own, after its handler has given back its slot. The server runs at most
+/// 128 such transfers at once, and at most
+/// [`max_segmented_responses_per_peer`](Self::max_segmented_responses_per_peer)
+/// (8) for one peer, so a peer that never acknowledges a segment can't hold
+/// them all. A response past either limit is refused with an Abort
+/// (BUFFER_OVERFLOW) and counted in
+/// [`segmented_global_overloaded_total`](RequestAdmissionCounters::segmented_global_overloaded_total)
+/// or
+/// [`segmented_peer_overloaded_total`](RequestAdmissionCounters::segmented_peer_overloaded_total).
+///
 /// ```
 /// use bacnet_server::server::RequestAdmissionPolicy;
 ///
@@ -56,6 +69,7 @@ pub(super) use recovery_classifier::confirmed_class;
 /// assert_eq!(policy.max_unconfirmed_in_flight, 32);
 /// assert_eq!(policy.max_unconfirmed_in_flight_per_peer, 8);
 /// assert_eq!(policy.max_recovery_in_flight_per_peer, 1);
+/// assert_eq!(policy.max_segmented_responses_per_peer, 8);
 ///
 /// // 100 concurrent confirmed requests, the reserve of 4, and headroom.
 /// let roomy = RequestAdmissionPolicy {
@@ -83,6 +97,10 @@ pub struct RequestAdmissionPolicy {
     /// Independent protected per-peer limit (default 1), always positive.
     /// Clamped only to the reserve; zero reserve uses ordinary accounting instead.
     pub max_recovery_in_flight_per_peer: usize,
+    /// Maximum live segmented responses to one logical peer (default 8),
+    /// within the server's fixed total of 128 (#2913). Each holds its place
+    /// until its last segment is acknowledged or the transfer ends.
+    pub max_segmented_responses_per_peer: usize,
 }
 
 impl Default for RequestAdmissionPolicy {
@@ -94,6 +112,7 @@ impl Default for RequestAdmissionPolicy {
             max_unconfirmed_in_flight_per_peer: 8,
             confirmed_recovery_reserve: 4,
             max_recovery_in_flight_per_peer: 1,
+            max_segmented_responses_per_peer: 8,
         }
     }
 }
@@ -122,6 +141,10 @@ impl RequestAdmissionPolicy {
             (
                 "max_unconfirmed_in_flight_per_peer must be in 1..={}",
                 self.max_unconfirmed_in_flight_per_peer,
+            ),
+            (
+                "max_segmented_responses_per_peer must be in 1..={}",
+                self.max_segmented_responses_per_peer,
             ),
         ] {
             if value == 0 || value > Semaphore::MAX_PERMITS {
@@ -182,6 +205,13 @@ pub struct RequestAdmissionCounters {
     pub confirmed_fallback_dropped_total: u64,
     /// Abort registrations rejected after shutdown sealed the owner.
     pub abort_shutdown_rejected_total: u64,
+    /// Segmented responses refused because all 128 of the server's
+    /// segmented senders were live.
+    pub segmented_global_overloaded_total: u64,
+    /// Segmented responses refused because the peer already had
+    /// [`max_segmented_responses_per_peer`](RequestAdmissionPolicy::max_segmented_responses_per_peer)
+    /// live (#2913).
+    pub segmented_peer_overloaded_total: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -438,6 +468,10 @@ impl Admission {
             abort_admitted_total: a.admitted.load(Ordering::Relaxed),
             confirmed_fallback_dropped_total: a.overloaded.load(Ordering::Relaxed),
             abort_shutdown_rejected_total: a.closed.load(Ordering::Relaxed),
+            // The segmented senders' registry keeps these; the server's
+            // accessor adds them.
+            segmented_global_overloaded_total: 0,
+            segmented_peer_overloaded_total: 0,
         }
     }
 }
@@ -476,7 +510,12 @@ impl super::ScServerBuilder {
 impl<T: super::TransportPort + 'static> super::BACnetServer<T> {
     /// Sample admission counters. Available after stop; active counts then are zero.
     pub fn request_admission_counters(&self) -> RequestAdmissionCounters {
-        self.request_tasks.counters()
+        let (segmented_global, segmented_peer) = self.seg_ack_senders.refusals();
+        RequestAdmissionCounters {
+            segmented_global_overloaded_total: segmented_global,
+            segmented_peer_overloaded_total: segmented_peer,
+            ..self.request_tasks.counters()
+        }
     }
 
     /// The highest [`RequestAdmissionCounters::confirmed_active`] since

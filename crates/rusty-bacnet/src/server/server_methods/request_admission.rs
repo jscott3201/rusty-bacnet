@@ -71,6 +71,14 @@ impl BACnetServer {
                     "abort_shutdown_rejected_total",
                     counters.abort_shutdown_rejected_total,
                 ),
+                (
+                    "segmented_global_overloaded_total",
+                    counters.segmented_global_overloaded_total,
+                ),
+                (
+                    "segmented_peer_overloaded_total",
+                    counters.segmented_peer_overloaded_total,
+                ),
             ]))
         })
     }
