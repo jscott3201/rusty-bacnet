@@ -295,7 +295,10 @@ fn dcc_configured_validation_retains_decode_password_unknown_mode_precedence() {
     ] {
         let password = Some("required".to_owned());
         let validate = |data: &[u8]| {
-            handlers::device_mgmt::validate_dcc(data, &password, policy)
+            let check = |supplied: Option<&str>| {
+                handlers::device_mgmt::unthrottled(password.as_deref(), supplied)
+            };
+            handlers::device_mgmt::validate_dcc(data, check, policy)
                 .expect_err("each request here is refused")
         };
         // `[1]` announces one contents octet and holds none (#1374): the

@@ -67,7 +67,17 @@ async fn sc_dcc_mtls_default_denies_even_correct_password() {
         run(async |f| {
             let certs = Certificates::new();
             f.hub(&certs).await;
-            let mut builder = BACnetServer::sc_builder(); // Intentionally no policy opt-in.
+            // Intentionally no policy opt-in. Peer 0 sends six wrong
+            // passwords and the right one between and after them; past five
+            // the password throttle's default (#2915) would refuse the
+            // right one too.
+            let mut builder = BACnetServer::sc_builder().password_throttle(PasswordThrottle {
+                per_source: PasswordFailureLimit {
+                    capacity: 16,
+                    refill_interval_ms: 60_000,
+                },
+                ..Default::default()
+            });
             if configured {
                 builder = builder.dcc_password(PASSWORD);
             }

@@ -10,6 +10,10 @@ from typing import Any
 import rusty_bacnet
 from rusty_bacnet import BACnetClient, BACnetServer, EnableDisable, ReinitializedState
 
+# A password throttle (#2915) with room for the wrong passwords these tests
+# send from one source; past the default five it would refuse the right one.
+ROOMY_THROTTLE: Any = {"per_source": (16, 60_000)}
+
 
 class DccConstructorTests(unittest.TestCase):
     def test_disable_rate_constructor_bounds_and_default(self):
@@ -142,7 +146,7 @@ class DccNativeTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(await server.comm_state(), EnableDisable.ENABLE)
                     self.assertEqual(await server.dcc_outcome_counters(), dict(
                         accepted_total=6, policy_denied_total=4, password_failure_total=0,
-                        deprecated_denied_total=0, malformed_total=0))
+                        deprecated_denied_total=0, malformed_total=0, throttled_total=0))
                     self.assertEqual((await server.request_admission_counters())["recovery_admitted_total"], 3)
                     await server.stop()
             finally:
@@ -180,14 +184,17 @@ class DccNativeTests(unittest.IsolatedAsyncioTestCase):
         ]
         try:
             for kind, restriction in enumerate(restrictions):
+                # Six wrong passwords per source: room past the password
+                # throttle's five (#2915), which would refuse the right one.
                 server = BACnetServer(123, interface="127.0.0.1", port=0,
                                       broadcast_address="127.0.0.1", dcc_policy="require_password",
-                                      dcc_password="required", dcc_source_restriction=restriction)
+                                      dcc_password="required", dcc_source_restriction=restriction,
+                                      password_throttle=ROOMY_THROTTLE)
                 try:
                     await server.start()
                     invoke = 0
                     expected = dict(accepted_total=0, policy_denied_total=0, password_failure_total=0,
-                                    deprecated_denied_total=0, malformed_total=0)
+                                    deprecated_denied_total=0, malformed_total=0, throttled_total=0)
                     for routed in [False, True]:
                         for mode in [2, 0, 1]:
                             for password in [None, "wrong", "required"]:
@@ -274,8 +281,10 @@ class DccNativeTests(unittest.IsolatedAsyncioTestCase):
                 if policy == "require_password" and configured is None:
                     continue
                 options: dict[str, Any] = {} if policy is None else {"dcc_policy": policy}
+                # Six wrong passwords per source, as above.
                 server = BACnetServer(123, interface="127.0.0.1", port=0,
-                                      broadcast_address="127.0.0.1", dcc_password=configured, **options)
+                                      broadcast_address="127.0.0.1", dcc_password=configured,
+                                      password_throttle=ROOMY_THROTTLE, **options)
                 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 sock.bind(("127.0.0.1", 0))
                 sock.setblocking(False)
@@ -357,6 +366,6 @@ class DccNativeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await server.comm_state(), EnableDisable.DISABLE_INITIATION)
             self.assertEqual(await server.dcc_outcome_counters(), dict(
                 accepted_total=1, policy_denied_total=0, password_failure_total=0,
-                deprecated_denied_total=0, malformed_total=0))
+                deprecated_denied_total=0, malformed_total=0, throttled_total=0))
         finally:
             await server.stop()

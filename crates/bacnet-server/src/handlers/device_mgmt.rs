@@ -1,23 +1,33 @@
 use super::*;
 use bacnet_services::device_mgmt::MAX_PASSWORD_CHARS;
 
-/// Validate a request password against the configured password, in time
-/// that reveals neither password ([`password_matches`]).
-fn validate_password(
-    configured: &Option<String>,
-    request_pw: &Option<String>,
-) -> Result<(), Error> {
-    if let Some(expected) = configured {
-        match request_pw {
-            Some(pw) if password_matches(pw, expected) => Ok(()),
-            _ => Err(Error::protocol(
-                ErrorClass::SECURITY,
-                ErrorCode::PASSWORD_FAILURE,
-            )),
-        }
-    } else {
-        Ok(())
+/// Why a request's password was refused. Both are answered SECURITY /
+/// PASSWORD_FAILURE, so a requester can't tell them apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PasswordRefusal {
+    /// Wrong, or missing where one is configured.
+    Wrong,
+    /// Refused by the server's password throttle without being compared
+    /// (#2915).
+    Throttled,
+}
+
+/// The password check with no throttle: `supplied` must be `configured`,
+/// compared by [`password_matches`]; no configured password admits any.
+pub(crate) fn unthrottled(
+    configured: Option<&str>,
+    supplied: Option<&str>,
+) -> Result<(), PasswordRefusal> {
+    match (configured, supplied) {
+        (None, _) => Ok(()),
+        (Some(expected), Some(supplied)) if password_matches(supplied, expected) => Ok(()),
+        _ => Err(PasswordRefusal::Wrong),
     }
+}
+
+/// The error any refused password is answered with.
+fn password_failure() -> Error {
+    Error::protocol(ErrorClass::SECURITY, ErrorCode::PASSWORD_FAILURE)
 }
 
 /// Room for the longest password either service carries: at most
@@ -38,7 +48,7 @@ const PASSWORD_ROOM: usize = MAX_PASSWORD_CHARS * 4;
 ///
 /// A password past the room is never equal; neither the decoder nor the
 /// server's configuration lets one through.
-fn password_matches(supplied: &str, expected: &str) -> bool {
+pub(crate) fn password_matches(supplied: &str, expected: &str) -> bool {
     use subtle::ConstantTimeEq;
     let (Some(supplied_room), Some(expected_room)) = (padded(supplied), padded(expected)) else {
         return false;
@@ -72,12 +82,13 @@ pub(crate) struct DccFailure {
     pub metadata: crate::server::dcc_outcomes::DccMetadata,
 }
 
-/// Decode a DeviceCommunicationControl request and check its password, mode
-/// and the local policy, returning the state to commit and the duration in
-/// minutes. Nothing is stored here: `dcc_timer::replace` commits the result.
+/// Decode a DeviceCommunicationControl request and check its password with
+/// `check_password`, then its mode and the local policy, returning the state
+/// to commit and the duration in minutes. Nothing is stored here:
+/// `dcc_timer::replace` commits the result.
 pub(crate) fn validate_dcc(
     service_data: &[u8],
-    dcc_password: &Option<String>,
+    check_password: impl FnOnce(Option<&str>) -> Result<(), PasswordRefusal>,
     policy: crate::server::DccPolicy,
 ) -> Result<(crate::server::DccState, Option<u16>), DccFailure> {
     use crate::server::dcc_outcomes::{DccMetadata, DccOutcome};
@@ -96,8 +107,13 @@ pub(crate) fn validate_dcc(
         outcome,
         metadata,
     };
-    validate_password(dcc_password, &request.password)
-        .map_err(|e| failure(e, DccOutcome::PasswordFailure))?;
+    check_password(request.password.as_deref()).map_err(|refusal| {
+        let outcome = match refusal {
+            PasswordRefusal::Wrong => DccOutcome::PasswordFailure,
+            PasswordRefusal::Throttled => DccOutcome::Throttled,
+        };
+        failure(password_failure(), outcome)
+    })?;
     let state = if request.enable_disable == EnableDisable::ENABLE {
         crate::server::DccState::Enable
     } else if request.enable_disable == EnableDisable::DISABLE {
@@ -136,15 +152,31 @@ pub(crate) fn validate_dcc(
 /// Handle a ReinitializeDevice request: decode it, check the password, and return the
 /// requested state. A state Clause 16.4 does not define is refused, after the password
 /// check, with SERVICES / SERVICE_REQUEST_DENIED.
+///
+/// This compares the password alone. The server's own dispatch puts the
+/// comparison behind its [`PasswordThrottle`](crate::server::PasswordThrottle)
+/// (#2915); a caller dispatching requests itself should throttle wrong
+/// passwords too.
 pub fn handle_reinitialize_device(
     service_data: &[u8],
     reinit_password: &Option<String>,
+) -> Result<bacnet_types::enums::ReinitializedState, Error> {
+    reinitialize_state(service_data, |supplied| {
+        unthrottled(reinit_password.as_deref(), supplied)
+    })
+}
+
+/// [`handle_reinitialize_device`] with the password checked by
+/// `check_password`, which the server runs through its throttle.
+pub(crate) fn reinitialize_state(
+    service_data: &[u8],
+    check_password: impl FnOnce(Option<&str>) -> Result<(), PasswordRefusal>,
 ) -> Result<bacnet_types::enums::ReinitializedState, Error> {
     use bacnet_types::enums::ReinitializedState;
 
     let request =
         ReinitializeDeviceRequest::decode(service_data).map_err(Error::into_request_reject)?;
-    validate_password(reinit_password, &request.password)?;
+    check_password(request.password.as_deref()).map_err(|_| password_failure())?;
     // ACTIVATE_CHANGES (7) is the highest state Clause 16.4 defines.
     if request.reinitialized_state.to_raw() > ReinitializedState::ACTIVATE_CHANGES.to_raw() {
         return Err(Error::protocol(

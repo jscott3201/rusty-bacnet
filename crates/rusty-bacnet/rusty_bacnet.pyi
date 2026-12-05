@@ -8172,6 +8172,29 @@ class TimeSyncPolicy(TypedDict, total=False):
     global_coalesce_window_ms: int
     max_sources: int
 
+# BACnetServer(password_throttle=...): the throttle on wrong DCC and
+# ReinitializeDevice passwords (#2915), checked at construction; omitted keys
+# keep their defaults. ``per_source`` and ``global`` are
+# ``(capacity, refill_interval_ms)`` token buckets: capacity 1 to 65535,
+# interval 1 to 86400000 ms. Each wrong or missing password spends a token
+# from its source's bucket and from the global one; while either is empty,
+# the source's requests get PASSWORD_FAILURE without the password being
+# compared, the right one included. Defaults: 5 per source, one back a
+# minute; 50 across the server, one back every 6 s. ``max_sources`` (1 to
+# 65536, default 256) caps the table of sources; a new source past it
+# replaces the one whose last wrong password is oldest. A source is the
+# routed requester when a router relayed the request, else the link
+# address. The throttle is always on, and applies only to a service with a
+# configured password. The global bucket is there because source addresses
+# can be forged; the price is that while an attacker keeps it empty, the
+# operator's right password is refused too. Declared in this form because
+# ``global`` is a Python keyword.
+PasswordThrottle = TypedDict(
+    "PasswordThrottle",
+    {"per_source": tuple[int, int], "global": tuple[int, int], "max_sources": int},
+    total=False,
+)
+
 class ForwarderSaveCounters(TypedDict):
     """One Notification Forwarder's Subscribed_Recipients save totals, saturating at 2**64-1."""
     failed_saves: int
@@ -8205,6 +8228,12 @@ class DccOutcomeCounters(TypedDict):
     password_failure_total: int
     deprecated_denied_total: int
     malformed_total: int
+    throttled_total: int
+
+class ReinitOutcomeCounters(TypedDict):
+    """ReinitializeDevice password refusals (#2915): independent u64 lifetime totals, saturating at 2**64-1; not an audit log."""
+    password_failure_total: int
+    throttled_total: int
 
 class ScNpduDropCounts(TypedDict):
     """Owned, queue-wide lifetime counters for one started SC transport."""
@@ -8568,6 +8597,7 @@ class BACnetServer:
         registered_network_port: Optional[int] = None,
         cov_policy: CovPolicy | None = None,
         time_sync_policy: TimeSyncPolicy | None = None,
+        password_throttle: PasswordThrottle | None = None,
         utc_offset_minutes: int = 0,
         daylight_savings: bool = False,
         clock_zone_writable: bool = False,
@@ -8602,6 +8632,14 @@ class BACnetServer:
         ``dcc_password`` and ``reinit_password`` hold 1 to 20
         characters; a longer one (#2060) or an empty one (#2094) raises
         ValueError here. None configures no password.
+
+        ``password_throttle`` (keyword-only, default None: the defaults): a
+        ``PasswordThrottle`` dict for the throttle on wrong ``dcc_password``
+        and ``reinit_password`` guesses (#2915), which is always on. A
+        source out of guesses gets PASSWORD_FAILURE for the right password
+        too until a token comes back. A key it doesn't have, or a value of
+        the wrong type, raises TypeError; a negative or oversized integer
+        OverflowError; a value out of range ValueError.
 
         ``transport="router"`` with ``router`` (a ``BACnetRouter`` built
         with ``application="client_and_server"``): host the device on the
@@ -10855,7 +10893,20 @@ class BACnetServer:
         Accepted means state/timer commit, not response delivery. Independent
         samples are not an atomic aggregate. Excludes incomplete cancellation,
         duplicates, pre-handler rejection and timer expiry. No trace bridge or
-        subscriber installation. Raises RuntimeError before start/after stop.
+        subscriber installation. ``throttled_total`` counts the requests
+        ``password_throttle`` refused without comparing the password (#2915).
+        Raises RuntimeError before start/after stop.
+        """
+        ...
+
+    def reinit_outcome_counters(self) -> Awaitable[ReinitOutcomeCounters]:
+        """Sample ReinitializeDevice password refusals; zero on each new server lifetime (#2915).
+
+        ``password_failure_total`` counts wrong or missing passwords,
+        ``throttled_total`` the requests ``password_throttle`` refused without
+        comparing the password. A request that fails to decode is not
+        counted. Independent samples are not an atomic aggregate. Raises
+        RuntimeError before start/after stop.
         """
         ...
 

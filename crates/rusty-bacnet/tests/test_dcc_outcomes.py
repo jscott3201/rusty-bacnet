@@ -9,7 +9,8 @@ import unittest
 from rusty_bacnet import BACnetServer
 
 FIELDS = {f"{name}_total" for name in (
-    "accepted", "policy_denied", "password_failure", "deprecated_denied", "malformed"
+    "accepted", "policy_denied", "password_failure", "deprecated_denied", "malformed",
+    "throttled",
 )}
 
 

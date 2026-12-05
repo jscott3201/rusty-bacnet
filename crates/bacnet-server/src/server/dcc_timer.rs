@@ -93,6 +93,7 @@ pub(super) async fn replace<T: TransportPort + 'static>(
         dcc_timer: timer,
         comm_state,
         config,
+        dcc_outcomes,
         ..
     } = services;
     let DccRequest {
@@ -105,8 +106,13 @@ pub(super) async fn replace<T: TransportPort + 'static>(
     } = request;
     // Decode and validate once, retaining only non-secret proposed state and
     // metadata. Never change live state before a cancellable await.
+    // The password goes through the throttle both services share (#2915).
+    let check_password = |supplied: Option<&str>| {
+        let configured = config.dcc_password.as_deref();
+        (dcc_outcomes.passwords).check(configured, supplied, source_mac, source)
+    };
     let (proposed, duration) =
-        handlers::device_mgmt::validate_dcc(service_data, &config.dcc_password, config.dcc_policy)?;
+        handlers::device_mgmt::validate_dcc(service_data, check_password, config.dcc_policy)?;
     let mode = bacnet_types::enums::EnableDisable::from(proposed).to_raw();
     // Short-circuit source refusal, then the installed ServerPolicy (#1964; a
     // panic in it denies), before touching the shared disable budget, so a

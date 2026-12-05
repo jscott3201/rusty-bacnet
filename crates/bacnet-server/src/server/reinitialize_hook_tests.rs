@@ -31,7 +31,15 @@ fn request() -> ConfirmedRequestPdu {
 async fn answer(handler: &ReinitializeHandler) -> (Apdu, AfterReply) {
     let db = RwLock::new(ObjectDatabase::new());
     let requester = Requester::new(&[1], None, TransportProvenance::unverified());
-    response(&db, &request(), &None, Some(handler), requester, |_, _| {}).await
+    response(
+        &db,
+        &request(),
+        |_, _| Ok(()),
+        Some(handler),
+        requester,
+        |_, _| {},
+    )
+    .await
 }
 
 #[tokio::test]

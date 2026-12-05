@@ -9,6 +9,7 @@ use bacnet_types::enums::{AuditOperation, ReinitializedState};
 use bacnet_types::sync::MutexExt;
 
 use super::*;
+use crate::handlers::device_mgmt::PasswordRefusal;
 use bacnet_device_core::reply::error_apdu;
 
 /// Carries out a ReinitializeDevice request (Clause 16.4) on a full server,
@@ -328,9 +329,10 @@ impl Requester {
     }
 }
 
-/// Answer a ReinitializeDevice request: decode it, check its password and its
-/// state, then run `handler` with the database write-locked. A valid request
-/// with no handler is refused with SERVICES / SERVICE_REQUEST_DENIED.
+/// Answer a ReinitializeDevice request: decode it, check its password with
+/// `check_password` and its state, then run `handler` with the database
+/// write-locked. A valid request with no handler is refused with
+/// SERVICES / SERVICE_REQUEST_DENIED.
 ///
 /// `on_accepted` runs only once the request is accepted, meaning the handler
 /// accepted it and any Network Port activation succeeded, under the same
@@ -343,12 +345,15 @@ impl Requester {
 pub(in crate::server) async fn response(
     db: &RwLock<ObjectDatabase>,
     request: &ConfirmedRequestPdu,
-    password: &Option<String>,
+    check_password: impl FnOnce(&Requester, Option<&str>) -> Result<(), PasswordRefusal>,
     handler: Option<&ReinitializeHandler>,
     requester: Requester,
     on_accepted: impl FnOnce(&ReinitializeContext, &mut ObjectDatabase),
 ) -> (Apdu, AfterReply) {
-    let outcome = match handlers::handle_reinitialize_device(&request.service_request, password) {
+    let checked = handlers::device_mgmt::reinitialize_state(&request.service_request, |supplied| {
+        check_password(&requester, supplied)
+    });
+    let outcome = match checked {
         Ok(state) => match handler {
             Some(handler) => {
                 let context = ReinitializeContext::new(
@@ -406,10 +411,21 @@ pub(in crate::server) async fn server_response<T: TransportPort + 'static>(
     let cov_resume = services.cov_table.read().await.timed().clone();
     let mut slot = services.dcc_timer.lock().await;
     let mut restart_accepted = false;
+    // The password goes through the throttle both services share (#2915).
+    let passwords = &services.dcc_outcomes.passwords;
+    let check_password = |requester: &Requester, supplied: Option<&str>| {
+        let configured = services.config.reinit_password.as_deref();
+        let routed = requester.source_network.as_ref();
+        let checked = passwords.check(configured, supplied, &requester.source_mac, routed);
+        if let Err(refusal) = checked {
+            passwords.record_reinit(refusal);
+        }
+        checked
+    };
     let reply = response(
         &services.db,
         request,
-        &services.config.reinit_password,
+        check_password,
         services.config.on_reinitialize.as_ref(),
         requester,
         |context, db| {

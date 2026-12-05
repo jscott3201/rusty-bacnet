@@ -37,6 +37,36 @@ match it; leave it unset for no password (#2060, #2094).
 
 ReinitializeDevice's separate password and handler are unchanged.
 
+## Password throttle
+
+Wrong DCC and ReinitializeDevice passwords are throttled (#2915), always, by
+two token buckets both services share: one per source and one for the whole
+server. A source is the claimed requester request admission uses, the routed
+source when a router relayed the request, else the link address. Each wrong or
+missing password spends a token from both buckets; while either is empty, the
+request gets SECURITY/PASSWORD_FAILURE without its password being compared, so
+the right password is refused too until a token comes back. The reply is the
+one a wrong password gets, and the refusal does the same compare work, so
+neither says which check refused it. A right password spends nothing, and a
+service with no configured password is never throttled.
+
+Rust: `ServerConfig::password_throttle` or a builder's `.password_throttle(...)`
+takes a `PasswordThrottle`; Python: the keyword-only `password_throttle` dict
+(`per_source` and `global` as `(capacity, refill_interval_ms)` pairs,
+`max_sources`). Defaults: 5 per source, one back a minute; 50 for the server,
+one back every 6 s; a table of 256 sources, where a new source replaces the one
+whose last wrong password is oldest. Out-of-range settings fail before startup.
+
+The global bucket is there because source addresses are claims anyone can
+forge: per-source buckets alone would let an attacker guess from ever new
+addresses. Its price is that while an attacker keeps it empty, an operator's
+right password is refused too; raise its capacity where that matters more.
+
+`DccOutcomeCounters::throttled_total` counts throttled DCC requests, apart from
+`password_failure_total`; `BACnetServer::reinit_outcome_counters()` (Python
+`await server.reinit_outcome_counters()`) counts ReinitializeDevice's
+`password_failure_total` and `throttled_total`.
+
 ## Ordering and side effects
 
 ### Optional exact-source restriction
@@ -122,12 +152,14 @@ budget; this policy does not constrain that authority.
 
 This is not all-attempt, ingress, CPU, flood or password-guessing protection:
 decoding/password checks and earlier authorization denials remain unthrottled by
-this policy. It does not authenticate sources, provide fair allocation, or complete #522.
+this policy (the separate [password throttle](#password-throttle) covers
+password guessing). It does not authenticate sources, provide fair allocation, or complete #522.
 
 ### Validation and timer order
 
 Existing admission, duplicate handling and DCC ingress discards are unchanged.
-After admission: decode, existing constant-time password check, deprecated DISABLE
+After admission: decode, the [password throttle](#password-throttle) and the
+constant-time password check, deprecated DISABLE
 rejection, then local policy and optional source restriction for ENABLE/DISABLE_INITIATION,
 then an installed `ServerPolicy`'s `authorize_device_communication_control`
 ([server authorization policy](mutation-policy.md), #1964), then optional rate admission for DISABLE_INITIATION, then live state/timer
@@ -167,7 +199,7 @@ hub certificate. Missing/untrusted client credentials and missing server trust
 are rejected, while trusted peers complete SC connection establishment and
 successful ReadProperty exchanges before DCC assertions.
 
-The tests check exact DCC response identity, error class/code and five-counter
+The tests check exact DCC response identity, error class/code and counter
 deltas: default denial (including a correct configured password), password
 precedence, deprecated DISABLE, explicit RequirePassword with exact direct VMAC
 or routed-source restrictions, an empty restriction, and the shared three-token
@@ -218,8 +250,9 @@ goes out under DISABLE_INITIATION, which exempts audit notifications.
 
 Rust `BACnetServer::dcc_outcome_counters()` returns `DccOutcomeCounters`.
 Python `await server.dcc_outcome_counters()` returns the corresponding typed
-dictionary. Its five stable fields are `accepted_total`, `policy_denied_total`,
-`password_failure_total`, `deprecated_denied_total`, and `malformed_total`.
+dictionary. Its six stable fields are `accepted_total`, `policy_denied_total`,
+`password_failure_total`, `deprecated_denied_total`, `malformed_total`, and
+`throttled_total`.
 Each is an independently sampled cumulative `u64` (Python `int`), saturating
 at `2**64 - 1`. New server lifetimes start at zero; snapshots are not an atomic
 whole view. Rust snapshots remain readable after stop; Python raises
@@ -231,7 +264,8 @@ of tracing filters. The dedicated structured DEBUG target
 before response construction/send or any further await. `accepted` means live
 state/timer replacement committed, not successful response delivery or the
 current communication state. Other outcomes follow existing validation order:
-decode failure → `malformed`; configured password failure → `password_failure`;
+decode failure → `malformed`; refused by the password throttle → `throttled`;
+configured password failure → `password_failure`;
 deprecated DISABLE → `deprecated_denied`; unknown mode → `malformed`; valid mode
 refused by local policy → `policy_denied`.
 

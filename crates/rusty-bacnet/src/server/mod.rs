@@ -158,6 +158,9 @@ pub struct BACnetServer {
     dcc_source_restriction: Option<server::DccSourceRestriction>,
     dcc_disable_rate_limit: Option<server::DccDisableRateLimit>,
     reinit_password: Option<String>,
+    /// The throttle on wrong DCC and ReinitializeDevice passwords
+    /// (`password_throttle`, #2915).
+    password_throttle: server::PasswordThrottle,
     /// The `on_reinitialize` and `after_reinitialize` callables (#1566).
     reinitialize: Option<Arc<crate::reinitialize::PyReinitialize>>,
     request_admission_policy: server::RequestAdmissionPolicy,
@@ -390,6 +393,7 @@ mod server_methods {
     mod loop_methods;
     mod network_port;
     mod notification_forwarder;
+    mod password_throttle;
     mod policy_dict;
     mod program_methods;
     mod registration;
