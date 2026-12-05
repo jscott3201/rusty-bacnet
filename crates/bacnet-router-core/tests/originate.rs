@@ -102,6 +102,50 @@ fn onto_a_directly_attached_network_it_goes_to_the_dadr() {
     assert_eq!(sent[0].parsed().source, Some(addr(1, OWN_0)));
 }
 
+/// A DADR of any length a link has goes out; one octet longer is refused
+/// with nothing sent, directly attached or routed, and before the table is
+/// read: an unknown network starts no search for it (#2851).
+#[test]
+fn a_dadr_longer_than_any_mac_is_refused_before_the_table() {
+    let long = [5; 19];
+    for (dadr, apdu) in [
+        (&[][..], UNCONFIRMED),
+        (&[5][..], CONFIRMED),
+        (&long[..18], CONFIRMED),
+    ] {
+        let mut router = with_9();
+        let (result, sent) = originate(&mut router, &request(2, dadr, apdu), at(1));
+        assert_eq!(result, Ok(()), "{} octets, direct", dadr.len());
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].port, 1);
+        let to = (!dadr.is_empty()).then_some(dadr);
+        assert_eq!(
+            sent[0].to.as_deref(),
+            to,
+            "the link destination is the DADR"
+        );
+        assert_eq!(sent[0].parsed().destination, None);
+
+        let (result, sent) = originate(&mut router, &request(9, dadr, apdu), at(1));
+        assert_eq!(result, Ok(()), "{} octets, routed", dadr.len());
+        assert_eq!(sent.len(), 1);
+        assert_eq!((sent[0].port, sent[0].to.as_deref()), (1, Some(R7)));
+        assert_eq!(sent[0].parsed().destination, Some(addr(9, dadr)));
+        assert_eq!(router.counters().originated, 2);
+    }
+
+    for network in [2, 9, 77] {
+        let mut router = with_9();
+        let (result, sent) = originate(&mut router, &request(network, &long, CONFIRMED), at(1));
+        assert_eq!(result, Err(OriginateError::Unwritable), "network {network}");
+        assert!(sent.is_empty(), "network {network}");
+        let counters = router.counters();
+        assert_eq!(counters.originated, 0);
+        assert_eq!(counters.write_failures, 1);
+        assert_eq!(counters.solicitations, 0, "no search for network {network}");
+    }
+}
+
 #[test]
 fn what_it_refuses_sends_nothing() {
     let mut first = with_9();

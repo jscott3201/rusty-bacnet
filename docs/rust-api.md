@@ -4478,12 +4478,14 @@ that DNET, as it does a DNET it cannot reach. A global broadcast or an NPDU
 without a DNET is dropped without a reject.
 
 Both also drop a frame whose link-layer source MAC, as the transport reports
-it, is longer than `bacnet_npdu::MAX_MAC_LEN`, before decoding it, and count it
-in the same `address_length_drops()` (#1198). Nothing answers such a frame, and
-a router learns no route from it. No built-in transport reports a MAC that long
-(B/IP, BACnet/SC and Ethernet use 6 octets, B/IPv6 3, MS/TP 1), so only a
-custom `TransportPort` can, and every address the stack learns off the network
-fits a `BACnetAddress`.
+it, is longer than `bacnet_npdu::MAX_MAC_LEN` (#1198) or empty (#2851), before
+decoding it, and count it in the same `address_length_drops()`. Nothing answers
+such a frame, since an empty MAC names no station to answer, and a router
+learns no route from it. The router core reports it as
+`Discard::LinkSourceLength`. No built-in transport reports a MAC that long or
+an empty one (B/IP, BACnet/SC and Ethernet use 6 octets, B/IPv6 3, MS/TP 1),
+so only a custom `TransportPort` can, and every address the stack learns off
+the network fits a `BACnetAddress`.
 
 Both also drop an NPDU whose DNET is 0xFFFF and that carries a DADR (#1379).
 DNET 0xFFFF already names every device on every network (Clauses 6.2.2 and

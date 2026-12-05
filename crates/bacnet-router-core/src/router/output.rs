@@ -58,7 +58,8 @@ pub struct Send<'a> {
 /// A link-layer destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dest<'a> {
-    /// One node, by its MAC on the port.
+    /// One node, by its MAC on the port: always 1 to
+    /// [`MAX_MAC_LEN`](crate::npdu::MAX_MAC_LEN) octets.
     Unicast(&'a [u8]),
     /// Every node on the port.
     Broadcast,
@@ -245,9 +246,22 @@ impl Current {
             priority,
             ..Self::NONE
         };
-        // Every MAC here came from a parsed frame, a port or a stored
-        // route, all within the bound, so none is lost.
-        let mac = |octets: &[u8]| Mac::from_slice(octets).unwrap_or(Mac::EMPTY);
+        // Every MAC here is within the bound, so the fallback never runs:
+        // a task's is a `Mac`; a forward's is a route's next hop (a `Mac`)
+        // or a parsed DADR, which the NPDU view bounds; an originate's DADR
+        // is refused past it before anything is written
+        // (`Storage::originate`). Were one longer, the empty fallback on a
+        // unicast would be a send to no one, so a debug build stops there.
+        // Kept infallible rather than checked so the receive path does no
+        // more work.
+        let mac = |octets: &[u8]| {
+            debug_assert!(
+                octets.len() <= crate::MAX_MAC_LEN,
+                "a {}-octet link destination",
+                octets.len()
+            );
+            Mac::from_slice(octets).unwrap_or(Mac::EMPTY)
+        };
         match target {
             Target::Toward(port, to) => {
                 current.port = port;
@@ -255,6 +269,9 @@ impl Current {
                 current.to = mac(to);
             }
             Target::Unicast(port, to) => {
+                // A task's target: an admitted link source or a decoded
+                // SADR, neither of them ever empty.
+                debug_assert!(!to.is_empty(), "a unicast to no MAC");
                 current.port = port;
                 current.to = mac(to);
             }
