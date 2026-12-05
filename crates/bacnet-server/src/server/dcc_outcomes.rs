@@ -20,7 +20,7 @@ pub struct DccOutcomeCounters {
     pub deprecated_denied_total: u64,
     /// Decode failed or the decoded mode was unknown after the password check.
     pub malformed_total: u64,
-    /// Refused by the password throttle without the password being compared
+    /// Refused by the password throttle whatever the password
     /// ([`PasswordThrottle`], #2915).
     pub throttled_total: u64,
 }

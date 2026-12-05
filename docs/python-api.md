@@ -7805,7 +7805,7 @@ counters[1]["failed_saves"]  # refused saves of forwarder 1's lists
 Sample the server's lifetime DeviceCommunicationControl outcome totals: a dict
 with `accepted_total`, `policy_denied_total`, `password_failure_total`,
 `deprecated_denied_total`, `malformed_total` and `throttled_total` (refused by
-`password_throttle` without the password being compared, #2915), typed as the
+`password_throttle` whatever the password, #2915), typed as the
 `DccOutcomeCounters` TypedDict in the stub. Each field saturates and is read on
 its own. Like `cov_counters()`, it raises `RuntimeError` before start and after
 stop. See [DCC policy](dcc-policy.md) for what each total counts.
@@ -7814,8 +7814,8 @@ stop. See [DCC policy](dcc-policy.md) for what each total counts.
 
 Sample the server's lifetime ReinitializeDevice password refusals (#2915): a
 dict with `password_failure_total` (a wrong or missing password) and
-`throttled_total` (refused by `password_throttle` without the password being
-compared), typed as the `ReinitOutcomeCounters` TypedDict in the stub. A
+`throttled_total` (refused by `password_throttle` whatever the password),
+typed as the `ReinitOutcomeCounters` TypedDict in the stub. A
 request that fails to decode isn't counted. Each field saturates and is read on
 its own; zero at each start. Like `cov_counters()`, it raises `RuntimeError`
 before start and after stop. The `password_throttle` dict (`per_source` and

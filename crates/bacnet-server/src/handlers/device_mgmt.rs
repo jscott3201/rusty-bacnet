@@ -7,7 +7,7 @@ use bacnet_services::device_mgmt::MAX_PASSWORD_CHARS;
 pub(crate) enum PasswordRefusal {
     /// Wrong, or missing where one is configured.
     Wrong,
-    /// Refused by the server's password throttle without being compared
+    /// Refused by the server's password throttle whatever the password
     /// (#2915).
     Throttled,
 }

@@ -4,14 +4,14 @@
 //!
 //! Each wrong or missing password spends a token from its source's bucket
 //! and from the global one. While either bucket is empty, a request from
-//! that source is answered SECURITY / PASSWORD_FAILURE without its password
-//! being compared, so even the right one is refused until a token comes
-//! back. The answer is the one a wrong password gets. A throttled refusal
-//! does the compare work against a password unrelated to the configured
-//! one but spends no token, so it is a little faster than a wrong-password
-//! refusal: its timing can tell that the throttle is active, never anything
-//! about the password. A service with no configured password has nothing to
-//! guess and is never throttled.
+//! that source is answered SECURITY / PASSWORD_FAILURE whatever its
+//! password, so even the right one is refused until a token comes back. The
+//! answer is the one a wrong password gets. A throttled refusal still runs
+//! the constant-time compare against the configured password and discards
+//! the result, but spends no token, so it is a little faster than a
+//! wrong-password refusal: its timing can tell that the throttle is active,
+//! never anything about the password. A service with no configured password
+//! has nothing to guess and is never throttled.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -56,9 +56,9 @@ impl PasswordFailureLimit {
 /// A source is the claimed requester the server's request admission uses:
 /// its routed source network and address when a router relayed the request,
 /// else its link address. A source whose bucket is empty, or any source
-/// while the global bucket is empty, gets PASSWORD_FAILURE without its
-/// password being compared. Both services share the buckets, and only a
-/// service with a configured password is throttled.
+/// while the global bucket is empty, gets PASSWORD_FAILURE whatever its
+/// password. Both services share the buckets, and only a service with a
+/// configured password is throttled.
 ///
 /// The defaults let a source make 5 wrong guesses at once and then one a
 /// minute, and the whole server 50 at once and then one every 6 seconds.
@@ -128,7 +128,7 @@ pub struct ReinitOutcomeCounters {
     /// The configured password check failed: the password was wrong or
     /// missing.
     pub password_failure_total: u64,
-    /// Refused by [`PasswordThrottle`] without the password being compared.
+    /// Refused by [`PasswordThrottle`] whatever the password.
     pub throttled_total: u64,
 }
 
@@ -202,10 +202,11 @@ impl PasswordGuard {
             .get_mut(&key)
             .is_some_and(|entry| !entry.credit.has_token(self.per_source, now));
         if global_spent || source_spent {
-            // The compare a wrong password costs, against nothing the
-            // configured password shapes, so the refusal takes the time a
-            // checked one does.
-            std::hint::black_box(password_matches(supplied.unwrap_or_default(), ""));
+            // The compare a wrong password costs, its result discarded, so
+            // the refusal takes the time a checked one does. Over the padded
+            // buffers it takes the same time whatever the configured
+            // password, and nothing of its result reaches the answer.
+            std::hint::black_box(password_matches(supplied.unwrap_or_default(), expected));
             return Err(PasswordRefusal::Throttled);
         }
         if supplied.is_some_and(|supplied| password_matches(supplied, expected)) {

@@ -8178,8 +8178,8 @@ class TimeSyncPolicy(TypedDict, total=False):
 # ``(capacity, refill_interval_ms)`` token buckets: capacity 1 to 65535,
 # interval 1 to 86400000 ms. Each wrong or missing password spends a token
 # from its source's bucket and from the global one; while either is empty,
-# the source's requests get PASSWORD_FAILURE without the password being
-# compared, the right one included. Defaults: 5 per source, one back a
+# the source's requests get PASSWORD_FAILURE whatever the password, the
+# right one included. Defaults: 5 per source, one back a
 # minute; 50 across the server, one back every 6 s. ``max_sources`` (1 to
 # 65536, default 256) caps the table of sources; a new source past it
 # replaces the one whose last wrong password is oldest. A source is the

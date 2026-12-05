@@ -46,11 +46,11 @@ two token buckets both services share: one per source and one for the whole
 server. A source is the claimed requester request admission uses, the routed
 source when a router relayed the request, else the link address. Each wrong or
 missing password spends a token from both buckets; while either is empty, the
-request gets SECURITY/PASSWORD_FAILURE without its password being compared, so
-the right password is refused too until a token comes back. The reply is the
-one a wrong password gets. A throttled refusal still does compare work, against
-a password unrelated to the configured one, but spends no token, so it is a
-little faster than a wrong-password refusal: its timing can tell that the
+request gets SECURITY/PASSWORD_FAILURE whatever its password, so the right
+password is refused too until a token comes back. The reply is the one a wrong
+password gets. A throttled refusal still runs the constant-time compare against
+the configured password and discards the result, but spends no token, so it is
+a little faster than a wrong-password refusal: its timing can tell that the
 throttle is active, never anything about the password. A right password spends
 nothing, and a service with no configured password is never throttled.
 
