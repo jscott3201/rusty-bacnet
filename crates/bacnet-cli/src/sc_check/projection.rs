@@ -92,11 +92,7 @@ pub(super) fn completed(report: &ScPemInspection) -> Document<Inspection<'_>> {
     let diagnostics = diagnostics(report);
     let mut summary = Summary::default();
     for diagnostic in &diagnostics {
-        match diagnostic.severity {
-            "error" => summary.errors += 1,
-            "warning" => summary.warnings += 1,
-            _ => summary.notices += 1,
-        }
+        summary.count(diagnostic.severity);
     }
     Document {
         outcome: "completed",

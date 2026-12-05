@@ -7,6 +7,8 @@ use serde::Serialize;
 use std::io::{self, Write};
 
 #[cfg(feature = "sc-tls")]
+mod authentication;
+#[cfg(feature = "sc-tls")]
 mod connect;
 #[cfg(feature = "sc-tls")]
 pub(crate) mod lint;
@@ -43,6 +45,8 @@ const CONNECT_NEEDS: [(&str, &str); 5] = [
 ];
 
 /// The SC dial settings `--connect` takes; offline they are refused.
+/// `--sc-authentication` is in neither list (#2872): offline it is the
+/// policy the files are checked against, and `--connect` dials under it.
 const CONNECT_TAKES: [&str; 8] = [
     "sc_url",
     "sc_connect_timeout",
@@ -160,6 +164,18 @@ struct Summary {
     notices: usize,
 }
 
+impl Summary {
+    /// Count one diagnostic of `severity`.
+    #[cfg(feature = "sc-tls")]
+    fn count(&mut self, severity: &str) {
+        match severity {
+            "error" => self.errors += 1,
+            "warning" => self.warnings += 1,
+            _ => self.notices += 1,
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct Diagnostic {
     code: String,
@@ -267,6 +283,14 @@ pub(super) fn execute(
             }
         };
         let mut document = projection::completed(&report);
+        // The files against `--sc-authentication` (#2872), after the
+        // inventory's own diagnostics.
+        if let Some(found) = authentication::check(cli) {
+            if let Some(summary) = &mut document.summary {
+                summary.count(found.severity);
+            }
+            document.diagnostics.push(found);
+        }
         let errors = document.summary.as_ref().is_some_and(|s| s.errors != 0);
         let dial = connect && !errors;
         let result = match format {

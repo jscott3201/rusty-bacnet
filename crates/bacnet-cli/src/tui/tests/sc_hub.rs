@@ -105,6 +105,7 @@ pub(super) fn args(dir: &Path, site: &Site, node: &Leaf, url: &str) -> Transport
         sc_reconnect: None,
         sc_connect_timeout_ms: None,
         sc_key_exchange: Default::default(),
+        sc_authentication: Default::default(),
         sc_peer_chain_limit: Default::default(),
         sc_hub_name_check: Default::default(),
         sc_hub_key_pins: Default::default(),

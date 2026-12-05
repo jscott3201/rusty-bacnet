@@ -118,6 +118,7 @@ async fn a_hub_that_accepts_is_reported_and_left() {
     assert_eq!(
         keys(connection),
         [
+            "authentication_policy",
             "connected",
             "failure",
             "hub_key_pins",
@@ -137,6 +138,8 @@ async fn a_hub_that_accepts_is_reported_and_left() {
     assert_eq!(
         keys(tls),
         [
+            "authentication_policy",
+            "authentication_policy_note",
             "cipher_suite",
             "handshake",
             "hello_retry",

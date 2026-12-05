@@ -522,6 +522,23 @@ pub(crate) fn tls(failure: ScTlsFailure) -> (String, String) {
             format!("key exchange refused under policy {}", failure.policy()),
             bacnet_ops::sc_report::key_exchange_hint(failure),
         ),
+        // This end's authentication policy decided it (#2872). The shared
+        // hint names both policies and the one remedy.
+        ScTlsFailure::Authentication(failure) => (
+            format!("authentication refused under policy {}", failure.policy()),
+            bacnet_ops::sc_report::authentication_hint(failure),
+        ),
+        // The TLS library's own bound on one handshake message (#2872):
+        // in practice the hub's Certificate message.
+        ScTlsFailure::HandshakeMessageTooLarge => (
+            "hub sent a handshake message too large to take".into(),
+            "The hub's certificate chain is longer than the TLS library takes in one message \
+             (64 KiB less one byte), which large ML-DSA certificates reach: about 7.5 KB \
+             each at ML-DSA-87. Have the hub present four certificates or fewer (its own and \
+             the CAs between it and the site CA, without the root), or issue ML-DSA-65 \
+             certificates, which are smaller. No setting on this node raises the bound."
+                .into(),
+        ),
         ScTlsFailure::PeerIncompatible => (
             "no TLS version in common".into(),
             "BACnet/SC needs TLS 1.3 (AB.7.4); the hub may offer only TLS 1.2.".into(),

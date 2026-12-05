@@ -34,6 +34,10 @@ pub struct TransportArgs {
     /// profile's `key_exchange`, or `--sc-key-exchange`; the default
     /// prefers a hybrid group.
     pub sc_key_exchange: bacnet_transport::sc::ScKeyExchangePolicy,
+    /// The TLS authentication policy of every hub dial (#2872): from a
+    /// profile's `authentication`, or `--sc-authentication`; the default
+    /// verifies every algorithm the TLS library supports.
+    pub sc_authentication: bacnet_transport::sc::ScAuthenticationPolicy,
     /// The most certificates a hub may present in each dial's handshake
     /// (#2889): from a profile's `peer_chain_limit`, or
     /// `--sc-peer-chain-limit`; the default is 4.
@@ -134,6 +138,7 @@ impl TransportArgs {
                 .then(bacnet_transport::sc::ScReconnectConfig::default),
             sc_connect_timeout_ms: cli.sc_connect_timeout,
             sc_key_exchange: cli.sc_key_exchange.unwrap_or_default(),
+            sc_authentication: cli.sc_authentication.unwrap_or_default(),
             sc_peer_chain_limit: cli.sc_peer_chain_limit.unwrap_or_default(),
             sc_hub_name_check: cli.sc_hub_name_check.unwrap_or_default(),
             sc_hub_key_pins: sc_hub_key_pins(&cli.sc_hub_key_pin)?,
@@ -240,7 +245,7 @@ pub async fn build_sc_client(
         .build()
         .await
         .inspect(log_sc_session)
-        .inspect_err(log_sc_key_exchange_hint)
+        .inspect_err(log_sc_policy_hint)
 }
 
 /// Log what the hub connection negotiated, at info level (`-v`).
@@ -253,10 +258,12 @@ fn log_sc_session(
     if let Some(session) = client.transport().tls_session() {
         let report = bacnet_ops::sc_report::ScTlsReport::of(&session);
         tracing::info!(
-            "SC: hub connection over {}; {}; policy {}; chain {}; signature {}; leaf {}",
+            "SC: hub connection over {}; {}; policy {}; authentication {}; chain {}; \
+             signature {}; leaf {}",
             report.summary(),
             report.handshake_text(),
             report.policy_text(),
+            report.authentication_text(),
             report.chain_limit_text(),
             report.signature_text(),
             report.leaf_text()
@@ -264,11 +271,11 @@ fn log_sc_session(
     }
 }
 
-/// Under a refusal by this end's key-exchange policy, log the hint: the
-/// typed cause is in the error itself.
+/// Under a refusal by this end's key-exchange or authentication policy,
+/// log the hint: the typed cause is in the error itself.
 #[cfg(feature = "sc-tls")]
-fn log_sc_key_exchange_hint(error: &Error) {
-    if let Some(hint) = sc_key_exchange_hint(error) {
+fn log_sc_policy_hint(error: &Error) {
+    if let Some(hint) = sc_policy_hint(error) {
         tracing::error!("{hint}");
     }
 }
@@ -314,6 +321,8 @@ pub fn sc_client_builder(
     // which explains it better.
     let tls = ScNodeTlsConfig::from_pem_files(ca_path, cert_path, key_path)
         .and_then(|tls| tls.with_key_exchange_policy(args.sc_key_exchange))
+        // After the key exchange, which this policy is checked against.
+        .and_then(|tls| tls.with_authentication_policy(args.sc_authentication))
         .and_then(|tls| tls.with_peer_chain_limit(args.sc_peer_chain_limit))
         .and_then(|tls| tls.with_hub_name_check(args.sc_hub_name_check))
         .and_then(|tls| tls.with_hub_key_pins(args.sc_hub_key_pins.clone()));
@@ -455,6 +464,23 @@ pub(crate) fn parse_sc_key_exchange_arg(
     })
 }
 
+/// `--sc-authentication` and a profile's `authentication`: one of the
+/// names the transport's own parser takes.
+pub(crate) fn parse_sc_authentication_arg(
+    s: &str,
+) -> Result<bacnet_transport::sc::ScAuthenticationPolicy, String> {
+    s.parse().map_err(|_| {
+        let names: Vec<&str> = bacnet_transport::sc::ScAuthenticationPolicy::ALL
+            .iter()
+            .map(|policy| policy.as_str())
+            .collect();
+        format!(
+            "'{s}' is not an authentication policy: use {}",
+            names.join(", ")
+        )
+    })
+}
+
 /// `--sc-peer-chain-limit` and a profile's `peer_chain_limit`: a count of
 /// certificates, in the range the transport's own constructor takes.
 pub(crate) fn parse_sc_peer_chain_limit_arg(
@@ -492,14 +518,17 @@ pub(crate) fn sc_hub_key_pins(
 }
 
 /// What to print under a failed BACnet/SC connect whose cause is this
-/// end's key-exchange policy: the shared hint, which says what to check and
-/// never offers a lower policy.
+/// end's key-exchange or authentication policy: the shared hint, which says
+/// what to check and never offers a lower policy.
 #[cfg(feature = "sc-tls")]
-pub(crate) fn sc_key_exchange_hint(error: &Error) -> Option<String> {
+pub(crate) fn sc_policy_hint(error: &Error) -> Option<String> {
     use bacnet_transport::sc::{ScDisconnectCause, ScTlsFailure};
     match ScDisconnectCause::from_error(error) {
         ScDisconnectCause::Tls(ScTlsFailure::KeyExchange(failure)) => {
             Some(bacnet_ops::sc_report::key_exchange_hint(failure))
+        }
+        ScDisconnectCause::Tls(ScTlsFailure::Authentication(failure)) => {
+            Some(bacnet_ops::sc_report::authentication_hint(failure))
         }
         _ => None,
     }
@@ -615,6 +644,7 @@ mod tests {
             sc_reconnect: None,
             sc_connect_timeout_ms: None,
             sc_key_exchange: Default::default(),
+            sc_authentication: Default::default(),
             sc_peer_chain_limit: Default::default(),
             sc_hub_name_check: Default::default(),
             sc_hub_key_pins: Default::default(),
