@@ -9,7 +9,10 @@ use super::*;
 /// allocation capacity/OOM, RSS, CPU or deadlines. Reads are not rolled back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GetEnrollmentSummaryBudget {
-    /// Maximum total database objects, including noncandidates and classes (4096).
+    /// The most objects one request may read (4096): the ones the database's
+    /// event index gives it (`ObjectDatabase::event_walk`), which include the
+    /// quiet event-reporting objects only when the request's filters admit
+    /// them (#2920).
     pub max_objects: usize,
     /// Maximum encoded service ACK logical bytes (16384).
     pub max_service_ack_bytes: usize,

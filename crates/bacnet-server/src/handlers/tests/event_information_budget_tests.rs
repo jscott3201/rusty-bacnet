@@ -88,6 +88,9 @@ fn get_event_information_preflight_no_callbacks_and_full_scan_after_capacity() {
             &db,
             None,
             GetEventInformationBudget {
+                // The three objects are all read (none says where it
+                // stands); the class among them counts once, not again
+                // as a class.
                 max_objects: 3,
                 max_returned_summaries: 1,
                 max_service_ack_bytes: bytes,
@@ -240,6 +243,22 @@ fn get_event_information_configured_late_errors_win_and_normals_do_not_imply_mor
                 max_service_ack_bytes: bytes,
                 ..Default::default()
             };
+            // An object in NORMAL with nothing to acknowledge is in no
+            // answer, so its missing Notify_Type isn't read (#2920). Out of
+            // NORMAL it is, and the error wins over the full page.
+            if normal && bytes > 1 {
+                let ack = configured(&db, None, budget).unwrap();
+                assert!(!GetEventInformationAck::decode(&ack).unwrap().more_events);
+                handle_get_event_information(&db, &[], &mut BytesMut::new()).unwrap();
+                continue;
+            }
+            if normal {
+                assert!(matches!(
+                    configured(&db, None, budget),
+                    Err(EventInformationFailure::Bytes)
+                ));
+                continue;
+            }
             assert!(
                 matches!(configured(&db, None, budget), Err(EventInformationFailure::Projection(problem))
                 if matches!(problem.to_error(), Error::Remote(RemoteError::Error { class, code })
@@ -293,8 +312,11 @@ fn get_event_information_configured_cardinality_decode_and_cursor_precedence() {
     let mut malformed = ProjectionFixture::summary(2);
     malformed.remove(PropertyIdentifier::NOTIFY_TYPE);
     db.add(Box::new(malformed)).unwrap();
+    // The request reads the two inputs, which don't say where they stand;
+    // the built-in class says it has no event state and isn't read (#2920).
+    assert_eq!(db.event_walk(false).len(), 2);
     let budget = GetEventInformationBudget {
-        max_objects: 2,
+        max_objects: 1,
         ..Default::default()
     };
     for cursor in [

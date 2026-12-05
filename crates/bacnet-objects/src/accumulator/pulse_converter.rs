@@ -300,6 +300,8 @@ fn datetime_value((date, time): (Date, Time)) -> PropertyValue {
 }
 
 impl BACnetObject for PulseConverterObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

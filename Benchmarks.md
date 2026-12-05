@@ -252,47 +252,62 @@ size. A log whose clock stepped back can't be searched by halving, so the
 time lookup scans it, and grows with the log: still under a fifth of a
 millisecond at 100,000 records.
 
-### 3.4 Event summaries of a 4,000-object device
+### 3.4 Event summaries of a 4,000-object and a 10,000-object device
 
 Suite `event_summary`. The cost of answering one GetEventInformation, one
-GetAlarmSummary and one GetEnrollmentSummary request, with each handler
+GetAlarmSummary and two GetEnrollmentSummary requests, with each handler
 running directly on the object database and no transport. GetEventInformation
-runs the handler the server uses, with its default limits. The two summaries
-run `bacnet-server`'s public `handle_get_alarm_summary` and
+runs the handler the server uses, with its default limits (the object limit
+raised to the device's size for the larger device). The summaries run
+`bacnet-server`'s public `handle_get_alarm_summary` and
 `handle_get_enrollment_summary`. They build the same answers as the
 server's own versions, which are internal to the crate, but skip those
-versions' limits on the object count and the reply size, so the two rows
-leave those checks out. The device has 4,000
-objects: the Device object, 20 Notification Class objects and 3,979 Analog
-and Binary Inputs that report their own events, each through one of the 20
-classes. One input in 50, 80 in all (2 percent), is in alarm with the alarm
-not yet acknowledged; the rest are normal. Every request reads every
-object. GetEventInformation and GetAlarmSummary each answer with the 80
-inputs in alarm, and GetEnrollmentSummary, asked for every enrollment,
-with all 3,979 inputs.
+versions' limits on the objects read and the reply size, so those rows
+leave the checks out. Each device has the Device object, 20 Notification
+Class objects, and Analog and Binary Inputs that report their own events,
+each through one of the 20 classes: 3,979 inputs in the 4,000-object
+device and 9,979 in the 10,000-object one. One input in 50 (2 percent: 80
+and 200) is in alarm with the alarm not yet acknowledged; the rest are
+normal. GetEventInformation and GetAlarmSummary each answer with the
+inputs in alarm. GetEnrollmentSummary is asked twice: for every
+enrollment, which answers with all the inputs, and for the active ones,
+which answers with the inputs in alarm.
 
-| Request | Median time before #2920 (microseconds, two runs) | Median time after #2920 (microseconds, two runs) |
-| --- | --- | --- |
-| GetEventInformation | 2,044 and 2,063 | 829 and 825 |
-| GetAlarmSummary | 117 and 117 | 117 and 119 |
-| GetEnrollmentSummary | 324 and 322 | 326 and 322 |
+Median times in microseconds, before and after the event index of
+[#2920](https://github.com/jscott3201/rusty-bacnet/issues/2920). The
+"before" and "after" columns are one run each. Other work was running on
+the machine during these runs, so read differences under a fifth as noise.
 
-Before [#2920](https://github.com/jscott3201/rusty-bacnet/issues/2920),
-GetEventInformation found the Notification Class of each input it
-summarized by reading the class number of all 20 classes again: 20 reads
-per input, about 80,000 per request here. It now reads each class's number
-once per request, and each class's priorities once, which makes the
-request two and a half times faster. GetAlarmSummary reads no class, and
-GetEnrollmentSummary finds a class directly by its instance number, so
-neither changed. GetEventInformation still reads every object's event
-properties, in alarm or not, sorts the 4,000 object identifiers into the
-order it answers in, and encodes the 80 summaries.
+| Request | 4,000 objects, before | 4,000 objects, after | 10,000 objects, before | 10,000 objects, after |
+| --- | --- | --- | --- | --- |
+| GetEventInformation | 970 | 32 | 2,491 | 78 |
+| GetAlarmSummary | 128 | 5.2 | 296 | 14 |
+| GetEnrollmentSummary, every enrollment | 358 | 377 | 863 | 962 |
+| GetEnrollmentSummary, active only | 277 | 8.5 | 707 | 23 |
 
-Measured on 2026-12-05 on the machine of [section 2](#2-test-environment),
-with Rust 1.99.0. The two builds ran one after the other, twice each
-(before, after, before, after), with other work on the machine at a load of
-2 to 4 on its 10 cores. Within a run, half the samples lay within 20
-microseconds of the median.
+Before the index, every request read every object of the device. The
+object database now keeps a list of the objects that are in alarm or have
+a transition to acknowledge, updated as each object changes, and a request
+reads only the objects that can be in its answer. GetEventInformation,
+GetAlarmSummary and a GetEnrollmentSummary filtered to active enrollments
+read the inputs in alarm and nothing else, so their cost follows the
+number of alarms, not the size of the device: 20 to 30 times faster here.
+They also answer on a device larger than the 4,096-object limit, which
+now counts the objects a request reads.
+
+A GetEnrollmentSummary for every enrollment still has every input in its
+answer. It passes over the database's storage once, as before, then sorts
+the objects it will read by identifier so the answer comes in identifier
+order. That sort is extra work: the request is about 5 percent slower on
+the 4,000-object device and 11 percent slower on the 10,000-object one in
+these runs, which is within the noise of this machine but in the direction
+the extra work predicts. Keeping the reporting objects in identifier order
+in storage would remove the sort, and is the next step for this request.
+
+An earlier step of #2920 had already made GetEventInformation two and a
+half times faster on the 4,000-object device (2,044 to 829 microseconds
+on the machine it was measured on), by reading each Notification Class's
+number and priorities once per request, not once per summarized input.
 
 ## 4. Transports
 

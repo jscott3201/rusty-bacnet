@@ -333,6 +333,9 @@ impl BACnetObject for DeviceReadView<'_> {
     fn event_reporting(&self) -> Option<&dyn EventReporting> {
         self.object.event_reporting()
     }
+    fn event_standing(&self) -> bacnet_objects::traits::EventStanding {
+        self.object.event_standing()
+    }
     fn enrollment_eval(&self) -> Option<&dyn EnrollmentEval> {
         self.object.enrollment_eval()
     }

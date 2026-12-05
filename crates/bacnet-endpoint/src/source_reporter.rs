@@ -198,6 +198,12 @@ impl BACnetObject for SourceReporter {
         self.wrapped.event_reporting_mut()
     }
 
+    // The wrapper serves the wrapped Reporter's event properties as they
+    // are, so where it stands is where the Reporter does.
+    fn event_standing(&self) -> bacnet_objects::traits::EventStanding {
+        self.wrapped.event_standing()
+    }
+
     fn enrollment_eval(&self) -> Option<&dyn EnrollmentEval> {
         self.wrapped.enrollment_eval()
     }

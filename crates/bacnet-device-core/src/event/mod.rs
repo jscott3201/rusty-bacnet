@@ -54,12 +54,15 @@ pub use commit::{
 pub use distribute::{
     DistributionOutcome, EventDistribution, RecipientWindow, distribute_event, network_priority,
 };
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub use event_information::handle_get_event_information_with_budget;
 pub use event_information::{
     EventInformationFailure, EventSummaryFault, EventSummaryProblem, GetEventInformationBudget,
     handle_get_event_information, handle_get_event_information_configured,
+};
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use event_information::{
+    handle_get_event_information_configured_reading_every_object,
+    handle_get_event_information_with_budget,
 };
 pub use fault::{FaultPass, ReliabilityChange, fault_pass};
 pub use intrinsic::{IntrinsicCommit, after_write, next_due, sweep};

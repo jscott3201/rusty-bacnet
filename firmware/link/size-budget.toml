@@ -916,6 +916,20 @@
 # gate (the Tags format's zone section, the Device's check of a loaded
 # zone and the clock port's three provided methods; not measured part by
 # part). With it, 2.8 to 4.5 KB. Every budget stays.
+#
+# On 2026-12-05 (#2920, Rust 1.99.0) the object database's event index
+# keeps two lists of identifiers in order with Vec::insert and Vec::remove.
+# On Cortex-M those calls link __aeabi_memmove4, one more entry point in
+# front of the memmove the objects and points images already link, so
+# their memmove_functions budgets rise by one on thumbv7m and thumbv7em
+# (objects 2 to 3, points 3 to 4). No routine is added and no other budget
+# moves: against the same lists kept in order by swaps, which link no new
+# entry point, .text is 16 octets smaller on thumbv7m and thumbv7em and 24
+# larger on riscv32imac, whose count stays at 2. The swaps were the cost:
+# 10,000 points going into fault one after another took 74 to 155
+# milliseconds in all with them, up to about 50 microseconds for one
+# write, and take 8 to 9 milliseconds with the two calls, about 1
+# microsecond a write (a release build on an arm64 host).
 
 [thumbv7m-none-eabi.mstp]
 text = 18320
@@ -1014,7 +1028,7 @@ flash = 160816
 ram = 18464
 fmt_functions = 0
 div64_functions = 0
-memmove_functions = 2
+memmove_functions = 3
 
 [thumbv7m-none-eabi.reporting]
 text = 261456
@@ -1036,7 +1050,7 @@ flash = 214112
 ram = 32224
 fmt_functions = 0
 div64_functions = 0
-memmove_functions = 3
+memmove_functions = 4
 
 [thumbv7m-none-eabi.enrollment]
 text = 336304
@@ -1322,7 +1336,7 @@ flash = 160576
 ram = 18464
 fmt_functions = 0
 div64_functions = 0
-memmove_functions = 2
+memmove_functions = 3
 
 [thumbv7em-none-eabihf.reporting]
 text = 260592
@@ -1344,7 +1358,7 @@ flash = 214208
 ram = 32224
 fmt_functions = 0
 div64_functions = 0
-memmove_functions = 3
+memmove_functions = 4
 
 [thumbv7em-none-eabihf.enrollment]
 text = 336256

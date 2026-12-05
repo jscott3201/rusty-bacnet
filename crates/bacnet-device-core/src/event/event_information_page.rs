@@ -1,13 +1,18 @@
-//! Bounded retained encoding with full strict projection validation.
+//! Bounded retained encoding, with strict projection validation of every
+//! object the request reads.
 use super::*;
 use alloc::vec;
 use bacnet_encoding::{primitives, tags};
 
 /// Positive local limits; callback allocations, CPU and RSS are not bounded.
-/// Every remaining object's strict projection is validated on admitted requests.
+/// On an admitted request, every object read after the cursor that is in an
+/// active event state has its strict projection validated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GetEventInformationBudget {
-    /// Total database objects, including classes and objects before the cursor.
+    /// The objects a request may read: those the database's event index
+    /// gives it ([`ObjectDatabase::event_walk`]), the ones before the cursor
+    /// included, and every Notification Class, whose number it reads. Until
+    /// #2920 this counted every object of the database.
     pub max_objects: usize,
     /// Maximum summaries retained in a response page.
     pub max_returned_summaries: usize,
@@ -60,7 +65,7 @@ pub enum EventInformationFailure {
     /// An object's summary didn't project: the request answers
     /// OPERATIONAL_PROBLEM, and the host can say which object and why.
     Projection(EventSummaryProblem),
-    /// The database holds more objects than the budget admits.
+    /// The request would read more objects than the budget admits.
     Objects,
     /// Not even one summary fits the byte budget.
     Bytes,
@@ -79,37 +84,75 @@ impl From<Error> for EventInformationFailure {
 }
 
 /// Build a GetEventInformation ACK page within `budget`: the objects
-/// admitted, the summaries retained and the octets of the service ACK.
+/// read, the summaries retained and the octets of the service ACK.
 pub fn handle_get_event_information_configured(
     db: &ObjectDatabase,
     service_data: &[u8],
     buf: &mut BytesMut,
     budget: GetEventInformationBudget,
 ) -> Result<(), EventInformationFailure> {
+    configured(db, service_data, buf, budget, Walk::Index)
+}
+
+/// [`handle_get_event_information_configured`] reading every object of the
+/// database instead of the ones its event index gives, and so with no
+/// object limit: the reference a host's tests hold the index to. Behind
+/// the `test-support` feature.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn handle_get_event_information_configured_reading_every_object(
+    db: &ObjectDatabase,
+    service_data: &[u8],
+    buf: &mut BytesMut,
+    budget: GetEventInformationBudget,
+) -> Result<(), EventInformationFailure> {
+    configured(db, service_data, buf, budget, Walk::Every)
+}
+
+fn configured(
+    db: &ObjectDatabase,
+    service_data: &[u8],
+    buf: &mut BytesMut,
+    budget: GetEventInformationBudget,
+    walk: Walk,
+) -> Result<(), EventInformationFailure> {
     let request =
         GetEventInformationRequest::decode(service_data).map_err(Error::into_request_reject)?;
-    // Admission uses the same database view as the scan, before any callbacks.
-    if db.len() > budget.max_objects {
-        return Err(EventInformationFailure::Objects);
+    // Admission uses the same database view as the walk, before any
+    // callbacks. The Notification Classes count too: the request reads each
+    // one's number to find the classes its summaries name, and CreateObject
+    // can add classes without limit.
+    if matches!(walk, Walk::Index) {
+        let class = bacnet_types::enums::ObjectType::NOTIFICATION_CLASS;
+        let counted = db.event_walk(false).len() + db.count_by_type(class);
+        // A class the walk gives (the object last borrowed, or one that
+        // doesn't say where it stands) was counted twice. Only a request
+        // that would be refused pays for telling.
+        if counted > budget.max_objects
+            && counted
+                - db.event_walk(false)
+                    .filter(|oid| oid.object_type() == class)
+                    .count()
+                > budget.max_objects
+        {
+            return Err(EventInformationFailure::Objects);
+        }
     }
     let cursor = request
         .last_received_object_identifier
         .map(|oid| oid.encode());
-    let mut identifiers = db.list_objects();
-    identifiers.sort_unstable_by_key(ObjectIdentifier::encode);
     let mut classes = NotificationClasses::new(db);
     let mut page = Page::new(budget);
-    for oid in identifiers {
+    for oid in walk.objects(db) {
         if cursor.is_some_and(|cursor| oid.encode() <= cursor) {
             continue;
         }
         let Some(object) = db.get(&oid) else {
             continue;
         };
-        // Do not stop validating when the page is full, even for NORMAL objects.
+        // Do not stop validating when the page is full.
         if let EventSummaryProjectionResult::Projected(summary) =
             project_event_summary(object, &mut classes)?
-            && is_active_event_state(&summary)
         {
             page.push(summary)?;
         }

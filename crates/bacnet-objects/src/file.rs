@@ -545,6 +545,8 @@ impl FileConfiguration for FileObject {
 }
 
 impl BACnetObject for FileObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

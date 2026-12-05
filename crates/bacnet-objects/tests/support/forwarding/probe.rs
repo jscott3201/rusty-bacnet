@@ -231,6 +231,11 @@ impl BACnetObject for Probe {
         self.called("event_reporting_mut", ());
         Some(self)
     }
+    fn event_standing(&self) -> bacnet_objects::traits::EventStanding {
+        self.called("event_standing", ());
+        // Unlike the default, which is Unknown.
+        bacnet_objects::traits::EventStanding::Active
+    }
     fn enrollment_eval(&self) -> Option<&dyn EnrollmentEval> {
         self.called("enrollment_eval", ());
         Some(self)

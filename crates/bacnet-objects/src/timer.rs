@@ -317,6 +317,8 @@ impl TimerObject {
 }
 
 impl BACnetObject for TimerObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

@@ -145,19 +145,56 @@ mod budget_tests {
     use super::*;
 
     #[tokio::test]
-    async fn get_event_information_default_rejects_4097_total_objects() {
-        for count in [4096, 4097] {
+    async fn get_event_information_default_rejects_4097_objects_to_read() {
+        // The limit counts the objects a request reads (#2920): the ones
+        // in alarm, here Binary Inputs in OFFNORMAL, and every Notification
+        // Class, since the request reads each class's number. 4,095 of
+        // either beside class 0 are exactly the limit and admitted; 4,096
+        // are one too many. A CreateObject client can't make a request
+        // build an unbounded class map.
+        for (count, in_alarm) in [(4095, false), (4096, false), (4095, true), (4096, true)] {
             let mut database = ObjectDatabase::new();
-            for instance in 0..count {
-                database
-                    .add(Box::new(
-                        bacnet_objects::notification_class::NotificationClass::new(
-                            instance,
-                            format!("NC-{instance}"),
-                        )
-                        .unwrap(),
-                    ))
-                    .unwrap();
+            database
+                .add(Box::new(
+                    bacnet_objects::notification_class::NotificationClass::new(0, "NC-0").unwrap(),
+                ))
+                .unwrap();
+            for instance in 1..=count {
+                if !in_alarm {
+                    database
+                        .add(Box::new(
+                            bacnet_objects::notification_class::NotificationClass::new(
+                                instance,
+                                format!("NC-{instance}"),
+                            )
+                            .unwrap(),
+                        ))
+                        .unwrap();
+                    continue;
+                }
+                let mut input = bacnet_objects::binary::BinaryInputObject::new(
+                    instance,
+                    format!("BI-{instance}"),
+                )
+                .unwrap();
+                bacnet_objects::traits::BACnetObject::write_property(
+                    &mut input,
+                    PropertyIdentifier::ALARM_VALUE,
+                    None,
+                    PropertyValue::Enumerated(1),
+                    None,
+                )
+                .unwrap();
+                input.set_present_value(1);
+                let oid = bacnet_objects::traits::BACnetObject::object_identifier(&input);
+                database.add(Box::new(input)).unwrap();
+                bacnet_device_core::event::after_write(
+                    &mut database,
+                    &oid,
+                    bacnet_time::Instant::from_secs(1),
+                )
+                .expect("Time_Delay 0 proposes at once")
+                .expect("the commit succeeds");
             }
             let request = ConfirmedRequestPdu {
                 segmented: false,
@@ -179,9 +216,14 @@ mod budget_tests {
                 true,
             )
             .await;
-            if count == 4096 {
+            if count < 4096 && !in_alarm {
                 assert!(
                     matches!(response, Apdu::ComplexAck(ack) if ack.service_ack.as_ref() == [0x0e, 0x0f, 0x19, 0])
+                );
+            } else if count < 4096 {
+                // Admitted: the first page.
+                assert!(
+                    matches!(response, Apdu::ComplexAck(ack) if ack.service_ack.last() == Some(&1))
                 );
             } else {
                 assert!(matches!(response, Apdu::Abort(abort)
@@ -192,20 +234,30 @@ mod budget_tests {
 
     /// A summary that doesn't project answers the request with an Error PDU,
     /// DEVICE / OPERATIONAL_PROBLEM, under the request's invoke ID: here an
-    /// Analog Input names Notification Class 0 and the database has none.
+    /// Binary Input in OFFNORMAL names Notification Class 0 and the
+    /// database has none.
     #[tokio::test]
     async fn get_event_information_projection_failure_answers_operational_problem() {
         let mut database = ObjectDatabase::new();
-        database
-            .add(Box::new(
-                bacnet_objects::analog::AnalogInputObject::new(
-                    1,
-                    "AI-1",
-                    bacnet_types::enums::EngineeringUnits::DEGREES_CELSIUS,
-                )
-                .unwrap(),
-            ))
-            .unwrap();
+        let mut input = bacnet_objects::binary::BinaryInputObject::new(1, "BI-1").unwrap();
+        bacnet_objects::traits::BACnetObject::write_property(
+            &mut input,
+            PropertyIdentifier::ALARM_VALUE,
+            None,
+            PropertyValue::Enumerated(1),
+            None,
+        )
+        .unwrap();
+        input.set_present_value(1);
+        let oid = bacnet_objects::traits::BACnetObject::object_identifier(&input);
+        database.add(Box::new(input)).unwrap();
+        bacnet_device_core::event::after_write(
+            &mut database,
+            &oid,
+            bacnet_time::Instant::from_secs(1),
+        )
+        .expect("Time_Delay 0 proposes at once")
+        .expect("the commit succeeds");
         let request = ConfirmedRequestPdu {
             segmented: false,
             more_follows: false,

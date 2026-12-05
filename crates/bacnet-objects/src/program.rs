@@ -64,6 +64,8 @@ impl ProgramObject {
 }
 
 impl BACnetObject for ProgramObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }
