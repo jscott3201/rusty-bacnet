@@ -2239,6 +2239,12 @@ physical sockets may exist, including retiring replacements. Values above
 sockets and can therefore reach 2M. Pending/physical saturation drops TCP;
 otherwise a distinct valid Connect at accepted capacity receives the local
 `RESOURCES/OTHER` NAK. Saturation does not guarantee reconnect admission.
+`DirectAcceptConfig::with_max_handshakes_per_source(n)` caps the pending
+handshakes from one source address (#2914), checked before the two bounds above;
+its default is `DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE` (8) and zero fails
+before binding. A source is an IPv4 address or an IPv6 /64, and an
+IPv4-mapped IPv6 address counts as its IPv4 address. A refused source holds
+nothing; its connection is dropped at accept with a throttled warning.
 
 Direct links close as hub connections do (#2520). An outbound link closes
 with 1000 after its Disconnect-Request, which `stop()` sends too, once the
@@ -2646,6 +2652,19 @@ probe, the bound, up to one scan to notice), instead of about 65–95 seconds.
 For a connector whose heartbeat timeout is above 300 seconds, raise the bound;
 a bound no larger than the ACK age retires on the first unanswered probe,
 unless the connector sends something first.
+
+`ScHubAdmissionLimits` holds three accept-time bounds: `max_clients`
+registrations, `max_handshakes` connections that have not registered yet, and
+`max_handshakes_per_source` of those from one source address (#2914; default
+`DEFAULT_MAX_HANDSHAKES_PER_SOURCE`, 8). A source is an IPv4 address or an IPv6
+/64, and an IPv4-mapped IPv6 address counts as its IPv4 address, so one host
+without a certificate cannot hold every handshake slot through the TLS budget.
+The per-source check runs first, so a refused source takes nothing, and the
+accept loop reads no registry lock: a connection counts from accept until it
+registers or ends, however it ends. Refusals count in
+`ScHubOutcomeCounts::source_handshake_accept_drops`, apart from the hub-wide
+`handshake_accept_drops`. Clients behind one NAT address, or in one /64, share
+the cap; raise it where many reconnect at once.
 
 `ScHubBroadcastRatePolicy::new(sender_burst, sender_per_second, global_burst,
 global_per_second)` checks the existing continuously refilled broadcast policy

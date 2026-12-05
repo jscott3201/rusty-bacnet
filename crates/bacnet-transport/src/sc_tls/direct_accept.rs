@@ -22,8 +22,10 @@
 //!
 //! Owner-local bounds (not wire conformance): at most
 //! [`DIRECT_ACCEPT_MAX_ESTABLISHED_PEERS`] established accepted peers, the
-//! same number of pending handshakes and twice that many physical sockets.
-//! TCP accepts beyond pending/physical capacity are dropped. Each connection must
+//! same number of pending handshakes and twice that many physical sockets,
+//! and at most [`DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE`] pending
+//! handshakes from one source address (#2914). TCP accepts beyond
+//! per-source, pending or physical capacity are dropped. Each connection must
 //! complete its Connect handshake within the configured connect timeout (a
 //! pending socket never waits on the idle bound) and, once established, is
 //! closed after [`DIRECT_ACCEPT_IDLE_TIMEOUT`] without a BVLC frame in either
@@ -59,11 +61,19 @@ use crate::sc_frame::{
 use crate::warn_throttle::WarnThrottle;
 
 use super::ScNodeTlsConfig;
+use super::pending_handshakes::{PendingHandshakes, PendingSlot};
 
 /// Default maximum established accepted direct peers (owner-local bound).
 /// Pending handshakes are separately capped at this limit, and physical
 /// accepted sockets (including retiring generations) at twice this limit.
 pub const DIRECT_ACCEPT_MAX_ESTABLISHED_PEERS: usize = 16;
+
+/// Default cap on pending handshakes from one source address (#2914):
+/// an IPv4 address or an IPv6 /64, an IPv4-mapped IPv6 address counting as
+/// its IPv4 address. The same default as the hub's, so one host holds at
+/// most half of the default [`DIRECT_ACCEPT_MAX_ESTABLISHED_PEERS`] pending
+/// slots. Set it with [`DirectAcceptConfig::with_max_handshakes_per_source`].
+pub const DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE: usize = 8;
 
 /// Default idle bound for an established accepted direct connection
 /// (owner-local policy, #2133): 360 seconds.
@@ -122,6 +132,7 @@ pub struct DirectAcceptConfig {
     connect_timeout: Duration,
     idle_timeout: Duration,
     max_established_peers: usize,
+    max_handshakes_per_source: usize,
     npdu_admission_policy: ScNpduAdmissionPolicy,
     max_bvlc_length: u16,
     max_apdu_length: u16,
@@ -154,6 +165,7 @@ impl DirectAcceptConfig {
             connect_timeout: Duration::from_millis(DIRECT_ACCEPT_DEFAULT_CONNECT_TIMEOUT_MS),
             idle_timeout: DIRECT_ACCEPT_IDLE_TIMEOUT,
             max_established_peers: DIRECT_ACCEPT_MAX_ESTABLISHED_PEERS,
+            max_handshakes_per_source: DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE,
             npdu_admission_policy: ScNpduAdmissionPolicy::default(),
             max_bvlc_length: crate::sc_limits::DEFAULT_MAX_BVLC_LENGTH,
             max_apdu_length: crate::sc_limits::LOCAL_RECEIVE_NPDU_CAPACITY,
@@ -205,6 +217,23 @@ impl DirectAcceptConfig {
         self
     }
 
+    /// Set the cap on pending handshakes from one source address
+    /// (builder-style; default [`DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE`],
+    /// 8; #2914).
+    ///
+    /// A source is an IPv4 address or an IPv6 /64, and an IPv4-mapped IPv6
+    /// address counts as its IPv4 address. A connection holds its place
+    /// from TCP accept until its Connect handshake completes or it ends, and
+    /// this cap is checked before the others, so one host without a
+    /// certificate cannot take every pending slot. Hosts behind one NAT
+    /// address, or in one IPv6 /64, share it. A value at or above the
+    /// established-peer limit leaves only that cap on pending handshakes.
+    /// [`DirectListener::start`] rejects zero before binding.
+    pub fn with_max_handshakes_per_source(mut self, max: usize) -> Self {
+        self.max_handshakes_per_source = max;
+        self
+    }
+
     /// Set the per-origin queued-NPDU quota (builder-style).
     ///
     /// Defaults to 32 per peer VMAC in the 256-item listener queue, as on the
@@ -243,7 +272,7 @@ pub struct DirectListener {
     shutdown: watch::Sender<bool>,
     active: Arc<AtomicUsize>,
     #[cfg(test)]
-    pending: Arc<AtomicUsize>,
+    pending: Arc<PendingHandshakes>,
     /// Shared with a node switch's outbound peers; [`Self::sessions`] lists
     /// only the accepted ones.
     pub(super) membership: Arc<DirectMembership>,
@@ -290,6 +319,9 @@ impl DirectListener {
         if config.max_established_peers.checked_mul(2).is_none() {
             return refused("direct accepted-peer limit overflows physical socket capacity");
         }
+        if config.max_handshakes_per_source == 0 {
+            return refused("direct accept handshakes per source must be nonzero");
+        }
         if config.device_uuid == [0; 16] {
             return refused("direct accept device UUID is all-zero");
         }
@@ -314,7 +346,10 @@ impl DirectListener {
         let (npdu_tx, npdu_rx) = mpsc::channel(DIRECT_ACCEPT_NPDU_CHANNEL_CAPACITY);
         let (shutdown, shutdown_rx) = watch::channel(false);
         let active = Arc::new(AtomicUsize::new(0));
-        let pending = Arc::new(AtomicUsize::new(0));
+        let pending = Arc::new(PendingHandshakes::new(
+            config.max_handshakes_per_source,
+            config.max_established_peers,
+        ));
         let task = tokio::spawn(accept_loop(AcceptLoop {
             listener,
             config,
@@ -400,40 +435,6 @@ fn validate_timeout(name: &str, timeout: Duration, max: Duration) -> Result<(), 
     Ok(())
 }
 
-struct AcceptGuard {
-    active: Arc<AtomicUsize>,
-}
-
-impl AcceptGuard {
-    fn acquire(active: &Arc<AtomicUsize>, cap: usize) -> Option<Self> {
-        let mut current = active.load(Ordering::Relaxed);
-        loop {
-            if current >= cap {
-                return None;
-            }
-            match active.compare_exchange_weak(
-                current,
-                current + 1,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => {
-                    return Some(Self {
-                        active: Arc::clone(active),
-                    });
-                }
-                Err(observed) => current = observed,
-            }
-        }
-    }
-}
-
-impl Drop for AcceptGuard {
-    fn drop(&mut self) {
-        self.active.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
 #[allow(clippy::result_large_err)]
 fn direct_subprotocol_response(
     request: &tokio_tungstenite::tungstenite::handshake::server::Request,
@@ -476,7 +477,7 @@ struct AcceptLoop {
     active: Arc<AtomicUsize>,
     /// Signals listener stop to the handle when the loop ends.
     stopped: ListenerStopped,
-    pending: Arc<AtomicUsize>,
+    pending: Arc<PendingHandshakes>,
     shared: ListenerShared,
 }
 
@@ -505,20 +506,13 @@ async fn accept_loop(state: AcceptLoop) {
                 continue;
             }
         };
-        let Some(_guard) = AcceptGuard::acquire(&active, config.max_established_peers * 2) else {
-            crate::warn_throttled!(
-                shared.warnings.connection,
-                "direct accept at cap, refusing {peer_addr}"
-            );
-            drop(tcp);
-            continue;
-        };
-        let Some(pending_guard) = AcceptGuard::acquire(&pending, config.max_established_peers)
+        let sockets = (&active, config.max_established_peers * 2);
+        let Some((pending_guard, guard)) =
+            admission::admit(&pending, sockets, peer_addr, &shared.warnings)
         else {
             drop(tcp);
             continue;
         };
-        let guard = _guard;
         crate::sc_tls::disable_nagle(&tcp);
         let peer_config = config.clone();
         let peer_shared = shared.clone();
@@ -596,7 +590,7 @@ async fn serve_connection(
     config: DirectAcceptConfig,
     shared: ListenerShared,
     (pending, established, shutdown): (
-        AcceptGuard,
+        PendingSlot,
         Arc<std::sync::atomic::AtomicBool>,
         watch::Receiver<bool>,
     ),
@@ -916,6 +910,9 @@ use response_loop::serve_npdu_loop;
 
 #[path = "direct_socket.rs"]
 mod socket;
+
+#[path = "direct_admission.rs"]
+mod admission;
 use socket::{DirectFrame, DirectWs, DirectWsRead, raised};
 
 #[cfg(test)]

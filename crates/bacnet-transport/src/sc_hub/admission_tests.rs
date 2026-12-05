@@ -270,6 +270,7 @@ async fn same_uuid_replacement_wins_over_capacity_without_deny_count() {
         ScHubAdmissionLimits {
             max_clients: 1,
             max_handshakes: 64,
+            max_handshakes_per_source: 64,
         },
         None,
     ));
@@ -365,6 +366,7 @@ async fn capacity_and_deny_share_wire_signal_with_separate_accounting() {
         ScHubAdmissionLimits {
             max_clients: 1,
             max_handshakes: 64,
+            max_handshakes_per_source: 64,
         },
         Some(Arc::new(|input: &ScHubAdmissionInput| {
             if input.claimed_vmac == DENIED {

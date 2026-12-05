@@ -18,7 +18,12 @@ pub struct ScHubOutcomeCounts {
     pub vmac_collision_rejections: u64,
     /// Selected registered-client capacity refusals.
     pub registered_capacity_rejections: u64,
-    /// TCP accepts dropped at the total-active limit.
+    /// TCP accepts dropped because their source address already held
+    /// [`max_handshakes_per_source`](super::ScHubAdmissionLimits::max_handshakes_per_source)
+    /// unregistered connections (#2914). Checked first, so these are not
+    /// counted in the two drops below.
+    pub source_handshake_accept_drops: u64,
+    /// TCP accepts dropped at the total-active limit, after the per-source check.
     pub total_active_accept_drops: u64,
     /// TCP accepts dropped at the handshake limit, after the total-active check.
     pub handshake_accept_drops: u64,
@@ -67,6 +72,7 @@ pub(super) struct OutcomeCounters {
     pub(super) uuid_replacements: AtomicU64,
     pub(super) vmac_collision_rejections: AtomicU64,
     pub(super) registered_capacity_rejections: AtomicU64,
+    pub(super) source_handshake_accept_drops: AtomicU64,
     pub(super) total_active_accept_drops: AtomicU64,
     pub(super) handshake_accept_drops: AtomicU64,
     pub(super) tls_timeouts: AtomicU64,
@@ -90,6 +96,9 @@ impl OutcomeCounters {
             vmac_collision_rejections: self.vmac_collision_rejections.load(Ordering::Relaxed),
             registered_capacity_rejections: self
                 .registered_capacity_rejections
+                .load(Ordering::Relaxed),
+            source_handshake_accept_drops: self
+                .source_handshake_accept_drops
                 .load(Ordering::Relaxed),
             total_active_accept_drops: self.total_active_accept_drops.load(Ordering::Relaxed),
             handshake_accept_drops: self.handshake_accept_drops.load(Ordering::Relaxed),

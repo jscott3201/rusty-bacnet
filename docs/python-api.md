@@ -9152,6 +9152,7 @@ hub = ScHub(
     device_uuid=hub_uuid,
     max_clients=256,              # registered-client cap (zero/overflow: ValueError)
     max_handshakes=256,           # pre-handshake cap (same error mapping)
+    max_handshakes_per_source=8,  # pre-handshake cap per source address (#2914)
     admission_policy="allow_all", # also "deny_all" or "deny_uuid_replacement"
     graceful_disconnect_ack_ms=5000,   # per-peer Disconnect-Ack budget
     graceful_ws_close_ms=5000,         # per-peer AB.7.5.5 close budget
@@ -9321,6 +9322,7 @@ VMAC maps, or payloads. Raises `RuntimeError` before start and after stop.
 ```python
 status = await hub.status()
 # {"listening": True, "max_clients": 256, "max_handshakes": 256,
+#  "max_handshakes_per_source": 8,
 #  "client_count": 1, "handshake_count": 0, "admin_denied": 0,
 #  "broadcast_sender_exhausted": 0, "broadcast_global_exhausted": 0,
 #  "outcomes": {...}}
@@ -9330,9 +9332,10 @@ print(status["outcomes"]["unicast_no_target"])
 The snapshot also names the hub's key-exchange policy and counts its
 sessions by kind; see [SC key exchange](#sc-key-exchange).
 
-The nested `ScHubOutcomeCounts` typed dictionary has seventeen integer fields:
+The nested `ScHubOutcomeCounts` typed dictionary has eighteen integer fields:
 `uuid_replacements`, `vmac_collision_rejections`,
-`registered_capacity_rejections`, `total_active_accept_drops`,
+`registered_capacity_rejections`, `source_handshake_accept_drops` (#2914),
+`total_active_accept_drops`,
 `handshake_accept_drops`, `tls_timeouts`, `websocket_timeouts`,
 `websocket_upgrade_refusals`, `connect_timeouts`,
 `unicast_no_target`, `unicast_target_limit`, `unicast_send_timeout`,

@@ -62,8 +62,9 @@ mod tls_config;
 mod unknown_transit;
 
 pub use admission::{
-    DEFAULT_MAX_CLIENTS, DEFAULT_MAX_HANDSHAKES, ScHubAdmissionDecision, ScHubAdmissionInput,
-    ScHubAdmissionLimits, ScHubAdmissionPolicy, ScHubRegistrationKind, ScHubStatus,
+    DEFAULT_MAX_CLIENTS, DEFAULT_MAX_HANDSHAKES, DEFAULT_MAX_HANDSHAKES_PER_SOURCE,
+    ScHubAdmissionDecision, ScHubAdmissionInput, ScHubAdmissionLimits, ScHubAdmissionPolicy,
+    ScHubRegistrationKind, ScHubStatus,
 };
 pub use broadcast_rate::{ScHubBroadcastDropCounts, ScHubBroadcastRatePolicy};
 pub use certificate_bindings::{ScHubCertificateBinding, ScHubCertificateBindings};
@@ -150,6 +151,9 @@ pub struct ScHub {
     local_addr: Option<SocketAddr>,
     admission: Arc<admission::AdmissionRuntime>,
     clients: Clients,
+    /// Accepted connections still served, for tests that wait on them; the
+    /// status reads pending handshakes from the admission table (#2914).
+    #[cfg(test)]
     active: Arc<AtomicUsize>,
     key_exchange: crate::sc_tls::key_exchange::KeyExchange,
 }
@@ -348,6 +352,7 @@ impl ScHub {
             local_addr: Some(local_addr),
             admission,
             clients,
+            #[cfg(test)]
             active,
             key_exchange,
         })
@@ -367,9 +372,8 @@ impl ScHub {
     /// deny/drop counters (see [`ScHubStatus`]).
     ///
     /// Counts and kind labels only — no certificates, keys, VMAC maps, or
-    /// payloads. Each counter is atomic; the snapshot is not transactional
-    /// while workers are active, and the handshake count is approximate
-    /// under replacement churn. Usable after [`Self::stop`].
+    /// payloads. Each count is read on its own; the snapshot is not
+    /// transactional while workers are active. Usable after [`Self::stop`].
     ///
     /// ```
     /// use bacnet_transport::sc_hub::{ScHub, ScHubHandshakeTimeouts, ScHubTlsConfig};
@@ -406,10 +410,7 @@ impl ScHub {
     /// ```
     pub async fn status(&self) -> ScHubStatus {
         let client_count = self.clients.lock().await.len();
-        let handshake_count = self
-            .active
-            .load(Ordering::Acquire)
-            .saturating_sub(client_count);
+        let handshake_count = self.admission.pending.total();
         ScHubStatus {
             listening: self
                 .listener_task
@@ -496,8 +497,9 @@ async fn handle_client(
     peer: PeerConnection,
     ctx: HubConnectionContext,
     expires: tokio::time::Instant,
+    pending: Option<crate::sc_tls::pending_handshakes::PendingSlot>,
 ) {
-    let deadline = Arc::new(deadlines::ConnectDeadline::new(expires));
+    let deadline = Arc::new(deadlines::ConnectDeadline::new(expires).holding(pending));
     deadlines::serve(peer, ctx, deadline, || {}).await;
 }
 
@@ -580,6 +582,8 @@ mod response_silence_lifecycle_tests;
 mod response_silence_tests;
 #[cfg(test)]
 mod site_test_support;
+#[cfg(test)]
+mod source_cap_tests;
 #[cfg(test)]
 mod upgrade_key_tests;
 #[cfg(test)]

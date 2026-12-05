@@ -3069,8 +3069,11 @@ length), neither all zero nor all ff (ValueError). CA presence remains first,
 then VMAC validation, then UUID. No certificate-to-identity binding is implied.
 
 Admission and timeout policy is constructor-validated, before bind:
-`max_clients`/`max_handshakes` caps (zero/overflowing raise ValueError,
-negative values raise OverflowError); `admission_policy` is the static
+`max_clients`/`max_handshakes`/`max_handshakes_per_source` caps
+(zero/overflowing raise ValueError, negative values raise OverflowError);
+`max_handshakes_per_source` (default 8) caps unregistered connections
+from one source address, an IPv4 address or an IPv6 /64, and is checked
+first at accept (#2914); `admission_policy` is the static
 string `"allow_all"` (default), `"deny_all"` or
 `"deny_uuid_replacement"` (unknown strings raise
 ValueError, non-strings including callables raise TypeError — no Python
@@ -3145,6 +3148,7 @@ def __init__(
     device_uuid: Optional[Union[bytes, bytearray]] = None,
     max_clients: int = 256,
     max_handshakes: int = 256,
+    max_handshakes_per_source: int = 8,
     admission_policy: Literal["allow_all", "deny_all", "deny_uuid_replacement"] = "allow_all",
     graceful_disconnect_ack_ms: int = 5000,
     graceful_ws_close_ms: int = 5000,
@@ -3488,6 +3492,7 @@ Keys:
 - `uuid_replacements: int`
 - `vmac_collision_rejections: int`
 - `registered_capacity_rejections: int`
+- `source_handshake_accept_drops: int`: TCP accepts dropped because their source address already held `max_handshakes_per_source` unregistered connections (#2914). Checked first, so these are not also counted in the two drops below.
 - `total_active_accept_drops: int`
 - `handshake_accept_drops: int`
 - `tls_timeouts: int`
@@ -3519,6 +3524,7 @@ Keys:
 - `listening: bool`
 - `max_clients: int`
 - `max_handshakes: int`
+- `max_handshakes_per_source: int`
 - `client_count: int`
 - `handshake_count: int`
 - `admin_denied: int`

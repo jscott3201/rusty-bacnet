@@ -82,6 +82,10 @@ These settings act before a request reaches the policy:
 - **Hub admission.** A hub can bind each verified leaf certificate to its device UUID and allowed VMACs, and its admission policy can refuse same-UUID replacements. Admission doesn't carry a principal through the hub. See <a href={`${repository}/blob/v${release}/docs/rust-api.md#hub-certificate-bindings`}>hub certificate bindings</a> and <a href={`${repository}/blob/v${release}/docs/rust-api.md#bacnetsc-hub`}>the BACnet/SC hub</a>, which also covers `ScHubBroadcastRatePolicy`.
 - **Network-layer control messages.** Each SC node limits the network-layer messages one source may hand in (`ScControlRateLimit`); application requests are never charged. See <a href={`${repository}/blob/v${release}/docs/rust-api.md#who-may-change-routes-518`}>who may change routes</a> for the defaults and how sources are counted.
 
+:::note[On `dev` after the release]
+A hub and a direct-connection listener also cap the TLS handshakes pending from one source address, an IPv4 address or an IPv6 /64: 8 by default, so one host without a certificate can't hold every handshake slot and keep reconnecting clients out. Set it with `max_handshakes_per_source` on `ScHubAdmissionLimits` or Python's `ScHub`, or `with_max_handshakes_per_source` on `DirectAcceptConfig`. Clients behind one NAT address share the cap. A hub counts each refusal in `source_handshake_accept_drops` under its status outcomes.
+:::
+
 ## What Python exposes
 
 Python's `BACnetServer` takes:
