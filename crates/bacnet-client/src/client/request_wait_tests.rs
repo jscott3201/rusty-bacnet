@@ -1,18 +1,132 @@
 //! The segment timer's expiry, called on its own (#2558). The wait reaches
 //! it only when the timer and a segment's progress are ready in the same
 //! poll and the select takes the timer, a race no end-to-end test can pin:
-//! here the transaction's state is set by hand first. And a retry that its
-//! stopped link refuses (#1833).
+//! here the transaction's state is set by hand first. A retry that its
+//! stopped link refuses (#1833). And where the wait's timers come from: the
+//! client's configuration, read without the TSM lock (#2896).
 
 use super::*;
-use bacnet_transport::test_transport::{StartMode, TestTransport};
-use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+use bacnet_transport::test_transport::{SentFrame, StartMode, TestTransport};
+use bacnet_types::enums::{AbortReason, ObjectType, PropertyIdentifier};
 use bacnet_types::error::Lifecycle;
 use bacnet_types::primitives::ObjectIdentifier;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 const PEER: &[u8] = &[0x02];
+
+fn is_tsm_timeout<T>(ended: &Result<T, Error>) -> bool {
+    matches!(
+        ended,
+        Err(Error::Remote(RemoteError::Abort { reason })) if *reason == AbortReason::TSM_TIMEOUT
+    )
+}
+
+/// The wait times each attempt by the client's APDU timeout and sends the
+/// request again as often as its retries allow (#2896). With 250 ms and two
+/// retries the request goes out three times, 250 ms apart, and ends 250 ms
+/// after the last; the defaults would wait 6 s and retry three times.
+#[tokio::test(start_paused = true)]
+async fn the_wait_times_its_attempts_by_the_client_s_configuration() {
+    const TIMEOUT: Duration = Duration::from_millis(250);
+    let (sends_tx, mut sends) = mpsc::unbounded_channel::<(tokio::time::Instant, SentFrame)>();
+    let transport = TestTransport::builder()
+        .local_mac(&[0x01])
+        .start(StartMode::Fresh(4))
+        .on_send(move |frame| {
+            let _ = sends_tx.send((tokio::time::Instant::now(), frame));
+            std::future::ready(Ok(()))
+        })
+        .build();
+    let config = ClientConfig {
+        apdu_timeout_ms: 250,
+        apdu_retries: 2,
+        ..ClientConfig::default()
+    };
+    let client = BACnetClient::start(config, transport).await.unwrap();
+    let object = ObjectIdentifier::new(ObjectType::ANALOG_VALUE, 1).unwrap();
+    let ended = client
+        .read_property(PEER, object, PropertyIdentifier::PRESENT_VALUE, None)
+        .await;
+    let ended_at = tokio::time::Instant::now();
+    assert!(is_tsm_timeout(&ended), "{ended:?}");
+
+    let mut attempts = Vec::new();
+    while let Ok((at, frame)) = sends.try_recv() {
+        if frame.broadcast {
+            continue;
+        }
+        assert_eq!(frame.mac.as_slice(), PEER);
+        let Apdu::ConfirmedRequest(request) = frame.apdu() else {
+            panic!("expected the request, got {:?}", frame.apdu());
+        };
+        attempts.push((at, request.invoke_id));
+    }
+    assert_eq!(attempts.len(), 3, "the request and its two retries");
+    assert!(attempts.iter().all(|&(_, id)| id == attempts[0].1));
+    let mut ends: Vec<_> = attempts.iter().map(|&(at, _)| at).collect();
+    ends.push(ended_at);
+    for pair in ends.windows(2) {
+        let waited = pair[1] - pair[0];
+        assert!(
+            (TIMEOUT..TIMEOUT + Duration::from_millis(5)).contains(&waited),
+            "an attempt waited {waited:?}, expected {TIMEOUT:?}"
+        );
+    }
+}
+
+/// The wait takes no TSM lock to begin (#2896). The request's send is held;
+/// another thread takes the TSM lock; the send is let go and the request
+/// polled once on this thread, so nothing else here runs meanwhile. The
+/// request gets into its wait with the lock still held. A wait that took the
+/// lock would block this thread until the holder gave up, and fail the test.
+#[tokio::test(start_paused = true)]
+async fn the_wait_begins_while_another_thread_holds_the_tsm_lock() {
+    let transport = TestTransport::builder()
+        .local_mac(&[0x01])
+        .start(StartMode::Fresh(4))
+        .build();
+    let handle = transport.handle();
+    let config = ClientConfig {
+        apdu_timeout_ms: 1_000,
+        apdu_retries: 0,
+        ..ClientConfig::default()
+    };
+    let client = BACnetClient::start(config, transport).await.unwrap();
+    let object = ObjectIdentifier::new(ObjectType::ANALOG_VALUE, 1).unwrap();
+    handle.block_next_send();
+    let mut read =
+        std::pin::pin!(client.read_property(PEER, object, PropertyIdentifier::PRESENT_VALUE, None));
+    tokio::select! {
+        biased;
+        () = handle.wait_blocked() => {}
+        ended = &mut read => panic!("the request ended before its send was held: {ended:?}"),
+    }
+
+    let tsm = Arc::clone(&client.tsm);
+    let (locked_tx, locked) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _held = tsm.lock();
+        locked_tx.send(()).unwrap();
+        // Let go by the test once the request is in its wait; giving up
+        // instead is what unblocks a wait that took the lock.
+        release_rx.recv_timeout(Duration::from_secs(10)).is_ok()
+    });
+    locked.recv().unwrap();
+    handle.release_sends(1);
+    let polled = std::future::poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx))).await;
+    let _ = release.send(());
+    assert!(
+        holder.join().unwrap(),
+        "the wait blocked on the TSM lock another thread held"
+    );
+    assert!(polled.is_pending(), "the request ended instead of waiting");
+
+    let ended = read.await;
+    assert!(is_tsm_timeout(&ended), "{ended:?}");
+}
 
 /// A request that went out, whose link then stopped while the client ran
 /// on (#1833): the link refuses its retry for its state, and the request
