@@ -122,12 +122,21 @@ fn configured(
     // callbacks. The Notification Classes count too: the request reads each
     // one's number to find the classes its summaries name, and CreateObject
     // can add classes without limit.
-    if matches!(walk, Walk::Index)
-        && db.event_walk(false).len()
-            + db.count_by_type(bacnet_types::enums::ObjectType::NOTIFICATION_CLASS)
-            > budget.max_objects
-    {
-        return Err(EventInformationFailure::Objects);
+    if matches!(walk, Walk::Index) {
+        let class = bacnet_types::enums::ObjectType::NOTIFICATION_CLASS;
+        let counted = db.event_walk(false).len() + db.count_by_type(class);
+        // A class the walk gives (the object last borrowed, or one that
+        // doesn't say where it stands) was counted twice. Only a request
+        // that would be refused pays for telling.
+        if counted > budget.max_objects
+            && counted
+                - db.event_walk(false)
+                    .filter(|oid| oid.object_type() == class)
+                    .count()
+                > budget.max_objects
+        {
+            return Err(EventInformationFailure::Objects);
+        }
     }
     let cursor = request
         .last_received_object_identifier

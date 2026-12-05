@@ -12,7 +12,8 @@ Class callback, and more than the cap causes a whole-service server Abort
 
 Since #2920 a request reads the objects the database's event index gives it
 (`ObjectDatabase::event_walk`), not the whole database. Built-in objects with no
-event state (Notification Classes among them) are never read and don't count. A
+event state (Notification Classes among them) are not read and don't count,
+but for the one object last borrowed mutably, which is read whatever it is. A
 request whose acknowledgment or event-state filter leaves out objects in NORMAL
 with nothing to acknowledge (`NOT_ACKED`, or a state filter of `OFFNORMAL`,
 `FAULT` or `ACTIVE`) reads only the objects that are out of NORMAL or hold an

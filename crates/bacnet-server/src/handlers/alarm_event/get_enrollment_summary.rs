@@ -10,9 +10,10 @@
 //! Class is resolved: it never fails the request over its class, whether
 //! the walk included it or not. The same goes for a quiet object the
 //! event-type filter or the notification-class filter leaves out: both are
-//! known from the object alone. So a quiet object fails a request over its
-//! class only when it is in the answer. Every other object is projected
-//! strictly, as before.
+//! known from the object alone. The priority and enrollment filters need
+//! the resolved class, so a quiet object only they would leave out still
+//! fails the request when its class is missing, as one in the answer does.
+//! Every other object is projected strictly, as before.
 
 use super::super::*;
 use bacnet_objects::event::{EnrollmentSummaryCapability, EventTransition};

@@ -88,8 +88,10 @@ fn get_event_information_preflight_no_callbacks_and_full_scan_after_capacity() {
             &db,
             None,
             GetEventInformationBudget {
-                // The three objects read, and the class again as a class.
-                max_objects: 4,
+                // The three objects are all read (none says where it
+                // stands); the class among them counts once, not again
+                // as a class.
+                max_objects: 3,
                 max_returned_summaries: 1,
                 max_service_ack_bytes: bytes,
             },

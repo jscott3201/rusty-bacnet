@@ -149,10 +149,10 @@ mod budget_tests {
         // The limit counts the objects a request reads (#2920): the ones
         // in alarm, here Binary Inputs in OFFNORMAL, and every Notification
         // Class, since the request reads each class's number. 4,095 of
-        // either beside class 0 are admitted, with room for the one object
-        // last borrowed mutably; 4,096 are one too many. A CreateObject
-        // client can't make a request build an unbounded class map.
-        for (count, in_alarm) in [(4095, false), (4096, false), (4094, true), (4096, true)] {
+        // either beside class 0 are exactly the limit and admitted; 4,096
+        // are one too many. A CreateObject client can't make a request
+        // build an unbounded class map.
+        for (count, in_alarm) in [(4095, false), (4096, false), (4095, true), (4096, true)] {
             let mut database = ObjectDatabase::new();
             database
                 .add(Box::new(

@@ -30,7 +30,7 @@ impl Run {
         use PropertyIdentifier as P;
         let now = self.instant();
         let on = self.rng.below(3) != 0;
-        let (oid, writes): (_, Vec<(P, PropertyValue, Option<u8>)>) = match self.rng.below(7) {
+        let (oid, writes): (_, Vec<(P, PropertyValue, Option<u8>)>) = match self.rng.below(10) {
             0 => (
                 self.one_of(ObjectType::BINARY_OUTPUT),
                 vec![
@@ -81,6 +81,30 @@ impl Run {
                     ),
                 ],
             ),
+            7..=9 => {
+                // A fault, or its end, on a reporter of a type picked from
+                // the catalogue, so no type depends on the run's luck.
+                let types: Vec<ObjectType> = representatives()
+                    .iter()
+                    .filter(|object| object.event_reporting().is_some())
+                    .map(|object| object.object_identifier().object_type())
+                    .collect();
+                let object_type = self.rng.pick(&types);
+                let oid = self.one_of(object_type);
+                let reliability = if on {
+                    bacnet_types::enums::Reliability::COMMUNICATION_FAILURE
+                } else {
+                    bacnet_types::enums::Reliability::NO_FAULT_DETECTED
+                };
+                if let Some(eval) = self
+                    .db
+                    .get_mut(&oid)
+                    .and_then(|object| object.reliability_eval())
+                {
+                    let _ = eval.set_reliability(reliability);
+                }
+                (oid, Vec::new())
+            }
             log => {
                 let object_type = [
                     ObjectType::TREND_LOG,

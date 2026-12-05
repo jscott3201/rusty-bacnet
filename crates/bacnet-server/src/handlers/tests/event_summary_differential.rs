@@ -272,6 +272,8 @@ struct Seen {
     alarms: u32,
     enrollments: u32,
     acknowledged: u32,
+    /// Acknowledgments that left a built-in object quiet.
+    acknowledged_to_quiet: u32,
     /// The object types GetEventInformation summarized at least once.
     summarized: BTreeSet<u32>,
 }
@@ -360,10 +362,10 @@ impl Run {
 
     fn step(&mut self) {
         self.now += 1;
-        match self.rng.below(22) {
+        match self.rng.below(25) {
             0..=2 => self.fault_or_clear(),
             4..=6 => self.write(),
-            3 | 7 => self.acknowledge(),
+            3 | 7 | 22..=24 => self.acknowledge(),
             8 => {
                 let now = self.instant();
                 sweep(&mut self.db, now, |_, _| {});
@@ -454,7 +456,17 @@ impl Run {
         if summaries.is_empty() {
             return;
         }
-        let summary = &summaries[self.rng.below(summaries.len())];
+        // Half the time, one back in NORMAL when there is one: its
+        // acknowledgment can leave it quiet.
+        let normal: Vec<_> = summaries
+            .iter()
+            .filter(|summary| summary.event_state == EventState::NORMAL)
+            .collect();
+        let summary = if !normal.is_empty() && self.rng.below(2) == 0 {
+            normal[self.rng.below(normal.len())]
+        } else {
+            &summaries[self.rng.below(summaries.len())]
+        };
         for (index, bit) in [
             EventTransitionBits::TO_OFFNORMAL,
             EventTransitionBits::TO_FAULT,
@@ -486,6 +498,16 @@ impl Run {
                 .is_ok()
                 {
                     self.seen.acknowledged += 1;
+                    // The case the index most has to get right: the last
+                    // unacknowledged transition of an object in NORMAL,
+                    // which turns it quiet under a mutable borrow.
+                    let quiet = self
+                        .db
+                        .get(&summary.object_identifier)
+                        .is_some_and(|object| {
+                            object.event_standing() == bacnet_objects::traits::EventStanding::Quiet
+                        });
+                    self.seen.acknowledged_to_quiet += u32::from(quiet);
                     break;
                 }
             }
@@ -686,7 +708,11 @@ fn the_event_index_answers_as_a_read_of_every_object_does() {
     assert!(seen.event_summaries > 2_000, "{}", seen.event_summaries);
     assert!(seen.alarms > 2_000, "{}", seen.alarms);
     assert!(seen.enrollments > 50_000, "{}", seen.enrollments);
-    assert!(seen.acknowledged >= 3, "{}", seen.acknowledged);
+    assert!(seen.acknowledged >= 10, "{}", seen.acknowledged);
+    assert!(
+        seen.acknowledged_to_quiet >= 5,
+        "no acknowledgment left an object quiet"
+    );
     // Every type that lends event reporting was summarized at least once.
     let reporters: BTreeSet<u32> = representatives()
         .iter()
