@@ -253,6 +253,82 @@ fn an_extended_key_usage_names_the_role_accepted() {
     }
 }
 
+/// A CA file that holds the site's ML-DSA CA and still its earlier
+/// classical one: the chain verifies, and no node or hub starts with the
+/// files. The acceptance row sorts before the error, so it says so itself.
+#[test]
+fn an_accepted_chain_in_files_outside_the_policy_says_so() {
+    let site = Ca::root(Spec::new().key(KeyAlg::MlDsa65));
+    let earlier = Ca::root(Spec::new().key(KeyAlg::P256));
+    let leaf = site.leaf(Spec::names(["node"]).key(KeyAlg::MlDsa65));
+    let files = Files::of(&site, &leaf);
+    files.write("ca.pem", site.pem() + &earlier.pem());
+    let found = files.assess(Policy::MlDsaRequired);
+    assert_eq!(codes(&found), ["outside_policy", "accepted"]);
+    assert_eq!(
+        (found[0].role, found[0].index),
+        (Some("peer_trust"), Some(1))
+    );
+    let accepted = &found[1];
+    assert!(
+        accepted.message.starts_with(
+            "These files are outside ml-dsa-required (authentication.outside_policy), so no \
+             node or hub starts with them under it; the chain by itself does verify. "
+        ),
+        "{}",
+        accepted.message
+    );
+    assert!(path_assessed(&found));
+
+    // The same chain in files that fit carries no such opening, and neither
+    // does a set under the default policy.
+    let fits = Files::of(&site, &leaf).assess(Policy::MlDsaRequired);
+    assert_eq!(codes(&fits), ["fits_policy", "accepted"]);
+    assert!(
+        fits[1].message.starts_with("The TLS library, with"),
+        "{}",
+        fits[1].message
+    );
+
+    // One role alone is qualified the same way.
+    let client = site.leaf(
+        Spec::names(["node"])
+            .usage(Usage::ClientAuth)
+            .key(KeyAlg::MlDsa65),
+    );
+    let files = Files::of(&site, &client);
+    files.write("ca.pem", site.pem() + &earlier.pem());
+    let found = files.assess(Policy::MlDsaRequired);
+    assert_eq!(codes(&found), ["outside_policy", "accepted_as_client"]);
+    assert!(
+        found[1].message.starts_with("These files are outside"),
+        "{}",
+        found[1].message
+    );
+}
+
+/// The path counts as assessed only when the library gave a verdict on it.
+#[test]
+fn only_a_verdict_assesses_the_path() {
+    let good = Files::new(KeyAlg::MlDsa65, KeyAlg::MlDsa65);
+    assert!(path_assessed(&good.assess(Policy::MlDsaRequired)));
+    // Refused is a verdict too.
+    let classical = Files::new(KeyAlg::P256, KeyAlg::P256);
+    let refused = classical.assess(Policy::MlDsaRequired);
+    assert_eq!(codes(&refused), ["outside_policy", "not_accepted"]);
+    assert!(path_assessed(&refused));
+    // No key, so nothing was verified.
+    let unchecked = assess_paths(
+        Policy::MlDsaRequired,
+        Some(&good.path("ca.pem")),
+        &good.path("node.pem"),
+        None,
+    );
+    assert_eq!(codes(&unchecked), ["not_assessed"]);
+    assert!(!path_assessed(&unchecked));
+    assert!(!path_assessed(&[]));
+}
+
 /// A file outside the policy is an error on the input the builder names,
 /// with the algorithm the inventory read there: the CA first, then the
 /// chain, in the order a start-up would refuse them.

@@ -35,6 +35,17 @@ const UNASSESSED: &[&str] = &[
     "remote_acceptance",
 ];
 
+/// [`UNASSESSED`] after the acceptance row of `--sc-authentication` gave a
+/// verdict (#2872): the TLS library then built and verified the path to a
+/// CA of the CA file.
+#[cfg(feature = "sc-tls")]
+const UNASSESSED_AFTER_PATH: &[&str] = &[
+    "issuer_authorization",
+    "peer_name_matching",
+    "revocation",
+    "remote_acceptance",
+];
+
 /// What `--connect` needs besides `--sc-cert`, to dial as a one-shot would.
 const CONNECT_NEEDS: [(&str, &str); 5] = [
     ("sc_ca", "--sc-ca"),
@@ -285,7 +296,11 @@ pub(super) fn execute(
         let mut document = projection::completed(&report);
         // The files against `--sc-authentication` (#2872), in the one
         // order every diagnostic has.
-        for found in authentication::check(cli, &report) {
+        let policy = authentication::check(cli, &report);
+        if authentication::path_assessed(&policy) {
+            document.unassessed = UNASSESSED_AFTER_PATH;
+        }
+        for found in policy {
             if let Some(summary) = &mut document.summary {
                 summary.count(found.severity);
             }

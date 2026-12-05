@@ -202,6 +202,15 @@ pub fn authentication_hint(failure: ScAuthenticationFailure) -> String {
              classical certificate is never the answer. Check a set of files before deploying \
              it with bacnet sc-check --sc-authentication ml-dsa-required."
         }
+        // The client's offer shows it verifies no ML-DSA, so new files
+        // for it are not enough by themselves.
+        (ScAuthenticationPolicy::MlDsaRequired, F::NoCommonScheme { .. }) => {
+            "The remedy is a peer that verifies ML-DSA signatures (a stack that supports \
+             them, with its own authentication policy allowing them), and then an ML-DSA-65 \
+             or ML-DSA-87 certificate chain and key for the peer, from an ML-DSA CA this end \
+             trusts; a classical certificate is never the answer. Check a set of files \
+             before deploying it with bacnet sc-check --sc-authentication ml-dsa-required."
+        }
         (ScAuthenticationPolicy::MlDsaRequired, _) => {
             "The remedy is an ML-DSA-65 or ML-DSA-87 certificate chain and key for the peer, \
              from an ML-DSA CA this end trusts; a classical certificate is never the answer. \

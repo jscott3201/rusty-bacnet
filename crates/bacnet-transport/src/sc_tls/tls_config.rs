@@ -371,6 +371,13 @@ impl ScNodeTlsConfig {
     /// [`Self::with_authentication_policy`] refuses can still be asked
     /// about; the key-exchange policy plays no part.
     ///
+    /// Whether this build can run `policy` at all is not asked: on one
+    /// that cannot (a FIPS build and `ml-dsa-required`), the verdicts are
+    /// those of a verifier no configuration here could install. Set the
+    /// policy with [`Self::with_authentication_policy`] on a copy first,
+    /// and treat [`ScTlsConfigError::AuthenticationUnavailable`] as no
+    /// answer, as `bacnet sc-check` does.
+    ///
     /// It says nothing of what a real peer trusts, of the host name a
     /// dialling peer matches, of revocation, or of a peer's chain limit.
     /// The error is the library's refusal to build a verifier

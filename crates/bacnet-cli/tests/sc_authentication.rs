@@ -152,6 +152,18 @@ async fn an_ml_dsa_node_connects_under_the_policy_and_reports_it() {
         codes.contains(&"authentication.accepted_as_client"),
         "{codes:?}"
     );
+    // With that verdict the certificate path is no longer unassessed; the
+    // rest of the list stands.
+    assert_eq!(
+        doc["unassessed"],
+        serde_json::json!([
+            "issuer_authorization",
+            "peer_name_matching",
+            "revocation",
+            "remote_acceptance"
+        ]),
+        "{doc}"
+    );
     let connection = &doc["connection"];
     assert_eq!(connection["connected"], true, "{doc}");
     assert_eq!(connection["authentication_policy"], "ml-dsa-required");

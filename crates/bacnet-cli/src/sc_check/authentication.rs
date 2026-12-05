@@ -171,7 +171,20 @@ fn assess(
     // The inventory's time; one before 1970 is read as 1970.
     let at = u64::try_from(report.inspected_at_unix).unwrap_or(0);
     let at = UnixTime::since_unix_epoch(std::time::Duration::from_secs(at));
-    vec![fit, acceptance(policy, &loaded, at)]
+    let starts = fit.severity != "error";
+    vec![fit, acceptance(policy, &loaded, at, starts)]
+}
+
+/// Whether `found` holds the acceptance row with a verdict of the TLS
+/// library on the chain, accepted or not: the certificate path was then
+/// assessed against the CA file.
+pub(super) fn path_assessed(found: &[Diagnostic]) -> bool {
+    found.iter().any(|diagnostic| {
+        diagnostic
+            .code
+            .strip_prefix("authentication.")
+            .is_some_and(|kind| kind.starts_with("accepted") || kind == "not_accepted")
+    })
 }
 
 /// The algorithm the inventory read where the builder found `mismatch`: the
@@ -204,11 +217,14 @@ fn found(
 }
 
 /// The acceptance row: the TLS library's verdicts on the chain of `loaded`
-/// against its own CA file, with the algorithms of `policy`.
+/// against its own CA file, with the algorithms of `policy`. `starts` is
+/// whether the files fit the policy; when they do not, an accepted chain
+/// says so first, since no node or hub runs the policy with them.
 fn acceptance(
     policy: ScAuthenticationPolicy,
     loaded: &ScNodeTlsConfig,
     at: UnixTime,
+    starts: bool,
 ) -> Diagnostic {
     let verdicts = match loaded.own_chain_acceptance(policy, at) {
         Ok(verdicts) => verdicts,
@@ -227,9 +243,17 @@ fn acceptance(
     };
     const CLIENT: &str = "as a client certificate (a node that dials a hub or a peer)";
     const SERVER: &str = "as a server certificate (a hub, or a node's direct listener)";
+    let outside = if starts {
+        String::new()
+    } else {
+        format!(
+            "These files are outside {policy} (authentication.outside_policy), so no node or \
+             hub starts with them under it; the chain by itself does verify. "
+        )
+    };
     let verified = format!(
-        "The TLS library, with the signature algorithms of {policy}, verified the chain in \
-         --sc-cert up to a CA in --sc-ca"
+        "{outside}The TLS library, with the signature algorithms of {policy}, verified the \
+         chain in --sc-cert up to a CA in --sc-ca"
     );
     let one_role = |kind, taken: &str, other: &str, refused| {
         diagnostic(

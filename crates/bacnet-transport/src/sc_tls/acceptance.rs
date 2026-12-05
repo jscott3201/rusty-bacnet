@@ -24,12 +24,20 @@
 
 use std::sync::Arc;
 
+use rustls::CertificateError;
 use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::{ServerName, UnixTime};
 
 use super::ScTlsConfigError;
 use super::material::Material;
 use crate::sc::{ScAuthenticationPolicy, ScCertificateRejection, ScKeyExchangePolicy};
+
+// The handshake drops the schemes TLS 1.3 does not allow (SHA-1, RSA
+// PKCS#1) from the verifier's list before the key chooses. The library
+// keeps that filter to itself (rustls 0.23.47: `supported_in_tls13` is
+// crate-private), and it is not rebuilt here. It changes no verdict with
+// the keys this stack loads: an RSA key also signs with the PSS schemes,
+// and no other key signs with a scheme the filter drops.
 
 /// A name no certificate is issued for (RFC 6761 reserves `.invalid`).
 const NO_HOST: &str = "sc-chain-acceptance.invalid";
@@ -44,7 +52,9 @@ pub enum ScChainRefusal {
     Certificate(ScCertificateRejection),
     /// The chain verifies, but the leaf's key signs with no scheme the
     /// verifier takes, so the handshake could not be signed: under
-    /// `ml-dsa-required`, a classical leaf that an ML-DSA CA issued.
+    /// `ml-dsa-required`, a classical leaf that an ML-DSA CA issued. The
+    /// verifier's whole list is asked, without the handshake's removal of
+    /// the schemes TLS 1.3 does not allow.
     NoSignatureScheme,
 }
 
@@ -103,11 +113,13 @@ pub(super) fn of(
         .and_then(|()| signs(client.supported_verify_schemes()));
     let as_server = match server.verify_server_cert(leaf, intermediates, &name, &[], at) {
         Ok(_) => Ok(()),
-        Err(error) => match refused(error) {
-            // Matched last, so the chain passed everything else.
-            ScChainRefusal::Certificate(ScCertificateRejection::NameMismatch) => Ok(()),
-            refusal => Err(refusal),
-        },
+        // Matched last, so the chain passed everything else. The library's
+        // two name verdicts are named here, not this crate's sorting of
+        // them, so nothing that sorting later takes in widens the pass.
+        Err(rustls::Error::InvalidCertificate(
+            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
+        )) => Ok(()),
+        Err(error) => Err(refused(error)),
     }
     .and_then(|()| signs(server.supported_verify_schemes()));
     Ok(ScChainAcceptance {

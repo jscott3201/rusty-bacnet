@@ -190,7 +190,18 @@ fn a_refusal_hint_names_both_policies_and_the_remedy() {
         refused.contains("this failure does not say which of two it is"),
         "{refused}"
     );
+    // A client that offers no ML-DSA scheme needs to verify ML-DSA, not
+    // only to hold an ML-DSA certificate.
+    let offer = authentication_hint(Failure::no_common_scheme(REQUIRED));
+    assert!(
+        offer.contains("a peer that verifies ML-DSA signatures"),
+        "{offer}"
+    );
     let unambiguous = authentication_hint(Failure::no_client_certificate(REQUIRED));
+    assert!(
+        !unambiguous.contains("verifies ML-DSA signatures"),
+        "{unambiguous}"
+    );
     assert!(!unambiguous.contains(other_remedy), "{unambiguous}");
 
     // Under the default policy the one refusal there is, an offer this

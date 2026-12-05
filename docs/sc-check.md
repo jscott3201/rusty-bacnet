@@ -88,7 +88,11 @@ leaf that no trust-file CA issued directly is a warning, not an error. Whether
 remote peers accept the issuer (their own CA stores), certificate-path
 validation, expected peer-name matching, revocation and remote acceptance remain
 unassessed. Apart from the one direct-issuer signature, the command validates no
-signatures and does not enforce SAN/KU/EKU profile requirements.
+signatures and does not enforce SAN/KU/EKU profile requirements. The one
+exception is `--sc-authentication`: with it, the TLS library verifies the
+certificate path against the `--sc-ca` file, every signature in it, and
+`certificate_path` leaves the `unassessed` list
+([below](#checking-files-against-an-authentication-policy)).
 
 ## JSON fields
 
@@ -104,7 +108,7 @@ partial output is not a report. Closed pipes follow this rule without a panic.
 | `summary` | Object with integer `errors`, `warnings`, `notices`, counting diagnostics; null on execution failure. |
 | `inspection` | Object described below; null on execution failure. |
 | `diagnostics` | Array of objects with string `code`, `severity`, `message`, nullable string `role`, nullable integer `index`. Empty on execution failure. |
-| `unassessed` | Array: `issuer_authorization`, `certificate_path`, `peer_name_matching`, `revocation`, `remote_acceptance`. |
+| `unassessed` | Array: `issuer_authorization`, `certificate_path`, `peer_name_matching`, `revocation`, `remote_acceptance`. `certificate_path` is left out when `--sc-authentication` gave an acceptance verdict (`authentication.accepted`, `accepted_as_client`, `accepted_as_server` or `not_accepted`). |
 | `error` | Null when completed; otherwise an execution-error object. |
 | `connection` | Null without `--connect`, and when the inventory has errors (nothing is dialled then); otherwise the connection object below. |
 
@@ -273,11 +277,20 @@ row names them:
 `--sc-authentication any-supported` asks the same with the library's default
 algorithms, which is how to check a classical set.
 
-The acceptance row is these files checked against each other. It does not
-say what the real hub trusts, matches no host name and reads no revocation
-list, and the JSON `unassessed` list still names `certificate_path` and
-`remote_acceptance`, which the inventory itself does not assess. `--connect`
-is the check against the real hub.
+A set can be outside the policy and still hold a chain that verifies: a CA
+file with the site's ML-DSA CA and its earlier classical one beside it, say.
+The acceptance row then opens by saying that no node or hub starts with the
+files under the policy, and `authentication.outside_policy` names the file
+to change.
+
+The acceptance row is these files checked against each other. When it gives
+a verdict, accepted or not, the JSON `unassessed` list no longer names
+`certificate_path`; it does when the row is `authentication.not_assessed` or
+`authentication.unavailable`, and without the flag. The row does not say what
+the real hub trusts, matches no host name and reads no revocation list, so
+`issuer_authorization`, `peer_name_matching`, `revocation` and
+`remote_acceptance` stay in the list. `--connect` is the check against the
+real hub.
 
 Without the flag the inventory says nothing about a policy. With `--connect`
 the dial runs under the policy too, and a connection reports it as
