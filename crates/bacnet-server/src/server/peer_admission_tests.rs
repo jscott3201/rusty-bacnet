@@ -13,9 +13,10 @@ async fn peer_admission_default_caps_before_handler_spawn() {
     )
     .await;
     let db = Arc::clone(&server.db);
+    // Each admitted request waits for this lock (see `held_read`).
     let held = db.write().await;
     for id in 0..17 {
-        dispatch(&server, request(id), None, None).await;
+        dispatch(&server, held_read(id), None, None).await;
     }
     for _ in 0..9 {
         dispatch(&server, who_is(), None, None).await;
@@ -140,7 +141,7 @@ async fn peer_admission_independent_classes_origins_and_global_first() {
     for class in [Class::Confirmed, Class::Unconfirmed] {
         let peer = canonical_requester(b"router-a", Some(&route(7, b"a")));
         owner
-            .try_spawn(class, peer.clone(), std::future::pending)
+            .try_spawn(class, peer.copied(), std::future::pending)
             .unwrap();
         assert_eq!(
             owner.try_spawn(
@@ -205,7 +206,7 @@ async fn peer_admission_guard_cleanup_normal_panic_never_polled_and_unique_strea
         let owner = RequestTasks::default();
         let peer = canonical_requester(b"peer", None);
         owner
-            .try_spawn(class, peer.clone(), || async { panic!("injected") })
+            .try_spawn(class, peer.copied(), || async { panic!("injected") })
             .unwrap();
         assert!(owner.join_next().await.unwrap().unwrap_err().is_panic());
         assert_eq!(owner.peer_entries(), [0; 3]);
@@ -221,7 +222,7 @@ async fn peer_admission_guard_cleanup_normal_panic_never_polled_and_unique_strea
             assert_eq!(owner.peer_entries(), [0; 3]);
         }
         owner
-            .try_spawn(class, peer.clone(), std::future::pending)
+            .try_spawn(class, peer.copied(), std::future::pending)
             .unwrap();
         owner.close(); // current-thread runtime: future has never been polled
         assert_eq!(
@@ -405,7 +406,7 @@ async fn peer_admission_positive_validation_generic_bip_and_tiny_global() {
     for class in [Class::Confirmed, Class::Unconfirmed] {
         let peer = canonical_requester(b"peer", None);
         owner
-            .try_spawn(class, peer.clone(), std::future::pending)
+            .try_spawn(class, peer.copied(), std::future::pending)
             .unwrap();
         assert_eq!(
             owner.try_spawn(class, peer, std::future::pending),
