@@ -5,7 +5,10 @@
 //! [`crate::sc::ScTransport`] when connecting to a real BACnet/SC hub.
 
 mod config_error;
-pub use config_error::{ScCertificateForm, ScKeyForm, ScPemFault, ScTlsConfigError, ScTlsInput};
+pub use config_error::{
+    ScAuthenticationMismatch, ScAuthenticationUnavailable, ScCertificateForm, ScKeyForm,
+    ScPemFault, ScTlsConfigError, ScTlsInput,
+};
 pub mod inspection;
 pub(crate) mod key_exchange;
 pub(crate) mod material;
@@ -17,6 +20,7 @@ pub use peer_info::{ScCertificateMetadata, ScHandshakeKind, ScPeerCertificate, S
 mod subject_alt_name;
 pub use subject_alt_name::ScSubjectAltName;
 mod attempt_capture;
+pub(crate) mod authentication;
 pub(crate) mod chain_limit;
 pub(crate) mod hub_identity;
 pub(crate) mod tls_failure;
@@ -29,13 +33,15 @@ use websocket_failure::{
 };
 mod tls_config;
 pub use tls_config::ScNodeTlsConfig;
-// The key-exchange policy types live in `sc`, which builds without `sc-tls`.
+// The policy types live in `sc`, which builds without `sc-tls`.
 pub use crate::sc::{
-    MAX_OID_TEXT, MAX_PRESENTED, ScCertificateAlgorithms, ScCipherSuite, ScKeyExchangeFailure,
-    ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy, ScKeyExchangePolicyParseError,
-    ScLeafAuthenticationKind, ScOid, ScOtherCipherSuite, ScOtherKeyExchangeGroup,
-    ScOtherSignatureScheme, ScOtherTlsVersion, ScPublicKeyAlgorithm, ScSignatureAlgorithm,
-    ScSignatureScheme, ScTlsAlgorithms, ScTlsBeyondProfile, ScTlsSession, ScTlsSide, ScTlsVersion,
+    MAX_OID_TEXT, MAX_PRESENTED, ScAuthenticationCertificateFault, ScAuthenticationFailure,
+    ScAuthenticationPolicy, ScAuthenticationPolicyParseError, ScCertificateAlgorithms,
+    ScCipherSuite, ScKeyExchangeFailure, ScKeyExchangeGroup, ScKeyExchangeKind,
+    ScKeyExchangePolicy, ScKeyExchangePolicyParseError, ScLeafAuthenticationKind, ScOid,
+    ScOtherCipherSuite, ScOtherKeyExchangeGroup, ScOtherSignatureScheme, ScOtherTlsVersion,
+    ScPublicKeyAlgorithm, ScSignatureAlgorithm, ScSignatureScheme, ScTlsAlgorithms,
+    ScTlsBeyondProfile, ScTlsSession, ScTlsSide, ScTlsVersion,
 };
 
 pub(crate) mod pending_handshakes;
@@ -214,7 +220,7 @@ impl TlsWebSocket {
         })
         .await;
         let tls_stream = result.map_err(|e| {
-            let tls = tls_failure::classify_dial(&e, policy, observed.chain.is_some());
+            let tls = tls_failure::classify_dial(&e, local, observed.chain.is_some());
             // A refusal one of this end's settings made names the setting.
             let detail = tls_failure::dial_detail(tls, &e, hub.as_ref().map(|hub| hub.name_check));
             ScConnectError::WebSocket {
@@ -239,6 +245,11 @@ impl TlsWebSocket {
         key_exchange::enforce(policy, negotiated)
             .map_err(|failure| tls_failure::outside_policy(&addr, failure))?;
         key_exchange::log_dialled(policy, negotiated, &addr);
+        // The same for the authentication policy (#2872), resumed sessions
+        // included: nothing is sent to a peer whose key is outside it.
+        let peer_chain = tls_stream.get_ref().1.peer_certificates();
+        authentication::enforce(local.authentication, peer_chain)
+            .map_err(|failure| tls_failure::outside_authentication(&addr, failure))?;
 
         let verified_leaf =
             direct_accept::verified_leaf_sha256(tls_stream.get_ref().1.peer_certificates())
@@ -524,6 +535,9 @@ mod fips_fallback_live_tests;
 
 #[cfg(test)]
 pub(crate) mod upgrade_key_test_support;
+
+#[cfg(test)]
+pub(crate) mod authentication_test_support;
 
 #[cfg(test)]
 mod tests {

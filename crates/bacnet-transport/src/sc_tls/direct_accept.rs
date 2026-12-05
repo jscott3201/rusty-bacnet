@@ -335,6 +335,7 @@ impl DirectListener {
         }
         config.npdu_admission_policy.validate()?;
         super::key_exchange::warn_at_start("direct listener", config.tls.key_exchange());
+        super::authentication::warn_at_start("direct listener", config.tls.authentication_policy());
         validate_timeout(
             "connect",
             config.connect_timeout,

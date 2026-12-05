@@ -147,6 +147,9 @@ fn a_leaf_of_the_trusted_ca_passes_for_every_key_algorithm() {
         KeyAlg::Rsa2048,
         KeyAlg::Rsa3072,
         KeyAlg::Ed25519,
+        KeyAlg::MlDsa44,
+        KeyAlg::MlDsa65,
+        KeyAlg::MlDsa87,
     ] {
         let ca = Ca::root(Spec::new().key(alg));
         let leaf = ca.leaf(localhost().key(alg));

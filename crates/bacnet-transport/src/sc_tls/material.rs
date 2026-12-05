@@ -37,6 +37,7 @@ use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::pem::{PemObject, SectionKind};
 use rustls::pki_types::{
     CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
+    SubjectPublicKeyInfoDer,
 };
 use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls::{InconsistentKeys, RootCertStore};
@@ -45,6 +46,7 @@ use zeroize::Zeroizing;
 use super::chain_limit::ChainLimited;
 use super::config_error::{ScCertificateForm, ScKeyForm, ScPemFault, ScTlsConfigError, ScTlsInput};
 use super::hub_identity::{HubIdentity, HubSettings};
+use super::session::Local;
 use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
 
 /// A node's two client configurations (#2855): the hub dial's, and the
@@ -70,6 +72,10 @@ pub const MAX_PEM_FILE_BYTES: usize = 1024 * 1024;
 pub(crate) struct Material {
     /// The CA bundle as trust anchors; nonempty.
     pub(crate) roots: Arc<RootCertStore>,
+    /// Each CA certificate's public key, in bundle order, as the TLS
+    /// library reads it (`None` where it reads none): what the
+    /// authentication policy's start-up check looks at (#2872).
+    pub(crate) anchor_keys: Arc<[Option<SubjectPublicKeyInfoDer<'static>>]>,
     /// This end's chain, leaf first and nonempty, with the key the TLS
     /// library loaded for it. aws-lc clears the key when the last
     /// configuration holding it drops.
@@ -84,11 +90,11 @@ impl Material {
         key: PrivateKeyDer<'static>,
     ) -> Result<Self, ScTlsConfigError> {
         let key = Zeroizing::new(key);
-        let mut roots = RootCertStore::empty();
+        let mut trusted = Trust::empty();
         for (index, cert) in ca_certs.into_iter().enumerate() {
-            trust(&mut roots, index, cert)?;
+            trusted.add(index, cert)?;
         }
-        Self::identity(nonempty(roots)?, cert_chain, key)
+        Self::identity(nonempty(trusted)?, cert_chain, key)
     }
 
     /// PEM text, as `from_pem` takes it.
@@ -97,9 +103,9 @@ impl Material {
         cert_chain: &[u8],
         private_key: &[u8],
     ) -> Result<Self, ScTlsConfigError> {
-        let roots = trust_pem(ca_bundle)?;
+        let trusted = trust_pem(ca_bundle)?;
         let chain = certificates(cert_chain)?;
-        Self::identity(roots, chain, single_key(private_key)?)
+        Self::identity(trusted, chain, single_key(private_key)?)
     }
 
     /// PEM files, as `from_pem_files` takes them: each read whole, once.
@@ -108,16 +114,16 @@ impl Material {
         cert_chain: &Path,
         private_key: &Path,
     ) -> Result<Self, ScTlsConfigError> {
-        let roots = trust_pem(&read(ca_bundle, ScTlsInput::CaBundle)?)?;
+        let trusted = trust_pem(&read(ca_bundle, ScTlsInput::CaBundle)?)?;
         let chain = certificates(&read(cert_chain, ScTlsInput::CertificateChain)?)?;
         // The key file's text is cleared when this statement ends.
         let key = single_key(&read(private_key, ScTlsInput::PrivateKey)?)?;
-        Self::identity(roots, chain, key)
+        Self::identity(trusted, chain, key)
     }
 
     /// Check the chain's DER and that the key loads and is the leaf's.
     fn identity(
-        roots: RootCertStore,
+        trusted: Trust,
         chain: Vec<CertificateDer<'static>>,
         key: Zeroizing<PrivateKeyDer<'static>>,
     ) -> Result<Self, ScTlsConfigError> {
@@ -143,7 +149,8 @@ impl Material {
             CertifiedKey::from_der(chain, key.clone_key(), &super::key_exchange::base())
                 .map_err(identity_refused)?;
         Ok(Self {
-            roots: Arc::new(roots),
+            roots: Arc::new(trusted.roots),
+            anchor_keys: trusted.keys.into(),
             certified: Arc::new(certified),
         })
     }
@@ -157,25 +164,24 @@ impl Material {
         Arc::new(SingleCertAndKey::from(Arc::clone(&self.certified)))
     }
 
-    /// The two TLS 1.3 client configurations for `policy`: the hub dial's
+    /// The two TLS 1.3 client configurations for `local`: the hub dial's
     /// and the direct dial's (#2855). With the default `hub` settings both
     /// are one configuration. Otherwise the hub's has the hub identity
     /// wrapper and keeps no session cache, and the direct one is as with
     /// the defaults: the hub settings never reach a direct dial.
     pub(crate) fn client_configs(
         &self,
-        policy: ScKeyExchangePolicy,
-        chain_limit: ScPeerChainLimit,
+        local: Local,
         hub: &HubSettings,
     ) -> Result<ClientConfigs, ScTlsConfigError> {
-        let direct = Arc::new(self.client_config(policy, chain_limit, None)?);
+        let direct = Arc::new(self.client_config(local, None)?);
         if !hub.relaxed_or_pinned() {
             return Ok(ClientConfigs {
                 hub: Arc::clone(&direct),
                 direct,
             });
         }
-        let mut relaxed = self.client_config(policy, chain_limit, Some(hub))?;
+        let mut relaxed = self.client_config(local, Some(hub))?;
         // Every hub connection runs the chain and pin checks, and its
         // report says what this connection's certificate showed.
         relaxed.resumption = rustls::client::Resumption::disabled();
@@ -211,18 +217,21 @@ impl Material {
         Ok(Arc::new(ChainLimited::new(chain_limit, checked)))
     }
 
-    /// One TLS 1.3 client configuration for `policy`: only the supplied CA
+    /// One TLS 1.3 client configuration for `local`: only the supplied CA
     /// certificates are trusted, with normal WebPKI server certificate and
     /// name verification and no revocation lists, and a server that
-    /// presents more than `chain_limit` certificates is refused (#2891).
-    /// With `hub`, the hub identity wrapper applies those settings.
+    /// presents more certificates than the peer chain limit is refused
+    /// (#2891). With `hub`, the hub identity wrapper applies those settings.
     fn client_config(
         &self,
-        policy: ScKeyExchangePolicy,
-        chain_limit: ScPeerChainLimit,
+        local: Local,
         hub: Option<&HubSettings>,
     ) -> Result<rustls::ClientConfig, ScTlsConfigError> {
-        let provider = Arc::new(super::key_exchange::provider(policy));
+        let chain_limit = local.peer_chain_limit;
+        let provider = Arc::new(super::key_exchange::provider(
+            local.key_exchange.policy,
+            local.authentication,
+        ));
         // The stable wrappers observe the presented chain, then count it,
         // without deciding trust.
         let counted = self.server_verifier(&provider, chain_limit, hub)?;
@@ -235,16 +244,20 @@ impl Material {
             .with_client_cert_resolver(self.identity_resolver()))
     }
 
-    /// The TLS 1.3 server configuration for `policy`: the same explicit CA
-    /// trust as the mandatory client verifier, and the same identity; a
-    /// client that presents more than `chain_limit` certificates is
-    /// refused before that verifier runs (#2891).
+    /// The TLS 1.3 server configuration for `local` with the key-exchange
+    /// groups of `groups` (the policy of `local`, or the hybrids alone for
+    /// the configuration a `PreferHybrid` server hands a client that names
+    /// one): the same explicit CA trust as the mandatory client verifier,
+    /// and the same identity; a client that presents more certificates than
+    /// the peer chain limit is refused before that verifier runs (#2891).
+    /// Everything but the groups comes from `local`.
     pub(crate) fn server_config(
         &self,
-        policy: ScKeyExchangePolicy,
-        chain_limit: ScPeerChainLimit,
+        groups: ScKeyExchangePolicy,
+        local: Local,
     ) -> Result<rustls::ServerConfig, ScTlsConfigError> {
-        let provider = Arc::new(super::key_exchange::provider(policy));
+        let chain_limit = local.peer_chain_limit;
+        let provider = Arc::new(super::key_exchange::provider(groups, local.authentication));
         let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
             Arc::clone(&self.roots),
             Arc::clone(&provider),
@@ -360,28 +373,43 @@ fn malformed(input: ScTlsInput, error: &rustls::pki_types::pem::Error) -> ScTlsC
     }
 }
 
-/// Add CA certificate `index` as a trust anchor.
-fn trust(
-    roots: &mut RootCertStore,
-    index: usize,
-    cert: CertificateDer<'static>,
-) -> Result<(), ScTlsConfigError> {
-    roots
-        .add(cert)
-        .map_err(|source| ScTlsConfigError::UnusableCertificate {
-            input: ScTlsInput::CaBundle,
-            index,
-            source,
-        })
+/// The CA bundle as it is taken in: the trust anchors, and each CA
+/// certificate's public key in the same order.
+struct Trust {
+    roots: RootCertStore,
+    keys: Vec<Option<SubjectPublicKeyInfoDer<'static>>>,
 }
 
-fn nonempty(roots: RootCertStore) -> Result<RootCertStore, ScTlsConfigError> {
-    if roots.is_empty() {
+impl Trust {
+    fn empty() -> Self {
+        Self {
+            roots: RootCertStore::empty(),
+            keys: Vec::new(),
+        }
+    }
+
+    /// Add CA certificate `index` as a trust anchor.
+    fn add(&mut self, index: usize, cert: CertificateDer<'static>) -> Result<(), ScTlsConfigError> {
+        let key = super::authentication::public_key(&cert);
+        self.roots
+            .add(cert)
+            .map_err(|source| ScTlsConfigError::UnusableCertificate {
+                input: ScTlsInput::CaBundle,
+                index,
+                source,
+            })?;
+        self.keys.push(key);
+        Ok(())
+    }
+}
+
+fn nonempty(trusted: Trust) -> Result<Trust, ScTlsConfigError> {
+    if trusted.roots.is_empty() {
         return Err(ScTlsConfigError::NoCertificate {
             input: ScTlsInput::CaBundle,
         });
     }
-    Ok(roots)
+    Ok(trusted)
 }
 
 /// Why `input`'s PEM held no certificate: only certificates in a container
@@ -400,16 +428,16 @@ fn no_certificate(pem: &[u8], input: ScTlsInput) -> ScTlsConfigError {
 
 /// The bundle's certificates as trust anchors, each checked as it is
 /// decoded: a later block is not decoded before an earlier one passed.
-fn trust_pem(pem: &[u8]) -> Result<RootCertStore, ScTlsConfigError> {
-    let mut roots = RootCertStore::empty();
+fn trust_pem(pem: &[u8]) -> Result<Trust, ScTlsConfigError> {
+    let mut trusted = Trust::empty();
     for (index, cert) in CertificateDer::pem_slice_iter(pem).enumerate() {
         let cert = cert.map_err(|error| malformed(ScTlsInput::CaBundle, &error))?;
-        trust(&mut roots, index, cert)?;
+        trusted.add(index, cert)?;
     }
-    if roots.is_empty() {
+    if trusted.roots.is_empty() {
         return Err(no_certificate(pem, ScTlsInput::CaBundle));
     }
-    Ok(roots)
+    Ok(trusted)
 }
 
 /// The chain's certificates, in order and at least one; sections of other
