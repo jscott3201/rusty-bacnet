@@ -601,7 +601,9 @@ impl ObjectDatabase {
 
     /// How many blink-warn notifications the Lighting Output or Binary
     /// Lighting Output at `oid` has asked for. A conformance-test channel,
-    /// not a BACnet property or host callback; `None` for any other object.
+    /// not a BACnet property or host callback, so built only for tests and
+    /// with the `test-support` feature; `None` for any other object.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn lighting_blink_count_internal(&mut self, oid: &ObjectIdentifier) -> Option<u64> {
         use crate::lighting::{BinaryLightingOutputObject, LightingOutputObject};

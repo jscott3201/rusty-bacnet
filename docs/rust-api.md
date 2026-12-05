@@ -6112,7 +6112,7 @@ lend `#[doc(hidden)]` capabilities that aren't public API yet.
 | `start_output_internal` | `Timed::start_output` |
 | `cov_snapshot_internal` | `Timed::cov_snapshot` |
 | `advance_time_internal` | removed: it was test-only |
-| `lighting_blink_count_internal` | removed: a test reads it through `ObjectDatabase::lighting_blink_count_internal` |
+| `lighting_blink_count_internal` | removed: a test reads it through `ObjectDatabase::lighting_blink_count_internal`, which only test builds and the `test-support` feature have (#2924) |
 | `durable_writes_internal` | `durable_writes()`; staged-write expiry moved to `DurableWrites::expire_staged` |
 
 **Property lists, writability and shapes (#2181, #2197, #2177)**
