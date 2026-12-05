@@ -13,9 +13,10 @@ async fn peer_admission_default_caps_before_handler_spawn() {
     )
     .await;
     let db = Arc::clone(&server.db);
+    // Each admitted request waits for this lock (see `held_read`).
     let held = db.write().await;
     for id in 0..17 {
-        dispatch(&server, request(id), None, None).await;
+        dispatch(&server, held_read(id), None, None).await;
     }
     for _ in 0..9 {
         dispatch(&server, who_is(), None, None).await;
