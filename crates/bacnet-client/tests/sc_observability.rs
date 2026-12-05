@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use bacnet_client::client::BACnetClient;
+use bacnet_test_pki::{Ca, Leaf, Spec};
 use bacnet_transport::sc::{
     ScActiveHub, ScConnectError, ScConnectionState, ScEvent, ScReconnectConfig, ScTransport,
     ScWebSocketErrorKind,
@@ -12,7 +13,7 @@ use bacnet_transport::sc::{
 use bacnet_transport::sc_hub::{ScHub, ScHubTlsConfig};
 use bacnet_transport::sc_tls::{ScNodeTlsConfig, TlsWebSocket};
 use tokio::sync::broadcast;
-use tokio_rustls::rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use tokio_rustls::rustls::pki_types::CertificateDer;
 
 const PRIMARY_VMAC: [u8; 6] = [0x10; 6];
 const FAILOVER_VMAC: [u8; 6] = [0x20; 6];
@@ -23,47 +24,28 @@ const WAIT: Duration = Duration::from_secs(30);
 struct Pki {
     ca: CertificateDer<'static>,
     node: ScNodeTlsConfig,
-    hubs: Vec<(CertificateDer<'static>, Vec<u8>)>,
+    hubs: Vec<Leaf>,
 }
 
 impl Pki {
     fn new() -> Self {
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = rcgen::KeyPair::generate().unwrap();
-        let ca = params.self_signed(&key).unwrap().der().clone();
-        let issuer = rcgen::Issuer::from_params(&params, &key);
-        let leaf = |name: &str| {
-            let mut params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
-            params.distinguished_name = rcgen::DistinguishedName::new();
-            params
-                .distinguished_name
-                .push(rcgen::DnType::CommonName, name);
-            let key = rcgen::KeyPair::generate().unwrap();
-            (
-                params.signed_by(&key, &issuer).unwrap().der().clone(),
-                key.serialize_der(),
-            )
-        };
-        let (node_der, node_key) = leaf("observed node");
-        let node = ScNodeTlsConfig::from_der(
-            vec![ca.clone()],
-            vec![node_der],
-            PrivatePkcs8KeyDer::from(node_key).into(),
-        )
-        .unwrap();
+        let ca = Ca::new();
+        let leaf = |name: &str| ca.leaf(Spec::names(["localhost"]).common_name(name));
+        let node = leaf("observed node");
+        let node =
+            ScNodeTlsConfig::from_der(vec![ca.der()], node.chain(), node.key().der()).unwrap();
         let hubs = vec![leaf("primary hub"), leaf("failover hub")];
-        Self { ca, node, hubs }
+        Self {
+            ca: ca.der(),
+            node,
+            hubs,
+        }
     }
 
     async fn hub(&self, index: usize, addr: &str, vmac: [u8; 6]) -> std::io::Result<ScHub> {
-        let (der, key) = &self.hubs[index];
-        let config = ScHubTlsConfig::from_der(
-            vec![self.ca.clone()],
-            vec![der.clone()],
-            PrivatePkcs8KeyDer::from(key.clone()).into(),
-        )
-        .unwrap();
+        let hub = &self.hubs[index];
+        let config =
+            ScHubTlsConfig::from_der(vec![self.ca.clone()], hub.chain(), hub.key().der()).unwrap();
         ScHub::start(addr, config, vmac, [index as u8 + 1; 16])
             .await
             .map_err(|e| std::io::Error::other(e.to_string()))
@@ -135,7 +117,7 @@ async fn stopping_and_restarting_the_primary_hub_reads_as_ordered_events() {
     assert_eq!(status.active_hub, Some(ScActiveHub::Primary));
     assert_eq!(status.hub_vmac, Some(PRIMARY_VMAC));
     // The chain captured during the handshake is exactly the hub's certificate.
-    assert_eq!(peer_leaf(transport).await, vec![pki.hubs[0].0.to_vec()]);
+    assert_eq!(peer_leaf(transport).await, vec![pki.hubs[0].der().to_vec()]);
     let mut events = transport.connection_events();
     let mut seen = Vec::new();
 
@@ -167,7 +149,7 @@ async fn stopping_and_restarting_the_primary_hub_reads_as_ordered_events() {
     let status = transport.connection_status();
     assert_eq!(status.active_hub, Some(ScActiveHub::Failover));
     assert_eq!(status.hub_vmac, Some(FAILOVER_VMAC));
-    assert_eq!(peer_leaf(transport).await, vec![pki.hubs[1].0.to_vec()]);
+    assert_eq!(peer_leaf(transport).await, vec![pki.hubs[1].der().to_vec()]);
 
     // Restart the primary on its old address. A port can linger briefly
     // after the stop, so binding is retried.
@@ -198,7 +180,7 @@ async fn stopping_and_restarting_the_primary_hub_reads_as_ordered_events() {
     let status = transport.connection_status();
     assert_eq!(status.state, ScConnectionState::Connected);
     assert_eq!(status.active_hub, Some(ScActiveHub::Primary));
-    assert_eq!(peer_leaf(transport).await, vec![pki.hubs[0].0.to_vec()]);
+    assert_eq!(peer_leaf(transport).await, vec![pki.hubs[0].der().to_vec()]);
 
     // The whole sequence, in order.
     let position = |wanted: &dyn Fn(&ScEvent) -> bool| {
@@ -264,7 +246,7 @@ async fn an_unreachable_primary_builds_on_the_failover_hub_and_restores_later() 
     assert_eq!(status.state, ScConnectionState::Connected);
     assert_eq!(status.active_hub, Some(ScActiveHub::Failover));
     assert_eq!(status.hub_vmac, Some(FAILOVER_VMAC));
-    assert_eq!(peer_leaf(transport).await, vec![pki.hubs[1].0.to_vec()]);
+    assert_eq!(peer_leaf(transport).await, vec![pki.hubs[1].der().to_vec()]);
     let mut events = transport.connection_events();
     let mut seen = Vec::new();
 
@@ -288,7 +270,7 @@ async fn an_unreachable_primary_builds_on_the_failover_hub_and_restores_later() 
         transport.connection_status().active_hub,
         Some(ScActiveHub::Primary)
     );
-    assert_eq!(peer_leaf(transport).await, vec![pki.hubs[0].0.to_vec()]);
+    assert_eq!(peer_leaf(transport).await, vec![pki.hubs[0].der().to_vec()]);
     client.stop().await.unwrap();
     primary.stop().await;
     failover.stop().await;
