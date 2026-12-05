@@ -1,4 +1,7 @@
 ---
 section: Changed
 ---
-- **Breaking (Python API):** a device that cannot be placed raises the new `BacnetLookupError`, also a `LookupError`, from the high-level calls and the typed `_from_device` calls, where the latter raised a bare `BacnetError`; `BacnetAmbiguousDeviceError` is now its subclass (#2561).
+- **Breaking (Python API):** a device that cannot be placed raises the new
+  `BacnetLookupError`, a `BacnetError` and a `LookupError`, where the typed
+  `_from_device` and `_to_device` calls raised a bare `BacnetError`;
+  `BacnetAmbiguousDeviceError` (two claimants) is its subclass (#1833, #2561).

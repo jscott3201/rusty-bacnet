@@ -1,6 +1,7 @@
 ---
 section: Changed
 ---
-- **Python API:** transport refusals keep their exception types and text, but
-  a message the bindings pass on as the error's own text no longer starts
-  with `encoding error: ` or `value out of range: ` (#1833).
+- **Python API:** refusals from the transports, endpoints, router, objects,
+  server, client and saved state keep their exception types (lifecycle ones
+  aside, now `BacnetStateError`), but their messages no longer start with
+  `encoding error: `, nor some with `value out of range: ` (#1833).
