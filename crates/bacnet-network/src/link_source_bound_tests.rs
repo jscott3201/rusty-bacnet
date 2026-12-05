@@ -1,5 +1,5 @@
 //! Network-layer admission of a frame from a link-layer source MAC longer
-//! than [`MAX_MAC_LEN`](bacnet_npdu::MAX_MAC_LEN) (#1198).
+//! than [`MAX_MAC_LEN`](bacnet_npdu::MAX_MAC_LEN) (#1198), or empty (#2851).
 //!
 //! No built-in transport reports such a MAC, so [`Injector`] ports stand in
 //! for a custom transport: the test hands them received frames from source
@@ -84,14 +84,18 @@ fn mac(length: u8) -> MacAddr {
 
 const I_AM: Option<NetworkMessageType> = Some(NetworkMessageType::I_AM_ROUTER_TO_NETWORK);
 
+/// An Initialize-Routing-Table with no ports: a query, which a router
+/// answers to the link source.
+const TABLE_QUERY: [u8; 4] = [0x01, 0x80, 0x06, 0x00];
+
 #[tokio::test]
-async fn non_router_drops_and_counts_a_frame_from_an_over_long_source_mac() {
+async fn non_router_drops_and_counts_a_frame_from_an_empty_or_over_long_source_mac() {
     let (port, link) = injector(0x01);
     let mut network = NetworkLayer::new(port);
     let mut controls = network.enable_network_control_receiver().unwrap();
     let mut apdus = network.start().await.unwrap();
 
-    for length in [TOO_LONG, 255, LONGEST] {
+    for length in [0, TOO_LONG, 255, LONGEST] {
         link.from(&mac(length), wire(None, None, None)).await;
         link.from(&mac(length), wire(None, None, I_AM)).await;
     }
@@ -103,14 +107,14 @@ async fn non_router_drops_and_counts_a_frame_from_an_over_long_source_mac() {
     pump(&mut apdus);
     let control = recv(&mut controls).await;
     assert_eq!(control.source_mac, mac(LONGEST));
-    assert_eq!(network.address_length_drops(), 4);
+    assert_eq!(network.address_length_drops(), 6);
     assert!(apdus.try_recv().is_err() && controls.try_recv().is_err());
 
     network.stop().await.unwrap();
 }
 
 #[tokio::test]
-async fn router_drops_and_counts_a_frame_from_an_over_long_source_mac() {
+async fn router_drops_and_counts_a_frame_from_an_empty_or_over_long_source_mac() {
     let (port_a, mut link_a) = injector(0x01);
     let (port_b, mut link_b) = injector(0x02);
     let ports = vec![RouterPort::new(port_a, 1000), RouterPort::new(port_b, 2000)];
@@ -122,18 +126,24 @@ async fn router_drops_and_counts_a_frame_from_an_over_long_source_mac() {
         .await
         .unwrap();
 
-    // From a 19-octet MAC on network 1000: a local APDU, a route to network
-    // 3000 through that MAC, and an APDU to relay to network 2000.
-    let long = mac(TOO_LONG);
-    link_a.from(&long, wire(None, None, None)).await;
-    link_a.from(&long, wire(None, None, I_AM)).await;
-    link_a.from(&long, wire(Some((2000, 1)), None, None)).await;
+    // From an empty MAC and a 19-octet one on network 1000: a local APDU, a
+    // route to network 3000 through that MAC, an APDU to relay to network
+    // 2000, and a routing-table query, whose answer would be the first
+    // thing out on network 1000.
+    for source in [mac(0), mac(TOO_LONG)] {
+        link_a.from(&source, wire(None, None, None)).await;
+        link_a.from(&source, wire(None, None, I_AM)).await;
+        link_a
+            .from(&source, wire(Some((2000, 1)), None, None))
+            .await;
+        link_a.from(&source, TABLE_QUERY.to_vec()).await;
+    }
     link_a.from(&mac(LONGEST), wire(None, None, None)).await;
 
     let delivered = recv(&mut local).await;
     assert_eq!(delivered.source_mac, mac(LONGEST));
     assert_eq!(delivered.ingress_network, Some(1000));
-    assert_eq!(router.address_length_drops(), 3);
+    assert_eq!(router.address_length_drops(), 8);
 
     // The route was not learned: network 3000 is still unknown, so the router
     // looks for it on network 1000 and rejects the APDU with reason 1.
@@ -152,7 +162,7 @@ async fn router_drops_and_counts_a_frame_from_an_over_long_source_mac() {
         Some(NetworkMessageType::WHO_IS_ROUTER_TO_NETWORK)
     );
     assert!(local.try_recv().is_err());
-    assert_eq!(router.address_length_drops(), 3);
+    assert_eq!(router.address_length_drops(), 8);
 
     router.stop().await.unwrap();
 }

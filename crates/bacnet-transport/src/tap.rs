@@ -278,7 +278,7 @@ impl FrameTap {
     /// Stage the moment a publisher has met a full queue and not yet
     /// counted it, for tests in other crates (feature `test-support`).
     ///
-    /// Holds the sinks lock as [`Self::record`] does, offers the frame to
+    /// Holds the sinks lock as `record` does, offers the frame to
     /// every receiver, and runs `while_in_flight` before it counts the
     /// rejections. A receiver that closes inside `while_in_flight` has to
     /// wait for the count to finish.

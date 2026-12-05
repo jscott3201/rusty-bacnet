@@ -3,7 +3,9 @@
 use super::{ScFunction, ScMessage};
 use bacnet_types::enums::ErrorCode;
 
-pub(crate) fn connect_message_error(msg: &ScMessage) -> Option<ErrorCode> {
+/// The error a received Connect-Request or Connect-Accept draws, or `None`
+/// when its envelope and 26-octet payload pass. Any other function passes.
+pub fn connect_message_error(msg: &ScMessage) -> Option<ErrorCode> {
     if !matches!(
         msg.function,
         ScFunction::ConnectRequest | ScFunction::ConnectAccept

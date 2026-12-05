@@ -133,6 +133,10 @@ impl<
             }
             Received::Handled
         } else {
+            // Defensive: no received frame reaches this. The rewrite is
+            // within the port's limit, which is at most the scratch, and its
+            // SADR is the frame's own or the link source, both bounded before
+            // here (#2851); `forward_tests.rs` drives it by hand.
             Received::Discarded(Discard::Unwritable)
         }
     }
@@ -161,3 +165,7 @@ impl<
         self.write_fan_out(&rewritten, Kind::Global, at.port, host);
     }
 }
+
+#[cfg(test)]
+#[path = "forward_tests.rs"]
+mod tests;

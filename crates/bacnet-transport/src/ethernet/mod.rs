@@ -87,6 +87,13 @@ fn is_ethernet_group(destination: &[u8; 6]) -> bool {
 mod egress;
 mod ingress;
 
+/// The receive loop's decision on one raw frame, which XID and TEST
+/// commands it answers and what a TEST echoes, reachable from outside the
+/// crate for the transport's fuzz crate (feature `test-support`).
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use ingress::{FrameIngress, classify_frame};
+
 // Local single-link policy: only our unicast or BACnet all-FF broadcast.
 // Keep this before all LLC handling; kernel/BPF delivery is not admission.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -141,17 +148,30 @@ pub fn encode_ethernet_frame(
 
 /// Check if a raw frame has BACnet LLC headers (DSAP=0x82, SSAP=0x82).
 /// Returns the LLC control byte if the frame is valid, or `None` otherwise.
+///
+/// Valid means a length field of [`LLC_HEADER_LEN`] to [`MAX_LLC_LENGTH`]
+/// that the frame's octets cover (#2851), as [`decode_ethernet_frame`]
+/// requires, so the two agree: a frame decodes exactly when this gives
+/// [`LLC_CONTROL_UI`].
 pub fn check_llc_control(data: &[u8]) -> Option<u8> {
+    llc_fields(data).map(|(control, _)| control)
+}
+
+/// The LLC control byte and the information field of a frame with the
+/// BACnet LLC headers: the octets after the LLC header that the length
+/// field covers, without the padding a short frame carries behind them.
+/// `None` when [`check_llc_control`] refuses the frame.
+fn llc_fields(data: &[u8]) -> Option<(u8, &[u8])> {
     let header = data.first_chunk::<MIN_FRAME_LEN>()?;
     let length = u16::from_be_bytes([header[12], header[13]]) as usize;
     if !(LLC_HEADER_LEN..=MAX_LLC_LENGTH).contains(&length) {
         return None;
     }
-    if header[14] == BACNET_LLC_DSAP && header[15] == BACNET_LLC_SSAP {
-        Some(header[16])
-    } else {
-        None
-    }
+    // 14 = dst(6) + src(6) + length(2); a frame shorter than its length
+    // field says is refused, not answered.
+    let information = data.get(MIN_FRAME_LEN..14 + length)?;
+    (header[14] == BACNET_LLC_DSAP && header[15] == BACNET_LLC_SSAP)
+        .then_some((header[16], information))
 }
 
 /// Build an XID response frame (Clause 7.1).

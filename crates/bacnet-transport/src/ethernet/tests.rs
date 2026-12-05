@@ -101,17 +101,18 @@ fn short_frames_are_refused_with_their_lengths() {
         );
         assert_eq!(check_llc_control(short), None, "{have} octets");
     }
-    assert_eq!(
-        check_llc_control(&frame[..MIN_FRAME_LEN]),
-        Some(LLC_CONTROL_UI)
-    );
     // The length field counts the LLC header and the two NPDU octets: 19
-    // octets in all, one more than these.
+    // octets in all, one more than these. The LLC check refuses what the
+    // decoder refuses (#2851).
+    for have in MIN_FRAME_LEN..19 {
+        assert_eq!(check_llc_control(&frame[..have]), None, "{have} octets");
+    }
     assert!(matches!(
         decode_ethernet_frame(&frame[..18]),
         Err(Error::BufferTooShort { need: 19, have: 18 })
     ));
     assert!(decode_ethernet_frame(&frame[..19]).is_ok());
+    assert_eq!(check_llc_control(&frame[..19]), Some(LLC_CONTROL_UI));
 }
 
 #[test]
@@ -462,6 +463,69 @@ fn a_frame_from_a_group_source_is_dropped_before_any_answer_or_decode() {
             "{length} octets"
         );
     }
+}
+
+/// #2851: a TEST command's echo is its information field, the octets its
+/// length field covers past the LLC header. A 60-octet TEST frame whose
+/// length field says 7 carries 39 octets of padding, and none of it goes
+/// back: the response carries the four octets and is padded again on its
+/// own. A frame shorter than its length field says is not answered, as a
+/// command or at all: the decoder refuses it, as it does the same UI frame.
+#[test]
+fn a_test_command_echoes_its_information_field_without_padding() {
+    use super::egress::ReplyFailures;
+    use super::ingress::{FrameIngress, classify_frame, receive_frame};
+    use std::sync::atomic::AtomicU64;
+    let local = [2, 0, 0, 0, 0, 1];
+    let station = INDIVIDUAL_MACS[0];
+    let tap = crate::tap::FrameTap::new();
+    let (drops, failures) = (AtomicU64::new(0), ReplyFailures::default());
+    let answers = |frame: &[u8]| {
+        let mut sent = Vec::new();
+        let up = receive_frame(frame, &local, &tap, &drops, &failures, |out| {
+            sent.push(out.to_vec());
+            Ok(out.len())
+        });
+        assert!(up.is_none(), "{frame:02x?} went up");
+        sent
+    };
+
+    // Padded with 0xA5, so an echo of the padding would show.
+    let mut padded = llc_frame(local, station, LLC_CONTROL_TEST_CMD, &WHO_IS);
+    padded.resize(14 + MIN_ETHERNET_PAYLOAD, 0xA5);
+    assert_eq!(
+        classify_frame(&padded, &local),
+        FrameIngress::Test {
+            source: station,
+            data: &WHO_IS
+        }
+    );
+    let response = build_test_response(&local, &station, &WHO_IS);
+    assert_eq!(response.len(), 60);
+    assert_eq!(response[12..14], [0, 7]);
+    assert!(response[21..].iter().all(|&octet| octet == 0));
+    assert_eq!(answers(&padded), [response]);
+
+    // Short of the length field: one octet short of a frame left unpadded,
+    // and a 60-octet frame whose length field claims 47.
+    let mut claims_more = padded.clone();
+    claims_more[12..14].copy_from_slice(&47u16.to_be_bytes());
+    for control in [LLC_CONTROL_TEST_CMD, LLC_CONTROL_XID_CMD, LLC_CONTROL_UI] {
+        let mut cut = llc_frame(local, station, control, &WHO_IS);
+        cut.pop();
+        claims_more[16] = control;
+        for short in [&cut, &claims_more] {
+            assert_eq!(check_llc_control(short), None, "{short:02x?}");
+            assert_eq!(
+                classify_frame(short, &local),
+                FrameIngress::Decode { source: station }
+            );
+            assert!(decode_ethernet_frame(short).is_err());
+            assert!(answers(short).is_empty(), "{short:02x?}");
+        }
+    }
+    assert_eq!(drops.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(failures.count(), 0);
 }
 
 /// #1918: a frame goes out whole or the send is an error. A short send is

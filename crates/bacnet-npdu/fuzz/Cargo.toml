@@ -1,0 +1,25 @@
+[package]
+name = "npdu-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+rust-version = "1.95"
+
+[package.metadata]
+cargo-fuzz = true
+
+# A workspace of its own, outside the root one: it builds only with cargo-fuzz
+# on the pinned nightly, from its own Cargo.lock (docs/ci.md, "Fuzzing").
+[workspace]
+members = []
+
+[dependencies]
+bacnet-npdu = { path = ".." }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "npdu_decode"
+path = "fuzz_targets/npdu_decode.rs"
+test = false
+doc = false
+bench = false

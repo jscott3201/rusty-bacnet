@@ -43,8 +43,17 @@ impl RejectOrigin {
     }
 
     fn new(port: PortId, to: &[u8], destination: Option<Address<'_>>, network: u16) -> Self {
-        // These addresses have already passed the ingress bounds.
-        let mac = |bytes: &[u8]| Mac::from_slice(bytes).unwrap_or(Mac::EMPTY);
+        // These addresses have already passed the ingress bounds: each is
+        // an admitted link source or a decoded SADR. A debug build checks,
+        // as the empty fallback would hide a longer one.
+        let mac = |bytes: &[u8]| {
+            debug_assert!(
+                bytes.len() <= crate::MAX_MAC_LEN,
+                "a {}-octet MAC",
+                bytes.len()
+            );
+            Mac::from_slice(bytes).unwrap_or(Mac::EMPTY)
+        };
         Self {
             port,
             to: mac(to),

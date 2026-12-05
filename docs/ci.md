@@ -1458,8 +1458,10 @@ one.
 
 [`.github/workflows/fuzz.yml`](../.github/workflows/fuzz.yml) fuzzes the
 MS/TP and B/IP codecs (#1610), the MS/TP master core (#1640), the APDU,
-application value, constructed value and service codecs, and the restores
-of the object crate's saved state (#2180) with
+application value, constructed value and service codecs, the restores
+of the object crate's saved state (#2180), the NPDU decoder, the router
+core's network-message payloads and its engine, and the transport's
+BACnet/SC messages and Ethernet LLC frames (#2851) with
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), which drives libFuzzer.
 No check here is required for merging: every job's name starts with `Fuzz:`,
 so none can pass for `CI OK` or `Native OK`, and the release's
@@ -1484,8 +1486,15 @@ load, slot selection, decode, encode and save code, with the octets in
 memory, so no input touches the file system (#2233). Each has a `*_file`
 twin that restores the same input from real files, for the file system
 calls themselves, and fails unless both come to the same outcome.
+The NPDU, router core and transport fuzz crates (#2851) each hold a
+reference reading of their wire layouts, written without the crate's code,
+and compare the decoders against it. The transport's builds the crate
+without `sc-tls`, so none of the TLS stack, and reaches the BACnet/SC
+receive-admission checks through its hidden `test-support` feature
+(`bacnet_transport::sc_frame::admission`, not a stable API).
 The oracle of each target is in the doc comment at the top of its file (for
-the object crate's targets, of its `src/lib.rs`).
+the object crate's targets, of its `src/lib.rs`; for the NPDU, router core
+and transport targets, of the module in `src/` that the target calls).
 
 | Target | Input | Oracle |
 | --- | --- | --- |
@@ -1502,6 +1511,11 @@ the object crate's targets, of its `src/lib.rs`).
 | `log_restore`, `log_restore_file` | a selector octet (Trend Log, Trend Log Multiple or Event Log), then two snapshot slots, each present or not, and sealed or not: a sealed slot gets the length field and CRC-32 of what it holds, so mutations reach the payload decoders | through `FileLogPersistence` (in memory, or on disk for the `_file` twin): no panic; a loaded snapshot names the object and commits to fresh storage and loads back equal; a load that fails fails `with_persistence` too; a refused `with_persistence` leaves both slots as they were; a log built from a snapshot reports it `reopened()` and serves its Total_Record_Count |
 | `audit_restore`, `audit_restore_file` | an Audit Log's two slots, laid out as for `log_restore`; the seeds hold schema versions 1, 2 and 3 | the same through `FileAuditLogPersistence` and `AuditLogObject::new`, which serves the snapshot's records, Total_Record_Count, Buffer_Size, Enable and generation |
 | `object_file_restore`, `object_file_restore_file` | a selector octet (Notification Forwarder, Notification Class, Tags, Color, Color Temperature, Access Rights, or the Timer's or Channel's write configuration), then the file | through each one-file backend: no panic; a loaded snapshot that saves loads back equal, and saving it again writes the same octets; one that doesn't save is refused by the object; a load that fails fails the object's build; a refused build leaves the file as it was |
+| `npdu_decode` | any octets, up to 1,497 | `Npdu::decode` and `decode_inline` agree with each other and with the harness's own walk over the NPCI layout: every field and the payload's offset, or the first fault in field order, with what a reject needs for an over-long DLEN or SLEN; an accepted NPDU encodes back to the input but for the reserved control bits, at the length `encoded_len` gives, and decodes to an equal view; one octet less room is refused with nothing written; addresses fit a `Mac`; `RejectMessageToNetwork` reads exactly three octets and writes them back |
+| `router_message_decode` | any octets, up to 1,497, as every network-message payload at once | each fixed-length view accepts exactly its length, with its fields at their offsets, and refuses any other with `DataError::Length`; a network list accepts an even length only and writes back the same octets, refusing a buffer one octet short without writing; a routing table reads as the harness's own walk of the count and entries, and with no Port Info writes back the input |
+| `router_engine` | up to 8,192 octets: a router of one to four ports (networks, MACs, limits, options, the classes the host refuses), then up to 512 timed steps: frames of any octets on any port, sweeps, egress backlogs, new port limits, the router's own requests, startup, and sends refused at once or later; time may step back | every send goes to a port the router has, decodes, carries the priority it reports, fits the port's unicast or broadcast limit, goes to a MAC of 1 to 18 octets when unicast, and has a hop count left when it has a DNET; polling ends; the router's own request to a DADR over 18 octets is refused; after each step the table holds at most its size and the route cap, ascending, without network 0 or 0xFFFF, each port keeping its direct route; searches stay within their size; nothing is dropped undrained; only a sweep moves the next deadline, past the latest time seen |
+| `sc_bvlc_decode` | any octets, up to 5,705 (the default maximum BVLC length: the 16-octet envelope, 4,192 octets of options and a 1,497-octet NPDU) | `decode_sc_message` agrees with the harness's own walk of the envelope (VMACs, both option lists, payload); an accepted message encodes back to the input, two octets shorter for each option whose data flag carries no data, and decodes to an equal message; the octet scan for the first Must-Understand destination option finds the option the decoded message has first; `decode_sc_bvlc_result` reads a Result as the harness does; each receive-admission check (Connect, the control messages, Advertisement and its solicitation, Address-Resolution and its ACK's URI list, Proprietary, a missing NPDU) gives the error a table of each function's shape gives, in their documented order, and a Must-Understand refusal finds its marker in the octets; a connecting `ScConnection` takes a Connect-Accept exactly when it carries the request's message ID and the Connect check passes it, and a connected one hands up an NPDU, and changes state, only as its docs say |
+| `ethernet_llc_decode` | any octets, up to 1,514 | `decode_ethernet_frame` takes exactly the frames the harness's own reading of Clause 7 takes (length field 3 to 1,500 and covered, BACnet's access points, the UI control); a taken frame encodes back to the same octets up to its length, padded with zeros to 60, and decodes back; `check_llc_control` agrees with it and with the harness (length covered too); the receive loop's decision (`classify_frame`) answers an XID or TEST command from a station only when that check gives its control, and a TEST echoes only its information field, without the padding (#2851); the responses swap the addresses and set the response bit; any NPDU of up to 1,497 octets encodes and decodes back |
 | `mstp_core` | one `MasterCore`, its address, Max_Master, Max_Info_Frames, timers, extended frames and storage from the input, then up to 2,048 steps with injected time: octets, receive errors and silences; whole frames of every type for it, another station or broadcast, on the line or from a host assembler, some damaged or cut off part way; deadlines on time or late; the adapter's starts (some refused or deferred), completions with or without echo, and aborts; queued NPDUs, oversize ones included; request decisions; calls stamped in the past | after every step, by a checker that reads only the line and the adapter's side, never the core's state: no panic; data, Tokens and polls only while the station holds the token, as the frames on the line show it, or as a token retry, a successor search or token generation when Clause 9.5.6 allows them, and otherwise only answers to what was asked, once and in time; at most Max_Info_Frames data frames per token use; poll sweeps one address at a time within Max_Master; T_turnaround before every frame; owed answers sent on a quiet line in time; Tokens to NS and a use's first poll to PS + 1 or TS + 1; queues and delivery slots within their sizes; the adapter contract on every action (one frame at a time, starts only for polled frames, completion only after a start, echo ignored, payloads in the action buffers); deliveries matching frames heard; a call stamped earlier than the last doing what it would at the last |
 
 The encoding crate's round trip: when a decoder accepts its input, ending
@@ -1550,15 +1564,20 @@ Postponed handled as an abandoned request within five.
 `crates/bacnet-mstp-codec/**`, `crates/bacnet-bip-codec/**`,
 `crates/bacnet-mstp-core/**` (fuzz crates included),
 `crates/bacnet-time/**`, `crates/bacnet-npdu/**`,
+`crates/bacnet-router-core/**`,
 `crates/bacnet-encoding/**`, `crates/bacnet-services/**`,
-`crates/bacnet-types/**`, the object crate's persistence code (its fuzz
+`crates/bacnet-types/**`, the transport's BACnet/SC and Ethernet code (its
+fuzz crate, `src/sc_frame.rs` and `src/sc_frame/**`,
+`src/sc/connection.rs`, `src/sc/source_admission.rs`, `src/sc_limits.rs`,
+`src/ethernet/**`, and its `Cargo.toml`, which holds the `test-support`
+feature), the object crate's persistence code (its fuzz
 crate, `tests/support/restore*.rs`, `src/**/*persistence*.rs`,
 `src/log_persistence/**`, `src/audit/persistence/**`, the durable file
 plumbing in `src/durable.rs` and `src/durable/**`, and its `Cargo.toml`,
 which holds the `test-support` feature), the workflow,
 `.github/ci-pins.env`, `scripts/ci/fuzz.sh` or
 `scripts/ci/install-tools.sh`, each target runs for 60 seconds. Other
-changes to the object crate wait for the scheduled run. Twice a
+changes to the object and transport crates wait for the scheduled run. Twice a
 week (Sundays and Wednesdays at 03:41 UTC, on `dev`) and by hand, each runs
 for 10 minutes. A newer push to the PR cancels its older run; scheduled and
 manual runs are never cancelled.
@@ -1578,7 +1597,8 @@ can't work.
   (`cargo fetch --locked`), rustfmt and clippy with warnings denied, runs
   its tests (for `mstp_core`, the checker's own and a replay of the inputs
   saved in `crates/bacnet-mstp-core/fuzz/regressions/mstp_core/`; for the
-  encoding and object crates' targets, a replay of their seeds), and
+  encoding, object, NPDU, router core and transport crates' targets, a
+  replay of their seeds), and
   builds every target.
 - **Fuzz: `<target>`**, one job per target from that list, so a new
   `[[bin]]` runs without a workflow change, builds its target and runs it.
@@ -1675,6 +1695,8 @@ bash scripts/ci/fuzz.sh run log_restore 60            # the log snapshot restore
 bash scripts/ci/fuzz.sh run audit_restore 60          # the Audit Log snapshot restores, in memory
 bash scripts/ci/fuzz.sh run object_file_restore 60    # the one-file formats' restores, in memory
 bash scripts/ci/fuzz.sh run log_restore_file 60       # the log snapshot restores from files
+bash scripts/ci/fuzz.sh run router_engine 120         # the router engine, from its seeds
+bash scripts/ci/fuzz.sh run sc_bvlc_decode 60         # BACnet/SC messages and their admission checks
 FUZZ_WORK=/tmp/fuzz bash scripts/ci/fuzz.sh run bip_encode 600 -max_len=16384
 ```
 

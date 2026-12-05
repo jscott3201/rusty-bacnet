@@ -206,7 +206,8 @@
 //! come back round a loop, and is dropped (`tests/loops.rs`, #2021).
 //!
 //! Rules of this stack beyond the clause, each tested in the same files:
-//! the 18-octet address bound (#1141, #1198); a DADR beside DNET 0xFFFF
+//! the 18-octet address bound (#1141, #1198), and a link source of at
+//! least one octet (#2851); a DADR beside DNET 0xFFFF
 //! (#1379); group DADRs, where only an Unconfirmed-Request for a group of
 //! the delivery port's own goes on, as that port's broadcast (#1504,
 //! #1677); the relay back out the arrival port of a

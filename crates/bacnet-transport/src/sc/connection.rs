@@ -137,6 +137,14 @@ impl ScConnection {
     }
 
     /// Handle a received Connect-Accept (26-byte payload).
+    ///
+    /// Takes it, and returns `true`, only while Connecting, when it is a
+    /// Connect-Accept that carries the message ID of the Connect-Request
+    /// this node sent (when it sent one) and whose envelope and payload
+    /// pass the Connect check. The
+    /// connection then holds the hub's VMAC, UUID and limits from the
+    /// payload and is Connected. Anything else returns `false` and changes
+    /// nothing: a reply with another message ID answers no request of ours.
     pub fn handle_connect_accept(&mut self, msg: &ScMessage) -> bool {
         if self.state != ScConnectionState::Connecting {
             return false;
@@ -371,8 +379,33 @@ impl ScConnection {
         }
     }
 
-    /// Handle a received message. Returns NPDU data if it's an Encapsulated-NPDU for us.
-    /// Hub-relayed NPDUs must include a non-reserved Originating VMAC.
+    /// Handle a message received on the hub connection. Returns the NPDU it
+    /// carries, with the VMAC it came from, when it is one for this node.
+    ///
+    /// A message whose control envelope is refused changes nothing. Of the
+    /// rest:
+    ///
+    /// - An Encapsulated-NPDU gives its NPDU only when the connection is
+    ///   Connected, the message names no destination or the broadcast VMAC,
+    ///   its payload is not empty and no longer than this node's
+    ///   `max_apdu_length`, and it names an originating VMAC that is neither
+    ///   all zeros nor the broadcast VMAC (a hub relays the sender's). It
+    ///   never changes the state.
+    /// - A Disconnect-Request disconnects, with a Disconnect-ACK carrying
+    ///   its message ID left in `disconnect_ack_to_send`.
+    /// - A Disconnect-ACK ends a disconnect this node started, and changes
+    ///   nothing in any other state.
+    /// - A BVLC-Result ACK changes nothing. A NAK for an Encapsulated-NPDU
+    ///   keeps the connection, as does a NAK for an Address-Resolution or an
+    ///   Address-Resolution-ACK that names an originating VMAC: a node that
+    ///   takes no direct connections said so through the hub, and the sender
+    ///   falls back to the hub. Any other NAK, or a BVLC-Result whose payload
+    ///   doesn't decode, disconnects.
+    /// - Any other function is consumed with no NPDU and no change of state;
+    ///   the transport loop sends what answers they need.
+    ///
+    /// The `sc_bvlc_decode` fuzz target checks these rules on every input
+    /// (#2851).
     pub fn handle_received(&mut self, msg: &ScMessage) -> Option<(Bytes, Vmac)> {
         if crate::sc_frame::control_envelope_error(msg).is_some() {
             return None;
