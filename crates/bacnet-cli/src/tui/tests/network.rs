@@ -6,7 +6,7 @@
 //! `update`, and the commands it returns go back to the worker. Every test
 //! here runs on real time: on paused time, tokio moves the clock to the next
 //! timer whenever every task waits, so a reply still crossing loopback could
-//! be timed out (#2835, #2876). The registration test asks for a three-second
+//! be timed out (#2835, #2876). The registration test asks for a five-second
 //! time-to-live, so its renewals take seconds.
 
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -43,8 +43,9 @@ const STEP: Duration = Duration::from_secs(10);
 const PUMP_LIMIT: Duration = Duration::from_secs(45);
 
 /// The registration test's time-to-live: short, so the client renews every
-/// 1.5 s and a lease that lapsed would show within seconds.
-const TTL: u16 = 3;
+/// 2.5 s and a lease that lapsed would show within seconds, yet long enough
+/// that a renewal's answer may be held up for 2.5 s on a loaded runner.
+const TTL: u16 = 5;
 
 /// A BBMD on loopback whose own device is `instance`; it takes foreign
 /// devices when `accept` is set.
@@ -390,25 +391,25 @@ async fn registration_counts_down_renews_in_time_and_finds_our_fdt_entry() {
     assert!(text.contains("this client"), "{text}");
     assert!(text.contains("As the BBMD sees us"), "{text}");
 
-    // The countdown runs down with the clock: from one status poll to the
-    // next it falls by most of the time between them. An attempt between
-    // the two starts it again, so that pair is passed over; with a poll a
-    // second and an attempt every 1.5 s, of three pairs in a row at least
-    // one has none.
+    // The countdown runs down with the clock: from one status poll's
+    // snapshot to the next it falls by most of the time between their
+    // arrivals. An attempt between the two starts it again, so that pair is
+    // passed over; with a poll a second and an attempt every 2.5 s, the pair
+    // after one passed over has none.
     let mut passed_over = 0;
     loop {
         let (before, at) = net.app.network.registration.unwrap();
-        let first = net.app.network.next_attempt(net.app.now).unwrap();
-        let mark = net.app.now;
+        let first = net.app.network.next_attempt(at).unwrap();
         net.pump_until("a status poll", |app| {
             app.network
                 .registration
                 .is_some_and(|(_, polled)| polled != at)
         })
         .await;
-        if net.app.network.registration.unwrap().0.attempts == before.attempts {
-            let later = net.app.network.next_attempt(net.app.now).unwrap();
-            let passed = net.app.now.duration_since(mark);
+        let (after, polled) = net.app.network.registration.unwrap();
+        if after.attempts == before.attempts {
+            let later = net.app.network.next_attempt(polled).unwrap();
+            let passed = polled.duration_since(at);
             assert!(
                 later + passed * 4 / 5 <= first,
                 "{first:?} then {later:?}, {passed:?} later"
@@ -421,11 +422,15 @@ async fn registration_counts_down_renews_in_time_and_finds_our_fdt_entry() {
 
     // Over a time-to-live and more the client re-registers every renewal
     // interval, before the time-to-live runs out: the lease never lapses.
+    // The gaps between renewals aren't timed here, since a renewal shows at
+    // the first poll after it, up to a second late; the client's own lease
+    // check is exact, and `registered` with no lapse at every poll that
+    // shows a renewal would catch a lease that ran out.
     let start = net.app.now;
-    let mut accepted_at = Vec::new();
-    while accepted_at.len() < 2 || net.app.now.duration_since(start) < ttl {
+    let mut renewals = 0;
+    while renewals < 3 || net.app.now.duration_since(start) < ttl {
         let before = net.app.network.registration.unwrap().0.accepted;
-        let enough = accepted_at.len() >= 2;
+        let enough = renewals >= 3;
         net.pump_until("a renewal", |app| {
             app.network.registration.unwrap().0.accepted != before
                 || (enough && app.now.duration_since(start) >= ttl)
@@ -435,11 +440,8 @@ async fn registration_counts_down_renews_in_time_and_finds_our_fdt_entry() {
         assert!(snapshot.registered, "the lease lapsed: {snapshot:?}");
         assert_eq!(snapshot.lapses, 0);
         if snapshot.accepted != before {
-            accepted_at.push(net.app.now);
+            renewals += 1;
         }
-    }
-    for pair in accepted_at.windows(2) {
-        assert!(pair[1].duration_since(pair[0]) < ttl, "{accepted_at:?}");
     }
 
     // The BBMD accepted every registration the client counts, and no more.
