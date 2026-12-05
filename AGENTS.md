@@ -5,7 +5,7 @@ Rusty BACnet is a BACnet protocol stack (ASHRAE 135-2020) in Rust, with Python (
 ## Start here
 
 1. **Read the local handoff.** It lives at `_spec/roadmap-0.15/README.md` (gitignored, local-only). It holds:
-   - project state and the current roadmap (0.16.0 is the latest release; the pre-1.0 queue is in `_spec/roadmap-1.0/README.md`);
+   - project state and the current roadmap (0.16.0 shipped 2026-12-05; the pre-1.0 queue is in `_spec/roadmap-1.0/README.md`);
    - the open-issue map;
    - pending and taken decisions;
    - gates, gotchas, working patterns and the release process.
