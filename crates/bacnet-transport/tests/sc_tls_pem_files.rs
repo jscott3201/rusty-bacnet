@@ -25,7 +25,7 @@ fn files_are_read_ca_first_and_an_unreadable_one_names_its_path() {
     let dir = Dir::new("files");
     let ca = dir.write("site ca é.pem", &crlf(&site.root));
     let chain = dir.write("node.pem", &leaf.chain);
-    let key = dir.write("node.key", &leaf.key.serialize_pem());
+    let key = dir.write("node.key", &leaf.key().pem());
     ScNodeTlsConfig::from_pem_files(&ca, &chain, &key).unwrap();
     ScHubTlsConfig::from_pem_files(&ca, &chain, &key).unwrap();
     let missing = dir.0.join("missing.pem");
@@ -82,7 +82,7 @@ fn files_are_read_up_to_the_limit() {
     let leaf = site.leaf();
     let dir = Dir::new("limit");
     let chain = dir.write("node.pem", &leaf.chain);
-    let key = dir.write("node.key", &leaf.key.serialize_pem());
+    let key = dir.write("node.key", &leaf.key().pem());
     let mut padded = site.root.clone();
     padded.push_str(&" ".repeat(MAX_PEM_FILE_BYTES - padded.len()));
     let at_limit = dir.write("at-limit.pem", &padded);
@@ -168,7 +168,7 @@ async fn hub_and_node_from_pem_files_connect_through_intermediates() {
         let leaf = site.leaf();
         (
             dir.write(&format!("{name}.pem"), &crlf(&leaf.chain)),
-            dir.write(&format!("{name}.key"), &leaf.key.serialize_pem()),
+            dir.write(&format!("{name}.key"), &leaf.key().pem()),
         )
     };
     let (hub_chain, hub_key) = files("hub");
@@ -208,7 +208,7 @@ fn a_key_file_that_does_not_match_the_certificate_is_refused() {
     let dir = Dir::new("mismatch");
     let ca = dir.write("ca.pem", &site.root);
     let chain = dir.write("node.pem", &leaf.chain);
-    let key = dir.write("other.key", &other.key.serialize_pem());
+    let key = dir.write("other.key", &other.key().pem());
     let error = ScNodeTlsConfig::from_pem_files(&ca, &chain, &key).unwrap_err();
     assert!(matches!(error, ScTlsConfigError::KeyMismatch), "{error:?}");
     let error = ScHubTlsConfig::from_pem_files(&ca, &chain, &key).unwrap_err();
@@ -248,7 +248,7 @@ fn a_key_from_a_fifo_loads() {
             return;
         }
     }
-    let key = leaf.key.serialize_pem();
+    let key = leaf.key().pem();
     // One writer per read: each opens the FIFO, writes the key in pieces
     // and closes it, which ends the reader's input.
     let feed = || {

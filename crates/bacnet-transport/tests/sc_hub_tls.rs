@@ -104,7 +104,7 @@ fn typed_config_validates_all_der_and_key_inputs() {
     assert_eq!(format!("{config:?}"), "ScHubTlsConfig { .. }");
     assert_eq!(format!("{:?}", config.clone()), "ScHubTlsConfig { .. }");
     // Preflight is not local issuer/date certification: the remote peer decides.
-    for id in [&f.wrong, &f.expired, &f.future] {
+    for id in [&f.wrong, &f.expired, &f.future, &f.namesake] {
         ScHubTlsConfig::from_der(
             vec![f.ca.clone()],
             vec![id.cert.clone()],
@@ -237,6 +237,8 @@ async fn assert_mutual_tls13_connect_relay_and_peer_denials(
             (Some(&f.wrong), &rustls::version::TLS13, rustls::AlertDescription::UnknownCA),
             (Some(&f.expired), &rustls::version::TLS13, rustls::AlertDescription::CertificateExpired),
             (Some(&f.future), &rustls::version::TLS13, rustls::AlertDescription::CertificateExpired),
+            // A chain naming the trusted CA that its key does not verify.
+            (Some(&f.namesake), &rustls::version::TLS13, rustls::AlertDescription::DecryptError),
             (Some(&f.good), &rustls::version::TLS12, rustls::AlertDescription::ProtocolVersion),
         ];
         for (i, (id, version, alert)) in cases.into_iter().enumerate() {

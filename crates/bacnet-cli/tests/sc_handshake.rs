@@ -3,8 +3,8 @@
 #[allow(dead_code)]
 mod support;
 
+use bacnet_test_pki::Usage::ClientAuth;
 use futures_util::FutureExt;
-use rcgen::ExtendedKeyUsagePurpose::ClientAuth;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use support::sc::{Leaf, Site, cli, read, with_fixture};

@@ -188,49 +188,30 @@ mod tests {
     #[cfg(feature = "sc-tls")]
     mod lint {
         use super::*;
+        use bacnet_test_pki::{Ca, Key, KeyAlg, Leaf, Spec};
 
         /// 2024-01-01T00:00:00Z.
         const NOW: i64 = 1_704_067_200;
 
-        struct Site {
-            params: rcgen::CertificateParams,
-            key: rcgen::KeyPair,
-        }
-
-        fn ca(name: &str) -> Site {
-            let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-            params.distinguished_name = rcgen::DistinguishedName::new();
-            params
-                .distinguished_name
-                .push(rcgen::DnType::CommonName, name);
-            Site {
-                params,
-                key: rcgen::KeyPair::generate().unwrap(),
-            }
+        /// A CA named `name`.
+        fn ca(name: &str) -> Ca {
+            Ca::root(Spec::new().common_name(name))
         }
 
         /// A node certificate valid from NOW for `days`, signed by `by`.
-        fn node(days: u64, by: &Site) -> (String, rcgen::KeyPair) {
-            let mut params = rcgen::CertificateParams::new(vec!["node".into()]).unwrap();
-            params.not_before = rcgen::date_time_ymd(2024, 1, 1);
-            params.not_after = params.not_before + std::time::Duration::from_secs(days * 86_400);
-            let key = rcgen::KeyPair::generate().unwrap();
-            let issuer = rcgen::Issuer::from_params(&by.params, &by.key);
-            (params.signed_by(&key, &issuer).unwrap().pem(), key)
+        fn node(days: u64, by: &Ca) -> Leaf {
+            let days = std::time::Duration::from_secs(days * 86_400);
+            by.leaf(Spec::names(["node"]).valid_for((2024, 1, 1), days))
         }
 
         /// A profile over `cert`, `key` and a bundle of `cas`.
-        fn profile(dir: &Path, cert: &str, key: &rcgen::KeyPair, cas: &[&Site]) -> Profile {
+        fn profile(dir: &Path, cert: &str, key: &Key, cas: &[&Ca]) -> Profile {
             let mut p = sc_profile(dir);
             let sc = p.sc.as_mut().unwrap();
-            let bundle: String = cas
-                .iter()
-                .map(|ca| ca.params.self_signed(&ca.key).unwrap().pem())
-                .collect();
+            let bundle: String = cas.iter().map(|ca| ca.pem()).collect();
             std::fs::write(&sc.ca, bundle).unwrap();
             std::fs::write(&sc.cert, cert).unwrap();
-            std::fs::write(&sc.key, key.serialize_pem()).unwrap();
+            std::fs::write(&sc.key, key.pem()).unwrap();
             p
         }
 
@@ -243,8 +224,9 @@ mod tests {
                 (25, Some("thirty days")),
                 (400, None),
             ] {
-                let (cert, key) = node(days, &site);
-                let checks = inspect_at(&profile(dir.path(), &cert, &key, &[&site]), Some(NOW));
+                let leaf = node(days, &site);
+                let (cert, key) = (leaf.pem(), leaf.key());
+                let checks = inspect_at(&profile(dir.path(), &cert, key, &[&site]), Some(NOW));
                 assert!(checks.errors.is_empty(), "{days}: {checks:?}");
                 match expected {
                     Some(words) => {
@@ -260,8 +242,9 @@ mod tests {
         fn expired_and_mismatched_credentials_are_errors() {
             let dir = tempfile::tempdir().unwrap();
             let site = ca("site");
-            let (cert, key) = node(400, &site);
-            let p = profile(dir.path(), &cert, &key, &[&site]);
+            let leaf = node(400, &site);
+            let (cert, key) = (leaf.pem(), leaf.key());
+            let p = profile(dir.path(), &cert, key, &[&site]);
             let expired = inspect_at(&p, Some(NOW + 401 * 86_400));
             assert!(
                 expired
@@ -275,7 +258,7 @@ mod tests {
             let skewed = inspect_at(&p, Some(NOW - 60));
             assert!(skewed.errors.is_empty(), "{skewed:?}");
             assert!(skewed.warnings[0].contains("valid in 60 s"), "{skewed:?}");
-            let other = rcgen::KeyPair::generate().unwrap();
+            let other = Key::generate(KeyAlg::P256);
             let mismatched = inspect_at(&profile(dir.path(), &cert, &other, &[&site]), Some(NOW));
             assert_eq!(mismatched.errors.len(), 1, "{mismatched:?}");
             assert!(mismatched.errors[0].starts_with("Key file:"));
@@ -286,13 +269,14 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let root = ca("site root");
             let issuing = ca("site issuing");
-            let (cert, key) = node(400, &issuing);
-            let checks = inspect_at(&profile(dir.path(), &cert, &key, &[&root]), Some(NOW));
+            let leaf = node(400, &issuing);
+            let (cert, key) = (leaf.pem(), leaf.key());
+            let checks = inspect_at(&profile(dir.path(), &cert, key, &[&root]), Some(NOW));
             assert!(checks.errors.is_empty(), "{checks:?}");
             assert_eq!(checks.warnings.len(), 1, "{checks:?}");
             assert!(checks.warnings[0].contains("signed the identity leaf directly"));
             let direct = inspect_at(
-                &profile(dir.path(), &cert, &key, &[&root, &issuing]),
+                &profile(dir.path(), &cert, key, &[&root, &issuing]),
                 Some(NOW),
             );
             assert_eq!(direct, Checks::default());

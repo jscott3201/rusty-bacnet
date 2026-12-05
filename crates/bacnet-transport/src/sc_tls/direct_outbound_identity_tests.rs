@@ -12,12 +12,7 @@ async fn outbound_verified_leaf_full_and_resumed_tls_have_new_incarnations() {
             .as_ref()
             .try_into()
             .unwrap();
-    let server = ScNodeTlsConfig::from_der(
-        vec![ca.ca.clone()],
-        chain,
-        PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-    )
-    .unwrap();
+    let server = ScNodeTlsConfig::from_der(vec![ca.ca.clone()], chain, key).unwrap();
     let listener = tokio::net::TcpListener::bind(loopback_addr())
         .await
         .unwrap();

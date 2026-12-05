@@ -231,6 +231,7 @@ mod coordinator {
     use crate::tui::profile::service::Service;
     use crate::tui::profile::store::Store;
     use crate::tui::worker::{EventSink, coordinator};
+    use bacnet_test_pki::{Ca, Key, KeyAlg, Spec};
     use std::path::Path;
     use tokio::sync::mpsc;
 
@@ -271,14 +272,8 @@ mod coordinator {
         }
     }
 
-    fn ca(name: &str) -> (rcgen::CertificateParams, rcgen::KeyPair) {
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        params.distinguished_name = rcgen::DistinguishedName::new();
-        params
-            .distinguished_name
-            .push(rcgen::DnType::CommonName, name);
-        (params, rcgen::KeyPair::generate().unwrap())
+    fn ca(name: &str) -> Ca {
+        Ca::root(Spec::new().common_name(name))
     }
 
     fn no_dial(hub: &std::net::TcpListener) {
@@ -296,8 +291,8 @@ mod coordinator {
         let url = format!("wss://127.0.0.1:{}", hub.local_addr().unwrap().port());
         let (root, files) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let p = sc_profile(files.path(), &url);
-        let other = rcgen::KeyPair::generate().unwrap();
-        std::fs::write(&p.sc.as_ref().unwrap().key, other.serialize_pem()).unwrap();
+        let other = Key::generate(KeyAlg::P256);
+        std::fs::write(&p.sc.as_ref().unwrap().key, other.pem()).unwrap();
         Store::new(root.path().into())
             .save("site", &p, true)
             .unwrap();
@@ -327,14 +322,10 @@ mod coordinator {
         // The leaf comes from an issuing CA the bundle lacks: a warning.
         let (root_ca, issuing) = (ca("site root"), ca("site issuing"));
         let sc = p.sc.as_ref().unwrap();
-        let key = rcgen::KeyPair::generate().unwrap();
-        let leaf = rcgen::CertificateParams::new(vec!["node".into()])
-            .unwrap()
-            .signed_by(&key, &rcgen::Issuer::from_params(&issuing.0, &issuing.1))
-            .unwrap();
+        let leaf = issuing.leaf(Spec::names(["node"]));
         std::fs::write(&sc.cert, leaf.pem()).unwrap();
-        std::fs::write(&sc.key, key.serialize_pem()).unwrap();
-        std::fs::write(&sc.ca, root_ca.0.self_signed(&root_ca.1).unwrap().pem()).unwrap();
+        std::fs::write(&sc.key, leaf.key().pem()).unwrap();
+        std::fs::write(&sc.ca, root_ca.pem()).unwrap();
         Store::new(root.path().into())
             .save("site", &p, true)
             .unwrap();

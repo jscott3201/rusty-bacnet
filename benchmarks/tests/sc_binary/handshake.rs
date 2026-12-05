@@ -2,8 +2,8 @@ use super::peer::Peer;
 use super::preflight::replace;
 use super::support::*;
 use bacnet_benchmarks::sc_helpers::*;
+use bacnet_test_pki::{Ca, Spec, Usage};
 use bacnet_transport::sc_tls::ScNodeTlsConfig;
-use rcgen::{CertificateParams, Issuer, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use std::sync::Arc;
 
@@ -117,28 +117,16 @@ async fn hub_identity_is_explicit_and_stable_across_binary_restart() {
 async fn actual_binaries_mutual_tls_reads_and_denials_recover() {
     // Distinct signing CA, hub, device and peer keys, with explicit EKUs.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
-    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    params
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, "Standalone SC test site");
-    let ca_key = KeyPair::generate().unwrap();
-    let ca = params.self_signed(&ca_key).unwrap();
-    let issuer = Issuer::from_params(&params, &ca_key);
+    let ca = Ca::root(Spec::new().common_name("Standalone SC test site"));
     let leaf = |name: &str, usage, years: Option<(i32, i32)>| {
-        let mut params = CertificateParams::new(vec![name.into()]).unwrap();
-        params.extended_key_usages = vec![usage];
+        let mut spec = Spec::names([name]).usage(usage);
         if let Some((start, end)) = years {
-            params.not_before = rcgen::date_time_ymd(start, 1, 1);
-            params.not_after = rcgen::date_time_ymd(end, 1, 1);
+            spec = spec.valid((start, 1, 1), (end, 1, 1));
         }
-        let key = KeyPair::generate().unwrap();
-        (
-            params.signed_by(&key, &issuer).unwrap().pem(),
-            key.serialize_pem(),
-        )
+        let leaf = ca.leaf(spec);
+        (leaf.pem(), leaf.key().pem())
     };
-    use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, ServerAuth};
+    use Usage::{ClientAuth, ServerAuth};
     let (server_cert_pem, server_key_pem) = leaf("127.0.0.1", ServerAuth, None);
     let (client_cert_pem, client_key_pem) = leaf("device", ClientAuth, None);
     let certs = CertMaterial {

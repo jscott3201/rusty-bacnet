@@ -25,6 +25,9 @@ members = [
     # The MCP server (#2066): out of default-members, with the CLI.
     "crates/bacnet-mcp",
     "crates/bacnet-integration-tests",
+    # The tests' one PKI (publish = false, #2917): a dev-dependency of the
+    # published crates, and a dependency of the unpublished benchmarks only.
+    "crates/bacnet-test-pki",
     "crates/rusty-bacnet",
     "crates/bacnet-cli",
     "benchmarks",
@@ -74,6 +77,7 @@ default-members = [
     "crates/bacnet-ops",
     "crates/bacnet-tool",
     "crates/bacnet-integration-tests",
+    "crates/bacnet-test-pki",
     "benchmarks",
 ]
 
@@ -118,6 +122,9 @@ bacnet-endpoint = { version = "0.15.0", path = "crates/bacnet-endpoint" }
 bacnet-ops = { version = "0.15.0", path = "crates/bacnet-ops" }
 bacnet-tool = { version = "0.15.0", path = "crates/bacnet-tool" }
 bacnet-mcp = { version = "0.15.0", path = "crates/bacnet-mcp", default-features = false }
+# The tests' certificates (#2917). Never published, so no version: `cargo
+# publish` leaves a dev-dependency without one out of the published manifest.
+bacnet-test-pki = { path = "crates/bacnet-test-pki" }
 thiserror = { version = "2", default-features = false }
 bitflags = "2"
 # 1.10.1: Bytes::from_owner (1.9) without its to_vec owner leak (#2743).
@@ -140,6 +147,11 @@ tokio-tungstenite = "0.30"
 # (another crate in a build can still turn it on; nothing depends on it).
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "logging"] }
 rustls = { version = "0.23.47", default-features = false, features = ["aws_lc_rs", "logging", "std"] }
+# rustls's own certificate types and path checker, for the tests (#2917):
+# the test PKI hands out the types, and tests read the checker's errors by
+# type. rustls already builds both with these features.
+rustls-pki-types = { version = "1.12", default-features = false, features = ["std"] }
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["std"] }
 # Clears private-key buffers on drop (#2621); already in the lock file via rustls.
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 # Constant-time password comparison (#2915); already in the lock file via

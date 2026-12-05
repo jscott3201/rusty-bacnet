@@ -225,21 +225,21 @@ async fn sc_tls_rejects_tls12_only_client() {
     );
 }
 
-/// mTLS hub rejects a client certificate signed by a CA that the hub does not trust.
+/// mTLS hub rejects a client certificate from a namesake of its CA: the
+/// CA's subject on another key.
 #[tokio::test]
-async fn sc_mtls_rejects_client_cert_from_wrong_ca() {
-    let hub_certs = generate_test_certs();
-    let wrong_client_certs = generate_test_certs();
+async fn sc_mtls_rejects_client_cert_from_a_namesake_ca() {
+    let certs = generate_test_certs_with_namesake_client();
     let hub_vmac = [0x30; 6];
 
-    let (mut hub, url) = start_sc_hub_mtls(&hub_certs, hub_vmac).await;
+    let (mut hub, url) = start_sc_hub_mtls(&certs, hub_vmac).await;
 
     assert_connect_fails(
         &url,
-        make_client_tls_config_mtls_with_client_identity(&hub_certs, &wrong_client_certs),
-        // Both generated CAs have rcgen's same default subject; verification
-        // finds that subject but the wrong signing key produces BadSignature,
-        // mapped to DecryptError by rustls 0.23.42 (error.rs).
+        make_client_tls_config_mtls(&certs),
+        // The client's issuer has the trusted CA's subject and another key:
+        // verification finds that subject, but the trusted key gives
+        // BadSignature, which rustls 0.23 sends as DecryptError (error.rs).
         "DecryptError",
     )
     .await;

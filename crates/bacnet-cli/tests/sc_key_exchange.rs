@@ -5,9 +5,9 @@
 #[allow(dead_code)]
 mod support;
 
+use bacnet_test_pki::Usage::ClientAuth;
 use bacnet_transport::sc::ScKeyExchangePolicy;
 use bacnet_transport::sc_hub::{ScHub, ScHubHandshakeTimeouts};
-use rcgen::ExtendedKeyUsagePurpose::ClientAuth;
 use support::sc::{Site, cli, read, with_fixture};
 use support::{Files, Process, bounded, failure};
 

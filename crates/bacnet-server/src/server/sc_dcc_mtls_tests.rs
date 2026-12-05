@@ -23,8 +23,12 @@ async fn sc_dcc_mtls_requires_client_and_server_trust() {
         f.hub(&certs).await;
         for (tls, expected) in [
             (&certs.missing, "CertificateRequired"),
-            // Same default subject but a different signing key: BadSignature.
-            (&certs.untrusted, "DecryptError"),
+            // The hub finds its CA by the issuer's name, and the signature
+            // fails under the CA's key: the hub's alert for a bad signature.
+            (&certs.namesake, "DecryptError"),
+            // No trusted CA has the issuer's name.
+            (&certs.stranger, "UnknownCA"),
+            // The client refuses the hub's certificate itself.
             (&certs.wrong_server_trust, "UnknownIssuer"),
         ] {
             let tcp = bounded(tokio::net::TcpStream::connect(

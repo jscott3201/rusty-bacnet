@@ -8,6 +8,7 @@ use std::time::Duration;
 use bacnet_client::client::BACnetClient;
 use bacnet_encoding::apdu::{Apdu, decode_apdu};
 use bacnet_encoding::npdu::decode_npdu;
+use bacnet_test_pki::{Ca, Leaf, Spec};
 use bacnet_transport::port::TransportPort;
 use bacnet_transport::sc::{ScActiveHub, ScTransport};
 use bacnet_transport::sc_frame::{ScFunction, decode_sc_message};
@@ -17,7 +18,7 @@ use bacnet_transport::tap::{TapDirection, TapPeer};
 use bacnet_types::data_link::DataLink;
 use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
-use tokio_rustls::rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use tokio_rustls::rustls::pki_types::CertificateDer;
 
 const HUB_VMAC: [u8; 6] = [0x10; 6];
 const CLIENT_VMAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x01];
@@ -26,34 +27,14 @@ const RESPONDER_VMAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x02];
 /// takes well under a second (#1811).
 const WAIT: Duration = Duration::from_secs(30);
 
-/// A CA, and a leaf under it for each name.
-fn pki(
-    names: &[&str],
-) -> (
-    CertificateDer<'static>,
-    Vec<(CertificateDer<'static>, Vec<u8>)>,
-) {
-    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let key = rcgen::KeyPair::generate().unwrap();
-    let ca = params.self_signed(&key).unwrap().der().clone();
-    let issuer = rcgen::Issuer::from_params(&params, &key);
+/// A CA, and a leaf for `localhost` under it named after each of `names`.
+fn pki(names: &[&str]) -> (CertificateDer<'static>, Vec<Leaf>) {
+    let ca = Ca::new();
     let leaves = names
         .iter()
-        .map(|name| {
-            let mut params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
-            params.distinguished_name = rcgen::DistinguishedName::new();
-            params
-                .distinguished_name
-                .push(rcgen::DnType::CommonName, *name);
-            let key = rcgen::KeyPair::generate().unwrap();
-            (
-                params.signed_by(&key, &issuer).unwrap().der().clone(),
-                key.serialize_der(),
-            )
-        })
+        .map(|name| ca.leaf(Spec::names(["localhost"]).common_name(*name)))
         .collect();
-    (ca, leaves)
+    (ca.der(), leaves)
 }
 
 async fn node(url: &str, tls: ScNodeTlsConfig, vmac: [u8; 6]) -> ScTransport<TlsWebSocket> {
@@ -65,12 +46,8 @@ async fn node(url: &str, tls: ScNodeTlsConfig, vmac: [u8; 6]) -> ScTransport<Tls
 async fn a_read_property_over_tls_is_tapped_in_plaintext() {
     let (ca, leaves) = pki(&["hub", "client", "responder"]);
     let tls = |index: usize| {
-        let (der, key) = &leaves[index];
-        (
-            vec![ca.clone()],
-            vec![der.clone()],
-            PrivatePkcs8KeyDer::from(key.clone()).into(),
-        )
+        let leaf: &Leaf = &leaves[index];
+        (vec![ca.clone()], leaf.chain(), leaf.key().der())
     };
     let (roots, chain, key) = tls(0);
     let hub_tls = ScHubTlsConfig::from_der(roots, chain, key).unwrap();

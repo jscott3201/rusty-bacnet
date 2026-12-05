@@ -14,8 +14,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rcgen::{CertificateParams, Issuer, KeyPair};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use bacnet_test_pki::{Ca, Spec};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 use super::key_exchange::exposure::exposed;
 use super::{ScNodeTlsConfig, TlsWebSocket};
@@ -26,43 +26,28 @@ use crate::sc::{
 };
 use crate::sc_hub::{ScHub, ScHubTlsConfig};
 
-struct Site {
-    params: CertificateParams,
-    key: KeyPair,
-    ca: CertificateDer<'static>,
-}
+struct Site(Ca);
 
 impl Site {
     fn new() -> Self {
-        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = KeyPair::generate().unwrap();
-        let ca = params.self_signed(&key).unwrap().der().clone();
-        Self { params, key, ca }
+        Self(Ca::new())
     }
 
     fn identity(&self) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
-        let key = KeyPair::generate().unwrap();
-        let cert = CertificateParams::new(vec!["127.0.0.1".into()])
-            .unwrap()
-            .signed_by(&key, &Issuer::from_params(&self.params, &self.key))
-            .unwrap();
-        (
-            cert.der().clone(),
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )
+        let leaf = self.0.leaf(Spec::names(["127.0.0.1"]));
+        (leaf.der(), leaf.key().der())
     }
 
     /// A node under the default policy, `PreferHybrid`.
     fn node(&self) -> ScNodeTlsConfig {
         let (cert, key) = self.identity();
-        ScNodeTlsConfig::from_der(vec![self.ca.clone()], vec![cert], key).unwrap()
+        ScNodeTlsConfig::from_der(vec![self.0.der()], vec![cert], key).unwrap()
     }
 
     /// A hub under the default policy, `PreferHybrid`.
     fn hub(&self) -> ScHubTlsConfig {
         let (cert, key) = self.identity();
-        ScHubTlsConfig::from_der(vec![self.ca.clone()], vec![cert], key).unwrap()
+        ScHubTlsConfig::from_der(vec![self.0.der()], vec![cert], key).unwrap()
     }
 }
 

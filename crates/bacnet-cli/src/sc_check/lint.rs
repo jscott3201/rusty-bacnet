@@ -220,20 +220,22 @@ pub(crate) fn hub_check(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bacnet_test_pki::{Ca, Key, KeyAlg, Leaf, Spec};
 
     const NOW: i64 = 1_704_067_200; // 2024-01-01T00:00:00Z
 
     /// A self-signed certificate valid from NOW for `days`, and its key.
     fn files(dir: &Path, days: u64) -> (std::path::PathBuf, std::path::PathBuf) {
-        let pair = rcgen::KeyPair::generate().unwrap();
-        let mut params = rcgen::CertificateParams::new(vec!["node".into()]).unwrap();
-        params.not_before = rcgen::date_time_ymd(2024, 1, 1);
-        params.not_after = params.not_before + std::time::Duration::from_secs(days * 86_400);
+        let leaf = Leaf::self_signed(Spec::names(["node"]).valid_for((2024, 1, 1), days_of(days)));
         let cert = dir.join("node.pem");
         let key = dir.join("node.key");
-        std::fs::write(&cert, params.self_signed(&pair).unwrap().pem()).unwrap();
-        std::fs::write(&key, pair.serialize_pem()).unwrap();
+        std::fs::write(&cert, leaf.pem()).unwrap();
+        std::fs::write(&key, leaf.key().pem()).unwrap();
         (cert, key)
+    }
+
+    fn days_of(days: u64) -> std::time::Duration {
+        std::time::Duration::from_secs(days * 86_400)
     }
 
     fn codes(lint: &Lint, weight: Weight) -> Vec<&str> {
@@ -278,7 +280,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (cert, _) = files(dir.path(), 400);
         let other = dir.path().join("other.key");
-        std::fs::write(&other, rcgen::KeyPair::generate().unwrap().serialize_pem()).unwrap();
+        std::fs::write(&other, Key::generate(KeyAlg::P256).pem()).unwrap();
         let lint = Lint::run(&cert, Some(&cert), Some(&other), Some(NOW)).unwrap();
         assert_eq!(codes(&lint, Weight::Hard), ["key.mismatch"]);
         assert!(lint.refusal().unwrap().contains("Key file:"));
@@ -308,13 +310,7 @@ mod tests {
 
     /// A self-signed CA certificate, as PEM.
     fn ca_pem(name: &str) -> String {
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        params
-            .distinguished_name
-            .push(rcgen::DnType::CommonName, name);
-        let key = rcgen::KeyPair::generate().unwrap();
-        params.self_signed(&key).unwrap().pem()
+        Ca::root(Spec::new().common_name(name)).pem()
     }
 
     #[test]
@@ -366,33 +362,22 @@ mod tests {
         }
     }
 
-    /// A CA with `ca_key` and a leaf with `leaf_key` that it issued, valid
-    /// from NOW for 400 days, as files: the CA, the leaf and its key.
-    fn site(
-        dir: &Path,
-        name: &str,
-        ca_key: rcgen::KeyPair,
-        leaf_key: rcgen::KeyPair,
-    ) -> [std::path::PathBuf; 3] {
-        let mut ca = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-        ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        ca.distinguished_name
-            .push(rcgen::DnType::CommonName, format!("{name} CA"));
-        let ca_pem = ca.self_signed(&ca_key).unwrap().pem();
-        let mut leaf = rcgen::CertificateParams::new(vec!["node".into()]).unwrap();
-        leaf.not_before = rcgen::date_time_ymd(2024, 1, 1);
-        leaf.not_after = leaf.not_before + std::time::Duration::from_secs(400 * 86_400);
-        let issuer = rcgen::Issuer::from_params(&ca, &ca_key);
-        let leaf_pem = leaf.signed_by(&leaf_key, &issuer).unwrap().pem();
+    /// A CA with a key of `ca_key` and a leaf with a key of `leaf_key` that
+    /// it issued, valid from NOW for 400 days, as files: the CA, the leaf
+    /// and its key.
+    fn site(dir: &Path, name: &str, ca_key: KeyAlg, leaf_key: KeyAlg) -> [std::path::PathBuf; 3] {
+        let ca = Ca::root(Spec::new().common_name(format!("{name} CA")).key(ca_key));
+        let leaf = ca.leaf(
+            Spec::names(["node"])
+                .key(leaf_key)
+                .valid_for((2024, 1, 1), days_of(400)),
+        );
         let paths = [
             dir.join(format!("{name}-ca.pem")),
             dir.join(format!("{name}.pem")),
             dir.join(format!("{name}.key")),
         ];
-        for (path, text) in paths
-            .iter()
-            .zip([ca_pem, leaf_pem, leaf_key.serialize_pem()])
-        {
+        for (path, text) in paths.iter().zip([ca.pem(), leaf.pem(), leaf.key().pem()]) {
             std::fs::write(path, text).unwrap();
         }
         paths
@@ -405,11 +390,10 @@ mod tests {
     /// and none of these refuses a dial.
     #[test]
     fn a_leaf_beyond_the_required_profile_is_a_notice_before_a_dial() {
-        use rcgen::{KeyPair, PKCS_ECDSA_P384_SHA384, PKCS_RSA_SHA256, RsaKeySize};
         let dir = tempfile::tempdir().unwrap();
-        let p384 = || KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
-        let rsa = || KeyPair::generate_rsa_for(&PKCS_RSA_SHA256, RsaKeySize::_3072).unwrap();
-        let p256 = || KeyPair::generate().unwrap();
+        let p384 = || KeyAlg::P384;
+        let rsa = || KeyAlg::Rsa3072;
+        let p256 = || KeyAlg::P256;
         const CODE: &str = "algorithm.beyond_required_profile";
         let leaf_key = "the leaf's key is";
         let signed = "its CA signed it with";

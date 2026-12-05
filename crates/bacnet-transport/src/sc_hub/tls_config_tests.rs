@@ -4,26 +4,13 @@ use crate::sc_hub::{
     ScHubCertificateBinding, ScHubCertificateBindings, ScHubGracefulTimeouts, ScHubProbePolicy,
 };
 use crate::sc_tls::server_accept::hybrid_only_config;
-use rcgen::{CertificateParams, Issuer, KeyPair};
-use rustls::pki_types::PrivatePkcs8KeyDer;
+use bacnet_test_pki::{Ca, Spec};
 use std::time::Duration;
 
 fn hub_config() -> ScHubTlsConfig {
-    let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let ca_key = KeyPair::generate().unwrap();
-    let ca_cert = ca.self_signed(&ca_key).unwrap();
-    let key = KeyPair::generate().unwrap();
-    let leaf = CertificateParams::new(vec!["localhost".into()])
-        .unwrap()
-        .signed_by(&key, &Issuer::from_params(&ca, &ca_key))
-        .unwrap();
-    ScHubTlsConfig::from_der(
-        vec![ca_cert.der().clone()],
-        vec![leaf.der().clone()],
-        PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-    )
-    .unwrap()
+    let ca = Ca::new();
+    let leaf = ca.leaf(Spec::names(["localhost"]));
+    ScHubTlsConfig::from_der(vec![ca.der()], leaf.chain(), leaf.key().der()).unwrap()
 }
 
 fn groups(config: &rustls::ServerConfig) -> Vec<u16> {

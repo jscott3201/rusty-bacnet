@@ -87,10 +87,15 @@ test-support = []
 
 [dev-dependencies]
 proptest.workspace = true
+# The tests' certificates (#2917); rcgen itself only for the certificate
+# inspection tests' hand-made extensions and the hub's doc examples.
+bacnet-test-pki.workspace = true
 rcgen.workspace = true
 # `tls12` on purpose: the tests then prove that an SC ClientHello lists no
 # TLS 1.2 suite even in a build that compiles TLS 1.2 in (#2871).
 rustls = { workspace = true, features = ["tls12"] }
+# The tests read a refused chain's webpki error by its type (#2917).
+rustls-webpki.workspace = true
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }
 
 # The tests' rlimit, interface-index and packet-info oracle calls (#1881).

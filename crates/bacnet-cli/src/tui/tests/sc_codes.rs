@@ -6,10 +6,9 @@
 
 use std::sync::Arc;
 
+use bacnet_test_pki::Usage;
 use bacnet_transport::sc::{ScActiveHub, ScWebSocketErrorKind};
 use bacnet_types::enums::ErrorCode;
-use rcgen::ExtendedKeyUsagePurpose;
-use rustls::pki_types::PrivatePkcs8KeyDer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::sc_hub::{Leaf, Site, client_leaf, refused};
@@ -78,10 +77,7 @@ async fn a_refused_dial_shows_tcp_connection_refused() {
 async fn answering_503(cert: &Leaf) -> (String, tokio::task::JoinHandle<()>) {
     let config = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_no_client_auth()
-        .with_single_cert(
-            vec![cert.der.clone()],
-            PrivatePkcs8KeyDer::from(cert.key.serialize_der()).into(),
-        )
+        .with_single_cert(cert.chain(), cert.key().der())
         .unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -109,7 +105,7 @@ async fn answering_503(cert: &Leaf) -> (String, tokio::task::JoinHandle<()>) {
 async fn a_hub_answering_503_shows_http_temporary_unavailable() {
     let site = Site::new("tui busy CA");
     let node = client_leaf(&site);
-    let busy = site.leaf("busy hub", ExtendedKeyUsagePurpose::ServerAuth, None, None);
+    let busy = site.leaf("busy hub", Usage::ServerAuth, None, None);
     let (url, task) = answering_503(&busy).await;
     let mut app = refused(&site, &node, &url).await;
     task.await.unwrap();

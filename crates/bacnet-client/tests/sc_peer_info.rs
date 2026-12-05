@@ -2,38 +2,23 @@
 #![cfg(feature = "sc-tls")]
 
 use bacnet_client::client::BACnetClient;
+use bacnet_test_pki::{Ca, Spec};
 use bacnet_transport::any::AnyTransport;
 use bacnet_transport::sc::{ScConnectError, ScWebSocketErrorKind};
 use bacnet_transport::sc_hub::{ScHub, ScHubTlsConfig};
 use bacnet_transport::sc_tls::ScNodeTlsConfig;
-use tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer;
 
 #[path = "support/sc_peer_certificates.rs"]
 mod certificate_example;
 
 #[tokio::test]
 async fn configured_concrete_and_erased_clients_observe_their_accepted_hub() {
-    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let key = rcgen::KeyPair::generate().unwrap();
-    let ca = params.self_signed(&key).unwrap().der().clone();
-    let issuer = rcgen::Issuer::from_params(&params, &key);
-    let leaf = |name: &str| {
-        let mut params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
-        params.distinguished_name = rcgen::DistinguishedName::new();
-        params
-            .distinguished_name
-            .push(rcgen::DnType::CommonName, name);
-        let key = rcgen::KeyPair::generate().unwrap();
-        (
-            params.signed_by(&key, &issuer).unwrap().der().clone(),
-            PrivatePkcs8KeyDer::from(key.serialize_der()),
-        )
-    };
-    let (hub_der, hub_key) = leaf("client fixture hub");
-    let (node_der, node_key) = leaf("client fixture node");
-    let tls = ScNodeTlsConfig::from_der(vec![ca.clone()], vec![node_der], node_key.into()).unwrap();
-    let config = ScHubTlsConfig::from_der(vec![ca], vec![hub_der.clone()], hub_key.into()).unwrap();
+    let ca = Ca::new();
+    let leaf = |name: &str| ca.leaf(Spec::names(["localhost"]).common_name(name));
+    let (hub, node) = (leaf("client fixture hub"), leaf("client fixture node"));
+    let hub_der = hub.der();
+    let tls = ScNodeTlsConfig::from_der(vec![ca.der()], node.chain(), node.key().der()).unwrap();
+    let config = ScHubTlsConfig::from_der(vec![ca.der()], hub.chain(), hub.key().der()).unwrap();
     let mut hub = ScHub::start("127.0.0.1:0", config, [0x10; 6], [0x10; 16])
         .await
         .unwrap();

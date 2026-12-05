@@ -3,9 +3,9 @@
 //! control-message limit (#2034) and the broadcast sender budget (#2900).
 use std::sync::Arc;
 
+use bacnet_test_pki::{Ca, Leaf, Spec};
 use futures_util::{SinkExt, StreamExt};
-use rcgen::{CertificateParams, Issuer, KeyPair};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+use rustls::pki_types::ServerName;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::ClientRequestBuilder;
 
@@ -17,44 +17,32 @@ use crate::sc_tls::boxed;
 /// One CA, the hub's certificate for localhost, and a fresh client
 /// certificate for each [`Site::client`].
 pub(super) struct Site {
-    params: CertificateParams,
-    key: KeyPair,
-    ca: CertificateDer<'static>,
+    ca: Ca,
 }
 
 impl Site {
     pub(super) fn new() -> Self {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = KeyPair::generate().unwrap();
-        let ca = params.self_signed(&key).unwrap().der().clone();
-        Self { params, key, ca }
+        Self { ca: Ca::new() }
     }
 
-    fn leaf(&self, name: &str) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
-        let key = KeyPair::generate().unwrap();
-        let leaf = CertificateParams::new(vec![name.into()])
-            .unwrap()
-            .signed_by(&key, &Issuer::from_params(&self.params, &self.key))
-            .unwrap();
-        let key = PrivatePkcs8KeyDer::from(key.serialize_der()).into();
-        (leaf.der().clone(), key)
+    fn leaf(&self, name: &str) -> Leaf {
+        self.ca.leaf(Spec::names([name]))
     }
 
     pub(super) fn hub(&self) -> ScHubTlsConfig {
-        let (leaf, key) = self.leaf("localhost");
-        ScHubTlsConfig::from_der(vec![self.ca.clone()], vec![leaf], key).unwrap()
+        let leaf = self.leaf("localhost");
+        ScHubTlsConfig::from_der(vec![self.ca.der()], leaf.chain(), leaf.key().der()).unwrap()
     }
 
     /// A client presenting a certificate no other client has.
     pub(super) fn client(&self) -> Arc<rustls::ClientConfig> {
-        let (leaf, key) = self.leaf("bacnet-client");
+        let leaf = self.leaf("bacnet-client");
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(self.ca.clone()).unwrap();
+        roots.add(self.ca.der()).unwrap();
         let config = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
-            .with_client_auth_cert(vec![leaf], key)
+            .with_client_auth_cert(leaf.chain(), leaf.key().der())
             .unwrap();
         Arc::new(config)
     }

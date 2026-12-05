@@ -9,16 +9,16 @@ use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_services::device_mgmt::DeviceCommunicationControlRequest;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
+use bacnet_test_pki::{Ca, Leaf, Spec, Usage};
 use bacnet_transport::port::ReceivedNpdu;
 use bacnet_transport::sc::ScTransport;
 use bacnet_transport::sc_hub::{ScHub, ScHubHandshakeTimeouts, ScHubTlsConfig};
 use bacnet_transport::sc_tls::{ScNodeTlsConfig, TlsWebSocket};
 use bacnet_types::enums::EnableDisable;
 use futures_util::FutureExt;
-use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, Issuer, KeyPair};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
-use tokio_rustls::rustls::{self, pki_types::PrivatePkcs8KeyDer};
+use tokio_rustls::rustls;
 
 pub(super) const SERVER: [u8; 6] = [2, 0, 0, 0, 0, 1];
 pub(super) const PEERS: [[u8; 6]; 2] = [[2, 0, 0, 0, 0, 2], [2, 0, 0, 0, 0, 3]];
@@ -37,78 +37,60 @@ pub(super) async fn bounded<T>(future: impl Future<Output = T>) -> T {
 pub(super) struct Certificates {
     pub hub: ScHubTlsConfig,
     pub clients: Vec<ScNodeTlsConfig>,
+    /// Trusts the hub, and offers no client certificate.
     pub missing: Arc<rustls::ClientConfig>,
-    pub untrusted: Arc<rustls::ClientConfig>,
+    /// Offers a client leaf of an impostor of the hub's CA: the CA's name on
+    /// a key of its own.
+    pub namesake: Arc<rustls::ClientConfig>,
+    /// Offers a client leaf of a CA the hub does not trust.
+    pub stranger: Arc<rustls::ClientConfig>,
+    /// Offers a client leaf of the hub's CA, and trusts no hub certificate.
     pub wrong_server_trust: Arc<rustls::ClientConfig>,
 }
 
 impl Certificates {
     pub fn new() -> Self {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let ca_key = KeyPair::generate().unwrap();
-        let ca = params.self_signed(&ca_key).unwrap();
-        let issuer = Issuer::from_params(&params, &ca_key);
+        let ca = Ca::new();
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(ca.der().clone()).unwrap();
-        let leaf = |name: &str, usage| {
-            let mut params = CertificateParams::new(vec![name.into()]).unwrap();
-            params.extended_key_usages = vec![usage];
-            let key = KeyPair::generate().unwrap();
-            let cert = params.signed_by(&key, &issuer).unwrap();
-            (
-                cert.der().clone(),
-                PrivatePkcs8KeyDer::from(key.serialize_der()),
-            )
+        roots.add(ca.der()).unwrap();
+        let peer = |ca: &Ca, name: &str| ca.leaf(Spec::names([name]).usage(Usage::ClientAuth));
+        let client = |leaf: Leaf, roots: rustls::RootCertStore| {
+            let config =
+                rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+                    .with_root_certificates(roots)
+                    .with_client_auth_cert(leaf.chain(), leaf.key().der())
+                    .unwrap();
+            Arc::new(config)
         };
-        let (hub_cert, hub_key) = leaf("127.0.0.1", ExtendedKeyUsagePurpose::ServerAuth);
-        let hub = ScHubTlsConfig::from_der(
-            vec![ca.der().clone()],
-            vec![hub_cert.clone()],
-            hub_key.into(),
-        )
-        .unwrap();
-        let mut certs = vec![hub_cert];
+        let hub = ca.leaf(Spec::names(["127.0.0.1"]).usage(Usage::ServerAuth));
+        let mut certs = vec![hub.der()];
+        let hub = ScHubTlsConfig::from_der(vec![ca.der()], hub.chain(), hub.key().der()).unwrap();
         let clients = (0..3)
             .map(|index| {
-                let (cert, key) = leaf(
-                    &format!("peer-{index}"),
-                    ExtendedKeyUsagePurpose::ClientAuth,
+                let leaf = peer(&ca, &format!("peer-{index}"));
+                assert!(
+                    !certs.contains(&leaf.der()),
+                    "endpoint certificates must differ"
                 );
-                assert!(!certs.contains(&cert), "endpoint certificates must differ");
-                certs.push(cert.clone());
-                ScNodeTlsConfig::from_der(vec![ca.der().clone()], vec![cert], key.into()).unwrap()
+                certs.push(leaf.der());
+                ScNodeTlsConfig::from_der(vec![ca.der()], leaf.chain(), leaf.key().der()).unwrap()
             })
             .collect();
         let missing =
             rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
                 .with_root_certificates(roots.clone())
                 .with_no_client_auth();
-        let rogue_key = KeyPair::generate().unwrap();
-        let mut rogue_params = CertificateParams::new(vec!["untrusted-peer".into()]).unwrap();
-        rogue_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-        let rogue = rogue_params.self_signed(&rogue_key).unwrap();
-        let untrusted =
-            rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-                .with_root_certificates(roots)
-                .with_client_auth_cert(
-                    vec![rogue.der().clone()],
-                    PrivatePkcs8KeyDer::from(rogue_key.serialize_der()).into(),
-                )
-                .unwrap();
-        let (cert, key) = leaf("wrong-server-trust", ExtendedKeyUsagePurpose::ClientAuth);
-        let wrong_server_trust =
-            rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-                .with_root_certificates(rustls::RootCertStore::empty())
-                .with_client_auth_cert(vec![cert], key.into())
-                .unwrap();
         Self {
             hub,
             clients,
             missing: Arc::new(missing),
-            untrusted: Arc::new(untrusted),
-            wrong_server_trust: Arc::new(wrong_server_trust),
+            namesake: client(peer(&ca.impostor(), "namesake-peer"), roots.clone()),
+            stranger: client(peer(&Ca::new(), "stranger-peer"), roots),
+            wrong_server_trust: client(
+                peer(&ca, "wrong-server-trust"),
+                rustls::RootCertStore::empty(),
+            ),
         }
     }
 }
