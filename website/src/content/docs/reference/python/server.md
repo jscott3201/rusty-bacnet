@@ -122,6 +122,7 @@ def __init__(
     max_unconfirmed_in_flight_per_peer: int = 8,
     confirmed_recovery_reserve: int = 4,
     max_recovery_in_flight_per_peer: int = 1,
+    max_segmented_responses_per_peer: int = 8,
     rpm_max_result_elements: int = 256,
     rpm_max_service_ack_bytes: int = 16384,
     alarm_summary_max_objects: int = 4096,
@@ -3483,6 +3484,8 @@ Keys:
 - `abort_admitted_total: int`
 - `confirmed_fallback_dropped_total: int`
 - `abort_shutdown_rejected_total: int`
+- `segmented_global_overloaded_total: int`
+- `segmented_peer_overloaded_total: int`
 
 ## ScHubOutcomeCounts
 

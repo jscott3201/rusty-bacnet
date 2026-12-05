@@ -312,6 +312,7 @@ mod answer_end;
 mod control_limits;
 mod duplicate_window;
 mod get_event_information;
+mod peer_share;
 mod refusal_warnings;
 mod request_byte_budget;
 mod request_byte_budget_failures;
