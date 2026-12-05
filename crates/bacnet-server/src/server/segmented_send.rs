@@ -84,7 +84,8 @@ impl SegmentedSendRegistry {
             self.peer_refused.fetch_add(1, Ordering::Relaxed);
             return None;
         }
-        peers.insert(peer.clone(), live + 1);
+        // `copied`, not `clone`: see `CanonicalRequester::copied`.
+        peers.insert(peer.copied(), live + 1);
         drop(peers);
         Some(PeerShare {
             registry: self,
