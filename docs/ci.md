@@ -2193,20 +2193,17 @@ To release:
      `website/src/lib/site.mjs`, so it fails until they match. The README's
      Rust blocks are compiled against `dev`; this is the point where the
      release catches up with them.
-   - At 0.15.0, after the Pages deploy, point these README links at the new
-     pages: the MCP row and section (now `docs/mcp.md`) at `guides/ai-agents/`,
-     the shared-endpoints row (now `development/shared-endpoints/`) at
-     `integrate/shared-endpoints/`, the routing row (now
-     `docs/rust-api.md#bacnet-network`) at `integrate/router/`, the Rust
-     server's link (now `docs/rust-api.md#bacnet-server`) at
-     `integrate/server/`, the crate map (now `reference/api/`) at
-     `reference/rust/`, building from source (now
-     `development/overview/#build-a-source-checkout`) at
-     `development/build-from-source/`, and the transports link (now
-     `reference/transports/`) at `connect/overview/` if wanted; the same
-     build-from-source link sits in `docs/rust-api.md` and
-     `docs/python-api.md`. Then `curl -sI` every
-     `jscott3201.github.io/rusty-bacnet/` link in the README for a 200.
+   - Point README links whose target the live site has since replaced at
+     the new page, and do the same for `docs/rust-api.md` and
+     `docs/python-api.md`, which carry the build-from-source link. 0.16.0
+     did this for the pages 0.15.0's site added: the MCP row and section
+     now link `guides/ai-agents/`, the shared-endpoints row
+     `integrate/shared-endpoints/`, the routing row `integrate/router/` and
+     `connect/across-subnets/`, the Rust server `integrate/server/`, the
+     crate map `reference/rust/` and building from source
+     `development/build-from-source/`. Then `curl -sI` every
+     `jscott3201.github.io/rusty-bacnet/` link in the README for a 200; a
+     page the release itself adds answers 404 until its Pages deploy.
 
    **Website samples (#2648).** The samples under `website/examples`
    (`website/src/data/samples.json`) stay on the last release while their

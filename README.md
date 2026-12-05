@@ -28,9 +28,9 @@ local lab. It targets ASHRAE Standard 135-2020 and isn't BTL certified.
 | Rust client and server | Tokio roles: discovery, segmentation, COV, alarms, and an object database with the standard object types | [Rust guide](https://jscott3201.github.io/rusty-bacnet/start/rust/) |
 | Python (asyncio) | Client, server and SC hub, with typed values and COV streams | [Python guide](https://jscott3201.github.io/rusty-bacnet/start/python/) |
 | `bacnet` CLI and terminal UI | One-shot commands with JSON output; a full-screen browser, watch list and guarded writes | [CLI reference](docs/CLI.md), [terminal UI](https://jscott3201.github.io/rusty-bacnet/tui/overview/) |
-| MCP server (since 0.15.0) | Tools for AI agent hosts, live only on a profile a person authorized; read-only unless that profile offers writes | [`docs/mcp.md`](docs/mcp.md) |
-| Shared endpoints | One transport that runs both a client and a full server | [Shared endpoints](https://jscott3201.github.io/rusty-bacnet/development/shared-endpoints/) |
-| Routing and BBMD | A router between networks and transports; BBMDs and foreign devices | [`bacnet-network`](docs/rust-api.md#bacnet-network) |
+| MCP server (since 0.15.0) | Tools for AI agent hosts, live only on a profile a person authorized; read-only unless that profile offers writes | [AI agents guide](https://jscott3201.github.io/rusty-bacnet/guides/ai-agents/) |
+| Shared endpoints | One transport that runs both a client and a full server | [Shared endpoints](https://jscott3201.github.io/rusty-bacnet/integrate/shared-endpoints/) |
+| Routing and BBMD | A router between networks and transports; BBMDs and foreign devices | [Routers](https://jscott3201.github.io/rusty-bacnet/integrate/router/), [BBMDs](https://jscott3201.github.io/rusty-bacnet/connect/across-subnets/) |
 | Embedded `no_std` cores | MS/TP, BACnet/IP and routing without an allocator | [Embedded guide](https://jscott3201.github.io/rusty-bacnet/start/embedded/) |
 
 ## Quickstart
@@ -146,7 +146,7 @@ programs in [`examples/`](examples/).
 ### Serve objects from Rust
 
 A device with one analog input, using the dependencies from [Install](#rust)
-(more in [`docs/rust-api.md`](docs/rust-api.md#bacnet-server)):
+(more in [Serve objects](https://jscott3201.github.io/rusty-bacnet/integrate/server/)):
 
 ```rust
 use bacnet_objects::DeviceIdentity;
@@ -265,7 +265,7 @@ The agent host's configuration, here Claude Code's `.mcp.json`:
 }
 ```
 
-More: [`docs/mcp.md`](docs/mcp.md), including the profile's `[mcp]` limits.
+More: the [AI agents guide](https://jscott3201.github.io/rusty-bacnet/guides/ai-agents/), and [`docs/mcp.md`](docs/mcp.md#profile-keys) for every key of the profile's `[mcp]` table.
 
 ## Install
 
@@ -294,7 +294,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 ```
 
 The 0.16 release uses edition 2024 and needs Rust 1.95 or newer
-([building from source](https://jscott3201.github.io/rusty-bacnet/development/overview/#build-a-source-checkout)).
+([building from source](https://jscott3201.github.io/rusty-bacnet/development/build-from-source/)).
 
 ## Transports
 
@@ -418,7 +418,7 @@ library versions).
 ## Crates
 
 Depend on the highest layer that covers your task; the
-[API reference](https://jscott3201.github.io/rusty-bacnet/reference/api/) and
+[Rust crate map](https://jscott3201.github.io/rusty-bacnet/reference/rust/) and
 [architecture notes](docs/architecture.md) have the details.
 
 - **Codecs and cores** (`no_std`, no allocator): `bacnet-time`, `bacnet-npdu`, `bacnet-mstp-codec`, `bacnet-bip-codec`, `bacnet-mstp-core`, `bacnet-bip-core`, `bacnet-router-core`
