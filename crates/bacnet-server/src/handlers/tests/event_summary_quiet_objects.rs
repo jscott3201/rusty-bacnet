@@ -3,11 +3,12 @@
 //! into and out of an answer (#2920).
 //!
 //! An object in NORMAL with every transition acknowledged is in no
-//! GetEventInformation or GetAlarmSummary answer, but each request still
-//! checks it: GetEventInformation and GetEnrollmentSummary resolve its
-//! Notification Class and fail when they can't. These tests pin that, so a
-//! request that stops reading such objects must keep giving the same
-//! answers and the same refusals.
+//! GetEventInformation or GetAlarmSummary answer, and in no
+//! GetEnrollmentSummary answer whose filters leave such objects out. A
+//! request reads only the objects that can be in its answer, so it doesn't
+//! resolve that object's Notification Class and a missing one doesn't fail
+//! it. Once the object leaves NORMAL the request reads it and fails as any
+//! request does on an object it can't summarize.
 
 use bacnet_device_core::event::{EventSummaryFault, GetEventInformationBudget, after_write};
 use bacnet_objects::binary::BinaryInputObject;
@@ -20,10 +21,6 @@ use bacnet_types::bitstring::EventTransitionBits;
 use bacnet_types::enums::{AcknowledgmentFilter, EnrollmentSummaryEventStateFilter};
 
 use super::*;
-
-fn analog_input(instance: u32) -> ObjectIdentifier {
-    ObjectIdentifier::new(ObjectType::ANALOG_INPUT, instance).unwrap()
-}
 
 fn binary_input(instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::BINARY_INPUT, instance).unwrap()
@@ -169,63 +166,82 @@ fn commit(db: &mut ObjectDatabase, oid: ObjectIdentifier) {
         .expect("the commit succeeds");
 }
 
-/// An Analog Input as it is built names class 0, in NORMAL with nothing to
-/// acknowledge. With no Notification Class 0 it fails GetEventInformation
-/// when the request reaches it, and GetEnrollmentSummary under every
-/// filter, the ones that would leave it out included. GetAlarmSummary
-/// reads no class. Adding the class clears both.
+/// A Binary Input naming class 5, which doesn't exist, in NORMAL with
+/// nothing to acknowledge: GetEventInformation and GetAlarmSummary answer
+/// without it, and so does GetEnrollmentSummary under the filters that
+/// leave it out. An unfiltered GetEnrollmentSummary has it in its answer
+/// and fails. Once it goes to OFFNORMAL every request that summarizes it
+/// fails, until the class is there.
 #[test]
-fn a_quiet_built_in_object_naming_a_missing_class_fails_the_requests_that_resolve_it() {
+fn a_missing_class_fails_only_the_requests_whose_answer_has_the_object() {
+    let active = Some(EnrollmentSummaryEventStateFilter::ACTIVE);
     let mut db = ObjectDatabase::new();
-    db.add(Box::new(
-        AnalogInputObject::new(1, "AI-1", EngineeringUnits::DEGREES_CELSIUS).unwrap(),
-    ))
-    .unwrap();
-
-    let Err(EventInformationFailure::Projection(problem)) = event_information(&db, None) else {
-        panic!("a quiet object's missing class must fail the request");
-    };
-    assert_eq!(problem.object_identifier, analog_input(1));
-    assert!(
-        matches!(problem.fault, EventSummaryFault::MissingClass(0)),
-        "{:?}",
-        problem.fault
-    );
-    // A cursor at the object is past it, so nothing checks it.
-    assert_eq!(event_information(&db, Some(analog_input(1))).unwrap(), []);
-    assert_eq!(alarms(&db), []);
-    for (acknowledgment, event_state) in [
-        (AcknowledgmentFilter::ALL, None),
-        (AcknowledgmentFilter::NOT_ACKED, None),
-        (
-            AcknowledgmentFilter::ALL,
-            Some(EnrollmentSummaryEventStateFilter::ACTIVE),
-        ),
-    ] {
-        assert_operational_problem(&enrollments(&db, acknowledgment, event_state).unwrap_err());
-    }
-
-    db.add(Box::new(NotificationClass::new(0, "NC-0").unwrap()))
+    let mut input = alarming_binary_input(1);
+    input
+        .write_property(
+            PropertyIdentifier::NOTIFICATION_CLASS,
+            None,
+            PropertyValue::Unsigned(5),
+            None,
+        )
         .unwrap();
+    db.add(Box::new(input)).unwrap();
+    let input = binary_input(1);
+
     assert_eq!(event_information(&db, None).unwrap(), []);
     assert_eq!(alarms(&db), []);
-    assert_eq!(
-        enrollments(&db, AcknowledgmentFilter::ALL, None).unwrap(),
-        [(analog_input(1), EventState::NORMAL)]
-    );
     assert_eq!(
         enrollments(&db, AcknowledgmentFilter::NOT_ACKED, None).unwrap(),
         []
     );
     assert_eq!(
-        enrollments(
-            &db,
-            AcknowledgmentFilter::ALL,
-            Some(EnrollmentSummaryEventStateFilter::ACTIVE)
-        )
-        .unwrap(),
+        enrollments(&db, AcknowledgmentFilter::ALL, active).unwrap(),
         []
     );
+    assert_operational_problem(&enrollments(&db, AcknowledgmentFilter::ALL, None).unwrap_err());
+
+    // In OFFNORMAL the object is in every answer, and its class is needed.
+    commit(&mut db, input);
+    let Err(EventInformationFailure::Projection(problem)) = event_information(&db, None) else {
+        panic!("an object in alarm naming a missing class must fail the request");
+    };
+    assert_eq!(problem.object_identifier, input);
+    assert!(
+        matches!(problem.fault, EventSummaryFault::MissingClass(5)),
+        "{:?}",
+        problem.fault
+    );
+    // A cursor at the object is past it, so nothing reads it.
+    assert_eq!(event_information(&db, Some(input)).unwrap(), []);
+    // GetAlarmSummary reads no class.
+    assert_eq!(alarms(&db), [input]);
+    for (acknowledgment, event_state) in [
+        (AcknowledgmentFilter::ALL, None),
+        (AcknowledgmentFilter::NOT_ACKED, None),
+        (AcknowledgmentFilter::ALL, active),
+    ] {
+        assert_operational_problem(&enrollments(&db, acknowledgment, event_state).unwrap_err());
+    }
+
+    let mut class = NotificationClass::new(5, "NC-5").unwrap();
+    class.ack_required = EventTransitionBits::all();
+    db.add(Box::new(class)).unwrap();
+    assert_eq!(event_information(&db, None).unwrap(), [input]);
+    assert_eq!(alarms(&db), [input]);
+    // Committed with no class to ask for an acknowledgment, so acknowledged.
+    assert_eq!(
+        enrollments(&db, AcknowledgmentFilter::NOT_ACKED, None).unwrap(),
+        []
+    );
+    for (acknowledgment, event_state) in [
+        (AcknowledgmentFilter::ALL, None),
+        (AcknowledgmentFilter::ALL, active),
+    ] {
+        assert_eq!(
+            enrollments(&db, acknowledgment, event_state).unwrap(),
+            [(input, EventState::OFFNORMAL)]
+        );
+    }
 }
 
 /// One Binary Input beside a quiet one, through a commit to OFFNORMAL,
