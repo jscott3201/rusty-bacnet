@@ -53,9 +53,10 @@ impl PasswordFailureLimit {
 /// [`ServerConfig::password_throttle`](super::ServerConfig::password_throttle)
 /// or a builder's `password_throttle`.
 ///
-/// A source is the claimed requester the server's request admission uses:
-/// its routed source network and address when a router relayed the request,
-/// else its link address. A source whose bucket is empty, or any source
+/// A source is the address a request claims: its routed source network and
+/// address when it names a valid one, else its link address (on BACnet/SC,
+/// the VMAC). It is not request admission's key, which counts a direct
+/// BACnet/SC peer by its certificate (#2936). A source whose bucket is empty, or any source
 /// while the global bucket is empty, gets PASSWORD_FAILURE whatever its
 /// password. Both services share the buckets, and only a service with a
 /// configured password is throttled.
