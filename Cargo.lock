@@ -618,7 +618,6 @@ dependencies = [
  "bacnet-types",
  "bytes",
  "futures-util",
- "rcgen",
  "subtle",
  "tokio",
  "tokio-rustls",
