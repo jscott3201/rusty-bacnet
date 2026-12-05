@@ -13,6 +13,10 @@
 //! The retry's log line moved with the code: its target is now
 //! `bacnet_client::client::requests::wait`, which a filter on
 //! `bacnet_client::client::requests` still covers.
+//!
+//! Since #2896 the wait reads the APDU timeout, the retries and the segment
+//! timeout from the client's configuration rather than under the TSM lock,
+//! which it took on every confirmed request for that alone.
 
 use super::*;
 use std::future::Future;
@@ -34,15 +38,12 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         mut response_rx: oneshot::Receiver<TsmResponse>,
         mut progress_rx: ProgressReceiver,
     ) -> Result<TsmResponse, Error> {
-        let (request_timeout, segment_timeout, max_retries) = {
-            let tsm = self.tsm.lock();
-            let config = tsm.config();
-            (
-                Duration::from_millis(config.apdu_timeout_ms),
-                Duration::from_millis(config.apdu_segment_timeout_ms.saturating_mul(4)),
-                config.apdu_retries,
-            )
-        };
+        // From the client's configuration, which the TSM's was made from
+        // and which nothing changes after start: no TSM lock (#2896).
+        let request_timeout = Duration::from_millis(self.config.apdu_timeout_ms);
+        let segment_timeout =
+            Duration::from_millis(self.config.segment_timeout_ms().saturating_mul(4));
+        let max_retries = self.config.apdu_retries;
         let mut retries_sent = 0u16;
         let mut progress = progress_rx.borrow_and_update();
 
