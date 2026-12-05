@@ -248,6 +248,7 @@ version = "0.9.0"
 dependencies = [
  "bacnet-bip-codec",
  "bacnet-client",
+ "bacnet-device-core",
  "bacnet-encoding",
  "bacnet-mstp-codec",
  "bacnet-network",
@@ -255,6 +256,7 @@ dependencies = [
  "bacnet-router-core",
  "bacnet-server",
  "bacnet-services",
+ "bacnet-time",
  "bacnet-transport",
  "bacnet-types",
  "bytes",

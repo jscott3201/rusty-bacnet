@@ -97,6 +97,7 @@ pub fn handle_get_event_information_configured(
         .map(|oid| oid.encode());
     let mut identifiers = db.list_objects();
     identifiers.sort_unstable_by_key(ObjectIdentifier::encode);
+    let mut classes = NotificationClasses::new(db);
     let mut page = Page::new(budget);
     for oid in identifiers {
         if cursor.is_some_and(|cursor| oid.encode() <= cursor) {
@@ -106,7 +107,8 @@ pub fn handle_get_event_information_configured(
             continue;
         };
         // Do not stop validating when the page is full, even for NORMAL objects.
-        if let EventSummaryProjectionResult::Projected(summary) = project_event_summary(object, db)?
+        if let EventSummaryProjectionResult::Projected(summary) =
+            project_event_summary(object, &mut classes)?
             && is_active_event_state(&summary)
         {
             page.push(summary)?;
@@ -203,6 +205,7 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bacnet_types::enums::ObjectType;
 
     fn summary(timestamp: BACnetTimeStamp, state: u32) -> EventSummary {
         EventSummary {
