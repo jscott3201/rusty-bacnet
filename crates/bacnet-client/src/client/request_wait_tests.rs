@@ -81,6 +81,12 @@ async fn the_wait_times_its_attempts_by_the_client_s_configuration() {
 /// polled once on this thread, so nothing else here runs meanwhile. The
 /// request gets into its wait with the lock still held. A wait that took the
 /// lock would block this thread until the holder gave up, and fail the test.
+///
+/// The one poll must run from the released send to the wait's `select!`.
+/// That holds while the send path has no await that yields after the
+/// transport's send gate. If one is added there (a pacer, an async lock),
+/// the poll stops early and this test passes without reaching the wait:
+/// check it again with the wait taking the lock, which must fail it.
 #[tokio::test(start_paused = true)]
 async fn the_wait_begins_while_another_thread_holds_the_tsm_lock() {
     let transport = TestTransport::builder()

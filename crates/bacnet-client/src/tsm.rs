@@ -36,11 +36,11 @@ pub(crate) use progress::{ProgressReceiver, TransactionProgress};
 /// reads them from the client's configuration (#2896).
 #[derive(Debug, Clone)]
 pub struct TsmConfig {
-    /// Segment timeout in milliseconds (default 6000), which the
-    /// reassembly of a segmented request this client answers takes: a
-    /// client's
+    /// Segment timeout in milliseconds (default 6000). The TSM uses it when
+    /// it reassembles a segmented request that this client answers. A
+    /// client sets it from its
     /// [`apdu_segment_timeout_ms`](crate::client::ClientConfig::apdu_segment_timeout_ms),
-    /// or its APDU timeout.
+    /// or from its APDU timeout when that is unset.
     pub apdu_segment_timeout_ms: u64,
     /// See [`ClientConfig::accept_complex_ack_for_simple_services`](crate::client::ClientConfig::accept_complex_ack_for_simple_services)
     /// (default `false`).
