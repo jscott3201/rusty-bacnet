@@ -36,7 +36,7 @@ pub struct Fixture {
 impl Fixture {
     pub fn new() -> Self {
         let site = Ca::new();
-        let foreign = Ca::root(Spec::new().common_name("foreign CA"));
+        let foreign = Ca::new();
         let leaf = |ca: &Ca, spec: Spec| {
             let leaf = ca.leaf(spec);
             Identity {

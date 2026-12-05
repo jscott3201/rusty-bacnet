@@ -225,9 +225,10 @@ async fn sc_tls_rejects_tls12_only_client() {
     );
 }
 
-/// mTLS hub rejects a client certificate signed by a CA that the hub does not trust.
+/// mTLS hub rejects a client certificate from a namesake of its CA: the
+/// CA's subject on another key.
 #[tokio::test]
-async fn sc_mtls_rejects_client_cert_from_wrong_ca() {
+async fn sc_mtls_rejects_client_cert_from_a_namesake_ca() {
     let certs = generate_test_certs_with_namesake_client();
     let hub_vmac = [0x30; 6];
 

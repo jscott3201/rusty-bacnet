@@ -299,8 +299,9 @@ impl ScEndpointBuilder {
     /// NEW in RB-16: `ScEndpointBuilder` previously offered loopback only.
     /// The caller dials first (`TlsWebSocket::connect(url, node_tls).await`)
     /// against a local constrained-TLS [`ScHub`](bacnet_transport::sc_hub::ScHub)
-    /// (rcgen-CA in proofs); this constructor validates VMAC/UUID/heartbeat/
-    /// reconnect identically to the loopback path, then composes the session
+    /// (the proofs take their CA from `bacnet-test-pki`); this constructor
+    /// validates VMAC/UUID/heartbeat/reconnect identically to the loopback
+    /// path, then composes the session
     /// above the connected socket. Identity VMAC+UUID must match the builder
     /// when an identity is composed; the device UUID stays durable-caller-owned
     /// (neither generated nor stored here). One SC node connection per session;
