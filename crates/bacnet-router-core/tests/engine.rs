@@ -466,7 +466,7 @@ proptest! {
             );
             if let Received::Discarded(reason) = received {
                 let key = match reason {
-                    Discard::SourceTooLong { .. } | Discard::AddressTooLong { .. } => "address",
+                    Discard::LinkSourceLength { .. } | Discard::AddressTooLong { .. } => "address",
                     Discard::Malformed(_) => "malformed",
                     other => match other {
                         Discard::UnknownPort => "port",

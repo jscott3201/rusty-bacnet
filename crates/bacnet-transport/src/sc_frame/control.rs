@@ -15,7 +15,7 @@ pub(crate) enum ControlRecipient {
 }
 
 /// Shared semantic admission for wire receivers and direct connection callers.
-pub(crate) fn control_envelope_error(msg: &ScMessage) -> Option<ErrorCode> {
+pub fn control_envelope_error(msg: &ScMessage) -> Option<ErrorCode> {
     if !matches!(
         msg.function,
         ScFunction::HeartbeatRequest

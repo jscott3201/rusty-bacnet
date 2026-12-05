@@ -17,7 +17,9 @@ use bacnet_types::enums::ErrorCode;
 /// maximum-BVLC(2) + maximum-NPDU(2).
 pub(crate) const ADVERTISEMENT_PAYLOAD_LEN: usize = 6;
 
-pub(crate) fn advertisement_message_error(msg: &ScMessage) -> Option<ErrorCode> {
+/// The error a received Advertisement or Advertisement-Solicitation draws,
+/// or `None` when its envelope and payload pass. Any other function passes.
+pub fn advertisement_message_error(msg: &ScMessage) -> Option<ErrorCode> {
     if !matches!(
         msg.function,
         ScFunction::Advertisement | ScFunction::AdvertisementSolicitation

@@ -26,6 +26,7 @@ use super::counters::bump;
 use super::ingress::is_unconfirmed;
 use super::output::{Cause, Current, Kind, Target};
 use super::{Group, Storage};
+use crate::MAX_MAC_LEN;
 use crate::npdu::{Address, GLOBAL_NETWORK, NetworkPriority, Npdu};
 use crate::table::Reachability;
 use crate::{Instant, PortId};
@@ -131,7 +132,9 @@ pub enum OriginateError {
         /// The port's limit for that kind of send.
         limit: usize,
     },
-    /// Longer than the scratch, or with a field no NPDU may carry.
+    /// Longer than the scratch, or with a field no NPDU may carry, such as
+    /// a DADR longer than [`MAX_MAC_LEN`]. A DADR is checked before the
+    /// table is, so that one changes nothing and starts no search.
     Unwritable,
 }
 
@@ -186,6 +189,15 @@ impl<
         }
         if global && !destination.mac.is_empty() {
             return Err(OriginateError::GlobalWithDadr);
+        }
+        // A DADR past MAX_MAC_LEN names no node on any link. Onto a
+        // directly attached network it would become the link destination,
+        // which no send can carry, and the encoder refuses it in a routed
+        // NPDU, so it is refused here for both, before the table is read or
+        // touched.
+        if destination.mac.len() > MAX_MAC_LEN {
+            bump(&mut self.counters.write_failures);
+            return Err(OriginateError::Unwritable);
         }
         let broadcast = destination.mac.is_empty();
         if !broadcast && self.is_own(destination) {

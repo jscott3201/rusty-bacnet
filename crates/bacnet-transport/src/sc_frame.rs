@@ -60,6 +60,28 @@ pub(crate) mod connect_test_support;
 
 pub use result::{ScBvlcResult, decode_sc_bvlc_result};
 
+/// Not a stable API: the receive-admission checks the node and hub run on a
+/// decoded message, for the BACnet/SC fuzz target in `fuzz/` (#2851). Each
+/// is the crate's own function, unchanged; only the `test-support` feature
+/// makes them reachable from outside the crate.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod admission {
+    pub use super::address_resolution::{address_resolution_message_error, is_valid_wss_uri};
+    pub use super::advertisement::advertisement_message_error;
+    pub use super::connect::connect_message_error;
+    pub use super::control::control_envelope_error;
+    pub use super::npdu::missing_npdu_payload;
+    pub use super::proprietary::proprietary_message_error;
+
+    /// The marker of the first Must-Understand destination option in the
+    /// wire octets `data`, which the decoded options don't keep, or `None`
+    /// when there is none or the octets end first.
+    pub fn first_must_understand_destination_option_marker(data: &[u8]) -> Option<u8> {
+        super::first_must_understand_destination_option_marker(data)
+    }
+}
+
 /// BACnet/SC hub WebSocket subprotocol (Annex AB.7.1).
 pub const BACNET_SC_HUB_SUBPROTOCOL: &str = "hub.bsc.bacnet.org";
 
