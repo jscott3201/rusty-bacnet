@@ -150,6 +150,7 @@ mod enrollment_summary_recipients;
 mod enrollment_summary_strict;
 mod enrollment_summary_support;
 mod escalator_writes;
+mod event_summary_classes;
 mod file_access_method;
 mod file_empty_eof;
 mod file_metadata;
