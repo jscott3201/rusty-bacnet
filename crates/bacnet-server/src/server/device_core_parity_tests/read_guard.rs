@@ -1,10 +1,12 @@
 //! A read that doesn't decode is answered while a writer holds the
-//! database: ReadProperty (#2943) and ReadPropertyMultiple (#2918) decode
-//! their request before they take its read guard, and the answer is the
-//! Reject they give with no writer, and so is one sent while a writer waits
-//! behind a reader. A read that decodes waits for the writer, and is
-//! answered once it is done; behind a queued writer it doesn't join the
-//! reader, which `try_read` on ReadProperty's common path must not allow.
+//! database. ReadPropertyMultiple (#2918) decodes its request before it
+//! takes the read guard. ReadProperty (#2943) does so only when the guard is
+//! contended; when the guard is free, it takes the guard and decodes under
+//! it. The answer is the Reject either gives with no writer, and so is the
+//! answer to one sent while a writer waits behind a reader. A read that
+//! decodes waits for the writer, and is answered once it is done; behind a
+//! queued writer it doesn't join the reader, which `try_read` on
+//! ReadProperty's common path must not allow.
 use super::*;
 
 /// An object identifier and nothing after it: no property identifier for a

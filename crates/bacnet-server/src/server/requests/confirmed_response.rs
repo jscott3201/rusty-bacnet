@@ -141,10 +141,11 @@ pub(super) async fn read_property_response_observed(
     //
     // `try_read` doesn't pass a queued writer. In tokio 1.54.1's
     // `sync/batch_semaphore.rs`, a writer that has to wait takes every free
-    // permit (`poll_acquire`, line 466), and permits that readers release go
-    // to queued waiters, reaching the free count only once none is left
-    // (`add_permits_locked`, lines 342 and 370). So `try_acquire` finds no
-    // permit (line 309) until the writer is done.
+    // permit (`poll_acquire`), and permits that readers release go to queued
+    // waiters, reaching the free count only once none is left
+    // (`add_permits_locked`). So `try_acquire` finds no permit until the
+    // writer is done. The `read_guard` parity tests fail if a tokio bump
+    // changes this.
     let uncontended = db.try_read().ok();
     let result = match ReadPropertyRequest::decode(&request.service_request)
         .map_err(Error::into_request_reject)
