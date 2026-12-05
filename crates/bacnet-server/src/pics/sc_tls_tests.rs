@@ -3,7 +3,10 @@
 
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_test_pki::{Ca, KeyAlg, Spec};
-use bacnet_transport::sc::{ScHubCheck, ScKeyExchangePolicy as Policy, ScTlsAlgorithms};
+use bacnet_transport::sc::{
+    ScAuthenticationPolicy as Authentication, ScHubCheck, ScKeyExchangePolicy as Policy,
+    ScTlsAlgorithms,
+};
 
 use super::*;
 use crate::pics::{PicsConfig, generate_pics};
@@ -76,6 +79,8 @@ fn with_key(key: KeyAlg) -> ScTlsAlgorithms {
     node_config(key).algorithms()
 }
 
+#[path = "sc_tls_authentication_tests.rs"]
+mod authentication;
 #[path = "sc_tls_hub_check_tests.rs"]
 mod hub_check;
 
@@ -104,6 +109,7 @@ fn the_section_prints_what_the_configuration_negotiates() {
             ("Additional key exchanges", names(&beyond.key_exchanges)),
             ("Additional TLS versions", names(&beyond.versions)),
             ("Key-exchange policy", policy.to_string()),
+            ("Authentication policy", "any-supported".to_string()),
         ] {
             assert_eq!(declared(node, item), expected, "{policy}: {item}");
             assert!(
@@ -246,10 +252,10 @@ fn the_declared_lists_by_policy() {
     }
 }
 
-/// The note on ML-DSA follows the list of schemes verified: any ML-DSA
-/// scheme in it prints the note, and a list without one prints none. It
-/// says what the library can do and what the stack does not support, and
-/// names no issue.
+/// Under the default authentication policy the note on ML-DSA follows the
+/// list of schemes verified: any ML-DSA scheme in it prints the note, and a
+/// list without one prints none. It says what the library can do and that
+/// classical signatures are verified too, and names no issue.
 #[test]
 fn the_ml_dsa_note_is_printed_exactly_when_a_scheme_is_listed() {
     use bacnet_transport::sc::ScSignatureScheme as Scheme;
@@ -261,6 +267,7 @@ fn the_ml_dsa_note_is_printed_exactly_when_a_scheme_is_listed() {
         Scheme::RsaPkcs1Sha256,
         Scheme::from_code_point(0x0201),
     ];
+    let ml_dsa_note = |verified: &[Scheme]| ml_dsa_note(Authentication::AnySupported, verified);
     assert_eq!(ml_dsa_note(&classical), None);
     assert_eq!(ml_dsa_note(&[]), None);
     for scheme in [Scheme::MlDsa44, Scheme::MlDsa65, Scheme::MlDsa87] {
@@ -270,7 +277,8 @@ fn the_ml_dsa_note_is_printed_exactly_when_a_scheme_is_listed() {
         assert_eq!(ml_dsa_note(&[scheme]), Some(ML_DSA_NOTE));
     }
     assert!(ML_DSA_NOTE.contains("can verify"));
-    assert!(ML_DSA_NOTE.contains("not supported yet"));
+    assert!(ML_DSA_NOTE.contains("verifies classical signatures as well"));
+    assert!(!ML_DSA_NOTE.contains("not supported"));
     assert!(ML_DSA_NOTE.contains("not a statement of post-quantum authentication"));
     assert!(!ML_DSA_NOTE.contains('#'));
 

@@ -31,6 +31,8 @@ fn a_report_serializes_decoded_names_under_stable_field_names() {
             "key_exchange_policy": "prefer-hybrid",
             "key_exchange_policy_note": null,
             "key_exchange_fips_fallback": false,
+            "authentication_policy": "any-supported",
+            "authentication_policy_note": null,
             "key_exchange_group": "X25519MLKEM768",
             "key_exchange_kind": "hybrid",
             "tls_version": "TLS 1.3",

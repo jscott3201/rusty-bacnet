@@ -41,7 +41,7 @@ use super::config_error::{
 use super::key_exchange::{self, KeyExchange};
 use crate::sc::{
     ScAuthenticationCertificateFault as Fault, ScAuthenticationFailure as Failure,
-    ScAuthenticationPolicy as Policy, ScKeyExchangePolicy, ScSignatureAlgorithm, ScTlsSide,
+    ScAuthenticationPolicy as Policy, ScSignatureAlgorithm, ScTlsSide,
 };
 
 type Algorithm = &'static dyn SignatureVerificationAlgorithm;
@@ -135,7 +135,11 @@ pub(crate) fn check_with(
         Policy::MlDsaRequired if fips => refused(Unavailable::FipsModule),
         // The policy in force, so a fall-back to classical groups on the
         // FIPS module is refused here too rather than paired with ML-DSA.
-        Policy::MlDsaRequired if key_exchange.policy != ScKeyExchangePolicy::HybridRequired => {
+        Policy::MlDsaRequired
+            if policy
+                .required_key_exchange()
+                .is_some_and(|needed| needed != key_exchange.policy) =>
+        {
             refused(Unavailable::KeyExchange {
                 policy: key_exchange.policy,
             })

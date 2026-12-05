@@ -1896,6 +1896,20 @@ let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "nod
     .with_authentication_policy(ScAuthenticationPolicy::MlDsaRequired)?;
 ```
 
+`own_chain_acceptance(policy, at)` on a node configuration checks one site's
+files against each other before any connection. It builds the TLS library's
+client and server certificate verifiers, the ones the configuration
+installs, over the configuration's trusted CAs with the signature algorithms
+of `policy`, and hands them the configuration's own chain: every signature up
+to a trusted CA is verified, with the dates at `at` and each role's extended
+key usage, and the leaf's key must sign with a scheme the verifier takes.
+`ScChainAcceptance` holds the verdict for each role (`as_client`,
+`as_server`); a refusal is an `ScChainRefusal`, the library's
+`ScCertificateRejection` or `NoSignatureScheme`. The start-up check below
+looks at the kind of each key and verifies no signature, so a chain from
+another ML-DSA CA passes it and fails this. No host name is matched, and
+`policy` need not be the one the configuration runs.
+
 - **Not interoperable with other vendors, and never a default.** The one
   signature of the required TLS profile is ECDSA on P-256, so a device that
   implements that profile and nothing more cannot join an `ml-dsa-required`
@@ -1922,7 +1936,16 @@ let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "nod
   included.
 - **Status.** `ScHubStatus::authentication_policy`, the hub's
   `outcomes.authentication_refusals`, and `ScTlsSession::authentication_policy()`
-  on each session report.
+  on each session report. `ScTlsAlgorithms::authentication_policy()` is what
+  the PICS reads, and `bacnet_ops::sc_report::ScTlsReport` carries
+  `authentication_policy` and `authentication_policy_note` to every front
+  end.
+- **The pairing rule in one place.**
+  `ScAuthenticationPolicy::required_key_exchange()` returns the key-exchange
+  policy a policy needs (`Some(HybridRequired)` for `MlDsaRequired`), for
+  code that checks settings before it builds a configuration;
+  `bacnet_ops::sc_report::authentication_needs` applies it to a pair, and
+  `authentication_hint` is the text shown for a refusal.
 - **Changing a site over.** Trust both issuers (the old CA and the ML-DSA CA
   in one bundle) under the default policy, reissue every device's
   certificate from the ML-DSA CA, then set `MlDsaRequired` with the ML-DSA

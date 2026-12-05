@@ -57,21 +57,30 @@ pub(crate) fn key_exchange_failure_dict(
 
 /// The key-exchange refusal behind a failed BACnet/SC dial, if that is
 /// what `io` carries. `message` then ends with the hint: what to check,
-/// and never a lower policy.
+/// and never a lower policy. A dial this end's authentication policy
+/// refused (#2872) gets its own hint the same way, and returns `None`: the
+/// typed cause it carries is the key exchange's alone.
 pub(crate) fn key_exchange_refusal(
     io: &std::io::Error,
     message: &mut String,
 ) -> Option<bacnet_transport::sc::ScKeyExchangeFailure> {
-    let ScConnectError::WebSocket {
-        tls: Some(ScTlsFailure::KeyExchange(failure)),
-        ..
-    } = ScConnectError::from_io_error(io)?
+    let ScConnectError::WebSocket { tls: Some(tls), .. } = ScConnectError::from_io_error(io)?
     else {
         return None;
     };
-    message.push_str(". ");
-    message.push_str(&bacnet_ops::sc_report::key_exchange_hint(*failure));
-    Some(*failure)
+    match tls {
+        ScTlsFailure::KeyExchange(failure) => {
+            message.push_str(". ");
+            message.push_str(&bacnet_ops::sc_report::key_exchange_hint(*failure));
+            Some(*failure)
+        }
+        ScTlsFailure::Authentication(failure) => {
+            message.push_str(". ");
+            message.push_str(&bacnet_ops::sc_report::authentication_hint(*failure));
+            None
+        }
+        _ => None,
+    }
 }
 
 /// A certificate chain this end refused for its length (#2891), as a plain
@@ -229,6 +238,12 @@ impl PyScPeerInfo {
     #[getter]
     fn key_exchange_policy(&self) -> &'static str {
         self.0.tls().session().key_exchange_policy().as_str()
+    }
+    /// This end's authentication policy at the handshake (#2872), such as
+    /// `"any-supported"`.
+    #[getter]
+    fn authentication_policy(&self) -> &'static str {
+        self.0.tls().session().authentication_policy().as_str()
     }
     /// Whether a full handshake took a HelloRetryRequest; None when the
     /// TLS library does not say (a resumed handshake).

@@ -33,6 +33,8 @@ use websocket_failure::{
 };
 mod tls_config;
 pub use tls_config::ScNodeTlsConfig;
+mod acceptance;
+pub use acceptance::{ScChainAcceptance, ScChainRefusal};
 // The policy types live in `sc`, which builds without `sc-tls`.
 pub use crate::sc::{
     MAX_OID_TEXT, MAX_PRESENTED, ScAuthenticationCertificateFault, ScAuthenticationFailure,

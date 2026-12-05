@@ -74,6 +74,17 @@ impl ScAuthenticationPolicy {
             Self::MlDsaRequired => "ml-dsa-required",
         }
     }
+
+    /// The key-exchange policy a configuration must already run for this
+    /// policy to be set on it, or `None` when any will do. The
+    /// configuration's own check reads this, and a front end reads it to
+    /// refuse the pairing where its settings are given, in its own words.
+    pub const fn required_key_exchange(self) -> Option<ScKeyExchangePolicy> {
+        match self {
+            Self::AnySupported => None,
+            Self::MlDsaRequired => Some(ScKeyExchangePolicy::HybridRequired),
+        }
+    }
 }
 
 impl fmt::Display for ScAuthenticationPolicy {

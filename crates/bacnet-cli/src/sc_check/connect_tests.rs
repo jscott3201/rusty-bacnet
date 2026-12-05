@@ -9,6 +9,7 @@ fn failed(error: &Error) -> Connection {
     Connection {
         hub_url: "wss://hub.example.com:4443".into(),
         peer_chain_limit: 4,
+        authentication_policy: "any-supported",
         hub_name_check: "required",
         hub_key_pins: 0,
         connected: false,
@@ -37,6 +38,7 @@ fn a_failed_dial_keeps_its_json_names() {
     assert_eq!(
         keys(&json),
         [
+            "authentication_policy",
             "connected",
             "failure",
             "hub_key_pins",
@@ -129,6 +131,7 @@ fn a_connected_report_reads_the_limit_and_signature_from_the_session() {
         hub_url: "wss://hub.example.com:4443".into(),
         // A configured value the session does not carry: never shown.
         peer_chain_limit: 9,
+        authentication_policy: "any-supported",
         hub_name_check: "required",
         hub_key_pins: 0,
         connected: true,

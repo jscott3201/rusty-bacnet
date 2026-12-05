@@ -366,3 +366,77 @@ fn a_proxy_and_a_duplicate_vmac_get_their_hints() {
         named.hint
     );
 }
+
+/// A refusal under the authentication policy lands on the TLS phase with
+/// the shared hint, which names both policies and the ML-DSA files as the
+/// fix, never a lower policy (#2872).
+#[test]
+fn an_authentication_refusal_names_both_policies_and_the_fix() {
+    use bacnet_transport::sc::{
+        ScAuthenticationCertificateFault as CertificateFault, ScAuthenticationFailure,
+        ScAuthenticationPolicy, ScKeyExchangePolicy,
+    };
+    let policy = ScAuthenticationPolicy::MlDsaRequired;
+    for failure in [
+        ScAuthenticationFailure::refused_offer(
+            policy,
+            ScKeyExchangePolicy::HybridRequired,
+            ScTlsAlert::Other(40),
+        ),
+        ScAuthenticationFailure::peer_certificate(policy, CertificateFault::SignatureAlgorithm),
+        ScAuthenticationFailure::handshake_signature(policy),
+        ScAuthenticationFailure::no_common_scheme(policy),
+        ScAuthenticationFailure::outside_policy(policy),
+    ] {
+        let read = diagnose(&Fault::Tls(ScTlsFailure::Authentication(failure)));
+        assert_eq!(read.failed, Some(Phase::Tls));
+        assert_eq!(
+            read.summary,
+            "authentication refused under policy ml-dsa-required"
+        );
+        assert_eq!(
+            read.hint,
+            bacnet_ops::sc_report::authentication_hint(failure)
+        );
+        assert!(
+            read.hint.starts_with(
+                "Authentication policy ml-dsa-required, with key-exchange policy hybrid-required: "
+            ),
+            "{}",
+            read.hint
+        );
+        assert!(
+            read.hint.contains("ML-DSA-65 or ML-DSA-87"),
+            "{}",
+            read.hint
+        );
+        assert!(read.hint.ends_with(bacnet_ops::sc_report::NEVER_LOWER));
+        for lower in ["any-supported", "prefer-hybrid", "classical-only"] {
+            assert!(!read.hint.contains(lower), "{}", read.hint);
+        }
+    }
+}
+
+/// A handshake message past the TLS library's bound is its own diagnosis:
+/// the hub's chain is too long for large ML-DSA certificates, and the fix
+/// is a shorter chain or ML-DSA-65, not a setting on this node (#2872).
+#[test]
+fn an_oversized_handshake_message_points_at_the_hubs_chain() {
+    let read = diagnose(&Fault::Tls(ScTlsFailure::HandshakeMessageTooLarge));
+    assert_eq!(read.failed, Some(Phase::Tls));
+    assert_eq!(
+        read.summary,
+        "hub sent a handshake message too large to take"
+    );
+    for part in [
+        "certificate chain is longer than the TLS library takes",
+        "ML-DSA-87",
+        "four certificates or fewer",
+        "ML-DSA-65",
+        "No setting on this node raises the bound",
+    ] {
+        assert!(read.hint.contains(part), "{part}: {}", read.hint);
+    }
+    let plain = diagnose(&Fault::Tls(ScTlsFailure::Other));
+    assert_ne!(read.hint, plain.hint);
+}

@@ -13,6 +13,8 @@ mod nat_tests;
 pub(crate) mod overrides;
 pub(crate) mod sc;
 #[cfg(test)]
+mod sc_authentication_tests;
+#[cfg(test)]
 mod sc_hub_check_tests;
 #[cfg(test)]
 mod sc_rounds_tests;
@@ -319,6 +321,7 @@ impl Profile {
             sc_reconnect: None,
             sc_connect_timeout_ms: None,
             sc_key_exchange: Default::default(),
+            sc_authentication: Default::default(),
             sc_peer_chain_limit: Default::default(),
             sc_hub_name_check: Default::default(),
             sc_hub_key_pins: Default::default(),
@@ -354,6 +357,7 @@ impl Profile {
             args.sc_reconnect = sc.reconnect();
             args.sc_connect_timeout_ms = Some(sc.connect_timeout_ms);
             args.sc_key_exchange = sc.key_exchange.0;
+            args.sc_authentication = sc.authentication.0;
             args.sc_peer_chain_limit = sc.peer_chain_limit.0;
             args.sc_hub_name_check = sc.hub_name_check.0;
             args.sc_hub_key_pins = sc.hub_key_pins.0.clone();

@@ -166,6 +166,7 @@ def __init__(
     sc_peer_chain_limit: int | None = None,
     sc_hub_name_check: ScHubNameCheck | None = None,
     sc_hub_key_pins: Sequence[str] | None = None,
+    sc_authentication: ScAuthenticationPolicy | None = None,
 ) -> None
 ```
 
@@ -175,8 +176,8 @@ name; any other value raises ValueError. None, the default, is
 `"prefer-hybrid"`.
 
 `sc_peer_chain_limit` (#2891), `sc_hub_name_check` and
-`sc_hub_key_pins` (#2855), each SC only, else ValueError: as on
-`BACnetClient`.
+`sc_hub_key_pins` (#2855), and `sc_authentication` (#2872),
+each SC only, else ValueError: as on `BACnetClient`.
 
 `dcc_password` and `reinit_password` hold 1 to 20
 characters; a longer one (#2060) or an empty one (#2094) raises
@@ -3144,6 +3145,13 @@ This is installation policy, not end-to-end relayed authentication.
 connection, an `ScKeyExchangePolicy` name (ValueError otherwise);
 `status()` reports it with the sessions by kind and `sessions()`
 lists what each client negotiated.
+`authentication` (#2872) is the TLS authentication policy of every
+accepted connection, an `ScAuthenticationPolicy` name (ValueError
+otherwise). `"ml-dsa-required"` needs
+`key_exchange="hybrid-required"` (ValueError otherwise) and ML-DSA-65
+or ML-DSA-87 files for `ca_cert`, `cert` and `key`, checked at
+`start()`; a client of another kind is refused and counted in
+`status()["outcomes"]["authentication_refusals"]`.
 `peer_chain_limit` (#2891, default 4, 1 to 16, ValueError outside
 that) is how many certificates a client may present, its own included:
 a longer chain is refused before any of it is checked and counted in
@@ -3199,6 +3207,7 @@ def __init__(
     certificate_bindings: Sequence[ScHubCertificateBinding] | None = None,
     key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
     peer_chain_limit: int = 4,
+    authentication: ScAuthenticationPolicy = "any-supported",
 ) -> None
 ```
 
@@ -3549,6 +3558,7 @@ Keys:
 - `heartbeat_retirements: int`
 - `key_exchange_refusals: int`: Handshakes refused because the client offered no group the hub's key-exchange policy allows (#2871).
 - `peer_chain_refusals: int`: Handshakes refused because the client presented more certificates than the hub's `peer_chain_limit` (#2891), counted before any of them was checked.
+- `authentication_refusals: int`: Handshakes refused under the hub's `authentication` policy (#2872): a client whose certificates or handshake signature are not of a kind the policy verifies, or that offered no scheme it allows.
 - `control_rate_drops: int`: Network-layer messages over their client certificate's budget under the hub's `control_rate_limit` (#2034), dropped before relay, unicast or broadcast alike. APDUs are never charged.
 
 ## ScHubStatus
@@ -3562,6 +3572,8 @@ Keys:
 - `key_exchange_policy: ScKeyExchangePolicy`
 - `key_exchange_policy_note: str | None`
 - `key_exchange_fips_fallback: bool`: True when the policy is `"classical-only"` because the TLS library's FIPS module cannot run ML-KEM on this CPU.
+- `authentication_policy: ScAuthenticationPolicy`: The hub's authentication policy (#2872).
+- `authentication_policy_note: str | None`: Set for a policy other than the default: what it refuses.
 - `hybrid_sessions: int`
 - `classical_sessions: int`
 - `listening: bool`

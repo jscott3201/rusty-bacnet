@@ -51,8 +51,9 @@ struct ScEndpointConfig {
     failover_hub: Option<String>,
     /// The `sc_connect_timeout_ms` bound, if given; the dialer's 10 s if not.
     connect_timeout_ms: Option<u64>,
-    /// The `sc_key_exchange` policy (#2871), `sc_peer_chain_limit` (#2891),
-    /// `sc_hub_name_check` and `sc_hub_key_pins` (#2855) of every hub dial.
+    /// The `sc_key_exchange` policy (#2871), `sc_authentication` policy
+    /// (#2872), `sc_peer_chain_limit` (#2891), `sc_hub_name_check` and
+    /// `sc_hub_key_pins` (#2855) of every hub dial.
     tls: crate::tls::ScNodeTlsSettings,
 }
 
@@ -248,7 +249,8 @@ impl PyScEndpoint {
         sc_key_exchange="prefer-hybrid",
         sc_peer_chain_limit=4,
         sc_hub_name_check="required",
-        sc_hub_key_pins=None
+        sc_hub_key_pins=None,
+        sc_authentication="any-supported"
     ))]
     fn new(
         device_instance: u32,
@@ -293,10 +295,16 @@ impl PyScEndpoint {
         sc_peer_chain_limit: usize,
         sc_hub_name_check: &str,
         sc_hub_key_pins: Option<Vec<String>>,
+        sc_authentication: &str,
     ) -> PyResult<Self> {
+        let key_exchange = crate::tls::key_exchange_arg("sc_key_exchange", sc_key_exchange)?;
         let tls = crate::tls::ScNodeTlsSettings {
             tls: crate::tls::ScTlsSettings {
-                key_exchange: crate::tls::key_exchange_arg("sc_key_exchange", sc_key_exchange)?,
+                key_exchange,
+                authentication: crate::tls::authentication_arg(
+                    ("sc_authentication", sc_authentication),
+                    ("sc_key_exchange", key_exchange),
+                )?,
                 peer_chain_limit: crate::tls::peer_chain_limit_arg(sc_peer_chain_limit)?,
             },
             hub_name_check: crate::tls::hub_name_check_arg(sc_hub_name_check)?,

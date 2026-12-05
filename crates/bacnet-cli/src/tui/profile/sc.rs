@@ -8,8 +8,8 @@ use crate::transport::{
 };
 use bacnet_ops::octets::{hex, hex_sep};
 use bacnet_transport::sc::{
-    ScHubKeyPins, ScHubNameCheck, ScKeyExchangePolicy, ScKeyPin, ScPeerChainLimit,
-    ScReconnectConfig,
+    ScAuthenticationPolicy, ScHubKeyPins, ScHubNameCheck, ScKeyExchangePolicy, ScKeyPin,
+    ScPeerChainLimit, ScReconnectConfig,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
@@ -54,6 +54,12 @@ pub(crate) struct Sc {
     /// covers, so it is authorized again.
     #[serde(default, skip_serializing_if = "KeyExchange::is_default")]
     pub(crate) key_exchange: KeyExchange,
+    /// The TLS authentication policy (#2872): `any-supported` (the
+    /// default, left out of a saved profile) or `ml-dsa-required`, which
+    /// needs `key_exchange = "hybrid-required"`. A profile that sets it
+    /// changes what MCP consent covers, so it is authorized again.
+    #[serde(default, skip_serializing_if = "Authentication::is_default")]
+    pub(crate) authentication: Authentication,
     /// The most certificates the hub may present, its own included
     /// (#2889): 1 to 16, and 4 by default (left out of a saved profile).
     /// A profile that sets it changes what MCP consent covers, so it is
@@ -213,6 +219,38 @@ impl<'de> Deserialize<'de> for KeyExchange {
     }
 }
 
+/// `authentication`: the transport's policy, written and read by the names
+/// its own `Display` and `FromStr` use.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Authentication(pub(crate) ScAuthenticationPolicy);
+
+impl Authentication {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl fmt::Display for Authentication {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl Serialize for Authentication {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Authentication {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        crate::transport::parse_sc_authentication_arg(&name)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 /// `peer_chain_limit`: a whole number of certificates, in the range the
 /// transport's own constructor takes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -311,6 +349,7 @@ impl Default for Sc {
             reconnect_max_retries: default_max_retries(),
             connect_timeout_ms: default_connect_timeout_ms(),
             key_exchange: KeyExchange::default(),
+            authentication: Authentication::default(),
             peer_chain_limit: PeerChainLimit::default(),
             hub_name_check: HubNameCheck::default(),
             hub_key_pins: HubKeyPins::default(),
@@ -342,6 +381,19 @@ impl Sc {
         }
         check_sc_connect_timeout(self.connect_timeout_ms)
             .map_err(|e| format!("connect_timeout_ms {e}"))?;
+        // The transport's own pairing rule (#2872), refused here by the
+        // profile's key names and the flags that set them; the TLS
+        // configuration refuses the pairing again when it is built.
+        if let Some(needed) =
+            bacnet_ops::sc_report::authentication_needs(self.authentication.0, self.key_exchange.0)
+        {
+            return Err(format!(
+                "authentication = \"{}\" needs key_exchange = \"{needed}\" \
+                 (--sc-authentication {} needs --sc-key-exchange {needed}), got \
+                 key_exchange = \"{}\"",
+                self.authentication, self.authentication, self.key_exchange
+            ));
+        }
         self.check_reconnect()?;
         for (label, path) in [
             ("CA file", &self.ca),
