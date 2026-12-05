@@ -1801,10 +1801,11 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | Additional TLS versions | none |
 | Generates its own keys and signing requests | no |
 | Key-exchange policy | prefer-hybrid |
+| Authentication policy | any-supported |
 | Hub host-name check | on (an addition to Annex AB.7.4) |
 | Hub key pins | 0 |
 
-The ML-DSA schemes are listed because the TLS library in this build can verify ML-DSA signatures and certificates. Issuing and deploying ML-DSA certificates with this stack is not supported yet, so the list is not a statement of post-quantum authentication.
+The ML-DSA schemes are listed because the TLS library in this build can verify ML-DSA signatures and certificates. This configuration verifies classical signatures as well and accepts a peer with either kind of certificate, so the list is not a statement of post-quantum authentication.
 
 ### Network Layer Options
 

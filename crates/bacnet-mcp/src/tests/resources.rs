@@ -413,11 +413,15 @@ async fn the_session_reports_an_sc_links_tls_and_nothing_on_other_transports() {
         hub: Some("primary"),
         key_exchange_policy: Some("hybrid-required"),
         key_exchange_policy_note: Some("not the default"),
+        authentication_policy: Some("ml-dsa-required"),
+        authentication_policy_note: Some("outside the required profile"),
         tls: Some(ScTlsReport {
             side: "dialled",
             key_exchange_policy: "hybrid-required",
             key_exchange_policy_note: Some("not the default"),
             key_exchange_fips_fallback: false,
+            authentication_policy: "ml-dsa-required",
+            authentication_policy_note: Some("outside the required profile"),
             key_exchange_group: Some("X25519MLKEM768".into()),
             key_exchange_kind: "hybrid",
             tls_version: Some("TLS 1.3".into()),
@@ -443,6 +447,20 @@ async fn the_session_reports_an_sc_links_tls_and_nothing_on_other_transports() {
     assert_eq!(body["hub"], json!("primary"));
     assert_eq!(body["key_exchange_policy"], json!("hybrid-required"));
     assert_eq!(body["key_exchange_policy_note"], json!("not the default"));
+    // The authentication policy (#2872), on the link and in the session.
+    assert_eq!(body["authentication_policy"], json!("ml-dsa-required"));
+    assert_eq!(
+        body["authentication_policy_note"],
+        json!("outside the required profile")
+    );
+    assert_eq!(
+        body["tls"]["authentication_policy"],
+        json!("ml-dsa-required")
+    );
+    assert_eq!(
+        body["tls"]["authentication_policy_note"],
+        json!("outside the required profile")
+    );
     let tls = &body["tls"];
     assert_eq!(tls["key_exchange_group"], json!("X25519MLKEM768"));
     assert_eq!(tls["key_exchange_kind"], json!("hybrid"));

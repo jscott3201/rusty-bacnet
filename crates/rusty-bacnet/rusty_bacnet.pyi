@@ -5695,6 +5695,18 @@ failed handshake. ``"hybrid-required"`` refuses a peer without a hybrid group
 and is outside the profile every BACnet/SC device must support.
 """
 
+ScAuthenticationPolicy = Literal["any-supported", "ml-dsa-required"]
+"""The TLS authentication policy of a BACnet/SC connection (#2872).
+
+``"any-supported"`` (the default) verifies every signature scheme the stack
+supports, ML-DSA and classical alike. ``"ml-dsa-required"`` signs with and
+verifies ML-DSA-65 and ML-DSA-87 alone: this end's CA certificates, its own
+chain and its key must be one of the two, and a peer whose certificates or
+key are not is refused. It needs the ``"hybrid-required"`` key-exchange
+policy and is outside the profile every BACnet/SC device must support, so
+both ends of a connection must be set up for it.
+"""
+
 class ScCertificateAlgorithms(TypedDict):
     """One certificate's two algorithms, by name."""
     public_key: str
@@ -5717,6 +5729,10 @@ class ScTlsReport(TypedDict):
     """True when the policy is ``"classical-only"`` because the
     configuration asked for ``"prefer-hybrid"`` and the TLS library's FIPS
     module cannot run ML-KEM on this CPU."""
+    authentication_policy: ScAuthenticationPolicy
+    """This end's authentication policy at the handshake (#2872)."""
+    authentication_policy_note: str | None
+    """Set for a policy other than the default: what it refuses."""
     key_exchange_group: str | None
     """The group's IANA name, such as ``"X25519MLKEM768"``; its code point
     when it has no name here; None when the TLS library named none."""
@@ -5816,6 +5832,10 @@ class ScPeerInfo:
     @property
     def key_exchange_policy(self) -> ScKeyExchangePolicy:
         """This end's policy at the handshake."""
+        ...
+    @property
+    def authentication_policy(self) -> ScAuthenticationPolicy:
+        """This end's authentication policy at the handshake (#2872)."""
         ...
     @property
     def hello_retry(self) -> bool | None:
@@ -6450,6 +6470,7 @@ class BACnetClient:
         sc_peer_chain_limit: int | None = None,
         sc_hub_name_check: ScHubNameCheck | None = None,
         sc_hub_key_pins: Sequence[str] | None = None,
+        sc_authentication: ScAuthenticationPolicy | None = None,
         sc_control_rate_limit: tuple[int, int] | None = None,
         router: Optional[BACnetRouter] = None,
         write_policy: Optional[WritePolicy] = None,
@@ -6525,6 +6546,18 @@ class BACnetClient:
         ``"prefer-hybrid"``. Read what a connection negotiated from
         ``(await client.sc_peer_info()).tls``. A dial this policy refuses
         raises ``BacnetTransportError`` with ``sc_key_exchange_failure`` set.
+
+        ``sc_authentication`` (#2872, SC only, else ValueError): the TLS
+        authentication policy of every hub dial, an
+        ``ScAuthenticationPolicy`` name; any other value raises ValueError.
+        None, the default, is ``"any-supported"``. ``"ml-dsa-required"``
+        needs ``sc_key_exchange="hybrid-required"`` (ValueError otherwise)
+        and ML-DSA-65 or ML-DSA-87 files for ``sc_ca_cert``,
+        ``sc_client_cert`` and ``sc_client_key``; a file of another kind is
+        refused when the connection is set up, before any dial. A dial the
+        policy refuses raises ``BacnetTransportError`` whose message names
+        both policies and what to check. Read the policy a connection ran
+        under from ``(await client.sc_peer_info()).authentication_policy``.
 
         ``sc_peer_chain_limit`` (#2891, SC only, else ValueError): how many
         certificates the hub may present, its own included. None, the
@@ -8623,6 +8656,7 @@ class BACnetServer:
         sc_peer_chain_limit: int | None = None,
         sc_hub_name_check: ScHubNameCheck | None = None,
         sc_hub_key_pins: Sequence[str] | None = None,
+        sc_authentication: ScAuthenticationPolicy | None = None,
     ) -> None:
         """``sc_key_exchange`` (#2871, SC only, else ValueError): the TLS
         key-exchange policy of every hub dial, an ``ScKeyExchangePolicy``
@@ -8630,8 +8664,8 @@ class BACnetServer:
         ``"prefer-hybrid"``.
 
         ``sc_peer_chain_limit`` (#2891), ``sc_hub_name_check`` and
-        ``sc_hub_key_pins`` (#2855), each SC only, else ValueError: as on
-        ``BACnetClient``.
+        ``sc_hub_key_pins`` (#2855), and ``sc_authentication`` (#2872),
+        each SC only, else ValueError: as on ``BACnetClient``.
 
         ``dcc_password`` and ``reinit_password`` hold 1 to 20
         characters; a longer one (#2060) or an empty one (#2094) raises
@@ -10989,6 +11023,10 @@ class ScHubOutcomeCounts(TypedDict):
     """Handshakes refused because the client presented more certificates
     than the hub's ``peer_chain_limit`` (#2891), counted before any of
     them was checked."""
+    authentication_refusals: int
+    """Handshakes refused under the hub's ``authentication`` policy
+    (#2872): a client whose certificates or handshake signature are not
+    of a kind the policy verifies, or that offered no scheme it allows."""
     control_rate_drops: int
     """Network-layer messages over their client certificate's budget
     under the hub's ``control_rate_limit`` (#2034), dropped before relay,
@@ -11001,6 +11039,10 @@ class ScHubStatus(TypedDict):
     key_exchange_fips_fallback: bool
     """True when the policy is ``"classical-only"`` because the TLS
     library's FIPS module cannot run ML-KEM on this CPU."""
+    authentication_policy: ScAuthenticationPolicy
+    """The hub's authentication policy (#2872)."""
+    authentication_policy_note: str | None
+    """Set for a policy other than the default: what it refuses."""
     hybrid_sessions: int
     classical_sessions: int
     listening: bool
@@ -11113,6 +11155,13 @@ class ScHub:
     connection, an ``ScKeyExchangePolicy`` name (ValueError otherwise);
     ``status()`` reports it with the sessions by kind and ``sessions()``
     lists what each client negotiated.
+    ``authentication`` (#2872) is the TLS authentication policy of every
+    accepted connection, an ``ScAuthenticationPolicy`` name (ValueError
+    otherwise). ``"ml-dsa-required"`` needs
+    ``key_exchange="hybrid-required"`` (ValueError otherwise) and ML-DSA-65
+    or ML-DSA-87 files for ``ca_cert``, ``cert`` and ``key``, checked at
+    ``start()``; a client of another kind is refused and counted in
+    ``status()["outcomes"]["authentication_refusals"]``.
     ``peer_chain_limit`` (#2891, default 4, 1 to 16, ValueError outside
     that) is how many certificates a client may present, its own included:
     a longer chain is refused before any of it is checked and counted in
@@ -11166,6 +11215,7 @@ class ScHub:
         certificate_bindings: Sequence[ScHubCertificateBinding] | None = None,
         key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
         peer_chain_limit: int = 4,
+        authentication: ScAuthenticationPolicy = "any-supported",
     ) -> None: ...
 
     def start(self) -> Awaitable[None]:
@@ -11868,6 +11918,7 @@ class ScEndpoint:
         sc_peer_chain_limit: int = 4,
         sc_hub_name_check: ScHubNameCheck = "required",
         sc_hub_key_pins: Sequence[str] | None = None,
+        sc_authentication: ScAuthenticationPolicy = "any-supported",
     ) -> None:
         """``read_work_limit``, ``min_request_interval_ms``,
         ``on_reinitialize``, ``after_reinitialize``, ``reinit_password``,
@@ -11902,7 +11953,12 @@ class ScEndpoint:
         before any of it is checked. It counts certificates, not bytes.
 
         ``sc_hub_name_check`` and ``sc_hub_key_pins`` (#2855): as on
-        ``BACnetClient``, on dials to either hub URL."""
+        ``BACnetClient``, on dials to either hub URL.
+
+        ``sc_authentication`` (#2872): the TLS authentication policy of
+        every hub dial, an ``ScAuthenticationPolicy`` name; any other value
+        raises ValueError, and so does ``"ml-dsa-required"`` without
+        ``sc_key_exchange="hybrid-required"``."""
         ...
 
     def add_analog_input(self, instance: int, name: str, units: EngineeringUnits | int = 62, present_value: float = 0.0, *, tags: Optional[list[NameValue]] = None, profile_location: Optional[str] = None, profile_name: Optional[str] = None, high_limit: float | None = None, low_limit: float | None = None, deadband: float | None = None, limit_enable: BitString | None = None, time_delay: int | None = None, time_delay_normal: int | None = None) -> None:

@@ -813,7 +813,12 @@ it sent nothing, else `timeout`.
   of that transport, and every `bacnet mcp` action refuses
   `--sc-key-exchange` and `--sc-peer-chain-limit`, naming the key to set
   instead. `transport_security` shows the policy, and `tls.peer_chain_limit`
-  the limit the live connection was made under (#2902). The same holds for
+  the limit the live connection was made under (#2902). A profile's
+  `authentication` (#2872: `any-supported`, or `ml-dsa-required` beside
+  `key_exchange = "hybrid-required"`) is part of the transport in the same
+  way: changing it is authorized again, every `bacnet mcp` action refuses
+  `--sc-authentication` naming the key, and `transport_security` shows
+  `authentication_policy` with its note, on the link and in `tls`. The same holds for
   `hub_name_check` and `hub_key_pins` (#2855): turning the check off, or
   changing the pins, is authorized again, and `--sc-hub-name-check` and
   `--sc-hub-key-pin` are refused. `transport_security.tls` reports what the

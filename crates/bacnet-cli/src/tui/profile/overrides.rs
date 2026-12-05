@@ -1,6 +1,8 @@
 //! Explicit command-line values override profile values, including defaults.
 
-use super::sc::{DeviceUuid, HubKeyPins, HubNameCheck, KeyExchange, PeerChainLimit, Vmac};
+use super::sc::{
+    Authentication, DeviceUuid, HubKeyPins, HubNameCheck, KeyExchange, PeerChainLimit, Vmac,
+};
 use super::{Profile, Transport};
 use crate::args::Cli;
 use bacnet_transport::bip::ForeignBbmd;
@@ -57,6 +59,7 @@ struct ScOverrides {
     reconnect: bool,
     connect_timeout_ms: Option<u64>,
     key_exchange: Option<bacnet_transport::sc::ScKeyExchangePolicy>,
+    authentication: Option<bacnet_transport::sc::ScAuthenticationPolicy>,
     peer_chain_limit: Option<bacnet_transport::sc::ScPeerChainLimit>,
     hub_name_check: Option<bacnet_transport::sc::ScHubNameCheck>,
     hub_key_pins: Option<bacnet_transport::sc::ScHubKeyPins>,
@@ -123,6 +126,7 @@ impl Overrides {
                 reconnect: has("sc_reconnect") && cli.sc_reconnect,
                 connect_timeout_ms: cli.sc_connect_timeout.filter(|_| has("sc_connect_timeout")),
                 key_exchange: cli.sc_key_exchange.filter(|_| has("sc_key_exchange")),
+                authentication: cli.sc_authentication.filter(|_| has("sc_authentication")),
                 peer_chain_limit: cli
                     .sc_peer_chain_limit
                     .filter(|_| has("sc_peer_chain_limit")),
@@ -224,6 +228,7 @@ impl Overrides {
                 }
                 set(&mut s.connect_timeout_ms, o.connect_timeout_ms);
                 set(&mut s.key_exchange, o.key_exchange.map(KeyExchange));
+                set(&mut s.authentication, o.authentication.map(Authentication));
                 set(
                     &mut s.peer_chain_limit,
                     o.peer_chain_limit.map(PeerChainLimit),
@@ -285,6 +290,7 @@ pub(crate) fn has_transport_flags(cli: &Cli) -> bool {
                 | "sc_reconnect"
                 | "sc_connect_timeout"
                 | "sc_key_exchange"
+                | "sc_authentication"
                 | "sc_peer_chain_limit"
                 | "sc_hub_name_check"
                 | "sc_hub_key_pin"

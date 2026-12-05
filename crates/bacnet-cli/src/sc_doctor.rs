@@ -522,6 +522,23 @@ pub(crate) fn tls(failure: ScTlsFailure) -> (String, String) {
             format!("key exchange refused under policy {}", failure.policy()),
             bacnet_ops::sc_report::key_exchange_hint(failure),
         ),
+        // This end's authentication policy decided it (#2872). The shared
+        // hint names both policies and the one remedy.
+        ScTlsFailure::Authentication(failure) => (
+            format!("authentication refused under policy {}", failure.policy()),
+            bacnet_ops::sc_report::authentication_hint(failure),
+        ),
+        // The TLS library's own bound on one handshake message (#2872):
+        // in practice the hub's Certificate message.
+        ScTlsFailure::HandshakeMessageTooLarge => (
+            "hub sent a handshake message too large to take".into(),
+            "The hub's certificate chain is longer than the TLS library takes in one message \
+             (64 KiB less one byte), which large ML-DSA certificates reach: about 7.5 KB \
+             each at ML-DSA-87. Have the hub present four certificates or fewer (its own and \
+             the CAs between it and the site CA, without the root), or issue ML-DSA-65 \
+             certificates, which are smaller. No setting on this node raises the bound."
+                .into(),
+        ),
         ScTlsFailure::PeerIncompatible => (
             "no TLS version in common".into(),
             "BACnet/SC needs TLS 1.3 (AB.7.4); the hub may offer only TLS 1.2.".into(),
@@ -557,7 +574,13 @@ fn refused_by_hub(alert: ScTlsAlert) -> (String, String) {
         ),
         ScTlsAlert::CertificateRequired => (
             "hub wants a client certificate",
-            "The hub requires a client certificate and got none.",
+            "The hub requires a client certificate and got none. A node sends none when its \
+             key signs with no scheme the hub takes: a hub with only the standard's required \
+             profile (ECDSA on P-256) does this to a node with a P-384, RSA or ML-DSA \
+             certificate, and a hub that requires ML-DSA certificates (its authentication \
+             policy is ml-dsa-required) does it to a node with a classical one. Then the \
+             remedy is a certificate for this node of an algorithm the hub verifies, from a \
+             CA the hub trusts.",
         ),
         ScTlsAlert::CertificateRevoked => (
             "this node's certificate is revoked",

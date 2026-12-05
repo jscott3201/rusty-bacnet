@@ -92,11 +92,7 @@ pub(super) fn completed(report: &ScPemInspection) -> Document<Inspection<'_>> {
     let diagnostics = diagnostics(report);
     let mut summary = Summary::default();
     for diagnostic in &diagnostics {
-        match diagnostic.severity {
-            "error" => summary.errors += 1,
-            "warning" => summary.warnings += 1,
-            _ => summary.notices += 1,
-        }
+        summary.count(diagnostic.severity);
     }
     Document {
         outcome: "completed",
@@ -403,20 +399,26 @@ pub(super) fn diagnostics(report: &ScPemInspection) -> Vec<Diagnostic> {
         result.push(diagnostic(ScInputRole::PeerTrust, None, "peer_trust", "not_assessed", "notice",
             "No peer-trust file was supplied. Supply --sc-ca to inventory that file and to check that one of its CAs issued the identity leaf directly."));
     }
+    sort(&mut result);
+    result
+}
+
+/// The documented order of diagnostics: by role (identity, peer trust,
+/// private key, then none), then index, area and code.
+pub(super) fn sort(diagnostics: &mut [Diagnostic]) {
     let role = |value: Option<&str>| match value {
         Some("identity") => 0,
         Some("peer_trust") => 1,
         Some("private_key") => 2,
         _ => 3,
     };
-    result.sort_by(|a, b| {
+    diagnostics.sort_by(|a, b| {
         role(a.role)
             .cmp(&role(b.role))
             .then(a.index.cmp(&b.index))
             .then(a.area.cmp(b.area))
             .then(a.code.cmp(&b.code))
     });
-    result
 }
 
 /// What lies outside the required profile's one signature, ECDSA on P-256

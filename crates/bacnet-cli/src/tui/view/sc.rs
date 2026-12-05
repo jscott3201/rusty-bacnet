@@ -365,6 +365,7 @@ fn negotiated<'a>(tls: &ScTlsReport, theme: &Theme) -> Vec<Row<'a>> {
         .map(|(label, text)| {
             let style = match label {
                 "Policy" if tls.key_exchange_policy_note.is_some() => theme.warn(),
+                "Auth" if tls.authentication_policy_note.is_some() => theme.warn(),
                 "Identity" if tls.peer_name == "not-matched" => theme.warn(),
                 "TLS" => theme.accent(),
                 _ => Style::new(),

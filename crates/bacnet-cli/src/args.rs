@@ -215,6 +215,18 @@ pub(crate) struct Cli {
           value_parser = crate::transport::parse_sc_key_exchange_arg)]
     pub(crate) sc_key_exchange: Option<bacnet_transport::sc::ScKeyExchangePolicy>,
 
+    /// SC TLS authentication policy: any-supported (the default) verifies
+    /// every signature algorithm the TLS library supports; ml-dsa-required
+    /// verifies ML-DSA-65 and ML-DSA-87 alone, so it needs an ML-DSA CA
+    /// file, certificate and key and --sc-key-exchange hybrid-required, and
+    /// it refuses a hub that has only the standard's required profile: for
+    /// a site whose every SC device verifies ML-DSA. Refused off BACnet/SC
+    /// as --sc-key-exchange is, except that sc-check takes it offline too,
+    /// to check a set of files against the policy.
+    #[arg(long, global = true, value_name = "POLICY",
+          value_parser = crate::transport::parse_sc_authentication_arg)]
+    pub(crate) sc_authentication: Option<bacnet_transport::sc::ScAuthenticationPolicy>,
+
     /// SC peer chain limit: the most certificates the hub may present in
     /// the TLS handshake, its own included, 1 to 16 (default 4). A longer
     /// chain is refused before any of it is checked. Refused off BACnet/SC,
@@ -353,8 +365,8 @@ pub(crate) enum Command {
         /// After an inventory without errors, dial the hub at --sc-url once,
         /// report what TLS negotiated or which phase of the dial failed
         /// (exit 5), and disconnect. Takes --sc-connect-timeout,
-        /// --sc-key-exchange, --sc-peer-chain-limit, --sc-hub-name-check and
-        /// --sc-hub-key-pin.
+        /// --sc-key-exchange, --sc-authentication, --sc-peer-chain-limit,
+        /// --sc-hub-name-check and --sc-hub-key-pin.
         #[arg(long, conflicts_with = "at_unix")]
         connect: bool,
     },
@@ -838,10 +850,16 @@ pub(crate) enum Command {
 
 /// The hardening settings of a BACnet/SC TLS configuration, as flags: the
 /// argument id, the flag, what it sets and the profile key that sets it
-/// otherwise (#2871, #2889, #2855). The hub name check can weaken a
+/// otherwise (#2871, #2889, #2855, #2872). The hub name check can weaken a
 /// configuration, which needs the refusal as much: an ignored opt-out would
 /// let an operator believe the stack follows its default when it does not.
-const SC_HARDENING_FLAGS: [(&str, &str, &str, &str); 4] = [
+const SC_HARDENING_FLAGS: [(&str, &str, &str, &str); 5] = [
+    (
+        "sc_authentication",
+        "--sc-authentication",
+        "authentication policy",
+        "authentication",
+    ),
     (
         "sc_key_exchange",
         "--sc-key-exchange",
@@ -882,6 +900,10 @@ const SC_HARDENING_FLAGS: [(&str, &str, &str, &str); 4] = [
 /// `mstp-ports` open no BACnet link, and `mcp` takes its transport from a
 /// profile only (`serve --profile` refuses transport flags, `serve
 /// --passive`, `connect` and `authorize` build no link).
+///
+/// `--sc-authentication` is the one flag offline `sc-check` takes (#2872):
+/// there it is the policy the files are checked against, so it does
+/// something without a connection.
 fn check_sc_hardening(matches: &clap::ArgMatches, named_profile: bool) -> Result<(), clap::Error> {
     use clap::error::ErrorKind::ArgumentConflict;
     for (id, flag, what, key) in SC_HARDENING_FLAGS {
@@ -892,6 +914,10 @@ fn check_sc_hardening(matches: &clap::ArgMatches, named_profile: bool) -> Result
             && command.get_flag("connect")
         {
             // `sc-check --connect` dials with it (#2889).
+            continue;
+        }
+        if id == "sc_authentication" && matches.subcommand_name() == Some("sc-check") {
+            // Offline, the files are checked against it.
             continue;
         }
         if let Some((name @ ("mcp" | "sc-check" | "capture" | "mstp-ports"), _)) =
@@ -923,6 +949,43 @@ fn check_sc_hardening(matches: &clap::ArgMatches, named_profile: bool) -> Result
     Ok(())
 }
 
+/// Refuse `--sc-authentication` with a key-exchange policy it cannot run
+/// under (#2872), by the transport's own rule and before anything is read
+/// or dialled. Two cases are left to a later check of the same rule: a
+/// profile named with `tui --profile` may set the key exchange itself, so
+/// the resolved profile is checked; and offline `sc-check` makes no
+/// connection, so no key exchange is in play.
+fn check_sc_authentication_pairing(
+    matches: &clap::ArgMatches,
+    named_profile: bool,
+) -> Result<(), clap::Error> {
+    use bacnet_transport::sc::{ScAuthenticationPolicy, ScKeyExchangePolicy};
+    let given = |id| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+    let offline_check = matches
+        .subcommand_matches("sc-check")
+        .is_some_and(|command| !command.get_flag("connect"));
+    if !given("sc_authentication") || named_profile || offline_check {
+        return Ok(());
+    }
+    let Some(policy) = matches.get_one::<ScAuthenticationPolicy>("sc_authentication") else {
+        return Ok(());
+    };
+    let key_exchange = matches
+        .get_one::<ScKeyExchangePolicy>("sc_key_exchange")
+        .copied()
+        .unwrap_or_default();
+    match bacnet_ops::sc_report::authentication_needs(*policy, key_exchange) {
+        Some(needed) => Err(clap::Error::raw(
+            clap::error::ErrorKind::ArgumentConflict,
+            format!(
+                "--sc-authentication {policy} needs --sc-key-exchange {needed}, and the \
+                 key-exchange policy here is {key_exchange}\n"
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Capture global argument provenance and validate cross-command requirements.
 pub(crate) fn capture_sources(matches: &clap::ArgMatches) -> Result<Vec<String>, clap::Error> {
     let explicit: Vec<String> = matches
@@ -949,6 +1012,7 @@ pub(crate) fn capture_sources(matches: &clap::ArgMatches) -> Result<Vec<String>,
     crate::mstp::check_matches(matches)?;
     crate::routed_paths::check_matches(matches)?;
     check_sc_hardening(matches, named_profile)?;
+    check_sc_authentication_pairing(matches, named_profile)?;
     // The pins as one set, by the transport's rules (#2855): each flag's
     // value parsed alone, so a ninth or a repeated pin is refused here.
     if let Some(pins) = matches.get_many::<bacnet_transport::sc::ScKeyPin>("sc_hub_key_pin") {
@@ -981,3 +1045,6 @@ mod tests;
 
 #[cfg(test)]
 mod hub_check_tests;
+
+#[cfg(test)]
+mod authentication_tests;

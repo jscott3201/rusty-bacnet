@@ -15,7 +15,8 @@ ENDPOINT_VMAC = b"\x02\0\0\0\0\x05"
 NEVER_LOWER = "A failed handshake is never by itself a reason to lower the policy."
 TLS_KEYS = {
     "side", "key_exchange_policy", "key_exchange_policy_note",
-    "key_exchange_fips_fallback", "key_exchange_group",
+    "key_exchange_fips_fallback", "authentication_policy", "authentication_policy_note",
+    "key_exchange_group",
     "key_exchange_kind", "tls_version", "cipher_suite", "handshake", "hello_retry", "leaf",
     "leaf_authentication", "presented", "presented_omitted", "peer_name", "key_pin",
     "peer_chain_limit", "peer_signature_scheme",
@@ -138,6 +139,10 @@ class KeyExchangeTests(ClientScFixture):
         self.assertEqual(tls["key_exchange_policy"], "prefer-hybrid")
         self.assertIsNone(tls["key_exchange_policy_note"])
         self.assertIs(tls["key_exchange_fips_fallback"], False)
+        # The authentication policy the dial ran under (#2872).
+        self.assertEqual(peer.authentication_policy, "any-supported")
+        self.assertEqual(tls["authentication_policy"], "any-supported")
+        self.assertIsNone(tls["authentication_policy_note"])
         self.assertEqual(tls["key_exchange_group"], HYBRID)
         self.assertEqual(tls["key_exchange_kind"], "hybrid")
         self.assertEqual(tls["tls_version"], "TLS 1.3")

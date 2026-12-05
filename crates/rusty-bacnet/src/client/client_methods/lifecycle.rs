@@ -45,6 +45,7 @@ impl BACnetClient {
         sc_peer_chain_limit=None,
         sc_hub_name_check=None,
         sc_hub_key_pins=None,
+        sc_authentication=None,
         sc_control_rate_limit=None,
         router=None,
         write_policy=None,
@@ -96,6 +97,7 @@ impl BACnetClient {
         sc_peer_chain_limit: Option<usize>,
         sc_hub_name_check: Option<&str>,
         sc_hub_key_pins: Option<Vec<String>>,
+        sc_authentication: Option<&str>,
         sc_control_rate_limit: Option<(u32, u32)>,
         router: Option<PyRef<'_, crate::router::PyBACnetRouter>>,
         write_policy: Option<PyRef<'_, crate::high_level::PyWritePolicy>>,
@@ -129,6 +131,7 @@ impl BACnetClient {
             transport,
             crate::tls::ScNodeTlsArgs {
                 key_exchange: sc_key_exchange,
+                authentication: sc_authentication,
                 peer_chain_limit: sc_peer_chain_limit,
                 hub_name_check: sc_hub_name_check,
                 hub_key_pins: sc_hub_key_pins,

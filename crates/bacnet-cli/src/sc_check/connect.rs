@@ -30,6 +30,10 @@ pub(super) struct Connection {
     /// certificates the hub could present. `tls.peer_chain_limit` is the
     /// one the session recorded (#2902).
     peer_chain_limit: usize,
+    /// The authentication policy the dial was configured with (#2872):
+    /// `any-supported` or `ml-dsa-required`. `tls.authentication_policy` is
+    /// the one the session recorded.
+    authentication_policy: &'static str,
     /// The hub name check the dial ran under (#2855): `required` or `off`.
     hub_name_check: &'static str,
     /// How many hub key pins the dial compared the hub's key with.
@@ -90,6 +94,7 @@ pub(super) fn dial(cli: &Cli) -> Connection {
     Connection {
         hub_url: cli.sc_url.clone().unwrap_or_default(),
         peer_chain_limit: cli.sc_peer_chain_limit.unwrap_or_default().get(),
+        authentication_policy: cli.sc_authentication.unwrap_or_default().as_str(),
         hub_name_check: cli.sc_hub_name_check.unwrap_or_default().as_str(),
         hub_key_pins: cli.sc_hub_key_pin.len(),
         connected: failure.is_none(),
@@ -172,6 +177,14 @@ pub(super) fn human(connection: &Connection, output: &mut impl Write) -> io::Res
             "\nHub connection: {} (peer chain limit {})",
             connection.hub_url, connection.peer_chain_limit
         )?,
+    }
+    // A failed dial has no session to say which policy it ran under.
+    if connection.tls.is_none() && connection.authentication_policy != "any-supported" {
+        writeln!(
+            output,
+            "  Authentication policy {}",
+            connection.authentication_policy
+        )?;
     }
     if connection.hub_name_check != "required" || connection.hub_key_pins > 0 {
         writeln!(

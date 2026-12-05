@@ -39,12 +39,15 @@ STATUS_KEYS = {
     "key_exchange_policy",
     "key_exchange_policy_note",
     "key_exchange_fips_fallback",
+    "authentication_policy",
+    "authentication_policy_note",
     "hybrid_sessions",
     "classical_sessions",
 }
 
 
 OUTCOME_KEYS = {
+    "authentication_refusals",
     "connect_timeouts",
     "control_rate_drops",
     "handshake_accept_drops",
@@ -261,8 +264,12 @@ class HubLifecycleTests(HubTlsFixture):
             self.assertEqual(status["max_handshakes_per_source"], 3)
             for key in STATUS_KEYS - {"listening", "outcomes", "key_exchange_policy",
                                       "key_exchange_policy_note",
-                                      "key_exchange_fips_fallback"}:
+                                      "key_exchange_fips_fallback",
+                                      "authentication_policy",
+                                      "authentication_policy_note"}:
                 self.assertIsInstance(status[key], int)
+            self.assertEqual(status["authentication_policy"], "any-supported")
+            self.assertIsNone(status["authentication_policy_note"])
             self.assertEqual(status["key_exchange_policy"], "prefer-hybrid")
             self.assertIsNone(status["key_exchange_policy_note"])
             self.assertIs(status["key_exchange_fips_fallback"], False)

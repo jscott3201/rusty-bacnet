@@ -379,6 +379,7 @@ impl ScHubTlsConfig {
     pub fn algorithms(&self) -> crate::sc::ScTlsAlgorithms {
         crate::sc_tls::algorithms::read(
             self.local.key_exchange.policy,
+            self.local.authentication,
             self.inner.crypto_provider(),
             Some(&self.material.certified),
         )

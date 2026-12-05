@@ -135,6 +135,7 @@ def __init__(
     sc_peer_chain_limit: int | None = None,
     sc_hub_name_check: ScHubNameCheck | None = None,
     sc_hub_key_pins: Sequence[str] | None = None,
+    sc_authentication: ScAuthenticationPolicy | None = None,
     sc_control_rate_limit: tuple[int, int] | None = None,
     router: Optional[BACnetRouter] = None,
     write_policy: Optional[WritePolicy] = None,
@@ -212,6 +213,18 @@ name; any other value raises ValueError. None, the default, is
 `"prefer-hybrid"`. Read what a connection negotiated from
 `(await client.sc_peer_info()).tls`. A dial this policy refuses
 raises `BacnetTransportError` with `sc_key_exchange_failure` set.
+
+`sc_authentication` (#2872, SC only, else ValueError): the TLS
+authentication policy of every hub dial, an
+`ScAuthenticationPolicy` name; any other value raises ValueError.
+None, the default, is `"any-supported"`. `"ml-dsa-required"`
+needs `sc_key_exchange="hybrid-required"` (ValueError otherwise)
+and ML-DSA-65 or ML-DSA-87 files for `sc_ca_cert`,
+`sc_client_cert` and `sc_client_key`; a file of another kind is
+refused when the connection is set up, before any dial. A dial the
+policy refuses raises `BacnetTransportError` whose message names
+both policies and what to check. Read the policy a connection ran
+under from `(await client.sc_peer_info()).authentication_policy`.
 
 `sc_peer_chain_limit` (#2891, SC only, else ValueError): how many
 certificates the hub may present, its own included. None, the
@@ -2172,6 +2185,7 @@ Properties:
 - `key_exchange_group: str | None`: The key-exchange group's IANA name, such as `"X25519MLKEM768"`.
 - `key_exchange_kind: Literal["hybrid", "classical", "unknown"]`
 - `key_exchange_policy: ScKeyExchangePolicy`: This end's policy at the handshake.
+- `authentication_policy: ScAuthenticationPolicy`: This end's authentication policy at the handshake (#2872).
 - `hello_retry: bool | None`: Whether a full handshake took a HelloRetryRequest; None when the TLS library does not say.
 - `leaf_sha256: bytes`
 - `certificates: tuple[ScPeerCertificate, ...]`
@@ -2494,6 +2508,8 @@ Keys:
 - `key_exchange_policy: ScKeyExchangePolicy`
 - `key_exchange_policy_note: str | None`: Set for a policy other than the default: what it gives up, or that a configured `"prefer-hybrid"` fell back.
 - `key_exchange_fips_fallback: bool`: True when the policy is `"classical-only"` because the configuration asked for `"prefer-hybrid"` and the TLS library's FIPS module cannot run ML-KEM on this CPU.
+- `authentication_policy: ScAuthenticationPolicy`: This end's authentication policy at the handshake (#2872).
+- `authentication_policy_note: str | None`: Set for a policy other than the default: what it refuses.
 - `key_exchange_group: str | None`: The group's IANA name, such as `"X25519MLKEM768"`; its code point when it has no name here; None when the TLS library named none.
 - `key_exchange_kind: Literal["hybrid", "classical", "unknown"]`
 - `tls_version: str | None`: `"TLS 1.3"`.
@@ -2563,5 +2579,11 @@ ScHubNameCheck = Literal["required", "off"]
 
 ```python
 ScKeyExchangePolicy = Literal["prefer-hybrid", "classical-only", "hybrid-required"]
+```
+
+## ScAuthenticationPolicy
+
+```python
+ScAuthenticationPolicy = Literal["any-supported", "ml-dsa-required"]
 ```
 <!-- generated:end -->

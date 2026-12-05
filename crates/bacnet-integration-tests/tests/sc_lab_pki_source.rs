@@ -1,7 +1,9 @@
 //! The lab PKI recipes in `docs/sc-check.md` (#2873). The first makes a P-256
 //! site, the default. The P-384 and RSA-3072 recipes after it give every key
 //! their type and each certificate-signing command its hash, since OpenSSL
-//! signs with SHA-256 unless told otherwise. Each recipe runs alone: every
+//! signs with SHA-256 unless told otherwise. The last makes an ML-DSA-65
+//! site (#2872), whose signatures take no hash, and ends by checking its
+//! files against the `ml-dsa-required` policy. Each recipe runs alone: every
 //! file one of its commands reads, an earlier command of the same recipe
 //! wrote.
 #![forbid(unsafe_code)]
@@ -80,6 +82,8 @@ struct Site {
     protected: bool,
     /// Whether the recipe ends by running `bacnet sc-check` on what it made.
     checked: bool,
+    /// The `--sc-authentication` policy that last `sc-check` was given.
+    policy: Option<String>,
 }
 
 fn read(recipe: &[Command]) -> Site {
@@ -137,7 +141,10 @@ fn read(recipe: &[Command]) -> Site {
                 assert_eq!(command[2..], keys, "chmod covers every key");
                 site.protected = true;
             }
-            ("bacnet", Some("sc-check")) => site.checked = true,
+            ("bacnet", _) if has(command, "sc-check") => {
+                site.checked = true;
+                site.policy = value(command, "--sc-authentication").map(str::to_owned);
+            }
             _ => panic!("a command the recipes do not use: {command:?}"),
         }
     }
@@ -145,7 +152,7 @@ fn read(recipe: &[Command]) -> Site {
 }
 
 #[test]
-fn the_lab_recipes_make_p256_p384_and_rsa_3072_sites() {
+fn the_lab_recipes_make_p256_p384_rsa_3072_and_ml_dsa_sites() {
     let section = GUIDE
         .split("\n## A lab PKI with OpenSSL\n")
         .nth(1)
@@ -157,8 +164,14 @@ fn the_lab_recipes_make_p256_p384_and_rsa_3072_sites() {
     let [p256] = &recipes(default)[..] else {
         panic!("one P-256 recipe")
     };
+    let (others, ml_dsa) = others
+        .split_once("\n### An ML-DSA site\n")
+        .expect("the lab recipe has the ML-DSA site, last");
     let [p384, rsa] = &recipes(others)[..] else {
         panic!("a P-384 and an RSA-3072 recipe")
+    };
+    let [ml_dsa] = &recipes(ml_dsa)[..] else {
+        panic!("one ML-DSA recipe")
     };
     for (name, recipe, key, digests) in [
         (
@@ -174,6 +187,8 @@ fn the_lab_recipes_make_p256_p384_and_rsa_3072_sites() {
             &[Some("-sha384")][..],
         ),
         ("RSA-3072", rsa, "rsa:3072", &[Some("-sha256")][..]),
+        // ML-DSA signs the message itself: a digest flag would be refused.
+        ("ML-DSA-65", ml_dsa, "mldsa65", &[None][..]),
     ] {
         let site = read(recipe);
         // The CA, a node and a hub each get a key; the CA signs all three.
@@ -185,5 +200,8 @@ fn the_lab_recipes_make_p256_p384_and_rsa_3072_sites() {
         }
         assert!(site.protected, "{name} limits its keys to their owner");
         assert!(site.checked, "{name} ends with sc-check");
+        // Only the ML-DSA site is checked against the policy it is for.
+        let policy = (name == "ML-DSA-65").then_some("ml-dsa-required");
+        assert_eq!(site.policy.as_deref(), policy, "{name}");
     }
 }
