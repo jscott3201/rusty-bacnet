@@ -1,4 +1,8 @@
 ---
 section: Added
 ---
-- **Python API:** a read-only routing-table query, `BACnetClient.routing_table(router)`, with `bacnet routing-table` and `BACnetClient::routing_table` in Rust; it sends Initialize-Routing-Table with no ports, so it cannot update a table, to one router's own address, here or through a next hop (#2612).
+- **Python API:** `BACnetClient.routing_table(router)`, with `bacnet
+  routing-table` and Rust's `BACnetClient::routing_table` (any `ToStation`),
+  reads a router's table: Initialize-Routing-Table with no ports, which can't
+  update it, to a router here or, by `RoutedTarget`, on another network
+  (#2612).

@@ -1,7 +1,7 @@
 ---
 section: Changed
 ---
-- **Breaking (CLI):** an unknown `--format`, or a format the command doesn't
-  print (`csv` outside `inventory`; `--format` or `--json` on `export`, `tui`
-  or `mcp`), is a usage error (status 2) naming the formats it prints, not
-  the default output; `inventory --csv-exact` needs `--format csv` (#2778).
+- **Breaking (CLI):** an unknown `--format`, or one the command doesn't print
+  (only `inventory` prints `csv`; `tui` and `mcp` take no `--format` or
+  `--json`), is a usage error (status 2) naming the formats it prints, not the
+  default output (#2778).

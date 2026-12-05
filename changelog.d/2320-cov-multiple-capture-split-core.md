@@ -1,7 +1,8 @@
 ---
-section: Changed
+section: Added
 ---
-- **Rust API:** `bacnet-device-core` has the SubscribeCOVPropertyMultiple
-  service, the capture of timestamped changes and the split of a report to
-  the subscriber's APDU size, behind `cov-multiple`. `bacnet-server` runs
-  on them (#2320).
+- `bacnet-device-core`'s `cov-multiple` feature (on with `std`) holds
+  SubscribeCOVPropertyMultiple: the service, timestamped histories
+  (`cov::timed`) and their capture, the split to the subscriber's APDU size
+  and what a fanout reports (`cov::multiple_report`); `bacnet-server` runs on
+  it (#2320).
