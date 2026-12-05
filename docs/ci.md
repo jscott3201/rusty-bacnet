@@ -636,10 +636,14 @@ targets, so a crate that needs one builds only with a backend such as
   limit of 0 keeps it out. The apdu image links it (2); its limit is that count,
   with no headroom. The objects image's three counts are what it links, with
   no headroom: no `core::fmt` function (the default Device and Network
-  Port names are written by hand since #2187), no 64-bit division and 2
-  memmove routines. The points image's are too: none, none, and on Arm 3
-  memmove routines, since boxing two of its larger objects copies them
-  through `__aeabi_memmove8` (2 on `riscv32imac-unknown-none-elf`).
+  Port names are written by hand since #2187), no 64-bit division and 3
+  memmove routines on Arm (2 on `riscv32imac-unknown-none-elf`). The
+  points image's are too: none, none, and on Arm 4 memmove routines,
+  since boxing two of its larger objects copies them through
+  `__aeabi_memmove8` (2 on `riscv32imac-unknown-none-elf`). In both, one
+  of the Arm routines is `__aeabi_memmove4`, which the object database's
+  event index links by keeping its lists in order with `Vec::insert` and
+  `Vec::remove` (#2920); it adds an entry point, not a routine.
   `scripts/ci/test-firmware-size.py` tests the helper on small ELF files
   it builds itself, in the Lint job. CI runs the check in the Clippy job,
   after the `no_std` check, which already sets up bare-metal targets,

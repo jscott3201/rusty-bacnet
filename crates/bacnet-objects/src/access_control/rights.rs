@@ -325,6 +325,8 @@ fn rule_values(rules: &[BACnetAccessRule]) -> Vec<PropertyValue> {
 }
 
 impl BACnetObject for AccessRightsObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

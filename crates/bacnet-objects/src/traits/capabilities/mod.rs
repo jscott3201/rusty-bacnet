@@ -71,8 +71,8 @@ pub use cov_reporting::{CovReportedProperty, CovReporting};
 #[doc(hidden)]
 pub use enrollment_eval::EnrollmentEval;
 pub(crate) use enrollment_eval::lend_enrollment_eval;
-pub(crate) use event_reporting::lend_event_reporting;
-pub use event_reporting::{EventReporting, no_alarm_configured};
+pub use event_reporting::{EventReporting, EventStanding, no_alarm_configured};
+pub(crate) use event_reporting::{lend_event_reporting, no_event_standing};
 pub use life_safety::LifeSafety;
 pub use local_input::{LocalInput, LocalInputValue};
 #[doc(hidden)]

@@ -4,9 +4,8 @@
 //! duplicated class (#2920). They pin what a request answers, not how it
 //! finds the classes, so a change to the lookup must leave them alone.
 //!
-//! GetEventInformation answers in object-identifier order, which the test
-//! pins. The two summaries answer in the database's own order, which isn't
-//! fixed between runs, so their entries are compared sorted.
+//! All three answer in object-identifier order (the two summaries since
+//! #2920), which the tests pin.
 
 use bacnet_objects::event::{EnrollmentSummaryCapability, EventTransition};
 use bacnet_objects::notification_class::NotificationClass;
@@ -401,8 +400,8 @@ fn event_information(
     configured_result.map(|()| configured)
 }
 
-/// GetAlarmSummary's entries, sorted, through the plain handler and the
-/// budgeted one, which must agree.
+/// GetAlarmSummary's entries, through the plain handler and the budgeted
+/// one, which must agree.
 fn alarms(db: &ObjectDatabase) -> Vec<AlarmSummaryEntry> {
     let mut plain = BytesMut::new();
     handle_get_alarm_summary(db, &mut plain).unwrap();
@@ -414,13 +413,11 @@ fn alarms(db: &ObjectDatabase) -> Vec<AlarmSummaryEntry> {
     )
     .unwrap();
     assert_eq!(plain, budgeted);
-    let mut entries = GetAlarmSummaryAck::decode(&plain).unwrap().entries;
-    entries.sort_by_key(|entry| entry.object_identifier.encode());
-    entries
+    GetAlarmSummaryAck::decode(&plain).unwrap().entries
 }
 
-/// GetEnrollmentSummary's entries for every enrollment, sorted, through the
-/// plain handler and the budgeted one, which must agree.
+/// GetEnrollmentSummary's entries for every enrollment, through the plain
+/// handler and the budgeted one, which must agree.
 fn enrollments(db: &ObjectDatabase) -> Result<Vec<EnrollmentSummaryEntry>, Error> {
     let mut request = BytesMut::new();
     GetEnrollmentSummaryRequest {
@@ -449,9 +446,7 @@ fn enrollments(db: &ObjectDatabase) -> Result<Vec<EnrollmentSummaryEntry>, Error
         (plain, budgeted) => panic!("plain {plain:?}, budgeted {budgeted:?}"),
     }
     plain_result?;
-    let mut entries = GetEnrollmentSummaryAck::decode(&plain).unwrap().entries;
-    entries.sort_by_key(|entry| entry.object_identifier.encode());
-    Ok(entries)
+    Ok(GetEnrollmentSummaryAck::decode(&plain).unwrap().entries)
 }
 
 fn assert_operational_problem(error: &Error) {
@@ -509,10 +504,12 @@ fn a_missing_class_fails_the_requests_that_read_it() {
     assert_operational_problem(&enrollments(&db).unwrap_err());
 }
 
-/// Two classes with the number object 2 names fail GetEventInformation at
-/// object 2 with DuplicateClass. GetEnrollmentSummary finds a class by its
-/// instance, so the second class changes nothing there; nor does a
-/// duplicated number no object names change anything.
+/// Two classes with the number objects 2 and 4 name fail GetEventInformation
+/// at object 4 with DuplicateClass: object 2 is in NORMAL with nothing to
+/// acknowledge, so the request doesn't resolve its class (#2920).
+/// GetEnrollmentSummary finds a class by its instance, so the second class
+/// changes nothing there; nor does a duplicated number no object names
+/// change anything.
 #[test]
 fn a_duplicated_class_fails_only_where_an_object_names_it() {
     let mut db = device();
@@ -520,7 +517,7 @@ fn a_duplicated_class_fails_only_where_an_object_names_it() {
     let Err(EventInformationFailure::Projection(problem)) = event_information(&db, None) else {
         panic!("a duplicated class must fail the request");
     };
-    assert_eq!(problem.object_identifier, input(2));
+    assert_eq!(problem.object_identifier, input(4));
     assert!(
         matches!(problem.fault, EventSummaryFault::DuplicateClass(2)),
         "{:?}",

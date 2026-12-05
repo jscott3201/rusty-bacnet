@@ -327,6 +327,16 @@ keep_enrollment_reporting!(AlertEnrollmentObject, takes_notify_type: takes_notif
 
 /// An Alert Enrollment's alerts come from its server-side evaluator, so it
 /// lends event reporting for its Event_Algorithm_Inhibit_Ref alone.
+#[cfg(feature = "event-reporting")]
+impl AlertEnrollmentObject {
+    /// From the stored event state and acknowledgments. With detection off
+    /// the properties read NORMAL and acknowledged whatever these hold, so
+    /// this can only say Active where they read quiet, never the reverse.
+    fn built_in_event_standing(&self) -> crate::traits::EventStanding {
+        crate::traits::EventStanding::of(self.event_state, self.acked_transitions)
+    }
+}
+
 impl crate::traits::EventReporting for AlertEnrollmentObject {
     fn event_algorithm_inhibit_reference(
         &self,

@@ -172,6 +172,8 @@ impl NotificationClass {
 }
 
 impl BACnetObject for NotificationClass {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

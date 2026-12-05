@@ -372,6 +372,8 @@ impl StagingObject {
 }
 
 impl BACnetObject for StagingObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

@@ -404,6 +404,8 @@ impl LifeSafetyPointObject {
 }
 
 impl BACnetObject for LifeSafetyPointObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }
@@ -744,6 +746,8 @@ impl LifeSafetyZoneObject {
 }
 
 impl BACnetObject for LifeSafetyZoneObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

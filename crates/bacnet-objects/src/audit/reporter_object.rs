@@ -3,6 +3,8 @@
 use super::*;
 
 impl BACnetObject for AuditReporterObject {
+    crate::traits::no_event_standing!();
+
     fn audit_reporter(&self) -> Option<&AuditReporterObject> {
         Some(self)
     }

@@ -79,6 +79,15 @@ impl ChangeOfStateReporting {
         self.event_detector.event_state
     }
 
+    /// The standing Event_State and Acked_Transitions, as served, give.
+    #[cfg(feature = "event-reporting")]
+    pub(crate) fn event_standing(&self) -> crate::traits::EventStanding {
+        crate::traits::EventStanding::of(
+            self.event_detector.event_state,
+            self.event_detector.acked_transitions,
+        )
+    }
+
     /// Alarm_Values as held, raw.
     pub(crate) fn alarm_values(&self) -> &[u32] {
         &self.event_detector.alarm_values
@@ -499,6 +508,14 @@ pub(crate) fn enumerated_list_value(values: &[u32]) -> PropertyValue {
 /// lends it with `crate::traits::lend_event_reporting!()`.
 macro_rules! impl_change_of_state_reporting {
     ($object:ty, $reporting:ident, $watched:path, $reliability:path) => {
+        impl $object {
+            /// From the reporting's Event_State and Acked_Transitions.
+            #[cfg(feature = "event-reporting")]
+            fn built_in_event_standing(&self) -> $crate::traits::EventStanding {
+                self.$reporting.event_standing()
+            }
+        }
+
         impl $crate::traits::EventReporting for $object {
             fn enrollment_summary_capability(
                 &self,

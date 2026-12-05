@@ -123,7 +123,7 @@ fn enrollment_summary_object_preflight_and_decode_precedence_zero_callbacks() {
 }
 
 #[test]
-fn enrollment_summary_exact_bytes_independent_vector_and_all_object_count() {
+fn enrollment_summary_exact_bytes_independent_vector_and_read_object_count() {
     let mut db = ObjectDatabase::new();
     db.add(Box::new(candidate(1))).unwrap();
     db.add(Box::new(candidate(2).without_capability())).unwrap();
@@ -141,8 +141,14 @@ fn enrollment_summary_exact_bytes_independent_vector_and_all_object_count() {
             assert_eq!(&out[6..], &expected);
         }
     }
+    // The request reads the two custom objects, which don't say where they
+    // stand; the built-in class says it has no event state and isn't read
+    // (#2920). So a budget of two admits it and a budget of one doesn't.
+    assert_eq!(db.event_walk(true).len(), 2);
+    handle_get_enrollment_summary_budgeted(&db, &[9, 0], &mut BytesMut::new(), budget(2, 100))
+        .unwrap();
     assert!(matches!(
-        handle_get_enrollment_summary_budgeted(&db, &[9, 0], &mut BytesMut::new(), budget(2, 100)),
+        handle_get_enrollment_summary_budgeted(&db, &[9, 0], &mut BytesMut::new(), budget(1, 100)),
         Err(EnrollmentSummaryFailure::Work)
     ));
     let mut out = BytesMut::from(&b"prefix"[..]);
@@ -175,39 +181,21 @@ fn enrollment_summary_byte_refusal_stops_later_candidate_and_class_reads() {
         class_reads.clone(),
     )))
     .unwrap();
-    let order: Vec<_> = db
-        .iter_objects()
-        .filter_map(|(_, object)| {
-            let oid = object.object_identifier();
-            (oid.object_type() == ObjectType::ANALOG_INPUT).then_some(oid)
-        })
-        .collect();
-    let later = if order[1] == ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap() {
-        &first
-    } else {
-        &second
-    };
+    // The request reads in identifier order (#2920): Analog Input 1, whose
+    // entry is refused, so neither Analog Input 2 nor the class, which
+    // sorts after both, is visited. The one class read is input 1's
+    // Priority lookup.
     first.store(0, Ordering::SeqCst);
     second.store(0, Ordering::SeqCst);
-    let class_visited_first = db
-        .iter_objects()
-        .next()
-        .unwrap()
-        .1
-        .object_identifier()
-        .object_type()
-        == ObjectType::NOTIFICATION_CLASS;
     class_reads.store(0, Ordering::SeqCst);
     let mut out = BytesMut::from(&b"unchanged"[..]);
     assert!(matches!(
         handle_get_enrollment_summary_budgeted(&db, &[9, 0], &mut out, budget(3, 12)),
         Err(EnrollmentSummaryFailure::Bytes)
     ));
-    assert_eq!(later.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        class_reads.load(Ordering::SeqCst),
-        1 + usize::from(class_visited_first)
-    );
+    assert_ne!(first.load(Ordering::SeqCst), 0);
+    assert_eq!(second.load(Ordering::SeqCst), 0);
+    assert_eq!(class_reads.load(Ordering::SeqCst), 1);
     assert_eq!(&out[..], b"unchanged");
 }
 

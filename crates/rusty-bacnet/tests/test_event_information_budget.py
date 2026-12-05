@@ -83,7 +83,9 @@ class EventInformationNativeTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0)
         return reply[11:] if routed else reply[6:]
 
-    async def test_total_object_abort_tiny_empty_bytes_and_decode_precedence(self):
+    async def test_object_abort_tiny_empty_bytes_and_decode_precedence(self):
+        # The object limit counts the objects a request reads (#2920): the
+        # two inputs in alarm, not the Device or the Notification Class.
         for policy, expected in [({"event_information_max_objects": 1}, 9),
                                  ({"event_information_max_service_ack_bytes": 3}, 1),
                                  ({"event_information_max_service_ack_bytes": 4}, None),
@@ -91,11 +93,19 @@ class EventInformationNativeTests(unittest.IsolatedAsyncioTestCase):
             server = BACnetServer(123, interface="127.0.0.1", port=0,
                                   broadcast_address="127.0.0.1", **policy)
             server.add_notification_class(0, "NC")
+            alarms = "event_information_max_objects" in policy
+            for instance in range(1, 3) if alarms else []:
+                server.add_analog_input(instance, f"AI-{instance}")
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.bind(("127.0.0.1", 0))
             sock.setblocking(False)
             try:
                 await server.start()
+                for instance in range(1, 3) if alarms else []:
+                    oid = ObjectIdentifier(ObjectType.ANALOG_INPUT, instance)
+                    await server.write_property_local(oid, PropertyIdentifier.HIGH_LIMIT, PropertyValue.real(1), source_object=None)
+                    await server.write_property_local(oid, PropertyIdentifier.LIMIT_ENABLE, PropertyValue.bit_string(6, b"\x40"), source_object=None)
+                    await server.set_present_value_local(oid, PropertyValue.real(2))
                 for routed in [False, True]:
                     for segmented in [False, True]:
                         for service in [b"", b"\x0c\xff\xff\xff\xff"]:

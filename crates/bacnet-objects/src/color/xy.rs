@@ -468,6 +468,8 @@ impl ColorObject {
 }
 
 impl BACnetObject for ColorObject {
+    crate::traits::no_event_standing!();
+
     crate::traits::lend_audit_policy!();
 
     fn object_identifier(&self) -> ObjectIdentifier {
