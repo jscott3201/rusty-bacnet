@@ -190,7 +190,8 @@ class HubMtlsTests(MtlsFixture):
     async def test_constructor_signature_and_required_ca(self):
         parameters = inspect.signature(ScHub).parameters
         self.assertEqual(list(parameters), ["listen", "cert", "key", "vmac", "ca_cert", "device_uuid",
-                                            "max_clients", "max_handshakes", "admission_policy",
+                                            "max_clients", "max_handshakes", "max_handshakes_per_source",
+                                            "admission_policy",
                                             "graceful_disconnect_ack_ms", "graceful_ws_close_ms",
                                             "graceful_overall_ms", "handshake_tls_ms",
                                             "handshake_websocket_upgrade_ms",
@@ -201,6 +202,7 @@ class HubMtlsTests(MtlsFixture):
         self.assertIsNone(parameters["device_uuid"].default)
         self.assertEqual(parameters["device_uuid"].kind, inspect.Parameter.KEYWORD_ONLY)
         for name, default in [("max_clients", 256), ("max_handshakes", 256),
+                              ("max_handshakes_per_source", 8),
                               ("admission_policy", "allow_all"),
                               ("graceful_disconnect_ack_ms", 5000),
                               ("graceful_ws_close_ms", 5000), ("graceful_overall_ms", 15000),

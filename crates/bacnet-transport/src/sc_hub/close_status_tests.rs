@@ -158,7 +158,7 @@ pub(super) async fn refusing_hub(tls: &TestTls) -> (ScHub, ClientWs) {
     let config = tls
         .hub_config
         .clone()
-        .with_admission_limits(ScHubAdmissionLimits::new(1, 8).unwrap())
+        .with_admission_limits(ScHubAdmissionLimits::new(1, 8, 8).unwrap())
         .with_admission_policy(|input| {
             if input.claimed_vmac == DENIED {
                 ScHubAdmissionDecision::Deny

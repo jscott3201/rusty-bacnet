@@ -2,8 +2,9 @@
 //!
 //! Three pieces, all bounded and redacted by construction:
 //!
-//! - [`ScHubAdmissionLimits`] — validated `{max_clients, max_handshakes}`
-//!   bounds carried through [`super::ScHubTlsConfig`] like the broadcast
+//! - [`ScHubAdmissionLimits`] — validated `{max_clients, max_handshakes,
+//!   max_handshakes_per_source}` bounds carried through
+//!   [`super::ScHubTlsConfig`] like the broadcast
 //!   policy. Every public startup validates them before binding; zero or
 //!   overflowing bounds are configuration errors, never a way to disable
 //!   limiting. Each hub started from a clone gets independent counters.
@@ -55,14 +56,26 @@ pub const DEFAULT_MAX_CLIENTS: usize = 256;
 /// handshake pressure.
 pub const DEFAULT_MAX_HANDSHAKES: usize = 256;
 
+/// Default cap on in-progress handshakes from one source address (#2914),
+/// applied once the hub holds half of its handshake cap.
+///
+/// See [`ScHubAdmissionLimits::max_handshakes_per_source`] for what a
+/// source is and when the cap applies. With the default 256 handshake
+/// slots, one host without a certificate holds at most 128 of them (the
+/// larger of half the slots and this share), and a site behind one address
+/// still gets 8 while the hub is busy.
+pub const DEFAULT_MAX_HANDSHAKES_PER_SOURCE: usize = 8;
+
 /// Validated hub admission bounds.
 ///
-/// Both bounds are nonzero counts, not rates. `max_clients` caps
+/// All three bounds are nonzero counts, not rates. `max_clients` caps
 /// simultaneously registered clients (enforced with a NAK at
 /// Connect-Request registration, after same-UUID replacement). The total
 /// accepted-connection cap is the sum `max_clients + max_handshakes`,
 /// enforced by dropping the TCP connection at accept; the handshake bound
-/// is enforced the same way against unregistered connections only.
+/// is enforced the same way against unregistered connections only, and
+/// `max_handshakes_per_source` against those from one source address,
+/// checked first while the hub holds at least half of `max_handshakes`.
 /// Rejections at accept are silent TCP drops (existing behavior); only
 /// registration-time outcomes produce wire NAKs.
 ///
@@ -76,6 +89,27 @@ pub struct ScHubAdmissionLimits {
     pub max_clients: usize,
     /// Maximum simultaneously unregistered (handshake) connections.
     pub max_handshakes: usize,
+    /// Maximum simultaneously unregistered connections from one source
+    /// address while the hub is under pressure (#2914).
+    ///
+    /// A connection holds its place from TCP accept, through TLS, the
+    /// WebSocket upgrade and the Connect-Request, until it registers or
+    /// ends. The cap applies only while the hub holds at least
+    /// `max_handshakes / 2` unregistered connections: below that, a burst
+    /// from one source is admitted, since a refusal at accept looks to a
+    /// client like a dead hub and costs it a whole reconnect round. So one
+    /// source holds at most the larger of `max_handshakes / 2` and this
+    /// share, and k sources together at most `max_handshakes / 2` plus k
+    /// times this share. When this share is below `max_handshakes`, one
+    /// host without a certificate never holds all of the slots.
+    ///
+    /// A source is an IPv4 address (an IPv4-mapped IPv6 address counting
+    /// as its IPv4 address), the /64 of an off-link IPv6 address, or the
+    /// whole address of an on-link IPv6 peer: link-local, or in the /64 of
+    /// the hub address it connected to. Hosts behind one NAT address, or in
+    /// one off-link /64, share it. A value at or above `max_handshakes`
+    /// leaves only the hub-wide cap in force.
+    pub max_handshakes_per_source: usize,
 }
 
 impl Default for ScHubAdmissionLimits {
@@ -83,6 +117,7 @@ impl Default for ScHubAdmissionLimits {
         Self {
             max_clients: DEFAULT_MAX_CLIENTS,
             max_handshakes: DEFAULT_MAX_HANDSHAKES,
+            max_handshakes_per_source: DEFAULT_MAX_HANDSHAKES_PER_SOURCE,
         }
     }
 }
@@ -91,10 +126,15 @@ impl ScHubAdmissionLimits {
     /// Construct checked admission bounds. Zero or overflowing (summing
     /// past the addressable count) bounds return [`Error::InvalidConfig`]
     /// before any socket is opened.
-    pub fn new(max_clients: usize, max_handshakes: usize) -> Result<Self, Error> {
+    pub fn new(
+        max_clients: usize,
+        max_handshakes: usize,
+        max_handshakes_per_source: usize,
+    ) -> Result<Self, Error> {
         let limits = Self {
             max_clients,
             max_handshakes,
+            max_handshakes_per_source,
         };
         limits.validate()?;
         Ok(limits)
@@ -117,6 +157,11 @@ impl ScHubAdmissionLimits {
         if self.max_handshakes == 0 {
             return Err(Error::invalid_config(
                 "hub admission max_handshakes must be nonzero",
+            ));
+        }
+        if self.max_handshakes_per_source == 0 {
+            return Err(Error::invalid_config(
+                "hub admission max_handshakes_per_source must be nonzero",
             ));
         }
         if self.max_clients.checked_add(self.max_handshakes).is_none() {
@@ -232,9 +277,10 @@ pub type ScHubAdmissionPolicy =
 ///
 /// - `listening` is the accept-loop state (false after [`super::ScHub::stop`]).
 /// - `client_count` is the established (registered) client count.
-/// - `handshake_count` derives from existing state (accepted slots minus
-///   registered clients); it is approximate under replacement churn, not a
-///   transactional read, and never a second state machine.
+/// - `handshake_count` is the accepted connections not yet registered, as
+///   the admission check at accept counts them (#2914): each holds its place
+///   from TCP accept until it registers or ends. A registration replaced or
+///   removed while its connection closes is no longer counted.
 /// - `admin_denied` is the saturating lifetime count of certificate-binding
 ///   and admin-policy denials. Capacity NAKs and silent accept drops are not included.
 /// - `broadcast_drops` reuses the existing saturating relay counters.
@@ -249,7 +295,7 @@ pub struct ScHubStatus {
     pub limits: ScHubAdmissionLimits,
     /// Established (registered) clients.
     pub client_count: usize,
-    /// Accepted but unregistered connections (approximate; see above).
+    /// Accepted connections not yet registered (see above).
     pub handshake_count: usize,
     /// Lifetime certificate-binding or admin-policy denials (saturating).
     pub admin_denied: u64,
@@ -287,6 +333,9 @@ pub(super) struct AdmissionRuntime {
     /// peer that reconnects over and over warns once per
     /// [`WARNING_INTERVAL`](crate::warn_throttle::WARNING_INTERVAL).
     pub(super) connection_warning: crate::warn_throttle::WarnThrottle,
+    /// Unregistered connections by source address, and in all (#2914): the
+    /// handshake checks at accept read this, never the client registry.
+    pub(super) pending: Arc<crate::sc_tls::pending_handshakes::PendingHandshakes>,
     /// WebSocket-upgrade deadlines armed, one per TLS success. Paused-clock
     /// tests wait for it before advancing, since the hub finishes TLS after
     /// the peer does (#1042).
@@ -302,6 +351,13 @@ impl AdmissionRuntime {
             policy,
             denied: AtomicU64::new(0),
             connection_warning: Default::default(),
+            // The cap per source is soft: it applies from half of the
+            // hub's handshake slots (#2914).
+            pending: Arc::new(crate::sc_tls::pending_handshakes::PendingHandshakes::new(
+                limits.max_handshakes_per_source,
+                limits.max_handshakes,
+                limits.max_handshakes / 2,
+            )),
             #[cfg(test)]
             upgrade_deadlines_armed: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -389,30 +445,36 @@ mod tests {
         let limits = ScHubAdmissionLimits::default();
         assert_eq!(limits.max_clients, DEFAULT_MAX_CLIENTS);
         assert_eq!(limits.max_handshakes, DEFAULT_MAX_HANDSHAKES);
+        assert_eq!(
+            limits.max_handshakes_per_source,
+            DEFAULT_MAX_HANDSHAKES_PER_SOURCE
+        );
         assert_eq!(limits.max_clients, 256);
         assert_eq!(limits.max_handshakes, 256);
+        assert_eq!(limits.max_handshakes_per_source, 8);
         assert_eq!(limits.total_active(), 512);
     }
 
     #[test]
     fn checked_constructor_rejects_zero_and_overflow() {
-        for (clients, handshakes) in [(0, 1), (1, 0), (0, 0)] {
-            let error = ScHubAdmissionLimits::new(clients, handshakes).unwrap_err();
+        for (clients, handshakes, per_source) in [(0, 1, 1), (1, 0, 1), (0, 0, 1), (1, 1, 0)] {
+            let error = ScHubAdmissionLimits::new(clients, handshakes, per_source).unwrap_err();
             assert!(
                 matches!(error, Error::InvalidConfig(ref message) if message.to_string().contains("must be nonzero")),
                 "{error}"
             );
         }
-        let error = ScHubAdmissionLimits::new(usize::MAX, 1).unwrap_err();
+        let error = ScHubAdmissionLimits::new(usize::MAX, 1, 1).unwrap_err();
         assert!(
             matches!(error, Error::InvalidConfig(ref message) if message.to_string().contains("overflow")),
             "{error}"
         );
         assert_eq!(
-            ScHubAdmissionLimits::new(1, 1).unwrap(),
+            ScHubAdmissionLimits::new(1, 1, 1).unwrap(),
             ScHubAdmissionLimits {
                 max_clients: 1,
-                max_handshakes: 1
+                max_handshakes: 1,
+                max_handshakes_per_source: 1,
             }
         );
     }
@@ -504,9 +566,9 @@ mod tests {
         // Exact-match: any future identity field breaks this on purpose.
         assert_eq!(
             format!("{status:?}"),
-            "ScHubStatus { listening: true, limits: ScHubAdmissionLimits { max_clients: 256, max_handshakes: 256 }, \
+            "ScHubStatus { listening: true, limits: ScHubAdmissionLimits { max_clients: 256, max_handshakes: 256, max_handshakes_per_source: 8 }, \
              client_count: 1, handshake_count: 2, admin_denied: 3, \
-             broadcast_drops: ScHubBroadcastDropCounts { sender_exhausted: 4, global_exhausted: 5 }, outcomes: ScHubOutcomeCounts { uuid_replacements: 0, vmac_collision_rejections: 0, registered_capacity_rejections: 0, total_active_accept_drops: 0, handshake_accept_drops: 0, tls_timeouts: 0, key_exchange_refusals: 0, peer_chain_refusals: 0, websocket_timeouts: 0, websocket_upgrade_refusals: 0, connect_timeouts: 0, unicast_no_target: 0, unicast_target_limit: 0, unicast_send_timeout: 0, unicast_send_error: 0, heartbeat_retirements: 0, control_rate_drops: 0 }, \
+             broadcast_drops: ScHubBroadcastDropCounts { sender_exhausted: 4, global_exhausted: 5 }, outcomes: ScHubOutcomeCounts { uuid_replacements: 0, vmac_collision_rejections: 0, registered_capacity_rejections: 0, source_handshake_accept_drops: 0, total_active_accept_drops: 0, handshake_accept_drops: 0, tls_timeouts: 0, key_exchange_refusals: 0, peer_chain_refusals: 0, websocket_timeouts: 0, websocket_upgrade_refusals: 0, connect_timeouts: 0, unicast_no_target: 0, unicast_target_limit: 0, unicast_send_timeout: 0, unicast_send_error: 0, heartbeat_retirements: 0, control_rate_drops: 0 }, \
              key_exchange_policy: PreferHybrid, key_exchange_fips_fallback: false, \
              hybrid_sessions: 1, classical_sessions: 0 }"
         );

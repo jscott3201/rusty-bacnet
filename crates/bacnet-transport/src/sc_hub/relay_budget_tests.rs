@@ -243,7 +243,7 @@ async fn concurrent_tls_peer_close_wave_reclaims_capacity_and_joins_shutdown() {
     let mut hub = CountedHub::start_with_limits(
         &tls,
         ScHubHandshakeTimeouts::default(),
-        ScHubAdmissionLimits::new(PEERS, PEERS).unwrap(),
+        ScHubAdmissionLimits::new(PEERS, PEERS, PEERS).unwrap(),
     )
     .await;
     let mut peers = Vec::new();

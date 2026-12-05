@@ -2239,6 +2239,17 @@ physical sockets may exist, including retiring replacements. Values above
 sockets and can therefore reach 2M. Pending/physical saturation drops TCP;
 otherwise a distinct valid Connect at accepted capacity receives the local
 `RESOURCES/OTHER` NAK. Saturation does not guarantee reconnect admission.
+`DirectAcceptConfig::with_max_handshakes_per_source(n)` caps the pending
+handshakes from one source address (#2914), checked before the two bounds above;
+its default is `DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE` (4) and zero fails
+before binding. Unlike the hub's, this cap applies always: the listener's
+pending total is small, and a node's direct peers rarely share an address. A
+connection is pending from accept until its Connect exchange completes or it
+ends. A source is an IPv4 address (an IPv4-mapped IPv6 address counts as its
+IPv4 address), the /64 of an off-link IPv6 address, or the whole address of an
+on-link IPv6 peer: link-local, or in the /64 of the listener address it reached.
+A refused source holds nothing; its connection is dropped at accept with a
+throttled warning. The TLS budget runs from admission, as at the hub.
 
 Direct links close as hub connections do (#2520). An outbound link closes
 with 1000 after its Disconnect-Request, which `stop()` sends too, once the
@@ -2646,6 +2657,35 @@ probe, the bound, up to one scan to notice), instead of about 65–95 seconds.
 For a connector whose heartbeat timeout is above 300 seconds, raise the bound;
 a bound no larger than the ACK age retires on the first unanswered probe,
 unless the connector sends something first.
+
+`ScHubAdmissionLimits` holds three accept-time bounds: `max_clients`
+registrations, `max_handshakes` connections that have not registered yet, and
+`max_handshakes_per_source` of those from one source address (#2914; default
+`DEFAULT_MAX_HANDSHAKES_PER_SOURCE`, 8). A connection counts from accept,
+through TLS, the WebSocket upgrade and the Connect-Request, until it registers
+or ends, however it ends. The per-source cap is soft: it applies only while
+the hub holds at least `max_handshakes / 2` unregistered connections (128 of
+the default 256). Below that a burst from one source is admitted, because a
+refusal at accept looks to a client like a dead hub and costs it a whole
+reconnect round. One source holds at most the larger of `max_handshakes / 2`
+and `max_handshakes_per_source` (128 with the defaults), and k sources together
+at most `max_handshakes / 2` plus k times the share; when
+`max_handshakes_per_source` is below `max_handshakes`, one host without a
+certificate never holds every slot, and a value at or above it leaves only the
+hub-wide cap. A source is an IPv4 address (an IPv4-mapped IPv6 address counts
+as its IPv4 address), the /64 of an off-link IPv6 address, or the whole address
+of an on-link IPv6 peer: link-local, or in the /64 of the hub address it
+reached. Peers translated through NAT64 (`64:ff9b::/96`) share one source. On
+the listener's own /64 or link-local, at a hub or on direct accept, each
+address is its own source, so a host on that link that can claim many
+addresses gets no per-source limit there; the hub-wide cap, or a direct
+listener's pending total (16 by default), still holds. That is the same
+exposure an IPv4 LAN has to ARP spoofing. The per-source check
+runs first, so a refused source takes nothing, and the accept loop reads no
+registry lock. Refusals count in
+`ScHubOutcomeCounts::source_handshake_accept_drops`, apart from the hub-wide
+`handshake_accept_drops`. Clients behind one NAT address, or in one off-link
+/64, share the cap; raise it where many reconnect at once to a busy hub.
 
 `ScHubBroadcastRatePolicy::new(sender_burst, sender_per_second, global_burst,
 global_per_second)` checks the existing continuously refilled broadcast policy

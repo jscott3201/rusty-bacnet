@@ -96,6 +96,7 @@ async fn peer_close_cleanup_budget_covers_held_sink_and_recovers_admission() {
             ScHubAdmissionLimits {
                 max_clients: 1,
                 max_handshakes: 1,
+                max_handshakes_per_source: 1,
             },
         )
         .await;
