@@ -19,7 +19,7 @@ Some commands and options need a Cargo feature; their entries below say which. T
 |---|---|
 | 0 | The command completed |
 | 1 | It failed while running, for example a timeout or an error from the device |
-| 2 | The arguments did not parse; nothing is sent. Also plain `bacnet` where the terminal UI can't open |
+| 2 | The arguments did not parse, or a password from `--password-stdin`, the password prompt or `BACNET_PASSWORD` was refused; nothing is sent. Also plain `bacnet` where the terminal UI can't open |
 | 3 | `sc-check` could not complete |
 | 4 | The write guard refused the command (`--allow-write` or `--yes` missing); nothing is sent |
 | 5 | `sc-check --connect`: the credentials passed the offline checks, but the dial, or its configuration, failed |
@@ -37,6 +37,8 @@ A new one-shot process has its own lifecycle and keeps no discovered devices, so
 Plain `bacnet` opens the terminal UI when stdin and stdout are terminals; in a pipe or a script, with `--no-tui`, or with `BACNET_NO_TUI` set, it prints the usage and exits with status 2. Scripts call the one-shot commands with `--json`, which also read better with a screen reader than the terminal UI. The [terminal UI guide](/rusty-bacnet/tui/overview/) covers its screens, and its [key reference](/rusty-bacnet/tui/keys/) lists every key and command.
 
 Commands that change a device need `--allow-write`; communication control and reinitialize also need `--yes` or a typed confirmation. The [safe writes guide](/rusty-bacnet/guides/safe-writes/) covers authorization and cleanup.
+
+The device password of `control` and `reinit` can come from four places. A value after `--password` can be read by other users of the machine and stays in shell history, so prefer the other three: `--password` given last with no value asks for it at a prompt that doesn't echo it (in builds with the terminal UI; others refuse the bare flag), `--password-stdin` reads the first line of standard input, and `BACNET_PASSWORD` is read when neither flag is given. Each refuses an empty password and one over 20 characters before anything is sent.
 
 ## Machine-readable output
 
@@ -445,7 +447,8 @@ Arguments:
 Options:
 
 - `--duration <DURATION>`: Duration in minutes.
-- `--password <PASSWORD>`: Password, at most 20 characters.
+- `--password <PASSWORD>`: Password, at most 20 characters. Give the flag with no value (last, after the target) to type the password at a prompt that doesn't echo it. A value given here can be read by other local users and stays in shell history: prefer the prompt, --password-stdin or BACNET\_PASSWORD, which is read when neither flag is given.
+- `--password-stdin`: Read the password from the first line of standard input.
 
 ### bacnet reinit
 
@@ -462,7 +465,8 @@ Arguments:
 
 Options:
 
-- `--password <PASSWORD>`: Password, at most 20 characters.
+- `--password <PASSWORD>`: Password, at most 20 characters. Give the flag with no value (last, after the target) to type the password at a prompt that doesn't echo it. A value given here can be read by other local users and stays in shell history: prefer the prompt, --password-stdin or BACNET\_PASSWORD, which is read when neither flag is given.
+- `--password-stdin`: Read the password from the first line of standard input.
 
 ### bacnet alarms
 

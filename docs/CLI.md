@@ -2419,19 +2419,32 @@ shows each transition's last event time in the printed form, which
 bacnet --allow-write control 192.168.1.100 disable-initiation --duration 5
 bacnet --allow-write control 192.168.1.100 disable-initiation
 bacnet --allow-write control 192.168.1.100 enable
-bacnet --allow-write control 192.168.1.100 disable-initiation --password secret
+bacnet --allow-write control 192.168.1.100 disable-initiation --password   # asks for it
 
 # Reinitialize
 bacnet --allow-write reinit 192.168.1.100 coldstart
-bacnet --allow-write reinit 192.168.1.100 warmstart --password secret
+bacnet --allow-write reinit 192.168.1.100 warmstart --password
 bacnet --allow-write reinit 192.168.1.100 start-backup
 bacnet --allow-write --yes reinit 1234 activate-changes   # in a script
+
+# A password in a script: from a file on stdin, or from the environment
+bacnet --allow-write --yes reinit 1234 warmstart --password-stdin < reinit.pw
+BACNET_PASSWORD="$DEVICE_PW" bacnet --allow-write --yes control 1234 enable
 ```
 
 Communication control and reinitialize need `--allow-write`. At a terminal they
 then ask you to type the device instance (or the address target as given)
 before anything is sent; add `--yes` to skip that, which a script must do
 because its stdin is not a terminal. See [Write guard](#write-guard).
+
+**Passwords.** A password typed after `--password` can be read by other
+users of the machine (in `ps`) and stays in your shell history. Instead,
+give `--password` last with no value to type it at a prompt that doesn't echo
+it (in builds with the TUI; others refuse the bare flag), pipe it in with
+`--password-stdin` (the first line of standard input), or set
+`BACNET_PASSWORD`, which is read when neither flag is given. Every source
+refuses an empty password and one over 20 characters before anything is
+sent. `--password-stdin` and `--password` can't be given together.
 
 **Control actions:** `enable`, `disable`, `disable-initiation`. `disable` is
 deprecated, and a rusty-bacnet server refuses it under every DCC policy.
@@ -2441,7 +2454,8 @@ deprecated, and a rusty-bacnet server refuses it under every DCC policy.
 | Flag | Description |
 |------|-------------|
 | `--duration <M>` | Duration in minutes |
-| `--password <P>` | Password, 1 to 20 characters; leave the flag out to send none |
+| `--password [<P>]` | Password, 1 to 20 characters; with no value, asks for it without echo; leave the flag out to send none |
+| `--password-stdin` | Read the password from the first line of standard input |
 
 **Aliases:** `dcc` = control
 
@@ -2451,7 +2465,8 @@ deprecated, and a rusty-bacnet server refuses it under every DCC policy.
 
 | Flag | Description |
 |------|-------------|
-| `--password <P>` | Password, 1 to 20 characters; leave the flag out to send none |
+| `--password [<P>]` | Password, 1 to 20 characters; with no value, asks for it without echo; leave the flag out to send none |
+| `--password-stdin` | Read the password from the first line of standard input |
 
 ```bash
 # Time synchronization
