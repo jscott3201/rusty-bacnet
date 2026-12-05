@@ -336,7 +336,7 @@ fn the_chain_limit_and_signature_read_as_the_session_recorded_them() {
     assert_eq!(report.peer_signature_scheme, "mldsa65");
     assert_eq!(
         line(&report, "Chain").as_deref(),
-        Some("1 certificate at most from the peer, this end's limit when the connection was made")
+        Some("1 certificate at most from the peer, the limit at connection time")
     );
     assert_eq!(
         line(&report, "Signature").as_deref(),
@@ -367,6 +367,14 @@ fn the_chain_limit_and_signature_read_as_the_session_recorded_them() {
     assert!(report.peer_signature_scheme.contains("0x"), "{report:?}");
     let chain = line(&report, "Chain").unwrap();
     assert!(chain.starts_with("16 certificates at most"), "{chain}");
+    // The longest Chain text, and a Signature text with the longest scheme
+    // name, fit an 80-column terminal beside a 10-column label and borders.
+    assert!(chain.chars().count() <= 68, "{chain}");
+    let longest = ScTlsReport::of(
+        &hybrid().with_peer_signature_scheme(Some(ScSignatureScheme::EcdsaSecp521r1Sha512)),
+    );
+    let signature = line(&longest, "Signature").unwrap();
+    assert!(signature.chars().count() <= 68, "{signature}");
 
     let resumed = ScTlsReport::of(&hybrid().resumed_with_presented(Vec::new(), 0));
     assert_eq!(resumed.peer_signature_scheme, NOT_OBSERVED);

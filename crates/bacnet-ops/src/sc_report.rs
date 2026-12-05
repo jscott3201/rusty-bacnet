@@ -171,13 +171,16 @@ pub struct ScTlsReport {
     /// The signature scheme of the peer's CertificateVerify, the handshake
     /// signature made with its leaf's key (#2904), by its IANA name
     /// (`ecdsa_secp256r1_sha256`, `mldsa65`); its code point when the
-    /// transport has no name; `not-observed` on a resumed session, which
-    /// carries none (the peer signed when the session began).
+    /// transport has no name; [`NOT_OBSERVED`] when the session saw no
+    /// CertificateVerify (`ScTlsSession::peer_signature_scheme()` is `None`),
+    /// which on the transport's own connections means a resumed session (the
+    /// peer signed when the session began).
     pub peer_signature_scheme: String,
 }
 
-/// [`ScTlsReport::peer_signature_scheme`] when the connection carried no
-/// CertificateVerify: a resumed session.
+/// [`ScTlsReport::peer_signature_scheme`] when the session saw no
+/// CertificateVerify: on the transport's own connections, a resumed
+/// session.
 pub const NOT_OBSERVED: &str = "not-observed";
 
 impl ScTlsReport {
@@ -292,19 +295,20 @@ impl ScTlsReport {
     }
 
     /// The peer chain limit the connection was made under (#2902):
-    /// `4 certificates at most from the peer, this end's limit when the
-    /// connection was made`.
+    /// `4 certificates at most from the peer, the limit at connection time`.
+    /// At most 67 characters, so the line fits an 80-column terminal beside
+    /// its label.
     pub fn chain_limit_text(&self) -> String {
         let plural = if self.peer_chain_limit == 1 { "" } else { "s" };
         format!(
-            "{} certificate{plural} at most from the peer, this end's limit when the connection \
-             was made",
+            "{} certificate{plural} at most from the peer, the limit at connection time",
             self.peer_chain_limit
         )
     }
 
-    /// The scheme the peer signed the handshake with (#2904), or, on a
-    /// resumed session, that this connection carried no such signature.
+    /// The scheme the peer signed the handshake with (#2904), or that this
+    /// connection carried no CertificateVerify ([`NOT_OBSERVED`]), which on
+    /// the transport's own connections means a resumed session.
     pub fn signature_text(&self) -> String {
         match self.peer_signature_scheme.as_str() {
             NOT_OBSERVED => "not observed: resumed session, signed when it began".into(),

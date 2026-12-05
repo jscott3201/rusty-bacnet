@@ -14,7 +14,7 @@ expression: text
 "│TLS       TLS 1.3 · TLS_AES_256_GCM_SHA384 · X25519MLKEM768 (hybrid)                                                  │"
 "│Handshake full handshake, no HelloRetryRequest                                                                        │"
 "│Policy    prefer-hybrid                                                                                               │"
-"│Chain     4 certificates at most from the peer, this end's limit when the connection was made                         │"
+"│Chain     4 certificates at most from the peer, the limit at connection time                                          │"
 "│Identity  the certificate names the dialled host                                                                      │"
 "│Signature ecdsa_secp256r1_sha256, the peer's handshake signature                                                      │"
 "│Leaf      ECDSA P-256, signed with ecdsa-with-SHA256 (leaf only; the path above it is not judged)                     │"

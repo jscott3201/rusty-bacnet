@@ -153,7 +153,7 @@ Every TLS connection carries a report, `ScTlsSession`, captured once when its ha
 | `presented()` and `presented_omitted()` | The other certificates the peer sent, **as presented, not verified**. |
 | `peer_name()` and `key_pin()` | Whether the certificate named the dialled host (`matched`, or `not-matched` when accepted with the [hub name check](#check-the-hubs-name-or-pin-its-key) off), and whether a hub key pin matched (`none-set` or `matched`). |
 | `peer_chain_limit()` | This end's [peer chain limit](#limit-the-certificates-a-peer-presents) when the connection was made. It is kept with the connection, so a configuration changed later does not change it. |
-| `peer_signature_scheme()` | The scheme the peer signed its handshake with (its CertificateVerify), such as `ecdsa_secp256r1_sha256` or `mldsa65`, noted only after the TLS library verified that signature. A resumed connection carries no such signature and reports none (`not-observed`). |
+| `peer_signature_scheme()` | The scheme the peer signed its handshake with (its CertificateVerify), such as `ecdsa_secp256r1_sha256` or `mldsa65`, noted only after the TLS library verified that signature. A resumed connection carries no such signature: in Rust the value is `None`, and the decoded report the tools print and serialize reads `not-observed`. |
 
 Three things keep the report honest:
 
@@ -180,7 +180,7 @@ bacnet -v --sc --sc-key-exchange hybrid-required \
   read 00:01:02:03:04:05 ai:1 pv
 ```
 
-The line reads `SC: hub connection over TLS 1.3 · TLS_AES_256_GCM_SHA384 · X25519MLKEM768 (hybrid); full handshake, no HelloRetryRequest; policy hybrid-required [!] ...; leaf ECDSA P-256, signed with ecdsa-with-SHA256 (leaf only; the path above it is not judged)`. A dial the policy refuses fails with the typed cause and a hint that says what to check.
+The line reads `SC: hub connection over TLS 1.3 · TLS_AES_256_GCM_SHA384 · X25519MLKEM768 (hybrid); full handshake, no HelloRetryRequest; policy hybrid-required [!] ...; chain 4 certificates at most from the peer, the limit at connection time; signature ecdsa_secp256r1_sha256, the peer's handshake signature; leaf ECDSA P-256, signed with ecdsa-with-SHA256 (leaf only; the path above it is not judged)`. A dial the policy refuses fails with the typed cause and a hint that says what to check.
 
 **Terminal screen.** The SC screen's **Hub connection** view leads with the same facts (TLS, Handshake, Policy, Chain, Signature, Leaf), above the certificates the hub sent. The connection view shows the profile's policy before the dial, and the connection doctor explains a refusal. See [the SC screen](/rusty-bacnet/tui/bacnet-sc/#the-sc-screen).
 

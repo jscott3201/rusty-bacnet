@@ -57,10 +57,15 @@ async fn the_limit_reaches_the_handshake() {
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(!stderr.contains(CONNECTED), "{stderr}");
 
-    for limit in [None, Some("2")] {
+    // Each connection logs the limit it was made under (#2902).
+    for (limit, logged) in [
+        (None, "; chain 4 certificates"),
+        (Some("2"), "; chain 2 certificates"),
+    ] {
         let output = run(limit).await;
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(CONNECTED), "{limit:?}: {stderr}");
+        assert!(stderr.contains(logged), "{limit:?}: {stderr}");
     }
     hub.stop().await;
 }

@@ -183,9 +183,10 @@ impl ClientCertVerifier for Signature {
 }
 
 /// The peer's CertificateVerify as ecdsa_secp256r1_sha256 (0x0403) over
-/// three bytes, built through the library's (hidden) codec: its
-/// constructor is private.
+/// three bytes.
 fn p256_signature() -> DigitallySignedStruct {
+    // rustls 0.23 has no public constructor for it, so a test decodes one
+    // through the library's `#[doc(hidden)]` codec.
     <DigitallySignedStruct as rustls::internal::msgs::codec::Codec>::read_bytes(&[
         0x04, 0x03, 0x00, 0x03, 1, 2, 3,
     ])
@@ -235,9 +236,12 @@ async fn a_signature_scheme_is_noted_only_after_the_wrapped_verifier_accepts() {
         assert!(refused.is_err(), "node {node}");
         assert_eq!(attempt.signature_scheme, p256, "node {node}");
 
-        // Outside any scope: the same answers, and nothing kept.
+        // Outside any scope: the same answers.
         assert!(verify(true, node).is_ok());
-        assert!(verify(false, node).is_err());
-        assert!(OBSERVED.try_with(|_| ()).is_err());
+        assert_eq!(
+            verify(false, node).unwrap_err(),
+            Error::General("signature refused".into()),
+            "node {node}"
+        );
     }
 }

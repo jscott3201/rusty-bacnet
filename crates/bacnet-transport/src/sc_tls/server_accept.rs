@@ -217,7 +217,11 @@ pub(crate) fn hybrid_only_config(
 }
 
 /// A lone acceptor under the default policy, for tests that build their own
-/// server configuration.
+/// server configuration. That configuration has no peer chain limit wrapper:
+/// the limit its sessions record is the default, not one any verifier
+/// applied, and they record no handshake signature scheme. Neither value is
+/// a checked one; tests that read them build the acceptor from a node or
+/// hub configuration instead.
 #[cfg(test)]
 impl From<TlsAcceptor> for ServerAcceptor {
     fn from(main: TlsAcceptor) -> Self {
