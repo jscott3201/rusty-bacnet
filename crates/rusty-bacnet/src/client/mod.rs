@@ -13,7 +13,7 @@ use bacnet_encoding::primitives::encode_property_value;
 use bacnet_services::alarm_event::AcknowledgeAlarmRequest;
 use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_services::enrollment_summary::{GetEnrollmentSummaryRequest, PriorityFilter};
 use bacnet_services::file::{FileAccessMethod, FileWriteAccessMethod};

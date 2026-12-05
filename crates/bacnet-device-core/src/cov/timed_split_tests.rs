@@ -321,7 +321,7 @@ fn change_of(second: u8, payloads: &[usize]) -> TimedChange {
     let values = payloads
         .iter()
         .zip(1..)
-        .map(|(&payload, property)| COVNotificationValue {
+        .map(|(&payload, property)| CovNotificationValue {
             property_identifier: bacnet_types::enums::PropertyIdentifier::from_raw(property),
             property_array_index: None,
             value: vec![0; payload],

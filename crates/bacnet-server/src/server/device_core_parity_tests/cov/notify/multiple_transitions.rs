@@ -15,7 +15,7 @@ use super::super::local_write::cases::Change;
 use super::*;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_services::cov_multiple::{
-    COVNotificationMultipleRequest, COVReference, COVSubscriptionSpecification,
+    CovNotificationMultipleRequest, CovReference, CovSubscriptionSpecification,
     SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_services::wpm::{WriteAccessSpecification, WritePropertyMultipleRequest};
@@ -78,7 +78,7 @@ fn values(frames: &[test_transport::SentFrame]) -> Vec<Value> {
         let Apdu::UnconfirmedRequest(request) = apdu else {
             panic!("an unconfirmed report: {apdu:?}");
         };
-        let report = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+        let report = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
         for item in report.list_of_cov_notifications {
             assert_eq!(item.monitored_object_identifier, alarm());
             for value in item.list_of_values {
@@ -103,7 +103,7 @@ impl CovParity {
             .await
             .set_clock_reader(Some(Arc::new(FixedClock)));
         cov.event_path_on();
-        let reference = |property| COVReference {
+        let reference = |property| CovReference {
             monitored_property: PropertyReference {
                 property_identifier: property,
                 property_array_index: None,
@@ -117,7 +117,7 @@ impl CovParity {
             issue_confirmed_notifications: false,
             lifetime: Some(300),
             max_notification_delay: Some(0),
-            list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+            list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
                 monitored_object_identifier: alarm(),
                 list_of_cov_references: vec![
                     reference(P::STATUS_FLAGS),

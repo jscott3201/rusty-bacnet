@@ -9,7 +9,7 @@ use bacnet_objects::{
 use bacnet_services::{
     cov::SubscribeCOVPropertyRequest,
     cov_multiple::{
-        COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+        CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
     },
 };
 use bacnet_types::constructed::PropertyReference;
@@ -289,12 +289,12 @@ fn cov_sample_admission_coordinate_and_size_failure_preserve_entire_context() {
             issue_confirmed_notifications: false,
             lifetime: Some(lifetime),
             max_notification_delay: Some(0),
-            list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+            list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
                 monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_VALUE, 1)
                     .unwrap(),
                 list_of_cov_references: properties
                     .into_iter()
-                    .map(|(property, inc)| COVReference {
+                    .map(|(property, inc)| CovReference {
                         monitored_property: PropertyReference {
                             property_identifier: property,
                             property_array_index: None,

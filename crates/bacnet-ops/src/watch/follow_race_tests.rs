@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::constructed::BACnetPropertyValue;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier, UnconfirmedServiceChoice};
@@ -195,7 +195,7 @@ async fn frames_from_the_address_left_take_nothing() {
     drop(hub);
     lab.bus.unsilence(2);
     let mut service = BytesMut::new();
-    COVNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier: process,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, N).unwrap(),
         monitored_object_identifier: ai(1),

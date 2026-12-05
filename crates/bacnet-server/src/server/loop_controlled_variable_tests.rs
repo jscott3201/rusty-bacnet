@@ -9,7 +9,7 @@ use super::cov_wire_test_support::*;
 use super::*;
 use bacnet_objects::loop_obj::LoopObject;
 use bacnet_services::cov::{
-    COVNotificationRequest, SubscribeCOVPropertyRequest, SubscribeCOVRequest,
+    CovNotificationRequest, SubscribeCOVPropertyRequest, SubscribeCOVRequest,
 };
 use bacnet_types::enums::{EngineeringUnits, ObjectType};
 use bacnet_types::error::RemoteError;
@@ -33,7 +33,7 @@ async fn start() -> Harness {
 }
 
 /// `(property, value bytes)` of a notification about LOOP-1, in wire order.
-fn values(notification: &COVNotificationRequest) -> Vec<(PropertyIdentifier, Vec<u8>)> {
+fn values(notification: &CovNotificationRequest) -> Vec<(PropertyIdentifier, Vec<u8>)> {
     assert_eq!(notification.monitored_object_identifier, loop1());
     notification
         .list_of_values

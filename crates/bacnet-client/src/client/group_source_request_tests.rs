@@ -31,7 +31,7 @@ fn group_source_link(
 /// with `process_id` as its invoke ID too.
 fn notification_from(source: u8, process_id: u32) -> ReceivedNpdu {
     let mut body = BytesMut::new();
-    COVNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier: process_id,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 100).unwrap(),
         monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap(),

@@ -20,7 +20,7 @@ use bacnet_services::audit::{
 };
 use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_services::enrollment_summary::GetEnrollmentSummaryRequest;
 use bacnet_services::file::{FileAccessMethod, FileWriteAccessMethod};
@@ -402,9 +402,9 @@ async fn send_everything(client: &BACnetClient<LoopbackTransport>) {
                 issue_confirmed_notifications: false,
                 lifetime: Some(60),
                 max_notification_delay: Some(1),
-                list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+                list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
                     monitored_object_identifier: ai,
-                    list_of_cov_references: vec![COVReference {
+                    list_of_cov_references: vec![CovReference {
                         monitored_property: PropertyReference {
                             property_identifier: pv,
                             property_array_index: None,

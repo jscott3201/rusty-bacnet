@@ -9,7 +9,7 @@
 //! that fit a notification still go out whole, as before. Time is paused.
 use super::cov_wire_test_support::*;
 use super::*;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_types::primitives::Time;
 
 /// The smallest maximum APDU a request can advertise. One timestamped
@@ -27,7 +27,7 @@ type Value = (PropertyIdentifier, Vec<u8>, Option<Time>);
 
 /// Encoded APDU length of `notification`: its service request plus the
 /// unconfirmed (2 octets) or unsegmented confirmed (4 octets) header.
-fn apdu_len(notification: &COVNotificationMultipleRequest, confirmed: bool) -> usize {
+fn apdu_len(notification: &CovNotificationMultipleRequest, confirmed: bool) -> usize {
     let mut encoded = BytesMut::new();
     notification.encode(&mut encoded).unwrap();
     encoded.len() + if confirmed { 4 } else { 2 }
@@ -36,7 +36,7 @@ fn apdu_len(notification: &COVNotificationMultipleRequest, confirmed: bool) -> u
 /// The values of `notification`, once checked that it fits `limit`, carries
 /// one object and names the time of its last value in its envelope.
 fn values(
-    notification: &COVNotificationMultipleRequest,
+    notification: &CovNotificationMultipleRequest,
     limit: u16,
     confirmed: bool,
 ) -> Vec<Value> {

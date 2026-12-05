@@ -9,7 +9,7 @@ use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::binary::{BinaryInputObject, BinaryOutputObject};
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::traits::BACnetObject;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_types::enums::{EngineeringUnits, EventState, Polarity};
 use bacnet_types::error::RemoteError;
 
@@ -141,7 +141,7 @@ fn notified_present_value(sent: &SendLog, index: usize, oid: ObjectIdentifier) -
     let Apdu::UnconfirmedRequest(request) = decode_apdu(npdu.payload).unwrap() else {
         panic!("expected an unconfirmed COV notification");
     };
-    let notification = COVNotificationRequest::decode(&request.service_request).unwrap();
+    let notification = CovNotificationRequest::decode(&request.service_request).unwrap();
     assert_eq!(notification.monitored_object_identifier, oid);
     notification
         .list_of_values

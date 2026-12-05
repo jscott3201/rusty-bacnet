@@ -23,8 +23,8 @@ use bacnet_objects::multistate::MultiStateInputObject;
 use bacnet_objects::staging::{StagingConfig, StagingObject};
 use bacnet_objects::traits::BACnetObject;
 use bacnet_services::common::BACnetPropertyValue;
-use bacnet_services::cov::COVNotificationRequest;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_services::list_manipulation::ListElementRequest;
 use bacnet_services::read_property::{ReadPropertyAckRef, ReadPropertyRequest};
 use bacnet_services::wpm::{WriteAccessSpecification, WritePropertyMultipleRequest};
@@ -465,7 +465,7 @@ impl Gap {
                     if request.service_choice
                         == UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION =>
                 {
-                    let report = COVNotificationRequest::decode(&request.service_request);
+                    let report = CovNotificationRequest::decode(&request.service_request);
                     let report = report.unwrap();
                     let flags = report
                         .list_of_values
@@ -524,7 +524,7 @@ impl Gap {
             .filter_map(|frame| match frame.apdu() {
                 Apdu::UnconfirmedRequest(request) if request.service_choice == multiple => {
                     let body = &request.service_request;
-                    Some(COVNotificationMultipleRequest::decode(body).unwrap())
+                    Some(CovNotificationMultipleRequest::decode(body).unwrap())
                 }
                 _ => None,
             })

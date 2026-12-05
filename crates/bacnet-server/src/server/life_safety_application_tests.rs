@@ -12,7 +12,7 @@ use super::*;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::life_safety::{LifeSafetyPointObject, LifeSafetyZoneObject};
 use bacnet_services::cov::{
-    COVNotificationRequest, SubscribeCOVPropertyRequest, SubscribeCOVRequest,
+    CovNotificationRequest, SubscribeCOVPropertyRequest, SubscribeCOVRequest,
 };
 use bacnet_types::enums::{EngineeringUnits, LifeSafetyState, ObjectType};
 use bacnet_types::error::RemoteError;
@@ -75,7 +75,7 @@ fn flags(out_of_service: bool) -> (PropertyIdentifier, Vec<u8>) {
 
 type Rows = Vec<(PropertyIdentifier, Vec<u8>)>;
 
-fn values(notification: &COVNotificationRequest) -> (ObjectIdentifier, Rows) {
+fn values(notification: &CovNotificationRequest) -> (ObjectIdentifier, Rows) {
     (
         notification.monitored_object_identifier,
         notification

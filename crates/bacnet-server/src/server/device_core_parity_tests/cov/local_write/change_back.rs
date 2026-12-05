@@ -24,7 +24,7 @@ fn notified(apdu: &[u8]) -> PropertyValue {
         panic!("an unconfirmed notification: {apdu:02X?}");
     };
     let notification =
-        bacnet_services::cov::COVNotificationRequest::decode(&request.service_request).unwrap();
+        bacnet_services::cov::CovNotificationRequest::decode(&request.service_request).unwrap();
     let value = &notification.list_of_values[0];
     bacnet_encoding::primitives::decode_application_value(&value.value, 0)
         .unwrap()

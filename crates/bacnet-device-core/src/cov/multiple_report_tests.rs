@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use bacnet_objects::database::ObjectDatabase;
-use bacnet_services::cov_multiple::{COVNotificationMultipleRequest, COVReference};
+use bacnet_services::cov_multiple::{CovNotificationMultipleRequest, CovReference};
 use bacnet_time::{Duration, Instant};
 use bacnet_types::primitives::ObjectIdentifier;
 
@@ -54,7 +54,7 @@ impl Host {
         process: u32,
         confirmed: bool,
         objects: u32,
-        references: &[COVReference],
+        references: &[CovReference],
         max_apdu: Option<u16>,
     ) -> Vec<CovSubscriptionSnapshot> {
         self.subscribe_at(process, confirmed, objects, references, max_apdu, T0)
@@ -67,7 +67,7 @@ impl Host {
         process: u32,
         confirmed: bool,
         objects: u32,
-        references: &[COVReference],
+        references: &[CovReference],
         max_apdu: Option<u16>,
         now: Instant,
     ) -> Vec<CovSubscriptionSnapshot> {
@@ -145,7 +145,7 @@ impl Host {
         report: Report,
         turn: Option<Vec<CovSubscriptionKey>>,
         now: Instant,
-    ) -> (Vec<COVNotificationMultipleRequest>, bool) {
+    ) -> (Vec<CovNotificationMultipleRequest>, bool) {
         let context = report.route.key().multiple_context().unwrap().clone();
         let mut sent = Vec::new();
         for part in report.parts {
@@ -166,7 +166,7 @@ impl Host {
     pub(super) fn initial(
         &mut self,
         subs: &[CovSubscriptionSnapshot],
-    ) -> Vec<COVNotificationMultipleRequest> {
+    ) -> Vec<CovNotificationMultipleRequest> {
         let (report, turn) = self.fan_out(subs, true, T0).ready();
         self.send_all(report, turn, T0).0
     }
@@ -209,7 +209,7 @@ pub(super) fn ctx(process: u32, confirmed: bool) -> MultipleContextKey {
 
 /// Each Present_Value a notification carries: the Analog Value's instance,
 /// the REAL, and the Device second of its Time_Of_Change.
-pub(super) fn rows(notification: &COVNotificationMultipleRequest) -> Vec<(u32, f32, Option<u8>)> {
+pub(super) fn rows(notification: &CovNotificationMultipleRequest) -> Vec<(u32, f32, Option<u8>)> {
     let mut rows = Vec::new();
     for item in &notification.list_of_cov_notifications {
         for value in &item.list_of_values {
@@ -641,7 +641,7 @@ fn twenty(confirmed: bool) -> (Host, Vec<CovSubscriptionSnapshot>) {
     (host, subs)
 }
 
-fn instances(notification: &COVNotificationMultipleRequest) -> Vec<u32> {
+fn instances(notification: &CovNotificationMultipleRequest) -> Vec<u32> {
     rows(notification).into_iter().map(|row| row.0).collect()
 }
 

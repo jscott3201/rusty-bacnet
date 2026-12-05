@@ -114,7 +114,7 @@ impl Drop for RequestReassembly {
 pub(super) struct HandOff<'a, T: TransportPort + 'static> {
     pub(super) tsm: &'a Arc<SyncMutex<Tsm>>,
     pub(super) network: &'a Arc<NetworkLayer<T>>,
-    pub(super) cov_tx: &'a broadcast::Sender<COVEvent>,
+    pub(super) cov_tx: &'a broadcast::Sender<CovEvent>,
     pub(super) event_tx: &'a broadcast::Sender<ReceivedEventNotification>,
     pub(super) policy: &'a ConfirmedCOVNotificationAckPolicy,
     pub(super) limits: ResponseLimits,
@@ -122,7 +122,7 @@ pub(super) struct HandOff<'a, T: TransportPort + 'static> {
 
 /// What the reassembly task publishes to and warns through.
 struct Outlets {
-    cov_tx: broadcast::Sender<COVEvent>,
+    cov_tx: broadcast::Sender<CovEvent>,
     event_tx: broadcast::Sender<ReceivedEventNotification>,
     policy: ConfirmedCOVNotificationAckPolicy,
     decode_warning: WarnThrottle,

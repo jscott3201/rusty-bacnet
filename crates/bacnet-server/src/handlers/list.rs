@@ -54,7 +54,11 @@ fn position(index: usize) -> u32 {
 /// present renews that entry. Nothing changes when any element is refused. A
 /// refusal of one element is `Error::Structured` naming its position; a
 /// refusal of the request or its target is `Error::protocol`.
-pub fn handle_add_list_element(db: &mut ObjectDatabase, service_data: &[u8]) -> Result<(), Error> {
+#[cfg(test)]
+pub(crate) fn handle_add_list_element(
+    db: &mut ObjectDatabase,
+    service_data: &[u8],
+) -> Result<(), Error> {
     handle_list_element_observed(db, service_data, false, |_, _, _| {}).map(|_| ())
 }
 
@@ -63,7 +67,8 @@ pub fn handle_add_list_element(db: &mut ObjectDatabase, service_data: &[u8]) -> 
 /// Removes every listed element. Nothing is removed when any element is
 /// refused, including one that is not in the list (LIST_ELEMENT_NOT_FOUND).
 /// Errors take the same two forms as [`handle_add_list_element`].
-pub fn handle_remove_list_element(
+#[cfg(test)]
+pub(crate) fn handle_remove_list_element(
     db: &mut ObjectDatabase,
     service_data: &[u8],
 ) -> Result<(), Error> {

@@ -10,10 +10,10 @@ use pyo3::IntoPyObjectExt;
 type DateTimeValue = ((u16, u8, u8, u8), (u8, u8, u8, u8));
 
 /// `delivery` as Python reads it.
-fn delivery_name(delivery: COVNotificationDelivery) -> &'static str {
+fn delivery_name(delivery: CovNotificationDelivery) -> &'static str {
     match delivery {
-        COVNotificationDelivery::Confirmed => "confirmed",
-        COVNotificationDelivery::Unconfirmed => "unconfirmed",
+        CovNotificationDelivery::Confirmed => "confirmed",
+        CovNotificationDelivery::Unconfirmed => "unconfirmed",
     }
 }
 
@@ -269,11 +269,11 @@ enum PyCovEvent {
     Multiple(PyCovNotificationMultiple),
 }
 
-impl From<COVEvent> for PyCovEvent {
-    fn from(event: COVEvent) -> Self {
+impl From<CovEvent> for PyCovEvent {
+    fn from(event: CovEvent) -> Self {
         match event {
-            COVEvent::Object(inner) => Self::Object(PyCovNotification { inner }),
-            COVEvent::Multiple(inner) => Self::Multiple(PyCovNotificationMultiple { inner }),
+            CovEvent::Object(inner) => Self::Object(PyCovNotification { inner }),
+            CovEvent::Multiple(inner) => Self::Multiple(PyCovNotificationMultiple { inner }),
         }
     }
 }
@@ -300,10 +300,10 @@ impl<'py> IntoPyObject<'py> for PyCovEvent {
 /// cancelled while it was being delivered comes back on the next call
 /// (#1858).
 #[pyclass(name = "CovNotificationIterator", module = "rusty_bacnet", frozen)]
-pub struct PyCovNotificationIterator(LossyReceiver<COVEvent>);
+pub struct PyCovNotificationIterator(LossyReceiver<CovEvent>);
 
 impl PyCovNotificationIterator {
-    pub fn new(rx: broadcast::Receiver<COVEvent>) -> Self {
+    pub fn new(rx: broadcast::Receiver<CovEvent>) -> Self {
         Self(LossyReceiver::new(rx))
     }
 }

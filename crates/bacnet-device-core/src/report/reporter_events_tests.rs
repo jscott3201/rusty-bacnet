@@ -496,7 +496,7 @@ fn reported_flags(apdu: &Apdu) -> u8 {
     let Apdu::UnconfirmedRequest(request) = apdu else {
         panic!("not an unconfirmed notification: {apdu:?}");
     };
-    let values = COVNotificationRequest::decode(&request.service_request)
+    let values = CovNotificationRequest::decode(&request.service_request)
         .unwrap()
         .list_of_values;
     let flags = values

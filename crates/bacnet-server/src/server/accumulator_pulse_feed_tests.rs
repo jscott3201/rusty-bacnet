@@ -162,7 +162,7 @@ async fn out_of_service_keeps_the_clients_values() {
 
 /// The encoded `property` a notification about ACC-1 carries.
 fn value_in(
-    notification: &bacnet_services::cov::COVNotificationRequest,
+    notification: &bacnet_services::cov::CovNotificationRequest,
     property: PropertyIdentifier,
 ) -> Vec<u8> {
     assert_eq!(notification.monitored_object_identifier, acc1());

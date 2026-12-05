@@ -16,14 +16,14 @@ use bacnet_endpoint_core::coordinator::{
 };
 use bacnet_endpoint_core::endpoint_ingress::{EndpointIngress, IngressReceivers};
 use bacnet_objects::analog::AnalogValueObject;
-use bacnet_services::cov::{COVNotificationRequest, SubscribeCOVRequest};
+use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
 use bacnet_types::enums::EngineeringUnits;
 use std::sync::atomic::Ordering::Relaxed;
 
 const COV: ConfirmedServiceChoice = ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION;
 
 /// Present_Value a COVNotification carries.
-pub(super) fn pv_of(report: &COVNotificationRequest) -> Vec<u8> {
+pub(super) fn pv_of(report: &CovNotificationRequest) -> Vec<u8> {
     report
         .list_of_values
         .iter()
@@ -384,7 +384,7 @@ impl Seated {
     }
 
     /// Every ConfirmedCOVNotification sent to [`SUBSCRIBER`] so far.
-    fn reports(&self) -> Vec<COVNotificationRequest> {
+    fn reports(&self) -> Vec<CovNotificationRequest> {
         self.sent
             .frames()
             .into_iter()
@@ -393,7 +393,7 @@ impl Seated {
                 let npdu = bacnet_encoding::npdu::decode_npdu(frame.npdu).ok()?;
                 match apdu::decode_apdu(npdu.payload).ok()? {
                     Apdu::ConfirmedRequest(request) if request.service_choice == COV => {
-                        COVNotificationRequest::decode(&request.service_request).ok()
+                        CovNotificationRequest::decode(&request.service_request).ok()
                     }
                     _ => None,
                 }

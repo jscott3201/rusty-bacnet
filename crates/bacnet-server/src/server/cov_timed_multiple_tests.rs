@@ -463,7 +463,7 @@ async fn out_of_service(h: &Harness) {
 
 /// Status_Flags times of a single-object notification.
 fn flag_times(
-    report: &bacnet_services::cov_multiple::COVNotificationMultipleRequest,
+    report: &bacnet_services::cov_multiple::CovNotificationMultipleRequest,
 ) -> Vec<Option<bacnet_types::primitives::Time>> {
     rows(report)
         .into_iter()

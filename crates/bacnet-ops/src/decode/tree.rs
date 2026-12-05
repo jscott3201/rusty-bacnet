@@ -19,6 +19,7 @@ use bacnet_npdu::{NetworkPriority, Npdu as NpduView};
 use bacnet_types::primitives::PropertyValue;
 use bytes::Bytes;
 
+use crate::format::{Floats, float_text};
 use crate::octets::hex_upper;
 
 use crate::decode::frame::{Framing, Link, MstpExtent, Npdu, kebab, link_details};
@@ -580,7 +581,8 @@ const APPLICATION_TAGS: [&str; 13] = [
 ];
 
 /// An application value as the screen writes it: enumerations and object
-/// types in kebab-case, an object as `analog-input 1`.
+/// types in kebab-case, an object as `analog-input 1`, and floats rounded
+/// for display as the tree's named values are (`Floats::Display`).
 fn value_text(value: &PropertyValue) -> String {
     match value {
         PropertyValue::Enumerated(n) => n.to_string(),
@@ -591,7 +593,8 @@ fn value_text(value: &PropertyValue) -> String {
                 object.instance_number()
             )
         }
-        // TODO(#1888): the TUI's float cap applies here once it lands.
+        PropertyValue::Real(v) => float_text(f64::from(*v), v.to_string(), Floats::Display),
+        PropertyValue::Double(v) => float_text(*v, v.to_string(), Floats::Display),
         value => crate::format::format_property_value(value),
     }
 }

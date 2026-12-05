@@ -17,7 +17,7 @@
 use super::cov_wire_test_support::*;
 use super::*;
 use bacnet_objects::analog::AnalogValueObject;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_types::enums::EngineeringUnits;
 use bacnet_types::primitives::Time;
 
@@ -41,7 +41,7 @@ fn timed_objects() -> impl Iterator<Item = ObjectIdentifier> {
 
 /// Encoded APDU length of `notification`: its service request plus the
 /// unconfirmed (2 octets) or unsegmented confirmed (4 octets) header.
-fn apdu_len(notification: &COVNotificationMultipleRequest, confirmed: bool) -> usize {
+fn apdu_len(notification: &CovNotificationMultipleRequest, confirmed: bool) -> usize {
     let mut encoded = BytesMut::new();
     notification.encode(&mut encoded).unwrap();
     encoded.len() + if confirmed { 4 } else { 2 }
@@ -49,7 +49,7 @@ fn apdu_len(notification: &COVNotificationMultipleRequest, confirmed: bool) -> u
 
 /// Every PV row of `notification`, ordered by time; within one notification
 /// items group by object, not by time.
-fn pv_rows_by_time(notification: &COVNotificationMultipleRequest) -> Vec<Row> {
+fn pv_rows_by_time(notification: &CovNotificationMultipleRequest) -> Vec<Row> {
     let mut rows: Vec<Row> = notification
         .list_of_cov_notifications
         .iter()
@@ -72,7 +72,7 @@ fn pv_rows_by_time(notification: &COVNotificationMultipleRequest) -> Vec<Row> {
 
 /// `notification` fits the small APDU, and its header names the newest
 /// timestamped PV change it carries.
-fn check(notification: &COVNotificationMultipleRequest, confirmed: bool) {
+fn check(notification: &CovNotificationMultipleRequest, confirmed: bool) {
     let len = apdu_len(notification, confirmed);
     assert!(
         len <= usize::from(SMALL_APDU),
@@ -118,7 +118,7 @@ async fn take(
     h: &Harness,
     expected: usize,
     confirmed: bool,
-) -> Vec<COVNotificationMultipleRequest> {
+) -> Vec<CovNotificationMultipleRequest> {
     take_as(h, expected, confirmed, true).await
 }
 
@@ -132,7 +132,7 @@ async fn take_as(
     expected: usize,
     confirmed: bool,
     checked: bool,
-) -> Vec<COVNotificationMultipleRequest> {
+) -> Vec<CovNotificationMultipleRequest> {
     let mut taken = Vec::new();
     let mut rows = 0;
     while rows < expected {
@@ -178,7 +178,7 @@ async fn hold_one_change_each(h: &Harness, objects: &[ObjectIdentifier], first: 
 
 /// Each notification carries a contiguous run of the changes, in capture
 /// order, and every change arrives once.
-fn assert_capture_order(taken: &[COVNotificationMultipleRequest], expected: &[Row]) {
+fn assert_capture_order(taken: &[CovNotificationMultipleRequest], expected: &[Row]) {
     let conveyed: Vec<Row> = taken.iter().flat_map(pv_rows_by_time).collect();
     assert_eq!(
         conveyed, expected,
@@ -317,7 +317,7 @@ async fn untimestamped_values_go_last_with_the_newest_changes_that_still_fit() {
     h.write_local_to(untimed, 7.0).await;
     expected.push((untimed, real(7.0), None));
     let taken = take(&h, expected.len(), false).await;
-    let carries_untimed = |notification: &COVNotificationMultipleRequest| {
+    let carries_untimed = |notification: &CovNotificationMultipleRequest| {
         notification
             .list_of_cov_notifications
             .iter()
@@ -366,7 +366,7 @@ async fn untimestamped_values_too_large_for_one_apdu_follow_every_change_in_part
         taken.push(notification);
     }
     h.no_notification().await;
-    let carries_untimed = |notification: &COVNotificationMultipleRequest| {
+    let carries_untimed = |notification: &CovNotificationMultipleRequest| {
         notification
             .list_of_cov_notifications
             .iter()

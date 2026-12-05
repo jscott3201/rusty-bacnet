@@ -299,7 +299,7 @@ async fn subscribed_alarming_door() -> (Harness, ObjectIdentifier) {
 }
 
 /// Door_Alarm_State as a COV report carries it.
-fn door_alarm_state(report: &bacnet_services::cov::COVNotificationRequest) -> Vec<u8> {
+fn door_alarm_state(report: &bacnet_services::cov::CovNotificationRequest) -> Vec<u8> {
     report
         .list_of_values
         .iter()

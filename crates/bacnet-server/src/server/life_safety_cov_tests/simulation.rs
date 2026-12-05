@@ -86,7 +86,7 @@ fn notifications(apdus: &[Apdu]) -> Vec<(u32, ObjectIdentifier, Vec<PropertyIden
             let Apdu::UnconfirmedRequest(request) = apdu else {
                 panic!("expected unconfirmed COV notification, got {apdu:?}");
             };
-            let notification = COVNotificationRequest::decode(&request.service_request).unwrap();
+            let notification = CovNotificationRequest::decode(&request.service_request).unwrap();
             (
                 notification.subscriber_process_identifier,
                 notification.monitored_object_identifier,

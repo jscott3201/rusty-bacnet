@@ -9,9 +9,9 @@ use super::cov_wire_test_support::*;
 use super::*;
 use bacnet_objects::averaging::AveragingObject;
 use bacnet_services::cov::{
-    COVNotificationRequest, SubscribeCOVPropertyRequest, SubscribeCOVRequest,
+    CovNotificationRequest, SubscribeCOVPropertyRequest, SubscribeCOVRequest,
 };
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_types::enums::ObjectType;
 use bacnet_types::error::RemoteError;
 use std::collections::BTreeMap;
@@ -46,7 +46,7 @@ fn encoded(value: PropertyValue) -> Vec<u8> {
 }
 
 /// `(property, value bytes)` of a notification about AVG-1, in wire order.
-fn values(notification: &COVNotificationRequest) -> Vec<(PropertyIdentifier, Vec<u8>)> {
+fn values(notification: &CovNotificationRequest) -> Vec<(PropertyIdentifier, Vec<u8>)> {
     assert_eq!(notification.monitored_object_identifier, avg1());
     notification
         .list_of_values
@@ -210,7 +210,7 @@ async fn averaging_refuses_subscribe_cov_but_admits_property_multiple() {
     h.subscribe_specs(false, vec![(avg1(), vec![(AVG, false), (VALID, false)])])
         .await;
     assert_eq!(response(&h).await, Ok(()));
-    let rows = |notification: COVNotificationMultipleRequest| {
+    let rows = |notification: CovNotificationMultipleRequest| {
         let [item] = notification.list_of_cov_notifications.as_slice() else {
             panic!("one object in {notification:?}");
         };

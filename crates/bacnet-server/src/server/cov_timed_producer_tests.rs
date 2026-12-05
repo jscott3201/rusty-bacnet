@@ -15,7 +15,7 @@ use bacnet_objects::life_safety::LifeSafetyPointObject;
 use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_objects::staging::{StagingConfig, StagingObject};
 use bacnet_services::common::BACnetPropertyValue;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_services::life_safety::LifeSafetyOperationRequest;
 use bacnet_services::wpm::{WriteAccessSpecification, WritePropertyMultipleRequest};
 use bacnet_types::constructed::{BACnetDeviceObjectReference, BACnetStageLimitValue};
@@ -40,7 +40,7 @@ fn flags(bits: u8) -> Vec<u8> {
 }
 
 /// Rows of one monitored object, in wire order.
-fn object_rows(notification: &COVNotificationMultipleRequest, oid: ObjectIdentifier) -> Vec<Row> {
+fn object_rows(notification: &CovNotificationMultipleRequest, oid: ObjectIdentifier) -> Vec<Row> {
     notification
         .list_of_cov_notifications
         .iter()

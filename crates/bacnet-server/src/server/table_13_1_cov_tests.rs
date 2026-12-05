@@ -30,7 +30,7 @@ use bacnet_objects::access_control::{
 use bacnet_objects::load_control::LoadControlObject;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_services::common::BACnetPropertyValue;
-use bacnet_services::cov::{COVNotificationRequest, SubscribeCOVRequest};
+use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
 use bacnet_services::wpm::{WriteAccessSpecification, WritePropertyMultipleRequest};
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_types::constructed::{
@@ -78,7 +78,7 @@ fn stamp_bytes(second: u8) -> Vec<u8> {
 }
 
 /// `(property, value bytes)` of a notification for `oid`, in wire order.
-fn values(notification: &COVNotificationRequest, oid: ObjectIdentifier) -> Values {
+fn values(notification: &CovNotificationRequest, oid: ObjectIdentifier) -> Values {
     assert_eq!(notification.monitored_object_identifier, oid);
     notification
         .list_of_values

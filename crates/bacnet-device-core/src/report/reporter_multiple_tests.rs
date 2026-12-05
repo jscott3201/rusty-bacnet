@@ -11,7 +11,7 @@ use crate::report::NotifyService;
 use bacnet_encoding::apdu::ErrorPdu;
 use bacnet_objects::clock::{ClockFrame, ClockReader};
 use bacnet_services::cov_multiple::{
-    COVNotificationMultipleRequest, COVReference, COVSubscriptionSpecification,
+    CovNotificationMultipleRequest, CovReference, CovSubscriptionSpecification,
     SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_types::constructed::PropertyReference;
@@ -105,9 +105,9 @@ impl Device {
             max_notification_delay: (!cancel).then_some(delay),
             list_of_cov_subscription_specifications: objects
                 .iter()
-                .map(|&(object, timestamped)| COVSubscriptionSpecification {
+                .map(|&(object, timestamped)| CovSubscriptionSpecification {
                     monitored_object_identifier: object,
-                    list_of_cov_references: vec![COVReference {
+                    list_of_cov_references: vec![CovReference {
                         monitored_property: PropertyReference {
                             property_identifier: P::PRESENT_VALUE,
                             property_array_index: None,
@@ -163,7 +163,7 @@ impl Device {
             other => panic!("not a notification: {other:?}"),
         };
         assert_eq!(notification.invoke_id.is_some(), confirmed);
-        let request = COVNotificationMultipleRequest::decode(params).unwrap();
+        let request = CovNotificationMultipleRequest::decode(params).unwrap();
         Some((notification, rows(&request)))
     }
 
@@ -222,7 +222,7 @@ impl Device {
 /// Device second of its Time_Of_Change.
 type Row = (u32, f32, Option<u8>);
 
-fn rows(notification: &COVNotificationMultipleRequest) -> Vec<Row> {
+fn rows(notification: &CovNotificationMultipleRequest) -> Vec<Row> {
     let mut rows = Vec::new();
     for item in &notification.list_of_cov_notifications {
         for value in &item.list_of_values {
@@ -628,7 +628,7 @@ fn drain_by_process(device: &mut Device, now: Instant) -> Vec<(u32, Vec<Row>)> {
         let Apdu::UnconfirmedRequest(request) = apdu else {
             panic!("unconfirmed contexts");
         };
-        let request = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+        let request = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
         all.push((request.subscriber_process_identifier, rows(&request)));
         device.sent(&notification, now);
     }

@@ -107,7 +107,11 @@ pub(super) fn walked(
 /// are currently out of NORMAL. As a local strict-projection policy,
 /// malformed advertised candidate fields fail the service instead of being
 /// replaced with fabricated values.
-pub fn handle_get_alarm_summary(db: &ObjectDatabase, buf: &mut BytesMut) -> Result<(), Error> {
+#[cfg(test)]
+pub(crate) fn handle_get_alarm_summary(
+    db: &ObjectDatabase,
+    buf: &mut BytesMut,
+) -> Result<(), Error> {
     use bacnet_services::alarm_summary::{AlarmSummaryEntry, GetAlarmSummaryAck};
 
     let mut entries = Vec::new();

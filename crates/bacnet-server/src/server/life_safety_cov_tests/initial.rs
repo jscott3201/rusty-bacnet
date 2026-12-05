@@ -2,7 +2,7 @@ use super::*;
 
 use bacnet_services::cov::SubscribeCOVPropertyRequest;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_types::constructed::PropertyReference;
 
@@ -57,9 +57,9 @@ fn multiple_request(lifetime: Option<u32>, max_notification_delay: Option<u32>) 
         issue_confirmed_notifications: false,
         lifetime,
         max_notification_delay,
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: point_oid(),
-            list_of_cov_references: vec![COVReference {
+            list_of_cov_references: vec![CovReference {
                 monitored_property: PropertyReference {
                     property_identifier: PropertyIdentifier::SILENCED,
                     property_array_index: None,
@@ -98,7 +98,7 @@ async fn multiple_initial_and_resub_ack_precede_payload_and_cancel_is_quiet() {
                 panic!("expected unconfirmed COVNotificationMultiple");
             };
             let notification =
-                COVNotificationMultipleRequest::decode(&notification.service_request).unwrap();
+                CovNotificationMultipleRequest::decode(&notification.service_request).unwrap();
             let properties: Vec<_> = notification.list_of_cov_notifications[0]
                 .list_of_values
                 .iter()
@@ -189,7 +189,7 @@ async fn initial_single_and_multiple_life_safety_payloads_include_one_status_fla
     let Apdu::UnconfirmedRequest(request) = &apdus[1] else {
         panic!("expected unconfirmed multiple notification");
     };
-    let notification = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+    let notification = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
     let properties: Vec<_> = notification.list_of_cov_notifications[0]
         .list_of_values
         .iter()

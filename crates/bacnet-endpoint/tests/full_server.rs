@@ -53,7 +53,7 @@ mod segmented_event_edges;
 
 use std::time::Duration;
 
-use bacnet_client::client::{BACnetClient, Broadcast, COVNotificationDelivery};
+use bacnet_client::client::{BACnetClient, Broadcast, CovNotificationDelivery};
 use bacnet_encoding::apdu::{Apdu, ConfirmedRequest, decode_apdu, encode_apdu};
 use bacnet_encoding::constructed::encode_event_notification;
 use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
@@ -394,12 +394,12 @@ async fn each_answer_goes_to_the_role_that_asked() {
     // Each notification arrives, confirmed, and is acknowledged before the
     // next change.
     let acknowledged = async |heard: &mut tokio::sync::broadcast::Receiver<_>, what: &str| {
-        let notification: bacnet_client::client::COVEvent =
+        let notification: bacnet_client::client::CovEvent =
             tokio::time::timeout(WAIT, heard.recv())
                 .await
                 .unwrap_or_else(|_| panic!("no notification {what}"))
                 .unwrap();
-        assert_eq!(notification.delivery(), COVNotificationDelivery::Confirmed);
+        assert_eq!(notification.delivery(), CovNotificationDelivery::Confirmed);
         eventually(WAIT, "the notification acknowledged", async || {
             lab.session.active_leases() == 0
         })

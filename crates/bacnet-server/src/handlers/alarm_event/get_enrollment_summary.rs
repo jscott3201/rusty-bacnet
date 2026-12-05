@@ -31,7 +31,8 @@ use bacnet_types::enums::{AcknowledgmentFilter, EnrollmentSummaryEventStateFilte
 /// Candidates opt in through object-owned event capability. Every mandatory
 /// projected value is then read and validated strictly; a malformed candidate
 /// fails DEVICE / OPERATIONAL_PROBLEM rather than fabricating a summary.
-pub fn handle_get_enrollment_summary(
+#[cfg(test)]
+pub(crate) fn handle_get_enrollment_summary(
     db: &ObjectDatabase,
     service_data: &[u8],
     buf: &mut BytesMut,

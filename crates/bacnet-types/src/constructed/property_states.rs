@@ -1,7 +1,7 @@
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 
-use crate::enums::{SCConnectionState, SCHubConnectorState};
+use crate::enums::{ScConnectionState, ScHubConnectorState};
 use crate::error::Error;
 
 const EXTENDED_VALUE_FACTOR: u32 = 100_000;
@@ -107,11 +107,11 @@ impl NamedExtendedChoice {
     /// (`CONNECTED`), or `None` when the table doesn't name it.
     pub fn value_name(&self, value: u32) -> Option<&'static str> {
         match self.tag {
-            258 => SCConnectionState::ALL_NAMED
+            258 => ScConnectionState::ALL_NAMED
                 .iter()
                 .find(|(_, v)| v.to_raw() == value)
                 .map(|&(name, _)| name),
-            259 => SCHubConnectorState::ALL_NAMED
+            259 => ScHubConnectorState::ALL_NAMED
                 .iter()
                 .find(|(_, v)| v.to_raw() == value)
                 .map(|&(name, _)| name),
@@ -123,11 +123,11 @@ impl NamedExtendedChoice {
     /// case and `-`/`_` separators.
     pub fn value_from_name(&self, name: &str) -> Option<u32> {
         match self.tag {
-            258 => SCConnectionState::ALL_NAMED
+            258 => ScConnectionState::ALL_NAMED
                 .iter()
                 .find(|(n, _)| crate::enums::names_eq(n, name))
                 .map(|(_, v)| v.to_raw()),
-            259 => SCHubConnectorState::ALL_NAMED
+            259 => ScHubConnectorState::ALL_NAMED
                 .iter()
                 .find(|(n, _)| crate::enums::names_eq(n, name))
                 .map(|(_, v)| v.to_raw()),

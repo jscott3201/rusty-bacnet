@@ -554,6 +554,7 @@ impl BinaryLightingOutputObject {
     /// How many blink-warn notifications the object has asked for: a
     /// conformance-test channel, read through
     /// `ObjectDatabase::lighting_blink_count_internal`.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn lighting_blink_count(&self) -> u64 {
         self.blink_request_count
     }

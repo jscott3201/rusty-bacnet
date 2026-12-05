@@ -307,7 +307,7 @@ implementation and tests; they do not imply live-network or performance testing.
 
 These defaults apply to configured server dispatch. Each linked service document
 contains configuration, compatibility migrations, failure/paging behavior and
-precise exclusions; legacy unconfigured helpers do not acquire these limits.
+precise exclusions.
 Here **16 KiB means 16,384 bytes**; service-ACK caps exclude APDU/NPDU envelopes.
 Earlier per-slice issue-status statements describe their delivery stage, not a
 remaining requirement beyond this owner-accepted scope.

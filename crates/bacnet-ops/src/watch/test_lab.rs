@@ -16,7 +16,7 @@ use bacnet_objects::device_identity::{DeviceIdentity, build_database_with_extra}
 use bacnet_objects::notification_class::NotificationClass;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_server::server::BACnetServer;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_services::who_is::IAmRequest;
 use bacnet_transport::loopback::LoopbackTransport;
@@ -673,7 +673,7 @@ impl Lab {
         values: Vec<(PropertyIdentifier, Vec<u8>)>,
     ) {
         let mut service = BytesMut::new();
-        COVNotificationRequest {
+        CovNotificationRequest {
             subscriber_process_identifier: process,
             initiating_device_identifier: oid(ObjectType::DEVICE, instance),
             monitored_object_identifier: object,

@@ -9,7 +9,7 @@ use super::*;
 use bacnet_objects::accumulator::PulseConverterObject;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_objects::traits::Timed;
-use bacnet_services::cov::{COVNotificationRequest, SubscribeCOVRequest};
+use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_types::enums::{EngineeringUnits, ObjectType};
 use std::sync::Mutex as StdMutex;
@@ -19,7 +19,7 @@ fn pc1() -> ObjectIdentifier {
 }
 
 /// `(property, value bytes)` of a Pulse Converter notification, in wire order.
-fn values(notification: &COVNotificationRequest) -> Vec<(PropertyIdentifier, Vec<u8>)> {
+fn values(notification: &CovNotificationRequest) -> Vec<(PropertyIdentifier, Vec<u8>)> {
     assert_eq!(notification.monitored_object_identifier, pc1());
     notification
         .list_of_values

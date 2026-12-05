@@ -19,7 +19,7 @@ use bacnet_objects::life_safety::{
     LifeSafetyPointObject, LifeSafetyPointResetCommit, LifeSafetyZoneObject,
     LifeSafetyZoneResetCommit,
 };
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_services::life_safety::LifeSafetyOperationRequest;
 use bacnet_types::enums::{ErrorClass, ErrorCode, LifeSafetyOperation, LifeSafetyState};
 use bytes::Bytes;

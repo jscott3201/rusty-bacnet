@@ -5,7 +5,7 @@ use bacnet_objects::event::EnrollmentSummaryCapability;
 use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_types::bitstring::EventTransitionBits;
-use bacnet_types::enums::EventType;
+use bacnet_types::enums::{AbortReason, EventType};
 use std::borrow::Cow;
 use std::sync::{
     Arc,
@@ -155,6 +155,35 @@ fn enrollment_summary_exact_bytes_independent_vector_and_read_object_count() {
     handle_get_enrollment_summary_budgeted(&ObjectDatabase::new(), &[9, 0], &mut out, budget(1, 1))
         .unwrap();
     assert_eq!(&out[..], b"prefix");
+}
+
+/// The entry other crates' tests take refuses past either limit with the
+/// abort the dispatcher sends, and answers as the budgeted handler does
+/// within them (#2924).
+#[test]
+fn configured_entry_refuses_as_the_dispatcher_does() {
+    let mut db = ObjectDatabase::new();
+    db.add(Box::new(candidate(1))).unwrap();
+    db.add(Box::new(candidate(2).without_capability())).unwrap();
+    db.add(Box::new(class(7, 7, [11, 22, 33], vec![]))).unwrap();
+    let refused = |budget| {
+        let mut out = BytesMut::new();
+        let Err(Error::Remote(RemoteError::Abort { reason })) =
+            handle_get_enrollment_summary_configured(&db, &[9, 0], &mut out, budget)
+        else {
+            panic!("expected an abort");
+        };
+        assert!(out.is_empty());
+        reason
+    };
+    assert_eq!(refused(budget(1, 100)), AbortReason::OUT_OF_RESOURCES);
+    assert_eq!(refused(budget(2, 12)), AbortReason::BUFFER_OVERFLOW);
+    let mut configured = BytesMut::new();
+    handle_get_enrollment_summary_configured(&db, &[9, 0], &mut configured, budget(2, 13)).unwrap();
+    assert_eq!(
+        &configured[..],
+        [0xc4, 0, 0, 0, 1, 0x91, 5, 0x91, 0, 0x21, 33, 0x21, 7]
+    );
 }
 
 #[test]

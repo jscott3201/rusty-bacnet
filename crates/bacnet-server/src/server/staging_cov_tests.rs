@@ -12,7 +12,7 @@ use super::*;
 use bacnet_objects::binary::BinaryOutputObject;
 use bacnet_objects::staging::{StagingConfig, StagingObject};
 use bacnet_services::cov::{
-    COVNotificationRequest, SubscribeCOVPropertyRequest, SubscribeCOVRequest,
+    CovNotificationRequest, SubscribeCOVPropertyRequest, SubscribeCOVRequest,
 };
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_types::constructed::{BACnetDeviceObjectReference, BACnetStageLimitValue};
@@ -122,7 +122,7 @@ async fn write_pv(h: &mut Harness, value: f32) {
     assert_eq!(response(h).await, Ok(()));
 }
 
-fn values(notification: &COVNotificationRequest) -> Values {
+fn values(notification: &CovNotificationRequest) -> Values {
     assert_eq!(notification.monitored_object_identifier, stg5());
     notification
         .list_of_values

@@ -2,7 +2,7 @@ use super::value_source::{FIELDS, decoded};
 use super::*;
 use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_objects::traits::BACnetObject;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_types::enums::EngineeringUnits;
 use std::borrow::Cow;
 
@@ -241,7 +241,7 @@ async fn multiple_dedup_qualification_and_timestamps(noncommandable: bool) {
     else {
         panic!()
     };
-    let report = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+    let report = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
     let values = &report.list_of_cov_notifications[0].list_of_values;
     assert_eq!(values.len(), fields.len());
     for &field in fields {
@@ -300,7 +300,7 @@ async fn multiple_dedup_qualification_and_timestamps(noncommandable: bool) {
     else {
         panic!()
     };
-    let report = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+    let report = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
     let values = &report.list_of_cov_notifications[0].list_of_values;
     assert_eq!(values.len(), fields.len());
     for value in values {
@@ -386,7 +386,7 @@ async fn value_source_cov_multiple_timestamped_sibling_merges_flags_only_when_qu
     else {
         panic!()
     };
-    let report = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+    let report = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
     let values = &report.list_of_cov_notifications[0].list_of_values;
     assert_eq!(values.len(), 5);
     for v in values {
@@ -419,7 +419,7 @@ async fn value_source_cov_multiple_timestamped_sibling_merges_flags_only_when_qu
     else {
         panic!()
     };
-    let report = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+    let report = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
     // The unqualified timestamped PV selector adds no companion timestamps.
     // Its own field, carried by the Value_Source report, still needs a time.
     // PV moved less than the selector's increment, so the selector captured
@@ -452,7 +452,7 @@ async fn value_source_cov_multiple_timestamped_sibling_merges_flags_only_when_qu
     else {
         panic!()
     };
-    let later = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+    let later = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
     let pv_times: Vec<_> = later.list_of_cov_notifications[0]
         .list_of_values
         .iter()

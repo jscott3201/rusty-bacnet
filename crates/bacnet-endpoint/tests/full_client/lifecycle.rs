@@ -2,7 +2,7 @@
 //! open, and the reply paths a frame keeps when it expects a reply.
 use super::*;
 use bacnet_services::common::BACnetPropertyValue;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ConfirmedServiceChoice, PropertyIdentifier};
 use std::sync::Arc;
@@ -382,7 +382,7 @@ async fn a_frame_expecting_a_reply_is_answered_on_its_own_path_by_the_role_it_is
     // A confirmed COV notification is the client's: its acknowledgment goes
     // back as the frame's own reply, and nothing is sent beside it.
     let mut parameters = BytesMut::new();
-    COVNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier: 4,
         initiating_device_identifier: oid(ObjectType::DEVICE, 3003),
         monitored_object_identifier: ai1(),

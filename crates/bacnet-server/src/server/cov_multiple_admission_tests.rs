@@ -8,7 +8,7 @@ use super::cov_wire_test_support::*;
 use super::*;
 use bacnet_device_core::cov::{CovRecipient, MultipleContextKey};
 use bacnet_objects::analog::AnalogValueObject;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_types::constructed::BACnetObjectPropertyReference;
 use bacnet_types::enums::EngineeringUnits;
 use bacnet_types::error::ErrorDetail;
@@ -107,7 +107,7 @@ fn names(object: ObjectIdentifier, property: PropertyIdentifier) -> Option<Error
 }
 
 /// The `(object, property)` pairs a notification reports, sorted and once each.
-fn reported(notification: &COVNotificationMultipleRequest) -> Vec<(u32, PropertyIdentifier)> {
+fn reported(notification: &CovNotificationMultipleRequest) -> Vec<(u32, PropertyIdentifier)> {
     let mut pairs: Vec<_> = notification
         .list_of_cov_notifications
         .iter()
@@ -410,7 +410,7 @@ async fn a_cancellation_removes_every_listed_reference_whatever_precedes_it() {
 
 /// `notification` carries Status_Flags alone: the Present_Value of its
 /// change fit no notification and was dropped (#1090).
-fn flags_only(notification: &COVNotificationMultipleRequest) {
+fn flags_only(notification: &CovNotificationMultipleRequest) {
     let properties: Vec<_> = notification
         .list_of_cov_notifications
         .iter()

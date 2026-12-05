@@ -1,6 +1,7 @@
 use super::*;
 use crate::server::GetAlarmSummaryBudget;
 use bacnet_objects::property_metadata::PropertyMetadata;
+use bacnet_types::enums::AbortReason;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -79,6 +80,33 @@ fn all_object_preflight_exact_over_and_no_callbacks() {
         GetAlarmSummaryAck::decode(&out[6..]).unwrap().entries.len(),
         1
     );
+}
+
+/// The entry other crates' tests take refuses past either limit with the
+/// abort the dispatcher sends, and answers as the budgeted handler does
+/// within them (#2924).
+#[test]
+fn configured_entry_refuses_as_the_dispatcher_does() {
+    let mut db = ObjectDatabase::new();
+    add(&mut db, AlarmSummaryFixture::alarm(1));
+    add(&mut db, AlarmSummaryFixture::alarm(2));
+    let refused = |budget| {
+        let mut out = BytesMut::new();
+        let Err(Error::Remote(RemoteError::Abort { reason })) =
+            handle_get_alarm_summary_configured(&db, &mut out, budget)
+        else {
+            panic!("expected an abort");
+        };
+        assert!(out.is_empty());
+        reason
+    };
+    assert_eq!(refused(limits(1, 100)), AbortReason::OUT_OF_RESOURCES);
+    assert_eq!(refused(limits(2, 19)), AbortReason::BUFFER_OVERFLOW);
+    let mut configured = BytesMut::new();
+    handle_get_alarm_summary_configured(&db, &mut configured, limits(2, 20)).unwrap();
+    let mut budgeted = BytesMut::new();
+    handle_get_alarm_summary_budgeted(&db, &mut budgeted, limits(2, 20)).unwrap();
+    assert_eq!(configured, budgeted);
 }
 
 #[test]

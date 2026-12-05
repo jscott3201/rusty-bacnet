@@ -2,7 +2,7 @@ use super::*;
 use bacnet_objects::analog::AnalogValueObject;
 use bacnet_services::cov::SubscribeCOVPropertyRequest;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_types::constructed::PropertyReference;
 use bacnet_types::enums::EngineeringUnits;
@@ -17,11 +17,11 @@ fn multiple(refs: &[(Option<u32>, f32)], cancel: bool) -> Bytes {
         issue_confirmed_notifications: false,
         lifetime: (!cancel).then_some(300),
         max_notification_delay: (!cancel).then_some(5),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: object(),
             list_of_cov_references: refs
                 .iter()
-                .map(|&(index, increment)| COVReference {
+                .map(|&(index, increment)| CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PropertyIdentifier::PRIORITY_ARRAY,
                         property_array_index: index,
@@ -68,7 +68,7 @@ async fn cov_identity_multiple_array_coordinates_duplicates_and_refused_first_ch
         panic!("Multiple initial");
     };
     let notification =
-        COVNotificationMultipleRequest::decode(&notification.service_request).unwrap();
+        CovNotificationMultipleRequest::decode(&notification.service_request).unwrap();
     let values = &notification.list_of_cov_notifications[0].list_of_values;
     assert_eq!(
         values
@@ -191,7 +191,7 @@ async fn cov_identity_single_array_coordinates_cancel_exactly() {
         let Apdu::UnconfirmedRequest(notification) = &apdus[1] else {
             panic!("Single initial")
         };
-        let notification = COVNotificationRequest::decode(&notification.service_request).unwrap();
+        let notification = CovNotificationRequest::decode(&notification.service_request).unwrap();
         assert_eq!(
             notification.list_of_values[0].property_identifier,
             PropertyIdentifier::PRIORITY_ARRAY

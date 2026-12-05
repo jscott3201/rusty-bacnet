@@ -1,8 +1,8 @@
 use super::*;
 use bacnet_objects::property_metadata::{Datatype, PropertyMetadata, ValueType};
 use bacnet_objects::traits::BACnetObject;
-use bacnet_services::cov::COVNotificationRequest;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use std::borrow::Cow;
 const SELECTED: PropertyIdentifier = PropertyIdentifier::from_raw(650);
 struct State {
@@ -103,13 +103,13 @@ fn payload(f: &Fixture, kind: CovNotificationKind) -> Vec<u8> {
     };
     match kind {
         CovNotificationKind::Single => {
-            let n = COVNotificationRequest::decode(&r.service_request).unwrap();
+            let n = CovNotificationRequest::decode(&r.service_request).unwrap();
             assert_eq!(n.list_of_values.len(), 1);
             assert_eq!(n.list_of_values[0].property_identifier, SELECTED);
             n.list_of_values[0].value.clone()
         }
         CovNotificationKind::Multiple => {
-            let n = COVNotificationMultipleRequest::decode(&r.service_request).unwrap();
+            let n = CovNotificationMultipleRequest::decode(&r.service_request).unwrap();
             assert_eq!(n.list_of_cov_notifications.len(), 1);
             assert_eq!(n.list_of_cov_notifications[0].list_of_values.len(), 1);
             n.list_of_cov_notifications[0].list_of_values[0]

@@ -76,7 +76,7 @@ fn deferred_parts_come_back_whole_even_past_the_history_bound() {
 /// process 1 on its Present_Value, for a subscriber of 206 octets.
 fn text_host(timestamped: bool) -> (Host, Vec<CovSubscriptionSnapshot>) {
     use bacnet_objects::value_types::CharacterStringValueObject;
-    use bacnet_services::cov_multiple::COVSubscriptionSpecification;
+    use bacnet_services::cov_multiple::CovSubscriptionSpecification;
     let mut host = Host::new(1);
     host.db
         .add(Box::new(
@@ -86,7 +86,7 @@ fn text_host(timestamped: bool) -> (Host, Vec<CovSubscriptionSnapshot>) {
     let mut request = request(1, Some(300), Some(DELAY), &[]);
     request
         .list_of_cov_subscription_specifications
-        .push(COVSubscriptionSpecification {
+        .push(CovSubscriptionSpecification {
             monitored_object_identifier: csv(),
             list_of_cov_references: vec![reference(PV, timestamped)],
         });

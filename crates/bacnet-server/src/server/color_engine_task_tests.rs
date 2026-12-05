@@ -12,7 +12,7 @@ use crate::server::test_transport::{SendLog, TestTransport};
 use bacnet_objects::color::{ColorObject, ColorTemperatureObject};
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::traits::BACnetObject;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_types::constructed::BACnetXyColor;
 
 const PV: PropertyIdentifier = PropertyIdentifier::PRESENT_VALUE;
@@ -122,7 +122,7 @@ fn reports(sent: &SendLog) -> Vec<Report> {
                 if request.service_choice
                     == UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION =>
             {
-                let report = COVNotificationRequest::decode(&request.service_request).unwrap();
+                let report = CovNotificationRequest::decode(&request.service_request).unwrap();
                 let values = report
                     .list_of_values
                     .iter()

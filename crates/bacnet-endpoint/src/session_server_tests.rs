@@ -607,7 +607,7 @@ fn bi(instance: u32) -> ObjectIdentifier {
 /// The encoded Present_Value that the next COV notification `heard`
 /// brings about BI-2 carries.
 async fn notified_present_value(
-    heard: &mut tokio::sync::broadcast::Receiver<bacnet_client::client::COVEvent>,
+    heard: &mut tokio::sync::broadcast::Receiver<bacnet_client::client::CovEvent>,
 ) -> Vec<u8> {
     let event = tokio::time::timeout(WAIT, heard.recv())
         .await

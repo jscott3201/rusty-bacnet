@@ -34,7 +34,7 @@ use bacnet_encoding::npdu::{Npdu, encode_npdu};
 use bacnet_endpoint_core::coordinator::{CanonicalPeer, OutboundTransactionCoordinator};
 use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_transport::any::AnyTransport;
 use bacnet_transport::bbmd_lookup::BbmdResolver;
 use bacnet_transport::bip::{BipMode, BipMulticast, BipTransport};
@@ -630,7 +630,7 @@ pub struct BACnetClient<T: TransportPort = AnyTransport> {
     /// The discovery table, with the asking for the network's number
     /// beside it (#2572).
     device_table: Arc<network_number::Discovery>,
-    cov_tx: broadcast::Sender<COVEvent>,
+    cov_tx: broadcast::Sender<CovEvent>,
     event_tx: broadcast::Sender<ReceivedEventNotification>,
     device_tx: broadcast::Sender<DeviceEvent>,
     device_collision_tx: broadcast::Sender<DeviceCollisionEvent>,
@@ -979,8 +979,8 @@ pub(crate) use transaction_peer::TransactionPeer;
 pub use bacnet_network::layer::RoutingTableEntry;
 pub use cov::CovPropertySubscription;
 pub use cov_notifications::{
-    COVEvent, COVNotificationDelivery, ConfirmedCOVNotificationAckPolicy,
-    ConfirmedCOVNotificationResponse, ReceivedCOVNotification, ReceivedCOVNotificationMultiple,
+    ConfirmedCOVNotificationAckPolicy, ConfirmedCOVNotificationResponse, CovEvent,
+    CovNotificationDelivery, ReceivedCOVNotification, ReceivedCOVNotificationMultiple,
 };
 pub use cov_renewal::{
     ManagedCOVSubscription, ManagedCOVSubscriptionEvent, ManagedCOVSubscriptionOptions,

@@ -374,7 +374,7 @@ async fn run_whose_write_panics_ends_with_its_unmade_commands_unsuccessful() {
     h.request(ConfirmedServiceChoice::SUBSCRIBE_COV_PROPERTY, body)
         .await;
     response(&h).await.unwrap();
-    let in_process = |notification: bacnet_services::cov::COVNotificationRequest| {
+    let in_process = |notification: bacnet_services::cov::CovNotificationRequest| {
         notification.list_of_values[0].value.clone()
     };
     assert_eq!(in_process(h.cov_notification().await), [0x10]);

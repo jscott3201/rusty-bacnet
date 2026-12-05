@@ -52,8 +52,7 @@ If the header or first directional item cannot fit, the server returns whole
 Abort BUFFER_OVERFLOW rather than an empty MORE_ITEMS page. A later oversized item
 ends the page; it is not skipped. Current-page item encoding errors remain service
 errors, discarding scratch without changing caller output. Deferred items are not
-encoded, including after the item cap is reached. The public unconfigured Rust
-`handle_read_range` retains its prior unlimited behavior for direct callers.
+encoded, including after the item cap is reached.
 
 ## Scope of the bounds
 

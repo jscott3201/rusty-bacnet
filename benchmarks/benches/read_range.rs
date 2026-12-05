@@ -5,13 +5,19 @@
 //! encoded page is the same size at every log size and any growth with the
 //! log is the cost of finding the window. `by_time_clock_back` reads a log
 //! whose clock stepped back once, which the time search can't bisect.
+//!
+//! Each request runs the server's own ReadRange on the database directly,
+//! with no transport: the read planned by `bacnet-device-core`, the window
+//! found and the page encoded within the server's default limits (256
+//! items, 16,384 octets), which a 100-record page is well inside (#2924).
 use bytes::BytesMut;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
 
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::trend::TrendLogObject;
-use bacnet_server::handlers::handle_read_range;
+use bacnet_server::handlers::handle_read_range_configured;
+use bacnet_server::server::ReadRangeBudget;
 use bacnet_services::read_range::{RangeSpec, ReadRangeRequest};
 use bacnet_types::constructed::{BACnetLogRecord, LogDatum};
 use bacnet_types::enums::PropertyIdentifier;
@@ -115,7 +121,13 @@ fn bench_read_range(c: &mut Criterion) {
             group.bench_with_input(BenchmarkId::new(name, size), &service_data, |b, data| {
                 b.iter(|| {
                     let mut response = BytesMut::with_capacity(4_096);
-                    handle_read_range(&db, data, &mut response).unwrap();
+                    handle_read_range_configured(
+                        &db,
+                        data,
+                        &mut response,
+                        ReadRangeBudget::default(),
+                    )
+                    .unwrap();
                     black_box(response);
                 })
             });
@@ -135,7 +147,13 @@ fn bench_read_range(c: &mut Criterion) {
             |b, data| {
                 b.iter(|| {
                     let mut response = BytesMut::with_capacity(4_096);
-                    handle_read_range(&db, data, &mut response).unwrap();
+                    handle_read_range_configured(
+                        &db,
+                        data,
+                        &mut response,
+                        ReadRangeBudget::default(),
+                    )
+                    .unwrap();
                     black_box(response);
                 })
             },

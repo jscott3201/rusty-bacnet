@@ -37,9 +37,7 @@ All three values must be positive; validation precedes transport startup and SC
 dialing. The new public `ServerConfig` field is a **Rust source-compatibility
 change**: exhaustive struct literals must add
 `atomic_write_file_budget: Default::default()` (or a chosen policy), or use a
-suitable `..Default::default()` update. The public
-`handlers::handle_atomic_write_file` remains unconfigured and retains its behavior;
-both paths share the same validation/write implementation.
+suitable `..Default::default()` update.
 
 ```python
 from rusty_bacnet import BACnetServer

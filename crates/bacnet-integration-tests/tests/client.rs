@@ -1,13 +1,13 @@
 //! End-to-end integration tests for the BACnet client that require a real server.
 
-use bacnet_client::client::{BACnetClient, COVEvent, COVNotificationDelivery};
+use bacnet_client::client::{BACnetClient, CovEvent, CovNotificationDelivery};
 use bacnet_encoding::primitives::encode_app_real;
 use bacnet_objects::analog::AnalogOutputObject;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_server::server::BACnetServer;
 use bacnet_services::cov_multiple::{
-    COVNotificationValue, COVReference, COVSubscriptionSpecification,
+    CovNotificationValue, CovReference, CovSubscriptionSpecification,
     SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_types::constructed::PropertyReference;
@@ -160,21 +160,21 @@ async fn ao_server() -> (BACnetServer<bacnet_transport::bip::BipTransport>, Vec<
 /// AO:1's Present_Value as the next COV notification, a COV-multiple one
 /// from device 1234 for `process`, reports it.
 async fn next_multiple(
-    rx: &mut tokio::sync::broadcast::Receiver<COVEvent>,
+    rx: &mut tokio::sync::broadcast::Receiver<CovEvent>,
     process: u32,
     confirmed: bool,
-) -> COVNotificationValue {
+) -> CovNotificationValue {
     let event = timeout(Duration::from_secs(3), rx.recv())
         .await
         .expect("timed out waiting for a COV-multiple notification")
         .expect("COV channel closed");
-    let COVEvent::Multiple(received) = event else {
+    let CovEvent::Multiple(received) = event else {
         panic!("expected a COV-multiple notification: {event:?}");
     };
     let expected = if confirmed {
-        COVNotificationDelivery::Confirmed
+        CovNotificationDelivery::Confirmed
     } else {
-        COVNotificationDelivery::Unconfirmed
+        CovNotificationDelivery::Unconfirmed
     };
     assert_eq!(received.delivery, expected);
     let notification = received.notification;
@@ -207,7 +207,7 @@ async fn next_multiple(
 
 /// A SubscribeCOVPropertyMultiple to AO:1's Present_Value: confirmed and
 /// timestamped, then unconfirmed and not (#2654). Each subscription's
-/// notifications reach `cov_notifications()` as `COVEvent::Multiple`, and
+/// notifications reach `cov_notifications()` as `CovEvent::Multiple`, and
 /// none comes once it is cancelled.
 #[tokio::test]
 async fn cov_property_multiple_notifies_and_cancels() {
@@ -234,9 +234,9 @@ async fn cov_property_multiple_notifies_and_cancels() {
             issue_confirmed_notifications: confirmed,
             lifetime: Some(300),
             max_notification_delay: Some(1),
-            list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+            list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
                 monitored_object_identifier: ao1,
-                list_of_cov_references: vec![COVReference {
+                list_of_cov_references: vec![CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PropertyIdentifier::PRESENT_VALUE,
                         property_array_index: None,

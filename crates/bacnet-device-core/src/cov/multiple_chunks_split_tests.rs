@@ -24,7 +24,7 @@ struct Report {
     drained: Vec<(u64, Vec<TimedChange>)>,
     reads: MultipleReads,
     /// Each untimestamped reference's prepared values; empty for the rest.
-    values: Vec<Vec<COVNotificationValue>>,
+    values: Vec<Vec<CovNotificationValue>>,
 }
 
 /// Process 1 subscribes Present_Value of Analog Values 1 to `objects`, with

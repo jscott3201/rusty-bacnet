@@ -48,8 +48,6 @@ Rust `server::GetEnrollmentSummaryBudget` exposes positive `max_objects` and
 transport startup or SC dialing. Positive values through `usize::MAX` are accepted.
 Exhaustive external `ServerConfig` literals must add the new field, normally
 `get_enrollment_summary_budget: Default::default()`, or use a default struct update.
-The public unconfigured `handle_get_enrollment_summary` helper retains its legacy
-unlimited behavior and error contract.
 
 Python `BACnetServer` adds keyword-only `enrollment_summary_max_objects=4096` and
 `enrollment_summary_max_service_ack_bytes=16384`. Zero raises `ValueError`;

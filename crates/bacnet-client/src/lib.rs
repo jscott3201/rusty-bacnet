@@ -10,4 +10,4 @@ mod poll_gate;
 pub mod segmentation;
 mod sync_mutex;
 pub mod tags;
-pub mod tsm;
+pub(crate) mod tsm;

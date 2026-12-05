@@ -43,8 +43,6 @@ Rust exports `bacnet_server::server::AtomicReadFileBudget`. Set
 generic, B/IP, or SC builders. Positive validation precedes transport startup and
 SC dialing. Existing exhaustive `ServerConfig` literals need
 `atomic_read_file_budget: Default::default()` (or a default struct update).
-The public unconfigured `handle_atomic_read_file` helper remains unconfigured
-and compatible; configured server dispatch uses the budgeted path.
 
 Python `BACnetServer` adds keyword-only arguments:
 `atomic_read_file_max_requested_stream_octets=16384`,

@@ -4,7 +4,7 @@
 //! SubscribeCOVPropertyMultiple. The pins were recorded from those sends.
 
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_services::life_safety::LifeSafetyOperationRequest;
 use bacnet_services::private_transfer::{PrivateTransferAck, PrivateTransferRequest};
@@ -138,9 +138,9 @@ async fn subscribe_cov_property_multiple() {
         issue_confirmed_notifications: false,
         lifetime: Some(600),
         max_notification_delay: Some(5),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: oid(ObjectType::ANALOG_INPUT, 1),
-            list_of_cov_references: vec![COVReference {
+            list_of_cov_references: vec![CovReference {
                 monitored_property: PropertyReference {
                     property_identifier: PV,
                     property_array_index: None,

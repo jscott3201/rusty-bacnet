@@ -18,7 +18,6 @@ fn selected(
         },
         items: RangeItems::Values(values()),
         selection: SignedRangeSelection::from_range(3, 0..3),
-        first_sequence_number: sequences.map(|s| s[0]),
         identities: sequences.map(|s| {
             LogIdentities::Listed(
                 s.iter()

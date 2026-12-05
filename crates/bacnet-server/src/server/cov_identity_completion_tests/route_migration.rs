@@ -255,7 +255,7 @@ async fn cov_multiple_route_change_mid_flight_reports_the_held_change_on_the_new
     else {
         panic!("confirmed Multiple");
     };
-    let report = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+    let report = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
     assert_eq!(
         report.list_of_cov_notifications[0].list_of_values[0].value,
         {

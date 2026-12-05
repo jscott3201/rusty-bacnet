@@ -1,5 +1,5 @@
 use super::*;
-use bacnet_services::{cov::COVNotificationRequest, cov_multiple::COVNotificationMultipleRequest};
+use bacnet_services::{cov::CovNotificationRequest, cov_multiple::CovNotificationMultipleRequest};
 
 pub(super) fn values(
     frame: Bytes,
@@ -11,14 +11,14 @@ pub(super) fn values(
         panic!("notification")
     };
     match kind {
-        CovNotificationKind::Single => COVNotificationRequest::decode(&request.service_request)
+        CovNotificationKind::Single => CovNotificationRequest::decode(&request.service_request)
             .unwrap()
             .list_of_values
             .into_iter()
             .map(|v| (v.property_identifier, v.value))
             .collect(),
         CovNotificationKind::Multiple => {
-            COVNotificationMultipleRequest::decode(&request.service_request)
+            CovNotificationMultipleRequest::decode(&request.service_request)
                 .unwrap()
                 .list_of_cov_notifications
                 .into_iter()
