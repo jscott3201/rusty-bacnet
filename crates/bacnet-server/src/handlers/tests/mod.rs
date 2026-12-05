@@ -151,6 +151,7 @@ mod enrollment_summary_strict;
 mod enrollment_summary_support;
 mod escalator_writes;
 mod event_summary_classes;
+mod event_summary_differential;
 mod event_summary_quiet_objects;
 mod file_access_method;
 mod file_empty_eof;

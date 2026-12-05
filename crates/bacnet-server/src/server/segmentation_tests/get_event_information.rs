@@ -53,7 +53,11 @@ impl BACnetObject for LargeSummaryObject {
     }
 
     fn object_name(&self) -> &str {
-        "LARGE-SUMMARY"
+        if self.oid.instance_number() == 1 {
+            "LARGE-SUMMARY"
+        } else {
+            "LARGE-SUMMARY-2"
+        }
     }
 
     fn read_property(
@@ -192,7 +196,15 @@ async fn dispatch_with_budget(
     Arc<crate::server::request_tasks::RequestTasks>,
 ) {
     let (network, sent) = recording_network();
-    let db = Arc::new(RwLock::new(database()));
+    let mut database = database();
+    if budget.max_objects == 1 {
+        // The budget counts the objects a request reads, and the class
+        // isn't one (#2920): a second summary object takes it past one.
+        let mut second = LargeSummaryObject::new();
+        second.oid = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 2).unwrap();
+        database.add(Box::new(second)).unwrap();
+    }
+    let db = Arc::new(RwLock::new(database));
     let seg_ack_senders = Arc::new(segmented_send::SegmentedSendRegistry::default());
     let confirmed_request_tracker = Arc::new(ConfirmedRequestTracker::default());
     let config = ServerConfig {

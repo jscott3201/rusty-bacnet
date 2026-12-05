@@ -1,4 +1,15 @@
 //! GetEnrollmentSummary service handler.
+//!
+//! A request reads the objects the database's event index gives it
+//! (`ObjectDatabase::event_walk`, #2920), in identifier order, which is
+//! the order of its answer. An object in NORMAL with every transition
+//! acknowledged is read only when the request's acknowledgment and
+//! event-state filters admit one. The walk can still include such an object
+//! (one that doesn't say where it stands, or the one last borrowed
+//! mutably), so the handler leaves it out itself, before its Notification
+//! Class is resolved: it never fails the request over its class, whether
+//! the walk included it or not. Every other object is projected strictly,
+//! as before.
 
 use super::super::*;
 use bacnet_objects::event::{EnrollmentSummaryCapability, EventTransition};
@@ -24,7 +35,7 @@ pub fn handle_get_enrollment_summary(
     let request =
         GetEnrollmentSummaryRequest::decode(service_data).map_err(Error::into_request_reject)?;
     let mut entries = Vec::new();
-    visit_entries::<Error>(db, &request, |entry| {
+    visit_entries::<Error>(db, &request, false, |entry| {
         entries.push(entry);
         Ok(())
     })?;
@@ -52,15 +63,38 @@ pub(crate) fn handle_get_enrollment_summary_budgeted(
     buf: &mut BytesMut,
     budget: crate::server::GetEnrollmentSummaryBudget,
 ) -> Result<(), EnrollmentSummaryFailure> {
-    // Preserve decoder errors even when the database cannot be admitted.
+    budgeted(db, service_data, buf, budget, false)
+}
+
+/// [`handle_get_enrollment_summary_budgeted`] reading every object of the
+/// database instead of the ones its event index gives, and so with no
+/// object limit: the reference the index is tested against.
+#[cfg(test)]
+pub(crate) fn handle_get_enrollment_summary_reading_every_object(
+    db: &ObjectDatabase,
+    service_data: &[u8],
+    buf: &mut BytesMut,
+    budget: crate::server::GetEnrollmentSummaryBudget,
+) -> Result<(), EnrollmentSummaryFailure> {
+    budgeted(db, service_data, buf, budget, true)
+}
+
+fn budgeted(
+    db: &ObjectDatabase,
+    service_data: &[u8],
+    buf: &mut BytesMut,
+    budget: crate::server::GetEnrollmentSummaryBudget,
+    every_object: bool,
+) -> Result<(), EnrollmentSummaryFailure> {
+    // Preserve decoder errors even when the request cannot be admitted.
     let request =
         GetEnrollmentSummaryRequest::decode(service_data).map_err(Error::into_request_reject)?;
-    if db.len() > budget.max_objects {
+    if !every_object && db.event_walk(admits_quiet(&request)).len() > budget.max_objects {
         return Err(EnrollmentSummaryFailure::Work);
     }
     let mut scratch = BytesMut::new();
     let mut entry_buf = BytesMut::new();
-    visit_entries::<EnrollmentSummaryFailure>(db, &request, |entry| {
+    visit_entries::<EnrollmentSummaryFailure>(db, &request, every_object, |entry| {
         entry_buf.clear();
         // The ACK is a bare sequence: concatenated singleton encodings retain
         // the complete-service wire shape without retaining all entries.
@@ -78,12 +112,25 @@ pub(crate) fn handle_get_enrollment_summary_budgeted(
     Ok(())
 }
 
+/// Whether the request's acknowledgment and event-state filters admit an
+/// object in NORMAL with every transition acknowledged. When they don't,
+/// the request reads none of the objects the index knows to be so.
+fn admits_quiet(request: &GetEnrollmentSummaryRequest) -> bool {
+    acknowledgment_matches(request.acknowledgment_filter, EventTransitionBits::all())
+        && event_state_matches(request.event_state_filter, EventState::NORMAL)
+}
+
 fn visit_entries<E: From<Error>>(
     db: &ObjectDatabase,
     request: &GetEnrollmentSummaryRequest,
+    every_object: bool,
     mut emit: impl FnMut(EnrollmentSummaryEntry) -> Result<(), E>,
 ) -> Result<(), E> {
-    for (_oid, object) in db.iter_objects() {
+    let admits_quiet = admits_quiet(request);
+    for oid in super::get_alarm_summary::walked(db, admits_quiet, every_object) {
+        let Some(object) = db.get(&oid) else {
+            continue;
+        };
         let Some(capability) = object
             .event_reporting()
             .and_then(|reporting| reporting.enrollment_summary_capability())
@@ -119,6 +166,10 @@ fn visit_entries<E: From<Error>>(
             acknowledged_transitions,
             object_identifier,
         )?;
+        // Before the class is resolved: see the module comment.
+        if !admits_quiet && event_state == EventState::NORMAL && acknowledged_transitions.is_all() {
+            continue;
+        }
         let notification_class = read_notification_class(object, object_identifier)?;
         let class_projection = resolve_enrollment_summary_class_internal(
             db,
@@ -137,8 +188,8 @@ fn visit_entries<E: From<Error>>(
         })?;
 
         if !acknowledgment_matches(request.acknowledgment_filter, acknowledged_transitions)
-            || !class_projection.enrollment_member
             || !event_state_matches(request.event_state_filter, event_state)
+            || !class_projection.enrollment_member
             || request
                 .event_type_filter
                 .is_some_and(|filter| filter != capability.event_type)

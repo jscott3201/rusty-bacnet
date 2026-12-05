@@ -9,7 +9,9 @@ use super::*;
 /// Byte refusal does not roll back reads already performed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GetAlarmSummaryBudget {
-    /// Maximum total database objects, including non-alarming objects (4096).
+    /// The most objects one request may read (4096): the ones the database's
+    /// event index gives it (`ObjectDatabase::event_walk`), not every object
+    /// (#2920).
     pub max_objects: usize,
     /// Maximum encoded service ACK logical bytes (16384).
     pub max_service_ack_bytes: usize,

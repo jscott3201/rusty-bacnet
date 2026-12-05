@@ -2,6 +2,11 @@
 //!
 //! One file per service so the Batch 4 handler PRs do not serialize
 //! on a single module.
+//!
+//! A request reads the objects the database's event index gives it
+//! (`ObjectDatabase::event_walk`, #2920), in identifier order, which is
+//! the order of its answer. Until #2920 it read every object in the
+//! database's own order, which differed from one process to the next.
 
 use super::super::*;
 use bacnet_objects::property_metadata::has_property;
@@ -79,6 +84,23 @@ impl AlarmSummaryProjection {
     }
 }
 
+/// The objects a request reads, in identifier order: the ones the
+/// database's event index gives or, as the reference the index is tested
+/// against, every object.
+pub(super) fn walked(
+    db: &ObjectDatabase,
+    with_quiet: bool,
+    every_object: bool,
+) -> Vec<ObjectIdentifier> {
+    if every_object {
+        let mut every = db.list_objects();
+        every.sort_unstable();
+        every
+    } else {
+        db.event_walk(with_quiet).collect()
+    }
+}
+
 /// Handle a GetAlarmSummary request.
 ///
 /// Clause 13.10 summarizes alarms only: objects with Notify_Type ALARM that
@@ -89,7 +111,10 @@ pub fn handle_get_alarm_summary(db: &ObjectDatabase, buf: &mut BytesMut) -> Resu
     use bacnet_services::alarm_summary::{AlarmSummaryEntry, GetAlarmSummaryAck};
 
     let mut entries = Vec::new();
-    for (_oid, object) in db.iter_objects() {
+    for oid in db.event_walk(false) {
+        let Some(object) = db.get(&oid) else {
+            continue;
+        };
         let projection = match AlarmSummaryProjection::read(object)? {
             AlarmSummaryProjectionResult::NotEventInitiating
             | AlarmSummaryProjectionResult::Excluded => continue,
@@ -120,15 +145,39 @@ pub(crate) fn handle_get_alarm_summary_budgeted(
     buf: &mut BytesMut,
     budget: crate::server::GetAlarmSummaryBudget,
 ) -> Result<(), AlarmSummaryFailure> {
+    budgeted(db, buf, budget, false)
+}
+
+/// [`handle_get_alarm_summary_budgeted`] reading every object of the
+/// database instead of the ones its event index gives, and so with no
+/// object limit: the reference the index is tested against.
+#[cfg(test)]
+pub(crate) fn handle_get_alarm_summary_reading_every_object(
+    db: &ObjectDatabase,
+    buf: &mut BytesMut,
+    budget: crate::server::GetAlarmSummaryBudget,
+) -> Result<(), AlarmSummaryFailure> {
+    budgeted(db, buf, budget, true)
+}
+
+fn budgeted(
+    db: &ObjectDatabase,
+    buf: &mut BytesMut,
+    budget: crate::server::GetAlarmSummaryBudget,
+    every_object: bool,
+) -> Result<(), AlarmSummaryFailure> {
     use bacnet_services::alarm_summary::{AlarmSummaryEntry, GetAlarmSummaryAck};
 
-    // This is deliberately all objects, before ANY object callback or projection.
-    if db.len() > budget.max_objects {
+    // Every object the request would read, before ANY object callback or projection.
+    if !every_object && db.event_walk(false).len() > budget.max_objects {
         return Err(AlarmSummaryFailure::Work);
     }
     let mut scratch = BytesMut::new();
     let mut entry_buf = BytesMut::new();
-    for (_, object) in db.iter_objects() {
+    for oid in walked(db, false, every_object) {
+        let Some(object) = db.get(&oid) else {
+            continue;
+        };
         let projection =
             match AlarmSummaryProjection::read(object).map_err(AlarmSummaryFailure::Service)? {
                 AlarmSummaryProjectionResult::NotEventInitiating
