@@ -323,6 +323,7 @@ impl ObjectDatabase {
     }
 
     /// Get a mutable reference to an object by identifier.
+    #[inline]
     pub fn get_mut(&mut self, oid: &ObjectIdentifier) -> Option<&mut (dyn BACnetObject + '_)> {
         if let Some(object) = self.objects.get_mut(oid) {
             Some(object.as_mut())
@@ -701,6 +702,21 @@ impl ObjectDatabase {
     /// what a request's object budget counts.
     pub fn event_walk(&self, with_quiet: bool) -> EventWalk<'_> {
         self.objects.event_walk(with_quiet)
+    }
+
+    /// The objects [`event_walk`](Self::event_walk) names, each with its
+    /// identifier, in identifier order: what a request that reads them all
+    /// iterates, without a lookup for each.
+    pub fn event_objects(
+        &self,
+        with_quiet: bool,
+    ) -> Vec<(ObjectIdentifier, &(dyn BACnetObject + 'static))> {
+        self.objects.event_objects(with_quiet)
+    }
+
+    /// How many objects of `object_type` the database holds.
+    pub fn count_by_type(&self, object_type: ObjectType) -> usize {
+        self.type_index.get(&object_type).map_or(0, Vec::len)
     }
 
     /// Number of objects in the database.

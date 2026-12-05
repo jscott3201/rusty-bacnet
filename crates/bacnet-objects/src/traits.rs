@@ -558,8 +558,11 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     /// database doesn't ask again while the object is only read. An object
     /// that answers [`Quiet`](EventStanding::Quiet) or
     /// [`Silent`](EventStanding::Silent) while its properties say otherwise
-    /// is left out of the answers, alarms included. If in doubt, keep the
-    /// default. [`EventStanding::of`] gives the answer for an object that
+    /// is left out of the answers, alarms included.
+    /// [`Silent`](EventStanding::Silent) is only for an object that never
+    /// lends an enrollment summary capability and serves none of
+    /// Event_State, Acked_Transitions and Notify_Type, whatever its state.
+    /// If in doubt, keep the default. [`EventStanding::of`] gives the answer for an object that
     /// has both properties.
     fn event_standing(&self) -> EventStanding {
         EventStanding::Unknown

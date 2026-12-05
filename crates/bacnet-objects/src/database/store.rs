@@ -106,23 +106,30 @@ impl ObjectStore {
 
     /// Borrow the object at `oid` mutably, leaving it pending.
     ///
-    /// A run of borrows of one object pays one compare each. A borrow of
-    /// another object settles the last one first.
-    #[inline]
+    /// A borrow of the object that is already pending is the plain lookup
+    /// and one compare, small enough to inline where the lookup did: a
+    /// write borrows its object four times, and the count run on #2920
+    /// showed each borrow costing about 20 instructions more once this
+    /// function stopped inlining. Everything else is out of line in
+    /// [`borrow_another`](Self::borrow_another). `#[inline]` alone wasn't
+    /// enough: the optimizer kept one shared copy that the write path called.
+    #[inline(always)]
     pub(super) fn get_mut(&mut self, oid: &ObjectIdentifier) -> Option<&mut Box<dyn BACnetObject>> {
-        if self.pending != Some(*oid) {
-            self.repoint(*oid);
+        if self.pending == Some(*oid) {
+            return self.slots.get_mut(oid).map(|slot| &mut slot.object);
         }
-        self.slots.get_mut(oid).map(|slot| &mut slot.object)
+        self.borrow_another(*oid)
     }
 
-    /// Settle the pending object and leave `oid` pending in its place. Out
-    /// of line, so the compare in [`get_mut`](Self::get_mut) is all a
-    /// repeated borrow pays.
+    /// Settle the pending object, leave `oid` pending in its place and
+    /// borrow it. Out of line, and not marked cold: a cold mark on a
+    /// function called inside a send future changed that future's layout
+    /// (#2820).
     #[inline(never)]
-    fn repoint(&mut self, oid: ObjectIdentifier) {
+    fn borrow_another(&mut self, oid: ObjectIdentifier) -> Option<&mut Box<dyn BACnetObject>> {
         self.settle();
         self.pending = Some(oid);
+        self.slots.get_mut(&oid).map(|slot| &mut slot.object)
     }
 
     /// Ask the pending object its standing, now that its borrow has ended,
@@ -182,9 +189,46 @@ impl ObjectStore {
     ) {
         self.settle();
         for (&oid, slot) in &mut self.slots {
+            // Pending while it is visited: if the visit panics and the
+            // panic is caught, the object is still walked, and settled by
+            // the next borrow.
+            self.pending = Some(oid);
             visit(oid, &mut slot.object);
             restand(&mut self.walked, &mut self.quiet, oid, slot);
+            self.pending = None;
         }
+    }
+
+    /// The objects of [`event_walk`](Self::event_walk) themselves, in
+    /// identifier order.
+    ///
+    /// A walk that takes the quiet objects, or more than half the store,
+    /// passes over the store once and sorts what it keeps: cheaper than a
+    /// lookup for each identifier. A short walk looks each one up.
+    pub(super) fn event_objects(
+        &self,
+        with_quiet: bool,
+    ) -> Vec<(ObjectIdentifier, &(dyn BACnetObject + 'static))> {
+        if !with_quiet && self.walked.len() <= self.slots.len() / 2 {
+            return self
+                .event_walk(false)
+                .filter_map(|oid| Some((oid, self.get(&oid)?)))
+                .collect();
+        }
+        let mut objects: Vec<_> = self
+            .slots
+            .iter()
+            .filter(|&(oid, slot)| {
+                self.pending == Some(*oid)
+                    || match list_of(slot.standing) {
+                        Some(in_walked) => in_walked || with_quiet,
+                        None => false,
+                    }
+            })
+            .map(|(&oid, slot)| (oid, slot.object.as_ref()))
+            .collect();
+        objects.sort_unstable_by_key(|&(oid, _)| oid);
+        objects
     }
 
     /// The objects an event summary request reads, in identifier order: the
@@ -247,7 +291,9 @@ fn relist(
     }
     if let Some(in_walked) = before {
         let list = if in_walked { &mut *walked } else { &mut *quiet };
-        if let Ok(at) = list.binary_search(&oid) {
+        let found = list.binary_search(&oid);
+        debug_assert!(found.is_ok(), "{oid:?} isn't in the list it stood in");
+        if let Ok(at) = found {
             // Swapped to the end, then popped: see the insert below.
             for index in at + 1..list.len() {
                 list.swap(index - 1, index);
@@ -257,12 +303,20 @@ fn relist(
     }
     if let Some(in_walked) = after {
         let list = if in_walked { walked } else { quiet };
-        if let Err(at) = list.binary_search(&oid) {
+        let place = list.binary_search(&oid);
+        debug_assert!(place.is_err(), "{oid:?} is already in the list it moves to");
+        if let Err(at) = place {
             // Pushed, then swapped down to its place, where `Vec::insert`
-            // would move the tail in one call: that call links the
-            // word-aligned memmove into the firmware images that have none
-            // (`objects` and `points`), over their `memmove_functions`
-            // budget. Objects added in identifier order need no swap.
+            // would move the tail in one call. On Cortex-M that call links
+            // a third memmove entry point (`__aeabi_memmove4`) into the
+            // `objects` and `points` firmware images, over their
+            // `memmove_functions` budgets (2 and 3). The count is what
+            // this shape keeps, not octets: measured with `Vec::insert`
+            // and `Vec::remove` instead, `.text` is 16 octets smaller on
+            // thumbv7m and thumbv7em (objects 126,688 against 126,704,
+            // points 160,384 against 160,400 on thumbv7m) and 24 larger
+            // on riscv32imac. Objects added in identifier order need no
+            // swap.
             list.push(oid);
             for index in (at + 1..list.len()).rev() {
                 list.swap(index - 1, index);

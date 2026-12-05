@@ -123,6 +123,17 @@ fn walk(db: &ObjectDatabase, with_quiet: bool) -> Vec<u32> {
     let len = walk.len();
     let instances: Vec<u32> = walk.map(|oid| oid.instance_number()).collect();
     assert_eq!(instances.len(), len, "the walk's length is exact");
+    // The objects themselves are the walk's, in its order, whichever way
+    // the store gathers them.
+    let objects: Vec<u32> = db
+        .event_objects(with_quiet)
+        .into_iter()
+        .map(|(oid, object)| {
+            assert_eq!(object.object_identifier(), oid);
+            oid.instance_number()
+        })
+        .collect();
+    assert_eq!(objects, instances);
     instances
 }
 
@@ -203,6 +214,59 @@ fn visiting_every_object_settles_each() {
     });
     assert_eq!(walk(&db, false), [2, 4]);
     assert_eq!(walk(&db, true), [1, 2, 3, 4, 5]);
+}
+
+/// A visit that panics part-way leaves the object it was on walked: it is
+/// pending from before the visit, so a caught panic can't hide an alarm
+/// the visit raised.
+#[cfg(feature = "std")]
+#[test]
+fn a_visit_that_panics_leaves_its_object_walked() {
+    let mut db = database((1..=5).map(|instance| (instance, Says::ItsState)));
+    // Settle the last add.
+    set(&mut db, 1, EventState::NORMAL);
+    set(&mut db, 2, EventState::NORMAL);
+    assert_eq!(walk(&db, false), [2]);
+    let mut raised = None;
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        db.for_each_object_mut(|oid, object| {
+            if raised.is_none() && oid.instance_number() != 2 {
+                object
+                    .write_property(
+                        P::EVENT_STATE,
+                        None,
+                        PropertyValue::Enumerated(EventState::OFFNORMAL.to_raw()),
+                        None,
+                    )
+                    .unwrap();
+                raised = Some(oid.instance_number());
+                panic!("the visit fails after its write");
+            }
+        });
+    }));
+    assert!(caught.is_err());
+    let raised = raised.unwrap();
+    assert!(walk(&db, false).contains(&raised));
+    // The next borrow of another object settles it where its state puts it.
+    set(&mut db, 2, EventState::NORMAL);
+    assert_eq!(walk(&db, false), [raised.min(2), raised.max(2)]);
+    set(&mut db, raised, EventState::NORMAL);
+    assert_eq!(walk(&db, false), [raised]);
+}
+
+/// A walk of few objects looks each up; one of most of the store, or with
+/// the quiet objects, passes over the store once. Both give the walk.
+#[test]
+fn the_objects_of_a_walk_are_the_same_gathered_either_way() {
+    let mut db = database((1..=40).rev().map(|instance| (instance, Says::ItsState)));
+    set(&mut db, 40, EventState::NORMAL);
+    for active in 1..=40 {
+        // `walk` compares the two at each size: 1 of 40 up to 40 of 40.
+        set(&mut db, active, EventState::FAULT);
+        let walked = walk(&db, false);
+        assert!(walked.len() == active as usize || walked.len() == active as usize + 1);
+        assert_eq!(walk(&db, true), (1..=40).collect::<Vec<_>>());
+    }
 }
 
 /// Unknown objects are always walked, Silent ones only while pending, and a
