@@ -229,15 +229,16 @@ mod tests {
         use crate::sc_check::lint::Lint;
         const NOW: i64 = 1_704_067_200; // 2024-01-01T00:00:00Z
         let dir = tempfile::tempdir().unwrap();
-        let pair = rcgen::KeyPair::generate().unwrap();
-        let mut params = rcgen::CertificateParams::new(vec!["node.site".into()]).unwrap();
-        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
-        params.not_before = rcgen::date_time_ymd(2024, 1, 1);
-        params.not_after = params.not_before + std::time::Duration::from_secs(25 * 86_400);
+        use bacnet_test_pki::{Leaf, Spec, Usage};
+        let node = Leaf::self_signed(
+            Spec::names(["node.site"])
+                .usage(Usage::ClientAuth)
+                .valid_for((2024, 1, 1), std::time::Duration::from_secs(25 * 86_400)),
+        );
         let cert = dir.path().join("node.pem");
         let key = dir.path().join("node.key");
-        std::fs::write(&cert, params.self_signed(&pair).unwrap().pem()).unwrap();
-        std::fs::write(&key, pair.serialize_pem()).unwrap();
+        std::fs::write(&cert, node.pem()).unwrap();
+        std::fs::write(&key, node.key().pem()).unwrap();
         let lint = Lint::run(&cert, Some(&cert), Some(&key), Some(NOW)).unwrap();
         let view = Credentials::from_lint(&lint);
         let leaf = &view.certificates[0];

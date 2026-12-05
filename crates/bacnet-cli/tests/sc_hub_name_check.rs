@@ -7,9 +7,8 @@
 #[allow(dead_code)]
 mod support;
 
+use bacnet_test_pki::Usage::{ClientAuth, ServerAuth};
 use bacnet_transport::sc_hub::{ScHub, ScHubHandshakeTimeouts, ScHubTlsConfig};
-use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, ServerAuth};
-use rustls::pki_types::PrivatePkcs8KeyDer;
 use support::sc::{Leaf, Site, cli, read};
 use support::{Files, Process, bounded, command, failure};
 
@@ -23,12 +22,8 @@ const STRANGER: &str =
 /// 127.0.0.1.
 async fn start_hub(site: &Site) -> (ScHub, String, Leaf) {
     let leaf = site.leaf("hub.elsewhere.example", ServerAuth, None);
-    let tls = ScHubTlsConfig::from_der(
-        vec![site.ca.der().clone()],
-        vec![leaf.cert.der().clone()],
-        PrivatePkcs8KeyDer::from(leaf.key.serialize_der()).into(),
-    )
-    .unwrap();
+    let tls =
+        ScHubTlsConfig::from_der(vec![site.ca.der()], vec![leaf.der()], leaf.key().der()).unwrap();
     let hub = bounded(ScHub::start_with_tls_config(
         "127.0.0.1:0",
         tls,
@@ -44,7 +39,7 @@ async fn start_hub(site: &Site) -> (ScHub, String, Leaf) {
 
 /// The hub's pin as offline `sc-check` prints it from the certificate file.
 async fn pin_of(files: &Files, leaf: &Leaf) -> String {
-    let hub_pem = files.write("hub.pem", leaf.cert.pem());
+    let hub_pem = files.write("hub.pem", leaf.pem());
     let mut cmd = command();
     cmd.args(["sc-check", "--json", "--sc-cert"]).arg(&hub_pem);
     let output = Process::spawn(&mut cmd).output().await;
@@ -127,9 +122,9 @@ async fn sc_check_connect_reports_the_hub_check() {
         cmd.args(["sc-check", "--connect", "--json", "--sc-ca"])
             .arg(files.write("site.pem", site.ca.pem()))
             .arg("--sc-cert")
-            .arg(files.write("node.pem", node.cert.pem()))
+            .arg(files.write("node.pem", node.pem()))
             .arg("--sc-key")
-            .arg(files.write("node.key", node.key.serialize_pem()))
+            .arg(files.write("node.key", node.key().pem()))
             .args(["--sc-url", &url])
             .args(["--sc-vmac", "020000000043"])
             .args(["--sc-device-uuid", "00000000000000000000000000000043"])

@@ -4,8 +4,8 @@
 //! flags-only failover hub (`--sc-failover-url`) is used when the primary
 //! is down. Both go through the CLI's own SC client builder.
 
+use bacnet_test_pki::Usage;
 use bacnet_transport::sc::{ScActiveHub, ScConnectionState, ScReconnectConfig};
-use rcgen::ExtendedKeyUsagePurpose;
 use tokio::sync::mpsc;
 
 use super::sc_hub::{
@@ -68,12 +68,7 @@ fn connects_to_primary(app: &App) -> usize {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_primary_only_session_reconnects_after_its_hub_restarts() {
     let site = Site::new("tui reconnect CA");
-    let cert = site.leaf(
-        "primary hub",
-        ExtendedKeyUsagePurpose::ServerAuth,
-        None,
-        None,
-    );
+    let cert = site.leaf("primary hub", Usage::ServerAuth, None, None);
     let mut primary = hub(&site, &cert, "127.0.0.1:0", PRIMARY_VMAC)
         .await
         .unwrap();
@@ -107,12 +102,7 @@ async fn a_primary_only_session_reconnects_after_its_hub_restarts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_flags_only_failover_hub_is_used_when_the_primary_is_down() {
     let site = Site::new("tui flags failover CA");
-    let cert = site.leaf(
-        "failover hub",
-        ExtendedKeyUsagePurpose::ServerAuth,
-        None,
-        None,
-    );
+    let cert = site.leaf("failover hub", Usage::ServerAuth, None, None);
     let mut failover = hub(&site, &cert, "127.0.0.1:0", FAILOVER_VMAC)
         .await
         .unwrap();

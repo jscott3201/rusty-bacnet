@@ -5,9 +5,8 @@
 #[allow(dead_code)]
 mod support;
 
+use bacnet_test_pki::Usage::{ClientAuth, ServerAuth};
 use bacnet_transport::sc_hub::{ScHub, ScHubHandshakeTimeouts, ScHubTlsConfig};
-use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, ServerAuth};
-use rustls::pki_types::PrivatePkcs8KeyDer;
 use support::sc::{Site, cli, read};
 use support::{Files, Process, bounded, failure};
 
@@ -21,9 +20,9 @@ async fn the_limit_reaches_the_handshake() {
     // CA, which the verifier has no use for: two certificates.
     let leaf = site.leaf("127.0.0.1", ServerAuth, None);
     let tls = ScHubTlsConfig::from_der(
-        vec![site.ca.der().clone()],
-        vec![leaf.cert.der().clone(), Site::new().ca.der().clone()],
-        PrivatePkcs8KeyDer::from(leaf.key.serialize_der()).into(),
+        vec![site.ca.der()],
+        vec![leaf.der(), Site::new().ca.der()],
+        leaf.key().der(),
     )
     .unwrap();
     let mut hub = bounded(ScHub::start_with_tls_config(

@@ -2,14 +2,13 @@ use super::{Files, bounded, command};
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_server::server::BACnetServer;
+use bacnet_test_pki::{Ca, Spec, Usage};
 use bacnet_transport::{
     sc::ScTransport,
     sc_hub::{ScHub, ScHubHandshakeTimeouts, ScHubTlsConfig},
     sc_tls::{ScNodeTlsConfig, TlsWebSocket},
 };
 use futures_util::FutureExt;
-use rcgen::{Certificate, CertificateParams, ExtendedKeyUsagePurpose, Issuer, KeyPair};
-use rustls::pki_types::PrivatePkcs8KeyDer;
 use std::panic::AssertUnwindSafe;
 use std::process::Command;
 use std::sync::Arc;
@@ -17,91 +16,61 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio_rustls::TlsAcceptor;
 
+pub use bacnet_test_pki::Leaf;
+
 static IDENTITY: AtomicU64 = AtomicU64::new(32);
 
-pub struct Leaf {
-    pub cert: Certificate,
-    pub key: KeyPair,
-}
-
+/// A site CA with a name of its own, so a leaf of another site is refused
+/// as of an unknown issuer.
 pub struct Site {
-    pub ca: Certificate,
-    params: CertificateParams,
-    key: KeyPair,
+    pub ca: Ca,
 }
 
 impl Site {
     pub fn new() -> Self {
-        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        params.distinguished_name.push(
-            rcgen::DnType::CommonName,
-            format!(
-                "ephemeral site {}",
-                IDENTITY.fetch_add(1, Ordering::Relaxed)
-            ),
+        let name = format!(
+            "ephemeral site {}",
+            IDENTITY.fetch_add(1, Ordering::Relaxed)
         );
-        let key = KeyPair::generate().unwrap();
-        let ca = params.self_signed(&key).unwrap();
-        Self { ca, params, key }
+        Self {
+            ca: Ca::root(Spec::new().common_name(name)),
+        }
     }
 
-    pub fn leaf(
-        &self,
-        name: &str,
-        usage: ExtendedKeyUsagePurpose,
-        dates: Option<(i32, i32)>,
-    ) -> Leaf {
-        let mut params = CertificateParams::new(vec![name.into()]).unwrap();
-        params.extended_key_usages = vec![usage];
+    /// A leaf for `name` with `usage` alone, valid from January 1 of the
+    /// first year of `dates` to January 1 of the second when given.
+    pub fn leaf(&self, name: &str, usage: Usage, dates: Option<(i32, i32)>) -> Leaf {
+        let mut spec = Spec::names([name]).usage(usage);
         if let Some((start, end)) = dates {
-            params.not_before = rcgen::date_time_ymd(start, 1, 1);
-            params.not_after = rcgen::date_time_ymd(end, 1, 1);
+            spec = spec.valid((start, 1, 1), (end, 1, 1));
         }
-        let key = KeyPair::generate().unwrap();
-        let cert = params
-            .signed_by(&key, &Issuer::from_params(&self.params, &self.key))
-            .unwrap();
-        Leaf { cert, key }
+        self.ca.leaf(spec)
     }
 
     pub fn roots(&self) -> rustls::RootCertStore {
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(self.ca.der().clone()).unwrap();
+        roots.add(self.ca.der()).unwrap();
         roots
     }
 
     pub fn client(&self, leaf: &Leaf) -> ScNodeTlsConfig {
-        ScNodeTlsConfig::from_der(
-            vec![self.ca.der().clone()],
-            vec![leaf.cert.der().clone()],
-            PrivatePkcs8KeyDer::from(leaf.key.serialize_der()).into(),
-        )
-        .unwrap()
+        ScNodeTlsConfig::from_der(vec![self.ca.der()], leaf.chain(), leaf.key().der()).unwrap()
     }
 
     pub fn hub_tls_config(&self) -> ScHubTlsConfig {
-        let hub = self.leaf("127.0.0.1", ExtendedKeyUsagePurpose::ServerAuth, None);
-        ScHubTlsConfig::from_der(
-            vec![self.ca.der().clone()],
-            vec![hub.cert.der().clone()],
-            PrivatePkcs8KeyDer::from(hub.key.serialize_der()).into(),
-        )
-        .unwrap()
+        let hub = self.leaf("127.0.0.1", Usage::ServerAuth, None);
+        ScHubTlsConfig::from_der(vec![self.ca.der()], hub.chain(), hub.key().der()).unwrap()
     }
 
     // Independent raw TLS peer, including the TLS 1.2 negative oracle.
     pub fn acceptor(&self, version: &'static rustls::SupportedProtocolVersion) -> TlsAcceptor {
-        let hub = self.leaf("127.0.0.1", ExtendedKeyUsagePurpose::ServerAuth, None);
+        let hub = self.leaf("127.0.0.1", Usage::ServerAuth, None);
         let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(self.roots()))
             .build()
             .unwrap();
         let config = rustls::ServerConfig::builder_with_protocol_versions(&[version])
             .with_client_cert_verifier(verifier)
-            .with_single_cert(
-                vec![hub.cert.der().clone()],
-                PrivatePkcs8KeyDer::from(hub.key.serialize_der()).into(),
-            )
+            .with_single_cert(hub.chain(), hub.key().der())
             .unwrap();
         TlsAcceptor::from(Arc::new(config))
     }
@@ -119,9 +88,9 @@ pub fn cli(files: &Files, url: &str, leaf: &Leaf) -> Command {
         url,
         "--sc-cert",
     ])
-    .arg(files.write("operational é.pem", leaf.cert.pem()))
+    .arg(files.write("operational é.pem", leaf.pem()))
     .arg("--sc-key")
-    .arg(files.write("operational é.key", leaf.key.serialize_pem()))
+    .arg(files.write("operational é.key", leaf.key().pem()))
     .arg("--sc-vmac")
     .arg(format!("02{identity:010x}"))
     .arg("--sc-device-uuid")
@@ -159,7 +128,7 @@ impl Fixture {
             .unwrap(),
         );
         self.url = format!("wss://{}", self.hub.as_ref().unwrap().local_addr().unwrap());
-        let leaf = site.leaf("server", ExtendedKeyUsagePurpose::ClientAuth, None);
+        let leaf = site.leaf("server", Usage::ClientAuth, None);
         let tls = site.client(&leaf);
         self.probe = Some(tls.clone());
         let ws = bounded(TlsWebSocket::connect(&self.url, tls))
