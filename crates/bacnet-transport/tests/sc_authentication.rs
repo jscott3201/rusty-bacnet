@@ -313,8 +313,29 @@ async fn direct_connections_refuse_a_classical_peer_in_both_directions() {
     );
     listener.stop().await;
 
-    // A required listener, a classical dialer; then one of its own site.
+    // A required listener, and a dialer with a classical leaf that the
+    // listener's own ML-DSA CA issued: the CA is trusted, so only the
+    // policy stands between this dialer and a connection. The listener
+    // asks for an ML-DSA signature, the dialer's key makes none, and what
+    // the dialer is told is the alert for a missing certificate.
     let mut listener = direct_listener(member.clone()).await;
+    let insider = node(&[site.der()], &site.leaf_with(KeyAlg::P256));
+    let error = dial_direct(listener.local_addr(), insider)
+        .await
+        .err()
+        .expect("refused");
+    let typed = ScConnectError::from_error(&error).expect("typed");
+    assert!(
+        matches!(
+            typed,
+            ScConnectError::WebSocket {
+                tls: Some(ScTlsFailure::AlertReceived(ScTlsAlert::CertificateRequired)),
+                ..
+            }
+        ),
+        "{typed:?}"
+    );
+    // A dialer from the classical CA is refused as well.
     dial_direct(listener.local_addr(), outsider)
         .await
         .err()
@@ -634,11 +655,15 @@ async fn four_ml_dsa_87_certificates_pass_and_nine_meet_the_librarys_size_limit(
         matches!(
             typed,
             ScConnectError::WebSocket {
-                tls: Some(ScTlsFailure::Other),
+                tls: Some(ScTlsFailure::HandshakeMessageTooLarge),
                 ..
             }
         ),
         "{typed:?}"
+    );
+    assert_eq!(
+        ScDisconnectCause::from_error(&error).error_code(),
+        Some(ErrorCode::TLS_ERROR)
     );
 }
 

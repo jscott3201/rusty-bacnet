@@ -1,8 +1,8 @@
 //! BACnet/SC sites whose keys are not on P-256 (#2873). A site on P-384, a
 //! site on RSA-3072 and sites on ML-DSA-65 and ML-DSA-87 (#2872) connect
 //! node to hub with the default configuration, and each end's session
-//! report names the other's leaf key and the signature its CA made on it. P-256 stays the default of the test
-//! fixtures: it is the one signature of the required profile (Annex AB.7.4
+//! report names the other's leaf key and the signature its CA made on it.
+//! P-256 stays the default of the test fixtures: it is the one signature of the required profile (Annex AB.7.4
 //! as addendum cd changes it), so a peer that implements that profile and
 //! nothing more can verify it, and only it.
 #![cfg(feature = "sc-tls")]
@@ -43,8 +43,8 @@ fn certificates(keys: KeyAlg) -> ScCertificateAlgorithms {
     }
 }
 
-/// The tests here run P-256, P-384, RSA-3072, ML-DSA-65 and ML-DSA-87 sites. Each match names the
-/// test PKI's other algorithms, so one added there stops this file compiling
+/// The tests here run P-256, P-384, RSA-3072, ML-DSA-65 and ML-DSA-87
+/// sites. Each match names the test PKI's other algorithms, so one added there stops this file compiling
 /// until the tests say what a site of it reads as.
 fn not_a_site(keys: KeyAlg) -> ! {
     panic!("no site test runs {keys:?}")

@@ -1883,8 +1883,10 @@ Authentication policy (#2872): `with_authentication_policy(ScAuthenticationPolic
 on either configuration, returning `Result`. `AnySupported` (`any-supported`,
 the default) verifies every signature algorithm the TLS library supports.
 `MlDsaRequired` (`ml-dsa-required`) verifies ML-DSA-65 and ML-DSA-87 only, in
-certificate chains and in the handshake's own signature. A node's hub dials,
-failover dials, direct dials and direct listener all follow it.
+certificate chains and in the handshake's own signature. Every dial and
+listener built from a configuration value follows its policy; a node's hub
+dialer (failover dials included), `with_direct_tls` and its direct listener
+each take a configuration, so pass the same value to each.
 
 ```rust
 use bacnet_transport::sc_tls::{ScAuthenticationPolicy, ScKeyExchangePolicy, ScNodeTlsConfig};
@@ -1930,7 +1932,9 @@ let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "nod
   so no session made before the switch is resumed after it.
 - ML-DSA certificates are large (about 5.5 KB at ML-DSA-65 and 7.5 KB at
   ML-DSA-87). A chain of four at ML-DSA-87 is within what the TLS library
-  takes in one Certificate message (64 KiB less one byte); nine are not.
+  takes in one Certificate message (64 KiB less one byte); nine are not, and
+  the end that receives them fails the handshake with
+  `ScTlsFailure::HandshakeMessageTooLarge`.
 
 Peer chain limit (#2891): `with_peer_chain_limit(ScPeerChainLimit)` on
 either configuration caps how many certificates the peer may present, its

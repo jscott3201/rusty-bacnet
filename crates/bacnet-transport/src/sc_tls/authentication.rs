@@ -112,7 +112,9 @@ pub(crate) fn verification(
 pub(crate) fn check(policy: Policy, key_exchange: KeyExchange) -> Result<(), ScTlsConfigError> {
     // The library's own run-time signal for a FIPS-mode module, the one the
     // key-exchange guard reads. The workspace has no FIPS build of its own
-    // yet (#2899): when it gets one, this is where its refusal sits.
+    // yet (#2899): when it gets one, this is where its refusal sits. The
+    // signal is AWS-LC's FIPS_mode(), which reports 0 in a FIPS build made
+    // with the address or memory sanitizer, so such a build is not refused.
     let fips = key_exchange::base().secure_random.fips();
     let algorithms = ML_DSA_ALL.len().min(ML_DSA_MAPPING.len());
     check_with(policy, key_exchange, fips, algorithms)

@@ -16,11 +16,14 @@ use super::{ScKeyExchangePolicy, ScTlsAlert};
 /// end verifies in a peer's certificate chain and handshake, and so the
 /// ones it offers.
 ///
-/// One policy belongs to one TLS configuration, as an
-/// [`ScKeyExchangePolicy`] does: a node's hub dials, failover dials, direct
-/// dials and direct listener all follow the policy of its
-/// `ScNodeTlsConfig`, and a hub follows the policy of its `ScHubTlsConfig`.
-/// Nothing in this stack changes the policy after a failed handshake.
+/// One policy belongs to one TLS configuration value, as an
+/// [`ScKeyExchangePolicy`] does: every dial and every listener built from
+/// an `ScNodeTlsConfig` follows that value's policy, and a hub follows the
+/// policy of its `ScHubTlsConfig`. A node's hub dialer (which makes its
+/// failover dials too), its direct dials and its direct listener each take
+/// a configuration from the caller, so a node is under one policy when the
+/// caller passes the same value to each. Nothing in this stack changes the
+/// policy after a failed handshake.
 ///
 /// [`MlDsaRequired`](Self::MlDsaRequired) is for a site whose every SC
 /// device is known to verify ML-DSA (FIPS 204) certificates. It is never a
@@ -295,8 +298,9 @@ impl fmt::Display for ScAuthenticationFailure {
                 fault: Fault::IssuerKeyAlgorithm,
             } => write!(
                 f,
-                "a certificate the peer presented names a signature algorithm that its \
-                 issuer's key cannot have made, under this end's {policy} authentication policy"
+                "a signature from the peer (on a certificate it presented, or on the \
+                 handshake) names an algorithm that the key it should verify with cannot \
+                 have made, under this end's {policy} authentication policy"
             ),
             Self::PeerCertificate {
                 policy,

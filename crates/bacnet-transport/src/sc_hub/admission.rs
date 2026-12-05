@@ -287,6 +287,7 @@ pub type ScHubAdmissionPolicy =
 ///
 /// Redacted by construction: no certificates, keys, VMAC maps, or payloads.
 /// [`super::ScHub::status`] remains usable after `stop`.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScHubStatus {
     /// Whether the accept loop still runs.

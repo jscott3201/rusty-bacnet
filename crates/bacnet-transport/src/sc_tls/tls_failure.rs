@@ -210,6 +210,9 @@ fn from_rustls(error: &rustls::Error) -> ScTlsFailure {
         }
         rustls::Error::AlertReceived(alert) => ScTlsFailure::AlertReceived(alert_of(*alert)),
         rustls::Error::PeerIncompatible(_) => ScTlsFailure::PeerIncompatible,
+        rustls::Error::InvalidMessage(rustls::InvalidMessage::HandshakePayloadTooLarge) => {
+            ScTlsFailure::HandshakeMessageTooLarge
+        }
         _ => ScTlsFailure::Other,
     }
 }

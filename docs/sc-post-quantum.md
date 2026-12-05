@@ -170,7 +170,10 @@ set; nothing falls back to the default.
 ML-DSA CA in one bundle, reissue every device's certificate, then remove
 the old CA and set the policy. While both issuers are trusted a classical
 certificate is still accepted, so that window should be short, and the
-policy refuses to be set while the old CA is still in the bundle.
+policy refuses to be set while the old CA is still in the bundle. The same
+check runs at every start: once the policy is set, a CA file put back with
+the old CA in it makes start-up fail with that error, and does not reopen
+the window.
 
 **Refusals.** `ScTlsFailure::Authentication(ScAuthenticationFailure)` names
 the policy. A dial that ends with an alert before any server certificate

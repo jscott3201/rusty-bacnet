@@ -205,6 +205,12 @@ pub enum ScTlsFailure {
     /// or appear to be. It is never a reason to lower the policy; see
     /// [`ScAuthenticationFailure`].
     Authentication(ScAuthenticationFailure),
+    /// The peer sent a handshake message larger than the TLS library takes
+    /// (64 KiB less one byte in rustls 0.23, with no setting). In practice
+    /// it is the Certificate message: a long chain of large certificates,
+    /// such as nine at ML-DSA-87 (#2872). The remedy is a shorter chain at
+    /// the peer, not a setting here.
+    HandshakeMessageTooLarge,
     /// Any other TLS failure.
     Other,
 }
