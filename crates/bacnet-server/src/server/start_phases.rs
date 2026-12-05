@@ -242,7 +242,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         let comm_state = Arc::new(CommState::new(node_dcc));
         let dcc_timer: Arc<Mutex<crate::server::dcc_timer::TimerSlot>> =
             Arc::new(Mutex::new(Default::default()));
-        let dcc_outcomes = Arc::new(dcc_outcomes::DccOutcomes::default());
+        let dcc_outcomes = Arc::new(dcc_outcomes::DccOutcomes::new(config.password_throttle));
         let event_suppressions = Arc::new(super::event_suppression::EventSuppressions::default());
         let mutation_decisions = Arc::new(crate::mutation::MutationDecisions::default());
 

@@ -22,12 +22,13 @@ impl Clone for CanonicalRequester {
 
 impl CanonicalRequester {
     /// The same copy as `clone`, for the segmented senders' per-peer count
-    /// (#2913), so that `clone` keeps request admission as its one caller
-    /// and stays inlined there. A second caller of `clone` stopped it
-    /// inlining and cost every confirmed request a call, about 11
-    /// instructions (perf-counts run 47473777870). Not inlined itself: it
-    /// runs once per segmented transfer. Not `#[cold]` either (#2820). It
-    /// spells the copy out rather than calling `copy_address`, which the
+    /// (#2913) and the password throttle's eviction (#2915), so that `clone`
+    /// keeps request admission as its one caller and stays inlined there. A
+    /// second caller of `clone` stopped it inlining and cost every confirmed
+    /// request a call, about 9 to 11 instructions (perf-counts runs
+    /// 47473777870 and 47482288780). Not inlined itself: it runs once per
+    /// segmented transfer or evicted source. Not `#[cold]` either (#2820).
+    /// It spells the copy out rather than calling `copy_address`, which the
     /// request path calls too.
     #[inline(never)]
     pub(super) fn copied(&self) -> Self {

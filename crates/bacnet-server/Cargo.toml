@@ -33,6 +33,8 @@ bacnet-device-core = { workspace = true, features = ["std"] }
 bacnet-time = { workspace = true, features = ["std"] }
 bytes = { workspace = true, features = ["std"] }
 futures-util.workspace = true
+# The DeviceCommunicationControl and ReinitializeDevice password compare (#2915).
+subtle.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "sync", "macros", "time"] }
 tokio-rustls = { workspace = true, optional = true }

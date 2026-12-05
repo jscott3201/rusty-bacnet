@@ -142,13 +142,8 @@ async fn dcc_source_denial_preserves_timer_and_error_precedence() {
                     let response =
                         dispatch_wire(&state, &timer, mode, duration, &config, password, None)
                             .await;
-                    if password == Some("required") {
-                        assert_denied(response);
-                    } else {
-                        assert!(
-                            matches!(response, Apdu::Error(e) if e.error_class == ErrorClass::SECURITY && e.error_code == ErrorCode::PASSWORD_FAILURE)
-                        );
-                    }
+                    // Refused before the password is compared (#2938).
+                    assert_denied(response);
                     assert_eq!(slot.as_ref().unwrap().id(), id);
                     assert_eq!(state.get(), DccState::DisableInitiation);
                 }
@@ -328,7 +323,11 @@ async fn dcc_policy_wire_password_precedence_direct_and_routed() {
                                 &state, &timer, mode, duration, &config, password, source,
                             )
                             .await;
-                            let bad_password = configured.is_some() && password != configured;
+                            // DenyAll refuses before the password is
+                            // compared (#2938).
+                            let bad_password = policy != DccPolicy::DenyAll
+                                && configured.is_some()
+                                && password != configured;
                             if bad_password {
                                 assert!(
                                     matches!(response, Apdu::Error(e) if e.error_class == ErrorClass::SECURITY && e.error_code == ErrorCode::PASSWORD_FAILURE)
@@ -535,7 +534,9 @@ async fn dcc_rejection_preserves_pending_expiry_and_password_precedence() {
     advance(Duration::from_secs(60)).await;
     tokio::task::yield_now().await;
     assert_denied(dispatch(&state, &timer, EnableDisable::DISABLE, Some(5)).await);
+    // The password is checked only past DenyAll (#2938).
     let config = ServerConfig {
+        dcc_policy: DccPolicy::RequirePassword,
         dcc_password: Some("required".into()),
         ..Default::default()
     };

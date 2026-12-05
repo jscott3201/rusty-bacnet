@@ -102,8 +102,9 @@ fn an_empty_password_fails_where_one_is_configured() {
     assert!(password_failure(&error), "{error:?}");
     let Err(failure) = validate_dcc(
         &dcc,
-        &configured,
         crate::server::DccPolicy::LegacyPermissive,
+        false,
+        |supplied| device_mgmt::unthrottled(configured.as_deref(), supplied),
     ) else {
         panic!("an empty DCC password passed a configured one");
     };
@@ -121,9 +122,12 @@ fn an_empty_password_is_accepted_where_none_is_configured() {
         handle_reinitialize_device(&reinit, &None).unwrap(),
         bacnet_types::enums::ReinitializedState::WARMSTART
     );
-    let Ok((state, duration)) =
-        validate_dcc(&dcc, &None, crate::server::DccPolicy::LegacyPermissive)
-    else {
+    let Ok((state, duration)) = validate_dcc(
+        &dcc,
+        crate::server::DccPolicy::LegacyPermissive,
+        false,
+        |supplied| device_mgmt::unthrottled(None, supplied),
+    ) else {
         panic!("an empty DCC password was refused without a configured one");
     };
     assert_eq!(state, crate::server::DccState::Enable);
