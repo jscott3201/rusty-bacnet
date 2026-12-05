@@ -23,7 +23,9 @@
 //!   limits from its payload; a connected one hands up an NPDU only from an
 //!   Encapsulated-NPDU that passes every check its docs give, unchanged,
 //!   with the source it names, and moves state only as the message's
-//!   function says.
+//!   function says. `connected` restates the rules
+//!   [`ScConnection::handle_received`]'s doc gives, so the harness pins
+//!   that documented contract: a change to either shows here.
 //!
 //! libFuzzer stands in for the rest: no panic or overflow (the target builds
 //! with debug assertions), no allocation past its limit.
