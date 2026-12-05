@@ -15,7 +15,7 @@ local lab. It targets ASHRAE Standard 135-2020 and isn't BTL certified.
 **[Python API](docs/python-api.md)**
 
 > [!IMPORTANT]
-> The packages, the website and docs.rs describe release **0.15.0**; this README
+> The packages, the website and docs.rs describe release **0.16.0**; this README
 > and [`docs/`](docs/) follow `dev`. It is pre-1.0, so APIs change between minor
 > releases. Use it only on networks you are authorized to access: discovery
 > sends traffic, writes change real equipment, and it makes no physical-safety
@@ -28,8 +28,8 @@ local lab. It targets ASHRAE Standard 135-2020 and isn't BTL certified.
 | Rust client and server | Tokio roles: discovery, segmentation, COV, alarms, and an object database with the standard object types | [Rust guide](https://jscott3201.github.io/rusty-bacnet/start/rust/) |
 | Python (asyncio) | Client, server and SC hub, with typed values and COV streams | [Python guide](https://jscott3201.github.io/rusty-bacnet/start/python/) |
 | `bacnet` CLI and terminal UI | One-shot commands with JSON output; a full-screen browser, watch list and guarded writes | [CLI reference](docs/CLI.md), [terminal UI](https://jscott3201.github.io/rusty-bacnet/tui/overview/) |
-| MCP server (new in 0.15.0) | Tools for AI agent hosts, live only on a profile a person authorized; read-only unless that profile offers writes | [`docs/mcp.md`](docs/mcp.md) |
-| Shared endpoints | One transport that both sends requests and answers a few | [Shared endpoints](https://jscott3201.github.io/rusty-bacnet/development/shared-endpoints/) |
+| MCP server (since 0.15.0) | Tools for AI agent hosts, live only on a profile a person authorized; read-only unless that profile offers writes | [`docs/mcp.md`](docs/mcp.md) |
+| Shared endpoints | One transport that runs both a client and a full server | [Shared endpoints](https://jscott3201.github.io/rusty-bacnet/development/shared-endpoints/) |
 | Routing and BBMD | A router between networks and transports; BBMDs and foreign devices | [`bacnet-network`](docs/rust-api.md#bacnet-network) |
 | Embedded `no_std` cores | MS/TP, BACnet/IP and routing without an allocator | [Embedded guide](https://jscott3201.github.io/rusty-bacnet/start/embedded/) |
 
@@ -235,7 +235,7 @@ bacnet tui --interface 127.0.0.1 --port 0 --broadcast 127.0.0.1
 
 ### Let an AI agent read a site (MCP)
 
-New in 0.15.0: `bacnet mcp serve` is a Model Context Protocol server that an
+`bacnet mcp serve` is a Model Context Protocol server that an
 agent host such as Claude Code starts. It is read-only unless the profile
 offers writes, and then each write needs a person's approval.
 The prebuilt release downloads include it. A source build
@@ -285,15 +285,15 @@ Add only the crates you need. These cover the examples above:
 
 ```toml
 [dependencies]
-bacnet-client = "0.15"
-bacnet-encoding = "0.15"
-bacnet-objects = "0.15"
-bacnet-server = "0.15"
-bacnet-types = "0.15"
+bacnet-client = "0.16"
+bacnet-encoding = "0.16"
+bacnet-objects = "0.16"
+bacnet-server = "0.16"
+bacnet-types = "0.16"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 ```
 
-The 0.15 release uses edition 2024 and needs Rust 1.95 or newer
+The 0.16 release uses edition 2024 and needs Rust 1.95 or newer
 ([building from source](https://jscott3201.github.io/rusty-bacnet/development/overview/#build-a-source-checkout)).
 
 ## Transports
@@ -306,7 +306,7 @@ Python package has all but Ethernet.
 |---|---|---|
 | BACnet/IP | none | BBMD, foreign devices, a BBMD behind NAT, multicast |
 | BACnet/IPv6 | `ipv6` | Keeps to one concrete interface and address |
-| BACnet/SC | `sc-tls` | Nodes, direct connections and a hub over TLS 1.3; hybrid post-quantum key exchange first by default in the next release ([below](#cryptography-on-bacnetsc)) |
+| BACnet/SC | `sc-tls` | Nodes, direct connections and a hub over TLS 1.3; hybrid post-quantum key exchange first by default ([below](#cryptography-on-bacnetsc)) |
 | MS/TP | `serial` | Standard and extended frames; on-wire timing not qualified |
 | Ethernet | `ethernet` | Linux only; needs `CAP_NET_RAW` |
 
@@ -314,10 +314,10 @@ More: the [transport matrix](https://jscott3201.github.io/rusty-bacnet/reference
 
 ## Cryptography on BACnet/SC
 
-As of December 2026 on the `dev` branch, which becomes the next release.
-The released 0.15.0, built with the project's default features, lists its
-one hybrid group last, so two 0.15.0 peers settle on a classical key
-exchange; it has no policy setting or session report.
+As of release 0.16.0, December 2026. Release 0.15.0, built with the
+project's default features, lists its one hybrid group last, so two 0.15.0
+peers settle on a classical key exchange; it has no policy setting or
+session report.
 
 **What BACnet/SC protects, and with what.** BACnet/SC (Annex AB of the
 standard) carries BACnet messages over a WebSocket inside TLS 1.3. Each end
@@ -424,16 +424,16 @@ Depend on the highest layer that covers your task; the
 - **Codecs and cores** (`no_std`, no allocator): `bacnet-time`, `bacnet-npdu`, `bacnet-mstp-codec`, `bacnet-bip-codec`, `bacnet-mstp-core`, `bacnet-bip-core`, `bacnet-router-core`
 - **Protocol** (`no_std`, allocator optional): `bacnet-types`, `bacnet-encoding`, `bacnet-services`
 - **Transports and network:** `bacnet-transport`, `bacnet-network`
-- **Roles:** `bacnet-objects` and `bacnet-device-core` (also `no_std` with an allocator), `bacnet-client`, `bacnet-server`, `bacnet-endpoint-core`, `bacnet-endpoint`
-- **Tools:** `bacnet-cli`; new in 0.15.0, `bacnet-ops` (shared by the CLI, TUI and MCP server) and `bacnet-mcp`; after 0.15.0, `bacnet-tool` (the tool-only part of `bacnet-ops`: write safety, decoding, the BBMD survey)
+- **Roles:** `bacnet-objects` and, new in 0.16.0, `bacnet-device-core` (also `no_std` with an allocator), `bacnet-client`, `bacnet-server`, `bacnet-endpoint-core`, `bacnet-endpoint`
+- **Tools:** `bacnet-cli`, `bacnet-ops` (the high-level client the CLI, TUI and MCP server share), `bacnet-mcp` and, new in 0.16.0, `bacnet-tool` (the tool's own layer over `bacnet-ops`: write safety, command classes and the BBMD survey)
 - **Python:** [`crates/rusty-bacnet`](crates/rusty-bacnet), built with [maturin](https://www.maturin.rs/)
 
 ## Find it in the docs
 
-The website covers 0.15.0, as do the
-[Python](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/python-api.md)
-and [CLI](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/CLI.md)
-references at the `v0.15.0` tag; [`docs/`](docs/) tracks `dev`.
+The website covers 0.16.0, as do the
+[Python](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/python-api.md)
+and [CLI](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/CLI.md)
+references at the `v0.16.0` tag; [`docs/`](docs/) tracks `dev`.
 
 | Topic | Where to look |
 |---|---|
@@ -448,7 +448,7 @@ references at the `v0.15.0` tag; [`docs/`](docs/) tracks `dev`.
 
 Rusty BACnet is **not BTL certified**;
 [What's supported](https://jscott3201.github.io/rusty-bacnet/project/support/#whats-supported)
-lists what it implements. On `dev`, for the next release, BACnet/SC key
+lists what it implements. From 0.16.0, BACnet/SC key
 exchange is hybrid post-quantum first by default; authentication stays
 classical by default, with ML-DSA certificates as an opt-in policy
 ([#2872](https://github.com/jscott3201/rusty-bacnet/issues/2872); see

@@ -2,7 +2,7 @@
 
 **As of 2026-12-04**, on `dev` after #2880, #2885 and #2886 (issue #2871)
 and the change for #2887.
-All of it ships in the next release. Release 0.15.0 has no key-exchange
+All of it ships in 0.16.0. Release 0.15.0 has no key-exchange
 policy, session report or PICS TLS section, and, built with the project's
 default features, lists its one hybrid group last, so two 0.15.0 peers
 settle on a classical group. When a later change moves a fact below, it updates this

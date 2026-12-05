@@ -10,7 +10,7 @@ checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
 name = "bacnet-encoding"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "bacnet-npdu",
  "bacnet-types",
@@ -20,11 +20,11 @@ dependencies = [
 
 [[package]]
 name = "bacnet-npdu"
-version = "0.15.0"
+version = "0.16.0"
 
 [[package]]
 name = "bacnet-objects"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "bacnet-encoding",
  "bacnet-time",
@@ -40,7 +40,7 @@ version = "0.13.1"
 
 [[package]]
 name = "bacnet-types"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "bacnet-npdu",
  "bitflags",

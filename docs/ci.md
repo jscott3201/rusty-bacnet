@@ -2078,10 +2078,10 @@ To release:
    ```bash
    bash scripts/ci/fuzz.sh lock                # the fuzz crates' Cargo.lock files
    python3 scripts/changelog.py preview        # what the section will hold
-   python3 scripts/changelog.py assemble --version 0.15.0 [--date 2026-10-29]
+   python3 scripts/changelog.py assemble --version 0.16.0 [--date 2026-12-05]
    ```
 
-   `assemble` adds `## [0.15.0] - <date>` below `[Unreleased]`, with the
+   `assemble` adds `## [0.16.0] - <date>` below `[Unreleased]`, with the
    entries grouped by heading and ordered by issue number, and deletes the
    fragments it used. Each entry ends with a link to the GitHub commit that
    brought its fragment into dev, found along the first-parent history, so run
@@ -2139,7 +2139,7 @@ To release:
 
    **Guide prose audit (#2798).** A PR that changes behaviour updates the
    guide pages with it, so between releases their text follows `dev` while
-   their version claims (a page that "describes v0.15.0", links at the
+   their version claims (a page that "describes v0.16.0", links at the
    release tag) stay on the last release. The audit is split between two
    PRs.
 
@@ -2235,8 +2235,8 @@ To release:
    not one inside a merged branch), once its CI has passed:
 
    ```bash
-   git tag -a v0.15.0 -m "Rusty BACnet 0.15.0"
-   git push origin v0.15.0
+   git tag -a v0.16.0 -m "Rusty BACnet 0.16.0"
+   git push origin v0.16.0
    ```
 
    The tag push also starts CI's heavy jobs on the tagged commit, and the

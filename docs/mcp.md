@@ -8,7 +8,7 @@ writes) of the MCP epic (#2064), and most of phase 4 (#2185, #2201,
 approves). The design, with
 the later phases, is [design/mcp.md](design/mcp.md); the user guide is the
 website's [AI agents](https://jscott3201.github.io/rusty-bacnet/guides/ai-agents/)
-page. Experimental in 0.15.
+page. Experimental in 0.16.
 
 ## Pieces
 
