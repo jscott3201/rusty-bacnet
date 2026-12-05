@@ -292,7 +292,10 @@ fn relist(
     if let Some(in_walked) = before {
         let list = if in_walked { &mut *walked } else { &mut *quiet };
         let found = list.binary_search(&oid);
-        debug_assert!(found.is_ok(), "{oid:?} isn't in the list it stood in");
+        // These two messages name no object: CodeQL's cleartext-logging
+        // query follows a Device's password through the store into any
+        // formatted identifier.
+        debug_assert!(found.is_ok(), "an object isn't in the list it stood in");
         if let Ok(at) = found {
             list.remove(at);
         }
@@ -300,7 +303,10 @@ fn relist(
     if let Some(in_walked) = after {
         let list = if in_walked { walked } else { quiet };
         let place = list.binary_search(&oid);
-        debug_assert!(place.is_err(), "{oid:?} is already in the list it moves to");
+        debug_assert!(
+            place.is_err(),
+            "an object is already in the list it moves to"
+        );
         if let Err(at) = place {
             list.insert(at, oid);
         }
