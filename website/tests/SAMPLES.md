@@ -96,10 +96,10 @@ update the sample.
 | integrate/router.mdx:100 | rust | `<Code code={routerSource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
 | integrate/router.mdx:109 | python | `<Code code={routerPython} lang="python" title="bip_router...` | run or compiled by another CI test |  |
 | integrate/router.mdx:116 | text | `Router started: networks 1 and 5` | run or compiled by another CI test |  |
-| integrate/security.mdx:118 | toml | `<Code code={policyManifest} lang="toml" title="Cargo.toml...` | run or compiled by another CI test |  |
-| integrate/security.mdx:120 | rust | `<Code code={policySource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
-| integrate/security.mdx:126 | sh | `BACNET_DCC_PASSWORD='replace-me' cargo run -- operator.ex...` | run or compiled by another CI test |  |
-| integrate/security.mdx:132 | text | `DCC without a certificate: denied` | run or compiled by another CI test |  |
+| integrate/security.mdx:122 | toml | `<Code code={policyManifest} lang="toml" title="Cargo.toml...` | run or compiled by another CI test |  |
+| integrate/security.mdx:124 | rust | `<Code code={policySource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
+| integrate/security.mdx:130 | sh | `BACNET_DCC_PASSWORD='replace-me' cargo run -- operator.ex...` | run or compiled by another CI test |  |
+| integrate/security.mdx:136 | text | `DCC without a certificate: denied` | run or compiled by another CI test |  |
 | integrate/server.mdx:49 | toml | `<Code code={serverManifest} lang="toml" title="Cargo.toml...` | run or compiled by another CI test |  |
 | integrate/server.mdx:51 | rust | `<Code code={serverSource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
 | integrate/server.mdx:55 | sh | `cargo run` | run or compiled by another CI test |  |

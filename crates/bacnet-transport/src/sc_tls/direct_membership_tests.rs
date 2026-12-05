@@ -137,9 +137,7 @@ mod direct_upgrade_key_tests;
 async fn wait_counts(listener: &DirectListener, active: usize, pending: usize) {
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if listener.active_connections() == active
-                && listener.pending.load(std::sync::atomic::Ordering::Relaxed) == pending
-            {
+            if listener.active_connections() == active && listener.pending.total() == pending {
                 break;
             }
             tokio::task::yield_now().await;

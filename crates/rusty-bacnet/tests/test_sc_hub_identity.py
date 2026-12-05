@@ -45,7 +45,8 @@ class HubIdentityTests(unittest.TestCase):
         init = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "__init__")
         self.assertEqual([arg.arg for arg in init.args.args],
                          ["self", "listen", "cert", "key", "vmac", "ca_cert"])
-        kwonly = ["device_uuid", "max_clients", "max_handshakes", "admission_policy",
+        kwonly = ["device_uuid", "max_clients", "max_handshakes", "max_handshakes_per_source",
+                  "admission_policy",
                   "graceful_disconnect_ack_ms", "graceful_ws_close_ms", "graceful_overall_ms",
                   "handshake_tls_ms", "handshake_websocket_upgrade_ms",
                   "handshake_connect_request_ms",
@@ -58,7 +59,8 @@ class HubIdentityTests(unittest.TestCase):
         self.assertIsNone(ast.literal_eval(defaults["device_uuid"]))  # type: ignore[arg-type]
         self.assertEqual(
             {name: ast.literal_eval(defaults[name]) for name in kwonly[1:]},  # type: ignore[arg-type]
-            {"max_clients": 256, "max_handshakes": 256, "admission_policy": "allow_all",
+            {"max_clients": 256, "max_handshakes": 256, "max_handshakes_per_source": 8,
+             "admission_policy": "allow_all",
              "graceful_disconnect_ack_ms": 5000, "graceful_ws_close_ms": 5000,
              "graceful_overall_ms": 15000, "handshake_tls_ms": 10000,
              "handshake_websocket_upgrade_ms": 10000, "handshake_connect_request_ms": 10000,

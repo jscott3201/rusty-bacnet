@@ -1,5 +1,6 @@
 //! Connection acceptance and WebSocket upgrade loop for the BACnet/SC hub.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::time::Instant;
@@ -10,7 +11,9 @@ use tracing::{debug, warn};
 
 use crate::sc_frame::{BACNET_SC_HUB_SUBPROTOCOL, Vmac};
 use crate::sc_tls::boxed;
+use crate::sc_tls::pending_handshakes::{PendingRefusal, PendingSlot};
 
+use super::admission::AdmissionRuntime;
 use super::context::{HubConnectionContext, HubListener, PeerConnection};
 use super::heartbeat;
 use super::helpers::{
@@ -93,33 +96,29 @@ pub(super) async fn accept_loop_with_counter(
             }
         };
 
-        // Reject when the total active accepted-connection cap is reached
-        let current = active_connections.load(std::sync::atomic::Ordering::Relaxed);
-        if current >= total_active {
-            super::outcomes::increment(&clients.outcomes.total_active_accept_drops);
-            crate::warn_throttled!(
-                admission.connection_warning,
-                "Hub: rejecting connection from {peer_addr} — max active connections ({total_active}) reached"
-            );
-            drop(tcp_stream);
-            continue;
-        }
-        // Reject when the unregistered-handshake cap is reached. Established
-        // clients keep their slots, so only handshake pressure is counted
-        // here. Both caps are approximate local resource policy under
-        // concurrent accepts, not transactional guarantees.
-        let registered = clients.lock().await.len();
-        if current.saturating_sub(registered) >= limits.max_handshakes {
-            super::outcomes::increment(&clients.outcomes.handshake_accept_drops);
-            crate::warn_throttled!(
-                admission.connection_warning,
-                "Hub: rejecting connection from {peer_addr} — max handshakes ({}) reached",
-                limits.max_handshakes
-            );
-            drop(tcp_stream);
-            continue;
-        }
-        let admission_permit = Admission::new(active_connections.clone(), timeouts.tls());
+        // Three caps, in order: unregistered connections from this source
+        // (#2914), once half the handshake slots are held, so a refused
+        // source holds nothing; all active accepted connections; and all
+        // unregistered connections. Established clients keep their slots,
+        // so only handshakes count against the first and last. No check
+        // reads the client registry: this loop never waits on its lock.
+        // Only this loop takes slots, so the counts it reads can only fall
+        // before it acts on them. The local address tells an on-link IPv6
+        // peer from an off-link one.
+        let local = tcp_stream.local_addr().ok().map(|local| local.ip());
+        let admitted = admission.pending.admit((peer_addr, local), || {
+            (active_connections.load(Ordering::Relaxed) < total_active).then_some(())
+        });
+        let pending = match admitted {
+            Ok((pending, ())) => pending,
+            Err(refusal) => {
+                refuse(&clients, &admission, refusal, peer_addr);
+                drop(tcp_stream);
+                continue;
+            }
+        };
+        let admission_permit =
+            Admission::new(active_connections.clone(), timeouts.tls()).holding(pending);
         crate::sc_tls::disable_nagle(&tcp_stream);
 
         debug!("Hub: new TCP connection from {peer_addr}");
@@ -168,10 +167,45 @@ pub(super) async fn accept_loop_with_counter(
     clients.lock().await.clear();
 }
 
+/// Count and warn about one connection refused at accept.
+fn refuse(
+    clients: &Clients,
+    admission: &AdmissionRuntime,
+    refusal: PendingRefusal,
+    peer: SocketAddr,
+) {
+    let limits = admission.limits;
+    let (counter, cap, limit) = match refusal {
+        PendingRefusal::Source => (
+            &clients.outcomes.source_handshake_accept_drops,
+            "max handshakes from one source while busy",
+            limits.max_handshakes_per_source,
+        ),
+        PendingRefusal::Total => (
+            &clients.outcomes.total_active_accept_drops,
+            "max active connections",
+            limits.total_active(),
+        ),
+        PendingRefusal::Pending => (
+            &clients.outcomes.handshake_accept_drops,
+            "max handshakes",
+            limits.max_handshakes,
+        ),
+    };
+    super::outcomes::increment(counter);
+    crate::warn_throttled!(
+        admission.connection_warning,
+        "Hub: rejecting connection from {peer} — {cap} ({limit}) reached"
+    );
+}
+
 /// Owned from admission through the entire accepted task, even before first poll.
 pub(super) struct Admission {
     counter: Arc<AtomicUsize>,
     tls_deadline: Instant,
+    /// The connection's place among unregistered ones (#2914), moved to its
+    /// Connect-Request deadline, which gives it back at registration.
+    pending: Option<PendingSlot>,
 }
 
 impl Admission {
@@ -181,7 +215,15 @@ impl Admission {
         Self {
             counter,
             tls_deadline,
+            pending: None,
         }
+    }
+
+    /// The same admission, holding `pending` until the connection registers
+    /// or ends.
+    pub(super) fn holding(mut self, pending: PendingSlot) -> Self {
+        self.pending = Some(pending);
+        self
     }
 }
 
@@ -205,7 +247,7 @@ pub(super) async fn serve_connection(
     acceptor: crate::sc_tls::server_accept::ServerAcceptor,
     ctx: HubConnectionContext,
     timeouts: super::ScHubHandshakeTimeouts,
-    admission: Admission,
+    mut admission: Admission,
 ) {
     let clients = &ctx.clients;
     let tls_deadline = admission.tls_deadline;
@@ -328,6 +370,9 @@ pub(super) async fn serve_connection(
     let (write, read) = ws_stream.split();
     let write = Arc::new(Mutex::new(write));
 
+    // The deadline holds the pending slot from here: its commit gives it
+    // back as the connection registers.
+    let pending = admission.pending.take();
     boxed(|| {
         handle_client(
             PeerConnection {
@@ -339,6 +384,7 @@ pub(super) async fn serve_connection(
             },
             ctx,
             connect_deadline,
+            pending,
         )
     })
     .await;

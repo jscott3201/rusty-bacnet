@@ -16,7 +16,7 @@ async fn locked_classification_preserves_incumbent_and_standard_collision_capaci
     let clients = clients();
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let runtime = Arc::new(AdmissionRuntime::new(
-        ScHubAdmissionLimits::new(1, 16).unwrap(),
+        ScHubAdmissionLimits::new(1, 16, 16).unwrap(),
         Some(Arc::new({
             let seen = seen.clone();
             move |input| {
@@ -110,7 +110,7 @@ async fn concurrent_refusal_classifies_after_first_commit_same_or_moved_vmac() {
         let clients = clients();
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let runtime = Arc::new(AdmissionRuntime::new(
-            ScHubAdmissionLimits::new(1, 8).unwrap(),
+            ScHubAdmissionLimits::new(1, 8, 8).unwrap(),
             Some(Arc::new({
                 let seen = seen.clone();
                 move |input| {
@@ -167,7 +167,7 @@ async fn replacement_policy_panic_denies_without_retirement_or_capacity_mutation
     let tls = TestTls::new();
     let clients = clients();
     let runtime = Arc::new(AdmissionRuntime::new(
-        ScHubAdmissionLimits::new(1, 8).unwrap(),
+        ScHubAdmissionLimits::new(1, 8, 8).unwrap(),
         Some(Arc::new(|input| {
             if input.registration != Kind::Initial {
                 panic!("policy failed on classified replacement");

@@ -66,6 +66,7 @@ async fn segmented_worker_cancel_join_cleans_registration_and_permit() {
     let worker = direct_worker(&server);
     let mut released = started_send(&mut started).await;
     assert_eq!(server.seg_ack_senders.lock().len(), 1);
+    assert_eq!(server.seg_ack_senders.peers_live(), 1);
     assert_eq!(
         server.seg_send_permits.available_permits(),
         MAX_SEG_SENDERS - 1
@@ -74,6 +75,7 @@ async fn segmented_worker_cancel_join_cleans_registration_and_permit() {
     assert!(worker.await.unwrap_err().is_cancelled());
     assert_eq!(released.try_recv(), Ok(()));
     assert!(server.seg_ack_senders.lock().is_empty());
+    assert_eq!(server.seg_ack_senders.peers_live(), 0);
     assert_eq!(server.seg_send_permits.available_permits(), MAX_SEG_SENDERS);
     server.stop().await.unwrap();
 }
@@ -92,6 +94,7 @@ async fn segmented_worker_stop_joins_production_descendant() {
         }))
     ));
     assert_eq!(server.seg_ack_senders.lock().len(), 1);
+    assert_eq!(server.seg_ack_senders.peers_live(), 1);
     assert_eq!(
         server.seg_send_permits.available_permits(),
         MAX_SEG_SENDERS - 1
@@ -104,7 +107,61 @@ async fn segmented_worker_stop_joins_production_descendant() {
     );
     assert!(server.request_tasks.is_empty());
     assert!(server.seg_ack_senders.lock().is_empty());
+    assert_eq!(server.seg_ack_senders.peers_live(), 0);
     assert_eq!(server.seg_send_permits.available_permits(), MAX_SEG_SENDERS);
+}
+
+/// The server's registry takes the configured share for each peer, and its
+/// admission counters tell a refusal at that share from one at the
+/// server's cap (#2913).
+#[tokio::test]
+async fn segmented_worker_configured_peer_share_refuses_and_counts() {
+    let (mut server, tx, mut started) = fixture_with_config(
+        &"x".repeat(100),
+        ServerConfig {
+            device: bacnet_objects::DeviceIdentity::default()
+                .with_segmentation(Segmentation::SEGMENTED_BOTH),
+            request_admission_policy: RequestAdmissionPolicy {
+                max_segmented_responses_per_peer: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await;
+    inject(&tx, oversized_request()).await;
+    let _first = started_send(&mut started).await;
+    let Apdu::ConfirmedRequest(mut second) = oversized_request() else {
+        unreachable!()
+    };
+    second.invoke_id = 8;
+    inject(&tx, Apdu::ConfirmedRequest(second)).await;
+    let _refusal = started_send(&mut started).await;
+    assert!(matches!(
+        held_sends(&server).frames.lock().unwrap().last(),
+        Some(Apdu::Abort(AbortPdu {
+            invoke_id: 8,
+            abort_reason: AbortReason::BUFFER_OVERFLOW,
+            ..
+        }))
+    ));
+    let counters = server.request_admission_counters();
+    assert_eq!(counters.segmented_peer_overloaded_total, 1);
+    assert_eq!(counters.segmented_global_overloaded_total, 0);
+    assert_eq!(server.seg_ack_senders.lock().len(), 1);
+    assert_eq!(
+        server.seg_send_permits.available_permits(),
+        MAX_SEG_SENDERS - 1
+    );
+    server.stop().await.unwrap();
+    assert_eq!(server.seg_ack_senders.peers_live(), 0);
+    assert_eq!(
+        server
+            .request_admission_counters()
+            .segmented_peer_overloaded_total,
+        1,
+        "readable after stop"
+    );
 }
 
 #[tokio::test]
@@ -165,6 +222,7 @@ async fn segmented_worker_production_panic_is_reaped_and_cleans_registry() {
     released.await.unwrap();
     wait_reaped(&server).await;
     assert!(server.seg_ack_senders.lock().is_empty());
+    assert_eq!(server.seg_ack_senders.peers_live(), 0);
     assert_eq!(server.seg_send_permits.available_permits(), MAX_SEG_SENDERS);
     assert!(!server.dispatch_task.as_ref().unwrap().is_finished());
     server.stop().await.unwrap();

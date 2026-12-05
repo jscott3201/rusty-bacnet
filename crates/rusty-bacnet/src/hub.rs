@@ -203,6 +203,20 @@ impl PyScHub {
     ///         `ScHubAdmissionLimits::new`); negative values raise OverflowError.
     ///     max_handshakes: Keyword-only cap on simultaneously unregistered
     ///         (handshake) connections. Same error mapping as `max_clients`.
+    ///     max_handshakes_per_source: Keyword-only cap on unregistered
+    ///         connections from one source address (default 8), checked first
+    ///         at accept but only while the hub holds at least half of
+    ///         `max_handshakes` of them: a burst from one site reaches a quiet
+    ///         hub. One source holds at most the larger of half of
+    ///         `max_handshakes` and this share, so when it is below
+    ///         `max_handshakes` one host cannot fill the handshake slots. A
+    ///         source is an IPv4 address (an IPv4-mapped IPv6
+    ///         address counting as its IPv4 address), the /64 of an off-link
+    ///         IPv6 address, or the whole address of a link-local peer or one
+    ///         in the hub's own /64; hosts behind one NAT address share it. A
+    ///         refused connection is dropped and counted in
+    ///         ``status()["outcomes"]["source_handshake_accept_drops"]``.
+    ///         Zero raises ValueError; a negative value raises OverflowError.
     ///     admission_policy: Keyword-only static policy, `"allow_all"`
     ///         (default), `"deny_all"`, or `"deny_uuid_replacement"`. The latter
     ///         refuses same-UUID same/moved-VMAC replacement before protocol
@@ -279,7 +293,7 @@ impl PyScHub {
     ///         certificates, not bytes. Out of range raises ValueError;
     ///         a negative value raises OverflowError.
     #[new]
-    #[pyo3(signature = (listen, cert, key, vmac, ca_cert=None, *, device_uuid=None, max_clients=256, max_handshakes=256, admission_policy="allow_all", graceful_disconnect_ack_ms=5000, graceful_ws_close_ms=5000, graceful_overall_ms=15000, handshake_tls_ms=10000, handshake_websocket_upgrade_ms=10000, handshake_connect_request_ms=10000, probe_scan_interval_ms=30000, probe_idle_age_ms=60000, probe_ack_age_ms=5000, probe_send_budget_ms=5000, probe_liveness_bound_ms=360000, broadcast_sender_burst=1024, broadcast_sender_per_second=128, broadcast_global_burst=4096, broadcast_global_per_second=512, control_rate_limit=None, relay_send_budget_ms=5000, certificate_bindings=None, key_exchange="prefer-hybrid", peer_chain_limit=4))]
+    #[pyo3(signature = (listen, cert, key, vmac, ca_cert=None, *, device_uuid=None, max_clients=256, max_handshakes=256, max_handshakes_per_source=8, admission_policy="allow_all", graceful_disconnect_ack_ms=5000, graceful_ws_close_ms=5000, graceful_overall_ms=15000, handshake_tls_ms=10000, handshake_websocket_upgrade_ms=10000, handshake_connect_request_ms=10000, probe_scan_interval_ms=30000, probe_idle_age_ms=60000, probe_ack_age_ms=5000, probe_send_budget_ms=5000, probe_liveness_bound_ms=360000, broadcast_sender_burst=1024, broadcast_sender_per_second=128, broadcast_global_burst=4096, broadcast_global_per_second=512, control_rate_limit=None, relay_send_budget_ms=5000, certificate_bindings=None, key_exchange="prefer-hybrid", peer_chain_limit=4))]
     fn new(
         listen: &str,
         cert: &str,
@@ -289,6 +303,7 @@ impl PyScHub {
         device_uuid: Option<Vec<u8>>,
         max_clients: usize,
         max_handshakes: usize,
+        max_handshakes_per_source: usize,
         admission_policy: &str,
         graceful_disconnect_ack_ms: u64,
         graceful_ws_close_ms: u64,
@@ -337,8 +352,9 @@ impl PyScHub {
         if device_uuid == [0; 16] {
             return Err(PyValueError::new_err("device_uuid must not be all zero"));
         }
-        let admission_limits = ScHubAdmissionLimits::new(max_clients, max_handshakes)
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let admission_limits =
+            ScHubAdmissionLimits::new(max_clients, max_handshakes, max_handshakes_per_source)
+                .map_err(|error| PyValueError::new_err(error.to_string()))?;
         let admission_policy = match admission_policy {
             "allow_all" => AdmissionPolicy::AllowAll,
             "deny_all" => AdmissionPolicy::DenyAll,
@@ -497,6 +513,10 @@ impl PyScHub {
                 dict.set_item("listening", snapshot.listening)?;
                 dict.set_item("max_clients", snapshot.limits.max_clients)?;
                 dict.set_item("max_handshakes", snapshot.limits.max_handshakes)?;
+                dict.set_item(
+                    "max_handshakes_per_source",
+                    snapshot.limits.max_handshakes_per_source,
+                )?;
                 dict.set_item("client_count", snapshot.client_count)?;
                 dict.set_item("handshake_count", snapshot.handshake_count)?;
                 dict.set_item("admin_denied", snapshot.admin_denied)?;
@@ -517,6 +537,10 @@ impl PyScHub {
                 outcomes.set_item(
                     "registered_capacity_rejections",
                     snapshot.outcomes.registered_capacity_rejections,
+                )?;
+                outcomes.set_item(
+                    "source_handshake_accept_drops",
+                    snapshot.outcomes.source_handshake_accept_drops,
                 )?;
                 outcomes.set_item(
                     "total_active_accept_drops",
