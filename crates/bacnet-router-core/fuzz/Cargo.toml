@@ -1,0 +1,34 @@
+[package]
+name = "router-core-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+rust-version = "1.95"
+
+[package.metadata]
+cargo-fuzz = true
+
+# A workspace of its own, outside the root one: it builds only with cargo-fuzz
+# on the pinned nightly, from its own Cargo.lock (docs/ci.md, "Fuzzing").
+[workspace]
+members = []
+
+# The router core without its link glue: the engine takes ports as data, so
+# neither the B/IP nor the MS/TP core is needed to drive it.
+[dependencies]
+bacnet-router-core = { path = ".." }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "router_message_decode"
+path = "fuzz_targets/router_message_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "router_engine"
+path = "fuzz_targets/router_engine.rs"
+test = false
+doc = false
+bench = false

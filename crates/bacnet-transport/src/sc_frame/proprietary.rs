@@ -14,7 +14,9 @@ use bacnet_types::enums::ErrorCode;
 /// Minimum Proprietary-Message payload: vendor identifier (2) + function (1).
 pub(crate) const PROPRIETARY_MIN_PAYLOAD_LEN: usize = 3;
 
-pub(crate) fn proprietary_message_error(msg: &ScMessage) -> Option<ErrorCode> {
+/// The error a received Proprietary-Message draws, or `None` when its
+/// envelope and payload pass. Any other function passes.
+pub fn proprietary_message_error(msg: &ScMessage) -> Option<ErrorCode> {
     if msg.function != ScFunction::ProprietaryMessage {
         return None;
     }

@@ -26,7 +26,8 @@ use crate::totals::totals;
 pub struct Counters {
     /// NPDUs with an address past [`MAX_MAC_LEN`](bacnet_npdu::MAX_MAC_LEN):
     /// their DLEN or SLEN (#1141), or the link-layer source MAC the
-    /// transport reported (#1198).
+    /// transport reported (#1198); also those from an empty source MAC
+    /// (#2851).
     pub address_length_drops: u64,
     /// NPDUs whose DNET 0xFFFF also carried a DADR (#1379).
     pub global_broadcast_dadr_drops: u64,
