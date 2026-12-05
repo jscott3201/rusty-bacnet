@@ -106,7 +106,7 @@ async fn read_property_multiple() {
                 list_of_results: vec![ReadResultElement {
                     property_identifier: PV,
                     property_array_index: None,
-                    property_value: Some(REAL_21.to_vec()),
+                    property_value: Some(bytes::Bytes::from_static(&REAL_21)),
                     error: None,
                 }],
             }],
@@ -124,6 +124,57 @@ async fn read_property_multiple() {
         &c.resolve_device(REMOTE).await.unwrap(),
         rpm_specs()
     ));
+}
+
+/// The values ReadPropertyMultiple returns are slices of the ACK the client
+/// received, not copies (#2918): two values of one answer lie in one
+/// buffer, as far apart as they are in the ACK.
+#[tokio::test]
+async fn read_property_multiple_values_share_the_received_ack() {
+    const NAME: [u8; 4] = [0x73, 0x00, b'A', b'I'];
+    let row = |property_identifier, value: &'static [u8]| ReadResultElement {
+        property_identifier,
+        property_array_index: None,
+        property_value: Some(bytes::Bytes::from_static(value)),
+        error: None,
+    };
+    let service_ack = octets(|buf| {
+        ReadPropertyMultipleACK {
+            list_of_read_access_results: vec![ReadAccessResult {
+                object_identifier: ai1(),
+                list_of_results: vec![
+                    row(PV, &REAL_21),
+                    row(PropertyIdentifier::OBJECT_NAME, &NAME),
+                ],
+            }],
+        }
+        .encode(buf)
+        .unwrap()
+    });
+    let place = |value: &[u8]| {
+        service_ack
+            .windows(value.len())
+            .position(|window| window == value)
+            .unwrap()
+    };
+    let apart = place(&NAME) - place(&REAL_21);
+    let wire = wire().await;
+    let at = wire.sent.len();
+    let (ack, _) = tokio::join!(
+        wire.client.read_property_multiple(PEER, rpm_specs()),
+        wire.answer(at, Answer::Complex(service_ack.clone())),
+    );
+    let ack = ack.unwrap();
+    let rows = &ack.list_of_read_access_results[0].list_of_results;
+    let present_value = rows[0].property_value.as_ref().unwrap();
+    let name = rows[1].property_value.as_ref().unwrap();
+    assert_eq!(present_value[..], REAL_21);
+    assert_eq!(name[..], NAME);
+    assert_eq!(
+        (name.as_ptr() as usize).wrapping_sub(present_value.as_ptr() as usize),
+        apart,
+        "the values aren't slices of one buffer"
+    );
 }
 
 /// 72.5 as an application-tagged REAL.

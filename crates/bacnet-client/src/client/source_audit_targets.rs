@@ -461,7 +461,7 @@ fn answered(targets: Vec<AuditTarget>, answered: bool) -> Records {
 fn multiple(
     request: &ReadPropertyMultipleRequest,
     targets: Vec<AuditTarget>,
-    data: &[u8],
+    data: &Bytes,
 ) -> Records {
     let Ok(ack) = ReadPropertyMultipleACK::decode(data) else {
         return with_result(targets, MALFORMED);

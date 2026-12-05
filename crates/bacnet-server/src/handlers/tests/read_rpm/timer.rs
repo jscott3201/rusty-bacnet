@@ -205,7 +205,8 @@ fn rpm_timer_indexed_reads_and_bytes_are_unchanged() {
         .unwrap();
         let mut unlimited = BytesMut::new();
         handle_read_property_multiple(&db, &request, &mut unlimited).unwrap();
-        let ack = ReadPropertyMultipleACK::decode(&unlimited).unwrap();
+        let ack =
+            ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&unlimited)).unwrap();
         assert_eq!(ack.list_of_read_access_results.len(), 1);
         let access = &ack.list_of_read_access_results[0];
         assert_eq!(access.object_identifier, oid);
@@ -327,7 +328,8 @@ fn rpm_timer_all_and_required_follow_the_state_change_rows() {
             .unwrap();
             let mut response = BytesMut::new();
             handle_read_property_multiple(&db, &request, &mut response).unwrap();
-            let ack = ReadPropertyMultipleACK::decode(&response).unwrap();
+            let ack =
+                ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&response)).unwrap();
             let results = &ack.list_of_read_access_results[0].list_of_results;
             let served: Vec<_> = results
                 .iter()

@@ -153,7 +153,7 @@ async fn selected_device_profiles_preserve_live_cov_bindings_services_and_pics()
                 for (row, (p, bytes)) in rows.iter().zip(expected) {
                     assert_eq!(row.property_identifier, p);
                     assert_eq!(row.error, None);
-                    assert_eq!(row.property_value, Some(bytes));
+                    assert_eq!(row.property_value.as_deref(), Some(&bytes[..]));
                 }
                 let listed = property_list(&wire.read(target, LIST, None).await.unwrap());
                 assert!(listed.windows(2).all(|pair| pair[0] < pair[1]));

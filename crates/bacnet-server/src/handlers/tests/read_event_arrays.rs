@@ -208,7 +208,7 @@ fn rpm_preserves_event_timestamp_choices_count_and_inline_array_error() {
     request.encode(&mut buf).unwrap();
     let mut ack_buf = BytesMut::new();
     handle_read_property_multiple(&db, &buf, &mut ack_buf).unwrap();
-    let ack = ReadPropertyMultipleACK::decode(&ack_buf).unwrap();
+    let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&ack_buf)).unwrap();
     let results = &ack.list_of_read_access_results[0].list_of_results;
     assert_eq!(results.len(), 5);
 

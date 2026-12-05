@@ -54,7 +54,7 @@ fn rpm_result_index_scalar_error_omits_index_in_both_builders() {
         } else {
             handle_read_property_multiple(&db, &data, &mut out).unwrap();
         }
-        let ack = ReadPropertyMultipleACK::decode(&out).unwrap();
+        let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&out)).unwrap();
         let result = &ack.list_of_read_access_results[0].list_of_results[0];
         assert_eq!(
             result.error,
@@ -165,7 +165,7 @@ fn rpm_result_index_presence_vendor_errors_order_budget_and_request_observations
         7,
         "one read per nongated occurrence"
     );
-    let ack = ReadPropertyMultipleACK::decode(&plain).unwrap();
+    let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&plain)).unwrap();
     let results = &ack.list_of_read_access_results[0].list_of_results;
     assert_eq!(
         results
@@ -271,7 +271,7 @@ fn rpm_result_index_unknown_object_omits_index_without_changing_error() {
         } else {
             handle_read_property_multiple(&db, &data, &mut out).unwrap();
         }
-        let ack = ReadPropertyMultipleACK::decode(&out).unwrap();
+        let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&out)).unwrap();
         for result in &ack.list_of_read_access_results[0].list_of_results {
             assert_eq!(result.property_array_index, None);
             assert_eq!(

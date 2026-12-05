@@ -383,7 +383,12 @@ pub(super) fn active_rows(ack: &ReadPropertyMultipleACK) -> Vec<Vec<u8>> {
         .iter()
         .flat_map(|result| &result.list_of_results)
         .filter(|row| row.property_identifier == ACTIVE)
-        .map(|row| row.property_value.clone().expect("Active_COV row value"))
+        .map(|row| {
+            row.property_value
+                .as_deref()
+                .expect("Active_COV row value")
+                .to_vec()
+        })
         .collect()
 }
 
@@ -566,7 +571,7 @@ pub(super) fn rows(ack: &ReadPropertyMultipleACK, property: PropertyIdentifier) 
         .iter()
         .flat_map(|result| &result.list_of_results)
         .filter(|row| row.property_identifier == property)
-        .map(|row| row.property_value.clone().expect("row value"))
+        .map(|row| row.property_value.as_deref().expect("row value").to_vec())
         .collect()
 }
 

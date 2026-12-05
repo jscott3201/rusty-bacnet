@@ -378,7 +378,8 @@ fn read_access_result(octets: &[u8], offset: usize) -> Result<(ReadAccessResult,
         return Err(Error::decoding(after, "expected the results [1]"));
     }
     let (_, end) = tags::extract_context_value(octets, contents, 1)?;
-    let ack = ReadPropertyMultipleACK::decode(&octets[offset..end])?;
+    let ack =
+        ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&octets[offset..end]))?;
     let [result] = <[ReadAccessResult; 1]>::try_from(ack.list_of_read_access_results)
         .map_err(|_| Error::decoding(offset, "expected one result"))?;
     Ok((result, end))

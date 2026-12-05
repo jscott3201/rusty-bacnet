@@ -262,8 +262,8 @@ fn rpm_expands_and_reports_errors_inline() {
     assert_eq!(counts, [all, required, optional, 2, 1]);
     let rows = &results[3].list_of_results;
     assert_eq!(
-        rows[0].property_value,
-        Some(encoded(&PropertyValue::Real(21.5)))
+        rows[0].property_value.as_deref(),
+        Some(&encoded(&PropertyValue::Real(21.5))[..])
     );
     assert_eq!(
         rows[1].error,
