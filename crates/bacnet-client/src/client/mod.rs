@@ -264,15 +264,16 @@ impl Default for ClientOptions {
     }
 }
 
+/// The client's TSM, its configuration made from the client's here, once,
+/// at start. The client's stays the source: a request's wait reads its
+/// timers from it, not from the TSM (#2896).
 pub(crate) fn new_coordinated_tsm(
     config: &ClientConfig,
     coordinator: Arc<OutboundTransactionCoordinator>,
 ) -> Tsm {
     Tsm::new_coordinated(
         TsmConfig {
-            apdu_timeout_ms: config.apdu_timeout_ms,
             apdu_segment_timeout_ms: config.segment_timeout_ms(),
-            apdu_retries: config.apdu_retries,
             accept_complex_ack_for_simple_services: config.accept_complex_ack_for_simple_services,
         },
         coordinator,

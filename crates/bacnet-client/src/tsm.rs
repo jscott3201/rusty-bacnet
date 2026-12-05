@@ -30,15 +30,18 @@ use coordinated::{PendingLease, PendingRelease};
 use progress::TransactionShared;
 pub(crate) use progress::{ProgressReceiver, TransactionProgress};
 
-/// TSM configuration.
+/// The settings the TSM itself reads. A client makes them from its
+/// [`ClientConfig`](crate::client::ClientConfig) once, when it starts. The
+/// APDU timeout and retries a request waits by are not here: the request
+/// reads them from the client's configuration (#2896).
 #[derive(Debug, Clone)]
 pub struct TsmConfig {
-    /// APDU timeout in milliseconds (default 6000).
-    pub apdu_timeout_ms: u64,
-    /// APDU segment timeout in milliseconds (default = apdu_timeout_ms).
+    /// Segment timeout in milliseconds (default 6000), which the
+    /// reassembly of a segmented request this client answers takes: a
+    /// client's
+    /// [`apdu_segment_timeout_ms`](crate::client::ClientConfig::apdu_segment_timeout_ms),
+    /// or its APDU timeout.
     pub apdu_segment_timeout_ms: u64,
-    /// Number of APDU retries (default 3).
-    pub apdu_retries: u8,
     /// See [`ClientConfig::accept_complex_ack_for_simple_services`](crate::client::ClientConfig::accept_complex_ack_for_simple_services)
     /// (default `false`).
     pub accept_complex_ack_for_simple_services: bool,
@@ -47,9 +50,7 @@ pub struct TsmConfig {
 impl Default for TsmConfig {
     fn default() -> Self {
         Self {
-            apdu_timeout_ms: 6000,
             apdu_segment_timeout_ms: 6000,
-            apdu_retries: 3,
             accept_complex_ack_for_simple_services: false,
         }
     }
@@ -350,7 +351,7 @@ impl Tsm {
         std::time::Duration::from_millis(self.config.apdu_segment_timeout_ms)
     }
 
-    /// Create a transaction state machine with the given timing and retry configuration.
+    /// Create a transaction state machine with the given configuration.
     pub fn new(config: TsmConfig) -> Self {
         Self {
             config,
@@ -364,7 +365,7 @@ impl Tsm {
         }
     }
 
-    /// Timing and retry configuration in force.
+    /// The configuration in force.
     pub fn config(&self) -> &TsmConfig {
         &self.config
     }
