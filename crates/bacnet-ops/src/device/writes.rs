@@ -21,7 +21,7 @@ use bytes::BytesMut;
 use super::{Device, DeviceAddress};
 use crate::client::Wanted;
 use crate::error::OpsError;
-use crate::format::{Floats, StateTexts, Value, ValueFormat, decode_all};
+use crate::format::{Floats, StateTexts, Value, ValueFormat, decode_all, owned_octets};
 use crate::label::{kebab, object_label};
 use crate::reading::{IntoObject, IntoProperty, PropertyRef, one_property};
 use crate::write::{
@@ -251,7 +251,7 @@ impl<T: TransportPort + 'static> Device<T> {
                         .into_iter()
                         .find(|(p, _)| *p == PropertyIdentifier::PRESENT_VALUE)
                         .and_then(|(_, value)| value.ok());
-                    let before = now.map(|raw| encoded_raw(target, raw));
+                    let before = now.map(|raw| encoded_raw(target, owned_octets(raw)));
                     return Ok(uncommanded(order, before, at, denied));
                 }
                 // Refused, or left out, otherwise: the write goes as it

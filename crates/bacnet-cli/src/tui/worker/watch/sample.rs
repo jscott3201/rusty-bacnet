@@ -316,7 +316,7 @@ pub(crate) fn from_rows(property: PropertyIdentifier, rows: &[RawRow]) -> Option
         .and_then(|(_, value)| value.as_deref().ok())
         .and_then(flags);
     Some(Reading {
-        value: value.clone().map_err(|error| row_error_text(&error)),
+        value: value.as_deref().map(<[u8]>::to_vec).map_err(row_error_text),
         flags: status,
         at: Instant::now().into_std(),
     })
@@ -327,14 +327,14 @@ mod tests {
     use bacnet_encoding::primitives::encode_property_value;
     use bacnet_types::enums::ObjectType;
     use bacnet_types::primitives::ObjectIdentifier;
-    use bytes::BytesMut;
+    use bytes::{Bytes, BytesMut};
 
     use super::*;
 
-    fn encoded(value: &PropertyValue) -> Vec<u8> {
+    fn encoded(value: &PropertyValue) -> Bytes {
         let mut buf = BytesMut::new();
         encode_property_value(&mut buf, value).unwrap();
-        buf.to_vec()
+        buf.freeze()
     }
 
     fn point(object_type: ObjectType, property: PropertyIdentifier) -> Point {
@@ -416,7 +416,7 @@ mod tests {
         let bo = point(ObjectType::BINARY_OUTPUT, PropertyIdentifier::PRESENT_VALUE);
         // A later value, notified without the texts.
         let later = Reading {
-            value: Ok(encoded(&PropertyValue::Enumerated(0))),
+            value: Ok(encoded(&PropertyValue::Enumerated(0)).to_vec()),
             flags: None,
             at: Instant::now().into_std(),
         };

@@ -19,6 +19,7 @@ use bacnet_types::enums::{
 };
 use bacnet_types::error::RemoteError;
 use bacnet_types::primitives::PropertyValue as V;
+use bytes::Bytes;
 
 use super::record::record;
 use super::test_lab::{
@@ -111,10 +112,13 @@ fn each_is_judged_by_its_datatype() {
                 (row(property, unrelated), format!("not {name} (got ")),
                 (row(property, nearest), format!("not {name} (got ")),
                 (
-                    (property, Ok([once.clone(), once].concat())),
+                    (property, Ok(Bytes::from([once.clone(), once].concat()))),
                     format!("not {name} (got several values, "),
                 ),
-                ((property, Ok(vec![0x44, 0x3F])), "can't be decoded".into()),
+                (
+                    (property, Ok(Bytes::from(vec![0x44, 0x3F]))),
+                    "can't be decoded".into(),
+                ),
             ];
             for (wrong, expected) in cases {
                 let read = of(object_type, vec![wrong]);
@@ -133,7 +137,10 @@ fn each_is_judged_by_its_datatype() {
     assert_eq!(judged, 4 * types + 6);
 
     // A text in a character set this stack doesn't convert names the set.
-    let jis = (P::PROFILE_NAME, Ok(vec![0x73, 0x02, 0x30, 0x30]));
+    let jis = (
+        P::PROFILE_NAME,
+        Ok(Bytes::from(vec![0x73, 0x02, 0x30, 0x30])),
+    );
     let read = of(ObjectType::ANALOG_INPUT, vec![jis]);
     let expected = "can't be decoded: a character string in JIS X 0208";
     assert_eq!(said(&read, P::PROFILE_NAME).as_deref(), Some(expected));
@@ -232,7 +239,7 @@ fn a_value_objects_priority_in_control_comes_from_its_array() {
     let present = row(P::PRESENT_VALUE, V::Null);
     let read = of(
         ObjectType::DATETIME_VALUE,
-        vec![(P::PRIORITY_ARRAY, Ok(array)), present],
+        vec![(P::PRIORITY_ARRAY, Ok(array.into())), present],
     );
     let held = read
         .command_priority
@@ -247,7 +254,7 @@ fn a_value_objects_priority_in_control_comes_from_its_array() {
     let read = of(
         ObjectType::CHARACTERSTRING_VALUE,
         vec![
-            (P::PRIORITY_ARRAY, Ok(array)),
+            (P::PRIORITY_ARRAY, Ok(array.into())),
             row(P::PRESENT_VALUE, text("x")),
         ],
     );
@@ -264,7 +271,7 @@ fn a_value_objects_priority_in_control_comes_from_its_array() {
             "15 values, not 16",
         ),
         (
-            (P::PRIORITY_ARRAY, Ok(vec![0x00, 0x44, 0x3F])),
+            (P::PRIORITY_ARRAY, Ok(Bytes::from(vec![0x00, 0x44, 0x3F]))),
             "slot 2 can't be decoded",
         ),
     ];

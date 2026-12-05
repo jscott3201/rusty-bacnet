@@ -22,6 +22,7 @@ use bacnet_types::enums::{
 };
 use bacnet_types::error::RemoteError;
 use bacnet_types::primitives::{Date, PropertyValue as V, Time};
+use bytes::Bytes;
 
 use super::record::record;
 use super::test_lab::{
@@ -187,8 +188,8 @@ fn a_setting_of_another_datatype_is_a_problem() {
             );
             assert!(field(&read, property).is_some(), "{object_type} {property}");
             let once = row(property, good.clone()).1.unwrap();
-            let twice = (property, Ok([once.clone(), once].concat()));
-            let broken = (property, Ok(vec![0x44, 0x3F]));
+            let twice = (property, Ok(Bytes::from([once.clone(), once].concat())));
+            let broken = (property, Ok(Bytes::from(vec![0x44, 0x3F])));
             let other = row(property, other_than(name));
             let nearest = row(property, near(name));
             let mistyped = format!("not {name} (got ");
@@ -249,30 +250,36 @@ fn a_problem_says_what_came_back() {
         ),
         (
             ObjectType::ANALOG_INPUT,
-            (P::COV_INCREMENT, Ok(Vec::new())),
+            (P::COV_INCREMENT, Ok(Bytes::new())),
             "not a Real (got no value)",
         ),
         (
             ObjectType::CHARACTERSTRING_VALUE,
-            (P::RELINQUISH_DEFAULT, Ok(vec![0x73, 0x02, 0x30, 0x30])),
+            (
+                P::RELINQUISH_DEFAULT,
+                Ok(Bytes::from(vec![0x73, 0x02, 0x30, 0x30])),
+            ),
             "can't be decoded: a character string in JIS X 0208",
         ),
         (
             ObjectType::CHARACTERSTRING_VALUE,
-            (P::RELINQUISH_DEFAULT, Ok(vec![0x73, 0x01, 0x00, 0x41])),
+            (
+                P::RELINQUISH_DEFAULT,
+                Ok(Bytes::from(vec![0x73, 0x01, 0x00, 0x41])),
+            ),
             "can't be decoded: a character string in IBM/Microsoft DBCS",
         ),
         (
             ObjectType::ANALOG_VALUE,
             (
                 P::RELINQUISH_DEFAULT,
-                Ok(vec![0x75, 0x05, 0x03, 0, 0, 0, 0x41]),
+                Ok(Bytes::from(vec![0x75, 0x05, 0x03, 0, 0, 0, 0x41])),
             ),
             "can't be decoded: a character string in UCS-4",
         ),
         (
             ObjectType::ANALOG_VALUE,
-            (P::RELINQUISH_DEFAULT, Ok(vec![0x44, 0x3F])),
+            (P::RELINQUISH_DEFAULT, Ok(Bytes::from(vec![0x44, 0x3F]))),
             "can't be decoded",
         ),
     ];
@@ -611,18 +618,18 @@ fn a_state_text_entry_that_isnt_a_string_is_a_problem() {
         said(&read, P::STATE_TEXT).as_deref(),
         Some("state 2 is not a character string (got an Unsigned, 5)")
     );
-    let mut octets = row(P::STATE_TEXT, text("Off")).1.unwrap();
+    let mut octets = row(P::STATE_TEXT, text("Off")).1.unwrap().to_vec();
     octets.extend([0x73, 0x02, 0x30, 0x30]);
     let read = of(
         ObjectType::MULTI_STATE_INPUT,
-        vec![(P::STATE_TEXT, Ok(octets))],
+        vec![(P::STATE_TEXT, Ok(octets.into()))],
     );
     assert!(read.state_texts.states.is_empty(), "{read:?}");
     assert_eq!(
         said(&read, P::STATE_TEXT).as_deref(),
         Some("state 2 can't be decoded: a character string in JIS X 0208")
     );
-    let broken = (P::STATE_TEXT, Ok(vec![0x75, 0x05, 0x00]));
+    let broken = (P::STATE_TEXT, Ok(Bytes::from(vec![0x75, 0x05, 0x00])));
     let read = of(ObjectType::MULTI_STATE_INPUT, vec![broken]);
     assert_eq!(
         said(&read, P::STATE_TEXT).as_deref(),
