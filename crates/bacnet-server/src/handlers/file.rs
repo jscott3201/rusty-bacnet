@@ -92,7 +92,8 @@ fn ack_position(actual: u64) -> Result<i32, Error> {
 /// handler, so no AtomicWriteFile can interleave the read (Clause 14
 /// atomicity); concurrent AtomicReadFile handlers are admitted and see the
 /// same unmodified contents.
-pub fn handle_atomic_read_file(
+#[cfg(test)]
+pub(crate) fn handle_atomic_read_file(
     db: &ObjectDatabase,
     service_data: &[u8],
     buf: &mut BytesMut,
@@ -116,9 +117,10 @@ impl From<Error> for AtomicReadFileFailure {
     }
 }
 
-/// Apply local request-count and complete service-ACK budgets, preserving the
-/// legacy handler's validation and storage-error precedence for admitted reads.
-#[cfg(test)]
+/// Apply local request-count and complete service-ACK budgets, keeping the
+/// unbudgeted read's validation and storage-error precedence for admitted
+/// reads.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn handle_atomic_read_file_budgeted(
     db: &ObjectDatabase,
     service_data: &[u8],
@@ -281,7 +283,8 @@ fn encode_read_ack(
 /// [`FileStorage`](bacnet_objects::file::FileStorage) position contract
 /// can leave the object mutated and still draw DEVICE / INTERNAL_ERROR
 /// from the ACK conversion.
-pub fn handle_atomic_write_file(
+#[cfg(test)]
+pub(crate) fn handle_atomic_write_file(
     db: &mut ObjectDatabase,
     service_data: &[u8],
     buf: &mut BytesMut,
@@ -305,7 +308,7 @@ impl From<Error> for AtomicWriteFileFailure {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn handle_atomic_write_file_budgeted(
     db: &mut ObjectDatabase,
     service_data: &[u8],

@@ -32,8 +32,6 @@ server = BACnetServer(
 Zero raises `ValueError`; negative/native-integer-overflow values raise
 `OverflowError`, and non-integer values raise `TypeError`. Constructor
 validation happens before transport startup, including SC dial or serial open.
-The legacy public low-level `handlers::handle_get_alarm_summary(db, buf)` stays
-unconfigured and compatible; manual callers do not acquire server limits.
 
 ## Complete response or whole-service refusal
 

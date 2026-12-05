@@ -236,39 +236,44 @@ What the table shows:
 ### 3.3 ReadRange of a full Trend Log
 
 Suite `read_range`. The server's cost to answer one ReadRange for 100
-records from the middle of a full Trend Log, by request kind and log size.
-The page is the same size at every log size, so growth with the log is the
-cost of finding the window.
+records from the middle of a full Trend Log, by request kind and log size,
+running the server's own ReadRange on the object database with its default
+page limits and no transport. The page is the same size at every log size,
+so growth with the log is the cost of finding the window.
 
 | Request kind | Median time, 10,000-record log (microseconds) | Median time, 100,000-record log (microseconds) |
 | --- | --- | --- |
-| By position | 7.6 | 7.5 |
-| By sequence number | 7.7 | 7.6 |
-| By time | 7.7 | 7.7 |
-| By time, in a log whose clock stepped back once | 30.9 | 152.7 |
+| By position | 10.9 | 11.1 |
+| By sequence number | 11.6 | 11.6 |
+| By time | 11.8 | 11.7 |
+| By time, in a log whose clock stepped back once | 33.9 | 152.3 |
 
 Position, sequence and time lookups cost the same at 10 times the log
 size. A log whose clock stepped back can't be searched by halving, so the
 time lookup scans it, and grows with the log: still under a fifth of a
 millisecond at 100,000 records.
 
+These times are from one run after
+[#2924](https://github.com/jscott3201/rusty-bacnet/issues/2924), when the
+suite moved to the server's own ReadRange. Its page encoder checks the
+reply against the server's size limit as it adds each record, which costs
+about 3 to 4 microseconds on a 100-record page: before, the suite timed an
+encoder without that check, at 7.5 to 7.7 microseconds for the first three
+kinds.
+
 ### 3.4 Event summaries of a 4,000-object and a 10,000-object device
 
 Suite `event_summary`. The cost of answering one GetEventInformation, one
 GetAlarmSummary and two GetEnrollmentSummary requests, with each handler
-running directly on the object database and no transport. GetEventInformation
-runs the handler the server uses, with its default limits (the object limit
-raised to the device's size for the larger device). The summaries run
-`bacnet-server`'s public `handle_get_alarm_summary` and
-`handle_get_enrollment_summary`. They build the same answers as the
-server's own versions, which are internal to the crate, but skip those
-versions' limits on the objects read and the reply size, so those rows
-leave the checks out. Each device has the Device object, 20 Notification
-Class objects, and Analog and Binary Inputs that report their own events,
-each through one of the 20 classes: 3,979 inputs in the 4,000-object
-device and 9,979 in the 10,000-object one. One input in 50 (2 percent: 80
-and 200) is in alarm with the alarm not yet acknowledged; the rest are
-normal. GetEventInformation and GetAlarmSummary each answer with the
+running directly on the object database and no transport. Each runs the
+handler the server uses, with its default limits: the object limit is
+raised to the device's size for the larger device, and the reply limit to
+the size of the unfiltered GetEnrollmentSummary's answer. Each device has
+the Device object, 20 Notification Class objects, and Analog and Binary
+Inputs that report their own events, each through one of the 20 classes:
+3,979 inputs in the 4,000-object device and 9,979 in the 10,000-object
+one. One input in 50 (2 percent: 80 and 200) is in alarm with the alarm
+not yet acknowledged; the rest are normal. GetEventInformation and GetAlarmSummary each answer with the
 inputs in alarm. GetEnrollmentSummary is asked twice: for every
 enrollment, which answers with all the inputs, and for the active ones,
 which answers with the inputs in alarm.
@@ -284,6 +289,16 @@ the machine during these runs, so read differences under a fifth as noise.
 | GetAlarmSummary | 128 | 5.2 | 296 | 14 |
 | GetEnrollmentSummary, every enrollment | 358 | 377 | 863 | 962 |
 | GetEnrollmentSummary, active only | 277 | 8.5 | 707 | 23 |
+
+The summary rows were timed with handlers that skipped the server's limits
+on the objects read and the reply size. Since
+[#2924](https://github.com/jscott3201/rusty-bacnet/issues/2924) the suite
+runs the server's own handlers, with those checks. One run then gave, for
+the 4,000-object and the 10,000-object device: GetAlarmSummary 6.7 and 16
+microseconds, GetEnrollmentSummary for every enrollment 376 and 954, and
+for active enrollments 8.7 and 21. GetEventInformation, whose handler did
+not change, measured 28 and 68 in the same run, so read differences of a
+fifth or less as the machine's.
 
 Before the index, every request read every object of the device. The
 object database now keeps a list of the objects that are in alarm or have

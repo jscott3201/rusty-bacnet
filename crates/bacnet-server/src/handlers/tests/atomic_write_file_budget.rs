@@ -171,6 +171,26 @@ fn call(
     result.map(|()| out.split_off(8))
 }
 
+/// The entry other crates' tests take refuses a write past its budget with
+/// the abort the dispatcher sends, and passes an admitted one through
+/// (#2924).
+#[test]
+fn configured_entry_refuses_as_the_dispatcher_does() {
+    let defaults = AtomicWriteFileBudget::default();
+    let (mut db, _) = database(probe(false));
+    let mut out = BytesMut::new();
+    let over = wire(false, 0, vec![vec![42; 16385]]);
+    assert!(matches!(
+        handle_atomic_write_file_configured(&mut db, &over, &mut out, defaults),
+        Err(Error::Remote(RemoteError::Abort { reason })) if reason == AbortReason::OUT_OF_RESOURCES
+    ));
+    assert!(out.is_empty());
+    assert_eq!(state(&db, false), vec![b"sentinel".to_vec()]);
+    let admitted = wire(false, 0, vec![b"SEN".to_vec()]);
+    handle_atomic_write_file_configured(&mut db, &admitted, &mut out, defaults).unwrap();
+    assert_eq!(state(&db, false), vec![b"SENtinel".to_vec()]);
+}
+
 #[test]
 fn atomic_write_file_exact_over_independent_payload_count_limits() {
     let defaults = AtomicWriteFileBudget::default();

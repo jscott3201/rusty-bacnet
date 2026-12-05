@@ -5593,10 +5593,9 @@ and COV-multiple contexts in the Device's Active_COV_Subscriptions and
 Active_COV_Multiple_Subscriptions. A running
 server pages those two Device lists from the live COV table, through the same
 Device view as ReadProperty and from one snapshot per request, so a page's
-items joined in order are a run of the ReadProperty value. The standalone
-`handle_read_range` pages the Device object's empty lists, as a
-`bacnet-device-core` read with no overlay reads them. A list it cannot split (a framed list with
-no element codec, such as a vendor list, or a value of another shape) returns
+items joined in order are a run of the ReadProperty value. A list ReadRange
+cannot split (a framed list with no element codec, such as a vendor list, or a
+value of another shape) returns
 `SERVICES/OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED`; ReadProperty still reads it
 whole. Custom objects that hold a vendor list should return
 `PropertyValue::List`, one value per item.

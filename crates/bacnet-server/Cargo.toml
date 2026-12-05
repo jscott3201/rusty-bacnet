@@ -42,9 +42,11 @@ tokio-rustls = { workspace = true, optional = true }
 [features]
 sc-tls = ["bacnet-transport/sc-tls", "dep:tokio-rustls"]
 # Hooks for another crate's tests: the count of network-number controls that
-# asked for the database's write guard (#2507), and the ReinitializeDevice
-# context's after-reply runner for the Python binding's tests (#2924). Not
-# for production builds.
+# asked for the database's write guard (#2507), the ReinitializeDevice
+# context's after-reply runner for the Python binding's tests, and the
+# dispatcher's file, ReadRange and event-summary handlers with no Device
+# view for the CLI's tests and the benchmarks (#2924). Not for production
+# builds.
 test-support = []
 
 [dev-dependencies]

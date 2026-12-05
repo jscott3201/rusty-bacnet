@@ -2,11 +2,13 @@
 //! GetAlarmSummary and GetEnrollmentSummary for a device of 4,000 objects
 //! and one of 10,000 (#2920).
 //!
-//! Each request runs its handler on the database directly, with no
-//! transport: the work the server does under its database read guard. The
-//! device holds a Device object, 20 Notification Classes and inputs that
-//! report events intrinsically (3,979 or 9,979), each naming one of the
-//! classes. Every 50th input (2%: 80 or 200) is a Binary Input in alarm:
+//! Each request runs the server's own handler on the database directly,
+//! with no transport: the work the server does under its database read
+//! guard, within its default limits, the object limit raised to the
+//! device's size and, for the unfiltered GetEnrollmentSummary, the reply
+//! limit to its answer's (#2924). The device holds a Device object, 20
+//! Notification Classes and inputs that report events intrinsically (3,979
+//! or 9,979), each naming one of the classes. Every 50th input (2%: 80 or 200) is a Binary Input in alarm:
 //! OFFNORMAL, its transition unacknowledged. The rest are Analog and Binary
 //! Inputs in NORMAL. GetEventInformation answers with the inputs in alarm,
 //! GetAlarmSummary with the same, GetEnrollmentSummary asked for every
@@ -27,7 +29,10 @@ use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::notification_class::NotificationClass;
 use bacnet_objects::traits::BACnetObject;
-use bacnet_server::handlers::{handle_get_alarm_summary, handle_get_enrollment_summary};
+use bacnet_server::handlers::{
+    handle_get_alarm_summary_configured, handle_get_enrollment_summary_configured,
+};
+use bacnet_server::server::{GetAlarmSummaryBudget, GetEnrollmentSummaryBudget};
 use bacnet_services::alarm_event::{GetEventInformationAck, GetEventInformationRequest};
 use bacnet_services::alarm_summary::GetAlarmSummaryAck;
 use bacnet_services::enrollment_summary::{GetEnrollmentSummaryAck, GetEnrollmentSummaryRequest};
@@ -173,6 +178,27 @@ fn budget(db: &ObjectDatabase) -> GetEventInformationBudget {
     }
 }
 
+/// The server's GetAlarmSummary limits, the object limit raised to the
+/// device's size.
+fn alarm_budget(db: &ObjectDatabase) -> GetAlarmSummaryBudget {
+    let default = GetAlarmSummaryBudget::default();
+    GetAlarmSummaryBudget {
+        max_objects: default.max_objects.max(db.len()),
+        ..default
+    }
+}
+
+/// The server's GetEnrollmentSummary limits, the object limit raised to
+/// the device's size and the reply limit to an entry for every object, at
+/// most 20 octets each, so the unfiltered request is answered in full.
+fn enrollment_budget(db: &ObjectDatabase) -> GetEnrollmentSummaryBudget {
+    let default = GetEnrollmentSummaryBudget::default();
+    GetEnrollmentSummaryBudget {
+        max_objects: default.max_objects.max(db.len()),
+        max_service_ack_bytes: default.max_service_ack_bytes.max(db.len() * 20),
+    }
+}
+
 fn event_information_request() -> Vec<u8> {
     let mut encoded = BytesMut::new();
     GetEventInformationRequest {
@@ -217,7 +243,7 @@ fn check_answers(db: &ObjectDatabase, event_information: &[u8], enrollment: [&[u
     }
 
     let mut ack = BytesMut::new();
-    handle_get_alarm_summary(db, &mut ack).unwrap();
+    handle_get_alarm_summary_configured(db, &mut ack, alarm_budget(db)).unwrap();
     assert_eq!(
         GetAlarmSummaryAck::decode(&ack).unwrap().entries.len() as u32,
         alarms
@@ -225,7 +251,8 @@ fn check_answers(db: &ObjectDatabase, event_information: &[u8], enrollment: [&[u
 
     for (request, entries) in enrollment.into_iter().zip([inputs, alarms]) {
         let mut ack = BytesMut::new();
-        handle_get_enrollment_summary(db, request, &mut ack).unwrap();
+        handle_get_enrollment_summary_configured(db, request, &mut ack, enrollment_budget(db))
+            .unwrap();
         assert_eq!(
             GetEnrollmentSummaryAck::decode(&ack).unwrap().entries.len() as u32,
             entries
@@ -246,6 +273,8 @@ fn bench_device(c: &mut Criterion, objects: u32) {
     let active = enrollment_summary_request(Some(EnrollmentSummaryEventStateFilter::ACTIVE));
     check_answers(&db, &event_information, [&enrollment, &active]);
     let budget = budget(&db);
+    let alarm_budget = alarm_budget(&db);
+    let enrollment_budget = enrollment_budget(&db);
 
     let mut group = c.benchmark_group(format!("event_summary_{objects}_objects"));
     group.bench_function("get_event_information", |b| {
@@ -259,21 +288,23 @@ fn bench_device(c: &mut Criterion, objects: u32) {
     group.bench_function("get_alarm_summary", |b| {
         b.iter(|| {
             let mut ack = BytesMut::with_capacity(4_096);
-            handle_get_alarm_summary(&db, &mut ack).unwrap();
+            handle_get_alarm_summary_configured(&db, &mut ack, alarm_budget).unwrap();
             black_box(ack);
         })
     });
     group.bench_function("get_enrollment_summary", |b| {
         b.iter(|| {
             let mut ack = BytesMut::with_capacity(131_072);
-            handle_get_enrollment_summary(&db, &enrollment, &mut ack).unwrap();
+            handle_get_enrollment_summary_configured(&db, &enrollment, &mut ack, enrollment_budget)
+                .unwrap();
             black_box(ack);
         })
     });
     group.bench_function("get_enrollment_summary_active", |b| {
         b.iter(|| {
             let mut ack = BytesMut::with_capacity(4_096);
-            handle_get_enrollment_summary(&db, &active, &mut ack).unwrap();
+            handle_get_enrollment_summary_configured(&db, &active, &mut ack, enrollment_budget)
+                .unwrap();
             black_box(ack);
         })
     });
