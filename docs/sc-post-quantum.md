@@ -30,8 +30,8 @@ them on 2026-12-03, and the NIST FAQ was read again on 2026-12-04.
 | [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final), ML-KEM (NIST, August 2024) | Final | ML-KEM-768, as one half of each hybrid group. Never alone. |
 | [RFC 10024](https://datatracker.ietf.org/doc/rfc10024/), hybrid ECDHE-MLKEM key agreement for TLS 1.3 (August 2026, Proposed Standard; it was draft-ietf-tls-ecdhe-mlkem) | Published | Defines the two hybrid groups offered: X25519MLKEM768 (code point 4588, 0x11EC) and SecP256r1MLKEM768 (4587, 0x11EB). Its third group, SecP384r1MLKEM1024 (0x11ED), is not offered. |
 | [draft-ietf-tls-mlkem](https://datatracker.ietf.org/doc/draft-ietf-tls-mlkem/) (ML-KEM alone as a TLS group) | In the RFC Editor's queue | Not used: no group offers ML-KEM without an elliptic-curve half. |
-| [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), ML-DSA (NIST, August 2024) | Final | Not used for authentication. The TLS library can verify ML-DSA signatures and certificates, so the PICS lists the ML-DSA schemes, with a note that this stack does not issue or deploy ML-DSA certificates yet (#2872). |
-| [draft-ietf-tls-mldsa](https://datatracker.ietf.org/doc/draft-ietf-tls-mldsa/) (ML-DSA signature schemes in TLS 1.3) | In the RFC Editor's queue | The code points the TLS library uses for ML-DSA in a handshake. Not used by this stack; #2872 plans an opt-in mode. |
+| [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), ML-DSA (NIST, August 2024) | Final | Verified by default along with every classical algorithm of the TLS library. The opt-in `ml-dsa-required` authentication policy verifies ML-DSA-65 and ML-DSA-87 alone ([ML-DSA authentication](#ml-dsa-authentication), #2872). |
+| [draft-ietf-tls-mldsa](https://datatracker.ietf.org/doc/draft-ietf-tls-mldsa/) (ML-DSA signature schemes in TLS 1.3) | In the RFC Editor's queue | The code points the TLS library uses for ML-DSA in a handshake: `mldsa65` and `mldsa87` are the only two an `ml-dsa-required` end offers or asks for. |
 | [NIST SP 800-56C Rev. 2](https://csrc.nist.gov/pubs/sp/800/56/c/r2/final), key derivation | Final | Only through the TLS library's FIPS rule for hybrids ([FIPS](#fips)). |
 | [IANA TLS parameters](https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml): Supported Groups, SignatureScheme and Cipher Suites | Live registries | The names every surface prints (`X25519MLKEM768`, `secp256r1`, `TLS_AES_256_GCM_SHA384` and so on). |
 | [NIST's post-quantum FAQ](https://csrc.nist.gov/projects/post-quantum-cryptography/faqs), on AES key lengths | Checked 2026-12-04 | The basis for saying the symmetric suites stay usable: NIST says AES with 128-, 192- or 256-bit keys remains usable, absent new weaknesses. |
@@ -144,6 +144,47 @@ additional suites, signature schemes and key exchanges by IANA name, the
 TLS versions beyond 1.3 (none) and the policy, with a sentence for a
 non-default one.
 
+## ML-DSA authentication
+
+Opt-in, in the Rust API (#2872); the CLI, Python, TUI and MCP settings
+follow in a second change. `ScAuthenticationPolicy::MlDsaRequired`
+(`ml-dsa-required`) on a node or hub TLS configuration cuts the TLS
+library's own verification lists down to its ML-DSA-65 and ML-DSA-87
+entries, so that end offers and asks for those two signature schemes alone
+and verifies no certificate signed with anything else. The default,
+`any-supported`, is unchanged and already verifies ML-DSA beside the
+classical algorithms.
+
+**For operators.** This mode does not interoperate with other vendors'
+devices: the required profile's one signature is ECDSA on P-256, and a
+device that implements only that profile is refused. It is never a default.
+Use it only on a site where every BACnet/SC device verifies ML-DSA. It
+needs `hybrid-required` set first (a party able to forge classical
+signatures during a handshake can break a classical key exchange too, so
+any other pairing is refused), a CA bundle, chain and key that are all
+ML-DSA-65 or ML-DSA-87 (ML-DSA-44 is refused), and a TLS library outside
+FIPS mode. Each of these is refused with a typed error when the policy is
+set; nothing falls back to the default.
+
+**Changing a site over.** Under the default policy, put the old CA and the
+ML-DSA CA in one bundle, reissue every device's certificate, then remove
+the old CA and set the policy. While both issuers are trusted a classical
+certificate is still accepted, so that window should be short, and the
+policy refuses to be set while the old CA is still in the bundle.
+
+**Refusals.** `ScTlsFailure::Authentication(ScAuthenticationFailure)` names
+the policy. A dial that ends with an alert before any server certificate
+names the key-exchange policy too, because a peer without an ML-DSA key and
+a peer without a hybrid group send the same alert, and that alert is not
+authenticated. A hub counts `authentication_refusals`. After every
+handshake, resumed ones included, the stack checks the peer's leaf key
+against the policy, as a backstop behind the library's own verification.
+
+**Cost.** ML-DSA certificates and signatures are several kilobytes each, so
+a handshake carries more bytes and the accepting end signs more slowly than
+with P-256; `authentication_cost_tests.rs` in `bacnet-transport` prints the
+times on the machine it is run on.
+
 ## FIPS
 
 The project ships no FIPS build and makes no FIPS claim. A downstream build
@@ -168,14 +209,15 @@ release carries the fix.
 
 ## What is not implemented
 
-- **Post-quantum authentication.** Certificates and their signatures are
-  classical: ECDSA P-256 in the required profile and in the
+- **ML-DSA authentication outside Rust.** The policy is in the Rust API
+  only so far (#2872): the CLI, Python, TUI, MCP, the PICS line and a lab
+  recipe for an ML-DSA CA are a second change. Sites on the default policy
+  are as before: ECDSA P-256 in the required profile and in the
   [lab recipe](sc-check.md#a-lab-pki-with-openssl), ECDSA P-384 or RSA-3072
-  in its [variants](sc-check.md#p-384-and-rsa-3072-sites) for sites that
-  require them (#2873), or whatever classical key a site's CA issues. A
-  party able to forge those signatures while a connection is made can
-  impersonate a hub or node under any policy. An opt-in ML-DSA certificate
-  mode for sites whose peers can all verify it is #2872.
+  in its [variants](sc-check.md#p-384-and-rsa-3072-sites) (#2873). A party
+  able to forge classical signatures while a connection is made can
+  impersonate a hub or node on such a site under any key-exchange policy.
+- **ML-DSA in a FIPS build.** `ml-dsa-required` is refused there.
 - **A direct listener's session list outside Rust.** Python, the CLI, the
   TUI and the MCP server host no direct listener, so only Rust lists its
   sessions.
