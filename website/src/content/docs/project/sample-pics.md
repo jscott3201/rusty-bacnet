@@ -20,10 +20,10 @@ The PICS below comes from `BACnetServer::generate_pics` on a full server built f
 - **Data links:** BACnet/IP and BACnet/SC, as declared in its `PicsConfig`. The generator doesn't detect data links; the server that produced this page ran on BACnet/IP on loopback.
 - **Network layer:** router, BBMD and foreign-device registration off.
 - **BACnet/SC TLS:** the node role under the default key-exchange policy, as a TLS configuration of that policy reads back in this build. The sample has no certificate, so the line about signing says it depends on the key. The note under the table is the generator's own, printed because ML-DSA schemes are in the list.
-- **Device fields:** the Device's vendor name and model name are placeholders, and its firmware and application versions name v0.15.0, the release this site describes. The PICS takes these, and the protocol version and revision, from that Device object.
+- **Device fields:** the Device's vendor name and model name are placeholders, and its firmware and application versions name v0.16.0, the release this site describes. The PICS takes these, and the protocol version and revision, from that Device object.
 - **Declared fields:** the device profile is left unclaimed.
 
-The file is generated on the `dev` branch, like the [capability tables](/rusty-bacnet/project/conformance/), so it can include object types or services merged after v0.15.0. [Generate a PICS for your device](/rusty-bacnet/integrate/pics/) explains each section and what you fill in yourself.
+The file is generated on the `dev` branch, like the [capability tables](/rusty-bacnet/project/conformance/), so it can include object types or services merged after v0.16.0. [Generate a PICS for your device](/rusty-bacnet/integrate/pics/) explains each section and what you fill in yourself.
 
 <!-- generated:start by crates/bacnet-integration-tests/sample_pics.rs: the PICS generator's output -->
 
@@ -38,8 +38,8 @@ The file is generated on the `dev` branch, like the [capability tables](/rusty-b
 | Vendor ID | 0 |
 | Vendor Name | Placeholder (reference configuration) |
 | Model Name | Rusty BACnet catalogue reference |
-| Firmware Revision | 0.15.0 |
-| Application Software Version | 0.15.0 |
+| Firmware Revision | 0.16.0 |
+| Application Software Version | 0.16.0 |
 | Protocol Version | 1 |
 | Protocol Revision | 23 |
 
