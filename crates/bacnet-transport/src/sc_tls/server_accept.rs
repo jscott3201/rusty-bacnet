@@ -26,10 +26,17 @@ use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
 use super::ScTlsConfigError;
 use super::key_exchange::{self, KeyExchange};
 use super::material::Material;
-use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
+use super::session::Local;
+use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit, ScSignatureScheme};
 
 /// The server's side of an accepted TLS connection.
 pub(crate) type TlsStream = tokio_rustls::server::TlsStream<TcpStream>;
+
+/// A finished accept: the stream, and the scheme of the client's
+/// CertificateVerify as the client verifier's wrapper noted it once the
+/// verifier had accepted the signature (#2904); `None` on a resumed
+/// session, which carries none.
+pub(crate) type Accepted = (TlsStream, Option<ScSignatureScheme>);
 
 /// How one hub or direct listener accepts TLS. Clones share the
 /// configurations.
@@ -41,6 +48,9 @@ pub(crate) struct ServerAcceptor {
     /// The server's policy, for the hub's refusal count, its log and the
     /// check after the handshake.
     pub(crate) key_exchange: KeyExchange,
+    /// The limit the configurations were built with, which each session
+    /// they accept records (#2902).
+    peer_chain_limit: ScPeerChainLimit,
 }
 
 /// The two configurations a `prefer-hybrid` server chooses between. They
@@ -60,6 +70,7 @@ impl ServerAcceptor {
         main: Arc<ServerConfig>,
         hybrid_only: Option<Arc<ServerConfig>>,
         key_exchange: KeyExchange,
+        peer_chain_limit: ScPeerChainLimit,
     ) -> Self {
         let selection = hybrid_only.map(|hybrid_only| Selection {
             main: Arc::clone(&main),
@@ -75,6 +86,15 @@ impl ServerAcceptor {
             main: TlsAcceptor::from(main),
             selection,
             key_exchange,
+            peer_chain_limit,
+        }
+    }
+
+    /// The settings each session this server accepts records (#2902).
+    pub(crate) fn local(&self) -> Local {
+        Local {
+            key_exchange: self.key_exchange,
+            peer_chain_limit: self.peer_chain_limit,
         }
     }
 
@@ -84,10 +104,18 @@ impl ServerAcceptor {
     /// after every failure, an unreadable ClientHello's included (its
     /// `LazyConfigAcceptor` parts with the socket only on success); the
     /// `Option` stays so that a later release cannot make this panic.
+    ///
+    /// The handshake runs in an observation scope of its own, so the scheme
+    /// noted by the client verifier's wrapper is this connection's alone.
     pub(crate) async fn accept(
         &self,
         tcp: TcpStream,
-    ) -> Result<TlsStream, (io::Error, Option<TcpStream>)> {
+    ) -> Result<Accepted, (io::Error, Option<TcpStream>)> {
+        let (result, attempt) = super::attempt_capture::capture(self.handshake(tcp)).await;
+        result.map(|stream| (stream, attempt.signature_scheme))
+    }
+
+    async fn handshake(&self, tcp: TcpStream) -> Result<TlsStream, (io::Error, Option<TcpStream>)> {
         let returned = |(error, tcp)| (error, Some(tcp));
         let Some(selection) = &self.selection else {
             return self
@@ -189,7 +217,11 @@ pub(crate) fn hybrid_only_config(
 }
 
 /// A lone acceptor under the default policy, for tests that build their own
-/// server configuration.
+/// server configuration. That configuration has no peer chain limit wrapper:
+/// the limit its sessions record is the default, not one any verifier
+/// applied, and they record no handshake signature scheme. Neither value is
+/// a checked one; tests that read them build the acceptor from a node or
+/// hub configuration instead.
 #[cfg(test)]
 impl From<TlsAcceptor> for ServerAcceptor {
     fn from(main: TlsAcceptor) -> Self {
@@ -200,6 +232,7 @@ impl From<TlsAcceptor> for ServerAcceptor {
                 policy: ScKeyExchangePolicy::PreferHybrid,
                 fips_fallback: false,
             },
+            peer_chain_limit: ScPeerChainLimit::DEFAULT,
         }
     }
 }

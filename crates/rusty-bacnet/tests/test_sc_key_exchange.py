@@ -18,6 +18,7 @@ TLS_KEYS = {
     "key_exchange_fips_fallback", "key_exchange_group",
     "key_exchange_kind", "tls_version", "cipher_suite", "handshake", "hello_retry", "leaf",
     "leaf_authentication", "presented", "presented_omitted", "peer_name", "key_pin",
+    "peer_chain_limit", "peer_signature_scheme",
 }
 
 
@@ -147,6 +148,10 @@ class KeyExchangeTests(ClientScFixture):
         self.assertEqual(tls["leaf_authentication"], "leaf-classical")
         self.assertEqual((tls["presented"], tls["presented_omitted"]), ([], 0))
         self.assertEqual((tls["peer_name"], tls["key_pin"]), ("matched", "none-set"))
+        # The limit the dial was made under and the hub's handshake
+        # signature, by its IANA name (#2902, #2904).
+        self.assertEqual(tls["peer_chain_limit"], 4)
+        self.assertEqual(tls["peer_signature_scheme"], "ecdsa_secp256r1_sha256")
 
         status = await hub.status()
         self.assertEqual(status["key_exchange_policy"], "prefer-hybrid")
@@ -166,6 +171,8 @@ class KeyExchangeTests(ClientScFixture):
         self.assertEqual(session["tls"]["peer_name"], "not-checked")
         self.assertEqual(session["tls"]["key_exchange_group"], HYBRID)
         self.assertEqual(session["tls"]["cipher_suite"], tls["cipher_suite"])
+        self.assertEqual(session["tls"]["peer_chain_limit"], 4)
+        self.assertEqual(session["tls"]["peer_signature_scheme"], "ecdsa_secp256r1_sha256")
 
     async def test_each_class_hands_its_policy_to_the_transport(self):
         # The hub sees what every dialler's policy led to: a classical-only

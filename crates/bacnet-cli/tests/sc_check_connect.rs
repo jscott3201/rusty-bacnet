@@ -149,7 +149,9 @@ async fn a_hub_that_accepts_is_reported_and_left() {
             "key_pin",
             "leaf",
             "leaf_authentication",
+            "peer_chain_limit",
             "peer_name",
+            "peer_signature_scheme",
             "presented",
             "presented_omitted",
             "side",
@@ -164,6 +166,10 @@ async fn a_hub_that_accepts_is_reported_and_left() {
     assert_eq!(tls["key_exchange_policy"], "classical-only");
     assert_eq!(tls["key_exchange_kind"], "classical");
     assert_eq!(keys(&tls["leaf"]), ["public_key", "signature"]);
+    // The limit the session was made under, and the scheme the hub signed
+    // its handshake with (#2902, #2904).
+    assert_eq!(tls["peer_chain_limit"], 3);
+    assert_eq!(tls["peer_signature_scheme"], "ecdsa_secp256r1_sha256");
 
     let output = Process::spawn(node.check(&url).args(["--format", "table"]))
         .output()
@@ -174,10 +180,20 @@ async fn a_hub_that_accepts_is_reported_and_left() {
         .find("SC offline inspection")
         .expect("the inventory first");
     let connected = text
-        .find(&format!("\nHub connection: {url} (peer chain limit 4)\n  Connected, then disconnected.\n  TLS: TLS 1.3"))
+        .find(&format!(
+            "\nHub connection: {url}\n  Connected, then disconnected.\n  TLS: TLS 1.3"
+        ))
         .unwrap_or_else(|| panic!("{text}"));
     assert!(at < connected, "{text}");
     assert!(text.contains("\n  Policy: prefer-hybrid"), "{text}");
+    assert!(
+        text.contains("\n  Chain: 4 certificates at most from the peer, "),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n  Signature: ecdsa_secp256r1_sha256, the peer's handshake signature\n"),
+        "{text}"
+    );
     assert!(
         text.contains("\n  Identity: the certificate names the dialled host\n"),
         "{text}"

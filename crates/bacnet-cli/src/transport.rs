@@ -253,10 +253,12 @@ fn log_sc_session(
     if let Some(session) = client.transport().tls_session() {
         let report = bacnet_ops::sc_report::ScTlsReport::of(&session);
         tracing::info!(
-            "SC: hub connection over {}; {}; policy {}; leaf {}",
+            "SC: hub connection over {}; {}; policy {}; chain {}; signature {}; leaf {}",
             report.summary(),
             report.handshake_text(),
             report.policy_text(),
+            report.chain_limit_text(),
+            report.signature_text(),
             report.leaf_text()
         );
     }

@@ -57,6 +57,16 @@ async fn the_policy_reaches_the_handshake_and_the_result_is_printed() {
             line.contains("(leaf only; the path above it is not judged)"),
             "{line}"
         );
+        // The limit the connection was made under and the hub's handshake
+        // signature (#2902, #2904).
+        assert!(
+            line.contains("; chain 4 certificates at most from the peer, "),
+            "{line}"
+        );
+        assert!(
+            line.contains("; signature ecdsa_secp256r1_sha256, the peer's handshake signature;"),
+            "{line}"
+        );
 
         let stderr = run(Some("classical-only")).await;
         let line = connection_line(&stderr);

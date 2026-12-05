@@ -17,8 +17,8 @@ use x509_parser::public_key::RSAPublicKey;
 
 use crate::sc::{
     MAX_OID_TEXT, MAX_PRESENTED, ScCertificateAlgorithms, ScCipherSuite, ScHandshakeKind,
-    ScKeyPinOutcome, ScPeerNameOutcome, ScPublicKeyAlgorithm, ScSignatureAlgorithm, ScTlsSession,
-    ScTlsSide, ScTlsVersion,
+    ScKeyPinOutcome, ScPeerChainLimit, ScPeerNameOutcome, ScPublicKeyAlgorithm,
+    ScSignatureAlgorithm, ScSignatureScheme, ScTlsSession, ScTlsSide, ScTlsVersion,
 };
 
 use super::key_exchange::KeyExchange;
@@ -27,23 +27,47 @@ use super::key_exchange::KeyExchange;
 /// and how many more entries there were.
 pub(crate) type Summary = (ScCertificateAlgorithms, Vec<ScCertificateAlgorithms>, u16);
 
-/// What a connection learned of the peer's name and key (#2855).
-pub(crate) type Identity = (ScPeerNameOutcome, ScKeyPinOutcome);
+/// This end's settings a session records (#2902), copied from the
+/// configuration whose TLS objects ran the handshake: a configuration built
+/// later changes nothing a session reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Local {
+    pub(crate) key_exchange: KeyExchange,
+    pub(crate) peer_chain_limit: ScPeerChainLimit,
+}
+
+/// What a connection learned of the peer: whether its certificate named
+/// the dialled host and whether its key matched a hub key pin (#2855), and
+/// the scheme of its CertificateVerify, as a verifier wrapper noted it
+/// (#2904), `None` when none was seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Identity {
+    pub(crate) peer_name: ScPeerNameOutcome,
+    pub(crate) key_pin: ScKeyPinOutcome,
+    pub(crate) signature_scheme: Option<ScSignatureScheme>,
+}
 
 /// What `tls`, a connection this end accepted, negotiated, read once after
-/// the handshake. The accepting side checks no name and no pin.
+/// the handshake, with the scheme the client verifier's wrapper noted. The
+/// accepting side checks no name and no pin.
 pub(crate) fn capture(
     tls: &rustls::CommonState,
     side: ScTlsSide,
-    key_exchange: KeyExchange,
+    local: Local,
+    signature_scheme: Option<ScSignatureScheme>,
 ) -> ScTlsSession {
     let chain = tls.peer_certificates().unwrap_or_default();
+    let identity = Identity {
+        peer_name: ScPeerNameOutcome::NotChecked,
+        key_pin: ScKeyPinOutcome::NoneSet,
+        signature_scheme,
+    };
     capture_with(
         tls,
         side,
-        key_exchange,
+        local,
         summarize(chain, |der| algorithms(der.as_ref())),
-        (ScPeerNameOutcome::NotChecked, ScKeyPinOutcome::NoneSet),
+        identity,
     )
 }
 
@@ -60,11 +84,11 @@ pub(crate) fn handshake_kind(tls: &rustls::CommonState) -> ScHandshakeKind {
 
 /// As [`capture`], for a caller that has already decoded the peer's
 /// certificates: `certificates` is their summary, so none is parsed again;
-/// `identity` is what the connection learned of the peer's name and key.
+/// `identity` is what the connection learned of the peer.
 pub(crate) fn capture_with(
     tls: &rustls::CommonState,
     side: ScTlsSide,
-    key_exchange: KeyExchange,
+    local: Local,
     certificates: Summary,
     identity: Identity,
 ) -> ScTlsSession {
@@ -76,11 +100,10 @@ pub(crate) fn capture_with(
         Some(rustls::HandshakeKind::Resumed) | None => None,
     };
     let (leaf, presented, presented_omitted) = certificates;
-    let (peer_name, key_pin) = identity;
     ScTlsSession {
         side,
-        policy: key_exchange.policy,
-        fips_fallback: key_exchange.fips_fallback,
+        policy: local.key_exchange.policy,
+        fips_fallback: local.key_exchange.fips_fallback,
         handshake,
         hello_retry,
         version: tls
@@ -93,8 +116,10 @@ pub(crate) fn capture_with(
         leaf,
         presented,
         presented_omitted,
-        peer_name,
-        key_pin,
+        peer_name: identity.peer_name,
+        key_pin: identity.key_pin,
+        peer_chain_limit: local.peer_chain_limit,
+        peer_signature_scheme: identity.signature_scheme,
     }
 }
 

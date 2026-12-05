@@ -6,7 +6,10 @@
 //! The wrapper decides on the count and nothing else. A chain within the
 //! limit goes to the wrapped verifier unchanged, and every other method
 //! passes straight through, so what is checked and how is the TLS
-//! library's own verifier's, as before.
+//! library's own verifier's, as before. On the accepting side, where it is
+//! the only wrapper, it also notes the scheme of a client's handshake
+//! signature once the wrapped verifier has accepted it, for the session
+//! report (#2904); the verdict it returns is that verifier's, unchanged.
 //!
 //! The refusal travels inside the TLS library's error as a certificate
 //! error of its "other" kind: the library answers it with the alert it
@@ -182,13 +185,16 @@ impl ClientCertVerifier for ChainLimited<dyn ClientCertVerifier> {
         self.inner.verify_tls12_signature(message, cert, dss)
     }
 
+    /// The wrapped verifier's answer, unchanged; the client's scheme is
+    /// noted only once it accepted (#2904).
     fn verify_tls13_signature(
         &self,
         message: &[u8],
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        self.inner.verify_tls13_signature(message, cert, dss)
+        let verdict = self.inner.verify_tls13_signature(message, cert, dss);
+        super::attempt_capture::signature_checked(verdict, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {

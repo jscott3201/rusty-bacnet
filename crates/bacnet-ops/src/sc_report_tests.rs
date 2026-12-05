@@ -1,7 +1,7 @@
 use super::*;
 use bacnet_transport::sc::{
-    ScKeyExchangeGroup, ScKeyPinOutcome, ScPeerNameOutcome, ScPublicKeyAlgorithm,
-    ScSignatureAlgorithm, ScTlsAlert,
+    ScKeyExchangeGroup, ScKeyPinOutcome, ScPeerChainLimit, ScPeerNameOutcome, ScPublicKeyAlgorithm,
+    ScSignatureAlgorithm, ScSignatureScheme, ScTlsAlert,
 };
 use serde_json::json;
 
@@ -43,6 +43,8 @@ fn a_report_serializes_decoded_names_under_stable_field_names() {
             "presented_omitted": 0,
             "peer_name": "matched",
             "key_pin": "none-set",
+            "peer_chain_limit": 4,
+            "peer_signature_scheme": "ecdsa_secp256r1_sha256",
         })
     );
     assert_eq!(
@@ -307,4 +309,81 @@ fn the_identity_line_says_what_the_dial_learned() {
     // A resumed accepted session has no identity line.
     let accepted = hybrid().resumed_with_presented(Vec::new(), 0);
     assert_eq!(ScTlsReport::of(&accepted).identity_text(), None);
+}
+
+/// The label's text among the `(label, text)` lines of `report`.
+fn line(report: &ScTlsReport, label: &str) -> Option<String> {
+    report
+        .lines()
+        .into_iter()
+        .find(|(l, _)| *l == label)
+        .map(|(_, text)| text)
+}
+
+/// The peer chain limit (#2902) and the peer's handshake signature (#2904)
+/// as the session recorded them: the limit as a count, the scheme by its
+/// name, its code point when it has none, and `not-observed` on a resumed
+/// session; each on a line of its own.
+#[test]
+fn the_chain_limit_and_signature_read_as_the_session_recorded_them() {
+    let limit = |count| ScPeerChainLimit::new(count).unwrap();
+    let report = ScTlsReport::of(
+        &hybrid()
+            .with_peer_chain_limit(limit(1))
+            .with_peer_signature_scheme(Some(ScSignatureScheme::MlDsa65)),
+    );
+    assert_eq!(report.peer_chain_limit, 1);
+    assert_eq!(report.peer_signature_scheme, "mldsa65");
+    assert_eq!(
+        line(&report, "Chain").as_deref(),
+        Some("1 certificate at most from the peer, the limit at connection time")
+    );
+    assert_eq!(
+        line(&report, "Signature").as_deref(),
+        Some("mldsa65, the peer's handshake signature")
+    );
+    let labels: Vec<_> = report.lines().into_iter().map(|(label, _)| label).collect();
+    assert_eq!(
+        labels,
+        [
+            "TLS",
+            "Handshake",
+            "Policy",
+            "Chain",
+            "Identity",
+            "Signature",
+            "Leaf"
+        ]
+    );
+
+    let unnamed = ScSignatureScheme::from_code_point(0x0bad);
+    let report = ScTlsReport::of(
+        &hybrid()
+            .with_peer_chain_limit(limit(ScPeerChainLimit::MAX))
+            .with_peer_signature_scheme(Some(unnamed)),
+    );
+    assert_eq!(report.peer_chain_limit, 16);
+    assert_eq!(report.peer_signature_scheme, unnamed.to_string());
+    assert!(report.peer_signature_scheme.contains("0x"), "{report:?}");
+    let chain = line(&report, "Chain").unwrap();
+    assert!(chain.starts_with("16 certificates at most"), "{chain}");
+    // The longest Chain text, and a Signature text with the longest scheme
+    // name, fit an 80-column terminal beside a 10-column label and borders.
+    assert!(chain.chars().count() <= 68, "{chain}");
+    let longest = ScTlsReport::of(
+        &hybrid().with_peer_signature_scheme(Some(ScSignatureScheme::EcdsaSecp521r1Sha512)),
+    );
+    let signature = line(&longest, "Signature").unwrap();
+    assert!(signature.chars().count() <= 68, "{signature}");
+
+    let resumed = ScTlsReport::of(&hybrid().resumed_with_presented(Vec::new(), 0));
+    assert_eq!(resumed.peer_signature_scheme, NOT_OBSERVED);
+    assert_eq!(resumed.peer_chain_limit, 4);
+    assert_eq!(
+        line(&resumed, "Signature").as_deref(),
+        Some("not observed: resumed session, signed when it began")
+    );
+    let json = serde_json::to_value(&resumed).unwrap();
+    assert_eq!(json["peer_signature_scheme"], json!("not-observed"));
+    assert_eq!(json["peer_chain_limit"], json!(4));
 }

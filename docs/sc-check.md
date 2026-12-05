@@ -229,9 +229,11 @@ bacnet sc-check --connect --sc-ca site-ca.pem --sc-cert node.pem \
 ```
 
 In text, the connection follows the inventory: on success the TLS version,
-cipher suite and key-exchange group, the handshake, the policy and the hub's
-leaf, as the TUI's connection view shows them, and the hub check's line when
-it is not the default; on failure the phase that
+cipher suite and key-exchange group, the handshake, the policy, the peer
+chain limit the connection was made under (#2902), the scheme the hub
+signed its handshake with (#2904) and the hub's leaf, as the TUI's
+connection view shows them, and the hub check's line when it is not the
+default; on failure the limit the dial used, in the heading, the phase that
 failed (URL, DNS, TCP, TLS, WebSocket, Connect), each phase's mark, the TUI
 doctor's hint, the error's own text with its BACnet/SC error code, and any
 certificates a refused hub presented. A dial that fails, or whose
@@ -248,8 +250,12 @@ has the fields the TUI and the MCP `transport_security` resource use:
 `tls_version`, `cipher_suite`, `handshake`, `hello_retry`, `leaf` (object with
 `public_key` and `signature`), `leaf_authentication`, `presented`,
 `presented_omitted`, `peer_name` (`matched`, or `not-matched` when the hub
-name check is off and the certificate does not name the host) and `key_pin`
-(`none-set` or `matched`). `failure`, when the dial failed, has nullable string
+name check is off and the certificate does not name the host), `key_pin`
+(`none-set` or `matched`), integer `peer_chain_limit` (the limit the
+session recorded; #2902) and string `peer_signature_scheme` (the scheme of
+the hub's handshake signature by IANA name, such as
+`ecdsa_secp256r1_sha256`, or `not-observed` on a resumed session; #2904).
+`failure`, when the dial failed, has nullable string
 `phase` (`url`, `dns`, `tcp`, `tls`, `websocket` or `connect`; null when the
 error does not say), strings `summary`, `hint` and `detail`, nullable string
 `error_code`, and array `presented` of objects with `subject`, `issuer`,

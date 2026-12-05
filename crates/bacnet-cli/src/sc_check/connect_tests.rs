@@ -109,6 +109,60 @@ fn an_unplaced_failure_has_no_phase() {
     assert!(text.contains("no such setting"), "{text}");
 }
 
+/// Once connected, the peer chain limit and the hub's handshake signature
+/// come from the session (#2902, #2904), each on a line of its own, and the
+/// header no longer names the configured limit.
+#[test]
+fn a_connected_report_reads_the_limit_and_signature_from_the_session() {
+    use bacnet_transport::sc::{
+        ScCertificateAlgorithms, ScKeyExchangeGroup, ScKeyExchangePolicy, ScPeerChainLimit,
+        ScSignatureScheme, ScTlsSession,
+    };
+    let session = ScTlsSession::for_tests(
+        ScKeyExchangePolicy::PreferHybrid,
+        Some(ScKeyExchangeGroup::X25519Mlkem768),
+        ScCertificateAlgorithms::UNKNOWN,
+    )
+    .with_peer_chain_limit(ScPeerChainLimit::new(6).unwrap())
+    .with_peer_signature_scheme(Some(ScSignatureScheme::EcdsaSecp384r1Sha384));
+    let connection = Connection {
+        hub_url: "wss://hub.example.com:4443".into(),
+        // A configured value the session does not carry: never shown.
+        peer_chain_limit: 9,
+        hub_name_check: "required",
+        hub_key_pins: 0,
+        connected: true,
+        tls: Some(ScTlsReport::of(&session)),
+        failure: None,
+    };
+    let mut text = Vec::new();
+    human(&connection, &mut text).unwrap();
+    let text = String::from_utf8(text).unwrap();
+    assert!(
+        text.starts_with("\nHub connection: wss://hub.example.com:4443\n  Connected"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n  Chain: 6 certificates at most from the peer, "),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n  Signature: ecdsa_secp384r1_sha384, the peer's handshake signature\n"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("limit 9") && !text.contains(" 9 certificates"),
+        "{text}"
+    );
+    let json = serde_json::to_value(&connection).unwrap();
+    assert_eq!(json["peer_chain_limit"], 9);
+    assert_eq!(json["tls"]["peer_chain_limit"], 6);
+    assert_eq!(
+        json["tls"]["peer_signature_scheme"],
+        "ecdsa_secp384r1_sha384"
+    );
+}
+
 /// The hub check the dial ran under (#2855) is a line of its own only
 /// when it is not the default, so a default report reads as before.
 #[test]

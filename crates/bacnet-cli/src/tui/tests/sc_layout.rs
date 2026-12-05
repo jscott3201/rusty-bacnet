@@ -127,6 +127,25 @@ fn the_identity_panel_reads_whole_at_80_columns() {
     assert_snapshot!("sc_connected_80x24", text);
 }
 
+/// What the hub connection negotiated, at 80 columns: the peer chain limit
+/// (#2902) and the hub's handshake signature (#2904) each fit on one row
+/// beside their labels.
+#[test]
+fn the_session_lines_fit_at_80_columns() {
+    let mut app = fresh();
+    let tls = Some(Box::new(super::sc_screen::hub_tls()));
+    sc(&mut app, ScReport::Chain(hub_chain(), tls));
+    let text = screen(&mut app, 80, 24);
+    // Each whole, on the row that starts with its label.
+    for line in [
+        "│Chain     4 certificates at most from the peer, the limit at connection time",
+        "│Signature ecdsa_secp256r1_sha256, the peer's handshake signature",
+    ] {
+        assert!(text.contains(line), "{line:?} in\n{text}");
+    }
+    assert_snapshot!("sc_connected_tls_80x24", text);
+}
+
 #[test]
 fn a_cut_timeline_counts_the_events_above() {
     let mut app = fresh();

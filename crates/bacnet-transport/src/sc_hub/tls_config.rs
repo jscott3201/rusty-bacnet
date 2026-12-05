@@ -488,7 +488,12 @@ impl ScHubTlsConfig {
     }
 
     pub(super) fn into_acceptor(self) -> ServerAcceptor {
-        ServerAcceptor::new(self.inner, self.hybrid_only, self.key_exchange)
+        ServerAcceptor::new(
+            self.inner,
+            self.hybrid_only,
+            self.key_exchange,
+            self.peer_chain_limit,
+        )
     }
 }
 

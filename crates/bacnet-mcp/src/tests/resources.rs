@@ -433,6 +433,8 @@ async fn the_session_reports_an_sc_links_tls_and_nothing_on_other_transports() {
             presented_omitted: 0,
             peer_name: "not-observed",
             key_pin: "none-set",
+            peer_chain_limit: 6,
+            peer_signature_scheme: bacnet_ops::sc_report::NOT_OBSERVED.into(),
         }),
     };
     let body = content(Some(link)).unwrap();
@@ -452,6 +454,10 @@ async fn the_session_reports_an_sc_links_tls_and_nothing_on_other_transports() {
     assert_eq!(tls["leaf_authentication"], json!("leaf-classical"));
     assert_eq!(tls["peer_name"], json!("not-observed"));
     assert_eq!(tls["key_pin"], json!("none-set"));
+    // The limit the link was made under, and no handshake signature on a
+    // resumed session (#2902, #2904).
+    assert_eq!(tls["peer_chain_limit"], json!(6));
+    assert_eq!(tls["peer_signature_scheme"], json!("not-observed"));
     let note = body["note"].as_str().unwrap();
     assert!(
         note.contains("never by itself a reason to lower it"),

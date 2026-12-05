@@ -5741,6 +5741,17 @@ class ScTlsReport(TypedDict):
     key_pin: Literal["matched", "none-set"]
     """``"matched"`` when the peer's key matched one of the hub key pins.
     With pins set, a key that matched none was refused."""
+    peer_chain_limit: int
+    """This end's ``sc_peer_chain_limit`` when the connection was made
+    (#2902): the most certificates the peer could present, its leaf
+    included. Kept with the session, so a later configuration does not
+    change it."""
+    peer_signature_scheme: str
+    """The signature scheme of the peer's handshake signature (its
+    CertificateVerify, #2904) by IANA name, such as
+    ``"ecdsa_secp256r1_sha256"`` or ``"mldsa65"``; its code point when it
+    has no name here; ``"not-observed"`` on a resumed session, which
+    carries none (the peer signed when the session began)."""
 
 class ScKeyExchangeFailure(TypedDict):
     """A handshake refused by this end's key-exchange policy (#2871).

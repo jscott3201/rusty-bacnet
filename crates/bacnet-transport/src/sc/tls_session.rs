@@ -11,7 +11,7 @@
 use std::fmt;
 
 use super::algorithm_names as names;
-use super::{ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy};
+use super::{ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy, ScPeerChainLimit};
 
 /// How TLS authenticated this physical connection.
 #[non_exhaustive]
@@ -561,14 +561,18 @@ pub struct ScTlsSession {
     pub(crate) presented_omitted: u16,
     pub(crate) peer_name: ScPeerNameOutcome,
     pub(crate) key_pin: ScKeyPinOutcome,
+    pub(crate) peer_chain_limit: ScPeerChainLimit,
+    pub(crate) peer_signature_scheme: Option<ScSignatureScheme>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl ScTlsSession {
     /// A report with these values, for a front end's tests: a full
-    /// handshake that dialled, whose certificate named the host and whose
-    /// key no pin was checked against, with no certificate beside the
-    /// leaf. A real one comes only from a finished handshake.
+    /// handshake that dialled under the default peer chain limit, whose
+    /// certificate named the host and whose key no pin was checked against,
+    /// with no certificate beside the leaf, and whose peer signed the
+    /// handshake with `ecdsa_secp256r1_sha256`. A real one comes only from
+    /// a finished handshake.
     pub fn for_tests(
         policy: ScKeyExchangePolicy,
         key_exchange: Option<ScKeyExchangeGroup>,
@@ -588,6 +592,8 @@ impl ScTlsSession {
             presented_omitted: 0,
             peer_name: ScPeerNameOutcome::Matched,
             key_pin: ScKeyPinOutcome::NoneSet,
+            peer_chain_limit: ScPeerChainLimit::DEFAULT,
+            peer_signature_scheme: Some(ScSignatureScheme::EcdsaSecp256r1Sha256),
         }
     }
 
@@ -596,6 +602,21 @@ impl ScTlsSession {
     pub fn with_identity(mut self, peer_name: ScPeerNameOutcome, key_pin: ScKeyPinOutcome) -> Self {
         self.peer_name = peer_name;
         self.key_pin = key_pin;
+        self
+    }
+
+    /// The same report, made under this peer chain limit (#2902).
+    #[must_use]
+    pub fn with_peer_chain_limit(mut self, limit: ScPeerChainLimit) -> Self {
+        self.peer_chain_limit = limit;
+        self
+    }
+
+    /// The same report, with the peer's handshake signed with `scheme`, or
+    /// with no signature seen (`None`) (#2904).
+    #[must_use]
+    pub fn with_peer_signature_scheme(mut self, scheme: Option<ScSignatureScheme>) -> Self {
+        self.peer_signature_scheme = scheme;
         self
     }
 
@@ -609,7 +630,8 @@ impl ScTlsSession {
     }
 
     /// The same report as a resumed handshake that accepted, with these
-    /// certificates presented after the leaf and `omitted` more counted.
+    /// certificates presented after the leaf and `omitted` more counted,
+    /// and no handshake signature seen.
     #[must_use]
     pub fn resumed_with_presented(
         mut self,
@@ -623,6 +645,7 @@ impl ScTlsSession {
         self.presented_omitted = omitted;
         self.peer_name = ScPeerNameOutcome::NotChecked;
         self.key_pin = ScKeyPinOutcome::NoneSet;
+        self.peer_signature_scheme = None;
         self
     }
 }
@@ -705,6 +728,27 @@ impl ScTlsSession {
     /// Whether the peer's key matched one of the hub key pins (#2855).
     pub fn key_pin(&self) -> ScKeyPinOutcome {
         self.key_pin
+    }
+
+    /// This end's peer chain limit when the handshake ran (#2902): the most
+    /// certificates the peer could present, its leaf included. A copy taken
+    /// from the configuration that made the connection, as the
+    /// [`key_exchange_policy`](Self::key_exchange_policy) is, so a
+    /// configuration built later with another limit changes nothing this
+    /// session reports. A resumed session was counted when it began, under
+    /// the same limit: each configuration keeps its own session cache.
+    pub fn peer_chain_limit(&self) -> ScPeerChainLimit {
+        self.peer_chain_limit
+    }
+
+    /// The signature scheme of the peer's CertificateVerify, the handshake
+    /// signature made with its leaf's key (#2904), noted once the TLS
+    /// library's own verifier had accepted that signature. `None` when this
+    /// connection carried none: a resumed session, whose peer signed when
+    /// the session began, as [`peer_name`](Self::peer_name) reads
+    /// [`NotObserved`](ScPeerNameOutcome::NotObserved) on a resumed dial.
+    pub fn peer_signature_scheme(&self) -> Option<ScSignatureScheme> {
+        self.peer_signature_scheme
     }
 
     /// Whether the key exchange has a post-quantum part. `Unknown` when the

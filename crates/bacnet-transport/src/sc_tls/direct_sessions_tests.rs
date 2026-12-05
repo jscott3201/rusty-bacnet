@@ -8,7 +8,10 @@ use std::time::Duration;
 use bytes::BytesMut;
 
 use super::*;
-use crate::sc::{ScConnection, ScKeyExchangeGroup, ScKeyExchangeKind, ScTlsSide, WebSocketPort};
+use crate::sc::{
+    ScConnection, ScKeyExchangeGroup, ScKeyExchangeKind, ScPeerChainLimit, ScSignatureScheme,
+    ScTlsSide, WebSocketPort,
+};
 use crate::sc_frame::{ScFunction, ScMessage, decode_sc_message, encode_sc_message};
 use crate::sc_tls::direct_accept::direct_accept_tests::TestCa;
 use crate::sc_tls::{DirectAcceptConfig, TlsWebSocket};
@@ -32,8 +35,15 @@ async fn until(what: &str, check: impl Fn() -> bool) {
     panic!("never happened: {what}");
 }
 
+/// The listener's peer chain limit: not the default, so a session that
+/// recorded the default instead shows (#2902).
+const CHAIN_LIMIT: usize = 5;
+
 async fn start(ca: &TestCa, limit: usize) -> DirectListener {
-    let tls = ca.node_config(vec!["localhost".into(), "127.0.0.1".into()]);
+    let tls = ca
+        .node_config(vec!["localhost".into(), "127.0.0.1".into()])
+        .with_peer_chain_limit(ScPeerChainLimit::new(CHAIN_LIMIT).unwrap())
+        .unwrap();
     let config = DirectAcceptConfig::new(
         "127.0.0.1:0".parse().unwrap(),
         LISTENER_VMAC,
@@ -52,16 +62,24 @@ async fn connect(
     vmac: [u8; 6],
     uuid: [u8; 16],
 ) -> (TlsWebSocket, ScMessage) {
+    let tls = ca.node_config(vec!["node".into()]);
+    connect_with(listener, tls, vmac, uuid).await
+}
+
+/// [`connect`], dialling with `tls`.
+async fn connect_with(
+    listener: &DirectListener,
+    tls: crate::sc_tls::ScNodeTlsConfig,
+    vmac: [u8; 6],
+    uuid: [u8; 16],
+) -> (TlsWebSocket, ScMessage) {
     let url = format!(
         "wss://localhost:{}/.bacnet/sc",
         listener.local_addr().port()
     );
-    let ws = bounded(TlsWebSocket::connect_direct(
-        &url,
-        ca.node_config(vec!["node".into()]),
-    ))
-    .await
-    .unwrap();
+    let ws = bounded(TlsWebSocket::connect_direct(&url, tls))
+        .await
+        .unwrap();
     let request = ScConnection::new(vmac, uuid).build_connect_request();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &request);
@@ -128,6 +146,14 @@ async fn each_established_peer_is_listed_once_and_never_more_than_the_limit() {
             Some(ScKeyExchangeGroup::X25519Mlkem768)
         );
         assert_eq!(session.tls.key_exchange_kind(), ScKeyExchangeKind::Hybrid);
+        // The listener's own limit, and the scheme the dialling node signed
+        // its full handshake with, as the listener's verifier accepted it
+        // (#2902, #2904).
+        assert_eq!(session.tls.peer_chain_limit().get(), CHAIN_LIMIT);
+        assert_eq!(
+            session.tls.peer_signature_scheme(),
+            Some(ScSignatureScheme::EcdsaSecp256r1Sha256)
+        );
     }
 
     // A third peer is over the limit: refused, and not listed.
@@ -151,4 +177,34 @@ async fn each_established_peer_is_listed_once_and_never_more_than_the_limit() {
     .await;
     listener.stop().await;
     assert!(listener.sessions().is_empty());
+}
+
+/// A node's direct dial to a direct listener (#2902, #2904): each end's
+/// session keeps its own peer chain limit, and the scheme the other end
+/// signed its handshake with, as each end's verifier wrapper noted it.
+#[tokio::test]
+async fn a_direct_dial_records_each_ends_limit_and_the_peers_signature() {
+    let ca = TestCa::generate();
+    let mut listener = start(&ca, 2).await;
+    let dialler = ca
+        .node_config(vec!["node".into()])
+        .with_peer_chain_limit(ScPeerChainLimit::new(3).unwrap())
+        .unwrap();
+    let (ws, accepted) = connect_with(&listener, dialler, [0x04; 6], [4; 16]).await;
+    assert_eq!(accepted.function, ScFunction::ConnectAccept);
+    let p256 = Some(ScSignatureScheme::EcdsaSecp256r1Sha256);
+
+    let dialled = ws.peer_info().session();
+    assert_eq!(dialled.side(), ScTlsSide::Dialled);
+    assert_eq!(dialled.peer_chain_limit().get(), 3);
+    assert_eq!(dialled.peer_signature_scheme(), p256);
+
+    let sessions = listener.sessions();
+    assert_eq!(sessions.len(), 1);
+    let accepted = &sessions[0].tls;
+    assert_eq!(accepted.side(), ScTlsSide::Accepted);
+    assert_eq!(accepted.peer_chain_limit().get(), CHAIN_LIMIT);
+    assert_eq!(accepted.peer_signature_scheme(), p256);
+    drop(ws);
+    listener.stop().await;
 }

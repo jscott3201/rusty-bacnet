@@ -235,7 +235,12 @@ impl ScNodeTlsConfig {
                 settings.peer_chain_limit,
                 &settings.hub,
             )?,
-            server: ServerAcceptor::new(main, hybrid_only, settings.key_exchange),
+            server: ServerAcceptor::new(
+                main,
+                hybrid_only,
+                settings.key_exchange,
+                settings.peer_chain_limit,
+            ),
             material,
             settings,
         })
@@ -436,6 +441,14 @@ impl ScNodeTlsConfig {
 
     pub(crate) fn key_exchange(&self) -> KeyExchange {
         self.settings.key_exchange
+    }
+
+    /// The settings a session made with this configuration records (#2902).
+    pub(super) fn local(&self) -> super::session::Local {
+        super::session::Local {
+            key_exchange: self.settings.key_exchange,
+            peer_chain_limit: self.settings.peer_chain_limit,
+        }
     }
 
     /// The client side of a dial offering `subprotocol`: the hub

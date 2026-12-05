@@ -84,6 +84,8 @@ pub(super) fn hub_tls() -> bacnet_ops::sc_report::ScTlsReport {
         presented_omitted: 0,
         peer_name: "matched",
         key_pin: "none-set",
+        peer_chain_limit: 4,
+        peer_signature_scheme: "ecdsa_secp256r1_sha256".into(),
     }
 }
 
@@ -390,6 +392,16 @@ fn sc_status_frame_at_120x40() {
     // The chain shows the fixture's subject and expiry as given.
     assert!(text.contains("subject CN=primary hub"));
     assert!(text.contains("expires 2031-01-01T00:00:00Z (Unix 1924992000)"));
+    // The session's peer chain limit and the hub's handshake signature
+    // (#2902, #2904).
+    assert!(
+        text.contains("│Chain     4 certificates at most from the peer, "),
+        "{text}"
+    );
+    assert!(
+        text.contains("│Signature ecdsa_secp256r1_sha256, the peer's handshake signature "),
+        "{text}"
+    );
     assert_snapshot!("sc_status_120x40", text);
 }
 

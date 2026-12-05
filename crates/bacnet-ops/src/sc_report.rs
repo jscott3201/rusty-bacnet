@@ -163,7 +163,25 @@ pub struct ScTlsReport {
     /// `none-set` (#2855). With pins set, a key that matched none was
     /// refused.
     pub key_pin: &'static str,
+    /// This end's peer chain limit when the connection was made (#2902):
+    /// the most certificates the peer could present, its leaf included.
+    /// Recorded with the session, so a configuration changed later does
+    /// not change it.
+    pub peer_chain_limit: usize,
+    /// The signature scheme of the peer's CertificateVerify, the handshake
+    /// signature made with its leaf's key (#2904), by its IANA name
+    /// (`ecdsa_secp256r1_sha256`, `mldsa65`); its code point when the
+    /// transport has no name; [`NOT_OBSERVED`] when the session saw no
+    /// CertificateVerify (`ScTlsSession::peer_signature_scheme()` is `None`),
+    /// which on the transport's own connections means a resumed session (the
+    /// peer signed when the session began).
+    pub peer_signature_scheme: String,
 }
+
+/// [`ScTlsReport::peer_signature_scheme`] when the session saw no
+/// CertificateVerify: on the transport's own connections, a resumed
+/// session.
+pub const NOT_OBSERVED: &str = "not-observed";
 
 impl ScTlsReport {
     /// Decode `session`.
@@ -204,6 +222,10 @@ impl ScTlsReport {
             presented_omitted: session.presented_omitted(),
             peer_name: session.peer_name().as_str(),
             key_pin: session.key_pin().as_str(),
+            peer_chain_limit: session.peer_chain_limit().get(),
+            peer_signature_scheme: session
+                .peer_signature_scheme()
+                .map_or_else(|| NOT_OBSERVED.to_owned(), |scheme| scheme.to_string()),
         }
     }
 
@@ -272,16 +294,40 @@ impl ScTlsReport {
         Some(format!("{name}{pin}"))
     }
 
+    /// The peer chain limit the connection was made under (#2902):
+    /// `4 certificates at most from the peer, the limit at connection time`.
+    /// At most 67 characters, so the line fits an 80-column terminal beside
+    /// its label.
+    pub fn chain_limit_text(&self) -> String {
+        let plural = if self.peer_chain_limit == 1 { "" } else { "s" };
+        format!(
+            "{} certificate{plural} at most from the peer, the limit at connection time",
+            self.peer_chain_limit
+        )
+    }
+
+    /// The scheme the peer signed the handshake with (#2904), or that this
+    /// connection carried no CertificateVerify ([`NOT_OBSERVED`]), which on
+    /// the transport's own connections means a resumed session.
+    pub fn signature_text(&self) -> String {
+        match self.peer_signature_scheme.as_str() {
+            NOT_OBSERVED => "not observed: resumed session, signed when it began".into(),
+            scheme => format!("{scheme}, the peer's handshake signature"),
+        }
+    }
+
     /// The report as labelled lines, for a terminal: `(label, text)`.
     pub fn lines(&self) -> Vec<(&'static str, String)> {
         let mut lines = vec![
             ("TLS", self.summary()),
             ("Handshake", self.handshake_text()),
             ("Policy", self.policy_text()),
+            ("Chain", self.chain_limit_text()),
         ];
         if let Some(identity) = self.identity_text() {
             lines.push(("Identity", identity));
         }
+        lines.push(("Signature", self.signature_text()));
         lines.push(("Leaf", self.leaf_text()));
         for (index, certificate) in self.presented.iter().enumerate() {
             lines.push((
