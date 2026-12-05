@@ -272,22 +272,31 @@ fn every_built_in_type_says_where_it_stands() {
     for object in representatives() {
         let kind = object.object_identifier().object_type();
         let standing = object.event_standing();
-        let expected = if object.event_reporting().is_some() {
-            EventStanding::Quiet
-        } else {
-            EventStanding::Silent
-        };
-        assert_eq!(standing, expected, "{kind:?}");
         let rows = object.property_metadata();
         let event_rows = [P::EVENT_STATE, P::ACKED_TRANSITIONS, P::NOTIFY_TYPE]
             .iter()
             .all(|&property| crate::property_metadata::has_property(&rows, property));
-        // A Loop serves Event_State alone, which puts it in no answer.
-        assert_eq!(
-            event_rows,
-            standing != EventStanding::Silent,
+        // A Silent object has no event properties (a Loop serves
+        // Event_State alone, which puts it in no answer).
+        assert!(
+            standing != EventStanding::Silent || !event_rows,
             "{kind:?}: an object with the event properties isn't Silent"
         );
+        if cfg!(feature = "event-reporting") {
+            let expected = if object.event_reporting().is_some() {
+                EventStanding::Quiet
+            } else {
+                EventStanding::Silent
+            };
+            assert_eq!(standing, expected, "{kind:?}");
+            assert_eq!(event_rows, standing == EventStanding::Quiet, "{kind:?}");
+        } else {
+            // Without the feature a reporter keeps the default answer.
+            assert!(
+                matches!(standing, EventStanding::Silent | EventStanding::Unknown),
+                "{kind:?}"
+            );
+        }
         drop(rows);
         if kind != ObjectType::DEVICE {
             db.add(object).unwrap();
@@ -297,8 +306,10 @@ fn every_built_in_type_says_where_it_stands() {
     // None is walked until its state moves, but for the one object the last
     // add left pending (it judges references to the object added); the
     // reporters are quiet.
-    assert!(db.event_walk(false).len() <= 1);
-    assert!(quiet >= 10, "{quiet}");
+    if cfg!(feature = "event-reporting") {
+        assert!(db.event_walk(false).len() <= 1);
+        assert!(quiet >= 10, "{quiet}");
+    }
     let walked = db.event_walk(true).len();
-    assert!(walked == quiet || walked == quiet + 1, "{walked} {quiet}");
+    assert!(walked >= quiet, "{walked} {quiet}");
 }

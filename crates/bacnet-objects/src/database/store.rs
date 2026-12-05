@@ -248,13 +248,25 @@ fn relist(
     if let Some(in_walked) = before {
         let list = if in_walked { &mut *walked } else { &mut *quiet };
         if let Ok(at) = list.binary_search(&oid) {
-            list.remove(at);
+            // Swapped to the end, then popped: see the insert below.
+            for index in at + 1..list.len() {
+                list.swap(index - 1, index);
+            }
+            list.pop();
         }
     }
     if let Some(in_walked) = after {
         let list = if in_walked { walked } else { quiet };
         if let Err(at) = list.binary_search(&oid) {
-            list.insert(at, oid);
+            // Pushed, then swapped down to its place, where `Vec::insert`
+            // would move the tail in one call: that call links the
+            // word-aligned memmove into the firmware images that have none
+            // (`objects` and `points`), over their `memmove_functions`
+            // budget. Objects added in identifier order need no swap.
+            list.push(oid);
+            for index in (at + 1..list.len()).rev() {
+                list.swap(index - 1, index);
+            }
         }
     }
 }

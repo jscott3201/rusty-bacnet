@@ -266,7 +266,7 @@ pub(crate) use lend_event_reporting;
 /// Only for an object that lends no [`EventReporting`] and serves no
 /// Acked_Transitions, so neither GetEventInformation nor GetAlarmSummary
 /// counts it as event-initiating and GetEnrollmentSummary finds no
-/// capability. `event_standing_tests` checks every type that uses it.
+/// capability. The database's store tests check every type that uses it.
 macro_rules! no_event_standing {
     () => {
         fn event_standing(&self) -> $crate::traits::EventStanding {
