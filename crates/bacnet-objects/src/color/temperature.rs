@@ -411,6 +411,8 @@ impl ColorTemperatureObject {
 }
 
 impl BACnetObject for ColorTemperatureObject {
+    crate::traits::no_event_standing!();
+
     crate::traits::lend_audit_policy!();
 
     fn object_identifier(&self) -> ObjectIdentifier {

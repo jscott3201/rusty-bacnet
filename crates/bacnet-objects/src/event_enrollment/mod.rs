@@ -684,6 +684,14 @@ impl crate::traits::EnrollmentEval for EventEnrollmentObject {
     transition::impl_event_enrollment_reliability_commit!();
 }
 
+#[cfg(feature = "event-reporting")]
+impl EventEnrollmentObject {
+    /// From the fields Event_State and Acked_Transitions are served from.
+    fn built_in_event_standing(&self) -> crate::traits::EventStanding {
+        crate::traits::EventStanding::of(self.event_state, self.acked_transitions)
+    }
+}
+
 impl crate::traits::EventReporting for EventEnrollmentObject {
     fn enrollment_summary_capability(&self) -> Option<EnrollmentSummaryCapability> {
         // Any enrollment with a monitored reference can fault: the monitored

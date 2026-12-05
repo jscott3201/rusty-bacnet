@@ -2,6 +2,7 @@
 //! commits, alarm acknowledgment and Event_Algorithm_Inhibit_Ref following.
 
 use bacnet_time::Instant;
+use bacnet_types::bitstring::EventTransitionBits;
 use bacnet_types::constructed::BACnetObjectPropertyReference;
 use bacnet_types::enums::{ErrorClass, ErrorCode, EventState};
 use bacnet_types::error::Error;
@@ -18,6 +19,45 @@ use crate::log_reporting::BufferReadyReport;
 /// and what a host answers for an object that lends no [`EventReporting`].
 pub fn no_alarm_configured() -> Error {
     Error::protocol(ErrorClass::OBJECT, ErrorCode::NO_ALARM_CONFIGURED)
+}
+
+/// Where an object stands with the event summary services
+/// (GetEventInformation, GetAlarmSummary and GetEnrollmentSummary), as
+/// [`BACnetObject::event_standing`](crate::traits::BACnetObject::event_standing)
+/// answers.
+///
+/// The database keeps an index of it, and those services read only the
+/// objects the index gives them. So an answer of [`Quiet`](Self::Quiet) or
+/// [`Silent`](Self::Silent) that the object's properties contradict hides
+/// its alarms from all three. [`Unknown`](Self::Unknown) is always safe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EventStanding {
+    /// The object doesn't say, so every request reads it. The default.
+    #[default]
+    Unknown,
+    /// The object is in no answer of any of the three services: it has no
+    /// event state to report and lends no enrollment summary.
+    Silent,
+    /// Event_State reads NORMAL and Acked_Transitions reads all three bits
+    /// set. Only a GetEnrollmentSummary whose filters admit such an object
+    /// reads it.
+    Quiet,
+    /// Event_State reads other than NORMAL, or a transition is
+    /// unacknowledged. Every request reads it.
+    Active,
+}
+
+impl EventStanding {
+    /// The standing of an object that serves `event_state` as Event_State
+    /// and `acked_transitions` as Acked_Transitions: [`Active`](Self::Active)
+    /// or [`Quiet`](Self::Quiet).
+    pub fn of(event_state: EventState, acked_transitions: EventTransitionBits) -> Self {
+        if event_state == EventState::NORMAL && acked_transitions == EventTransitionBits::all() {
+            Self::Quiet
+        } else {
+            Self::Active
+        }
+    }
 }
 
 /// An object that reports events: an intrinsic reporter, an Event or Alert
@@ -196,7 +236,9 @@ pub trait EventReporting {
 }
 
 /// The two accessors of an object that lends itself as its
-/// [`EventReporting`], for inside its `BACnetObject` impl.
+/// [`EventReporting`], for inside its `BACnetObject` impl, and its
+/// [`EventStanding`], which the object's `built_in_event_standing` gives
+/// from the fields it serves Event_State and Acked_Transitions from.
 macro_rules! lend_event_reporting {
     () => {
         #[cfg(feature = "event-reporting")]
@@ -208,7 +250,29 @@ macro_rules! lend_event_reporting {
         fn event_reporting_mut(&mut self) -> Option<&mut dyn $crate::traits::EventReporting> {
             Some(self)
         }
+
+        #[cfg(feature = "event-reporting")]
+        fn event_standing(&self) -> $crate::traits::EventStanding {
+            self.built_in_event_standing()
+        }
     };
 }
 
 pub(crate) use lend_event_reporting;
+
+/// The [`EventStanding`] of a built-in object that has no event state:
+/// [`Silent`](EventStanding::Silent), for inside its `BACnetObject` impl.
+///
+/// Only for an object that lends no [`EventReporting`] and serves no
+/// Acked_Transitions, so neither GetEventInformation nor GetAlarmSummary
+/// counts it as event-initiating and GetEnrollmentSummary finds no
+/// capability. The database's store tests check every type that uses it.
+macro_rules! no_event_standing {
+    () => {
+        fn event_standing(&self) -> $crate::traits::EventStanding {
+            $crate::traits::EventStanding::Silent
+        }
+    };
+}
+
+pub(crate) use no_event_standing;

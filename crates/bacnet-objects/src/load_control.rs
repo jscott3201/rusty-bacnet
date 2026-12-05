@@ -544,6 +544,8 @@ fn decode_date_time_write(value: &PropertyValue) -> Result<(Date, Time), Error> 
 }
 
 impl BACnetObject for LoadControlObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

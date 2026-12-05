@@ -220,6 +220,8 @@ fn write_finite_real(target: &mut f32, value: PropertyValue) -> Result<(), Error
 }
 
 impl BACnetObject for LoopObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

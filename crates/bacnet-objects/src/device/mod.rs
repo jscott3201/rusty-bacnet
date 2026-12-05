@@ -606,6 +606,8 @@ impl DeviceObject {
 }
 
 impl BACnetObject for DeviceObject {
+    crate::traits::no_event_standing!();
+
     fn device_authority_internal(&mut self) -> Option<DeviceAuthority<'_>> {
         Some(DeviceAuthority(self))
     }

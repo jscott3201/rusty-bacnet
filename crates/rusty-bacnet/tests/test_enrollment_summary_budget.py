@@ -35,19 +35,21 @@ class EnrollmentSummaryConstructorTests(unittest.TestCase):
 
 class EnrollmentSummaryNativeTests(unittest.IsolatedAsyncioTestCase):
     async def test_complete_ack_or_abort_direct_and_routed(self):
+        # The object limit counts the objects a request reads (#2920): for
+        # this unfiltered request the inputs, not the Device or the class.
         for candidate, policy, expected in [
-            (False, {"enrollment_summary_max_objects": 1}, 9),
-            (False, {"enrollment_summary_max_objects": 2,
-                     "enrollment_summary_max_service_ack_bytes": 1}, None),
-            (True, {"enrollment_summary_max_service_ack_bytes": 12}, 1),
-            (True, {"enrollment_summary_max_service_ack_bytes": 13}, None),
-            (True, {}, None),
+            (2, {"enrollment_summary_max_objects": 1}, 9),
+            (0, {"enrollment_summary_max_objects": 1,
+                 "enrollment_summary_max_service_ack_bytes": 1}, None),
+            (1, {"enrollment_summary_max_service_ack_bytes": 12}, 1),
+            (1, {"enrollment_summary_max_service_ack_bytes": 13}, None),
+            (1, {}, None),
         ]:
             server = BACnetServer(123, interface="127.0.0.1", port=0,
                                   broadcast_address="127.0.0.1", **policy)
             server.add_notification_class(0, "NC")
-            if candidate:
-                server.add_analog_input(1, "AI")
+            for instance in range(1, candidate + 1):
+                server.add_analog_input(instance, f"AI-{instance}")
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.bind(("127.0.0.1", 0))
             sock.setblocking(False)

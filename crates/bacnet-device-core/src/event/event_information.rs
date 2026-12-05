@@ -1,5 +1,11 @@
 //! GetEventInformation (Clauses 13.2.4, 13.12): the event-initiating
 //! objects in an active event state, from a cursor, one page at a time.
+//!
+//! A request reads the objects the database's event index gives it
+//! ([`ObjectDatabase::event_walk`], #2920), not every object. An object
+//! that reads NORMAL with every transition acknowledged is in no answer,
+//! so nothing more of it is read or checked: its timestamps and its
+//! Notification Class are judged only once it is in an active event state.
 
 use alloc::vec::Vec;
 use bacnet_encoding::primitives::decode_timestamp_choice;
@@ -21,6 +27,8 @@ mod classes;
 #[path = "event_information_page.rs"]
 mod page;
 use classes::NotificationClasses;
+#[cfg(any(test, feature = "test-support"))]
+pub use page::handle_get_event_information_configured_reading_every_object;
 pub use page::{
     EventInformationFailure, GetEventInformationBudget, handle_get_event_information_configured,
 };
@@ -148,6 +156,14 @@ fn project_event_summary(
         object_identifier,
         PropertyIdentifier::ACKED_TRANSITIONS,
     )?;
+    // Not in an active event state (Clause 13.12), so not in the answer:
+    // the rest of it isn't read. The index leaves such an object out of
+    // the walk when it can, and one it can't leave out gets the same
+    // treatment here, so an answer never depends on which objects the
+    // walk happened to include.
+    if event_state == EventState::NORMAL && acknowledged_transitions == EventTransitionBits::all() {
+        return Ok(EventSummaryProjectionResult::Excluded);
+    }
     let event_timestamps = read_event_timestamps(object, object_identifier)?;
     let notify_type = NotifyType::from_raw(read_enumerated(
         object,
@@ -174,11 +190,28 @@ fn project_event_summary(
     }))
 }
 
-/// Whether the summary describes an active event state (Clause 13.12): an event
-/// state other than NORMAL, or at least one unacknowledged transition.
-fn is_active_event_state(summary: &EventSummary) -> bool {
-    summary.event_state != EventState::NORMAL
-        || summary.acknowledged_transitions != EventTransitionBits::all()
+/// The objects a request reads, in identifier order.
+#[derive(Clone, Copy)]
+enum Walk {
+    /// The ones the database's event index gives.
+    Index,
+    /// Every object: the reference the index is tested against.
+    #[cfg(any(test, feature = "test-support"))]
+    Every,
+}
+
+impl Walk {
+    fn objects(self, db: &ObjectDatabase) -> Vec<ObjectIdentifier> {
+        match self {
+            Self::Index => db.event_walk(false).collect(),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Every => {
+                let mut every = db.list_objects();
+                every.sort_unstable_by_key(ObjectIdentifier::encode);
+                every
+            }
+        }
+    }
 }
 
 /// Handle a GetEventInformation request without service-level byte pagination.
@@ -224,25 +257,20 @@ fn within_byte_budget(
     let cursor = request
         .last_received_object_identifier
         .map(|identifier| identifier.encode());
-    let mut object_identifiers = db.list_objects();
-    object_identifiers.sort_unstable_by_key(ObjectIdentifier::encode);
 
     let mut classes = NotificationClasses::new(db);
     let mut summaries = Vec::new();
-    for oid in object_identifiers {
+    for oid in db.event_walk(false) {
         if cursor.is_some_and(|cursor| oid.encode() <= cursor) {
             continue;
         }
         let Some(object) = db.get(&oid) else {
             continue;
         };
-        let summary = match project_event_summary(object, &mut classes)? {
+        match project_event_summary(object, &mut classes)? {
             EventSummaryProjectionResult::NotEventInitiating
-            | EventSummaryProjectionResult::Excluded => continue,
-            EventSummaryProjectionResult::Projected(summary) => summary,
-        };
-        if is_active_event_state(&summary) {
-            summaries.push(summary);
+            | EventSummaryProjectionResult::Excluded => {}
+            EventSummaryProjectionResult::Projected(summary) => summaries.push(summary),
         }
     }
 

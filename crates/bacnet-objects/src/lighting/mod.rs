@@ -409,6 +409,8 @@ fn lighting_percent(value: f32) -> Result<f32, Error> {
 }
 
 impl BACnetObject for LightingOutputObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }
