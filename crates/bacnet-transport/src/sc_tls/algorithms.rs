@@ -78,12 +78,15 @@ pub(crate) fn read(
 }
 
 impl ScTlsAlgorithms {
-    /// What a configuration under `policy` negotiates in this build, read
-    /// from the provider such a configuration is built with. There is no
-    /// key, so [`signs_with`](Self::signs_with) is `None`: for a sample
-    /// PICS and for documentation.
+    /// What a configuration under `policy`, with the default authentication
+    /// policy, negotiates in this build, read from the provider such a
+    /// configuration is built with. There is no key, so
+    /// [`signs_with`](Self::signs_with) is `None`: for a sample PICS and
+    /// for documentation.
     pub fn for_policy(policy: ScKeyExchangePolicy) -> Self {
-        read(policy, &super::key_exchange::provider(policy), None)
+        let authentication = crate::sc::ScAuthenticationPolicy::AnySupported;
+        let provider = super::key_exchange::provider(policy, authentication);
+        read(policy, &provider, None)
     }
 }
 

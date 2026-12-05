@@ -248,6 +248,7 @@ impl ScHubDialer {
         use crate::sc_tls::TlsWebSocket;
         self.validate(reconnect.as_ref())?;
         crate::sc_tls::key_exchange::warn_at_start("node", self.tls.key_exchange());
+        crate::sc_tls::authentication::warn_at_start("node", self.tls.authentication_policy());
         let limit = Duration::from_millis(self.connect_timeout_ms);
         let dial = |url: &str| {
             let (url, tls) = (url.to_owned(), self.tls.clone());

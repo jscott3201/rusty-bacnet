@@ -78,8 +78,7 @@ fn a_pair_rustls_cannot_compare_is_unknown_and_a_refused_load_unusable() {
 /// `from_der` takes a key that can't name its public key as a match, so
 /// `compare_key` reports success as Match only because every key type the
 /// pinned provider loads names one. A provider upgrade that drops one of
-/// these fails here. (ML-DSA keys, which rcgen can't make here, name theirs
-/// too in rustls 0.23.46.)
+/// these fails here. The three ML-DSA parameter sets are among them (#2872).
 #[test]
 fn every_key_type_the_pinned_provider_loads_names_its_public_key() {
     let provider = rustls::crypto::aws_lc_rs::default_provider();
@@ -89,6 +88,9 @@ fn every_key_type_the_pinned_provider_loads_names_its_public_key() {
         &rcgen::PKCS_ECDSA_P384_SHA384,
         &rcgen::PKCS_ECDSA_P521_SHA512,
         &rcgen::PKCS_ED25519,
+        &rcgen::PKCS_ML_DSA_44,
+        &rcgen::PKCS_ML_DSA_65,
+        &rcgen::PKCS_ML_DSA_87,
     ] {
         let pair = rcgen::KeyPair::generate_for(alg).unwrap();
         let der = rustls::pki_types::PrivatePkcs8KeyDer::from(pair.serialize_der());

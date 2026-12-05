@@ -12,7 +12,10 @@ use super::hub_identity::HubSettings;
 use super::key_exchange::{self, KeyExchange};
 use super::material::{ClientConfigs, Material};
 use super::server_accept::{self, ServerAcceptor};
-use crate::sc::{ScHubCheck, ScHubKeyPins, ScHubNameCheck, ScKeyExchangePolicy, ScPeerChainLimit};
+use crate::sc::{
+    ScAuthenticationPolicy, ScHubCheck, ScHubKeyPins, ScHubNameCheck, ScKeyExchangePolicy,
+    ScPeerChainLimit,
+};
 use crate::sc_frame::BACNET_SC_HUB_SUBPROTOCOL;
 
 /// Validated node credentials, explicit server trust, and TLS 1.3-only policy.
@@ -45,6 +48,12 @@ use crate::sc_frame::BACNET_SC_HUB_SUBPROTOCOL;
 /// SecP256r1MLKEM768 are offered first, then x25519, secp256r1 and
 /// secp384r1. Change it with [`Self::with_key_exchange_policy`]. The lists
 /// are fixed here and do not follow the TLS library's feature flags.
+///
+/// Which certificate signatures this node verifies follows an
+/// [`ScAuthenticationPolicy`], by default `AnySupported`: every algorithm
+/// the TLS library supports, ML-DSA included. `MlDsaRequired` is the opt-in
+/// mode for a site whose every device has an ML-DSA certificate; set it
+/// with [`Self::with_authentication_policy`], after `HybridRequired`.
 ///
 /// A peer that presents more certificates than an [`ScPeerChainLimit`]
 /// (default 4) is refused, in both roles: a hub or direct peer this node
@@ -115,8 +124,22 @@ pub struct ScNodeTlsConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Settings {
     pub(super) key_exchange: KeyExchange,
+    pub(super) authentication: ScAuthenticationPolicy,
     pub(super) peer_chain_limit: ScPeerChainLimit,
     pub(super) hub: HubSettings,
+}
+
+impl Settings {
+    /// The settings every rustls configuration is built from, and that a
+    /// session made with them records (#2902): the one value all of them
+    /// take, so none can be built from another policy (#2872).
+    pub(super) fn local(&self) -> super::session::Local {
+        super::session::Local {
+            key_exchange: self.key_exchange,
+            authentication: self.authentication,
+            peer_chain_limit: self.peer_chain_limit,
+        }
+    }
 }
 
 /// The client side of one dial: its configuration's connector, and the hub
@@ -208,6 +231,7 @@ impl ScNodeTlsConfig {
     fn build(material: Material) -> Result<Self, ScTlsConfigError> {
         let settings = Settings {
             key_exchange: key_exchange::resolve(ScKeyExchangePolicy::default())?,
+            authentication: ScAuthenticationPolicy::default(),
             peer_chain_limit: ScPeerChainLimit::default(),
             hub: HubSettings::default(),
         };
@@ -216,7 +240,9 @@ impl ScNodeTlsConfig {
 
     /// Build the rustls configurations, and nothing else, from `settings`,
     /// whose key-exchange policy is already resolved: the FIPS guard is not
-    /// run, nor a fall-back logged, again. The client role dials hubs and
+    /// run, nor a fall-back logged, again. The authentication policy's
+    /// checks run every time, so no order of setter calls builds a
+    /// configuration they refuse (#2872). The client role dials hubs and
     /// direct peers, in two configurations when the hub settings are not
     /// the defaults (#2855). The server role is for the opt-in direct
     /// listener: the same explicit CA trust becomes the mandatory client
@@ -224,23 +250,19 @@ impl ScNodeTlsConfig {
     /// without a trusted operational certificate fails the TLS handshake
     /// before any BACnet exchange.
     fn assemble(material: Material, settings: Settings) -> Result<Self, ScTlsConfigError> {
-        let (main, hybrid_only) = server_accept::resolved_server_configs(
-            &material,
-            settings.key_exchange,
-            settings.peer_chain_limit,
+        // One value for the client configurations, both server
+        // configurations and what their sessions record.
+        let local = settings.local();
+        super::authentication::check(local.authentication, local.key_exchange)?;
+        super::authentication::check_material(
+            local.authentication,
+            &material.anchor_keys,
+            &material.certified,
         )?;
+        let (main, hybrid_only) = server_accept::resolved_server_configs(&material, local)?;
         Ok(Self {
-            clients: material.client_configs(
-                settings.key_exchange.policy,
-                settings.peer_chain_limit,
-                &settings.hub,
-            )?,
-            server: ServerAcceptor::new(
-                main,
-                hybrid_only,
-                settings.key_exchange,
-                settings.peer_chain_limit,
-            ),
+            clients: material.client_configs(local, &settings.hub)?,
+            server: ServerAcceptor::new(main, hybrid_only, local),
             material,
             settings,
         })
@@ -257,8 +279,11 @@ impl ScNodeTlsConfig {
     /// under another. Asking again for the policy already asked for
     /// changes and rebuilds nothing.
     ///
-    /// The one error is [`ScTlsConfigError::KeyExchangeUnavailable`]: see
-    /// [`ScKeyExchangePolicy`] on the FIPS module.
+    /// The errors are [`ScTlsConfigError::KeyExchangeUnavailable`] (see
+    /// [`ScKeyExchangePolicy`] on the FIPS module) and, on a node under
+    /// [`ScAuthenticationPolicy::MlDsaRequired`], which needs
+    /// `HybridRequired`, [`ScTlsConfigError::AuthenticationUnavailable`] for
+    /// any other policy: set the authentication policy back first.
     ///
     /// ```
     /// use bacnet_transport::sc::ScKeyExchangePolicy;
@@ -276,6 +301,56 @@ impl ScNodeTlsConfig {
         }
         let settings = Settings {
             key_exchange: key_exchange::resolve(policy)?,
+            ..self.settings
+        };
+        Self::assemble(self.material, settings)
+    }
+
+    /// Set which certificate signatures this node verifies, and so which
+    /// peers it connects to (#2872): the hubs and direct peers it dials,
+    /// and the clients of its direct listener. The default is
+    /// [`ScAuthenticationPolicy::AnySupported`].
+    ///
+    /// [`ScAuthenticationPolicy::MlDsaRequired`] is for a site whose every
+    /// device has an ML-DSA-65 or ML-DSA-87 certificate: a peer with any
+    /// other is refused, as a hub, a failover hub, a direct peer or a
+    /// client, on a first connection and on every reconnection. It is
+    /// outside the required TLS profile, so no other vendor's device is
+    /// known to connect to such a node, and the node logs a warning when it
+    /// starts. See [`ScAuthenticationPolicy`] for what it needs; each need
+    /// is checked here, and the error says which one failed:
+    ///
+    /// - [`ScTlsConfigError::AuthenticationUnavailable`]: the key-exchange
+    ///   policy is not `HybridRequired` (call
+    ///   [`Self::with_key_exchange_policy`] first), or the TLS library runs
+    ///   its FIPS module;
+    /// - [`ScTlsConfigError::AuthenticationPolicy`]: a trusted CA
+    ///   certificate, a certificate of this node's chain or its key is not
+    ///   ML-DSA-65 or ML-DSA-87.
+    ///
+    /// As [`Self::with_key_exchange_policy`] does, this rebuilds the TLS
+    /// configurations from the trust and identity already checked, with a
+    /// new session cache: no session made under one policy is resumed under
+    /// another. It keeps every other setting, and asking again for the
+    /// policy already set rebuilds nothing.
+    ///
+    /// ```
+    /// use bacnet_transport::sc::{ScAuthenticationPolicy, ScKeyExchangePolicy};
+    /// use bacnet_transport::sc_tls::{ScNodeTlsConfig, ScTlsConfigError};
+    /// fn ml_dsa_site(tls: ScNodeTlsConfig) -> Result<ScNodeTlsConfig, ScTlsConfigError> {
+    ///     tls.with_key_exchange_policy(ScKeyExchangePolicy::HybridRequired)?
+    ///         .with_authentication_policy(ScAuthenticationPolicy::MlDsaRequired)
+    /// }
+    /// ```
+    pub fn with_authentication_policy(
+        self,
+        policy: ScAuthenticationPolicy,
+    ) -> Result<Self, ScTlsConfigError> {
+        if policy == self.settings.authentication {
+            return Ok(self);
+        }
+        let settings = Settings {
+            authentication: policy,
             ..self.settings
         };
         Self::assemble(self.material, settings)
@@ -409,6 +484,11 @@ impl ScNodeTlsConfig {
         self.settings.key_exchange.policy
     }
 
+    /// The authentication policy in force (#2872).
+    pub fn authentication_policy(&self) -> ScAuthenticationPolicy {
+        self.settings.authentication
+    }
+
     /// Whether `PreferHybrid` was lowered to `ClassicalOnly` because the TLS
     /// library's FIPS module cannot run ML-KEM on this CPU; see
     /// [`ScKeyExchangePolicy`]. A warning was logged when it happened.
@@ -445,10 +525,7 @@ impl ScNodeTlsConfig {
 
     /// The settings a session made with this configuration records (#2902).
     pub(super) fn local(&self) -> super::session::Local {
-        super::session::Local {
-            key_exchange: self.settings.key_exchange,
-            peer_chain_limit: self.settings.peer_chain_limit,
-        }
+        self.settings.local()
     }
 
     /// The client side of a dial offering `subprotocol`: the hub
@@ -471,8 +548,15 @@ impl ScNodeTlsConfig {
 
     /// Both client configurations, for tests that read what was built.
     #[cfg(test)]
-    pub(super) fn clients(&self) -> &ClientConfigs {
+    pub(crate) fn clients(&self) -> &ClientConfigs {
         &self.clients
+    }
+
+    /// Trust and the identity, for a test that builds a configuration from
+    /// them directly.
+    #[cfg(test)]
+    pub(super) fn material(&self) -> &Material {
+        &self.material
     }
 
     /// Every setting, for tests that compare configurations.

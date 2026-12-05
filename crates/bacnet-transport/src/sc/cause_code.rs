@@ -18,8 +18,8 @@
 use bacnet_types::enums::ErrorCode;
 
 use super::{
-    ScCertificateRejection, ScDialStage, ScDisconnectCause, ScTlsAlert, ScTlsFailure,
-    ScWebSocketErrorKind,
+    ScAuthenticationCertificateFault, ScAuthenticationFailure, ScCertificateRejection, ScDialStage,
+    ScDisconnectCause, ScTlsAlert, ScTlsFailure, ScWebSocketErrorKind,
 };
 
 impl ScDisconnectCause {
@@ -99,9 +99,36 @@ fn tls_code(failure: ScTlsFailure) -> ErrorCode {
         // No common version or cipher suite. The 2020 edition gives no
         // number for a security-parameter mismatch, so the catch-all.
         // No common key-exchange group is a parameter mismatch too (#2871).
-        ScTlsFailure::PeerIncompatible | ScTlsFailure::KeyExchange(_) | ScTlsFailure::Other => {
-            ErrorCode::TLS_ERROR
-        }
+        // A handshake message over the library's size limit (#2872) is not
+        // known to be the certificate, and nothing in it was judged.
+        ScTlsFailure::PeerIncompatible
+        | ScTlsFailure::KeyExchange(_)
+        | ScTlsFailure::HandshakeMessageTooLarge
+        | ScTlsFailure::Other => ErrorCode::TLS_ERROR,
+        // The authentication policy's refusals (#2872). A refused
+        // certificate keeps the code the same refusal has without the
+        // policy. A handshake signed with a scheme this end did not offer
+        // does not: without the policy it is the library's catch-all
+        // (TLS_ERROR); here it is the policy refusing the peer's proof of
+        // its key, so it is an authentication failure.
+        ScTlsFailure::Authentication(failure) => match failure {
+            ScAuthenticationFailure::PeerCertificate {
+                fault: ScAuthenticationCertificateFault::UnknownIssuer,
+                ..
+            }
+            | ScAuthenticationFailure::HandshakeSignature { .. }
+            | ScAuthenticationFailure::OutsidePolicy { .. } => {
+                ErrorCode::TLS_SERVER_AUTHENTICATION_FAILED
+            }
+            ScAuthenticationFailure::PeerCertificate { .. } => {
+                ErrorCode::TLS_SERVER_CERTIFICATE_ERROR
+            }
+            // An offer the hub could not use is a parameter mismatch; the
+            // other two arise only where this end accepts.
+            ScAuthenticationFailure::RefusedOffer { .. }
+            | ScAuthenticationFailure::NoClientCertificate { .. }
+            | ScAuthenticationFailure::NoCommonScheme { .. } => ErrorCode::TLS_ERROR,
+        },
     }
 }
 
