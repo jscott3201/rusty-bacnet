@@ -18,8 +18,11 @@ impl Tsm {
     /// A mismatch leaves the transaction pending and the invoke ID allocated.
     /// Completing it would hand the caller a payload belonging to a different
     /// service and free the ID for reuse while the real response is still in
-    /// flight.
-    pub fn complete_transaction(
+    /// flight. The client completes through
+    /// [`complete_transaction_for_owner`](Self::complete_transaction_for_owner);
+    /// this form, matching on the key alone, is the tests'.
+    #[cfg(test)]
+    pub(crate) fn complete_transaction(
         &mut self,
         source_mac: &[u8],
         invoke_id: u8,

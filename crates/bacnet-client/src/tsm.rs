@@ -312,11 +312,6 @@ impl Tsm {
         std::time::Duration::from_millis(self.config.apdu_segment_timeout_ms)
     }
 
-    /// The configuration in force.
-    pub fn config(&self) -> &TsmConfig {
-        &self.config
-    }
-
     // Inlined into each registration, as it was when one body registered
     // through the coordinator: a second, the diverted one (#2617), made the
     // compiler call it instead, about 20 instructions on every request.
@@ -631,20 +626,6 @@ impl Tsm {
         SegmentTimerExpiration::TimedOut
     }
 
-    /// The confirmed service a pending transaction is waiting on, if any.
-    ///
-    /// Doubles as the "is a transaction pending" predicate: an inbound
-    /// segmented response for an invoke ID nobody is waiting on should not be
-    /// allocated a reassembly session.
-    pub fn expected_service_choice(
-        &self,
-        source_mac: &[u8],
-        invoke_id: u8,
-    ) -> Option<ConfirmedServiceChoice> {
-        let key = (MacAddr::from_slice(source_mac), invoke_id);
-        self.pending.get(&key).map(|p| p.expected_service_choice)
-    }
-
     pub(crate) fn owner_is_current(
         &self,
         source_mac: &[u8],
@@ -675,7 +656,8 @@ impl Tsm {
     }
 
     /// Cancel a pending transaction. Returns `true` if found.
-    pub fn cancel_transaction(&mut self, destination_mac: &[u8], invoke_id: u8) -> bool {
+    #[cfg(test)]
+    pub(crate) fn cancel_transaction(&mut self, destination_mac: &[u8], invoke_id: u8) -> bool {
         self.cancel_transaction_inner(destination_mac, invoke_id, None)
     }
 
@@ -712,7 +694,8 @@ impl Tsm {
     }
 
     /// Number of confirmed transactions currently awaiting a response.
-    pub fn pending_count(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn pending_count(&self) -> usize {
         self.pending.len()
     }
 

@@ -238,8 +238,10 @@ What the table shows:
 Suite `read_range`. The server's cost to answer one ReadRange for 100
 records from the middle of a full Trend Log, by request kind and log size,
 running the server's own ReadRange on the object database with its default
-page limits and no transport. The page is the same size at every log size,
-so growth with the log is the cost of finding the window.
+page limits and no transport. The suite plans the read with no work limit,
+where a running server first charges it to the request's work limit. The
+page is the same size at every log size, so growth with the log is the
+cost of finding the window.
 
 | Request kind | Median time, 10,000-record log (microseconds) | Median time, 100,000-record log (microseconds) |
 | --- | --- | --- |
@@ -273,10 +275,10 @@ the Device object, 20 Notification Class objects, and Analog and Binary
 Inputs that report their own events, each through one of the 20 classes:
 3,979 inputs in the 4,000-object device and 9,979 in the 10,000-object
 one. One input in 50 (2 percent: 80 and 200) is in alarm with the alarm
-not yet acknowledged; the rest are normal. GetEventInformation and GetAlarmSummary each answer with the
-inputs in alarm. GetEnrollmentSummary is asked twice: for every
-enrollment, which answers with all the inputs, and for the active ones,
-which answers with the inputs in alarm.
+not yet acknowledged; the rest are normal. GetEventInformation and
+GetAlarmSummary each answer with the inputs in alarm. GetEnrollmentSummary
+is asked twice: for every enrollment, which answers with all the inputs,
+and for the active ones, which answers with the inputs in alarm.
 
 Median times in microseconds, before and after the event index of
 [#2920](https://github.com/jscott3201/rusty-bacnet/issues/2920). The

@@ -597,12 +597,17 @@ impl Tsm {
         self.request_reassembly = None;
     }
 
+    /// The coordinator's count of active leases. It panics once the seat has
+    /// closed or if the coordinator's lock is poisoned, so a test's check
+    /// that every invoke ID is free can't pass on a TSM that no longer
+    /// counts (#2924).
     #[cfg(test)]
     pub(crate) fn coordinated_active_count(&self) -> usize {
         self.coordinator
             .as_ref()
-            .and_then(|coordinator| coordinator.active_count().ok())
-            .unwrap_or(0)
+            .expect("the seat is open, so the TSM holds its coordinator")
+            .active_count()
+            .expect("the coordinator's lock is not poisoned")
     }
 
     #[cfg(test)]

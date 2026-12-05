@@ -55,10 +55,11 @@ pub fn handle_atomic_write_file_configured(
 }
 
 /// ReadRange as the dispatcher answers it, within `budget`: the read
-/// planned by `bacnet-device-core` with no work limit, the window found,
-/// and the page encoded item by item under the budget. With no Device
-/// view, a built-in Device's COV subscription lists read as the object
-/// holds them, empty.
+/// planned by `bacnet-device-core`, the window found, and the page encoded
+/// item by item under the budget. The plan runs with no work limit, where
+/// the dispatcher charges it to the request's. With no Device view, a
+/// built-in Device's COV subscription lists read as the object holds them,
+/// empty.
 #[doc(hidden)]
 pub fn handle_read_range_configured(
     db: &ObjectDatabase,
@@ -75,7 +76,10 @@ pub fn handle_read_range_configured(
     })
 }
 
-/// GetAlarmSummary as the dispatcher answers it, within `budget`.
+/// GetAlarmSummary as the dispatcher answers it, within `budget`, once the
+/// request has passed the dispatcher's first check. The request has no
+/// parameters, so this entry takes no request octets: the dispatcher's
+/// refusal of a request that carries any is not run here.
 #[doc(hidden)]
 pub fn handle_get_alarm_summary_configured(
     db: &ObjectDatabase,

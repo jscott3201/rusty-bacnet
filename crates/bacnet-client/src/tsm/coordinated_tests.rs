@@ -628,3 +628,14 @@ fn a_final_timeout_is_no_withdrawal() {
         RequestTimerExpiration::TimedOut
     );
 }
+
+/// A closed TSM has let go of its coordinator, so the tests' count of
+/// active leases refuses it rather than reading 0 (#2924).
+#[test]
+#[should_panic(expected = "the seat is open")]
+fn the_active_lease_count_refuses_a_closed_tsm() {
+    let (mut tsm, coordinator) = coordinated_tsm();
+    tsm.close_coordinated();
+    assert_eq!(coordinator.active_count().unwrap(), 0);
+    let _ = tsm.coordinated_active_count();
+}
