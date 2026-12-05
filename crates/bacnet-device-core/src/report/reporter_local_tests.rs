@@ -201,7 +201,7 @@ fn a_reliability_reports_the_fault_and_its_end() {
         else {
             panic!("an unconfirmed notification");
         };
-        let values = COVNotificationRequest::decode(&request.service_request)
+        let values = CovNotificationRequest::decode(&request.service_request)
             .unwrap()
             .list_of_values;
         let status = values

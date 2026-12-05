@@ -8,7 +8,7 @@
 use super::*;
 use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_services::object_mgmt::ObjectSpecifier;
 use bacnet_services::private_transfer::PrivateTransferRequest;
@@ -171,10 +171,10 @@ async fn subscribe_cov_property_multiple_error_surfaces_the_failed_subscription(
         issue_confirmed_notifications: false,
         lifetime: Some(300),
         max_notification_delay: Some(10),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_VALUE, 7)
                 .unwrap(),
-            list_of_cov_references: vec![COVReference {
+            list_of_cov_references: vec![CovReference {
                 monitored_property: PropertyReference {
                     property_identifier: PropertyIdentifier::PRESENT_VALUE,
                     property_array_index: Some(8),

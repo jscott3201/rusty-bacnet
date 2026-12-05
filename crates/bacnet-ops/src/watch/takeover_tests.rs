@@ -12,11 +12,11 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bacnet_client::client::{
-    COVEvent, COVNotificationDelivery, DeviceEvent, DeviceEventKind, ReceivedCOVNotification,
+    CovEvent, CovNotificationDelivery, DeviceEvent, DeviceEventKind, ReceivedCOVNotification,
     Station,
 };
 use bacnet_client::discovery::DiscoveredDevice;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier, Segmentation};
 use bacnet_types::primitives::PropertyValue;
@@ -318,9 +318,9 @@ async fn a_forged_restart_notification_costs_one_read() {
 
 /// A notification from the lab's MAC under process `process`, sent by
 /// device `sender`.
-fn notification(process: u32, sender: u32) -> COVEvent {
-    COVEvent::Object(ReceivedCOVNotification {
-        notification: COVNotificationRequest {
+fn notification(process: u32, sender: u32) -> CovEvent {
+    CovEvent::Object(ReceivedCOVNotification {
+        notification: CovNotificationRequest {
             subscriber_process_identifier: process,
             initiating_device_identifier: oid(ObjectType::DEVICE, sender),
             monitored_object_identifier: ai(1),
@@ -330,7 +330,7 @@ fn notification(process: u32, sender: u32) -> COVEvent {
         source_mac: MacAddr::from_slice(&[2]),
         source_network: None,
         source_address: None,
-        delivery: COVNotificationDelivery::Unconfirmed,
+        delivery: CovNotificationDelivery::Unconfirmed,
     })
 }
 

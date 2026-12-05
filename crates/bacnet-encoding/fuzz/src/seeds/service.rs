@@ -6,8 +6,8 @@ use bacnet_encoding::primitives::encode_property_value;
 use bacnet_services::alarm_event::{EventSummary, GetEventInformationAck};
 use bacnet_services::audit::AuditLogQueryRequest;
 use bacnet_services::cov_multiple::{
-    COVNotificationItem, COVNotificationMultipleRequest, COVNotificationValue, COVReference,
-    COVSubscriptionSpecification, SubscribeCOVPropertyMultipleError,
+    CovNotificationItem, CovNotificationMultipleRequest, CovNotificationValue, CovReference,
+    CovSubscriptionSpecification, SubscribeCOVPropertyMultipleError,
     SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_services::file::{
@@ -95,9 +95,9 @@ pub(super) fn seeds() -> Vec<Seed> {
                     issue_confirmed_notifications: true,
                     lifetime: Some(3600),
                     max_notification_delay: Some(10),
-                    list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+                    list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
                         monitored_object_identifier: object(ObjectType::ANALOG_INPUT, 1),
-                        list_of_cov_references: vec![COVReference {
+                        list_of_cov_references: vec![CovReference {
                             monitored_property: PropertyReference {
                                 property_identifier: PropertyIdentifier::PRESENT_VALUE,
                                 property_array_index: None,
@@ -114,14 +114,14 @@ pub(super) fn seeds() -> Vec<Seed> {
         (
             "ConfirmedCOVNotificationMultiple-Request",
             encoded(|buf| {
-                COVNotificationMultipleRequest {
+                CovNotificationMultipleRequest {
                     subscriber_process_identifier: 18,
                     initiating_device_identifier: object(ObjectType::DEVICE, 1001),
                     time_remaining: 120,
                     timestamp: Some((date(), time())),
-                    list_of_cov_notifications: vec![COVNotificationItem {
+                    list_of_cov_notifications: vec![CovNotificationItem {
                         monitored_object_identifier: object(ObjectType::ANALOG_INPUT, 1),
-                        list_of_values: vec![COVNotificationValue {
+                        list_of_values: vec![CovNotificationValue {
                             property_identifier: PropertyIdentifier::PRESENT_VALUE,
                             property_array_index: None,
                             value: value(PropertyValue::Real(22.0)),

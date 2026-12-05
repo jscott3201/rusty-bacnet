@@ -40,7 +40,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use bacnet_services::cov_multiple::{
-    COVNotificationItem, COVNotificationMultipleRequest, COVNotificationValue,
+    CovNotificationItem, CovNotificationMultipleRequest, CovNotificationValue,
 };
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::BytesMut;
@@ -89,9 +89,9 @@ impl Envelope {
     fn notification(
         &self,
         timestamp: Option<bacnet_objects::clock::ClockFrame>,
-        items: Vec<COVNotificationItem>,
-    ) -> COVNotificationMultipleRequest {
-        COVNotificationMultipleRequest {
+        items: Vec<CovNotificationItem>,
+    ) -> CovNotificationMultipleRequest {
+        CovNotificationMultipleRequest {
             subscriber_process_identifier: self.subscriber_process_identifier,
             initiating_device_identifier: self.initiating_device_identifier,
             time_remaining: self.time_remaining,
@@ -124,7 +124,7 @@ pub(crate) struct Split {
 /// delivered.
 pub struct Part {
     /// The notification's service request.
-    pub notification: COVNotificationMultipleRequest,
+    pub notification: CovNotificationMultipleRequest,
     /// What the part's delivery retires: its holder commits it once the
     /// notification is delivered, and gives it back otherwise.
     pub claim: TimedClaim,
@@ -178,7 +178,7 @@ pub(crate) struct ReportContent<'a> {
 
 impl ReportContent<'_> {
     /// Notification of `changes` as history only, named after its last.
-    fn history(&self, changes: &History<'_>) -> COVNotificationMultipleRequest {
+    fn history(&self, changes: &History<'_>) -> CovNotificationMultipleRequest {
         let timestamp = changes.last().map(|(_, change)| change.frame());
         let (items, _) = build_items(
             changes,
@@ -192,7 +192,7 @@ impl ReportContent<'_> {
     }
 
     /// The report's last notification, carrying every retained reference.
-    fn last(&self, changes: &History<'_>) -> COVNotificationMultipleRequest {
+    fn last(&self, changes: &History<'_>) -> CovNotificationMultipleRequest {
         self.current(changes, self.retained)
     }
 
@@ -205,7 +205,7 @@ impl ReportContent<'_> {
         &self,
         changes: &History<'_>,
         retained: &Retained<'_>,
-    ) -> COVNotificationMultipleRequest {
+    ) -> CovNotificationMultipleRequest {
         let latest: Latest<'_> = changes.iter().copied().collect();
         let history: Vec<_> = changes
             .iter()
@@ -233,13 +233,13 @@ impl ReportContent<'_> {
 
 /// Encoded length of a notification's service request; `None` if it does not
 /// encode.
-fn encoded_len(notification: &COVNotificationMultipleRequest) -> Option<usize> {
+fn encoded_len(notification: &CovNotificationMultipleRequest) -> Option<usize> {
     let mut encoded = BytesMut::new();
     notification.encode(&mut encoded).ok()?;
     Some(encoded.len())
 }
 
-fn fits(notification: &COVNotificationMultipleRequest, limit: usize) -> bool {
+fn fits(notification: &CovNotificationMultipleRequest, limit: usize) -> bool {
     encoded_len(notification).is_some_and(|len| len <= limit)
 }
 
@@ -328,8 +328,8 @@ pub(crate) fn split(content: &ReportContent<'_>, mut claim: TimedClaim, limit: u
 /// the rest of the claim is then left over.
 fn finish(
     content: &ReportContent<'_>,
-    parts: Vec<(COVNotificationMultipleRequest, TimedClaim)>,
-    last: COVNotificationMultipleRequest,
+    parts: Vec<(CovNotificationMultipleRequest, TimedClaim)>,
+    last: CovNotificationMultipleRequest,
     claim: TimedClaim,
     lost: Vec<CovSubscriptionKey>,
 ) -> Split {
@@ -359,7 +359,7 @@ fn finish(
 }
 
 /// Parts of history only, finishing nothing yet.
-fn history_parts(parts: Vec<(COVNotificationMultipleRequest, TimedClaim)>) -> Vec<Part> {
+fn history_parts(parts: Vec<(CovNotificationMultipleRequest, TimedClaim)>) -> Vec<Part> {
     parts
         .into_iter()
         .map(|(notification, claim)| Part {
@@ -386,7 +386,7 @@ fn finish_timed(parts: &mut [Part]) {
 }
 
 /// One retained untimestamped reference with its prepared values.
-type Untimed<'a> = (&'a CovSubscriptionSnapshot, &'a [COVNotificationValue]);
+type Untimed<'a> = (&'a CovSubscriptionSnapshot, &'a [CovNotificationValue]);
 
 /// The report's untimestamped values, which `claim` carries with no change
 /// left, in as few notifications of current state as fit `limit`: runs of

@@ -317,7 +317,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
 /// claim goes back to its references unless the part is delivered and the
 /// claim committed.
 struct GuardedPart {
-    notification: bacnet_services::cov_multiple::COVNotificationMultipleRequest,
+    notification: bacnet_services::cov_multiple::CovNotificationMultipleRequest,
     claim: ClaimGuard,
     /// References whose observation this part's delivery completes.
     finishes: BTreeSet<bacnet_device_core::cov::CovSubscriptionKey>,

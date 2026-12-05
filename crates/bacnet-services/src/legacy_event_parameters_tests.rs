@@ -9,7 +9,7 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::BytesMut;
 
-use crate::cov::COVNotificationRequest;
+use crate::cov::CovNotificationRequest;
 use crate::object_mgmt::{CreateObjectRequest, ObjectSpecifier};
 use crate::read_property::ReadPropertyACK;
 use crate::rpm::{ReadAccessResult, ReadPropertyMultipleACK, ReadResultElement};
@@ -231,7 +231,7 @@ fn create_object() {
 
 #[test]
 fn cov_notification() {
-    let notification = |values| COVNotificationRequest {
+    let notification = |values| CovNotificationRequest {
         subscriber_process_identifier: 1,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 1).unwrap(),
         monitored_object_identifier: enrollment(1),
@@ -241,7 +241,7 @@ fn cov_notification() {
     let mut buf = BytesMut::new();
     notification(listed()).encode(&mut buf).unwrap();
     assert_eq!(
-        COVNotificationRequest::decode(&buf).unwrap(),
+        CovNotificationRequest::decode(&buf).unwrap(),
         notification(listed())
     );
     for value in refused(0x2f) {

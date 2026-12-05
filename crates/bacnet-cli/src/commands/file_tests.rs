@@ -1,7 +1,10 @@
 use super::*;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::file::FileObject;
-use bacnet_server::handlers::{handle_atomic_read_file, handle_atomic_write_file};
+use bacnet_server::handlers::{
+    handle_atomic_read_file_configured, handle_atomic_write_file_configured,
+};
+use bacnet_server::server::{AtomicReadFileBudget, AtomicWriteFileBudget};
 use bacnet_services::file::{
     AtomicReadFileAck, AtomicReadFileRequest, AtomicWriteFileRequest, FileReadAckMethod,
 };
@@ -488,7 +491,13 @@ async fn command_layer_server_handler_round_trip_spans_multiple_windows() {
     };
     let mut write_wire = BytesMut::new();
     write.encode(&mut write_wire);
-    handle_atomic_write_file(&mut db, &write_wire, &mut BytesMut::new()).unwrap();
+    handle_atomic_write_file_configured(
+        &mut db,
+        &write_wire,
+        &mut BytesMut::new(),
+        AtomicWriteFileBudget::default(),
+    )
+    .unwrap();
 
     let db = Rc::new(db);
     let db_for_fetch = Rc::clone(&db);
@@ -500,8 +509,13 @@ async fn command_layer_server_handler_round_trip_spans_multiple_windows() {
         let mut request_wire = BytesMut::new();
         request.encode(&mut request_wire);
         let mut ack_wire = BytesMut::new();
-        let result = handle_atomic_read_file(&db_for_fetch, &request_wire, &mut ack_wire)
-            .and_then(|()| AtomicReadFileAck::decode(&ack_wire));
+        let result = handle_atomic_read_file_configured(
+            &db_for_fetch,
+            &request_wire,
+            &mut ack_wire,
+            AtomicReadFileBudget::default(),
+        )
+        .and_then(|()| AtomicReadFileAck::decode(&ack_wire));
         ready(result)
     })
     .await

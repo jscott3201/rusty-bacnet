@@ -1,7 +1,7 @@
 use super::*;
 use bacnet_services::cov::SubscribeCOVPropertyRequest;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_types::constructed::PropertyReference;
 
@@ -26,9 +26,9 @@ fn multiple(cancel: bool) -> Bytes {
         issue_confirmed_notifications: false,
         lifetime: (!cancel).then_some(300),
         max_notification_delay: (!cancel).then_some(5),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: point_oid(),
-            list_of_cov_references: vec![COVReference {
+            list_of_cov_references: vec![CovReference {
                 monitored_property: PropertyReference {
                     property_identifier: PropertyIdentifier::SILENCED,
                     property_array_index: None,

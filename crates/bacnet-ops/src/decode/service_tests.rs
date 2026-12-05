@@ -8,7 +8,7 @@ use bacnet_services::alarm_event::{
     EventNotificationRequest, EventSummary, GetEventInformationAck, GetEventInformationRequest,
     NotificationParameters,
 };
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_services::device_mgmt::{DeviceCommunicationControlRequest, ReinitializeDeviceRequest};
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_services::rpm::{
@@ -282,7 +282,7 @@ write-property parameters @4..20
 
 fn cov_params() -> BytesMut {
     let mut params = BytesMut::new();
-    COVNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier: 7,
         initiating_device_identifier: oid(ObjectType::DEVICE, 5),
         monitored_object_identifier: oid(ObjectType::BINARY_INPUT, 1),

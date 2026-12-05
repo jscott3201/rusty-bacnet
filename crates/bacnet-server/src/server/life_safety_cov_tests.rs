@@ -6,7 +6,7 @@ use bacnet_encoding::apdu::decode_apdu;
 use bacnet_encoding::npdu::decode_npdu;
 use bacnet_objects::life_safety::{LifeSafetyPointObject, LifeSafetyPointResetCommit};
 use bacnet_services::common::BACnetPropertyValue;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_services::life_safety::LifeSafetyOperationRequest;
 use bacnet_services::wpm::{WriteAccessSpecification, WritePropertyMultipleRequest};
 use bacnet_services::write_property::WritePropertyRequest;
@@ -61,7 +61,7 @@ fn single_properties(apdu: &Apdu) -> Vec<PropertyIdentifier> {
         request.service_choice,
         UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION
     );
-    COVNotificationRequest::decode(&request.service_request)
+    CovNotificationRequest::decode(&request.service_request)
         .unwrap()
         .list_of_values
         .into_iter()
@@ -274,7 +274,7 @@ async fn exact_multiple_cov_groups_matching_properties_and_one_status_flags() {
         request.service_choice,
         UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION_MULTIPLE
     );
-    let notification = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+    let notification = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
     assert!(notification.timestamp.is_some());
     let values = &notification.list_of_cov_notifications[0].list_of_values;
     assert_eq!(values.len(), 2);

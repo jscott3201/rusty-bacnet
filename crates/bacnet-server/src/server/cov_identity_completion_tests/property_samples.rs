@@ -1,6 +1,6 @@
 use super::*;
-use bacnet_services::cov::COVNotificationRequest;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 
 async fn selected_change(kind: CovNotificationKind, property: PropertyIdentifier) {
     for increment in [None, Some(2.0)] {
@@ -61,7 +61,7 @@ async fn selected_change(kind: CovNotificationKind, property: PropertyIdentifier
         };
         let (actual_property, value) = match kind {
             CovNotificationKind::Single => {
-                let n = COVNotificationRequest::decode(&request.service_request).unwrap();
+                let n = CovNotificationRequest::decode(&request.service_request).unwrap();
                 assert_eq!(
                     n.list_of_values.len(),
                     if property == PropertyIdentifier::STATUS_FLAGS {
@@ -76,7 +76,7 @@ async fn selected_change(kind: CovNotificationKind, property: PropertyIdentifier
                 )
             }
             CovNotificationKind::Multiple => {
-                let n = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+                let n = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
                 assert_eq!(n.list_of_cov_notifications.len(), 1);
                 let values = &n.list_of_cov_notifications[0].list_of_values;
                 assert_eq!(

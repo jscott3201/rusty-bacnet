@@ -149,7 +149,7 @@ async fn targetless_reset_duplicate_replays_identical_simple_ack_without_second_
                     notification.service_choice,
                     UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION
                 );
-                COVNotificationRequest::decode(&notification.service_request)
+                CovNotificationRequest::decode(&notification.service_request)
                     .unwrap()
                     .monitored_object_identifier
             }

@@ -23,7 +23,8 @@ fn optional_functionality_not_supported() -> Error {
 /// Decoding completes before object lookup or capability access. The returned
 /// page owns its records, allowing the dispatcher to release the database read
 /// guard before constructing and encoding the acknowledgment.
-pub fn handle_audit_log_query(
+#[cfg(test)]
+pub(crate) fn handle_audit_log_query(
     db: &ObjectDatabase,
     service_data: &[u8],
 ) -> Result<(ObjectIdentifier, AuditLogQueryPage), Error> {

@@ -8,7 +8,7 @@ use bacnet_objects::clock::{ClockFrame, ClockReader};
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::present_value_access::PresentValueAccess;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_time::{Duration, Instant};
 use bacnet_types::constructed::PropertyReference;
@@ -128,8 +128,8 @@ pub(super) fn key(process: u32, instance: u32, property: PropertyIdentifier) -> 
     }
 }
 
-pub(super) fn reference(property: PropertyIdentifier, timestamped: bool) -> COVReference {
-    COVReference {
+pub(super) fn reference(property: PropertyIdentifier, timestamped: bool) -> CovReference {
+    CovReference {
         monitored_property: PropertyReference {
             property_identifier: property,
             property_array_index: None,
@@ -145,7 +145,7 @@ pub(super) fn request(
     process: u32,
     lifetime: Option<u32>,
     delay: Option<u32>,
-    objects: &[(u32, &[COVReference])],
+    objects: &[(u32, &[CovReference])],
 ) -> SubscribeCOVPropertyMultipleRequest {
     SubscribeCOVPropertyMultipleRequest {
         subscriber_process_identifier: process,
@@ -154,7 +154,7 @@ pub(super) fn request(
         max_notification_delay: delay,
         list_of_cov_subscription_specifications: objects
             .iter()
-            .map(|(instance, references)| COVSubscriptionSpecification {
+            .map(|(instance, references)| CovSubscriptionSpecification {
                 monitored_object_identifier: av(*instance),
                 list_of_cov_references: references.to_vec(),
             })

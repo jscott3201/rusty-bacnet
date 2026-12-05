@@ -42,7 +42,11 @@ tokio-rustls = { workspace = true, optional = true }
 [features]
 sc-tls = ["bacnet-transport/sc-tls", "dep:tokio-rustls"]
 # Hooks for another crate's tests: the count of network-number controls that
-# asked for the database's write guard (#2507). Not for production builds.
+# asked for the database's write guard (#2507), the ReinitializeDevice
+# context's after-reply runner for the Python binding's tests, and the
+# dispatcher's file, ReadRange and event-summary handlers with no Device
+# view for the CLI's tests and the benchmarks (#2924). Not for production
+# builds.
 test-support = []
 
 [dev-dependencies]
@@ -50,6 +54,8 @@ test-support = []
 bacnet-test-pki.workspace = true
 # The COV table's test hooks, for the table tests (#2303).
 bacnet-device-core = { workspace = true, features = ["std", "test-support"] }
+# The lighting outputs' blink-warn count (#2924).
+bacnet-objects = { workspace = true, features = ["test-support"] }
 bacnet-client.workspace = true
 bacnet-transport = { workspace = true, features = ["test-support"] }
 # Fixed waits before a Network-Number-Is answer, for the tests of several

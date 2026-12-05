@@ -351,7 +351,7 @@ async fn a_fence_follow_up_that_beats_the_initial_report_carries_it() {
     let Apdu::ConfirmedRequest(request) = f.sent.frame(0).apdu() else {
         panic!("confirmed COVNotificationMultiple");
     };
-    let report = bacnet_services::cov_multiple::COVNotificationMultipleRequest::decode(
+    let report = bacnet_services::cov_multiple::CovNotificationMultipleRequest::decode(
         &request.service_request,
     )
     .unwrap();

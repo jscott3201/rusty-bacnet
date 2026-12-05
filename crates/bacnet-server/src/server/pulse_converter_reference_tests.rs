@@ -8,7 +8,7 @@ use super::cov_wire_test_support::*;
 use super::*;
 use bacnet_objects::accumulator::PulseConverterObject;
 use bacnet_objects::multistate::MultiStateValueObject;
-use bacnet_services::cov::{COVNotificationRequest, SubscribeCOVRequest};
+use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
 use bacnet_services::object_mgmt::{CreateObjectRequest, DeleteObjectRequest, ObjectSpecifier};
 use bacnet_types::constructed::BACnetObjectPropertyReference;
 use bacnet_types::enums::{EngineeringUnits, ObjectType, Reliability};
@@ -46,7 +46,7 @@ async fn subscribe(h: &mut Harness) {
 }
 
 /// The converter's Status_Flags in a notification about it.
-fn flags(notification: &COVNotificationRequest) -> u8 {
+fn flags(notification: &CovNotificationRequest) -> u8 {
     assert_eq!(notification.monitored_object_identifier, pc1());
     let value = &notification
         .list_of_values

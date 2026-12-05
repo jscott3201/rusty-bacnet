@@ -152,7 +152,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use bacnet_objects::clock::ClockFrame;
-use bacnet_services::cov_multiple::COVNotificationValue;
+use bacnet_services::cov_multiple::CovNotificationValue;
 use bacnet_time::{Duration, Instant};
 
 use super::{CovObservation, CovSubscriptionKey, MultipleContextKey};
@@ -183,7 +183,7 @@ pub(crate) const CAPTURE_ALLOWANCE: usize = 8;
 /// besides its encoded octets: the value in the change's vector of values,
 /// and its slot in the vector of positions (#1357).
 pub(crate) const VALUE_MEMORY: usize =
-    core::mem::size_of::<COVNotificationValue>() + core::mem::size_of::<usize>();
+    core::mem::size_of::<CovNotificationValue>() + core::mem::size_of::<usize>();
 /// Bytes of memory a context's pending changes may take for each octet of
 /// items [`HISTORY_NOTIFICATIONS`] notifications of the local maximum APDU
 /// have (#1357); see the module documentation.
@@ -204,7 +204,7 @@ pub struct TimedChange {
     /// Max_Notification_Delay origin, unaffected by later Device clock
     /// adjustments.
     captured_at: Instant,
-    values: Vec<COVNotificationValue>,
+    values: Vec<CovNotificationValue>,
     observation: CovObservation,
     /// Octets the change counts against its context's room for items: its
     /// encoding and one item's framing. The memory ceiling counts
@@ -232,7 +232,7 @@ fn unsigned_len(value: u64) -> usize {
 /// Encoded octets of one entry of a COV-multiple value list: its property
 /// identifier, optional array index, the value between its opening and closing
 /// tags, and its Time_Of_Change when present.
-pub(crate) fn value_len(value: &COVNotificationValue) -> usize {
+pub(crate) fn value_len(value: &CovNotificationValue) -> usize {
     unsigned_len(u64::from(value.property_identifier.to_raw()))
         + value
             .property_array_index
@@ -244,7 +244,7 @@ pub(crate) fn value_len(value: &COVNotificationValue) -> usize {
 
 /// Octets an item carrying `values` takes in a notification: their encoding
 /// and the item's framing.
-fn item_octets(values: &[COVNotificationValue]) -> usize {
+fn item_octets(values: &[CovNotificationValue]) -> usize {
     ITEM_FRAMING + values.iter().map(value_len).sum::<usize>()
 }
 
@@ -254,7 +254,7 @@ impl TimedChange {
     /// Time_Of_Change.
     pub fn new(
         frame: ClockFrame,
-        mut values: Vec<COVNotificationValue>,
+        mut values: Vec<CovNotificationValue>,
         observation: CovObservation,
         now: Instant,
     ) -> Self {
@@ -332,7 +332,7 @@ impl TimedChange {
     }
 
     /// Conveyed values, each stamped with this change's local time.
-    pub fn values(&self) -> &[COVNotificationValue] {
+    pub fn values(&self) -> &[CovNotificationValue] {
         &self.values
     }
 
@@ -434,7 +434,7 @@ impl ContextTerms {
 }
 
 /// The encoded value `values` carry for the reference's own coordinate.
-fn own_value(key: &CovSubscriptionKey, values: &[COVNotificationValue]) -> Option<Vec<u8>> {
+fn own_value(key: &CovSubscriptionKey, values: &[CovNotificationValue]) -> Option<Vec<u8>> {
     let CovSubscriptionKey::Multiple {
         property, index, ..
     } = key
@@ -944,7 +944,7 @@ impl TimedHistories {
         &mut self,
         key: &CovSubscriptionKey,
         generation: u64,
-        values: &[COVNotificationValue],
+        values: &[CovNotificationValue],
         frame: ClockFrame,
     ) {
         let seq = self.next_seq;

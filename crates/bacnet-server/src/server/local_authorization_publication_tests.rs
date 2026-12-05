@@ -154,7 +154,7 @@ async fn local_authorization_four_intents_retain_fields_in_every_cov_flavor() {
             let mut all = Vec::new();
             while all
                 .iter()
-                .filter(|v: &&bacnet_services::cov_multiple::COVNotificationValue| {
+                .filter(|v: &&bacnet_services::cov_multiple::CovNotificationValue| {
                     v.property_identifier == P::ACCESS_EVENT_TIME
                 })
                 .count()

@@ -148,7 +148,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// first-failed-subscription detail.
     ///
     /// The notifications such a subscription brings arrive on
-    /// [`Self::cov_notifications`] as [`COVEvent::Multiple`], beside the
+    /// [`Self::cov_notifications`] as [`CovEvent::Multiple`], beside the
     /// single-object ones, in the order they came.
     pub async fn subscribe_cov_property_multiple(
         &self,
@@ -159,8 +159,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     }
 
     /// Get a receiver for incoming COV notifications of both forms: about one
-    /// object ([`COVEvent::Object`]: ConfirmedCOVNotification and
-    /// UnconfirmedCOVNotification) or about several ([`COVEvent::Multiple`]:
+    /// object ([`CovEvent::Object`]: ConfirmedCOVNotification and
+    /// UnconfirmedCOVNotification) or about several ([`CovEvent::Multiple`]:
     /// ConfirmedCOVNotificationMultiple and UnconfirmedCOVNotificationMultiple),
     /// in the order they arrive. Each call returns a new independent receiver.
     ///
@@ -174,7 +174,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// first, when the client receives segments
     /// ([`ClientConfig::segmentation`]), and then published and answered
     /// once, as one that came whole (#2646).
-    pub fn cov_notifications(&self) -> broadcast::Receiver<COVEvent> {
+    pub fn cov_notifications(&self) -> broadcast::Receiver<CovEvent> {
         self.cov_tx.subscribe()
     }
 }

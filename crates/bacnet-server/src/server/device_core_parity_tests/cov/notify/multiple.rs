@@ -13,7 +13,7 @@
 //! is the same one, which the test checks too.
 use super::*;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_types::constructed::PropertyReference;
 
@@ -42,9 +42,9 @@ fn multiple(
         max_notification_delay: timing.map(|(_, delay)| delay),
         list_of_cov_subscription_specifications: references
             .iter()
-            .map(|&(object, timestamped)| COVSubscriptionSpecification {
+            .map(|&(object, timestamped)| CovSubscriptionSpecification {
                 monitored_object_identifier: object,
-                list_of_cov_references: vec![COVReference {
+                list_of_cov_references: vec![CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PV,
                         property_array_index: None,

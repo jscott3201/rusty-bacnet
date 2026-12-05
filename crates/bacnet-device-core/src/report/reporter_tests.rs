@@ -11,7 +11,7 @@ use bacnet_encoding::primitives::encode_property_value;
 use bacnet_objects::DeviceIdentity;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::device_identity::build_database_with_extra;
-use bacnet_services::cov::{COVNotificationRequest, SubscribeCOVRequest};
+use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_time::Duration;
@@ -220,7 +220,7 @@ impl Device {
             Apdu::ConfirmedRequest(request) => &request.service_request,
             other => panic!("not a notification: {other:?}"),
         };
-        let values = COVNotificationRequest::decode(params)
+        let values = CovNotificationRequest::decode(params)
             .unwrap()
             .list_of_values;
         let (value, _) =
@@ -401,7 +401,7 @@ fn reads_answer_the_device_list_from_the_table() {
 #[test]
 fn subscribe_cov_property_multiple_is_rejected() {
     use bacnet_services::cov_multiple::{
-        COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+        CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
     };
     use bacnet_types::constructed::PropertyReference;
     use bacnet_types::enums::RejectReason;
@@ -413,9 +413,9 @@ fn subscribe_cov_property_multiple_is_rejected() {
         issue_confirmed_notifications: false,
         lifetime: Some(300),
         max_notification_delay: Some(10),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: ai(),
-            list_of_cov_references: vec![COVReference {
+            list_of_cov_references: vec![CovReference {
                 monitored_property: PropertyReference {
                     property_identifier: P::PRESENT_VALUE,
                     property_array_index: None,
@@ -449,7 +449,7 @@ fn reported(apdu: &Apdu) -> (u32, PropertyValue) {
         Apdu::ConfirmedRequest(request) => &request.service_request,
         other => panic!("not a notification: {other:?}"),
     };
-    let process = COVNotificationRequest::decode(params)
+    let process = CovNotificationRequest::decode(params)
         .unwrap()
         .subscriber_process_identifier;
     (process, Device::reported_pv(apdu))

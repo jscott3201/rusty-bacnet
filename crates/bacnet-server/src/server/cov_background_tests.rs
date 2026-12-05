@@ -9,8 +9,8 @@ use super::*;
 use bacnet_objects::analog::AnalogValueObject;
 use bacnet_objects::schedule::ScheduleObject;
 use bacnet_objects::traits::BACnetObject;
-use bacnet_services::cov::COVNotificationRequest;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_types::constructed::BACnetObjectPropertyReference;
 use bacnet_types::enums::{EngineeringUnits, ObjectType};
 use bacnet_types::primitives::Time;
@@ -24,7 +24,7 @@ fn flags(value: &[u8]) -> u8 {
     value[2]
 }
 
-fn cov_flags(notification: &COVNotificationRequest) -> u8 {
+fn cov_flags(notification: &CovNotificationRequest) -> u8 {
     let value = notification
         .list_of_values
         .iter()
@@ -33,7 +33,7 @@ fn cov_flags(notification: &COVNotificationRequest) -> u8 {
     flags(&value.value)
 }
 
-fn cov_value(notification: &COVNotificationRequest) -> Vec<u8> {
+fn cov_value(notification: &CovNotificationRequest) -> Vec<u8> {
     notification
         .list_of_values
         .iter()
@@ -44,7 +44,7 @@ fn cov_value(notification: &COVNotificationRequest) -> Vec<u8> {
 }
 
 /// Timestamped Status_Flags rows reporting `bit`.
-fn flag_rows(notification: &COVNotificationMultipleRequest, bit: u8) -> Vec<Option<Time>> {
+fn flag_rows(notification: &CovNotificationMultipleRequest, bit: u8) -> Vec<Option<Time>> {
     rows(notification)
         .into_iter()
         .filter(|(property, value, _)| *property == SF && flags(value) & bit != 0)

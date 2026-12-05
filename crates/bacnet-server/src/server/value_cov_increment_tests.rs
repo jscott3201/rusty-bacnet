@@ -13,7 +13,7 @@ use bacnet_objects::traits::BACnetObject;
 use bacnet_objects::value_types::{
     IntegerValueObject, LargeAnalogValueObject, PositiveIntegerValueObject,
 };
-use bacnet_services::cov::{COVNotificationRequest, SubscribeCOVRequest};
+use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
 use bacnet_services::write_property::WritePropertyRequest;
 
 /// Status_Flags with no flag set.
@@ -48,7 +48,7 @@ async fn run(
     .encode(&mut body)
     .unwrap();
     h.request(ConfirmedServiceChoice::SUBSCRIBE_COV, body).await;
-    let expect = |notification: COVNotificationRequest, value: &PropertyValue| {
+    let expect = |notification: CovNotificationRequest, value: &PropertyValue| {
         assert_eq!(notification.monitored_object_identifier, oid);
         let values: Vec<_> = notification
             .list_of_values

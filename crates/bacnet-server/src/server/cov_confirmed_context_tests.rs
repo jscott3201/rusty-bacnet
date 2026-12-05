@@ -9,7 +9,7 @@
 use super::cov_wire_test_support::*;
 use super::*;
 use bacnet_objects::binary::BinaryValueObject;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_types::enums::ObjectType;
 use bacnet_types::primitives::Time;
 
@@ -59,7 +59,7 @@ async fn subscribe(h: &mut Harness, timestamped: bool) {
 
 /// `(value, time)` Present_Value rows of one object in a notification.
 fn pv(
-    notification: &COVNotificationMultipleRequest,
+    notification: &CovNotificationMultipleRequest,
     object: ObjectIdentifier,
 ) -> Vec<(Vec<u8>, Option<Time>)> {
     notification

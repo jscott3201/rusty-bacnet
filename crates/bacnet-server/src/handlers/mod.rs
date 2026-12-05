@@ -45,6 +45,8 @@ use bacnet_device_core::cov::{CovSubscriptionSnapshot, SubscriberEndpoint};
 mod alarm_event;
 mod audit_log_query;
 mod audit_notification;
+#[cfg(any(test, feature = "test-support"))]
+mod configured;
 mod cov;
 pub(crate) mod device_mgmt;
 mod file;
@@ -59,17 +61,19 @@ mod rpm_budget;
 mod write_property;
 
 pub use alarm_event::*;
-pub use audit_log_query::*;
+pub(crate) use audit_log_query::*;
 pub use audit_notification::*;
-pub use cov::*;
+#[cfg(any(test, feature = "test-support"))]
+pub use configured::*;
+pub(crate) use cov::*;
 #[cfg(test)]
 pub(crate) use device_mgmt::*;
-pub use file::*;
-pub use list::*;
-pub use object_mgmt::*;
+pub(crate) use file::*;
+pub(crate) use list::*;
+pub(crate) use object_mgmt::*;
 #[cfg(test)]
 pub(crate) use read_property::*;
-pub use read_range::*;
+pub(crate) use read_range::*;
 #[cfg(test)]
 pub(crate) use rpm_budget::{handle_rpm_budgeted, handle_rpm_budgeted_observed};
 #[cfg(test)]

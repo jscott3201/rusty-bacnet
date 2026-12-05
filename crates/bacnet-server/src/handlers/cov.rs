@@ -5,7 +5,8 @@ use bacnet_device_core::cov::MultipleRefusal;
 ///
 /// Absent optional fields indicate a cancellation. Otherwise creates or updates
 /// a subscription. Returns an error if the monitored object does not exist.
-pub fn handle_subscribe_cov(
+#[cfg(test)]
+pub(crate) fn handle_subscribe_cov(
     table: &mut CovSubscriptionTable,
     db: &ObjectDatabase,
     source_mac: &[u8],
@@ -14,6 +15,7 @@ pub fn handle_subscribe_cov(
     handle_subscribe_cov_with_initial(table, db, source_mac, service_data).map(|_| ())
 }
 
+#[cfg(test)]
 pub(crate) fn handle_subscribe_cov_with_initial(
     table: &mut CovSubscriptionTable,
     db: &ObjectDatabase,
@@ -40,7 +42,8 @@ pub(crate) fn handle_subscribe_cov_with_initial_endpoint(
 /// Handle a SubscribeCOVProperty request.
 ///
 /// Like SubscribeCOV but subscribes to changes on a specific property.
-pub fn handle_subscribe_cov_property(
+#[cfg(test)]
+pub(crate) fn handle_subscribe_cov_property(
     table: &mut CovSubscriptionTable,
     db: &ObjectDatabase,
     source_mac: &[u8],
@@ -49,6 +52,7 @@ pub fn handle_subscribe_cov_property(
     handle_subscribe_cov_property_with_initial(table, db, source_mac, service_data).map(|_| ())
 }
 
+#[cfg(test)]
 pub(crate) fn handle_subscribe_cov_property_with_initial(
     table: &mut CovSubscriptionTable,
     db: &ObjectDatabase,
@@ -77,7 +81,8 @@ pub(crate) fn handle_subscribe_cov_property_with_initial_endpoint(
 /// referenced by the request, in request order. A failed reference ends the
 /// request with an error naming it; the references before it stay subscribed
 /// (Clause 13.16.2).
-pub fn handle_subscribe_cov_property_multiple(
+#[cfg(test)]
+pub(crate) fn handle_subscribe_cov_property_multiple(
     table: &mut CovSubscriptionTable,
     db: &ObjectDatabase,
     source_mac: &[u8],
@@ -88,6 +93,7 @@ pub fn handle_subscribe_cov_property_multiple(
         .map_err(|refusal| refusal.error)
 }
 
+#[cfg(test)]
 pub(crate) fn handle_subscribe_cov_property_multiple_with_initial(
     table: &mut CovSubscriptionTable,
     db: &ObjectDatabase,
@@ -103,6 +109,7 @@ pub(crate) fn handle_subscribe_cov_property_multiple_with_initial(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn handle_subscribe_cov_property_multiple_with_initial_endpoint(
     table: &mut CovSubscriptionTable,
     db: &ObjectDatabase,

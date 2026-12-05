@@ -14,7 +14,7 @@ use crate::server::test_transport::{SendLog, TestTransport};
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::lighting::LightingOutputObject;
 use bacnet_objects::traits::BACnetObject;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 
 const PV: PropertyIdentifier = PropertyIdentifier::PRESENT_VALUE;
 const TV: PropertyIdentifier = PropertyIdentifier::TRACKING_VALUE;
@@ -137,7 +137,7 @@ fn reports(sent: &SendLog) -> Vec<(u32, PropertyIdentifier, Vec<u8>)> {
                 if request.service_choice
                     == UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION =>
             {
-                let report = COVNotificationRequest::decode(&request.service_request).unwrap();
+                let report = CovNotificationRequest::decode(&request.service_request).unwrap();
                 let first = &report.list_of_values[0];
                 Some((
                     report.subscriber_process_identifier,

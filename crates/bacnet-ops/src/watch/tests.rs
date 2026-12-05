@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use bacnet_client::client::{COVEvent, ReceivedCOVNotification, Station};
+use bacnet_client::client::{CovEvent, ReceivedCOVNotification, Station};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
@@ -295,8 +295,8 @@ async fn joining_as_the_last_leaves_keeps_one_live_subscription() {
 }
 
 /// `received` as the client's stream carries it.
-pub(super) fn event(received: &ReceivedCOVNotification) -> COVEvent {
-    COVEvent::Object(received.clone())
+pub(super) fn event(received: &ReceivedCOVNotification) -> CovEvent {
+    CovEvent::Object(received.clone())
 }
 
 /// A notification for `point`'s object, from the lab device's MAC,
@@ -306,7 +306,7 @@ fn notification(
     values: &[(PropertyIdentifier, Option<u32>)],
 ) -> ReceivedCOVNotification {
     ReceivedCOVNotification {
-        notification: bacnet_services::cov::COVNotificationRequest {
+        notification: bacnet_services::cov::CovNotificationRequest {
             subscriber_process_identifier: PROCESS_BASE,
             initiating_device_identifier: oid(ObjectType::DEVICE, LAB),
             monitored_object_identifier: object,
@@ -326,7 +326,7 @@ fn notification(
         source_mac: bacnet_types::MacAddr::from_slice(&[2]),
         source_network: None,
         source_address: None,
-        delivery: bacnet_client::client::COVNotificationDelivery::Unconfirmed,
+        delivery: bacnet_client::client::CovNotificationDelivery::Unconfirmed,
     }
 }
 
@@ -499,9 +499,9 @@ async fn lagged_notifications_are_counted() {
 /// entry alone (#2654).
 #[tokio::test(start_paused = true)]
 async fn cov_multiple_notifications_are_counted_and_left_alone() {
-    use bacnet_client::client::{COVNotificationDelivery, ReceivedCOVNotificationMultiple};
+    use bacnet_client::client::{CovNotificationDelivery, ReceivedCOVNotificationMultiple};
     use bacnet_services::cov_multiple::{
-        COVNotificationItem, COVNotificationMultipleRequest, COVNotificationValue,
+        CovNotificationItem, CovNotificationMultipleRequest, CovNotificationValue,
     };
     let registry = Arc::new(Registry::new(
         PROCESS_BASE,
@@ -520,15 +520,15 @@ async fn cov_multiple_notifications_are_counted_and_left_alone() {
         .by_process
         .insert(PROCESS_BASE, Arc::clone(&shared));
     shared.lock().target = Some(Station::local(&[2]));
-    let multiple = COVEvent::Multiple(ReceivedCOVNotificationMultiple {
-        notification: COVNotificationMultipleRequest {
+    let multiple = CovEvent::Multiple(ReceivedCOVNotificationMultiple {
+        notification: CovNotificationMultipleRequest {
             subscriber_process_identifier: PROCESS_BASE,
             initiating_device_identifier: oid(ObjectType::DEVICE, LAB),
             time_remaining: 100,
             timestamp: None,
-            list_of_cov_notifications: vec![COVNotificationItem {
+            list_of_cov_notifications: vec![CovNotificationItem {
                 monitored_object_identifier: ai(1),
-                list_of_values: vec![COVNotificationValue {
+                list_of_values: vec![CovNotificationValue {
                     property_identifier: PropertyIdentifier::PRESENT_VALUE,
                     property_array_index: None,
                     value: vec![0x44, 0x42, 0x28, 0, 0],
@@ -539,7 +539,7 @@ async fn cov_multiple_notifications_are_counted_and_left_alone() {
         source_mac: bacnet_types::MacAddr::from_slice(&[2]),
         source_network: None,
         source_address: None,
-        delivery: COVNotificationDelivery::Unconfirmed,
+        delivery: CovNotificationDelivery::Unconfirmed,
     });
     let (sender, receiver) = tokio::sync::broadcast::channel(4);
     sender.send(multiple.clone()).unwrap();

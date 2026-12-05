@@ -439,9 +439,9 @@ async fn segmented_ack_for_an_unknown_invoke_id_is_aborted_not_reassembled() {
 
 /// A stale SegmentACK must not abort a live request that reused its invoke ID.
 ///
-/// `release_invoke_id` drops a peer's allocator once every ID is free, so the
-/// next request to an idle peer reuses invoke ID 0. A duplicated SegmentACK
-/// from a finished segmented transfer then lands on a live *unsegmented*
+/// An invoke ID is leased again once its transaction ends, so a later
+/// request can hold the ID a finished segmented transfer used. A duplicated
+/// SegmentACK from that transfer then lands on a live *unsegmented*
 /// request, which has no `seg_ack_senders` entry — and Clause 5.4.4.3
 /// `SegmentACK_Received` treats the PDU as a duplicate and drops it, precisely
 /// so that this client does not abort its own healthy request at the peer.

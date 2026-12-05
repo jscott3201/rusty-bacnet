@@ -1,6 +1,6 @@
 use super::*;
-use bacnet_services::cov::COVNotificationRequest;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 
 fn remaining(frame: Bytes, kind: CovNotificationKind) -> u32 {
     let apdu = decode_apdu(decode_npdu(frame).unwrap().payload).unwrap();
@@ -11,12 +11,12 @@ fn remaining(frame: Bytes, kind: CovNotificationKind) -> u32 {
     };
     match kind {
         CovNotificationKind::Single => {
-            COVNotificationRequest::decode(&bytes)
+            CovNotificationRequest::decode(&bytes)
                 .unwrap()
                 .time_remaining
         }
         CovNotificationKind::Multiple => {
-            COVNotificationMultipleRequest::decode(&bytes)
+            CovNotificationMultipleRequest::decode(&bytes)
                 .unwrap()
                 .time_remaining
         }

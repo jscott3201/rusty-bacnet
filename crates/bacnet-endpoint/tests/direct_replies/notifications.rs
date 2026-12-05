@@ -1,7 +1,7 @@
 use super::*;
 use bacnet_client::client::{ClientOptions, ConfirmedCOVNotificationResponse};
 use bacnet_encoding::apdu::ConfirmedRequest;
-use bacnet_services::{common::BACnetPropertyValue, cov::COVNotificationRequest};
+use bacnet_services::{common::BACnetPropertyValue, cov::CovNotificationRequest};
 use bacnet_types::{
     enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier, RejectReason},
     primitives::ObjectIdentifier,
@@ -10,7 +10,7 @@ use bytes::{Bytes, BytesMut};
 
 pub(super) fn cov(process: u32) -> Apdu {
     let mut payload = BytesMut::new();
-    COVNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier: process,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 100).unwrap(),
         monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap(),

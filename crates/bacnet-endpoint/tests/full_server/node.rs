@@ -3,7 +3,7 @@
 //! it serves states what both roles do.
 use super::*;
 use bacnet_client::client::{Broadcast, ClientOptions};
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_types::constructed::BACnetPropertyValue;
 use bacnet_types::enums::{EnableDisable, ReinitializedState, ServiceSupported};
 use bacnet_types::error::Error;
@@ -80,7 +80,7 @@ fn disabled(result: Result<(), Error>) -> bool {
 /// to acknowledge.
 fn cov_notification(invoke_id: u8) -> Bytes {
     let mut parameters = BytesMut::new();
-    COVNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier: 1,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 99).unwrap(),
         monitored_object_identifier: ai1(),

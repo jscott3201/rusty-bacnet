@@ -339,7 +339,7 @@ async fn terminal_cov_snapshot_survives_a_later_command_before_delivery() {
             };
             if request.service_choice == UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION {
                 let notification =
-                    COVNotificationRequest::decode(&request.service_request).unwrap();
+                    CovNotificationRequest::decode(&request.service_request).unwrap();
                 let value = &notification
                     .list_of_values
                     .iter()
@@ -354,7 +354,7 @@ async fn terminal_cov_snapshot_survives_a_later_command_before_delivery() {
                 );
             } else {
                 let notification =
-                    COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+                    CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
                 let value = &notification.list_of_cov_notifications[0].list_of_values[0].value;
                 assert_eq!(
                     bacnet_encoding::primitives::decode_application_value(value, 0)
@@ -369,7 +369,7 @@ async fn terminal_cov_snapshot_survives_a_later_command_before_delivery() {
 }
 
 /// The COV-multiple notifications sent since `from`, decoded.
-fn multiple_notifications(sent: &SendLog, from: usize) -> Vec<COVNotificationMultipleRequest> {
+fn multiple_notifications(sent: &SendLog, from: usize) -> Vec<CovNotificationMultipleRequest> {
     sent.lock()
         .iter()
         .skip(from)
@@ -380,7 +380,7 @@ fn multiple_notifications(sent: &SendLog, from: usize) -> Vec<COVNotificationMul
                     if request.service_choice
                         == UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION_MULTIPLE =>
                 {
-                    Some(COVNotificationMultipleRequest::decode(&request.service_request).unwrap())
+                    Some(CovNotificationMultipleRequest::decode(&request.service_request).unwrap())
                 }
                 _ => None,
             }
@@ -468,7 +468,7 @@ async fn a_snapshot_report_times_a_timestamped_field_only_with_its_own_value() {
             .await;
         }
     };
-    let flag_times = |notification: &COVNotificationMultipleRequest| {
+    let flag_times = |notification: &CovNotificationMultipleRequest| {
         notification.list_of_cov_notifications[0]
             .list_of_values
             .iter()

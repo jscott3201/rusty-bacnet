@@ -182,7 +182,7 @@ fn assert_notifications(apdus: &[Apdu], oid: ObjectIdentifier, invoke_id: u8) {
         let Apdu::UnconfirmedRequest(request) = apdu else {
             panic!("expected COV")
         };
-        let notification = COVNotificationRequest::decode(&request.service_request).unwrap();
+        let notification = CovNotificationRequest::decode(&request.service_request).unwrap();
         assert_eq!(notification.monitored_object_identifier, oid);
         payloads.push(
             notification

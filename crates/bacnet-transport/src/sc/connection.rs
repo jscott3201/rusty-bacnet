@@ -14,6 +14,10 @@ use super::diagnostic_throttle::DiagnosticThrottle;
 use super::{data_attributes, source_admission};
 
 /// BACnet/SC connection state.
+///
+/// The transport's own state for one of its connections. Not the
+/// enumeration a Network Port reports on the wire, which has the same name:
+/// [`bacnet_types::enums::ScConnectionState`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScConnectionState {
     /// Not connected.

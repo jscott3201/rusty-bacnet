@@ -184,7 +184,7 @@ async fn mixed_case(initial: bool, confirmed: bool, retain_value: bool) {
             }
             other => panic!("unexpected {other:?}"),
         };
-        let notification = COVNotificationMultipleRequest::decode(payload).unwrap();
+        let notification = CovNotificationMultipleRequest::decode(payload).unwrap();
         assert_eq!(notification.time_remaining, 100);
         assert!(
             notification.timestamp.is_none(),

@@ -28,7 +28,7 @@ fn received(h: &Harness) -> Vec<f32> {
             Apdu::ConfirmedRequest(request)
                 if request.service_choice == ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION =>
             {
-                let report = COVNotificationRequest::decode(&request.service_request).unwrap();
+                let report = CovNotificationRequest::decode(&request.service_request).unwrap();
                 let value = report
                     .list_of_values
                     .iter()

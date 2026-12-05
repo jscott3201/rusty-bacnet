@@ -170,7 +170,7 @@ fn summary(reports: &[CovReport<()>]) -> Vec<(u32, Vec<P>)> {
     reports
         .iter()
         .map(|report| {
-            let request = COVNotificationRequest::decode(&report.params).unwrap();
+            let request = CovNotificationRequest::decode(&report.params).unwrap();
             let properties = request
                 .list_of_values
                 .iter()
@@ -183,7 +183,7 @@ fn summary(reports: &[CovReport<()>]) -> Vec<(u32, Vec<P>)> {
 
 /// The encoded Present_Value a report carries.
 fn reported_pv(report: &CovReport<()>) -> Vec<u8> {
-    COVNotificationRequest::decode(&report.params)
+    CovNotificationRequest::decode(&report.params)
         .unwrap()
         .list_of_values
         .into_iter()
@@ -290,7 +290,7 @@ fn a_table_13_1_trigger_reports_and_a_ride_along_value_does_not() {
     probe.stage = 2;
     let reports = changed(&mut table, &probe, false);
     assert_eq!(reports.len(), 1, "Present_Stage triggers");
-    let values = COVNotificationRequest::decode(&reports[0].params)
+    let values = CovNotificationRequest::decode(&reports[0].params)
         .unwrap()
         .list_of_values;
     assert_eq!(values[3].property_identifier, P::SETPOINT);

@@ -90,7 +90,7 @@ pub(super) fn select_time_range(
     identities: Option<&LogIdentities<'_>>,
     reference_time: (Date, Time),
     count: i32,
-) -> Result<(SignedRangeSelection, Option<u64>), Error> {
+) -> Result<SignedRangeSelection, Error> {
     let identities = identities.ok_or_else(list_item_not_timestamped)?;
     if identities.len() != item_count {
         return Err(list_item_not_timestamped());
@@ -98,12 +98,10 @@ pub(super) fn select_time_range(
     let reference = TimestampKey::of(reference_time.0, reference_time.1)
         .ok_or_else(list_item_not_timestamped)?;
     let anchor = identities.time_anchor(reference, count)?;
-    let selection = select_signed_range(item_count, anchor, count);
-    let first_sequence_number =
-        (!selection.range.is_empty()).then(|| identities.sequence_number(selection.range.start));
-    Ok((selection, first_sequence_number))
+    Ok(select_signed_range(item_count, anchor, count))
 }
 
+#[cfg(test)]
 pub(super) fn append_read_range_ack_with<F>(
     request: &ReadRangeRequest,
     items: &RangeItems<'_>,
@@ -144,7 +142,8 @@ where
 /// Like the device core's reads with no overlay, this low-level helper has no
 /// executor context: a built-in Device's COV subscription lists read as the object
 /// holds them, empty. Running server reads page the live subscription table.
-pub fn handle_read_range(
+#[cfg(test)]
+pub(crate) fn handle_read_range(
     db: &ObjectDatabase,
     service_data: &[u8],
     response: &mut BytesMut,
@@ -158,17 +157,23 @@ pub fn handle_read_range(
     let request = ReadRangeRequest::decode(service_data).map_err(Error::into_request_reject)?;
     let plan = plan_read_range(db, &ReadScope::UNLIMITED, None, &request).map_err(unlimited)?;
     let selected = prepare_read_range(db, None, request, plan.into_source()).map_err(unlimited)?;
+    // As the budgeted page numbers its first item.
+    let first_sequence_number = selected
+        .identities
+        .as_ref()
+        .filter(|_| !selected.selection.range.is_empty())
+        .map(|identities| identities.sequence_number(selected.selection.range.start));
     append_read_range_ack_with(
         &selected.request,
         &selected.items,
         &selected.selection,
-        selected.first_sequence_number,
+        first_sequence_number,
         response,
         encode_property_value,
     )
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn handle_read_range_budgeted(
     db: &ObjectDatabase,
     service_data: &[u8],
@@ -235,7 +240,8 @@ struct PreparedReadRange<'a> {
     request: ReadRangeRequest,
     items: RangeItems<'a>,
     selection: SignedRangeSelection,
-    first_sequence_number: Option<u64>,
+    /// The log record identities a sequence or time selection read; they
+    /// number the page's first item.
     identities: Option<LogIdentities<'a>>,
 }
 
@@ -310,11 +316,8 @@ fn prepare_read_range<'a>(
     };
 
     let mut resident_identities = None;
-    let (selection, first_sequence_number) = match &request.range {
-        None => (
-            SignedRangeSelection::from_range(items.len(), 0..items.len()),
-            None,
-        ),
+    let selection = match &request.range {
+        None => SignedRangeSelection::from_range(items.len(), 0..items.len()),
         Some(RangeSpec::ByPosition {
             reference_index,
             count,
@@ -322,7 +325,7 @@ fn prepare_read_range<'a>(
             let reference = reference_index
                 .checked_sub(1)
                 .and_then(|reference| usize::try_from(reference).ok());
-            (select_signed_range(items.len(), reference, *count), None)
+            select_signed_range(items.len(), reference, *count)
         }
         Some(RangeSpec::BySequenceNumber {
             reference_seq,
@@ -337,10 +340,8 @@ fn prepare_read_range<'a>(
             }
             let reference = identities.position(*reference_seq)?;
             let selection = select_signed_range(items.len(), reference, *count);
-            let first_sequence_number = (!selection.range.is_empty())
-                .then(|| identities.sequence_number(selection.range.start));
             resident_identities = Some(identities);
-            (selection, first_sequence_number)
+            selection
         }
         Some(RangeSpec::ByTime {
             reference_time,
@@ -363,7 +364,6 @@ fn prepare_read_range<'a>(
         request,
         items,
         selection,
-        first_sequence_number,
         identities: resident_identities,
     })
 }

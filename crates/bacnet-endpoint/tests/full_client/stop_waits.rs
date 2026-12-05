@@ -6,7 +6,7 @@
 //! release of that send (300 ms), and the test takes about that long.
 use super::*;
 use bacnet_services::common::BACnetPropertyValue;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_types::enums::{ConfirmedServiceChoice, PropertyIdentifier};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,7 +18,7 @@ const RELEASE: Duration = Duration::from_millis(300);
 /// which the full client acknowledges.
 fn notification(invoke_id: u8) -> Apdu {
     let mut parameters = BytesMut::new();
-    COVNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier: 4,
         initiating_device_identifier: oid(ObjectType::DEVICE, 3003),
         monitored_object_identifier: ai1(),

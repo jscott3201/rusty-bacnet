@@ -21,7 +21,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use bacnet_client::client::{COVEvent, ReceivedCOVNotification, Station};
+use bacnet_client::client::{CovEvent, ReceivedCOVNotification, Station};
 use bacnet_types::constructed::BACnetPropertyValue;
 use bytes::Bytes;
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -54,7 +54,7 @@ pub(super) struct Heard {
 /// channel.
 pub(super) async fn run(
     registry: Arc<Registry>,
-    mut notifications: broadcast::Receiver<COVEvent>,
+    mut notifications: broadcast::Receiver<CovEvent>,
     heard: Heard,
     mut stop: watch::Receiver<bool>,
 ) {
@@ -71,11 +71,11 @@ pub(super) async fn run(
             biased;
             _ = stop.wait_for(|stopped| *stopped) => break,
             received = notifications.recv() => match received {
-                Ok(event @ COVEvent::Object(_)) => match restart(&event, own()) {
+                Ok(event @ CovEvent::Object(_)) => match restart(&event, own()) {
                     Some((at, instance)) => registry.restarted(&at, instance),
                     None => held.extend(registry.deliver(&event, own())),
                 },
-                Ok(COVEvent::Multiple(_)) => {
+                Ok(CovEvent::Multiple(_)) => {
                     registry.cov_multiple_ignored.fetch_add(1, Ordering::Relaxed);
                 }
                 Err(RecvError::Lagged(missed)) => {
@@ -135,7 +135,7 @@ fn note_change(registry: &Registry, change: &DeviceEvent, own: Option<u16>) {
 /// identifier is 0, about the device's own Device object (Clause 19.3).
 /// Unasked for, it is only a cue to read the device's restart time; the
 /// time it may carry isn't taken.
-fn restart(event: &COVEvent, own: Option<u16>) -> Option<(DeviceAddress, u32)> {
+fn restart(event: &CovEvent, own: Option<u16>) -> Option<(DeviceAddress, u32)> {
     let received = event.object()?;
     let notification = &received.notification;
     let device = notification.monitored_object_identifier;
@@ -160,7 +160,7 @@ fn restart(event: &COVEvent, own: Option<u16>) -> Option<(DeviceAddress, u32)> {
 pub(super) fn belongs(
     point: &Point,
     target: Option<&Station>,
-    event: &COVEvent,
+    event: &CovEvent,
     own: Option<u16>,
 ) -> bool {
     let Some(received) = event.object() else {

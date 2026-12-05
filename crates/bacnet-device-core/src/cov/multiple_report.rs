@@ -55,7 +55,7 @@ use core::cell::RefCell;
 use bacnet_objects::clock::ClockFrame;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::traits::BACnetObject;
-use bacnet_services::cov_multiple::{COVNotificationMultipleRequest, COVNotificationValue};
+use bacnet_services::cov_multiple::{CovNotificationMultipleRequest, CovNotificationValue};
 use bacnet_time::Instant;
 use bacnet_types::primitives::ObjectIdentifier;
 
@@ -156,7 +156,7 @@ impl<'a> Source<'a> {
 enum Candidate {
     /// An untimestamped reference that qualified: its values and the
     /// observation they establish.
-    Untimed(Vec<COVNotificationValue>, CovObservation),
+    Untimed(Vec<CovNotificationValue>, CovObservation),
     /// A timestamped reference, decided against its captured history under
     /// the table; its current state when the database was read.
     Timed(Option<PreparedReference>),
@@ -513,7 +513,7 @@ pub enum Gathering<'a> {
 /// establishes, its ticket and the seconds of lifetime it has left.
 type RetainedReference = (
     CovSubscriptionSnapshot,
-    Vec<COVNotificationValue>,
+    Vec<CovNotificationValue>,
     CovObservation,
     PreparedCovCompletion,
     u32,
@@ -754,7 +754,7 @@ pub struct FirstPart {
     /// The reference whose recipient and current route receive it.
     pub route: CovSubscriptionSnapshot,
     /// The notification's service request.
-    pub notification: COVNotificationMultipleRequest,
+    pub notification: CovNotificationMultipleRequest,
     /// The report's one ticket: the newest prepared one, which postdates
     /// every carried reference's baseline, so it completes them all.
     pub completion: PreparedCovCompletion,

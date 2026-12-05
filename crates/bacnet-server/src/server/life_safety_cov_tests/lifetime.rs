@@ -30,7 +30,7 @@ async fn cov_lifetime_one_second_initial_wire_remains_positive() {
     let Apdu::UnconfirmedRequest(notification) = &apdus[1] else {
         panic!("expected initial COV");
     };
-    let notification = COVNotificationRequest::decode(&notification.service_request).unwrap();
+    let notification = CovNotificationRequest::decode(&notification.service_request).unwrap();
     assert_eq!(
         notification.time_remaining, 1,
         "a live finite subscription must never advertise indefinite zero"
@@ -39,7 +39,7 @@ async fn cov_lifetime_one_second_initial_wire_remains_positive() {
 
 use bacnet_services::cov::SubscribeCOVRequest;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_types::constructed::PropertyReference;
 
@@ -89,9 +89,9 @@ fn encoded(
                 issue_confirmed_notifications: confirmed,
                 lifetime: if cancel { None } else { lifetime },
                 max_notification_delay: (!cancel).then_some(0),
-                list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+                list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
                     monitored_object_identifier: point_oid(),
-                    list_of_cov_references: vec![COVReference {
+                    list_of_cov_references: vec![CovReference {
                         monitored_property: PropertyReference {
                             property_identifier: PropertyIdentifier::SILENCED,
                             property_array_index: None,
@@ -141,12 +141,12 @@ async fn take(fixture: &DispatchFixture, count: usize, family: Family, expected:
         };
         let remaining = match family {
             Family::Multiple => {
-                COVNotificationMultipleRequest::decode(&bytes)
+                CovNotificationMultipleRequest::decode(&bytes)
                     .unwrap()
                     .time_remaining
             }
             _ => {
-                COVNotificationRequest::decode(&bytes)
+                CovNotificationRequest::decode(&bytes)
                     .unwrap()
                     .time_remaining
             }

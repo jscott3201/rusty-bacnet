@@ -1,19 +1,15 @@
 //! The TSM's timers and owners against segmented admission and reused
 //! invoke IDs, split from `tests.rs` for the file-size cap.
 
-use super::tests::read_ack;
+use super::test_support::register_on;
+use super::tests::{read_ack, read_to};
 use super::*;
+use bacnet_endpoint_core::coordinator::CanonicalPeer;
 
 #[test]
 fn segmented_admission_and_request_timeout_are_serialized() {
     let mac = MacAddr::from_slice(&[127, 0, 0, 1, 0xBA, 0xC0]);
-    let mut admitted_first = Tsm::new(TsmConfig::default());
-    let invoke_id = admitted_first.allocate_invoke_id(&mac).unwrap();
-    let registration = admitted_first.register_transaction_with_progress(
-        mac.clone(),
-        invoke_id,
-        ConfirmedServiceChoice::READ_PROPERTY,
-    );
+    let (mut admitted_first, _coordinator, invoke_id, registration) = read_to(&mac, false);
     let generation = admitted_first
         .begin_segmented_response(&mac, invoke_id, &registration.owner)
         .unwrap();
@@ -27,13 +23,7 @@ fn segmented_admission_and_request_timeout_are_serialized() {
     );
     assert_eq!(admitted_first.pending_count(), 1);
 
-    let mut timeout_first = Tsm::new(TsmConfig::default());
-    let invoke_id = timeout_first.allocate_invoke_id(&mac).unwrap();
-    let registration = timeout_first.register_transaction_with_progress(
-        mac.clone(),
-        invoke_id,
-        ConfirmedServiceChoice::READ_PROPERTY,
-    );
+    let (mut timeout_first, coordinator, invoke_id, registration) = read_to(&mac, false);
     assert_eq!(
         timeout_first.expire_request_timer(&mac, invoke_id, &registration.owner, true),
         RequestTimerExpiration::TimedOut
@@ -43,18 +33,13 @@ fn segmented_admission_and_request_timeout_are_serialized() {
         None
     );
     assert_eq!(timeout_first.pending_count(), 0);
+    assert_eq!(coordinator.active_count().unwrap(), 0);
 }
 
 #[test]
 fn retry_send_failure_recheck_preserves_later_segmented_admission() {
-    let mut tsm = Tsm::new(TsmConfig::default());
     let mac = MacAddr::from_slice(&[127, 0, 0, 1, 0xBA, 0xC0]);
-    let invoke_id = tsm.allocate_invoke_id(&mac).unwrap();
-    let registration = tsm.register_transaction_with_progress(
-        mac.clone(),
-        invoke_id,
-        ConfirmedServiceChoice::READ_PROPERTY,
-    );
+    let (mut tsm, _coordinator, invoke_id, registration) = read_to(&mac, false);
     assert_eq!(
         tsm.expire_request_timer(&mac, invoke_id, &registration.owner, false),
         RequestTimerExpiration::Retry
@@ -71,14 +56,8 @@ fn retry_send_failure_recheck_preserves_later_segmented_admission() {
 
 #[test]
 fn stale_segment_timer_generation_cannot_cancel_new_activity() {
-    let mut tsm = Tsm::new(TsmConfig::default());
     let mac = MacAddr::from_slice(&[127, 0, 0, 1, 0xBA, 0xC0]);
-    let invoke_id = tsm.allocate_invoke_id(&mac).unwrap();
-    let registration = tsm.register_transaction_with_progress(
-        mac.clone(),
-        invoke_id,
-        ConfirmedServiceChoice::READ_PROPERTY,
-    );
+    let (mut tsm, coordinator, invoke_id, registration) = read_to(&mac, false);
     let stale_generation = tsm
         .begin_segmented_response(&mac, invoke_id, &registration.owner)
         .unwrap();
@@ -104,25 +83,22 @@ fn stale_segment_timer_generation_cannot_cancel_new_activity() {
         SegmentTimerExpiration::TimedOut
     );
     assert_eq!(tsm.pending_count(), 0);
-    assert_eq!(tsm.allocate_invoke_id(&mac), Some(0));
+    assert_eq!(coordinator.active_count().unwrap(), 0);
 }
 
 #[tokio::test]
 async fn stale_owner_cannot_mutate_reused_transaction_key() {
-    let mut tsm = Tsm::new(TsmConfig::default());
     let mac = MacAddr::from_slice(&[127, 0, 0, 1, 0xBA, 0xC0]);
-    let invoke_id = tsm.allocate_invoke_id(&mac).unwrap();
-    let first = tsm.register_transaction_with_progress(
-        mac.clone(),
-        invoke_id,
-        ConfirmedServiceChoice::READ_PROPERTY,
-    );
+    let (mut tsm, coordinator, invoke_id, first) = read_to(&mac, false);
     assert!(tsm.cancel_transaction_for_owner(&mac, invoke_id, &first.owner));
-    assert_eq!(tsm.allocate_invoke_id(&mac), Some(invoke_id));
-    let replacement = tsm.register_transaction_with_progress(
-        mac.clone(),
+    assert_eq!(coordinator.active_count().unwrap(), 0);
+    let replacement = register_on(
+        &mut tsm,
+        &mac,
+        CanonicalPeer::direct(&mac),
         invoke_id,
         ConfirmedServiceChoice::READ_PROPERTY,
+        false,
     );
     assert!(matches!(
         tsm.admit_segmented_complex_ack_for_owner(&mac, invoke_id, 1, false, &first.owner,),

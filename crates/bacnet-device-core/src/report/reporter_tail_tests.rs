@@ -63,7 +63,7 @@ mod timed {
     use super::*;
     use bacnet_objects::clock::{ClockFrame, ClockReader};
     use bacnet_services::cov_multiple::{
-        COVNotificationMultipleRequest, COVReference, COVSubscriptionSpecification,
+        CovNotificationMultipleRequest, CovReference, CovSubscriptionSpecification,
         SubscribeCOVPropertyMultipleRequest,
     };
     use bacnet_services::wpm::{WriteAccessSpecification, WritePropertyMultipleRequest};
@@ -125,7 +125,7 @@ mod timed {
     /// context of its own with Max_Notification_Delay 0, and send its
     /// initial report.
     fn subscribe(device: &mut Device, process: u32, properties: &[P], now: Instant) {
-        let reference = |property: &P| COVReference {
+        let reference = |property: &P| CovReference {
             monitored_property: PropertyReference {
                 property_identifier: *property,
                 property_array_index: None,
@@ -139,7 +139,7 @@ mod timed {
             issue_confirmed_notifications: false,
             lifetime: Some(300),
             max_notification_delay: Some(0),
-            list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+            list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
                 monitored_object_identifier: alarm(),
                 list_of_cov_references: properties.iter().map(reference).collect(),
             }],
@@ -162,7 +162,7 @@ mod timed {
                 let Apdu::UnconfirmedRequest(request) = &apdu else {
                     panic!("an unconfirmed report: {apdu:?}");
                 };
-                let report = COVNotificationMultipleRequest::decode(&request.service_request);
+                let report = CovNotificationMultipleRequest::decode(&request.service_request);
                 let report = report.unwrap();
                 let process = report.subscriber_process_identifier;
                 for item in report.list_of_cov_notifications {

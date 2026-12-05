@@ -22,7 +22,7 @@ use std::ops::Range;
 
 use bacnet_encoding::constructed::decode_event_notification_tolerant;
 use bacnet_services::alarm_event::{GetEventInformationAck, GetEventInformationRequest};
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_services::device_mgmt::{DeviceCommunicationControlRequest, ReinitializeDeviceRequest};
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_services::rpm::{ReadPropertyMultipleACK, ReadPropertyMultipleRequest};
@@ -161,7 +161,7 @@ fn named(params: Params, doc: &Doc<'_>) -> Named {
         }
         Request(Confirmed::CONFIRMED_COV_NOTIFICATION)
         | Un(Unconfirmed::UNCONFIRMED_COV_NOTIFICATION) => {
-            cov_notification(doc, COVNotificationRequest::decode(data)?)
+            cov_notification(doc, CovNotificationRequest::decode(data)?)
         }
         Request(Confirmed::CONFIRMED_EVENT_NOTIFICATION)
         | Un(Unconfirmed::UNCONFIRMED_EVENT_NOTIFICATION) => event_notification(doc),
@@ -570,7 +570,7 @@ fn property_values(
     Ok(Field::node("Values", doc.abs(&list.range), rows))
 }
 
-fn cov_notification(doc: &Doc<'_>, request: COVNotificationRequest) -> Named {
+fn cov_notification(doc: &Doc<'_>, request: CovNotificationRequest) -> Named {
     let items = doc.items()?;
     let monitored = request.monitored_object_identifier;
     Ok(vec![

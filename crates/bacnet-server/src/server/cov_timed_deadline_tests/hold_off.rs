@@ -14,7 +14,7 @@
 //! fails 12 s after it began and a hold-off lasts 12 s. Time is paused.
 use super::*;
 use bacnet_encoding::apdu::ErrorPdu;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 
 /// Max_Notification_Delay of the contexts here, shorter than a hold-off.
 const DELAY: Duration = Duration::from_secs(5);
@@ -44,7 +44,7 @@ async fn refuse(h: &Harness, (invoke_id, service_choice): (u8, ConfirmedServiceC
 async fn next_report(
     h: &Harness,
     since: TokioInstant,
-) -> (Duration, COVNotificationMultipleRequest) {
+) -> (Duration, CovNotificationMultipleRequest) {
     // `notification` gives up after 5 s.
     for _ in 0..16 {
         let waited = tokio::time::timeout(Duration::from_secs(4), h.notification()).await;
@@ -61,7 +61,7 @@ async fn report_due(
     h: &Harness,
     since: TokioInstant,
     due: Duration,
-) -> COVNotificationMultipleRequest {
+) -> CovNotificationMultipleRequest {
     tokio::time::sleep_until(since + due - Duration::from_millis(100)).await;
     h.no_notification().await;
     let (elapsed, report) = next_report(h, since).await;

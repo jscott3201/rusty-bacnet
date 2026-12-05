@@ -22,10 +22,10 @@ use bacnet_services::alarm_event::{
 use bacnet_services::alarm_summary::GetAlarmSummaryAck;
 use bacnet_services::audit::{AuditLogQueryAck, AuditLogQueryRequest, AuditNotificationRequest};
 use bacnet_services::cov::{
-    COVNotificationRequest, SubscribeCOVPropertyRequest, SubscribeCOVRequest,
+    CovNotificationRequest, SubscribeCOVPropertyRequest, SubscribeCOVRequest,
 };
 use bacnet_services::cov_multiple::{
-    COVNotificationMultipleRequest, SubscribeCOVPropertyMultipleError,
+    CovNotificationMultipleRequest, SubscribeCOVPropertyMultipleError,
     SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_services::device_mgmt::{
@@ -126,7 +126,7 @@ macro_rules! services {
 
 services! {
     "AcknowledgeAlarm-Request": AcknowledgeAlarmRequest;
-    "ConfirmedCOVNotification-Request": COVNotificationRequest;
+    "ConfirmedCOVNotification-Request": CovNotificationRequest;
     "ConfirmedEventNotification-Request": EventNotification;
     "GetAlarmSummary-ACK (the request has no parameters)": GetAlarmSummaryAck;
     "GetEnrollmentSummary-Request": GetEnrollmentSummaryRequest;
@@ -156,7 +156,7 @@ services! {
     "SubscribeCOVProperty-Request": SubscribeCOVPropertyRequest;
     "GetEventInformation-Request": GetEventInformationRequest;
     "SubscribeCOVPropertyMultiple-Request": SubscribeCOVPropertyMultipleRequest;
-    "ConfirmedCOVNotificationMultiple-Request": COVNotificationMultipleRequest;
+    "ConfirmedCOVNotificationMultiple-Request": CovNotificationMultipleRequest;
     "ConfirmedAuditNotification-Request": AuditNotificationRequest;
     "AuditLogQuery-Request": AuditLogQueryRequest;
     "I-Am-Request": IAmRequest;

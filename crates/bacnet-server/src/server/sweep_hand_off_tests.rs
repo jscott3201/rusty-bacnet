@@ -192,7 +192,7 @@ fn reported_to(frames: &[crate::server::test_transport::SentFrame]) -> Vec<(u32,
                 if request.service_choice
                     == UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION =>
             {
-                let n = COVNotificationRequest::decode(&request.service_request).unwrap();
+                let n = CovNotificationRequest::decode(&request.service_request).unwrap();
                 Some((
                     n.subscriber_process_identifier,
                     n.monitored_object_identifier.instance_number(),

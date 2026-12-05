@@ -8,7 +8,7 @@ use bacnet_objects::analog::AnalogOutputObject;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::life_safety::LifeSafetyPointObject;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_types::constructed::PropertyReference;
 use bacnet_types::enums::{EngineeringUnits, ObjectType};
@@ -348,10 +348,10 @@ async fn expired_subscription_purged_before_cov_property_multiple_admission() {
         issue_confirmed_notifications: false,
         lifetime: Some(300),
         max_notification_delay: Some(10),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: ao_oid,
             list_of_cov_references: vec![
-                COVReference {
+                CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PropertyIdentifier::PRESENT_VALUE,
                         property_array_index: None,
@@ -359,7 +359,7 @@ async fn expired_subscription_purged_before_cov_property_multiple_admission() {
                     cov_increment: None,
                     timestamped: false,
                 },
-                COVReference {
+                CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PropertyIdentifier::STATUS_FLAGS,
                         property_array_index: None,

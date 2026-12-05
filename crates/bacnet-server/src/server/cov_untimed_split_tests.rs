@@ -14,7 +14,7 @@
 use super::cov_wire_test_support::*;
 use super::*;
 use bacnet_objects::analog::AnalogValueObject;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_types::enums::{EnableDisable, EngineeringUnits};
 use tokio::time::Instant as TokioInstant;
 
@@ -31,7 +31,7 @@ fn av(instance: u32) -> ObjectIdentifier {
 
 /// Encoded APDU length of `notification`: its service request plus the
 /// unconfirmed (2 octets) or unsegmented confirmed (4 octets) header.
-fn apdu_len(notification: &COVNotificationMultipleRequest, confirmed: bool) -> usize {
+fn apdu_len(notification: &CovNotificationMultipleRequest, confirmed: bool) -> usize {
     let mut encoded = BytesMut::new();
     notification.encode(&mut encoded).unwrap();
     encoded.len() + if confirmed { 4 } else { 2 }
@@ -39,7 +39,7 @@ fn apdu_len(notification: &COVNotificationMultipleRequest, confirmed: bool) -> u
 
 /// `notification` fits the small APDU, carries each object's item whole
 /// (Present_Value with its Status_Flags), and nothing in it is timestamped.
-fn check(notification: &COVNotificationMultipleRequest, confirmed: bool) {
+fn check(notification: &CovNotificationMultipleRequest, confirmed: bool) {
     let len = apdu_len(notification, confirmed);
     assert!(
         len <= usize::from(SMALL_APDU),
@@ -67,7 +67,7 @@ fn check(notification: &COVNotificationMultipleRequest, confirmed: bool) {
 }
 
 /// Each object of `notification` with its encoded Present_Value.
-fn pv_by_object(notification: &COVNotificationMultipleRequest) -> Vec<(ObjectIdentifier, Vec<u8>)> {
+fn pv_by_object(notification: &CovNotificationMultipleRequest) -> Vec<(ObjectIdentifier, Vec<u8>)> {
     notification
         .list_of_cov_notifications
         .iter()
@@ -82,7 +82,7 @@ fn pv_by_object(notification: &COVNotificationMultipleRequest) -> Vec<(ObjectIde
         .collect()
 }
 
-fn objects_of(notification: &COVNotificationMultipleRequest) -> Vec<ObjectIdentifier> {
+fn objects_of(notification: &CovNotificationMultipleRequest) -> Vec<ObjectIdentifier> {
     pv_by_object(notification)
         .into_iter()
         .map(|(object, _)| object)
@@ -138,7 +138,7 @@ async fn completed(h: &Harness, object: ObjectIdentifier) -> Option<PropertyValu
 /// Every object exactly once across `taken`, each with Present_Value 0.0
 /// unless `changed` names its value.
 fn assert_each_object_once(
-    taken: &[COVNotificationMultipleRequest],
+    taken: &[CovNotificationMultipleRequest],
     changed: &[(ObjectIdentifier, f32)],
 ) {
     let mut conveyed: Vec<_> = taken.iter().flat_map(pv_by_object).collect();
@@ -159,8 +159,8 @@ fn assert_each_object_once(
 /// every object has been conveyed. Returns them.
 async fn take_confirmed(
     h: &Harness,
-    mut taken: Vec<COVNotificationMultipleRequest>,
-) -> Vec<COVNotificationMultipleRequest> {
+    mut taken: Vec<CovNotificationMultipleRequest>,
+) -> Vec<CovNotificationMultipleRequest> {
     while taken
         .iter()
         .map(|n| n.list_of_cov_notifications.len())
@@ -181,7 +181,7 @@ async fn take_confirmed(
 #[tokio::test(start_paused = true)]
 async fn an_unconfirmed_initial_report_too_large_for_one_apdu_goes_out_by_object_item() {
     let mut h = harness(ServerConfig::default(), false, 10).await;
-    let mut taken: Vec<COVNotificationMultipleRequest> = Vec::new();
+    let mut taken: Vec<CovNotificationMultipleRequest> = Vec::new();
     while taken
         .iter()
         .map(|n| n.list_of_cov_notifications.len())

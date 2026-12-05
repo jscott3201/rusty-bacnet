@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::destination::Destination;
 use bacnet_client::client::{
-    BACnetClient, COVEvent, COVNotificationDelivery, ReceivedCOVNotification,
+    BACnetClient, CovEvent, CovNotificationDelivery, ReceivedCOVNotification,
 };
 use bacnet_ops::target::{AddressStyle, routed_station};
 use bacnet_transport::port::TransportPort;
@@ -169,7 +169,7 @@ async fn watch<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     to: &Destination,
     held: Held,
-    mut rx: broadcast::Receiver<COVEvent>,
+    mut rx: broadcast::Receiver<CovEvent>,
     format: OutputFormat,
     out: &mut impl Write,
     stop: impl Future<Output = ()>,
@@ -215,17 +215,17 @@ async fn watch<T: TransportPort + 'static>(
 /// line with their exact count, which comes where they would have (#2787).
 /// The client's notifications ending is an error that ends the watch.
 fn event_line(
-    received: Result<COVEvent, RecvError>,
+    received: Result<CovEvent, RecvError>,
     style: AddressStyle,
     format: OutputFormat,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
     match received {
-        Ok(COVEvent::Object(notification)) => {
+        Ok(CovEvent::Object(notification)) => {
             Ok(Some(cov_notification_text(&notification, style, format)))
         }
         // A COV-multiple notification answers a SubscribeCOVPropertyMultiple,
         // which this command never sends: nothing it watches.
-        Ok(COVEvent::Multiple(_)) => Ok(None),
+        Ok(CovEvent::Multiple(_)) => Ok(None),
         Err(RecvError::Lagged(n)) => Ok(output::missed(
             &format!("Missed {n} notifications (buffer overflow)"),
             n,
@@ -279,8 +279,8 @@ fn cov_notification_text(
         notification.initiating_device_identifier.instance_number()
     );
     let delivery = match received.delivery {
-        COVNotificationDelivery::Confirmed => "confirmed",
-        COVNotificationDelivery::Unconfirmed => "unconfirmed",
+        CovNotificationDelivery::Confirmed => "confirmed",
+        CovNotificationDelivery::Unconfirmed => "unconfirmed",
     };
     let source_mac = style.format(&received.source_mac);
     let routed_source = received
@@ -398,14 +398,14 @@ mod tests {
         mac: &[u8],
         routed: Option<(u16, &[u8])>,
     ) -> bacnet_client::client::ReceivedCOVNotification {
-        use bacnet_client::client::{COVNotificationDelivery, ReceivedCOVNotification};
-        use bacnet_services::cov::COVNotificationRequest;
+        use bacnet_client::client::{CovNotificationDelivery, ReceivedCOVNotification};
+        use bacnet_services::cov::CovNotificationRequest;
         use bacnet_types::MacAddr;
         use bacnet_types::enums::ObjectType;
         use bacnet_types::primitives::ObjectIdentifier;
 
         ReceivedCOVNotification {
-            notification: COVNotificationRequest {
+            notification: CovNotificationRequest {
                 subscriber_process_identifier: 1,
                 initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 2001)
                     .unwrap(),
@@ -417,7 +417,7 @@ mod tests {
             source_mac: MacAddr::from_slice(mac),
             source_network: routed.map(|(network, _)| network),
             source_address: routed.map(|(_, mac)| MacAddr::from_slice(mac)),
-            delivery: COVNotificationDelivery::Unconfirmed,
+            delivery: CovNotificationDelivery::Unconfirmed,
         }
     }
 
@@ -484,19 +484,19 @@ mod tests {
     }
 
     /// A notification about AI:`instance`, as the client publishes it.
-    fn about(instance: u32) -> bacnet_client::client::COVEvent {
+    fn about(instance: u32) -> bacnet_client::client::CovEvent {
         use bacnet_types::enums::ObjectType;
         use bacnet_types::primitives::ObjectIdentifier;
 
         let mut notification = received(&[2], None);
         notification.notification.monitored_object_identifier =
             ObjectIdentifier::new(ObjectType::ANALOG_INPUT, instance).unwrap();
-        bacnet_client::client::COVEvent::Object(notification)
+        bacnet_client::client::CovEvent::Object(notification)
     }
 
     /// Until the watch has read everything `sender` sent, or learned that
     /// it lost some.
-    async fn read_up(sender: &tokio::sync::broadcast::Sender<bacnet_client::client::COVEvent>) {
+    async fn read_up(sender: &tokio::sync::broadcast::Sender<bacnet_client::client::CovEvent>) {
         for _ in 0..100 {
             if sender.is_empty() {
                 return;

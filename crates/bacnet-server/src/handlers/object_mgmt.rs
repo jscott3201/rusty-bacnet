@@ -13,7 +13,8 @@ use bacnet_types::error::RemoteError;
 /// This builds only the types of the built-in table,
 /// [`bacnet_objects::creation`]; the running server also builds those of
 /// its [`ObjectTypeRegistry`](crate::server::ObjectTypeRegistry).
-pub fn handle_create_object(
+#[cfg(test)]
+pub(crate) fn handle_create_object(
     db: &mut ObjectDatabase,
     service_data: &[u8],
     buf: &mut BytesMut,
@@ -34,6 +35,7 @@ pub(crate) enum CreateObjectRefusal {
 }
 
 impl CreateObjectRefusal {
+    #[cfg(test)]
     pub(crate) fn into_error(self) -> Error {
         match self {
             Self::Malformed(error) | Self::Failed(error) => error,
@@ -59,8 +61,9 @@ impl CreateObjectRefusal {
     }
 }
 
-/// Preserve the public handler's result while exposing only the actual requested,
-/// allocated candidate, or final identity. Before by-type allocation it is absent.
+/// Handle a CreateObject request with the server's registry, exposing only the
+/// actual requested, allocated candidate, or final identity. Before by-type
+/// allocation it is absent.
 pub(crate) fn handle_create_object_observed(
     db: &mut ObjectDatabase,
     constructors: &crate::server::ObjectTypeRegistry,
@@ -500,6 +503,16 @@ fn state_count(db: &ObjectDatabase, created_oid: ObjectIdentifier) -> Option<Pro
         .ok()
 }
 
+/// [`delete_object`] with the default registry, for the tests.
+#[cfg(test)]
+pub(crate) fn handle_delete_object(
+    db: &mut ObjectDatabase,
+    service_data: &[u8],
+) -> Result<Box<dyn bacnet_objects::traits::BACnetObject>, Error> {
+    let constructors = crate::server::ObjectTypeRegistry::default();
+    delete_object(db, &constructors, service_data)
+}
+
 /// Handle a DeleteObject request.
 ///
 /// Removes the object from the database. An absent object is OBJECT /
@@ -509,23 +522,13 @@ fn state_count(db: &ObjectDatabase, created_oid: ObjectIdentifier) -> Option<Pro
 /// database keeps for a running runtime
 /// ([`ObjectDatabase::check_removable`]), is OBJECT /
 /// OBJECT_DELETION_NOT_PERMITTED; the PICS reports the same type-level
-/// answer. The running server also keeps the types its
-/// [`ObjectTypeRegistry`](crate::server::ObjectTypeRegistry) keep from
+/// answer. The server's `constructors` also keep their types from
 /// deletion.
 ///
 /// Returns the removed object. Drop it after releasing the database guard,
 /// and off the async runtime: an object that saves its state (a Notification
 /// Forwarder or Audit Log with persistence) waits for its queued saves when
 /// dropped (see [`bacnet_objects::durable`]).
-pub fn handle_delete_object(
-    db: &mut ObjectDatabase,
-    service_data: &[u8],
-) -> Result<Box<dyn bacnet_objects::traits::BACnetObject>, Error> {
-    let constructors = crate::server::ObjectTypeRegistry::default();
-    delete_object(db, &constructors, service_data)
-}
-
-/// [`handle_delete_object`] with the server's registry.
 pub(crate) fn delete_object(
     db: &mut ObjectDatabase,
     constructors: &crate::server::ObjectTypeRegistry,

@@ -1,7 +1,8 @@
 ---
 section: Changed
 ---
-- **Breaking (Rust and Python API):** a request that went out before its link
-  stopped or lost its connection (a retry or later segment refused, a BVLC
-  request's wait dropped) ends as `Error::RequestCutOff { sent: true }`; in
-  Python the cut-off message now says whether the request went out (#1833).
+- **Breaking (Rust and Python API):** a confirmed request that a stop or a
+  lost connection ends before an answer is the new `Error::RequestCutOff {
+  sent }`, saying whether any may have gone out, where it was
+  `Error::Encoding` text (an endpoint's: "endpoint shutdown"); so is Python's
+  message (#1833).

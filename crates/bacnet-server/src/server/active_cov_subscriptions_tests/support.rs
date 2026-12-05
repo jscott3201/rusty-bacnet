@@ -10,7 +10,7 @@ use bacnet_objects::analog::AnalogValueObject;
 pub(super) use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_services::cov::{SubscribeCOVPropertyRequest, SubscribeCOVRequest};
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_services::rpm::{ReadPropertyMultipleACK, ReadPropertyMultipleRequest};
@@ -133,12 +133,12 @@ pub(super) fn subscribe_cov_property_multiple(
         max_notification_delay: terms.map(|(_, delay)| delay),
         list_of_cov_subscription_specifications: specs
             .into_iter()
-            .map(|(object, references)| COVSubscriptionSpecification {
+            .map(|(object, references)| CovSubscriptionSpecification {
                 monitored_object_identifier: object,
                 list_of_cov_references: references
                     .into_iter()
                     .map(
-                        |(property, index, cov_increment, timestamped)| COVReference {
+                        |(property, index, cov_increment, timestamped)| CovReference {
                             monitored_property: PropertyReference {
                                 property_identifier: property,
                                 property_array_index: index,

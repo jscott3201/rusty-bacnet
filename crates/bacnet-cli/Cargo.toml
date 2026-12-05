@@ -77,7 +77,9 @@ bacnet-ops = { workspace = true, features = ["test-support"] }
 # Existing filesystem fault-injection hooks used by safety tests.
 bacnet-tool = { workspace = true, features = ["test-support"] }
 bacnet-objects = { workspace = true, features = ["std"] }
-bacnet-server.workspace = true
+# The server's own AtomicReadFile and AtomicWriteFile, for the file
+# command's round-trip test (#2924).
+bacnet-server = { workspace = true, features = ["test-support"] }
 # The source a local write takes (`write::local::LocalCommandSource`).
 bacnet-device-core = { workspace = true, features = ["std"] }
 # The tests' certificates (#2917); rcgen itself only for the sc-check
