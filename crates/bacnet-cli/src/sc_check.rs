@@ -283,14 +283,15 @@ pub(super) fn execute(
             }
         };
         let mut document = projection::completed(&report);
-        // The files against `--sc-authentication` (#2872), after the
-        // inventory's own diagnostics.
-        if let Some(found) = authentication::check(cli) {
+        // The files against `--sc-authentication` (#2872), in the one
+        // order every diagnostic has.
+        for found in authentication::check(cli, &report) {
             if let Some(summary) = &mut document.summary {
                 summary.count(found.severity);
             }
             document.diagnostics.push(found);
         }
+        projection::sort(&mut document.diagnostics);
         let errors = document.summary.as_ref().is_some_and(|s| s.errors != 0);
         let dial = connect && !errors;
         let result = match format {

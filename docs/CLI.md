@@ -679,7 +679,8 @@ fix, ML-DSA files on the peer and never a lower policy, and the TUI doctor
 gives the same hint; a hub chain too long for the TLS library to take in
 one message, which ML-DSA-87 certificates reach after about eight, gets its
 own diagnosis. `bacnet sc-check --sc-authentication ml-dsa-required` checks
-the three files against the policy before they are deployed
+the three files against the policy before they are deployed, and has the TLS
+library verify the chain against the CA file
 ([sc-check](sc-check.md#checking-files-against-an-authentication-policy)).
 The flag is refused wherever `--sc-key-exchange` is, for the same reason,
 except that offline `sc-check` takes it for that file check; an MCP server

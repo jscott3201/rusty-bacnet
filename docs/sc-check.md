@@ -186,10 +186,13 @@ sort by index, area and code. Certificate indices retain input order.
 | `issuer.unknown` | Warning: direct issuance could not be established. |
 | `algorithm.beyond_required_profile` | Warning: the identity leaf's key is not P-256, its CA did not sign it with ECDSA and SHA-256, or the `--sc-ca` CA that signed it has a key other than P-256; a peer with the required profile alone cannot verify it. See [P-384 and RSA-3072 sites](#p-384-and-rsa-3072-sites). |
 | `chain.over_default_limit` | Warning: the identity file holds more than 4 certificates, all presented; a peer at the default peer chain limit refuses the chain with a `certificate_unknown` alert that names no count. |
-| `authentication.fits_policy` | Notice: with `--sc-authentication`, the CA file, the chain and the key all fit the policy. |
+| `authentication.fits_policy` | Notice: with `--sc-authentication`, the CA file, the chain and the key are all of the kinds the policy takes. |
+| `authentication.accepted` | Notice: with `--sc-authentication`, the TLS library verified the chain up to a CA in `--sc-ca` with the policy's algorithms, as a client and as a server certificate. |
+| `authentication.accepted_as_client`, `authentication.accepted_as_server` | Notice: the same in one role alone; the message says why the other role is refused (the leaf's extended key usage, as a rule). |
+| `authentication.not_accepted` | Error: the TLS library refuses the chain in both roles; the message gives its reason in plain words. |
 | `authentication.outside_policy` | Error: with `--sc-authentication`, a CA certificate (role `peer_trust`), a certificate of the chain (role `identity`), each with its index, or the key (role `private_key`) is outside the policy. |
 | `authentication.unavailable` | Error: this build cannot run the policy (a FIPS build refuses `ml-dsa-required`). |
-| `authentication.not_assessed` | Error: `--sc-ca` or `--sc-key` was not given, or the files do not load as a TLS configuration, so they were not checked against the policy. |
+| `authentication.not_assessed` | Error: `--sc-ca` or `--sc-key` was not given, or the files do not load as a TLS configuration, so they were neither checked against the policy nor verified. |
 | `key_permissions.not_assessed` | Notice: Unix read bits unavailable or no key supplied. |
 | `key_permissions.group_readable`, `key_permissions.world_readable` | Warning: the corresponding mode bit was observed. |
 | `peer_trust.not_assessed` | Notice: no peer-trust file supplied. |
@@ -224,27 +227,61 @@ extension limits, hostile text, deterministic ordering and output failures.
 
 ## Checking files against an authentication policy
 
-`--sc-authentication ml-dsa-required` (#2872) adds one diagnostic to the
-inventory: whether the files fit the policy. The policy covers the trusted
-CAs and the key as much as the chain, so give all three:
+`--sc-authentication ml-dsa-required` (#2872) adds two diagnostics to the
+inventory: whether the files fit the policy, and whether the TLS library
+accepts the certificate chain. The policy covers the trusted CAs and the key
+as much as the chain, so give all three:
 
 ```sh
 bacnet --sc-authentication ml-dsa-required sc-check \
   --sc-ca site-ca.pem --sc-cert node.pem --sc-key node.key
 ```
 
-The command decides nothing itself. It loads the files into the TLS
-configuration a node would start with, under the `hybrid-required` key
-exchange the policy needs, and sets the policy on it; the diagnostic is that
-configuration's own answer. `authentication.fits_policy` is a notice.
+The command decides neither itself. For the first it loads the files into
+the TLS configuration a node would start with, under the `hybrid-required`
+key exchange the policy needs, and sets the policy on it; the diagnostic is
+that configuration's own answer. `authentication.fits_policy` is a notice.
 `authentication.outside_policy` is an error (exit 1) that names the file, the
-certificate's position and its algorithm: every CA in the CA file, every
-certificate of the chain and the key must be ML-DSA-65 or ML-DSA-87, and
-ML-DSA-44 is outside the policy like a classical key. A CA file that still
-holds the site's old classical CA is refused the same way, as a node or hub
-started with it would be. Without the flag the inventory says nothing about
-a policy. With `--connect` the dial runs under the policy too, and a
-connection reports it as `authentication_policy`.
+certificate's position and the algorithm found there (ECDSA P-256, say):
+every CA in the CA file, every certificate of the chain and the key must be
+ML-DSA-65 or ML-DSA-87, and ML-DSA-44 is outside the policy like a classical
+key. A CA file that still holds the site's old classical CA is refused the
+same way, as a node or hub started with it would be.
+
+That check looks at the kind of each key and verifies no signature, so a
+chain from another ML-DSA CA, or one with a damaged signature, passes it.
+The second diagnostic, the acceptance row, is where those are caught. The
+TLS library's own certificate verifiers, the ones a node and a hub run in a
+handshake, are built over the CAs in `--sc-ca` with the policy's signature
+algorithms and handed the chain in `--sc-cert`. Every signature from the leaf
+through its intermediates to a trusted CA is verified, with the validity
+dates at the inventory's time (`--at-unix` moves both) and the leaf's
+extended key usage, and the leaf's key must sign with a scheme the verifier
+takes. The two roles differ in the extended key usage they ask for, so the
+row names them:
+
+- `authentication.accepted`: as a client certificate (a node that dials) and
+  as a server certificate (a hub, or a node's direct listener).
+- `authentication.accepted_as_client` or `authentication.accepted_as_server`:
+  in that role alone; the message says why the other is refused.
+- `authentication.not_accepted`: in neither, an error (exit 1). The message
+  gives the library's reason in plain words: no CA in the file issued the
+  chain, a signature does not verify, a certificate is signed with an
+  algorithm the policy does not verify, a date has passed or not arrived,
+  or the leaf's key has no scheme under the policy.
+
+`--sc-authentication any-supported` asks the same with the library's default
+algorithms, which is how to check a classical set.
+
+The acceptance row is these files checked against each other. It does not
+say what the real hub trusts, matches no host name and reads no revocation
+list, and the JSON `unassessed` list still names `certificate_path` and
+`remote_acceptance`, which the inventory itself does not assess. `--connect`
+is the check against the real hub.
+
+Without the flag the inventory says nothing about a policy. With `--connect`
+the dial runs under the policy too, and a connection reports it as
+`authentication_policy`.
 
 ## Checking the hub connection
 
@@ -566,11 +603,14 @@ bacnet --sc-authentication ml-dsa-required sc-check \
 ```
 
 The last command reports `authentication.fits_policy` when all three files
-fit. Run the node with `--sc-key-exchange hybrid-required
+fit, and `authentication.accepted` when the TLS library verifies the node's
+chain up to the site CA. Run the node with `--sc-key-exchange hybrid-required
 --sc-authentication ml-dsa-required` (or the two profile keys), and the hub
 with the same two policies. The inventory still warns with
 `algorithm.beyond_required_profile`, as it does for any key that is not
 P-256, since a peer with the required profile alone cannot verify these
 certificates, and with `issuer.unknown`, because its offline issuer check
-does not verify ML-DSA signatures; the TLS configuration does. To change an existing site over, follow the order in the
+does not verify ML-DSA signatures. Loading the files into a TLS
+configuration verifies none either; the acceptance row is the one check
+here that does. To change an existing site over, follow the order in the
 [post-quantum implementation note](sc-post-quantum.md#ml-dsa-authentication).

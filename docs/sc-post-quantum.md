@@ -197,7 +197,8 @@ reads (a changed policy is authorized again). In Python,
 every front end shares carries `authentication_policy`, the TUI doctor and
 the CLI print one hint for every refusal, naming both policies, and the PICS
 states the mode. `bacnet sc-check --sc-authentication ml-dsa-required`
-checks a set of files against the policy offline, and
+checks a set of files against the policy offline and has the TLS library
+verify the chain against the CA file, and
 [sc-check](sc-check.md#an-ml-dsa-site) has an OpenSSL recipe for an ML-DSA
 site CA.
 

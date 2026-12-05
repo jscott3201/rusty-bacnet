@@ -146,6 +146,12 @@ async fn an_ml_dsa_node_connects_under_the_policy_and_reports_it() {
         .map(|diagnostic| diagnostic["code"].as_str().unwrap())
         .collect();
     assert!(codes.contains(&"authentication.fits_policy"), "{codes:?}");
+    // The node's certificate is for client authentication alone, and the
+    // TLS library verified its chain up to the site CA in that role.
+    assert!(
+        codes.contains(&"authentication.accepted_as_client"),
+        "{codes:?}"
+    );
     let connection = &doc["connection"];
     assert_eq!(connection["connected"], true, "{doc}");
     assert_eq!(connection["authentication_policy"], "ml-dsa-required");
@@ -276,6 +282,32 @@ async fn classical_files_are_refused_before_any_dial() {
             .contains("ml-dsa-required"),
         "{doc}"
     );
+    // The TLS library refuses the chain under the policy too, and the two
+    // sort with the inventory's diagnostics: identity, then peer trust.
+    let order: Vec<(&str, &str)> = doc["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic["role"].as_str().unwrap_or("none"),
+                diagnostic["code"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let place = |code| order.iter().position(|(_, found)| *found == code);
+    let refused = place("authentication.not_accepted").expect("an acceptance row");
+    let outside = place("authentication.outside_policy").unwrap();
+    assert_eq!(order[refused].0, "identity", "{order:?}");
+    assert_eq!(order[outside].0, "peer_trust", "{order:?}");
+    assert!(refused < outside, "{order:?}");
+    let roles: Vec<&str> = order.iter().map(|(role, _)| *role).collect();
+    let rank = |role: &&str| {
+        ["identity", "peer_trust", "private_key", "none"]
+            .iter()
+            .position(|known| known == role)
+    };
+    assert!(roles.is_sorted_by_key(rank), "{order:?}");
     assert!(doc["connection"].is_null(), "{doc}");
 
     // A port nothing listens on: with errors in the inventory it is never
