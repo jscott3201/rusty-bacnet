@@ -82,10 +82,13 @@ async fn assert_active_initial_abort(
             if reason == AbortReason::INVALID_APDU_IN_THIS_STATE
     ));
     {
-        let mut tsm = client.tsm.lock();
+        let tsm = client.tsm.lock();
         assert_eq!(tsm.pending_count(), 0);
-        assert_eq!(tsm.allocate_invoke_id(SERVER_MAC), Some(invoke_id));
-        tsm.release_invoke_id(SERVER_MAC, invoke_id);
+        assert_eq!(
+            tsm.coordinated_active_count(),
+            0,
+            "invoke ID {invoke_id} is free again"
+        );
     }
     expect_silence(&mut rx).await;
     client.stop().await.unwrap();

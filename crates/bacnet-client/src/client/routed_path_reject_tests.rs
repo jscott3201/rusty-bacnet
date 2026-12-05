@@ -28,7 +28,7 @@ use tokio::time::{Duration, Instant, timeout};
 use super::*;
 use crate::client::routed_path_limit_tests::{inject_apdu, inject_control, inject_simple_ack};
 use crate::client::{BACnetClient, ClientConfig, Station};
-use crate::tsm::{Tsm, TsmConfig};
+use crate::tsm::test_support::{coordinated_tsm, register_on};
 
 const ROUTER: [u8; 1] = [2];
 const DADR: [u8; 1] = [3];
@@ -483,11 +483,14 @@ async fn a_reject_queued_before_the_request_went_out_is_not_its_own() {
     };
     let lease = limits.acquire(&ROUTER, DNET).await.unwrap();
     let tsm_mac = target.transaction_peer().tsm_mac;
-    let mut tsm = Tsm::new(TsmConfig::default());
-    let mut registration = tsm.register_transaction_with_progress(
-        tsm_mac.clone(),
+    let (mut tsm, _coordinator) = coordinated_tsm();
+    let mut registration = register_on(
+        &mut tsm,
+        &tsm_mac,
+        target.transaction_peer().canonical,
         9,
         ConfirmedServiceChoice::WRITE_PROPERTY,
+        false,
     );
     let tsm = Arc::new(SyncMutex::new(tsm));
     limits.install_active(target, &tsm_mac, 9, registration.owner.clone(), 5, 5);

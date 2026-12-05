@@ -1,5 +1,6 @@
 use super::*;
 use crate::tsm::CompletionOutcome;
+use crate::tsm::test_support::{coordinated_tsm, register_on};
 use bacnet_encoding::npdu::Npdu;
 use bacnet_network::layer::ReceivedNetworkControl;
 use bacnet_npdu::{NetworkMessageType, RejectMessageReason};
@@ -81,21 +82,27 @@ async fn claimed_control_cannot_complete_reused_invoke_id_for_new_owner() {
     };
     let _lease = limits.acquire(&router, 100).await.unwrap();
     let tsm_mac = target.transaction_peer().tsm_mac;
-    let mut tsm = Tsm::new(TsmConfig::default());
-    let old = tsm.register_transaction_with_progress(
-        tsm_mac.clone(),
+    let (mut tsm, _coordinator) = coordinated_tsm();
+    let old = register_on(
+        &mut tsm,
+        &tsm_mac,
+        target.transaction_peer().canonical,
         7,
         ConfirmedServiceChoice::READ_PROPERTY,
+        false,
     );
     limits.install_active(target, &tsm_mac, 7, old.owner.clone(), 11, 0);
     assert!(limits.authorize_attempt(target, &tsm_mac, 7, &old.owner, 300));
     let (claimed, _, _) = limits.claim_active(&router, 100, 1).unwrap();
 
     assert!(tsm.cancel_transaction_for_owner(&tsm_mac, 7, &old.owner));
-    let replacement = tsm.register_transaction_with_progress(
-        tsm_mac.clone(),
+    let replacement = register_on(
+        &mut tsm,
+        &tsm_mac,
+        target.transaction_peer().canonical,
         7,
         ConfirmedServiceChoice::READ_PROPERTY,
+        false,
     );
     assert_eq!(
         tsm.complete_network_refusal_for_owner(
@@ -128,11 +135,14 @@ async fn a_learned_limit_is_never_below_the_conservative_floor() {
     };
     let lease = limits.acquire(&router, 100).await.unwrap();
     let tsm_mac = target.transaction_peer().tsm_mac;
-    let mut tsm = Tsm::new(TsmConfig::default());
-    let registration = tsm.register_transaction_with_progress(
-        tsm_mac.clone(),
+    let (mut tsm, _coordinator) = coordinated_tsm();
+    let registration = register_on(
+        &mut tsm,
+        &tsm_mac,
+        target.transaction_peer().canonical,
         9,
         ConfirmedServiceChoice::READ_PROPERTY,
+        false,
     );
     let active = ActiveRoutedSend {
         path: RoutedPathKey::new(&router, 100),
@@ -170,18 +180,20 @@ async fn a_commit_after_a_change_or_a_reclaim_learns_nothing() {
         one_station: false,
     };
     let tsm_mac = target.transaction_peer().tsm_mac;
-    let mut tsm = Tsm::new(TsmConfig::default());
+    let (mut tsm, _coordinator) = coordinated_tsm();
     let mut active = |invoke_id| ActiveRoutedSend {
         path: key.clone(),
         tsm_mac: tsm_mac.clone(),
         invoke_id,
-        owner: tsm
-            .register_transaction_with_progress(
-                tsm_mac.clone(),
-                invoke_id,
-                ConfirmedServiceChoice::READ_PROPERTY,
-            )
-            .owner,
+        owner: register_on(
+            &mut tsm,
+            &tsm_mac,
+            target.transaction_peer().canonical,
+            invoke_id,
+            ConfirmedServiceChoice::READ_PROPERTY,
+            false,
+        )
+        .owner,
         forwarded_npci_len: 11,
         ingress_floor: 0,
     };
@@ -350,11 +362,14 @@ async fn control_queued_before_activation_cannot_claim_the_new_generation() {
     };
     let lease = limits.acquire(&router, 100).await.unwrap();
     let tsm_mac = target.transaction_peer().tsm_mac;
-    let mut tsm = Tsm::new(TsmConfig::default());
-    let mut registration = tsm.register_transaction_with_progress(
-        tsm_mac.clone(),
+    let (mut tsm, _coordinator) = coordinated_tsm();
+    let mut registration = register_on(
+        &mut tsm,
+        &tsm_mac,
+        target.transaction_peer().canonical,
         9,
         ConfirmedServiceChoice::READ_PROPERTY,
+        false,
     );
     let tsm = Arc::new(SyncMutex::new(tsm));
     limits.install_active(target, &tsm_mac, 9, registration.owner.clone(), 11, 5);

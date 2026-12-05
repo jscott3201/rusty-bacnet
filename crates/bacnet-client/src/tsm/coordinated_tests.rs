@@ -9,31 +9,8 @@ use bacnet_types::enums::{AbortReason, ConfirmedServiceChoice};
 use bytes::Bytes;
 
 use super::coordinated::{CoordinatedRegistrationError, SegmentedAckArrival};
+use super::test_support::{coordinated_tsm, register};
 use super::*;
-
-fn coordinated_tsm() -> (Tsm, Arc<OutboundTransactionCoordinator>) {
-    let coordinator = Arc::new(OutboundTransactionCoordinator::new());
-    (
-        Tsm::new_coordinated(TsmConfig::default(), Arc::clone(&coordinator)),
-        coordinator,
-    )
-}
-
-fn register(
-    tsm: &mut Tsm,
-    mac: &[u8],
-    peer: CanonicalPeer,
-    service: ConfirmedServiceChoice,
-    segmented: bool,
-) -> (u8, TransactionRegistration) {
-    tsm.register_coordinated_transaction_with_progress(
-        MacAddr::from_slice(mac),
-        peer,
-        service,
-        segmented,
-    )
-    .unwrap()
-}
 
 fn complete_phase_gated(
     tsm: &mut Tsm,

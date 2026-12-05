@@ -32,12 +32,6 @@ pub(crate) struct SegmentedAckArrival<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PendingLease {
-    Legacy,
-    Coordinated(LeaseToken),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PendingRelease {
     Complete,
     Cancel,
@@ -172,7 +166,6 @@ impl Tsm {
     ) -> Self {
         Self {
             config,
-            allocators: Default::default(),
             pending: Default::default(),
             leasing: Some(Arc::clone(&coordinator)),
             restricted: false,
@@ -326,7 +319,7 @@ impl Tsm {
             TransactionPhase::AwaitingResponse
         };
         let (entry_value, registration) =
-            Self::new_pending_transaction(service_choice, phase, PendingLease::Coordinated(token));
+            Self::new_pending_transaction(service_choice, phase, token);
 
         match pending.entry((destination_mac, invoke_id)) {
             Entry::Vacant(entry) => {
@@ -443,9 +436,7 @@ impl Tsm {
         else {
             return Err(AdmissionOutcome::UnknownInvokeId);
         };
-        let PendingLease::Coordinated(token) = pending.lease else {
-            return Ok(());
-        };
+        let token = pending.lease;
         let Some(coordinator) = self.coordinator.as_ref() else {
             return Err(AdmissionOutcome::UnknownInvokeId);
         };
@@ -553,9 +544,7 @@ impl Tsm {
         else {
             return false;
         };
-        let PendingLease::Coordinated(token) = pending.lease else {
-            return true;
-        };
+        let token = pending.lease;
         let Some(coordinator) = self.coordinator.as_ref() else {
             return false;
         };
@@ -566,48 +555,30 @@ impl Tsm {
         )
     }
 
-    pub(super) fn release_pending(
-        &mut self,
-        mac: &[u8],
-        invoke_id: u8,
-        pending: PendingTransaction,
-        release: PendingRelease,
-    ) {
-        self.release_pending_lease(mac, invoke_id, pending.lease, release);
+    /// End `pending`'s lease, then drop the transaction.
+    pub(super) fn release_pending(&self, pending: PendingTransaction, release: PendingRelease) {
+        self.release_lease(pending.lease, release);
     }
 
-    pub(super) fn release_pending_lease(
-        &mut self,
-        mac: &[u8],
-        invoke_id: u8,
-        lease: PendingLease,
-        release: PendingRelease,
-    ) {
-        match lease {
-            PendingLease::Legacy => self.release_invoke_id(mac, invoke_id),
-            PendingLease::Coordinated(token) => {
-                let Some(coordinator) = self.coordinator.as_ref() else {
-                    return;
-                };
-                let _ = match release {
-                    PendingRelease::Complete => coordinator.complete(token),
-                    PendingRelease::Cancel => coordinator.cancel(token),
-                    PendingRelease::Release => coordinator.release(token),
-                };
-            }
-        }
+    /// Give `lease` back to the coordinator as `release` says; nothing
+    /// once the seat has closed, which ended every lease.
+    pub(super) fn release_lease(&self, lease: LeaseToken, release: PendingRelease) {
+        let Some(coordinator) = self.coordinator.as_ref() else {
+            return;
+        };
+        let _ = match release {
+            PendingRelease::Complete => coordinator.complete(lease),
+            PendingRelease::Cancel => coordinator.cancel(lease),
+            PendingRelease::Release => coordinator.release(lease),
+        };
     }
 
     pub(crate) fn cancel_all_transactions(&mut self) {
         let coordinated: Vec<_> = self
             .pending
             .drain()
-            .filter_map(|(_, pending)| match pending.lease {
-                PendingLease::Legacy => None,
-                PendingLease::Coordinated(token) => Some(token),
-            })
+            .map(|(_, pending)| pending.lease)
             .collect();
-        self.allocators.clear();
         if let Some(coordinator) = self.coordinator.as_ref() {
             for token in coordinated {
                 let _ = coordinator.cancel(token);
@@ -636,11 +607,9 @@ impl Tsm {
 
     #[cfg(test)]
     pub(crate) fn coordinated_token(&self, mac: &[u8], invoke_id: u8) -> Option<LeaseToken> {
-        let pending = self.pending.get(&(MacAddr::from_slice(mac), invoke_id))?;
-        match pending.lease {
-            PendingLease::Legacy => None,
-            PendingLease::Coordinated(token) => Some(token),
-        }
+        self.pending
+            .get(&(MacAddr::from_slice(mac), invoke_id))
+            .map(|pending| pending.lease)
     }
 }
 
@@ -650,9 +619,7 @@ impl Drop for Tsm {
             return;
         };
         for (_, pending) in self.pending.drain() {
-            if let PendingLease::Coordinated(token) = pending.lease {
-                let _ = coordinator.release(token);
-            }
+            let _ = coordinator.release(pending.lease);
         }
     }
 }

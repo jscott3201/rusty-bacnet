@@ -1,7 +1,9 @@
 //! Transaction State Machine (TSM) per ASHRAE 135-2020 Clause 5.4.
 //!
-//! Tracks in-flight confirmed requests. Each request gets a unique invoke_id
-//! (0-255) scoped per destination MAC. Responses are delivered via oneshot channels.
+//! Tracks in-flight confirmed requests. Each request leases its invoke ID
+//! (0-255) from the node's outbound transaction coordinator, which hands
+//! each ID to one transaction at a time across every peer. Responses are
+//! delivered via oneshot channels.
 
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{AbortReason, ConfirmedServiceChoice};
@@ -22,11 +24,12 @@ pub(crate) use segmented_response::SegmentedResponseAdmission;
 mod completion;
 mod coordinated;
 mod progress;
+use bacnet_endpoint_core::coordinator::LeaseToken;
+use coordinated::PendingRelease;
 pub(crate) use coordinated::{
     CoordinatedCompletion, CoordinatedRegistrationError, CoordinatedTerminalPhase,
     SegmentedAckArrival,
 };
-use coordinated::{PendingLease, PendingRelease};
 use progress::TransactionShared;
 pub(crate) use progress::{ProgressReceiver, TransactionProgress};
 
@@ -152,48 +155,6 @@ fn failed(error: Box<bacnet_types::error::Error>) -> Result<Bytes, bacnet_types:
     Err(*error)
 }
 
-/// Invoke ID allocator scoped to a single destination MAC.
-struct InvokeIdAllocator {
-    next_id: u8,
-    in_use: [bool; 256],
-}
-
-impl InvokeIdAllocator {
-    fn new() -> Self {
-        Self {
-            next_id: 0,
-            in_use: [false; 256],
-        }
-    }
-
-    fn allocate(&mut self) -> Option<u8> {
-        let start = self.next_id;
-        loop {
-            let id = self.next_id;
-            self.next_id = self.next_id.wrapping_add(1);
-            if !self.in_use[id as usize] {
-                self.in_use[id as usize] = true;
-                return Some(id);
-            }
-            if self.next_id == start {
-                return None;
-            }
-        }
-    }
-
-    fn release(&mut self, id: u8) {
-        self.in_use[id as usize] = false;
-    }
-
-    fn all_free(&self) -> bool {
-        !self.in_use.iter().any(|&used| used)
-    }
-}
-
-/// Maximum number of distinct destination MACs tracked by the TSM.
-/// Prevents unbounded memory growth from spoofed source addresses.
-const MAX_TSM_DESTINATIONS: usize = 1024;
-
 /// What `complete_transaction` did with a response.
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -311,7 +272,8 @@ struct PendingTransaction {
     /// of the request being acknowledged. A different choice therefore
     /// cannot identify this transaction's response.
     expected_service_choice: ConfirmedServiceChoice,
-    lease: PendingLease,
+    /// The coordinator's lease on this transaction's invoke ID.
+    lease: LeaseToken,
 }
 
 /// Transaction State Machine.
@@ -322,7 +284,6 @@ struct PendingTransaction {
 pub struct Tsm {
     config: TsmConfig,
     // Only this client inserts: see bacnet_types::map_hash (#1713).
-    allocators: HashMap<MacAddr, InvokeIdAllocator, BuildMapHasher>,
     pending: HashMap<(MacAddr, u8), PendingTransaction, BuildMapHasher>,
     coordinator: Option<Arc<bacnet_endpoint_core::coordinator::OutboundTransactionCoordinator>>,
     /// The coordinator a new transaction leases from: `coordinator` itself,
@@ -351,118 +312,9 @@ impl Tsm {
         std::time::Duration::from_millis(self.config.apdu_segment_timeout_ms)
     }
 
-    /// Create a transaction state machine with the given configuration.
-    pub fn new(config: TsmConfig) -> Self {
-        Self {
-            config,
-            allocators: HashMap::default(),
-            pending: HashMap::default(),
-            coordinator: None,
-            leasing: None,
-            restricted: false,
-            diverted: false,
-            request_reassembly: None,
-        }
-    }
-
     /// The configuration in force.
     pub fn config(&self) -> &TsmConfig {
         &self.config
-    }
-
-    /// Allocate an invoke ID for the given destination MAC.
-    /// Returns `None` if all 256 IDs are in use for this destination,
-    /// or if the maximum number of tracked destinations has been reached.
-    pub fn allocate_invoke_id(&mut self, destination_mac: &[u8]) -> Option<u8> {
-        let key = MacAddr::from_slice(destination_mac);
-        if !self.allocators.contains_key(&key) && self.allocators.len() >= MAX_TSM_DESTINATIONS {
-            return None;
-        }
-        let allocator = self
-            .allocators
-            .entry(key)
-            .or_insert_with(InvokeIdAllocator::new);
-        allocator.allocate()
-    }
-
-    /// Release an invoke ID back to the pool for the given destination.
-    /// Removes the allocator entry if all IDs are now free (prevents unbounded growth).
-    pub fn release_invoke_id(&mut self, destination_mac: &[u8], invoke_id: u8) {
-        let key = MacAddr::from_slice(destination_mac);
-        if let Some(allocator) = self.allocators.get_mut(&key) {
-            allocator.release(invoke_id);
-            if allocator.all_free() {
-                self.allocators.remove(&key);
-            }
-        }
-    }
-
-    /// Register a pending transaction. Returns a receiver that will deliver
-    /// the response when it arrives.
-    ///
-    /// `service_choice` is the confirmed service being requested; a response
-    /// labelled for any other service will not complete this transaction.
-    pub fn register_transaction(
-        &mut self,
-        destination_mac: MacAddr,
-        invoke_id: u8,
-        service_choice: ConfirmedServiceChoice,
-    ) -> oneshot::Receiver<TsmResponse> {
-        self.register_transaction_with_progress(destination_mac, invoke_id, service_choice)
-            .response
-    }
-
-    pub(crate) fn register_transaction_with_progress(
-        &mut self,
-        destination_mac: MacAddr,
-        invoke_id: u8,
-        service_choice: ConfirmedServiceChoice,
-    ) -> TransactionRegistration {
-        self.register_transaction_in_phase(
-            destination_mac,
-            invoke_id,
-            service_choice,
-            TransactionPhase::AwaitingResponse,
-            PendingLease::Legacy,
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn register_segmented_transaction_with_progress(
-        &mut self,
-        destination_mac: MacAddr,
-        invoke_id: u8,
-        service_choice: ConfirmedServiceChoice,
-    ) -> TransactionRegistration {
-        self.register_transaction_in_phase(
-            destination_mac,
-            invoke_id,
-            service_choice,
-            TransactionPhase::SegmentedRequest {
-                sent_all_segments: false,
-            },
-            PendingLease::Legacy,
-        )
-    }
-
-    fn register_transaction_in_phase(
-        &mut self,
-        destination_mac: MacAddr,
-        invoke_id: u8,
-        service_choice: ConfirmedServiceChoice,
-        phase: TransactionPhase,
-        lease: PendingLease,
-    ) -> TransactionRegistration {
-        let (pending, registration) = Self::new_pending_transaction(service_choice, phase, lease);
-        debug_assert!(
-            !self
-                .pending
-                .contains_key(&(destination_mac.clone(), invoke_id)),
-            "duplicate TSM registration for invoke_id {}",
-            invoke_id
-        );
-        self.pending.insert((destination_mac, invoke_id), pending);
-        registration
     }
 
     // Inlined into each registration, as it was when one body registered
@@ -472,7 +324,7 @@ impl Tsm {
     fn new_pending_transaction(
         service_choice: ConfirmedServiceChoice,
         phase: TransactionPhase,
-        lease: PendingLease,
+        lease: LeaseToken,
     ) -> (PendingTransaction, TransactionRegistration) {
         let (tx, rx) = oneshot::channel();
         let owner = TransactionOwner::new();
@@ -740,7 +592,7 @@ impl Tsm {
             .pending
             .remove(&key)
             .expect("pending transaction exists");
-        self.release_pending(destination_mac, invoke_id, pending, PendingRelease::Release);
+        self.release_pending(pending, PendingRelease::Release);
         if withdrawn {
             RequestTimerExpiration::Withdrawn
         } else {
@@ -775,7 +627,7 @@ impl Tsm {
             .pending
             .remove(&key)
             .expect("pending transaction exists");
-        self.release_pending(destination_mac, invoke_id, pending, PendingRelease::Release);
+        self.release_pending(pending, PendingRelease::Release);
         SegmentTimerExpiration::TimedOut
     }
 
@@ -852,7 +704,7 @@ impl Tsm {
         }
         match self.pending.remove(&key) {
             Some(pending) => {
-                self.release_pending(destination_mac, invoke_id, pending, PendingRelease::Cancel);
+                self.release_pending(pending, PendingRelease::Cancel);
                 true
             }
             _ => false,
@@ -874,6 +726,9 @@ impl Tsm {
 #[cfg(test)]
 #[path = "tsm/coordinated_tests.rs"]
 mod coordinated_tests;
+#[cfg(test)]
+#[path = "tsm/test_support.rs"]
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

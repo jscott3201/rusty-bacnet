@@ -126,7 +126,7 @@ impl Tsm {
             )
         {
             let pending = entry.remove();
-            self.abort_pending_invalid_state(source_mac, invoke_id, pending);
+            self.abort_pending_invalid_state(pending);
             return CompletionOutcome::Delivered;
         }
         let expected = entry.get().expected_service_choice;
@@ -144,24 +144,14 @@ impl Tsm {
         }
         let pending = entry.remove();
         let responder = pending.responder;
-        self.release_pending_lease(source_mac, invoke_id, pending.lease, release);
+        self.release_lease(pending.lease, release);
         let _ = responder.send(response);
         CompletionOutcome::Delivered
     }
 
-    fn abort_pending_invalid_state(
-        &mut self,
-        source_mac: &[u8],
-        invoke_id: u8,
-        pending: PendingTransaction,
-    ) {
+    fn abort_pending_invalid_state(&self, pending: PendingTransaction) {
         let responder = pending.responder;
-        self.release_pending_lease(
-            source_mac,
-            invoke_id,
-            pending.lease,
-            PendingRelease::Release,
-        );
+        self.release_lease(pending.lease, PendingRelease::Release);
         let _ = responder.send(TsmResponse::remote(RemoteError::Abort {
             reason: AbortReason::INVALID_APDU_IN_THIS_STATE,
         }));

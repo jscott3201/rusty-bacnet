@@ -1,7 +1,9 @@
 //! Edges of the per-transaction progress cell (#1727).
 
-use super::super::{Tsm, TsmConfig, TsmResponse};
+use super::super::test_support::{coordinated_tsm, register};
+use super::super::{Tsm, TsmResponse};
 use super::TransactionProgress;
+use bacnet_endpoint_core::coordinator::CanonicalPeer;
 use bacnet_types::MacAddr;
 use bacnet_types::enums::ConfirmedServiceChoice;
 use std::future::Future;
@@ -19,15 +21,21 @@ fn mac() -> MacAddr {
     MacAddr::from_slice(&[127, 0, 0, 1, 0xBA, 0xC0])
 }
 
-fn segmented_tsm() -> (Tsm, u8, super::super::TransactionRegistration) {
-    let mut tsm = Tsm::new(TsmConfig::default());
-    let invoke_id = tsm.allocate_invoke_id(&mac()).unwrap();
-    let registration = tsm.register_transaction_with_progress(
-        mac(),
-        invoke_id,
+/// A ReadProperty to [`mac`], `segmented` or not, on a TSM of its own.
+fn read(segmented: bool) -> (Tsm, u8, super::super::TransactionRegistration) {
+    let (mut tsm, _coordinator) = coordinated_tsm();
+    let (invoke_id, registration) = register(
+        &mut tsm,
+        &mac(),
+        CanonicalPeer::direct(&mac()),
         ConfirmedServiceChoice::READ_PROPERTY,
+        segmented,
     );
     (tsm, invoke_id, registration)
+}
+
+fn segmented_tsm() -> (Tsm, u8, super::super::TransactionRegistration) {
+    read(false)
 }
 
 #[test]
@@ -60,13 +68,7 @@ fn publish_before_the_wait_is_seen() {
 fn publishing_the_same_value_still_counts_as_a_change() {
     // A segmented request that finishes publishes AWAIT_CONFIRMATION while
     // the progress already reads that, as watch::send_replace did.
-    let mut tsm = Tsm::new(TsmConfig::default());
-    let invoke_id = tsm.allocate_invoke_id(&mac()).unwrap();
-    let mut registration = tsm.register_segmented_transaction_with_progress(
-        mac(),
-        invoke_id,
-        ConfirmedServiceChoice::READ_PROPERTY,
-    );
+    let (mut tsm, invoke_id, mut registration) = read(true);
     registration.progress.borrow_and_update();
     let mut token = tsm
         .begin_final_segment_send(&mac(), invoke_id, &registration.owner)
