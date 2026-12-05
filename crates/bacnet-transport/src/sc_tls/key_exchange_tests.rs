@@ -1,5 +1,6 @@
 use super::*;
 use crate::log_capture::LogCapture;
+use crate::sc::ScAuthenticationPolicy as Authentication;
 
 /// The text of every event at warn or above.
 fn warnings(log: &LogCapture) -> Vec<String> {
@@ -29,7 +30,7 @@ fn the_table_pairs_each_name_with_the_librarys_own_group_in_offer_order() {
 #[test]
 fn each_policys_provider_lists_exactly_its_groups_in_order() {
     for policy in Policy::ALL.iter().copied() {
-        let provider = provider(policy);
+        let provider = provider(policy, Authentication::AnySupported);
         assert_eq!(
             group_names(&provider),
             policy.groups().collect::<Vec<_>>(),
@@ -38,7 +39,10 @@ fn each_policys_provider_lists_exactly_its_groups_in_order() {
     }
     // Spelled out once, so a change to the offer order shows here.
     assert_eq!(
-        group_names(&provider(Policy::PreferHybrid)),
+        group_names(&provider(
+            Policy::PreferHybrid,
+            Authentication::AnySupported
+        )),
         [
             Group::X25519Mlkem768,
             Group::Secp256r1Mlkem768,
@@ -48,11 +52,17 @@ fn each_policys_provider_lists_exactly_its_groups_in_order() {
         ]
     );
     assert_eq!(
-        group_names(&provider(Policy::HybridRequired)),
+        group_names(&provider(
+            Policy::HybridRequired,
+            Authentication::AnySupported
+        )),
         [Group::X25519Mlkem768, Group::Secp256r1Mlkem768]
     );
     assert_eq!(
-        group_names(&provider(Policy::ClassicalOnly)),
+        group_names(&provider(
+            Policy::ClassicalOnly,
+            Authentication::AnySupported
+        )),
         [Group::X25519, Group::Secp256r1, Group::Secp384r1]
     );
 }
@@ -68,7 +78,7 @@ fn every_policy_lists_the_three_tls13_suites_and_no_other() {
         "this build should compile TLS 1.2 suites in"
     );
     for policy in Policy::ALL.iter().copied() {
-        let suites: Vec<_> = provider(policy)
+        let suites: Vec<_> = provider(policy, Authentication::AnySupported)
             .cipher_suites
             .iter()
             .map(|suite| suite.suite())
@@ -89,7 +99,7 @@ fn every_policy_lists_the_three_tls13_suites_and_no_other() {
 fn no_policy_changes_what_signatures_are_verified_or_how_keys_load() {
     let default = base();
     for policy in Policy::ALL.iter().copied() {
-        let provider = provider(policy);
+        let provider = provider(policy, Authentication::AnySupported);
         assert_eq!(
             provider
                 .signature_verification_algorithms

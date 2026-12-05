@@ -30,6 +30,7 @@ pub(super) async fn accept(
     warning: &WarnThrottle,
 ) -> Option<(tokio_rustls::server::TlsStream<TcpStream>, DirectSession)> {
     let policy = tls.key_exchange().policy;
+    let authentication = tls.authentication_policy();
     let server = tls.server();
     let accepted = super::boxed(|| tokio::time::timeout_at(deadline, server.accept(tcp))).await;
     let (stream, signature_scheme) = match accepted {
@@ -37,6 +38,17 @@ pub(super) async fn accept(
         Ok(Err((e, tcp))) => {
             if tls_failure::no_common_group(&e) {
                 let failure = ScKeyExchangeFailure::NoCommonGroup { policy };
+                crate::warn_throttled!(
+                    warning,
+                    "direct listener refused the TLS handshake from {peer_addr}: {failure}"
+                );
+            } else if let Some(failure) = super::authentication::refusal_of(
+                &e,
+                authentication,
+                crate::sc::ScTlsSide::Accepted,
+            ) {
+                // A refusal the authentication policy made (#2872), or a
+                // client that offered no scheme this node's key signs with.
                 crate::warn_throttled!(
                     warning,
                     "direct listener refused the TLS handshake from {peer_addr}: {failure}"
@@ -65,6 +77,16 @@ pub(super) async fn accept(
     // The check behind the library's negotiation.
     let negotiated = key_exchange::negotiated(stream.get_ref().1);
     if let Err(failure) = key_exchange::enforce(policy, negotiated) {
+        crate::warn_throttled!(
+            warning,
+            "direct listener closed the connection from {peer_addr}: {failure}"
+        );
+        return None;
+    }
+    // The same for the authentication policy (#2872), resumed sessions
+    // included.
+    let peer_chain = stream.get_ref().1.peer_certificates();
+    if let Err(failure) = super::authentication::enforce(authentication, peer_chain) {
         crate::warn_throttled!(
             warning,
             "direct listener closed the connection from {peer_addr}: {failure}"

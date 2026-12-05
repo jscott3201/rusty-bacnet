@@ -84,6 +84,12 @@ pub enum KeyAlg {
     Rsa3072,
     /// Ed25519.
     Ed25519,
+    /// ML-DSA-44 (FIPS 204), the smallest parameter set.
+    MlDsa44,
+    /// ML-DSA-65 (FIPS 204).
+    MlDsa65,
+    /// ML-DSA-87 (FIPS 204), the largest parameter set.
+    MlDsa87,
 }
 
 impl KeyAlg {
@@ -94,6 +100,9 @@ impl KeyAlg {
             Self::Rsa2048 => KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, RsaKeySize::_2048),
             Self::Rsa3072 => KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, RsaKeySize::_3072),
             Self::Ed25519 => KeyPair::generate_for(&rcgen::PKCS_ED25519),
+            Self::MlDsa44 => KeyPair::generate_for(&rcgen::PKCS_ML_DSA_44),
+            Self::MlDsa65 => KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65),
+            Self::MlDsa87 => KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87),
         }
         .expect("the certificate library generates keys of every listed algorithm")
     }

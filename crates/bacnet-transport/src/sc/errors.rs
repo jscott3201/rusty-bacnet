@@ -6,7 +6,7 @@ use std::io;
 use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::Error;
 
-use super::ScKeyExchangeFailure;
+use super::{ScAuthenticationFailure, ScKeyExchangeFailure};
 use crate::sc_frame::ScFunction;
 
 /// Specific WebSocket failure kind observed by the BACnet/SC connect path.
@@ -200,6 +200,17 @@ pub enum ScTlsFailure {
     /// has no group the policy allows, or appears not to. It is never a
     /// reason to lower the policy; see [`ScKeyExchangeFailure`].
     KeyExchange(ScKeyExchangeFailure),
+    /// This end's authentication policy decided the outcome (#2872): the
+    /// peer's certificates or handshake signature are outside the policy,
+    /// or appear to be. It is never a reason to lower the policy; see
+    /// [`ScAuthenticationFailure`].
+    Authentication(ScAuthenticationFailure),
+    /// The peer sent a handshake message larger than the TLS library takes
+    /// (64 KiB less one byte in rustls 0.23, with no setting). In practice
+    /// it is the Certificate message: a long chain of large certificates,
+    /// such as nine at ML-DSA-87 (#2872). The remedy is a shorter chain at
+    /// the peer, not a setting here.
+    HandshakeMessageTooLarge,
     /// Any other TLS failure.
     Other,
 }

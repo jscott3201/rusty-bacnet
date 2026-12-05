@@ -156,6 +156,7 @@ pub struct ScHub {
     #[cfg(test)]
     active: Arc<AtomicUsize>,
     key_exchange: crate::sc_tls::key_exchange::KeyExchange,
+    authentication: crate::sc::ScAuthenticationPolicy,
 }
 
 impl ScHub {
@@ -310,6 +311,8 @@ impl ScHub {
         // A policy other than the default is said once, where an owner reads.
         let key_exchange = tls_config.key_exchange();
         crate::sc_tls::key_exchange::warn_at_start("hub", key_exchange);
+        let authentication = tls_config.authentication_policy();
+        crate::sc_tls::authentication::warn_at_start("hub", authentication);
         let tls_acceptor = tls_config.into_acceptor();
         // The OS error stays intact, as on the B/IP transports, so a caller can
         // tell a port held by another socket from other failures by its kind.
@@ -355,6 +358,7 @@ impl ScHub {
             #[cfg(test)]
             active,
             key_exchange,
+            authentication,
         })
     }
 
@@ -423,6 +427,7 @@ impl ScHub {
             broadcast_drops: self.tasks.broadcast.drop_counts(),
             outcomes: self.clients.outcomes.snapshot(),
             key_exchange_policy: self.key_exchange.policy,
+            authentication_policy: self.authentication,
             key_exchange_fips_fallback: self.key_exchange.fips_fallback,
             hybrid_sessions: self.clients.sessions.hybrid(),
             classical_sessions: self.clients.sessions.classical(),
