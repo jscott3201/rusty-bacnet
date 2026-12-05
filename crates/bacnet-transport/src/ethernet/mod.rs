@@ -5,6 +5,28 @@
 //!
 //! Platform: Linux only (AF_PACKET raw sockets). Feature-gated behind `ethernet`.
 
+// The module reads frames off the wire, so nothing it reads may make it
+// panic (#2916): no unchecked index or slice, no unwrap, expect or panic!,
+// and no arithmetic that can overflow. A site that can't panic says why in
+// an allow. Tests may do all of these.
+#![deny(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::arithmetic_side_effects
+    )
+)]
+
 #[cfg(target_os = "linux")]
 use bacnet_types::MacAddr;
 use bacnet_types::error::{DecodeError, DecodingKind, Error};
@@ -49,7 +71,7 @@ pub const ETHERNET_BROADCAST: [u8; 6] = [0xFF; 6];
 /// listens for it, so it is a local broadcast, which carries no confirmed
 /// request (Clause 6.3, #1493), and no station sends from one.
 pub fn is_group_mac(mac: &[u8]) -> bool {
-    mac.len() == 6 && mac[0] & 0x01 != 0
+    mac.len() == 6 && mac.first().is_some_and(|&first| first & 0x01 != 0)
 }
 
 /// Whether an admitted frame arrived as a group delivery. Ingress admits only
@@ -99,9 +121,9 @@ pub fn encode_ethernet_frame(
     source: &[u8; 6],
     npdu: &[u8],
 ) {
-    let llc_plus_payload = LLC_HEADER_LEN + npdu.len();
+    let llc_plus_payload = npdu.len().saturating_add(LLC_HEADER_LEN);
     // Reserve at least enough for minimum Ethernet frame (14 header + 46 payload)
-    let content_len = 6 + 6 + 2 + LLC_HEADER_LEN + npdu.len();
+    let content_len = npdu.len().saturating_add(MIN_FRAME_LEN);
     let total = content_len.max(14 + MIN_ETHERNET_PAYLOAD);
     buf.reserve(total);
     buf.put_slice(destination);
@@ -113,23 +135,20 @@ pub fn encode_ethernet_frame(
     buf.put_slice(npdu);
     let min_frame_size = 14 + MIN_ETHERNET_PAYLOAD;
     if buf.len() < min_frame_size {
-        let pad = min_frame_size - buf.len();
-        buf.put_bytes(0x00, pad);
+        buf.resize(min_frame_size, 0x00);
     }
 }
 
 /// Check if a raw frame has BACnet LLC headers (DSAP=0x82, SSAP=0x82).
 /// Returns the LLC control byte if the frame is valid, or `None` otherwise.
 pub fn check_llc_control(data: &[u8]) -> Option<u8> {
-    if data.len() < MIN_FRAME_LEN {
-        return None;
-    }
-    let length = u16::from_be_bytes([data[12], data[13]]) as usize;
+    let header = data.first_chunk::<MIN_FRAME_LEN>()?;
+    let length = u16::from_be_bytes([header[12], header[13]]) as usize;
     if !(LLC_HEADER_LEN..=MAX_LLC_LENGTH).contains(&length) {
         return None;
     }
-    if data[14] == BACNET_LLC_DSAP && data[15] == BACNET_LLC_SSAP {
-        Some(data[16])
+    if header[14] == BACNET_LLC_DSAP && header[15] == BACNET_LLC_SSAP {
+        Some(header[16])
     } else {
         None
     }
@@ -142,7 +161,7 @@ pub fn build_xid_response(local_mac: &[u8; 6], remote_mac: &[u8; 6]) -> Vec<u8> 
     // XID format: dest(6) + src(6) + length(2) + DSAP(1) + SSAP(1) + control(1) + XID info(3)
     // XID info: format identifier (0x81), types (0x01), window size (0x01)
     let llc_payload = [0x81u8, 0x01, 0x01]; // IEEE 802.2 XID format
-    let length = LLC_HEADER_LEN + llc_payload.len();
+    let length = llc_payload.len().saturating_add(LLC_HEADER_LEN);
     let mut buf = Vec::with_capacity(60);
     buf.extend_from_slice(remote_mac);
     buf.extend_from_slice(local_mac);
@@ -163,8 +182,8 @@ pub fn build_xid_response(local_mac: &[u8; 6], remote_mac: &[u8; 6]) -> Vec<u8> 
 ///
 /// Swaps src/dest, echoes the test data back with control set to TEST response (0xF3).
 pub fn build_test_response(local_mac: &[u8; 6], remote_mac: &[u8; 6], test_data: &[u8]) -> Vec<u8> {
-    let length = LLC_HEADER_LEN + test_data.len();
-    let mut buf = Vec::with_capacity(14 + length + MIN_ETHERNET_PAYLOAD);
+    let length = test_data.len().saturating_add(LLC_HEADER_LEN);
+    let mut buf = Vec::with_capacity(length.saturating_add(14 + MIN_ETHERNET_PAYLOAD));
     buf.extend_from_slice(remote_mac);
     buf.extend_from_slice(local_mac);
     buf.extend_from_slice(&(length as u16).to_be_bytes());
@@ -193,17 +212,17 @@ fn llc_refusal(offset: usize, label: &'static str, first: u64, second: u64) -> E
 /// Validates minimum length, LLC header fields (DSAP, SSAP, control),
 /// and that the length field does not exceed the available data.
 pub fn decode_ethernet_frame(data: &[u8]) -> Result<EthernetFrame, Error> {
-    if data.len() < MIN_FRAME_LEN {
+    let Some(header) = data.first_chunk::<MIN_FRAME_LEN>() else {
         return Err(Error::buffer_too_short(MIN_FRAME_LEN, data.len()));
-    }
+    };
 
     let mut destination = [0u8; 6];
-    destination.copy_from_slice(&data[0..6]);
+    destination.copy_from_slice(&header[0..6]);
 
     let mut source = [0u8; 6];
-    source.copy_from_slice(&data[6..12]);
+    source.copy_from_slice(&header[6..12]);
 
-    let length = u16::from_be_bytes([data[12], data[13]]) as usize;
+    let length = u16::from_be_bytes([header[12], header[13]]) as usize;
 
     if length > MAX_LLC_LENGTH {
         return Err(llc_refusal(
@@ -226,14 +245,14 @@ pub fn decode_ethernet_frame(data: &[u8]) -> Result<EthernetFrame, Error> {
 
     // Check that the frame contains enough bytes for the declared length.
     let end = 14 + length; // 14 = dst(6) + src(6) + length(2)
-    if end > data.len() {
+    let Some(payload) = data.get(MIN_FRAME_LEN..end) else {
         return Err(Error::buffer_too_short(end, data.len()));
-    }
+    };
 
     // Validate LLC header.
-    let dsap = data[14];
-    let ssap = data[15];
-    let control = data[16];
+    let dsap = header[14];
+    let ssap = header[15];
+    let control = header[16];
 
     if dsap != BACNET_LLC_DSAP {
         return Err(llc_refusal(
@@ -260,7 +279,7 @@ pub fn decode_ethernet_frame(data: &[u8]) -> Result<EthernetFrame, Error> {
         ));
     }
 
-    let payload = Bytes::copy_from_slice(&data[17..end]);
+    let payload = Bytes::copy_from_slice(payload);
 
     Ok(EthernetFrame {
         destination,
@@ -528,15 +547,15 @@ mod transport {
     /// the receive buffer could have held, so a steady stream on the bound
     /// interface can't keep the drain going.
     pub(super) fn drain_queued_frames(socket: &Socket) -> usize {
-        let most = socket
-            .recv_buffer_size()
-            .map_or(4096, |bytes| bytes / MIN_QUEUED_FRAME_COST + 1);
+        let most = socket.recv_buffer_size().map_or(4096, |bytes| {
+            (bytes / MIN_QUEUED_FRAME_COST).saturating_add(1)
+        });
         let mut reader = socket;
         let mut scratch = [0u8; 64];
         let mut dropped = 0;
         while dropped < most {
             match reader.read(&mut scratch) {
-                Ok(_) => dropped += 1,
+                Ok(_) => dropped = dropped.saturating_add(1),
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 // WouldBlock: the queue is empty. Any other error is the
                 // receive loop's to report.
@@ -650,12 +669,16 @@ mod transport {
 
                     match readable.try_io(|socket| (&**socket.get_ref()).read(&mut recv_buf)) {
                         Ok(Ok(len)) => {
+                            // A read never returns more than the buffer holds.
+                            let Some(received) = recv_buf.get(..len) else {
+                                continue;
+                            };
                             // Destination admission, then the group-source
                             // drop (#1492), then the XID and TEST commands
                             // (Clause 7.1), all before a UI frame is decoded;
                             // the tap sees a frame the transport takes first.
                             let Some(frame) = receive_frame(
-                                &recv_buf[..len],
+                                received,
                                 &local_mac,
                                 &tap,
                                 &group_source_drops,
@@ -745,7 +768,7 @@ mod transport {
             let mut dst = [0u8; 6];
             dst.copy_from_slice(mac);
 
-            let mut buf = BytesMut::with_capacity(MIN_FRAME_LEN + npdu.len());
+            let mut buf = BytesMut::with_capacity(npdu.len().saturating_add(MIN_FRAME_LEN));
             encode_ethernet_frame(&mut buf, &dst, &self.local_mac, npdu);
 
             // The frame carries its own 802.3 header, destination first, and

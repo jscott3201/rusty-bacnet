@@ -68,11 +68,11 @@ impl BvllSink for &mut [u8] {
 #[cfg(feature = "heapless")]
 impl<const N: usize> BvllSink for heapless::Vec<u8, N> {
     fn remaining_capacity(&self) -> Option<usize> {
-        Some(N - self.len())
+        Some(N.saturating_sub(self.len()))
     }
 
     fn write(&mut self, bytes: &[u8]) -> Result<(), SinkFull> {
-        let available = N - self.len();
+        let available = N.saturating_sub(self.len());
         self.extend_from_slice(bytes).map_err(|_| SinkFull {
             needed: bytes.len(),
             available,

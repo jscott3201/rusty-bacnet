@@ -73,12 +73,17 @@ async fn handle_source(
 
 #[tokio::test(start_paused = true)]
 async fn dcc_source_outcomes_exactly_once_precedence_and_malformed_routing() {
+    // An excluded source is refused before its password is compared and
+    // before the deprecated DISABLE (#2938); an undefined mode is malformed
+    // first.
     for (mode, password, expected) in [
         (0, Some("required"), "policy_denied"),
         (2, Some("required"), "policy_denied"),
-        (1, Some("required"), "deprecated_denied"),
-        (1, None, "password_failure"),
+        (0, Some("wrong"), "policy_denied"),
+        (1, Some("required"), "policy_denied"),
+        (1, None, "policy_denied"),
         (99, Some("required"), "malformed"),
+        (99, None, "malformed"),
     ] {
         for (network, address) in [
             (7, vec![2]),
@@ -175,17 +180,32 @@ async fn dcc_outcomes_exact_precedence_before_response_and_secret_redaction() {
             "sentinel-correct",
             "accepted",
         ),
+        // DenyAll refuses before the password and the deprecated DISABLE
+        // (#2938); an undefined mode is malformed before either.
         (DccPolicy::DenyAll, 0, "sentinel-correct", "policy_denied"),
         (DccPolicy::DenyAll, 2, "sentinel-correct", "policy_denied"),
+        (DccPolicy::DenyAll, 1, "sentinel-correct", "policy_denied"),
+        (DccPolicy::DenyAll, 1, "sentinel-wrong", "policy_denied"),
+        (DccPolicy::DenyAll, 99, "sentinel-correct", "malformed"),
+        (DccPolicy::DenyAll, 99, "sentinel-wrong", "malformed"),
         (
-            DccPolicy::DenyAll,
+            DccPolicy::RequirePassword,
             1,
             "sentinel-correct",
             "deprecated_denied",
         ),
-        (DccPolicy::DenyAll, 1, "sentinel-wrong", "password_failure"),
-        (DccPolicy::DenyAll, 99, "sentinel-correct", "malformed"),
-        (DccPolicy::DenyAll, 99, "sentinel-wrong", "password_failure"),
+        (
+            DccPolicy::RequirePassword,
+            1,
+            "sentinel-wrong",
+            "password_failure",
+        ),
+        (
+            DccPolicy::RequirePassword,
+            0,
+            "sentinel-wrong",
+            "password_failure",
+        ),
     ] {
         let (mut server, _, mut started) = fixture_with_config(
             "outcomes",
@@ -279,8 +299,8 @@ async fn dcc_outcomes_cancellation_denial_timer_identity_and_decode_failure() {
     }
     assert_eq!(server.dcc_outcome_counters().accepted_total, 1);
     tokio::task::yield_now().await; // Arm the accepted timer before advancing time.
-    server.config_mut().dcc_policy = DccPolicy::DenyAll;
-    let lock = server.dcc_timer.lock().await;
+    let timer = server.dcc_timer.clone();
+    let lock = timer.lock().await;
     let identity = lock.as_ref().unwrap().id();
     for _ in 0..2 {
         let future = handle(&server, request(1, None, None)).with_subscriber(capture.clone());
@@ -289,6 +309,8 @@ async fn dcc_outcomes_cancellation_denial_timer_identity_and_decode_failure() {
         started.try_recv().unwrap();
         assert_eq!(lock.as_ref().unwrap().id(), identity);
     }
+    // DenyAll would refuse the deprecated DISABLE above before it (#2938).
+    server.config_mut().dcc_policy = DccPolicy::DenyAll;
     for mode in [0, 2] {
         let future = handle(&server, request(mode, None, None)).with_subscriber(capture.clone());
         tokio::pin!(future);

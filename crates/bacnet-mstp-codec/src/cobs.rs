@@ -93,13 +93,16 @@ impl<S: FrameSink + ?Sized> Output<'_, S> {
         if self.used == CHUNK {
             self.flush();
         }
-        self.chunk[self.used] = octet ^ MASK;
-        self.used += 1;
+        // A full chunk was just flushed, so there is always a free slot.
+        if let Some(slot) = self.chunk.get_mut(self.used) {
+            *slot = octet ^ MASK;
+            self.used += 1;
+        }
     }
 
     /// Write what is gathered. After a failed write, nothing more is.
     fn flush(&mut self) {
-        let chunk = &self.chunk[..self.used];
+        let chunk = self.chunk.get(..self.used).unwrap_or_default();
         self.crc = crc32k_update(self.crc, chunk);
         if self.result.is_ok() {
             self.result = self.sink.write(chunk);
@@ -159,17 +162,24 @@ fn decoded_length(field: &[u8]) -> Option<usize> {
 /// later than it is read, so nothing is overwritten before it is used.
 fn decode_in_place(field: &mut [u8]) -> usize {
     let (mut read, mut write) = (0, 0);
-    while read < field.len() {
-        let code = usize::from(field[read] ^ MASK);
+    while let Some(&octet) = field.get(read) {
+        let code = usize::from(octet ^ MASK);
         read += 1;
         let end = (read + code.saturating_sub(1)).min(field.len());
+        // `write` stays behind `read`, so both are in the field.
         while read < end {
-            field[write] = field[read] ^ MASK;
+            if let Some(&octet) = field.get(read)
+                && let Some(slot) = field.get_mut(write)
+            {
+                *slot = octet ^ MASK;
+            }
             read += 1;
             write += 1;
         }
         if code != 0xFF && read < field.len() {
-            field[write] = 0;
+            if let Some(slot) = field.get_mut(write) {
+                *slot = 0;
+            }
             write += 1;
         }
     }
@@ -197,6 +207,7 @@ pub(crate) fn check_fields(fields: &[u8]) -> Option<usize> {
 /// [`check_fields`] accepted, over itself, and return the length of the data
 /// now at its start.
 pub(crate) fn decode_data_in_place(fields: &mut [u8]) -> usize {
-    let encoded = fields.len() - ENCODED_CRC_LENGTH;
-    decode_in_place(&mut fields[..encoded])
+    // check_fields accepted them, so the CRC-32K field is there.
+    let encoded = fields.len().saturating_sub(ENCODED_CRC_LENGTH);
+    fields.get_mut(..encoded).map_or(0, decode_in_place)
 }

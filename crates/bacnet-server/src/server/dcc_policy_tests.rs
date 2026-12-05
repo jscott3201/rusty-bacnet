@@ -285,61 +285,118 @@ async fn dcc_source_denied_enable_still_occupies_recovery() {
     server.stop().await.unwrap();
 }
 
+/// The order a configured DCC request is checked in (#2938): decode, the
+/// mode included; then the local policy that refuses whatever the password
+/// (`DenyAll`, a source the restriction excludes), which never compares
+/// it; then the password; then the deprecated DISABLE.
 #[test]
-fn dcc_configured_validation_retains_decode_password_unknown_mode_precedence() {
+fn dcc_validation_checks_decode_then_local_policy_then_password() {
     use crate::server::dcc_outcomes::DccOutcome;
-    for policy in [
-        DccPolicy::DenyAll,
-        DccPolicy::RequirePassword,
-        DccPolicy::LegacyPermissive,
-    ] {
-        let password = Some("required".to_owned());
+    use std::cell::Cell;
+    const RIGHT: &str = "required";
+    let encode = |time_duration, mode: u32, password: Option<&str>| {
+        let mut data = BytesMut::new();
+        DeviceCommunicationControlRequest {
+            time_duration,
+            enable_disable: EnableDisable::from_raw(mode),
+            password: password.map(str::to_owned),
+        }
+        .encode(&mut data)
+        .unwrap();
+        data
+    };
+    let enable = EnableDisable::ENABLE.to_raw();
+    let disable = EnableDisable::DISABLE.to_raw();
+    let disable_initiation = EnableDisable::DISABLE_INITIATION.to_raw();
+    // Each case: the policy and whether the restriction excludes the source.
+    let cases = [
+        (DccPolicy::DenyAll, false),
+        (DccPolicy::RequirePassword, false),
+        (DccPolicy::RequirePassword, true),
+        (DccPolicy::LegacyPermissive, false),
+    ];
+    for (policy, source_refused) in cases {
+        let compared = Cell::new(0);
         let validate = |data: &[u8]| {
-            handlers::device_mgmt::validate_dcc(data, &password, policy)
-                .expect_err("each request here is refused")
+            let check = |supplied: Option<&str>| {
+                compared.set(compared.get() + 1);
+                handlers::device_mgmt::unthrottled(Some(RIGHT), supplied)
+            };
+            handlers::device_mgmt::validate_dcc(data, policy, source_refused, check)
+        };
+        let refused = |data: &[u8]| validate(data).expect_err("refused");
+        let is = |error: &Error, class, code| {
+            matches!(error, Error::Remote(RemoteError::Error { class: c, code: e })
+                if *c == class && *e == code)
         };
         // `[1]` announces one contents octet and holds none (#1374): the
         // request's Reject for a missing parameter (#1446).
-        let failure = validate(&[0x19]);
+        let failure = refused(&[0x19]);
         assert!(
             matches!(failure.error, Error::Remote(RemoteError::Reject { reason })
             if reason == RejectReason::MISSING_REQUIRED_PARAMETER)
         );
         assert!(matches!(failure.outcome, DccOutcome::Malformed));
-        // The password is checked before the mode, so an unknown mode with
-        // no password is a password failure.
-        let failure = validate(&[0x19, 3]);
-        assert!(
-            matches!(failure.error, Error::Remote(RemoteError::Error { class, code })
-            if class == ErrorClass::SECURITY && code == ErrorCode::PASSWORD_FAILURE)
-        );
-        assert!(matches!(failure.outcome, DccOutcome::PasswordFailure));
         // The peer's undefined mode, refused as out of range at the
-        // enable-disable member, after any time-duration (#1833); it still
-        // goes out as SERVICES / OTHER, not as a Reject.
-        for (time_duration, at) in [(None, 0), (Some(5), 2), (Some(300), 3)] {
-            let mut data = BytesMut::new();
-            DeviceCommunicationControlRequest {
-                time_duration,
-                enable_disable: EnableDisable::from_raw(3),
-                password: password.clone(),
+        // enable-disable member, after any time-duration (#1833), whatever
+        // the password and before any policy; it still goes out as
+        // SERVICES / OTHER, not as a Reject.
+        for password in [None, Some("guess"), Some(RIGHT)] {
+            for (time_duration, at) in [(None, 0), (Some(5), 2), (Some(300), 3)] {
+                let failure = refused(&encode(time_duration, 3, password));
+                assert!(matches!(
+                    failure.error,
+                    Error::Decoding(refused)
+                        if refused.kind == bacnet_types::error::DecodingKind::OutOfRange
+                            && refused.label == "unknown EnableDisable value"
+                            && refused.offset == at
+                ));
+                assert_eq!(
+                    bacnet_device_core::reply::error_fields(&failure.error),
+                    (ErrorClass::SERVICES, ErrorCode::OTHER)
+                );
+                assert!(matches!(failure.outcome, DccOutcome::Malformed));
             }
-            .encode(&mut data)
-            .unwrap();
-            let failure = validate(&data);
-            assert!(matches!(
-                failure.error,
-                Error::Decoding(refused)
-                    if refused.kind == bacnet_types::error::DecodingKind::OutOfRange
-                        && refused.label == "unknown EnableDisable value"
-                        && refused.offset == at
-            ));
-            assert_eq!(
-                bacnet_device_core::reply::error_fields(&failure.error),
-                (ErrorClass::SERVICES, ErrorCode::OTHER)
-            );
-            assert!(matches!(failure.outcome, DccOutcome::Malformed));
         }
+        assert_eq!(compared.get(), 0, "{policy:?}");
+        let denied = policy == DccPolicy::DenyAll || source_refused;
+        for mode in [enable, disable, disable_initiation] {
+            for password in [None, Some("guess"), Some(RIGHT)] {
+                let result = validate(&encode(None, mode, password));
+                if denied {
+                    // Refused whatever the password, which is never
+                    // compared.
+                    let failure = result.expect_err("denied");
+                    assert!(is(
+                        &failure.error,
+                        ErrorClass::SERVICES,
+                        ErrorCode::SERVICE_REQUEST_DENIED
+                    ));
+                    assert!(matches!(failure.outcome, DccOutcome::PolicyDenied));
+                    assert_eq!(compared.get(), 0, "{policy:?} {mode} {password:?}");
+                } else if password != Some(RIGHT) {
+                    // The password before the deprecated DISABLE.
+                    let failure = result.expect_err("wrong password");
+                    assert!(is(
+                        &failure.error,
+                        ErrorClass::SECURITY,
+                        ErrorCode::PASSWORD_FAILURE
+                    ));
+                    assert!(matches!(failure.outcome, DccOutcome::PasswordFailure));
+                } else if mode == disable {
+                    let failure = result.expect_err("deprecated DISABLE");
+                    assert!(is(
+                        &failure.error,
+                        ErrorClass::SERVICES,
+                        ErrorCode::SERVICE_REQUEST_DENIED
+                    ));
+                    assert!(matches!(failure.outcome, DccOutcome::DeprecatedDenied));
+                } else {
+                    assert!(result.is_ok(), "{policy:?} {mode}");
+                }
+            }
+        }
+        assert_eq!(compared.get(), if denied { 0 } else { 9 }, "{policy:?}");
     }
 }
 

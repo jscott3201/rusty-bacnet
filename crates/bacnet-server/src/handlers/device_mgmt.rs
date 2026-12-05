@@ -1,35 +1,71 @@
 use super::*;
+use bacnet_services::device_mgmt::MAX_PASSWORD_CHARS;
 
-/// Validate a request password against the configured password.
-///
-/// Uses constant-time comparison to prevent timing side-channel attacks.
-fn validate_password(
-    configured: &Option<String>,
-    request_pw: &Option<String>,
-) -> Result<(), Error> {
-    if let Some(expected) = configured {
-        match request_pw {
-            Some(pw) if constant_time_eq(pw.as_bytes(), expected.as_bytes()) => Ok(()),
-            _ => Err(Error::protocol(
-                ErrorClass::SECURITY,
-                ErrorCode::PASSWORD_FAILURE,
-            )),
-        }
-    } else {
-        Ok(())
+/// Why a request's password was refused. Both are answered SECURITY /
+/// PASSWORD_FAILURE, so a requester can't tell them apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PasswordRefusal {
+    /// Wrong, or missing where one is configured.
+    Wrong,
+    /// Refused by the server's password throttle whatever the password
+    /// (#2915).
+    Throttled,
+}
+
+/// The password check with no throttle, for tests: `supplied` must be
+/// `configured`, compared by [`password_matches`]; no configured password
+/// admits any. The server always checks through its throttle.
+#[cfg(test)]
+pub(crate) fn unthrottled(
+    configured: Option<&str>,
+    supplied: Option<&str>,
+) -> Result<(), PasswordRefusal> {
+    match (configured, supplied) {
+        (None, _) => Ok(()),
+        (Some(expected), Some(supplied)) if password_matches(supplied, expected) => Ok(()),
+        _ => Err(PasswordRefusal::Wrong),
     }
 }
 
-/// Constant-time byte-slice comparison to prevent timing attacks.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let len = a.len().max(b.len());
-    let mut diff = (a.len() != b.len()) as u8;
-    for i in 0..len {
-        let x = if i < a.len() { a[i] } else { 0 };
-        let y = if i < b.len() { b[i] } else { 0 };
-        diff |= x ^ y;
-    }
-    diff == 0
+/// The error any refused password is answered with.
+fn password_failure() -> Error {
+    Error::protocol(ErrorClass::SECURITY, ErrorCode::PASSWORD_FAILURE)
+}
+
+/// Room for the longest password either service carries: at most
+/// [`MAX_PASSWORD_CHARS`] characters, each at most four octets of UTF-8.
+const PASSWORD_ROOM: usize = MAX_PASSWORD_CHARS * 4;
+
+/// Whether `supplied` is `expected`, compared with `subtle`.
+///
+/// subtle's slice comparison returns early when the two lengths differ, so
+/// comparing the passwords directly would let a requester time the
+/// configured password's length. Both are copied into zeroed buffers of the
+/// same fixed size instead, the whole buffers are compared, and the length
+/// comparison is folded into the result with a constant-time AND. Neither
+/// the work done nor its duration depends on where the two first differ.
+/// The copies cost time in proportion to each password's length, but the
+/// configured one's cost is the same for every guess, so a guess learns
+/// nothing from it.
+///
+/// A password past the room is never equal; neither the decoder nor the
+/// server's configuration lets one through.
+pub(crate) fn password_matches(supplied: &str, expected: &str) -> bool {
+    use subtle::ConstantTimeEq;
+    let (Some(supplied_room), Some(expected_room)) = (padded(supplied), padded(expected)) else {
+        return false;
+    };
+    let same_length = (supplied.len() as u64).ct_eq(&(expected.len() as u64));
+    bool::from(supplied_room.ct_eq(&expected_room) & same_length)
+}
+
+/// `password`'s octets at the start of a zeroed buffer of [`PASSWORD_ROOM`]
+/// octets, or `None` when they don't fit.
+fn padded(password: &str) -> Option<[u8; PASSWORD_ROOM]> {
+    let octets = password.as_bytes();
+    let mut room = [0; PASSWORD_ROOM];
+    room.get_mut(..octets.len())?.copy_from_slice(octets);
+    Some(room)
 }
 
 /// Where a decoded DeviceCommunicationControl request's enable-disable
@@ -48,13 +84,17 @@ pub(crate) struct DccFailure {
     pub metadata: crate::server::dcc_outcomes::DccMetadata,
 }
 
-/// Decode a DeviceCommunicationControl request and check its password, mode
-/// and the local policy, returning the state to commit and the duration in
-/// minutes. Nothing is stored here: `dcc_timer::replace` commits the result.
+/// Decode a DeviceCommunicationControl request and check its mode, then the
+/// local policy that refuses it whatever its password (`DenyAll`, or
+/// `source_refused` by the exact-source restriction), then its password with
+/// `check_password`, then the deprecated DISABLE (#2938). Returns the state
+/// to commit and the duration in minutes. Nothing is stored here:
+/// `dcc_timer::replace` commits the result.
 pub(crate) fn validate_dcc(
     service_data: &[u8],
-    dcc_password: &Option<String>,
     policy: crate::server::DccPolicy,
+    source_refused: bool,
+    check_password: impl FnOnce(Option<&str>) -> Result<(), PasswordRefusal>,
 ) -> Result<(crate::server::DccState, Option<u16>), DccFailure> {
     use crate::server::dcc_outcomes::{DccMetadata, DccOutcome};
     let request =
@@ -72,20 +112,14 @@ pub(crate) fn validate_dcc(
         outcome,
         metadata,
     };
-    validate_password(dcc_password, &request.password)
-        .map_err(|e| failure(e, DccOutcome::PasswordFailure))?;
+    // `None` is the deprecated DISABLE, refused once the password is
+    // checked.
     let state = if request.enable_disable == EnableDisable::ENABLE {
-        crate::server::DccState::Enable
+        Some(crate::server::DccState::Enable)
     } else if request.enable_disable == EnableDisable::DISABLE {
-        // ASHRAE 135-2020 Clause 16.1: reject deprecated DISABLE after
-        // password validation, without changing state or the caller's timer.
-        // No DccPolicy admits it, so DccState has no DISABLE.
-        return Err(failure(
-            Error::protocol(ErrorClass::SERVICES, ErrorCode::SERVICE_REQUEST_DENIED),
-            DccOutcome::DeprecatedDenied,
-        ));
+        None
     } else if request.enable_disable == EnableDisable::DISABLE_INITIATION {
-        crate::server::DccState::DisableInitiation
+        Some(crate::server::DccState::DisableInitiation)
     } else {
         // A mode the service doesn't define: the peer's data, refused as
         // out of range (#1833). It goes out as the Error PDU any refusal of
@@ -100,33 +134,79 @@ pub(crate) fn validate_dcc(
             DccOutcome::Malformed,
         ));
     };
-    if policy == crate::server::DccPolicy::DenyAll {
+    // Local policy that refuses the request whatever its password goes
+    // first (#2938): the password is never compared, so the throttle is
+    // neither consulted nor charged, and a refused host learns nothing
+    // about the password from the answer.
+    if policy == crate::server::DccPolicy::DenyAll || source_refused {
         return Err(failure(
             Error::protocol(ErrorClass::SERVICES, ErrorCode::SERVICE_REQUEST_DENIED),
             DccOutcome::PolicyDenied,
         ));
     }
+    check_password(request.password.as_deref()).map_err(|refusal| {
+        let outcome = match refusal {
+            PasswordRefusal::Wrong => DccOutcome::PasswordFailure,
+            PasswordRefusal::Throttled => DccOutcome::Throttled,
+        };
+        failure(password_failure(), outcome)
+    })?;
+    // ASHRAE 135-2020 Clause 16.1: reject deprecated DISABLE after password
+    // validation, without changing state or the caller's timer. No
+    // DccPolicy admits it, so DccState has no DISABLE.
+    let Some(state) = state else {
+        return Err(failure(
+            Error::protocol(ErrorClass::SERVICES, ErrorCode::SERVICE_REQUEST_DENIED),
+            DccOutcome::DeprecatedDenied,
+        ));
+    };
     Ok((state, request.time_duration))
 }
 
-/// Handle a ReinitializeDevice request: decode it, check the password, and return the
-/// requested state. A state Clause 16.4 does not define is refused, after the password
-/// check, with SERVICES / SERVICE_REQUEST_DENIED.
-pub fn handle_reinitialize_device(
+/// Handle a ReinitializeDevice request with an unthrottled password check,
+/// for tests: decode it, check the password, and return the requested
+/// state. A state Clause 16.4 does not define is refused, after the
+/// password check, with SERVICES / SERVICE_REQUEST_DENIED.
+#[cfg(test)]
+pub(crate) fn handle_reinitialize_device(
     service_data: &[u8],
     reinit_password: &Option<String>,
+) -> Result<bacnet_types::enums::ReinitializedState, Error> {
+    reinitialize_state(service_data, false, |supplied| {
+        unthrottled(reinit_password.as_deref(), supplied)
+    })
+}
+
+/// Decode a ReinitializeDevice request, check its password with
+/// `check_password`, which the server runs through its throttle, and
+/// return the requested state. A request the server refuses whatever its
+/// password is refused with SERVICES / SERVICE_REQUEST_DENIED before the
+/// password is compared (#2938): one to a server with no handler
+/// (`refused`), and one for a state Clause 16.4 does not define.
+pub(crate) fn reinitialize_state(
+    service_data: &[u8],
+    refused: bool,
+    check_password: impl FnOnce(Option<&str>) -> Result<(), PasswordRefusal>,
 ) -> Result<bacnet_types::enums::ReinitializedState, Error> {
     use bacnet_types::enums::ReinitializedState;
 
     let request =
         ReinitializeDeviceRequest::decode(service_data).map_err(Error::into_request_reject)?;
-    validate_password(reinit_password, &request.password)?;
-    // ACTIVATE_CHANGES (7) is the highest state Clause 16.4 defines.
-    if request.reinitialized_state.to_raw() > ReinitializedState::ACTIVATE_CHANGES.to_raw() {
+    // ACTIVATE_CHANGES (7) is the highest state Clause 16.4 defines. Never
+    // compared, so nothing is spent from the throttle and the answer says
+    // nothing about the password.
+    let undefined =
+        request.reinitialized_state.to_raw() > ReinitializedState::ACTIVATE_CHANGES.to_raw();
+    if refused || undefined {
         return Err(Error::protocol(
             ErrorClass::SERVICES,
             ErrorCode::SERVICE_REQUEST_DENIED,
         ));
     }
+    check_password(request.password.as_deref()).map_err(|_| password_failure())?;
     Ok(request.reinitialized_state)
 }
+
+#[cfg(test)]
+#[path = "device_mgmt_tests.rs"]
+mod tests;

@@ -99,8 +99,8 @@ impl<const H: usize> Holds<H> {
             *existing = hold;
             return false;
         }
-        if self.len < H {
-            self.records[self.len] = hold;
+        if let Some(free) = self.records.get_mut(self.len) {
+            *free = hold;
             self.len += 1;
             return false;
         }
@@ -122,7 +122,11 @@ impl<const H: usize> Holds<H> {
         // that copy linked a memmove call on ARMv6-M (`swap_apart`).
         let mut kept = 0;
         for index in 0..self.len {
-            if self.records[index].network != network {
+            if self
+                .records
+                .get(index)
+                .is_some_and(|hold| hold.network != network)
+            {
                 swap_apart(&mut self.records, kept, index);
                 kept += 1;
             }

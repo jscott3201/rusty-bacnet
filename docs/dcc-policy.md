@@ -35,7 +35,57 @@ Under every policy, a configured `dcc_password` (or `reinit_password`) that is
 empty or longer than 20 characters fails the same way, since no request could
 match it; leave it unset for no password (#2060, #2094).
 
-ReinitializeDevice's separate password and handler are unchanged.
+`DccPolicy` does not apply to ReinitializeDevice, which keeps its own password
+(`reinit_password`) and handler; the [password throttle](#password-throttle)
+below covers both services.
+
+## Password throttle
+
+Wrong DCC and ReinitializeDevice passwords are throttled (#2915), always, by
+two token buckets both services share: one per source and one for the whole
+server. A source is the claimed requester request admission uses, the routed
+source when a router relayed the request, else the link address. Each wrong or
+missing password spends a token from both buckets; while either is empty, the
+request gets SECURITY/PASSWORD_FAILURE whatever its password, so the right
+password is refused too until a token comes back. The reply is the one a wrong
+password gets. A throttled refusal still runs the constant-time compare against
+the configured password and discards the result, but spends no token, so it is
+a little faster than a wrong-password refusal: its timing can tell that the
+throttle is active, never anything about the password. A right password spends
+nothing, and a service with no configured password is never throttled.
+
+A request refused whatever its password never reaches the password check, so
+it spends nothing and its answer says nothing about the password (#2938): a DCC
+request that DenyAll or the source restriction refuses, and a
+ReinitializeDevice request to a server with no `on_reinitialize` handler or for
+a state Clause 16.4 does not define.
+
+Refusing a request whose password is right, while the throttle is active,
+departs from the service procedures of Clauses 16.1.2 and 16.4.2. It is a
+deliberate local hardening choice.
+
+Rust: `ServerConfig::password_throttle` or a builder's `.password_throttle(...)`
+takes a `PasswordThrottle`; Python: the keyword-only `password_throttle` dict
+(`per_source` and `global` as `(capacity, refill_interval_ms)` pairs,
+`max_sources`). Defaults: 5 per source, one back a minute; 50 for the server,
+one back every 6 s; a table of 256 sources, where a new source replaces the one
+whose last wrong password is oldest. Out-of-range settings fail before startup.
+
+The global bucket is there because source addresses are claims anyone can
+forge: per-source buckets alone would let an attacker guess from ever new
+addresses. Its price is that while an attacker keeps it empty, an operator's
+right password is refused too; raise its capacity where that matters more. In
+the same way, forging one operator's address can keep that operator out:
+after the first burst, one wrong password per refill interval (a packet a
+minute by default) keeps that source's bucket empty. DCC and
+ReinitializeDevice share the server-wide bucket, so wrong ReinitializeDevice
+passwords from any host can throttle a DCC operator, as forged DCC requests
+can.
+
+`DccOutcomeCounters::throttled_total` counts throttled DCC requests, apart from
+`password_failure_total`; `BACnetServer::reinit_outcome_counters()` (Python
+`await server.reinit_outcome_counters()`) counts ReinitializeDevice's
+`password_failure_total` and `throttled_total`.
 
 ## Ordering and side effects
 
@@ -122,21 +172,46 @@ budget; this policy does not constrain that authority.
 
 This is not all-attempt, ingress, CPU, flood or password-guessing protection:
 decoding/password checks and earlier authorization denials remain unthrottled by
-this policy. It does not authenticate sources, provide fair allocation, or complete #522.
+this policy (the separate [password throttle](#password-throttle) covers
+password guessing). It does not authenticate sources, provide fair allocation, or complete #522.
 
 ### Validation and timer order
 
 Existing admission, duplicate handling and DCC ingress discards are unchanged.
-After admission: decode, existing constant-time password check, deprecated DISABLE
-rejection, then local policy and optional source restriction for ENABLE/DISABLE_INITIATION,
-then an installed `ServerPolicy`'s `authorize_device_communication_control`
-([server authorization policy](mutation-policy.md), #1964), then optional rate admission for DISABLE_INITIATION, then live state/timer
-commit. Missing/wrong configured passwords return SECURITY/PASSWORD_FAILURE even
-under DenyAll or for DISABLE. Otherwise denied valid requests return
-SERVICES/SERVICE_REQUEST_DENIED. Unknown-mode decoding/encoding errors retain
-their existing precedence. Deprecated DISABLE remains denied in **every** policy.
-Malformed, wrong-password, deprecated-mode, DenyAll and source-denied requests
-never check or charge the rate bucket.
+After admission, a request is checked in this order (#2938):
+
+1. Decode, the enable-disable mode included: a malformed request is refused
+   as before, and an undefined mode is answered as malformed before the
+   password is checked, whatever the password. Before #2938 a wrong password
+   took precedence over an undefined mode.
+2. Local policy that refuses the request whatever its password: DenyAll, and a
+   source restriction that excludes the requester. These answer
+   SERVICES/SERVICE_REQUEST_DENIED without comparing the password, so nothing
+   is spent from the [password throttle](#password-throttle) and the answer
+   says nothing about the password.
+3. The password, through the password throttle and the constant-time compare:
+   a missing or wrong configured password, or a throttled request, gets
+   SECURITY/PASSWORD_FAILURE.
+4. The deprecated DISABLE, refused with SERVICES/SERVICE_REQUEST_DENIED in
+   **every** policy.
+5. An installed `ServerPolicy`'s `authorize_device_communication_control`
+   ([server authorization policy](mutation-policy.md), #1964), which so sees
+   only requests whose password checked out.
+6. Optional rate admission for DISABLE_INITIATION.
+7. The live state/timer commit.
+
+Before #2938 the password came first: a wrong or missing password got
+PASSWORD_FAILURE even under DenyAll or from an excluded source. Malformed,
+policy-denied, source-denied, wrong-password and deprecated-mode requests never
+check or charge the rate bucket.
+
+Clause 16.1 has no step for local authorization; it answers a missing or wrong
+required password with SECURITY/PASSWORD_FAILURE, and Clause 18.6 describes
+SERVICES/SERVICE_REQUEST_DENIED as the answer to a requester without
+authorization. Refusing a policy-refused request before its password is
+compared departs from Clause 16.1.2 for such a request with a wrong or missing
+password, just as DenyAll's refusal of a right password already does: both
+are local operator policy beyond the clause.
 
 Denial happens before the live timer lock, cancellation or state mutation.
 Repeated denied requests cannot create, cancel or extend a timer, including when
@@ -167,9 +242,10 @@ hub certificate. Missing/untrusted client credentials and missing server trust
 are rejected, while trusted peers complete SC connection establishment and
 successful ReadProperty exchanges before DCC assertions.
 
-The tests check exact DCC response identity, error class/code and five-counter
-deltas: default denial (including a correct configured password), password
-precedence, deprecated DISABLE, explicit RequirePassword with exact direct VMAC
+The tests check exact DCC response identity, error class/code and counter
+deltas: default denial whatever the password, an excluded peer denied before
+its password, password precedence over deprecated DISABLE for an allowed peer,
+explicit RequirePassword with exact direct VMAC
 or routed-source restrictions, an empty restriction, and the shared three-token
 disable budget. They cover earlier malformed/password/deprecated/source failures
 not consuming that budget, authorized ENABLE exemption without a reset, and
@@ -218,8 +294,9 @@ goes out under DISABLE_INITIATION, which exempts audit notifications.
 
 Rust `BACnetServer::dcc_outcome_counters()` returns `DccOutcomeCounters`.
 Python `await server.dcc_outcome_counters()` returns the corresponding typed
-dictionary. Its five stable fields are `accepted_total`, `policy_denied_total`,
-`password_failure_total`, `deprecated_denied_total`, and `malformed_total`.
+dictionary. Its six stable fields are `accepted_total`, `policy_denied_total`,
+`password_failure_total`, `deprecated_denied_total`, `malformed_total`, and
+`throttled_total`.
 Each is an independently sampled cumulative `u64` (Python `int`), saturating
 at `2**64 - 1`. New server lifetimes start at zero; snapshots are not an atomic
 whole view. Rust snapshots remain readable after stop; Python raises
@@ -230,10 +307,11 @@ of tracing filters. The dedicated structured DEBUG target
 `bacnet_server::dcc_outcome` emits one event at that same completion boundary,
 before response construction/send or any further await. `accepted` means live
 state/timer replacement committed, not successful response delivery or the
-current communication state. Other outcomes follow existing validation order:
-decode failure → `malformed`; configured password failure → `password_failure`;
-deprecated DISABLE → `deprecated_denied`; unknown mode → `malformed`; valid mode
-refused by local policy → `policy_denied`.
+current communication state. Other outcomes follow the validation order above:
+decode failure or unknown mode → `malformed`; refused by DenyAll, the source
+restriction, a `ServerPolicy` or the disable rate → `policy_denied`; refused by
+the password throttle → `throttled`; configured password failure →
+`password_failure`; deprecated DISABLE → `deprecated_denied`.
 
 Event fields are fixed: `outcome`, `invoke_id`, `service` (17), optional
 `decoded_mode` (raw u32) and `duration_minutes` (u16), `source_kind`

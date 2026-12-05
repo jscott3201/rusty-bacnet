@@ -83,6 +83,37 @@ fn rejects_truncated_payload() {
     assert!(decode_ethernet_frame(&buf).is_err());
 }
 
+/// A frame shorter than its header, or than its length field says, is
+/// refused with the octets it needed and had, and the LLC check reads
+/// nothing from a short one (#2916).
+#[test]
+fn short_frames_are_refused_with_their_lengths() {
+    let mut frame = BytesMut::new();
+    encode_ethernet_frame(&mut frame, &ETHERNET_BROADCAST, &[2; 6], &[0x01, 0x00]);
+    for have in 0..MIN_FRAME_LEN {
+        let short = &frame[..have];
+        assert!(
+            matches!(
+                decode_ethernet_frame(short),
+                Err(Error::BufferTooShort { need: MIN_FRAME_LEN, have: had }) if had == have
+            ),
+            "{have} octets"
+        );
+        assert_eq!(check_llc_control(short), None, "{have} octets");
+    }
+    assert_eq!(
+        check_llc_control(&frame[..MIN_FRAME_LEN]),
+        Some(LLC_CONTROL_UI)
+    );
+    // The length field counts the LLC header and the two NPDU octets: 19
+    // octets in all, one more than these.
+    assert!(matches!(
+        decode_ethernet_frame(&frame[..18]),
+        Err(Error::BufferTooShort { need: 19, have: 18 })
+    ));
+    assert!(decode_ethernet_frame(&frame[..19]).is_ok());
+}
+
 #[test]
 fn rejects_ethertype_as_length() {
     let mut buf = vec![0u8; 20];

@@ -153,7 +153,16 @@ async fn endpoint_records_accepted_reinitialize_requests_only() {
                 "disk full",
             ))),
         })
-        .reinit_password("pw");
+        .reinit_password("pw")
+        // Sixteen wrong passwords from one peer: past the password
+        // throttle's default five (#2915) the right one would be refused.
+        .password_throttle(bacnet_server::server::PasswordThrottle {
+            per_source: bacnet_server::server::PasswordFailureLimit {
+                capacity: 32,
+                refill_interval_ms: 60_000,
+            },
+            ..Default::default()
+        });
     let mut session = session(db, SessionRole::Both, &sink).with_server(server);
     session.start().await.unwrap();
     let mac = session_mac(&session, &peer, &mut replies).await;

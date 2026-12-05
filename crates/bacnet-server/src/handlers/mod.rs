@@ -62,7 +62,8 @@ pub use alarm_event::*;
 pub use audit_log_query::*;
 pub use audit_notification::*;
 pub use cov::*;
-pub use device_mgmt::*;
+#[cfg(test)]
+pub(crate) use device_mgmt::*;
 pub use file::*;
 pub use list::*;
 pub use object_mgmt::*;

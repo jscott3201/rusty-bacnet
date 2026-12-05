@@ -203,6 +203,18 @@ async fn dcc_disable_rate_earlier_failures_do_not_charge() {
     let mut fixture = Fixture::new(Some(Default::default()));
     fixture.config.dcc_password = Some("required".into());
     fixture.config.dcc_policy = DccPolicy::RequirePassword;
+    // Past five wrong passwords the password throttle (#2915) would refuse
+    // the right one too; this test is about the disable budget, so the
+    // throttle gets room for its ten and the right ones after them.
+    fixture.outcomes = Arc::new(dcc_outcomes::DccOutcomes::new(
+        crate::server::PasswordThrottle {
+            per_source: crate::server::PasswordFailureLimit {
+                capacity: 16,
+                refill_interval_ms: 60_000,
+            },
+            ..Default::default()
+        },
+    ));
     for _ in 0..10 {
         assert!(matches!(
             fixture.raw(Bytes::from_static(&[0x19]), 1, false).await,

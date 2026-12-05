@@ -555,12 +555,15 @@ fn device_passwords_over_the_limit_are_refused_at_parse_time() {
     ] {
         let [a, b, c, d] = head;
         let cli = parse([a, b, c, d, "--password", TWENTY]).unwrap();
-        let Some(Command::Control { password, .. } | Command::Reinit { password, .. }) =
+        let Some(Command::Control { mut password, .. } | Command::Reinit { mut password, .. }) =
             cli.command
         else {
             panic!("unexpected command for {head:?}");
         };
-        assert_eq!(password.as_deref(), Some(TWENTY));
+        password
+            .resolve(&mut password::ProcessPasswords::new())
+            .unwrap();
+        assert_eq!(password.value(), Some(TWENTY));
 
         let error = parse([a, b, c, d, "--password", TWENTY_ONE]).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ValueValidation, "{head:?}");

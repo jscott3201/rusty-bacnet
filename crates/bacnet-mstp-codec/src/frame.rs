@@ -337,10 +337,18 @@ impl<'a> Frame<'a> {
             (length >> 8) as u8,
             length as u8,
         ];
-        let mut head = [0u8; DATA_OFFSET];
-        head[..PREAMBLE.len()].copy_from_slice(&PREAMBLE);
-        head[PREAMBLE.len()..DATA_OFFSET - 1].copy_from_slice(&fields);
-        head[DATA_OFFSET - 1] = crc8(&fields);
+        let [first, second] = PREAMBLE;
+        let [raw_type, destination, source, length_high, length_low] = fields;
+        let head: [u8; DATA_OFFSET] = [
+            first,
+            second,
+            raw_type,
+            destination,
+            source,
+            length_high,
+            length_low,
+            crc8(&fields),
+        ];
         sink.write(&head)?;
         if self.header.frame_type.is_cobs() {
             cobs::write_fields(self.data, sink)?;
