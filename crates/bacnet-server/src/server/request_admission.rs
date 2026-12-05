@@ -409,8 +409,9 @@ impl Admission {
             None
         } else {
             let mut peers = pool.peers.locked();
-            // One lookup for the check and the registration.
-            let count = peers.entry(peer.clone()).or_insert(0);
+            // One lookup for the check and the registration. Admission's
+            // own copy: see `CanonicalRequester::copy_for_admission`.
+            let count = peers.entry(peer.copy_for_admission()).or_insert(0);
             if *count >= pool.peer_limit {
                 // Only a zero limit refuses a new entry; leave none behind.
                 if *count == 0 {

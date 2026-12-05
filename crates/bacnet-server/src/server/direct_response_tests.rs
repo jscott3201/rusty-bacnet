@@ -221,9 +221,18 @@ async fn held_reject_never_reaches_replacement(same_leaf: bool) {
     )
     .await;
     let mut a = f.peer(a_tls).await;
-    // A valid outer APDU reaches ReadProperty's decoder, whose database read
-    // is the existing asynchronous gate before it rejects the missing fields.
-    let malformed = |invoke| confirmed(ConfirmedServiceChoice::READ_PROPERTY, invoke, Bytes::new());
+    // A valid outer APDU carrying a WritePropertyMultiple whose object has
+    // no property list. Its handler decodes the request only under the
+    // database write lock, which is the asynchronous gate before it rejects
+    // the missing list. (ReadProperty, the gate here before #2943, now
+    // rejects before it takes the database guard.)
+    let malformed = |invoke| {
+        confirmed(
+            ConfirmedServiceChoice::WRITE_PROPERTY_MULTIPLE,
+            invoke,
+            Bytes::from_static(&[0x0C, 0x00, 0x00, 0x00, 0x01]),
+        )
+    };
     let live = f.capture(&mut a, &malformed(40)).await;
     let identity_a = live.provenance.direct_sc_identity().unwrap();
     f.feed(live).await;
