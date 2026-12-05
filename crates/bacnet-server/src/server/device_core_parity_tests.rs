@@ -13,7 +13,8 @@
 //! every ReadProperty row matches (#2303); [`DIFFER_EXCHANGES`] pins the
 //! exchanges that differ by design. The WriteProperty rows are in `write`,
 //! the ReadPropertyMultiple rows in `rpm`, the WritePropertyMultiple rows in
-//! `wpm` and the COV subscriptions and notifications in `cov`.
+//! `wpm` and the COV subscriptions and notifications in `cov`; `read_guard`
+//! sends the server alone reads while a writer holds its database.
 use super::*;
 use crate::server::test_transport::{self, SendLog, TestTransport};
 use bacnet_device_core::cov::SubscriberEndpoint;
@@ -725,6 +726,7 @@ mod clock;
 mod cov;
 mod discovery;
 mod events;
+mod read_guard;
 mod rpm;
 mod wpm;
 mod write;
