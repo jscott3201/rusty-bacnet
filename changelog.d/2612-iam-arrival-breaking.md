@@ -1,4 +1,6 @@
 ---
 section: Changed
 ---
-- **Breaking (Rust API):** `DecodedNpdu` gains `dest_address`, and `IAmArrival::source_network` is renamed `source` to pair with the new `destination` (#2612).
+- **Breaking (Rust API):** `bacnet_ops::decode::DecodedNpdu` gains
+  `dest_address`, the destination network and station its NPDU encodes
+  (#2612).

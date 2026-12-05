@@ -1,7 +1,7 @@
 ---
-section: Changed
+section: Added
 ---
-- **Rust API:** with `cov-multiple`, `bacnet-device-core`'s `Reporter`
-  answers SubscribeCOVPropertyMultiple and queues its reports as
-  `NotifyService::CovMultiple` notifications, with the
-  Max_Notification_Delay deadline in `next_deadline` (#2320).
+- With `cov-multiple`, `bacnet-device-core`'s `Reporter` answers
+  SubscribeCOVPropertyMultiple and queues its reports as
+  `NotifyService::CovMultiple` notifications, with the Max_Notification_Delay
+  deadline in `next_deadline` (#2320).

@@ -1,4 +1,8 @@
 ---
 section: Added
 ---
-- **Python API:** `Device.watch()` watches points as an async iterator of `WatchUpdate`s: COV renewed before each lifetime ends, polling where COV is refused, a point given up when its device moves or another takes its address; `close()` or `stop()` cancels it; 256 live a client (#2561).
+- **Python API:** `Device.watch()` streams `WatchUpdate`s: COV renewed (up to
+  28,800 s), polled where COV is refused or turned off (`"poll-only"`),
+  retried after 5 minutes; address handles' points end if the device moves or
+  is replaced; `close()`/`stop()` ends it; 256 settings a client (#2561,
+  #2603).

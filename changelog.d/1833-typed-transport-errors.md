@@ -1,7 +1,7 @@
 ---
 section: Changed
 ---
-- **Breaking (Rust API):** `bacnet-transport` reports lifecycle, configuration,
-  argument, platform and limit refusals as the new `Error::State`,
-  `InvalidConfig`, `InvalidArgument`, `Unsupported` and `LimitReached`
-  variants instead of `Error::Encoding` or `Error::OutOfRange` text (#1833).
+- **Breaking (Rust API):** refusals from the transport, network, endpoint,
+  object, server and client crates are the new `Error::State`,
+  `InvalidConfig`, `InvalidArgument`, `Unsupported`, `LimitReached` (and
+  `Range`), by kind, not text; wire replies are unchanged (#1833).
