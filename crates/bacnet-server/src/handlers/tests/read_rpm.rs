@@ -100,7 +100,8 @@ fn active_cov_subscriptions_low_level_handlers_read_standalone_empty_list() {
 
     let mut response_buf = BytesMut::new();
     handle_read_property_multiple(&db, &request_buf, &mut response_buf).unwrap();
-    let ack = ReadPropertyMultipleACK::decode(&response_buf).unwrap();
+    let ack =
+        ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&response_buf)).unwrap();
     let result = &ack.list_of_read_access_results[0].list_of_results[0];
 
     assert_eq!(result.property_value.as_deref(), Some(&[][..]));
@@ -247,7 +248,10 @@ fn rpm_handler_success() {
     let mut ack_buf = BytesMut::new();
     handle_read_property_multiple(&db, &buf, &mut ack_buf).unwrap();
     let ack_bytes = ack_buf.to_vec();
-    let ack = bacnet_services::rpm::ReadPropertyMultipleACK::decode(&ack_bytes).unwrap();
+    let ack = bacnet_services::rpm::ReadPropertyMultipleACK::decode(
+        &bytes::Bytes::copy_from_slice(&ack_bytes),
+    )
+    .unwrap();
 
     assert_eq!(ack.list_of_read_access_results.len(), 1);
     let result = &ack.list_of_read_access_results[0];
@@ -295,7 +299,10 @@ fn rpm_handler_unknown_property_returns_inline_error() {
     let mut ack_buf = BytesMut::new();
     handle_read_property_multiple(&db, &buf, &mut ack_buf).unwrap();
     let ack_bytes = ack_buf.to_vec();
-    let ack = bacnet_services::rpm::ReadPropertyMultipleACK::decode(&ack_bytes).unwrap();
+    let ack = bacnet_services::rpm::ReadPropertyMultipleACK::decode(
+        &bytes::Bytes::copy_from_slice(&ack_bytes),
+    )
+    .unwrap();
 
     let result = &ack.list_of_read_access_results[0];
     assert!(result.list_of_results[0].property_value.is_some()); // present-value ok
@@ -324,7 +331,10 @@ fn rpm_handler_unknown_object_returns_inline_error() {
     let mut ack_buf = BytesMut::new();
     handle_read_property_multiple(&db, &buf, &mut ack_buf).unwrap();
     let ack_bytes = ack_buf.to_vec();
-    let ack = bacnet_services::rpm::ReadPropertyMultipleACK::decode(&ack_bytes).unwrap();
+    let ack = bacnet_services::rpm::ReadPropertyMultipleACK::decode(
+        &bytes::Bytes::copy_from_slice(&ack_bytes),
+    )
+    .unwrap();
 
     let result = &ack.list_of_read_access_results[0];
     assert!(result.list_of_results[0].error.is_some());
@@ -352,7 +362,10 @@ fn rpm_handler_all_properties_expanded() {
     let mut ack_buf = BytesMut::new();
     handle_read_property_multiple(&db, &buf, &mut ack_buf).unwrap();
     let ack_bytes = ack_buf.to_vec();
-    let ack = bacnet_services::rpm::ReadPropertyMultipleACK::decode(&ack_bytes).unwrap();
+    let ack = bacnet_services::rpm::ReadPropertyMultipleACK::decode(
+        &bytes::Bytes::copy_from_slice(&ack_bytes),
+    )
+    .unwrap();
 
     assert_eq!(ack.list_of_read_access_results.len(), 1);
     let result = &ack.list_of_read_access_results[0];
@@ -405,7 +418,10 @@ fn rpm_all_includes_multistate_event_history() {
     request.encode(&mut buf).unwrap();
     let mut ack_buf = BytesMut::new();
     handle_read_property_multiple(&db, &buf, &mut ack_buf).unwrap();
-    let ack = bacnet_services::rpm::ReadPropertyMultipleACK::decode(&ack_buf).unwrap();
+    let ack = bacnet_services::rpm::ReadPropertyMultipleACK::decode(
+        &bytes::Bytes::copy_from_slice(&ack_buf),
+    )
+    .unwrap();
     let results = &ack.list_of_read_access_results[0].list_of_results;
 
     let timestamps = results
@@ -463,7 +479,10 @@ fn rpm_explicit_index_returns_one_multistate_event_message() {
     request.encode(&mut buf).unwrap();
     let mut ack_buf = BytesMut::new();
     handle_read_property_multiple(&db, &buf, &mut ack_buf).unwrap();
-    let ack = bacnet_services::rpm::ReadPropertyMultipleACK::decode(&ack_buf).unwrap();
+    let ack = bacnet_services::rpm::ReadPropertyMultipleACK::decode(
+        &bytes::Bytes::copy_from_slice(&ack_buf),
+    )
+    .unwrap();
     let result = &ack.list_of_read_access_results[0].list_of_results[0];
 
     assert_eq!(result.property_array_index, Some(2));
@@ -627,7 +646,8 @@ fn rpm_multistate_indexed_state_text_and_list_gating_preserve_bytes() {
         request.encode(&mut bytes).unwrap();
         let mut unlimited = BytesMut::new();
         handle_read_property_multiple(&db, &bytes, &mut unlimited).unwrap();
-        let ack = ReadPropertyMultipleACK::decode(&unlimited).unwrap();
+        let ack =
+            ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&unlimited)).unwrap();
         let results = &ack.list_of_read_access_results[0].list_of_results;
         assert_eq!(results.len(), references.len());
         for (result, (p, i)) in results.iter().zip(references) {

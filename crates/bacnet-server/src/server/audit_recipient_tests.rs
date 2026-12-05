@@ -506,14 +506,16 @@ async fn recipient_active_metadata_rpm_and_property_list_follow_runtime_presence
             .unwrap();
             let mut response = BytesMut::new();
             crate::handlers::handle_read_property_multiple(&db, &data, &mut response).unwrap();
-            let ack = ReadPropertyMultipleACK::decode(&response).unwrap();
+            let ack =
+                ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&response)).unwrap();
             assert_eq!(
                 ack.list_of_read_access_results[0]
                     .list_of_results
                     .iter()
                     .any(|entry| entry.property_identifier == property
                         && entry.error.is_none()
-                        && entry.property_value.as_ref() == Some(&value(&device(20)))),
+                        && entry.property_value.as_ref()
+                            == Some(&bytes::Bytes::copy_from_slice(&value(&device(20))))),
                 expected
             );
         }

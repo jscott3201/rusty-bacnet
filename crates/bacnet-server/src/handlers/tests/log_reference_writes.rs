@@ -159,9 +159,13 @@ fn rp(db: &ObjectDatabase, oid: ObjectIdentifier, index: Option<u32>) -> Result<
     .unwrap();
     let mut ack = BytesMut::new();
     handle_read_property_multiple(db, &request, &mut ack).unwrap();
-    let ack = ReadPropertyMultipleACK::decode(&ack).unwrap();
+    let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&ack)).unwrap();
     let result = &ack.list_of_read_access_results[0].list_of_results[0];
-    assert_eq!(result.property_value, read.as_ref().ok().cloned(), "RPM");
+    assert_eq!(
+        result.property_value.as_deref(),
+        read.as_deref().ok(),
+        "RPM"
+    );
     read
 }
 

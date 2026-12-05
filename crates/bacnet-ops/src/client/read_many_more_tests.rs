@@ -54,7 +54,7 @@ fn leaves_out_the_output(inner: LoopbackTransport) -> TestTransport {
                         ReadResultElement {
                             property_identifier: reference.property_identifier,
                             property_array_index: reference.property_array_index,
-                            property_value: Some(value.to_vec()),
+                            property_value: Some(bytes::Bytes::copy_from_slice(&value)),
                             error: None,
                         }
                     })

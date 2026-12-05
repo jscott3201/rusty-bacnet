@@ -100,7 +100,7 @@ fn ao1_ack(slots: &[Vec<u8>]) -> ReadPropertyMultipleACK {
     let element = |property, value: Vec<u8>| ReadResultElement {
         property_identifier: property,
         property_array_index: None,
-        property_value: Some(value),
+        property_value: Some(value.into()),
         error: None,
     };
     ReadPropertyMultipleACK {

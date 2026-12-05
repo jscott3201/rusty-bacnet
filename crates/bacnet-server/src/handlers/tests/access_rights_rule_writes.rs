@@ -361,7 +361,7 @@ fn rpm_all_after_network_writes_carries_the_written_rules_and_enable() {
     .unwrap();
     let mut response = BytesMut::new();
     handle_read_property_multiple(&db, &request, &mut response).unwrap();
-    let ack = ReadPropertyMultipleACK::decode(&response).unwrap();
+    let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&response)).unwrap();
     let results = &ack.list_of_read_access_results[0].list_of_results;
     for (property, octets) in [
         (

@@ -143,7 +143,8 @@ fn rpm_answer(specs: &[ReadAccessSpecification]) -> ReadPropertyMultipleACK {
                         ReadResultElement {
                             property_identifier: p.property_identifier,
                             property_array_index: p.property_array_index,
-                            property_value: (!fails).then(|| vec![0x21, 42]),
+                            property_value: (!fails)
+                                .then(|| bytes::Bytes::from_static(&[0x21, 42])),
                             error: fails
                                 .then_some((ErrorClass::PROPERTY, ErrorCode::INVALID_ARRAY_INDEX)),
                         }
@@ -244,7 +245,9 @@ async fn an_rpm_of_all_records_each_value_the_answer_reports() {
     let element = |property_identifier, error: Option<(ErrorClass, ErrorCode)>| ReadResultElement {
         property_identifier,
         property_array_index: None,
-        property_value: error.is_none().then(|| vec![0x21, 1]),
+        property_value: error
+            .is_none()
+            .then(|| bytes::Bytes::from_static(&[0x21, 1])),
         error,
     };
     let answer = ReadPropertyMultipleACK {

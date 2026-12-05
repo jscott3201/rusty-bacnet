@@ -151,7 +151,7 @@ fn group_present_value(db: &ObjectDatabase, group: ObjectIdentifier) -> Vec<Vec<
     handle_read_property(db, &request, &mut response).unwrap();
     let value = ReadPropertyACK::decode(&response).unwrap().property_value;
     // Split the list back into elements, one ReadAccessResult each.
-    ReadPropertyMultipleACK::decode(&value)
+    ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&value))
         .unwrap()
         .list_of_read_access_results
         .iter()
@@ -238,7 +238,7 @@ fn expanded_rows(db: &ObjectDatabase, specs: Vec<ReadAccessSpecification>) -> us
     .unwrap();
     let mut ack = BytesMut::new();
     handle_read_property_multiple(db, &request, &mut ack).unwrap();
-    ReadPropertyMultipleACK::decode(&ack)
+    ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&ack))
         .unwrap()
         .list_of_read_access_results
         .iter()

@@ -303,7 +303,10 @@ async fn services_by_group_read_range(lab: &Lab) -> Vec<u8> {
         )
         .await
         .unwrap();
-    let rows = bacnet_services::rpm::ReadPropertyMultipleACK::decode(&ack.item_data).unwrap();
+    let rows = bacnet_services::rpm::ReadPropertyMultipleACK::decode(
+        &bytes::Bytes::copy_from_slice(&ack.item_data),
+    )
+    .unwrap();
     let [result] = rows.list_of_read_access_results.as_slice() else {
         panic!("{rows:?}")
     };

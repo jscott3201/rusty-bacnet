@@ -649,7 +649,7 @@ fn no_priority_array() -> Vec<u8> {
                 ReadResultElement {
                     property_identifier: PropertyIdentifier::PRESENT_VALUE,
                     property_array_index: None,
-                    property_value: Some(vec![0x91, 0x00]),
+                    property_value: Some(bytes::Bytes::from(vec![0x91, 0x00])),
                     error: None,
                 },
             ],

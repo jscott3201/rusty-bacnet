@@ -232,7 +232,9 @@ fn group_present_value_reads_as_read_property_multiple_results() {
                     ReadResultElement {
                         property_identifier: PropertyIdentifier::PRESENT_VALUE,
                         property_array_index: None,
-                        property_value: Some(vec![0x44, 0x41, 0xAC, 0x00, 0x00]),
+                        property_value: Some(bytes::Bytes::from(vec![
+                            0x44, 0x41, 0xAC, 0x00, 0x00,
+                        ])),
                         error: None,
                     },
                     ReadResultElement {
@@ -251,7 +253,7 @@ fn group_present_value_reads_as_read_property_multiple_results() {
                 list_of_results: vec![ReadResultElement {
                     property_identifier: PropertyIdentifier::PRESENT_VALUE,
                     property_array_index: None,
-                    property_value: Some(vec![0x44, 0x41, 0xB4, 0x00, 0x00]),
+                    property_value: Some(bytes::Bytes::from(vec![0x44, 0x41, 0xB4, 0x00, 0x00])),
                     error: None,
                 }],
             },

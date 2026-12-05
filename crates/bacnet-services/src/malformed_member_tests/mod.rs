@@ -59,7 +59,7 @@ macro_rules! decoder {
     ($ty:ty) => {
         (
             stringify!($ty),
-            (|d: &[u8]| <$ty>::decode(d).map(drop)) as Decode,
+            (|d: &[u8]| <$ty>::decode(&bytes::Bytes::copy_from_slice(d)).map(drop)) as Decode,
         )
     };
 }

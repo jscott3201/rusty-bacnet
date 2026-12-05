@@ -273,7 +273,7 @@ fn group_members_and_results() {
             ReadResultElement {
                 property_identifier: P::EVENT_STATE,
                 property_array_index: None,
-                property_value: Some(value),
+                property_value: Some(bytes::Bytes::from(value)),
                 error: None,
             },
             ReadResultElement {

@@ -105,10 +105,10 @@ fn rpm_converter_keeps_typed_raw_value_raw_bytes_and_embedded_error_distinct() {
     let property = PropertyIdentifier::OBJECT_PROPERTY_REFERENCE;
     let wrong = vec![0x2c, 0, 0, 0, 7];
     let broken = vec![0x0c, 0, 0];
-    let row = |value| ReadResultElement {
+    let row = |value: Vec<u8>| ReadResultElement {
         property_identifier: property,
         property_array_index: None,
-        property_value: Some(value),
+        property_value: Some(value.into()),
         error: None,
     };
     // The service parser may reject broken framing before producing this model.

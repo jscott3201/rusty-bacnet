@@ -136,7 +136,7 @@ fn result_element(value: &BACnetPropertyValue) -> ReadResultElement {
     ReadResultElement {
         property_identifier: value.property_identifier,
         property_array_index: value.property_array_index,
-        property_value: Some(value.value.clone()),
+        property_value: Some(bytes::Bytes::from(value.value.clone())),
         error: None,
     }
 }
@@ -161,7 +161,10 @@ fn read_property_multiple_ack() {
     for last in TAKEN {
         let mut buf = BytesMut::new();
         ack(last).encode(&mut buf).unwrap();
-        assert_eq!(ReadPropertyMultipleACK::decode(&buf).unwrap(), ack(last));
+        assert_eq!(
+            ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&buf)).unwrap(),
+            ack(last)
+        );
     }
     // A refused value in the last result leaves out the results before it
     // too.

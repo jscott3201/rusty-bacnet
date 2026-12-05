@@ -130,7 +130,7 @@ fn rpm_optional_large_borrowed_mostly_required_order_duplicates_and_late_cap() {
     for limit in [5, 6] {
         let mut out = BytesMut::new();
         handle_rpm_budgeted(&db, &data, &mut out, budget(limit, 1024)).unwrap();
-        let ack = ReadPropertyMultipleACK::decode(&out).unwrap();
+        let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&out)).unwrap();
         let results = &ack.list_of_read_access_results[1].list_of_results;
         assert_eq!(
             results

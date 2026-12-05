@@ -70,7 +70,8 @@ fn rpm_property_ids(
 
     let mut response_bytes = BytesMut::new();
     handle_read_property_multiple(db, &request_bytes, &mut response_bytes).unwrap();
-    let ack = ReadPropertyMultipleACK::decode(&response_bytes).unwrap();
+    let ack =
+        ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&response_bytes)).unwrap();
     let results = &ack.list_of_read_access_results[0].list_of_results;
     for result in results {
         // A log's Log_Buffer is present, but only ReadRange (and, for an

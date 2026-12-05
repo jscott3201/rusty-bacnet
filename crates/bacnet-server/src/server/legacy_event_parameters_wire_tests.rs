@@ -212,7 +212,7 @@ async fn read_property_multiple_answers_a_refused_value_in_its_row() {
     };
     let ack = ReadPropertyMultipleACK::decode(&ack.service_ack).unwrap();
     let rows = &ack.list_of_read_access_results[0].list_of_results;
-    let real = Some(vec![0x44, 0x3f, 0x80, 0x00, 0x00]);
+    let real = Some(bytes::Bytes::from_static(&[0x44, 0x3f, 0x80, 0x00, 0x00]));
     assert_eq!(rows.len(), 3);
     assert_eq!((&rows[0].property_value, rows[0].error), (&real, None));
     assert_eq!(rows[1].property_value, None);

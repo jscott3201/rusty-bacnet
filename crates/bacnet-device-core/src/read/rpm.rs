@@ -1,5 +1,5 @@
-//! ReadPropertyMultiple planning and service-ACK accumulation, within the
-//! request's work and byte limits.
+//! ReadPropertyMultiple planning and the service ACK, encoded straight into
+//! the host's buffer within the request's work and byte limits.
 use super::budget::{ReadFailure, Work};
 use super::group::{self, GroupMembers};
 use super::property;
@@ -8,6 +8,7 @@ use super::{LiveLists, ReadOverlay, ReadScope};
 use alloc::vec::Vec;
 use bacnet_encoding::constructed::check_property_value;
 use bacnet_encoding::primitives::encode_property_value;
+use bacnet_encoding::tags;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::property_metadata::check_read_array_index;
 use bacnet_objects::traits::BACnetObject;
@@ -154,12 +155,14 @@ impl RpmPlan {
 
     /// Read every planned row into `buf`, within `max_service_ack_bytes`.
     ///
+    /// Each row is encoded straight into `buf`, its value in place (#2918).
     /// Atomic with respect to the caller's buffer, not object read side
-    /// effects. Observations are provisional until this entire call succeeds.
-    /// The caller must discard them on failure; callbacks carry the requested
-    /// index (which may differ from the response index) and no property
-    /// values. `overlay` owns the effective Device definitions and the
-    /// request-local COV values for every row.
+    /// effects: a read past the limit leaves `buf` as it was. Observations
+    /// are provisional until this entire call succeeds. The caller must
+    /// discard them on failure; callbacks carry the requested index (which
+    /// may differ from the response index) and no property values. `overlay`
+    /// owns the effective Device definitions and the request-local COV values
+    /// for every row.
     pub fn read<O: ReadOverlay>(
         self,
         db: &ObjectDatabase,
@@ -173,40 +176,81 @@ impl RpmPlan {
             Option<(ErrorClass, ErrorCode)>,
         ),
     ) -> Result<(), ReadFailure> {
-        let mut scratch = Scratch {
-            bytes: BytesMut::new(),
-            limit: max_service_ack_bytes,
+        let limit = AckLimit {
+            start: buf.len(),
+            max: max_service_ack_bytes,
         };
-        let mut footer = BytesMut::new();
-        ReadAccessResult::encode_footer(&mut footer);
-        for spec in self.0 {
-            let mut header = BytesMut::new();
-            ReadAccessResult::encode_header(&mut header, &spec.lookup_oid);
-            scratch.append(&header, footer.len())?;
-            for row in spec.properties {
-                let object = property::read_target_object(db, &spec.lookup_oid);
-                let served =
-                    object.and_then(|object| overlay.and_then(|overlay| overlay.view(object)));
-                let object = served
-                    .as_ref()
-                    .map(|served| served as &dyn BACnetObject)
-                    .or(object);
-                let requested_index = row.reference.property_array_index;
-                let result = read_row(db, overlay, object, row);
-                let mut encoded = BytesMut::new();
-                result.encode(&mut encoded).map_err(ReadFailure::Service)?;
-                scratch.append(&encoded, footer.len())?;
-                completed(
-                    spec.lookup_oid,
-                    result.property_identifier,
-                    requested_index,
-                    result.error,
-                );
-            }
-            scratch.append(&footer, 0)?;
+        let read = encode_objects(self.0, db, overlay, buf, &limit, &mut completed);
+        if read.is_err() {
+            buf.truncate(limit.start);
         }
-        buf.extend_from_slice(&scratch.bytes);
-        Ok(())
+        read
+    }
+}
+
+/// Append each object's ReadAccessResult to `buf`, failing as soon as what
+/// is written passes `limit`. Each object is looked up once for all its
+/// rows, and each row reported to `completed` once it fits.
+fn encode_objects<O: ReadOverlay>(
+    objects: Vec<PlannedObject>,
+    db: &ObjectDatabase,
+    overlay: Option<&O>,
+    buf: &mut BytesMut,
+    limit: &AckLimit,
+    completed: &mut impl FnMut(
+        ObjectIdentifier,
+        PropertyIdentifier,
+        Option<u32>,
+        Option<(ErrorClass, ErrorCode)>,
+    ),
+) -> Result<(), ReadFailure> {
+    for PlannedObject {
+        lookup_oid,
+        properties,
+    } in objects
+    {
+        ReadAccessResult::encode_header(buf, &lookup_oid);
+        limit.check(buf, FOOTER_LEN)?;
+        let stored = property::read_target_object(db, &lookup_oid);
+        let served = stored.and_then(|object| overlay.and_then(|overlay| overlay.view(object)));
+        let object = served
+            .as_ref()
+            .map(|served| served as &dyn BACnetObject)
+            .or(stored);
+        for row in properties {
+            let property = row.reference.property_identifier;
+            let requested_index = row.reference.property_array_index;
+            let error = encode_row(db, overlay, object, row, buf);
+            limit.check(buf, FOOTER_LEN)?;
+            completed(lookup_oid, property, requested_index, error);
+        }
+        ReadAccessResult::encode_footer(buf);
+        limit.check(buf, 0)?;
+    }
+    Ok(())
+}
+
+/// The octets [`ReadAccessResult::encode_footer`] writes: the closing tag
+/// that ends an object's results, which the limit keeps room for while the
+/// object's rows are written.
+const FOOTER_LEN: usize = 1;
+
+/// The byte limit of an ACK written into a buffer from `start`.
+struct AckLimit {
+    start: usize,
+    max: usize,
+}
+
+impl AckLimit {
+    /// Fail once the ACK written so far, with `reserved` octets still to
+    /// come, would pass the limit.
+    fn check(&self, buf: &BytesMut, reserved: usize) -> Result<(), ReadFailure> {
+        buf.len()
+            .saturating_sub(self.start)
+            .checked_add(reserved)
+            .filter(|&n| n <= self.max)
+            .map(drop)
+            .ok_or(ReadFailure::Bytes)
     }
 }
 
@@ -290,251 +334,78 @@ pub(crate) fn plan_specs<O: ReadOverlay>(
     Ok(plan)
 }
 
-/// Read one planned row. `object` is the effective read view of the row's
-/// target, if it exists; the row's value comes from where its plan chose,
-/// as [`group::read_served_property`] reads it.
-pub(crate) fn read_row<O: ReadOverlay>(
+/// Append one planned row's result to `buf`: what precedes its value, then
+/// the value encoded in place or the row's error, which this returns.
+/// `object` is the effective read view of the row's target, if it exists.
+/// Lookup and canonical array-index precedence match ReadProperty; the
+/// row's value comes from where its plan chose ([`RowSource`]).
+pub(crate) fn encode_row<O: ReadOverlay>(
     db: &ObjectDatabase,
     overlay: Option<&O>,
     object: Option<&dyn BACnetObject>,
     row: PlannedRow,
-) -> ReadResultElement {
+    buf: &mut BytesMut,
+) -> Option<(ErrorClass, ErrorCode)> {
     let PlannedRow { reference, source } = row;
-    element(object, &reference, |object| match source {
-        RowSource::Object => object.read_property(
-            reference.property_identifier,
-            reference.property_array_index,
-        ),
-        RowSource::Group(members) => group::value(db, overlay, members),
-        RowSource::Database => db.read_device_property(
-            reference.property_identifier,
-            reference.property_array_index,
-        ),
-    })
-}
-
-/// `object` is the effective read view for this row, if the object exists.
-/// Lookup and canonical array-index precedence match ReadProperty. `read`
-/// fetches the row's value from the object once those checks pass.
-pub(crate) fn element(
-    object: Option<&dyn BACnetObject>,
-    reference: &PropertyReference,
-    read: impl FnOnce(&dyn BACnetObject) -> Result<PropertyValue, Error>,
-) -> ReadResultElement {
     let id = reference.property_identifier;
     let index = reference.property_array_index;
     let response_index = property::rpm_response_index(object, id, index);
-    let result = match object {
-        None => Err((ErrorClass::OBJECT, ErrorCode::UNKNOWN_OBJECT)),
-        Some(object) => match check_read_array_index(object, id, index).and_then(|()| read(object))
-        {
-            Ok(value) => {
-                // One property may return/encode an arbitrarily large owned
-                // value. Only accumulated service bytes are bounded here.
-                let mut encoded = BytesMut::new();
-                match encode_property_value(&mut encoded, &value) {
-                    Err(_) => Err((ErrorClass::PROPERTY, ErrorCode::OTHER)),
-                    // A value the RPM-ACK encoder refuses, a legacy-form
-                    // Event_Parameters value that wouldn't decode back
-                    // (#2376), is this row's error, as ReadProperty's Error
-                    // PDU would be, and the other rows are still answered.
-                    Ok(()) if check_property_value(id, &encoded, 4).is_err() => {
-                        Err((ErrorClass::SERVICES, ErrorCode::OTHER))
-                    }
-                    Ok(()) => Ok(encoded.to_vec()),
-                }
+    ReadResultElement::encode_reference(buf, id, response_index);
+    let error = match object {
+        None => Some((ErrorClass::OBJECT, ErrorCode::UNKNOWN_OBJECT)),
+        Some(object) => {
+            let value = check_read_array_index(object, id, index).and_then(|()| match source {
+                RowSource::Object => object.read_property(id, index),
+                RowSource::Group(members) => group::value(db, overlay, members),
+                RowSource::Database => db.read_device_property(id, index),
+            });
+            match value {
+                Ok(value) => encode_value(buf, id, &value).err(),
+                Err(Error::Remote(RemoteError::Error { class, code })) => Some((class, code)),
+                Err(_) => Some((ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY)),
             }
-            Err(Error::Remote(RemoteError::Error { class, code })) => Err((class, code)),
-            Err(_) => Err((ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY)),
-        },
+        }
     };
-    let (property_value, error) = match result {
-        Ok(value) => (Some(value), None),
-        Err(error) => (None, Some(error)),
-    };
-    ReadResultElement {
-        property_identifier: id,
-        property_array_index: response_index,
-        property_value,
-        error,
+    if let Some((class, code)) = error {
+        ReadResultElement::encode_error(buf, class, code);
     }
+    error
 }
 
-struct Scratch {
-    bytes: BytesMut,
-    limit: usize,
-}
-
-impl Scratch {
-    fn append(&mut self, bytes: &[u8], reserved: usize) -> Result<(), ReadFailure> {
-        self.bytes
-            .len()
-            .checked_add(bytes.len())
-            .and_then(|n| n.checked_add(reserved))
-            .filter(|&n| n <= self.limit)
-            .ok_or(ReadFailure::Bytes)?;
-        self.bytes.extend_from_slice(bytes);
-        Ok(())
+/// Append `value`, read for `property`, between a result's `[4]` opening
+/// and closing tags, encoded in place. A value the encoder fails on, or one
+/// the ACK encoder would refuse, is the row's error instead, and `buf` is
+/// left as it was.
+fn encode_value(
+    buf: &mut BytesMut,
+    property: PropertyIdentifier,
+    value: &PropertyValue,
+) -> Result<(), (ErrorClass, ErrorCode)> {
+    let start = buf.len();
+    tags::encode_opening_tag(buf, 4);
+    let value_at = buf.len();
+    // One property may return/encode an arbitrarily large owned value. Only
+    // accumulated service bytes are bounded here.
+    let refused = match encode_property_value(buf, value) {
+        Err(_) => Some((ErrorClass::PROPERTY, ErrorCode::OTHER)),
+        // A value the RPM-ACK encoder refuses, a legacy-form Event_Parameters
+        // value that wouldn't decode back (#2376), is this row's error, as
+        // ReadProperty's Error PDU would be, and the other rows are still
+        // answered. The check runs once, here: the row is never handed to
+        // `ReadResultElement::encode`, which would run it again.
+        Ok(()) if check_property_value(property, &buf[value_at..], 4).is_err() => {
+            Some((ErrorClass::SERVICES, ErrorCode::OTHER))
+        }
+        Ok(()) => None,
+    };
+    if let Some(error) = refused {
+        buf.truncate(start);
+        return Err(error);
     }
+    tags::encode_closing_tag(buf, 4);
+    Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::read::NoOverlay;
-    use bacnet_objects::analog::AnalogInputObject;
-    use bacnet_types::constructed::ReadAccessSpecification;
-    use bacnet_types::enums::EngineeringUnits;
-
-    fn reference(property_identifier: PropertyIdentifier) -> PropertyReference {
-        PropertyReference {
-            property_identifier,
-            property_array_index: None,
-        }
-    }
-
-    /// ALL, REQUIRED and OPTIONAL visit the metadata rows in order, and the
-    /// visitor's error stops the expansion where it is.
-    #[test]
-    fn expand_follows_the_metadata_and_stops_at_the_visitors_error() {
-        let object = AnalogInputObject::new(1, "AI-1", EngineeringUnits::NO_UNITS).unwrap();
-        let rows = object.property_metadata();
-        let optional: Vec<_> = rows
-            .iter()
-            .filter(|row| !row.is_required())
-            .map(|row| row.property_identifier)
-            .collect();
-        assert!(optional.len() > 3, "{optional:?}");
-        let mut visits = Vec::new();
-        let result = expand(&object, &reference(PropertyIdentifier::OPTIONAL), |id| {
-            visits.push(id);
-            if visits.len() == 3 {
-                Err(ReadFailure::Work)
-            } else {
-                Ok(())
-            }
-        });
-        assert!(matches!(result, Err(ReadFailure::Work)));
-        assert_eq!(visits, optional[..3]);
-
-        let mut all = Vec::new();
-        expand(&object, &reference(PropertyIdentifier::ALL), |id| {
-            all.push(id);
-            Ok(())
-        })
-        .unwrap();
-        assert!(!all.contains(&PropertyIdentifier::PROPERTY_LIST));
-        assert_eq!(all.len(), rows.len() - 1);
-        let mut one = Vec::new();
-        expand(
-            &object,
-            &reference(PropertyIdentifier::PRESENT_VALUE),
-            |id| {
-                one.push(id);
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(one, [PropertyIdentifier::PRESENT_VALUE]);
-    }
-
-    /// For every catalogue type, REQUIRED is the rows' required properties
-    /// and ALL the rows, each without Property_List, and OPTIONAL the rest
-    /// of the rows (#2197).
-    #[test]
-    fn every_catalogue_type_expands_from_its_rows() {
-        use bacnet_objects::property_metadata::required_properties;
-        let expanded = |object: &dyn BACnetObject, id| {
-            let mut properties = Vec::new();
-            expand(object, &reference(id), |property| {
-                properties.push(property);
-                Ok(())
-            })
-            .unwrap();
-            properties
-        };
-        let objects = bacnet_objects::catalogue::representatives();
-        // bacnet-objects checks the catalogue holds one object per supported type.
-        assert!(!objects.is_empty());
-        for object in &objects {
-            let object = object.as_ref();
-            let object_type = object.object_identifier().object_type();
-            let rows = object.property_metadata();
-            let required: Vec<_> = required_properties(&rows)
-                .filter(|&p| p != PropertyIdentifier::PROPERTY_LIST)
-                .collect();
-            assert_eq!(
-                expanded(object, PropertyIdentifier::REQUIRED),
-                required,
-                "{object_type:?} REQUIRED"
-            );
-            let all: Vec<_> = rows
-                .iter()
-                .map(|row| row.property_identifier)
-                .filter(|&p| p != PropertyIdentifier::PROPERTY_LIST)
-                .collect();
-            assert_eq!(
-                expanded(object, PropertyIdentifier::ALL),
-                all,
-                "{object_type:?} ALL"
-            );
-            let optional: Vec<_> = all
-                .iter()
-                .copied()
-                .filter(|p| !required.contains(p))
-                .collect();
-            assert_eq!(
-                expanded(object, PropertyIdentifier::OPTIONAL),
-                optional,
-                "{object_type:?} OPTIONAL"
-            );
-        }
-    }
-
-    /// A plan counts the expanded rows, and fits a limit of exactly that.
-    #[test]
-    fn a_plan_counts_its_expanded_rows_against_the_limit() {
-        let object = AnalogInputObject::new(1, "AI-1", EngineeringUnits::NO_UNITS).unwrap();
-        let expanded = object.property_metadata().len() - 1;
-        let mut db = ObjectDatabase::new();
-        let oid = object.object_identifier();
-        db.add(Box::new(object)).unwrap();
-        let request = ReadPropertyMultipleRequest {
-            list_of_read_access_specs: vec![ReadAccessSpecification {
-                object_identifier: oid,
-                list_of_property_references: vec![
-                    reference(PropertyIdentifier::ALL),
-                    reference(PropertyIdentifier::PRESENT_VALUE),
-                ],
-            }],
-        };
-        let scope = ReadScope::UNLIMITED;
-        let plan = RpmPlan::new(&db, &scope, None::<&NoOverlay>, &request, expanded + 1).unwrap();
-        assert_eq!(plan.rows(), expanded + 1);
-        assert!(matches!(
-            RpmPlan::new(&db, &scope, None::<&NoOverlay>, &request, expanded),
-            Err(ReadFailure::Work)
-        ));
-    }
-
-    #[test]
-    fn rpm_scratch_growth_never_exceeds_cap_even_on_overflow() {
-        let mut scratch = Scratch {
-            bytes: BytesMut::new(),
-            limit: 4,
-        };
-        scratch.append(&[1, 2], 2).unwrap();
-        assert_eq!(scratch.bytes.len(), 2);
-        assert!(matches!(
-            scratch.append(&[3, 4, 5], 0),
-            Err(ReadFailure::Bytes)
-        ));
-        assert_eq!(scratch.bytes.len(), 2);
-        assert!(matches!(
-            scratch.append(&[], usize::MAX),
-            Err(ReadFailure::Bytes)
-        ));
-        scratch.append(&[3, 4], 0).unwrap();
-        assert_eq!(scratch.bytes.len(), 4);
-    }
-}
+#[path = "rpm_tests.rs"]
+mod tests;

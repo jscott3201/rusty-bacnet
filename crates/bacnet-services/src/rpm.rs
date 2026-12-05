@@ -17,7 +17,7 @@ use bacnet_types::constructed::ReadAccessSpecification;
 use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 
 use crate::common::MAX_DECODED_ITEMS;
 
@@ -86,7 +86,9 @@ pub struct ReadResultElement {
     /// read.
     pub property_array_index: Option<u32>,
     /// Success: raw application-tagged value bytes. Mutually exclusive with `error`.
-    pub property_value: Option<Vec<u8>>,
+    /// [`ReadPropertyMultipleACK::decode`] gives a slice of the ACK it decodes,
+    /// not a copy.
+    pub property_value: Option<Bytes>,
     /// Failure: (ErrorClass, ErrorCode). Mutually exclusive with `property_value`.
     pub error: Option<(ErrorClass, ErrorCode)>,
 }
@@ -144,21 +146,40 @@ impl ReadResultElement {
             check_property_value(self.property_identifier, value, 4)
                 .map_err(|refused| refused.within("ReadPropertyMultiple-ACK"))?;
         }
-        primitives::encode_ctx_unsigned(buf, 2, self.property_identifier.to_raw() as u64);
-        if let Some(idx) = self.property_array_index {
-            primitives::encode_ctx_unsigned(buf, 3, idx as u64);
-        }
+        Self::encode_reference(buf, self.property_identifier, self.property_array_index);
         if let Some(ref value) = self.property_value {
             tags::encode_opening_tag(buf, 4);
             buf.extend_from_slice(value);
             tags::encode_closing_tag(buf, 4);
         } else if let Some((class, code)) = self.error {
-            tags::encode_opening_tag(buf, 5);
-            primitives::encode_app_enumerated(buf, u32::from(class.to_raw()));
-            primitives::encode_app_enumerated(buf, u32::from(code.to_raw()));
-            tags::encode_closing_tag(buf, 5);
+            Self::encode_error(buf, class, code);
         }
         Ok(())
+    }
+
+    /// Encode what precedes a result's value or error: the property
+    /// identifier in context tag `[2]` and, when present, the array index in
+    /// `[3]`. A responder that encodes each value in place writes this, then
+    /// the value between the `[4]` opening and closing tags or the error
+    /// ([`encode_error`](Self::encode_error)).
+    pub fn encode_reference(
+        buf: &mut BytesMut,
+        property_identifier: PropertyIdentifier,
+        property_array_index: Option<u32>,
+    ) {
+        primitives::encode_ctx_unsigned(buf, 2, u64::from(property_identifier.to_raw()));
+        if let Some(index) = property_array_index {
+            primitives::encode_ctx_unsigned(buf, 3, u64::from(index));
+        }
+    }
+
+    /// Encode a result's error, its class and code between the `[5]`
+    /// opening and closing tags.
+    pub fn encode_error(buf: &mut BytesMut, error_class: ErrorClass, error_code: ErrorCode) {
+        tags::encode_opening_tag(buf, 5);
+        primitives::encode_app_enumerated(buf, u32::from(error_class.to_raw()));
+        primitives::encode_app_enumerated(buf, u32::from(error_code.to_raw()));
+        tags::encode_closing_tag(buf, 5);
     }
 }
 
@@ -177,8 +198,8 @@ impl ReadPropertyMultipleACK {
     }
 
     /// Decode the acknowledgment from its service-ack octets; fails on malformed or truncated
-    /// input.
-    pub fn decode(data: &[u8]) -> Result<Self, Error> {
+    /// input. Each value is a slice of `data`, sharing its buffer: decoding copies no value.
+    pub fn decode(data: &Bytes) -> Result<Self, Error> {
         let mut offset = 0;
         let mut results = Vec::new();
 
@@ -239,7 +260,9 @@ impl ReadPropertyMultipleACK {
                     elements.push(ReadResultElement {
                         property_identifier,
                         property_array_index: array_index,
-                        property_value: Some(value_bytes.to_vec()),
+                        // The value octets lie within `data`, so this shares
+                        // its buffer rather than copying them.
+                        property_value: Some(data.slice_ref(value_bytes)),
                         error: None,
                     });
                     offset = new_offset;

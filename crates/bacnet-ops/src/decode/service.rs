@@ -149,7 +149,12 @@ fn named(params: Params, doc: &Doc<'_>) -> Named {
             rpm_request(doc, ReadPropertyMultipleRequest::decode(data)?)
         }
         Ack(Confirmed::READ_PROPERTY_MULTIPLE) => {
-            rpm_ack(doc, ReadPropertyMultipleACK::decode(data)?)
+            // The decoder slices values from a shared buffer: one copy of
+            // the borrowed parameters.
+            rpm_ack(
+                doc,
+                ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(data))?,
+            )
         }
         Request(Confirmed::WRITE_PROPERTY) => {
             write_property(doc, WritePropertyRequest::decode(data)?)

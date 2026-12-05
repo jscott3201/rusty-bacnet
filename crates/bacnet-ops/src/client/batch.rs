@@ -401,7 +401,7 @@ async fn rpm_batch<K: Copy, T: TransportPort + 'static>(
                 .into_iter()
                 .map(|element| {
                     let value = match (element.property_value, element.error) {
-                        (Some(value), _) => Ok(value),
+                        (Some(value), _) => Ok(Vec::from(value)),
                         (None, Some((class, code))) => {
                             Err(PropertyError::Remote(RemoteError::Error { class, code }))
                         }
