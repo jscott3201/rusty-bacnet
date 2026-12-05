@@ -426,6 +426,7 @@ The stack runs on a Tokio multi-threaded runtime.
 - Objects per database: 10,000
 - Router table entries: 256
 - Segment receivers: 128 (prevents DoS from abandoned segmented transfers)
+- Segmented response senders: 128, at most 8 of them for one peer by default (`max_segmented_responses_per_peer`)
 - COV in-flight: 255 (matches u8 invoke ID range)
 - MS/TP frame buffer: 511 bytes (one standard frame), or 1,516 with extended frames on
 - MS/TP queues: 256 pending unicast and 256 pending broadcast NPDUs

@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -11,6 +11,7 @@ use bacnet_transport::port::TransportProvenance;
 use bacnet_types::MacAddr;
 use bacnet_types::sync::MutexExt;
 
+use super::request_peer::CanonicalRequester;
 use super::{DEFAULT_APDU_SEGMENT_RETRIES, DEFAULT_APDU_SEGMENT_TIMEOUT};
 
 /// Key for tracking segmented transactions by peer and invoke ID.
@@ -22,20 +23,122 @@ pub(crate) type SegKey = (
 );
 
 /// Short, synchronous registry sections permit cleanup during future drop.
-#[derive(Default)]
 pub(super) struct SegmentedSendRegistry {
     senders: Mutex<HashMap<SegKey, Arc<SegmentedSendHandle>>>,
+    /// Live senders for each logical peer, keyed by the identity request
+    /// admission gives a peer (#2913). This map has its own lock: it is never
+    /// taken while the `senders` lock is held, nor that one while this one
+    /// is, and it is never held across an await.
+    peers: Mutex<HashMap<CanonicalRequester, usize>>,
+    /// The most live senders one peer may have.
+    peer_limit: usize,
+    /// Segmented responses refused at the server's sender cap.
+    global_refused: AtomicU64,
+    /// Segmented responses refused at a peer's share.
+    peer_refused: AtomicU64,
     /// The server's throttle on warnings about segmented sends a peer can
     /// set off: sender caps reached, and SegmentAcks ignored or dropped
     /// (#1950).
     pub(super) warning: bacnet_transport::warn_throttle::WarnThrottle,
 }
 
+impl Default for SegmentedSendRegistry {
+    /// With the default share for each peer.
+    fn default() -> Self {
+        Self::new(super::RequestAdmissionPolicy::default().max_segmented_responses_per_peer)
+    }
+}
+
 impl SegmentedSendRegistry {
+    /// An empty registry letting each peer have `peer_limit` live senders.
+    pub(super) fn new(peer_limit: usize) -> Self {
+        Self {
+            senders: Mutex::default(),
+            peers: Mutex::default(),
+            peer_limit,
+            global_refused: AtomicU64::new(0),
+            peer_refused: AtomicU64::new(0),
+            warning: Default::default(),
+        }
+    }
+
     pub(super) fn lock(&self) -> MutexGuard<'_, HashMap<SegKey, Arc<SegmentedSendHandle>>> {
         // Map operations preserve their invariants if a caller unwinds. Cleanup
         // must not panic again while dropping an already-panicking worker.
         self.senders.locked()
+    }
+
+    /// The most live senders one peer may have.
+    pub(super) fn peer_limit(&self) -> usize {
+        self.peer_limit
+    }
+
+    /// A place among `peer`'s live senders, which a sender takes before the
+    /// server's permit (#2913); `None`, counted, when the peer has its
+    /// share already.
+    pub(super) fn take_peer_share(&self, peer: CanonicalRequester) -> Option<PeerShare<'_>> {
+        let mut peers = self.peers.locked();
+        let live = peers.get(&peer).copied().unwrap_or(0);
+        if live >= self.peer_limit {
+            drop(peers);
+            self.peer_refused.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        // `copied`, not `clone`: see `CanonicalRequester::copied`.
+        peers.insert(peer.copied(), live + 1);
+        drop(peers);
+        Some(PeerShare {
+            registry: self,
+            peer,
+        })
+    }
+
+    /// Count a segmented response refused at the server's sender cap.
+    pub(super) fn refused_globally(&self) {
+        self.global_refused.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The segmented responses refused so far at the server's sender cap
+    /// and at a peer's share.
+    pub(super) fn refusals(&self) -> (u64, u64) {
+        (
+            self.global_refused.load(Ordering::Relaxed),
+            self.peer_refused.load(Ordering::Relaxed),
+        )
+    }
+
+    /// `peer`'s live senders.
+    #[cfg(test)]
+    pub(super) fn peer_live(&self, peer: &CanonicalRequester) -> usize {
+        self.peers.locked().get(peer).copied().unwrap_or(0)
+    }
+
+    /// The peers with a live sender.
+    #[cfg(test)]
+    pub(super) fn peers_live(&self) -> usize {
+        self.peers.locked().len()
+    }
+}
+
+/// One live sender's place in its peer's share (#2913). Dropping it gives
+/// the place back, whichever way the sender ends: its last segment
+/// acknowledged, an Abort from either side, retries spent, replaced by a
+/// newer sender under its key, or its task cancelled or stopped with the
+/// server.
+pub(super) struct PeerShare<'a> {
+    registry: &'a SegmentedSendRegistry,
+    peer: CanonicalRequester,
+}
+
+impl Drop for PeerShare<'_> {
+    fn drop(&mut self) {
+        let mut peers = self.registry.peers.locked();
+        if let Some(live) = peers.get_mut(&self.peer) {
+            *live -= 1;
+            if *live == 0 {
+                peers.remove(&self.peer);
+            }
+        }
     }
 }
 
@@ -43,8 +146,10 @@ pub(super) struct SegmentedSendRegistration<'a> {
     pub(super) registry: &'a SegmentedSendRegistry,
     pub(super) key: SegKey,
     pub(super) sender: mpsc::Sender<SegmentAckPdu>,
-    // Fields drop after Drop runs: removal always precedes permit release.
+    // Fields drop after Drop runs, in this order: removal always precedes
+    // the permit's release, and the peer's share goes last.
     pub(super) _permit: tokio::sync::OwnedSemaphorePermit,
+    pub(super) _peer_share: PeerShare<'a>,
 }
 
 impl Drop for SegmentedSendRegistration<'_> {

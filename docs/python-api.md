@@ -9831,6 +9831,11 @@ for counting rules, Rust configuration, compatibility, and protocol rationale.
 `max_unconfirmed_in_flight=32`, followed by keyword-only
 `max_confirmed_in_flight_per_peer=16`, `max_unconfirmed_in_flight_per_peer=8`,
 `confirmed_recovery_reserve=4`, and `max_recovery_in_flight_per_peer=1`.
+`max_segmented_responses_per_peer=8` caps the segmented responses one peer
+may have under way at once, inside the server's fixed 128 (a value of 128
+or more puts no per-peer limit inside that total); a response past it is
+refused with an Abort (BUFFER_OVERFLOW) and counted in
+`segmented_peer_overloaded_total` (#2913).
 Existing positional arguments and global defaults are unchanged.
 All except the reserve must be positive and within the native semaphore range; zero is rejected during
 construction, before any transport opens. These provisional defaults bound
@@ -9873,7 +9878,9 @@ The additive `confirmed_global_overloaded_total`, `confirmed_peer_overloaded_tot
 fields classify rejections partition/global-first. New `recovery_active`,
 `recovery_admitted_total`, and `recovery_overloaded_total` are protected subsets;
 existing confirmed aggregates include both partitions. They remain zero when the
-reserve is zero. Each aggregate overload total equals
+reserve is zero. `segmented_global_overloaded_total` and
+`segmented_peer_overloaded_total` count segmented responses refused at the
+server's 128 senders and at a peer's share. Each aggregate overload total equals
 its two reason totals at quiescence; independently sampled snapshots are not
 atomic. No peer identity history is exposed.
 

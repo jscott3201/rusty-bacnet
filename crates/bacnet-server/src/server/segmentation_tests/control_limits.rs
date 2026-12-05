@@ -488,6 +488,9 @@ async fn segmented_complex_ack_rejects_new_sender_when_active_sender_limit_reach
     assert_eq!(sent_count(&sent), 1);
     assert_eq!(abort_reason(&sent, 0), AbortReason::BUFFER_OVERFLOW);
     assert_eq!(seg_ack_senders.lock().len(), MAX_SEG_SENDERS);
+    // Counted at the server's cap, and its peer's place given back (#2913).
+    assert_eq!(seg_ack_senders.refusals(), (1, 0));
+    assert_eq!(seg_ack_senders.peers_live(), 0);
 }
 
 #[tokio::test]

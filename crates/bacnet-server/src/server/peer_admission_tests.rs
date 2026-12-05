@@ -134,6 +134,7 @@ async fn peer_admission_independent_classes_origins_and_global_first() {
         max_unconfirmed_in_flight: 2,
         max_confirmed_in_flight_per_peer: 1,
         max_unconfirmed_in_flight_per_peer: 1,
+        max_segmented_responses_per_peer: 1,
     })
     .unwrap();
     for class in [Class::Confirmed, Class::Unconfirmed] {

@@ -227,7 +227,11 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 .with_max_apdu_length(u32::from(config.device.max_apdu_length()) as usize)
                 .with_flight_timing(config.cov_flight_timing()),
         ));
-        let seg_ack_senders = Arc::new(segmented_send::SegmentedSendRegistry::default());
+        let seg_ack_senders = Arc::new(segmented_send::SegmentedSendRegistry::new(
+            config
+                .request_admission_policy
+                .max_segmented_responses_per_peer,
+        ));
         let seg_send_permits = Arc::new(Semaphore::new(MAX_SEG_SENDERS));
 
         let cov_in_flight = Arc::new(Semaphore::new(255));
