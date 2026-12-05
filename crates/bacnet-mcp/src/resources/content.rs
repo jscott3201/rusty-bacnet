@@ -83,7 +83,12 @@ pub(super) async fn point<T: TransportPort + 'static>(
                 .map_err(failed)?;
             read.readings
                 .into_iter()
-                .map(|reading| (reading.property, reading.value.map(|value| value.raw)))
+                .map(|reading| {
+                    (
+                        reading.property,
+                        reading.value.map(|value| value.raw.into()),
+                    )
+                })
                 .collect()
         }
         Watched::Property { property, index } => {
@@ -93,7 +98,7 @@ pub(super) async fn point<T: TransportPort + 'static>(
                 index,
             };
             match device.handle.read(wanted).await {
-                Ok(value) => vec![(property, Ok(value.raw))],
+                Ok(value) => vec![(property, Ok(value.raw.into()))],
                 Err(error) if error.unreachable() || error.failed_locally() => {
                     return Err(failed(error));
                 }
@@ -131,9 +136,18 @@ pub(crate) fn point_body<T: TransportPort + 'static>(
                 object: point.object,
                 property: *property,
                 index,
-                value: value.clone().map(|raw| {
-                    tool_value(point.object.object_type(), *property, index, raw, units)
-                }),
+                value: value
+                    .as_ref()
+                    .map(|raw| {
+                        tool_value(
+                            point.object.object_type(),
+                            *property,
+                            index,
+                            raw.to_vec(),
+                            units,
+                        )
+                    })
+                    .map_err(Clone::clone),
             };
             result_row(
                 point.device,

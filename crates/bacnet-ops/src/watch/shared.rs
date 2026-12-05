@@ -423,7 +423,10 @@ impl Shared {
     /// Values read (a first read, or a poll when `poll`): fold them into
     /// the rows, mark the watch live, signal at once, and sample a poll's.
     /// A first read's sample waits for its start's outcome
-    /// ([`FirstSample`]). Nothing changes for a watch that has ended.
+    /// ([`FirstSample`]). Nothing changes for a watch that has ended. The
+    /// values are the hub's own, each in a buffer of its own (an RPM
+    /// answer's copied out of it by the job that read them), so the rows
+    /// and the samples share them.
     ///
     /// A first read passes the instant it ended as `first_at`: a property a
     /// notification set at or after then keeps the notification's value

@@ -11,7 +11,9 @@ use bacnet_types::primitives::ObjectIdentifier;
 
 use crate::client::ReadVia;
 use crate::error::OpsError;
-use crate::format::{Floats, PropertyError, RawRow, StateTexts, Value, ValueFormat, units};
+use crate::format::{
+    Floats, PropertyError, RawRow, StateTexts, Value, ValueFormat, owned_octets, units,
+};
 use crate::label::kebab;
 use crate::parse::{parse_object_specifier, parse_property};
 
@@ -323,7 +325,11 @@ pub(crate) fn readings(raw: Vec<RawReading>) -> Vec<Reading> {
                 object,
                 property,
                 index,
-                value: value.map(|raw| Value::new(&format, property, index, raw, *units)),
+                value: value.map(|raw| {
+                    // The caller keeps the reading: its octets are its own,
+                    // not a slice of the answer they came in.
+                    Value::new(&format, property, index, owned_octets(raw), *units)
+                }),
             }
         })
         .collect()

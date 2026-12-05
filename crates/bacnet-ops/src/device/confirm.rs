@@ -27,6 +27,7 @@ use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ErrorCode, ObjectType, PropertyIdentifier};
 use bacnet_types::error::{Error, RemoteError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
+use bytes::Bytes;
 
 use super::DeviceAddress;
 use crate::client::{Client, Reader, device_error, failed_locally, timed_out, unreachable};
@@ -232,7 +233,7 @@ async fn object_answer<T: TransportPort + 'static>(
         .await
         .map_err(device_error)
     {
-        Ok(raw) => named(&[(property, Ok(raw))]).map_or(Answer::Unclear, Answer::Has),
+        Ok(raw) => named(&[(property, Ok(Bytes::from(raw)))]).map_or(Answer::Unclear, Answer::Has),
         Err(error) => quiet(&error).unwrap_or(match error.remote() {
             Some(RemoteError::Error { code, .. }) if code == ErrorCode::UNKNOWN_OBJECT => {
                 Answer::Not

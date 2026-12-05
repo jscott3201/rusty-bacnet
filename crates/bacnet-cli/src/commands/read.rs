@@ -71,11 +71,7 @@ impl Texts {
                 if element.property_array_index.is_none()
                     && wanted.contains(&element.property_identifier)
                 {
-                    let value = element
-                        .property_value
-                        .as_deref()
-                        .map(<[u8]>::to_vec)
-                        .ok_or(PropertyError::NoValue);
+                    let value = element.property_value.clone().ok_or(PropertyError::NoValue);
                     rows.entry(object)
                         .or_default()
                         .push((element.property_identifier, value));
