@@ -516,7 +516,7 @@ async fn segmented_notification_impl(mode: MstpExecutionMode, frames: Frames) {
     let client = h.session.client().unwrap();
     let mut events = client.cov_notifications();
     let mut body = BytesMut::new();
-    COVNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier: 61,
         initiating_device_identifier: oid(ObjectType::DEVICE, 7007),
         monitored_object_identifier: oid(ObjectType::ANALOG_INPUT, 1),

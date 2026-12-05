@@ -2,7 +2,7 @@ use super::*;
 
 impl<T: TransportPort + 'static> BACnetServer<T> {
     pub(super) fn encode_confirmed_cov_multiple_apdu(
-        notification: &COVNotificationMultipleRequest,
+        notification: &CovNotificationMultipleRequest,
         invoke_id: u8,
         max_apdu_length: u16,
     ) -> Result<BytesMut, Error> {
@@ -26,7 +26,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     }
 
     pub(super) fn encode_unconfirmed_cov_multiple_apdu(
-        notification: &COVNotificationMultipleRequest,
+        notification: &CovNotificationMultipleRequest,
     ) -> Result<BytesMut, Error> {
         let mut service_buf = BytesMut::new();
         notification.encode(&mut service_buf)?;

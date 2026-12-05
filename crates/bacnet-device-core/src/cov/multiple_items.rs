@@ -4,7 +4,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use bacnet_objects::clock::ClockFrame;
-use bacnet_services::cov_multiple::{COVNotificationItem, COVNotificationValue};
+use bacnet_services::cov_multiple::{CovNotificationItem, CovNotificationValue};
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::primitives::ObjectIdentifier;
 
@@ -18,7 +18,7 @@ pub(crate) type Coordinate = (ObjectIdentifier, Option<PropertyIdentifier>, Opti
 
 /// Each retained reference with its prepared current values (empty for a
 /// timestamped reference, whose latest change in the report supplies them).
-pub(crate) type Retained<'a> = [(&'a CovSubscriptionSnapshot, &'a [COVNotificationValue])];
+pub(crate) type Retained<'a> = [(&'a CovSubscriptionSnapshot, &'a [CovNotificationValue])];
 
 /// Queued history conveyed as distinct timestamped values, in capture order.
 pub(crate) type History<'a> = [(&'a CovSubscriptionKey, &'a TimedChange)];
@@ -60,14 +60,14 @@ pub(crate) fn build_items(
     reads: &MultipleReads,
     untimed: &BTreeSet<Coordinate>,
     stamp: &Stamp<'_>,
-) -> (Vec<COVNotificationItem>, Option<LastChange>) {
-    let mut items: Vec<COVNotificationItem> = Vec::new();
-    let item_for = |items: &mut Vec<COVNotificationItem>, oid: ObjectIdentifier| {
+) -> (Vec<CovNotificationItem>, Option<LastChange>) {
+    let mut items: Vec<CovNotificationItem> = Vec::new();
+    let item_for = |items: &mut Vec<CovNotificationItem>, oid: ObjectIdentifier| {
         items
             .iter()
             .position(|item| item.monitored_object_identifier == oid)
             .unwrap_or_else(|| {
-                items.push(COVNotificationItem {
+                items.push(CovNotificationItem {
                     monitored_object_identifier: oid,
                     list_of_values: Vec::new(),
                 });
@@ -139,7 +139,7 @@ pub(crate) fn build_items(
             continue;
         }
         if let Some(encoded) = reads.encoded_flags(&item.monitored_object_identifier) {
-            item.list_of_values.push(COVNotificationValue {
+            item.list_of_values.push(CovNotificationValue {
                 property_identifier: PropertyIdentifier::STATUS_FLAGS,
                 property_array_index: None,
                 value: encoded.to_vec(),
@@ -240,9 +240,9 @@ pub(crate) fn build_items(
 /// of one change, or a companion that did not change. A value that returns
 /// after a different one is a distinct change and stays (A-B-A).
 fn collapse_repeats(
-    values: Vec<COVNotificationValue>,
+    values: Vec<CovNotificationValue>,
     history: usize,
-) -> Vec<COVNotificationValue> {
+) -> Vec<CovNotificationValue> {
     let repeated: Vec<bool> = (0..values.len())
         .map(|at| {
             at < history

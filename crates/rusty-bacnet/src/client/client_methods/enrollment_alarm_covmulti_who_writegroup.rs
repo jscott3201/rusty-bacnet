@@ -154,13 +154,13 @@ impl BACnetClient {
         max_notification_delay: Option<u32>,
         lifetime: Option<u32>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let rust_specs: Vec<COVSubscriptionSpecification> = specs
+        let rust_specs: Vec<CovSubscriptionSpecification> = specs
             .into_iter()
-            .map(|(oid, refs)| COVSubscriptionSpecification {
+            .map(|(oid, refs)| CovSubscriptionSpecification {
                 monitored_object_identifier: oid.to_rust(),
                 list_of_cov_references: refs
                     .into_iter()
-                    .map(|(pid, idx, inc, ts)| COVReference {
+                    .map(|(pid, idx, inc, ts)| CovReference {
                         monitored_property: bacnet_types::constructed::PropertyReference {
                             property_identifier: pid.to_rust(),
                             property_array_index: idx,

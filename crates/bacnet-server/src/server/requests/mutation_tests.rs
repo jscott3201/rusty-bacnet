@@ -17,7 +17,7 @@ use bacnet_objects::{
 };
 use bacnet_services::cov::{SubscribeCOVPropertyRequest, SubscribeCOVRequest};
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_services::file::{AtomicWriteFileRequest, FileWriteAccessMethod};
 use bacnet_services::list_manipulation::ListElementRequest;
@@ -341,14 +341,14 @@ pub(super) fn cases() -> Vec<(ConfirmedServiceChoice, Bytes, MutationTarget)> {
         issue_confirmed_notifications: false,
         lifetime: Some(600),
         max_notification_delay: Some(1),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: object,
             list_of_cov_references: [
                 PropertyIdentifier::PRESENT_VALUE,
                 PropertyIdentifier::STATUS_FLAGS,
             ]
             .into_iter()
-            .map(|property| COVReference {
+            .map(|property| CovReference {
                 monitored_property: PropertyReference {
                     property_identifier: property,
                     property_array_index: None,

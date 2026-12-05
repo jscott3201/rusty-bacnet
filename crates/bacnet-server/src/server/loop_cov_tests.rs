@@ -13,7 +13,7 @@ use super::cov_wire_test_support::*;
 use super::*;
 use bacnet_objects::loop_obj::LoopObject;
 use bacnet_objects::traits::BACnetObject;
-use bacnet_services::cov::{COVNotificationRequest, SubscribeCOVRequest};
+use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_types::enums::{EngineeringUnits, ObjectType, Reliability};
 use bacnet_types::error::RemoteError;
@@ -28,7 +28,7 @@ fn loop1() -> ObjectIdentifier {
 }
 
 /// The Status_Flags bits of a notification's application-tagged BIT STRING.
-fn cov_flags(notification: &COVNotificationRequest) -> u8 {
+fn cov_flags(notification: &CovNotificationRequest) -> u8 {
     assert_eq!(notification.monitored_object_identifier, loop1());
     let value = &notification
         .list_of_values
@@ -46,7 +46,7 @@ fn flags(bits: u8) -> Vec<u8> {
 }
 
 /// `(property, value bytes)` of a Loop notification, in wire order.
-fn values(notification: &COVNotificationRequest) -> Vec<(PropertyIdentifier, Vec<u8>)> {
+fn values(notification: &CovNotificationRequest) -> Vec<(PropertyIdentifier, Vec<u8>)> {
     assert_eq!(notification.monitored_object_identifier, loop1());
     notification
         .list_of_values

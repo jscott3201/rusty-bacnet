@@ -6,11 +6,11 @@ use super::segmentation::{identity, node};
 use super::segmentation_wire::{abort, ack, count, from_peer, peer, sent};
 use super::*;
 use bacnet_client::client::{
-    COVEvent, ClientOptions, EventNotificationDelivery, ReceivedEventNotification,
+    ClientOptions, CovEvent, EventNotificationDelivery, ReceivedEventNotification,
 };
 use bacnet_encoding::npdu::NpduAddress;
 use bacnet_services::common::BACnetPropertyValue;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_types::enums::{AbortReason, Segmentation};
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
@@ -369,7 +369,7 @@ async fn every_segmented_notification_is_published_once() {
     let mut covs = client.cov_notifications();
 
     let mut cov = BytesMut::new();
-    COVNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier: 51,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, PEER_DEVICE)
             .unwrap(),
@@ -402,17 +402,17 @@ async fn every_segmented_notification_is_published_once() {
         assert_eq!(count(&log, answered), 1, "{service:?}");
     }
 
-    let next_cov = async |covs: &mut Receiver<COVEvent>| {
+    let next_cov = async |covs: &mut Receiver<CovEvent>| {
         tokio::time::timeout(WAIT, covs.recv())
             .await
             .unwrap()
             .unwrap()
     };
-    let COVEvent::Object(first) = next_cov(&mut covs).await else {
+    let CovEvent::Object(first) = next_cov(&mut covs).await else {
         panic!("the one-object form first");
     };
     assert_eq!(first.notification.subscriber_process_identifier, 51);
-    let COVEvent::Multiple(second) = next_cov(&mut covs).await else {
+    let CovEvent::Multiple(second) = next_cov(&mut covs).await else {
         panic!("then the several-object form");
     };
     assert_eq!(second.notification.subscriber_process_identifier, 52);

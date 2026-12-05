@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::Waker;
 use std::time::{Duration, SystemTime};
 
-use bacnet_client::client::{COVEvent, Station};
+use bacnet_client::client::{CovEvent, Station};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::sync::MutexExt;
 use tokio::sync::{broadcast, watch};
@@ -816,7 +816,7 @@ impl Registry {
     /// `own` is the client's network number, once known.
     pub(super) fn deliver(
         &self,
-        event: &COVEvent,
+        event: &CovEvent,
         own: Option<u16>,
     ) -> Option<(Instant, Arc<Shared>)> {
         let received = event.object()?;

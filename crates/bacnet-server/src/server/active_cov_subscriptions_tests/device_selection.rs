@@ -4,8 +4,8 @@ use super::*;
 use bacnet_encoding::apdu::decode_apdu;
 use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
 use bacnet_encoding::primitives::encode_app_object_id;
-use bacnet_services::cov::COVNotificationRequest;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_services::who_has::{IHaveRequest, WhoHasObject, WhoHasRequest};
 use bacnet_services::who_is::{IAmRequest, WhoIsRequest};
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
@@ -171,13 +171,13 @@ async fn lowest_device_owns_wildcard_reads_and_both_live_cov_lists_in_both_order
                     response.device_identifier
                 }
                 UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION => {
-                    let cov = COVNotificationRequest::decode(&request.service_request).unwrap();
+                    let cov = CovNotificationRequest::decode(&request.service_request).unwrap();
                     processes.push(cov.subscriber_process_identifier);
                     cov.initiating_device_identifier
                 }
                 UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION_MULTIPLE => {
                     let cov =
-                        COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+                        CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
                     processes.push(cov.subscriber_process_identifier);
                     cov.initiating_device_identifier
                 }

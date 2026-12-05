@@ -25,8 +25,8 @@ fn notification(
     process: u32,
     object: ObjectIdentifier,
     time_remaining: u32,
-) -> COVNotificationRequest {
-    COVNotificationRequest {
+) -> CovNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier: process,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 100).unwrap(),
         monitored_object_identifier: object,
@@ -42,16 +42,16 @@ fn notification(
 
 /// `received` as the client's notification channel would carry it, from
 /// `mac` with `routed` as its source network and address.
-fn received(mac: &[u8], routed: Option<(u16, &[u8])>) -> COVEvent {
+fn received(mac: &[u8], routed: Option<(u16, &[u8])>) -> CovEvent {
     let source = routed.map(|(network, address)| NpduAddress {
         network,
         mac_address: MacAddr::from_slice(address),
     });
-    COVEvent::Object(ReceivedCOVNotification::new(
+    CovEvent::Object(ReceivedCOVNotification::new(
         notification(1, ai(1), 60),
         mac,
         &source,
-        COVNotificationDelivery::Unconfirmed,
+        CovNotificationDelivery::Unconfirmed,
     ))
 }
 

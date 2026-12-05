@@ -158,7 +158,7 @@ async fn command_property_subscribers_see_in_process_rise_and_fall() {
     h.request(ConfirmedServiceChoice::SUBSCRIBE_COV_PROPERTY, body)
         .await;
     response(&h).await.unwrap();
-    let in_process = |notification: bacnet_services::cov::COVNotificationRequest| {
+    let in_process = |notification: bacnet_services::cov::CovNotificationRequest| {
         assert_eq!(notification.monitored_object_identifier, cmd(1));
         let value = &notification.list_of_values[0];
         assert_eq!(value.property_identifier, PropertyIdentifier::IN_PROCESS);

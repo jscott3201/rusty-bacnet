@@ -143,7 +143,7 @@ async fn initials_complete(wire: &Wire, expected: usize) {
 
 async fn changed_value_uses(wire: &Wire, route: &Peer, object: ObjectIdentifier, value: f32) {
     use bacnet_encoding::{apdu::decode_apdu, npdu::decode_npdu};
-    use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+    use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
     wire.sent.clear();
     wire.server
         .write_local(
@@ -172,7 +172,7 @@ async fn changed_value_uses(wire: &Wire, route: &Peer, object: ObjectIdentifier,
         request.service_choice,
         UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION_MULTIPLE
     );
-    let notification = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+    let notification = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
     assert_eq!(notification.subscriber_process_identifier, 83);
     assert_eq!(notification.list_of_cov_notifications.len(), 1);
     assert_eq!(

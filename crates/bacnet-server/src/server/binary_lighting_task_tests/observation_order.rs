@@ -104,7 +104,7 @@ async fn cov_order_supplied_terminal_snapshot_orders_preparation_not_object_age(
             else {
                 panic!()
             };
-            let n = COVNotificationRequest::decode(&request.service_request).unwrap();
+            let n = CovNotificationRequest::decode(&request.service_request).unwrap();
             let bytes = &n
                 .list_of_values
                 .iter()

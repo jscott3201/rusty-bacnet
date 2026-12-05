@@ -6,8 +6,8 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use bacnet_client::client::{COVNotificationDelivery, ReceivedCOVNotification, Station};
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_client::client::{CovNotificationDelivery, ReceivedCOVNotification, Station};
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_types::MacAddr;
 use bacnet_types::constructed::BACnetPropertyValue;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
@@ -512,7 +512,7 @@ fn the_margin_covers_a_gate_wait_and_a_renewal_within_half_the_lifetime() {
 /// routed) by device `instance` about AI 1.
 fn from(instance: u32, mac: &[u8], routed: Option<(u16, &[u8])>) -> ReceivedCOVNotification {
     ReceivedCOVNotification {
-        notification: COVNotificationRequest {
+        notification: CovNotificationRequest {
             subscriber_process_identifier: PROCESS_BASE,
             initiating_device_identifier: oid(ObjectType::DEVICE, instance),
             monitored_object_identifier: ai(1),
@@ -527,7 +527,7 @@ fn from(instance: u32, mac: &[u8], routed: Option<(u16, &[u8])>) -> ReceivedCOVN
         source_mac: MacAddr::from_slice(mac),
         source_network: routed.map(|(network, _)| network),
         source_address: routed.map(|(_, address)| MacAddr::from_slice(address)),
-        delivery: COVNotificationDelivery::Unconfirmed,
+        delivery: CovNotificationDelivery::Unconfirmed,
     }
 }
 

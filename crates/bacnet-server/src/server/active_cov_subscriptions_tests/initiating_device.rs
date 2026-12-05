@@ -4,8 +4,8 @@
 use super::*;
 use bacnet_encoding::apdu::decode_apdu;
 use bacnet_encoding::npdu::decode_npdu;
-use bacnet_services::cov::COVNotificationRequest;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 
 /// Device 5: below the identity's 813, added once the server runs (startup
 /// refuses a database whose lowest Device isn't the identity's).
@@ -32,7 +32,7 @@ fn notifications(wire: &Wire) -> Vec<(u32, ObjectIdentifier)> {
             };
             match request.service_choice {
                 UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION => {
-                    let cov = COVNotificationRequest::decode(&request.service_request).unwrap();
+                    let cov = CovNotificationRequest::decode(&request.service_request).unwrap();
                     (
                         cov.subscriber_process_identifier,
                         cov.initiating_device_identifier,
@@ -40,7 +40,7 @@ fn notifications(wire: &Wire) -> Vec<(u32, ObjectIdentifier)> {
                 }
                 UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION_MULTIPLE => {
                     let cov =
-                        COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+                        CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
                     (
                         cov.subscriber_process_identifier,
                         cov.initiating_device_identifier,

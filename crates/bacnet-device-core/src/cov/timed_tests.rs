@@ -46,7 +46,7 @@ pub(super) fn change(second: u8, payload: usize) -> TimedChange {
     let sample = CovSample::new(&PropertyValue::Real(f32::from(second))).unwrap();
     TimedChange::new(
         frame(second),
-        vec![COVNotificationValue {
+        vec![CovNotificationValue {
             property_identifier: PropertyIdentifier::PRESENT_VALUE,
             property_array_index: None,
             value: vec![0; payload],

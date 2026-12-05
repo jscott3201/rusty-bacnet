@@ -1,12 +1,12 @@
 //! The full client beside the node's other roles: one pool of invoke IDs,
 //! each answer to the role that asked, and who answers what.
 use super::*;
-use bacnet_client::client::COVNotificationDelivery;
+use bacnet_client::client::CovNotificationDelivery;
 use bacnet_encoding::constructed::encode_event_notification;
 use bacnet_endpoint_core::coordinator::{CanonicalPeer, LeaseHolder};
 use bacnet_services::alarm_event::EventNotificationRequest;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_types::constructed::PropertyReference;
 use bacnet_types::enums::{
@@ -99,7 +99,7 @@ async fn a_client_request_and_a_server_notification_share_one_invoke_id_pool() {
         assert!(read.await.unwrap().is_ok());
         assert_eq!(
             next(&mut heard).await.delivery(),
-            COVNotificationDelivery::Confirmed
+            CovNotificationDelivery::Confirmed
         );
         eventually(WAIT, "the notification acknowledged", async || {
             lab.session.active_leases() == 0
@@ -206,7 +206,7 @@ async fn a_confirmed_cov_notification_reaches_the_full_clients_subscription() {
         .await
         .unwrap();
     let first = next(&mut notifications).await;
-    assert_eq!(first.delivery(), COVNotificationDelivery::Confirmed);
+    assert_eq!(first.delivery(), CovNotificationDelivery::Confirmed);
     assert_eq!(first.source_mac(), &peer);
     assert!(first.object().is_some());
     lab.peer
@@ -251,7 +251,7 @@ async fn a_confirmed_cov_notification_reaches_the_full_clients_subscription() {
 /// Present_Values, with confirmed notifications, timestamped when
 /// `timestamped`.
 fn present_values(process: u32, timestamped: bool) -> SubscribeCOVPropertyMultipleRequest {
-    let reference = COVReference {
+    let reference = CovReference {
         monitored_property: PropertyReference {
             property_identifier: PropertyIdentifier::PRESENT_VALUE,
             property_array_index: None,
@@ -266,7 +266,7 @@ fn present_values(process: u32, timestamped: bool) -> SubscribeCOVPropertyMultip
         max_notification_delay: Some(1),
         list_of_cov_subscription_specifications: [ai1(), oid(ObjectType::ANALOG_VALUE, 1)]
             .into_iter()
-            .map(|object| COVSubscriptionSpecification {
+            .map(|object| CovSubscriptionSpecification {
                 monitored_object_identifier: object,
                 list_of_cov_references: vec![reference.clone()],
             })
@@ -290,7 +290,7 @@ async fn a_confirmed_cov_multiple_notification_reaches_the_full_client() {
         .unwrap();
     let first = next(&mut notifications).await;
     let received = first.multiple().expect("a COV-multiple notification");
-    assert_eq!(received.delivery, COVNotificationDelivery::Confirmed);
+    assert_eq!(received.delivery, CovNotificationDelivery::Confirmed);
     assert_eq!(received.source_mac, peer);
     assert_eq!(received.notification.subscriber_process_identifier, 10);
     assert!(received.notification.timestamp.is_some());

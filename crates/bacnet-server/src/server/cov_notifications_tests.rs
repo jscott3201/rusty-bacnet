@@ -6,7 +6,7 @@ use bacnet_encoding::npdu::decode_npdu;
 use bacnet_objects::analog::AnalogOutputObject;
 use bacnet_objects::clock::{ClockFrame, ClockReader};
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
-use bacnet_services::cov_multiple::{COVNotificationItem, COVNotificationValue};
+use bacnet_services::cov_multiple::{CovNotificationItem, CovNotificationValue};
 use bacnet_types::enums::{EngineeringUnits, ObjectType};
 use bacnet_types::primitives::{Date, Time};
 use bytes::Bytes;
@@ -22,8 +22,8 @@ pub(super) fn recording_transport() -> (TestTransport, SendLog) {
     (transport, sent)
 }
 
-fn sample_cov_multiple_notification() -> COVNotificationMultipleRequest {
-    COVNotificationMultipleRequest {
+fn sample_cov_multiple_notification() -> CovNotificationMultipleRequest {
+    CovNotificationMultipleRequest {
         subscriber_process_identifier: 7,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 123).unwrap(),
         time_remaining: 0,
@@ -41,10 +41,10 @@ fn sample_cov_multiple_notification() -> COVNotificationMultipleRequest {
                 hundredths: 13,
             },
         )),
-        list_of_cov_notifications: vec![COVNotificationItem {
+        list_of_cov_notifications: vec![CovNotificationItem {
             monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1)
                 .unwrap(),
-            list_of_values: vec![COVNotificationValue {
+            list_of_values: vec![CovNotificationValue {
                 property_identifier: PropertyIdentifier::PRESENT_VALUE,
                 property_array_index: None,
                 value: vec![0x44, 0x42, 0x91, 0x00, 0x00],
@@ -71,7 +71,7 @@ fn unconfirmed_cov_multiple_apdu_uses_multiple_service_choice() {
                 req.service_choice,
                 UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION_MULTIPLE
             );
-            let decoded = COVNotificationMultipleRequest::decode(&req.service_request).unwrap();
+            let decoded = CovNotificationMultipleRequest::decode(&req.service_request).unwrap();
             assert_eq!(decoded, notification);
         }
         other => panic!("expected unconfirmed COVNotificationMultiple, got {other:?}"),
@@ -92,7 +92,7 @@ fn confirmed_cov_multiple_apdu_uses_multiple_service_choice() {
                 req.service_choice,
                 ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION_MULTIPLE
             );
-            let decoded = COVNotificationMultipleRequest::decode(&req.service_request).unwrap();
+            let decoded = CovNotificationMultipleRequest::decode(&req.service_request).unwrap();
             assert_eq!(decoded, notification);
         }
         other => panic!("expected confirmed COVNotificationMultiple, got {other:?}"),
@@ -313,7 +313,7 @@ async fn cov_property_multiple_subscription_uses_multiple_notification_on_change
                 UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION_MULTIPLE
             );
             let notification =
-                COVNotificationMultipleRequest::decode(&req.service_request).unwrap();
+                CovNotificationMultipleRequest::decode(&req.service_request).unwrap();
             assert_eq!(notification.time_remaining, 300);
             assert_eq!(notification.timestamp, None);
             assert_eq!(
@@ -355,7 +355,7 @@ fn fixed_clock_frame() -> ClockFrame {
 async fn capture_timestamped_cov_multiple(
     clock_frame: Option<ClockFrame>,
     include_untimestamped: bool,
-) -> Vec<COVNotificationMultipleRequest> {
+) -> Vec<CovNotificationMultipleRequest> {
     let (transport, sent) = recording_transport();
     let network = Arc::new(NetworkLayer::new(transport));
 
@@ -449,7 +449,7 @@ async fn capture_timestamped_cov_multiple(
             let Apdu::UnconfirmedRequest(request) = decode_apdu(npdu.payload).unwrap() else {
                 panic!("expected unconfirmed COVNotificationMultiple");
             };
-            COVNotificationMultipleRequest::decode(&request.service_request).unwrap()
+            CovNotificationMultipleRequest::decode(&request.service_request).unwrap()
         })
         .collect()
 }

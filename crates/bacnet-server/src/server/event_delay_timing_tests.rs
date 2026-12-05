@@ -441,7 +441,7 @@ fn reports(frames: &[crate::server::test_transport::SentFrame]) -> Vec<(u32, boo
                 if request.service_choice
                     == UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION =>
             {
-                let n = COVNotificationRequest::decode(&request.service_request).unwrap();
+                let n = CovNotificationRequest::decode(&request.service_request).unwrap();
                 let in_alarm = n
                     .list_of_values
                     .iter()

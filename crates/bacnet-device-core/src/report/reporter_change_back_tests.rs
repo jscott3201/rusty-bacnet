@@ -285,7 +285,7 @@ fn a_value_source_change_back_sends_the_current_source() {
             let Apdu::UnconfirmedRequest(request) = apdu else {
                 panic!("unconfirmed")
             };
-            let values = COVNotificationRequest::decode(&request.service_request)
+            let values = CovNotificationRequest::decode(&request.service_request)
                 .unwrap()
                 .list_of_values;
             let wanted = [P::VALUE_SOURCE, P::CURRENT_COMMAND_PRIORITY];

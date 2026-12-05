@@ -7,7 +7,7 @@ use bacnet_objects::binary::BinaryInputObject;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::multistate::MultiStateInputObject;
 use bacnet_objects::traits::BACnetObject;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_types::enums::{EngineeringUnits, EventState, Reliability};
 use bacnet_types::error::RemoteError;
 struct Fixture {
@@ -447,7 +447,7 @@ async fn successful_input_update_runs_existing_event_and_cov_pipeline() {
         request.service_choice,
         UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION
     );
-    let notification = COVNotificationRequest::decode(&request.service_request).unwrap();
+    let notification = CovNotificationRequest::decode(&request.service_request).unwrap();
     assert_eq!(notification.monitored_object_identifier, fixture.ai);
     assert_eq!(fixture.sent.len(), 1);
 
@@ -531,7 +531,7 @@ async fn noncommandable_value_write_local_without_resolved_origin_runs_cov() {
         request.service_choice,
         UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION
     );
-    let notification = COVNotificationRequest::decode(&request.service_request).unwrap();
+    let notification = CovNotificationRequest::decode(&request.service_request).unwrap();
     assert_eq!(notification.monitored_object_identifier, oid);
     fixture.server.stop().await.unwrap();
 }

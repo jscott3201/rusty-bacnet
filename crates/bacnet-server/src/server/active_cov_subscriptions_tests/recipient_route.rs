@@ -1,6 +1,6 @@
 use super::*;
 use bacnet_encoding::{apdu::decode_apdu, npdu::decode_npdu};
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 
 fn router_b() -> Peer {
     Peer {
@@ -115,7 +115,7 @@ async fn renewal_wire(single: bool) {
         request.service_choice,
         UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION
     );
-    let notification = COVNotificationRequest::decode(&request.service_request).unwrap();
+    let notification = CovNotificationRequest::decode(&request.service_request).unwrap();
     assert_eq!(notification.subscriber_process_identifier, 840);
     assert_eq!(notification.monitored_object_identifier, av(1));
 }

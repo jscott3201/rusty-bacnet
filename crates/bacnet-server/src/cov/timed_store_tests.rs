@@ -4,7 +4,7 @@
 use std::sync::atomic::Ordering;
 
 use bacnet_objects::clock::ClockFrame;
-use bacnet_services::cov_multiple::COVNotificationValue;
+use bacnet_services::cov_multiple::CovNotificationValue;
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{Date, ObjectIdentifier, PropertyValue, Time};
@@ -56,7 +56,7 @@ fn change(second: u8) -> TimedChange {
     let sample = CovSample::new(&PropertyValue::Real(f32::from(second))).unwrap();
     TimedChange::new(
         frame,
-        vec![COVNotificationValue {
+        vec![CovNotificationValue {
             property_identifier: PropertyIdentifier::PRESENT_VALUE,
             property_array_index: None,
             value: vec![0; 4],

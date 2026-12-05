@@ -14,8 +14,8 @@ use crate::alarm_event::{
     AcknowledgeAlarmRequest, GetEventInformationAck, GetEventInformationRequest,
 };
 use crate::audit::{AuditLogQueryAck, AuditLogQueryRequest};
-use crate::cov::{COVNotificationRequest, SubscribeCOVPropertyRequest, SubscribeCOVRequest};
-use crate::cov_multiple::{COVNotificationMultipleRequest, SubscribeCOVPropertyMultipleRequest};
+use crate::cov::{CovNotificationRequest, SubscribeCOVPropertyRequest, SubscribeCOVRequest};
+use crate::cov_multiple::{CovNotificationMultipleRequest, SubscribeCOVPropertyMultipleRequest};
 use crate::life_safety::LifeSafetyOperationRequest;
 use crate::list_manipulation::ChangeListError;
 use crate::object_mgmt::CreateObjectError;
@@ -57,8 +57,8 @@ fn members_cut_short_are_a_short_buffer() {
         (decoder!(SubscribeCOVRequest), &PROCESS_CUT),
         (decoder!(SubscribeCOVPropertyRequest), &PROCESS_CUT),
         (decoder!(SubscribeCOVPropertyMultipleRequest), &PROCESS_CUT),
-        (decoder!(COVNotificationRequest), &PROCESS_CUT),
-        (decoder!(COVNotificationMultipleRequest), &PROCESS_CUT),
+        (decoder!(CovNotificationRequest), &PROCESS_CUT),
+        (decoder!(CovNotificationMultipleRequest), &PROCESS_CUT),
         (decoder!(AcknowledgeAlarmRequest), &PROCESS_CUT),
         (decoder!(LifeSafetyOperationRequest), &PROCESS_CUT),
         (decoder!(WriteGroupRequest), &PROCESS_CUT),
@@ -157,20 +157,20 @@ fn reals_and_times_check_their_length_before_their_contents() {
         0x1E, 0x09, 0x55, 0x2E, 0x44, 0x00, 0x00, 0x00, 0x00, 0x2F,
     ];
     let [wrong, cut] = wrong_and_right_length_cut(&notification, 3);
-    let wrong = COVNotificationMultipleRequest::decode(&wrong);
+    let wrong = CovNotificationMultipleRequest::decode(&wrong);
     assert!(
         matches!(wrong, Err(Error::Remote(RemoteError::Reject { reason }))
             if reason == RejectReason::INVALID_DATA_ENCODING),
         "{wrong:?}"
     );
-    let cut = COVNotificationMultipleRequest::decode(&cut);
+    let cut = CovNotificationMultipleRequest::decode(&cut);
     assert!(matches!(cut, Err(Error::BufferTooShort { .. })), "{cut:?}");
 }
 
 #[test]
 fn confirmed_cov_notification_rejects_keep_their_reasons() {
     let reason = |data: &[u8]| {
-        let error = COVNotificationRequest::decode_detailed(data).unwrap_err();
+        let error = CovNotificationRequest::decode_detailed(data).unwrap_err();
         let reason = error.reject_reason();
         (reason, error.into_error())
     };

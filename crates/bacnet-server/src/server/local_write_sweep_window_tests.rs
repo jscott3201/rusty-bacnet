@@ -17,7 +17,7 @@ use bacnet_encoding::constructed::decode_event_notification;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::traits::BACnetObject;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_types::enums::{EngineeringUnits, EventState, Reliability};
 use std::sync::atomic::AtomicBool;
 use tokio::sync::Semaphore;
@@ -169,7 +169,7 @@ fn cov_reports(sent: &SendLog) -> Vec<(f32, u8)> {
                 if request.service_choice
                     == UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION =>
             {
-                Some(COVNotificationRequest::decode(&request.service_request).unwrap())
+                Some(CovNotificationRequest::decode(&request.service_request).unwrap())
             }
             _ => None,
         })

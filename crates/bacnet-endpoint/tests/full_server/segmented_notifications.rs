@@ -6,10 +6,10 @@ use super::segmentation_wire::{
     abort, ack, answer, count, from_peer, peer, read_segment, request_segment, sent,
 };
 use super::*;
-use bacnet_client::client::COVEvent;
+use bacnet_client::client::CovEvent;
 use bacnet_encoding::apdu::AbortPdu;
 use bacnet_services::cov_multiple::{
-    COVNotificationItem, COVNotificationMultipleRequest, COVNotificationValue,
+    CovNotificationItem, CovNotificationMultipleRequest, CovNotificationValue,
 };
 use bacnet_types::enums::{AbortReason, Segmentation};
 
@@ -17,21 +17,21 @@ const COV_MULTIPLE: ConfirmedServiceChoice =
     ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION_MULTIPLE;
 
 /// A COV-multiple from the peer for `process`, about AI 1 to AI 8.
-pub(super) fn notification(process: u32) -> COVNotificationMultipleRequest {
-    COVNotificationMultipleRequest {
+pub(super) fn notification(process: u32) -> CovNotificationMultipleRequest {
+    CovNotificationMultipleRequest {
         subscriber_process_identifier: process,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, PEER_DEVICE)
             .unwrap(),
         time_remaining: 300,
         timestamp: None,
         list_of_cov_notifications: (1..=8)
-            .map(|instance| COVNotificationItem {
+            .map(|instance| CovNotificationItem {
                 monitored_object_identifier: ObjectIdentifier::new(
                     ObjectType::ANALOG_INPUT,
                     instance,
                 )
                 .unwrap(),
-                list_of_values: vec![COVNotificationValue {
+                list_of_values: vec![CovNotificationValue {
                     property_identifier: PropertyIdentifier::PRESENT_VALUE,
                     property_array_index: None,
                     value: vec![0x44, 0x42, 0x28, 0x00, 0x00],
@@ -74,7 +74,7 @@ fn requester_abort(invoke_id: u8) -> Apdu {
     })
 }
 
-async fn next_event(events: &mut tokio::sync::broadcast::Receiver<COVEvent>) -> COVEvent {
+async fn next_event(events: &mut tokio::sync::broadcast::Receiver<CovEvent>) -> CovEvent {
     tokio::time::timeout(WAIT, events.recv())
         .await
         .expect("no notification published")
@@ -114,7 +114,7 @@ async fn each_role_reassembles_its_own_request_under_one_invoke_id() {
     sent(&log, "the client's Segment-ACK for 2", ack(true, id, 2)).await;
     sent(&log, "the client's Simple-ACK", acknowledged(id)).await;
 
-    let COVEvent::Multiple(event) = next_event(&mut events).await else {
+    let CovEvent::Multiple(event) = next_event(&mut events).await else {
         panic!("expected the several-object form");
     };
     assert_eq!(event.notification, notification(77));

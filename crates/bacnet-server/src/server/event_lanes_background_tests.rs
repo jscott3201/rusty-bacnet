@@ -700,7 +700,7 @@ fn reported(rig: &Rig, oid: ObjectIdentifier) -> Vec<f32> {
         if frame.mac.as_slice() != SUBSCRIBER || request.service_choice != cov {
             return None;
         }
-        let n = COVNotificationRequest::decode(&request.service_request).unwrap();
+        let n = CovNotificationRequest::decode(&request.service_request).unwrap();
         let pv = n
             .list_of_values
             .iter()

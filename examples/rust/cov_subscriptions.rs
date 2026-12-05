@@ -11,13 +11,13 @@
 
 #![allow(clippy::print_stdout)] // an example demonstrates itself by printing
 
-use bacnet_client::client::{BACnetClient, COVEvent};
+use bacnet_client::client::{BACnetClient, CovEvent};
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_server::server::BACnetServer;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_types::constructed::PropertyReference;
 use bacnet_types::enums::{EngineeringUnits, ObjectType, PropertyIdentifier};
@@ -65,7 +65,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::spawn(async move {
         while let Ok(event) = rx.recv().await {
             match event {
-                COVEvent::Object(notif) => {
+                CovEvent::Object(notif) => {
                     println!(
                         "  COV (process {}): object={:?}, values={} properties",
                         notif.notification.subscriber_process_identifier,
@@ -76,7 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         println!("    {:?}", val.property_identifier);
                     }
                 }
-                COVEvent::Multiple(notif) => {
+                CovEvent::Multiple(notif) => {
                     println!(
                         "  COV-multiple (process {}): {} objects",
                         notif.notification.subscriber_process_identifier,
@@ -110,9 +110,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         issue_confirmed_notifications: false,
         lifetime: Some(60),
         max_notification_delay: Some(1),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: ai_oid,
-            list_of_cov_references: vec![COVReference {
+            list_of_cov_references: vec![CovReference {
                 monitored_property: PropertyReference {
                     property_identifier: PropertyIdentifier::PRESENT_VALUE,
                     property_array_index: None,

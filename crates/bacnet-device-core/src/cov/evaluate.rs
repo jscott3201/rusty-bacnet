@@ -38,7 +38,7 @@ use alloc::vec::Vec;
 use bacnet_encoding::primitives::encode_property_value;
 use bacnet_objects::traits::{BACnetObject, CovReportedProperty};
 use bacnet_services::common::BACnetPropertyValue;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_time::Instant;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::primitives::ObjectIdentifier;
@@ -165,7 +165,7 @@ pub fn evaluate<L>(
             continue;
         }
         let mut params = BytesMut::new();
-        let notification = COVNotificationRequest {
+        let notification = CovNotificationRequest {
             subscriber_process_identifier: sub.subscriber_process_identifier,
             initiating_device_identifier: evaluation.device,
             monitored_object_identifier: sub.monitored_object_identifier,

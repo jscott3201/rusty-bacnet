@@ -29,7 +29,7 @@ use bacnet_encoding::npdu::decode_npdu;
 use bacnet_endpoint::session::SessionRole;
 use bacnet_server::server::BACnetServer;
 use bacnet_services::common::BACnetPropertyValue;
-use bacnet_services::cov::{COVNotificationRequest, SubscribeCOVRequest};
+use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_services::who_is::{IAmRequest, WhoIsRequest};
 use bacnet_transport::mstp::MstpExecutionMode;
@@ -154,7 +154,7 @@ async fn prompt_impl(mode: MstpExecutionMode, frames: Frames) {
 /// A ConfirmedCOVNotification for the node's client under `invoke_id`.
 fn cov_notification(invoke_id: u8) -> Bytes {
     let mut parameters = BytesMut::new();
-    COVNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier: 4,
         initiating_device_identifier: oid(ObjectType::DEVICE, 77),
         monitored_object_identifier: oid(ObjectType::ANALOG_INPUT, 3),

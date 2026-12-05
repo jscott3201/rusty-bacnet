@@ -6,7 +6,7 @@ use super::super::cov_notification_tests::cov_notification;
 use super::super::event_notification_tests::payload as event_payload;
 use super::*;
 use bacnet_encoding::npdu::decode_npdu;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_transport::port::ReceivedNpdu;
 use bacnet_transport::test_transport::{SendLog, TestTransport};
 use bacnet_types::enums::AbortReason;
@@ -219,23 +219,23 @@ fn cov_body(process: u32) -> Bytes {
 }
 
 /// A COV-multiple about AI 1 to AI `objects`, each with its Present_Value.
-fn multiple_body(process: u32, objects: u32) -> (COVNotificationMultipleRequest, Bytes) {
-    use bacnet_services::cov_multiple::{COVNotificationItem, COVNotificationValue};
+fn multiple_body(process: u32, objects: u32) -> (CovNotificationMultipleRequest, Bytes) {
+    use bacnet_services::cov_multiple::{CovNotificationItem, CovNotificationValue};
     use bacnet_types::enums::{ObjectType, PropertyIdentifier};
     use bacnet_types::primitives::ObjectIdentifier;
-    let request = COVNotificationMultipleRequest {
+    let request = CovNotificationMultipleRequest {
         subscriber_process_identifier: process,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 100).unwrap(),
         time_remaining: 300,
         timestamp: None,
         list_of_cov_notifications: (1..=objects)
-            .map(|instance| COVNotificationItem {
+            .map(|instance| CovNotificationItem {
                 monitored_object_identifier: ObjectIdentifier::new(
                     ObjectType::ANALOG_INPUT,
                     instance,
                 )
                 .unwrap(),
-                list_of_values: vec![COVNotificationValue {
+                list_of_values: vec![CovNotificationValue {
                     property_identifier: PropertyIdentifier::PRESENT_VALUE,
                     property_array_index: None,
                     value: vec![0x44, 0x42, 0x48, 0x00, 0x00],
@@ -294,12 +294,12 @@ async fn a_segmented_cov_notification_is_acknowledged_segment_by_segment_and_pub
         segment_ack(lab.next(&PEER).await, 5, seq as u8, false, 1);
     }
     simple_ack(lab.next(&PEER).await, 5, COV);
-    let COVEvent::Object(event) = events.recv().await.unwrap() else {
+    let CovEvent::Object(event) = events.recv().await.unwrap() else {
         panic!("expected the one-object form");
     };
     assert_eq!(event.notification, cov_notification(40));
     assert_eq!(event.source_mac.as_slice(), PEER);
-    assert_eq!(event.delivery, COVNotificationDelivery::Confirmed);
+    assert_eq!(event.delivery, CovNotificationDelivery::Confirmed);
     lab.quiet().await;
     assert!(events.try_recv().is_err(), "published once");
     assert_eq!(lab.transfers(), Some((0, 0)));
@@ -322,7 +322,7 @@ async fn a_segmented_cov_multiple_is_acknowledged_once_a_window() {
         }
     }
     simple_ack(lab.next(&PEER).await, 6, COV_MULTIPLE);
-    let COVEvent::Multiple(event) = events.recv().await.unwrap() else {
+    let CovEvent::Multiple(event) = events.recv().await.unwrap() else {
         panic!("expected the several-object form");
     };
     assert_eq!(event.notification, request);
@@ -356,7 +356,7 @@ async fn a_duplicate_is_dropped_and_a_gap_draws_a_negative_ack() {
         }
     }
     simple_ack(lab.next(&PEER).await, 7, COV_MULTIPLE);
-    let COVEvent::Multiple(event) = events.recv().await.unwrap() else {
+    let CovEvent::Multiple(event) = events.recv().await.unwrap() else {
         panic!("expected the several-object form");
     };
     assert_eq!(event.notification, request);

@@ -9,7 +9,7 @@ use super::*;
 use bacnet_encoding::npdu::{Npdu, encode_npdu};
 use bacnet_services::cov::SubscribeCOVRequest;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
 use bacnet_types::constructed::PropertyReference;
@@ -96,9 +96,9 @@ fn subscribe_multiple(source: &[u8], process: u32, confirmed: bool) -> ReceivedN
         issue_confirmed_notifications: confirmed,
         lifetime: Some(300),
         max_notification_delay: Some(10),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: av1(),
-            list_of_cov_references: vec![COVReference {
+            list_of_cov_references: vec![CovReference {
                 monitored_property: PropertyReference {
                     property_identifier: PropertyIdentifier::PRESENT_VALUE,
                     property_array_index: None,

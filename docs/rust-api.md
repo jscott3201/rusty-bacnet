@@ -866,10 +866,10 @@ returns `Error::Decoding` for either failure.
 
 ```rust
 use bacnet_services::cov::{
-    SubscribeCOVRequest, SubscribeCOVPropertyRequest, COVNotificationRequest,
+    SubscribeCOVRequest, SubscribeCOVPropertyRequest, CovNotificationRequest,
 };
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 ```
 
@@ -11383,9 +11383,9 @@ client.unsubscribe_cov_property(&mac, process_id, oid,
 client.subscribe_cov(&mac, process_id, oid, true, Some(300)).await?;
 
 // Subscribe to multiple properties at once
-let cov_specs = vec![COVSubscriptionSpecification {
+let cov_specs = vec![CovSubscriptionSpecification {
     monitored_object_identifier: oid,
-    list_of_cov_references: vec![COVReference {
+    list_of_cov_references: vec![CovReference {
         monitored_property: PropertyReference {
             property_identifier: PropertyIdentifier::PRESENT_VALUE,
             property_array_index: None,
@@ -11407,11 +11407,11 @@ client.subscribe_cov_property_multiple(&mac, &request).await?;
 // (multiple consumers OK), in the order they arrive.
 let mut rx = client.cov_notifications();
 match rx.recv().await? {
-    COVEvent::Object(received) => {
+    CovEvent::Object(received) => {
         // ConfirmedCOVNotification or UnconfirmedCOVNotification.
         let _values = &received.notification.list_of_values;
     }
-    COVEvent::Multiple(received) => {
+    CovEvent::Multiple(received) => {
         // ConfirmedCOVNotificationMultiple or
         // UnconfirmedCOVNotificationMultiple: each object's changed values,
         // with their time of change when the subscription asked for it.
@@ -11425,16 +11425,16 @@ match rx.recv().await? {
 client.unsubscribe_cov(&mac, process_id, oid).await?;
 ```
 
-`cov_notifications()` yields a `COVEvent`: `Object(ReceivedCOVNotification)`
+`cov_notifications()` yields a `CovEvent`: `Object(ReceivedCOVNotification)`
 for the notifications SubscribeCOV and SubscribeCOVProperty subscriptions
 bring, or `Multiple(ReceivedCOVNotificationMultiple)` for those of a
 SubscribeCOVPropertyMultiple subscription (#2654). Both carry the same
-source fields and delivery, and `COVEvent` reads the fields they share
+source fields and delivery, and `CovEvent` reads the fields they share
 (`subscriber_process_identifier()`, `time_remaining()`, `source_mac()` and
 so on); `Station::is_source_of` matches either by its source. The client
 acknowledges a confirmed notification of either form whether or not it knows
 the subscription, and publishes it; `confirmed_cov_notification_ack_policy`
-sees the `COVEvent` and may answer otherwise. A notification sent again,
+sees the `CovEvent` and may answer otherwise. A notification sent again,
 its answer lost, is acknowledged and published again. A confirmed
 notification that comes in segments is reassembled first, when the client
 receives segments (`ClientConfig::segmentation`, both ways by default), then
@@ -11442,7 +11442,7 @@ published and answered once (#2646); a client that takes none aborts its
 first segment. `ManagedCOVSubscription` renews
 SubscribeCOV and SubscribeCOVProperty subscriptions only.
 
-`COVNotificationMultipleRequest::decode` is lenient about times: the clause
+`CovNotificationMultipleRequest::decode` is lenient about times: the clause
 asks for a notification's top-level timestamp and its values' times of change
 to be present together or absent together, but a notification with one and
 not the other decodes, is acknowledged when confirmed, and is published with

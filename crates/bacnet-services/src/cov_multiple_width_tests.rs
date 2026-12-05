@@ -73,7 +73,7 @@ fn cov_multiple_unsigned_fields_accept_u32_max_with_leading_zero() {
     assert_eq!(decoded.lifetime, Some(u32::MAX));
     assert_eq!(decoded.max_notification_delay, Some(u32::MAX));
 
-    let decoded = COVNotificationMultipleRequest::decode(&cov_notification_multiple(
+    let decoded = CovNotificationMultipleRequest::decode(&cov_notification_multiple(
         MAX_WITH_LEADING_ZERO,
         MAX_WITH_LEADING_ZERO,
         MAX_WITH_LEADING_ZERO,
@@ -114,25 +114,25 @@ fn cov_multiple_unsigned_fields_reject_u32_overflow() {
         );
 
         assert!(
-            COVNotificationMultipleRequest::decode(&cov_notification_multiple(
+            CovNotificationMultipleRequest::decode(&cov_notification_multiple(
                 value, ONE, ONE, None,
             ))
             .is_err()
         );
         assert!(
-            COVNotificationMultipleRequest::decode(&cov_notification_multiple(
+            CovNotificationMultipleRequest::decode(&cov_notification_multiple(
                 ONE, value, ONE, None,
             ))
             .is_err()
         );
         assert!(
-            COVNotificationMultipleRequest::decode(&cov_notification_multiple(
+            CovNotificationMultipleRequest::decode(&cov_notification_multiple(
                 ONE, ONE, value, None,
             ))
             .is_err()
         );
         assert!(
-            COVNotificationMultipleRequest::decode(&cov_notification_multiple(
+            CovNotificationMultipleRequest::decode(&cov_notification_multiple(
                 ONE,
                 ONE,
                 ONE,
@@ -162,5 +162,5 @@ fn cov_multiple_decoders_reject_wrong_tags_malformed_booleans_and_trailing_data(
 
     let mut notification = cov_notification_multiple(ONE, ONE, ONE, None);
     notification.extend_from_slice(&[0]);
-    assert!(COVNotificationMultipleRequest::decode(&notification).is_err());
+    assert!(CovNotificationMultipleRequest::decode(&notification).is_err());
 }

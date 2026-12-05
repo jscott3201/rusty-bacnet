@@ -299,7 +299,7 @@ async fn value_source_cov_noncommandable_flags_and_final_correction() {
 fn value_source_cov_noncommandable_admission_requires_tracking() {
     use bacnet_services::cov::SubscribeCOVPropertyRequest;
     use bacnet_services::cov_multiple::{
-        COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+        CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
     };
     use bacnet_types::constructed::PropertyReference;
     for kind in [CovNotificationKind::Single, CovNotificationKind::Multiple] {
@@ -338,9 +338,9 @@ fn value_source_cov_noncommandable_admission_requires_tracking() {
                                 lifetime: Some(300),
                                 max_notification_delay: Some(0),
                                 list_of_cov_subscription_specifications: vec![
-                                    COVSubscriptionSpecification {
+                                    CovSubscriptionSpecification {
                                         monitored_object_identifier: oid,
-                                        list_of_cov_references: vec![COVReference {
+                                        list_of_cov_references: vec![CovReference {
                                             monitored_property: PropertyReference {
                                                 property_identifier:
                                                     PropertyIdentifier::VALUE_SOURCE,

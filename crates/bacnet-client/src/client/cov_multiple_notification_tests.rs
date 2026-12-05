@@ -1,6 +1,6 @@
 //! The client executes both COV-multiple notification services (#2654,
 //! Clauses 13.17 and 13.18): each is published on `cov_notifications()` as
-//! [`COVEvent::Multiple`], in arrival order beside the single-object ones,
+//! [`CovEvent::Multiple`], in arrival order beside the single-object ones,
 //! and the confirmed form is answered as a ConfirmedCOVNotification is.
 use super::cov_notification_tests::{
     cov_notification, receive_peer_npdu_apdu, send_cov_notification,
@@ -8,7 +8,7 @@ use super::cov_notification_tests::{
 use super::*;
 use bacnet_encoding::apdu::UnconfirmedRequest;
 use bacnet_services::cov_multiple::{
-    COVNotificationItem, COVNotificationMultipleRequest, COVNotificationValue,
+    CovNotificationItem, CovNotificationMultipleRequest, CovNotificationValue,
 };
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_transport::port::{ReceivedNpdu, TransportPort};
@@ -26,8 +26,8 @@ fn oid(object_type: ObjectType, instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(object_type, instance).unwrap()
 }
 
-fn value(property: PropertyIdentifier, octets: &[u8], timestamped: bool) -> COVNotificationValue {
-    COVNotificationValue {
+fn value(property: PropertyIdentifier, octets: &[u8], timestamped: bool) -> CovNotificationValue {
+    CovNotificationValue {
         property_identifier: property,
         property_array_index: None,
         value: octets.to_vec(),
@@ -38,8 +38,8 @@ fn value(property: PropertyIdentifier, octets: &[u8], timestamped: bool) -> COVN
 /// A COVNotificationMultiple from device 100 for `process`: AI 1's
 /// Present_Value and Status_Flags, then AV 2's Present_Value, each with a
 /// time of change and the notification with a timestamp when `timestamped`.
-fn multiple(process: u32, timestamped: bool) -> COVNotificationMultipleRequest {
-    COVNotificationMultipleRequest {
+fn multiple(process: u32, timestamped: bool) -> CovNotificationMultipleRequest {
+    CovNotificationMultipleRequest {
         subscriber_process_identifier: process,
         initiating_device_identifier: oid(ObjectType::DEVICE, 100),
         time_remaining: 120,
@@ -53,7 +53,7 @@ fn multiple(process: u32, timestamped: bool) -> COVNotificationMultipleRequest {
             CHANGED,
         )),
         list_of_cov_notifications: vec![
-            COVNotificationItem {
+            CovNotificationItem {
                 monitored_object_identifier: oid(ObjectType::ANALOG_INPUT, 1),
                 list_of_values: vec![
                     value(
@@ -68,7 +68,7 @@ fn multiple(process: u32, timestamped: bool) -> COVNotificationMultipleRequest {
                     ),
                 ],
             },
-            COVNotificationItem {
+            CovNotificationItem {
                 monitored_object_identifier: oid(ObjectType::ANALOG_VALUE, 2),
                 list_of_values: vec![value(
                     PropertyIdentifier::PRESENT_VALUE,
@@ -80,7 +80,7 @@ fn multiple(process: u32, timestamped: bool) -> COVNotificationMultipleRequest {
     }
 }
 
-fn encoded(notification: &COVNotificationMultipleRequest) -> Bytes {
+fn encoded(notification: &CovNotificationMultipleRequest) -> Bytes {
     let mut octets = BytesMut::new();
     notification.encode(&mut octets).unwrap();
     octets.freeze()
@@ -113,7 +113,7 @@ struct Pair {
     client: BACnetClient<LoopbackTransport>,
     peer: LoopbackTransport,
     peer_rx: mpsc::Receiver<ReceivedNpdu>,
-    events: broadcast::Receiver<COVEvent>,
+    events: broadcast::Receiver<CovEvent>,
 }
 
 const CLIENT: [u8; 1] = [0x61];
@@ -140,7 +140,7 @@ impl Pair {
         send_cov_notification(&self.peer, &CLIENT, apdu, routed).await;
     }
 
-    async fn next_event(&mut self) -> COVEvent {
+    async fn next_event(&mut self) -> CovEvent {
         timeout(Duration::from_secs(2), self.events.recv())
             .await
             .expect("timed out waiting for a COV notification")
@@ -149,7 +149,7 @@ impl Pair {
 
     async fn next_multiple(&mut self) -> ReceivedCOVNotificationMultiple {
         match self.next_event().await {
-            COVEvent::Multiple(received) => received,
+            CovEvent::Multiple(received) => received,
             other => panic!("expected a COV-multiple notification, got {other:?}"),
         }
     }
@@ -207,7 +207,7 @@ async fn a_confirmed_multiple_is_acknowledged_and_published_once() {
 
     let received = pair.next_multiple().await;
     assert_eq!(received.notification, sent);
-    assert_eq!(received.delivery, COVNotificationDelivery::Confirmed);
+    assert_eq!(received.delivery, CovNotificationDelivery::Confirmed);
     assert_eq!(&received.source_mac[..], &PEER);
     assert_eq!(
         (received.source_network, received.source_address),
@@ -295,7 +295,7 @@ async fn an_unconfirmed_multiple_is_published_with_or_without_timestamps() {
         .await;
         let received = pair.next_multiple().await;
         assert_eq!(received.notification, sent);
-        assert_eq!(received.delivery, COVNotificationDelivery::Unconfirmed);
+        assert_eq!(received.delivery, CovNotificationDelivery::Unconfirmed);
     }
     // Nothing answers an unconfirmed request.
     pair.assert_quiet().await;
@@ -378,7 +378,7 @@ async fn a_timestamp_and_time_of_change_mismatch_is_acknowledged_and_published()
         )
         .await;
         let received = pair.next_multiple().await;
-        assert_eq!(received.delivery, COVNotificationDelivery::Confirmed);
+        assert_eq!(received.delivery, CovNotificationDelivery::Confirmed);
         assert_eq!(received.notification.timestamp.is_some(), has_timestamp);
         assert!(
             received
@@ -399,7 +399,7 @@ async fn a_timestamp_and_time_of_change_mismatch_is_acknowledged_and_published()
         )
         .await;
         let received = pair.next_multiple().await;
-        assert_eq!(received.delivery, COVNotificationDelivery::Unconfirmed);
+        assert_eq!(received.delivery, CovNotificationDelivery::Unconfirmed);
     }
     pair.assert_quiet().await;
     pair.stop().await;
@@ -457,15 +457,15 @@ async fn a_malformed_multiple_is_rejected_or_dropped_as_the_single_form_is() {
 #[tokio::test]
 async fn the_ack_policy_answers_both_confirmed_forms() {
     let options = ClientOptions::default().with_confirmed_cov_notification_ack_policy(|event| {
-        assert_eq!(event.delivery(), COVNotificationDelivery::Confirmed);
+        assert_eq!(event.delivery(), CovNotificationDelivery::Confirmed);
         match event {
-            COVEvent::Object(_) => ConfirmedCOVNotificationResponse::Ack,
-            COVEvent::Multiple(received)
+            CovEvent::Object(_) => ConfirmedCOVNotificationResponse::Ack,
+            CovEvent::Multiple(received)
                 if received.notification.subscriber_process_identifier == 35 =>
             {
                 ConfirmedCOVNotificationResponse::Reject(RejectReason::OTHER)
             }
-            COVEvent::Multiple(_) => ConfirmedCOVNotificationResponse::NoResponse,
+            CovEvent::Multiple(_) => ConfirmedCOVNotificationResponse::NoResponse,
         }
     });
     let mut pair = pair(options).await;
@@ -539,7 +539,7 @@ async fn a_segmented_confirmed_multiple_is_reassembled_and_published_once() {
             ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION_MULTIPLE
         )
     );
-    let COVEvent::Multiple(event) = pair.next_event().await else {
+    let CovEvent::Multiple(event) = pair.next_event().await else {
         panic!("expected the several-object form");
     };
     assert_eq!(event.notification, multiple(37, false));
@@ -585,7 +585,7 @@ async fn both_kinds_arrive_on_one_stream_in_order() {
             event.subscriber_process_identifier(),
         ));
     }
-    use COVNotificationDelivery::{Confirmed, Unconfirmed};
+    use CovNotificationDelivery::{Confirmed, Unconfirmed};
     assert_eq!(
         heard,
         [
@@ -604,21 +604,21 @@ fn a_station_matches_a_multiple_by_its_source_as_it_matches_one_object() {
         network: 7,
         mac_address: MacAddr::from_slice(&[0x0a]),
     });
-    let event = COVEvent::Multiple(ReceivedCOVNotificationMultiple::new(
+    let event = CovEvent::Multiple(ReceivedCOVNotificationMultiple::new(
         multiple(1, false),
         &[0x09],
         &source,
-        COVNotificationDelivery::Unconfirmed,
+        CovNotificationDelivery::Unconfirmed,
     ));
     assert!(Station::routed(&[0x09], 7, &[0x0a]).is_source_of(&event, None));
     assert!(Station::remote(7, &[0x0a]).is_source_of(&event, None));
     assert!(!Station::remote(7, &[0x0b]).is_source_of(&event, None));
     assert!(!Station::local(&[0x09]).is_source_of(&event, None));
-    let local = COVEvent::Multiple(ReceivedCOVNotificationMultiple::new(
+    let local = CovEvent::Multiple(ReceivedCOVNotificationMultiple::new(
         multiple(1, false),
         &[0x0a],
         &None,
-        COVNotificationDelivery::Unconfirmed,
+        CovNotificationDelivery::Unconfirmed,
     ));
     assert!(Station::local(&[0x0a]).is_source_of(&local, None));
     assert!(Station::remote(7, &[0x0a]).is_source_of(&local, Some(7)));
@@ -629,23 +629,23 @@ fn a_station_matches_a_multiple_by_its_source_as_it_matches_one_object() {
 fn the_event_reports_the_initiating_device_of_either_kind() {
     for instance in [7, 4_000] {
         let device = oid(ObjectType::DEVICE, instance);
-        let object = COVEvent::Object(ReceivedCOVNotification::new(
-            COVNotificationRequest {
+        let object = CovEvent::Object(ReceivedCOVNotification::new(
+            CovNotificationRequest {
                 initiating_device_identifier: device,
                 ..cov_notification(1)
             },
             &[],
             &None,
-            COVNotificationDelivery::Unconfirmed,
+            CovNotificationDelivery::Unconfirmed,
         ));
-        let several = COVEvent::Multiple(ReceivedCOVNotificationMultiple::new(
-            COVNotificationMultipleRequest {
+        let several = CovEvent::Multiple(ReceivedCOVNotificationMultiple::new(
+            CovNotificationMultipleRequest {
                 initiating_device_identifier: device,
                 ..multiple(1, false)
             },
             &[],
             &None,
-            COVNotificationDelivery::Unconfirmed,
+            CovNotificationDelivery::Unconfirmed,
         ));
         assert_eq!(object.initiating_device_identifier(), device);
         assert_eq!(several.initiating_device_identifier(), device);

@@ -16,8 +16,8 @@ fn cov_notification(
     subscriber_process_identifier: u32,
     monitored_object_identifier: ObjectIdentifier,
     time_remaining: u32,
-) -> COVNotificationRequest {
-    COVNotificationRequest {
+) -> CovNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 100).unwrap(),
         monitored_object_identifier,
@@ -36,8 +36,8 @@ fn received_cov_notification(
     monitored_object_identifier: ObjectIdentifier,
     time_remaining: u32,
     source_mac: &[u8],
-) -> COVEvent {
-    COVEvent::Object(ReceivedCOVNotification::new(
+) -> CovEvent {
+    CovEvent::Object(ReceivedCOVNotification::new(
         cov_notification(
             subscriber_process_identifier,
             monitored_object_identifier,
@@ -45,7 +45,7 @@ fn received_cov_notification(
         ),
         source_mac,
         &None,
-        COVNotificationDelivery::Unconfirmed,
+        CovNotificationDelivery::Unconfirmed,
     ))
 }
 

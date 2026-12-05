@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use bacnet_encoding::apdu::{Apdu, UnconfirmedRequest, encode_apdu};
 use bacnet_server::server::BACnetServer;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_transport::test_transport::{SendLog, TestTransport};
 use bacnet_types::constructed::BACnetPropertyValue;
 use bacnet_types::enums::{
@@ -149,7 +149,7 @@ impl Pinned {
 /// subscriber process `process`, sent by device `sender`: AI 1 is `value`.
 fn notify_from(bus: &Bus, n: u8, process: u32, sender: u32, value: f32) {
     let mut service = BytesMut::new();
-    COVNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier: process,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, sender).unwrap(),
         monitored_object_identifier: ai1(),

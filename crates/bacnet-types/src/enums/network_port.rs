@@ -55,7 +55,9 @@ bacnet_enum! {
     /// State of a BACnet/SC connection, the value of the property-states
     /// choice `sc-connection-state` (extended choice 258). Added after
     /// revision 22 (135-2020); ASHRAE's revision 24 data types name it.
-    pub struct SCConnectionState(u32);
+    /// Not the transport's own connection state,
+    /// `bacnet_transport::sc::ScConnectionState`.
+    pub struct ScConnectionState(u32);
 
     const NOT_CONNECTED = 0;
     const CONNECTED = 1;
@@ -67,7 +69,7 @@ bacnet_enum! {
     /// State of a BACnet/SC hub connector, the value of the property-states
     /// choice `sc-hub-connector-state` (extended choice 259). Added after
     /// revision 22 (135-2020); ASHRAE's revision 24 data types name it.
-    pub struct SCHubConnectorState(u32);
+    pub struct ScHubConnectorState(u32);
 
     const NO_HUB_CONNECTION = 0;
     const CONNECTED_TO_PRIMARY = 1;

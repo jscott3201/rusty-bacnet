@@ -1,6 +1,6 @@
 //! SubscribeCOVPropertyMultiple's checks, its cancellation, and how the
 //! histories follow the table through it, on hand-set instants.
-use bacnet_services::cov_multiple::COVReference;
+use bacnet_services::cov_multiple::CovReference;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 
 use super::*;
@@ -247,7 +247,7 @@ fn no_space(refusal: &MultipleRefusal) {
 
 /// Present_Value of Analog Values 1 to 3, then their Status_Flags: six
 /// references, each naming a different object and property pair.
-fn six() -> [(u32, [COVReference; 1]); 6] {
+fn six() -> [(u32, [CovReference; 1]); 6] {
     [
         (1, [reference(PV, true)]),
         (2, [reference(PV, true)]),
@@ -464,7 +464,7 @@ fn running_out_of_generations_refuses_the_whole_request() {
 fn a_timestamped_reference_needs_a_valid_device_clock() {
     let clock = HandClock::showing(1);
     let db = database(Some(&clock), 1);
-    let refs: [COVReference; 2] = [
+    let refs: [CovReference; 2] = [
         reference(PropertyIdentifier::STATUS_FLAGS, false),
         reference(PV, true),
     ];

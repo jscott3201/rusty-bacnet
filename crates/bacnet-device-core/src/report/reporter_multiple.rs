@@ -30,7 +30,7 @@ use alloc::vec::Vec;
 use bacnet_encoding::apdu::{Apdu, SimpleAck, decode_apdu};
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_services::cov_multiple::{
-    COVNotificationMultipleRequest, SubscribeCOVPropertyMultipleRequest,
+    CovNotificationMultipleRequest, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_time::Instant;
 use bacnet_types::enums::ConfirmedServiceChoice;
@@ -511,7 +511,7 @@ impl Reporter {
     fn queue_part(
         &mut self,
         route: &CovSubscriptionSnapshot,
-        notification: &COVNotificationMultipleRequest,
+        notification: &CovNotificationMultipleRequest,
         room: &mut Room,
         crowded: &mut bool,
         budget: &mut EventBudget,

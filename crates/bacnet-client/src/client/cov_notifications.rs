@@ -1,11 +1,11 @@
 use super::*;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_types::primitives::ObjectIdentifier;
 use std::fmt;
 
 /// Delivery mode used for a received COV notification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum COVNotificationDelivery {
+pub enum CovNotificationDelivery {
     /// Notification arrived as a confirmed request: ConfirmedCOVNotification
     /// or ConfirmedCOVNotificationMultiple.
     Confirmed,
@@ -29,7 +29,7 @@ pub enum ConfirmedCOVNotificationResponse {
 /// Callback used to choose how to answer a confirmed COV notification, of
 /// either form, after decode.
 pub type ConfirmedCOVNotificationAckPolicy =
-    Arc<dyn Fn(&COVEvent) -> ConfirmedCOVNotificationResponse + Send + Sync>;
+    Arc<dyn Fn(&CovEvent) -> ConfirmedCOVNotificationResponse + Send + Sync>;
 
 /// A decoded inbound COV notification about one object
 /// (ConfirmedCOVNotification or UnconfirmedCOVNotification) plus
@@ -37,7 +37,7 @@ pub type ConfirmedCOVNotificationAckPolicy =
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReceivedCOVNotification {
     /// Decoded COV notification service payload.
-    pub notification: COVNotificationRequest,
+    pub notification: CovNotificationRequest,
     /// Immediate transport source MAC that delivered the NPDU.
     pub source_mac: MacAddr,
     /// NPDU source network, when supplied by a routed sender.
@@ -45,7 +45,7 @@ pub struct ReceivedCOVNotification {
     /// NPDU source MAC/address, when supplied by a routed sender.
     pub source_address: Option<MacAddr>,
     /// Whether the notification arrived through the confirmed or unconfirmed service.
-    pub delivery: COVNotificationDelivery,
+    pub delivery: CovNotificationDelivery,
 }
 
 /// A decoded inbound COV notification about several objects
@@ -59,7 +59,7 @@ pub struct ReceivedCOVNotificationMultiple {
     /// device, the time remaining, the optional timestamp of the last change
     /// it conveys, and each object's changed values, a value's time of
     /// change with it when the subscription asked for timestamps.
-    pub notification: COVNotificationMultipleRequest,
+    pub notification: CovNotificationMultipleRequest,
     /// Immediate transport source MAC that delivered the NPDU.
     pub source_mac: MacAddr,
     /// NPDU source network, when supplied by a routed sender.
@@ -67,13 +67,13 @@ pub struct ReceivedCOVNotificationMultiple {
     /// NPDU source MAC/address, when supplied by a routed sender.
     pub source_address: Option<MacAddr>,
     /// Whether the notification arrived through the confirmed or unconfirmed service.
-    pub delivery: COVNotificationDelivery,
+    pub delivery: CovNotificationDelivery,
 }
 
 /// One item of [`BACnetClient::cov_notifications`]: a COV notification of
 /// either form, in the order the client received them.
 #[derive(Debug, Clone, PartialEq)]
-pub enum COVEvent {
+pub enum CovEvent {
     /// About one object: what SubscribeCOV and SubscribeCOVProperty
     /// subscriptions bring.
     Object(ReceivedCOVNotification),
@@ -95,10 +95,10 @@ fn npdu_source(source_network: &Option<NpduAddress>) -> (Option<u16>, Option<Mac
 
 impl ReceivedCOVNotification {
     pub(crate) fn new(
-        notification: COVNotificationRequest,
+        notification: CovNotificationRequest,
         source_mac: &[u8],
         source_network: &Option<NpduAddress>,
-        delivery: COVNotificationDelivery,
+        delivery: CovNotificationDelivery,
     ) -> Self {
         let (source_network, source_address) = npdu_source(source_network);
         Self {
@@ -113,10 +113,10 @@ impl ReceivedCOVNotification {
 
 impl ReceivedCOVNotificationMultiple {
     pub(crate) fn new(
-        notification: COVNotificationMultipleRequest,
+        notification: CovNotificationMultipleRequest,
         source_mac: &[u8],
         source_network: &Option<NpduAddress>,
-        delivery: COVNotificationDelivery,
+        delivery: CovNotificationDelivery,
     ) -> Self {
         let (source_network, source_address) = npdu_source(source_network);
         Self {
@@ -129,7 +129,7 @@ impl ReceivedCOVNotificationMultiple {
     }
 }
 
-impl COVEvent {
+impl CovEvent {
     /// The single-object notification, if this is one.
     pub fn object(&self) -> Option<&ReceivedCOVNotification> {
         match self {
@@ -187,7 +187,7 @@ impl COVEvent {
     }
 
     /// Whether the notification came as a confirmed or an unconfirmed request.
-    pub fn delivery(&self) -> COVNotificationDelivery {
+    pub fn delivery(&self) -> CovNotificationDelivery {
         match self {
             Self::Object(received) => received.delivery,
             Self::Multiple(received) => received.delivery,
@@ -227,9 +227,9 @@ impl COVEvent {
         data: &[u8],
         source_mac: &[u8],
         source_network: &Option<NpduAddress>,
-        delivery: COVNotificationDelivery,
+        delivery: CovNotificationDelivery,
     ) -> Result<Self, (Error, RejectReason)> {
-        let notification = COVNotificationMultipleRequest::decode(data).map_err(|error| {
+        let notification = CovNotificationMultipleRequest::decode(data).map_err(|error| {
             let reason = error
                 .reject_reason()
                 .unwrap_or(RejectReason::INVALID_DATA_ENCODING);
@@ -249,9 +249,9 @@ impl COVEvent {
         data: &[u8],
         source_mac: &[u8],
         source_network: &Option<NpduAddress>,
-        delivery: COVNotificationDelivery,
+        delivery: CovNotificationDelivery,
     ) -> Result<Self, (Error, RejectReason)> {
-        let notification = COVNotificationRequest::decode_detailed(data).map_err(|error| {
+        let notification = CovNotificationRequest::decode_detailed(data).map_err(|error| {
             let reason = error.reject_reason();
             (error.into_error(), reason)
         })?;
@@ -281,7 +281,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn receive_confirmed_cov_notification(
         network: &Arc<NetworkLayer<T>>,
-        cov_tx: &broadcast::Sender<COVEvent>,
+        cov_tx: &broadcast::Sender<CovEvent>,
         policy: &ConfirmedCOVNotificationAckPolicy,
         source_mac: &[u8],
         source_network: &Option<NpduAddress>,
@@ -291,15 +291,15 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ) {
         let multiple = super::dispatch::is_confirmed_cov_multiple(req.service_choice);
         let decode = if multiple {
-            COVEvent::decode_multiple
+            CovEvent::decode_multiple
         } else {
-            COVEvent::decode_object
+            CovEvent::decode_object
         };
         let response = match decode(
             &req.service_request,
             source_mac,
             source_network,
-            COVNotificationDelivery::Confirmed,
+            CovNotificationDelivery::Confirmed,
         ) {
             Ok(event) => {
                 debug!(
@@ -338,7 +338,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 /// `service_choice` says: publish it on `cov_tx`, or drop it with a warning
 /// when it doesn't decode.
 pub(super) fn receive_unconfirmed_cov_notification(
-    cov_tx: &broadcast::Sender<COVEvent>,
+    cov_tx: &broadcast::Sender<CovEvent>,
     source_mac: &[u8],
     source_network: &Option<NpduAddress>,
     data: &[u8],
@@ -347,15 +347,15 @@ pub(super) fn receive_unconfirmed_cov_notification(
 ) {
     let multiple = super::dispatch::is_unconfirmed_cov_multiple(service_choice);
     let decode = if multiple {
-        COVEvent::decode_multiple
+        CovEvent::decode_multiple
     } else {
-        COVEvent::decode_object
+        CovEvent::decode_object
     };
     match decode(
         data,
         source_mac,
         source_network,
-        COVNotificationDelivery::Unconfirmed,
+        CovNotificationDelivery::Unconfirmed,
     ) {
         Ok(event) => {
             debug!(
@@ -381,7 +381,7 @@ impl ClientOptions {
     /// ConfirmedCOVNotificationMultiple alike.
     pub fn with_confirmed_cov_notification_ack_policy<F>(mut self, policy: F) -> Self
     where
-        F: Fn(&COVEvent) -> ConfirmedCOVNotificationResponse + Send + Sync + 'static,
+        F: Fn(&CovEvent) -> ConfirmedCOVNotificationResponse + Send + Sync + 'static,
     {
         self.confirmed_cov_notification_ack_policy = Arc::new(policy);
         self

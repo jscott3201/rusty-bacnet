@@ -17,7 +17,7 @@ use bytes::BytesMut;
 
 use crate::common::BACnetPropertyValue;
 
-pub use crate::cov_decode::COVNotificationDecodeError;
+pub use crate::cov_decode::CovNotificationDecodeError;
 
 // ---------------------------------------------------------------------------
 // SubscribeCOVRequest
@@ -267,14 +267,14 @@ impl SubscribeCOVPropertyRequest {
 }
 
 // ---------------------------------------------------------------------------
-// COVNotificationRequest
+// CovNotificationRequest
 // ---------------------------------------------------------------------------
 
 /// COVNotification-Request service parameters.
 ///
 /// Used for both ConfirmedCOVNotification and UnconfirmedCOVNotification.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct COVNotificationRequest {
+pub struct CovNotificationRequest {
     /// Subscriber-chosen handle from the subscription, used to route the notification.
     pub subscriber_process_identifier: u32,
     /// Device that sent the notification.
@@ -288,7 +288,7 @@ pub struct COVNotificationRequest {
     pub list_of_values: Vec<BACnetPropertyValue>,
 }
 
-impl COVNotificationRequest {
+impl CovNotificationRequest {
     /// Append the ASN.1 encoding of the notification to `buf`; fails, leaving
     /// `buf` unchanged, when a value's encoder refuses it.
     pub fn encode(&self, buf: &mut BytesMut) -> Result<(), Error> {
@@ -315,7 +315,7 @@ impl COVNotificationRequest {
 
     /// Decode the notification from `data`; errors on missing, malformed or truncated fields.
     pub fn decode(data: &[u8]) -> Result<Self, Error> {
-        Self::decode_detailed(data).map_err(COVNotificationDecodeError::into_error)
+        Self::decode_detailed(data).map_err(CovNotificationDecodeError::into_error)
     }
 }
 
@@ -363,7 +363,7 @@ mod tests {
 
     #[test]
     fn cov_notification_round_trip() {
-        let req = COVNotificationRequest {
+        let req = CovNotificationRequest {
             subscriber_process_identifier: 1,
             initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 1234).unwrap(),
             monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1)
@@ -386,7 +386,7 @@ mod tests {
         };
         let mut buf = BytesMut::new();
         req.encode(&mut buf).unwrap();
-        let decoded = COVNotificationRequest::decode(&buf).unwrap();
+        let decoded = CovNotificationRequest::decode(&buf).unwrap();
         assert_eq!(req, decoded);
     }
 
@@ -448,9 +448,9 @@ mod tests {
 
     #[test]
     fn test_decode_cov_notification_empty_input() {
-        assert!(COVNotificationRequest::decode(&[]).is_err());
+        assert!(CovNotificationRequest::decode(&[]).is_err());
         assert_eq!(
-            COVNotificationRequest::decode_detailed(&[])
+            CovNotificationRequest::decode_detailed(&[])
                 .unwrap_err()
                 .reject_reason(),
             RejectReason::MISSING_REQUIRED_PARAMETER
@@ -462,7 +462,7 @@ mod tests {
         // A valid [0] process identifier followed by EOF is still missing a
         // later mandatory service argument.
         assert_eq!(
-            COVNotificationRequest::decode_detailed(&[0x09, 0x01])
+            CovNotificationRequest::decode_detailed(&[0x09, 0x01])
                 .unwrap_err()
                 .reject_reason(),
             RejectReason::MISSING_REQUIRED_PARAMETER
@@ -470,14 +470,14 @@ mod tests {
         // Context [7] where the [0] process identifier is due: the members
         // before it are missing (#1446).
         assert_eq!(
-            COVNotificationRequest::decode_detailed(&[0x79, 0x01])
+            CovNotificationRequest::decode_detailed(&[0x79, 0x01])
                 .unwrap_err()
                 .reject_reason(),
             RejectReason::MISSING_REQUIRED_PARAMETER
         );
         // An application tag cannot begin this service request.
         assert_eq!(
-            COVNotificationRequest::decode_detailed(&[0x21, 0x01])
+            CovNotificationRequest::decode_detailed(&[0x21, 0x01])
                 .unwrap_err()
                 .reject_reason(),
             RejectReason::INVALID_TAG
@@ -485,14 +485,14 @@ mod tests {
         // A present ObjectIdentifier with an invalid wire width has invalid
         // data encoding rather than a missing argument.
         assert_eq!(
-            COVNotificationRequest::decode_detailed(&[0x09, 0x01, 0x1B, 0x01, 0x02, 0x03])
+            CovNotificationRequest::decode_detailed(&[0x09, 0x01, 0x1B, 0x01, 0x02, 0x03])
                 .unwrap_err()
                 .reject_reason(),
             RejectReason::INVALID_DATA_ENCODING
         );
         // Unsigned values use the smallest possible encoding.
         assert_eq!(
-            COVNotificationRequest::decode_detailed(&[0x0A, 0x00, 0x01])
+            CovNotificationRequest::decode_detailed(&[0x0A, 0x00, 0x01])
                 .unwrap_err()
                 .reject_reason(),
             RejectReason::INVALID_DATA_ENCODING
@@ -501,7 +501,7 @@ mod tests {
 
     #[test]
     fn test_decode_cov_notification_rejects_empty_list_of_values() {
-        let req = COVNotificationRequest {
+        let req = CovNotificationRequest {
             subscriber_process_identifier: 1,
             initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 1234).unwrap(),
             monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1)
@@ -513,7 +513,7 @@ mod tests {
         req.encode(&mut buf).unwrap();
 
         assert_eq!(
-            COVNotificationRequest::decode_detailed(&buf)
+            CovNotificationRequest::decode_detailed(&buf)
                 .unwrap_err()
                 .reject_reason(),
             RejectReason::PARAMETER_OUT_OF_RANGE
@@ -522,7 +522,7 @@ mod tests {
 
     #[test]
     fn test_decode_cov_notification_classifies_nested_invalid_tag() {
-        let req = COVNotificationRequest {
+        let req = CovNotificationRequest {
             subscriber_process_identifier: 1,
             initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 1234).unwrap(),
             monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1)
@@ -543,7 +543,7 @@ mod tests {
         buf[list_start + 1] = 0x21;
 
         assert_eq!(
-            COVNotificationRequest::decode_detailed(&buf)
+            CovNotificationRequest::decode_detailed(&buf)
                 .unwrap_err()
                 .reject_reason(),
             RejectReason::INVALID_TAG
@@ -558,7 +558,7 @@ mod tests {
             value: vec![0x21, 0x01],
             priority: None,
         };
-        let mut req = COVNotificationRequest {
+        let mut req = CovNotificationRequest {
             subscriber_process_identifier: 1,
             initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 1234).unwrap(),
             monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1)
@@ -569,7 +569,7 @@ mod tests {
         let mut buf = BytesMut::new();
         req.encode(&mut buf).unwrap();
         assert_eq!(
-            COVNotificationRequest::decode_detailed(&buf)
+            CovNotificationRequest::decode_detailed(&buf)
                 .unwrap()
                 .list_of_values
                 .len(),
@@ -580,7 +580,7 @@ mod tests {
         buf.clear();
         req.encode(&mut buf).unwrap();
         assert_eq!(
-            COVNotificationRequest::decode_detailed(&buf)
+            CovNotificationRequest::decode_detailed(&buf)
                 .unwrap_err()
                 .reject_reason(),
             RejectReason::BUFFER_OVERFLOW
@@ -589,7 +589,7 @@ mod tests {
 
     #[test]
     fn test_decode_cov_notification_classifies_trailing_arguments() {
-        let req = COVNotificationRequest {
+        let req = CovNotificationRequest {
             subscriber_process_identifier: 1,
             initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 1234).unwrap(),
             monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1)
@@ -606,7 +606,7 @@ mod tests {
         req.encode(&mut buf).unwrap();
         buf.extend_from_slice(&[0x59, 0x01]);
         assert_eq!(
-            COVNotificationRequest::decode_detailed(&buf)
+            CovNotificationRequest::decode_detailed(&buf)
                 .unwrap_err()
                 .reject_reason(),
             RejectReason::TOO_MANY_ARGUMENTS
@@ -615,7 +615,7 @@ mod tests {
         buf.truncate(buf.len() - 2);
         buf.extend_from_slice(&[0xFF]);
         assert_eq!(
-            COVNotificationRequest::decode_detailed(&buf)
+            CovNotificationRequest::decode_detailed(&buf)
                 .unwrap_err()
                 .reject_reason(),
             RejectReason::INVALID_TAG
@@ -624,7 +624,7 @@ mod tests {
 
     #[test]
     fn test_decode_cov_notification_truncated_1_byte() {
-        let req = COVNotificationRequest {
+        let req = CovNotificationRequest {
             subscriber_process_identifier: 1,
             initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 1234).unwrap(),
             monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1)
@@ -639,12 +639,12 @@ mod tests {
         };
         let mut buf = BytesMut::new();
         req.encode(&mut buf).unwrap();
-        assert!(COVNotificationRequest::decode(&buf[..1]).is_err());
+        assert!(CovNotificationRequest::decode(&buf[..1]).is_err());
     }
 
     #[test]
     fn test_decode_cov_notification_truncated_3_bytes() {
-        let req = COVNotificationRequest {
+        let req = CovNotificationRequest {
             subscriber_process_identifier: 1,
             initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 1234).unwrap(),
             monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1)
@@ -659,12 +659,12 @@ mod tests {
         };
         let mut buf = BytesMut::new();
         req.encode(&mut buf).unwrap();
-        assert!(COVNotificationRequest::decode(&buf[..3]).is_err());
+        assert!(CovNotificationRequest::decode(&buf[..3]).is_err());
     }
 
     #[test]
     fn test_decode_cov_notification_truncated_half() {
-        let req = COVNotificationRequest {
+        let req = CovNotificationRequest {
             subscriber_process_identifier: 1,
             initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 1234).unwrap(),
             monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1)
@@ -680,12 +680,12 @@ mod tests {
         let mut buf = BytesMut::new();
         req.encode(&mut buf).unwrap();
         let half = buf.len() / 2;
-        assert!(COVNotificationRequest::decode(&buf[..half]).is_err());
+        assert!(CovNotificationRequest::decode(&buf[..half]).is_err());
     }
 
     #[test]
     fn test_decode_cov_notification_invalid_tag() {
-        assert!(COVNotificationRequest::decode(&[0xFF, 0xFF, 0xFF]).is_err());
+        assert!(CovNotificationRequest::decode(&[0xFF, 0xFF, 0xFF]).is_err());
     }
 }
 

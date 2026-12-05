@@ -13,7 +13,7 @@
 use super::cov_wire_test_support::*;
 use super::*;
 use bacnet_objects::analog::AnalogValueObject;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_types::enums::EngineeringUnits;
 use bacnet_types::primitives::Time;
 use tokio::time::Instant as TokioInstant;
@@ -31,7 +31,7 @@ type Row = (Vec<u8>, Option<Time>);
 
 /// Encoded APDU length of `notification`: its service request plus the
 /// unconfirmed (2 octets) or unsegmented confirmed (4 octets) header.
-fn apdu_len(notification: &COVNotificationMultipleRequest, confirmed: bool) -> usize {
+fn apdu_len(notification: &CovNotificationMultipleRequest, confirmed: bool) -> usize {
     let mut encoded = BytesMut::new();
     notification.encode(&mut encoded).unwrap();
     encoded.len() + if confirmed { 4 } else { 2 }
@@ -39,7 +39,7 @@ fn apdu_len(notification: &COVNotificationMultipleRequest, confirmed: bool) -> u
 
 /// `notification` fits `limit`, and its envelope names the last PV change it
 /// carries (PV changes here are one second apart, in capture order).
-fn check(notification: &COVNotificationMultipleRequest, limit: u16, confirmed: bool) {
+fn check(notification: &CovNotificationMultipleRequest, limit: u16, confirmed: bool) {
     let len = apdu_len(notification, confirmed);
     assert!(
         len <= usize::from(limit),
@@ -64,7 +64,7 @@ fn check(notification: &COVNotificationMultipleRequest, limit: u16, confirmed: b
 }
 
 /// AV-1's PV rows of a notification that may also carry other objects.
-fn av1_pv_rows(notification: &COVNotificationMultipleRequest) -> Vec<Row> {
+fn av1_pv_rows(notification: &CovNotificationMultipleRequest) -> Vec<Row> {
     notification
         .list_of_cov_notifications
         .iter()
@@ -101,7 +101,7 @@ async fn take_unconfirmed(
     h: &Harness,
     expected: &[Row],
     limit: u16,
-) -> Vec<COVNotificationMultipleRequest> {
+) -> Vec<CovNotificationMultipleRequest> {
     let mut taken = Vec::new();
     let mut conveyed = Vec::new();
     while conveyed.last() != expected.last() {
@@ -217,7 +217,7 @@ async fn untimestamped_values_go_in_the_last_notification() {
     }
     assert_eq!(conveyed, expected);
     assert!(taken.len() >= 2, "{} notifications", taken.len());
-    let carries_av2 = |notification: &COVNotificationMultipleRequest| {
+    let carries_av2 = |notification: &CovNotificationMultipleRequest| {
         notification
             .list_of_cov_notifications
             .iter()
@@ -476,7 +476,7 @@ async fn av1_completed(h: &Harness) -> Option<PropertyValue> {
 }
 
 /// PV rows of `object` in a notification that may carry several objects.
-fn pv_rows_of(notification: &COVNotificationMultipleRequest, object: ObjectIdentifier) -> Vec<Row> {
+fn pv_rows_of(notification: &CovNotificationMultipleRequest, object: ObjectIdentifier) -> Vec<Row> {
     notification
         .list_of_cov_notifications
         .iter()
@@ -534,7 +534,7 @@ async fn two_object_harness(confirmed: bool) -> Harness {
 }
 
 /// The newest PV time a notification carries, across its objects.
-fn newest_pv_time(notification: &COVNotificationMultipleRequest) -> Option<Time> {
+fn newest_pv_time(notification: &CovNotificationMultipleRequest) -> Option<Time> {
     [av1(), av2()]
         .into_iter()
         .flat_map(|object| pv_rows_of(notification, object))

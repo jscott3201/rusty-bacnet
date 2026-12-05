@@ -10,11 +10,11 @@ use bacnet_objects::clock::{ClockFrame, ClockReader};
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::traits::BACnetObject;
 use bacnet_services::cov::{
-    COVNotificationRequest, SubscribeCOVPropertyRequest, SubscribeCOVRequest,
+    CovNotificationRequest, SubscribeCOVPropertyRequest, SubscribeCOVRequest,
 };
 use bacnet_services::cov_multiple::{
-    COVNotificationMultipleRequest, COVNotificationValue, COVReference,
-    COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovNotificationMultipleRequest, CovNotificationValue, CovReference,
+    CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
@@ -391,11 +391,11 @@ impl Harness {
             max_notification_delay,
             list_of_cov_subscription_specifications: specs
                 .into_iter()
-                .map(|(object, references)| COVSubscriptionSpecification {
+                .map(|(object, references)| CovSubscriptionSpecification {
                     monitored_object_identifier: object,
                     list_of_cov_references: references
                         .into_iter()
-                        .map(|(property, timestamped)| COVReference {
+                        .map(|(property, timestamped)| CovReference {
                             monitored_property: PropertyReference {
                                 property_identifier: property,
                                 property_array_index: None,
@@ -524,7 +524,7 @@ impl Harness {
     }
 
     /// Wait for the next COV-multiple notification.
-    pub(super) async fn notification(&self) -> COVNotificationMultipleRequest {
+    pub(super) async fn notification(&self) -> CovNotificationMultipleRequest {
         let body = self
             .next_notification(
                 ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION_MULTIPLE,
@@ -532,11 +532,11 @@ impl Harness {
                 "COV-multiple",
             )
             .await;
-        COVNotificationMultipleRequest::decode(&body).unwrap()
+        CovNotificationMultipleRequest::decode(&body).unwrap()
     }
 
     /// Wait for the next ordinary (SubscribeCOV) notification.
-    pub(super) async fn cov_notification(&self) -> COVNotificationRequest {
+    pub(super) async fn cov_notification(&self) -> CovNotificationRequest {
         let body = self
             .next_notification(
                 ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION,
@@ -544,7 +544,7 @@ impl Harness {
                 "COV",
             )
             .await;
-        COVNotificationRequest::decode(&body).unwrap()
+        CovNotificationRequest::decode(&body).unwrap()
     }
 
     /// SubscribeCOVProperty for one property of AV-1.
@@ -728,7 +728,7 @@ pub(super) async fn error_response(h: &Harness) -> Result<(), bacnet_encoding::a
 
 /// `(property, value bytes, time)` rows of the single monitored object.
 pub(super) fn rows(
-    notification: &COVNotificationMultipleRequest,
+    notification: &CovNotificationMultipleRequest,
 ) -> Vec<(PropertyIdentifier, Vec<u8>, Option<Time>)> {
     assert_eq!(notification.list_of_cov_notifications.len(), 1);
     let item = &notification.list_of_cov_notifications[0];
@@ -736,7 +736,7 @@ pub(super) fn rows(
     item.list_of_values
         .iter()
         .map(
-            |COVNotificationValue {
+            |CovNotificationValue {
                  property_identifier,
                  value,
                  time_of_change,
@@ -747,7 +747,7 @@ pub(super) fn rows(
 }
 
 pub(super) fn pv_rows(
-    notification: &COVNotificationMultipleRequest,
+    notification: &CovNotificationMultipleRequest,
 ) -> Vec<(Vec<u8>, Option<Time>)> {
     rows(notification)
         .into_iter()
@@ -756,7 +756,7 @@ pub(super) fn pv_rows(
         .collect()
 }
 
-pub(super) fn envelope(notification: &COVNotificationMultipleRequest) -> Option<(Date, Time)> {
+pub(super) fn envelope(notification: &CovNotificationMultipleRequest) -> Option<(Date, Time)> {
     notification.timestamp
 }
 

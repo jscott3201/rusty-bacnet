@@ -9,7 +9,7 @@ use bacnet_encoding::{apdu::decode_apdu, npdu::decode_npdu};
 use bacnet_objects::analog::{AnalogInputObject, AnalogValueObject};
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::traits::BACnetObject;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_types::enums::{EngineeringUnits, Reliability};
 
 /// How many times each kind of update runs.
@@ -126,7 +126,7 @@ fn notified_values(sent: &SendLog, from: usize, oid: ObjectIdentifier) -> Vec<Pr
                 request.service_choice,
                 UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION
             );
-            let notification = COVNotificationRequest::decode(&request.service_request).unwrap();
+            let notification = CovNotificationRequest::decode(&request.service_request).unwrap();
             assert_eq!(notification.monitored_object_identifier, oid);
             let reported = notification
                 .list_of_values

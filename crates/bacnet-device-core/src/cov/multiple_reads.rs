@@ -5,7 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use bacnet_objects::traits::BACnetObject;
-use bacnet_services::cov_multiple::COVNotificationValue;
+use bacnet_services::cov_multiple::CovNotificationValue;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
@@ -18,7 +18,7 @@ use super::{CovObservation, CovSubscription};
 /// once; [`MultipleReads::reports`] later qualifies it without object reads.
 pub(crate) struct PreparedReference {
     /// Conveyed values without Time_Of_Change.
-    pub(crate) values: Vec<COVNotificationValue>,
+    pub(crate) values: Vec<CovNotificationValue>,
     /// Baseline established by conveying these values.
     pub(crate) observation: CovObservation,
     oid: ObjectIdentifier,
@@ -92,7 +92,7 @@ impl MultipleReads {
                 values: prepared
                     .values()
                     .into_iter()
-                    .map(|value| COVNotificationValue {
+                    .map(|value| CovNotificationValue {
                         property_identifier: value.property_identifier,
                         property_array_index: value.property_array_index,
                         value: value.value,
@@ -131,7 +131,7 @@ impl MultipleReads {
         }
         .ok()?;
         Some(PreparedReference {
-            values: vec![COVNotificationValue {
+            values: vec![CovNotificationValue {
                 property_identifier,
                 property_array_index: sub.monitored_property_array_index,
                 value: prepared.encoded.clone(),
@@ -173,14 +173,14 @@ impl MultipleReads {
     pub(crate) fn with_flags_companion(
         &self,
         oid: &ObjectIdentifier,
-        mut values: Vec<COVNotificationValue>,
-    ) -> Vec<COVNotificationValue> {
+        mut values: Vec<CovNotificationValue>,
+    ) -> Vec<CovNotificationValue> {
         if values
             .iter()
             .all(|v| v.property_identifier != PropertyIdentifier::STATUS_FLAGS)
             && let Some(encoded) = self.encoded_flags(oid)
         {
-            values.push(COVNotificationValue {
+            values.push(CovNotificationValue {
                 property_identifier: PropertyIdentifier::STATUS_FLAGS,
                 property_array_index: None,
                 value: encoded.to_vec(),

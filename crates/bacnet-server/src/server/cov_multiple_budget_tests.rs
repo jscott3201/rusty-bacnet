@@ -13,7 +13,7 @@ use super::super::cov_wire_test_support::*;
 use super::super::*;
 use bacnet_device_core::cov::CovPolicy;
 use bacnet_objects::analog::AnalogValueObject;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_types::enums::EngineeringUnits;
 
 const DELAY: u32 = 10;
@@ -64,7 +64,7 @@ async fn sent(h: &Harness) -> Vec<(u32, u32)> {
         let Apdu::UnconfirmedRequest(request) = apdu else {
             return true;
         };
-        let report = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+        let report = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
         let object = report.list_of_cov_notifications[0].monitored_object_identifier;
         all.push((
             report.subscriber_process_identifier,

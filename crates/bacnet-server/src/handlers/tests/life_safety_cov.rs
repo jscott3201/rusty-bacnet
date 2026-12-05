@@ -4,7 +4,7 @@ use bacnet_types::error::RemoteError;
 use bacnet_objects::life_safety::{LifeSafetyPointObject, LifeSafetyZoneObject};
 use bacnet_services::cov::SubscribeCOVPropertyRequest;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_types::constructed::PropertyReference;
 
@@ -123,10 +123,10 @@ fn life_safety_multiple_property_cov_rejection_keeps_the_earlier_reference() {
             issue_confirmed_notifications: false,
             lifetime: Some(300),
             max_notification_delay: Some(10),
-            list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+            list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
                 monitored_object_identifier: oid,
                 list_of_cov_references: vec![
-                    COVReference {
+                    CovReference {
                         monitored_property: PropertyReference {
                             property_identifier: PropertyIdentifier::SILENCED,
                             property_array_index: None,
@@ -134,7 +134,7 @@ fn life_safety_multiple_property_cov_rejection_keeps_the_earlier_reference() {
                         cov_increment: None,
                         timestamped: false,
                     },
-                    COVReference {
+                    CovReference {
                         monitored_property: PropertyReference {
                             property_identifier: property,
                             property_array_index: None,

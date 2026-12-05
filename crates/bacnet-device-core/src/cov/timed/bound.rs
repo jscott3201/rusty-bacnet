@@ -176,7 +176,7 @@ impl TimedHistories {
 #[cfg(test)]
 mod tests {
     use bacnet_services::cov_multiple::{
-        COVNotificationItem, COVNotificationMultipleRequest, COVNotificationValue,
+        CovNotificationItem, CovNotificationMultipleRequest, CovNotificationValue,
     };
     use bacnet_types::enums::{ObjectType, PropertyIdentifier};
     use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
@@ -202,13 +202,13 @@ mod tests {
         change: &TimedChange,
     ) -> Vec<u8> {
         let frame = change.frame();
-        let request = COVNotificationMultipleRequest {
+        let request = CovNotificationMultipleRequest {
             subscriber_process_identifier: context.process_id,
             initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, device)
                 .unwrap(),
             time_remaining,
             timestamp: Some((frame.local_date, frame.local_time)),
-            list_of_cov_notifications: vec![COVNotificationItem {
+            list_of_cov_notifications: vec![CovNotificationItem {
                 monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_VALUE, 1)
                     .unwrap(),
                 list_of_values: change.values().to_vec(),
@@ -224,7 +224,7 @@ mod tests {
         let sample = CovSample::new(&PropertyValue::Real(22.5)).unwrap();
         TimedChange::new(
             frame(second),
-            vec![COVNotificationValue {
+            vec![CovNotificationValue {
                 property_identifier: PropertyIdentifier::PRESENT_VALUE,
                 property_array_index: None,
                 value: vec![0x44, 0x41, 0xB4, 0x00, 0x00],
@@ -328,7 +328,7 @@ mod tests {
         // 136 as it is held, and the eight octets its capture instant no
         // longer takes (#2320).
         assert_eq!(std::mem::size_of::<TimedChange>(), 136);
-        assert_eq!(std::mem::size_of::<COVNotificationValue>(), 48);
+        assert_eq!(std::mem::size_of::<CovNotificationValue>(), 48);
         assert_eq!((CHANGE_MEMORY, VALUE_MEMORY), (144, 56));
         // The smallest change, one empty value, and a REAL Present_Value,
         // whose value takes five octets.

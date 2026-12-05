@@ -19,7 +19,7 @@ use crate::mutation::MutationPolicy;
 use bacnet_encoding::npdu::decode_npdu;
 use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_services::object_mgmt::{CreateObjectRequest, ObjectSpecifier};
 use bacnet_types::constructed::PropertyReference;
@@ -216,11 +216,11 @@ fn subscribe(lifetime: u32, specs: Vec<(ObjectIdentifier, Vec<PropertyReference>
         max_notification_delay: Some(0),
         list_of_cov_subscription_specifications: specs
             .into_iter()
-            .map(|(object, references)| COVSubscriptionSpecification {
+            .map(|(object, references)| CovSubscriptionSpecification {
                 monitored_object_identifier: object,
                 list_of_cov_references: references
                     .into_iter()
-                    .map(|monitored_property| COVReference {
+                    .map(|monitored_property| CovReference {
                         monitored_property,
                         cov_increment: None,
                         timestamped: false,

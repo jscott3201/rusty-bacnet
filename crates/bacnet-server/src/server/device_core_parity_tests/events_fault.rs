@@ -7,7 +7,7 @@
 //! transition and a second report. What both sent is kept sorted by
 //! recipient, so the test checks what was told, not its order.
 use super::*;
-use bacnet_services::cov::{COVNotificationRequest, SubscribeCOVRequest};
+use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
 use bacnet_types::enums::UnconfirmedServiceChoice;
 
 /// An Analog Value faulting outside 0 to 100 by its own reliability
@@ -56,7 +56,7 @@ fn told(wire: &Wire) -> Told {
         let notification = bacnet_encoding::constructed::decode_event_notification(params);
         return Told::Event(notification.unwrap().to_state);
     }
-    let values = COVNotificationRequest::decode(params)
+    let values = CovNotificationRequest::decode(params)
         .unwrap()
         .list_of_values;
     let flags = values

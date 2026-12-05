@@ -168,7 +168,7 @@ fn subscribe_cov_update_existing_entry_allowed_at_capacity() {
 #[test]
 fn subscribe_cov_property_multiple_handler_returns_initial_subscriptions() {
     use bacnet_services::cov_multiple::{
-        COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+        CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
     };
     use bacnet_types::constructed::PropertyReference;
 
@@ -182,10 +182,10 @@ fn subscribe_cov_property_multiple_handler_returns_initial_subscriptions() {
         issue_confirmed_notifications: false,
         lifetime: Some(300),
         max_notification_delay: Some(10),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: oid,
             list_of_cov_references: vec![
-                COVReference {
+                CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PropertyIdentifier::PRESENT_VALUE,
                         property_array_index: None,
@@ -193,7 +193,7 @@ fn subscribe_cov_property_multiple_handler_returns_initial_subscriptions() {
                     cov_increment: Some(0.5),
                     timestamped: false,
                 },
-                COVReference {
+                CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PropertyIdentifier::STATUS_FLAGS,
                         property_array_index: None,
@@ -230,7 +230,7 @@ fn subscribe_cov_property_multiple_handler_returns_initial_subscriptions() {
 #[test]
 fn subscribe_cov_property_multiple_deduplicates_initial_subscriptions() {
     use bacnet_services::cov_multiple::{
-        COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+        CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
     };
     use bacnet_types::constructed::PropertyReference;
 
@@ -247,15 +247,15 @@ fn subscribe_cov_property_multiple_deduplicates_initial_subscriptions() {
         issue_confirmed_notifications: false,
         lifetime: Some(300),
         max_notification_delay: Some(10),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: oid,
             list_of_cov_references: vec![
-                COVReference {
+                CovReference {
                     monitored_property: property.clone(),
                     cov_increment: Some(0.5),
                     timestamped: false,
                 },
-                COVReference {
+                CovReference {
                     monitored_property: property,
                     cov_increment: Some(0.75),
                     timestamped: true,
@@ -277,7 +277,7 @@ fn subscribe_cov_property_multiple_deduplicates_initial_subscriptions() {
 #[test]
 fn subscribe_cov_property_multiple_cancellation_removes_context_or_specs() {
     use bacnet_services::cov_multiple::{
-        COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+        CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
     };
     use bacnet_types::constructed::PropertyReference;
 
@@ -291,10 +291,10 @@ fn subscribe_cov_property_multiple_cancellation_removes_context_or_specs() {
         issue_confirmed_notifications: false,
         lifetime: Some(300),
         max_notification_delay: Some(10),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: oid,
             list_of_cov_references: vec![
-                COVReference {
+                CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PropertyIdentifier::PRESENT_VALUE,
                         property_array_index: None,
@@ -302,7 +302,7 @@ fn subscribe_cov_property_multiple_cancellation_removes_context_or_specs() {
                     cov_increment: Some(0.5),
                     timestamped: false,
                 },
-                COVReference {
+                CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PropertyIdentifier::STATUS_FLAGS,
                         property_array_index: None,
@@ -323,9 +323,9 @@ fn subscribe_cov_property_multiple_cancellation_removes_context_or_specs() {
         issue_confirmed_notifications: false,
         lifetime: None,
         max_notification_delay: None,
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: oid,
-            list_of_cov_references: vec![COVReference {
+            list_of_cov_references: vec![CovReference {
                 monitored_property: PropertyReference {
                     property_identifier: PropertyIdentifier::PRESENT_VALUE,
                     property_array_index: None,

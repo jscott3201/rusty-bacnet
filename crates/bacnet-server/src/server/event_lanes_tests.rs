@@ -25,7 +25,7 @@ use bacnet_objects::event_log::EventLogObject;
 use bacnet_objects::notification_class::NotificationClass;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_services::common::BACnetPropertyValue;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_services::wpm::{WriteAccessSpecification, WritePropertyMultipleRequest};
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
@@ -244,7 +244,7 @@ impl Probe {
                 ack: n.notify_type == NotifyType::ACK_NOTIFICATION,
             }
         } else if request.service_choice == UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION {
-            let n = COVNotificationRequest::decode(&request.service_request).unwrap();
+            let n = CovNotificationRequest::decode(&request.service_request).unwrap();
             let status = n
                 .list_of_values
                 .iter()

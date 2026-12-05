@@ -65,6 +65,9 @@ const XD_PATHS: &[(&str, &str)] = &[
         "ReinitializedState",
         "0-ReinitializeDevice-Request/reinitialized-state-of-device",
     ),
+    // The type names take the Sc case (#2924); the XD keeps the SC acronym.
+    ("ScConnectionState", "0-BACnetSCConnectionState"),
+    ("ScHubConnectorState", "0-BACnetSCHubConnectorState"),
     // The enum names the bits of the ServicesSupported bit string.
     ("ServiceSupported", "0-BACnetServicesSupported"),
 ];
@@ -180,8 +183,8 @@ fn our_tables() -> Vec<(&'static str, Members)> {
         Relationship,
         Reliability,
         RestartReason,
-        SCConnectionState,
-        SCHubConnectorState,
+        ScConnectionState,
+        ScHubConnectorState,
         Segmentation,
         ServiceSupported,
         ShedState,
