@@ -2092,11 +2092,10 @@ To release:
    unreleased, linking its source instead of docs.rs. Set that key on a
    crate that is new since the last release. Pages that link to source
    files at the release tag (`v${release}/crates/...`) follow the tag too,
-   and no test checks that those paths exist: when files have moved between
-   crates since the last release, retarget the links in the same PR (for
-   0.16.0: `tui/network.mdx` and `tui/writes.mdx` link `bbmd` and `safety`
-   files that moved from `bacnet-ops` to `bacnet-tool`, #2560). Each script rewrites the
-   generated part of its pages and leaves the authored text around it;
+   and no test checks that those paths exist; the guide prose audit below
+   retargets links to files that moved since the last release. Each script
+   rewrites the generated part of its pages and leaves the authored text
+   around it;
    `--check` changes nothing and fails when a page is stale:
 
    ```bash
@@ -2133,6 +2132,31 @@ To release:
    that the sample still opens with its banner naming the reference
    configuration. The files change rarely, so concurrent PRs seldom
    conflict over them.
+
+   **Guide prose audit (#2798).** A PR that changes behaviour updates the
+   guide pages with it, so between releases their text follows `dev` while
+   their version claims (a page that "describes v0.15.0", links at the
+   release tag) stay on the last release. Before this PR, a docs PR with
+   the versions unchanged reads the guide pages against `dev` as it will be
+   released, and checks each flag, method, keyword, default, limit and
+   output field against the code, not against the changelog fragments.
+   Start from the pages changed since the last tag and the API the
+   fragments name:
+
+   ```bash
+   git diff --stat v0.15.0 origin/dev -- website/src/content/docs
+   ls changelog.d/
+   ```
+
+   That PR fixes what is wrong, retargets `v${release}` links to files that
+   moved since the last release (for 0.16.0, #2560 moved the `bbmd` and
+   `safety` modules from `bacnet-ops` to `bacnet-tool` and the connection
+   doctor into `bacnet-cli`), and lists what only the version change
+   decides, for this PR to do: the version claims, the
+   `` :::note[On `dev` after the release] `` callouts to fold into the text,
+   and text that says "after this release" or "on `dev`" outside them. Run
+   it when the release's scope is merged: a later PR that changes a page
+   updates its text as usual.
 
    **README site links and versions (#2105).** GitHub shows the `dev`
    README, but the website is published from the release, so the README
@@ -2206,10 +2230,16 @@ To release:
    ```
 
    Dispatch Pages (`docs-pages.yml`, publish) only after both pass, so the
-   site never says a sample pins a release before that is checked. A
-   dispatch between releases publishes `dev`'s page text under the release's
-   version claims; until the release audit of the pages' prose is done, keep
-   to dispatches at a release.
+   site never says a sample pins a release before that is checked.
+
+   Pages is dispatched at a release and not between releases. The site
+   builds from `dev`, whose guide pages describe `dev` under the last
+   release's version claims (see the guide prose audit in step 1) and link
+   files at the release tag that may exist only from the next one, so a
+   dispatch between releases would publish both. A correction that can't
+   wait is the one exception: dispatch it knowing that every guide page then
+   describes `dev` while it names the last release, until the next release
+   is published.
 
 ### Jobs
 
