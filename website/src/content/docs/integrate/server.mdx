@@ -103,7 +103,7 @@ CI compiles the Rust file and runs it in the `server_device` integration tests, 
 An input's value comes from your application, not from the network. Set it through the server, so that subscribers are notified:
 
 - Rust's `set_present_value_local(&oid, value)` takes Analog, Binary and Multi-state Inputs, Values whose Present_Value isn't commandable, a Loop's output, and Life Safety Points and Zones. For the Inputs, Values and Loop it refuses an object whose Out_Of_Service is TRUE, since a client is then simulating its value; a Life Safety object takes the value either way. `write_local(..)` makes the same write a network WriteProperty would, at a priority, for commandable objects.
-- Python's `set_present_value_local(object_id, value)` takes Analog, Binary and Multi-state Inputs, a Loop's output and Life Safety objects. `write_property_local(..., source_object=None)` makes a network-equivalent write.
+- Python's `set_present_value_local(object_id, value)` takes the same objects, with the same Out_Of_Service rule. `write_property_local(..., source_object=None)` makes a network-equivalent write.
 
 Local writes are trusted: no [server policy](/rusty-bacnet/integrate/security/) is asked. Read a served value back with Rust's `read_local(..)` or Python's `read_property(..)`, which evaluate it as a network ReadProperty does. In Rust, `server.database()` is the raw object database, behind a Tokio lock; don't hold its guard across an `.await`.
 

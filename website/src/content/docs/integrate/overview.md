@@ -14,7 +14,7 @@ description: "Choose an application owner and find release API contracts and evi
 | Join BACnet networks and reach devices behind a router | [Route between networks](/rusty-bacnet/integrate/router/) with `BACnetRouter` |
 | Request and respond as one device through one transport | [Shared endpoints](/rusty-bacnet/integrate/shared-endpoints/) for B/IP, SC or MS/TP |
 | Associate a B/IP socket with a Network Port object | [Network Port registration](/rusty-bacnet/integrate/network-ports/#register-a-bip-receiving-port) |
-| Learn and answer local network-number queries | [Passive Number controls](/rusty-bacnet/integrate/network-ports/); no discovery command or startup announcement required |
+| Learn and answer local network-number queries | [Number controls](/rusty-bacnet/integrate/network-ports/#let-passive-number-learning-do-its-work); the owner asks and learns on its own, with no command or startup announcement required |
 | Connect through an SC hub | [BACnet/SC setup](/rusty-bacnet/connect/bacnet-sc/), with explicit trust, credentials and durable device identity |
 | Decide which peers may write to or control your server | [Restrict who can change a device](/rusty-bacnet/integrate/security/) |
 | Describe your device's objects and services in a PICS | [Generate a PICS for your device](/rusty-bacnet/integrate/pics/) |
