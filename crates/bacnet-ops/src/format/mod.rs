@@ -62,8 +62,9 @@ pub(crate) use units::unit_symbol;
 ///
 /// A value read by ReadPropertyMultiple is a slice of the answer the client
 /// received, not a copy, so it keeps that whole answer's buffer alive while
-/// it lives. A holder that keeps a value past the read that fetched it
-/// copies it out first ([`Bytes::copy_from_slice`]), as the watch hub does.
+/// it lives; one read by ReadProperty holds a buffer of its own. A holder
+/// that keeps a value past the read that fetched it copies a slice out
+/// first ([`Bytes::copy_from_slice`]), as the watch hub does.
 pub type RawRow = (PropertyIdentifier, Result<Bytes, PropertyError>);
 
 /// Why one property of a read has no value, while the rest of the read

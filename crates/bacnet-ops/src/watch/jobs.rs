@@ -38,7 +38,7 @@ use crate::client::{device_error, failed_locally, unreachable};
 pub(super) use crate::device::Answer;
 use crate::device::confirm::{left_silence, named, silence};
 use crate::device::{DeviceAddress, Settled, path_to};
-use crate::format::{PropertyError, RawRow};
+use crate::format::{PropertyError, RawRow, owned_octets};
 
 /// How long one cancel may take before it is given up.
 const CANCEL_WAIT: Duration = Duration::from_secs(30);
@@ -338,17 +338,20 @@ async fn read<T: TransportPort + 'static>(
     )
     .await;
     client.settle(&reader);
-    // The hub keeps these rows past the read: copied out of its answer.
+    // The hub keeps these rows past the read: an RPM answer's values are
+    // copied out of it, a ReadProperty value keeps its own buffer.
     read.map(kept).map_err(device_error)
 }
 
-/// `rows` with each value copied out of the answer it came in, for the hub
-/// to keep: a ReadPropertyMultiple value is a slice of that whole answer,
-/// which a point's snapshot and its samples would otherwise keep alive for
-/// as long as they hold the value.
-fn kept(rows: Vec<RawRow>) -> Vec<RawRow> {
+/// `rows` with each value in a buffer of its own, for the hub to keep
+/// ([`owned_octets`]): a ReadPropertyMultiple value is a slice of that whole
+/// answer, which a point's snapshot and its samples would otherwise keep
+/// alive for as long as they hold the value, so it is copied out at its own
+/// size; a ReadProperty value already holds the client's buffer alone and
+/// is kept as it is.
+pub(super) fn kept(rows: Vec<RawRow>) -> Vec<RawRow> {
     rows.into_iter()
-        .map(|(property, value)| (property, value.map(|raw| Bytes::copy_from_slice(&raw))))
+        .map(|(property, value)| (property, value.map(|raw| Bytes::from(owned_octets(raw)))))
         .collect()
 }
 
@@ -502,7 +505,8 @@ pub(super) async fn poll<T: TransportPort + 'static>(
         None => Vec::new(),
     };
     Polled {
-        // The hub keeps these rows past the poll: copied out of its answers.
+        // The hub keeps these rows past the poll: an RPM answer's values are
+        // copied out of it, a ReadProperty value keeps its own buffer.
         rows: read_rows
             .into_iter()
             .map(|(key, rows)| (key, rows.map(kept)))

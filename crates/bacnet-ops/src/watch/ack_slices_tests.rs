@@ -1,9 +1,10 @@
 //! Where the values of a ReadPropertyMultiple answer live (#2944): a read's
 //! rows are slices of the answer the client received, with no copy, and
 //! what the hub keeps past the read is copied out of it, so a value it
-//! holds doesn't keep the whole answer's buffer alive. The lab's link keeps
-//! each answer it hands the client ([`Quirks::rpm_acks`]), so a test knows
-//! where those buffers lie.
+//! holds doesn't keep the whole answer's buffer alive; a ReadProperty value
+//! keeps the buffer the client gave it, with no copy there either. The
+//! lab's link keeps each answer it hands the client ([`Quirks::rpm_acks`]),
+//! so a test knows where those buffers lie.
 //!
 //! [`Quirks::rpm_acks`]: super::test_lab::Quirks::rpm_acks
 
@@ -16,6 +17,7 @@ use bytes::Bytes;
 
 use super::Via;
 use super::hub::{Source, WatchOptions};
+use super::jobs::kept;
 use super::test_lab::{LAB, Lab, ai, lab_at, object, settle};
 use crate::client::batch::{self, BatchRow};
 use crate::client::{ReadVia, Wanted};
@@ -149,5 +151,40 @@ async fn the_hub_keeps_copies_of_the_answer_s_values() {
     }
     assert_eq!(vias, [Via::First, Via::Poll]);
     drop(lease);
+    lab.stop().await;
+}
+
+/// What the hub keeps of a read ([`kept`], on its first reads and polls):
+/// a ReadProperty value, from a device that refuses RPM, in the buffer the
+/// client gave it, with no copy; an RPM answer's values copied out of it.
+#[tokio::test(start_paused = true)]
+async fn the_hub_keeps_a_read_property_value_s_own_buffer() {
+    let lab = lab().await;
+    let mut reader = lab.client.reader(&lab_at(), Some(LAB));
+    let (rows, via) = reader
+        .properties(ai(1), Wanted::List(&WANTED))
+        .await
+        .unwrap();
+    assert_eq!(via, ReadVia::Rpm);
+    let answers = received(&lab);
+    let rows = kept(rows);
+    for value in values(&rows) {
+        assert!(
+            !inside(&answers, value),
+            "the hub keeps the answer's {value:?}"
+        );
+    }
+
+    lab.quirks.refuse_rpm.store(true, Ordering::Relaxed);
+    let mut reader = lab.client.reader(&lab_at(), Some(LAB));
+    let (rows, via) = reader
+        .properties(ai(1), Wanted::List(&WANTED))
+        .await
+        .unwrap();
+    assert_eq!(via, ReadVia::Rp);
+    let read: Vec<*const u8> = values(&rows).iter().map(|v| v.as_ptr()).collect();
+    let rows = kept(rows);
+    let held: Vec<*const u8> = values(&rows).iter().map(|v| v.as_ptr()).collect();
+    assert_eq!(held, read, "the hub copied a ReadProperty value");
     lab.stop().await;
 }
