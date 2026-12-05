@@ -132,13 +132,14 @@ fn ee1() -> Result<ObjectIdentifier, Error> {
 /// The second device's database: the Device, AI-7 at 20, EE-1 and
 /// Notification Class 1.
 fn database() -> Result<ObjectDatabase, Error> {
-    use crate::objects::{DEVICE, VENDOR};
+    use crate::objects::{CLAIMED_REVISION, DEVICE, VENDOR};
     let services: Vec<_> = report::SERVICES
         .iter()
         .chain(report::EVENT_SERVICES)
         .copied()
         .collect();
     let identity = DeviceIdentity::new(DEVICE, VENDOR)?
+        .with_protocol_revision(CLAIMED_REVISION)
         .with_segmentation(bacnet_types::enums::Segmentation::NO_SEGMENTATION)
         .with_services(&services);
     let mut input = AnalogInputObject::new(7, "AI-7", EngineeringUnits::DEGREES_CELSIUS)?;

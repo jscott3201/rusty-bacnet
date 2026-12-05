@@ -38,6 +38,7 @@ use bacnet_types::constructed::BACnetAddress;
 use bacnet_types::enums::EngineeringUnits;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::protocol_revision::ProtocolRevision;
 use bytes::{Bytes, BytesMut};
 
 /// The heap the objects image gives its allocator, in octets.
@@ -52,6 +53,11 @@ pub const ARENA: usize = 16 * 1024;
 pub const DEVICE: u32 = 1234;
 /// The device's vendor identifier.
 pub const VENDOR: u16 = 0x0105;
+/// The Protocol_Revision the device claims (#2846, #2847): its
+/// Protocol_Revision, the length of its two "supported" bit strings, and
+/// the object types its database takes. A constant, as the rest of its
+/// identity is; the points, reporting and enrollment images claim it too.
+pub const CLAIMED_REVISION: ProtocolRevision = ProtocolRevision::DEFAULT;
 /// The longest reply the requests' client takes, as its requests say.
 pub const MAX_REPLY: u16 = 1476;
 
@@ -191,6 +197,7 @@ pub(crate) fn requester() -> CommandOrigin {
 /// inactive and BV-2 active, both with commandable Present_Values.
 pub(crate) fn device() -> Result<(DeviceIdentity, ObjectDatabase), Error> {
     let identity = DeviceIdentity::new(DEVICE, VENDOR)?
+        .with_protocol_revision(CLAIMED_REVISION)
         .with_segmentation(bacnet_types::enums::Segmentation::NO_SEGMENTATION)
         .with_services(SERVICES);
     let mut extra: Vec<Box<dyn BACnetObject>> = Vec::new();
