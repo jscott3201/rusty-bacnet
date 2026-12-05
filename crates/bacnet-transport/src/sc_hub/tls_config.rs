@@ -2,11 +2,12 @@
 
 use std::{fmt, path::Path, sync::Arc};
 
-use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
+use crate::sc::{ScAuthenticationPolicy, ScKeyExchangePolicy, ScPeerChainLimit};
 use crate::sc_tls::ScTlsConfigError;
-use crate::sc_tls::key_exchange::KeyExchange;
+use crate::sc_tls::key_exchange::{self, KeyExchange};
 use crate::sc_tls::material::Material;
-use crate::sc_tls::server_accept::{ServerAcceptor, resolved_server_configs, server_configs};
+use crate::sc_tls::server_accept::{ServerAcceptor, resolved_server_configs};
+use crate::sc_tls::session::Local;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 /// Validated hub credentials with explicit trust, mandatory client authentication,
@@ -26,6 +27,12 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 /// SecP256r1MLKEM768 and the classical x25519, secp256r1 and secp384r1, and
 /// settles on a hybrid with every client that offers one, wherever the
 /// client lists it. Change it with [`Self::with_key_exchange_policy`].
+///
+/// Which certificate signatures the hub verifies follows an
+/// [`ScAuthenticationPolicy`], by default `AnySupported`: every algorithm
+/// the TLS library supports, ML-DSA included. `MlDsaRequired` is the opt-in
+/// mode for a site whose every device has an ML-DSA certificate; set it
+/// with [`Self::with_authentication_policy`], after `HybridRequired`.
 ///
 /// A client that presents more certificates than an [`ScPeerChainLimit`]
 /// (default 4) is refused before its chain is verified, and counted in
@@ -111,8 +118,8 @@ pub struct ScHubTlsConfig {
     hybrid_only: Option<Arc<rustls::ServerConfig>>,
     /// Trust and the parsed identity, to rebuild from under another policy.
     material: Material,
-    key_exchange: KeyExchange,
-    peer_chain_limit: ScPeerChainLimit,
+    /// The settings both configurations above were built from.
+    local: Local,
     certificate_bindings: Option<super::ScHubCertificateBindings>,
     broadcast_rate: super::ScHubBroadcastRatePolicy,
     control_rate: crate::sc::ScControlRateLimit,
@@ -184,15 +191,17 @@ impl ScHubTlsConfig {
     }
 
     fn build(material: Material) -> Result<Self, ScTlsConfigError> {
-        let peer_chain_limit = ScPeerChainLimit::default();
-        let (key_exchange, inner, hybrid_only) =
-            server_configs(&material, ScKeyExchangePolicy::default(), peer_chain_limit)?;
+        let local = Local {
+            key_exchange: key_exchange::resolve(ScKeyExchangePolicy::default())?,
+            authentication: ScAuthenticationPolicy::default(),
+            peer_chain_limit: ScPeerChainLimit::default(),
+        };
+        let (inner, hybrid_only) = resolved_server_configs(&material, local)?;
         Ok(Self {
             inner,
             hybrid_only,
             material,
-            key_exchange,
-            peer_chain_limit,
+            local,
             certificate_bindings: None,
             broadcast_rate: super::ScHubBroadcastRatePolicy::default(),
             control_rate: crate::sc::ScControlRateLimit::default(),
@@ -215,8 +224,11 @@ impl ScHubTlsConfig {
     /// already checked, with a new session store. Asking again for the
     /// policy already asked for changes and rebuilds nothing.
     ///
-    /// The one error is [`ScTlsConfigError::KeyExchangeUnavailable`]: see
-    /// [`ScKeyExchangePolicy`] on the FIPS module.
+    /// The errors are [`ScTlsConfigError::KeyExchangeUnavailable`] (see
+    /// [`ScKeyExchangePolicy`] on the FIPS module) and, on a hub under
+    /// [`ScAuthenticationPolicy::MlDsaRequired`], which needs
+    /// `HybridRequired`, [`ScTlsConfigError::AuthenticationUnavailable`] for
+    /// any other policy: set the authentication policy back first.
     ///
     /// ```
     /// use bacnet_transport::sc::ScKeyExchangePolicy;
@@ -227,15 +239,82 @@ impl ScHubTlsConfig {
     /// }
     /// ```
     pub fn with_key_exchange_policy(
-        mut self,
+        self,
         policy: ScKeyExchangePolicy,
     ) -> Result<Self, ScTlsConfigError> {
-        if policy == self.key_exchange.requested() {
+        if policy == self.local.key_exchange.requested() {
             return Ok(self);
         }
-        // Only these three fields: every other setting is the caller's.
-        (self.key_exchange, self.inner, self.hybrid_only) =
-            server_configs(&self.material, policy, self.peer_chain_limit)?;
+        let local = Local {
+            key_exchange: key_exchange::resolve(policy)?,
+            ..self.local
+        };
+        self.rebuilt(local)
+    }
+
+    /// Set which certificate signatures this hub verifies, and so which
+    /// clients it accepts (#2872). The default is
+    /// [`ScAuthenticationPolicy::AnySupported`].
+    ///
+    /// [`ScAuthenticationPolicy::MlDsaRequired`] is for a site whose every
+    /// device has an ML-DSA-65 or ML-DSA-87 certificate: a client with any
+    /// other is refused, and counted in
+    /// [`ScHubOutcomeCounts::authentication_refusals`](super::ScHubOutcomeCounts::authentication_refusals).
+    /// It is outside the required TLS profile, so no other vendor's device
+    /// is known to connect to such a hub, and the hub logs a warning when it
+    /// starts. See [`ScAuthenticationPolicy`] for what it needs; each need
+    /// is checked here, and the error says which one failed:
+    ///
+    /// - [`ScTlsConfigError::AuthenticationUnavailable`]: the key-exchange
+    ///   policy is not `HybridRequired` (call
+    ///   [`Self::with_key_exchange_policy`] first), or the TLS library runs
+    ///   its FIPS module;
+    /// - [`ScTlsConfigError::AuthenticationPolicy`]: a trusted CA
+    ///   certificate, a certificate of the hub's chain or its key is not
+    ///   ML-DSA-65 or ML-DSA-87.
+    ///
+    /// As [`Self::with_key_exchange_policy`] does, this changes the TLS
+    /// policy and no other setting, and rebuilds the TLS configurations from
+    /// the trust and identity already checked, with a new session store: no
+    /// session made under one policy is resumed under another. Asking again
+    /// for the policy already set changes and rebuilds nothing.
+    ///
+    /// ```
+    /// use bacnet_transport::sc::{ScAuthenticationPolicy, ScKeyExchangePolicy};
+    /// use bacnet_transport::sc_hub::ScHubTlsConfig;
+    /// use bacnet_transport::sc_tls::ScTlsConfigError;
+    /// fn ml_dsa_site(tls: ScHubTlsConfig) -> Result<ScHubTlsConfig, ScTlsConfigError> {
+    ///     tls.with_key_exchange_policy(ScKeyExchangePolicy::HybridRequired)?
+    ///         .with_authentication_policy(ScAuthenticationPolicy::MlDsaRequired)
+    /// }
+    /// ```
+    pub fn with_authentication_policy(
+        self,
+        policy: ScAuthenticationPolicy,
+    ) -> Result<Self, ScTlsConfigError> {
+        if policy == self.local.authentication {
+            return Ok(self);
+        }
+        let local = Local {
+            authentication: policy,
+            ..self.local
+        };
+        self.rebuilt(local)
+    }
+
+    /// The TLS configurations rebuilt for `local`, whose key-exchange policy
+    /// is already resolved, after the authentication policy's checks: the
+    /// one way a setting of this type reaches rustls. Only the TLS fields
+    /// change: every other setting is the caller's.
+    fn rebuilt(mut self, local: Local) -> Result<Self, ScTlsConfigError> {
+        crate::sc_tls::authentication::check(local.authentication, local.key_exchange)?;
+        crate::sc_tls::authentication::check_material(
+            local.authentication,
+            &self.material.anchor_keys,
+            &self.material.certified,
+        )?;
+        (self.inner, self.hybrid_only) = resolved_server_configs(&self.material, local)?;
+        self.local = local;
         Ok(self)
     }
 
@@ -259,35 +338,38 @@ impl ScHubTlsConfig {
     ///     Ok(tls.with_peer_chain_limit(ScPeerChainLimit::new(3)?)?)
     /// }
     /// ```
-    pub fn with_peer_chain_limit(
-        mut self,
-        limit: ScPeerChainLimit,
-    ) -> Result<Self, ScTlsConfigError> {
-        if limit == self.peer_chain_limit {
+    pub fn with_peer_chain_limit(self, limit: ScPeerChainLimit) -> Result<Self, ScTlsConfigError> {
+        if limit == self.local.peer_chain_limit {
             return Ok(self);
         }
-        (self.inner, self.hybrid_only) =
-            resolved_server_configs(&self.material, self.key_exchange, limit)?;
-        self.peer_chain_limit = limit;
-        Ok(self)
+        let local = Local {
+            peer_chain_limit: limit,
+            ..self.local
+        };
+        self.rebuilt(local)
     }
 
     /// How many certificates a client may present (#2891).
     pub fn peer_chain_limit(&self) -> ScPeerChainLimit {
-        self.peer_chain_limit
+        self.local.peer_chain_limit
     }
 
     /// The key-exchange policy in force. It is the policy asked for, except
     /// where [`Self::key_exchange_fips_fallback`] says otherwise.
     pub fn key_exchange_policy(&self) -> ScKeyExchangePolicy {
-        self.key_exchange.policy
+        self.local.key_exchange.policy
+    }
+
+    /// The authentication policy in force (#2872).
+    pub fn authentication_policy(&self) -> ScAuthenticationPolicy {
+        self.local.authentication
     }
 
     /// Whether `PreferHybrid` was lowered to `ClassicalOnly` because the TLS
     /// library's FIPS module cannot run ML-KEM on this CPU; see
     /// [`ScKeyExchangePolicy`]. A warning was logged when it happened.
     pub fn key_exchange_fips_fallback(&self) -> bool {
-        self.key_exchange.fips_fallback
+        self.local.key_exchange.fips_fallback
     }
 
     /// What this configuration can negotiate, read back from the provider
@@ -296,7 +378,7 @@ impl ScHubTlsConfig {
     /// handshakes do.
     pub fn algorithms(&self) -> crate::sc::ScTlsAlgorithms {
         crate::sc_tls::algorithms::read(
-            self.key_exchange.policy,
+            self.local.key_exchange.policy,
             self.inner.crypto_provider(),
             Some(&self.material.certified),
         )
@@ -307,12 +389,12 @@ impl ScHubTlsConfig {
     /// only way to make the library settle on a group the policy forbids.
     #[cfg(test)]
     pub(crate) fn recorded_as(mut self, policy: ScKeyExchangePolicy) -> Self {
-        self.key_exchange.policy = policy;
+        self.local.key_exchange.policy = policy;
         self
     }
 
     pub(super) fn key_exchange(&self) -> KeyExchange {
-        self.key_exchange
+        self.local.key_exchange
     }
 
     /// Enable mapped-only certificate-to-claim admission, including offline
@@ -488,12 +570,7 @@ impl ScHubTlsConfig {
     }
 
     pub(super) fn into_acceptor(self) -> ServerAcceptor {
-        ServerAcceptor::new(
-            self.inner,
-            self.hybrid_only,
-            self.key_exchange,
-            self.peer_chain_limit,
-        )
+        ServerAcceptor::new(self.inner, self.hybrid_only, self.local)
     }
 }
 
@@ -537,3 +614,7 @@ impl ScHubTlsConfig {
 #[cfg(test)]
 #[path = "tls_config_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tls_authentication_tests.rs"]
+mod authentication_tests;

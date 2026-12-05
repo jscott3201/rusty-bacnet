@@ -19,7 +19,7 @@
 pub struct Counters {
     /// Frames refused because the link source, the DLEN or the SLEN was
     /// past [`MAX_MAC_LEN`](bacnet_npdu::MAX_MAC_LEN) (#1141,
-    /// #1198).
+    /// #1198), or the link source was empty (#2851).
     pub address_length_drops: u64,
     /// Frames dropped for a DADR beside DNET 0xFFFF (#1379).
     pub global_broadcast_dadr_drops: u64,

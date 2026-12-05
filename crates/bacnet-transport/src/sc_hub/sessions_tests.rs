@@ -8,6 +8,7 @@ fn session(key_exchange: Option<Group>) -> Arc<ScTlsSession> {
     Arc::new(ScTlsSession {
         side: ScTlsSide::Accepted,
         policy: ScKeyExchangePolicy::PreferHybrid,
+        authentication: crate::sc::ScAuthenticationPolicy::AnySupported,
         fips_fallback: false,
         handshake: ScHandshakeKind::Full,
         hello_retry: Some(false),

@@ -437,17 +437,18 @@ impl BACnetRouter {
     /// NPDUs refused on any port since start because an address in them was
     /// past [`MAX_MAC_LEN`](bacnet_npdu::MAX_MAC_LEN):
     /// their DLEN or SLEN (#1141), or the link-layer source MAC the port's
-    /// transport reported (#1198). Saturates at `u64::MAX`.
+    /// transport reported (#1198); also those from an empty source MAC
+    /// (#2851). Saturates at `u64::MAX`.
     ///
     /// Such an NPDU is neither forwarded nor delivered locally, and a network
     /// message in it changes no route. When its DLEN or SLEN is the long one
     /// and it names a specific DNET, the router also answers the sender with
     /// Reject-Message-To-Network reason 6, `ADDRESSING_ERROR` (Clause 6.4.4),
     /// the way it rejects a DNET it cannot reach. A global broadcast, or an
-    /// NPDU without a DNET, is only dropped. So is a frame from an over-long
-    /// link-layer source MAC: that is a fault in the transport, not in the
-    /// NPDU, and the router sends nothing back to such a MAC. No built-in
-    /// transport reports one.
+    /// NPDU without a DNET, is only dropped. So is a frame from an empty or
+    /// over-long link-layer source MAC: that is a fault in the transport, not
+    /// in the NPDU, and the router sends nothing back to such a MAC. No
+    /// built-in transport reports one.
     pub fn address_length_drops(&self) -> u64 {
         self.counters().address_length_drops
     }

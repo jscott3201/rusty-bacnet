@@ -11,7 +11,10 @@
 use std::fmt;
 
 use super::algorithm_names as names;
-use super::{ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy, ScPeerChainLimit};
+use super::{
+    ScAuthenticationPolicy, ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy,
+    ScPeerChainLimit,
+};
 
 /// How TLS authenticated this physical connection.
 #[non_exhaustive]
@@ -550,6 +553,7 @@ pub enum ScLeafAuthenticationKind {
 pub struct ScTlsSession {
     pub(crate) side: ScTlsSide,
     pub(crate) policy: ScKeyExchangePolicy,
+    pub(crate) authentication: ScAuthenticationPolicy,
     pub(crate) fips_fallback: bool,
     pub(crate) handshake: ScHandshakeKind,
     pub(crate) hello_retry: Option<bool>,
@@ -581,6 +585,7 @@ impl ScTlsSession {
         Self {
             side: ScTlsSide::Dialled,
             policy,
+            authentication: ScAuthenticationPolicy::AnySupported,
             fips_fallback: false,
             handshake: ScHandshakeKind::Full,
             hello_retry: Some(false),
@@ -620,6 +625,13 @@ impl ScTlsSession {
         self
     }
 
+    /// The same report, made under this authentication policy (#2872).
+    #[must_use]
+    pub fn with_authentication_policy(mut self, policy: ScAuthenticationPolicy) -> Self {
+        self.authentication = policy;
+        self
+    }
+
     /// The same report for a configuration that asked for `prefer-hybrid`
     /// and that the FIPS guard lowered to classical groups.
     #[must_use]
@@ -654,6 +666,14 @@ impl ScTlsSession {
     /// Which end this stack was.
     pub fn side(&self) -> ScTlsSide {
         self.side
+    }
+
+    /// This end's authentication policy when the handshake ran (#2872).
+    /// Under `ml-dsa-required` the TLS library verified every signature of
+    /// the peer's chain, and the handshake's own, with ML-DSA-65 or
+    /// ML-DSA-87.
+    pub fn authentication_policy(&self) -> ScAuthenticationPolicy {
+        self.authentication
     }
 
     /// This end's key-exchange policy when the handshake ran.

@@ -55,10 +55,11 @@ pub use key_exchange::{
     ScKeyExchangePolicyParseError, ScLinkTls, ScOtherKeyExchangeGroup,
 };
 mod algorithm_names;
+mod authentication;
 mod tls_algorithms;
 mod tls_session;
-// Every public item of the two modules is part of the session report.
-pub use {tls_algorithms::*, tls_session::*};
+// Every public item of the modules is part of the policy or session report.
+pub use {authentication::*, tls_algorithms::*, tls_session::*};
 #[cfg(feature = "sc-tls")]
 mod peer_info;
 #[cfg(feature = "sc-tls")]
@@ -94,7 +95,6 @@ use connector::WebSocketConnector;
 pub use connector::dial_within;
 #[cfg(feature = "sc-tls")]
 pub(crate) use connector::enter_dial_stage;
-pub use control_rate::ScControlRateLimit;
 pub use errors::{
     ScCertificateRejection, ScConnectError, ScDialStage, ScTlsAlert, ScTlsFailure,
     ScWebSocketErrorKind,
@@ -106,7 +106,7 @@ pub use npdu_admission::{ScNpduAdmissionPolicy, ScNpduDropCounts};
 pub use random48::generate_random48_vmac;
 #[cfg(test)]
 pub(crate) use random48::set_test_random48_vmac_generator;
-pub use reconnect::ScReconnectConfig;
+pub use {control_rate::ScControlRateLimit, reconnect::ScReconnectConfig};
 
 const DEFAULT_MAX_APDU_LENGTH: u16 = 1476;
 use egress_limits::HubLimits;
