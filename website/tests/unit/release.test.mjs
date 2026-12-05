@@ -17,8 +17,8 @@ const readRepo = path => readFile(new URL(path, repo), 'utf8');
 const series = release.split('.').slice(0, 2).join('.');
 // The release the current upgrade guide moves from. That guide and the lab's
 // recorded evidence may name it; nothing else may.
-const previous = '0.14.0';
-const upgradeGuide = 'project/upgrading/v0-15.md';
+const previous = '0.15.0';
+const upgradeGuide = 'project/upgrading/v0-16.md';
 const history = new Set([upgradeGuide, 'start/local-lab.mdx']);
 // Each upgrade guide under project/upgrading/ names the two releases in its
 // title, plus the other versions listed here: bacnet-time's, which moves on its
@@ -28,6 +28,7 @@ const history = new Set([upgradeGuide, 'start/local-lab.mdx']);
 const guideExtras = {
   'project/upgrading/v0-14.md': ['0.13.1', '0.23.46'],
   'project/upgrading/v0-15.md': ['0.13.1'],
+  'project/upgrading/v0-16.md': ['0.13.1', '0.9.4'],
 };
 const hub = 'project/upgrading.md';
 const guideTitle = text => text.match(/^title: "Upgrade from v(0\.\d+\.\d+) to v(0\.\d+\.\d+)"$/m)?.slice(1) ?? [];

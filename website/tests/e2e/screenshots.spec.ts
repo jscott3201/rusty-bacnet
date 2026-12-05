@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { join } from 'node:path';
 import { selectTheme, expectContainedPage } from './helpers';
+import { release } from '../../src/lib/site.mjs';
 const base = '/rusty-bacnet/';
 
 test('capture actual production reading and installation states', async ({ page }, info) => {
@@ -44,7 +45,7 @@ test('capture actual production reading and installation states', async ({ page 
     const menu = page.getByRole('button', { name: 'Menu', exact: true });
     if (await menu.isVisible()) await menu.click();
     const sidebar = page.locator('#starlight__sidebar');
-    for (const label of ['Start with v0.15', 'Connect to a network', 'Discover, read and write', 'Terminal UI']) {
+    for (const label of [`Start with v${release.split('.').slice(0, 2).join('.')}`, 'Connect to a network', 'Discover, read and write', 'Terminal UI']) {
       const group = sidebar.locator('details').filter({ has: page.locator('summary').filter({ hasText: new RegExp('^' + label + '$') }) }).first();
       if (await group.getAttribute('open') !== null) await group.locator('summary').first().click();
     }

@@ -23,7 +23,7 @@ An agent host starts the server with its own environment, not your shell's. A `B
 
 ## Claude Desktop
 
-Releases after 0.15.0 attach an MCP bundle (`.mcpb`) for each platform beside the `bacnet` executables. The bundle format names an operating system but not a processor, so pick the file for your computer:
+The release attaches an MCP bundle (`.mcpb`) for each platform beside the `bacnet` executables. The bundle format names an operating system but not a processor, so pick the file for your computer:
 
 | Computer | Bundle |
 |---|---|

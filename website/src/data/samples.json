@@ -5,13 +5,11 @@
   },
   "first-read": {
     "path": "rust/first-read",
-    "language": "rust",
-    "tagPage": "start/rust.md"
+    "language": "rust"
   },
   "pics": {
     "path": "rust/pics",
-    "language": "rust",
-    "tagPage": "integrate/pics.mdx"
+    "language": "rust"
   },
   "sc-operator-policy": {
     "path": "rust/sc-operator-policy",
@@ -27,14 +25,11 @@
   },
   "bip_router.py": {
     "path": "python/bip_router.py",
-    "language": "python",
-    "follows": "dev"
+    "language": "python"
   },
   "first_read.py": {
     "path": "python/first_read.py",
-    "language": "python",
-    "follows": "dev",
-    "tagPage": "start/python.md"
+    "language": "python"
   },
   "loopback_lab.py": {
     "path": "python/loopback_lab.py",
