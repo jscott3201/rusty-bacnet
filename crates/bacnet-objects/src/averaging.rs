@@ -166,6 +166,8 @@ fn unsigned_u32(value: &PropertyValue) -> Result<u32, Error> {
 }
 
 impl BACnetObject for AveragingObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

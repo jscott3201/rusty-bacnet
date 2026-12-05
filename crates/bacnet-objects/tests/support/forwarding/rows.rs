@@ -134,6 +134,7 @@ pub const QUERIES: &[(&str, Query)] = &[
     ("enrollment_eval", |o| {
         format!("{:?}", o.enrollment_eval().map(address))
     }),
+    ("event_standing", |o| format!("{:?}", o.event_standing())),
     ("cov", |o| format!("{:?}", o.cov().map(address))),
     ("calendar_state", |o| {
         format!("{:?}", o.calendar_state().map(address))

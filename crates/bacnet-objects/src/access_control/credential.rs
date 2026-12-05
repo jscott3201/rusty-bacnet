@@ -258,6 +258,8 @@ fn framed<T>(items: &[T], encode: fn(&mut BytesMut, &T)) -> Vec<PropertyValue> {
 }
 
 impl BACnetObject for AccessCredentialObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

@@ -23,6 +23,7 @@ mod membership;
 mod network_port;
 mod object_list;
 mod revision;
+mod store;
 #[doc(hidden)]
 pub use revision::ServingInternal;
 mod trend_poll;
@@ -30,6 +31,8 @@ pub use adapter::{AdapterRefused, check_claim};
 pub use local_device::LocalDevice;
 #[doc(hidden)]
 pub use membership::{MembershipWaker, MembershipWork};
+pub use store::EventWalk;
+use store::ObjectStore;
 use trend_poll::TrendPollSchedule;
 
 /// A collection of BACnet objects, keyed by ObjectIdentifier.
@@ -45,7 +48,9 @@ pub struct ObjectDatabase {
     /// while it serves this database (#2846).
     serving: Arc<()>,
     network_port: Option<network_port::NetworkPortRegistration>,
-    objects: HashMap<ObjectIdentifier, Box<dyn BACnetObject>>,
+    /// The objects, with the event summary services' index of them
+    /// (#2920). Every mutable borrow of an object goes through it.
+    objects: ObjectStore,
     trend_poll: TrendPollSchedule,
     /// The clocks every object is bound to: the shared Device clock reader
     /// (`None` is an explicit clockless database), the monotonic source and
@@ -115,7 +120,7 @@ impl ObjectDatabase {
     pub fn with_protocol_revision(revision: ProtocolRevision) -> Self {
         Self {
             protocol_revision: revision,
-            objects: HashMap::new(),
+            objects: ObjectStore::default(),
             trend_poll: TrendPollSchedule::default(),
             clocks: Clocks::default(),
             event_sequence: Arc::default(),
@@ -242,7 +247,7 @@ impl ObjectDatabase {
     /// Look up an object by its name. O(1) via the name index.
     pub fn find_by_name(&self, name: &str) -> Option<&dyn BACnetObject> {
         let oid = self.name_index.get(name)?;
-        self.objects.get(oid).map(|o| o.as_ref())
+        self.objects.get(oid).map(|object| object as _)
     }
 
     /// Check whether `new_name` is available for object `oid`.
@@ -297,7 +302,7 @@ impl ObjectDatabase {
 
     /// Get a shared reference to an object by identifier.
     pub fn get(&self, oid: &ObjectIdentifier) -> Option<&dyn BACnetObject> {
-        self.objects.get(oid).map(|o| o.as_ref())
+        self.objects.get(oid).map(|object| object as _)
     }
 
     /// The datatype and shape of `property` on the object `oid` names: the
@@ -333,7 +338,7 @@ impl ObjectDatabase {
     /// box would match the blanket `StoredObject` impl on `Box` and miss
     /// every time.
     pub(crate) fn stored_as<T: 'static>(&self, oid: &ObjectIdentifier) -> Option<&T> {
-        let object: &(dyn BACnetObject + 'static) = self.objects.get(oid)?.as_ref();
+        let object = self.objects.get(oid)?;
         object
             .as_stored_any(crate::traits::ObjectStorageAccess(()))
             .downcast_ref()
@@ -408,10 +413,10 @@ impl ObjectDatabase {
                     .enrollment_eval()
                     .and_then(|eval| eval.eval_source())
                     .flatten()
-                    .or_else(|| self.enrollment_eval_sources.get(oid).copied());
+                    .or_else(|| self.enrollment_eval_sources.get(&oid).copied());
                 source
                     .is_some_and(|source| source.0 == *monitored_oid)
-                    .then_some(*oid)
+                    .then_some(oid)
             })
             .collect::<Vec<_>>();
         self.invalid_enrollment_eval_state.extend(affected);
@@ -506,7 +511,7 @@ impl ObjectDatabase {
     ///
     /// Avoids the double-lookup pattern of `list_objects()` followed by `get()`.
     pub fn iter_objects(&self) -> impl Iterator<Item = (ObjectIdentifier, &dyn BACnetObject)> {
-        self.objects.iter().map(|(&oid, obj)| (oid, obj.as_ref()))
+        self.objects.iter().map(|(oid, object)| (oid, object as _))
     }
 
     /// Bind one clock reader to the database and every object it contains.
@@ -546,11 +551,11 @@ impl ObjectDatabase {
     ///
     /// [`Timed::start_output`]: crate::traits::Timed::start_output
     pub fn start_outputs(&mut self) {
-        for object in self.objects.values_mut() {
+        self.objects.for_each_mut(|_, object| {
             if let Some(timed) = object.timed() {
                 timed.start_output();
             }
-        }
+        });
     }
 
     /// The device isn't starting after all: call [`Timed::release_output`]
@@ -562,11 +567,11 @@ impl ObjectDatabase {
     ///
     /// [`Timed::release_output`]: crate::traits::Timed::release_output
     pub fn release_outputs(&mut self) {
-        for object in self.objects.values_mut() {
+        self.objects.for_each_mut(|_, object| {
             if let Some(timed) = object.timed() {
                 timed.release_output();
             }
-        }
+        });
     }
 
     /// Undo what a refused start began, before the database goes back to
@@ -585,11 +590,12 @@ impl ObjectDatabase {
     /// Hand the database's clocks to every timed object again, after one of
     /// them changed.
     fn rebind_clocks(&mut self) {
-        for object in self.objects.values_mut() {
+        let clocks = &self.clocks;
+        self.objects.for_each_mut(|_, object| {
             if let Some(timed) = object.timed() {
-                timed.bind_clocks(&self.clocks);
+                timed.bind_clocks(clocks);
             }
-        }
+        });
     }
 
     /// How many blink-warn notifications the Lighting Output or Binary
@@ -674,9 +680,27 @@ impl ObjectDatabase {
     where
         F: FnMut(ObjectIdentifier, &mut dyn BACnetObject),
     {
-        for (&oid, obj) in self.objects.iter_mut() {
-            f(oid, obj.as_mut());
-        }
+        self.objects
+            .for_each_mut(|oid, object| f(oid, object.as_mut()));
+    }
+
+    /// The objects one GetEventInformation, GetAlarmSummary or
+    /// GetEnrollmentSummary request has to read, in identifier order
+    /// (#2920): every object but those whose
+    /// [`event_standing`](BACnetObject::event_standing) rules them out.
+    ///
+    /// Those are the objects that answered
+    /// [`Active`](crate::traits::EventStanding::Active) or
+    /// [`Unknown`](crate::traits::EventStanding::Unknown) after their last
+    /// mutable borrow ended, and the object last borrowed mutably, which
+    /// hasn't been asked since. `with_quiet` adds the
+    /// [`Quiet`](crate::traits::EventStanding::Quiet) ones, for a
+    /// GetEnrollmentSummary whose filters admit an object in NORMAL with
+    /// every transition acknowledged. An object given here need not be in
+    /// an answer: the request checks what each one reads. Its length is
+    /// what a request's object budget counts.
+    pub fn event_walk(&self, with_quiet: bool) -> EventWalk<'_> {
+        self.objects.event_walk(with_quiet)
     }
 
     /// Number of objects in the database.

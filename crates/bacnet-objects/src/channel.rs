@@ -473,6 +473,8 @@ fn check_channel_value(value: &PropertyValue, claimed: ProtocolRevision) -> Resu
 }
 
 impl BACnetObject for ChannelObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

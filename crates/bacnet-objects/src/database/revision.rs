@@ -103,12 +103,11 @@ impl ObjectDatabase {
             .into());
         }
         for object in self.objects.values() {
-            check_fits(revision, object.as_ref())?;
+            check_fits(revision, object)?;
         }
         self.protocol_revision = revision;
-        for object in self.objects.values_mut() {
-            tell_claim(revision, object.as_mut());
-        }
+        self.objects
+            .for_each_mut(|_, object| tell_claim(revision, object.as_mut()));
         Ok(())
     }
 

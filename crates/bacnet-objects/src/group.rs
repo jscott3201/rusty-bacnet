@@ -141,6 +141,8 @@ impl GroupObject {
 }
 
 impl BACnetObject for GroupObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }
@@ -347,6 +349,8 @@ impl GlobalGroupObject {
 }
 
 impl BACnetObject for GlobalGroupObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }
@@ -511,6 +515,8 @@ impl StructuredViewObject {
 }
 
 impl BACnetObject for StructuredViewObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

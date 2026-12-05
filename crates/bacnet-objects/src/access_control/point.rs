@@ -381,6 +381,8 @@ fn access_event_in_range(event: AccessEvent) -> bool {
 }
 
 impl BACnetObject for AccessPointObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

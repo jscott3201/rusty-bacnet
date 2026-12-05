@@ -311,6 +311,8 @@ fn special_event(event: &BACnetSpecialEvent) -> Result<PropertyValue, Error> {
 }
 
 impl BACnetObject for ScheduleObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

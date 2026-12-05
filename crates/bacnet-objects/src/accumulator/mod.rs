@@ -219,6 +219,8 @@ impl AccumulatorObject {
 }
 
 impl BACnetObject for AccumulatorObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

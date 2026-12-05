@@ -197,6 +197,12 @@ impl BufferReadyReporting {
         self.event_state
     }
 
+    /// The standing Event_State and Acked_Transitions, as served, give.
+    #[cfg(feature = "event-reporting")]
+    pub(crate) fn event_standing(&self) -> crate::traits::EventStanding {
+        crate::traits::EventStanding::of(self.event_state, self.acked_transitions)
+    }
+
     pub(crate) fn set_notification_threshold(&mut self, threshold: u32) {
         self.notification_threshold = threshold;
     }
@@ -570,6 +576,14 @@ fn unsigned32(value: &PropertyValue) -> Result<u32, Error> {
 /// log lends it with `crate::traits::lend_event_reporting!()`.
 macro_rules! impl_buffer_ready_reporting {
     ($object:ty, $reporting:ident, $buffer:ident) => {
+        impl $object {
+            /// From the reporting's Event_State and Acked_Transitions.
+            #[cfg(feature = "event-reporting")]
+            fn built_in_event_standing(&self) -> $crate::traits::EventStanding {
+                self.$reporting.event_standing()
+            }
+        }
+
         impl $crate::traits::EventReporting for $object {
             fn enrollment_summary_capability(
                 &self,

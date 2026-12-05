@@ -21,13 +21,13 @@ pub use capabilities::{
 };
 pub use capabilities::{
     Clocks, CovReportedProperty, CovReporting, DeadlineWaker, DurableWrites, EventReporting,
-    LifeSafety, LocalInput, LocalInputValue, MonotonicClock, ReliabilityEval, Retirement,
-    ScheduleRunner, Timed, no_alarm_configured, not_supported,
+    EventStanding, LifeSafety, LocalInput, LocalInputValue, MonotonicClock, ReliabilityEval,
+    Retirement, ScheduleRunner, Timed, no_alarm_configured, not_supported,
 };
 pub(crate) use capabilities::{
     impl_audit_policy, impl_log_buffer, lend_audit_policy, lend_cov_reporting,
     lend_enrollment_eval, lend_event_reporting, lend_log_buffer, lend_reliability_eval,
-    lend_schedule_runner,
+    lend_schedule_runner, no_event_standing,
 };
 
 /// Result of applying a LifeSafetyOperation to an object.
@@ -541,6 +541,28 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     /// with [`no_alarm_configured`]. See [`EventReporting`].
     fn event_reporting_mut(&mut self) -> Option<&mut dyn EventReporting> {
         None
+    }
+
+    /// Where this object stands with GetEventInformation, GetAlarmSummary
+    /// and GetEnrollmentSummary.
+    ///
+    /// [`ObjectDatabase`](crate::database::ObjectDatabase) asks after each
+    /// mutable borrow of the object ends, and keeps an index of the answers.
+    /// Those three services read only the objects the index gives them, so
+    /// they need not read every object of a large device.
+    ///
+    /// The default, [`EventStanding::Unknown`], has every request read the
+    /// object, which is always correct. Answer anything else only from the
+    /// same state `read_property` serves Event_State and Acked_Transitions
+    /// from, and only if that state changes through `&mut self` alone: the
+    /// database doesn't ask again while the object is only read. An object
+    /// that answers [`Quiet`](EventStanding::Quiet) or
+    /// [`Silent`](EventStanding::Silent) while its properties say otherwise
+    /// is left out of the answers, alarms included. If in doubt, keep the
+    /// default. [`EventStanding::of`] gives the answer for an object that
+    /// has both properties.
+    fn event_standing(&self) -> EventStanding {
+        EventStanding::Unknown
     }
 
     /// Borrow an Event Enrollment's evaluation capability for the snapshots

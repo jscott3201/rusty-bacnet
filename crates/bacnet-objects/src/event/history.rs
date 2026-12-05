@@ -128,6 +128,17 @@ impl<'a> EventTransitionState<'a> {
 /// Event_Detection_Enable state-machine gate.
 macro_rules! impl_builtin_intrinsic_reporting {
     ($object:ty, [$($input_field:ident),+], $algorithm:expr_2021) => {
+        impl $object {
+            /// From the detector's Event_State and Acked_Transitions.
+            #[cfg(feature = "event-reporting")]
+            fn built_in_event_standing(&self) -> $crate::traits::EventStanding {
+                $crate::traits::EventStanding::of(
+                    self.event_detector.event_state,
+                    self.event_detector.acked_transitions,
+                )
+            }
+        }
+
         impl $crate::traits::EventReporting for $object {
             fn enrollment_summary_capability(
                 &self,
