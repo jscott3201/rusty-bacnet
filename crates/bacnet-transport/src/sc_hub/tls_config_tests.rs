@@ -52,6 +52,7 @@ impl Settings {
             limits: ScHubAdmissionLimits {
                 max_clients: 7,
                 max_handshakes: 3,
+                max_handshakes_per_source: 2,
             },
             broadcast: ScHubBroadcastRatePolicy::new(3, 4, 30, 40).unwrap(),
             graceful: ScHubGracefulTimeouts::new(secs(2), secs(3), secs(9)).unwrap(),

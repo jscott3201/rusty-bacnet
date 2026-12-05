@@ -142,10 +142,12 @@ async fn hub_actual_512_stalled_slots_expire_and_legitimate_mtls_recovers() {
         &tls,
         timeouts,
         // Split-capacity accounting: 512 stalled handshakes stay under the
-        // 512-handshake bound and the 256 + 512 = 768 total.
+        // 512-handshake bound and the 256 + 512 = 768 total. They all come
+        // from loopback, so the per-source cap is lifted to the hub-wide one.
         ScHubAdmissionLimits {
             max_clients: 256,
             max_handshakes: 512,
+            max_handshakes_per_source: 512,
         },
     )
     .await;
