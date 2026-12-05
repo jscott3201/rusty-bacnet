@@ -269,6 +269,9 @@ impl Current {
                 current.to = mac(to);
             }
             Target::Unicast(port, to) => {
+                // A task's target: an admitted link source or a decoded
+                // SADR, neither of them ever empty.
+                debug_assert!(!to.is_empty(), "a unicast to no MAC");
                 current.port = port;
                 current.to = mac(to);
             }

@@ -58,9 +58,17 @@ pub(super) struct Task {
     pub(super) cursor: u32,
 }
 
-/// `octets` as a [`Mac`]: a parsed or configured address is never over the
-/// bound.
+/// `octets` as a [`Mac`]. A target is an admitted link source or a decoded
+/// SADR, and an origin a decoded SADR: 1 to
+/// [`MAX_MAC_LEN`](crate::MAX_MAC_LEN) octets, which admission and the NPDU
+/// view enforce, so the fallback never runs. A debug build checks, as the
+/// empty fallback would hide a longer one.
 fn mac(octets: &[u8]) -> Mac {
+    debug_assert!(
+        octets.len() <= crate::MAX_MAC_LEN,
+        "a {}-octet MAC",
+        octets.len()
+    );
     Mac::from_slice(octets).unwrap_or(Mac::EMPTY)
 }
 

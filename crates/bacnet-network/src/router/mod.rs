@@ -445,10 +445,10 @@ impl BACnetRouter {
     /// and it names a specific DNET, the router also answers the sender with
     /// Reject-Message-To-Network reason 6, `ADDRESSING_ERROR` (Clause 6.4.4),
     /// the way it rejects a DNET it cannot reach. A global broadcast, or an
-    /// NPDU without a DNET, is only dropped. So is a frame from an over-long
-    /// link-layer source MAC: that is a fault in the transport, not in the
-    /// NPDU, and the router sends nothing back to such a MAC. No built-in
-    /// transport reports one.
+    /// NPDU without a DNET, is only dropped. So is a frame from an empty or
+    /// over-long link-layer source MAC: that is a fault in the transport, not
+    /// in the NPDU, and the router sends nothing back to such a MAC. No
+    /// built-in transport reports one.
     pub fn address_length_drops(&self) -> u64 {
         self.counters().address_length_drops
     }
