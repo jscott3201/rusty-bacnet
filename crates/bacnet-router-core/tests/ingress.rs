@@ -151,7 +151,7 @@ fn an_over_long_link_source_is_dropped_unanswered() {
     );
     assert_eq!(
         outcome,
-        Outcome::Discarded(Discard::SourceTooLong { length: 19 })
+        Outcome::Discarded(Discard::LinkSourceLength { length: 19 })
     );
     assert!(sent.is_empty());
     assert_eq!(router.counters().address_length_drops, 1);
@@ -182,7 +182,7 @@ fn an_empty_link_source_is_dropped_unanswered() {
         let (outcome, sent) = deliver(&mut router, &mut host, 0, &[], npdu, at(1));
         assert_eq!(
             outcome,
-            Outcome::Discarded(Discard::SourceTooLong { length: 0 }),
+            Outcome::Discarded(Discard::LinkSourceLength { length: 0 }),
             "{npdu:02x?}"
         );
         assert!(sent.is_empty(), "{npdu:02x?}: {sent:?}");

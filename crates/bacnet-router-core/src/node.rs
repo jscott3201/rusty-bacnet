@@ -88,7 +88,7 @@ pub(crate) fn admit_source(source: &[u8]) -> Result<Mac, Refused<'static>> {
     match Mac::from_slice(source) {
         Ok(mac) if !source.is_empty() => Ok(mac),
         _ => Err(Refused::only(
-            Discard::SourceTooLong {
+            Discard::LinkSourceLength {
                 length: source.len(),
             },
             Count::AddressLength,

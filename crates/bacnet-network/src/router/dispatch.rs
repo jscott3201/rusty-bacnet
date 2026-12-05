@@ -215,7 +215,7 @@ impl PortDispatch {
 /// messages and unroutable rejects drop without a word, as they did.
 fn log_discard(reason: Discard, port: u8, source_len: usize) {
     match reason {
-        Discard::SourceTooLong { .. } => warn!(
+        Discard::LinkSourceLength { .. } => warn!(
             octets = source_len,
             limit = MAX_MAC_LEN,
             "Dropping a frame whose link-layer source MAC is empty or over the limit"

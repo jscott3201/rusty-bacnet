@@ -266,7 +266,7 @@ fn unwritable_rewrites_are_dropped_and_counted() {
     );
     assert_eq!(
         outcome,
-        Outcome::Discarded(Discard::SourceTooLong { length: 0 })
+        Outcome::Discarded(Discard::LinkSourceLength { length: 0 })
     );
     assert!(sent.is_empty());
     assert_eq!(router.counters().write_failures, 0);

@@ -128,12 +128,12 @@ fn admission_refusals_are_named_and_counted() {
         (
             &[1; 19],
             bytes(&Npdu::apdu(CONFIRMED)),
-            Discard::SourceTooLong { length: 19 },
+            Discard::LinkSourceLength { length: 19 },
         ),
         (
             &[],
             bytes(&Npdu::apdu(CONFIRMED)),
-            Discard::SourceTooLong { length: 0 },
+            Discard::LinkSourceLength { length: 0 },
         ),
         (
             NODE_A,
@@ -216,7 +216,7 @@ fn frame() -> impl Strategy<Value = (Vec<u8>, Vec<u8>)> {
 fn admission(discard: Discard) -> bool {
     matches!(
         discard,
-        Discard::SourceTooLong { .. }
+        Discard::LinkSourceLength { .. }
             | Discard::AddressTooLong { .. }
             | Discard::Malformed(_)
             | Discard::GlobalWithDadr
