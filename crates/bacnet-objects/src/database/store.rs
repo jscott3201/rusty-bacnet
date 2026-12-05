@@ -294,11 +294,7 @@ fn relist(
         let found = list.binary_search(&oid);
         debug_assert!(found.is_ok(), "{oid:?} isn't in the list it stood in");
         if let Ok(at) = found {
-            // Swapped to the end, then popped: see the insert below.
-            for index in at + 1..list.len() {
-                list.swap(index - 1, index);
-            }
-            list.pop();
+            list.remove(at);
         }
     }
     if let Some(in_walked) = after {
@@ -306,21 +302,7 @@ fn relist(
         let place = list.binary_search(&oid);
         debug_assert!(place.is_err(), "{oid:?} is already in the list it moves to");
         if let Err(at) = place {
-            // Pushed, then swapped down to its place, where `Vec::insert`
-            // would move the tail in one call. On Cortex-M that call links
-            // a third memmove entry point (`__aeabi_memmove4`) into the
-            // `objects` and `points` firmware images, over their
-            // `memmove_functions` budgets (2 and 3). The count is what
-            // this shape keeps, not octets: measured with `Vec::insert`
-            // and `Vec::remove` instead, `.text` is 16 octets smaller on
-            // thumbv7m and thumbv7em (objects 126,688 against 126,704,
-            // points 160,384 against 160,400 on thumbv7m) and 24 larger
-            // on riscv32imac. Objects added in identifier order need no
-            // swap.
-            list.push(oid);
-            for index in (at + 1..list.len()).rev() {
-                list.swap(index - 1, index);
-            }
+            list.insert(at, oid);
         }
     }
 }
