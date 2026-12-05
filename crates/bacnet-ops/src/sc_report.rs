@@ -122,9 +122,12 @@ pub fn authentication_needs(
 /// policy (#2872).
 ///
 /// It names the authentication policy and the key-exchange policy it runs
-/// with, says what the peer did, and gives the one remedy: certificates of
-/// the policy's algorithms for the peer. It never offers a lower policy or
-/// a classical certificate.
+/// with, says what the peer did, and gives the remedy: certificates of the
+/// policy's algorithms for the peer, and, for the one refusal that does not
+/// say which policy the peer could not meet, a hybrid key-exchange group on
+/// the peer as the other possibility. It never offers a lower policy or a
+/// classical certificate. Under the default policy the one refusal is an
+/// offer this end's key cannot answer, whatever the two algorithms are.
 pub fn authentication_hint(failure: ScAuthenticationFailure) -> String {
     use ScAuthenticationCertificateFault as Fault;
     use ScAuthenticationFailure as F;
@@ -170,26 +173,46 @@ pub fn authentication_hint(failure: ScAuthenticationFailure) -> String {
              with none of this end's schemes."
                 .into()
         }
+        F::NoCommonScheme {
+            policy: ScAuthenticationPolicy::MlDsaRequired,
+            ..
+        } => "The client's offer held no signature scheme this end's own key signs with: the \
+              client verifies no ML-DSA signature. That offer is not authenticated when it is \
+              read."
+            .into(),
         F::NoCommonScheme { .. } => {
-            "The client's offer held no signature scheme this end's own key signs with: one \
-             end's key or policy is ML-DSA and the other's is not. That offer is not \
-             authenticated when it is read."
+            "The client's offer held no signature scheme this end's own key signs with: the \
+             client does not verify the algorithm of this end's certificate. A client with \
+             only the standard's required profile (ECDSA on P-256) does this to a P-384, RSA \
+             or ML-DSA certificate, and a client under ml-dsa-required does it to a classical \
+             one. That offer is not authenticated when it is read."
                 .into()
         }
         _ => "The handshake finished with a peer whose key is outside the policy, and this \
               end closed the connection."
             .into(),
     };
-    let remedy = match policy {
-        ScAuthenticationPolicy::MlDsaRequired => {
+    let remedy = match (policy, failure) {
+        // The refusal does not say which of the two policies the peer could
+        // not meet, so both remedies are given.
+        (ScAuthenticationPolicy::MlDsaRequired, F::RefusedOffer { .. }) => {
+            "The remedy is at the peer, and this failure does not say which of two it is: an \
+             ML-DSA-65 or ML-DSA-87 certificate chain and key for the peer, from an ML-DSA CA \
+             this end trusts, or a hybrid key-exchange group on the peer. For either, a \
+             classical certificate is never the answer. Check a set of files before deploying \
+             it with bacnet sc-check --sc-authentication ml-dsa-required."
+        }
+        (ScAuthenticationPolicy::MlDsaRequired, _) => {
             "The remedy is an ML-DSA-65 or ML-DSA-87 certificate chain and key for the peer, \
              from an ML-DSA CA this end trusts; a classical certificate is never the answer. \
              Check a set of files before deploying it with bacnet sc-check --sc-authentication \
              ml-dsa-required."
         }
         _ => {
-            "Change a site over to ML-DSA with every device's certificate reissued first, and \
-             set ml-dsa-required on each end only after."
+            "The remedy is a certificate for this end of an algorithm the client verifies \
+             (every BACnet/SC device verifies ECDSA on P-256), or a client that verifies this \
+             one. A site changes over to ML-DSA with every device's certificate reissued \
+             first, and ml-dsa-required set on each end only after."
         }
     };
     format!("{policies}: {what} {remedy} {NEVER_LOWER}")

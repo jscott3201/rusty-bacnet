@@ -182,6 +182,16 @@ fn a_refusal_hint_names_both_policies_and_the_remedy() {
         refused.contains("without a hybrid key-exchange group"),
         "{refused}"
     );
+    // It is ambiguous between the two policies, so it gives both remedies,
+    // and it alone does.
+    let other_remedy = "or a hybrid key-exchange group on the peer";
+    assert!(refused.contains(other_remedy), "{refused}");
+    assert!(
+        refused.contains("this failure does not say which of two it is"),
+        "{refused}"
+    );
+    let unambiguous = authentication_hint(Failure::no_client_certificate(REQUIRED));
+    assert!(!unambiguous.contains(other_remedy), "{unambiguous}");
 
     // Under the default policy the one refusal there is, an offer this
     // end's key cannot answer, names that policy alone and no ML-DSA file
@@ -191,7 +201,16 @@ fn a_refusal_hint_names_both_policies_and_the_remedy() {
         hint.starts_with("Authentication policy any-supported: "),
         "{hint}"
     );
-    assert!(hint.contains("one end's key or policy is ML-DSA and the other's is not"));
+    // It holds for a P-384 hub and a client with the required profile
+    // alone, where neither end has anything to do with ML-DSA.
+    for words in [
+        "the client does not verify the algorithm of this end's certificate",
+        "only the standard's required profile (ECDSA on P-256) does this to a P-384, RSA or \
+         ML-DSA certificate",
+        "a certificate for this end of an algorithm the client verifies",
+    ] {
+        assert!(hint.contains(words), "{hint}");
+    }
     assert!(!hint.contains("sc-check"), "{hint}");
     assert!(hint.ends_with(NEVER_LOWER), "{hint}");
 }

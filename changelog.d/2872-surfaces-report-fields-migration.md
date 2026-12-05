@@ -1,9 +1,10 @@
 ---
 section: Migration notes
 ---
-- **BACnet/SC reports (Rust API, #2872):** code that builds
-  `bacnet_ops::sc_report::ScTlsReport` or `ScLinkReport` with a struct
-  literal adds `authentication_policy` and `authentication_policy_note`.
-  A parser that rejects unknown keys in the `tls` object of `sc-check
-  --connect`, MCP `transport_security` or Python's `tls` dict allows the
-  same two.
+- **BACnet/SC reports (#2872):** a struct literal of
+  `bacnet_ops::sc_report::ScTlsReport` or `ScLinkReport` adds
+  `authentication_policy` and `authentication_policy_note`. A parser that
+  rejects unknown keys allows those two in every `tls` object, at the link
+  level of MCP `transport_security` and in Python `ScHub.status()`, plus
+  `connection.authentication_policy` in `sc-check --connect` JSON and
+  `outcomes.authentication_refusals` in `ScHub.status()`.

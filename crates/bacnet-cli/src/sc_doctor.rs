@@ -574,7 +574,10 @@ fn refused_by_hub(alert: ScTlsAlert) -> (String, String) {
         ),
         ScTlsAlert::CertificateRequired => (
             "hub wants a client certificate",
-            "The hub requires a client certificate and got none.",
+            "The hub requires a client certificate and got none. A node sends none when its \
+             key signs with no scheme the hub takes: the hub may require ML-DSA certificates \
+             (its authentication policy is ml-dsa-required) while this node's is classical. \
+             Then the remedy is an ML-DSA certificate for this node, from a CA the hub trusts.",
         ),
         ScTlsAlert::CertificateRevoked => (
             "this node's certificate is revoked",
