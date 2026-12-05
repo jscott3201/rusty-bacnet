@@ -605,7 +605,7 @@ fn local(result: Result<Applied, Error>) -> Local {
 /// Active_COV_Subscriptions, and the clock's two synchronizations. Built
 /// here, so the objects image's own builder stays as it is.
 fn device() -> Result<(DeviceIdentity, ObjectDatabase), Error> {
-    use crate::objects::{ANALOG_VALUES, DEVICE, VENDOR};
+    use crate::objects::{ANALOG_VALUES, CLAIMED_REVISION, DEVICE, VENDOR};
     let services: Vec<_> = report::SERVICES
         .iter()
         .chain(report::EVENT_SERVICES)
@@ -613,6 +613,7 @@ fn device() -> Result<(DeviceIdentity, ObjectDatabase), Error> {
         .copied()
         .collect();
     let identity = DeviceIdentity::new(DEVICE, VENDOR)?
+        .with_protocol_revision(CLAIMED_REVISION)
         .with_segmentation(bacnet_types::enums::Segmentation::NO_SEGMENTATION)
         .with_services(&services);
     let mut extra: Vec<Box<dyn BACnetObject>> = Vec::new();
