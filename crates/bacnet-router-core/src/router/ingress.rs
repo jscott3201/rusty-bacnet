@@ -120,7 +120,8 @@ pub enum Discard {
     /// its DNET is 0xFFFF or the arrival network, or has no route.
     Unroutable,
     /// Its rewrite can't be written: longer than the scratch, or with a
-    /// field no NPDU may carry, such as an SNET of 0.
+    /// field no NPDU may carry, such as an SNET of 0. Or, for a local
+    /// delivery, its reply can't be addressed.
     Unwritable,
     /// A global broadcast, or an I-Am-Router, Router-Busy,
     /// Router-Available or Who-Is-Router the router would pass on, seen

@@ -477,8 +477,9 @@ fn ptp_messages_change_nothing() {
 }
 
 /// An I-Could-Be-Router too short to name its network and performance
-/// index is a bad message: refused before the host is asked, and before
-/// the network it names is read (#2916).
+/// index is a bad message. The message parser refuses it before the host
+/// is asked and before the router reads the network it names; this pins
+/// that order (#2916).
 #[test]
 fn a_short_i_could_be_router_is_a_bad_message() {
     let mut router = router();

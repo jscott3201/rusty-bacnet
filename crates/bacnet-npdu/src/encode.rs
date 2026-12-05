@@ -138,10 +138,11 @@ struct Cursor<'o> {
 impl Cursor<'_> {
     fn put(&mut self, octets: &[u8]) {
         let end = self.at + octets.len();
-        // The buffer is cut to the NPDU's length, so this always fits; the
-        // caller's debug assertion on `at` checks it.
+        // The buffer is cut to the NPDU's length, so this always fits.
         if let Some(slot) = self.out.get_mut(self.at..end) {
             slot.copy_from_slice(octets);
+        } else {
+            debug_assert!(false, "npdu Cursor::put ran past the NPDU's length");
         }
         self.at = end;
     }
