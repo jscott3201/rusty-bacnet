@@ -138,10 +138,12 @@ certificate can. Two consequences are deliberate:
 
 - Two connections with **different certificates and one VMAC** have
   **separate** quotas. A node allows one direct connection per VMAC at a
-  time, but a certificate holder can take over a VMAC another just used
-  (after it leaves, or by also claiming its UUID, which replaces its
-  connection). Requests the earlier holder still has in flight no longer
-  count against the later one, nor the reverse.
+  time, but a certificate holder can use a VMAC another just used: once
+  that peer has left, or once its connection has been replaced, which a
+  connection that claims its device UUID does (binding those claims to the
+  certificate is a follow-up, see #2954). Requests the earlier holder
+  still has in flight no longer count against the later one, nor the
+  reverse.
 - **One certificate under several VMACs** has **one** quota, whether the
   connections follow each other or run side by side. Reconnecting under a new
   VMAC gives no fresh quota. Nodes that share one certificate therefore share

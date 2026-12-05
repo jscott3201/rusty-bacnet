@@ -59,6 +59,7 @@ async fn fixture(ca: &TestCa, policy: RequestAdmissionPolicy, peers: usize) -> F
         device: bacnet_objects::DeviceIdentity::default()
             .with_segmentation(Segmentation::SEGMENTED_BOTH),
         request_admission_policy: policy,
+        discovery_policy: DiscoveryPolicy::unlimited(),
         ..Default::default()
     };
     Fixture::with_peers(ca, config, db, peers).await
@@ -183,6 +184,86 @@ async fn one_certificate_under_two_vmacs_has_one_request_share() {
 
     drop(held);
     f.active(0).await;
+    f.stop().await;
+}
+
+/// One certificate that leaves and comes back under a new VMAC, while a
+/// request of its first connection is still in flight, comes back to the
+/// same share. The second connection claims the first's UUID, so the
+/// listener, which keeps one peer here, admits it whether or not it has
+/// seen the first socket close yet.
+#[tokio::test]
+async fn one_certificate_reconnecting_under_a_new_vmac_keeps_its_request_share() {
+    let ca = TestCa::new();
+    let mut f = fixture(&ca, one_confirmed_per_peer(), 1).await;
+    let db = Arc::clone(&f.server.db);
+    let held = db.write().await;
+
+    let tls = ca.tls("a");
+    let mut first = f.peer(tls.clone()).await;
+    let from_first = f.capture_from(&mut first, &held_read(1), None).await;
+    f.feed(from_first).await;
+    let counters = confirmed_decided(&f, 1).await;
+    assert_eq!(counters.confirmed_active, 1);
+    drop(first);
+    f.current_peer = None;
+
+    let mut second = f.peer_as(tls, OTHER_MAC, PEER_UUID).await;
+    let from_second = f.capture_from(&mut second, &held_read(2), None).await;
+    f.feed(from_second).await;
+    let counters = confirmed_decided(&f, 2).await;
+    assert_eq!(counters.confirmed_active, 1, "the share it left is its own");
+    assert_eq!(counters.confirmed_peer_overloaded_total, 1);
+    assert!(refused_at_share(
+        &f.response().await,
+        2,
+        AbortReason::OUT_OF_RESOURCES
+    ));
+
+    drop(held);
+    f.active(0).await;
+    f.stop().await;
+}
+
+/// Unconfirmed requests follow the same key: one certificate under two
+/// VMACs has one share of the unconfirmed handlers. A Who-Is waits for the
+/// database lock the test holds.
+#[tokio::test]
+async fn one_certificate_under_two_vmacs_has_one_unconfirmed_share() {
+    let ca = TestCa::new();
+    let policy = RequestAdmissionPolicy {
+        max_unconfirmed_in_flight_per_peer: 1,
+        ..Default::default()
+    };
+    let mut f = fixture(&ca, policy, 2).await;
+    let db = Arc::clone(&f.server.db);
+    let held = db.write().await;
+    let who_is = Apdu::UnconfirmedRequest(UnconfirmedRequestPdu {
+        service_choice: UnconfirmedServiceChoice::WHO_IS,
+        service_request: Bytes::new(),
+    });
+
+    let tls = ca.tls("a");
+    let mut first = f.peer(tls.clone()).await;
+    let from_first = f.capture_from(&mut first, &who_is, None).await;
+    let mut second = f.peer_as(tls, OTHER_MAC, OTHER_UUID).await;
+    let from_second = f.capture_from(&mut second, &who_is, None).await;
+    f.feed(from_first).await;
+    f.feed(from_second).await;
+    let counters = bounded(async {
+        loop {
+            let counters = f.server.request_admission_counters();
+            if counters.unconfirmed_admitted_total + counters.unconfirmed_overloaded_total == 2 {
+                return counters;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(counters.unconfirmed_active, 1, "a new VMAC is no new share");
+    assert_eq!(counters.unconfirmed_peer_overloaded_total, 1);
+
+    drop(held);
     f.stop().await;
 }
 
