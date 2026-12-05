@@ -98,6 +98,26 @@ async fn cross_segment_provenance_mismatch_is_detected_fail_closed() {
     assert!(conflict.is_some(), "mismatch must be detected");
 }
 
+/// A peer behind a hub keeps the VMAC the hub relayed as the key of its
+/// per-peer shares (#2936): the hub authenticated its own client, and no
+/// certificate of the origin reaches this node.
+#[tokio::test]
+async fn a_hub_relayed_origin_keeps_its_vmac_as_its_admission_key() {
+    use crate::server::request_peer::{admission_requester, canonical_requester};
+    let relayed = verified_relayed_provenance().await;
+    assert!(relayed.principal().is_none());
+    let routed = bacnet_encoding::npdu::NpduAddress {
+        network: 7,
+        mac_address: MacAddr::from_slice(&[3]),
+    };
+    for source in [None, Some(&routed)] {
+        assert_eq!(
+            admission_requester(&[0x22; 6], source, &relayed),
+            canonical_requester(&[0x22; 6], source)
+        );
+    }
+}
+
 #[test]
 fn diagnostic_contexts_thread_provenance_without_changing_decisions() {
     // TimeSyncData and audit contexts carry provenance for diagnostics only.

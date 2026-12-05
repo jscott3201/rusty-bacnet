@@ -9915,7 +9915,8 @@ the reserve must satisfy `0 <= reserve < max_confirmed_in_flight`. Thus global=1
 requires explicit reserve=0, and custom globals <=4 must specify a smaller reserve.
 Reserve=0 makes ENABLE ordinary, not denied. A valid routed network (1..65534) and
 nonempty source MAC identify the logical peer, otherwise the immediate MAC does.
-On SC, the supplied VMAC/logical source is not an authenticated principal.
+A direct BACnet/SC peer making its own requests is identified by its verified certificate
+instead, whatever VMAC it claims (#2936); a hub-relayed VMAC is not an authenticated principal.
 Identity multiplication/spoofing can exhaust global capacity; quotas do not
 guarantee availability once that capacity is full. The default confirmed total64
 is strictly partitioned into ordinary60/protected4 with no lending in either
