@@ -91,13 +91,13 @@ pub(super) fn walked(
     db: &ObjectDatabase,
     with_quiet: bool,
     every_object: bool,
-) -> Vec<ObjectIdentifier> {
+) -> Vec<(ObjectIdentifier, &dyn BACnetObject)> {
     if every_object {
-        let mut every = db.list_objects();
-        every.sort_unstable();
+        let mut every: Vec<_> = db.iter_objects().collect();
+        every.sort_unstable_by_key(|&(oid, _)| oid);
         every
     } else {
-        db.event_walk(with_quiet).collect()
+        db.event_objects(with_quiet)
     }
 }
 
@@ -174,10 +174,7 @@ fn budgeted(
     }
     let mut scratch = BytesMut::new();
     let mut entry_buf = BytesMut::new();
-    for oid in walked(db, false, every_object) {
-        let Some(object) = db.get(&oid) else {
-            continue;
-        };
+    for (_, object) in walked(db, false, every_object) {
         let projection =
             match AlarmSummaryProjection::read(object).map_err(AlarmSummaryFailure::Service)? {
                 AlarmSummaryProjectionResult::NotEventInitiating

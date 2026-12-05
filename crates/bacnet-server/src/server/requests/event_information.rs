@@ -146,10 +146,13 @@ mod budget_tests {
 
     #[tokio::test]
     async fn get_event_information_default_rejects_4097_objects_to_read() {
-        // Notification Classes have no event state, so a request reads none
-        // of them and any number is answered (#2920). The limit counts the
-        // objects a request reads: here Analog Inputs in OFFNORMAL.
-        for (count, in_alarm) in [(4097, false), (4096, true), (4097, true)] {
+        // The limit counts the objects a request reads (#2920): the ones
+        // in alarm, here Binary Inputs in OFFNORMAL, and every Notification
+        // Class, since the request reads each class's number. 4,095 of
+        // either beside class 0 are admitted, with room for the one object
+        // last borrowed mutably; 4,096 are one too many. A CreateObject
+        // client can't make a request build an unbounded class map.
+        for (count, in_alarm) in [(4095, false), (4096, false), (4094, true), (4096, true)] {
             let mut database = ObjectDatabase::new();
             database
                 .add(Box::new(
@@ -213,12 +216,12 @@ mod budget_tests {
                 true,
             )
             .await;
-            if !in_alarm {
+            if count < 4096 && !in_alarm {
                 assert!(
                     matches!(response, Apdu::ComplexAck(ack) if ack.service_ack.as_ref() == [0x0e, 0x0f, 0x19, 0])
                 );
-            } else if count == 4096 {
-                // 4,096 objects to read are admitted: the first page.
+            } else if count < 4096 {
+                // Admitted: the first page.
                 assert!(
                     matches!(response, Apdu::ComplexAck(ack) if ack.service_ack.last() == Some(&1))
                 );

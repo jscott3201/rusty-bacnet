@@ -96,8 +96,9 @@ impl<'db> NotificationClasses<'db> {
 /// order move about n * n / 2 entries. Measured on the host, that build
 /// takes about 3.5 ms at 4,096 classes and 26 ms at 10,000, the database's
 /// object cap. The configured handler, which the server and the Reporter
-/// use, refuses a database of more than its `max_objects` (4,096 by
-/// default) before it builds anything.
+/// use, counts every Notification Class against its `max_objects` (4,096
+/// by default), with the objects it would read, and refuses a request
+/// over it before it builds anything.
 fn by_number(db: &ObjectDatabase) -> Vec<(u32, Class<'_>)> {
     let identifiers = db.find_by_type(ObjectType::NOTIFICATION_CLASS);
     let mut by_number: Vec<(u32, Class<'_>)> = Vec::with_capacity(identifiers.len());

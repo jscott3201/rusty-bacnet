@@ -8,8 +8,11 @@
 //! (one that doesn't say where it stands, or the one last borrowed
 //! mutably), so the handler leaves it out itself, before its Notification
 //! Class is resolved: it never fails the request over its class, whether
-//! the walk included it or not. Every other object is projected strictly,
-//! as before.
+//! the walk included it or not. The same goes for a quiet object the
+//! event-type filter or the notification-class filter leaves out: both are
+//! known from the object alone. So a quiet object fails a request over its
+//! class only when it is in the answer. Every other object is projected
+//! strictly, as before.
 
 use super::super::*;
 use bacnet_objects::event::{EnrollmentSummaryCapability, EventTransition};
@@ -127,10 +130,7 @@ fn visit_entries<E: From<Error>>(
     mut emit: impl FnMut(EnrollmentSummaryEntry) -> Result<(), E>,
 ) -> Result<(), E> {
     let admits_quiet = admits_quiet(request);
-    for oid in super::get_alarm_summary::walked(db, admits_quiet, every_object) {
-        let Some(object) = db.get(&oid) else {
-            continue;
-        };
+    for (_, object) in super::get_alarm_summary::walked(db, admits_quiet, every_object) {
         let Some(capability) = object
             .event_reporting()
             .and_then(|reporting| reporting.enrollment_summary_capability())
@@ -167,10 +167,23 @@ fn visit_entries<E: From<Error>>(
             object_identifier,
         )?;
         // Before the class is resolved: see the module comment.
-        if !admits_quiet && event_state == EventState::NORMAL && acknowledged_transitions.is_all() {
+        let quiet = event_state == EventState::NORMAL && acknowledged_transitions.is_all();
+        if quiet
+            && (!admits_quiet
+                || request
+                    .event_type_filter
+                    .is_some_and(|filter| filter != capability.event_type))
+        {
             continue;
         }
         let notification_class = read_notification_class(object, object_identifier)?;
+        if quiet
+            && request
+                .notification_class_filter
+                .is_some_and(|filter| filter != notification_class)
+        {
+            continue;
+        }
         let class_projection = resolve_enrollment_summary_class_internal(
             db,
             notification_class,

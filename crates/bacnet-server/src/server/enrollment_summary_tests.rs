@@ -84,10 +84,11 @@ async fn enrollment_summary_segmented_complete_ack_or_whole_abort() {
     use bacnet_objects::{analog::AnalogValueObject, notification_class::NotificationClass};
     use bacnet_types::enums::EngineeringUnits;
     // The object budget counts the 20 values the request reads, not the
-    // class, which has no event state (#2920).
+    // class, which has no event state (#2920). The object last borrowed
+    // mutably is read too, and may be the class: 21 admits either way.
     for (objects, bytes, expected) in [
-        (20, 260, None),
-        (20, 259, Some(AbortReason::BUFFER_OVERFLOW)),
+        (21, 260, None),
+        (21, 259, Some(AbortReason::BUFFER_OVERFLOW)),
         (19, 260, Some(AbortReason::OUT_OF_RESOURCES)),
     ] {
         let mut database = ObjectDatabase::new();

@@ -11,7 +11,8 @@ use bacnet_encoding::{primitives, tags};
 pub struct GetEventInformationBudget {
     /// The objects a request may read: those the database's event index
     /// gives it ([`ObjectDatabase::event_walk`]), the ones before the cursor
-    /// included. Until #2920 this counted every object of the database.
+    /// included, and every Notification Class, whose number it reads. Until
+    /// #2920 this counted every object of the database.
     pub max_objects: usize,
     /// Maximum summaries retained in a response page.
     pub max_returned_summaries: usize,
@@ -117,8 +118,15 @@ fn configured(
 ) -> Result<(), EventInformationFailure> {
     let request =
         GetEventInformationRequest::decode(service_data).map_err(Error::into_request_reject)?;
-    // Admission uses the same database view as the walk, before any callbacks.
-    if matches!(walk, Walk::Index) && db.event_walk(false).len() > budget.max_objects {
+    // Admission uses the same database view as the walk, before any
+    // callbacks. The Notification Classes count too: the request reads each
+    // one's number to find the classes its summaries name, and CreateObject
+    // can add classes without limit.
+    if matches!(walk, Walk::Index)
+        && db.event_walk(false).len()
+            + db.count_by_type(bacnet_types::enums::ObjectType::NOTIFICATION_CLASS)
+            > budget.max_objects
+    {
         return Err(EventInformationFailure::Objects);
     }
     let cursor = request

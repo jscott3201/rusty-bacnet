@@ -244,6 +244,55 @@ fn a_missing_class_fails_only_the_requests_whose_answer_has_the_object() {
     }
 }
 
+/// A quiet object naming a missing class doesn't fail a
+/// GetEnrollmentSummary whose notification-class or event-type filter
+/// leaves it out: both are known from the object, before its class is
+/// resolved. A filter that keeps it still fails over the class.
+#[test]
+fn a_quiet_object_left_out_by_a_class_or_type_filter_fails_nothing() {
+    let mut db = ObjectDatabase::new();
+    db.add(Box::new(
+        AnalogInputObject::new(1, "AI-1", EngineeringUnits::DEGREES_CELSIUS).unwrap(),
+    ))
+    .unwrap();
+    let ask = |notification_class_filter, event_type_filter| {
+        let mut request = BytesMut::new();
+        GetEnrollmentSummaryRequest {
+            acknowledgment_filter: AcknowledgmentFilter::ALL,
+            enrollment_filter: None,
+            event_state_filter: None,
+            event_type_filter,
+            priority_filter: None,
+            notification_class_filter,
+        }
+        .encode(&mut request);
+        let mut ack = BytesMut::new();
+        handle_get_enrollment_summary_budgeted(
+            &db,
+            &request,
+            &mut ack,
+            crate::server::GetEnrollmentSummaryBudget::default(),
+        )
+        .map(|()| GetEnrollmentSummaryAck::decode(&ack).unwrap().entries.len())
+    };
+    use bacnet_types::enums::EventType;
+    // The input names class 0, which doesn't exist, and reports OUT_OF_RANGE.
+    assert_eq!(ask(Some(1), None).unwrap(), 0);
+    assert_eq!(ask(None, Some(EventType::CHANGE_OF_STATE)).unwrap(), 0);
+    assert!(matches!(
+        ask(Some(0), None),
+        Err(EnrollmentSummaryFailure::Service(_))
+    ));
+    assert!(matches!(
+        ask(None, Some(EventType::OUT_OF_RANGE)),
+        Err(EnrollmentSummaryFailure::Service(_))
+    ));
+    assert!(matches!(
+        ask(None, None),
+        Err(EnrollmentSummaryFailure::Service(_))
+    ));
+}
+
 /// One Binary Input beside a quiet one, through a commit to OFFNORMAL,
 /// event detection turned off and on again, a second commit, and removal:
 /// each step's answers from all three services.
