@@ -226,7 +226,8 @@ impl PasswordGuard {
                 .sources
                 .iter()
                 .min_by_key(|(_, source)| source.last_failure)
-                // Not `clone`, which must keep one caller (see `copied`).
+                // Not admission's copy, which must keep one caller (see
+                // `CanonicalRequester::copied`).
                 .map(|(key, _)| key.copied());
             if let Some(oldest) = oldest {
                 table.sources.remove(&oldest);
