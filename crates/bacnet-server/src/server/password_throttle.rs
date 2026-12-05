@@ -225,7 +225,8 @@ impl PasswordGuard {
                 .sources
                 .iter()
                 .min_by_key(|(_, source)| source.last_failure)
-                .map(|(key, _)| key.clone());
+                // Not `clone`, which must keep one caller (see `copied`).
+                .map(|(key, _)| key.copied());
             if let Some(oldest) = oldest {
                 table.sources.remove(&oldest);
             }
