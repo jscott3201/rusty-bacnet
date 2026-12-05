@@ -24,6 +24,7 @@ use bacnet_types::constructed::{PropertyReference, ReadAccessSpecification};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::error::{Error, RemoteError};
 use bacnet_types::primitives::ObjectIdentifier;
+use bytes::Bytes;
 
 use super::{ReadVia, RpmFailure, failed_locally, rpm_failure, unreachable};
 use crate::device::{DeviceAddress, path_to};
@@ -329,7 +330,8 @@ async fn one_by_one<K, T: TransportPort + 'static>(
             .await;
         drop(turn);
         let value = match read {
-            Ok(ack) => Ok(ack.property_value),
+            // The client's owned value becomes the row's without a copy.
+            Ok(ack) => Ok(Bytes::from(ack.property_value)),
             Err(error) if unreachable(&error) => return (rows, Some(End::Silent(error))),
             Err(error) if failed_locally(&error) => return (rows, Some(End::Failed(error))),
             Err(error) => Err(PropertyError::from(error)),
@@ -401,7 +403,8 @@ async fn rpm_batch<K: Copy, T: TransportPort + 'static>(
                 .into_iter()
                 .map(|element| {
                     let value = match (element.property_value, element.error) {
-                        (Some(value), _) => Ok(Vec::from(value)),
+                        // A slice of the received answer, kept without a copy.
+                        (Some(value), _) => Ok(value),
                         (None, Some((class, code))) => {
                             Err(PropertyError::Remote(RemoteError::Error { class, code }))
                         }

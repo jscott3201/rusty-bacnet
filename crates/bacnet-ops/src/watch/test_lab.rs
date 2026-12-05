@@ -133,6 +133,10 @@ pub(super) struct Quirks {
     /// server: with this instance's identifier, as by a device that ignores
     /// the instance asked for, or with this error.
     pub(super) own_device: Mutex<Option<Result<u32, ErrorCode>>>,
+    /// Once `Some`, every answer to an RPM, as the link hands it to the
+    /// client: where the client's buffers lie (#2944). Holding them keeps
+    /// their addresses from being reused.
+    pub(super) rpm_acks: Mutex<Option<Vec<Bytes>>>,
 }
 
 /// The MAC of a station on the client's link besides the lab device's,
@@ -230,6 +234,11 @@ pub(super) fn link(
                 Some(named) => renamed(npdu, named),
                 None => npdu,
             };
+            if let Some(acks) = quirks.rpm_acks.lock().unwrap().as_mut()
+                && is_ack_of(&npdu, 3, RPM)
+            {
+                acks.push(npdu.npdu.clone());
+            }
             async move {
                 if quirks.slow_cov_ack.load(Ordering::Relaxed) && is_cov_ack(&npdu) {
                     tokio::time::sleep(Duration::from_millis(500)).await;

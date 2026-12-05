@@ -26,6 +26,7 @@ use bacnet_types::constructed::{PropertyReference, ReadAccessSpecification};
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
+use bytes::Bytes;
 use tokio::sync::broadcast::error::RecvError;
 
 use bacnet_ops::DeviceAddress;
@@ -453,7 +454,7 @@ impl Destination {
             let mut rows = Vec::with_capacity(properties.len());
             for property in properties {
                 match self.read_property(client, object, *property, None).await {
-                    Ok(ack) => rows.push((*property, Ok(ack.property_value))),
+                    Ok(ack) => rows.push((*property, Ok(Bytes::from(ack.property_value)))),
                     Err(error) if unreachable(&error) || failed_locally(&error) => {
                         return Err(error);
                     }
@@ -467,7 +468,7 @@ impl Destination {
         }
         if let [property] = properties {
             let ack = self.read_property(client, object, *property, None).await?;
-            return Ok(vec![(*property, Ok(ack.property_value))]);
+            return Ok(vec![(*property, Ok(Bytes::from(ack.property_value)))]);
         }
         let spec = ReadAccessSpecification {
             object_identifier: object,

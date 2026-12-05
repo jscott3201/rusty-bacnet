@@ -4,7 +4,7 @@ use bacnet_encoding::primitives::encode_property_value;
 use bacnet_types::enums::{ErrorClass, ErrorCode, ObjectType, PropertyIdentifier as P};
 use bacnet_types::error::RemoteError;
 use bacnet_types::primitives::PropertyValue;
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 
 use super::*;
 
@@ -12,10 +12,10 @@ fn oid(object_type: ObjectType, instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(object_type, instance).unwrap()
 }
 
-fn encoded(value: PropertyValue) -> Vec<u8> {
+fn encoded(value: PropertyValue) -> Bytes {
     let mut buf = BytesMut::new();
     encode_property_value(&mut buf, &value).unwrap();
-    buf.to_vec()
+    buf.freeze()
 }
 
 #[test]
@@ -81,7 +81,7 @@ fn readings_name_values_with_what_the_read_held() {
         for text in ["Off", "Heat"] {
             encode_property_value(&mut buf, &PropertyValue::CharacterString(text.into())).unwrap();
         }
-        buf.to_vec()
+        buf.freeze()
     };
     let raw = vec![
         (
