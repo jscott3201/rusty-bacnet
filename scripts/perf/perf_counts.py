@@ -62,6 +62,16 @@ A comparison exits 1 when it isn't accepted, 2 on a usage error. A run of
 fewer round trips than rp, wp and rpm on both runtimes judges its rows but
 isn't accepted, however they come out; its summary says so.
 
+Node round trips (#2617): `--workloads node` (or node-rp, node-wp,
+node-rpm; `all` includes them) adds rows for the same requests between two
+nodes, the harness's `node-counts` binary. It builds only with the
+harness's `node` feature, so step 3 builds it, in a second `cargo build`,
+only for these workloads, and the `counts` and `codec-counts` binaries are
+the same with or without it. Both trees then need the node's seats, and the
+harness its node binary (from #2617 on): a harness without it stops the
+run before any tree builds. A run with node rows is accepted only with all
+six of them and all six standalone ones.
+
 Hash-map keys (#2591): `std` seeds each process's hash maps at random, and
 the server's object map then probes more slots in about one process in
 twelve, enough to set the ReadPropertyMultiple and WriteProperty floors
@@ -101,7 +111,11 @@ import count_analysis as ca
 REPO = Path(__file__).resolve().parents[2]
 DOCKERFILE = REPO / "scripts/perf/Dockerfile"
 HARNESS_FILES = ("Cargo.toml", "Cargo.lock", "src")
+# What `cargo build --bins` builds in every tree, and the node round trips'
+# binary (#2617), built with the harness's `node` feature only when they run.
 BINARIES = ("counts", "codec-counts")
+NODE_BINARY = "node-counts"
+NODE_SOURCE = "src/bin/node_counts.rs"
 VALGRIND = ["valgrind", "--tool=callgrind", "--compress-pos=no"]
 # The glibc allocator settings every counted run uses (#2314; Benchmarks.md
 # section 10.4). A per-thread cache of 32 chunks per size, not 7, and fixed
@@ -288,14 +302,39 @@ def refresh_lock(image, variant, registry):
     variant["lock_refreshed"] = after != before
 
 
-def build_variant(image, variant, registry):
-    """Builds the harness in a fresh volume; returns the binaries' hashes."""
-    sh(["docker", "volume", "create", variant["volume"]], stdout=subprocess.DEVNULL)
-    script = (
+def binaries_for(workloads):
+    """The binaries a run of `workloads` builds and hashes."""
+    return BINARIES + ((NODE_BINARY,) if any(w in ca.NODE for w in workloads) else ())
+
+
+def build_script(binaries):
+    """The build each tree gets: every binary without features, then the
+    node binary with the `node` feature when it is among `binaries`. The
+    second build makes only that binary, so it leaves the first build's
+    binaries as they were."""
+    node = "cargo build --release --locked --features node --bin " + NODE_BINARY + "; "
+    return (
         "set -e; cd /wt/benchmarks/counts; rustc -vV; "
         "cargo build --release --locked --bins; "
-        "cd /target/release && sha256sum " + " ".join(BINARIES)
+        + (node if NODE_BINARY in binaries else "")
+        + "cd /target/release && sha256sum " + " ".join(binaries)
     )
+
+
+def check_harness(files, workloads):
+    """Node workloads need a harness with the node binary (#2617): one from
+    before it would build every tree and then fail at the first node run."""
+    node = [w for w in workloads if w in ca.NODE]
+    if node and NODE_SOURCE not in files:
+        raise ValueError(f"the harness has no {NODE_SOURCE}, so it can't run {', '.join(node)}; count them with a "
+                         "harness from #2617 on (--harness, or the workflow's harness: workflow), in trees that "
+                         "have the node's seats")
+
+
+def build_variant(image, variant, registry, binaries=BINARIES):
+    """Builds the harness in a fresh volume; returns the binaries' hashes."""
+    sh(["docker", "volume", "create", variant["volume"]], stdout=subprocess.DEVNULL)
+    script = build_script(binaries)
     result = sh(
         [
             "docker", "run", "--rm",
@@ -307,16 +346,24 @@ def build_variant(image, variant, registry):
         ],
         stdout=subprocess.PIPE,
     ).stdout
-    hashes = {}
-    for line in result.splitlines():
+    hashes, rustc = build_output(result, binaries)
+    if rustc:
+        variant["rustc"] = rustc
+    if set(hashes) != set(binaries):
+        raise RuntimeError(f"build of {variant['label']} reported no hashes for {sorted(set(binaries) - set(hashes))}")
+    return hashes
+
+
+def build_output(text, binaries):
+    """The hashes `sha256sum` printed for `binaries`, and rustc's release."""
+    hashes, rustc = {}, None
+    for line in text.splitlines():
         parts = line.split()
-        if len(parts) == 2 and parts[1] in BINARIES:
+        if len(parts) == 2 and parts[1] in binaries:
             hashes[parts[1]] = parts[0]
         elif line.startswith("release:"):
-            variant["rustc"] = line.split()[1]
-    if set(hashes) != set(BINARIES):
-        raise RuntimeError(f"build of {variant['label']} reported no binary hashes")
-    return hashes
+            rustc = line.split()[1]
+    return hashes, rustc
 
 
 def run_command(image, variant, raw, name, binary, args, environment=None, valgrind_extra=()):
@@ -339,6 +386,8 @@ def run_command(image, variant, raw, name, binary, args, environment=None, valgr
 
 
 def workload_command(workload, runtime, n):
+    if workload in ca.NODE:
+        return NODE_BINARY, [workload, runtime, str(n)]
     if workload in ca.ROUND_TRIP:
         return "counts", [workload, runtime, str(n)]
     return "codec-counts", [workload, str(n)]
@@ -741,6 +790,8 @@ def expand_workloads(spec):
             out += list(ca.ROUND_TRIP) + list(ca.CODEC)
         elif part == "codec":
             out += list(ca.CODEC)
+        elif part == "node":
+            out += list(ca.NODE)
         elif part in ca.ROUND_TRIP or part in ca.CODEC:
             out.append(part)
         elif part:
@@ -863,6 +914,7 @@ def run(args):
         for name in HARNESS_FILES:
             (shutil.copytree if (harness / name).is_dir() else shutil.copy2)(harness / name, staged / name)
         manifest["harness"] = {"source": str(harness), "files": harness_hashes(staged)}
+        check_harness(manifest["harness"]["files"], workloads)
         for variant in manifest["variants"].values():
             if install_harness(staged, Path(variant["root"])) != manifest["harness"]["files"]:
                 raise RuntimeError("harness copy differs")
@@ -874,7 +926,7 @@ def run(args):
             refresh_lock(manifest["image"], variant, registry)
             log("BUILD", variant["label"], variant["sha"])
             volumes.append(variant["volume"])
-            variant["binaries"] = build_variant(manifest["image"], variant, registry)
+            variant["binaries"] = build_variant(manifest["image"], variant, registry, binaries_for(workloads))
             save()
         run_matrix(manifest, out, save)
         manifest["completed"] = True
@@ -913,7 +965,9 @@ def main(argv=None):
     run_parser.add_argument("--baseline")
     run_parser.add_argument("--candidate")
     run_parser.add_argument("--noise", metavar="REF", help="A vs A': two clean builds of REF")
-    run_parser.add_argument("--workloads", default="rp,wp,rpm", help="rp,wp,rpm, codec workload names, codec or all")
+    run_parser.add_argument("--workloads", default="rp,wp,rpm",
+                            help="rp,wp,rpm; node-rp,node-wp,node-rpm or node (between two nodes, #2617); codec "
+                                 "workload names or codec; or all")
     run_parser.add_argument("--runtimes", default="ct,mt")
     run_parser.add_argument("--blocks", type=int, default=3, help="order blocks, at least 3 (six runs per build)")
     run_parser.add_argument("--out", required=True, help="a new directory for the outputs")

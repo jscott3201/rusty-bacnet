@@ -31,7 +31,7 @@ on:
         description: "Candidate ref (B): a branch, tag or SHA in this repository."
         required: true
       workloads:
-        description: "Comma-separated: rp, wp, rpm, codec (all seven), a codec workload name, or all."
+        description: "Comma-separated: rp, wp, rpm; node-rp, node-wp, node-rpm or node (all three: the same requests between two nodes, #2617; accepted only beside rp, wp and rpm); codec (all seven) or a codec workload name; or all."
         required: true
         default: rp,wp,rpm
       aim:
@@ -108,11 +108,12 @@ jobs:
               --allow "$ALLOW" "${harness[@]}"
           fi
       # A failed comparison: per-function changes, calls first, for the
-      # round trips' current-thread rows (Benchmarks.md section 10.4).
+      # round trips' current-thread rows (Benchmarks.md section 10.4). A
+      # workload the run didn't have is skipped.
       - name: Attribution
         if: failure() && hashFiles('perf-out/summary.json') != ''
         run: |
-          for w in rp wp rpm; do
+          for w in rp wp rpm node-rp node-wp node-rpm; do
             python3 scripts/perf/perf_counts.py attribute perf-out --workload "$w" --runtime ct \
               >> perf-out/attribution.md || true
           done

@@ -11,6 +11,7 @@ import io
 import json
 import re
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -77,7 +78,10 @@ def manifest(slopes_a, slopes_b, workload="rp", runtime="ct", calls=(22.0, 22.0)
     return {"mode": mode, "variants": variants, "runs": runs, "completed": True, "order": order}
 
 
-ALL_ROUND_TRIPS = [(w, r) for w in ca.ROUND_TRIP for r in ca.RUNTIMES if (w, r) != ("rp", "ct")]
+# The standalone rows besides rp/ct: with it, the coverage a run needs to be
+# accepted. The node rows (NodeRows below) are optional.
+ALL_ROUND_TRIPS = [(w, r) for w in ca.STANDALONE for r in ca.RUNTIMES if (w, r) != ("rp", "ct")]
+NODE_ROWS = [(w, r) for w in ca.NODE for r in ca.RUNTIMES]
 
 
 def synthetic_cg(n):
@@ -542,7 +546,7 @@ class Gates(unittest.TestCase):
         rows = ca.analyze(manifest(self.A, b, slopes_p=self.P, cells=ALL_ROUND_TRIPS))["rows"]
         self.assertTrue(all(r["verdict"] == "PASS" for r in rows))
         above = ca.analyze(manifest(self.A, [x + 8 for x in self.A], workload="wp", slopes_p=self.P,
-                                    cells=[(w, r) for w in ca.ROUND_TRIP for r in ca.RUNTIMES
+                                    cells=[(w, r) for w in ca.STANDALONE for r in ca.RUNTIMES
                                            if (w, r) != ("wp", "ct")]), None, ("rp",))
         self.assertEqual(self.row(above, "wp")["verdict"], "FAIL")
 
@@ -591,7 +595,7 @@ class Gates(unittest.TestCase):
         m["order"] = "ABBA" * 3
         with self.assertRaises(ValueError):
             ca.analyze(m)
-        floors = {f"{w}/{r}": 60.0 for w in ca.ROUND_TRIP for r in ca.RUNTIMES}
+        floors = {f"{w}/{r}": 60.0 for w in ca.STANDALONE for r in ca.RUNTIMES}
         s = ca.analyze(m, floors)
         self.assertEqual(self.row(s)["noise_floor_source"], "recorded noise run (quick mode)")
         self.assertTrue(s["accepted"])
@@ -1092,7 +1096,7 @@ class Override(unittest.TestCase):
     """--allow ROW:BOUND (the maintainer's decision on #2591, 2026-11-25):
     an attributed rise above the floor passes up to a named bound."""
 
-    ROWS = {f"{w}/{r}" for w in ca.ROUND_TRIP for r in ca.RUNTIMES}
+    ROWS = {f"{w}/{r}" for w in ca.STANDALONE for r in ca.RUNTIMES}
 
     def matrix(self, rises=(), calls=None):
         m = manifest(Gates.A, list(Gates.P), slopes_p=Gates.P, cells=ALL_ROUND_TRIPS)
@@ -1230,6 +1234,146 @@ class MatrixKeys(unittest.TestCase):
         # A harness from before #2591 (no module) runs on, unseeded.
         m = self.run_matrix(self.manifest(hooked=False), "")
         self.assertEqual({r["hash_keys"] for r in m["runs"]}, {None})
+
+
+class NodeRows(unittest.TestCase):
+    """The node round trips (#2617): the same requests between two nodes, in
+    rows of their own beside the standalone ones."""
+
+    def full(self):
+        return manifest(Gates.A, list(Gates.P), slopes_p=Gates.P, cells=ALL_ROUND_TRIPS + NODE_ROWS)
+
+    def test_the_families(self):
+        self.assertEqual(ca.STANDALONE, ("rp", "wp", "rpm"))
+        self.assertEqual(ca.NODE, ("node-rp", "node-wp", "node-rpm"))
+        self.assertEqual(ca.ROUND_TRIP, ca.STANDALONE + ca.NODE)
+        self.assertEqual(ca.lengths("node-rpm"), ca.lengths("rpm"))
+
+    def test_node_rows_are_judged_like_the_others_and_are_optional(self):
+        s = ca.analyze(self.full(), None, ("none",))
+        self.assertEqual(len(s["rows"]), 12)
+        self.assertTrue(s["accepted"])
+        standalone = ca.analyze(manifest(Gates.A, list(Gates.P), slopes_p=Gates.P, cells=ALL_ROUND_TRIPS),
+                                None, ("none",))
+        self.assertTrue(standalone["accepted"])
+        risen = ca.analyze(bump(self.full(), "node-wp/mt", 8.0), None, ("none",))
+        self.assertFalse(risen["accepted"])
+        self.assertEqual([(r["workload"], r["runtime"]) for r in risen["rows"] if r["verdict"] == "FAIL"],
+                         [("node-wp", "mt")])
+        more = ca.analyze(bump(self.full(), "node-rp/ct", 0.0, calls=1.0), None, ("none",))
+        self.assertFalse(more["accepted"])
+
+    def test_a_run_with_node_rows_needs_all_of_them_and_the_standalone_ones(self):
+        partial = ca.analyze(manifest(Gates.A, list(Gates.P), slopes_p=Gates.P,
+                                      cells=ALL_ROUND_TRIPS + [("node-rp", "ct"), ("node-rp", "mt")]),
+                             None, ("none",))
+        self.assertFalse(partial["accepted"])
+        self.assertEqual(partial["coverage_problems"], [
+            f"node round trips need node-rp, node-wp and node-rpm on ct and mt; {w}/{r} is missing"
+            for w in ("node-wp", "node-rpm") for r in ca.RUNTIMES])
+        alone = ca.analyze(manifest(Gates.A, list(Gates.P), workload="node-rp", slopes_p=Gates.P,
+                                    cells=[c for c in NODE_ROWS if c != ("node-rp", "ct")]), None, ("none",))
+        self.assertTrue(all(r["verdict"] == "PASS" for r in alone["rows"]))
+        self.assertFalse(alone["accepted"])
+        self.assertEqual(alone["coverage_problems"], [
+            f"round trips need rp, wp and rpm on ct and mt; {w}/{r} is missing"
+            for w in ca.STANDALONE for r in ca.RUNTIMES])
+
+    def test_an_aimed_node_row_takes_the_round_trip_rule(self):
+        saved = bump(bump(self.full(), "node-rp/ct", -150.0), "node-rp/mt", -150.0)
+        self.assertTrue(ca.analyze(saved, None, ("node-rp",))["accepted"])
+        # 90 instructions is more than three floors (21) but under 100.
+        small = bump(bump(self.full(), "node-rp/ct", -90.0), "node-rp/mt", -90.0)
+        self.assertFalse(ca.analyze(small, None, ("node-rp",))["accepted"])
+
+    def test_an_override_can_name_a_node_row(self):
+        args = Runner.args(Runner(), workloads="rp,wp,rpm,node", aim="none", allow="node-rpm/ct:21")
+        *_, allow, _floors = perf_counts.plan(args)
+        self.assertEqual(allow, {"node-rpm/ct": 21.0})
+        s = ca.analyze(bump(self.full(), "node-rpm/ct", 20.0), None, ("none",), allow)
+        self.assertTrue(s["accepted_with_override"])
+
+    def test_workload_names_and_commands(self):
+        self.assertEqual(perf_counts.expand_workloads("node"), list(ca.NODE))
+        self.assertEqual(perf_counts.expand_workloads("rp,wp,rpm,node"), list(ca.ROUND_TRIP))
+        self.assertEqual(perf_counts.expand_workloads("node-wp, rp"), ["node-wp", "rp"])
+        self.assertEqual(perf_counts.expand_workloads("all"), list(ca.ROUND_TRIP) + list(ca.CODEC))
+        with self.assertRaisesRegex(ValueError, "unknown workload"):
+            perf_counts.expand_workloads("node-typo")
+        self.assertEqual(perf_counts.workload_command("node-rpm", "mt", 1000),
+                         ("node-counts", ["node-rpm", "mt", "1000"]))
+        self.assertEqual(perf_counts.workload_command("rpm", "mt", 1000), ("counts", ["rpm", "mt", "1000"]))
+        with self.assertRaisesRegex(ValueError, "codec workloads only"):
+            perf_counts.plan(Runner.args(Runner(), workloads="codec,node", aim="none", baseline_compat="v013"))
+
+    def test_the_node_binary_builds_only_for_node_workloads(self):
+        plain = perf_counts.binaries_for(["rp", "wp", "rpm", *ca.CODEC])
+        self.assertEqual(plain, ("counts", "codec-counts"))
+        script = perf_counts.build_script(plain)
+        self.assertNotIn("--features", script)
+        self.assertTrue(script.endswith("sha256sum counts codec-counts"))
+        node = perf_counts.binaries_for(["rp", "node-rp"])
+        self.assertEqual(node, ("counts", "codec-counts", "node-counts"))
+        script = perf_counts.build_script(node)
+        # Every binary without features first, then the node binary alone.
+        self.assertLess(script.index("cargo build --release --locked --bins;"),
+                        script.index("cargo build --release --locked --features node --bin node-counts;"))
+        self.assertTrue(script.endswith("sha256sum counts codec-counts node-counts"))
+        output = "binary: rustc\nrelease: 1.95.0\nabc  counts\ndef  codec-counts\nxyz  other\n"
+        self.assertEqual(perf_counts.build_output(output, node), ({"counts": "abc", "codec-counts": "def"}, "1.95.0"))
+
+    def test_node_workloads_need_a_harness_with_the_node_binary(self):
+        older = {"Cargo.toml": "x", "src/bin/counts.rs": "y"}
+        perf_counts.check_harness(older, ["rp", "wp", "rpm", *ca.CODEC])
+        with self.assertRaisesRegex(ValueError, "no src/bin/node_counts.rs, so it can't run node-rp, node-wp"):
+            perf_counts.check_harness(older, ["rp", "node-rp", "node-wp"])
+        perf_counts.check_harness({**older, perf_counts.NODE_SOURCE: "z"}, ["node-rp"])
+
+    def test_the_harness_builds_the_node_binary_behind_its_feature(self):
+        harness = Path(__file__).resolve().parents[2] / "benchmarks/counts"
+        manifest_ = tomllib.loads((harness / "Cargo.toml").read_text())
+        bins = {b["name"]: b for b in manifest_["bin"]}
+        self.assertEqual(bins[perf_counts.NODE_BINARY]["path"], perf_counts.NODE_SOURCE)
+        self.assertEqual(bins[perf_counts.NODE_BINARY]["required-features"], ["node"])
+        self.assertTrue((harness / perf_counts.NODE_SOURCE).is_file())
+        # What `cargo build --bins` builds without the feature.
+        self.assertEqual({name for name, b in bins.items() if "required-features" not in b},
+                         set(perf_counts.BINARIES))
+        self.assertTrue(all(manifest_["dependencies"][dep[len("dep:"):]].get("optional")
+                            for dep in manifest_["features"]["node"]))
+
+    def test_the_matrix_runs_node_rows_with_the_node_binary(self):
+        manifest_ = {"workloads": ["rp", "node-rp"], "runtimes": ["ct"], "order": "ABPPBA" * 3,
+                     "image": {"id": "image"}, "environment": {}, "harness": {"files": {}}, "runs": [],
+                     "variants": {label: {"label": label, "volume": label,
+                                          "binaries": {"counts": "c", "node-counts": "n"}} for label in "ABP"}}
+        invoked = []
+
+        def fake_run(command, stdout=None, stderr=None, **_kwargs):
+            script = command[-1]
+            name, binary, args = re.search(
+                r"--callgrind-out-file=/out/(\S+)\.cg /target/release/(\S+) ([^;]*);", script).groups()
+            workload, runtime, n = args.split()
+            expected = manifest_["variants"]["A"]["binaries"][binary]
+            self.assertIn(f'= "{expected}"', script)
+            invoked.append((binary, workload))
+            stderr.write(f"RESULT workload={workload} runtime={runtime} n={n} warmup=200 allocs={2 * int(n)} "
+                         f"bytes={200 * int(n)} allocs_per_iter=2.0 bytes_per_iter=200.0\n")
+            (out / "raw" / f"{name}.cg").write_text(synthetic_cg(int(n)))
+            return argparse.Namespace(returncode=0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            original = perf_counts.subprocess.run
+            perf_counts.subprocess.run = fake_run
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    perf_counts.run_matrix(manifest_, out, lambda: None)
+            finally:
+                perf_counts.subprocess.run = original
+        self.assertEqual(set(invoked), {("counts", "rp"), ("node-counts", "node-rp")})
+        self.assertEqual({r["workload"] for r in manifest_["runs"]}, {"rp", "node-rp"})
+        self.assertEqual(len(manifest_["runs"]), 72)
 
 
 class Callers(unittest.TestCase):

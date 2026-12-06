@@ -1266,6 +1266,20 @@ interleaved matrix compare.
   they read, write or encode before and after the counted loop. The client
   API takes the written value and the ReadPropertyMultiple specifications by
   value, so their clones count as part of each request.
+- **Node rows.** The `node-counts` binary sends the same three requests
+  between two nodes (`node-rp`, `node-wp` and `node-rpm`;
+  [#2617](https://github.com/jscott3201/rusty-bacnet/issues/2617)): the
+  client seated on one endpoint session asks the full server seated on
+  another, over the same B/IP loopback, on the same object set. Both
+  sessions run both roles, as a device that asks and answers does. A node
+  row less its standalone row is what the node's path costs per request.
+  The binary also checks that every counted request reached the server
+  through its seat and every answer the client through its seat, with
+  nothing dropped. It builds only with the harness's `node` feature, which
+  the script turns on only when node rows run, so the `counts` and
+  `codec-counts` binaries are the same with or without it, and a baseline
+  older than the node's seats still builds them. Both trees of a
+  comparison with node rows need those seats.
 - **Built like the release.** The harness builds with whole-program LTO and
   one codegen unit, as the published CLI and wheels do (the `dist`
   profile), with line tables for attribution. Under the default release
@@ -1325,7 +1339,8 @@ interleaved matrix compare.
   candidate brings a harness without the fixed keys, and its runs keep
   per-process keys; every row names the keys its runs had, and the
   workflow's `harness: workflow` input builds the current harness into
-  both trees instead.
+  both trees instead. A harness from before #2617 has no node binary, and
+  the script stops a run of node rows with one before any tree builds.
 - **What fixing the keys changed.** Eight matrices against one baseline
   (ea9f3d728), all floors in instructions per request:
 
@@ -1427,6 +1442,9 @@ interleaved matrix compare.
   when a comparison isn't accepted. A run of fewer round trips, such as
   `rpm` alone, judges its rows but can't be accepted however they come out;
   its summary says when every row passed, then why the run can't accept.
+  Node rows are judged by the same rules and are optional: a run with any
+  of them needs all three on both runtimes, beside `rp`, `wp` and `rpm`,
+  since the standalone rows stay the standing check.
   Runs whose hash-map keys differ (fixed in some, per process in others)
   aren't accepted either.
 - **No-regression check.** A change that isn't an optimization, such as a
@@ -1466,6 +1484,9 @@ interleaved matrix compare.
 ```bash
 # A comparison: baseline built twice, candidate once, one matrix
 python3 scripts/perf/perf_counts.py run --baseline dev --candidate my-branch --out /tmp/compare
+# The same with the node rows, for a change to the node's path
+python3 scripts/perf/perf_counts.py run --baseline dev --candidate my-branch --workloads rp,wp,rpm,node \
+  --aim none --out /tmp/compare-node
 # The noise floor of one commit alone
 python3 scripts/perf/perf_counts.py run --noise dev --workloads all --out /tmp/noise
 # The analysis script's tests
