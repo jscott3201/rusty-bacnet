@@ -147,7 +147,7 @@ impl Writes {
     /// takes, so two servers on one workspace can't both spend the last
     /// writes. A count that can't be read for this authorization, or
     /// can't be saved, refuses: nothing goes that wasn't counted first.
-    pub(super) fn spend(&self, plan: &PlanGrant, n: u32, workspace: &Path) -> Result<(), Approval> {
+    pub(crate) fn spend(&self, plan: &PlanGrant, n: u32, workspace: &Path) -> Result<(), Approval> {
         let unavailable = |why: String| {
             refused(
                 "plan-budget-unavailable",

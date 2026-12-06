@@ -13,7 +13,7 @@ use bacnet_client::client::ClientConfig;
 use bacnet_encoding::apdu::{Apdu, ComplexAck, SimpleAck, decode_apdu, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, NpduAddress, encode_npdu};
 use bacnet_encoding::primitives::encode_property_value;
-use bacnet_services::read_property::ReadPropertyACK;
+use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_services::rpm::{ReadAccessResult, ReadPropertyMultipleACK, ReadResultElement};
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_transport::port::ReceivedNpdu;
@@ -122,6 +122,20 @@ fn ao1_ack(slots: &[Vec<u8>]) -> ReadPropertyMultipleACK {
     }
 }
 
+/// AO:1's Priority_Array, read alone, as `slots` holds it.
+fn slots_ack(slots: &[Vec<u8>]) -> BytesMut {
+    let mut ack = BytesMut::new();
+    ReadPropertyACK {
+        object_identifier: ao1(),
+        property_identifier: PropertyIdentifier::PRIORITY_ARRAY,
+        property_array_index: None,
+        property_value: slots.concat(),
+    }
+    .encode(&mut ack)
+    .unwrap();
+    ack
+}
+
 /// The Device object's Object_Identifier, read by the wildcard instance,
 /// answered as device `instance`.
 fn identity_ack(instance: u32) -> BytesMut {
@@ -178,7 +192,14 @@ fn answer(frame: &SentFrame, identity: Option<u32>, slots: &Slots) -> Option<Rec
             .unwrap();
         complex(ack)
     } else if request.service_choice == ConfirmedServiceChoice::READ_PROPERTY {
-        complex(identity_ack(identity?))
+        // A revert reads the slots first (#2968); anything else read alone
+        // is the identity read.
+        match ReadPropertyRequest::decode(&request.service_request) {
+            Ok(read) if read.property_identifier == PropertyIdentifier::PRIORITY_ARRAY => {
+                complex(slots_ack(&slots_at(slots, &frame.mac)))
+            }
+            _ => complex(identity_ack(identity?)),
+        }
     } else {
         if request.service_choice == ConfirmedServiceChoice::WRITE_PROPERTY
             && let Ok(write) = WritePropertyRequest::decode(&request.service_request)
@@ -479,10 +500,14 @@ async fn a_ledger_from_before_addresses_loads_and_reverts_by_instance() {
     assert_eq!(done[0].1, Outcome::Ack, "{done:?}");
     assert!(lab.sent.broadcasts().is_empty());
     let frames = lab.sent.unicasts();
-    let [write] = frames.as_slice() else {
+    // The slot read first (#2968), then the write, both at A.
+    let [read, write] = frames.as_slice() else {
         panic!("{frames:?}");
     };
-    assert_eq!(write.mac.as_slice(), A);
+    assert_eq!(
+        (read.mac.as_slice(), write.mac.as_slice()),
+        (&A[..], &A[..])
+    );
     assert!(desk.entries().is_empty(), "undone");
 }
 
@@ -524,7 +549,9 @@ async fn a_revert_after_a_restart_goes_to_the_entrys_address() {
         ConfirmedServiceChoice::READ_PROPERTY,
         ConfirmedServiceChoice::WRITE_PROPERTY,
     );
-    assert_eq!(requests(&lab.sent), [(rp, A.to_vec()), (wp, A.to_vec())]);
+    // Asked which device it is, the slot read first (#2968), then written.
+    let sent = [(rp, A.to_vec()), (rp, A.to_vec()), (wp, A.to_vec())];
+    assert_eq!(requests(&lab.sent), sent);
 
     // A routed entry: one Who-Is, to its network, and nothing else.
     let routed = DeviceAddress::new(2, &[0x05]).unwrap();
@@ -556,6 +583,9 @@ mod place;
 
 #[path = "desk_policy_tests.rs"]
 mod policy;
+
+#[path = "desk_undo_tests.rs"]
+mod undo;
 
 /// A write to a station at an address the one-station mark lifts (#2738)
 /// goes through its router to the network and MAC the address names: the

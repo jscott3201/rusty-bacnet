@@ -406,7 +406,9 @@ the ledger can't be saved. Repeated writes to one target keep the first
 pre-image, and a write that restores it closes the entry. Revert-all, newest
 first, relinquishes our slots (or gives back another commander's value we
 overwrote) and rewrites old property values; it needs a connection but not an
-armed session. Quitting with entries left opens a modal: revert all, keep and
+armed session. Each revert reads its target first (`safety::undo`, #2968) and
+leaves an entry whose target holds neither the value written nor the old one,
+since another commander changed it since. Quitting with entries left opens a modal: revert all, keep and
 log, or cancel. The next session on the same profile lists entries an earlier
 run left, marking the kept ones, and entries another front end wrote (an MCP
 agent's, #2068) with that front end and its principal (`[mcp: user]`); revert

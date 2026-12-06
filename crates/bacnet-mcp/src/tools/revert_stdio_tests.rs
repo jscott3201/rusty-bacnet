@@ -1,0 +1,141 @@
+//! A stdio revert's entries sorted by what may approve them (#2968): each
+//! takes the tier of the write that puts its old value back, raised off
+//! the allow-list as over MCP, and a plan covers it only as it would cover
+//! that write.
+
+use serde_json::json;
+
+use super::*;
+
+/// An entry of this principal's for AO:1 (or `object_type`), `property`
+/// (raw) at `priority`, its write `written` (hex) over the old value
+/// `before` (hex, or none: an empty slot, or unknown).
+fn entry(
+    id: u64,
+    (object_type, property): (u32, u32),
+    priority: Option<u8>,
+    (before, written): (Option<&str>, &str),
+) -> Entry {
+    serde_json::from_value(json!({
+        "id": id, "run": "r", "at": "t", "device": 1201, "address": "10.0.0.2:47808",
+        "object_type": object_type, "instance": 1, "property": property, "priority": priority,
+        "commandable": priority.is_some(),
+        "before": before.map(|bytes| json!({ "bytes": bytes, "text": "old" })),
+        "written": { "bytes": written, "text": "new" }, "state": "applied",
+        "front_end": "mcp", "principal": "tester",
+    }))
+    .unwrap()
+}
+
+/// AO:1's Present_Value written at `priority` over an empty slot.
+fn pv(id: u64, priority: u8) -> Entry {
+    entry(id, (1, 85), Some(priority), (None, "4440a00000"))
+}
+
+fn ids(entries: &[Entry]) -> Vec<u64> {
+    entries.iter().map(|e| e.id).collect()
+}
+
+/// A revert's tier is its write's: by priority for a plain value, raised
+/// to T3 over MCP for a property off the allow-list (Out_Of_Service,
+/// Relinquish_Default), whatever the planner gave it.
+#[test]
+fn a_revert_takes_the_tier_of_the_write_that_does_it() {
+    assert_eq!(tier(&pv(1, 12)).map(|t| t.0), Some(Tier::T1));
+    assert_eq!(tier(&pv(1, 8)).map(|t| t.0), Some(Tier::T2));
+    assert_eq!(tier(&pv(1, 1)).map(|t| t.0), Some(Tier::T3));
+    let out_of_service = entry(2, (1, 81), None, (Some("1000"), "1001"));
+    let (raised, why) = tier(&out_of_service).unwrap();
+    assert_eq!(raised, Tier::T3);
+    assert!(
+        why.is_some_and(|why| why.contains("Out_Of_Service")),
+        "{why:?}"
+    );
+    let fallback = entry(3, (1, 104), None, (Some("4400000000"), "4441200000"));
+    assert_eq!(tier(&fallback).map(|t| t.0), Some(Tier::T3));
+    let unknown = entry(4, (1, 28), None, (None, "7500"));
+    assert_eq!(tier(&unknown), None, "nothing to put back");
+}
+
+/// Without a plan, only T1 reverts are for the client to confirm; the
+/// others need a verified approver and are left for a person, as is the
+/// strongest group; an entry with nothing to put back goes to the desk to
+/// be reported.
+#[test]
+fn without_a_plan_only_t1_reverts_are_approvable() {
+    let command = entry(5, (7, 85), None, (Some("2101"), "2102"));
+    let unknown = entry(4, (1, 28), None, (None, "7500"));
+    let entries = [pv(1, 12), pv(2, 8), pv(3, 1), command, unknown];
+    let sorted = sort(&entries, |_| true, None);
+    assert_eq!(ids(&sorted.approvable), [1]);
+    assert_eq!(ids(&sorted.unknown), [4]);
+    let skipped: Vec<(u64, &str)> = sorted
+        .skipped
+        .iter()
+        .map(|s| (s.entry.id, s.reason))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            (2, "needs-verified-approver"),
+            (3, "needs-verified-approver"),
+            (5, "person-only"),
+        ]
+    );
+    let only_two = sort(&entries, |e| e.id == 2, None);
+    assert!(only_two.approvable.is_empty() && only_two.skipped.len() == 1);
+}
+
+/// A plan covers a revert only as it would the write: its priorities and
+/// properties, whatever the tier, so a T2 revert at 8 is covered by a plan
+/// for 8 to 16 and not by one for 9 to 16, and Out_Of_Service only where
+/// the plan names it.
+#[test]
+fn a_plan_covers_a_revert_as_it_covers_the_write() {
+    let now = crate::writes::unix_now();
+    let grant = PlanGrant {
+        devices: vec![(1201, 1201)],
+        properties: vec![bacnet_types::enums::PropertyIdentifier::PRESENT_VALUE],
+        priorities: (9, 16),
+        max_writes: 10,
+        authorized_unix: now,
+        expires_unix: now + 60,
+        reason: None,
+    };
+    let out_of_service = entry(4, (1, 81), None, (Some("1000"), "1001"));
+    let entries = [pv(1, 12), pv(2, 8), pv(3, 1), out_of_service];
+    let sorted = sort(&entries, |_| true, Some(&grant));
+    assert_eq!(ids(&sorted.approvable), [1]);
+    assert!(
+        sorted.skipped.iter().all(|s| s.reason == "outside-plan"),
+        "{:?}",
+        sorted.skipped.iter().map(|s| &s.why).collect::<Vec<_>>()
+    );
+    let wider = PlanGrant {
+        priorities: (8, 16),
+        ..grant.clone()
+    };
+    assert_eq!(
+        ids(&sort(&entries, |_| true, Some(&wider)).approvable),
+        [1, 2]
+    );
+    let named = PlanGrant {
+        properties: vec![bacnet_types::enums::PropertyIdentifier::OUT_OF_SERVICE],
+        ..grant
+    };
+    assert_eq!(ids(&sort(&entries, |_| true, Some(&named)).approvable), [4]);
+}
+
+/// What the client confirmed is bound to the entries, their targets and
+/// what puts them back: another entry, or another old value, is another
+/// digest.
+#[test]
+fn the_confirmation_names_the_entries_and_their_old_values() {
+    let base = digest(&[pv(1, 12)]);
+    assert_eq!(base, digest(&[pv(1, 12)]));
+    assert_ne!(base, digest(&[pv(2, 12)]));
+    assert_ne!(base, digest(&[pv(1, 13)]));
+    let other_value = entry(1, (1, 85), Some(12), (Some("4441200000"), "4440a00000"));
+    assert_ne!(base, digest(&[other_value]));
+    assert_ne!(base, digest(&[]));
+}

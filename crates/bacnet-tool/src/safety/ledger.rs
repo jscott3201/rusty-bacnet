@@ -400,6 +400,27 @@ impl Ledger {
         id
     }
 
+    /// An element write that [`begin`](Self::begin) left to the whole entry
+    /// ([`COVERED`]) was applied: fold its value into what that entry says
+    /// was written, so a revert's read first finds the array as this ledger
+    /// left it (#2968). One that doesn't fold (a resize) leaves the entry as
+    /// it was, and its revert then reports the array changed.
+    #[doc(hidden)]
+    pub fn covered(&mut self, planned: &Planned, place: Place) {
+        let Some(index) = planned.spec.index else {
+            return;
+        };
+        let whole = self
+            .entries
+            .iter_mut()
+            .find(|e| e.index.is_none() && e.same_property(&planned.spec, place));
+        if let Some(whole) = whole
+            && let Some(written) = fold::written(whole, index, &planned.value)
+        {
+            whole.written = written;
+        }
+    }
+
     /// Settle entry `id`: applied, refused (put `backup`'s version of it
     /// back, or drop it if it is new), or unknown.
     #[doc(hidden)]
@@ -594,7 +615,9 @@ mod tests {
     }
 
     /// The reviewer's sequence on [S1, S2, S3]: `[2]` = A, then the whole
-    /// array, then `[2]` = B. One entry is left, and it holds the original.
+    /// array, then `[2]` = B. One entry is left, and it holds the original;
+    /// once `[2]` = B is applied, it says the array now reads [X, B, Z]
+    /// (#2968). A resize doesn't fold.
     #[test]
     fn element_and_whole_writes_to_one_array_revert_to_the_original() {
         let dir = tempfile::tempdir().unwrap();
@@ -609,12 +632,8 @@ mod tests {
         let whole = state_text(None, &["X", "Y", "Z"], Some(&["S1", "A", "S3"]));
         let t2 = ledger.begin(&whole, "r", "t", Place::default());
         ledger.finish(t2, Some(true), &[]);
-        let t3 = ledger.begin(
-            &state_text(Some(2), &["B"], Some(&["Y"])),
-            "r",
-            "t",
-            Place::default(),
-        );
+        let element = state_text(Some(2), &["B"], Some(&["Y"]));
+        let t3 = ledger.begin(&element, "r", "t", Place::default());
         assert_eq!(t3, COVERED, "the whole entry covers it");
         ledger.finish(t3, Some(true), &[]);
         let [entry] = ledger.entries() else {
@@ -626,6 +645,17 @@ mod tests {
             texts(&["S1", "S2", "S3"]).bytes
         );
         assert_eq!(entry.written.bytes, texts(&["X", "Y", "Z"]).bytes);
+        ledger.covered(&element, Place::default());
+        let written = &ledger.entries()[0].written;
+        assert_eq!(written.bytes, texts(&["X", "B", "Z"]).bytes);
+        let resize = state_text(Some(0), &["B"], None);
+        ledger.covered(&resize, Place::default());
+        let entry = &ledger.entries()[0];
+        assert_eq!(entry.written.bytes, texts(&["X", "B", "Z"]).bytes);
+        assert_eq!(
+            entry.undo().unwrap().bytes,
+            texts(&["S1", "S2", "S3"]).bytes
+        );
     }
 
     /// A refused whole write gives back the element entries it folded; an

@@ -20,6 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bacnet_ops::octets::hex;
 use bacnet_tool::safety::desk::{Caller, Waiting};
 use bacnet_tool::safety::{DEFAULT_MINUTES, Level, Preview, Tier, tiers};
+use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::sync::MutexExt;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -291,19 +292,34 @@ pub(crate) struct ClientElicitation {
     pub(crate) supported: bool,
 }
 
+/// The refusal of a change at `tier`, above T1, for why it is there: a
+/// client's confirmation can't approve it.
+pub(crate) fn needs_verified(tier: Tier, why: Option<&str>) -> Approval {
+    let why = why.map_or(String::new(), |why| format!(" ({why})"));
+    refused(
+        "needs-verified-approver",
+        format!(
+            "a {tier:?} change{why} needs an approver the server can verify: a plan grant that \
+             covers it, or the person at a bacnet TUI this server is attached to; a client's \
+             confirmation approves T1 only"
+        ),
+    )
+}
+
 impl Approver for ClientElicitation {
     fn approve(&self, _: &str, preview: &Preview, tier: Tier) -> Approval {
         if tier != Tier::T1 {
-            let why = preview.why.map_or(String::new(), |why| format!(" ({why})"));
-            return refused(
-                "needs-verified-approver",
-                format!(
-                    "a {tier:?} change{why} needs an approver the server can verify: a plan \
-                     grant that covers it, or the person at a bacnet TUI this server is attached \
-                     to; a client's confirmation approves T1 only"
-                ),
-            );
+            return needs_verified(tier, preview.why);
         }
+        self.ask()
+    }
+}
+
+impl ClientElicitation {
+    /// The client's confirmation of a T1 change: asked for, arming a
+    /// session as well where the profile lets it, or refused when no
+    /// session is armed and none may be, or the client can't be asked.
+    pub(crate) fn ask(&self) -> Approval {
         let arm = match (self.armed, self.arm) {
             (true, _) => None,
             (false, ArmMode::Elicit) => Some(DEFAULT_MINUTES),
@@ -334,29 +350,44 @@ pub(crate) struct PlanApprover<'a> {
     pub(crate) workspace: &'a Path,
 }
 
+/// The refusal of a write `plan` doesn't cover, if it doesn't: to
+/// `target` (an object type and property) on `device` at `priority`,
+/// named `label`. A revert is held to the rule of the write it undoes
+/// (#2968).
+pub(crate) fn outside_plan(
+    plan: &PlanGrant,
+    (device, target, priority): (u32, (ObjectType, PropertyIdentifier), Option<u8>),
+    label: &str,
+) -> Option<Approval> {
+    if plan.covers(device, target, priority) {
+        return None;
+    }
+    // A property the plan lists on a device it covers, still not covered:
+    // its tier comes from the object type, which a plan's names don't
+    // single out, or its value is a priority or a place to write or report
+    // to, which its ranges don't bound (#2973).
+    let left = plan.leaves_to_a_person(device, target);
+    let why = match (tiers::reach(target.0, target.1).why(), left) {
+        (Some(why), Some(left)) => {
+            format!(" ({why}; {left}: a person sends it from the bacnet TUI)")
+        }
+        _ => String::new(),
+    };
+    Some(refused(
+        "outside-plan",
+        format!("{label} is outside the plan grant{why}"),
+    ))
+}
+
 impl Approver for PlanApprover<'_> {
     fn approve(&self, _: &str, preview: &Preview, _: Tier) -> Approval {
-        let outside = preview.items.iter().find(|item| {
+        let outside = preview.items.iter().find_map(|item| {
             let target = (item.spec.object.object_type(), item.spec.property);
-            !self.plan.covers(item.spec.device, target, item.priority)
+            let write = (item.spec.device, target, item.priority);
+            outside_plan(self.plan, write, &item.label())
         });
-        if let Some(item) = outside {
-            // A property the plan lists on a device it covers, still not
-            // covered: its tier comes from the object type, which a plan's
-            // names don't single out, or its value is a priority or a place
-            // to write or report to, which its ranges don't bound (#2973).
-            let target = (item.spec.object.object_type(), item.spec.property);
-            let left = self.plan.leaves_to_a_person(item.spec.device, target);
-            let why = match (tiers::reach(target.0, target.1).why(), left) {
-                (Some(why), Some(left)) => {
-                    format!(" ({why}; {left}: a person sends it from the bacnet TUI)")
-                }
-                _ => String::new(),
-            };
-            return refused(
-                "outside-plan",
-                format!("{} is outside the plan grant{why}", item.label()),
-            );
+        if let Some(refusal) = outside {
+            return refusal;
         }
         let n = u32::try_from(preview.items.len()).unwrap_or(u32::MAX);
         match self.writes.spend(self.plan, n, self.workspace) {
@@ -572,6 +603,12 @@ impl Caller for McpCaller<'_> {
         at: &bacnet_ops::DeviceAddress,
     ) -> Option<String> {
         let reverting = self.reverting.as_ref()?;
+        // A revert is a write (#2968): what approved it must still hold as
+        // each one goes, so a session or plan grant that ended since stops
+        // the rest, as it stops a write.
+        if let Some(why) = self.refusal() {
+            return Some(why);
+        }
         if let Some(why) = self.claim_refusal(entry, at) {
             return Some(why);
         }

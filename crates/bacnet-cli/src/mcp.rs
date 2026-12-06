@@ -451,7 +451,8 @@ fn summary(name: &str, section: &McpSection) -> String {
         }
         (McpChoice::Elicit, None) => {
             "writes of a plain value, most names and other text, or units, at priority 9-16 or \
-             with none, once the user confirms them in the agent host"
+             with none, once the user confirms them in the agent host (reverts too: a revert is \
+             a write of the old value)"
                 .to_string()
         }
         (McpChoice::Elicit, Some(plan)) => {
@@ -470,7 +471,8 @@ fn summary(name: &str, section: &McpSection) -> String {
             };
             format!(
                 "writes the user confirms in the agent host, and WITHOUT ANY PROMPT up to {} \
-                 writes of {} on devices {} at priority {}-{} for the next {} hour(s); never a \
+                 writes (reverts included) of {} on devices {} at priority {}-{} for the next {} \
+                 hour(s); never a \
                  write whose tier comes from its object type (present-value outside the input, \
                  output and value objects, a Schedule's included, a setting raised only because \
                  its object is access control, life safety, a lift or a Network Port), and never \

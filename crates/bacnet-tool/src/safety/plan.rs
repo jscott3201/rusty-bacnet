@@ -106,19 +106,9 @@ pub fn undo_preview(
         .filter_map(|entry| {
             let (undo, object) = (entry.undo()?, entry.object()?);
             let relinquish = undo.bytes == super::NULL;
-            let occupancy = if entry.commandable {
-                Occupancy::Ours
-            } else {
-                Occupancy::NotCommandable
-            };
+            let occupancy = undo_occupancy(entry);
             let property = entry.property();
-            let (gate, why) = gate(
-                (object.object_type(), property),
-                entry.priority,
-                relinquish,
-                occupancy,
-                true,
-            );
+            let (gate, why) = undo_gate(entry)?;
             Some(Planned {
                 spec: WriteSpec {
                     address: address.clone(),
@@ -151,6 +141,30 @@ pub fn undo_preview(
         gate,
         why,
     })
+}
+
+/// The tier of putting `entry`'s old value back, and why when it is above
+/// T1 (#2968): a revert is a write, so it takes the tier of the write that
+/// does it, the planner's for its object type, property and priority, its
+/// slot counted as ours. It is planned as `dangerous`, since a priority 6
+/// entry was written so, and undoing it is T3. `None` when the old value
+/// is unknown or the object doesn't parse: nothing is sent then.
+pub fn undo_gate(entry: &super::ledger::Entry) -> Option<(Gate, Option<&'static str>)> {
+    let (undo, object) = (entry.undo()?, entry.object()?);
+    let target = (object.object_type(), entry.property());
+    let relinquish = undo.bytes == super::NULL;
+    let occupancy = undo_occupancy(entry);
+    Some(gate(target, entry.priority, relinquish, occupancy, true))
+}
+
+/// The slot an entry's revert writes: ours (what the entry wrote) for a
+/// commandable write; none to hold for another property.
+fn undo_occupancy(entry: &super::ledger::Entry) -> Occupancy {
+    if entry.commandable {
+        Occupancy::Ours
+    } else {
+        Occupancy::NotCommandable
+    }
 }
 
 /// The tier of one write to `target` (its object type and property), and

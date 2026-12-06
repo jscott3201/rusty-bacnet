@@ -1,11 +1,17 @@
 //! `bacnet_revert` (#2068): put back the pre-images of this principal's
 //! ledger entries, latest write first, through the shared desk.
 //!
-//! As in the TUI, reverting needs no armed session and no prompt: it only
-//! undoes changes this principal made, each kept in the ledger with what
-//! was there before. Entries another front end or principal wrote are
-//! refused. It runs on a task of its own under the workspace's lock, so a
-//! revert once started is recorded whatever happens to the call.
+//! A revert is a write (#2968), so each entry's is approved as
+//! `bacnet_write` approves the write that does it, at that write's tier
+//! (`plan::undo_gate`, raised off the allow-list as over MCP): on stdio a
+//! plan grant that covers it, or for T1 the client's confirmation
+//! ([`revert_stdio`](super::revert_stdio)); attached, the person at the
+//! TUI. An entry nothing here may approve is left for a person, listed and
+//! audited as skipped; the others are put back. The desk reads each target
+//! first and leaves one changed since its write. Entries another front end
+//! or principal wrote are refused. The revert runs on a task of its own
+//! under the workspace's lock, so one once started is recorded whatever
+//! happens to the call.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -17,8 +23,8 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::write::{Peer, Step};
-use super::write_task::{self, hand_off, open};
+use super::write::{Peer, Retry, Step};
+use super::write_task::{self, hand_off};
 use super::{Spec, schema};
 use bacnet_ops::DeviceAddress;
 
@@ -35,10 +41,14 @@ pub(super) const SPEC: Spec = Spec {
     description: "Put back what was there before this agent's writes: name ledger entries (the \
                   ledger_id of bacnet_write's results, or bacnet://ledger), or all of them. A \
                   commandable slot is relinquished (or given back another commander's value); \
-                  another property gets its old value. Only this principal's entries. An entry \
-                  an older release wrote for the person-only group is not reverted here: it \
-                  stays in the ledger for a person at the bacnet TUI, listed under skipped and \
-                  counted in left_for_a_person, and isn't an error.",
+                  another property gets its old value. Only this principal's entries. A revert \
+                  is a write: each is approved as bacnet_write approves the write that puts the \
+                  old value back, at its tier (a plan grant that covers it; for T1, the user's \
+                  confirmation through the client, asked once for them all). One neither may \
+                  approve, and one in the person-only group, is not reverted here: it stays in \
+                  the ledger for a person at the bacnet TUI, listed under skipped with a reason \
+                  and counted in left_for_a_person, and isn't an error. Each target is read \
+                  first: one changed since the write is left in the ledger, not overwritten.",
     input,
     output,
     idempotent: false,
@@ -88,9 +98,10 @@ fn output() -> Value {
                 "properties": {
                     "ledger_id": { "type": "integer" },
                     "target": { "type": "string" },
+                    "reason": { "type": "string" },
                     "why": { "type": "string" },
                 },
-                "required": ["ledger_id", "target", "why"],
+                "required": ["ledger_id", "target", "reason", "why"],
             },
         },
         "left": { "type": "integer" },
@@ -111,40 +122,63 @@ pub(super) struct Args {
 pub(super) const ATTACHED: &str = "Put back what was there before this principal's MCP writes \
     (every agent of this OS user's, through the TUI or stdio): name ledger entries (the ledger_id \
     of bacnet_write's results, or bacnet://ledger) on one device, or all of them. The person at \
-    the TUI confirms the revert in its preview dialog, at the tier of the writes it undoes; the \
-    call waits for that answer.";
+    the TUI confirms the revert in its preview dialog, at the tier of the writes that put the old \
+    values back; the call waits for that answer. Each target is read first: one changed since \
+    the write is left in the ledger, not overwritten.";
+
+/// An entry a revert leaves for a person (#2968, #2973): not put back over
+/// MCP, with the refusal's reason (`person-only`, or why its approver
+/// refused it) and why. It stays in the ledger; nothing was sent for it.
+#[derive(Debug, Clone)]
+pub(crate) struct Skip {
+    pub(crate) entry: Entry,
+    pub(crate) reason: &'static str,
+    pub(crate) why: String,
+}
 
 /// An attached revert waiting for the TUI: the ledger entries it puts
-/// back, and those it leaves for a person, each with why (#2973).
+/// back, and those it leaves for a person (#2973).
 #[derive(Debug)]
 pub(crate) struct Reverting {
     pub(crate) ids: BTreeSet<u64>,
-    pub(crate) skipped: Vec<(Entry, String)>,
+    pub(crate) skipped: Vec<Skip>,
 }
 
-/// Why `entry` is not put back over MCP, when it holds a write to the
-/// strongest group: bacnet_write never sends one now, but an entry a
-/// release before #2973 wrote may, and putting its old value back is a
-/// write to it too. Read from the entry's raw identifiers, so one whose
-/// object identifier doesn't parse is checked as well. Such an entry is
-/// skipped and reported, not a failure: it stays in the ledger for a
-/// person.
-fn held(entry: &Entry) -> Option<String> {
+/// `entry` left for a person when it holds a write to the strongest group:
+/// bacnet_write never sends one now, but an entry a release before #2973
+/// wrote may, and putting its old value back is a write to it too. Read
+/// from the entry's raw identifiers, so one whose object identifier doesn't
+/// parse is checked as well.
+pub(super) fn held(entry: &Entry) -> Option<Skip> {
     let object_type = ObjectType::from_raw(entry.object_type);
     let property = PropertyIdentifier::from_raw(entry.property);
     let why = tiers::reach(object_type, property).person_only()?;
-    Some(format!(
-        "{}: not reverted over MCP; a person reverts it from the bacnet TUI ({why})",
-        entry.label()
-    ))
+    Some(Skip {
+        entry: entry.clone(),
+        reason: "person-only",
+        why: format!(
+            "{}: not reverted over MCP; a person reverts it from the bacnet TUI ({why})",
+            entry.label()
+        ),
+    })
 }
 
-/// One audit record for each entry left for a person (#2973): a `revert`
-/// with outcome `skipped` and why. Nothing was sent for it.
+/// The audit record of an entry left for a person: a `revert` with outcome
+/// `skipped`, its reason and why. Nothing was sent for it.
+pub(super) fn skipped_record(skip: &Skip) -> Value {
+    json!({
+        "target": skip.entry.label(),
+        "ledger_id": skip.entry.id,
+        "outcome": { "result": "skipped", "reason": skip.reason, "why": skip.why },
+    })
+}
+
+/// One audit record for each entry left for a person, written without the
+/// workspace's lock (the TUI may hold it).
 async fn audit_skipped(
     workspace: &crate::policy::Workspace,
     caller: &McpCaller<'_>,
-    skipped: &[(Entry, String)],
+    skipped: &[Skip],
 ) {
     if skipped.is_empty() {
         return;
@@ -154,12 +188,8 @@ async fn audit_skipped(
         Ok(audit) => audit.written_by(FrontEnd::Mcp, None),
         Err(error) => return tracing::error!("{error}"),
     };
-    for (entry, why) in skipped {
-        let mut record = json!({
-            "target": entry.label(),
-            "ledger_id": entry.id,
-            "outcome": { "result": "skipped", "why": why },
-        });
+    for skip in skipped {
+        let mut record = skipped_record(skip);
         if let Value::Object(map) = &mut record {
             for (key, value) in caller.fields() {
                 map.entry(key).or_insert(value);
@@ -176,11 +206,13 @@ pub(super) fn ours(entry: &Entry, principal: &str) -> bool {
     entry.origin.front_end == FrontEnd::Mcp && entry.origin.principal.as_deref() == Some(principal)
 }
 
-/// Run one `bacnet_revert` call.
+/// Run one `bacnet_revert` call: the first, or on stdio the retry with the
+/// client's confirmation.
 pub(crate) async fn run<T: TransportPort + 'static>(
     ctx: &Arc<Ctx<T>>,
     call: &Call,
     raw: &Map<String, Value>,
+    retry: Retry,
     peer: &Peer,
 ) -> Result<Step, ToolError> {
     let args: Args = serde_json::from_value(Value::Object(raw.clone()))
@@ -233,13 +265,6 @@ pub(crate) async fn run<T: TransportPort + 'static>(
     let chosen = |e: &&Entry| {
         ours(e, &ctx.principal) && wanted.as_ref().is_none_or(|ids| ids.contains(&e.id))
     };
-    // An entry for the strongest group is skipped, audited and reported,
-    // left in the ledger for a person, and the others are put back.
-    let skipped: Vec<(Entry, String)> = entries
-        .iter()
-        .filter(chosen)
-        .filter_map(|e| held(e).map(|why| (e.clone(), why)))
-        .collect();
     for entry in entries.iter().filter(chosen).filter(|e| held(e).is_none()) {
         match &entry.address {
             Some(address) => ctx.allow(&address.clone().localized(own), entry.device)?,
@@ -261,48 +286,21 @@ pub(crate) async fn run<T: TransportPort + 'static>(
     fields.insert("client".into(), json!({ "claimed_name": peer.name }));
     fields.insert("args_digest".into(), json!(crate::cursor::digest(raw)));
     fields.insert("request_id".into(), json!(peer.request_id));
-    let skipping = McpCaller::new(&ctx.writes, &ctx.policy.writes, None, fields.clone());
-    audit_skipped(&workspace, &skipping, &skipped).await;
     let account = Arc::clone(&call.account);
     let sending = write_task::sending();
     if ctx.attached.is_some() {
         // The TUI holds the workspace: the person there confirms the
-        // revert, and its desk does it (#2185).
+        // revert, and its desk does it (#2185). An entry for the strongest
+        // group is skipped, audited and reported, left in the ledger for a
+        // person, and the others are put back.
+        let skipped: Vec<Skip> = entries.iter().filter(chosen).filter_map(held).collect();
+        let skipping = McpCaller::new(&ctx.writes, &ctx.policy.writes, None, fields.clone());
+        audit_skipped(&workspace, &skipping, &skipped).await;
         let skipping = (workspace, account, sending, fields);
         return attached(ctx, &entries, (wanted, skipped), skipping).await;
     }
-    let work = {
-        let ctx = Arc::clone(ctx);
-        let workspace = workspace.clone();
-        let fields = fields.clone();
-        async move {
-            let client = ctx.client()?;
-            let caller = McpCaller::new(&ctx.writes, &ctx.policy.writes, None, fields)
-                .reverting(&ctx.policy, None);
-            let mut desk = open(&ctx, &workspace, &caller).await?;
-            let principal = ctx.principal.clone();
-            let before = desk.entries();
-            let done = desk
-                .revert(client.low_level(), client.limits(), &caller, |entry| {
-                    ours(entry, &principal)
-                        && wanted.as_ref().is_none_or(|ids| ids.contains(&entry.id))
-                        && held(entry).is_none()
-                })
-                .await;
-            // An entry the desk couldn't reach without a Who-Is is among
-            // `done`, not reverted, with why: MCP's caller never looks.
-            ctx.writes.signals.ledger_settled(&before, &desk, false);
-            let left = desk
-                .entries()
-                .iter()
-                .filter(|e| ours(e, &principal))
-                .count();
-            body(&done, &skipped, left)
-        }
-    };
-    Ok(Step::Sending(hand_off(
-        ctx, workspace, account, sending, fields, work,
-    )))
+    let handoff = (workspace, account, sending, fields);
+    super::revert_stdio::run(ctx, (raw, retry, peer), (wanted, &entries), handoff).await
 }
 
 /// An attached session's revert: the writes that put the chosen entries'
@@ -312,7 +310,7 @@ pub(crate) async fn run<T: TransportPort + 'static>(
 async fn attached<T: TransportPort + 'static>(
     ctx: &Arc<Ctx<T>>,
     entries: &[Entry],
-    (wanted, skipped): (Option<BTreeSet<u64>>, Vec<(Entry, String)>),
+    (wanted, skipped): (Option<BTreeSet<u64>>, Vec<Skip>),
     (workspace, account, sending, fields): (
         crate::policy::Workspace,
         Arc<bacnet_ops::limits::Account>,
@@ -444,13 +442,13 @@ fn unplaced(entry: &Entry, unsent: Unsent) -> ToolError {
 }
 
 /// The result: each entry's outcome, how many were put back, the entries
-/// left for a person (#2973) and how many of this principal's are left;
-/// an error result when an entry it tried wasn't put back. An entry left
-/// for a person isn't a failure: it stays in the ledger, and a later
+/// left for a person (#2968, #2973) and how many of this principal's are
+/// left; an error result when an entry it tried wasn't put back. An entry
+/// left for a person isn't a failure: it stays in the ledger, and a later
 /// revert reports it again.
 pub(super) fn body(
     done: &[(Entry, Outcome)],
-    skipped: &[(Entry, String)],
+    skipped: &[Skip],
     left: usize,
 ) -> Result<Value, ToolError> {
     let results: Vec<Value> = done
@@ -466,7 +464,11 @@ pub(super) fn body(
         .collect();
     let skipped: Vec<Value> = skipped
         .iter()
-        .map(|(entry, why)| json!({ "ledger_id": entry.id, "target": entry.label(), "why": why }))
+        .map(|skip| {
+            let entry = &skip.entry;
+            json!({ "ledger_id": entry.id, "target": entry.label(), "reason": skip.reason,
+                    "why": skip.why })
+        })
         .collect();
     let reverted = done
         .iter()

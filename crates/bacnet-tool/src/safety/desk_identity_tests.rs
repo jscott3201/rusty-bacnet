@@ -142,7 +142,9 @@ async fn a_revert_with_no_row_asks_the_device_which_it_is() {
         );
         if identity == Some(DEVICE) {
             assert_eq!(done[0].1, Outcome::Ack, "{done:?}");
-            assert_eq!(requests(&lab.sent), [(rp, A.to_vec()), (wp, A.to_vec())]);
+            // The identity read, the slot read first (#2968), the write.
+            let sent = [(rp, A.to_vec()), (rp, A.to_vec()), (wp, A.to_vec())];
+            assert_eq!(requests(&lab.sent), sent);
             assert!(desk.entries().is_empty(), "undone");
         } else {
             assert!(matches!(done[0].1, Outcome::NotSent(_)), "{done:?}");

@@ -311,7 +311,9 @@ async fn a_revert_asks_each_address_with_no_row_once() {
         let done = revert_all(&mut desk, &lab).await;
         if identity.is_some() {
             assert!(done.iter().all(|(_, o)| *o == Outcome::Ack), "{done:?}");
-            let sent = [(rp, A.to_vec()), (wp, A.to_vec()), (wp, A.to_vec())];
+            // Asked once; each slot read first (#2968), then written.
+            let (read, write) = ((rp, A.to_vec()), (wp, A.to_vec()));
+            let sent = [read.clone(), read.clone(), write.clone(), read, write];
             assert_eq!(requests(&lab.sent), sent);
         } else {
             assert!(done.iter().all(|(_, o)| matches!(o, Outcome::NotSent(_))));

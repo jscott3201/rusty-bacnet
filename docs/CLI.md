@@ -1390,7 +1390,10 @@ two devices sharing an instance keep their entries apart (#2560): after a
 restart a device on this network is written to at once, with no Who-Is, and
 one behind a router whose route was lost is asked for on its own network
 first. An entry from an earlier release, which kept only the instance, is
-looked for by that instance first, as before. Reverting
+looked for by that instance first, as before. Each revert reads its slot or
+property first (#2968): one that holds neither our write nor the old value has
+been changed since by another commander, so it is left, with the entry, and
+the revert says so; a fresh write puts the old value back. Reverting
 needs a connection but not an armed session. Quitting with entries in the
 ledger, or with a write session request still out, opens the exit guard: `r`
 reverts all and quits, `k` keeps them, records that in the audit log and quits
