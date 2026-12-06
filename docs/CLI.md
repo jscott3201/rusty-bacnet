@@ -1327,8 +1327,8 @@ Channel's or Staging object's value and contents; a Calendar's dates; a
 Priority_Array element; what an object writes to others and at what priority;
 lighting commands and load-shed requests; Program_Change; a File's size;
 alarm and event limits, enables and delays; notification recipients; the
-device's identifier, communication, clock and audit settings, an Audit Log's
-size and count among them; and every setting of an access control, life
+device's identifier, communication, clock, audit and authorization settings,
+an Audit Log's size and count among them; and every setting of an access control, life
 safety, lift or Network Port object other than its name, description,
 location, state texts and units, at any priority (an Access Door's
 Present_Value at 16 included). The preview says why a write is above T1. The
@@ -1575,7 +1575,8 @@ objects. Nor does it cover a property whose value is itself a priority, an
 address or a place to write or report to, or what an object writes to its
 references at its own priority (Priority_For_Writing, a Priority_Array, a
 lighting command or its default priority, action lists, object, loop and
-target references, recipient lists, address bindings, a Schedule's weekly
+target references, recipient lists, address bindings, the device address
+proxy table, the authorization server, a Schedule's weekly
 and exception schedules, default and effective period, a Calendar's dates, a
 Timer's state and running flag, a Staging object's stages), which its device
 and priority ranges can't bound; alarm limits, enables and delays it covers

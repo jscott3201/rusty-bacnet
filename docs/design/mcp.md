@@ -603,9 +603,10 @@ As built (#2068), and where it differs from the steps above:
   an object writes to its references at its own priority:
   Priority_For_Writing, Priority_Array, lighting commands and their
   default priority, a Command's action lists, object, loop and target
-  references, recipient lists, address bindings, a Schedule's weekly and
-  exception schedules, default and effective period, a Calendar's dates,
-  a Timer's state and running flag, a Staging object's stages; the plan's
+  references, recipient lists, address bindings, the device address proxy
+  table, the authorization server, a Schedule's weekly and exception
+  schedules, default and effective period, a Calendar's dates, a Timer's
+  state and running flag, a Staging object's stages; the plan's
   device and priority ranges can't bound them). The person-only group is
   checked on its own first (`PERSON_ONLY`), though every entry of it is
   type-bound too. So its `present-value` covers

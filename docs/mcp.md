@@ -591,7 +591,8 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   report to, or what an object writes to its references at its own
   priority (Priority_For_Writing, a Priority_Array, a lighting command or
   its default priority, a Command's action lists, object, loop and target
-  references, recipient lists, address bindings, a Schedule's weekly and
+  references, recipient lists, address bindings, the device address
+  proxy table, the authorization server, a Schedule's weekly and
   exception schedules, default and effective period, a Calendar's dates,
   a Timer's state and running flag, a Staging object's stages), which the
   plan's ranges can't bound; an alarm limit, enable or delay is covered
@@ -700,8 +701,9 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   nothing covers a property whose value is itself a priority, an address
   or a place to write or report to, or what an object writes at its own
   priority (`priority-for-writing`, `priority-array`, references,
-  recipient lists, address bindings, schedule, calendar, timer and staging
-  contents; #2973). Plans
+  recipient lists, address bindings, the address proxy table, the
+  authorization server, schedule, calendar, timer and staging contents;
+  #2973). Plans
   run from
   `bacnet mcp authorize` (never from a later time than now, so a
   hand-edited time can't lengthen one; the server refuses a plan running

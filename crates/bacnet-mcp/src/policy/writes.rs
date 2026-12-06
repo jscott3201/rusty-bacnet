@@ -379,7 +379,9 @@ mod tests {
             (O::TIMER, P::TIMER_STATE),
             (O::STAGING, P::STAGES),
             (O::DEVICE, P::DEVICE_ADDRESS_BINDING),
-            (O::DEVICE, P::SLAVE_ADDRESS_BINDING),
+            (O::DEVICE, P::SUBORDINATE_ADDRESS_BINDING),
+            (O::DEVICE, P::DEVICE_ADDRESS_PROXY_TABLE),
+            (O::DEVICE, P::AUTHORIZATION_SERVER),
         ];
         let kept = [
             (O::ANALOG_VALUE, P::HIGH_LIMIT),

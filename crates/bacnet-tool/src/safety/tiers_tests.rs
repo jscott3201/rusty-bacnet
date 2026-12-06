@@ -141,16 +141,24 @@ const T3_ANY: &[&str] = &[
     "MAX_APDU_LENGTH_ACCEPTED",
     "MAX_SEGMENTS_ACCEPTED",
     "SEGMENTATION_SUPPORTED",
-    "MAX_MASTER",
+    "MAX_MANAGER",
     "MAX_INFO_FRAMES",
     "DEVICE_ADDRESS_BINDING",
-    "SLAVE_PROXY_ENABLE",
-    "AUTO_SLAVE_DISCOVERY",
-    "MANUAL_SLAVE_ADDRESS_BINDING",
-    "SLAVE_ADDRESS_BINDING",
+    "SUBORDINATE_PROXY_ENABLE",
+    "AUTO_SUBORDINATE_DISCOVERY",
+    "MANUAL_SUBORDINATE_ADDRESS_BINDING",
+    "SUBORDINATE_ADDRESS_BINDING",
     "COVU_PERIOD",
+    "DEVICE_ADDRESS_PROXY_TABLE",
+    "MAX_PROXIED_I_AMS_PER_SECOND",
     "BASE_DEVICE_SECURITY_POLICY",
     "NETWORK_ACCESS_SECURITY_POLICIES",
+    "AUTHORIZATION_SERVER",
+    "AUTHORIZATION_POLICY",
+    "AUTHORIZATION_GROUPS",
+    "AUTHORIZATION_SCOPE",
+    "AUTHORIZATION_CACHE",
+    "AUTHORIZATION_STATUS",
     "LOCAL_DATE",
     "LOCAL_TIME",
     "UTC_OFFSET",
@@ -259,6 +267,25 @@ fn every_named_type_and_property_is_pinned() {
             check(object_type, property);
         }
     }
+}
+
+/// How many names the sweep above has had a tier decided for (#2973;
+/// names through revision 30 since #2848). bacnet-types naming more fails
+/// this until each new one's tier is decided here: a name nobody listed
+/// is T2, which can be too low for a property that commands, redirects or
+/// changes security.
+#[test]
+fn the_sweep_has_decided_every_name() {
+    assert_eq!(
+        ObjectType::ALL_NAMED.len(),
+        65,
+        "decide the new object types' tiers"
+    );
+    assert_eq!(
+        PropertyIdentifier::ALL_NAMED.len(),
+        523,
+        "decide the new property identifiers' tiers"
+    );
 }
 
 #[test]
@@ -429,8 +456,10 @@ fn the_redirecting_set_is_pinned() {
         P::TIME_SYNCHRONIZATION_RECIPIENTS,
         P::UTC_TIME_SYNCHRONIZATION_RECIPIENTS,
         P::DEVICE_ADDRESS_BINDING,
-        P::MANUAL_SLAVE_ADDRESS_BINDING,
-        P::SLAVE_ADDRESS_BINDING,
+        P::MANUAL_SUBORDINATE_ADDRESS_BINDING,
+        P::SUBORDINATE_ADDRESS_BINDING,
+        P::DEVICE_ADDRESS_PROXY_TABLE,
+        P::AUTHORIZATION_SERVER,
     ];
     for &(_, ty) in ObjectType::ALL_NAMED {
         for &(_, prop) in PropertyIdentifier::ALL_NAMED {

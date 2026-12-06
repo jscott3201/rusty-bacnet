@@ -476,8 +476,9 @@ fn summary(name: &str, section: &McpSection) -> String {
                  its object is access control, life safety, a lift or a Network Port), and never \
                  a property whose value is itself a priority, an address or a place to write or \
                  report to, or what an object writes at its own priority (priority-for-writing, \
-                 priority-array, references, recipient lists, address bindings, schedule, \
-                 calendar, timer and staging contents): a person sends those; an \
+                 priority-array, references, recipient lists, address bindings, the address \
+                 proxy table, the authorization server, schedule, calendar, timer and staging \
+                 contents): a person sends those; an \
                  alarm limit, enable or delay, such as high-limit, is covered where \
                  listed{warning}",
                 plan.max_writes,

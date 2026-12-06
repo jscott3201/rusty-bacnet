@@ -268,6 +268,8 @@ const DEVICE_ID: &str = "it renumbers the device, which every peer finds it by";
 const TIME: &str = "it changes the device's clock or how it keeps time";
 const AUDIT: &str = "it changes what the device's audit trail records";
 const SECURITY: &str = "it changes the network security the device requires";
+const AUTHORIZATION: &str =
+    "it changes which clients the device authorizes, for what, or whose access tokens it trusts";
 
 /// The named group: T3 at any priority, the first entry that matches
 /// deciding.
@@ -403,24 +405,51 @@ const COMMANDING: &[(On, PropertyIdentifier, Reach)] = &[
     (Any, P::MAX_APDU_LENGTH_ACCEPTED, Commanding(COMMUNICATION)),
     (Any, P::MAX_SEGMENTS_ACCEPTED, Commanding(COMMUNICATION)),
     (Any, P::SEGMENTATION_SUPPORTED, Commanding(COMMUNICATION)),
-    (Any, P::MAX_MASTER, Commanding(COMMUNICATION)),
+    (Any, P::MAX_MANAGER, Commanding(COMMUNICATION)),
     (Any, P::MAX_INFO_FRAMES, Commanding(COMMUNICATION)),
     (Any, P::DEVICE_ADDRESS_BINDING, Commanding(COMMUNICATION)),
-    (Any, P::SLAVE_PROXY_ENABLE, Commanding(COMMUNICATION)),
-    (Any, P::AUTO_SLAVE_DISCOVERY, Commanding(COMMUNICATION)),
+    (Any, P::SUBORDINATE_PROXY_ENABLE, Commanding(COMMUNICATION)),
     (
         Any,
-        P::MANUAL_SLAVE_ADDRESS_BINDING,
+        P::AUTO_SUBORDINATE_DISCOVERY,
         Commanding(COMMUNICATION),
     ),
-    (Any, P::SLAVE_ADDRESS_BINDING, Commanding(COMMUNICATION)),
+    (
+        Any,
+        P::MANUAL_SUBORDINATE_ADDRESS_BINDING,
+        Commanding(COMMUNICATION),
+    ),
+    (
+        Any,
+        P::SUBORDINATE_ADDRESS_BINDING,
+        Commanding(COMMUNICATION),
+    ),
     (Any, P::COVU_PERIOD, Commanding(COMMUNICATION)),
+    // The Device's device address proxy (revision 27). Its enable and
+    // timeout are Network Port settings, T3 with that object type.
+    (
+        Any,
+        P::DEVICE_ADDRESS_PROXY_TABLE,
+        Commanding(COMMUNICATION),
+    ),
+    (
+        Any,
+        P::MAX_PROXIED_I_AMS_PER_SECOND,
+        Commanding(COMMUNICATION),
+    ),
     (Any, P::BASE_DEVICE_SECURITY_POLICY, Commanding(SECURITY)),
     (
         Any,
         P::NETWORK_ACCESS_SECURITY_POLICIES,
         Commanding(SECURITY),
     ),
+    // The Device's authorization (revision 29).
+    (Any, P::AUTHORIZATION_SERVER, Commanding(AUTHORIZATION)),
+    (Any, P::AUTHORIZATION_POLICY, Commanding(AUTHORIZATION)),
+    (Any, P::AUTHORIZATION_GROUPS, Commanding(AUTHORIZATION)),
+    (Any, P::AUTHORIZATION_SCOPE, Commanding(AUTHORIZATION)),
+    (Any, P::AUTHORIZATION_CACHE, Commanding(AUTHORIZATION)),
+    (Any, P::AUTHORIZATION_STATUS, Commanding(AUTHORIZATION)),
     // How the device keeps time.
     (Any, P::LOCAL_DATE, Commanding(TIME)),
     (Any, P::LOCAL_TIME, Commanding(TIME)),
@@ -488,8 +517,11 @@ const REDIRECTING: &[(On, PropertyIdentifier)] = &[
     (Any, P::TIME_SYNCHRONIZATION_RECIPIENTS),
     (Any, P::UTC_TIME_SYNCHRONIZATION_RECIPIENTS),
     (Any, P::DEVICE_ADDRESS_BINDING),
-    (Any, P::MANUAL_SLAVE_ADDRESS_BINDING),
-    (Any, P::SLAVE_ADDRESS_BINDING),
+    (Any, P::MANUAL_SUBORDINATE_ADDRESS_BINDING),
+    (Any, P::SUBORDINATE_ADDRESS_BINDING),
+    (Any, P::DEVICE_ADDRESS_PROXY_TABLE),
+    // The device whose access tokens it trusts, and their keys.
+    (Any, P::AUTHORIZATION_SERVER),
 ];
 
 const ACCESS: &str =
