@@ -204,16 +204,19 @@ async fn a_renewed_certificate_gets_in_while_the_listener_writes_to_the_dead_con
     listener.stop().await;
 }
 
-/// A peer that only receives, over real TLS: it reads what the listener
-/// sends, never sends a BVLC frame and answers no Heartbeat-Request, which
-/// Annex AB lets an initiating peer do. Its WebSocket layer answers the
-/// listener's Ping, and that Pong keeps it over several idle bounds.
+/// That a real Pong gets through real TLS: the peer reads what the
+/// listener sends, never sends a BVLC frame and answers no
+/// Heartbeat-Request, which Annex AB lets an initiating peer do. Its
+/// WebSocket layer answers the listener's Ping. The third probe pair can
+/// only go out if the Pongs to the first two restarted the bound. The
+/// timing itself is pinned on the paused clock (`idle_tests`); the bound
+/// here is long so a slow runner cannot drop the peer.
 #[tokio::test]
 async fn a_peer_that_only_receives_is_kept_by_its_pongs() {
     let ca = TestCa::generate();
-    let idle = Duration::from_millis(1200);
     let (mut listener, _rx) = start_listener(&ca, |c| {
-        c.with_max_established_peers(1).with_idle_timeout(idle)
+        c.with_max_established_peers(1)
+            .with_idle_timeout(Duration::from_secs(4))
     })
     .await;
     let (ws, accepted) = connect_claim(&listener, &ca, DIAL_VMAC, DIAL_UUID).await;
@@ -228,20 +231,19 @@ async fn a_peer_that_only_receives_is_kept_by_its_pongs() {
             }
         }
     });
-    let started = std::time::Instant::now();
-    while started.elapsed() < idle * 7 / 2 {
-        let route = listener
-            .membership
-            .route(&DIAL_VMAC)
-            .expect("dropped although its WebSocket layer answered every Ping");
-        route.send_npdu(&[1, 0, 0x53], &[]).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while requests.load(Ordering::Relaxed) < 3 {
+            let route = listener
+                .membership
+                .route(&DIAL_VMAC)
+                .expect("dropped although its WebSocket layer answers every Ping");
+            route.send_npdu(&[1, 0, 0x53], &[]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("three probe pairs");
     assert_eq!(listener.membership.current_generations(), generation);
-    assert!(
-        requests.load(Ordering::Relaxed) >= 3,
-        "it was asked in every bound, and answered no Heartbeat-Request"
-    );
     reader.abort();
     listener.stop().await;
 }

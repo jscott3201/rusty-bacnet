@@ -1,8 +1,9 @@
 //! Sole accepted socket writer with bounded response/control scheduling.
 //!
 //! **Liveness (#2954).** Only what the peer sends proves it is there: the
-//! idle bound runs from the last data frame received, and this side's own
-//! writes never extend it. A peer that has sent nothing for the bound is
+//! idle bound runs from the last BVLC frame received, or from the Pong to
+//! this side's probe (below), and this side's own writes never extend it.
+//! The peer's Pings, and Pongs it was not asked for, don't count either. A peer that has sent nothing for the bound is
 //! dropped even while this side keeps writing to it, so a dead connection
 //! cannot hold its member's place until TCP gives up.
 //!
@@ -17,11 +18,14 @@
 //! RFC 6455 (5.5.2) obliges every endpoint to answer a Ping. A peer nobody
 //! writes to is left to its own probing, as before.
 //!
-//! Only the Pong that answers this side's Ping counts: the Ping carries the
-//! Heartbeat-Request's message ID and the Pong must bring it back while
-//! that pair is outstanding. Any other Pong stays a scheduling turn, as
-//! every WebSocket control was before, so a stream of unasked Pongs holds
-//! nothing.
+//! A Pong counts only while a probe pair is outstanding, and then whatever
+//! its payload: some WebSocket libraries answer with an empty or altered
+//! one, and keeping such peers is what the Ping is for. It buys a peer no
+//! more than a BVLC frame would: one restart per pair, and a pair follows
+//! only this side's own write. With no pair outstanding a Pong stays a
+//! scheduling turn, as every WebSocket control was before, so a stream of
+//! unasked Pongs holds nothing. The Ping still carries the
+//! Heartbeat-Request's message ID, for a capture to pair them by.
 use super::*;
 use crate::sc::CLOSE_NORMAL;
 use crate::sc::npdu_admission::DirectPeer;
@@ -62,7 +66,9 @@ pub(super) async fn serve_npdu_loop<W>(
         // otherwise at the idle bound.
         let probe_at = idle_deadline - config.idle_timeout / 2;
         let owed = wrote && probed.is_none();
-        if owed && now >= probe_at {
+        // A member already retired gets no probe: the wait below sees the
+        // retirement first and ends the connection in order (#2520).
+        if owed && now >= probe_at && !*retired.borrow() {
             let id = member.egress.next_message.fetch_add(1, Ordering::Relaxed);
             let request =
                 crate::sc::direct_membership::bare_control(ScFunction::HeartbeatRequest, id);
@@ -138,17 +144,15 @@ pub(super) async fn serve_npdu_loop<W>(
         };
         let data = match received {
             Ok(Some(Ok(DirectFrame::Binary(data)))) => data,
-            // The Pong to our outstanding Ping is the peer's sign of life,
-            // as a BVLC frame is (see the module note).
-            Ok(Some(Ok(DirectFrame::Pong(payload))))
-                if probed.is_some_and(|id| payload == id.to_be_bytes()) =>
-            {
+            // A Pong while our Ping is outstanding is the peer's sign of
+            // life, as a BVLC frame is (see the module note).
+            Ok(Some(Ok(DirectFrame::Pong))) if probed.is_some() => {
                 idle_deadline = tokio::time::Instant::now() + config.idle_timeout;
                 (wrote, probed) = (false, None);
                 continue;
             }
             // Other WebSocket controls are scheduling turns, not activity.
-            Ok(Some(Ok(DirectFrame::Control | DirectFrame::Pong(_)))) => {
+            Ok(Some(Ok(DirectFrame::Control | DirectFrame::Pong))) => {
                 tokio::task::yield_now().await;
                 continue;
             }

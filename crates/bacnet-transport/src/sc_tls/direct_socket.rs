@@ -16,8 +16,8 @@ pub(super) enum DirectFrame {
     Binary(Vec<u8>),
     /// A Ping, which the WebSocket layer answers by itself.
     Control,
-    /// A Pong and its payload: the answer to a Ping of ours, or unasked.
-    Pong(Vec<u8>),
+    /// A Pong: the answer to a Ping of ours, or one nobody asked for.
+    Pong,
     /// A text (or other non-binary) data frame: the connection ends with a
     /// 1003 close (Annex AB.7.5.3, #2520).
     NonBinary,
@@ -55,7 +55,7 @@ pub(super) trait DirectWsRead {
     async fn next_data(&mut self) -> Option<Result<DirectFrame, String>> {
         loop {
             match self.next_frame().await? {
-                Ok(DirectFrame::Control | DirectFrame::Pong(_)) => {
+                Ok(DirectFrame::Control | DirectFrame::Pong) => {
                     tokio::task::yield_now().await;
                 }
                 other => return Some(other),
@@ -112,9 +112,7 @@ where
             }
             Ok(tokio_tungstenite::tungstenite::Message::Close(_)) => None,
             Ok(tokio_tungstenite::tungstenite::Message::Ping(_)) => Some(Ok(DirectFrame::Control)),
-            Ok(tokio_tungstenite::tungstenite::Message::Pong(payload)) => {
-                Some(Ok(DirectFrame::Pong(payload.to_vec())))
-            }
+            Ok(tokio_tungstenite::tungstenite::Message::Pong(_)) => Some(Ok(DirectFrame::Pong)),
             Ok(_) => Some(Ok(DirectFrame::NonBinary)),
             Err(e) => Some(Err(e.to_string())),
         }

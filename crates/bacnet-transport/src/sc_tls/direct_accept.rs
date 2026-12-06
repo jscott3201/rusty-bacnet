@@ -80,15 +80,16 @@ pub const DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE: usize = 4;
 /// (owner-local policy, #2133): 360 seconds.
 ///
 /// A connection whose peer sends no binary (BVLC) frame for this long is
-/// closed with a normal Close. WebSocket Ping/Pong frames don't count, and
-/// neither does what this side writes (#2954): a dead peer cannot keep its
+/// closed with a normal Close. The peer's own WebSocket Pings, and Pongs it
+/// was not asked for, don't count, and neither does what this side writes
+/// (#2954): a dead peer cannot keep its
 /// place because this node still sends to it. A live initiator this node
 /// keeps sending to has no reason to probe. So this node asks a peer it has
 /// written to and not heard from since, once, at half the bound or at the
 /// first write after that: it sends a Heartbeat-Request and a WebSocket
 /// Ping, and a peer that answers either stays connected. Any BVLC frame
-/// restarts the bound, and so does the Pong to that Ping; no other Pong
-/// does.
+/// restarts the bound, and so does a Pong while that Ping is unanswered,
+/// whatever its payload.
 ///
 /// Keeping the link alive is the initiating peer's job (Annex AB.6.3):
 /// it probes with Heartbeat-Request once its heartbeat timeout passes without

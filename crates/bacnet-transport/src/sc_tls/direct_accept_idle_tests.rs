@@ -33,6 +33,8 @@ struct Wrote {
     sent: Vec<ScFunction>,
     probes: Vec<(u64, u16)>,
     pings: Vec<(u64, Vec<u8>)>,
+    /// Set by a test to make every Ping write fail.
+    fail_pings: bool,
 }
 struct Sink(Arc<std::sync::Mutex<Wrote>>, tokio::time::Instant);
 impl DirectWs for Sink {
@@ -49,8 +51,9 @@ impl DirectWs for Sink {
     }
     async fn send_ping(&mut self, payload: &[u8]) -> Result<(), ()> {
         let at = self.1.elapsed().as_secs();
-        self.0.lock().unwrap().pings.push((at, payload.to_vec()));
-        Ok(())
+        let mut wrote = self.0.lock().unwrap();
+        wrote.pings.push((at, payload.to_vec()));
+        if wrote.fail_pings { Err(()) } else { Ok(()) }
     }
     async fn send_close(&mut self, _status: Option<u16>) -> Result<(), ()> {
         Ok(())
@@ -220,9 +223,8 @@ enum Answer {
     Heartbeat,
     /// The Pong to each Ping, and no ACK.
     Pong,
-    /// Pongs nobody asked for, every 10 s: one with a payload of its own
-    /// and one repeating the payload of the Ping before the last.
-    UnaskedPongs,
+    /// A Pong every 10 s, whether or not a Ping came.
+    PongStream,
 }
 
 /// Runs the link up to second `until` (from its start) on the paused clock
@@ -240,10 +242,7 @@ async fn drive(link: &Link, until: u64, write: impl Fn(u64) -> bool, answer: Ans
         if write(link.started.elapsed().as_secs()) {
             link.response.send(&[1, 0], &scope).await.unwrap();
         }
-        let (probes, pings) = {
-            let wrote = link.wrote.lock().unwrap();
-            (wrote.probes.clone(), wrote.pings.clone())
-        };
+        let probes = link.wrote.lock().unwrap().probes.clone();
         let mut frames = Vec::new();
         match answer {
             Answer::Nothing => {}
@@ -251,22 +250,8 @@ async fn drive(link: &Link, until: u64, write: impl Fn(u64) -> bool, answer: Ans
                 let ack = crate::sc::direct_membership::bare_control(ScFunction::HeartbeatAck, *id);
                 DirectFrame::Binary(ack.to_vec())
             })),
-            Answer::Pong => frames.extend(
-                pings[answered..]
-                    .iter()
-                    .map(|(_, payload)| DirectFrame::Pong(payload.clone())),
-            ),
-            Answer::UnaskedPongs => {
-                frames.push(DirectFrame::Pong(vec![0xEE; 2]));
-                if let [.., (_, stale), _] = pings.as_slice() {
-                    frames.push(DirectFrame::Pong(stale.clone()));
-                }
-                // And a guess at the next pair's payload, before it is sent.
-                if let Some((_, last)) = probes.last() {
-                    let guess = last.wrapping_add(1).to_be_bytes().to_vec();
-                    frames.push(DirectFrame::Pong(guess));
-                }
-            }
+            Answer::Pong => frames.extend(probes[answered..].iter().map(|_| DirectFrame::Pong)),
+            Answer::PongStream => frames.push(DirectFrame::Pong),
         }
         for frame in frames {
             link.frames.send(frame).unwrap();
@@ -366,25 +351,56 @@ async fn a_peer_that_ignores_the_heartbeat_but_answers_the_ping_keeps_the_link()
     assert!(!link.open(), "kept after it stopped answering");
 }
 
-/// Only the Pong to the outstanding Ping counts. Pongs nobody asked for,
-/// with any payload, a stale one or a guessed one, restart nothing.
+/// A Pong counts only while a probe pair is outstanding. A stream of them
+/// to a link nothing was written to, so with no Ping to answer, restarts
+/// nothing.
 #[tokio::test(start_paused = true)]
 async fn pongs_nobody_asked_for_do_not_restart_the_bound() {
-    let link = Link::start();
-    Link::settle().await;
-    drive(&link, 350, every_100_s, Answer::UnaskedPongs).await;
-    let link = assert_dropped_at_the_first_bound(link).await;
-    assert_eq!(
-        link.probe_times(),
-        [180],
-        "a Pong is no reason to probe again"
-    );
-    // And with nothing written, so no Ping outstanding at all.
     let quiet = Link::start();
     Link::settle().await;
-    drive(&quiet, 350, |_| false, Answer::UnaskedPongs).await;
+    drive(&quiet, 350, |_| false, Answer::PongStream).await;
     let quiet = assert_dropped_at_the_first_bound(quiet).await;
     assert!(quiet.sent().is_empty());
+}
+
+/// The same stream to a link we write to: the Pongs before the pair went
+/// out count for nothing (the first pair still goes out at 180 s, and a
+/// counted Pong would have moved it), and each one after a pair restarts
+/// the bound once, as a BVLC frame would.
+#[tokio::test(start_paused = true)]
+async fn a_pong_stream_counts_once_per_probe_pair() {
+    let link = Link::start();
+    Link::settle().await;
+    drive(&link, 1500, every_100_s, Answer::PongStream).await;
+    assert!(link.open());
+    assert_eq!(link.probe_times()[..4], [180, 360, 540, 720]);
+}
+
+/// The answer clears the write it answered: with nothing written after
+/// it, no second pair goes out, and the bound runs from the answer.
+#[tokio::test(start_paused = true)]
+async fn an_answered_probe_is_not_repeated_until_the_next_write() {
+    let link = Link::start();
+    Link::settle().await;
+    drive(&link, 530, |second| second == 10, Answer::Pong).await;
+    assert!(link.open(), "the Pong at 180 s restarted the bound");
+    assert_eq!(link.probe_times(), [180]);
+    drive(&link, 540, |_| false, Answer::Nothing).await;
+    assert!(!link.open(), "kept past the bound that began at the Pong");
+}
+
+/// A probe that cannot be written ends the connection at once: a partly
+/// written frame is never followed by another.
+#[tokio::test(start_paused = true)]
+async fn a_failed_probe_write_ends_the_connection() {
+    let link = Link::start();
+    Link::settle().await;
+    link.wrote.lock().unwrap().fail_pings = true;
+    drive(&link, 170, |second| second == 10, Answer::Nothing).await;
+    assert!(link.open());
+    drive(&link, 180, |_| false, Answer::Nothing).await;
+    assert!(!link.open(), "kept after its probe write failed");
+    assert!(!link.member.is_current());
 }
 
 #[tokio::test(start_paused = true)]
