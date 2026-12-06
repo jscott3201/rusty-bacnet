@@ -529,6 +529,7 @@ mod tests {
             out_of_service: None,
             notes: Vec::new(),
             gate: Gate::Allowed(Tier::T2),
+            why: None,
         }
     }
 

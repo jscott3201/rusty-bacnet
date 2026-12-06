@@ -23,7 +23,7 @@ use bacnet_ops::target::AddressStyle;
 use bacnet_tool::safety::audit::{Audit, Context};
 use bacnet_tool::safety::desk::{self, Caller};
 use bacnet_tool::safety::ledger::Ledger;
-use bacnet_tool::safety::{FrontEnd, Gate, Preview, Tier, WriteSpec, item_json};
+use bacnet_tool::safety::{FrontEnd, Gate, Preview, Tier, WriteSpec, item_json, tiers};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::primitives::ObjectIdentifier;
@@ -52,11 +52,16 @@ pub(super) fn attached() -> String {
          type:instance objects); values are numbers, booleans, null (relinquish a commandable \
          slot) or the value grammar. The person at the TUI confirms each write in its preview \
          dialog, at any tier; the call waits for that answer (declined after {} s), and requests \
-         queue one at a time. Each applied write is kept in the ledger with its pre-image for \
-         bacnet_revert.",
+         queue one at a time. {PERSON_ONLY_NOTE} Each applied write is kept in the ledger with \
+         its pre-image for bacnet_revert.",
         bacnet_tool::safety::PREVIEW_LIFETIME.as_secs()
     )
 }
+
+/// What the descriptions say of the strongest group (#2973).
+const PERSON_ONLY_NOTE: &str = "A Command object's present-value, a Program's program-change \
+                                and a Network Port's command are refused (person-only): a \
+                                person sends them from the bacnet TUI or CLI.";
 
 pub(super) const SPEC: Spec = Spec {
     name: NAME,
@@ -64,11 +69,14 @@ pub(super) const SPEC: Spec = Spec {
     description: "Write properties of one device's objects, through the same preview tiers, \
                   ledger and audit log as the bacnet TUI. Targets are numeric (device instance, \
                   type:instance objects); values are numbers, booleans, null (relinquish a \
-                  commandable slot) or the bacnet value grammar. A T1 write (priority 9 to 16, or \
-                  a property that isn't commandable) asks the user to confirm through the client; \
-                  T2 and T3 writes are refused (needs-verified-approver) unless a plan grant covers \
-                  them. Each applied write is kept in the ledger with its pre-image for \
-                  bacnet_revert.",
+                  commandable slot) or the bacnet value grammar. A T1 write (priority 9 to 16; \
+                  with no priority, a plain value of an input, output or value object, a name or \
+                  text, units or a COV increment) asks the user to confirm through the client. \
+                  Any other write with no priority is T3 here. T2 and T3 writes are refused \
+                  (needs-verified-approver) unless a plan grant covers them. A Command object's \
+                  present-value, a Program's program-change and a Network Port's command are \
+                  refused (person-only): a person sends them from the bacnet TUI or CLI. Each \
+                  applied write is kept in the ledger with its pre-image for bacnet_revert.",
     input,
     output,
     idempotent: false,
@@ -257,6 +265,9 @@ fn specs(address: &DeviceAddress, device: u32, args: &Args) -> Result<Vec<WriteS
                      present-value with that priority (null relinquishes)",
                 ));
             }
+            if let Some(why) = tiers::reach(object_type, property).person_only() {
+                return Err(person_only(object, property, why));
+            }
             let value = value_text(&item.value)?;
             if let Some(text) = &value {
                 parse_value_for(object_type, property, index, text)
@@ -273,6 +284,25 @@ fn specs(address: &DeviceAddress, device: u32, args: &Args) -> Result<Vec<WriteS
             })
         })
         .collect()
+}
+
+/// The refusal of a write to the strongest group (#2973): an agent never
+/// sends it, whatever approves it; a person may, at T3.
+pub(super) fn person_only(
+    object: ObjectIdentifier,
+    property: PropertyIdentifier,
+    why: &str,
+) -> ToolError {
+    ToolError::refused(
+        "person-only",
+        format!(
+            "{} {} is not sent over MCP: {why}. A person can send it from the bacnet TUI (a T3 \
+             write: they type the device instance) or with bacnet write --allow-write; nothing \
+             was sent",
+            bacnet_ops::label::object_label(object),
+            bacnet_ops::label::kebab(property),
+        ),
+    )
 }
 
 /// The audit log's context for this server's workspace.
@@ -350,7 +380,8 @@ pub(crate) async fn run<T: TransportPort + 'static>(
     let specs = match specs(&device.handle.address(), device.instance, &args) {
         Ok(specs) => specs,
         Err(error @ ToolError::Refused { .. }) => {
-            // A policy refusal (Priority_Array), recorded like the others.
+            // A policy refusal (Priority_Array, the strongest group),
+            // recorded like the others.
             audit_refusal(&workspace, &refusing, "write", &error, json!({})).await;
             return Err(error);
         }
@@ -484,7 +515,7 @@ async fn preview<T: TransportPort + 'static>(
     // Without the workspace's lock: the ledger file says which slots are
     // ours, and the retry reads everything again under the lock.
     let ledger = Ledger::open(&workspace.dir).ok();
-    let preview = desk::prepare(
+    let mut preview = desk::prepare(
         client.low_level(),
         client.limits(),
         caller,
@@ -495,10 +526,13 @@ async fn preview<T: TransportPort + 'static>(
     )
     .await
     .map_err(ToolError::Failed)?;
-    let tier = match &preview.gate {
-        Gate::Allowed(tier) => mcp_tier(&preview, *tier),
+    let tier = match preview.gate.clone() {
+        // Raised before the approver and the audit see it; an ask is only
+        // ever made at T1, which this leaves as planned, so the sealed
+        // digest is the planner's, as the retry computes it.
+        Gate::Allowed(tier) => over_mcp(&mut preview, tier),
         Gate::Blocked(why) => {
-            let error = blocked(&preview, why);
+            let error = blocked(&preview, &why);
             audit_refusal(workspace, caller, "write", &error, items(&preview)).await;
             return Err(error);
         }
@@ -540,15 +574,27 @@ async fn preview<T: TransportPort + 'static>(
     }
 }
 
-/// The tier a change takes over MCP: the planner's, except that a write
-/// to Relinquish_Default, the value a point falls back to when every slot
-/// is empty, is T3, so a client's confirmation can't approve it.
-pub(super) fn mcp_tier(preview: &Preview, tier: Tier) -> Tier {
-    let fallback = preview
-        .items
-        .iter()
-        .any(|item| item.spec.property == PropertyIdentifier::RELINQUISH_DEFAULT);
-    if fallback { Tier::T3 } else { tier }
+/// Why a write with no priority off the allow-list is T3 over MCP.
+const OFF_LIST: &str = "over MCP a write with no priority is T3 unless it is a plain value, a \
+                        name or text, units or a COV increment";
+
+/// Raise `preview`, planned at `tier`, to the tier it takes over MCP, and
+/// return that tier (#2973): the planner's, except that a write with no
+/// priority off the allow-list (Out_Of_Service, Relinquish_Default, an
+/// alarm limit, a Schedule's value) is T3, so a client's confirmation
+/// can't approve it and a plan grant covers it only where it names it.
+/// The preview's tier and reason say so, for the audit log and the TUI.
+pub(super) fn over_mcp(preview: &mut Preview, tier: Tier) -> Tier {
+    let off_list = preview.items.iter().any(|item| {
+        let reach = tiers::reach(item.spec.object.object_type(), item.spec.property);
+        item.priority.is_none() && reach.tier() > Tier::T1
+    });
+    if !off_list || tier == Tier::T3 {
+        return tier;
+    }
+    preview.gate = Gate::Allowed(Tier::T3);
+    preview.why = Some(OFF_LIST);
+    Tier::T3
 }
 
 /// The `input_required` result: the confirmation form and the state. The

@@ -179,6 +179,7 @@ fn state_text(index: Option<u32>, value: &[&str], before: &[&str]) -> Planned {
         out_of_service: None,
         notes: Vec::new(),
         gate: Gate::Allowed(Tier::T1),
+        why: None,
     }
 }
 

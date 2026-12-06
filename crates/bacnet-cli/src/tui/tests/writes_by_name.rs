@@ -11,6 +11,7 @@ use super::site::{Server, Site};
 use super::writes::*;
 use super::*;
 use crate::tui::profile::Safety;
+use crate::tui::safety::{Gate, Tier};
 
 async fn value(
     site: &Site,
@@ -45,7 +46,10 @@ async fn writem_takes_names_and_named_bits() {
     let items = &preview(&site.app).items;
     assert_eq!(items[0].value.text, "active");
     assert_eq!(items[1].value.text, "to-fault | to-normal");
-    site.press(KeyCode::Char('y')).await;
+    // Event_Enable decides which events are reported: T3 (#2973).
+    assert_eq!(preview(&site.app).gate, Gate::Allowed(Tier::T3));
+    type_text(&mut site.app, &LAB.to_string());
+    site.press(KeyCode::Enter).await;
     finished(&mut site).await;
     let bv1 = ObjectIdentifier::new(ObjectType::BINARY_VALUE, 1).unwrap();
     let ai1 = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap();

@@ -19,7 +19,7 @@ use bacnet_types::sync::MutexExt;
 use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
-use super::write::{Args, blocked, context, items};
+use super::write::{Args, blocked, context, items, over_mcp};
 use crate::context::Ctx;
 use crate::errors::ToolError;
 use crate::policy::Workspace;
@@ -172,7 +172,7 @@ pub(crate) async fn planned<T: TransportPort + 'static>(
     let client = ctx.client()?;
     let refusing = McpCaller::new(&ctx.writes, &ctx.policy.writes, None, fields.clone());
     let mut desk = open(&ctx, &workspace, &refusing).await?;
-    let preview = desk
+    let mut preview = desk
         .prepare(
             client.low_level(),
             client.limits(),
@@ -183,10 +183,10 @@ pub(crate) async fn planned<T: TransportPort + 'static>(
         )
         .await
         .map_err(ToolError::Failed)?;
-    let tier = match &preview.gate {
-        Gate::Allowed(tier) => *tier,
+    let tier = match preview.gate.clone() {
+        Gate::Allowed(tier) => over_mcp(&mut preview, tier),
         Gate::Blocked(why) => {
-            let error = blocked(&preview, why);
+            let error = blocked(&preview, &why);
             desk_refusal(&desk, &refusing, &error, &preview).await;
             return Err(error);
         }

@@ -75,7 +75,7 @@ update the sample.
 | guides/ai-agents.md:33 | sh | `bacnet mcp authorize --profile plant-a` | CLI arguments parsed by the CLI (--help) |  |
 | guides/ai-agents.md:45 | json | `{` | CLI arguments parsed by the CLI (--help) |  |
 | guides/ai-agents.md:58 | sh | `bacnet mcp serve --stdio --profile plant-a --passive` | CLI arguments parsed by the CLI (--help) |  |
-| guides/ai-agents.md:91 | toml | `# A plan grant: writes approved in advance` | run or compiled by another CI test |  |
+| guides/ai-agents.md:92 | toml | `# A plan grant: writes approved in advance` | run or compiled by another CI test |  |
 | guides/discovery.mdx:14 | sh | `bacnet discover --target 192.168.1.100 --wait 3` | run against a loopback server |  |
 | guides/discovery.mdx:22 | sh | `bacnet discover 1000-2000 --wait 3` | CLI arguments parsed by the CLI (--help) |  |
 | guides/discovery.mdx:36 | sh | `bacnet --foreign-bbmd 192.168.1.1 --ttl 300 discover --wa...` | CLI arguments parsed by the CLI (--help) |  |
@@ -159,9 +159,9 @@ update the sample.
 | tui/troubleshooting.mdx:33 | sh | `NO_COLOR=1 bacnet tui` | CLI arguments parsed by the CLI (--help) |  |
 | tui/troubleshooting.mdx:43 | sh | `ssh -t engineer@site-gateway bacnet tui --profile plant-a` | CLI arguments parsed by the CLI (--help) |  |
 | tui/watch.mdx:18 | text | `:watch 1001 ai:2` | run or compiled by another CI test |  |
-| tui/writes.mdx:86 | text | `:writem 1001 av:1 present-value 72@12 av:2 present-value ...` | run or compiled by another CI test |  |
-| tui/writes.mdx:94 | text | `:writem 1001 av:1 description "Zone 2 supply"@12` | run or compiled by another CI test |  |
-| tui/writes.mdx:111 | text | `:dcc disable-initiation 30` | run or compiled by another CI test |  |
+| tui/writes.mdx:88 | text | `:writem 1001 av:1 present-value 72@12 av:2 present-value ...` | run or compiled by another CI test |  |
+| tui/writes.mdx:96 | text | `:writem 1001 av:1 description "Zone 2 supply"@12` | run or compiled by another CI test |  |
+| tui/writes.mdx:113 | text | `:dcc disable-initiation 30` | run or compiled by another CI test |  |
 | README.md:46 | python | `# local_server.py: one simulated temperature sensor on 12...` | run or compiled by another CI test |  |
 | README.md:81 | python | `# read_value.py: read Analog Input 1's present value` | run against a loopback server |  |
 | README.md:102 | rust | `use bacnet_client::client::BACnetClient;` | compiled: a Cargo example's exact text |  |

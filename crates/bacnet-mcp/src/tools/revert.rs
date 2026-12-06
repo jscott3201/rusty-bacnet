@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bacnet_tool::safety::ledger::{Entry, Ledger};
-use bacnet_tool::safety::{FrontEnd, Outcome, Unsent, revert_address};
+use bacnet_tool::safety::{FrontEnd, Outcome, Unsent, revert_address, tiers};
 use bacnet_transport::port::TransportPort;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -158,6 +158,15 @@ pub(crate) async fn run<T: TransportPort + 'static>(
         ours(e, &ctx.principal) && wanted.as_ref().is_none_or(|ids| ids.contains(&e.id))
     };
     for entry in entries.iter().filter(chosen) {
+        // bacnet_write never sends the strongest group, but an entry a
+        // release before #2973 wrote may hold one: putting its old value
+        // back is a write to it too.
+        if let Some(object) = entry.object() {
+            let reach = tiers::reach(object.object_type(), entry.property());
+            if let Some(why) = reach.person_only() {
+                return Err(super::write::person_only(object, entry.property(), why));
+            }
+        }
         match &entry.address {
             Some(address) => ctx.allow(&address.clone().localized(own), entry.device)?,
             None if !ctx.policy.allows_device(entry.device) => {
@@ -287,13 +296,13 @@ async fn attached<T: TransportPort + 'static>(
         Some(mut preview) if !preview.items.is_empty() => {
             // The planner's tier, never blocked here: `undo_preview` plans
             // as `dangerous`, since a priority 6 entry was written so, and
-            // its revert is T3 at that priority. Over MCP a write to
-            // Relinquish_Default is T3, and so is undoing one.
+            // its revert is T3 at that priority. Over MCP a write with no
+            // priority off the allow-list is T3, and so is undoing one.
             let planned = match preview.gate {
                 Gate::Allowed(tier) => tier,
                 Gate::Blocked(_) => Tier::T3,
             };
-            let tier = super::write::mcp_tier(&preview, planned);
+            let tier = super::write::over_mcp(&mut preview, planned);
             preview.gate = Gate::Allowed(tier);
             Ok(Step::Wait(Box::new(preview), tier, Some(ids)))
         }

@@ -450,8 +450,8 @@ fn summary(name: &str, section: &McpSection) -> String {
                 .to_string()
         }
         (McpChoice::Elicit, None) => {
-            "writes at priority 9-16 (or to properties that aren't commandable) once the user \
-             confirms them in the agent host"
+            "writes at priority 9-16, or with no priority to a plain value, a name or text, units \
+             or a COV increment, once the user confirms them in the agent host"
                 .to_string()
         }
         (McpChoice::Elicit, Some(plan)) => {
@@ -470,7 +470,8 @@ fn summary(name: &str, section: &McpSection) -> String {
             };
             format!(
                 "writes the user confirms in the agent host, and WITHOUT ANY PROMPT up to {} \
-                 writes of {} on devices {} at priority {}-{} for the next {} hour(s){warning}",
+                 writes of {} on devices {} at priority {}-{} (with no priority, present-value \
+                 only on input, output and value objects) for the next {} hour(s){warning}",
                 plan.max_writes,
                 plan.properties.join(", "),
                 plan.devices.join(", "),

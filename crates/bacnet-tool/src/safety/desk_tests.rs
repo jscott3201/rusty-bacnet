@@ -66,6 +66,7 @@ fn planned(priority: u8, gate: Gate) -> Planned {
         out_of_service: None,
         notes: Vec::new(),
         gate,
+        why: None,
     }
 }
 
@@ -74,6 +75,7 @@ fn preview(item: Planned) -> Preview {
         address: item.spec.address.clone(),
         device: 7,
         gate: item.gate.clone(),
+        why: item.why,
         items: vec![item],
         batch: false,
     }

@@ -1,0 +1,333 @@
+//! The tier table is pinned (#2973): every named object type against every
+//! named property identifier, and the vendor and unnamed values, are checked
+//! against the lists below, written out by name. A change to the table that
+//! doesn't change these lists fails; so does a new property identifier or
+//! object type that would reach T1, or T3, without being listed here.
+
+use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+
+use super::{Reach, plain_on_some_types, reach};
+use crate::safety::Tier;
+
+/// T1 with no priority on every object type.
+const T1_ANY: &[&str] = &[
+    "OBJECT_NAME",
+    "DESCRIPTION",
+    "LOCATION",
+    "ACTIVE_TEXT",
+    "INACTIVE_TEXT",
+    "STATE_TEXT",
+    "UNITS",
+    "COV_INCREMENT",
+    "CLIENT_COV_INCREMENT",
+];
+
+/// The object types whose Present_Value is T1 with no priority.
+const T1_PRESENT_VALUE: &[&str] = &[
+    "ANALOG_INPUT",
+    "ANALOG_OUTPUT",
+    "ANALOG_VALUE",
+    "BINARY_INPUT",
+    "BINARY_OUTPUT",
+    "BINARY_VALUE",
+    "MULTI_STATE_INPUT",
+    "MULTI_STATE_OUTPUT",
+    "MULTI_STATE_VALUE",
+    "BITSTRING_VALUE",
+    "CHARACTERSTRING_VALUE",
+    "DATEPATTERN_VALUE",
+    "DATE_VALUE",
+    "DATETIMEPATTERN_VALUE",
+    "DATETIME_VALUE",
+    "INTEGER_VALUE",
+    "LARGE_ANALOG_VALUE",
+    "OCTETSTRING_VALUE",
+    "POSITIVE_INTEGER_VALUE",
+    "TIMEPATTERN_VALUE",
+    "TIME_VALUE",
+];
+
+/// The strongest group: never sent over MCP.
+const PERSON_ONLY: &[(&str, &str)] = &[
+    ("COMMAND", "PRESENT_VALUE"),
+    ("PROGRAM", "PROGRAM_CHANGE"),
+    ("NETWORK_PORT", "COMMAND"),
+];
+
+/// T3 on one object type only.
+const T3_ON: &[(&str, &str)] = &[
+    ("COMMAND", "ACTION"),
+    ("LOOP", "ACTION"),
+    ("SCHEDULE", "PRESENT_VALUE"),
+    ("TIMER", "PRESENT_VALUE"),
+    ("CHANNEL", "PRESENT_VALUE"),
+    ("LOAD_CONTROL", "REQUESTED_SHED_LEVEL"),
+    ("LOAD_CONTROL", "START_TIME"),
+    ("LOAD_CONTROL", "SHED_DURATION"),
+    ("PROGRAM", "PROGRAM_LOCATION"),
+    ("EVENT_ENROLLMENT", "OBJECT_PROPERTY_REFERENCE"),
+    ("DEVICE", "OBJECT_IDENTIFIER"),
+    ("DEVICE", "ALIGN_INTERVALS"),
+    ("DEVICE", "INTERVAL_OFFSET"),
+    ("AUDIT_LOG", "ENABLE"),
+];
+
+/// T3 on every object type.
+const T3_ANY: &[&str] = &[
+    "PRIORITY_FOR_WRITING",
+    "LIST_OF_OBJECT_PROPERTY_REFERENCES",
+    "MANIPULATED_VARIABLE_REFERENCE",
+    "CONTROLLED_VARIABLE_REFERENCE",
+    "SETPOINT_REFERENCE",
+    "WEEKLY_SCHEDULE",
+    "EXCEPTION_SCHEDULE",
+    "SCHEDULE_DEFAULT",
+    "EFFECTIVE_PERIOD",
+    "DATE_LIST",
+    "TIMER_RUNNING",
+    "TIMER_STATE",
+    "STATE_CHANGE_VALUES",
+    "CHANNEL_NUMBER",
+    "CONTROL_GROUPS",
+    "TARGET_REFERENCES",
+    "STAGES",
+    "LIGHTING_COMMAND",
+    "LIGHTING_COMMAND_DEFAULT_PRIORITY",
+    "EVENT_ENABLE",
+    "EVENT_DETECTION_ENABLE",
+    "EVENT_ALGORITHM_INHIBIT",
+    "EVENT_ALGORITHM_INHIBIT_REF",
+    "LIMIT_ENABLE",
+    "HIGH_LIMIT",
+    "LOW_LIMIT",
+    "DEADBAND",
+    "TIME_DELAY",
+    "TIME_DELAY_NORMAL",
+    "NOTIFICATION_CLASS",
+    "NOTIFY_TYPE",
+    "ALARM_VALUE",
+    "ALARM_VALUES",
+    "FAULT_VALUES",
+    "FAULT_HIGH_LIMIT",
+    "FAULT_LOW_LIMIT",
+    "FAULT_PARAMETERS",
+    "EVENT_PARAMETERS",
+    "RELIABILITY_EVALUATION_INHIBIT",
+    "LIFE_SAFETY_ALARM_VALUES",
+    "ACCESS_ALARM_EVENTS",
+    "ERROR_LIMIT",
+    "LOW_DIFF_LIMIT",
+    "MASKED_ALARM_VALUES",
+    "ACK_REQUIRED",
+    "PRIORITY",
+    "RECIPIENT_LIST",
+    "SUBSCRIBED_RECIPIENTS",
+    "PROCESS_IDENTIFIER_FILTER",
+    "PORT_FILTER",
+    "LOCAL_FORWARDING_ONLY",
+    "RESTART_NOTIFICATION_RECIPIENTS",
+    "COVU_RECIPIENTS",
+    "AUDIT_NOTIFICATION_RECIPIENT",
+    "APDU_TIMEOUT",
+    "APDU_SEGMENT_TIMEOUT",
+    "NUMBER_OF_APDU_RETRIES",
+    "MAX_APDU_LENGTH_ACCEPTED",
+    "MAX_SEGMENTS_ACCEPTED",
+    "SEGMENTATION_SUPPORTED",
+    "MAX_MASTER",
+    "MAX_INFO_FRAMES",
+    "DEVICE_ADDRESS_BINDING",
+    "SLAVE_PROXY_ENABLE",
+    "AUTO_SLAVE_DISCOVERY",
+    "MANUAL_SLAVE_ADDRESS_BINDING",
+    "SLAVE_ADDRESS_BINDING",
+    "COVU_PERIOD",
+    "BASE_DEVICE_SECURITY_POLICY",
+    "NETWORK_ACCESS_SECURITY_POLICIES",
+    "LOCAL_DATE",
+    "LOCAL_TIME",
+    "UTC_OFFSET",
+    "DAYLIGHT_SAVINGS_STATUS",
+    "TIME_SYNCHRONIZATION_RECIPIENTS",
+    "UTC_TIME_SYNCHRONIZATION_RECIPIENTS",
+    "TIME_SYNCHRONIZATION_INTERVAL",
+    "AUDIT_LEVEL",
+    "AUDITABLE_OPERATIONS",
+    "AUDIT_PRIORITY_FILTER",
+    "MONITORED_OBJECTS",
+];
+
+/// Object types whose every setting off the allow-list is T3.
+const T3_TYPES: &[&str] = &[
+    "ACCESS_DOOR",
+    "ACCESS_POINT",
+    "ACCESS_ZONE",
+    "ACCESS_USER",
+    "ACCESS_RIGHTS",
+    "ACCESS_CREDENTIAL",
+    "CREDENTIAL_DATA_INPUT",
+    "LIFE_SAFETY_POINT",
+    "LIFE_SAFETY_ZONE",
+    "ELEVATOR_GROUP",
+    "LIFT",
+    "ESCALATOR",
+    "NETWORK_PORT",
+];
+
+/// What the lists above say a write with no priority to `property` of
+/// `object_type` reaches: (tier, person only).
+fn expected(object_type: ObjectType, property: PropertyIdentifier) -> (Tier, bool) {
+    let ty = object_type.name().unwrap_or("");
+    let prop = property.name().unwrap_or("");
+    if PERSON_ONLY.contains(&(ty, prop)) {
+        return (Tier::T3, true);
+    }
+    if T3_ON.contains(&(ty, prop)) || T3_ANY.contains(&prop) {
+        return (Tier::T3, false);
+    }
+    let plain = T1_ANY.contains(&prop)
+        || (property == PropertyIdentifier::PRESENT_VALUE && T1_PRESENT_VALUE.contains(&ty));
+    if plain {
+        return (Tier::T1, false);
+    }
+    if T3_TYPES.contains(&ty) {
+        return (Tier::T3, false);
+    }
+    (Tier::T2, false)
+}
+
+fn check(object_type: ObjectType, property: PropertyIdentifier) {
+    let got = reach(object_type, property);
+    let (tier, person_only) = expected(object_type, property);
+    assert_eq!(
+        (got.tier(), got.person_only().is_some()),
+        (tier, person_only),
+        "{object_type:?} {property:?}: {got:?}"
+    );
+    // Every raised write says why; a plain one has nothing to say.
+    match got.why() {
+        Some(why) => assert!(tier > Tier::T1 && !why.is_empty(), "{why}"),
+        None => assert_eq!(tier, Tier::T1, "{object_type:?} {property:?}"),
+    }
+}
+
+/// An object type and a property identifier the standard hasn't named, below
+/// the vendor ranges: the first raw value without a name.
+fn unnamed() -> (ObjectType, PropertyIdentifier) {
+    let ty = (0..128)
+        .map(ObjectType::from_raw)
+        .find(|t| t.name().is_none())
+        .expect("an unnamed standard object type");
+    let prop = (0..512)
+        .map(PropertyIdentifier::from_raw)
+        .find(|p| p.name().is_none())
+        .expect("an unnamed standard property");
+    (ty, prop)
+}
+
+#[test]
+fn every_named_type_and_property_is_pinned() {
+    for &(_, object_type) in ObjectType::ALL_NAMED {
+        for &(_, property) in PropertyIdentifier::ALL_NAMED {
+            check(object_type, property);
+        }
+    }
+}
+
+#[test]
+fn vendor_and_unnamed_values_never_reach_t1() {
+    let (unnamed_type, unnamed_property) = unnamed();
+    let vendor_types = [
+        ObjectType::from_raw(128),
+        ObjectType::from_raw(1023),
+        unnamed_type,
+    ];
+    let vendor_properties = [
+        PropertyIdentifier::from_raw(512),
+        PropertyIdentifier::from_raw(4_194_303),
+        unnamed_property,
+    ];
+    for &(_, object_type) in ObjectType::ALL_NAMED {
+        for property in vendor_properties {
+            check(object_type, property);
+            assert_ne!(reach(object_type, property).tier(), Tier::T1);
+        }
+    }
+    for object_type in vendor_types {
+        for &(_, property) in PropertyIdentifier::ALL_NAMED {
+            check(object_type, property);
+        }
+        // A vendor object's Present_Value is no plain value.
+        assert_eq!(
+            reach(object_type, PropertyIdentifier::PRESENT_VALUE).tier(),
+            Tier::T2
+        );
+    }
+}
+
+#[test]
+fn every_listed_name_is_a_name() {
+    let property = |name: &str| name.parse::<PropertyIdentifier>().is_ok();
+    let object_type = |name: &str| name.parse::<ObjectType>().is_ok();
+    for name in T1_ANY.iter().chain(T3_ANY) {
+        assert!(property(name), "{name}");
+    }
+    for name in T1_PRESENT_VALUE.iter().chain(T3_TYPES) {
+        assert!(object_type(name), "{name}");
+    }
+    for (ty, prop) in PERSON_ONLY.iter().chain(T3_ON) {
+        assert!(object_type(ty) && property(prop), "{ty} {prop}");
+    }
+}
+
+#[test]
+fn the_strongest_group_is_three_targets() {
+    let person_only: Vec<(ObjectType, PropertyIdentifier)> = ObjectType::ALL_NAMED
+        .iter()
+        .flat_map(|&(_, t)| {
+            PropertyIdentifier::ALL_NAMED
+                .iter()
+                .map(move |&(_, p)| (t, p))
+        })
+        .filter(|&(t, p)| reach(t, p).person_only().is_some())
+        .collect();
+    assert_eq!(
+        person_only,
+        [
+            (ObjectType::COMMAND, PropertyIdentifier::PRESENT_VALUE),
+            (ObjectType::PROGRAM, PropertyIdentifier::PROGRAM_CHANGE),
+            (ObjectType::NETWORK_PORT, PropertyIdentifier::COMMAND),
+        ]
+    );
+}
+
+#[test]
+fn the_cases_the_issue_names() {
+    use ObjectType as O;
+    use PropertyIdentifier as P;
+    // A Command object's Present_Value runs an action list.
+    assert!(matches!(
+        reach(O::COMMAND, P::PRESENT_VALUE),
+        Reach::PersonOnly(_)
+    ));
+    // An alarm limit is not T1.
+    assert_eq!(reach(O::ANALOG_VALUE, P::HIGH_LIMIT).tier(), Tier::T3);
+    // A plain value stays T1, as do names.
+    assert_eq!(reach(O::ANALOG_VALUE, P::PRESENT_VALUE), Reach::Plain);
+    assert_eq!(reach(O::ACCESS_DOOR, P::DESCRIPTION), Reach::Plain);
+    // Out_Of_Service keeps at least T2, with its own reason.
+    let oos = reach(O::ANALOG_INPUT, P::OUT_OF_SERVICE);
+    assert_eq!(oos.tier(), Tier::T2);
+    assert!(oos.why().unwrap().contains("Out_Of_Service"), "{oos:?}");
+    assert_eq!(reach(O::ACCESS_DOOR, P::OUT_OF_SERVICE).tier(), Tier::T3);
+}
+
+#[test]
+fn only_present_value_is_plain_on_some_types() {
+    let some: Vec<PropertyIdentifier> = PropertyIdentifier::ALL_NAMED
+        .iter()
+        .map(|&(_, p)| p)
+        .filter(|&p| plain_on_some_types(p))
+        .collect();
+    assert_eq!(some, [PropertyIdentifier::PRESENT_VALUE]);
+}

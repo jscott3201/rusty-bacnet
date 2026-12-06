@@ -156,6 +156,7 @@ async fn a_panicking_write_task_settles_its_entry() {
         out_of_service: None,
         notes: Vec::new(),
         gate: Gate::Allowed(Tier::T1),
+        why: None,
     };
     let work = async move {
         let mut ledger = Ledger::open(&path)

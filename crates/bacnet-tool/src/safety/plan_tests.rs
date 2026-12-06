@@ -129,17 +129,13 @@ fn priority_8_changes_present_value_and_needs_t2() {
     assert_eq!(planned.before, None, "slot 8 was empty");
 }
 
+/// AO:1's Present_Value, the target of the priority tests.
+const AO_PV: (ObjectType, PropertyIdentifier) =
+    (ObjectType::ANALOG_OUTPUT, PropertyIdentifier::PRESENT_VALUE);
+
 #[test]
 fn tiers_follow_the_priority() {
-    let tier = |p| {
-        gate(
-            PropertyIdentifier::PRESENT_VALUE,
-            Some(p),
-            false,
-            Occupancy::Empty,
-            false,
-        )
-    };
+    let tier = |p| gate(AO_PV, Some(p), false, Occupancy::Empty, false).0;
     for p in [1, 2, 5] {
         assert_eq!(tier(p), Gate::Allowed(Tier::T3), "priority {p}");
     }
@@ -151,37 +147,125 @@ fn tiers_follow_the_priority() {
     }
     assert!(matches!(tier(6), Gate::Blocked(_)));
     assert_eq!(
-        gate(
-            PropertyIdentifier::PRESENT_VALUE,
-            Some(6),
-            false,
-            Occupancy::Empty,
-            true
-        ),
+        gate(AO_PV, Some(6), false, Occupancy::Empty, true).0,
         Gate::Allowed(Tier::T3),
         "dangerous allows it at T3"
     );
+    let (relinquish, why) = gate(AO_PV, Some(12), true, Occupancy::Other, false);
     assert_eq!(
-        gate(
-            PropertyIdentifier::PRESENT_VALUE,
-            Some(12),
-            true,
-            Occupancy::Other,
-            false
-        ),
+        relinquish,
         Gate::Allowed(Tier::T2),
         "relinquishing someone else's slot"
     );
-    assert_eq!(
-        gate(
+    assert!(why.unwrap().contains("another commander"), "{why:?}");
+    let (oos, why) = gate(
+        (
+            ObjectType::ANALOG_OUTPUT,
             PropertyIdentifier::OUT_OF_SERVICE,
+        ),
+        None,
+        false,
+        Occupancy::NotCommandable,
+        false,
+    );
+    assert_eq!(oos, Gate::Allowed(Tier::T2));
+    assert!(why.unwrap().contains("Out_Of_Service"), "{why:?}");
+}
+
+/// A write with no priority takes its tier from the object type and
+/// property (#2973), and the strongest group stays T3 even when a device
+/// shows a Priority_Array for it.
+#[test]
+fn with_no_priority_the_table_decides() {
+    let no_priority = |object_type, property| {
+        gate(
+            (object_type, property),
             None,
             false,
             Occupancy::NotCommandable,
-            false
-        ),
-        Gate::Allowed(Tier::T2)
+            false,
+        )
+    };
+    let (command, why) = no_priority(ObjectType::COMMAND, PropertyIdentifier::PRESENT_VALUE);
+    assert_eq!(command, Gate::Allowed(Tier::T3));
+    assert!(why.unwrap().contains("action list"), "{why:?}");
+    let (claimed, _) = gate(
+        (ObjectType::COMMAND, PropertyIdentifier::PRESENT_VALUE),
+        Some(16),
+        false,
+        Occupancy::Empty,
+        false,
     );
+    assert_eq!(claimed, Gate::Allowed(Tier::T3), "a claimed Priority_Array");
+    let (limit, why) = no_priority(ObjectType::ANALOG_VALUE, PropertyIdentifier::HIGH_LIMIT);
+    assert_eq!(limit, Gate::Allowed(Tier::T3));
+    assert!(why.is_some());
+    let (plain, why) = no_priority(ObjectType::ANALOG_VALUE, PropertyIdentifier::PRESENT_VALUE);
+    assert_eq!((plain, why), (Gate::Allowed(Tier::T1), None));
+    let (unlisted, why) = no_priority(ObjectType::ANALOG_VALUE, PropertyIdentifier::RELIABILITY);
+    assert_eq!(unlisted, Gate::Allowed(Tier::T2));
+    assert!(why.is_some());
+}
+
+/// AV:1 with no Priority_Array: Present_Value 20, High_Limit 30.
+fn av1() -> Vec<RawRow> {
+    vec![
+        (
+            PropertyIdentifier::PRESENT_VALUE,
+            Ok(Bytes::from(encoded(&[PropertyValue::Real(20.0)]))),
+        ),
+        (
+            PropertyIdentifier::HIGH_LIMIT,
+            Ok(Bytes::from(encoded(&[PropertyValue::Real(30.0)]))),
+        ),
+        (
+            PropertyIdentifier::OUT_OF_SERVICE,
+            Ok(Bytes::from(encoded(&[PropertyValue::Boolean(true)]))),
+        ),
+    ]
+}
+
+/// A write with no priority to `property` of `object`, over [`av1`]'s rows.
+fn unprioritized(object: ObjectType, property: PropertyIdentifier, value: &str) -> Preview {
+    let spec = WriteSpec {
+        object: ObjectIdentifier::new(object, 1).unwrap(),
+        property,
+        priority: None,
+        ..spec(Some(value), 16)
+    };
+    preview(&[spec], &[av1().into()], |_, _, _| false, false, false).unwrap()
+}
+
+#[test]
+fn a_plain_value_with_no_priority_stays_t1() {
+    let plain = unprioritized(
+        ObjectType::ANALOG_VALUE,
+        PropertyIdentifier::PRESENT_VALUE,
+        "21",
+    );
+    assert!(!plain.items[0].commandable);
+    assert_eq!(plain.items[0].priority, None);
+    assert_eq!((plain.gate, plain.why), (Gate::Allowed(Tier::T1), None));
+}
+
+#[test]
+fn an_alarm_limit_is_not_t1() {
+    let limit = unprioritized(
+        ObjectType::ANALOG_VALUE,
+        PropertyIdentifier::HIGH_LIMIT,
+        "40",
+    );
+    assert_eq!(limit.gate, Gate::Allowed(Tier::T3));
+    assert_eq!(limit.why, limit.items[0].why);
+    assert!(limit.why.is_some());
+}
+
+#[test]
+fn a_command_objects_present_value_is_t3() {
+    let command = unprioritized(ObjectType::COMMAND, PropertyIdentifier::PRESENT_VALUE, "1");
+    assert_eq!(command.gate, Gate::Allowed(Tier::T3));
+    let why = command.why.unwrap();
+    assert!(why.contains("action list"), "{why}");
 }
 
 #[test]
@@ -228,6 +312,11 @@ fn a_batch_takes_its_strongest_tier_and_any_block() {
     )
     .unwrap();
     assert_eq!(batch.gate, Gate::Allowed(Tier::T2));
+    assert_eq!(
+        batch.why,
+        Some(BATCH),
+        "two T1 writes: the batch's own reason"
+    );
     let blocked = preview(
         &[spec(Some("1"), 12), other(Some("2"), 6)],
         &[ao1().into(), ao1().into()],

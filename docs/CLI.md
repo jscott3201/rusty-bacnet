@@ -1312,10 +1312,21 @@ on the tier:
 
 | Tier | Changes | Confirm with |
 |---|---|---|
-| T1 | Priorities 9 to 16, non-commandable properties | Enter |
-| T2 | Priorities 3, 4, 7 and 8; Out_Of_Service; relinquishing another commander's slot; any `writem` batch | `y` |
-| T3 | Priorities 1, 2 and 5 (life safety, critical equipment) | typing the device instance, then Enter |
+| T1 | Priorities 9 to 16; with no priority, a property on the short allow-list: Present_Value of an input, output or value object, a name or other text, units, a COV increment | Enter |
+| T2 | Priorities 3, 4, 7 and 8; relinquishing another commander's slot; any `writem` batch; with no priority, any property on neither list (Out_Of_Service, Relinquish_Default, and every property and object type nobody listed) | `y` |
+| T3 | Priorities 1, 2 and 5 (life safety, critical equipment); with no priority, a property with a commanding or safety effect (see below) | typing the device instance, then Enter |
 | Blocked | Priority 6, which the standard keeps for minimum on and off times | refused, unless the profile sets `dangerous = true` (then T3) |
+
+A write with a priority (a commandable Present_Value) takes its tier from the
+priority. One without takes it from the object type and property (#2973). T3
+covers a Command object's Present_Value and action lists; a Schedule's, Timer's
+or Channel's value and contents; a Calendar's dates; what an object writes to
+others and at what priority; lighting commands and load-shed requests;
+Program_Change; alarm and event limits, enables and delays; notification
+recipients; the device's identifier, communication, clock and audit settings;
+and every setting of an access control, life safety, lift or Network Port
+object other than its name and text. The preview says why a write is above T1.
+The full lists are in `crates/bacnet-tool/src/safety/tiers.rs`.
 
 Enter and `y` are ignored for 300 ms after a preview opens, so a repeating key
 can't confirm a write unseen, and a preview left unconfirmed for two minutes is
@@ -1548,8 +1559,13 @@ hours = 4                     # 1 to 8, counted from `bacnet mcp authorize`
 Writes go through the same planner, tiers, ledger and audit log as the TUI's
 [write sessions](#write-sessions), in the profile's workspace. Without a plan,
 the agent host's own confirmation can approve only T1 writes (priorities 9 to
-16, or a property that isn't commandable); priority 6 is always refused, and
-device management (`dcc`, `reinit`) isn't offered. The TUI's ledger lists the
+16, or with no priority a property on the T1 allow-list); over MCP any other
+write with no priority is T3, and a plan grant covers it only when its
+`properties` name it (its `present-value` covers a write with no priority on
+input, output and value objects only). A Command object's Present_Value, a
+Program's Program_Change and a Network Port's Command are refused
+(`person-only`): a person sends those from the TUI. Priority 6 is always
+refused, and device management (`dcc`, `reinit`) isn't offered. The TUI's ledger lists the
 agent's changes, and `R` reverts them like its own. The tools, resources,
 limits and every key are in [docs/mcp.md](mcp.md); the website's
 [AI agents](https://jscott3201.github.io/rusty-bacnet/guides/ai-agents/) guide

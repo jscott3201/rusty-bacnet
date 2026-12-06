@@ -36,6 +36,7 @@ mod resources;
 mod safety;
 mod schema;
 mod site;
+mod tiers;
 mod trends;
 mod unknown_choices;
 mod writes;

@@ -48,10 +48,12 @@ The confirmation depends on what the write can affect:
 
 | Tier | Writes | Confirm with |
 |---|---|---|
-| T1 | Priorities 9 to 16, and properties that aren't commandable | Enter |
-| T2 | Priorities 3, 4, 7 and 8; Out_Of_Service; relinquishing a slot another commander holds; any `writem` batch | `y` |
-| T3 | Priorities 1, 2 and 5: life safety and critical equipment | Type the device instance, then Enter |
+| T1 | Priorities 9 to 16. With no priority: Present_Value of an input, output or value object, a name or other text, units, a COV increment | Enter |
+| T2 | Priorities 3, 4, 7 and 8; relinquishing a slot another commander holds; any `writem` batch. With no priority: any property on neither list, such as Out_Of_Service or Relinquish_Default | `y` |
+| T3 | Priorities 1, 2 and 5: life safety and critical equipment. With no priority: a property with a commanding or safety effect (see below) | Type the device instance, then Enter |
 | Blocked | Priority 6, kept for minimum on and off times (Clause 19.2) | Refused, unless the profile sets `dangerous = true`; then T3 |
+
+A write with a priority takes its tier from the priority. A write with no priority, to a property that isn't commandable, takes its tier from the object type and the property. T3 covers a Command object's Present_Value and action lists, a Schedule's, Timer's or Channel's value and contents, a Calendar's dates, alarm and event limits and enables, notification recipients, Program_Change, the device's identifier, communication, clock and audit settings, and every setting of an access control, life safety, lift or Network Port object other than its name and text. A property or object type that isn't listed is T2. The preview says why a write is above T1.
 
 ![A T2 write preview at priority 8, which needs y to send.](../../../assets/tui/writes-preview-t2.webp)
 

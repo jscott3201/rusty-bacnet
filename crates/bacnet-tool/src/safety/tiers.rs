@@ -1,0 +1,404 @@
+//! The tier of a write that carries no priority (#2973): one to a property
+//! that isn't commandable, or to Present_Value of an object with no
+//! priority array. Such a write used to be T1 whatever it reached (bar
+//! Out_Of_Service), so a Command object's Present_Value, a Schedule's
+//! contents or an alarm limit went out on the one Enter, or the one client
+//! confirmation, a setpoint takes. Now it is raised unless listed:
+//!
+//! - a short allow-list (`PLAIN`) stays T1: the Present_Value of the input,
+//!   output and value object types, names and other text, units and COV
+//!   increments;
+//! - a named group with a commanding or safety effect (`COMMANDING`, and
+//!   every setting of the object types in `SAFETY_TYPES`) is T3; its
+//!   strongest members ([`Reach::PersonOnly`]) are for a person only, and
+//!   the MCP server never sends them;
+//! - anything else is T2, including every property identifier and object
+//!   type nobody listed.
+//!
+//! A write with a priority (a commandable Present_Value) takes its tier
+//! from the priority instead (`plan::gate`), bar the strongest members,
+//! which stay T3. The lists are pinned by `tiers_tests.rs`: a change to
+//! them is a safety change.
+
+use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+
+use super::Tier;
+
+use ObjectType as O;
+use On::{Any, Only};
+use PropertyIdentifier as P;
+use Reach::{Commanding, PersonOnly};
+
+/// What a write with no priority reaches, as the tiers see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// On the allow-list: a plain value, a name or other text, units or a
+    /// COV increment. T1.
+    Plain,
+    /// Neither on the allow-list nor in the named group: T2, and why.
+    Unlisted(&'static str),
+    /// In the named group with a commanding or safety effect: T3, and why.
+    Commanding(&'static str),
+    /// The strongest of that group: T3 for a person in the TUI, never
+    /// sent by an agent over MCP; and why.
+    PersonOnly(&'static str),
+}
+
+impl Reach {
+    /// The tier a person confirms it at.
+    pub fn tier(self) -> Tier {
+        match self {
+            Self::Plain => Tier::T1,
+            Self::Unlisted(_) => Tier::T2,
+            Self::Commanding(_) | Self::PersonOnly(_) => Tier::T3,
+        }
+    }
+
+    /// Why it is above T1; `None` for a plain write.
+    pub fn why(self) -> Option<&'static str> {
+        match self {
+            Self::Plain => None,
+            Self::Unlisted(why) | Self::Commanding(why) | Self::PersonOnly(why) => Some(why),
+        }
+    }
+
+    /// Why an agent may not send it, for the strongest group.
+    pub fn person_only(self) -> Option<&'static str> {
+        match self {
+            Self::PersonOnly(why) => Some(why),
+            _ => None,
+        }
+    }
+}
+
+/// What a write with no priority to `property` of an object of
+/// `object_type` reaches: the named group first, then the allow-list, then
+/// the object types whose every setting has a safety effect; T2 for the
+/// rest.
+pub fn reach(object_type: ObjectType, property: PropertyIdentifier) -> Reach {
+    let applies = |on: &On| match on {
+        On::Any => true,
+        On::Only(types) => types.contains(&object_type),
+    };
+    if let Some((_, _, reach)) = COMMANDING
+        .iter()
+        .find(|(on, listed, _)| *listed == property && applies(on))
+    {
+        return *reach;
+    }
+    if PLAIN
+        .iter()
+        .any(|(on, listed)| *listed == property && applies(on))
+    {
+        return Reach::Plain;
+    }
+    if let Some((_, why)) = SAFETY_TYPES
+        .iter()
+        .find(|(listed, _)| *listed == object_type)
+    {
+        return Reach::Commanding(why);
+    }
+    let why = RAISED
+        .iter()
+        .find(|(listed, _)| *listed == property)
+        .map_or(UNLISTED, |(_, why)| *why);
+    Reach::Unlisted(why)
+}
+
+/// Whether the allow-list takes `property` on some object types only
+/// (Present_Value): its name alone doesn't then say whose write is meant.
+/// An MCP plan grant names properties, not object types, so it covers
+/// such a property's raised writes on no object type.
+pub fn plain_on_some_types(property: PropertyIdentifier) -> bool {
+    PLAIN
+        .iter()
+        .any(|(on, listed)| *listed == property && matches!(on, On::Only(_)))
+}
+
+/// Which object types an entry applies to.
+#[derive(Debug, Clone, Copy)]
+enum On {
+    /// Every object type that has the property.
+    Any,
+    /// These only.
+    Only(&'static [ObjectType]),
+}
+
+/// The object types whose Present_Value, written with no priority, is a
+/// plain value: the input, output and value types.
+const PLAIN_VALUES: &[ObjectType] = &[
+    O::ANALOG_INPUT,
+    O::ANALOG_OUTPUT,
+    O::ANALOG_VALUE,
+    O::BINARY_INPUT,
+    O::BINARY_OUTPUT,
+    O::BINARY_VALUE,
+    O::MULTI_STATE_INPUT,
+    O::MULTI_STATE_OUTPUT,
+    O::MULTI_STATE_VALUE,
+    O::BITSTRING_VALUE,
+    O::CHARACTERSTRING_VALUE,
+    O::DATEPATTERN_VALUE,
+    O::DATE_VALUE,
+    O::DATETIMEPATTERN_VALUE,
+    O::DATETIME_VALUE,
+    O::INTEGER_VALUE,
+    O::LARGE_ANALOG_VALUE,
+    O::OCTETSTRING_VALUE,
+    O::POSITIVE_INTEGER_VALUE,
+    O::TIMEPATTERN_VALUE,
+    O::TIME_VALUE,
+];
+
+/// The allow-list: T1 with no priority.
+const PLAIN: &[(On, PropertyIdentifier)] = &[
+    (Only(PLAIN_VALUES), P::PRESENT_VALUE),
+    (Any, P::OBJECT_NAME),
+    (Any, P::DESCRIPTION),
+    (Any, P::LOCATION),
+    (Any, P::ACTIVE_TEXT),
+    (Any, P::INACTIVE_TEXT),
+    (Any, P::STATE_TEXT),
+    (Any, P::UNITS),
+    (Any, P::COV_INCREMENT),
+    (Any, P::CLIENT_COV_INCREMENT),
+];
+
+/// Why an unlisted write is T2.
+const UNLISTED: &str = "a write with no priority is T1 only for a plain value, a name or text, units or a COV increment";
+const OUT_OF_SERVICE: &str = "Out_Of_Service cuts the point off from its physical input or output";
+const RELINQUISH_DEFAULT: &str =
+    "Relinquish_Default is the value the point falls back to with every slot empty";
+
+/// Unlisted properties with a reason of their own.
+const RAISED: &[(PropertyIdentifier, &str)] = &[
+    (P::OUT_OF_SERVICE, OUT_OF_SERVICE),
+    (P::RELINQUISH_DEFAULT, RELINQUISH_DEFAULT),
+];
+
+const COMMAND_PV: &str = "a Command object's Present_Value runs one of its action lists, whose \
+                          writes carry their own priorities and may go to other devices";
+const PROGRAM_CHANGE: &str =
+    "Program_Change loads, runs, halts, restarts or unloads the device's application program";
+const PORT_COMMAND: &str = "a Network Port command can restart or disconnect the port, discard \
+                            its pending changes or renew its registrations";
+const ACTIONS: &str = "a Command object's action lists are the writes its Present_Value runs";
+const LOOP_ACTION: &str = "a Loop's Action sets which way it drives its output";
+const WRITE_PRIORITY: &str = "it sets the priority this object commands other objects at";
+const REFERENCES: &str = "it sets which properties, in this device or others, this object writes";
+const LOOP_REFERENCES: &str = "it sets what a control loop reads or drives";
+const SCHEDULE: &str = "a Schedule writes its value to the properties it references";
+const CALENDAR: &str = "the schedules that follow this Calendar change with its dates";
+const TIMER: &str = "a Timer writes to the properties it references as its state changes";
+const CHANNEL: &str = "a Channel passes its value on to every property it references";
+const CHANNEL_GROUPS: &str = "it decides which group writes a Channel passes on to its members";
+const STAGING: &str = "a Staging object drives the properties it references through its stages";
+const LIGHTING: &str = "a lighting command carries its own priority, which may be 1";
+const SHED: &str = "a load-shed request makes the device cut its equipment's demand";
+const PROGRAM_LOCATION: &str = "it says which program the device loads";
+const EVENTS: &str = "it changes whether or when alarms and events are detected and reported";
+const RECIPIENTS: &str = "it changes who receives the device's notifications";
+const COMMUNICATION: &str = "it changes how the device communicates";
+const DEVICE_ID: &str = "it renumbers the device, which every peer finds it by";
+const TIME: &str = "it changes the device's clock or how it keeps time";
+const AUDIT: &str = "it changes what the device's audit trail records";
+const SECURITY: &str = "it changes the network security the device requires";
+
+/// The named group: T3 with no priority, the first entry that matches
+/// deciding.
+const COMMANDING: &[(On, PropertyIdentifier, Reach)] = &[
+    // The strongest: never sent by an agent.
+    (
+        Only(&[O::COMMAND]),
+        P::PRESENT_VALUE,
+        PersonOnly(COMMAND_PV),
+    ),
+    (
+        Only(&[O::PROGRAM]),
+        P::PROGRAM_CHANGE,
+        PersonOnly(PROGRAM_CHANGE),
+    ),
+    (
+        Only(&[O::NETWORK_PORT]),
+        P::COMMAND,
+        PersonOnly(PORT_COMMAND),
+    ),
+    // What an object writes to other objects, and at what priority.
+    (Only(&[O::COMMAND]), P::ACTION, Commanding(ACTIONS)),
+    (Only(&[O::LOOP]), P::ACTION, Commanding(LOOP_ACTION)),
+    (Any, P::PRIORITY_FOR_WRITING, Commanding(WRITE_PRIORITY)),
+    (
+        Any,
+        P::LIST_OF_OBJECT_PROPERTY_REFERENCES,
+        Commanding(REFERENCES),
+    ),
+    (
+        Any,
+        P::MANIPULATED_VARIABLE_REFERENCE,
+        Commanding(LOOP_REFERENCES),
+    ),
+    (
+        Any,
+        P::CONTROLLED_VARIABLE_REFERENCE,
+        Commanding(LOOP_REFERENCES),
+    ),
+    (Any, P::SETPOINT_REFERENCE, Commanding(LOOP_REFERENCES)),
+    (Only(&[O::SCHEDULE]), P::PRESENT_VALUE, Commanding(SCHEDULE)),
+    (Any, P::WEEKLY_SCHEDULE, Commanding(SCHEDULE)),
+    (Any, P::EXCEPTION_SCHEDULE, Commanding(SCHEDULE)),
+    (Any, P::SCHEDULE_DEFAULT, Commanding(SCHEDULE)),
+    (Any, P::EFFECTIVE_PERIOD, Commanding(SCHEDULE)),
+    (Any, P::DATE_LIST, Commanding(CALENDAR)),
+    (Only(&[O::TIMER]), P::PRESENT_VALUE, Commanding(TIMER)),
+    (Any, P::TIMER_RUNNING, Commanding(TIMER)),
+    (Any, P::TIMER_STATE, Commanding(TIMER)),
+    (Any, P::STATE_CHANGE_VALUES, Commanding(TIMER)),
+    (Only(&[O::CHANNEL]), P::PRESENT_VALUE, Commanding(CHANNEL)),
+    (Any, P::CHANNEL_NUMBER, Commanding(CHANNEL_GROUPS)),
+    (Any, P::CONTROL_GROUPS, Commanding(CHANNEL_GROUPS)),
+    (Any, P::TARGET_REFERENCES, Commanding(STAGING)),
+    (Any, P::STAGES, Commanding(STAGING)),
+    (Any, P::LIGHTING_COMMAND, Commanding(LIGHTING)),
+    (
+        Any,
+        P::LIGHTING_COMMAND_DEFAULT_PRIORITY,
+        Commanding(LIGHTING),
+    ),
+    (
+        Only(&[O::LOAD_CONTROL]),
+        P::REQUESTED_SHED_LEVEL,
+        Commanding(SHED),
+    ),
+    (Only(&[O::LOAD_CONTROL]), P::START_TIME, Commanding(SHED)),
+    (Only(&[O::LOAD_CONTROL]), P::SHED_DURATION, Commanding(SHED)),
+    (
+        Only(&[O::PROGRAM]),
+        P::PROGRAM_LOCATION,
+        Commanding(PROGRAM_LOCATION),
+    ),
+    // Whether and when alarms and events are raised, and their limits.
+    (Any, P::EVENT_ENABLE, Commanding(EVENTS)),
+    (Any, P::EVENT_DETECTION_ENABLE, Commanding(EVENTS)),
+    (Any, P::EVENT_ALGORITHM_INHIBIT, Commanding(EVENTS)),
+    (Any, P::EVENT_ALGORITHM_INHIBIT_REF, Commanding(EVENTS)),
+    (Any, P::LIMIT_ENABLE, Commanding(EVENTS)),
+    (Any, P::HIGH_LIMIT, Commanding(EVENTS)),
+    (Any, P::LOW_LIMIT, Commanding(EVENTS)),
+    (Any, P::DEADBAND, Commanding(EVENTS)),
+    (Any, P::TIME_DELAY, Commanding(EVENTS)),
+    (Any, P::TIME_DELAY_NORMAL, Commanding(EVENTS)),
+    (Any, P::NOTIFICATION_CLASS, Commanding(EVENTS)),
+    (Any, P::NOTIFY_TYPE, Commanding(EVENTS)),
+    (Any, P::ALARM_VALUE, Commanding(EVENTS)),
+    (Any, P::ALARM_VALUES, Commanding(EVENTS)),
+    (Any, P::FAULT_VALUES, Commanding(EVENTS)),
+    (Any, P::FAULT_HIGH_LIMIT, Commanding(EVENTS)),
+    (Any, P::FAULT_LOW_LIMIT, Commanding(EVENTS)),
+    (Any, P::FAULT_PARAMETERS, Commanding(EVENTS)),
+    (Any, P::EVENT_PARAMETERS, Commanding(EVENTS)),
+    (Any, P::RELIABILITY_EVALUATION_INHIBIT, Commanding(EVENTS)),
+    (Any, P::LIFE_SAFETY_ALARM_VALUES, Commanding(EVENTS)),
+    (Any, P::ACCESS_ALARM_EVENTS, Commanding(EVENTS)),
+    (Any, P::ERROR_LIMIT, Commanding(EVENTS)),
+    (Any, P::LOW_DIFF_LIMIT, Commanding(EVENTS)),
+    (Any, P::MASKED_ALARM_VALUES, Commanding(EVENTS)),
+    (Any, P::ACK_REQUIRED, Commanding(EVENTS)),
+    (Any, P::PRIORITY, Commanding(EVENTS)),
+    (
+        Only(&[O::EVENT_ENROLLMENT]),
+        P::OBJECT_PROPERTY_REFERENCE,
+        Commanding(EVENTS),
+    ),
+    // Who hears from the device.
+    (Any, P::RECIPIENT_LIST, Commanding(RECIPIENTS)),
+    (Any, P::SUBSCRIBED_RECIPIENTS, Commanding(RECIPIENTS)),
+    (Any, P::PROCESS_IDENTIFIER_FILTER, Commanding(RECIPIENTS)),
+    (Any, P::PORT_FILTER, Commanding(RECIPIENTS)),
+    (Any, P::LOCAL_FORWARDING_ONLY, Commanding(RECIPIENTS)),
+    (
+        Any,
+        P::RESTART_NOTIFICATION_RECIPIENTS,
+        Commanding(RECIPIENTS),
+    ),
+    (Any, P::COVU_RECIPIENTS, Commanding(RECIPIENTS)),
+    (Any, P::AUDIT_NOTIFICATION_RECIPIENT, Commanding(RECIPIENTS)),
+    // How the device communicates.
+    (
+        Only(&[O::DEVICE]),
+        P::OBJECT_IDENTIFIER,
+        Commanding(DEVICE_ID),
+    ),
+    (Any, P::APDU_TIMEOUT, Commanding(COMMUNICATION)),
+    (Any, P::APDU_SEGMENT_TIMEOUT, Commanding(COMMUNICATION)),
+    (Any, P::NUMBER_OF_APDU_RETRIES, Commanding(COMMUNICATION)),
+    (Any, P::MAX_APDU_LENGTH_ACCEPTED, Commanding(COMMUNICATION)),
+    (Any, P::MAX_SEGMENTS_ACCEPTED, Commanding(COMMUNICATION)),
+    (Any, P::SEGMENTATION_SUPPORTED, Commanding(COMMUNICATION)),
+    (Any, P::MAX_MASTER, Commanding(COMMUNICATION)),
+    (Any, P::MAX_INFO_FRAMES, Commanding(COMMUNICATION)),
+    (Any, P::DEVICE_ADDRESS_BINDING, Commanding(COMMUNICATION)),
+    (Any, P::SLAVE_PROXY_ENABLE, Commanding(COMMUNICATION)),
+    (Any, P::AUTO_SLAVE_DISCOVERY, Commanding(COMMUNICATION)),
+    (
+        Any,
+        P::MANUAL_SLAVE_ADDRESS_BINDING,
+        Commanding(COMMUNICATION),
+    ),
+    (Any, P::SLAVE_ADDRESS_BINDING, Commanding(COMMUNICATION)),
+    (Any, P::COVU_PERIOD, Commanding(COMMUNICATION)),
+    (Any, P::BASE_DEVICE_SECURITY_POLICY, Commanding(SECURITY)),
+    (
+        Any,
+        P::NETWORK_ACCESS_SECURITY_POLICIES,
+        Commanding(SECURITY),
+    ),
+    // How the device keeps time.
+    (Any, P::LOCAL_DATE, Commanding(TIME)),
+    (Any, P::LOCAL_TIME, Commanding(TIME)),
+    (Any, P::UTC_OFFSET, Commanding(TIME)),
+    (Any, P::DAYLIGHT_SAVINGS_STATUS, Commanding(TIME)),
+    (Any, P::TIME_SYNCHRONIZATION_RECIPIENTS, Commanding(TIME)),
+    (
+        Any,
+        P::UTC_TIME_SYNCHRONIZATION_RECIPIENTS,
+        Commanding(TIME),
+    ),
+    (Any, P::TIME_SYNCHRONIZATION_INTERVAL, Commanding(TIME)),
+    (Only(&[O::DEVICE]), P::ALIGN_INTERVALS, Commanding(TIME)),
+    (Only(&[O::DEVICE]), P::INTERVAL_OFFSET, Commanding(TIME)),
+    // What the audit trail records.
+    (Any, P::AUDIT_LEVEL, Commanding(AUDIT)),
+    (Any, P::AUDITABLE_OPERATIONS, Commanding(AUDIT)),
+    (Any, P::AUDIT_PRIORITY_FILTER, Commanding(AUDIT)),
+    (Any, P::MONITORED_OBJECTS, Commanding(AUDIT)),
+    (Only(&[O::AUDIT_LOG]), P::ENABLE, Commanding(AUDIT)),
+];
+
+const ACCESS: &str =
+    "access control: it can change who may go where, or how doors and credentials behave";
+const LIFE_SAFETY: &str = "life safety: it can change how the device detects or announces danger";
+const LIFTS: &str = "lifts and escalators carry people";
+const PORT: &str =
+    "a Network Port setting changes how the device talks on that network once it takes effect";
+
+/// Object types whose every setting has a safety effect: T3 with no
+/// priority, bar the allow-list's names and text.
+const SAFETY_TYPES: &[(ObjectType, &str)] = &[
+    (O::ACCESS_DOOR, ACCESS),
+    (O::ACCESS_POINT, ACCESS),
+    (O::ACCESS_ZONE, ACCESS),
+    (O::ACCESS_USER, ACCESS),
+    (O::ACCESS_RIGHTS, ACCESS),
+    (O::ACCESS_CREDENTIAL, ACCESS),
+    (O::CREDENTIAL_DATA_INPUT, ACCESS),
+    (O::LIFE_SAFETY_POINT, LIFE_SAFETY),
+    (O::LIFE_SAFETY_ZONE, LIFE_SAFETY),
+    (O::ELEVATOR_GROUP, LIFTS),
+    (O::LIFT, LIFTS),
+    (O::ESCALATOR, LIFTS),
+    (O::NETWORK_PORT, PORT),
+];
+
+#[cfg(test)]
+#[path = "tiers_tests.rs"]
+mod tests;

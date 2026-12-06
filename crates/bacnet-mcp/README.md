@@ -34,7 +34,9 @@ Turtle, and, when a profile allows it, write and revert values.
   tiers, ledger and audit log (`bacnet-tool::safety`): the client's
   confirmation may approve T1 writes only, a plan grant the writes it
   names, and the confirmation state is sealed for its caller, single use
-  and short-lived.
+  and short-lived. A write with no priority off the T1 allow-list is T3,
+  and a Command object's Present_Value, Program_Change and a Network
+  Port's Command are never sent.
 
 Experimental in 0.16; the API (`McpServer`, `Policy`) may change in any
 release before 1.0. The design is

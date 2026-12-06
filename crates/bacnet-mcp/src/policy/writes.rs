@@ -8,10 +8,14 @@
 //! can't check that a person answered it. `mcp_arm = "elicit"` lets that
 //! form arm a time-boxed write session too. A [`PlanGrant`], approved by a
 //! person in a terminal, approves the writes it names without a prompt.
+//! Over MCP a write with no priority off the allow-list is T3 (#2973), and
+//! the strongest group (a Command object's Present_Value, Program_Change,
+//! a Network Port's Command) is never sent, whatever approves it.
 
 use std::path::{Path, PathBuf};
 
-use bacnet_types::enums::PropertyIdentifier;
+use bacnet_tool::safety::{Tier, tiers};
+use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 
 /// Whether the write tools are offered (`mcp_writes`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -108,13 +112,30 @@ impl PlanGrant {
             .any(|&(low, high)| (low..=high).contains(&device))
     }
 
-    /// Whether it covers a write of `property` at `priority` (none for a
-    /// property that isn't commandable) on `device`.
-    pub fn covers(&self, device: u32, property: PropertyIdentifier, priority: Option<u8>) -> bool {
+    /// Whether it covers a write to `target` (an object type and property)
+    /// on `device` at `priority` (none for a property that isn't
+    /// commandable). It names the property, and never covers the strongest
+    /// group. A write with a priority needs that priority in its range,
+    /// never 6. One without needs the plan to name it (#2973): a plan names
+    /// properties, not object types, so a property the allow-list takes on
+    /// some object types only (Present_Value) is covered only where it is
+    /// plain, and a Schedule's, Timer's or Channel's is never covered.
+    pub fn covers(
+        &self,
+        device: u32,
+        (object_type, property): (ObjectType, PropertyIdentifier),
+        priority: Option<u8>,
+    ) -> bool {
         let (low, high) = self.priorities;
+        let reach = tiers::reach(object_type, property);
+        let named = match priority {
+            Some(p) => p != 6 && (low..=high).contains(&p),
+            None => reach.tier() == Tier::T1 || !tiers::plain_on_some_types(property),
+        };
         self.covers_device(device)
             && self.properties.contains(&property)
-            && priority.is_none_or(|p| p != 6 && (low..=high).contains(&p))
+            && reach.person_only().is_none()
+            && named
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -205,17 +226,51 @@ mod tests {
     #[test]
     fn a_plan_covers_its_devices_properties_and_priorities_but_never_6() {
         let plan = grant();
-        let pv = PropertyIdentifier::PRESENT_VALUE;
+        let pv = (ObjectType::ANALOG_OUTPUT, PropertyIdentifier::PRESENT_VALUE);
         assert!(plan.covers(10, pv, Some(1)) && plan.covers(20, pv, Some(16)));
-        assert!(plan.covers(15, pv, None), "not commandable");
+        let av = (ObjectType::ANALOG_VALUE, PropertyIdentifier::PRESENT_VALUE);
+        assert!(plan.covers(15, av, None), "not commandable");
         assert!(!plan.covers(15, pv, Some(6)));
         assert!(!plan.covers(21, pv, Some(8)));
-        assert!(!plan.covers(15, PropertyIdentifier::OUT_OF_SERVICE, None));
+        let oos = (
+            ObjectType::ANALOG_OUTPUT,
+            PropertyIdentifier::OUT_OF_SERVICE,
+        );
+        assert!(!plan.covers(15, oos, None));
         let narrow = PlanGrant {
             priorities: (8, 16),
             ..grant()
         };
         assert!(!narrow.covers(15, pv, Some(7)));
+    }
+
+    /// A write with no priority above T1 is covered only when the plan
+    /// names it (#2973): Present_Value names a plain value on the input,
+    /// output and value types only, so a Schedule's is never covered; a
+    /// raised property the plan lists is; the strongest group never is.
+    #[test]
+    fn a_plan_covers_a_raised_write_only_when_it_names_it() {
+        let plan = PlanGrant {
+            properties: vec![
+                PropertyIdentifier::PRESENT_VALUE,
+                PropertyIdentifier::OUT_OF_SERVICE,
+                PropertyIdentifier::PROGRAM_CHANGE,
+            ],
+            ..grant()
+        };
+        let schedule = (ObjectType::SCHEDULE, PropertyIdentifier::PRESENT_VALUE);
+        assert!(
+            !plan.covers(15, schedule, None),
+            "not named by present-value"
+        );
+        let oos = (ObjectType::ANALOG_INPUT, PropertyIdentifier::OUT_OF_SERVICE);
+        assert!(plan.covers(15, oos, None), "named");
+        let limit = (ObjectType::ANALOG_VALUE, PropertyIdentifier::HIGH_LIMIT);
+        assert!(!plan.covers(15, limit, None), "not named");
+        let command = (ObjectType::COMMAND, PropertyIdentifier::PRESENT_VALUE);
+        assert!(!plan.covers(15, command, None) && !plan.covers(15, command, Some(16)));
+        let program = (ObjectType::PROGRAM, PropertyIdentifier::PROGRAM_CHANGE);
+        assert!(!plan.covers(15, program, None), "listed, and still never");
     }
 
     /// A plan may not run more than 8 hours from now.

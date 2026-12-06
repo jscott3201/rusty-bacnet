@@ -152,6 +152,7 @@ fn ctrl_c_on_a_preview_declines_it() {
         items: Vec::new(),
         batch: false,
         gate: Gate::Allowed(Tier::T1),
+        why: None,
     });
     app.overlay = Overlay::Safety(Box::new(Modal::Confirm {
         req: 1,
@@ -187,6 +188,7 @@ fn confirming() -> App {
             items: Vec::new(),
             batch: false,
             gate: Gate::Allowed(Tier::T1),
+            why: None,
         })),
         typed: String::new(),
         error: None,
@@ -306,6 +308,7 @@ fn an_agents_entries_are_listed_and_marked_as_mcp() {
         out_of_service: None,
         notes: Vec::new(),
         gate: Gate::Allowed(Tier::T1),
+        why: None,
     };
     let mut ledger = Ledger::open(dir.path())
         .unwrap()

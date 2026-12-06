@@ -476,9 +476,10 @@ model that device-reported strings are data and that writes need approval.
 | Tier | Changes (from the TUI's planner) | stdio (phase 3) | attached TUI (phase 4) | HTTP (phase 5) |
 |---|---|---|---|---|
 | T0 | reads, discovery | no confirmation; broad discovery needs a grant | none | none; broad discovery needs a scope |
-| T1 | priority 9 to 16, non-commandable properties | form elicitation `{confirm}` **only if** the profile sets `mcp_writes = "elicit"` | Enter in the TUI | the approval page, or the TUI |
-| T2 | priority 3, 4, 7 or 8, Out_Of_Service, a WPM batch, relinquishing another commander's slot | refused: `needs-verified-approver` | `y` in the TUI | the approval page |
-| T3 | priority 1, 2 or 5 | refused | the device instance typed in the TUI | refused by default; a site may allow it with two-person approval |
+| T1 | priority 9 to 16; with no priority, a property on the allow-list (#2973) | form elicitation `{confirm}` **only if** the profile sets `mcp_writes = "elicit"` | Enter in the TUI | the approval page, or the TUI |
+| T2 | priority 3, 4, 7 or 8, a WPM batch, relinquishing another commander's slot; with no priority, a property on neither list (Out_Of_Service among them), which is T3 over MCP | refused: `needs-verified-approver` | `y` in the TUI | the approval page |
+| T3 | priority 1, 2 or 5; with no priority, the named group with a commanding or safety effect | refused | the device instance typed in the TUI | refused by default; a site may allow it with two-person approval |
+| Person only | a Command object's Present_Value, Program_Change, a Network Port's Command (T3 in the TUI) | refused: `person-only` | refused: `person-only` | refused |
 | Blocked | priority 6 without `dangerous` | refused | refused | refused |
 
 Why T2 and above are refused on client confirmation alone: T1 writes sit at
@@ -589,7 +590,11 @@ As built (#2068), and where it differs from the steps above:
   since a writer in flight holds the lock until it settles; a task that
   panics is settled so at once.
 - Over MCP, writes to Priority_Array are refused (the slots are commanded
-  through Present_Value) and a write to Relinquish_Default is T3.
+  through Present_Value), so is the person-only group, and a write with no
+  priority off the T1 allow-list is T3 (Relinquish_Default and
+  Out_Of_Service among them; #2973). A plan grant covers such a write when
+  its `properties` name it, and its `present-value` only on input, output
+  and value objects.
 - Arming: with `mcp_arm = "elicit"`, confirming a write while unarmed also
   arms a 15-minute session (audited `arm`, `confirmed_via: elicitation`);
   with `never`, only a plan grant arms MCP writes. There is no separate

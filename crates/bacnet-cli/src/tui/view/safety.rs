@@ -300,7 +300,9 @@ fn confirm(
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    let (gate, why_t3) = match change {
+    // Why the change is above T1, as the planner (or, for an agent's
+    // request, the MCP server) gave it (#2973).
+    let (gate, why) = match change {
         Change::Write(preview) => {
             let at = preview.address.styled(style);
             lines.push(Line::raw(if preview.batch {
@@ -315,23 +317,13 @@ fn confirm(
             for item in &preview.items {
                 lines.extend(item_lines(item, theme));
             }
-            // Over MCP a Relinquish_Default write is T3 at any priority.
-            let fallback = preview.items.iter().any(|item| {
-                item.spec.property == bacnet_types::enums::PropertyIdentifier::RELINQUISH_DEFAULT
-                    && !matches!(item.priority, Some(1 | 2 | 5 | 6))
-            });
-            let why = if fallback {
-                "T3: Relinquish_Default is the value the point falls back to with every slot empty."
-            } else {
-                "T3: this commands a life-safety, critical or reserved priority."
-            };
-            (preview.gate.clone(), why)
+            (preview.gate.clone(), preview.why)
         }
         Change::Device(request) => {
             lines.extend(request_lines(request, style, theme));
             (
                 request.gate(),
-                "T3: device management reaches the whole device.",
+                Some("device management reaches the whole device"),
             )
         }
     };
@@ -342,12 +334,18 @@ fn confirm(
             "T1: Enter sends it | Esc cancels",
             theme.accent(),
         )),
-        Gate::Allowed(Tier::T2) => lines.push(Line::styled(
-            "T2: press y to send it | Esc cancels",
-            theme.warn(),
-        )),
+        Gate::Allowed(Tier::T2) => {
+            if let Some(why) = why {
+                lines.push(Line::styled(format!("T2: {why}."), theme.warn()));
+            }
+            lines.push(Line::styled(
+                "T2: press y to send it | Esc cancels",
+                theme.warn(),
+            ));
+        }
         Gate::Allowed(Tier::T3) => {
-            lines.push(Line::styled(why_t3, theme.danger()));
+            let why = why.unwrap_or("it needs the device instance typed");
+            lines.push(Line::styled(format!("T3: {why}."), theme.danger()));
             lines.push(Line::raw(format!(
                 "Type the device instance ({device}) and Enter to send: {typed}_"
             )));

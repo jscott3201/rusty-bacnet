@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bacnet_ops::octets::hex;
 use bacnet_tool::safety::desk::{Caller, Waiting};
-use bacnet_tool::safety::{DEFAULT_MINUTES, Level, Preview, Tier};
+use bacnet_tool::safety::{DEFAULT_MINUTES, Level, Preview, Tier, tiers};
 use bacnet_types::sync::MutexExt;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -292,13 +292,15 @@ pub(crate) struct ClientElicitation {
 }
 
 impl Approver for ClientElicitation {
-    fn approve(&self, _: &str, _: &Preview, tier: Tier) -> Approval {
+    fn approve(&self, _: &str, preview: &Preview, tier: Tier) -> Approval {
         if tier != Tier::T1 {
+            let why = preview.why.map_or(String::new(), |why| format!(" ({why})"));
             return refused(
                 "needs-verified-approver",
                 format!(
-                    "a {tier:?} change needs an approver the server can verify (the TUI, in a \
-                     later release); a client's confirmation approves T1 only"
+                    "a {tier:?} change{why} needs an approver the server can verify: a plan \
+                     grant that names it, or the person at a bacnet TUI this server is attached \
+                     to; a client's confirmation approves T1 only"
                 ),
             );
         }
@@ -335,14 +337,28 @@ pub(crate) struct PlanApprover<'a> {
 impl Approver for PlanApprover<'_> {
     fn approve(&self, _: &str, preview: &Preview, _: Tier) -> Approval {
         let outside = preview.items.iter().find(|item| {
-            !self
-                .plan
-                .covers(item.spec.device, item.spec.property, item.priority)
+            let target = (item.spec.object.object_type(), item.spec.property);
+            !self.plan.covers(item.spec.device, target, item.priority)
         });
         if let Some(item) = outside {
+            // A property the plan lists on a device it covers, still not
+            // covered: Present_Value with no priority where it isn't a
+            // plain value, which the plan's names don't single out (#2973).
+            let property = bacnet_ops::label::kebab(item.spec.property);
+            let unnamed = item.priority.is_none()
+                && self.plan.covers_device(item.spec.device)
+                && self.plan.properties.contains(&item.spec.property)
+                && tiers::plain_on_some_types(item.spec.property);
+            let why = match item.why {
+                Some(why) if unnamed => format!(
+                    " ({why}; a plan's {property} covers a write with no priority on the \
+                     input, output and value object types only)"
+                ),
+                _ => String::new(),
+            };
             return refused(
                 "outside-plan",
-                format!("{} is outside the plan grant", item.label()),
+                format!("{} is outside the plan grant{why}", item.label()),
             );
         }
         let n = u32::try_from(preview.items.len()).unwrap_or(u32::MAX);
