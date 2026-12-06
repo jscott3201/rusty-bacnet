@@ -307,14 +307,8 @@ fn revert_lines(revert: &Revert, style: AddressStyle, theme: &Theme) -> Vec<Line
     ))];
     for entry in &group.entries {
         let undo = entry.undo().map_or("?".into(), |u| value_text(&u.text));
-        let by = match (&entry.origin.front_end, &entry.origin.principal) {
-            (FrontEnd::Tui, _) => String::new(),
-            (front_end, Some(principal)) => {
-                format!(" [{}: {}]", front_end.name(), value_text(principal))
-            }
-            (front_end, None) => format!(" [{}]", front_end.name()),
-        };
         lines.push(Line::styled(entry.label(), theme.accent()));
+        let by = written_by(entry);
         let now = value_text(&entry.written.text);
         lines.push(Line::raw(format!("  {now} -> {undo}{by}")));
     }
@@ -420,8 +414,27 @@ fn result(outcomes: &[(String, Outcome)], theme: &Theme) -> Vec<Line<'static>> {
     lines
 }
 
+/// Who wrote `entry`, as ` [mcp: name]`, or nothing for the TUI: the
+/// file's text, cleaned and cut short like a device's (#2985).
+fn written_by(entry: &Entry) -> String {
+    match (&entry.origin.front_end, &entry.origin.principal) {
+        (FrontEnd::Tui, _) => String::new(),
+        (front_end, Some(principal)) => {
+            format!(
+                " [{}: {}]",
+                value_text(front_end.name()),
+                value_text(principal)
+            )
+        }
+        (front_end, None) => format!(" [{}]", value_text(front_end.name())),
+    }
+}
+
+/// One entry of the ledger: its target, the value written and the one
+/// that undoes it (each shown from its bytes when the ledger was loaded,
+/// and cleaned and cut short here, #2985), and where it stands.
 fn entry_line(app: &App, entry: &Entry, theme: &Theme) -> Line<'static> {
-    let undo = entry.undo().map_or("?".into(), |u| u.text);
+    let undo = entry.undo().map_or("?".into(), |u| value_text(&u.text));
     let state = match entry.state {
         State::Applied => "",
         State::Sending => " [sending]",
@@ -434,14 +447,13 @@ fn entry_line(app: &App, entry: &Entry, theme: &Theme) -> Line<'static> {
     };
     // Another front end's change (an MCP agent's, #2068), named with its
     // principal: the TUI reverts it like its own.
-    let by = match (&entry.origin.front_end, &entry.origin.principal) {
-        (FrontEnd::Tui, _) => String::new(),
-        (front_end, Some(principal)) => format!(" [{}: {principal}]", front_end.name()),
-        (front_end, None) => format!(" [{}]", front_end.name()),
-    };
+    let by = written_by(entry);
     Line::from(vec![
         Span::raw(entry.label()),
-        Span::raw(format!(": {} (undo: {undo})", entry.written.text)),
+        Span::raw(format!(
+            ": {} (undo: {undo})",
+            value_text(&entry.written.text)
+        )),
         Span::styled(format!("{state}{origin}{by}"), theme.warn()),
     ])
 }

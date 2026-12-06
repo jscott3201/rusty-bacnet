@@ -203,6 +203,7 @@ impl Gate {
 
 /// Application-tagged bytes as sent or read, with their display text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Stored {
     /// The encoded value, as hex in the files.
     #[serde(serialize_with = "to_hex", deserialize_with = "from_hex")]

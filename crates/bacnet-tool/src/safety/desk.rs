@@ -50,8 +50,8 @@ pub const PASSIVE: &str = "passive session: nothing is transmitted";
 pub const STALE: &str = "changed since preview, review again";
 
 /// Why revert leaves an entry whose old value wasn't read before the write.
-pub const UNKNOWN_PRE_IMAGE: &str =
-    "the old value was not read before the write, so there is nothing to put back";
+pub const UNKNOWN_PRE_IMAGE: &str = "the old value is unknown (not read before the write, or not \
+     one the ledger can load), so there is nothing to put back";
 
 /// Why revert leaves an entry whose target, read first, holds neither what
 /// the write put there nor the old value (#2968): another writer changed

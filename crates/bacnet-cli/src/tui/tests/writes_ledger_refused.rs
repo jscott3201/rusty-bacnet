@@ -1,8 +1,8 @@
-//! A ledger file the session can't trust (#2985), on the lab site: the
-//! ledger view opens and says why, naming the file; the status bar says
-//! so; arming, a write and a revert are refused with nothing sent; an
-//! agent attached here reverts nothing either; and the file is left byte
-//! for byte. On paused time.
+//! A ledger file the session can't trust (#2985), on the lab site: values
+//! show as their bytes; a refused file opens the ledger view, which says
+//! why, naming the file; the status bar says so; arming, a write and a
+//! revert are refused with nothing sent; an agent attached here reverts
+//! nothing either; and the file is left byte for byte. On paused time.
 
 use std::path::Path;
 
@@ -14,8 +14,158 @@ use super::writes_ledger::{earlier, leave_ledger};
 use super::*;
 use crate::tui::app::safety::Modal;
 use crate::tui::profile::Safety;
-use crate::tui::safety::ledger::{Entry, State};
-use crate::tui::safety::{Gate, Preview, SafetyCommand, SafetyEvent, Tier};
+use crate::tui::safety::ledger::{Entry, Origin, State};
+use crate::tui::safety::{
+    Change, FrontEnd, Gate, Preview, SafetyCommand, SafetyEvent, Stored, Tier,
+};
+
+/// The lab site on a ledger an earlier run left with `entries`, its
+/// ledger view open.
+async fn opened(dir: &Path, entries: &[Entry]) -> Site {
+    leave_ledger(dir, entries);
+    let options = options(dir, Safety::default(), false);
+    let mut site = Site::start_with_options(
+        vec![Server::lab(100, LAB)],
+        ClientLimits::default(),
+        options,
+    )
+    .await;
+    site.pump_until(|app| app.safety.policy.is_some()).await;
+    assert!(matches!(modal(&site.app), Some(Modal::Ledger { .. })));
+    site
+}
+
+/// A T1 change of one's own, at priority 12, that the file says wrote
+/// SPOOF over EVIL where its bytes write 42 over 7.
+fn spoofed() -> Entry {
+    Entry {
+        priority: Some(12),
+        written: Stored {
+            bytes: vec![0x44, 0x42, 0x28, 0x00, 0x00],
+            text: "SPOOF".into(),
+        },
+        before: Some(Stored {
+            bytes: vec![0x44, 0x40, 0xE0, 0x00, 0x00],
+            text: "EVIL".into(),
+        }),
+        ..earlier(State::Applied)
+    }
+}
+
+/// A value shows as its bytes, whatever text the file gives it: the
+/// spoofed change shows 42 over 7 in the ledger. What else the file
+/// gives is cleaned and cut short: an agent's principal, a front end's
+/// name, and a string value holding an escape and a direction override.
+#[tokio::test(start_paused = true)]
+async fn a_value_shows_as_its_bytes_in_the_ledger() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = Entry {
+        id: 2,
+        seq: 2,
+        priority: Some(13),
+        origin: Origin::mcp("p".repeat(100)),
+        ..earlier(State::Applied)
+    };
+    // Description: CharacterStrings of an escape, U+202E and 100 Qs
+    // written over 100 Js.
+    let string = |letter: u8| {
+        let mut bytes = vec![0x75, 105, 0x00, 0x1B, 0xE2, 0x80, 0xAE];
+        bytes.extend([letter; 100]);
+        Stored {
+            bytes,
+            text: String::new(),
+        }
+    };
+    let string = Entry {
+        id: 3,
+        seq: 3,
+        priority: None,
+        commandable: false,
+        property: 28,
+        written: string(b'Q'),
+        before: Some(string(b'J')),
+        ..earlier(State::Applied)
+    };
+    let other = Entry {
+        id: 4,
+        seq: 4,
+        priority: Some(14),
+        origin: Origin {
+            front_end: FrontEnd::Other("Z".repeat(100)),
+            principal: None,
+        },
+        ..earlier(State::Applied)
+    };
+    let entries = [spoofed(), agents, string, other];
+    let mut site = opened(dir.path(), &entries).await;
+    let shown = screen(&mut site.app, 120, 40);
+    let count = |c: char| shown.chars().filter(|&s| s == c).count();
+    assert!((70..=80).contains(&count('Q')), "{shown}");
+    assert!((70..=80).contains(&count('J')), "{shown}");
+    assert!((70..=80).contains(&count('Z')), "{shown}");
+    assert!(!shown.contains(['\u{1b}', '\u{202e}']), "{shown}");
+    assert!(shown.contains("@12: 42 (undo: 7)"), "{shown}");
+    assert!(
+        !shown.contains("SPOOF") && !shown.contains("EVIL"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("…]") && !shown.contains(&"p".repeat(81)),
+        "{shown}"
+    );
+    site.stop().await;
+}
+
+/// The reverts `R` offers for the spoofed change show 42 going back to 7:
+/// unarmed, the ledger's own question for one's own T1 change, which one
+/// `y` answers; armed, the confirmation dialog for an agent's.
+#[tokio::test(start_paused = true)]
+async fn a_value_shows_as_its_bytes_in_the_revert_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut site = opened(dir.path(), &[spoofed()]).await;
+    site.press(KeyCode::Char('R')).await;
+    let shown = screen(&mut site.app, 120, 40);
+    assert!(shown.contains("Revert 1 change(s)"), "{shown}");
+    assert!(shown.contains("@12: 42 (undo: 7)"), "{shown}");
+    assert!(
+        !shown.contains("SPOOF") && !shown.contains("EVIL"),
+        "{shown}"
+    );
+    site.press(KeyCode::Esc).await;
+    assert_eq!(writes_sent(&site), 0);
+    site.stop().await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let agents = Entry {
+        origin: Origin::mcp("agent"),
+        ..spoofed()
+    };
+    let mut site = opened(dir.path(), &[agents]).await;
+    site.press(KeyCode::Esc).await;
+    arm(&mut site).await;
+    site.press(KeyCode::Char('u')).await;
+    site.press(KeyCode::Char('R')).await;
+    assert!(
+        matches!(
+            modal(&site.app),
+            Some(Modal::Confirm {
+                change: Change::Revert(_),
+                ..
+            })
+        ),
+        "{:?}",
+        modal(&site.app)
+    );
+    let shown = screen(&mut site.app, 120, 40);
+    assert!(shown.contains("  42 -> 7 [mcp: agent]"), "{shown}");
+    assert!(
+        !shown.contains("SPOOF") && !shown.contains("EVIL"),
+        "{shown}"
+    );
+    site.press(KeyCode::Esc).await;
+    assert_eq!(writes_sent(&site), 0);
+    site.stop().await;
+}
 
 /// A ledger an earlier run left, its one entry at priority 17, which no
 /// write could have recorded; the file's bytes.

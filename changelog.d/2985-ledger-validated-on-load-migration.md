@@ -1,9 +1,9 @@
 ---
 section: Migration notes
 ---
-- **Ledger checked on load (#2985):** a ledger from an older release is
-  refused only if it holds something no write records now, such as a value
-  that doesn't decode, more than 10,000 entries or more than 32 MiB. The
-  TUI and MCP name the file and why; move it aside to write again, and
-  check the devices it lists by hand. In Rust, match on `OpenError` where
-  `Ledger::open` returned a `String`.
+- **Ledger checked on load (#2985):** an older ledger is refused only if
+  it holds what no write records, such as over 10,000 entries; an old
+  value a device sent that doesn't decode loads as unknown (that change
+  can't be reverted). To recover, fix or delete the entry the reason names
+  in `ledger.json`; the rest keep their reverts. Values show from their
+  bytes, states as numbers. In Rust, match on `OpenError`.

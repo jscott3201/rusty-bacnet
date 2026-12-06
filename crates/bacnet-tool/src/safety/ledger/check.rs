@@ -6,8 +6,8 @@
 //! anything there, so it is read as hostile input and refused whole when it
 //! isn't a ledger this release could have written: not a regular file,
 //! larger than [`MAX_FILE`], not the ledger's JSON (cut short, followed by
-//! anything, a field missing or of the wrong type, an address that doesn't
-//! parse), another format than [`VERSION`], more than [`MAX_ENTRIES`]
+//! anything, a field missing, unknown or of the wrong type, an address that
+//! doesn't parse), another format than [`VERSION`], more than [`MAX_ENTRIES`]
 //! entries, an id used twice, or an entry no write could have left
 //! ([`Fault`]). A refused file is left as it is and nothing is reverted from
 //! it. Nothing is written over it either: a desk that can't open its ledger
@@ -17,20 +17,31 @@
 //! The writer keeps to the same rules: the ledger checks its entries and
 //! its size before each save, and a write it couldn't record so is refused
 //! before it is sent. The file this release writes is one it loads.
+//!
+//! Two allowances keep an older release's file: an old value a device
+//! returned for a property with no slot that isn't a well-formed value
+//! (but is a run of tags) loads as unknown, so that entry can't be
+//! reverted but the rest can; and nothing the file says about a value is
+//! shown: each value's text is made again from its bytes, so what a
+//! person or agent approves is what would be sent.
 
 use std::collections::HashSet;
 use std::fmt;
 use std::fs::OpenOptions;
-use std::io::Read as _;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use bacnet_encoding::constructed::validate_tlv_sequence;
-use bacnet_ops::Priority;
-use bacnet_types::enums::PropertyIdentifier;
+use bacnet_encoding::tags::extract_context_value;
+use bacnet_ops::format::{Floats, StateTexts, ValueFormat};
+use bacnet_ops::{DeviceAddress, Priority};
+use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 use serde::Deserialize;
+use serde_json::error::Category;
 
-use super::{COVERED, Entry, LedgerFile};
+use super::super::{FrontEnd, Stored};
+use super::{COVERED, Entry, LedgerFile, Origin, State};
 
 /// The ledger's format: the only one this release reads, and the one it
 /// writes. Every release so far has written it.
@@ -46,9 +57,17 @@ pub const MAX_ENTRIES: usize = 10_000;
 /// An entry for one value written to a property or a slot takes under 600
 /// bytes of the file, so [`MAX_ENTRIES`] of them take under 6 MB. The rest
 /// is room for entries that hold whole arrays and lists, whose old and new
-/// values can each run to hundreds of kilobytes. The file is read and
-/// parsed whole, so this also bounds what a load can cost.
+/// values can each run to hundreds of kilobytes. The file is read whole and
+/// parsed with no key it doesn't know, so a load holds under five times
+/// the file's size (`tests/ledger_memory.rs` pins the multiple).
 pub const MAX_FILE: u64 = 32 << 20;
+
+/// The largest property identifier: 22 bits.
+const MAX_PROPERTY: u32 = (1 << 22) - 1;
+
+/// The longest text a refusal carries of what the encoder said about a
+/// value, in characters.
+const MAX_DETAIL: usize = 160;
 
 /// The largest file a write is recorded into: half of [`MAX_FILE`]. What
 /// is done to the entries after their write is recorded (an applied
@@ -122,17 +141,28 @@ impl std::error::Error for OpenError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Refusal {
-    /// Not a regular file: a directory, a device or a pipe.
+    /// Not a regular file: a directory, a device, a pipe or a symbolic
+    /// link.
     NotAFile,
     /// Larger than [`MAX_FILE`].
     TooLarge {
         /// Its size, in bytes.
         bytes: u64,
     },
-    /// Not the ledger's JSON: not UTF-8, cut short, followed by anything, a
-    /// field missing or of the wrong type, or an address that doesn't
-    /// parse. The parser's message, with its line and column.
-    Malformed(String),
+    /// Not UTF-8 text.
+    NotText,
+    /// Not the ledger's JSON: cut short, followed by anything, a field
+    /// missing, unknown or of the wrong type, or an address that doesn't
+    /// parse. What kind of fault and where, never what the file holds
+    /// there, so the refusal stays short whatever the file says.
+    Malformed {
+        /// The kind of fault.
+        what: &'static str,
+        /// Its line, from 1.
+        line: usize,
+        /// Its column, from 1.
+        column: usize,
+    },
     /// A format other than [`VERSION`].
     Version(u32),
     /// More than [`MAX_ENTRIES`] entries.
@@ -158,7 +188,10 @@ impl fmt::Display for Refusal {
                     "{bytes} bytes, more than the {MAX_FILE} a ledger may take"
                 )
             }
-            Self::Malformed(error) => write!(f, "not a ledger: {error}"),
+            Self::NotText => f.write_str("not UTF-8 text"),
+            Self::Malformed { what, line, column } => {
+                write!(f, "not a ledger: {what} at line {line}, column {column}")
+            }
             Self::Version(version) => {
                 write!(f, "format {version}; this release reads format {VERSION}")
             }
@@ -188,8 +221,11 @@ pub enum Fault {
     /// An object type past 1023, or an instance past 4194303.
     Object,
     /// `all`, `required` or `optional`, which name a set of properties to
-    /// read (Clause 21, BACnetPropertyIdentifier), never one to write.
+    /// read (Clause 21, BACnetPropertyIdentifier), never one to write; or
+    /// a property identifier past 22 bits.
     Property,
+    /// Array index 4294967295, which no array reaches.
+    Index,
     /// A priority outside 1 to 16.
     Priority,
     /// A write to a priority slot without a priority, or a priority on a
@@ -200,9 +236,12 @@ pub enum Fault {
     /// An old value for element 0, the array's length: a resize has none,
     /// since writing the old length back wouldn't undo it.
     Resize,
-    /// The value written isn't a well-formed run of tagged values.
+    /// The value written isn't a well-formed run of tagged values: the
+    /// encoder's word on it, cut short.
     Written(String),
-    /// The old value isn't a well-formed run of tagged values.
+    /// The old value isn't a well-formed run of tagged values (for a
+    /// write to a slot), or isn't a run of tags at all: the encoder's word
+    /// on it, cut short.
     Before(String),
 }
 
@@ -213,7 +252,11 @@ impl fmt::Display for Fault {
             Self::Sequence => f.write_str("its sequence number is past 2^53 - 1"),
             Self::Device => f.write_str("its device instance is past 4194303"),
             Self::Object => f.write_str("its object type or instance is out of range"),
-            Self::Property => f.write_str("all, required and optional can't be written"),
+            Self::Property => f.write_str(
+                "its property is all, required or optional, which can't be written, or past \
+                 4194303",
+            ),
+            Self::Index => f.write_str("its array index is 4294967295"),
             Self::Priority => f.write_str("its priority is outside 1 to 16"),
             Self::Slot => {
                 f.write_str("a slot write needs a priority, and only a slot write has one")
@@ -228,8 +271,10 @@ impl fmt::Display for Fault {
 
 /// The text of the ledger file at `path`, or `None` when there is none
 /// yet. The file is opened once, without waiting on a pipe put in its
-/// place; its kind and size are read from the open file, and no more than
-/// [`MAX_FILE`] bytes are read, whatever its size says.
+/// place and without following a symbolic link in its place (on unix; the
+/// workspace directory may itself be a link); its kind and size are read
+/// from the open file, and no more than [`MAX_FILE`] bytes are read,
+/// whatever its size says.
 pub(super) fn read(path: &Path) -> Result<Option<String>, OpenError> {
     let unreadable = |error: std::io::Error| OpenError::Unreadable {
         path: path.to_path_buf(),
@@ -245,12 +290,18 @@ pub(super) fn read(path: &Path) -> Result<Option<String>, OpenError> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         // A pipe opens at once, to be refused below, rather than wait for
-        // a writer; a regular file reads as it would without the flag.
-        options.custom_flags(libc::O_NONBLOCK);
+        // a writer; a regular file reads as it would without the flag. A
+        // link in the file's place isn't followed: the writer never makes
+        // one (it renames a new file over the old), so one was planted.
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
     let file = match options.open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        #[cfg(unix)]
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(refused(Refusal::NotAFile));
+        }
         Err(error) => return Err(unreadable(error)),
     };
     let metadata = file.metadata().map_err(unreadable)?;
@@ -261,37 +312,121 @@ pub(super) fn read(path: &Path) -> Result<Option<String>, OpenError> {
         let bytes = metadata.len();
         return Err(refused(Refusal::TooLarge { bytes }));
     }
-    let mut bytes = Vec::new();
-    file.take(MAX_FILE + 1)
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
-    let read = bytes.len() as u64;
-    if read > MAX_FILE {
-        // It grew while it was read.
-        return Err(refused(Refusal::TooLarge { bytes: read }));
-    }
+    let bytes = bounded(file, metadata.len())
+        .map_err(unreadable)?
+        .map_err(refused)?;
     match String::from_utf8(bytes) {
         Ok(text) => Ok(Some(text)),
-        Err(_) => Err(refused(Refusal::Malformed("not UTF-8 text".into()))),
+        Err(_) => Err(refused(Refusal::NotText)),
     }
+}
+
+/// The bytes of `file`, whose size said `size`, read to its end but never
+/// more than one byte past [`MAX_FILE`]: one that holds more by then grew
+/// while it was read, and is refused as too large. The buffer is reserved
+/// for what the size said, and one byte more to see the end.
+pub(super) fn bounded(file: impl Read, size: u64) -> std::io::Result<Result<Vec<u8>, Refusal>> {
+    let reserve = usize::try_from(size.min(MAX_FILE)).unwrap_or(0) + 1;
+    let mut bytes = Vec::with_capacity(reserve);
+    file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
+    let read = bytes.len() as u64;
+    if read > MAX_FILE {
+        return Ok(Err(Refusal::TooLarge { bytes: read }));
+    }
+    Ok(Ok(bytes))
 }
 
 /// The entries of `text`, a ledger file's, or why it is refused. The
 /// format is read first, so a later release's file is refused for its
-/// format, whatever its entries look like.
+/// format, whatever its entries look like. A slot-less entry's old value
+/// that isn't a well-formed value, but is a run of tags, loads as unknown
+/// ([`unknown_old_value`]); then each value's text is made from its bytes
+/// ([`shown`]).
 pub(super) fn parse(text: &str) -> Result<Vec<Entry>, Refusal> {
     #[derive(Deserialize)]
     struct Format {
         version: u32,
     }
-    let malformed = |error: serde_json::Error| Refusal::Malformed(error.to_string());
     let format: Format = serde_json::from_str(text).map_err(malformed)?;
     if format.version != VERSION {
         return Err(Refusal::Version(format.version));
     }
-    let file: LedgerFile = serde_json::from_str(text).map_err(malformed)?;
+    let mut file: LedgerFile = serde_json::from_str(text).map_err(malformed)?;
+    for entry in &mut file.entries {
+        unknown_old_value(entry);
+    }
     entries(&file.entries)?;
+    for entry in &mut file.entries {
+        shown(entry);
+    }
     Ok(file.entries)
+}
+
+/// The parser's error as a refusal: its kind, line and column, and none of
+/// its message, which quotes what the file holds.
+fn malformed(error: serde_json::Error) -> Refusal {
+    let what = match error.classify() {
+        Category::Io => "a read error",
+        Category::Syntax => "not JSON",
+        Category::Data => "a field missing, unknown or of the wrong type or value",
+        Category::Eof => "cut short",
+    };
+    Refusal::Malformed {
+        what,
+        line: error.line(),
+        column: error.column(),
+    }
+}
+
+/// An entry's old value kept as unknown, when it is one a device returned
+/// for a write with no slot (an older release kept it as it came) and
+/// isn't a well-formed value ([`tagged`]) but is a run of tags
+/// ([`structural`]): such an entry is left by a revert, saying the old
+/// value is unknown, and the rest of the ledger loads. An old value that
+/// isn't even a run of tags is left for [`entry`] to refuse.
+fn unknown_old_value(entry: &mut Entry) {
+    let Some(before) = &entry.before else {
+        return;
+    };
+    if entry.commandable || tagged(&before.bytes).is_ok() || !structural(&before.bytes) {
+        return;
+    }
+    tracing::warn!(
+        "ledger entry {}: the old value doesn't decode, so it is kept as unknown and the \
+         change can't be reverted",
+        entry.id
+    );
+    entry.before = None;
+}
+
+/// Whether `bytes` are a run of tags at all: each tag well formed, its
+/// contents within the bytes, and each opening tag closed by its own,
+/// nested no deeper than the encoder walks. The encoder's walk of a
+/// context-tagged value ([`extract_context_value`]) checks just that, so
+/// the bytes are framed in a context tag of their own for it, and must
+/// end where that frame closes.
+fn structural(bytes: &[u8]) -> bool {
+    let mut framed = Vec::with_capacity(bytes.len() + 2);
+    framed.push(0x0E);
+    framed.extend_from_slice(bytes);
+    framed.push(0x0F);
+    matches!(extract_context_value(&framed, 1, 0), Ok((_, end)) if end == framed.len())
+}
+
+/// Each of `entry`'s values shown as its bytes read, by the formatter the
+/// planner uses, with no state texts: the text the file gave them isn't
+/// kept, since nothing ties it to the bytes. A state's name a device gave
+/// (a multi-state value's text) shows as its number; the name, which the
+/// device may have changed since anyway, is a read away.
+pub(super) fn shown(entry: &mut Entry) {
+    let texts = StateTexts::default();
+    let object_type = ObjectType::from_raw(entry.object_type);
+    let format = ValueFormat::new(object_type, &texts, Floats::Exact);
+    let property = entry.property();
+    entry.written.text = format.value(property, &entry.written.bytes);
+    if let Some(before) = &mut entry.before {
+        before.text = format.value(property, &before.bytes);
+    }
 }
 
 /// Why `entries` aren't a ledger's, if they aren't: too many, an id used
@@ -312,12 +447,13 @@ pub(super) fn entries(entries: &[Entry]) -> Result<(), Refusal> {
 
 /// Why no write could have left `entry`, if none could. The target is
 /// one the planner plans: an object identifier in range on a device
-/// instance in range, a property that names one property, a slot only for
-/// Present_Value, whole, at a priority from 1 to 16, and no old value for
-/// a resize. Both values are runs of tagged values, as a read returns one
-/// and a write carries one ([`validate_tlv_sequence`]: matched context
-/// tags, nested no deeper than the encoder allows, and well-formed
-/// application values in any defined character set).
+/// instance in range, a property in range that names one property, an
+/// array index short of 4294967295, a slot only for Present_Value, whole,
+/// at a priority from 1 to 16, and no old value for a resize. Both values
+/// are runs of tagged values, as a read returns one and a write carries
+/// one ([`validate_tlv_sequence`]: matched context tags, nested no deeper
+/// than the encoder allows, and well-formed application values in any
+/// defined character set).
 pub(super) fn entry(entry: &Entry) -> Result<(), Fault> {
     use PropertyIdentifier as P;
     if entry.id == COVERED || entry.id > MAX_ID {
@@ -333,8 +469,11 @@ pub(super) fn entry(entry: &Entry) -> Result<(), Fault> {
         return Err(Fault::Object);
     }
     let property = entry.property();
-    if matches!(property, P::ALL | P::REQUIRED | P::OPTIONAL) {
+    if entry.property > MAX_PROPERTY || matches!(property, P::ALL | P::REQUIRED | P::OPTIONAL) {
         return Err(Fault::Property);
+    }
+    if entry.index == Some(u32::MAX) {
+        return Err(Fault::Index);
     }
     if let Some(priority) = entry.priority {
         Priority::new(priority).map_err(|_| Fault::Priority)?;
@@ -358,9 +497,77 @@ pub(super) fn entry(entry: &Entry) -> Result<(), Fault> {
 /// Why `bytes` aren't a run of tagged values a ledger keeps, if they
 /// aren't: the encoding crate's own check ([`validate_tlv_sequence`]) of
 /// matched context tags within its nesting limit and well-formed
-/// application values, in any character set the standard defines. The
-/// planner asks it of an old value read from a device, and keeps the
-/// value only when it passes.
+/// application values, in any character set the standard defines, its
+/// word on them cut to [`MAX_DETAIL`] characters. The planner asks it of
+/// an old value read from a device, and keeps the value only when it
+/// passes.
 pub(crate) fn tagged(bytes: &[u8]) -> Result<(), String> {
-    validate_tlv_sequence(bytes, "ledger value").map_err(|error| error.to_string())
+    validate_tlv_sequence(bytes, "ledger value").map_err(|error| {
+        let mut text = error.to_string();
+        if let Some((cut, _)) = text.char_indices().nth(MAX_DETAIL) {
+            text.truncate(cut);
+        }
+        text
+    })
+}
+
+/// An entry as the file holds it, read field by field into an [`Entry`]:
+/// with no flattened part, which would keep every key it doesn't know in
+/// memory while it reads, and refusing a key it doesn't know (no release
+/// has written another).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EntryFile {
+    id: u64,
+    run: String,
+    at: String,
+    device: u32,
+    #[serde(default)]
+    address: Option<DeviceAddress>,
+    object_type: u32,
+    instance: u32,
+    property: u32,
+    #[serde(default)]
+    index: Option<u32>,
+    #[serde(default)]
+    priority: Option<u8>,
+    commandable: bool,
+    before: Option<Stored>,
+    written: Stored,
+    state: State,
+    #[serde(default)]
+    kept: bool,
+    #[serde(default)]
+    seq: u64,
+    #[serde(default)]
+    front_end: FrontEnd,
+    #[serde(default)]
+    principal: Option<String>,
+}
+
+impl From<EntryFile> for Entry {
+    fn from(file: EntryFile) -> Self {
+        Self {
+            id: file.id,
+            run: file.run,
+            at: file.at,
+            device: file.device,
+            address: file.address,
+            object_type: file.object_type,
+            instance: file.instance,
+            property: file.property,
+            index: file.index,
+            priority: file.priority,
+            commandable: file.commandable,
+            before: file.before,
+            written: file.written,
+            state: file.state,
+            kept: file.kept,
+            seq: file.seq,
+            origin: Origin {
+                front_end: file.front_end,
+                principal: file.principal,
+            },
+        }
+    }
 }

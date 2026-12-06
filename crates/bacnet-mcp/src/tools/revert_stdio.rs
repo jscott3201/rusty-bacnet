@@ -170,7 +170,7 @@ fn message(entries: &[Entry], style: AddressStyle) -> String {
         let (to, _) = crate::untrusted::clean(&undo, 80);
         message.push_str(&format!("- {} at {at}: {now} -> {to}\n", entry.label()));
     }
-    message.push_str("Values are as the ledger kept them.");
+    message.push_str("Values are as the ledger's bytes read.");
     message
 }
 

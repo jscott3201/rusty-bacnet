@@ -73,8 +73,10 @@ pub enum State {
     Unknown,
 }
 
-/// One change in effect.
+/// One change in effect. Read from the file through `check::EntryFile`
+/// (#2985), field by field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "check::EntryFile")]
 pub struct Entry {
     /// Unique within the file.
     pub id: u64,
@@ -243,6 +245,7 @@ impl Entry {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LedgerFile {
     version: u32,
     entries: Vec<Entry>,
@@ -578,6 +581,9 @@ impl Ledger {
 
 #[cfg(test)]
 mod load_tests;
+
+#[cfg(test)]
+mod hostile_tests;
 
 #[cfg(test)]
 mod tests {

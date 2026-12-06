@@ -95,12 +95,12 @@ fn every_kind(dir: &Path) -> Ledger {
     ledger
 }
 
-fn file(dir: &Path) -> std::path::PathBuf {
+pub(super) fn file(dir: &Path) -> std::path::PathBuf {
     dir.join(FILE)
 }
 
 /// The ledger `every_kind` saves, as JSON to edit.
-fn saved() -> Value {
+pub(super) fn saved() -> Value {
     let dir = tempfile::tempdir().unwrap();
     every_kind(dir.path());
     serde_json::from_slice(&std::fs::read(file(dir.path())).unwrap()).unwrap()
@@ -108,7 +108,7 @@ fn saved() -> Value {
 
 /// `bytes` as a ledger file, refused: why, after checking the file is
 /// still there as it was.
-fn refused_bytes(bytes: &[u8]) -> Refusal {
+pub(super) fn refused_bytes(bytes: &[u8]) -> Refusal {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(file(dir.path()), bytes).unwrap();
     let error = Ledger::open(dir.path()).expect_err("refused");
@@ -129,12 +129,12 @@ fn refused_bytes(bytes: &[u8]) -> Refusal {
     }
 }
 
-fn refused(file: &Value) -> Refusal {
+pub(super) fn refused(file: &Value) -> Refusal {
     refused_bytes(file.to_string().as_bytes())
 }
 
 /// The fault `edit` makes in the first entry of a saved ledger.
-fn fault(edit: impl FnOnce(&mut Value)) -> Fault {
+pub(super) fn fault(edit: impl FnOnce(&mut Value)) -> Fault {
     let mut file = saved();
     edit(&mut file["entries"][0]);
     match refused(&file) {
@@ -143,17 +143,26 @@ fn fault(edit: impl FnOnce(&mut Value)) -> Fault {
     }
 }
 
+/// `entries` with each value's text as a load makes it, from its bytes.
+pub(super) fn as_read(entries: &[Entry]) -> Vec<Entry> {
+    let mut entries = entries.to_vec();
+    entries.iter_mut().for_each(check::shown);
+    entries
+}
+
 /// Every kind of entry this release records loads back as it was saved,
 /// kept flags, states, origins and an entry kept without an address (as
-/// one written before #2560 is) included. One command takes under 600
-/// bytes of the file, as `MAX_FILE`'s sizing says.
+/// one written before #2560 is) included, each value's text made from its
+/// bytes. One command takes under 600 bytes of the file, as `MAX_FILE`'s
+/// sizing says.
 #[test]
 fn a_ledger_this_release_writes_loads_back_as_it_was() {
     let dir = tempfile::tempdir().unwrap();
     let ledger = every_kind(dir.path());
     assert_eq!(ledger.entries().len(), 4);
     let loaded = Ledger::open(dir.path()).unwrap();
-    assert_eq!(loaded.entries(), ledger.entries());
+    assert_eq!(loaded.entries(), as_read(ledger.entries()));
+    assert_eq!(loaded.entries()[0].written.text, "42");
 
     let mut file = saved();
     file["entries"][0]
@@ -203,7 +212,7 @@ fn a_file_over_the_cap_is_refused_unread() {
     // At the cap exactly it is read, and refused as what it holds.
     let mut at_cap = vec![b' '; MAX_FILE as usize];
     at_cap[0] = b'{';
-    assert!(matches!(refused_bytes(&at_cap), Refusal::Malformed(_)));
+    assert!(matches!(refused_bytes(&at_cap), Refusal::Malformed { .. }));
 }
 
 /// What isn't a regular file is refused without being read: a directory,
@@ -226,73 +235,67 @@ fn what_is_not_a_regular_file_is_refused_unread() {
     assert_eq!(error.refusal(), Some(&Refusal::NotAFile), "{error}");
 }
 
-/// What isn't the ledger's JSON is refused with the parser's word on it:
-/// not UTF-8, cut short, followed by anything, a field of the wrong type,
-/// no format, a number too large for its field, an address that doesn't
-/// parse, and hex that isn't.
+/// What isn't the ledger's JSON is refused, saying what kind of fault and
+/// where: not UTF-8, cut short, followed by anything, a field of the wrong
+/// type, no format, a number too large for its field, an address that
+/// doesn't parse, hex that isn't, and a key no release writes (in the
+/// file, an entry or a value).
 #[test]
 fn a_file_that_is_not_the_ledgers_json_is_refused() {
     let text = saved().to_string();
     let half = &text.as_bytes()[..text.len() / 2];
     let trailing = format!("{text} {{}}");
+    assert_eq!(refused_bytes(&[0xFF, 0xFE, b'{']), Refusal::NotText);
     let cases: Vec<(&str, Vec<u8>, &str)> = vec![
-        ("not UTF-8", vec![0xFF, 0xFE, b'{'], "UTF-8"),
-        ("cut short", half.to_vec(), "EOF"),
-        ("followed by more", trailing.into_bytes(), "trailing"),
-        ("empty", Vec::new(), "EOF"),
+        ("cut short", half.to_vec(), "cut short"),
+        ("followed by more", trailing.into_bytes(), "not JSON"),
+        ("empty", Vec::new(), "cut short"),
     ];
-    for (what, bytes, says) in cases {
+    for (case, bytes, says) in cases {
         match refused_bytes(&bytes) {
-            Refusal::Malformed(error) => assert!(error.contains(says), "{what}: {error}"),
-            other => panic!("{what}: {other:?}"),
+            Refusal::Malformed { what, line, .. } => {
+                assert_eq!((what, line), (says, 1), "{case}");
+            }
+            other => panic!("{case}: {other:?}"),
         }
     }
     type Edit = fn(&mut Value);
-    let edits: [(&str, Edit, &str); 7] = [
-        (
-            "entries not a list",
-            |f| f["entries"] = json!(5),
-            "invalid type",
-        ),
-        (
-            "no format",
-            |f| {
-                f.as_object_mut().unwrap().remove("version");
-            },
-            "version",
-        ),
-        (
-            "a priority past a byte",
-            |f| f["entries"][0]["priority"] = json!(256),
-            "256",
-        ),
-        (
-            "an index past 32 bits",
-            |f| f["entries"][0]["index"] = json!(1u64 << 32),
-            "4294967296",
-        ),
-        (
-            "an instance, not an address",
-            |f| f["entries"][0]["address"] = json!("1234"),
-            "not an address",
-        ),
-        (
-            "odd hex",
-            |f| f["entries"][0]["written"]["bytes"] = json!("444"),
-            "hex",
-        ),
-        (
-            "not hex",
-            |f| f["entries"][0]["written"]["bytes"] = json!("zz"),
-            "invalid digit",
-        ),
+    let edits: [(&str, Edit); 10] = [
+        ("entries not a list", |f| f["entries"] = json!(5)),
+        ("no format", |f| {
+            f.as_object_mut().unwrap().remove("version");
+        }),
+        ("a priority past a byte", |f| {
+            f["entries"][0]["priority"] = json!(256);
+        }),
+        ("an index past 32 bits", |f| {
+            f["entries"][0]["index"] = json!(1u64 << 32);
+        }),
+        ("an instance, not an address", |f| {
+            f["entries"][0]["address"] = json!("1234");
+        }),
+        ("odd hex", |f| {
+            f["entries"][0]["written"]["bytes"] = json!("444")
+        }),
+        ("not hex", |f| {
+            f["entries"][0]["written"]["bytes"] = json!("zz")
+        }),
+        ("a key in the file", |f| f["note"] = json!(1)),
+        ("a key in an entry", |f| {
+            f["entries"][0]["note"] = json!([[]])
+        }),
+        ("a key in a value", |f| {
+            f["entries"][0]["written"]["note"] = json!(1)
+        }),
     ];
-    for (what, edit, says) in edits {
+    for (case, edit) in edits {
         let mut file = saved();
         edit(&mut file);
         match refused(&file) {
-            Refusal::Malformed(error) => assert!(error.contains(says), "{what}: {error}"),
-            other => panic!("{what}: {other:?}"),
+            Refusal::Malformed { what, column, .. } => {
+                assert!(what.contains("field") && column > 0, "{case}: {what}");
+            }
+            other => panic!("{case}: {other:?}"),
         }
     }
 }
@@ -505,9 +508,10 @@ fn the_writer_never_saves_what_the_loader_refuses() {
     ledger.save().unwrap();
     let saved = std::fs::metadata(&path).unwrap().len();
     assert!(saved > check::RECORD_LIMIT && saved <= MAX_FILE, "{saved}");
-    assert_eq!(
-        Ledger::open(dir.path()).unwrap().entries(),
-        ledger.entries()
+    let loaded = Ledger::open(dir.path()).unwrap();
+    assert!(
+        loaded.entries() == as_read(ledger.entries()),
+        "loads as saved"
     );
 }
 
@@ -555,7 +559,7 @@ fn edited_ledgers_load_or_are_refused_without_a_panic() {
                 assert_eq!(check::entries(&entries), Ok(()));
                 loaded += 1;
             }
-            Err(Refusal::Malformed(_) | Refusal::Version(_)) => malformed += 1,
+            Err(Refusal::Malformed { .. } | Refusal::Version(_)) => malformed += 1,
             Err(Refusal::Entry { .. } | Refusal::Duplicate(_)) => checked += 1,
             Err(other) => panic!("{other:?}"),
         }

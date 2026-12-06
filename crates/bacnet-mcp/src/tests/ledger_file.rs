@@ -101,3 +101,99 @@ async fn a_ledger_spoiled_before_the_retry_refuses_it() {
     assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), bytes);
     lab.stop().await;
 }
+
+/// A value shows as its bytes, whatever text the file gives it: an entry
+/// that wrote 42.5 at priority 12, which the file says wrote 99, is 42.5
+/// in the revert the client is asked to confirm and in the ledger
+/// resource.
+#[tokio::test(start_paused = true)]
+async fn a_value_shows_as_its_bytes_whatever_the_file_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lab = Lab::start(writes(dir.path(), ArmMode::Elicit)).await;
+    lab.agent.initialize().await;
+    ours(&lab, dir.path(), &[(12, 42.5)]).await;
+    spoil(dir.path(), |f| {
+        f["entries"][0]["written"]["text"] = json!("99")
+    });
+
+    let asked = call(&mut lab, "bacnet_revert", json!({ "all": true }), json!({})).await;
+    let message = asked["inputRequests"]["confirm"]["params"]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{asked}"));
+    assert!(message.contains(": 42.5 -> "), "{message}");
+    assert!(!message.contains("99"), "{message}");
+    let listed = lab.agent.read("bacnet://ledger").await.unwrap();
+    assert_eq!(listed["entries"][0]["written"], json!("42.5"), "{listed}");
+
+    // A string value holding an escape and a direction override, and a
+    // time that is neither, are cleaned and cut short.
+    let string = format!("75CD001BE280AE{}", "51".repeat(200));
+    spoil(dir.path(), |f| {
+        f["entries"][0]["written"]["bytes"] = json!(string);
+        f["entries"][0]["at"] = json!(format!("\u{202e}{}", "9".repeat(100)));
+    });
+    let listed = lab.agent.read("bacnet://ledger").await.unwrap();
+    let entry = &listed["entries"][0];
+    let written = entry["written"].as_str().unwrap();
+    let at = entry["at"].as_str().unwrap();
+    assert!(
+        written.starts_with("\"") && written.chars().count() <= 256,
+        "{written}"
+    );
+    assert!(at.chars().count() <= 40, "{at}");
+    for text in [written, at] {
+        assert!(!text.contains(['\u{1b}', '\u{202e}']), "{text:?}");
+    }
+    lab.stop().await;
+}
+
+/// A refusal carries none of the file: an address of a mebibyte refuses
+/// the write in a short message, which is all the audit log keeps too.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_carries_none_of_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lab = Lab::start(writes(dir.path(), ArmMode::Elicit)).await;
+    lab.agent.initialize().await;
+    ours(&lab, dir.path(), &[(12, 42.5)]).await;
+    spoil(dir.path(), |f| {
+        f["entries"][0]["address"] = json!("x".repeat(1 << 20));
+    });
+    let reply = call(&mut lab, "bacnet_write", one(json!(3), 16), json!({})).await;
+    let message = reply["structuredContent"]["message"].as_str().unwrap();
+    assert!(
+        message.len() < 1_000 && !message.contains("xxxx"),
+        "{message}"
+    );
+    let audit = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
+    assert!(audit.len() < 10_000 && !audit.contains("xxxx"));
+    lab.stop().await;
+}
+
+/// A ledger that can't be read is `ledger-unreadable`; one read and
+/// refused is `ledger-refused`.
+#[test]
+fn an_unreadable_ledger_is_not_called_refused() {
+    use bacnet_tool::safety::ledger::Ledger;
+
+    let dir = tempfile::tempdir().unwrap();
+    let not_a_directory = dir.path().join("workspace");
+    std::fs::write(&not_a_directory, b"").unwrap();
+    let error = Ledger::open(&not_a_directory).unwrap_err();
+    let json = crate::errors::ToolError::ledger(&error).json();
+    assert_eq!(json["reason"], json!("ledger-unreadable"), "{json}");
+    std::fs::write(dir.path().join(FILE), b"{").unwrap();
+    let error = Ledger::open(dir.path()).unwrap_err();
+    let json = crate::errors::ToolError::ledger(&error).json();
+    assert_eq!(json["reason"], json!("ledger-refused"), "{json}");
+
+    // Whatever the path holds, the message is cleaned and cut short.
+    let path = format!("/w/\u{202e}{}", "d".repeat(3_000));
+    let error = bacnet_tool::safety::ledger::OpenError::Unreadable {
+        path: path.into(),
+        error: "denied".into(),
+    };
+    let json = crate::errors::ToolError::ledger(&error).json();
+    let message = json["message"].as_str().unwrap();
+    assert!(message.chars().count() <= 1_000, "{}", message.len());
+    assert!(!message.contains('\u{202e}'), "{message:?}");
+}

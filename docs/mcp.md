@@ -714,11 +714,19 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   records) is refused whole and left as it is. Every write and revert is
   then refused (`ledger-refused`, or `ledger-unreadable` when the file
   can't be read; the message names the file and why) with nothing read or
-  sent, and `bacnet://ledger` lists no entries. Check the changes it lists
-  by hand, then repair the file or move it aside; the next call reads it
-  again. A write whose entry the ledger couldn't load again, past its
-  10,000 entries, or taking the file past 16 MiB is refused before it is
-  sent.
+  sent, and `bacnet://ledger` lists no entries. When the reason names an
+  entry, fix or delete that entry in `ledger.json` and the others keep
+  their reverts; or move the file aside and revert its changes by hand
+  from it (each entry gives the device, object, property, priority and the
+  old value's bytes in hex). The next call reads it again. An old value a
+  device returned that doesn't decode, which an older release kept as it
+  came, loads as unknown: that change can't be reverted, and the rest
+  load. The message carries none of the file's content and is cut to
+  1,000 characters. Values in a confirmation and in `bacnet://ledger` are
+  shown as their bytes decode, never as the file's text, and text from the
+  file (principal, time) is cleaned and cut short. A write whose entry the
+  ledger couldn't load again, past its 10,000 entries, or taking the file
+  past 16 MiB is refused before it is sent.
 - **Plan grants** (`[mcp.plan]`: `devices`, `properties` (`present-value`
   by default), `priority_min` and `priority_max` (8 and 16 by default),
   `max_writes` (1 to 10,000), `hours` (1 to 8), `reason`). A plan names
