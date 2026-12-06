@@ -1,17 +1,17 @@
-use super::super::queued::Gated;
+use super::super::queued::gated;
 use super::*;
 use bacnet_transport::loopback::LoopbackTransport;
 use tokio::sync::{Notify, Semaphore};
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn source_rpm_default_queue_accounts_local_losses_and_recovers_summary() {
     congestion(0).await;
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn source_rpm_full_queue_summary_wait_is_owned_and_stop_cancels() {
     congestion(1).await;
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn source_rpm_full_queue_summary_generation_replacement_discards_old_count() {
     congestion(2).await;
 }
@@ -27,7 +27,9 @@ async fn congestion(mode: u8) {
     flags.insert(AuditOperation::AUDITING_FAILURE);
     db.get_mut(&selected())
         .unwrap()
-        .configure_audit_reporter_internal(
+        .audit_reporter_mut()
+        .expect("an Audit Reporter")
+        .configure(
             AuditLevel::AUDIT_ALL,
             flags,
             false,
@@ -43,13 +45,13 @@ async fn congestion(mode: u8) {
         .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 999)))
         .unwrap();
     let mut session = EndpointSession::new(
-        Gated {
-            inner: transport,
-            entered: entered.clone(),
-            gate: gate.clone(),
-        },
+        gated(transport, entered.clone(), gate.clone()),
         SessionRole::ClientOnly,
-        SessionConfig::default(),
+        // Sixteen slots, the default before #2635, so the queue fills below.
+        SessionConfig {
+            queue_capacity: 16,
+            ..SessionConfig::default()
+        },
     )
     .unwrap()
     .with_database(db)
@@ -61,6 +63,7 @@ async fn congestion(mode: u8) {
     let mut peer = NetworkLayer::new(peer);
     let mut received = peer.start().await.unwrap();
     session.start().await.unwrap();
+    let client = client_of(&session);
     let specs = vec![ReadAccessSpecification {
         object_identifier: target(),
         list_of_property_references: vec![
@@ -71,11 +74,11 @@ async fn congestion(mode: u8) {
             64
         ],
     }];
-    let read = start(&session, &peer_mac, specs);
+    let read = start(&client, &peer_mac, specs);
     let env = receive(&mut received).await;
     let (invoke, rpm) = request(&env);
     entered.notified().await; // consume the request's transport-entry marker
-    // Fill the default16-slot queue behind one held unrelated transport send.
+    // Fill the 16-slot queue behind one held unrelated transport send.
     // This deterministically forces the summary itself to encounter QueueFull.
     let egress = session.egress.as_ref().unwrap();
     let enqueue = || {
@@ -103,23 +106,10 @@ async fn congestion(mode: u8) {
     assert!(read.await.unwrap().is_ok());
     // All notification admissions and the first full-queue summary attempt settle
     // while transport remains held. No deadline or speculative retry is needed.
-    timeout(WAIT, async {
-        loop {
-            let db = session.database.as_ref().unwrap().read().await;
-            let state = db
-                .get(&selected())
-                .unwrap()
-                .read_property(PropertyIdentifier::RELIABILITY, None)
-                .unwrap();
-            if state == PropertyValue::Enumerated(Reliability::COMMUNICATION_FAILURE.to_raw()) {
-                break;
-            }
-            drop(db);
-            tokio::task::yield_now().await;
-        }
+    eventually(WAIT, "Reliability is COMMUNICATION_FAILURE", async || {
+        reliability(&session).await == Reliability::COMMUNICATION_FAILURE.to_raw()
     })
-    .await
-    .unwrap();
+    .await;
     timeout(
         WAIT,
         session
@@ -167,7 +157,7 @@ async fn congestion(mode: u8) {
             );
         }
         let read = start(
-            &session,
+            &client,
             &peer_mac,
             vec![ReadAccessSpecification {
                 object_identifier: target(),
@@ -237,24 +227,10 @@ async fn congestion(mode: u8) {
     assert_eq!(delivered, 0);
     assert!(lost > 0);
     assert!(summaries >= 1);
-    timeout(WAIT, async {
-        loop {
-            let db = session.database.as_ref().unwrap().read().await;
-            if db
-                .get(&selected())
-                .unwrap()
-                .read_property(PropertyIdentifier::RELIABILITY, None)
-                .unwrap()
-                == PropertyValue::Enumerated(Reliability::NO_FAULT_DETECTED.to_raw())
-            {
-                break;
-            }
-            drop(db);
-            tokio::task::yield_now().await;
-        }
+    eventually(WAIT, "Reliability is NO_FAULT_DETECTED", async || {
+        reliability(&session).await == Reliability::NO_FAULT_DETECTED.to_raw()
     })
-    .await
-    .unwrap();
+    .await;
     for send in unrelated {
         assert!(send.complete().await.result.is_ok());
     }

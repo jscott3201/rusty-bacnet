@@ -56,6 +56,7 @@
 
 use crate::collections::HashMap;
 use crate::prelude::*;
+use crate::property_metadata::is_array_property;
 
 use bacnet_encoding::constructed::{decode_access_rule, decode_assigned_access_rights};
 use bacnet_types::constructed::{
@@ -576,8 +577,7 @@ impl Scope<'_> {
             return Err(UnresolvedReason::NotAccessRights);
         }
         let object = self.db.get(&oid).ok_or(UnresolvedReason::Missing)?;
-        // Table 12-39's Enable is property 133, LOG_ENABLE in the enum.
-        match object.read_property(PropertyIdentifier::LOG_ENABLE, None) {
+        match object.read_property(PropertyIdentifier::ENABLE, None) {
             Ok(PropertyValue::Boolean(true)) => {}
             Ok(PropertyValue::Boolean(false)) => return Ok(None),
             _ => return Err(UnresolvedReason::Unreadable),
@@ -712,7 +712,7 @@ impl Scope<'_> {
         let index = reference.property_array_index;
         // ReadProperty's gate: only an array takes an index. Index 0 reads
         // the array's size, which is no time-range value.
-        if index == Some(0) || (index.is_some() && !object.is_array_property(property)) {
+        if index == Some(0) || (index.is_some() && !is_array_property(object, property)) {
             return TimeRange::Never;
         }
         match object.read_property(property, index) {

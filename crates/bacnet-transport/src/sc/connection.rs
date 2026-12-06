@@ -1,6 +1,7 @@
 //! BACnet/SC connection state machine.
 
-use bacnet_types::error::Error;
+use bacnet_types::enums::{ErrorClass, ErrorCode};
+use bacnet_types::error::{Error, Lifecycle};
 use bytes::Bytes;
 use tracing::{debug, warn};
 
@@ -13,6 +14,10 @@ use super::diagnostic_throttle::DiagnosticThrottle;
 use super::{data_attributes, source_admission};
 
 /// BACnet/SC connection state.
+///
+/// The transport's own state for one of its connections. Not the
+/// enumeration a Network Port reports on the wire, which has the same name:
+/// [`bacnet_types::enums::ScConnectionState`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScConnectionState {
     /// Not connected.
@@ -136,6 +141,14 @@ impl ScConnection {
     }
 
     /// Handle a received Connect-Accept (26-byte payload).
+    ///
+    /// Takes it, and returns `true`, only while Connecting, when it is a
+    /// Connect-Accept that carries the message ID of the Connect-Request
+    /// this node sent (when it sent one) and whose envelope and payload
+    /// pass the Connect check. The
+    /// connection then holds the hub's VMAC, UUID and limits from the
+    /// payload and is Connected. Anything else returns `false` and changes
+    /// nothing: a reply with another message ID answers no request of ours.
     pub fn handle_connect_accept(&mut self, msg: &ScMessage) -> bool {
         if self.state != ScConnectionState::Connecting {
             return false;
@@ -183,13 +196,15 @@ impl ScConnection {
     /// Returns an error if not connected.
     pub fn build_disconnect_request(&mut self) -> Result<ScMessage, Error> {
         if self.state != ScConnectionState::Connected {
-            return Err(Error::Encoding(
-                "cannot build DisconnectRequest: connection is not connected".into(),
+            return Err(Error::state(
+                Lifecycle::NotConnected,
+                "cannot build DisconnectRequest: connection is not connected",
             ));
         }
         if self.hub_vmac.is_none() {
-            return Err(Error::Encoding(
-                "cannot build DisconnectRequest: no hub VMAC (not connected)".into(),
+            return Err(Error::state(
+                Lifecycle::NotConnected,
+                "cannot build DisconnectRequest: no hub VMAC (not connected)",
             ));
         }
         self.state = ScConnectionState::Disconnecting;
@@ -368,8 +383,33 @@ impl ScConnection {
         }
     }
 
-    /// Handle a received message. Returns NPDU data if it's an Encapsulated-NPDU for us.
-    /// Hub-relayed NPDUs must include a non-reserved Originating VMAC.
+    /// Handle a message received on the hub connection. Returns the NPDU it
+    /// carries, with the VMAC it came from, when it is one for this node.
+    ///
+    /// A message whose control envelope is refused changes nothing. Of the
+    /// rest:
+    ///
+    /// - An Encapsulated-NPDU gives its NPDU only when the connection is
+    ///   Connected, the message names no destination or the broadcast VMAC,
+    ///   its payload is not empty and no longer than this node's
+    ///   `max_apdu_length`, and it names an originating VMAC that is neither
+    ///   all zeros nor the broadcast VMAC (a hub relays the sender's). It
+    ///   never changes the state.
+    /// - A Disconnect-Request disconnects, with a Disconnect-ACK carrying
+    ///   its message ID left in `disconnect_ack_to_send`.
+    /// - A Disconnect-ACK ends a disconnect this node started, and changes
+    ///   nothing in any other state.
+    /// - A BVLC-Result ACK changes nothing. A NAK for an Encapsulated-NPDU
+    ///   keeps the connection, as does a NAK for an Address-Resolution or an
+    ///   Address-Resolution-ACK that names an originating VMAC: a node that
+    ///   takes no direct connections said so through the hub, and the sender
+    ///   falls back to the hub. Any other NAK, or a BVLC-Result whose payload
+    ///   doesn't decode, disconnects.
+    /// - Any other function is consumed with no NPDU and no change of state;
+    ///   the transport loop sends what answers they need.
+    ///
+    /// The `sc_bvlc_decode` fuzz target checks these rules on every input
+    /// (#2851).
     pub fn handle_received(&mut self, msg: &ScMessage) -> Option<(Bytes, Vmac)> {
         if crate::sc_frame::control_envelope_error(msg).is_some() {
             return None;
@@ -449,6 +489,7 @@ impl ScConnection {
                         error_code,
                         ..
                     }) => {
+                        // Class and code by name, the number as fallback (#2463).
                         if self.malformed_diag.should_emit_now() {
                             let suppressed = self.malformed_diag.take_suppressed();
                             if suppressed > 0 {
@@ -456,16 +497,16 @@ impl ScConnection {
                                     "BACnet/SC BVLC-Result NAK: function={:#x} \
                                      error_class={} error_code={} (suppressed {suppressed} similar diagnostics)",
                                     result_for.to_raw(),
-                                    error_class,
-                                    error_code
+                                    ErrorClass::from_raw(error_class),
+                                    ErrorCode::from_raw(error_code)
                                 );
                             } else {
                                 warn!(
                                     "BACnet/SC BVLC-Result NAK: function={:#x} \
                                      error_class={} error_code={}",
                                     result_for.to_raw(),
-                                    error_class,
-                                    error_code
+                                    ErrorClass::from_raw(error_class),
+                                    ErrorCode::from_raw(error_code)
                                 );
                             }
                         }
@@ -536,5 +577,13 @@ impl<W: super::WebSocketPort> super::ScTransport<W> {
     /// applications read the state through `connection_state_changes()`.
     pub(crate) fn connection(&self) -> Option<&std::sync::Arc<tokio::sync::Mutex<ScConnection>>> {
         self.connection.as_ref()
+    }
+
+    /// The running receive task's abort handle. Test-only.
+    pub(crate) fn recv_task_handle(&self) -> tokio::task::AbortHandle {
+        let task = self.recv_task.lock().unwrap();
+        task.as_ref()
+            .expect("SC start spawns recv task")
+            .abort_handle()
     }
 }

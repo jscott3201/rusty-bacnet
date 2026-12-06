@@ -1,3 +1,4 @@
+use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_types::error::RemoteError;
 use std::borrow::Cow;
 
@@ -60,8 +61,8 @@ impl BACnetObject for MalformedAlarmObject {
         ))
     }
 
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        Cow::Borrowed(&[
+    fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+        crate::test_rows::read_only(&[
             PropertyIdentifier::EVENT_STATE,
             PropertyIdentifier::NOTIFY_TYPE,
             PropertyIdentifier::ACKED_TRANSITIONS,
@@ -271,7 +272,10 @@ async fn alarm_summary_within_budget_segmented_bip_roundtrip() {
             .interface(Ipv4Addr::LOCALHOST)
             .port(0)
             .database(database)
-            .device(bacnet_objects::DeviceIdentity::default().with_segmentation(Segmentation::BOTH))
+            .device(
+                bacnet_objects::DeviceIdentity::default()
+                    .with_segmentation(Segmentation::SEGMENTED_BOTH),
+            )
             .get_alarm_summary_budget(GetAlarmSummaryBudget {
                 max_objects: work,
                 max_service_ack_bytes: bytes,

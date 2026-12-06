@@ -197,7 +197,7 @@ async fn forwarder_relays_a_notification_between_clients_over_the_wire() {
             .list_of_results
             .iter()
             .find(|result| result.property_identifier == property)
-            .and_then(|result| result.property_value.clone())
+            .and_then(|result| result.property_value.as_deref().map(<[u8]>::to_vec))
     };
     assert_eq!(row(PropertyIdentifier::OBJECT_TYPE), Some(vec![0x91, 51]));
     assert_eq!(

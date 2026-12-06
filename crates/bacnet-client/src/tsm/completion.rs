@@ -18,8 +18,11 @@ impl Tsm {
     /// A mismatch leaves the transaction pending and the invoke ID allocated.
     /// Completing it would hand the caller a payload belonging to a different
     /// service and free the ID for reuse while the real response is still in
-    /// flight.
-    pub fn complete_transaction(
+    /// flight. The client completes through
+    /// [`complete_transaction_for_owner`](Self::complete_transaction_for_owner);
+    /// this form, matching on the key alone, is the tests'.
+    #[cfg(test)]
+    pub(crate) fn complete_transaction(
         &mut self,
         source_mac: &[u8],
         invoke_id: u8,
@@ -54,19 +57,21 @@ impl Tsm {
         )
     }
 
-    pub(crate) fn complete_network_path_too_long_for_owner(
+    /// End the transaction with a router's refusal: `response` is a
+    /// [`TsmResponse::Failed`] with the reject's error.
+    pub(crate) fn complete_network_refusal_for_owner(
         &mut self,
         source_mac: &[u8],
         invoke_id: u8,
         owner: &TransactionOwner,
-        dnet: u16,
+        response: TsmResponse,
     ) -> CompletionOutcome {
         self.complete_transaction_inner(
             source_mac,
             invoke_id,
             Some(owner),
             None,
-            TsmResponse::NetworkPathTooLong { dnet },
+            response,
             PendingRelease::Complete,
         )
     }
@@ -95,7 +100,7 @@ impl Tsm {
         invoke_id: u8,
         owner: Option<&TransactionOwner>,
         observed_service_choice: Option<ConfirmedServiceChoice>,
-        response: TsmResponse,
+        mut response: TsmResponse,
         release: PendingRelease,
     ) -> CompletionOutcome {
         let key = (MacAddr::from_slice(source_mac), invoke_id);
@@ -105,15 +110,16 @@ impl Tsm {
         if owner.is_some_and(|owner| !entry.get().owner.same_as(owner)) {
             return CompletionOutcome::NoTransaction;
         }
-        let requires_sent_all_segments = matches!(
-            &response,
-            TsmResponse::SimpleAck
-                | TsmResponse::ComplexAck { .. }
-                | TsmResponse::Remote {
+        // Which kind of answer this is, read once for both checks below.
+        let slot = super::ack_form::slot(&response);
+        let requires_sent_all_segments = super::ack_form::is_ack(slot)
+            || matches!(
+                &response,
+                TsmResponse::Remote {
                     error: RemoteError::Error { .. },
                     ..
                 }
-        );
+            );
         if requires_sent_all_segments
             && matches!(
                 entry.get().phase,
@@ -123,7 +129,7 @@ impl Tsm {
             )
         {
             let pending = entry.remove();
-            self.abort_pending_invalid_state(source_mac, invoke_id, pending);
+            self.abort_pending_invalid_state(pending);
             return CompletionOutcome::Delivered;
         }
         let expected = entry.get().expected_service_choice;
@@ -132,26 +138,23 @@ impl Tsm {
         {
             return CompletionOutcome::ServiceChoiceMismatch { expected, observed };
         }
+        // The device's acknowledgement of this transaction in the other
+        // form than its service takes still ends the transaction, as any
+        // final acknowledgement does, but fails the request (#2721).
+        if super::ack_form::wrong(expected, slot) {
+            let accept = self.config.accept_complex_ack_for_simple_services;
+            super::ack_form::refuse(expected, slot, accept, &mut response);
+        }
         let pending = entry.remove();
         let responder = pending.responder;
-        self.release_pending_lease(source_mac, invoke_id, pending.lease, release);
+        self.release_lease(pending.lease, release);
         let _ = responder.send(response);
         CompletionOutcome::Delivered
     }
 
-    fn abort_pending_invalid_state(
-        &mut self,
-        source_mac: &[u8],
-        invoke_id: u8,
-        pending: PendingTransaction,
-    ) {
+    fn abort_pending_invalid_state(&self, pending: PendingTransaction) {
         let responder = pending.responder;
-        self.release_pending_lease(
-            source_mac,
-            invoke_id,
-            pending.lease,
-            PendingRelease::Release,
-        );
+        self.release_lease(pending.lease, PendingRelease::Release);
         let _ = responder.send(TsmResponse::remote(RemoteError::Abort {
             reason: AbortReason::INVALID_APDU_IN_THIS_STATE,
         }));

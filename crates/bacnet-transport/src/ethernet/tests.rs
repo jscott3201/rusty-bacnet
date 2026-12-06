@@ -83,6 +83,38 @@ fn rejects_truncated_payload() {
     assert!(decode_ethernet_frame(&buf).is_err());
 }
 
+/// A frame shorter than its header, or than its length field says, is
+/// refused with the octets it needed and had, and the LLC check reads
+/// nothing from a short one (#2916).
+#[test]
+fn short_frames_are_refused_with_their_lengths() {
+    let mut frame = BytesMut::new();
+    encode_ethernet_frame(&mut frame, &ETHERNET_BROADCAST, &[2; 6], &[0x01, 0x00]);
+    for have in 0..MIN_FRAME_LEN {
+        let short = &frame[..have];
+        assert!(
+            matches!(
+                decode_ethernet_frame(short),
+                Err(Error::BufferTooShort { need: MIN_FRAME_LEN, have: had }) if had == have
+            ),
+            "{have} octets"
+        );
+        assert_eq!(check_llc_control(short), None, "{have} octets");
+    }
+    // The length field counts the LLC header and the two NPDU octets: 19
+    // octets in all, one more than these. The LLC check refuses what the
+    // decoder refuses (#2851).
+    for have in MIN_FRAME_LEN..19 {
+        assert_eq!(check_llc_control(&frame[..have]), None, "{have} octets");
+    }
+    assert!(matches!(
+        decode_ethernet_frame(&frame[..18]),
+        Err(Error::BufferTooShort { need: 19, have: 18 })
+    ));
+    assert!(decode_ethernet_frame(&frame[..19]).is_ok());
+    assert_eq!(check_llc_control(&frame[..19]), Some(LLC_CONTROL_UI));
+}
+
 #[test]
 fn rejects_ethertype_as_length() {
     let mut buf = vec![0u8; 20];
@@ -152,6 +184,27 @@ fn padded_frame_decodes_correctly() {
     let decoded = decode_ethernet_frame(&buf).unwrap();
     assert_eq!(decoded.payload, npdu);
     assert_eq!(decoded.source, src);
+}
+
+/// An NPDU longer than a frame carries is refused as too long for the
+/// link, with its length and the limit (#1833), as MS/TP and B/IP refuse
+/// theirs; the longest goes.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_npdu_past_1497_octets_is_too_long_for_the_link() {
+    use transport::{MAX_ETHERNET_NPDU, fits};
+    fits(&[0; MAX_ETHERNET_NPDU]).unwrap();
+    let refused = fits(&[0; MAX_ETHERNET_NPDU + 1]).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            Error::SendTooLong {
+                length: 1498,
+                limit: 1497
+            }
+        ),
+        "{refused:?}"
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -233,17 +286,25 @@ fn the_loopback_link_resolves_by_index() {
 }
 
 /// #1883: starting on a missing interface fails before any socket opens,
-/// so it needs no raw-socket permission, and leaves the transport unstarted.
+/// so it needs no raw-socket permission, and leaves the transport unstarted:
+/// a send is refused as one to a transport not running (#1833), and a stop
+/// doesn't change that, since the transport starts again.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn starting_on_a_missing_interface_fails_cleanly() {
+    use bacnet_types::error::Lifecycle;
     let mut transport = EthernetTransport::new("bacnet-none0");
     let error = transport.start().await.unwrap_err();
     assert!(error.to_string().contains("bacnet-none0"), "{error}");
     assert_eq!(transport.local_mac(), &[0; 6]);
     assert!(matches!(
         transport.send_broadcast(&[1, 0]).await,
-        Err(Error::Transport(e)) if e.kind() == std::io::ErrorKind::NotConnected
+        Err(Error::State(Lifecycle::NotRunning, _))
+    ));
+    transport.stop().await.unwrap();
+    assert!(matches!(
+        transport.send_unicast(&[1, 0], &[2; 6]).await,
+        Err(Error::State(Lifecycle::NotRunning, _))
     ));
 }
 
@@ -380,7 +441,10 @@ fn a_frame_from_a_group_source_is_dropped_before_any_answer_or_decode() {
         }
     );
     let ui = from_station(LLC_CONTROL_UI);
-    assert_eq!(classify_frame(&ui, &local), FrameIngress::Decode);
+    assert_eq!(
+        classify_frame(&ui, &local),
+        FrameIngress::Decode { source: station }
+    );
     assert_eq!(decode_ethernet_frame(&ui).unwrap().payload, WHO_IS[..]);
 
     // Destination admission still comes first, and this station's own
@@ -399,6 +463,69 @@ fn a_frame_from_a_group_source_is_dropped_before_any_answer_or_decode() {
             "{length} octets"
         );
     }
+}
+
+/// #2851: a TEST command's echo is its information field, the octets its
+/// length field covers past the LLC header. A 60-octet TEST frame whose
+/// length field says 7 carries 39 octets of padding, and none of it goes
+/// back: the response carries the four octets and is padded again on its
+/// own. A frame shorter than its length field says is not answered, as a
+/// command or at all: the decoder refuses it, as it does the same UI frame.
+#[test]
+fn a_test_command_echoes_its_information_field_without_padding() {
+    use super::egress::ReplyFailures;
+    use super::ingress::{FrameIngress, classify_frame, receive_frame};
+    use std::sync::atomic::AtomicU64;
+    let local = [2, 0, 0, 0, 0, 1];
+    let station = INDIVIDUAL_MACS[0];
+    let tap = crate::tap::FrameTap::new();
+    let (drops, failures) = (AtomicU64::new(0), ReplyFailures::default());
+    let answers = |frame: &[u8]| {
+        let mut sent = Vec::new();
+        let up = receive_frame(frame, &local, &tap, &drops, &failures, |out| {
+            sent.push(out.to_vec());
+            Ok(out.len())
+        });
+        assert!(up.is_none(), "{frame:02x?} went up");
+        sent
+    };
+
+    // Padded with 0xA5, so an echo of the padding would show.
+    let mut padded = llc_frame(local, station, LLC_CONTROL_TEST_CMD, &WHO_IS);
+    padded.resize(14 + MIN_ETHERNET_PAYLOAD, 0xA5);
+    assert_eq!(
+        classify_frame(&padded, &local),
+        FrameIngress::Test {
+            source: station,
+            data: &WHO_IS
+        }
+    );
+    let response = build_test_response(&local, &station, &WHO_IS);
+    assert_eq!(response.len(), 60);
+    assert_eq!(response[12..14], [0, 7]);
+    assert!(response[21..].iter().all(|&octet| octet == 0));
+    assert_eq!(answers(&padded), [response]);
+
+    // Short of the length field: one octet short of a frame left unpadded,
+    // and a 60-octet frame whose length field claims 47.
+    let mut claims_more = padded.clone();
+    claims_more[12..14].copy_from_slice(&47u16.to_be_bytes());
+    for control in [LLC_CONTROL_TEST_CMD, LLC_CONTROL_XID_CMD, LLC_CONTROL_UI] {
+        let mut cut = llc_frame(local, station, control, &WHO_IS);
+        cut.pop();
+        claims_more[16] = control;
+        for short in [&cut, &claims_more] {
+            assert_eq!(check_llc_control(short), None, "{short:02x?}");
+            assert_eq!(
+                classify_frame(short, &local),
+                FrameIngress::Decode { source: station }
+            );
+            assert!(decode_ethernet_frame(short).is_err());
+            assert!(answers(short).is_empty(), "{short:02x?}");
+        }
+    }
+    assert_eq!(drops.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(failures.count(), 0);
 }
 
 /// #1918: a frame goes out whole or the send is an error. A short send is
@@ -442,6 +569,7 @@ async fn a_failed_llc_reply_is_counted_and_its_warning_throttled() {
     use crate::warn_throttle::WARNING_INTERVAL;
     use std::io::{Error, ErrorKind};
     let failures = ReplyFailures::default();
+    let tap = crate::tap::FrameTap::new();
     let local = [2, 0, 0, 0, 0, 1];
     let station = INDIVIDUAL_MACS[0];
     let xid = build_xid_response(&local, &station);
@@ -449,18 +577,18 @@ async fn a_failed_llc_reply_is_counted_and_its_warning_throttled() {
     let refused = |_: &[u8]| Err(Error::from(ErrorKind::OutOfMemory));
 
     assert_eq!(
-        failures.send_reply(LlcReply::Xid, &station, &xid, |f| Ok(f.len())),
+        failures.send_reply(LlcReply::Xid, &station, &xid, &tap, |f| Ok(f.len())),
         None
     );
     assert_eq!(failures.count(), 0, "a reply that went out isn't counted");
 
     assert_eq!(
-        failures.send_reply(LlcReply::Xid, &station, &xid, refused),
+        failures.send_reply(LlcReply::Xid, &station, &xid, &tap, refused),
         Some(1),
         "the first failure warns"
     );
     assert_eq!(
-        failures.send_reply(LlcReply::Test, &station, &test, |f| Ok(f.len() / 2)),
+        failures.send_reply(LlcReply::Test, &station, &test, &tap, |f| Ok(f.len() / 2)),
         None,
         "a short send fails too, and logs at debug inside the interval"
     );
@@ -468,7 +596,7 @@ async fn a_failed_llc_reply_is_counted_and_its_warning_throttled() {
 
     tokio::time::advance(WARNING_INTERVAL).await;
     assert_eq!(
-        failures.send_reply(LlcReply::Test, &station, &test, refused),
+        failures.send_reply(LlcReply::Test, &station, &test, &tap, refused),
         Some(2),
         "the next warning reports the one held back, and this one"
     );

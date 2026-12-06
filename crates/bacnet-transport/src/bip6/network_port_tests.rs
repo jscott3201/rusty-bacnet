@@ -8,7 +8,7 @@ use std::sync::Arc;
 use bacnet_types::bip_port::BipPortMode;
 use bacnet_types::constructed::BACnetHostNPort;
 use bacnet_types::enums::ErrorCode;
-use bacnet_types::error::{Error, RemoteError};
+use bacnet_types::error::{Error, Lifecycle, RemoteError};
 
 use super::*;
 use crate::port::TransportPort;
@@ -41,8 +41,7 @@ fn a_foreign_device_lends_a_registration_that_takes_changes_while_running() {
     let mut transport = Bip6Transport::new(INTERFACE, 47809, Some(1234));
     let bbmd = Ipv6Addr::new(0x2001, 0xDB8, 0, 0, 0, 0, 0, 0xBB);
     transport.register_as_foreign_device(Bip6ForeignDeviceConfig {
-        bbmd_ip: bbmd,
-        bbmd_port: 47810,
+        bbmd: (bbmd, 47810).into(),
         ttl: 300,
     });
     let BipPortMode::Foreign { registration } = transport.bip6_port().unwrap().mode else {
@@ -75,11 +74,11 @@ async fn the_lease_is_retained_once_before_start_and_released_by_stop() {
     transport
         .retain_network_port_lease_internal(Arc::clone(&lease))
         .unwrap();
-    assert!(
-        transport
-            .retain_network_port_lease_internal(Arc::new(()))
-            .is_err()
-    );
+    // The lease is held already: another holder of the one.
+    assert!(matches!(
+        transport.retain_network_port_lease_internal(Arc::new(())),
+        Err(Error::LimitReached(_))
+    ));
     let _rx = transport.start().await.unwrap();
     // The started transport reports its bind and VMAC.
     let port = transport.bip6_port().unwrap();
@@ -95,11 +94,10 @@ async fn the_lease_is_retained_once_before_start_and_released_by_stop() {
     transport.stop().await.unwrap();
     assert_eq!(Arc::strong_count(&lease), 1);
     // A transport that has started takes no lease.
-    assert!(
-        transport
-            .retain_network_port_lease_internal(Arc::new(()))
-            .is_err()
-    );
+    assert!(matches!(
+        transport.retain_network_port_lease_internal(Arc::new(())),
+        Err(Error::State(Lifecycle::AlreadyStarted, _))
+    ));
 }
 
 #[tokio::test]
@@ -123,9 +121,8 @@ async fn a_dropped_transport_releases_the_lease_once_its_tasks_end() {
 
 #[test]
 fn a_registration_names_an_ipv6_unicast_bbmd_and_a_lifetime() {
-    let config = |bbmd_ip: &str, bbmd_port, ttl| Bip6ForeignDeviceConfig {
-        bbmd_ip: bbmd_ip.parse().unwrap(),
-        bbmd_port,
+    let config = |ip: &str, port, ttl| Bip6ForeignDeviceConfig {
+        bbmd: (ip.parse::<Ipv6Addr>().unwrap(), port).into(),
         ttl,
     };
     for ip in ["::1", "2001:db8::bb", "fd00::bb"] {
@@ -143,14 +140,22 @@ fn a_registration_names_an_ipv6_unicast_bbmd_and_a_lifetime() {
     ] {
         assert_eq!(config(ip, port, ttl).check(), Err(refusal), "{ip}");
     }
+    // A zone index or flow label, which parsing refuses too.
+    let ip: Ipv6Addr = "2001:db8::bb".parse().unwrap();
+    for (scope, flow) in [(2, 0), (0, 7)] {
+        let config = Bip6ForeignDeviceConfig {
+            bbmd: SocketAddrV6::new(ip, 47808, flow, scope).into(),
+            ttl: 60,
+        };
+        assert_eq!(config.check(), Err(R::ScopeOrFlow), "{scope} {flow}");
+    }
 }
 
 #[tokio::test]
 async fn start_refuses_a_registration_that_cannot_work() {
     let mut transport = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(79));
     transport.register_as_foreign_device(Bip6ForeignDeviceConfig {
-        bbmd_ip: "fe80::1".parse().unwrap(),
-        bbmd_port: 47808,
+        bbmd: ("fe80::1".parse().unwrap(), 47808).into(),
         ttl: 60,
     });
     let Err(Error::Transport(error)) = transport.start().await else {

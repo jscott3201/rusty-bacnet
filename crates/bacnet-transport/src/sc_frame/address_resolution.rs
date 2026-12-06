@@ -25,7 +25,7 @@ use bacnet_types::enums::ErrorCode;
 /// shapes. Data-option presence precedes payload shape, and payload faults
 /// precede the Must-Understand fault, matching the Advertisement and
 /// Proprietary validators.
-pub(crate) fn address_resolution_message_error(msg: &ScMessage) -> Option<ErrorCode> {
+pub fn address_resolution_message_error(msg: &ScMessage) -> Option<ErrorCode> {
     if !matches!(
         msg.function,
         ScFunction::AddressResolution | ScFunction::AddressResolutionAck
@@ -94,7 +94,7 @@ fn uri_list_structure_error(text: &str) -> Option<ErrorCode> {
 /// list; hub forwarding stays opaque and discovery/dial selection remains
 /// later work. No length floor or ceiling beyond the BVLC envelope is
 /// imposed here.
-pub(crate) fn is_valid_wss_uri(token: &str) -> bool {
+pub fn is_valid_wss_uri(token: &str) -> bool {
     if token.is_empty() {
         return false;
     }

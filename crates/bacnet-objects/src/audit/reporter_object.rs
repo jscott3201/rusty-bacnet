@@ -3,34 +3,14 @@
 use super::*;
 
 impl BACnetObject for AuditReporterObject {
-    fn audit_reporter_internal(&self) -> Option<&AuditReporterObject> {
+    crate::traits::no_event_standing!();
+
+    fn audit_reporter(&self) -> Option<&AuditReporterObject> {
         Some(self)
     }
 
-    fn configure_audit_reporter_internal(
-        &mut self,
-        level: AuditLevel,
-        operations: AuditOperationFlags,
-        confirmed: bool,
-        selectors: Option<Vec<BACnetObjectSelector>>,
-        priorities: BACnetPriorityFilter,
-        maximum_send_delay: Option<crate::audit::AuditSendDelay>,
-    ) -> Result<(), Error> {
-        let mut next = self.configuration_internal();
-        next.audit_level = level;
-        next.auditable_operations = operations;
-        next.confirmed = confirmed;
-        next.monitored_objects = selectors;
-        next.audit_priority_filter = priorities;
-        next.maximum_send_delay = maximum_send_delay;
-        self.change_configuration(next, None)
-    }
-
-    fn audit_reporter_authority_internal(&mut self) -> Option<AuditReporterAuthority<'_>> {
-        Some(AuditReporterAuthority(self))
-    }
-    fn bind_clock_internal(&mut self, clock: Option<Arc<dyn ClockReader>>) {
-        self.clock = clock;
+    fn audit_reporter_mut(&mut self) -> Option<AuditReporterAuthority<'_>> {
+        Some(AuditReporterAuthority::new(self))
     }
 
     fn object_identifier(&self) -> ObjectIdentifier {
@@ -53,6 +33,7 @@ impl BACnetObject for AuditReporterObject {
         property: PropertyIdentifier,
         array_index: Option<u32>,
     ) -> Result<PropertyValue, Error> {
+        crate::property_metadata::check_read_array_index(self, property, array_index)?;
         let configuration = self.configuration_internal();
         match property {
             p if p == PropertyIdentifier::OBJECT_IDENTIFIER => {
@@ -136,7 +117,7 @@ impl BACnetObject for AuditReporterObject {
                 }
             }
             p if p == PropertyIdentifier::PROPERTY_LIST => {
-                read_property_list_property(&self.property_list(), array_index)
+                read_property_list(&self.property_metadata(), array_index)
             }
             _ => Err(Error::protocol(
                 ErrorClass::PROPERTY,
@@ -152,23 +133,34 @@ impl BACnetObject for AuditReporterObject {
         value: PropertyValue,
         _priority: Option<u8>,
     ) -> Result<(), Error> {
+        crate::property_metadata::check_write_array_index(&*self, property, array_index)?;
         if matches!(
             property,
             PropertyIdentifier::DESCRIPTION
                 | PropertyIdentifier::MAXIMUM_SEND_DELAY
                 | PropertyIdentifier::SEND_NOW
         ) {
-            return AuditReporterAuthority(self).write_property(property, value, array_index, None);
+            return AuditReporterAuthority::new(self).write_property(
+                property,
+                value,
+                array_index,
+                None,
+            );
         }
         Err(crate::common::unhandled_write_error(
             self.property_metadata().as_ref(),
             property,
-            array_index,
         ))
     }
 
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        crate::property_metadata::property_list_from_metadata(&self.property_metadata())
+    fn timed(&mut self) -> Option<&mut dyn crate::traits::Timed> {
+        Some(self)
+    }
+}
+
+impl crate::traits::Timed for AuditReporterObject {
+    fn bind_clocks(&mut self, clocks: &crate::traits::Clocks) {
+        self.clock = clocks.clock.clone();
     }
 }
 

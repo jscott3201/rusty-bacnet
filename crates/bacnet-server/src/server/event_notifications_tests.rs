@@ -46,7 +46,7 @@ async fn dcc_suppresses_periodic_event_send() {
     let network = Arc::new(NetworkLayer::new(transport));
     let comm_state = Arc::new(CommState::default());
     comm_state.set_for_test(DccState::DisableInitiation);
-    let learned_routers = Arc::new(Mutex::new(LearnedRouterCache::new()));
+    let learned_routers = Arc::new(RouterLearning::new());
 
     let mut db = clocked_test_database();
     db.add(Box::new(
@@ -86,6 +86,7 @@ async fn dcc_suppresses_periodic_event_send() {
             suppressions: &Default::default(),
             retry_timeout_ms: 1000,
             local_apdu_capacity: 1476,
+            device: crate::server::event_delivery::fixture_device(&db).await,
         },
         &oid,
         (change, EventType::OUT_OF_RANGE),
@@ -183,14 +184,14 @@ async fn fixture_with_commanded_nc(
     Arc<RwLock<ObjectDatabase>>,
     Arc<NetworkLayer<TestTransport>>,
     Arc<CommState>,
-    Arc<Mutex<LearnedRouterCache>>,
+    Arc<RouterLearning>,
     SendLog,
     ObjectIdentifier,
 ) {
     let (transport, sent) = recording_transport();
     let network = Arc::new(NetworkLayer::new(transport));
     let comm_state = Arc::new(CommState::default()); // DCC enabled
-    let learned_routers = Arc::new(Mutex::new(LearnedRouterCache::new()));
+    let learned_routers = Arc::new(RouterLearning::new());
 
     let mut db = clocked_test_database();
     // NotificationClass with the configured per-transition arrays and a single
@@ -254,7 +255,7 @@ async fn event_notification_missing_class_distributes_nothing() {
     let (transport, sent) = recording_transport();
     let network = Arc::new(NetworkLayer::new(transport));
     let comm_state = Arc::new(CommState::default());
-    let learned_routers = Arc::new(Mutex::new(LearnedRouterCache::new()));
+    let learned_routers = Arc::new(RouterLearning::new());
 
     let mut db = clocked_test_database();
     db.add(Box::new(
@@ -302,6 +303,7 @@ async fn event_notification_missing_class_distributes_nothing() {
             suppressions: &Default::default(),
             retry_timeout_ms: 1000,
             local_apdu_capacity: 1476,
+            device: crate::server::event_delivery::fixture_device(&db).await,
         },
         &oid,
         (change, EventType::OUT_OF_RANGE),
@@ -356,6 +358,7 @@ async fn event_notification_event_notify_type_honors_class_ack_required() {
             suppressions: &Default::default(),
             retry_timeout_ms: 1000,
             local_apdu_capacity: 1476,
+            device: crate::server::event_delivery::fixture_device(&db).await,
         },
         &oid,
         (change, EventType::OUT_OF_RANGE),
@@ -439,27 +442,35 @@ pub(super) async fn broadcasts_from_per_write_path(
     let network = Arc::new(NetworkLayer::new(transport));
     let comm_state = Arc::new(CommState::default());
     comm_state.set_for_test(state);
-    let learned_routers = Arc::new(Mutex::new(LearnedRouterCache::new()));
+    let learned_routers = Arc::new(RouterLearning::new());
     let oid = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap();
-
-    BACnetServer::<TestTransport>::fire_event_notifications_with_bindings(
-        &crate::server::event_delivery::EventDelivery {
-            db,
-            network: &network,
-            comm_state: &comm_state,
-            learned_routers: &learned_routers,
-            notification_transactions: &NotificationTransactions::new(),
-            device_bindings: &Arc::new(RwLock::new(
-                crate::server::device_bindings::DeviceBindingTable::new(),
-            )),
-            suppressions: &Default::default(),
-            retry_timeout_ms: 1000,
-            local_apdu_capacity: 1476,
-        },
-        &Arc::new(RwLock::new(crate::cov::CovSubscriptionTable::new())),
-        &oid,
-    )
-    .await;
+    let transactions = NotificationTransactions::new();
+    let bindings = Arc::new(RwLock::new(
+        crate::server::device_bindings::DeviceBindingTable::new(),
+    ));
+    let suppressions = Default::default();
+    let delivery = crate::server::event_delivery::EventDelivery {
+        db,
+        network: &network,
+        comm_state: &comm_state,
+        learned_routers: &learned_routers,
+        notification_transactions: &transactions,
+        device_bindings: &bindings,
+        suppressions: &suppressions,
+        retry_timeout_ms: 1000,
+        local_apdu_capacity: 1476,
+        device: crate::server::event_delivery::fixture_device(db).await,
+    };
+    let mut settle = super::event_send::Settle::default();
+    {
+        let mut db = db.write().await;
+        let settle = &mut settle;
+        super::event_notifications::commit_written_transition(|| delivery, &mut db, oid, settle);
+    }
+    // The lanes send it; wait until they have (#2537).
+    if let Some(settled) = settle.into_wait() {
+        let _ = settled.await;
+    }
 
     sent.npdus()
 }

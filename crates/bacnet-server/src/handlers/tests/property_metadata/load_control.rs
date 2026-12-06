@@ -26,6 +26,8 @@ fn load_control_object(configured: bool) -> LoadControlObject {
         object
             .write_property(P::SHED_DURATION, None, PropertyValue::Unsigned(3600), None)
             .unwrap();
+        object.set_state_description(Some("Idle".into()));
+        object.set_full_duty_baseline(Some(120.0)).unwrap();
     }
     object
 }
@@ -46,6 +48,10 @@ fn rpm_load_control_metadata_selectors_preserve_bytes_and_budgets() {
         P::STATUS_FLAGS,
         P::RELIABILITY,
         P::EVENT_STATE,
+        P::DUTY_WINDOW,
+        P::ENABLE,
+        P::SHED_LEVELS,
+        P::SHED_LEVEL_DESCRIPTIONS,
     ];
     let required = [
         P::OBJECT_IDENTIFIER,
@@ -57,19 +63,45 @@ fn rpm_load_control_metadata_selectors_preserve_bytes_and_budgets() {
         P::ACTUAL_SHED_LEVEL,
         P::SHED_DURATION,
         P::START_TIME,
+        P::STATUS_FLAGS,
         P::EVENT_STATE,
+        P::DUTY_WINDOW,
+        P::ENABLE,
+        P::SHED_LEVELS,
+        P::SHED_LEVEL_DESCRIPTIONS,
     ];
-    // Table 12-32 has no Out_Of_Service (#1064).
-    let optional = [P::DESCRIPTION, P::STATUS_FLAGS, P::RELIABILITY];
+    // Table 12-32 has no Out_Of_Service (#1064), and this object serves
+    // State_Description and Full_Duty_Baseline only once they are set
+    // (#2479).
+    let optional = [P::DESCRIPTION, P::RELIABILITY];
+    let configured_all = [
+        &all[..5],
+        &[P::STATE_DESCRIPTION],
+        &all[5..15],
+        &[P::FULL_DUTY_BASELINE],
+        &all[15..],
+    ]
+    .concat();
+    let configured_optional = [
+        P::DESCRIPTION,
+        P::STATE_DESCRIPTION,
+        P::RELIABILITY,
+        P::FULL_DUTY_BASELINE,
+    ];
     for configured in [false, true] {
+        let (all, optional) = if configured {
+            (configured_all.as_slice(), configured_optional.as_slice())
+        } else {
+            (all.as_slice(), optional.as_slice())
+        };
         let object = load_control_object(configured);
         let oid = object.object_identifier();
         let mut db = ObjectDatabase::new();
         db.add(Box::new(object)).unwrap();
         for (selector, expected) in [
-            (P::ALL, all.as_slice()),
+            (P::ALL, all),
             (P::REQUIRED, required.as_slice()),
-            (P::OPTIONAL, optional.as_slice()),
+            (P::OPTIONAL, optional),
             (P::PROPERTY_LIST, &[P::PROPERTY_LIST]),
         ] {
             assert_rpm_selector_bytes(&db, oid, selector, expected);
@@ -92,13 +124,14 @@ fn rpm_load_control_metadata_does_not_enable_create_object() {
             object_specifier,
             list_of_initial_values: vec![],
         }
-        .encode(&mut request);
+        .encode(&mut request)
+        .unwrap();
         let mut response = BytesMut::new();
         let result = handle_create_object(&mut db, &request, &mut response);
         assert!(
             matches!(result, Err(Error::Remote(RemoteError::Error { class, code }))
             if class == ErrorClass::OBJECT
-                && code == ErrorCode::UNSUPPORTED_OBJECT_TYPE)
+                && code == ErrorCode::DYNAMIC_CREATION_NOT_SUPPORTED)
         );
         assert!(response.is_empty());
         assert!(db.is_empty());

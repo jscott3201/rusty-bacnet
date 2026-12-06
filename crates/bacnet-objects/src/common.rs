@@ -47,67 +47,46 @@ pub(crate) fn protocol_error(
     bacnet_types::error::Error::protocol(class, code)
 }
 
+/// `<prefix><number>`, with the decimal digits written by hand: `format!`
+/// would link `core::fmt` into every no_std image that builds the object.
+/// It names the Device (`device-`) and a declared Network Port (`port-`) by
+/// default (#2187), and labels a multi-state object's states (`State `,
+/// #2445).
+pub(crate) fn numbered_name(prefix: &str, number: u32) -> alloc::string::String {
+    // u32::MAX has ten digits.
+    let mut digits = [0u8; 10];
+    let mut start = digits.len();
+    let mut rest = number;
+    loop {
+        start -= 1;
+        // `rest % 10` is below ten, so the cast keeps it whole.
+        digits[start] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    let mut name = alloc::string::String::with_capacity(prefix.len() + digits.len() - start);
+    name.push_str(prefix);
+    name.extend(digits[start..].iter().copied().map(char::from));
+    name
+}
+
 /// Classify an unhandled built-in write after its specific guards and routes.
 /// Effective metadata includes PROPERTY_LIST and per-instance optional properties.
 pub(crate) fn unhandled_write_error(
     metadata: &[crate::property_metadata::PropertyMetadata],
     property: bacnet_types::enums::PropertyIdentifier,
-    array_index: Option<u32>,
 ) -> bacnet_types::error::Error {
-    // Indexed fallback precedence is outside this unindexed correction.
-    if array_index.is_some()
-        || metadata
-            .iter()
-            .any(|row| row.property_identifier == property)
+    // Built-in objects run `check_write_array_index` first, so an index never
+    // decides the answer here.
+    if metadata
+        .iter()
+        .any(|row| row.property_identifier == property)
     {
         write_access_denied_error()
     } else {
         unknown_property_error()
-    }
-}
-
-/// Read the PROPERTY_LIST property for any object that implements property_list().
-/// Handles array_index variants: None = full list, Some(0) = length, Some(n) = nth element.
-/// Object_Name, Object_Type, Object_Identifier, and Property_List itself are excluded.
-pub fn read_property_list_property(
-    props: &[bacnet_types::enums::PropertyIdentifier],
-    array_index: Option<u32>,
-) -> Result<bacnet_types::primitives::PropertyValue, bacnet_types::error::Error> {
-    use bacnet_types::enums::PropertyIdentifier;
-
-    // Filter out the four excluded properties
-    let filtered: Vec<_> = props
-        .iter()
-        .copied()
-        .filter(|p| {
-            *p != PropertyIdentifier::OBJECT_IDENTIFIER
-                && *p != PropertyIdentifier::OBJECT_NAME
-                && *p != PropertyIdentifier::OBJECT_TYPE
-                && *p != PropertyIdentifier::PROPERTY_LIST
-        })
-        .collect();
-
-    match array_index {
-        None => {
-            let elements = filtered
-                .iter()
-                .map(|p| bacnet_types::primitives::PropertyValue::Enumerated(p.to_raw()))
-                .collect();
-            Ok(bacnet_types::primitives::PropertyValue::List(elements))
-        }
-        Some(0) => Ok(bacnet_types::primitives::PropertyValue::Unsigned(
-            filtered.len() as u64,
-        )),
-        Some(idx) => {
-            let i = (idx - 1) as usize;
-            if i < filtered.len() {
-                Ok(bacnet_types::primitives::PropertyValue::Enumerated(
-                    filtered[i].to_raw(),
-                ))
-            } else {
-                Err(invalid_array_index_error())
-            }
-        }
     }
 }
 
@@ -130,9 +109,8 @@ macro_rules! read_identity_properties {
                 bacnet_types::primitives::PropertyValue::CharacterString($self.description.clone()),
             )),
             p if p == bacnet_types::enums::PropertyIdentifier::PROPERTY_LIST => {
-                let props = $self.property_list();
-                Some($crate::common::read_property_list_property(
-                    &props,
+                Some($crate::property_metadata::read_property_list(
+                    &$crate::traits::BACnetObject::property_metadata($self),
                     $array_index,
                 ))
             }
@@ -320,6 +298,21 @@ pub(crate) fn write_description(
     }
 }
 
+/// Set `name` from a whole Object_Name CreateObject initial value, on an
+/// object whose name WriteProperty can't change (#2208): checked as
+/// [`write_object_name`] checks a write.
+pub(crate) fn initialize_object_name(
+    name: &mut String,
+    value: &bacnet_types::primitives::PropertyValue,
+) -> Result<(), bacnet_types::error::Error> {
+    write_object_name(
+        name,
+        bacnet_types::enums::PropertyIdentifier::OBJECT_NAME,
+        value,
+    )
+    .expect("the Object_Name arm answers Object_Name")
+}
+
 /// Write the OBJECT_NAME property.
 ///
 /// Validates type and non-empty. Uniqueness must be checked by the caller
@@ -354,15 +347,6 @@ pub(crate) fn write_access_denied_error() -> bacnet_types::error::Error {
     )
 }
 
-/// Return the optional-functionality-not-supported protocol error.
-#[inline]
-pub(crate) fn optional_functionality_not_supported_error() -> bacnet_types::error::Error {
-    protocol_error(
-        bacnet_types::enums::ErrorClass::OBJECT,
-        bacnet_types::enums::ErrorCode::OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED,
-    )
-}
-
 /// Return the invalid-data-type protocol error.
 #[inline]
 pub(crate) fn invalid_data_type_error() -> bacnet_types::error::Error {
@@ -385,7 +369,9 @@ mod command_write;
 mod encoded_elements;
 mod list_element;
 pub(crate) use command_write::decode_command_write;
-pub(crate) use encoded_elements::{chunks, decode_element, decode_elements, decode_single_element};
+pub(crate) use encoded_elements::{
+    chunks, decode_element, decode_elements, decode_single_element, framed_octets,
+};
 #[cfg(test)]
 pub(crate) use list_element::assert_list_element_refused;
 pub(crate) use list_element::at_list_element;
@@ -478,7 +464,7 @@ pub(crate) fn read_array(
 ///
 /// Clause 15.5.1.3 / 15.9.1.3: the request named an array index for a
 /// property that isn't a BACnetARRAY. The RP/RPM/WP/WPM service handlers
-/// gate on [`crate::traits::BACnetObject::is_array_property`]; object arms
+/// gate on [`crate::property_metadata::is_array_property`]; object arms
 /// mirror the classification for direct (non-service) calls.
 #[inline]
 pub(crate) fn property_is_not_an_array_error() -> bacnet_types::error::Error {
@@ -536,52 +522,44 @@ pub(crate) fn current_command_priority<T>(
     bacnet_types::primitives::PropertyValue::Null
 }
 
-/// Generic intrinsic-reporting read properties shared by every event detector.
+/// Generic intrinsic-reporting read properties shared by every event detector,
+/// read from `$detector`, the detector itself.
 macro_rules! read_generic_event_properties {
-    ($self:expr_2021, $property:expr_2021) => {
+    ($detector:expr_2021, $property:expr_2021) => {
         match $property {
-            p if p == bacnet_types::enums::PropertyIdentifier::EVENT_STATE => {
-                Some(Ok(bacnet_types::primitives::PropertyValue::Enumerated(
-                    $self.event_detector.event_state.to_raw(),
-                )))
-            }
+            p if p == bacnet_types::enums::PropertyIdentifier::EVENT_STATE => Some(Ok(
+                bacnet_types::primitives::PropertyValue::Enumerated($detector.event_state.to_raw()),
+            )),
             p if p == bacnet_types::enums::PropertyIdentifier::EVENT_ENABLE => {
                 Some(Ok(bacnet_types::primitives::PropertyValue::BitString {
                     unused_bits: 5,
-                    data: vec![$self.event_detector.event_enable.to_bacnet()],
+                    data: vec![$detector.event_enable.to_bacnet()],
                 }))
             }
-            p if p == bacnet_types::enums::PropertyIdentifier::NOTIFY_TYPE => {
-                Some(Ok(bacnet_types::primitives::PropertyValue::Enumerated(
-                    $self.event_detector.notify_type.to_raw(),
-                )))
-            }
+            p if p == bacnet_types::enums::PropertyIdentifier::NOTIFY_TYPE => Some(Ok(
+                bacnet_types::primitives::PropertyValue::Enumerated($detector.notify_type.to_raw()),
+            )),
             p if p == bacnet_types::enums::PropertyIdentifier::NOTIFICATION_CLASS => {
                 Some(Ok(bacnet_types::primitives::PropertyValue::Unsigned(
-                    $self.event_detector.notification_class as u64,
+                    $detector.notification_class as u64,
                 )))
             }
-            p if p == bacnet_types::enums::PropertyIdentifier::TIME_DELAY => {
-                Some(Ok(bacnet_types::primitives::PropertyValue::Unsigned(
-                    $self.event_detector.time_delay as u64,
-                )))
-            }
+            p if p == bacnet_types::enums::PropertyIdentifier::TIME_DELAY => Some(Ok(
+                bacnet_types::primitives::PropertyValue::Unsigned($detector.time_delay as u64),
+            )),
             p if p == bacnet_types::enums::PropertyIdentifier::TIME_DELAY_NORMAL => {
                 // Clause 13.3 supplies pTimeDelay as the fallback when
                 // pTimeDelayNormal is absent —
                 // so the read-back of an unwritten Time_Delay_Normal is
                 // Time_Delay's value, matching the algorithm's behavior.
                 Some(Ok(bacnet_types::primitives::PropertyValue::Unsigned(
-                    $self
-                        .event_detector
-                        .time_delay_normal
-                        .unwrap_or($self.event_detector.time_delay) as u64,
+                    $detector.time_delay_normal.unwrap_or($detector.time_delay) as u64,
                 )))
             }
             p if p == bacnet_types::enums::PropertyIdentifier::ACKED_TRANSITIONS => {
                 Some(Ok(bacnet_types::primitives::PropertyValue::BitString {
                     unused_bits: 5,
-                    data: vec![$self.event_detector.acked_transitions.to_bacnet()],
+                    data: vec![$detector.acked_transitions.to_bacnet()],
                 }))
             }
             _ => None,
@@ -590,26 +568,26 @@ macro_rules! read_generic_event_properties {
 }
 pub(crate) use read_generic_event_properties;
 
-/// Analog-only intrinsic-reporting read properties for `OutOfRangeDetector`.
+/// Analog-only intrinsic-reporting read properties of `$detector`, an
+/// `OutOfRangeDetector`.
 ///
-/// Event timestamps and message texts are served by `EventHistory::read`,
-/// invoked at every analog call site immediately after this macro.
+/// Event timestamps and message texts are served by `EventHistory::read`.
 macro_rules! read_analog_event_properties {
-    ($self:expr_2021, $property:expr_2021) => {
+    ($detector:expr_2021, $property:expr_2021) => {
         match $property {
             p if p == bacnet_types::enums::PropertyIdentifier::HIGH_LIMIT => Some(Ok(
-                bacnet_types::primitives::PropertyValue::Real($self.event_detector.high_limit),
+                bacnet_types::primitives::PropertyValue::Real($detector.high_limit),
             )),
             p if p == bacnet_types::enums::PropertyIdentifier::LOW_LIMIT => Some(Ok(
-                bacnet_types::primitives::PropertyValue::Real($self.event_detector.low_limit),
+                bacnet_types::primitives::PropertyValue::Real($detector.low_limit),
             )),
             p if p == bacnet_types::enums::PropertyIdentifier::DEADBAND => Some(Ok(
-                bacnet_types::primitives::PropertyValue::Real($self.event_detector.deadband),
+                bacnet_types::primitives::PropertyValue::Real($detector.deadband),
             )),
             p if p == bacnet_types::enums::PropertyIdentifier::LIMIT_ENABLE => {
                 Some(Ok(bacnet_types::primitives::PropertyValue::BitString {
                     unused_bits: 6,
-                    data: vec![$self.event_detector.limit_enable.to_bacnet()],
+                    data: vec![$detector.limit_enable.to_bacnet()],
                 }))
             }
             _ => None,
@@ -618,8 +596,8 @@ macro_rules! read_analog_event_properties {
 }
 pub(crate) use read_analog_event_properties;
 
-/// Analog-only intrinsic-reporting write_property arms, for objects whose event_detector is
-/// an `OutOfRangeDetector`.
+/// Analog-only intrinsic-reporting write_property arms, for `$detector`, an
+/// `OutOfRangeDetector`; `$value` is a `&PropertyValue`.
 ///
 /// Handles: HIGH_LIMIT, LOW_LIMIT, DEADBAND, LIMIT_ENABLE.
 ///
@@ -632,14 +610,14 @@ pub(crate) use read_analog_event_properties;
 /// `Some(Err(...))` for type/validation errors,
 /// or `None` if the property is not an event property.
 macro_rules! write_analog_event_properties {
-    ($self:expr_2021, $property:expr_2021, $value:expr_2021) => {
+    ($detector:expr_2021, $property:expr_2021, $value:expr_2021) => {
         match $property {
             p if p == bacnet_types::enums::PropertyIdentifier::HIGH_LIMIT => {
-                if let bacnet_types::primitives::PropertyValue::Real(v) = $value {
+                if let &bacnet_types::primitives::PropertyValue::Real(v) = $value {
                     if let Err(e) = $crate::common::reject_non_finite(v) {
                         Some(Err(e))
                     } else {
-                        $self.event_detector.high_limit = v;
+                        $detector.high_limit = v;
                         Some(Ok(()))
                     }
                 } else {
@@ -647,11 +625,11 @@ macro_rules! write_analog_event_properties {
                 }
             }
             p if p == bacnet_types::enums::PropertyIdentifier::LOW_LIMIT => {
-                if let bacnet_types::primitives::PropertyValue::Real(v) = $value {
+                if let &bacnet_types::primitives::PropertyValue::Real(v) = $value {
                     if let Err(e) = $crate::common::reject_non_finite(v) {
                         Some(Err(e))
                     } else {
-                        $self.event_detector.low_limit = v;
+                        $detector.low_limit = v;
                         Some(Ok(()))
                     }
                 } else {
@@ -659,11 +637,11 @@ macro_rules! write_analog_event_properties {
                 }
             }
             p if p == bacnet_types::enums::PropertyIdentifier::DEADBAND => {
-                if let bacnet_types::primitives::PropertyValue::Real(v) = $value {
+                if let &bacnet_types::primitives::PropertyValue::Real(v) = $value {
                     if v < 0.0 || !v.is_finite() {
                         Some(Err($crate::common::value_out_of_range_error()))
                     } else {
-                        $self.event_detector.deadband = v;
+                        $detector.deadband = v;
                         Some(Ok(()))
                     }
                 } else {
@@ -674,11 +652,11 @@ macro_rules! write_analog_event_properties {
                 // BACnetLimitEnable is a 2-bit production (Clause 21): the
                 // written BitString must declare its canonical shape.
                 if let bacnet_types::primitives::PropertyValue::BitString { unused_bits, data } =
-                    &$value
+                    $value
                 {
                     match $crate::common::check_fixed_width_bit_string(*unused_bits, data, 2) {
                         Ok(byte) => {
-                            $self.event_detector.limit_enable =
+                            $detector.limit_enable =
                                 bacnet_types::bitstring::LimitEnable::from_bacnet(&[byte]);
                             Some(Ok(()))
                         }
@@ -694,19 +672,20 @@ macro_rules! write_analog_event_properties {
 }
 pub(crate) use write_analog_event_properties;
 
-/// Generic intrinsic-reporting write properties shared by every event detector.
+/// Generic intrinsic-reporting write properties shared by every event detector,
+/// written to `$detector`, the detector itself; `$value` is a `&PropertyValue`.
 macro_rules! write_generic_event_properties {
-    ($self:expr_2021, $property:expr_2021, $value:expr_2021) => {
+    ($detector:expr_2021, $property:expr_2021, $value:expr_2021) => {
         match $property {
             p if p == bacnet_types::enums::PropertyIdentifier::EVENT_ENABLE => {
                 // BACnetEventTransitionBits is a 3-bit production (Clause 21):
                 // the written BitString must declare its canonical shape.
                 if let bacnet_types::primitives::PropertyValue::BitString { unused_bits, data } =
-                    &$value
+                    $value
                 {
                     match $crate::common::check_fixed_width_bit_string(*unused_bits, data, 3) {
                         Ok(byte) => {
-                            $self.event_detector.event_enable =
+                            $detector.event_enable =
                                 bacnet_types::bitstring::EventTransitionBits::from_bacnet(&[byte]);
                             Some(Ok(()))
                         }
@@ -717,10 +696,10 @@ macro_rules! write_generic_event_properties {
                 }
             }
             p if p == bacnet_types::enums::PropertyIdentifier::NOTIFICATION_CLASS => {
-                if let bacnet_types::primitives::PropertyValue::Unsigned(v) = $value {
+                if let &bacnet_types::primitives::PropertyValue::Unsigned(v) = $value {
                     match $crate::common::u64_to_u32(v) {
                         Ok(v32) => {
-                            $self.event_detector.notification_class = v32;
+                            $detector.notification_class = v32;
                             Some(Ok(()))
                         }
                         Err(e) => Some(Err(e)),
@@ -734,7 +713,7 @@ macro_rules! write_generic_event_properties {
                 // {alarm, event, ack-notification} (Clause 21); membership is
                 // derived from NotifyType::ALL_NAMED so a future addendum
                 // constant widens the gate without a second edit.
-                if let bacnet_types::primitives::PropertyValue::Enumerated(v) = $value {
+                if let &bacnet_types::primitives::PropertyValue::Enumerated(v) = $value {
                     let notify_type = bacnet_types::enums::NotifyType::from_raw(v);
                     let named = bacnet_types::enums::NotifyType::ALL_NAMED
                         .iter()
@@ -742,7 +721,7 @@ macro_rules! write_generic_event_properties {
                     if !named {
                         Some(Err($crate::common::value_out_of_range_error()))
                     } else {
-                        $self.event_detector.notify_type = notify_type;
+                        $detector.notify_type = notify_type;
                         Some(Ok(()))
                     }
                 } else {
@@ -750,10 +729,10 @@ macro_rules! write_generic_event_properties {
                 }
             }
             p if p == bacnet_types::enums::PropertyIdentifier::TIME_DELAY => {
-                if let bacnet_types::primitives::PropertyValue::Unsigned(v) = $value {
+                if let &bacnet_types::primitives::PropertyValue::Unsigned(v) = $value {
                     match $crate::common::u64_to_u32(v) {
                         Ok(v32) => {
-                            $self.event_detector.time_delay = v32;
+                            $detector.time_delay = v32;
                             Some(Ok(()))
                         }
                         Err(e) => Some(Err(e)),
@@ -763,10 +742,10 @@ macro_rules! write_generic_event_properties {
                 }
             }
             p if p == bacnet_types::enums::PropertyIdentifier::TIME_DELAY_NORMAL => {
-                if let bacnet_types::primitives::PropertyValue::Unsigned(v) = $value {
+                if let &bacnet_types::primitives::PropertyValue::Unsigned(v) = $value {
                     match $crate::common::u64_to_u32(v) {
                         Ok(v32) => {
-                            $self.event_detector.time_delay_normal = Some(v32);
+                            $detector.time_delay_normal = Some(v32);
                             Some(Ok(()))
                         }
                         Err(e) => Some(Err(e)),
@@ -782,7 +761,7 @@ macro_rules! write_generic_event_properties {
                 // AcknowledgeAlarm or a local means — never by property write.
                 //
                 // This denial predates the generic/analog split and must survive it. The
-                // service path (`BACnetObject::acknowledge_alarm`) deliberately ORs the
+                // service path (`EventReporting::acknowledge_alarm`) deliberately ORs the
                 // acknowledged bit in; a property write would assign, so it could both
                 // fabricate an acknowledgment and erase one. GetAlarmSummary and
                 // GetEventInformation read this field straight off the object, so an
@@ -844,17 +823,23 @@ pub(crate) fn write_cov_increment(
 ) -> Option<Result<(), bacnet_types::error::Error>> {
     if property == bacnet_types::enums::PropertyIdentifier::COV_INCREMENT {
         if let bacnet_types::primitives::PropertyValue::Real(v) = value {
-            if *v < 0.0 || !v.is_finite() {
-                Some(Err(value_out_of_range_error()))
-            } else {
-                *cov_increment = *v;
-                Some(Ok(()))
-            }
+            Some(checked_cov_increment(*v).map(|v| *cov_increment = v))
         } else {
             Some(Err(invalid_data_type_error()))
         }
     } else {
         None
+    }
+}
+
+/// A Real COV_Increment as a write or a setter takes it: a negative or
+/// non-finite one is VALUE_OUT_OF_RANGE.
+#[inline]
+pub(crate) fn checked_cov_increment(value: f32) -> Result<f32, bacnet_types::error::Error> {
+    if value < 0.0 || !value.is_finite() {
+        Err(value_out_of_range_error())
+    } else {
+        Ok(value)
     }
 }
 

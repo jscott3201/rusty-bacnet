@@ -1,8 +1,13 @@
 //! Explicit command-line values override profile values, including defaults.
 
-use super::sc::{DeviceUuid, Vmac};
+use super::sc::{
+    Authentication, DeviceUuid, HubKeyPins, HubNameCheck, KeyExchange, PeerChainLimit, Vmac,
+};
 use super::{Profile, Transport};
 use crate::args::Cli;
+use bacnet_transport::bip::ForeignBbmd;
+
+use crate::foreign::ForeignBbmdArg;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 
@@ -32,12 +37,15 @@ struct BipOverrides {
     interface: Option<Ipv4Addr>,
     port: Option<u16>,
     broadcast: Option<Ipv4Addr>,
-    bbmd: Option<SocketAddrV4>,
+    bbmd: Option<ForeignBbmd>,
     ttl: Option<u16>,
     renewal_secs: Option<u64>,
+    nat_global_address: Option<SocketAddrV4>,
     multicast: Option<Ipv4Addr>,
     multicast_ttl: Option<u8>,
     multicast_port: Option<u16>,
+    /// `--share-port` turns sharing on; there is no flag to turn it off.
+    share_port: bool,
 }
 
 /// Flags that only an SC profile takes. `--sc` itself only says which
@@ -50,6 +58,11 @@ struct ScOverrides {
     /// `--sc-reconnect` turns reconnect on; there is no flag to turn it off.
     reconnect: bool,
     connect_timeout_ms: Option<u64>,
+    key_exchange: Option<bacnet_transport::sc::ScKeyExchangePolicy>,
+    authentication: Option<bacnet_transport::sc::ScAuthenticationPolicy>,
+    peer_chain_limit: Option<bacnet_transport::sc::ScPeerChainLimit>,
+    hub_name_check: Option<bacnet_transport::sc::ScHubNameCheck>,
+    hub_key_pins: Option<bacnet_transport::sc::ScHubKeyPins>,
     ca: Option<PathBuf>,
     cert: Option<PathBuf>,
     key: Option<PathBuf>,
@@ -89,12 +102,19 @@ impl Overrides {
                 interface: cli.interface.filter(|_| has("interface")),
                 port: has("port").then_some(cli.port),
                 broadcast: has("broadcast").then_some(cli.broadcast),
-                bbmd: cli.foreign_bbmd.filter(|_| has("foreign_bbmd")),
+                bbmd: cli
+                    .foreign_bbmd
+                    .as_ref()
+                    .filter(|_| has("foreign_bbmd"))
+                    .map(ForeignBbmdArg::bip)
+                    .transpose()?,
                 ttl: has("ttl").then_some(cli.ttl),
                 renewal_secs: cli.renewal.filter(|_| has("renewal")),
+                nat_global_address: cli.nat_global_address.filter(|_| has("nat_global_address")),
                 multicast: cli.bip_multicast.filter(|_| has("bip_multicast")),
                 multicast_ttl: has("bip_multicast_ttl").then_some(cli.bip_multicast_ttl),
                 multicast_port: cli.bip_multicast_port.filter(|_| has("bip_multicast_port")),
+                share_port: has("share_port") && cli.share_port,
             },
             sc: ScOverrides {
                 sc: has("sc") && cli.sc,
@@ -105,6 +125,16 @@ impl Overrides {
                     .filter(|_| has("sc_failover_url")),
                 reconnect: has("sc_reconnect") && cli.sc_reconnect,
                 connect_timeout_ms: cli.sc_connect_timeout.filter(|_| has("sc_connect_timeout")),
+                key_exchange: cli.sc_key_exchange.filter(|_| has("sc_key_exchange")),
+                authentication: cli.sc_authentication.filter(|_| has("sc_authentication")),
+                peer_chain_limit: cli
+                    .sc_peer_chain_limit
+                    .filter(|_| has("sc_peer_chain_limit")),
+                hub_name_check: cli.sc_hub_name_check.filter(|_| has("sc_hub_name_check")),
+                // Given at all, the flags' pins replace the profile's.
+                hub_key_pins: has("sc_hub_key_pin")
+                    .then(|| crate::transport::sc_hub_key_pins(&cli.sc_hub_key_pin))
+                    .transpose()?,
                 ca: path("sc_ca", &cli.sc_ca)?,
                 cert: path("sc_cert", &cli.sc_cert)?,
                 key: path("sc_key", &cli.sc_key)?,
@@ -158,12 +188,15 @@ impl Overrides {
                 set(&mut b.broadcast, o.broadcast);
                 set(&mut b.timeout_ms, self.timeout_ms);
                 set(&mut b.min_interval_ms, self.min_interval_ms);
-                if let Some(v) = o.bbmd {
-                    b.bbmd = Some(v);
+                if let Some(v) = &o.bbmd {
+                    b.bbmd = Some(v.clone());
                 }
                 set(&mut b.ttl, o.ttl);
                 if let Some(v) = o.renewal_secs {
                     b.renewal_secs = Some(v);
+                }
+                if let Some(v) = o.nat_global_address {
+                    b.nat_global_address = Some(v);
                 }
                 if let Some(v) = o.multicast {
                     b.multicast = Some(v);
@@ -171,6 +204,9 @@ impl Overrides {
                 set(&mut b.multicast_ttl, o.multicast_ttl);
                 if let Some(v) = o.multicast_port {
                     b.multicast_port = Some(v);
+                }
+                if o.share_port {
+                    b.share_port = true;
                 }
             }
             Transport::Sc => {
@@ -191,6 +227,14 @@ impl Overrides {
                     s.reconnect = true;
                 }
                 set(&mut s.connect_timeout_ms, o.connect_timeout_ms);
+                set(&mut s.key_exchange, o.key_exchange.map(KeyExchange));
+                set(&mut s.authentication, o.authentication.map(Authentication));
+                set(
+                    &mut s.peer_chain_limit,
+                    o.peer_chain_limit.map(PeerChainLimit),
+                );
+                set(&mut s.hub_name_check, o.hub_name_check.map(HubNameCheck));
+                set(&mut s.hub_key_pins, o.hub_key_pins.clone().map(HubKeyPins));
                 set(&mut s.ca, o.ca.clone());
                 set(&mut s.cert, o.cert.clone());
                 set(&mut s.key, o.key.clone());
@@ -226,12 +270,14 @@ pub(crate) fn has_transport_flags(cli: &Cli) -> bool {
             id.as_str(),
             "interface"
                 | "port"
+                | "share_port"
                 | "broadcast"
                 | "timeout"
                 | "min_interval_ms"
                 | "foreign_bbmd"
                 | "ttl"
                 | "renewal"
+                | "nat_global_address"
                 | "bip_multicast"
                 | "bip_multicast_ttl"
                 | "bip_multicast_port"
@@ -243,6 +289,11 @@ pub(crate) fn has_transport_flags(cli: &Cli) -> bool {
                 | "sc_failover_url"
                 | "sc_reconnect"
                 | "sc_connect_timeout"
+                | "sc_key_exchange"
+                | "sc_authentication"
+                | "sc_peer_chain_limit"
+                | "sc_hub_name_check"
+                | "sc_hub_key_pin"
                 | "sc_ca"
                 | "sc_cert"
                 | "sc_key"

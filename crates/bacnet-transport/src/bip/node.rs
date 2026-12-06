@@ -9,8 +9,9 @@
 //! exchange and the driver's timer take, and never across an await. After
 //! every call the node's actions are drained under that lock: an exchange
 //! that timed out fails its waiter at once, and a send the node asks for (a
-//! registration attempt, or the broadcasts it held for one) waits for the
-//! driver task, which makes every such send. A call made where nothing can
+//! registration attempt, the release of the BBMD a move left, or the
+//! broadcasts held for the first attempt) waits for the driver task, which
+//! makes every such send. A call made where nothing can
 //! be awaited, as when a request is dropped, so never has to send.
 //!
 //! Two clocks, which never meet: the node runs on Tokio time from the start
@@ -21,18 +22,19 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddrV4;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::Duration;
 
 use bacnet_bip_codec::{BvlcFunction, Bvll, BvllError};
 use bacnet_bip_core::Instant as CoreInstant;
 use bacnet_bip_core::LocalSubnet;
 use bacnet_bip_core::node::{
-    Action, Admission, ConfigError, ExchangeId, Foreign, Inbound, Link, LocalFailure, Mode, Node,
-    NodeCounters, Policy, RegistrationEvent, Response, SendRefusal,
+    Action, Admission, AttemptOutcome, ConfigError, ExchangeId, Foreign, Inbound, Link,
+    LocalFailure, Mode, Node, NodeCounters, Policy, RegistrationEvent, Response, SendRefusal,
 };
 use bacnet_time::HostClock;
-use bacnet_types::error::Error;
+use bacnet_types::error::{DecodeError, DecodingKind, Error, Lifecycle, Refusal};
+use bacnet_types::sync::{MutexExt, RwLockExt};
 use bytes::{Bytes, BytesMut};
 use tokio::sync::{Notify, oneshot};
 use tracing::{debug, info, warn};
@@ -80,13 +82,8 @@ impl<'a> HostPolicy<'a> {
 }
 
 impl Policy for HostPolicy<'_> {
-    fn admit_management(
-        &mut self,
-        source: SocketAddrV4,
-        _function: BvlcFunction,
-        _now: CoreInstant,
-    ) -> bool {
-        let mut limiter = self.limiter.lock().unwrap_or_else(PoisonError::into_inner);
+    fn admit_management(&mut self, source: SocketAddrV4, _function: BvlcFunction) -> bool {
+        let mut limiter = self.limiter.locked();
         limiter.check_now(source.ip().octets())
     }
 
@@ -127,6 +124,15 @@ struct Attempt {
     ttl: u16,
 }
 
+/// A release of the BBMD a move left that the node asked to send
+/// ([`Action::ReleasePrevious`], #2307).
+#[derive(Debug, Clone, Copy)]
+struct Release {
+    exchange: ExchangeId,
+    to: SocketAddrV4,
+    entry: SocketAddrV4,
+}
+
 /// What the node lock guards.
 pub(super) struct NodeState {
     pub(super) node: HostNode,
@@ -134,6 +140,8 @@ pub(super) struct NodeState {
     pub(super) waiters: HashMap<ExchangeId, Waiter>,
     /// A registration attempt for the driver to send.
     register: Option<Attempt>,
+    /// Releases for the driver to send, after the attempt.
+    releases: Vec<Release>,
     /// When the automatic attempt in flight started.
     attempt_started: Option<CoreInstant>,
     /// Broadcasts held for the first registration.
@@ -170,10 +178,25 @@ impl NodeState {
                 }
                 Action::ReleaseHeld => self.release.extend(self.held.drain(..)),
                 Action::DiscardHeld => self.held.clear(),
-                Action::Registration(event) => self.log_registration(event),
+                Action::Registration(event) => {
+                    record.returns.event(&event);
+                    self.log_registration(event);
+                }
+                Action::ReleasePrevious {
+                    exchange,
+                    to,
+                    entry,
+                } => self.releases.push(Release {
+                    exchange,
+                    to,
+                    entry,
+                }),
             }
         }
         let counters = self.node.take_counters();
+        if counters.renewal_hints > 0 {
+            record.returns.broadcast_dropped();
+        }
         if !self.stopped {
             record.absorb(&counters);
         }
@@ -193,10 +216,17 @@ impl NodeState {
     /// refusal warns again: a BBMD that keeps refusing warns once, not at
     /// every attempt.
     fn log_registration(&mut self, event: RegistrationEvent) {
-        let Mode::Foreign(foreign) = self.node.link().mode else {
+        if let RegistrationEvent::PreviousRelease { bbmd, outcome } = event {
+            log_release(bbmd, outcome);
+            return;
+        }
+        // Every other event follows an attempt, so it has a BBMD to name.
+        let Mode::Foreign(Foreign {
+            bbmd: Some(bbmd), ..
+        }) = self.node.link().mode
+        else {
             return;
         };
-        let bbmd = foreign.bbmd;
         match event {
             RegistrationEvent::Registered { since, until } => {
                 self.refusal_warned = false;
@@ -226,22 +256,68 @@ impl NodeState {
     }
 }
 
+/// Log what came of the release of `bbmd`, a BBMD a move left (#2307),
+/// named, since the device has moved on from it.
+fn log_release(bbmd: SocketAddrV4, outcome: AttemptOutcome) {
+    match outcome {
+        AttemptOutcome::Accepted => {
+            debug!(%bbmd, "The BBMD this foreign device left deleted its entry");
+        }
+        AttemptOutcome::Refused => info!(
+            %bbmd,
+            "The BBMD this foreign device left refused to delete its entry; it lapses on its own"
+        ),
+        AttemptOutcome::Cancelled => debug!(
+            %bbmd,
+            "The release of the BBMD this foreign device left was dropped unsent; its entry lapses on its own"
+        ),
+        outcome => info!(
+            %bbmd,
+            ?outcome,
+            "The BBMD this foreign device left did not confirm deleting its entry; it lapses on its own"
+        ),
+    }
+}
+
+/// What a send reads under [`NodeHandle`]'s link lock: the link it decides
+/// on, and the socket it leaves from until the node stops (#2617).
+struct Linked {
+    link: Link,
+    socket: Option<Arc<BipSocket>>,
+}
+
 /// The node of one started transport, shared by its receive loop, its send
 /// paths, its driver task and the requests in flight.
 pub(super) struct NodeHandle {
-    /// A copy of the node's link, for the receive and send decisions. Only
+    /// A copy of the node's link, for the receive and send decisions, and
+    /// the socket every send leaves from. Only
     /// [`retarget`](Self::retarget) and [`set_subnet`](Self::set_subnet)
-    /// write it, under the node lock, after
-    /// the node's own copy changed: lock order is the node lock, then this.
-    link: RwLock<Link>,
+    /// write the link, and [`stop`](Self::stop) takes the socket, each under
+    /// the node lock, after the node's own copy changed: lock order is the
+    /// node lock, then this.
+    link: RwLock<Linked>,
+    /// The interface is a loopback address and the socket every send leaves
+    /// from is bound to the wildcard address: the node refuses a local
+    /// broadcast to 255.255.255.255 (loopback_guard.rs, #2691).
+    pub(super) loopback_on_wildcard: bool,
     clock: HostClock,
-    socket: Arc<BipSocket>,
     record: Arc<ClientRecord>,
     /// Where the sends the link refuses are counted.
-    refusals: Arc<SendRefusals>,
+    pub(super) refusals: Arc<SendRefusals>,
     state: Mutex<NodeState>,
     /// Tells the driver that the node changed.
     wake: Notify,
+    /// Wakes the sends waiting for the socket to take a datagram: when it
+    /// can ([`relay_writable`](Self::relay_writable)), and when the node
+    /// stops. A waiting send holds no socket (#2617).
+    pub(super) writable: Notify,
+    /// A waiting send asks the relay to watch the socket.
+    pub(super) wants_writable: Notify,
+    /// Runs, with no lock held, as the driver sends each automatic
+    /// registration attempt to the address in use: where a foreign device
+    /// whose BBMD is known by host name may look it up again alongside it
+    /// (#1852).
+    attempt_hook: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// Runs once in a broadcast send, between the link's decision and the
     /// node's admission: where a test moves the node.
     #[cfg(test)]
@@ -258,21 +334,26 @@ impl NodeHandle {
     pub(super) fn new(
         link: Link,
         socket: Arc<BipSocket>,
+        loopback_on_wildcard: bool,
         record: Arc<ClientRecord>,
         refusals: Arc<SendRefusals>,
     ) -> Result<Self, Error> {
         let clock = tokio_clock();
         let node = HostNode::new(link, clock.now()).map_err(config_error)?;
         let handle = Self {
-            link: RwLock::new(link),
+            link: RwLock::new(Linked {
+                link,
+                socket: Some(socket),
+            }),
+            loopback_on_wildcard,
             clock,
-            socket,
             record,
             refusals,
             state: Mutex::new(NodeState {
                 node,
                 waiters: HashMap::new(),
                 register: None,
+                releases: Vec::new(),
                 attempt_started: None,
                 held: VecDeque::new(),
                 release: Vec::new(),
@@ -282,6 +363,9 @@ impl NodeHandle {
                 stopped: false,
             }),
             wake: Notify::new(),
+            writable: Notify::new(),
+            wants_writable: Notify::new(),
+            attempt_hook: OnceLock::new(),
             #[cfg(test)]
             before_admit: Mutex::new(None),
         };
@@ -291,7 +375,23 @@ impl NodeHandle {
     /// The node's link as it stands: its address, subnet and mode. A copy,
     /// so no lock is held while the caller decides on it.
     pub(super) fn link(&self) -> Link {
-        *self.link.read().unwrap_or_else(PoisonError::into_inner)
+        self.link.read_locked().link
+    }
+
+    /// Run `send` on the node's link and the socket a send leaves from,
+    /// under the one read lock every send takes, or fail with the error for
+    /// a stopped transport once the node has stopped (#2617). `send` decides
+    /// and makes one non-blocking try, nothing else: a stop's write waits
+    /// for it, so no datagram goes out once the stop has taken the socket.
+    pub(super) fn with_sending<R>(
+        &self,
+        send: impl FnOnce(&Link, &Arc<BipSocket>) -> Result<R, Error>,
+    ) -> Result<R, Error> {
+        let linked = self.link.read_locked();
+        match &linked.socket {
+            Some(socket) => send(&linked.link, socket),
+            None => Err(crate::port::stopped()),
+        }
     }
 
     /// Whether [`stop`](Self::stop) has run.
@@ -320,7 +420,13 @@ impl NodeHandle {
 
     /// Register with `foreign`'s BBMD and time-to-live from now on
     /// ([`Node::retarget`]): the attempt the driver hasn't sent yet is
-    /// dropped, and one to the new BBMD goes at once. Refused, changing
+    /// dropped, and one to the new BBMD goes at once. With
+    /// `foreign.release_previous`, a move to another BBMD also has the node
+    /// ask the old one to delete this device's entry, which the driver sends
+    /// after that attempt (#2307). A release the driver hasn't sent yet to
+    /// the BBMD the device moves to is dropped unsent, as the node drops one
+    /// it never handed out: it would delete the entry about to be made, and
+    /// hold off the registration there while it lived. Refused, changing
     /// nothing, as the node refuses it. A stopped node has nothing to move:
     /// the next start builds a new one.
     pub(super) fn retarget(&self, foreign: Foreign) -> Result<(), Error> {
@@ -328,14 +434,29 @@ impl NodeHandle {
             if state.stopped {
                 return Ok(());
             }
+            self.check_retarget(foreign)?;
+            let (dropped, kept) = std::mem::take(&mut state.releases)
+                .into_iter()
+                .partition::<Vec<_>, _>(|release| foreign.bbmd == Some(release.to));
+            state.releases = kept;
+            // At an instant no later than the node's own, which it takes as
+            // its own (time never runs backwards): the cancel then catches
+            // up to nothing new, so it can't start an attempt to the BBMD
+            // being left that falls due now; the move below does that work.
+            for release in dropped {
+                let cancelled = LocalFailure::Cancelled;
+                state
+                    .node
+                    .exchange_failed(release.exchange, cancelled, CoreInstant::ZERO);
+            }
             state.node.retarget(foreign, now).map_err(config_error)?;
             // The node cancelled the attempt this would have sent; its
             // replacement comes with the drain after this call.
             state.register = None;
             state.attempt_started = None;
             state.refusal_warned = false;
-            *self.link.write().unwrap_or_else(PoisonError::into_inner) = *state.node.link();
-            info!(bbmd = %foreign.bbmd, ttl = foreign.ttl, "B/IP foreign device moved to a new BBMD registration");
+            self.link.write_locked().link = *state.node.link();
+            info!(bbmd = ?foreign.bbmd, ttl = foreign.ttl, "B/IP foreign device moved to a new BBMD registration");
             Ok(())
         })
     }
@@ -349,9 +470,16 @@ impl NodeHandle {
                 return Ok(());
             }
             state.node.set_subnet(subnet).map_err(config_error)?;
-            *self.link.write().unwrap_or_else(PoisonError::into_inner) = *state.node.link();
+            self.link.write_locked().link = *state.node.link();
             Ok(())
         })
+    }
+
+    /// Run `hook` as the driver sends each automatic registration attempt,
+    /// from now on, just before the send. A node takes one hook; a second
+    /// is ignored.
+    pub(super) fn on_registration_attempt(&self, hook: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.attempt_hook.set(hook);
     }
 
     /// Where this node's exchanges are counted.
@@ -359,24 +487,27 @@ impl NodeHandle {
         &self.record
     }
 
-    /// The node's clock.
-    pub(super) fn clock(&self) -> HostClock {
-        self.clock
+    /// The socket every send leaves from, or `None` once the node has
+    /// stopped.
+    pub(super) fn socket(&self) -> Option<Arc<BipSocket>> {
+        self.link.read_locked().socket.clone()
     }
 
-    /// The socket every send leaves from.
-    pub(super) fn socket(&self) -> &Arc<BipSocket> {
-        &self.socket
-    }
-
-    /// The error for a send the link refused, counted.
-    pub(super) fn refuse_send(&self, refusal: SendRefusal) -> Error {
+    /// The error for a send of an NPDU of `length` octets the link
+    /// refused, counted.
+    pub(super) fn refuse_send(&self, refusal: SendRefusal, length: usize) -> Error {
         self.refusals.count(refusal);
-        send_refusal(refusal)
+        send_refusal(refusal, length)
     }
 
     fn lock(&self) -> MutexGuard<'_, NodeState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.locked()
+    }
+
+    /// The link's returns, which the client record keeps (#2572).
+    #[cfg(test)]
+    pub(super) fn link_returns(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.record.returns.subscribe()
     }
 
     /// Call into the node now, under the lock, then drain what it asks for
@@ -434,22 +565,24 @@ impl NodeHandle {
     /// counted as a full hold.
     pub(super) fn admit_broadcast(&self, npdu: &[u8]) -> Result<Option<Link>, Error> {
         self.with(|state, now| {
+            // A stopped node holds nothing: the send fails (#2617).
+            if state.stopped {
+                return Err(crate::port::stopped());
+            }
             let admission = state
                 .node
                 .admit_broadcast(now)
-                .map_err(|refusal| self.refuse_send(refusal))?;
+                .map_err(|refusal| self.refuse_send(refusal, npdu.len()))?;
             let copy = || Bytes::copy_from_slice(npdu);
             let waiting = state.releasing || !state.release.is_empty() || !state.queued.is_empty();
             match admission {
                 Admission::Hold => state.held.push_back(copy()),
                 Admission::Send if waiting => {
                     if state.queued.len() >= usize::from(HELD_BROADCASTS) {
-                        if !state.stopped {
-                            let mut counters = NodeCounters::default();
-                            counters.broadcasts_hold_full = 1;
-                            self.record.absorb(&counters);
-                        }
-                        return Err(self.refuse_send(SendRefusal::HoldFull));
+                        let mut counters = NodeCounters::default();
+                        counters.broadcasts_hold_full = 1;
+                        self.record.absorb(&counters);
+                        return Err(self.refuse_send(SendRefusal::HoldFull, npdu.len()));
                     }
                     state.queued.push(copy());
                 }
@@ -474,9 +607,9 @@ impl NodeHandle {
         let Some(snapshot) = state.node.registration(now) else {
             return;
         };
-        let renewal = match state.node.link().mode {
-            Mode::Foreign(foreign) => Some(foreign.effective_renewal()),
-            Mode::Normal | Mode::Bbmd => None,
+        let (renewal, waiting) = match state.node.link().mode {
+            Mode::Foreign(foreign) => (Some(foreign.effective_renewal()), foreign.bbmd.is_none()),
+            Mode::Normal | Mode::Bbmd => (None, false),
         };
         let next = snapshot
             .next_attempt
@@ -485,6 +618,7 @@ impl NodeHandle {
             |at: CoreInstant| Duration::from_nanos(at.saturating_duration_since(now).as_nanos());
         foreign.next_attempt_in = next.map(until);
         foreign.registered = snapshot.registered;
+        foreign.waiting_for_bbmd = waiting;
         foreign.lease_remaining = snapshot
             .lease_remaining
             .map(|left| Duration::from_nanos(left.as_nanos()));
@@ -499,11 +633,16 @@ impl NodeHandle {
     }
 
     /// Stop: requests in flight fail as their channel closes, none starts,
-    /// and nothing more is sent or counted. Broadcasts still held or queued
-    /// count as discarded, so every held broadcast counts as released or
-    /// discarded, and every queued one as sent or discarded.
+    /// and nothing more is sent or counted. The node lets go of its socket,
+    /// so a later send fails as a stopped transport's does (#2617).
+    /// Broadcasts still held or queued count as discarded, so every held
+    /// broadcast counts as released or discarded, and every queued one as
+    /// sent or discarded.
     pub(super) fn stop(&self) {
         let mut state = self.lock();
+        // Taken under the node lock (lock order: the node lock, then the
+        // link's), and let go of once both are free.
+        let socket = self.link.write_locked().socket.take();
         let kept = state.held.len() + state.queued.len();
         let discarded = u32::try_from(kept).unwrap_or(u32::MAX);
         if discarded > 0 && !state.stopped {
@@ -514,10 +653,15 @@ impl NodeHandle {
         state.stopped = true;
         state.waiters.clear();
         state.register = None;
+        state.releases.clear();
         state.held.clear();
         state.release.clear();
         state.queued.clear();
         state.releasing = false;
+        drop(state);
+        drop(socket);
+        // A send waiting for the socket wakes, finds it gone and fails.
+        self.writable.notify_waiters();
     }
 
     /// The sends this node's link refused, as counted.
@@ -536,8 +680,24 @@ impl NodeHandle {
             // with it, so the BBMD sees the device register before it is
             // asked to distribute for it.
             let attempt = self.lock().register.take();
-            if let Some(attempt) = attempt {
-                self.send_attempt(attempt).await;
+            if let Some(Attempt { exchange, to, ttl }) = attempt {
+                if let Some(hook) = self.attempt_hook.get() {
+                    hook();
+                }
+                let message = Bvll::RegisterForeignDevice { ttl };
+                self.send_request(exchange, to, &message).await;
+            }
+            // The release of the BBMD a move left goes after the attempt to
+            // the new one.
+            let releases = std::mem::take(&mut self.lock().releases);
+            for Release {
+                exchange,
+                to,
+                entry,
+            } in releases
+            {
+                let message = Bvll::DeleteForeignDeviceTableEntry(entry);
+                self.send_request(exchange, to, &message).await;
             }
             self.send_releases().await;
             // A deadline past the host clock's range never comes.
@@ -558,27 +718,29 @@ impl NodeHandle {
         }
     }
 
-    async fn send_attempt(&self, attempt: Attempt) {
-        let mut buf = BytesMut::with_capacity(6);
-        let message = Bvll::RegisterForeignDevice { ttl: attempt.ttl };
-        let sent = match encode_bvll(&mut buf, &message) {
-            Ok(()) => self
-                .socket
-                .send_to(&buf, attempt.to)
+    /// Send the request of one of the node's own exchanges, a registration
+    /// attempt or a release, and report it to the node.
+    async fn send_request(&self, exchange: ExchangeId, to: SocketAddrV4, message: &Bvll<'_>) {
+        let mut buf = BytesMut::with_capacity(10);
+        let sent = match (encode_bvll(&mut buf, message), self.socket()) {
+            (Ok(()), Some(socket)) => socket
+                .send_to(&buf, to)
                 .await
                 .map(drop)
                 .map_err(Error::Transport),
-            Err(error) => Err(error),
+            (Ok(()), None) => Err(crate::port::stopped()),
+            (Err(error), _) => Err(error),
         };
         match sent {
             Ok(()) => {
-                self.with(|state, now| state.node.exchange_sent(attempt.exchange, now));
+                self.with(|state, now| state.node.exchange_sent(exchange, now));
             }
             Err(error) => {
-                debug!(bbmd = %attempt.to, %error, "Foreign registration attempt was not sent");
+                let function = message.function();
+                debug!(bbmd = %to, %function, %error, "A foreign device's BVLC request was not sent");
                 self.with(|state, now| {
                     let failure = LocalFailure::SendFailed;
-                    state.node.exchange_failed(attempt.exchange, failure, now);
+                    state.node.exchange_failed(exchange, failure, now);
                 });
             }
         }
@@ -616,7 +778,10 @@ impl NodeHandle {
             debug!(%error, "Failed to encode a held broadcast");
             return;
         }
-        if let Err(error) = self.socket.send_to(&buf, outgoing.to).await {
+        let Some(socket) = self.socket() else {
+            return;
+        };
+        if let Err(error) = socket.send_to(&buf, outgoing.to).await {
             debug!(%error, "Failed to send a held broadcast");
         }
     }
@@ -634,19 +799,60 @@ fn owned(function: BvlcFunction, frame: &[u8]) -> BvllMessage {
 }
 
 /// Why a matched response doesn't answer: the codec's error, or the
-/// policy's.
+/// policy's. The policy names every refusal it makes, as a table's decoding
+/// error, so the last arm is only a fallback; it reads as the policy's own
+/// refusals do.
 fn refused(decode: Option<BvllError>, policy: Option<Error>) -> Error {
     match (decode, policy) {
         (Some(error), _) => bvll_error(error),
         (None, Some(error)) => error,
-        (None, None) => Error::Encoding("BVLC response refused".into()),
+        (None, None) => {
+            DecodeError::new(DecodingKind::InvalidEncoding, 0, "BVLC response refused").into()
+        }
     }
 }
 
+/// A configuration the node engine refused: [`Error::Unsupported`] for a
+/// change only a foreign device can make, [`Error::InvalidConfig`] for the
+/// rest, in the engine's words.
 pub(super) fn config_error(error: ConfigError) -> Error {
-    Error::Encoding(error.to_string())
+    let text = Refusal::text(error.to_string());
+    match error {
+        ConfigError::NotForeign => Error::Unsupported(text),
+        _ => Error::InvalidConfig(text),
+    }
 }
 
-fn send_refusal(refusal: SendRefusal) -> Error {
-    Error::Encoding(refusal.to_string())
+/// A send of an NPDU of `length` octets the node engine refused, in the
+/// engine's words, which a test holds these labels to (#1833): a group
+/// address given as a unicast's destination is [`Error::InvalidArgument`],
+/// no room to hold a broadcast is [`Error::LimitReached`], and a foreign
+/// device's BBMD not known yet is [`Error::State`] with
+/// [`Lifecycle::NotConnected`]. An NPDU too long for B/IP is
+/// [`Error::SendTooLong`] with the engine's limit, as on MS/TP and
+/// Ethernet: a router answers it with reject reason 4, and a client may
+/// try a smaller request. A socket that can't take the datagram now is an
+/// [`Error::Transport`] of kind `WouldBlock`, as a full MS/TP queue is, and
+/// a socket's own failure one of kind `Other`; the transport's own sends
+/// report their socket's error itself, so only a refusal the engine
+/// reports for its glue comes here as either.
+pub(super) fn send_refusal(refusal: SendRefusal, length: usize) -> Error {
+    match refusal {
+        SendRefusal::GroupDestination => Error::invalid_argument(
+            "a unicast can't go to a group address; send a broadcast instead",
+        ),
+        SendRefusal::HoldFull => {
+            Error::limit_reached("no room to hold a broadcast until registration")
+        }
+        SendRefusal::NoBbmd => Error::state(
+            Lifecycle::NotConnected,
+            "the foreign device's BBMD isn't known yet",
+        ),
+        SendRefusal::TooLong { max } => Error::SendTooLong { length, limit: max },
+        SendRefusal::SocketFull => Error::Transport(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            refusal.to_string(),
+        )),
+        _ => Error::Transport(std::io::Error::other(refusal.to_string())),
+    }
 }

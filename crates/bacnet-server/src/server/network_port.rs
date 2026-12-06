@@ -49,21 +49,21 @@ pub(super) fn prepare<T: TransportPort>(
         }
         // A B/IP link that reports no mode is configured both ways.
         None if transport.bip_broadcast_endpoint().is_some() => {
-            return Err(Error::Encoding(
+            return Err(Error::invalid_config(
                 "registered Network Port refused: a BBMD that also registers as a foreign \
-                 device has no single B/IP mode"
-                    .into(),
+                 device has no single B/IP mode",
             ));
         }
         None => {
-            return Err(Error::Encoding(
-                "registered port requires B/IP or B/IPv6".into(),
-            ));
+            return Err(Error::unsupported(NOT_BIP));
         }
     };
     let (_, lease) = db.reserve_bip_port_internal(oid, address.ip().octets(), address.port())?;
     transport.retain_network_port_lease_internal(lease)
 }
+
+/// A registered port's link that is neither B/IP nor B/IPv6.
+const NOT_BIP: &str = "registered port requires B/IP or B/IPv6";
 
 /// [`prepare`] for a B/IPv6 link: its configured address must be one
 /// concrete unicast address, as a B/IP link's must, and its VMAC the served
@@ -74,9 +74,7 @@ fn prepare_bip6<T: TransportPort>(
     oid: ObjectIdentifier,
     device_instance: u32,
 ) -> Result<(), Error> {
-    let port = transport
-        .bip6_port()
-        .ok_or_else(|| Error::Encoding("registered port requires B/IP or B/IPv6".into()))?;
+    let port = transport.bip6_port().ok_or(Error::unsupported(NOT_BIP))?;
     let address = registration::bip6_address(&port, Some(device_instance))?;
     let (_, lease) = db.reserve_bip6_port_internal(oid, address.ip().octets(), address.port())?;
     transport.retain_network_port_lease_internal(lease)
@@ -98,9 +96,11 @@ pub(super) fn publish<T: TransportPort + 'static>(
             registration::publish_bip(db, oid, port, capacity)?;
         }
         _ => {
-            let port = transport.bip6_port().ok_or_else(|| {
-                Error::Encoding("registered B/IP mode changed during bind".into())
-            })?;
+            // The link reports no single B/IP mode now, as `prepare`
+            // refuses one configured both ways (#1833).
+            let port = transport.bip6_port().ok_or(Error::invalid_config(
+                "registered B/IP mode changed during bind",
+            ))?;
             registration::publish_bip6(db, oid, port, capacity)?;
         }
     }
@@ -140,16 +140,22 @@ impl<T: TransportPort + 'static> StartingNetwork<T> {
         self.network.take().expect("startup network owned")
     }
     pub(super) async fn cleanup(mut self) -> Result<(), Error> {
-        let mut network = self.network.take().expect("startup network owned");
+        let network = self.network.take().expect("startup network owned");
         self.runtime
             .spawn(async move { network.stop().await })
             .await
-            .map_err(|error| Error::Encoding(format!("startup cleanup failed: {error}")))?
+            .map_err(|error| {
+                // The cleanup task panicked or was aborted (#1833).
+                Error::State(
+                    bacnet_types::error::Lifecycle::Closed,
+                    bacnet_types::error::Refusal::text(format!("startup cleanup failed: {error}")),
+                )
+            })?
     }
 }
 impl<T: TransportPort + 'static> Drop for StartingNetwork<T> {
     fn drop(&mut self) {
-        if let Some(mut network) = self.network.take() {
+        if let Some(network) = self.network.take() {
             self.runtime.spawn(async move {
                 if let Err(error) = network.stop().await {
                     tracing::warn!(%error, "cancelled startup cleanup failed");
@@ -170,7 +176,10 @@ pub(super) async fn start<T: TransportPort + 'static>(
         NetworkLayer<T>,
         bacnet_network::layer::ApduReceiver,
         Arc<super::audit_recipient_routes::AuditRoutes>,
-        Option<mpsc::Receiver<bacnet_network::layer::ReceivedNetworkControl>>,
+        Option<(
+            mpsc::Receiver<bacnet_network::layer::ReceivedNetworkControl>,
+            bacnet_network::layer::QueueAdmissionCounters,
+        )>,
     ),
     Error,
 > {
@@ -187,7 +196,13 @@ pub(super) async fn start<T: TransportPort + 'static>(
             .transport()
             .supports_local_nonrouter_number_controls()
         {
-            Some(starting.network().enable_network_control_receiver()?)
+            // Counting what its queue turns away, so a router query's
+            // answers that may have been lost decide nothing (#2831).
+            Some(
+                starting
+                    .network()
+                    .enable_network_control_receiver_counting_drops()?,
+            )
         } else {
             None
         };
@@ -210,43 +225,92 @@ pub(super) async fn start<T: TransportPort + 'static>(
     .await;
     match started {
         Ok((apdu_rx, routes, controls)) => Ok((starting.finish(), apdu_rx, routes, controls)),
+        // The refusal stays the start's own, a port in use among them; a
+        // cleanup that fails too is logged beside it (#2752).
         Err(error) => {
-            starting.cleanup().await?;
+            if let Err(cleanup) = starting.cleanup().await {
+                tracing::warn!(%cleanup, "startup cleanup after a refused start failed");
+            }
             Err(error)
         }
     }
 }
 
-/// Own the Number controls. When one changes the published number, target
-/// Audit re-evaluates its recipient's route (#1460).
+/// Own the Number controls, through the one shared owner (#2839): the
+/// number is taken only from the answers to this node's own
+/// What-Is-Network-Number, and a new one only after the router check,
+/// which waits `wait`, the server's APDU timeout. When the published number
+/// changes, target Audit re-evaluates its recipient's route (#1460). Each
+/// control is offered to `router_reports` first, as it arrives, for the
+/// server's router learning (#2831) and the owner's router check: the
+/// Number work may wait on the database or a send, and a router's answer
+/// must not wait behind it past the query's window. Behind that hand-off
+/// the Number work has a queue as deep as the layer's; a control that finds
+/// it full is dropped, as the layer's would be, and counted as one a
+/// window may have lost.
 pub(super) fn spawn_number_worker<T: TransportPort + 'static>(
     network: &Arc<NetworkLayer<T>>,
     db: &Arc<RwLock<ObjectDatabase>>,
     selected: Option<ObjectIdentifier>,
     mut controls: mpsc::Receiver<bacnet_network::layer::ReceivedNetworkControl>,
     audit: Option<std::sync::Weak<super::audit_recipient::TargetAudit<T>>>,
+    router_reports: bacnet_network::router_learning::RouterReports,
+    wait: Duration,
 ) -> JoinHandle<()> {
+    use bacnet_network::network_number::{NumberOwner, NumberWaits, Received};
     let network = Arc::clone(network);
-    let mut owner =
-        crate::network_number::NetworkNumberOwner::new(selected.map(|oid| (Arc::clone(db), oid)))
-            .publishing_to(network.local_network_number().clone());
+    let slot = network.local_network_number().clone();
+    let store = crate::network_number::NodeNumber::new(
+        selected.map(|oid| (Arc::clone(db), oid)),
+        slot.clone(),
+    );
+    let mut owner = NumberOwner::new(
+        store,
+        slot.clone(),
+        NumberWaits::for_node(wait),
+        router_reports.clone(),
+    );
     super::heap_futures::spawn_boxed(move || async move {
-        while let Some(control) = controls.recv().await {
-            let before = network.local_network_number().get();
-            let reply = owner.handle(control).await;
-            if network.local_network_number().get() != before
-                && let Some(audit) = audit.as_ref().and_then(std::sync::Weak::upgrade)
-            {
-                audit.number_changed();
+        let (queue, mut queued) = mpsc::channel(NUMBER_QUEUE);
+        // One task, both polled: the hand-off goes on while the Number work
+        // waits, its router check included, and its end closes the Number
+        // work's queue.
+        let hand_off = async {
+            while let Some(control) = controls.recv().await {
+                router_reports.offer(&control);
+                if let Some(received) = Received::heard(&control)
+                    && queue.try_send(received).is_err()
+                {
+                    slot.turned_away();
+                }
             }
-            if let Some(npdu) = reply
-                && let Err(error) = network.transport().send_broadcast(&npdu).await
-            {
-                tracing::debug!(%error, "Network-Number-Is broadcast failed");
+            drop(queue);
+        };
+        let numbers = async {
+            // A control, the answer a broadcast question left waiting
+            // (#2597), or the close of a window of answers.
+            while let Some(turn) = owner.next(&mut queued).await {
+                let before = slot.get();
+                let reply = owner.take(turn, &network).await;
+                if slot.get() != before
+                    && let Some(audit) = audit.as_ref().and_then(std::sync::Weak::upgrade)
+                {
+                    audit.number_changed();
+                }
+                if let Some(npdu) = reply
+                    && let Err(error) = network.transport().send_broadcast(&npdu).await
+                {
+                    tracing::debug!(%error, "Network-Number-Is broadcast failed");
+                }
             }
-        }
+        };
+        tokio::join!(hand_off, numbers);
     })
 }
+
+/// The Number work's queue behind the router hand-off: as deep as the
+/// layer's control queue.
+const NUMBER_QUEUE: usize = 256;
 
 /// Resolve the Device's Max_APDU_Length_Accepted against the transport's
 /// receive capacity, once, at start.

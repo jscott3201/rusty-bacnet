@@ -10,9 +10,13 @@ guides (`guides/`). [Engineering
 docs](../docs/README.md) remain the contract authority.
 
 The site is published to GitHub Pages by a manual dispatch of `docs-pages.yml`
-from a reviewed `dev` commit. A successful local build or browser check does not
-publish anything or show that the hosted site contains a change; publishing
-requires separate explicit authority.
+from a reviewed `dev` commit, at a release only: between releases the guide
+pages describe `dev` under the last release's version claims, so a dispatch then
+would publish that mix. The one exception is a correction that can't wait,
+dispatched knowing the site then describes `dev` until the next release
+([release steps](../docs/ci.md#release)). A successful local build or browser
+check does not publish anything or show that the hosted site contains a change;
+publishing requires separate explicit authority.
 
 ## Local build and validation
 
@@ -68,6 +72,42 @@ Screenshots are real production pages, not visual baselines to auto-approve.
 Automated axe and browser tests do not establish full accessibility conformance;
 screen-reader and physical-device checks remain separate lanes.
 
+## Sample checks
+
+Every fenced block and `<Code>` component on the pages, and every fenced block
+in the repository's README, has an entry in `tests/python/site_samples.py`
+saying how CI checks it. `tests/SAMPLES.md` lists them with counts by language
+and status, and is generated from that table: run
+`python tests/python/site_samples.py` after changing an entry. The Python tests
+(`tests/python/`, run in CI's Python bindings job) run the CLI and Python
+samples against loopback servers, parse the rest with the CLI and the Python
+module, and run the embedded examples with `cargo`; `npm test` checks every
+displayed `bacnet` command against the CLI's argument definitions without a
+build. The TUI's profile tables and command-bar lines are parsed by the CLI's
+own code in `crates/bacnet-cli/src/tui/site_samples_tests.rs`.
+
+When a change on `dev` breaks a program under `examples/` that is still on the
+release (its `guide-*` bin in `bacnet-integration-tests` fails to compile, or
+its Python test fails), switch it with
+`python3 scripts/release/website_samples.py --follow-dev <sample>`, then update
+the sample.
+
+The programs under `examples/` (#2648) are listed in `src/data/samples.json`.
+The workspace compiles the Rust ones as `bacnet-integration-tests` bins and CI
+runs the Python ones against a development build. A sample whose files are the
+last release's stays on it: its Rust manifest pins each BACnet crate to its
+published version. One changed since follows the `dev` branch: its manifest
+takes the crates from `dev` with a git dependency, or, for Python, its entry
+has `"follows": "dev"`. A page that imports one gives its note with
+`<SampleNote sample="…" />` (`src/lib/samples.mjs`): how to get the release
+from crates.io or PyPI, or that the sample follows `dev`, with the pip line
+and a link to the release's copy. A sample that was inline on a page at the
+release names that page in `tagPage`; one no release has in any form takes
+`since`, and its note says it is new. `scripts/release/website_samples.py
+--follow-dev <sample>` moves a sample a change touches; `--pin` puts samples
+back on a release. `tests/unit/sample-notes.test.mjs` checks the registry, the
+notes, the manifests and, with the tag fetched, each state against the tag.
+
 ## Tutorial validation
 
 `examples/python/loopback_lab.py` is the sole tutorial body: MDX imports it and
@@ -100,12 +140,11 @@ That evidence is for v0.11.0.
 
 ## Displayed Python first-read verification
 
-The binding unittest suite also extracts the sole Python code block from
-`src/content/docs/start/python.md` and executes those exact bytes in a subprocess.
+The binding unittest suite also runs `examples/python/first_read.py`, which
+`src/content/docs/start/python.mdx` imports as it is, in a subprocess.
 It uses the installed extension and an ephemeral loopback server to check typed
-values, instance selection, unknown-object errors and argument bounds. Missing,
-ambiguous, empty or unclosed Python blocks fail instead of silently selecting a
-different sample. Run this check from the repository root:
+values, instance selection, unknown-object errors and argument bounds. Run this
+check from the repository root:
 
 ```sh
 python -m unittest discover -s crates/rusty-bacnet/tests -p test_website_first_read.py -v
@@ -132,7 +171,9 @@ the pages, the manifest and the capture script name the same shots.
 and cwebp (`brew install tmux webp`) and Rust. It shoots its own Terminal
 window; when Terminal is in full screen, that window can't be resized, so the
 script keeps the TUI at the shot's size in the window's top-left corner and
-crops each shot to it.
+crops each shot to it. `--crop` does the same in an ordinary window, opened
+a few cells larger than the largest shot, so a run without full screen
+matches the committed shots.
 From the repository root:
 
 ```sh
@@ -141,7 +182,8 @@ python3 website/scripts/tui-screenshots/capture.py           # build, then every
 python3 website/scripts/tui-screenshots/capture.py --reuse --only watch-list,overview-help
 ```
 
-The script builds `bacnet` (with `sc-tls` and `serial`) and the loopback lab
+The script builds `bacnet` with the macOS release executable's features
+(`sc-tls` and `mcp`; `serial` too with `--mstp-port`) and the loopback lab
 in `scripts/tui-screenshots/lab/`, a standalone crate outside the workspace
 that uses the workspace crates by path. It starts the lab (a BBMD, a router,
 three B/IP devices and a BACnet/SC hub, all on 127.0.0.1) and runs the TUI in
@@ -171,12 +213,12 @@ Rerun it after a TUI change that the pages show, and review the new WebP images 
 committing them. A new shot needs an entry in `SHOTS` in `capture.py`, a step
 in one of its scenarios, and a page that uses it.
 
-**Known gap (#2110):** the scenarios match `dev`'s TUI again, and a full run
-takes every shot in the manifest. The committed images still date from before
-many TUI changes; they are to be retaken from the published 0.15.0 release
-build, so the site shows what users install. When a wait times out, the script names the
-scenario, the text it waited for and the last shot taken, then prints the
-pane.
+The committed images were taken in one run from the 0.15.0 release tree
+(#2110), with Terminal in full screen, so every shot is cropped to the pane
+and none shows window chrome. The BACnet/SC shots that changed after it were
+retaken in one run with `--crop` (#2890). Take a refresh in one run too, and
+crop it (full screen or `--crop`), so the set keeps one look. When a wait times out, the script names the scenario, the
+text it waited for and the last shot taken, then prints the pane.
 
 ## Retained CI and publication reference
 
@@ -325,7 +367,7 @@ artifact or fetch a mutable branch in the deployment job.
 - `src/data/support.json`: the capability tables on `project/conformance`
   (#1496), generated from the code by
   `crates/bacnet-integration-tests/support_tables.rs`; don't edit it. Run
-  `cargo run -p bacnet-integration-tests --example support-tables` to
+  `cargo run -p bacnet-integration-tests --features sc-tls --example support-tables` to
   regenerate it. A workspace test fails when it is stale, so a PR that adds
   an object type, a listed service or a transport feature regenerates it.
   `src/lib/support.mjs` turns it into the page's tables, for the

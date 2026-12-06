@@ -22,10 +22,10 @@ use bacnet_services::read_range::{
 };
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, RangeError, Refusal};
 use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
 
-use crate::client::BACnetClient;
+use crate::client::{BACnetClient, ToStation};
 
 /// Where a paged log read starts, or resumes from a checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -137,9 +137,42 @@ pub fn unsigned_value(value: &[u8]) -> Result<u64, Error> {
     Ok(count)
 }
 
+/// A paged log read's requests, every one to the station `to`, whatever MAC
+/// the reader passes.
+struct At<'a, T: TransportPort + 'static, A: ToStation + ?Sized> {
+    client: &'a BACnetClient<T>,
+    to: &'a A,
+}
+
+impl<T: TransportPort + 'static, A: ToStation + ?Sized> LogRequester for At<'_, T, A> {
+    async fn read_unsigned(
+        &self,
+        _: &[u8],
+        log: ObjectIdentifier,
+        property: PropertyIdentifier,
+    ) -> Result<u64, Error> {
+        let ack = self
+            .client
+            .read_property(self.to, log, property, None)
+            .await?;
+        unsigned_value(&ack.property_value)
+    }
+
+    async fn read_range_lenient(
+        &self,
+        _: &[u8],
+        request: &ReadRangeRequest,
+    ) -> Result<ReadRangeReply, Error> {
+        self.client
+            .read_range_with(self.to, request, ReadRangeValidation::Lenient)
+            .await
+    }
+}
+
 impl<T: TransportPort + 'static> BACnetClient<T> {
-    /// Read one page of `log`'s Log_Buffer from `cursor`, asking for up to
-    /// `page_size` records (1..=32767); see [`read_log_page`].
+    /// Read one page of `log`'s Log_Buffer on the station `to` from
+    /// `cursor`, asking for up to `page_size` records (1..=32767); see
+    /// [`read_log_page`]. Every request of the page goes to `to`.
     ///
     /// ```no_run
     /// # use bacnet_client::client::BACnetClient;
@@ -163,12 +196,12 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// ```
     pub async fn read_log_page(
         &self,
-        mac: &[u8],
+        to: &(impl ToStation + ?Sized),
         log: ObjectIdentifier,
         cursor: LogCursor,
         page_size: u16,
     ) -> Result<LogPage, Error> {
-        read_log_page(self, mac, log, cursor, page_size).await
+        read_log_page(&At { client: self, to }, &[], log, cursor, page_size).await
     }
 }
 
@@ -198,10 +231,10 @@ impl SequenceSpace {
                     max: u64::from(u32::MAX),
                 })
             }
-            other => Err(Error::Encoding(format!(
+            other => Err(Error::InvalidArgument(Refusal::text(format!(
                 "a paged log read needs a Trend Log, Event Log, Trend Log Multiple or \
                  Audit Log, not {other}"
-            ))),
+            )))),
         }
     }
 
@@ -245,9 +278,12 @@ impl SequenceSpace {
     /// Total_Record_Count.
     pub(crate) fn window(self, record_count: u64, total: u64) -> Result<Window, Error> {
         if record_count > self.max || total > self.max {
-            return Err(Error::OutOfRange(format!(
-                "log counts {record_count} and {total} exceed the log's sequence range"
-            )));
+            // The static form of the same text (#1833).
+            return Err(
+                RangeError::new("log counts {} and {} exceed the log's sequence range")
+                    .with_values(record_count, total)
+                    .into(),
+            );
         }
         if record_count == 0 {
             return Ok(Window::Empty {
@@ -265,9 +301,10 @@ impl SequenceSpace {
 fn page_count(page_size: u16) -> Result<i32, Error> {
     match i16::try_from(page_size) {
         Ok(count @ 1..) => Ok(i32::from(count)),
-        _ => Err(Error::Encoding(format!(
-            "log page size must be 1..=32767, got {page_size}"
-        ))),
+        _ => Err(Error::InvalidArgument(
+            Refusal::new("log page size must be 1..=32767, got {}")
+                .with_value(u64::from(page_size)),
+        )),
     }
 }
 

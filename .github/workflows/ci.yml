@@ -82,7 +82,7 @@ env:
   # else in the workspace turns on (#906). bacnet-cli's `tui` is a default
   # feature (#974), so every workspace run has it. bacnet-benchmarks/console
   # is left out: it needs tokio_unstable.
-  LINUX_FEATURES: bacnet-types/serde,bacnet-encoding/heapless,bacnet-mstp-codec/bytes,bacnet-mstp-codec/heapless,bacnet-mstp-core/alloc,bacnet-bip-codec/bytes,bacnet-bip-codec/heapless,bacnet-router-core/bip,bacnet-router-core/mstp,bacnet-transport/ipv6,bacnet-transport/sc-tls,bacnet-transport/serial,bacnet-transport/serial-gpio,bacnet-transport/ethernet,bacnet-client/ipv6,bacnet-client/sc-tls,bacnet-server/sc-tls,bacnet-endpoint/sc-tls,bacnet-integration-tests/ipv6,bacnet-integration-tests/ethernet,bacnet-integration-tests/sc-tls,bacnet-cli/sc-tls,bacnet-cli/pcap,bacnet-cli/serial,bacnet-cli/mcp
+  LINUX_FEATURES: bacnet-types/serde,bacnet-encoding/heapless,bacnet-mstp-codec/bytes,bacnet-mstp-codec/heapless,bacnet-mstp-core/alloc,bacnet-bip-codec/bytes,bacnet-bip-codec/heapless,bacnet-router-core/bip,bacnet-router-core/mstp,bacnet-transport/ipv6,bacnet-transport/sc-tls,bacnet-transport/serial,bacnet-transport/serial-gpio,bacnet-transport/ethernet,bacnet-client/ipv6,bacnet-client/sc-tls,bacnet-server/sc-tls,bacnet-endpoint/sc-tls,bacnet-integration-tests/ipv6,bacnet-integration-tests/ethernet,bacnet-integration-tests/sc-tls,bacnet-ops/serial,bacnet-cli/sc-tls,bacnet-cli/pcap,bacnet-cli/serial,bacnet-cli/mcp,firmware-link/reporting-multiple
 
 jobs:
   # Whether this push to dev can skip the Lean jobs (#1466): see
@@ -189,6 +189,11 @@ jobs:
         run: cargo fmt --all --check
       - name: File-size cap (700 LOC)
         run: bash scripts/ci/check-file-size.sh
+      # std locks are taken poisoned or not, through bacnet_types::sync (#2559).
+      - name: Lock-poison policy
+        run: |
+          python3 scripts/ci/check-lock-poison.py --self-test
+          python3 scripts/ci/check-lock-poison.py
       - name: No-secret scan
         run: |
           bash scripts/ci/test-check-no-secrets.sh
@@ -208,6 +213,7 @@ jobs:
       - name: Changelog fragments
         run: |
           python3 -m unittest discover -s scripts -p 'test_changelog.py'
+          python3 -m unittest discover -s scripts -p 'test_xd_strip.py'
           python3 scripts/changelog.py check
 
   clippy:
@@ -225,7 +231,7 @@ jobs:
       NO_STD_TARGETS: thumbv6m-none-eabi thumbv7em-none-eabihf riscv32imac-unknown-none-elf
       # Targets the firmware link test builds its images for (#1626), each with
       # budgets in firmware/link/size-budget.toml; in the cache key too.
-      FIRMWARE_TARGETS: thumbv7m-none-eabi thumbv6m-none-eabi riscv32imc-unknown-none-elf thumbv7em-none-eabihf
+      FIRMWARE_TARGETS: thumbv7m-none-eabi thumbv6m-none-eabi riscv32imc-unknown-none-elf thumbv7em-none-eabihf riscv32imac-unknown-none-elf
       # pcap for bacnet-cli, whose build script loads libpcap.
       APT_PACKAGES: libpcap-dev
     steps:
@@ -289,12 +295,17 @@ jobs:
           rustup target add $NO_STD_TARGETS
           # shellcheck disable=SC2086
           bash scripts/ci/check-no-std.sh $NO_STD_TARGETS
-      # bacnet-types, bacnet-encoding, bacnet-services and bacnet-objects
-      # with alloc and without std, tests included: Test runs those tests,
-      # and no run above lints them (#1613, #1615).
+      # bacnet-types, bacnet-encoding, bacnet-services, bacnet-objects and
+      # bacnet-device-core with alloc and without std, tests included: Test
+      # runs those tests, and no run above lints them (#1613, #1615, #2178).
+      # bacnet-objects' capability features and bacnet-device-core's
+      # structured-writes, cov-multiple, event-reporting, event-enrollment and
+      # zone-writes on, as std has them (#2215, #2210, #2320, #2303, #2319,
+      # #2395);
+      # check-default-features.sh lints them off.
       - name: Clippy (no_std crates with alloc, all targets)
         if: ${{ !cancelled() }}
-        run: cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects --no-default-features --features alloc --all-targets --locked -- -D warnings
+        run: cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-objects/zone-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple,bacnet-device-core/event-reporting,bacnet-device-core/event-enrollment,bacnet-device-core/zone-writes --all-targets --locked -- -D warnings
       # And without alloc either, the allocation-free profile (#1614).
       - name: Clippy (no_std crates without alloc, all targets)
         if: ${{ !cancelled() }}
@@ -305,7 +316,9 @@ jobs:
       # B/IP codec, node and BBMD, and a router between B/IP and MS/TP with
       # no allocator (#1664, #1667, #1679), and
       # bacnet-encoding and bacnet-services with one, its critical section
-      # and, without compare-and-swap, portable-atomic (#1635). It links with
+      # and, without compare-and-swap, portable-atomic (#1635), and
+      # bacnet-device-core over bacnet-objects with one, on the targets with
+      # compare-and-swap (riscv32imac for that image alone, #2178). It links with
       # the rust-lld that rustc ships, so the targets' core libraries are all
       # it needs. Nothing runs the images; the scenarios they link run in Test.
       - name: Firmware link test (bare-metal images, size budgets)
@@ -384,13 +397,32 @@ jobs:
       # For bacnet-objects that is the inline save writer, the spin lock and
       # hashbrown's maps (#1615).
       # The tests themselves still link std; check-no-std.sh shows the code
-      # needs none.
+      # needs none. bacnet-objects' capability features and
+      # bacnet-device-core's structured-writes, cov-multiple, event-reporting
+      # and event-enrollment are on, as std has them (#2215, #2210, #2320,
+      # #2303, #2319).
       - name: no_std crates' tests (alloc, without std)
         if: ${{ !cancelled() }}
-        run: cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects --no-default-features --features alloc --locked --profile ci
+        run: cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-objects/zone-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple,bacnet-device-core/event-reporting,bacnet-device-core/event-enrollment,bacnet-device-core/zone-writes --locked --profile ci
+      # And with them all off, as the objects firmware image builds it: the
+      # tests that need a capability compile out, and
+      # capability_features_tests checks no object lends one (#2215). With
+      # bacnet-device-core over it, structured-writes off too, so its
+      # structured writes are refused (#2210), and the images' host
+      # scenarios, the points image's among them (#2445): the configuration
+      # that ships.
+      - name: bacnet-objects and bacnet-device-core tests (alloc, capability features and structured-writes off)
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p bacnet-objects -p bacnet-device-core -p firmware-link --no-default-features --features alloc,firmware-link/reporting,firmware-link/points --locked --profile ci
+      # The enrollment image's host scenario as that image builds it, with
+      # bacnet-device-core's event-enrollment on (#2319): apart from the
+      # step above, which keeps it off for the others.
+      - name: firmware-link enrollment scenario (as its image builds it)
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p firmware-link --no-default-features --features alloc,firmware-link/enrollment --locked --profile ci
       - name: no_std crates' doctests (alloc, without std)
         if: ${{ !cancelled() }}
-        run: cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects --no-default-features --features alloc --locked
+        run: cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-objects/zone-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple,bacnet-device-core/event-reporting,bacnet-device-core/event-enrollment,bacnet-device-core/zone-writes --locked
       # Without alloc either (#1614): the allocation-free profile's code, and
       # tests/no_alloc_subset.rs, which counts the subset's allocations: none.
       - name: no_std crates' tests (without alloc)
@@ -491,7 +523,8 @@ jobs:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       # Publishable crates with consumer-visible features, the no_std builds
-      # of bacnet-types, bacnet-encoding, bacnet-services and bacnet-objects (alloc, no std),
+      # of bacnet-types, bacnet-encoding, bacnet-services, bacnet-objects and
+      # bacnet-device-core (alloc, no std),
       # then the ethernet, serial and serial-gpio transport checks and a
       # linked bacnet-cli pcap build.
       - run: bash scripts/ci/check-msrv.sh --linux-native

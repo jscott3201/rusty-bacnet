@@ -1,3 +1,4 @@
+use bacnet_objects::property_metadata::PropertyMetadata;
 use std::borrow::Cow;
 
 use bacnet_encoding::primitives::encode_timestamp_choice;
@@ -52,7 +53,11 @@ impl BACnetObject for LargeSummaryObject {
     }
 
     fn object_name(&self) -> &str {
-        "LARGE-SUMMARY"
+        if self.oid.instance_number() == 1 {
+            "LARGE-SUMMARY"
+        } else {
+            "LARGE-SUMMARY-2"
+        }
     }
 
     fn read_property(
@@ -97,8 +102,8 @@ impl BACnetObject for LargeSummaryObject {
         ))
     }
 
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        Cow::Borrowed(&[
+    fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+        crate::test_rows::read_only(&[
             PropertyIdentifier::EVENT_STATE,
             PropertyIdentifier::ACKED_TRANSITIONS,
             PropertyIdentifier::EVENT_TIME_STAMPS,
@@ -130,7 +135,12 @@ fn service_request() -> Bytes {
 
 fn full_service_ack() -> Bytes {
     let mut encoded = BytesMut::new();
-    handlers::handle_get_event_information(&database(), &service_request(), &mut encoded).unwrap();
+    bacnet_device_core::event::handle_get_event_information(
+        &database(),
+        &service_request(),
+        &mut encoded,
+    )
+    .unwrap();
     encoded.freeze()
 }
 
@@ -186,7 +196,15 @@ async fn dispatch_with_budget(
     Arc<crate::server::request_tasks::RequestTasks>,
 ) {
     let (network, sent) = recording_network();
-    let db = Arc::new(RwLock::new(database()));
+    let mut database = database();
+    if budget.max_objects == 1 {
+        // The budget counts the objects a request reads, and the class
+        // isn't one (#2920): a second summary object takes it past one.
+        let mut second = LargeSummaryObject::new();
+        second.oid = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 2).unwrap();
+        database.add(Box::new(second)).unwrap();
+    }
+    let db = Arc::new(RwLock::new(database));
     let seg_ack_senders = Arc::new(segmented_send::SegmentedSendRegistry::default());
     let confirmed_request_tracker = Arc::new(ConfirmedRequestTracker::default());
     let config = ServerConfig {
@@ -233,8 +251,13 @@ async fn dispatch_with_budget(
 async fn first_summary_over_unsegmented_budget_uses_buffer_overflow_abort() {
     assert!(unsegmented_apdu_len(full_service_ack()) > 50);
     for (client_max_apdu, local_max_apdu) in [(50, 1476), (480, 50)] {
-        let (sent, _, _, _owner) =
-            dispatch(Segmentation::NONE, false, client_max_apdu, local_max_apdu).await;
+        let (sent, _, _, _owner) = dispatch(
+            Segmentation::NO_SEGMENTATION,
+            false,
+            client_max_apdu,
+            local_max_apdu,
+        )
+        .await;
         wait_for_sent_len(&sent, 1).await;
         assert_eq!(sent_count(&sent), 1);
         assert_eq!(abort_reason(&sent, 0), AbortReason::BUFFER_OVERFLOW);
@@ -243,7 +266,7 @@ async fn first_summary_over_unsegmented_budget_uses_buffer_overflow_abort() {
 
 #[tokio::test]
 async fn get_event_information_configured_abort_independent_of_segmentation() {
-    for segmentation in [Segmentation::NONE, Segmentation::BOTH] {
+    for segmentation in [Segmentation::NO_SEGMENTATION, Segmentation::SEGMENTED_BOTH] {
         for (budget, expected) in [
             (
                 GetEventInformationBudget {
@@ -276,7 +299,7 @@ async fn segmentation_capable_dispatch_retains_the_complete_service_ack() {
     assert!(unsegmented_apdu_len(expected.clone()) > 50);
     let (sent, seg_ack_senders, source_mac, owner) = tokio::time::timeout(
         Duration::from_secs(1),
-        dispatch(Segmentation::BOTH, true, 50, 1476),
+        dispatch(Segmentation::SEGMENTED_BOTH, true, 50, 1476),
     )
     .await
     .expect("parent must return without awaiting segmented response ACKs");

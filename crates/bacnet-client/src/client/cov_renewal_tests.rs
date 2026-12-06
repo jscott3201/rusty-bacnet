@@ -5,7 +5,7 @@ use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::cov::SubscribeCOVRequest;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_transport::port::{ReceivedNpdu, TransportPort};
-use bacnet_types::enums::{AbortReason, ObjectType, PropertyIdentifier};
+use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 
 fn analog_object(instance: u32) -> ObjectIdentifier {
@@ -16,8 +16,8 @@ fn cov_notification(
     subscriber_process_identifier: u32,
     monitored_object_identifier: ObjectIdentifier,
     time_remaining: u32,
-) -> COVNotificationRequest {
-    COVNotificationRequest {
+) -> CovNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 100).unwrap(),
         monitored_object_identifier,
@@ -36,8 +36,8 @@ fn received_cov_notification(
     monitored_object_identifier: ObjectIdentifier,
     time_remaining: u32,
     source_mac: &[u8],
-) -> ReceivedCOVNotification {
-    ReceivedCOVNotification::new(
+) -> CovEvent {
+    CovEvent::Object(ReceivedCOVNotification::new(
         cov_notification(
             subscriber_process_identifier,
             monitored_object_identifier,
@@ -45,8 +45,8 @@ fn received_cov_notification(
         ),
         source_mac,
         &None,
-        COVNotificationDelivery::Unconfirmed,
-    )
+        CovNotificationDelivery::Unconfirmed,
+    ))
 }
 
 async fn send_local_simple_ack<T: TransportPort>(
@@ -115,7 +115,7 @@ async fn send_unconfirmed_cov_notification<T: TransportPort>(
         time_remaining,
     );
     let mut service_request = BytesMut::new();
-    notification.encode(&mut service_request);
+    notification.encode(&mut service_request).unwrap();
     let apdu = Apdu::UnconfirmedRequest(UnconfirmedRequest {
         service_choice: UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION,
         service_request: service_request.freeze(),
@@ -155,7 +155,7 @@ async fn managed_cov_subscription_uses_notification_observed_during_initial_subs
     let start = tokio::spawn(async move {
         client_for_task
             .manage_cov_subscription(
-                CovTarget::local(&peer_mac_for_task),
+                &Station::local(&peer_mac_for_task),
                 subscriber_process_identifier,
                 monitored_object,
                 false,
@@ -238,7 +238,7 @@ async fn managed_cov_subscription_renews_before_requested_lifetime() {
     let start = tokio::spawn(async move {
         client_for_task
             .manage_cov_subscription(
-                CovTarget::local(&peer_mac_for_task),
+                &Station::local(&peer_mac_for_task),
                 subscriber_process_identifier,
                 monitored_object,
                 false,
@@ -330,7 +330,7 @@ async fn managed_cov_subscription_uses_observed_time_remaining() {
     let start = tokio::spawn(async move {
         client_for_task
             .manage_cov_subscription(
-                CovTarget::local(&peer_mac_for_task),
+                &Station::local(&peer_mac_for_task),
                 subscriber_process_identifier,
                 monitored_object,
                 false,
@@ -444,7 +444,7 @@ async fn managed_cov_subscription_stop_cancels_in_flight_renewal() {
     let start = tokio::spawn(async move {
         client_for_task
             .manage_cov_subscription(
-                CovTarget::local(&peer_mac_for_task),
+                &Station::local(&peer_mac_for_task),
                 subscriber_process_identifier,
                 monitored_object,
                 false,
@@ -475,7 +475,7 @@ async fn managed_cov_subscription_stop_cancels_in_flight_renewal() {
     timeout(Duration::from_millis(500), managed.stop())
         .await
         .expect("managed stop should cancel in-flight renewal promptly");
-    assert_eq!(client.tsm.lock().await.pending_count(), 0);
+    assert_eq!(client.tsm.lock().pending_count(), 0);
 
     let mut client = match Arc::try_unwrap(client) {
         Ok(client) => client,
@@ -509,7 +509,7 @@ async fn managed_cov_subscription_records_failure_without_event_receiver() {
     let start = tokio::spawn(async move {
         client_for_task
             .manage_cov_subscription(
-                CovTarget::local(&peer_mac_for_task),
+                &Station::local(&peer_mac_for_task),
                 subscriber_process_identifier,
                 monitored_object,
                 false,
@@ -547,11 +547,8 @@ async fn managed_cov_subscription_records_failure_without_event_receiver() {
     let Some(ManagedCOVSubscriptionEvent::RenewalFailed { error }) = managed.last_event() else {
         panic!("expected durable RenewalFailed event");
     };
-    assert_eq!(
-        error,
-        format!("BACnet abort: reason={}", AbortReason::TSM_TIMEOUT.to_raw())
-    );
-    assert_eq!(client.tsm.lock().await.pending_count(), 0);
+    assert_eq!(error, "BACnet abort: tsm-timeout");
+    assert_eq!(client.tsm.lock().pending_count(), 0);
 
     managed.stop().await;
     let mut client = match Arc::try_unwrap(client) {
@@ -580,7 +577,7 @@ async fn managed_cov_subscription_validates_finite_lifetime_options() {
 
     let zero_lifetime = match Arc::clone(&client)
         .manage_cov_subscription(
-            CovTarget::local(&peer_mac),
+            &Station::local(&peer_mac),
             4003,
             monitored_object,
             false,
@@ -600,7 +597,7 @@ async fn managed_cov_subscription_validates_finite_lifetime_options() {
 
     let oversized_margin = match Arc::clone(&client)
         .manage_cov_subscription(
-            CovTarget::local(&peer_mac),
+            &Station::local(&peer_mac),
             4003,
             monitored_object,
             false,
@@ -621,7 +618,7 @@ async fn managed_cov_subscription_validates_finite_lifetime_options() {
     for capacity in [0, MAX_COV_CHANNEL_CAPACITY + 1] {
         let invalid_capacity = match Arc::clone(&client)
             .manage_cov_subscription(
-                CovTarget::local(&peer_mac),
+                &Station::local(&peer_mac),
                 4003,
                 monitored_object,
                 false,
@@ -680,7 +677,7 @@ async fn managed_cov_property_subscription_renews_with_subscribe_cov_property() 
     let start = tokio::spawn(async move {
         client_for_task
             .manage_cov_property_subscription(
-                CovTarget::local(&peer_mac_for_task),
+                &Station::local(&peer_mac_for_task),
                 subscription,
                 ManagedCOVSubscriptionOptions::default()
                     .with_renewal_margin(Duration::from_millis(1500)),

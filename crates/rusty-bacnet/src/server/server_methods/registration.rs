@@ -94,6 +94,7 @@ impl BACnetServer {
         recipients: Option<Vec<Bound<'_, PyAny>>>,
     ) -> PyResult<()> {
         let recipients = crate::types::destinations(recipients)?;
+        self.precheck_pending(ObjectType::NOTIFICATION_CLASS, instance, name)?;
         let mut nc = match storage_path {
             Some(path) => {
                 let storage =
@@ -118,6 +119,7 @@ impl BACnetServer {
         storage_path: &str,
         buffer_size: u32,
     ) -> PyResult<()> {
+        self.precheck_pending(ObjectType::AUDIT_LOG, instance, name)?;
         let storage = Arc::new(FileAuditLogPersistence::new(storage_path).map_err(to_py_err)?);
         let al = AuditLogObject::new(instance, name, buffer_size, storage).map_err(to_py_err)?;
         self.push_pending(Box::new(al))
@@ -160,16 +162,181 @@ impl BACnetServer {
     }
 
     /// Add a Timer object to the server (before starting).
-    #[pyo3(signature = (instance, name))]
-    fn add_timer(&self, instance: u32, name: &str) -> PyResult<()> {
-        let obj = TimerObject::new(instance, name).map_err(to_py_err)?;
+    ///
+    /// With `state_change_values` or `references`, the Timer serves
+    /// State_Change_Values, List_Of_Object_Property_References and
+    /// Priority_For_Writing (#2206): each transition writes its element of
+    /// `state_change_values` to every reference at `priority_for_writing`.
+    /// `state_change_values` holds seven entries, IDLE_TO_RUNNING first; an
+    /// entry is a primitive `PropertyValue` (a NULL relinquishes) or `None`,
+    /// which writes nothing. References take the `add_channel` members shape,
+    /// and `priority_for_writing` defaults to 16. A wrong shape or type raises
+    /// TypeError or ValueError, as does `priority_for_writing` given alone;
+    /// the Timer's setter refuses a priority outside 1..=16 with
+    /// VALUE_OUT_OF_RANGE.
+    ///
+    /// With `storage_path` (a `str`), the Timer keeps in that file what a
+    /// peer writes to State_Change_Values, List_Of_Object_Property_References
+    /// (with Priority_For_Writing), Default_Timeout (#2312) and Description
+    /// (#2364), and a saved write wins over the keywords at the next start. A write that cannot
+    /// be saved is refused with DEVICE / OPERATIONAL_PROBLEM.
+    /// `clear_written_config` drops what was saved first, so the keywords
+    /// apply. A file that doesn't load raises BacnetError.
+    #[pyo3(signature = (
+        instance,
+        name,
+        *,
+        state_change_values=None,
+        references=None,
+        priority_for_writing=None,
+        storage_path=None,
+        clear_written_config=false
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn add_timer(
+        &self,
+        instance: u32,
+        name: &str,
+        state_change_values: Option<Vec<Option<crate::types::PyPropertyValue>>>,
+        references: Option<Bound<'_, PyAny>>,
+        priority_for_writing: Option<u64>,
+        storage_path: Option<&str>,
+        clear_written_config: bool,
+    ) -> PyResult<()> {
+        let set = if state_change_values.is_none() && references.is_none() {
+            if priority_for_writing.is_some() {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "priority_for_writing needs state_change_values or references",
+                ));
+            }
+            None
+        } else {
+            // Past 255 is out of range too: the setter refuses 0 as it would.
+            let priority = priority_for_writing.map_or(16, |p| u8::try_from(p).unwrap_or(0));
+            let values = timer_values(state_change_values)?;
+            let references = references
+                .map(|references| self.members_from_py(&references, "references"))
+                .transpose()?
+                .unwrap_or_default();
+            Some((values, references, priority))
+        };
+        self.precheck_pending(ObjectType::TIMER, instance, name)?;
+        // The setter's checks, run on a scratch Timer first: the real one
+        // may clear its storage file, which a refusal must leave alone.
+        if let Some((values, references, priority)) = &set {
+            TimerObject::new(instance, name)
+                .and_then(|mut scratch| {
+                    scratch.set_state_change(values.clone(), references.clone(), *priority)
+                })
+                .map_err(to_py_err)?;
+        }
+        let mut obj = match storage_path {
+            Some(path) => {
+                timer_on_storage(instance, name, path, clear_written_config).map_err(to_py_err)?
+            }
+            None => TimerObject::new(instance, name).map_err(to_py_err)?,
+        };
+        if let Some((values, references, priority)) = set {
+            obj.set_state_change(values, references, priority)
+                .map_err(to_py_err)?;
+        }
         self.push_pending(Box::new(obj))
     }
 
     /// Add a Load Control object to the server (before starting).
-    #[pyo3(signature = (instance, name))]
-    fn add_load_control(&self, instance: u32, name: &str) -> PyResult<()> {
-        let obj = LoadControlObject::new(instance, name).map_err(to_py_err)?;
+    ///
+    /// `shed_levels` sets Shed_Levels and Shed_Level_Descriptions together,
+    /// as `(level, description)` pairs in order of increasing shed; a level
+    /// of 0, the no-shed level, raises BacnetProtocolError. `shed` and `stop`
+    /// are the application's route for the loads (#2479, see
+    /// [`crate::load_shedder`]): `shed` gets a `ShedRequest` and answers how
+    /// the loads stand, and `stop` hears that a request it was asked about
+    /// ended. Without `shed` nothing is shed. `full_duty_baseline`
+    /// (kilowatts) and `state_description` serve those optional properties,
+    /// and `agreed_duty_window` (minutes) is the Duty_Window a request takes
+    /// when no client wrote one.
+    ///
+    /// With `storage_path` (a `str`), the object keeps its shed request in
+    /// that file (#2497): the request properties, the agreed Duty_Window,
+    /// the shed state, Enable, and a Description and the Shed_Levels
+    /// elements a client wrote (#2502). A rebuilt object looks at a request
+    /// that was pending or being shed again, as though Start_Time had just
+    /// been written, and calls `shed` for it; one that was being shed calls
+    /// `stop` when it ends. A write that cannot be saved is refused with
+    /// DEVICE / OPERATIONAL_PROBLEM. The shed levels, baseline and state
+    /// description are configuration the file does not keep: give them as
+    /// keywords here at every start, so a restored request is put to `shed`
+    /// with them. A written Shed_Levels element wins over the keyword's level
+    /// for it, one past the end of the keyword's array is dropped, and
+    /// `set_load_control_shed_levels_local` drops the written ones;
+    /// `clear_written_shed_levels=True` drops them first, so the keyword
+    /// applies whole (a refused level raises with the file untouched; the
+    /// keyword does nothing without `storage_path`). Without `shed_levels`
+    /// the written ones are neither
+    /// served nor dropped: the file keeps them for a start that gives the
+    /// levels. The `set_load_control_*_local` methods work only once the
+    /// server runs, after that first look, so use them for changes while it
+    /// runs. Give each Load Control its own file; one that holds another
+    /// object's request raises BacnetError.
+    #[pyo3(signature = (
+        instance,
+        name,
+        *,
+        shed_levels=None,
+        shed=None,
+        stop=None,
+        full_duty_baseline=None,
+        state_description=None,
+        agreed_duty_window=None,
+        storage_path=None,
+        clear_written_shed_levels=false
+    ))]
+    fn add_load_control(
+        &self,
+        instance: u32,
+        name: &str,
+        shed_levels: Option<Vec<(u64, String)>>,
+        shed: Option<&Bound<'_, PyAny>>,
+        stop: Option<&Bound<'_, PyAny>>,
+        full_duty_baseline: Option<f64>,
+        state_description: Option<String>,
+        agreed_duty_window: Option<u64>,
+        storage_path: Option<&str>,
+        clear_written_shed_levels: bool,
+    ) -> PyResult<()> {
+        let shedder = crate::load_shedder::PyLoadShedder::parse(shed, stop)?;
+        self.precheck_pending(ObjectType::LOAD_CONTROL, instance, name)?;
+        let mut obj = match storage_path {
+            Some(path) => {
+                let storage = Arc::new(FileLoadControlPersistence::new(path).map_err(to_py_err)?);
+                LoadControlObject::with_persistence(instance, name, storage).map_err(to_py_err)?
+            }
+            None => LoadControlObject::new(instance, name).map_err(to_py_err)?,
+        };
+        // Before the levels are set, so `shed_levels` applies whole. The
+        // levels are checked first, so a refused one leaves the file as it
+        // was. Without storage there is nothing to clear.
+        if clear_written_shed_levels {
+            if let Some(levels) = &shed_levels {
+                obj.set_shed_levels(levels.clone()).map_err(to_py_err)?;
+            }
+            obj.clear_written_shed_levels().map_err(to_py_err)?;
+        }
+        if let Some(levels) = shed_levels {
+            obj.set_shed_levels(levels).map_err(to_py_err)?;
+        }
+        if let Some(kilowatts) = full_duty_baseline {
+            // A value past REAL's range rounds to infinity, which is refused.
+            obj.set_full_duty_baseline(Some(kilowatts as f32))
+                .map_err(to_py_err)?;
+        }
+        obj.set_state_description(state_description);
+        if let Some(minutes) = agreed_duty_window {
+            obj.set_agreed_duty_window(minutes);
+        }
+        if let Some(shedder) = shedder {
+            obj.set_shedder(Arc::new(shedder));
+        }
         self.push_pending(Box::new(obj))
     }
 
@@ -245,15 +412,29 @@ impl BACnetServer {
     }
 
     /// Add an Alert Enrollment object to the server (before starting).
-    #[pyo3(signature = (instance, name, initial_source))]
+    ///
+    /// `storage_path` and `clear_written_reporting` keep the reporting
+    /// settings and Description a peer writes in that file, as on
+    /// `add_analog_input` (#2331, #2364).
+    #[pyo3(signature = (
+        instance, name, initial_source, *, storage_path=None, clear_written_reporting=false
+    ))]
     fn add_alert_enrollment(
         &self,
         instance: u32,
         name: &str,
         initial_source: PyObjectIdentifier,
+        storage_path: Option<&str>,
+        clear_written_reporting: bool,
     ) -> PyResult<()> {
-        let obj = AlertEnrollmentObject::new(instance, name, initial_source.to_rust())
-            .map_err(to_py_err)?;
+        self.precheck_pending(ObjectType::ALERT_ENROLLMENT, instance, name)?;
+        let obj = crate::object_options::keep_reporting(
+            || AlertEnrollmentObject::new(instance, name, initial_source.to_rust()),
+            storage_path,
+            clear_written_reporting,
+            AlertEnrollmentObject::with_reporting_persistence,
+            AlertEnrollmentObject::clear_written_reporting,
+        )?;
         self.push_pending(Box::new(obj))
     }
 
@@ -426,19 +607,99 @@ impl BACnetServer {
     /// `event_type` defaults to `EventType.CHANGE_OF_BITSTRING`. Event_Type
     /// follows Event_Parameters; this type applies only while the legacy
     /// octet-string parameters, which name no algorithm, are held (#1868).
+    ///
+    /// `storage_path` and `clear_written_reporting` keep the reporting
+    /// settings and Description a peer writes in that file, as on
+    /// `add_analog_input` (#2331, #2364). The file keeps a written
+    /// Event_Parameters, Fault_Parameters and Time_Delay_Normal too, and
+    /// the restarted enrollment is evaluated with them: Event_Type and
+    /// Fault_Type follow the restored parameters. Time_Delay is a member
+    /// of Event_Parameters and is kept with them. With `storage_path`,
+    /// Event_Parameters or Fault_Parameters whose encoding is past 64 KiB
+    /// are refused with NO_SPACE_TO_WRITE_PROPERTY; without it the
+    /// enrollment takes them as before.
+    ///
+    /// `object_property_reference` names the property the enrollment
+    /// monitors, as an `(object, property)` or `(object, property,
+    /// array_index)` tuple or a `DeviceObjectPropertyReference` mapping,
+    /// the forms `add_trend_log` takes for `reference`. Peers can't write
+    /// it, so it applies at every start and is never saved; without it the
+    /// enrollment monitors nothing.
+    ///
+    /// The parameter keywords configure those three (#2426):
+    /// `event_parameters` and `fault_parameters`, each a `PropertyValue`
+    /// in the form `write_property_local` takes for the property (the
+    /// encoding through `PropertyValue.application_data`, or a value a read
+    /// of the property returned), and `time_delay_normal` (seconds). None
+    /// leaves the enrollment's default. Each value is checked as a write
+    /// of the property is, and one the enrollment refuses raises
+    /// BacnetProtocolError, such as octets that aren't one whole parameter
+    /// value. A negative delay raises OverflowError. A keyword value is
+    /// not held to the 64 KiB cap, which only a saved write meets.
+    /// The keywords apply before storage attaches, so they are never saved:
+    /// a value a peer wrote and the file holds is served over its keyword,
+    /// and the keyword applies again on a start that passes
+    /// `clear_written_reporting=True`. A `write_property_local` of a
+    /// parameter after the builder call is kept like a peer's write.
     #[pyo3(signature = (
         instance,
         name,
-        event_type=PyEventType { inner: EventType::CHANGE_OF_BITSTRING }
+        event_type=PyEventType { inner: EventType::CHANGE_OF_BITSTRING },
+        *,
+        object_property_reference=None,
+        event_parameters=None,
+        fault_parameters=None,
+        time_delay_normal=None,
+        storage_path=None,
+        clear_written_reporting=false
     ))]
+    #[allow(clippy::too_many_arguments)]
     fn add_event_enrollment(
         &self,
         instance: u32,
         name: &str,
         event_type: PyEventType,
+        object_property_reference: Option<&Bound<'_, PyAny>>,
+        event_parameters: Option<PyPropertyValue>,
+        fault_parameters: Option<PyPropertyValue>,
+        time_delay_normal: Option<u32>,
+        storage_path: Option<&str>,
+        clear_written_reporting: bool,
     ) -> PyResult<()> {
-        let obj =
-            EventEnrollmentObject::new(instance, name, event_type.to_rust()).map_err(to_py_err)?;
+        let parameters = crate::algorithm_keywords::AlgorithmKeywords::enrollment(
+            event_parameters.as_ref().map(|value| &value.inner),
+            fault_parameters.as_ref().map(|value| &value.inner),
+            time_delay_normal,
+        )
+        .map_err(to_py_err)?;
+        let reference = object_property_reference
+            .map(|value| {
+                let mut reference = vec![crate::types::property_reference_from_py(
+                    value,
+                    "object_property_reference",
+                )?];
+                crate::types::localize(
+                    &mut reference,
+                    crate::types::local_device(self.device_instance),
+                );
+                PyResult::Ok(reference.remove(0))
+            })
+            .transpose()?;
+        self.precheck_pending(ObjectType::EVENT_ENROLLMENT, instance, name)?;
+        let obj = crate::object_options::keep_reporting(
+            || {
+                let mut ee = EventEnrollmentObject::new(instance, name, event_type.to_rust())?;
+                if reference.is_some() {
+                    ee.set_object_property_reference(reference.clone())?;
+                }
+                parameters.apply(&mut ee)?;
+                Ok(ee)
+            },
+            storage_path,
+            clear_written_reporting,
+            EventEnrollmentObject::with_reporting_persistence,
+            EventEnrollmentObject::clear_written_reporting,
+        )?;
         self.push_pending(Box::new(obj))
     }
 
@@ -494,8 +755,10 @@ impl BACnetServer {
     /// on `add_trend_log`: a log reopened from it keeps its saved records
     /// and settings, ignores `total_record_count`, and appends a
     /// LOG_INTERRUPTED record (#1541); `buffer_size` wins over the saved
-    /// Buffer_Size.
-    /// `log_received_notifications` isn't saved and applies on every start.
+    /// Buffer_Size. The settings include the reporting settings a write set
+    /// (#1952); `clear_written_reporting` drops those first, as on
+    /// `add_trend_log`. `log_received_notifications` isn't saved and applies
+    /// on every start.
     #[pyo3(signature = (
         instance,
         name,
@@ -503,6 +766,7 @@ impl BACnetServer {
         log_received_notifications=false,
         *,
         storage_path=None,
+        clear_written_reporting=false,
         total_record_count=0
     ))]
     fn add_event_log(
@@ -512,8 +776,10 @@ impl BACnetServer {
         buffer_size: u32,
         log_received_notifications: bool,
         storage_path: Option<&str>,
+        clear_written_reporting: bool,
         total_record_count: u32,
     ) -> PyResult<()> {
+        self.precheck_pending(ObjectType::EVENT_LOG, instance, name)?;
         let mut obj = match storage_path {
             Some(path) => {
                 let storage = bacnet_objects::log_persistence::FileLogPersistence::new(path)
@@ -523,6 +789,9 @@ impl BACnetServer {
             None => EventLogObject::new(instance, name, buffer_size),
         }
         .map_err(to_py_err)?;
+        if clear_written_reporting {
+            obj.clear_written_reporting().map_err(to_py_err)?;
+        }
         obj.set_log_received_notifications(log_received_notifications);
         if !obj.reopened() {
             obj.restore_log_buffer(total_record_count, [])
@@ -622,3 +891,53 @@ fn command(
 #[cfg(test)]
 #[path = "registration_tests.rs"]
 mod tests;
+
+/// A Timer kept in the file at `path`. With `clear`, what the file holds is
+/// dropped first, and the Timer opened again on the cleared file, so it
+/// serves what a new Timer does until the keywords configure it: a cleared
+/// object keeps serving the written values, and `add_timer` has no keyword
+/// for Default_Timeout to set it back.
+fn timer_on_storage(
+    instance: u32,
+    name: &str,
+    path: &str,
+    clear: bool,
+) -> Result<TimerObject, bacnet_types::error::Error> {
+    let storage = Arc::new(bacnet_objects::write_config::FileWriteConfigPersistence::new(path)?);
+    let open = || TimerObject::with_persistence(instance, name, storage.clone());
+    let mut obj = open()?;
+    if clear {
+        obj.clear_written_config()?;
+        // Dropping it waits for its saves.
+        drop(obj);
+        obj = open()?;
+    }
+    Ok(obj)
+}
+
+/// The seven State_Change_Values entries `add_timer` takes; all `no-value`
+/// when omitted.
+fn timer_values(
+    values: Option<Vec<Option<crate::types::PyPropertyValue>>>,
+) -> PyResult<bacnet_objects::timer::StateChangeValues> {
+    use bacnet_types::constructed::BACnetTimerStateChangeValue as V;
+    let Some(values) = values else {
+        return Ok(core::array::from_fn(|_| V::NoValue));
+    };
+    let values: Vec<V> = values
+        .into_iter()
+        .map(|value| match value {
+            None => Ok(V::NoValue),
+            Some(value) if value.inner.is_primitive() => Ok(V::Primitive(value.inner)),
+            Some(_) => Err(pyo3::exceptions::PyTypeError::new_err(
+                "state_change_values entries must be None or a primitive PropertyValue",
+            )),
+        })
+        .collect::<PyResult<_>>()?;
+    values.try_into().map_err(|values: Vec<V>| {
+        pyo3::exceptions::PyValueError::new_err(format!(
+            "state_change_values needs 7 entries, one per transition, not {}",
+            values.len()
+        ))
+    })
+}

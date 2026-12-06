@@ -236,15 +236,15 @@ impl<
     /// current output. `false` when none waits.
     pub(super) fn write_announcement(&mut self) -> bool {
         let count = self.port_count;
-        let Some(index) = self.flows[..count]
-            .iter()
-            .position(|flow| flow.pending != Pending::None)
+        let Some((index, flow)) = self.flows[..count]
+            .iter_mut()
+            .enumerate()
+            .find(|(_, flow)| flow.pending != Pending::None)
         else {
             return false;
         };
         // At most 255 ports, so the index fits in a u8.
         let port = PortId(index as u8);
-        let flow = self.flows[index];
         let kind = match flow.pending {
             Pending::Available => NetworkMessageType::ROUTER_AVAILABLE_TO_NETWORK,
             _ => NetworkMessageType::ROUTER_BUSY_TO_NETWORK,
@@ -255,11 +255,14 @@ impl<
         let limit = self.ports[..count]
             .iter()
             .enumerate()
-            .filter(|(other, _)| *other != index)
+            .filter(|(other, _)| {
+                *other != index
+                    && !super::config::isolated_pair(&self.ports, port, PortId(*other as u8))
+            })
             .map(|(_, config)| usize::from(config.max_npdu.broadcast))
             .min();
         let Some(limit) = limit else {
-            self.flows[index].pending = Pending::None;
+            flow.pending = Pending::None;
             return true;
         };
         let per_message = limit.saturating_sub(3) >> 1;
@@ -276,7 +279,7 @@ impl<
             .take(per_message);
         let last = networks.clone().last();
         let Some(last) = last else {
-            self.flows[index].pending = Pending::None;
+            flow.pending = Pending::None;
             return true;
         };
         let header = Npdu::message(kind, &[]);
@@ -298,11 +301,11 @@ impl<
                     NetworkPriority::Normal,
                     Target::AllBut(port),
                 );
-                self.flows[index].cursor = u32::from(last) + 1;
+                flow.cursor = u32::from(last) + 1;
             }
             None => {
                 bump(&mut self.counters.write_failures);
-                self.flows[index].pending = Pending::None;
+                flow.pending = Pending::None;
             }
         }
         true

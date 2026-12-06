@@ -43,8 +43,17 @@ impl RejectOrigin {
     }
 
     fn new(port: PortId, to: &[u8], destination: Option<Address<'_>>, network: u16) -> Self {
-        // These addresses have already passed the ingress bounds.
-        let mac = |bytes: &[u8]| Mac::from_slice(bytes).unwrap_or(Mac::EMPTY);
+        // These addresses have already passed the ingress bounds: each is
+        // an admitted link source or a decoded SADR. A debug build checks,
+        // as the empty fallback would hide a longer one.
+        let mac = |bytes: &[u8]| {
+            debug_assert!(
+                bytes.len() <= crate::MAX_MAC_LEN,
+                "a {}-octet MAC",
+                bytes.len()
+            );
+            Mac::from_slice(bytes).unwrap_or(Mac::EMPTY)
+        };
         Self {
             port,
             to: mac(to),
@@ -82,9 +91,16 @@ impl<
     /// Whether `address` is this router: a port's network with the
     /// router's MAC on that port.
     pub(super) fn is_own(&self, address: Address<'_>) -> bool {
+        self.own_port(address).is_some()
+    }
+
+    /// The port at which `address` is this router, if it is.
+    pub(super) fn own_port(&self, address: Address<'_>) -> Option<PortId> {
         self.ports[..self.port_count]
             .iter()
-            .any(|port| port.network == address.network && port.mac == *address.mac)
+            .position(|port| port.network == address.network && port.mac == *address.mac)
+            // At most 255 ports.
+            .map(|index| PortId(index as u8))
     }
 
     /// Queue the reject naming `network` with `reason` that answers the
@@ -100,6 +116,9 @@ impl<
     /// - any other network: the link sender, which knows the way back, with
     ///   the origin as the reject's DNET and DADR.
     ///
+    /// An origin on a network of another isolated port than the arrival
+    /// one gets nothing: the reject would cross between them.
+    ///
     /// The reject carries no SNET and starts with a hop count of 255.
     pub(super) fn reject(
         &mut self,
@@ -111,7 +130,7 @@ impl<
     ) {
         if let Some(origin) = self.reject_origin(at, origin, network) {
             self.queue_reject(origin, reason);
-        } else {
+        } else if origin.is_some_and(|address| self.is_own(address)) {
             host.observe(Event::OwnOrigin { network });
         }
     }
@@ -131,7 +150,11 @@ impl<
                 match ports.iter().position(|port| port.network == origin.network) {
                     // At most 255 ports.
                     Some(index) => {
-                        RejectOrigin::new(PortId(index as u8), origin.mac, None, network)
+                        let port = PortId(index as u8);
+                        if super::config::isolated_pair(ports, at.port, port) {
+                            return None;
+                        }
+                        RejectOrigin::new(port, origin.mac, None, network)
                     }
                     None => RejectOrigin::new(at.port, at.source, Some(origin), network),
                 }
@@ -149,7 +172,8 @@ impl<
     /// DNET, or addressed to the router's own address, is for the router.
     /// Any other is routed toward the node its DNET and DADR name, without
     /// a reachability check, and is dropped when the router can't: its
-    /// DNET is 0xFFFF or the arrival network, or the table has no route.
+    /// DNET is 0xFFFF or the arrival network, or the table has no route,
+    /// or its route lies between two isolated ports.
     /// One for a group DADR on its delivery port is dropped and counted as
     /// any network message is. Nothing answers a reject.
     pub(super) fn pass_on_reject<'f>(
@@ -168,6 +192,9 @@ impl<
             network => self.table.lookup(network),
         };
         match route {
+            Some(route) if super::config::isolated_pair(&self.ports, at.port, route.port()) => {
+                self.isolated_drop()
+            }
             // Never as a broadcast (decisions L23 and L24 on #1677).
             Some(route) if self.group_of(&route, npdu) != Group::No => self.group_drop(),
             Some(route) => self.forward(at, npdu, &route, host),

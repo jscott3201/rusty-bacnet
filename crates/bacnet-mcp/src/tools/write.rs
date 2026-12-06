@@ -10,19 +10,24 @@
 //! 120 s), the targets are read again under the workspace's lock, a
 //! preview that changed is refused as stale, and the writes go through
 //! the shared desk, which records each in the ledger before it is sent.
-//! Targets are numbers only: nothing a device reports chooses what is
-//! written.
+//! A client older than 2026-07-28 that takes the older elicitation
+//! requests is asked by the server instead (`write_confirm`, #2158), and
+//! its answer goes through the same retry. Targets are numbers only:
+//! nothing a device reports chooses what is written.
 
 use std::sync::Arc;
 
+use bacnet_ops::DeviceAddress;
 use bacnet_ops::parse::{parse_object_specifier, parse_property, parse_value_for};
-use bacnet_ops::safety::audit::{Audit, Context};
-use bacnet_ops::safety::desk::{self, Caller};
-use bacnet_ops::safety::ledger::Ledger;
-use bacnet_ops::safety::{FrontEnd, Gate, Preview, Tier, WriteSpec, item_json};
+use bacnet_ops::target::AddressStyle;
+use bacnet_tool::safety::audit::{Audit, Context};
+use bacnet_tool::safety::desk::{self, Caller};
+use bacnet_tool::safety::ledger::Ledger;
+use bacnet_tool::safety::{FrontEnd, Gate, Preview, Tier, WriteSpec, item_json};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::primitives::ObjectIdentifier;
+use rmcp::RoleServer;
 use rmcp::model::{InputRequest, InputRequests, InputRequiredResult, InputResponses};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -32,12 +37,26 @@ use super::{Spec, schema};
 use crate::context::{Call, Ctx, DeviceArg};
 use crate::errors::ToolError;
 use crate::policy::{MAX_WRITES, Workspace};
-use crate::writes::{Approval, Approver, ClientElicitation, Deny, McpCaller, preview_digest};
+use crate::writes::{Approval, Approver, ClientElicitation, Deny, McpCaller, Via, preview_digest};
 
 pub(crate) const NAME: &str = "bacnet_write";
 
 /// The key of the confirmation form in `inputRequests`.
 pub(crate) const CONFIRM: &str = "confirm";
+
+/// `bacnet_write`'s description on a session attached to the TUI.
+pub(super) fn attached() -> String {
+    format!(
+        "Write properties of one device's objects, through the preview tiers, ledger and audit \
+         log of the bacnet TUI this agent is attached to. Targets are numeric (device instance, \
+         type:instance objects); values are numbers, booleans, null (relinquish a commandable \
+         slot) or the value grammar. The person at the TUI confirms each write in its preview \
+         dialog, at any tier; the call waits for that answer (declined after {} s), and requests \
+         queue one at a time. Each applied write is kept in the ledger with its pre-image for \
+         bacnet_revert.",
+        bacnet_tool::safety::PREVIEW_LIFETIME.as_secs()
+    )
+}
 
 pub(super) const SPEC: Spec = Spec {
     name: NAME,
@@ -101,7 +120,7 @@ fn output() -> Value {
         "approval": {
             "type": "object",
             "properties": {
-                "confirmed_via": { "enum": ["elicitation", "plan"] },
+                "confirmed_via": { "enum": ["elicitation", "server-elicitation", "plan", "tui"] },
                 "approved_by": { "type": "string" },
             },
         },
@@ -154,6 +173,9 @@ pub(crate) struct Peer {
     pub(crate) name: Option<String>,
     /// It takes form elicitations over multi round-trip requests.
     pub(crate) form: bool,
+    /// The session, when the client is older than 2026-07-28 and takes
+    /// the older elicitation requests: the server asks it to confirm.
+    pub(crate) session: Option<rmcp::service::Peer<RoleServer>>,
     /// The request's id, for the audit log.
     pub(crate) request_id: String,
 }
@@ -163,13 +185,20 @@ pub(crate) struct Peer {
 pub(crate) struct Retry {
     pub(crate) state: Option<String>,
     pub(crate) responses: Option<InputResponses>,
+    /// The answer came from an elicitation request the server sent, not
+    /// from a retry the client made.
+    pub(crate) server: bool,
 }
 
-/// A step of a write or revert: waiting for the client's confirmation, or
+/// A step of a write or revert: waiting for the client's confirmation
+/// (until the sealed state's lifetime ends at the instant given), or
 /// handed to a task of its own, which the call then waits for.
 pub(crate) enum Step {
-    Ask(InputRequiredResult),
+    Ask(InputRequiredResult, tokio::time::Instant),
     Sending(Handoff),
+    /// An attached session's write, previewed at its tier over MCP, or its
+    /// revert of these ledger entries, for the TUI to approve (#2185).
+    Wait(Box<Preview>, Tier, Option<std::collections::BTreeSet<u64>>),
 }
 
 /// A value as the value grammar's text; `None` relinquishes.
@@ -193,7 +222,9 @@ fn value_text(value: &Value) -> Result<Option<String>, ToolError> {
 }
 
 /// The writes, checked: numeric targets, values in the grammar.
-fn specs(device: u32, args: &Args) -> Result<Vec<WriteSpec>, ToolError> {
+/// The writes `args` asks for, to `device` at `address`, the address the
+/// call's handle is pinned to (#2560).
+fn specs(address: &DeviceAddress, device: u32, args: &Args) -> Result<Vec<WriteSpec>, ToolError> {
     if args.writes.is_empty() || args.writes.len() > MAX_WRITES {
         return Err(ToolError::invalid(
             "writes",
@@ -232,6 +263,7 @@ fn specs(device: u32, args: &Args) -> Result<Vec<WriteSpec>, ToolError> {
                     .map_err(|e| ToolError::invalid("value", e))?;
             }
             Ok(WriteSpec {
+                address: address.clone(),
                 device,
                 object,
                 property,
@@ -244,7 +276,7 @@ fn specs(device: u32, args: &Args) -> Result<Vec<WriteSpec>, ToolError> {
 }
 
 /// The audit log's context for this server's workspace.
-pub(super) fn context(workspace: &Workspace) -> Context {
+pub(crate) fn context(workspace: &Workspace) -> Context {
     Context {
         profile: workspace.profile.clone(),
         transport: workspace.transport,
@@ -253,7 +285,7 @@ pub(super) fn context(workspace: &Workspace) -> Context {
 }
 
 /// The fields every record of this call carries.
-fn fields(principal: &str, peer: &Peer, raw: &Map<String, Value>) -> Map<String, Value> {
+pub(crate) fn fields(principal: &str, peer: &Peer, raw: &Map<String, Value>) -> Map<String, Value> {
     let mut fields = Map::new();
     fields.insert("tool".into(), json!(NAME));
     fields.insert("principal".into(), json!(principal));
@@ -315,7 +347,7 @@ pub(crate) async fn run<T: TransportPort + 'static>(
     let device = ctx.device(call, &args.device).await?;
     let fields = fields(&ctx.principal, peer, raw);
     let refusing = McpCaller::new(&ctx.writes, &ctx.policy.writes, None, fields.clone());
-    let specs = match specs(device.instance, &args) {
+    let specs = match specs(&device.handle.address(), device.instance, &args) {
         Ok(specs) => specs,
         Err(error @ ToolError::Refused { .. }) => {
             // A policy refusal (Priority_Array), recorded like the others.
@@ -361,9 +393,14 @@ pub(crate) async fn run<T: TransportPort + 'static>(
                     return Err(error);
                 }
             };
+            let via = if retry.server {
+                Via::ServerElicitation
+            } else {
+                Via::Elicitation
+            };
             if let Some(why) = declined(retry.responses.as_ref()) {
                 let error = ToolError::refused("declined", format!("the user {why}"));
-                let fields = json!({ "why": why });
+                let fields = json!({ "why": why, "asked_via": via.name() });
                 audit_refusal(&workspace, &refusing, "declined", &error, fields).await;
                 return Err(error);
             }
@@ -371,9 +408,8 @@ pub(crate) async fn run<T: TransportPort + 'static>(
             let work = write_task::confirmed(
                 Arc::clone(ctx),
                 workspace.clone(),
-                specs,
-                args,
-                state,
+                (specs, args),
+                (state, via),
                 fields.clone(),
                 Arc::clone(&sending),
             );
@@ -382,6 +418,36 @@ pub(crate) async fn run<T: TransportPort + 'static>(
             )))
         }
     }
+}
+
+/// The refusal of a write the server asked, or would have asked, an
+/// older client to confirm (#2158) with no answer to go on: none in time,
+/// the call cancelled, the session ending (`confirmation-expired`), or
+/// another confirmation waiting (`confirmation-pending`), with `why`.
+/// Audited; nothing was sent. The sealed state was never handed out, so
+/// nothing can redeem it.
+pub(crate) async fn unconfirmed<T: TransportPort + 'static>(
+    ctx: &Ctx<T>,
+    raw: &Map<String, Value>,
+    peer: &Peer,
+    (reason, why): (&'static str, &str),
+) -> ToolError {
+    let error = ToolError::refused(
+        reason,
+        format!("the write wasn't confirmed: {why}; nothing was sent"),
+    );
+    if let Some(workspace) = &ctx.policy.writes.workspace {
+        let fields = fields(&ctx.principal, peer, raw);
+        let caller = McpCaller::new(&ctx.writes, &ctx.policy.writes, None, fields);
+        // Nothing was asked for a write refused as pending.
+        let fields = if reason == "confirmation-pending" {
+            json!({ "why": why })
+        } else {
+            json!({ "why": why, "asked_via": Via::ServerElicitation.name() })
+        };
+        audit_refusal(workspace, &caller, "write", &error, fields).await;
+    }
+    error
 }
 
 /// Why the form's answer isn't a confirmation, if it isn't.
@@ -414,13 +480,13 @@ async fn preview<T: TransportPort + 'static>(
     raw: &Map<String, Value>,
     peer: &Peer,
 ) -> Result<Step, ToolError> {
-    let engine = ctx.engine()?;
+    let client = ctx.client()?;
     // Without the workspace's lock: the ledger file says which slots are
     // ours, and the retry reads everything again under the lock.
     let ledger = Ledger::open(&workspace.dir).ok();
     let preview = desk::prepare(
-        engine.client(),
-        engine.limits(),
+        client.low_level(),
+        client.limits(),
         caller,
         specs,
         args.batch,
@@ -437,17 +503,21 @@ async fn preview<T: TransportPort + 'static>(
             return Err(error);
         }
     };
+    if ctx.attached.is_some() {
+        return Ok(Step::Wait(Box::new(preview), tier, None));
+    }
     let approver: Box<dyn Approver> = if ctx.policy.writes.offered() {
         Box::new(ClientElicitation {
             arm: ctx.policy.writes.arm,
             armed: ctx.writes.is_armed(),
-            supported: peer.form,
+            supported: peer.form || peer.session.is_some(),
         })
     } else {
         Box::new(Deny)
     };
     match approver.approve(&ctx.principal, &preview, tier) {
         Approval::Ask { arm } => {
+            let good_until = ctx.writes.sealer.good_until();
             let state = ctx.writes.sealer.seal(
                 &ctx.principal,
                 NAME,
@@ -455,7 +525,11 @@ async fn preview<T: TransportPort + 'static>(
                 preview_digest(&preview),
                 arm,
             );
-            Ok(Step::Ask(ask(&preview, tier, arm, state)))
+            let style = client.address_style();
+            Ok(Step::Ask(
+                ask(&preview, tier, (arm, style), state),
+                good_until,
+            ))
         }
         Approval::Refused { reason, message } => {
             let error = ToolError::refused(reason, message);
@@ -469,7 +543,7 @@ async fn preview<T: TransportPort + 'static>(
 /// The tier a change takes over MCP: the planner's, except that a write
 /// to Relinquish_Default, the value a point falls back to when every slot
 /// is empty, is T3, so a client's confirmation can't approve it.
-fn mcp_tier(preview: &Preview, tier: Tier) -> Tier {
+pub(super) fn mcp_tier(preview: &Preview, tier: Tier) -> Tier {
     let fallback = preview
         .items
         .iter()
@@ -477,18 +551,27 @@ fn mcp_tier(preview: &Preview, tier: Tier) -> Tier {
     if fallback { Tier::T3 } else { tier }
 }
 
-/// The `input_required` result: the confirmation form and the state.
-fn ask(preview: &Preview, tier: Tier, arm: Option<u32>, state: String) -> InputRequiredResult {
+/// The `input_required` result: the confirmation form and the state. The
+/// address is written as the link writes it (`style`: an SC VMAC as hex).
+fn ask(
+    preview: &Preview,
+    tier: Tier,
+    (arm, style): (Option<u32>, AddressStyle),
+    state: String,
+) -> InputRequiredResult {
+    // The address too: the confirmation is bound to it (#2560).
     let mut message = format!(
-        "Confirm this {tier:?} BACnet write ({}):\n",
-        preview.service()
+        "Confirm this {tier:?} BACnet write ({}) to device {} at {}:\n",
+        preview.service(),
+        preview.device,
+        preview.address.styled(style)
     );
     for item in &preview.items {
         let before = item.before.as_ref().map_or("NULL", |b| b.text.as_str());
         let (now, _) = crate::untrusted::clean(before, 80);
         let (to, _) = crate::untrusted::clean(&item.value.text, 80);
         message.push_str(&format!("- {}: {now} -> {to}\n", item.label()));
-        if let bacnet_ops::safety::Effect::Changes { from, to } = &item.effect {
+        if let bacnet_tool::safety::Effect::Changes { from, to } = &item.effect {
             let (from, _) = crate::untrusted::clean(from, 80);
             let (to, _) = crate::untrusted::clean(to, 80);
             message.push_str(&format!("  present value: {from} -> {to}\n"));

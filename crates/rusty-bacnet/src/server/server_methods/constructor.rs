@@ -42,6 +42,7 @@ impl BACnetServer {
         max_unconfirmed_in_flight_per_peer=8,
         confirmed_recovery_reserve=4,
         max_recovery_in_flight_per_peer=1,
+        max_segmented_responses_per_peer=8,
         rpm_max_result_elements=256,
         rpm_max_service_ack_bytes=16384,
         alarm_summary_max_objects=4096,
@@ -63,8 +64,14 @@ impl BACnetServer {
         registered_network_port=None,
         cov_policy=None,
         time_sync_policy=None,
+        password_throttle=None,
+        utc_offset_minutes=0,
+        daylight_savings=false,
+        clock_zone_writable=false,
+        device_storage_path=None,
         share_port_by_address=false,
-        segmentation_supported=crate::types::PySegmentation { inner: bacnet_types::enums::Segmentation::NONE },
+        share_wildcard_port=false,
+        segmentation_supported=crate::types::PySegmentation { inner: bacnet_types::enums::Segmentation::SEGMENTED_BOTH },
         apdu_segment_timeout_ms=5000,
         bbmd=None,
         foreign_device=None,
@@ -73,9 +80,16 @@ impl BACnetServer {
         sc_control_rate_limit=None,
         on_reinitialize=None,
         after_reinitialize=None,
-        router=None
+        router=None,
+        protocol_revision=22,
+        sc_key_exchange=None,
+        sc_peer_chain_limit=None,
+        sc_hub_name_check=None,
+        sc_hub_key_pins=None,
+        sc_authentication=None
     ))]
     fn new(
+        py: Python<'_>,
         device_instance: u32,
         device_name: &str,
         interface: &str,
@@ -114,6 +128,7 @@ impl BACnetServer {
         max_unconfirmed_in_flight_per_peer: usize,
         confirmed_recovery_reserve: usize,
         max_recovery_in_flight_per_peer: usize,
+        max_segmented_responses_per_peer: usize,
         rpm_max_result_elements: usize,
         rpm_max_service_ack_bytes: usize,
         alarm_summary_max_objects: usize,
@@ -135,7 +150,13 @@ impl BACnetServer {
         registered_network_port: Option<u32>,
         cov_policy: Option<&Bound<'_, pyo3::types::PyDict>>,
         time_sync_policy: Option<&Bound<'_, pyo3::types::PyDict>>,
+        password_throttle: Option<&Bound<'_, pyo3::types::PyDict>>,
+        utc_offset_minutes: i16,
+        daylight_savings: bool,
+        clock_zone_writable: bool,
+        device_storage_path: Option<String>,
         share_port_by_address: bool,
+        share_wildcard_port: bool,
         segmentation_supported: crate::types::PySegmentation,
         apdu_segment_timeout_ms: u64,
         bbmd: Option<PyRef<'_, crate::bip_options::PyBbmd>>,
@@ -146,7 +167,22 @@ impl BACnetServer {
         on_reinitialize: Option<&Bound<'_, PyAny>>,
         after_reinitialize: Option<&Bound<'_, PyAny>>,
         router: Option<PyRef<'_, crate::router::PyBACnetRouter>>,
+        protocol_revision: i128,
+        sc_key_exchange: Option<&str>,
+        sc_peer_chain_limit: Option<usize>,
+        sc_hub_name_check: Option<&str>,
+        sc_hub_key_pins: Option<Vec<String>>,
+        sc_authentication: Option<&str>,
     ) -> PyResult<Self> {
+        // The same check the endpoints make through their identity: an
+        // instance past 4194303, or 4194303 itself, which no object may
+        // have (#2171), is a ValueError now rather than a failed start().
+        bacnet_objects::DeviceIdentity::new(device_instance, 555)
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        // The claimed Protocol_Revision, one of the ladder, and no higher
+        // than a BACnet/SC link allows (#2846, #2852).
+        let protocol_revision =
+            crate::protocol_revision::parse(protocol_revision, transport == "sc")?;
         let router = crate::router::application::stack_router(
             transport,
             router,
@@ -161,11 +197,17 @@ impl BACnetServer {
             segmentation_supported,
             apdu_segment_timeout_ms,
         )?;
-        crate::bip_options::only_on_bip(share_port_by_address, transport)?;
+        crate::bip_options::only_on_bip("share_port_by_address", share_port_by_address, transport)?;
+        crate::bip_options::share_wildcard_port(share_wildcard_port, transport)?;
         let crate::bip_options::IpModes {
             bip: bip_mode,
             bip6_foreign,
         } = crate::bip_options::ip_modes(transport, bbmd, foreign_device)?;
+        let interface = if transport == "bip" {
+            crate::bip_options::interface_ipv4(py, interface)?
+        } else {
+            std::net::Ipv4Addr::UNSPECIFIED
+        };
         let multicast = crate::bip_options::bip_multicast(
             transport,
             interface,
@@ -206,6 +248,7 @@ impl BACnetServer {
             max_unconfirmed_in_flight_per_peer,
             confirmed_recovery_reserve,
             max_recovery_in_flight_per_peer,
+            max_segmented_responses_per_peer,
             rpm_max_result_elements,
             rpm_max_service_ack_bytes,
             alarm_summary_max_objects,
@@ -226,6 +269,10 @@ impl BACnetServer {
         })?;
         let cov_policy = super::cov_policy::cov_policy(cov_policy)?;
         let time_sync_policy = super::time_sync_policy::time_sync_policy(time_sync_policy)?;
+        let password_throttle = super::password_throttle::password_throttle(password_throttle)?;
+        let clock_zone = server::ClockConfig::new(utc_offset_minutes, daylight_savings)
+            .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
+        let device_storage = crate::object_options::device_storage(device_storage_path)?;
         if transport == "sc" {
             crate::tls::required_sc_credentials(
                 sc_ca_cert.as_deref(),
@@ -236,16 +283,18 @@ impl BACnetServer {
         }
         let sc_device_uuid = crate::sc_identity::device_uuid(transport, sc_device_uuid)?;
         Ok(Self {
-            inner: Arc::new(Mutex::new(None)),
+            inner: ServerHost::own(),
             device_instance,
+            protocol_revision,
             segmentation_supported,
             apdu_segment_timeout_ms,
             device_name: device_name.to_string(),
             transport_type: transport.to_string(),
-            interface: interface.to_string(),
+            interface,
             port,
             broadcast_address: broadcast_address.to_string(),
             share_port_by_address,
+            share_wildcard_port,
             bip_mode,
             bip6_foreign,
             multicast,
@@ -259,6 +308,16 @@ impl BACnetServer {
             sc_client_key,
             sc_heartbeat_interval_ms,
             sc_heartbeat_timeout_ms,
+            sc_tls: crate::tls::sc_tls_settings_arg(
+                transport,
+                crate::tls::ScNodeTlsArgs {
+                    key_exchange: sc_key_exchange,
+                    authentication: sc_authentication,
+                    peer_chain_limit: sc_peer_chain_limit,
+                    hub_name_check: sc_hub_name_check,
+                    hub_key_pins: sc_hub_key_pins,
+                },
+            )?,
             ipv6_interface,
             mstp: crate::mstp_py::MstpOptions {
                 serial_port,
@@ -282,6 +341,7 @@ impl BACnetServer {
             dcc_source_restriction,
             dcc_disable_rate_limit,
             reinit_password,
+            password_throttle,
             reinitialize,
             request_admission_policy,
             read_property_multiple_budget,
@@ -293,22 +353,35 @@ impl BACnetServer {
             get_event_information_budget,
             cov_policy,
             time_sync_policy,
+            clock_zone,
+            clock_zone_writable,
+            device_storage,
             audit_notification_sink: None,
             audit_reporters: None,
-            audit_recipient: std::sync::Mutex::new(None),
+            audit_recipient: Arc::new(std::sync::Mutex::new(None)),
             device_bindings: std::collections::BTreeMap::new(),
-            forwarding_configuration_started: AtomicBool::new(false),
+            forwarding_configuration_started: Arc::new(AtomicBool::new(false)),
+            start_in_flight: Arc::new(AtomicBool::new(false)),
             started: Arc::new(AtomicBool::new(false)),
-            pending_objects: std::sync::Mutex::new(Vec::new()),
-            pending_forwarder_save_counters: std::sync::Mutex::new(Vec::new()),
+            pending_objects: Arc::new(std::sync::Mutex::new(Vec::new())),
+            pending_forwarder_save_counters: Arc::new(std::sync::Mutex::new(Vec::new())),
             forwarder_save_counters: Arc::new(std::sync::Mutex::new(Vec::new())),
             router,
         })
     }
 
+    /// The Protocol_Revision this server's device claims (#2846): the
+    /// constructor's `protocol_revision`, 22 unless given, and for an
+    /// endpoint's server the endpoint's. The Device's Protocol_Revision
+    /// reads the same.
+    #[getter]
+    fn protocol_revision(&self) -> u16 {
+        self.protocol_revision.get()
+    }
+
     /// Test seam for verifying that fallible startup leaves registrations intact.
     #[doc(hidden)]
     fn _pending_registration_count(&self) -> PyResult<usize> {
-        Ok(self.lock_pending()?.len())
+        Ok(self.lock_pending().len())
     }
 }

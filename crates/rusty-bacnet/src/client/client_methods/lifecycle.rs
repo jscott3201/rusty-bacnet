@@ -31,6 +31,7 @@ impl BACnetClient {
         mstp_reply_timeout_ms=None,
         sc_device_uuid=None,
         share_port_by_address=false,
+        share_wildcard_port=false,
         min_request_interval_ms=0,
         ipv6_device_instance=None,
         bbmd=None,
@@ -40,10 +41,22 @@ impl BACnetClient {
         sc_npdu_per_origin_limit=None,
         sc_failover_hub=None,
         sc_connect_timeout_ms=None,
+        sc_key_exchange=None,
+        sc_peer_chain_limit=None,
+        sc_hub_name_check=None,
+        sc_hub_key_pins=None,
+        sc_authentication=None,
         sc_control_rate_limit=None,
-        router=None
+        router=None,
+        write_policy=None,
+        resolve_scope=None,
+        accept_complex_ack_for_simple_services=false,
+        watch_lifetime=300,
+        watch_poll_interval=10.0,
+        watch_subscribe=true
     ))]
     fn new(
+        py: Python<'_>,
         interface: &str,
         port: u16,
         broadcast_address: &str,
@@ -70,6 +83,7 @@ impl BACnetClient {
         mstp_reply_timeout_ms: Option<u32>,
         sc_device_uuid: Option<Vec<u8>>,
         share_port_by_address: bool,
+        share_wildcard_port: bool,
         min_request_interval_ms: u64,
         ipv6_device_instance: Option<u32>,
         bbmd: Option<PyRef<'_, crate::bip_options::PyBbmd>>,
@@ -79,9 +93,26 @@ impl BACnetClient {
         sc_npdu_per_origin_limit: Option<usize>,
         sc_failover_hub: Option<String>,
         sc_connect_timeout_ms: Option<u64>,
+        sc_key_exchange: Option<&str>,
+        sc_peer_chain_limit: Option<usize>,
+        sc_hub_name_check: Option<&str>,
+        sc_hub_key_pins: Option<Vec<String>>,
+        sc_authentication: Option<&str>,
         sc_control_rate_limit: Option<(u32, u32)>,
         router: Option<PyRef<'_, crate::router::PyBACnetRouter>>,
+        write_policy: Option<PyRef<'_, crate::high_level::PyWritePolicy>>,
+        resolve_scope: Option<Bound<'_, PyAny>>,
+        accept_complex_ack_for_simple_services: bool,
+        #[pyo3(from_py_with = crate::high_level::watch_lifetime_arg)] watch_lifetime: u32,
+        #[pyo3(from_py_with = crate::high_level::watch_poll_arg)] watch_poll_interval: f64,
+        #[pyo3(from_py_with = crate::high_level::watch_subscribe_arg)] watch_subscribe: bool,
     ) -> PyResult<Self> {
+        let resolve_scope = crate::high_level::resolve_scope_arg(resolve_scope.as_ref())?;
+        let watch_settings = crate::high_level::client_settings(
+            watch_lifetime,
+            watch_poll_interval,
+            watch_subscribe,
+        )?;
         let router = crate::router::application::stack_router(
             transport,
             router,
@@ -96,17 +127,33 @@ impl BACnetClient {
                 "reconnect applies only to transport='sc'",
             ));
         }
-        sc_hub_options(
+        let sc_tls = crate::tls::sc_tls_settings_arg(
+            transport,
+            crate::tls::ScNodeTlsArgs {
+                key_exchange: sc_key_exchange,
+                authentication: sc_authentication,
+                peer_chain_limit: sc_peer_chain_limit,
+                hub_name_check: sc_hub_name_check,
+                hub_key_pins: sc_hub_key_pins,
+            },
+        )?;
+        crate::sc_reconnect::hub_options(
             transport,
             reconnect.is_some(),
             sc_failover_hub.as_deref(),
             sc_connect_timeout_ms,
         )?;
-        crate::bip_options::only_on_bip(share_port_by_address, transport)?;
+        crate::bip_options::only_on_bip("share_port_by_address", share_port_by_address, transport)?;
+        crate::bip_options::share_wildcard_port(share_wildcard_port, transport)?;
         let crate::bip_options::IpModes {
             bip: bip_mode,
             bip6_foreign,
         } = crate::bip_options::ip_modes(transport, bbmd, foreign_device)?;
+        let interface = if transport == "bip" {
+            crate::bip_options::interface_ipv4(py, interface)?
+        } else {
+            std::net::Ipv4Addr::UNSPECIFIED
+        };
         let multicast = crate::bip_options::bip_multicast(
             transport,
             interface,
@@ -136,11 +183,13 @@ impl BACnetClient {
         let min_request_interval_ms = parse_min_request_interval_ms(min_request_interval_ms)?;
         Ok(Self {
             inner: Arc::new(state::ClientState::default()),
+            seated: false,
             transport_type: transport.to_string(),
-            interface: interface.to_string(),
+            interface,
             port,
             broadcast_address: broadcast_address.to_string(),
             share_port_by_address,
+            share_wildcard_port,
             bip_mode,
             bip6_foreign,
             multicast,
@@ -157,6 +206,7 @@ impl BACnetClient {
             reconnect: reconnect.map(|options| options.config.clone()),
             sc_failover_hub,
             sc_connect_timeout_ms,
+            sc_tls,
             ipv6_interface,
             ipv6_device_instance,
             mstp: crate::mstp_py::MstpOptions {
@@ -176,19 +226,32 @@ impl BACnetClient {
             },
             router,
             min_request_interval_ms,
+            write_policy: write_policy.map_or_else(Default::default, |policy| policy.0),
+            resolve_scope,
+            watch_settings,
+            accept_complex_ack_for_simple_services,
         })
     }
 
-    /// Start the client (called by `async with`).
+    /// Start the client (called by `async with`). A client from
+    /// `endpoint.client()` is already started on the endpoint's link: this
+    /// only enters it, and raises RuntimeError once it is stopped (#2617).
     fn __aenter__<'py>(slf: Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         crate::logging_bridge::refresh_at_start(py);
         let self_ref = slf.clone().unbind();
         let inner = slf.borrow().inner.clone();
+        if slf.borrow().seated {
+            return crate::py_async::future_into_py(py, async move {
+                drop(started(&inner).await?);
+                Ok(self_ref)
+            });
+        }
         let transport_type = slf.borrow().transport_type.clone();
-        let interface_str = slf.borrow().interface.clone();
+        let interface = slf.borrow().interface;
         let port = slf.borrow().port;
         let broadcast_str = slf.borrow().broadcast_address.clone();
         let share_port_by_address = slf.borrow().share_port_by_address;
+        let share_wildcard_port = slf.borrow().share_wildcard_port;
         let bip_mode = slf.borrow().bip_mode.clone();
         let bip6_foreign = slf.borrow().bip6_foreign.clone();
         let multicast = slf.borrow().multicast;
@@ -200,6 +263,7 @@ impl BACnetClient {
         let sc_ca_cert = slf.borrow().sc_ca_cert.clone();
         let sc_client_cert = slf.borrow().sc_client_cert.clone();
         let sc_client_key = slf.borrow().sc_client_key.clone();
+        let sc_tls = slf.borrow().sc_tls.clone();
         let sc_heartbeat_interval_ms = slf.borrow().sc_heartbeat_interval_ms;
         let sc_heartbeat_timeout_ms = slf.borrow().sc_heartbeat_timeout_ms;
         let reconnect = slf.borrow().reconnect.clone();
@@ -209,15 +273,16 @@ impl BACnetClient {
         let ipv6_device_instance = slf.borrow().ipv6_device_instance;
         let mstp = slf.borrow().mstp.clone();
         let min_request_interval_ms = slf.borrow().min_request_interval_ms;
+        let accept_complex_ack = slf.borrow().accept_complex_ack_for_simple_services;
         let router = slf.borrow().router.clone();
+        let write_policy = slf.borrow().write_policy;
+        let resolve_scope = slf.borrow().resolve_scope;
+        let watch_settings = slf.borrow().watch_settings.clone();
 
         crate::py_async::future_into_py(py, async move {
             let mut slot = state::starting(&inner).await?;
             let c = match transport_type.as_str() {
                 "bip" => {
-                    let interface: Ipv4Addr = interface_str
-                        .parse()
-                        .map_err(|e| PyRuntimeError::new_err(format!("invalid interface: {e}")))?;
                     let broadcast: Ipv4Addr = broadcast_str
                         .parse()
                         .map_err(|e| PyRuntimeError::new_err(format!("invalid broadcast: {e}")))?;
@@ -227,10 +292,12 @@ impl BACnetClient {
                             .port(port)
                             .broadcast_address(broadcast)
                             .share_port_by_address(share_port_by_address)
+                            .share_wildcard_port(share_wildcard_port)
                             .mode(bip_mode)
                             .multicast(multicast)
                             .apdu_timeout_ms(timeout_ms)
                             .min_request_interval_ms(min_request_interval_ms)
+                            .accept_complex_ack_for_simple_services(accept_complex_ack)
                             .build_into(),
                     )
                     .await
@@ -243,8 +310,10 @@ impl BACnetClient {
                     let mut builder = client::BACnetClient::bip6_builder()
                         .interface(interface)
                         .port(port)
+                        .share_wildcard_port(share_wildcard_port)
                         .apdu_timeout_ms(timeout_ms)
-                        .min_request_interval_ms(min_request_interval_ms);
+                        .min_request_interval_ms(min_request_interval_ms)
+                        .accept_complex_ack_for_simple_services(accept_complex_ack);
                     if let Some(instance) = ipv6_device_instance {
                         builder = builder.device_instance(instance);
                     }
@@ -270,6 +339,7 @@ impl BACnetClient {
                         sc_ca_cert.as_deref(),
                         sc_client_cert.as_deref(),
                         sc_client_key.as_deref(),
+                        &sc_tls,
                     )
                     .map_err(|e| PyRuntimeError::new_err(format!("TLS config error: {e}")))?;
 
@@ -281,7 +351,8 @@ impl BACnetClient {
                         .npdu_per_origin_limit(sc_npdu_admission_policy.per_origin_limit)
                         .control_rate_limit(sc_npdu_admission_policy.control_rate)
                         .apdu_timeout_ms(timeout_ms)
-                        .min_request_interval_ms(min_request_interval_ms);
+                        .min_request_interval_ms(min_request_interval_ms)
+                        .accept_complex_ack_for_simple_services(accept_complex_ack);
                     if let Some(ms) = sc_heartbeat_interval_ms {
                         builder = builder.heartbeat_interval_ms(ms);
                     }
@@ -313,6 +384,7 @@ impl BACnetClient {
                             .transport(AppTransport::from(transport))
                             .apdu_timeout_ms(timeout_ms)
                             .min_request_interval_ms(min_request_interval_ms)
+                            .accept_complex_ack_for_simple_services(accept_complex_ack)
                             .build(),
                     )
                     .await
@@ -332,6 +404,7 @@ impl BACnetClient {
                             .transport(AppTransport::Router(port))
                             .apdu_timeout_ms(timeout_ms)
                             .min_request_interval_ms(min_request_interval_ms)
+                            .accept_complex_ack_for_simple_services(accept_complex_ack)
                             .build(),
                     )
                     .await
@@ -344,7 +417,9 @@ impl BACnetClient {
                 }
             }
             .map_err(to_py_err)?;
-            *slot = Some(c);
+            *slot = Some(
+                state::Started::new(c, write_policy, resolve_scope).with_watches(watch_settings),
+            );
             Ok(self_ref)
         })
     }
@@ -364,37 +439,11 @@ impl BACnetClient {
     ///
     /// Cancelling this Future leaves shutdown running. A later stop joins that
     /// same task. Draining depends on request completion or cancellation.
+    /// On a client from `endpoint.client()` this ends the client role alone:
+    /// the endpoint keeps its link and its server role (#2617).
     fn stop<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         crate::py_async::future_into_py(py, crate::unit_result(state::close(self.inner.clone())))
     }
-}
-
-/// The `sc_failover_hub` and `sc_connect_timeout_ms` keywords (#1829):
-/// SC only, and a failover hub only with `reconnect`, since without
-/// reconnection the client would never turn to it or come back. Each is
-/// refused with `ValueError` at construction, before any I/O.
-fn sc_hub_options(
-    transport: &str,
-    reconnect: bool,
-    failover_hub: Option<&str>,
-    connect_timeout_ms: Option<u64>,
-) -> PyResult<()> {
-    if transport != "sc" && (failover_hub.is_some() || connect_timeout_ms.is_some()) {
-        return Err(PyValueError::new_err(
-            "sc_failover_hub and sc_connect_timeout_ms apply only to transport='sc'",
-        ));
-    }
-    if failover_hub.is_some() && !reconnect {
-        return Err(PyValueError::new_err(
-            "sc_failover_hub requires reconnect=ScReconnect(...)",
-        ));
-    }
-    if connect_timeout_ms == Some(0) {
-        return Err(PyValueError::new_err(
-            "sc_connect_timeout_ms must be at least 1",
-        ));
-    }
-    Ok(())
 }
 
 /// The `ipv6_device_instance` keyword: the device instance whose VMAC an ipv6

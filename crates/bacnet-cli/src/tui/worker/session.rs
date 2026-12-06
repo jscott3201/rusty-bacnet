@@ -9,12 +9,10 @@ use std::time::Duration;
 use bacnet_client::client::BACnetClient;
 use bacnet_ops::limits::RequestLimits;
 use bacnet_ops::target::AddressStyle;
-use bacnet_services::who_is::WhoIsRequest;
+use bacnet_ops::{Client, DeviceAddress, Scope};
 use bacnet_transport::port::TransportPort;
 use bacnet_transport::sc::ScEvent;
-use bacnet_types::enums::UnconfirmedServiceChoice;
 use bacnet_types::error::Error;
-use bytes::BytesMut;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -22,6 +20,8 @@ use tokio::time::Instant;
 use super::watch::WatchOptions;
 use super::write::SafetyOptions;
 use super::{COMMAND_CHANNEL_CAPACITY, DeviceFeed, EventSink, passive};
+#[cfg(feature = "sc-tls")]
+use crate::sc_doctor::ScFailure;
 use crate::transport::{self, TransportArgs};
 use crate::tui::message::{
     Command, DirectedTo, OpId, OpOutcome, WhoIsScope, WhoIsSpec, WorkerEvent,
@@ -29,7 +29,7 @@ use crate::tui::message::{
 use crate::tui::network::Foreign;
 use crate::tui::point::BrowseResult;
 #[cfg(feature = "sc-tls")]
-use crate::tui::sc::{ScFailure, ScIdentity, ScReport, credentials::Credentials};
+use crate::tui::sc::{ScIdentity, ScReport, credentials::Credentials};
 
 /// How often the worker checks whether the UI needs a resync.
 const RESYNC_EVERY: Duration = Duration::from_secs(1);
@@ -94,6 +94,9 @@ pub(crate) struct SessionOptions {
     pub(crate) safety: SafetyOptions,
     /// The MS/TP monitor's plan and where serial ports are opened.
     pub(crate) mstp: crate::tui::monitor::MstpOptions,
+    /// The profile's MCP listener, when it has one (#2185).
+    #[cfg(feature = "mcp")]
+    pub(crate) attach: Option<crate::tui::attach::Plan>,
 }
 
 /// Capacity of the session's queue to the watch worker: a burst of adds
@@ -134,7 +137,7 @@ async fn connect(
                 .await
             }
             None => {
-                failed(&sink, Error::Encoding("no MS/TP port to monitor".into())).await;
+                failed(&sink, Error::invalid_config("no MS/TP port to monitor")).await;
                 Ok(())
             }
         };
@@ -153,11 +156,11 @@ async fn connect(
                 finish_build(Box::pin(transport::build_bip_client(&args)), &sink).await
             {
                 if let Some(foreign) = &args.foreign_device {
-                    let bbmd = std::net::SocketAddrV4::new(foreign.bbmd_ip, foreign.bbmd_port);
+                    let named = &foreign.bbmd;
                     let outcome = tokio::select! {
                         biased;
                         () = sink.cancelled() => None,
-                        result = crate::foreign::await_registration(&client, bbmd) => Some(result),
+                        result = crate::foreign::await_registration(&client, named) => Some(result),
                     };
                     let Some(outcome) = outcome else {
                         if let Err(error) = client.stop().await {
@@ -166,20 +169,29 @@ async fn connect(
                         return Ok(());
                     };
                     match outcome {
-                        Ok(()) => tracing::info!(
+                        Ok(bbmd) => tracing::info!(
                             "BBMD {bbmd} accepted the foreign-device registration; it renews automatically"
                         ),
                         Err(error) => tracing::warn!("{error}; retrying in the background"),
                     }
+                    // The address in use: a host name's once it resolved
+                    // (#2308). Until then the Network screen waits for it,
+                    // and the network worker reports it when it comes.
+                    let in_use = client
+                        .transport()
+                        .foreign_device_config()
+                        .and_then(|config| config.bbmd.address());
                     // Accepted or retrying, the BBMD may hold an FDT entry
                     // for us until its TTL runs out: part of the footprint.
                     let renewal = foreign
                         .renewal_interval
                         .unwrap_or(Duration::from_secs(u64::from(foreign.ttl)) / 2);
                     let foreign = Foreign {
-                        bbmd,
+                        configured: named.clone(),
+                        bbmd: in_use,
                         ttl: foreign.ttl,
                         renewal,
+                        nat_global: args.nat_global_address,
                     };
                     sink.deliver(WorkerEvent::ForeignDevice(foreign)).await;
                 }
@@ -187,9 +199,32 @@ async fn connect(
             }
         }
         TransportKind::Bip6 => {
-            if let Some(client) =
+            if let Some(mut client) =
                 finish_build(Box::pin(transport::build_bip6_client(&args)), &sink).await
             {
+                // The BBMD's host name, if it has one, and its answer to the
+                // first registration, before the session starts (#2365,
+                // #2388): logged either way, and tried again in the
+                // background.
+                if let Some(foreign) = &args.bip6_foreign_device {
+                    let outcome = tokio::select! {
+                        biased;
+                        () = sink.cancelled() => None,
+                        result = crate::foreign::await_bip6_registration(&client, &foreign.bbmd) => Some(result),
+                    };
+                    match outcome {
+                        None => {
+                            if let Err(error) = client.stop().await {
+                                tracing::warn!("client stop: {error}");
+                            }
+                            return Ok(());
+                        }
+                        Some(Ok(bbmd)) => tracing::info!(
+                            "BBMD {bbmd} accepted the foreign-device registration; it renews automatically"
+                        ),
+                        Some(Err(error)) => tracing::warn!("{error}; retrying in the background"),
+                    }
+                }
                 Box::pin(serve(client, style, sink, commands, options)).await;
             }
         }
@@ -234,7 +269,7 @@ async fn connect(
         TransportKind::Sc => {
             failed(
                 &sink,
-                Error::Encoding("BACnet/SC requires the 'sc-tls' feature".into()),
+                Error::unsupported("BACnet/SC requires the 'sc-tls' feature"),
             )
             .await;
         }
@@ -395,7 +430,6 @@ async fn serve_with<T: TransportPort + 'static>(
     }
     tracing::info!("connected; local address {local}");
     let mut devices = client.device_events();
-    let mut collisions = client.device_collision_events();
     if sink
         .deliver(WorkerEvent::Connected {
             local: local.clone(),
@@ -405,11 +439,17 @@ async fn serve_with<T: TransportPort + 'static>(
         let (browse, browse_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
         let (watch, watch_rx) = mpsc::channel(WATCH_CHANNEL_CAPACITY);
         let (safety, safety_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
+        // The desk the write worker lends attached agents (#2185).
+        let (lend, lent) = lent_desk();
         let (network, network_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
         let (discovery, discovery_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
         let (capture, capture_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
         // Dropped with the session loop, which ends the SC worker.
         let (sc_stop, sc_stop_rx) = mpsc::channel::<()>(1);
+        // Likewise for the MCP listener, which ends its agents' sessions.
+        let (attach_stop, attach_stop_rx) = mpsc::channel::<()>(1);
+        // The watch list and attached agents read through one `bacnet_ops` client.
+        let ops = Client::new(Arc::clone(&client), Arc::clone(&rate));
         let quiet = options.safety.passive;
         // The browser and the watch list run beside this loop under
         // `join!`, so their jobs keep being polled while an arm here awaits;
@@ -422,6 +462,7 @@ async fn serve_with<T: TransportPort + 'static>(
             let discovery = discovery;
             let capture = capture;
             let _sc_stop = sc_stop;
+            let _attach_stop = attach_stop;
             let mut feed = DeviceFeed::new(style);
             let mut listening: Option<(OpId, Instant)> = None;
             let mut resolving: Option<Resolving<'_>> = None;
@@ -449,7 +490,8 @@ async fn serve_with<T: TransportPort + 'static>(
                                 sink.deliver(WorkerEvent::OpFinished { op: old, outcome: OpOutcome::Cancelled }).await;
                             }
                             if let WhoIsScope::Directed { to: DirectedTo::Bip6(peer), .. } = &spec.scope {
-                                let vmac = Box::pin(bacnet_ops::target::bip6_vmac(client.transport(), *peer));
+                                let lookup = bacnet_ops::target::bip6_vmac(client.transport(), *peer);
+                                let vmac = Box::pin(async move { lookup.await.map_err(|e| crate::destination::with_link_flag(e.to_string())) });
                                 resolving = Some(Resolving { op, spec, vmac });
                             } else {
                                 listening = who_is(&client, &sink, op, &spec).await;
@@ -506,6 +548,11 @@ async fn serve_with<T: TransportPort + 'static>(
                         Some(Command::MonitorScan(request)) => {
                             sink.deliver(WorkerEvent::MonitorScan(crate::tui::monitor::scan::ScanReport::Rejected { id: request.id(), cancel: matches!(request, crate::tui::monitor::scan::ScanCommand::Cancel { .. }), reason: "only a receive-only MS/TP monitor can scan".into() })).await;
                         }
+                        // A setting of this client, after a look in its
+                        // discovery table for a device's path: nothing sent.
+                        Some(Command::PathLimit(change)) => {
+                            sink.deliver(WorkerEvent::PathLimit(change.apply(&client).await)).await;
+                        }
                         Some(Command::Disconnect) => break,
                         Some(Command::Connect { .. } | Command::JoinTrunk { .. } | Command::Reconnect | Command::Profile(_) | Command::CaptureExport(_)) => {}
                         None => break,
@@ -522,18 +569,13 @@ async fn serve_with<T: TransportPort + 'static>(
                         }
                     }
                     received = devices.recv(), if feed.devices_open => feed.on_device(&sink, received),
-                    received = collisions.recv(), if feed.collisions_open => {
-                        if let Some(event) = feed.on_collision(&sink, received) {
-                            sink.deliver(event).await;
-                        }
-                    }
                     () = tokio::time::sleep_until(deadline), if listening.is_some() => {
                         if let Some((op, _)) = listening.take() {
                             sink.deliver(WorkerEvent::OpFinished { op, outcome: OpOutcome::Completed }).await;
                         }
                     }
                     _ = resync.tick(), if feed.needs_resync => {
-                        let rows = client.discovered_devices().await.iter().map(|d| feed.row(d)).collect();
+                        let rows = client.discovered_devices().await.iter().filter_map(|d| feed.row(d)).collect();
                         if sink.offer(WorkerEvent::Snapshot(rows)) == super::Offer::Sent {
                             feed.needs_resync = false;
                         }
@@ -548,11 +590,12 @@ async fn serve_with<T: TransportPort + 'static>(
                 }
             }
         };
+        let watch_hub = super::watch::hub(&ops, &options.watch);
         tokio::join!(
             Box::pin(session),
             Box::pin(super::browse::run(&client, &sink, browse_rx, &rate)),
             Box::pin(super::watch::run(
-                &client,
+                watch_hub,
                 &sink,
                 watch_rx,
                 &rate,
@@ -561,7 +604,7 @@ async fn serve_with<T: TransportPort + 'static>(
             Box::pin(super::write::run(
                 &client,
                 &sink,
-                safety_rx,
+                (safety_rx, lent),
                 &rate,
                 &options.safety,
                 &local
@@ -571,10 +614,56 @@ async fn serve_with<T: TransportPort + 'static>(
             Box::pin(super::sc::run(&client, &sink, sc_stop_rx, sc_events)),
             Box::pin(crate::tui::capture::worker::run(
                 &*client, &sink, capture_rx, style
-            ))
+            )),
+            Box::pin(attached(&ops, &sink, &options, (attach_stop_rx, lend)))
         );
     }
     stop_shared(client).await;
+}
+
+/// The write worker's desk, lent to attached agents: the listener's end
+/// and the worker's.
+#[cfg(feature = "mcp")]
+type Lend<T> = (
+    mpsc::Sender<bacnet_mcp::attach::DeskJob<T>>,
+    Option<mpsc::Receiver<bacnet_mcp::attach::DeskJob<T>>>,
+);
+
+#[cfg(feature = "mcp")]
+fn lent_desk<T: TransportPort + 'static>() -> Lend<T> {
+    // One job a seat: each agent waits for its own.
+    let (lend, lent) = mpsc::channel(bacnet_mcp::attach::MAX_AGENTS);
+    (lend, Some(lent))
+}
+
+/// No desk to lend without the `mcp` feature.
+#[cfg(not(feature = "mcp"))]
+fn lent_desk() -> ((), Option<mpsc::Receiver<std::convert::Infallible>>) {
+    ((), None)
+}
+
+/// The MCP listener, while the session runs.
+#[cfg(feature = "mcp")]
+async fn attached<T: TransportPort + 'static>(
+    client: &Client<T>,
+    sink: &EventSink,
+    options: &SessionOptions,
+    (stop, desk): (
+        mpsc::Receiver<()>,
+        mpsc::Sender<bacnet_mcp::attach::DeskJob<T>>,
+    ),
+) {
+    crate::tui::attach::run(client, options.attach.as_ref(), sink, stop, desk).await;
+}
+
+/// No MCP listener without the `mcp` feature.
+#[cfg(not(feature = "mcp"))]
+async fn attached<T: TransportPort + 'static>(
+    _client: &Client<T>,
+    _sink: &EventSink,
+    _options: &SessionOptions,
+    _: (mpsc::Receiver<()>, ()),
+) {
 }
 
 /// How long [`stop_shared`] waits quietly for the renewal tasks to let go
@@ -656,31 +745,27 @@ async fn failed_who_is(sink: &EventSink, op: OpId, error: String) {
     .await;
 }
 
-/// Send the Who-Is `spec` describes. A directed one to a B/IPv6 address
-/// must have had its VMAC found first ([`WhoIsSpec::with_vmac`]).
-async fn send_who_is<T: TransportPort + 'static>(
+/// Send the Who-Is `spec` describes, through the scope every front end
+/// shares (#2560). A directed one to a B/IPv6 address must have had its
+/// VMAC found first ([`WhoIsSpec::with_vmac`]).
+pub(crate) async fn send_who_is<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     spec: &WhoIsSpec,
 ) -> Result<(), String> {
-    let range = spec.range;
-    let sent = match &spec.scope {
-        WhoIsScope::Local => {
-            let mut buf = BytesMut::new();
-            WhoIsRequest { range }.encode(&mut buf);
-            client
-                .broadcast_unconfirmed(UnconfirmedServiceChoice::WHO_IS, &buf)
-                .await
-        }
-        WhoIsScope::Global => client.who_is(range).await,
+    let scope = match &spec.scope {
+        WhoIsScope::Local => Scope::Local,
+        WhoIsScope::Global => Scope::Global,
         WhoIsScope::Directed {
             to: DirectedTo::Mac(mac),
             ..
-        } => client.who_is_directed(mac, range).await,
+        } => Scope::Directed(DeviceAddress::local(mac)?.into()),
         WhoIsScope::Directed {
             to: DirectedTo::Bip6(peer),
             ..
         } => return Err(format!("the VMAC at {peer} has not been found")),
-        WhoIsScope::Network(dnet) => client.who_is_network(*dnet, range).await,
+        WhoIsScope::Network(dnet) => Scope::Network(*dnet),
     };
-    sent.map_err(|error| error.to_string())
+    bacnet_ops::raw::who_is(client, &scope, spec.range)
+        .await
+        .map_err(|error| error.to_string())
 }

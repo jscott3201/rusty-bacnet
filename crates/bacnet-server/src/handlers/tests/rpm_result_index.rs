@@ -1,7 +1,7 @@
-use crate::handlers::ReadFailure;
 use crate::handlers::rpm_budget::{handle_rpm_budgeted, handle_rpm_budgeted_observed};
+use bacnet_device_core::read::ReadFailure;
 use bacnet_objects::property_metadata::{
-    PropertyConformance, PropertyMetadata, PropertyWriteCapability,
+    Datatype, PropertyConformance, PropertyMetadata, PropertyWriteCapability, ValueType,
 };
 use std::{
     borrow::Cow,
@@ -12,7 +12,7 @@ use std::{
 };
 
 use super::*;
-use crate::server::ReadPropertyMultipleBudget;
+use bacnet_device_core::read::ReadPropertyMultipleBudget;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::traits::BACnetObject;
 use bacnet_types::constructed::{PropertyReference, ReadAccessSpecification};
@@ -54,7 +54,7 @@ fn rpm_result_index_scalar_error_omits_index_in_both_builders() {
         } else {
             handle_read_property_multiple(&db, &data, &mut out).unwrap();
         }
-        let ack = ReadPropertyMultipleACK::decode(&out).unwrap();
+        let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&out)).unwrap();
         let result = &ack.list_of_read_access_results[0].list_of_results[0];
         assert_eq!(
             result.error,
@@ -67,7 +67,6 @@ fn rpm_result_index_scalar_error_omits_index_in_both_builders() {
 
 const VENDOR_ARRAY: PropertyIdentifier = PropertyIdentifier::from_raw(600);
 struct Declared {
-    modern: bool,
     reads: Arc<AtomicUsize>,
 }
 impl BACnetObject for Declared {
@@ -77,42 +76,32 @@ impl BACnetObject for Declared {
     fn object_name(&self) -> &str {
         "declared"
     }
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        Cow::Borrowed(&[
-            PropertyIdentifier::OBJECT_NAME,
-            PropertyIdentifier::STATE_TEXT,
-            VENDOR_ARRAY,
-        ])
-    }
     fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
-        if !self.modern {
-            return Cow::Borrowed(&[]);
-        }
         Cow::Owned(
-            self.property_list()
-                .iter()
-                .copied()
-                .chain([PropertyIdentifier::PROPERTY_LIST])
-                .map(|id| {
-                    PropertyMetadata::new(
-                        id,
-                        PropertyConformance::Optional,
-                        None,
-                        PropertyWriteCapability::ReadOnly,
-                    )
-                })
-                .collect(),
+            [
+                PropertyIdentifier::OBJECT_NAME,
+                PropertyIdentifier::STATE_TEXT,
+                VENDOR_ARRAY,
+                PropertyIdentifier::PROPERTY_LIST,
+            ]
+            .into_iter()
+            .map(|id| {
+                let row = PropertyMetadata::new(
+                    id,
+                    PropertyConformance::Optional,
+                    None,
+                    PropertyWriteCapability::ReadOnly,
+                );
+                // State_Text and Property_List are standard arrays, as is
+                // Object_List, which is deliberately absent here.
+                if id == VENDOR_ARRAY {
+                    row.with_value_type(ValueType::array(Datatype::Unsigned))
+                } else {
+                    row
+                }
+            })
+            .collect(),
         )
-    }
-    fn is_array_property(&self, id: PropertyIdentifier) -> bool {
-        // OBJECT_LIST is globally an array, but is deliberately absent here.
-        [
-            VENDOR_ARRAY,
-            PropertyIdentifier::STATE_TEXT,
-            PropertyIdentifier::PROPERTY_LIST,
-            PropertyIdentifier::OBJECT_LIST,
-        ]
-        .contains(&id)
     }
     fn read_property(
         &self,
@@ -122,9 +111,7 @@ impl BACnetObject for Declared {
         self.reads.fetch_add(1, Ordering::Relaxed);
         let error = if id == PropertyIdentifier::STATE_TEXT {
             Some(ErrorCode::READ_ACCESS_DENIED)
-        } else if id == PropertyIdentifier::OBJECT_LIST
-            || (id == PropertyIdentifier::PROPERTY_LIST && !self.modern)
-        {
+        } else if id == PropertyIdentifier::OBJECT_LIST {
             Some(ErrorCode::UNKNOWN_PROPERTY)
         } else if index == Some(9) {
             Some(ErrorCode::INVALID_ARRAY_INDEX)
@@ -153,119 +140,116 @@ impl BACnetObject for Declared {
 
 #[test]
 fn rpm_result_index_presence_vendor_errors_order_budget_and_request_observations() {
-    for modern in [false, true] {
-        let reads = Arc::new(AtomicUsize::new(0));
-        let object = Declared {
-            modern,
-            reads: reads.clone(),
-        };
-        let oid = object.object_identifier();
-        let mut db = ObjectDatabase::new();
-        db.add(Box::new(object)).unwrap();
-        let references = [
-            (PropertyIdentifier::OBJECT_NAME, Some(1)),
-            (VENDOR_ARRAY, Some(0)),
-            (PropertyIdentifier::STATE_TEXT, Some(4)),
-            (VENDOR_ARRAY, Some(9)),
-            (PropertyIdentifier::OBJECT_LIST, Some(0)),
-            (PropertyIdentifier::PROPERTY_LIST, Some(0)),
-            (VENDOR_ARRAY, None),
-            (VENDOR_ARRAY, Some(0)),
-        ];
-        let data = request(oid, &references);
-        let mut plain = BytesMut::new();
-        handle_read_property_multiple(&db, &data, &mut plain).unwrap();
-        assert_eq!(
-            reads.swap(0, Ordering::Relaxed),
-            7,
-            "one read per nongated occurrence"
-        );
-        let ack = ReadPropertyMultipleACK::decode(&plain).unwrap();
-        let results = &ack.list_of_read_access_results[0].list_of_results;
-        assert_eq!(
-            results
-                .iter()
-                .map(|r| r.property_identifier)
-                .collect::<Vec<_>>(),
-            references.iter().map(|r| r.0).collect::<Vec<_>>()
-        );
-        assert_eq!(
-            results
-                .iter()
-                .map(|r| r.property_array_index)
-                .collect::<Vec<_>>(),
-            vec![
-                None,
-                Some(0),
-                Some(4),
-                Some(9),
-                None,
-                modern.then_some(0),
-                None,
-                Some(0)
-            ]
-        );
-        assert_eq!(
-            results
-                .iter()
-                .map(|r| r.error.map(|e| e.1))
-                .collect::<Vec<_>>(),
-            vec![
-                Some(ErrorCode::PROPERTY_IS_NOT_AN_ARRAY),
-                None,
-                Some(ErrorCode::READ_ACCESS_DENIED),
-                Some(ErrorCode::INVALID_ARRAY_INDEX),
-                Some(ErrorCode::UNKNOWN_PROPERTY),
-                (!modern).then_some(ErrorCode::UNKNOWN_PROPERTY),
-                None,
-                None
-            ]
-        );
-        let budget = ReadPropertyMultipleBudget {
-            max_result_elements: references.len(),
-            max_service_ack_bytes: plain.len(),
-        };
-        let mut bounded = BytesMut::new();
-        let mut observations = Vec::new();
-        handle_rpm_budgeted_observed(
+    let reads = Arc::new(AtomicUsize::new(0));
+    let object = Declared {
+        reads: reads.clone(),
+    };
+    let oid = object.object_identifier();
+    let mut db = ObjectDatabase::new();
+    db.add(Box::new(object)).unwrap();
+    let references = [
+        (PropertyIdentifier::OBJECT_NAME, Some(1)),
+        (VENDOR_ARRAY, Some(0)),
+        (PropertyIdentifier::STATE_TEXT, Some(4)),
+        (VENDOR_ARRAY, Some(9)),
+        (PropertyIdentifier::OBJECT_LIST, Some(0)),
+        (PropertyIdentifier::PROPERTY_LIST, Some(0)),
+        (VENDOR_ARRAY, None),
+        (VENDOR_ARRAY, Some(0)),
+    ];
+    let data = request(oid, &references);
+    let mut plain = BytesMut::new();
+    handle_read_property_multiple(&db, &data, &mut plain).unwrap();
+    assert_eq!(
+        reads.swap(0, Ordering::Relaxed),
+        7,
+        "one read per nongated occurrence"
+    );
+    let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&plain)).unwrap();
+    let results = &ack.list_of_read_access_results[0].list_of_results;
+    assert_eq!(
+        results
+            .iter()
+            .map(|r| r.property_identifier)
+            .collect::<Vec<_>>(),
+        references.iter().map(|r| r.0).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        results
+            .iter()
+            .map(|r| r.property_array_index)
+            .collect::<Vec<_>>(),
+        vec![
+            None,
+            Some(0),
+            Some(4),
+            Some(9),
+            None,
+            Some(0),
+            None,
+            Some(0)
+        ]
+    );
+    assert_eq!(
+        results
+            .iter()
+            .map(|r| r.error.map(|e| e.1))
+            .collect::<Vec<_>>(),
+        vec![
+            Some(ErrorCode::PROPERTY_IS_NOT_AN_ARRAY),
+            None,
+            Some(ErrorCode::READ_ACCESS_DENIED),
+            Some(ErrorCode::INVALID_ARRAY_INDEX),
+            Some(ErrorCode::UNKNOWN_PROPERTY),
+            None,
+            None,
+            None
+        ]
+    );
+    let budget = ReadPropertyMultipleBudget {
+        max_result_elements: references.len(),
+        max_service_ack_bytes: plain.len(),
+    };
+    let mut bounded = BytesMut::new();
+    let mut observations = Vec::new();
+    handle_rpm_budgeted_observed(
+        &db,
+        &data,
+        &mut bounded,
+        budget,
+        |object, property, index, error| observations.push((object, property, index, error)),
+    )
+    .unwrap();
+    assert_eq!(bounded, plain);
+    assert_eq!(reads.swap(0, Ordering::Relaxed), 7);
+    assert_eq!(
+        observations.iter().map(|r| (r.1, r.2)).collect::<Vec<_>>(),
+        references
+    );
+    for work in [false, true] {
+        let mut prefix = BytesMut::from(&b"prefix"[..]);
+        let result = handle_rpm_budgeted(
             &db,
             &data,
-            &mut bounded,
-            budget,
-            |object, property, index, error| observations.push((object, property, index, error)),
-        )
-        .unwrap();
-        assert_eq!(bounded, plain);
-        assert_eq!(reads.swap(0, Ordering::Relaxed), 7);
-        assert_eq!(
-            observations.iter().map(|r| (r.1, r.2)).collect::<Vec<_>>(),
-            references
+            &mut prefix,
+            ReadPropertyMultipleBudget {
+                max_result_elements: references.len() - usize::from(work),
+                max_service_ack_bytes: plain.len() - usize::from(!work),
+            },
         );
-        for work in [false, true] {
-            let mut prefix = BytesMut::from(&b"prefix"[..]);
-            let result = handle_rpm_budgeted(
-                &db,
-                &data,
-                &mut prefix,
-                ReadPropertyMultipleBudget {
-                    max_result_elements: references.len() - usize::from(work),
-                    max_service_ack_bytes: plain.len() - usize::from(!work),
-                },
+        assert!(matches!(
+            (work, result),
+            (true, Err(ReadFailure::Work)) | (false, Err(ReadFailure::Bytes))
+        ));
+        assert_eq!(&prefix[..], b"prefix");
+        if work {
+            assert_eq!(
+                reads.load(Ordering::Relaxed),
+                0,
+                "work rejected before reads"
             );
-            assert!(matches!(
-                (work, result),
-                (true, Err(ReadFailure::Work)) | (false, Err(ReadFailure::Bytes))
-            ));
-            assert_eq!(&prefix[..], b"prefix");
-            if work {
-                assert_eq!(
-                    reads.load(Ordering::Relaxed),
-                    0,
-                    "work rejected before reads"
-                );
-            }
-            reads.store(0, Ordering::Relaxed);
         }
+        reads.store(0, Ordering::Relaxed);
     }
 }
 
@@ -287,7 +271,7 @@ fn rpm_result_index_unknown_object_omits_index_without_changing_error() {
         } else {
             handle_read_property_multiple(&db, &data, &mut out).unwrap();
         }
-        let ack = ReadPropertyMultipleACK::decode(&out).unwrap();
+        let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&out)).unwrap();
         for result in &ack.list_of_read_access_results[0].list_of_results {
             assert_eq!(result.property_array_index, None);
             assert_eq!(

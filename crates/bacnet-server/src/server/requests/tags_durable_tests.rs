@@ -120,9 +120,11 @@ fn object(kind: Case, storage: &Arc<Storage>) -> Box<dyn BACnetObject> {
     }
     match kind.kind {
         ObjectType::DEVICE => {
-            let mut object =
-                DeviceObject::with_tags_persistence(DeviceConfig::default(), storage.clone())
-                    .unwrap();
+            let mut object = DeviceObject::with_tags_persistence(
+                claims_24(DeviceConfig::default()),
+                storage.clone(),
+            )
+            .unwrap();
             object.set_profile(profile).unwrap();
             Box::new(object)
         }
@@ -143,11 +145,26 @@ fn object(kind: Case, storage: &Arc<Storage>) -> Box<dyn BACnetObject> {
     }
 }
 
+/// `config` claiming revision 24, which the colour objects among the
+/// profile objects need (#2846).
+fn claims_24(config: DeviceConfig) -> DeviceConfig {
+    DeviceConfig {
+        identity: config
+            .identity
+            .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
+        ..config
+    }
+}
+
 async fn served_by(kind: Case, storage: &Arc<Storage>) -> (Arc<Fixture>, ObjectIdentifier) {
     let fixture = Arc::new(Fixture::new(None));
     let object = object(kind, storage);
     let oid = object.object_identifier();
-    fixture.db.write().await.add(object).unwrap();
+    let mut db = fixture.db.write().await;
+    db.set_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24)
+        .unwrap();
+    db.add(object).unwrap();
+    drop(db);
     (fixture, oid)
 }
 
@@ -258,6 +275,8 @@ async fn all_profile_objects_combined_datetime_wire_writes_leave_served_and_save
         let storage = Arc::new(Storage::default());
         let saved = TagsSnapshot {
             tags: Some(vec![BACnetNameValue::semantic("exhaust")]),
+            description: None,
+            zone: Default::default(),
         };
         *storage.saved.lock().unwrap() = Some(saved.clone());
         let (fixture, oid) = served_by(kind, &storage).await;
@@ -339,7 +358,7 @@ async fn wpm_invalid_middle_and_unrelated_failure_preserve_successful_prefix() {
                 .await
                 .get_mut(&oid)
                 .unwrap()
-                .durable_writes_internal()
+                .durable_writes()
                 .unwrap()
                 .settle_forgotten_writes()
                 .unwrap();
@@ -360,6 +379,8 @@ async fn failed_save_refuses_wire_write_without_publishing_or_replacing_storage(
         let storage = Arc::new(Storage::default());
         let old = TagsSnapshot {
             tags: Some(vec![BACnetNameValue::semantic("exhaust")]),
+            description: None,
+            zone: Default::default(),
         };
         *storage.saved.lock().unwrap() = Some(old.clone());
         let (fixture, oid) = served_by(kind, &storage).await;
@@ -417,12 +438,16 @@ async fn server(
     tokio::sync::mpsc::Sender<bacnet_transport::port::ReceivedNpdu>,
 ) {
     let (transport, inbound) = TestTransport::inbound(4);
-    let mut db = ObjectDatabase::new();
+    // The database is made with the claim its Device states (#2846).
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     db.add(Box::new(
         DeviceObject::new(DeviceConfig {
             identity: bacnet_objects::DeviceIdentity::new(100, 0)
                 .expect("valid Device identity")
-                .with_name("Tags device"),
+                .with_name("Tags device")
+                .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
             ..DeviceConfig::default()
         })
         .unwrap(),
@@ -445,7 +470,8 @@ async fn server(
                 },
                 0,
             )
-            .unwrap(),
+            .unwrap()
+            .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
         )
         .transport(transport)
         .database(db)
@@ -465,6 +491,8 @@ async fn all_profile_objects_stop_cancels_held_write_and_waits_for_successful_co
                 "floor",
                 PropertyValue::Unsigned(3),
             )]),
+            description: None,
+            zone: Default::default(),
         };
         *storage.saved.lock().unwrap() = Some(served.clone());
         let (server, inbound) = server(kind, &storage).await;
@@ -596,3 +624,4 @@ async fn input_tags_save_while_out_of_service_without_persisting_simulation_stat
 }
 
 mod output_commands;
+mod staged_expiry;

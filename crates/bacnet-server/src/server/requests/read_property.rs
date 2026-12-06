@@ -107,12 +107,12 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             let config = &admitted.services.config;
             let response = confirmed_response::read_property_response_observed(
                 &admitted.services.db,
-                Some(admitted.services.live_tables()),
+                admitted.services.live_tables(),
                 confirmed_response::ReadProfile {
-                    execution: crate::device_view::DeviceExecution::FullServer,
+                    execution: admitted.services.execution,
                     registered_port: config.registered_network_port,
                     work_limit: config.read_property_multiple_budget.max_result_elements,
-                    identity: Some(&config.device),
+                    identity: &config.device,
                 },
                 &admitted.req,
                 |db, oid, req, result| {
@@ -125,7 +125,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                         ) => {
                             return;
                         }
-                        Err(error) => Some(confirmed_response::error_fields(error)),
+                        Err(error) => Some(bacnet_device_core::reply::error_fields(error)),
                     };
                     read_audits.extend(audit.read_intent(
                         db,
@@ -212,6 +212,121 @@ mod tests {
         assert!(
             spawned <= LIMIT,
             "the spawned confirmed-request future is {spawned} bytes, over {LIMIT}: {ADVICE}"
+        );
+    }
+
+    /// The size of the future `make` returns for borrowed arguments, without
+    /// making one; a borrow's lifetime doesn't change it.
+    fn borrowing_future_size<A: 'static, B: 'static, D: 'static, E: 'static, F>(
+        _make: impl FnOnce(&'static A, &'static B, &'static mut D, &'static mut E) -> F,
+    ) -> usize {
+        std::mem::size_of::<F>()
+    }
+
+    /// The WriteProperty mutation's future, which holds the write's result
+    /// across the COV and Schedule awaits, kept to a ceiling. It runs inside
+    /// the general handler's boxed future, not on a path of its own, so no
+    /// allocator size class bounds it: the ceiling is its size when the
+    /// synchronous write path moved into bacnet-device-core (#2178), 1,024
+    /// bytes, plus the 64 bytes of slack the ReadProperty guard warns
+    /// within. A change that grows it past the ceiling should shrink it
+    /// again (box a rare path, don't hold a large value across an await)
+    /// rather than raise it.
+    #[test]
+    fn write_property_mutation_future_stays_within_its_ceiling() {
+        const SIZE_AT_MOVE: usize = 1024;
+        const SLACK: usize = 64;
+        const CEILING: usize = SIZE_AT_MOVE + SLACK;
+        let write_property =
+            borrowing_future_size(super::super::mutations::Request::write_property::<BipTransport>);
+        const ADVICE: &str = "the ceiling is the size at #2178 plus 64 bytes, not a budget; \
+            shrink the future (box a rare path), don't raise the ceiling";
+        eprintln!("WriteProperty mutation future: {write_property} bytes; ceiling {CEILING}");
+        if write_property > CEILING - SLACK {
+            eprintln!("warning: the future is within {SLACK} bytes of {CEILING}. {ADVICE}");
+        }
+        assert!(
+            write_property <= CEILING,
+            "the WriteProperty mutation future is {write_property} bytes, over {CEILING}: {ADVICE}"
+        );
+    }
+
+    /// The ReadPropertyMultiple read and the WritePropertyMultiple
+    /// mutation futures, kept to ceilings as the WriteProperty one is: both
+    /// run inside the general handler's boxed future, whose size is printed
+    /// too. Each ceiling is the future's size when RPM and WPM moved into
+    /// bacnet-device-core (#2178), plus the same 64 bytes of slack; the move
+    /// left all three unchanged (600, 1,280 and 4,976 bytes). The RPM probe
+    /// passes a closure that captures nothing, where the general handler's
+    /// captures its audit state, so it measures the read's own state.
+    ///
+    /// The general handler's ceiling is its size once its rarer services
+    /// moved out of its body (#2558), 4,904 bytes on the B/IP transport
+    /// (5,256 before), plus the slack, measured on macOS arm64 with Rust
+    /// 1.99.0; other transports' differ (BACnet/SC over TLS: 6,048). Its
+    /// largest wait is the post-write COV fanout's. It is the boxed future
+    /// of each confirmed request the handler serves, and a rare path
+    /// awaited inline grows it unnoticed (a refused COV report's wait added
+    /// 872 bytes before it was boxed). A toolchain bump that trips it means
+    /// measuring again; any other change, boxing what grew.
+    #[test]
+    fn rpm_and_wpm_futures_stay_within_their_ceilings() {
+        const SLACK: usize = 64;
+        const RPM_CEILING: usize = 600 + SLACK;
+        const WPM_CEILING: usize = 1280 + SLACK;
+        const HANDLER_CEILING: usize = 4904 + SLACK;
+        fn rpm<'a>(
+            db: &'a RwLock<ObjectDatabase>,
+            tables: super::super::confirmed_response::LiveTables<'a>,
+            request: &'a [u8],
+            ack: &'a mut BytesMut,
+            config: &'a ServerConfig,
+        ) -> impl std::future::Future + 'a {
+            super::super::confirmed_response::read_property_multiple_observed(
+                db,
+                tables,
+                request,
+                ack,
+                config,
+                crate::device_view::DeviceExecution::FullServer { time_sync: true },
+                |_, _, _, _, _| {},
+            )
+        }
+        fn size<A: 'static, B: 'static, D: 'static, E: 'static, F>(
+            _make: impl FnOnce(&'static A, B, &'static [u8], &'static mut D, &'static E) -> F,
+        ) -> usize {
+            std::mem::size_of::<F>()
+        }
+        fn general<A: 'static, B: 'static, C, D, E, G, F>(
+            _make: impl FnOnce(&'static A, &'static B, C, D, E, G) -> F,
+        ) -> usize {
+            std::mem::size_of::<F>()
+        }
+        let rpm = size(rpm);
+        let wpm = borrowing_future_size(
+            super::super::mutations::Request::write_property_multiple::<BipTransport>,
+        );
+        let handler = general(BACnetServer::<BipTransport>::handle_admitted_confirmed_request);
+        const ADVICE: &str = "the ceiling is the size at #2178 plus 64 bytes, not a budget; \
+            shrink the future (box a rare path), don't raise the ceiling";
+        eprintln!(
+            "RPM read future: {rpm} bytes, ceiling {RPM_CEILING}; WPM mutation future: \
+             {wpm} bytes, ceiling {WPM_CEILING}; general handler: {handler} bytes, ceiling \
+             {HANDLER_CEILING}"
+        );
+        assert!(
+            handler <= HANDLER_CEILING,
+            "the general handler future is {handler} bytes, over {HANDLER_CEILING}: the size at \
+             #2558 plus 64 bytes; box the rare path that grew it, or measure again after a \
+             toolchain bump"
+        );
+        assert!(
+            rpm <= RPM_CEILING,
+            "the RPM read future is {rpm} bytes, over {RPM_CEILING}: {ADVICE}"
+        );
+        assert!(
+            wpm <= WPM_CEILING,
+            "the WPM mutation future is {wpm} bytes, over {WPM_CEILING}: {ADVICE}"
         );
     }
 }

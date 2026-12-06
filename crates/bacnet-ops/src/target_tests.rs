@@ -4,6 +4,47 @@ use bacnet_transport::bip::BipTransport;
 
 use super::*;
 
+/// The addresses an ambiguous-instance error names read back as targets
+/// for the same station (#2560): bacnet-types writes them without knowing
+/// the transport, so this pins the two crates to one syntax.
+#[test]
+fn ambiguous_device_candidates_read_back() {
+    use bacnet_types::constructed::BACnetAddress;
+    let at = |network_number, mac: &[u8]| BACnetAddress {
+        network_number,
+        mac_address: bacnet_types::MacAddr::from_slice(mac),
+    };
+    let candidates = vec![
+        at(0, &[5]),
+        at(0, &[0x40, 0xAB, 0xCD]),
+        at(0, &[10, 0, 0, 1, 0xBA, 0xC0]),
+        at(2, &[0x05]),
+    ];
+    let text = Error::AmbiguousDevice {
+        instance: 9,
+        candidates: candidates.clone().into(),
+    }
+    .to_string();
+    let list = text
+        .split_once("addresses: ")
+        .and_then(|(_, rest)| rest.split_once("; "))
+        .map(|(list, _)| list)
+        .unwrap();
+    let parsed: Vec<BACnetAddress> = list
+        .split(", ")
+        .map(|word| match parse_target(word) {
+            Ok(Target::Mac(mac)) => at(0, &mac),
+            Ok(Target::RoutedMac {
+                dnet,
+                mac,
+                one_station: false,
+            }) => at(dnet, &mac),
+            other => panic!("{word} reads back as {other:?}"),
+        })
+        .collect();
+    assert_eq!(parsed, candidates, "{text}");
+}
+
 /// Each MAC prints as a target the CLI reads back: a B/IPv6 VMAC as
 /// `bip6:0x……`, not as hex, which no target form takes.
 #[test]
@@ -79,14 +120,16 @@ fn routed_targets_name_a_network_and_an_instance_or_a_mac() {
         parse_target("5:0x05"),
         Ok(Target::RoutedMac {
             dnet: 5,
-            mac: vec![5]
+            mac: vec![5],
+            one_station: false
         })
     );
     assert_eq!(
         parse_target("7:0X020000000001"),
         Ok(Target::RoutedMac {
             dnet: 7,
-            mac: vec![2, 0, 0, 0, 0, 1]
+            mac: vec![2, 0, 0, 0, 0, 1],
+            one_station: false
         })
     );
     for bad in ["0:1234", "65535:1234", "0:0x05", "65535:0x05"] {
@@ -153,7 +196,8 @@ fn routed_stations_read_back_as_the_same_target() {
             parse_target(&shown),
             Ok(Target::RoutedMac {
                 dnet: network,
-                mac: station.to_vec()
+                mac: station.to_vec(),
+                one_station: false
             }),
             "{shown}"
         );
@@ -283,12 +327,24 @@ async fn a_bip6_address_resolves_to_the_vmac_of_the_node_there() {
     server.stop().await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn directed_ipv6_text_needs_a_unicast_peer_before_resolving_its_vmac() {
+    let link = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(1));
+    for text in ["[::]:47808", "[ff02::1]:47808", "[::1]:0"] {
+        let error = address_mac(&link, text, "local router address")
+            .await
+            .unwrap_err();
+        assert!(error.contains("unicast IPv6 station"), "{error}");
+    }
+}
+
 #[tokio::test]
 async fn a_bip6_address_needs_the_bip6_transport() {
     let bip = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
     let peer = "[::1]:47808".parse().unwrap();
     let error = bip6_vmac(&bip, peer).await.unwrap_err();
-    assert!(error.contains("--ipv6"), "{error}");
+    assert!(matches!(error, VmacLookup::NotBip6 { .. }), "{error:?}");
+    assert!(error.to_string().ends_with(NEEDS_BIP6), "{error}");
     assert!(as_bip6(&bip).is_none());
 }
 
@@ -299,12 +355,14 @@ async fn a_bip6_vmac_needs_the_bip6_transport() {
     let bip = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
     for target in ["bip6:1234", "bip6:0x40ABCD"] {
         let error = parse_target_on(&bip, target).err().unwrap();
+        assert!(error.ends_with(NEEDS_BIP6), "{error}");
+        // No front end's flag or keyword: each adds its own hint.
         assert!(
-            error.contains("bip6: addresses need the --ipv6 transport"),
+            !error.contains("--") && !error.contains("transport="),
             "{error}"
         );
         let error = address_mac(&bip, target, "unused").await.unwrap_err();
-        assert!(error.contains("--ipv6"), "{error}");
+        assert!(error.ends_with(NEEDS_BIP6), "{error}");
     }
     // Other forms parse on B/IP as before.
     assert_eq!(
@@ -358,7 +416,10 @@ fn mstp_targets_name_a_station() {
 fn mstp_targets_need_the_mstp_transport() {
     let bip = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
     let error = parse_target_on(&bip, "mstp:5").unwrap_err();
-    assert!(error.contains("need the --mstp transport"), "{error}");
+    assert!(
+        error.ends_with(NEEDS_MSTP) && !error.contains("--"),
+        "{error}"
+    );
     assert!(!is_mstp(&bip));
 
     let (serial, _peer) = bacnet_transport::mstp::LoopbackSerial::pair();
@@ -382,7 +443,191 @@ fn mstp_targets_need_the_mstp_transport() {
         parse_target_on(&mstp, "2:0x05"),
         Ok(Target::RoutedMac {
             dnet: 2,
-            mac: vec![5]
+            mac: vec![5],
+            one_station: false
         })
     );
+}
+
+#[test]
+fn mac_text_is_pinned_for_both_link_kinds() {
+    let cases: [(&[u8], &str, &str); 5] = [
+        (&[], "", ""),
+        (&[7], "07", "07"),
+        (&[0x00, 0x04, 0xD2], "bip6:0x0004D2", "bip6:0x0004D2"),
+        (
+            &[10, 0, 0, 1, 0xBA, 0xC0],
+            "10.0.0.1:47808",
+            "0a:00:00:01:ba:c0",
+        ),
+        (&[2, 0, 0, 0, 0, 1], "2.0.0.0:1", "02:00:00:00:00:01"),
+    ];
+    for (mac, ip_port, sc) in cases {
+        assert_eq!(format_mac(mac), ip_port);
+        assert_eq!(format_sc_mac(mac), sc);
+    }
+}
+
+/// The target grammar follows the link under a wrapper, not the wrapper's
+/// type: a mixed-transport `AnyTransport` holding each link answers as the
+/// bare link does (#2560).
+#[tokio::test]
+async fn the_grammar_sees_through_the_mixed_transport() {
+    use bacnet_transport::any::AnyTransport;
+
+    let bip6: AnyTransport = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(1)).into();
+    assert_eq!(AddressStyle::of(&bip6), AddressStyle::Bip6);
+    assert!(as_bip6(&bip6).is_some());
+    assert_eq!(mac(parse_target_on(&bip6, "bip6:1234")), [0x00, 0x04, 0xD2]);
+    let error = parse_target_on(&bip6, "02:00:00:00:00:01").unwrap_err();
+    assert!(error.contains("3-octet VMAC"), "{error}");
+
+    let bip: AnyTransport = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST).into();
+    assert_eq!(AddressStyle::of(&bip), AddressStyle::Bip);
+    assert!(as_bip6(&bip).is_none());
+    assert!(!is_mstp(&bip));
+    let peer = "[::1]:47808".parse().unwrap();
+    assert!(
+        bip6_vmac(&bip, peer)
+            .await
+            .unwrap_err()
+            .to_string()
+            .ends_with(NEEDS_BIP6)
+    );
+
+    let (serial, _peer) = bacnet_transport::mstp::LoopbackSerial::pair();
+    let mstp = bacnet_transport::mstp::MstpTransport::new(serial, Default::default());
+    let mstp: AnyTransport = mstp.into();
+    assert!(is_mstp(&mstp));
+    assert_eq!(AddressStyle::of(&mstp), AddressStyle::Mstp);
+    assert_eq!(mac(parse_target_on(&mstp, "mstp:5")), [5]);
+}
+
+/// A one-octet MAC is not an MS/TP link: the kind decides, so a loopback
+/// link with a one-octet MAC is not MS/TP (#2560).
+#[test]
+fn mstp_is_the_kind_not_the_mac_length() {
+    let (one_octet, _peer) = bacnet_transport::loopback::LoopbackTransport::pair(vec![1], vec![2]);
+    assert!(!is_mstp(&one_octet));
+    assert_eq!(AddressStyle::of(&one_octet), AddressStyle::Bip);
+}
+
+/// The shared test transport reports the link it stands in front of, and a
+/// link a test sets (#2560).
+#[test]
+fn the_test_transport_forwards_and_sets_the_kind() {
+    use bacnet_transport::test_transport::TestTransport;
+    use bacnet_types::data_link::DataLink;
+
+    let bip6 = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(1));
+    let wrapped = TestTransport::builder().inner(bip6).build();
+    assert_eq!(AddressStyle::of(&wrapped), AddressStyle::Bip6);
+    assert!(as_bip6(&wrapped).is_some());
+
+    let set = TestTransport::builder().data_link(DataLink::Mstp).build();
+    assert!(is_mstp(&set));
+    assert!(as_bip6(&set).is_none());
+}
+
+/// The suffix is read for the MACs the mark lifts, with the mark set, and
+/// every one of them reads back from `routed_target`.
+#[test]
+fn the_one_station_suffix_marks_a_lifted_mac() {
+    let cases: [(&str, u16, &[u8]); 4] = [
+        ("5:0xFF:one-station", 5, &[0xFF]),
+        ("9:0x0012:one-station", 9, &[0x00, 0x12]),
+        ("9:0xFF07:one-station", 9, &[0xFF, 0x07]),
+        ("9:0X00FF:one-station", 9, &[0x00, 0xFF]),
+    ];
+    for (text, dnet, mac) in cases {
+        assert_eq!(
+            parse_target(text),
+            Ok(Target::RoutedMac {
+                dnet,
+                mac: mac.to_vec(),
+                one_station: true
+            }),
+            "{text}"
+        );
+        // One spelling: upper-case hex, lower-case suffix.
+        let written = routed_target(dnet, mac, true).unwrap();
+        assert_eq!(
+            written.to_ascii_uppercase(),
+            text.replace("0X", "0x").to_ascii_uppercase()
+        );
+        assert_eq!(parse_target(&written).unwrap(), parse_target(text).unwrap());
+    }
+    // Without the suffix the same text parses unmarked: it is the
+    // address, and the address constructors refuse it.
+    assert_eq!(
+        parse_target("5:0xFF"),
+        Ok(Target::RoutedMac {
+            dnet: 5,
+            mac: vec![0xFF],
+            one_station: false
+        })
+    );
+    assert_eq!(routed_target(5, &[0xFF], false).unwrap(), "5:0xFF");
+}
+
+/// The suffix lifts nothing, so it is refused, with the reason: an
+/// ordinary station, the forms no mark lifts, a device instance, another
+/// suffix. Each refusal names the suffix and why.
+#[test]
+fn the_one_station_suffix_is_refused_where_it_lifts_nothing() {
+    let nothing = [
+        ("5:0x05:one-station", "an ordinary station"),
+        ("5:0x00:one-station", "an ordinary station"),
+        ("5:0x0100:one-station", "an ordinary station"),
+        ("5:0x7F000001C335:one-station", "an ordinary station"),
+        (
+            "5:0x0000:one-station",
+            "LonTalk broadcast to the whole domain",
+        ),
+        ("5:0xFFFF:one-station", "LonTalk group 255"),
+        ("5:0xFFFFFF:one-station", "VMAC 0xFFFFFF"),
+        (
+            "5:0xFFFFFFFFBAC0:one-station",
+            "a broadcast on every six-octet link",
+        ),
+    ];
+    for (text, why) in nothing {
+        let error = parse_target(text).unwrap_err();
+        assert!(
+            error.contains("':one-station' lifts nothing"),
+            "{text}: {error}"
+        );
+        assert!(error.contains(why), "{text}: {error}");
+    }
+    // Network 0 and 65535 are no network of a station's, with or without it.
+    for text in ["0:0xFF:one-station", "65535:0xFF:one-station"] {
+        let error = parse_target(text).unwrap_err();
+        assert!(error.contains("expected 1 to 65534"), "{text}: {error}");
+    }
+    // A device instance has no such form; its address does.
+    let error = parse_target("5:1234:one-station").unwrap_err();
+    assert!(error.contains("not a device instance"), "{error}");
+    assert!(error.contains("5:0xMAC:one-station"), "{error}");
+    // Any other third field, a stray one on an address or a repeat.
+    for text in [
+        "5:0xFF:One-Station",
+        "5:0xFF:one_station",
+        "5:0xFF:arcnet",
+        "5:0xFF:",
+        "5:0xFF:one-station:one-station",
+    ] {
+        let error = parse_target(text).unwrap_err();
+        assert!(error.contains("invalid suffix"), "{text}: {error}");
+        assert!(error.contains(":one-station"), "{text}: {error}");
+    }
+    // Local forms never take it: an IP, mstp:, bip6: and six octets.
+    for text in [
+        "10.0.0.1:47808:one-station",
+        "mstp:5:one-station",
+        "bip6:0x0004D2:one-station",
+        "02:00:00:00:00:01:one-station",
+        "1234:one-station",
+    ] {
+        assert!(parse_target(text).is_err(), "{text}");
+    }
 }

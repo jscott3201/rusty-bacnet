@@ -9,16 +9,15 @@
 //!
 //! # Reply-path ownership (RB-17)
 //!
-//! Prompt replies route through the existing responder `reply_tx` path
-//! (MAC `AnswerDataRequest` window, no token needed). Token-owned
-//! initiations (client requests, broadcasts) plus deferred-after-postponed
-//! responses go through the single [`EndpointEgress`](bacnet_endpoint_core::endpoint_ingress::EndpointEgress)
-//! → `queue_npdu` path and transmit as `DataNotExpectingReply` at the next
-//! token opportunity. The two stay distinct by construction: the responder
-//! observes `reply_tx` present (prompt) or absent (token-owned), never both
-//! for one request. Deferred correlation is session-side (one-shot
-//! suspension on the session token, resolved via egress); the MAC keeps no
-//! extra state and no second serial owner exists.
+//! The server role's prompt answer to a DataExpectingReply frame's request
+//! goes through the request's one-use `reply_tx` (the MAC's `AnswerDataRequest`
+//! window, no token needed). Token-owned initiations (client requests,
+//! broadcasts, the server's notifications) and an answer that comes after
+//! the MAC has sent Reply Postponed go through the transport's `queue_npdu`
+//! path and transmit as `DataNotExpectingReply` at the next token
+//! opportunity. A request carries `reply_tx` (prompt) or not (token-owned),
+//! never both; the MAC keeps no extra state and no second serial owner
+//! exists.
 //!
 //! # Bounds and evidence level
 //!
@@ -40,8 +39,11 @@
 use std::time::Duration;
 
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_server::server::{__endpoint_start_refused as start_refused, StartError};
 use bacnet_transport::mstp::{MstpConfig, MstpExecutionMode, MstpTransport, SerialPort};
+use bacnet_types::MacAddr;
 use bacnet_types::error::Error;
+use bacnet_types::primitives::ObjectIdentifier;
 
 use crate::session::{EndpointSession, SessionConfig, SessionRole};
 
@@ -96,7 +98,10 @@ pub struct MstpEndpointBuilder<S: SerialPort> {
     role: SessionRole,
     session: SessionConfig,
     database: Option<ObjectDatabase>,
+    device_storage_path: Option<std::path::PathBuf>,
     identity: Option<crate::identity::DeviceIdentity>,
+    source_audit_bindings: Vec<(ObjectIdentifier, MacAddr)>,
+    source_audit_routed: crate::session::RoutedBindings,
 }
 
 impl<S: SerialPort> MstpEndpointBuilder<S> {
@@ -123,8 +128,55 @@ impl<S: SerialPort> MstpEndpointBuilder<S> {
             role: SessionRole::Both,
             session: SessionConfig::default(),
             database: None,
+            device_storage_path: None,
             identity: None,
+            source_audit_bindings: Vec::new(),
+            source_audit_routed: Vec::new(),
         }
+    }
+
+    /// Bind a Device to its station on the link, for source Audit delivery
+    /// to that Device (#2357); see
+    /// [`EndpointSession::with_source_audit_device_binding`].
+    /// [`build_session`](Self::build_session) refuses station 255, this
+    /// node's own and a repeated or non-Device identifier, and
+    /// [`build_transport`](Self::build_transport) refuses any binding, since
+    /// a bare transport can't keep it. Route data only: provision the
+    /// recipient on the Device itself.
+    pub fn source_audit_device_binding(mut self, device: ObjectIdentifier, station: u8) -> Self {
+        self.source_audit_bindings
+            .push((device, MacAddr::from_slice(&[station])));
+        self
+    }
+
+    /// Bind a Device behind a router, on `network` at `mac` there, for
+    /// source Audit delivery to that Device (#2371); see
+    /// [`EndpointSession::with_source_audit_routed_device_binding`]. Every
+    /// build refuses network 0 or 65535, an empty MAC or one past 18 octets,
+    /// and a repeated or non-Device identifier. Route data only: provision
+    /// the recipient on the Device itself.
+    /// [`build_transport`](Self::build_transport) refuses these too.
+    pub fn source_audit_routed_device_binding(
+        mut self,
+        device: ObjectIdentifier,
+        network: u16,
+        mac: MacAddr,
+    ) -> Self {
+        self.source_audit_routed.push((device, network, mac, false));
+        self
+    }
+
+    /// [`source_audit_routed_device_binding`](Self::source_audit_routed_device_binding)
+    /// with the address marked one station (#2738); see
+    /// [`EndpointSession::with_source_audit_routed_one_station_binding`].
+    pub fn source_audit_routed_one_station_binding(
+        mut self,
+        device: ObjectIdentifier,
+        network: u16,
+        mac: MacAddr,
+    ) -> Self {
+        self.source_audit_routed.push((device, network, mac, true));
+        self
     }
 
     /// Sets the maximum master address on the link (0..=127).
@@ -213,16 +265,10 @@ impl<S: SerialPort> MstpEndpointBuilder<S> {
         self
     }
 
-    /// Sets the server role's read work limit (default 256): the result rows
-    /// one ReadProperty may expand, a Group's member rows included. See
-    /// [`SessionConfig::read_work_limit`]; zero fails
-    /// [`build_session`](Self::build_session) via [`EndpointSession::new`].
-    pub fn read_work_limit(mut self, limit: usize) -> Self {
-        self.session.read_work_limit = limit;
-        self
-    }
-
-    /// Sets client APDU timeout/retries (session-owned timers).
+    /// Sets the node's APDU timeout and retries (default 6000 ms and 3; see
+    /// [`SessionConfig::apdu_timeout_ms`]): the client roles' request
+    /// timing, and a full server's confirmed notifications and its Device's
+    /// APDU_Timeout and Number_Of_APDU_Retries.
     pub fn client_timers(mut self, timeout_ms: u64, retries: u8) -> Self {
         self.session.apdu_timeout_ms = timeout_ms;
         self.session.apdu_retries = retries;
@@ -238,12 +284,21 @@ impl<S: SerialPort> MstpEndpointBuilder<S> {
         self
     }
 
-    /// Attaches the object database for the server responder.
+    /// Attaches the object database, which a server role's server serves.
     ///
     /// Build it from the same identity passed to
     /// [`device`](Self::device) so Device readback agrees with I-Am.
     pub fn database(mut self, db: ObjectDatabase) -> Self {
         self.database = Some(db);
+        self
+    }
+
+    /// Keeps what peers write to the Device the session builds in the file
+    /// at `path` (#2730), a relative one resolved against the current
+    /// directory here; see [`EndpointSession::with_device_storage_path`].
+    pub fn device_storage_path(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        let path = path.into();
+        self.device_storage_path = Some(std::path::absolute(&path).unwrap_or(path));
         self
     }
 
@@ -267,7 +322,7 @@ impl<S: SerialPort> MstpEndpointBuilder<S> {
     /// timeouts within Clause 9.5.3's ranges and a pad of at most 15 ms,
     /// plus a nonzero echo grace on a port that declares an echo
     /// ([`Echo::validate`](bacnet_transport::mstp::Echo::validate)); returns
-    /// a typed [`Error::Encoding`] otherwise.
+    /// [`Error::InvalidConfig`] otherwise.
     pub fn validate_only(&self) -> Result<(), Error> {
         self.config().validate()?;
         match &self.serial {
@@ -295,13 +350,27 @@ impl<S: SerialPort> MstpEndpointBuilder<S> {
     ///
     /// Validates the configuration first, then takes the serial port by
     /// value: a second call returns `"MS/TP endpoint serial owner is missing"`.
+    /// Source Audit route data or a Device storage path, which a bare
+    /// transport would discard, require `build_session()`.
     pub fn build_transport(mut self) -> Result<MstpTransport<S>, Error> {
         self.validate_only()?;
+        if !self.source_audit_bindings.is_empty() || !self.source_audit_routed.is_empty() {
+            return Err(Error::invalid_config(
+                "source Audit route data requires build_session()",
+            ));
+        }
+        if self.device_storage_path.is_some() {
+            return Err(Error::invalid_config(
+                "a Device storage path requires build_session()",
+            ));
+        }
         let config = self.config();
-        let serial = self
-            .serial
-            .take()
-            .ok_or_else(|| Error::Encoding("MS/TP endpoint serial owner is missing".into()))?;
+        // Only a build takes the port, and a build takes the builder: never
+        // met.
+        let serial = self.serial.take().ok_or(Error::state(
+            bacnet_types::error::Lifecycle::AlreadyStarted,
+            "MS/TP endpoint serial owner is missing",
+        ))?;
         Ok(MstpTransport::new(serial, config).with_execution_mode(self.execution_mode))
     }
 
@@ -316,22 +385,62 @@ impl<S: SerialPort> MstpEndpointBuilder<S> {
     /// identity resolves against the transport's receive capacity before
     /// generating or validating its Device. An identity-free session keeps
     /// the [`SessionConfig`] 480 default.
-    pub fn build_session(mut self) -> Result<EndpointSession<MstpTransport<S>>, Error> {
-        self.validate_only()?;
+    ///
+    /// Refuses what [`validate_only`](Self::validate_only) refuses, session
+    /// settings [`EndpointSession::new`] refuses and source Audit bindings
+    /// the link can't take, before the database moves into the session: the
+    /// [`StartError`] hands back the one [`database`](Self::database) gave,
+    /// as given (#2766).
+    pub fn build_session(self) -> Result<EndpointSession<MstpTransport<S>>, StartError> {
+        self.build_session_wrapped(std::convert::identity)
+    }
+
+    /// Builds the session [`build_session`](Self::build_session) would, with
+    /// its one MS/TP transport passed through `wrap` first (#2617), as
+    /// [`BipEndpointBuilder::build_session_wrapped`](crate::bip::BipEndpointBuilder::build_session_wrapped)
+    /// does. The transport's diagnostics are taken before `wrap`, so
+    /// [`EndpointSession::mstp_diagnostics`] keeps working. `wrap` must pass
+    /// every [`TransportPort`](bacnet_transport::port::TransportPort) call
+    /// through to the transport it is given. A refusal hands back the
+    /// database, as [`build_session`](Self::build_session)'s does.
+    pub fn build_session_wrapped<U: bacnet_transport::port::TransportPort + 'static>(
+        mut self,
+        wrap: impl FnOnce(MstpTransport<S>) -> U,
+    ) -> Result<EndpointSession<U>, StartError> {
+        let bindings = std::mem::take(&mut self.source_audit_bindings);
+        let routed = std::mem::take(&mut self.source_audit_routed);
+        let checked = self
+            .validate_only()
+            .and_then(|()| self.session.validate())
+            .and_then(|()| {
+                crate::session::check_link_bindings(&bindings, &routed, &[self.this_station])
+            });
+        if let Err(error) = checked {
+            return Err(start_refused(error, self.database.take()));
+        }
         let role = self.role;
         let session = self.session.clone();
         let database = self.database.take();
+        let device_storage_path = self.device_storage_path.take();
         let identity = self.identity.take();
-        let transport = self.build_transport()?;
-        let diagnostics = transport.diagnostics();
-        let mut endpoint = EndpointSession::new(transport, role, session)?;
+        let built = self.build_transport().and_then(|transport| {
+            let diagnostics = transport.diagnostics();
+            EndpointSession::new(wrap(transport), role, session).map(|end| (end, diagnostics))
+        });
+        let (mut endpoint, diagnostics) = match built {
+            Ok(built) => built,
+            Err(error) => return Err(start_refused(error, database)),
+        };
         endpoint.mstp_diagnostics = Some(diagnostics);
         if let Some(db) = database {
             endpoint = endpoint.with_database(db);
         }
+        if let Some(path) = device_storage_path {
+            endpoint = endpoint.with_device_storage_path(path);
+        }
         if let Some(id) = identity {
             endpoint = endpoint.device(id);
         }
-        Ok(endpoint)
+        Ok(endpoint.with_source_audit_device_bindings(bindings, routed))
     }
 }

@@ -1,5 +1,7 @@
 use super::*;
+use bacnet_device_core::event::commit_intrinsic_transition;
 use bacnet_objects::event::EventStateChange;
+use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_types::enums::{EventState, EventType};
 use bacnet_types::primitives::BACnetTimeStamp;
@@ -45,11 +47,23 @@ impl BACnetObject for UnsupportedFaultReindication {
         ))
     }
 
-    fn property_list(&self) -> std::borrow::Cow<'static, [PropertyIdentifier]> {
-        std::borrow::Cow::Borrowed(&[PropertyIdentifier::NOTIFICATION_CLASS])
+    fn property_metadata(&self) -> std::borrow::Cow<'_, [PropertyMetadata]> {
+        crate::test_rows::read_only(&[PropertyIdentifier::NOTIFICATION_CLASS])
     }
 
-    fn evaluate_intrinsic_reporting(&mut self) -> Option<bacnet_objects::event::TransitionOutcome> {
+    fn event_reporting(&self) -> Option<&dyn bacnet_objects::traits::EventReporting> {
+        Some(self)
+    }
+    fn event_reporting_mut(&mut self) -> Option<&mut dyn bacnet_objects::traits::EventReporting> {
+        Some(self)
+    }
+}
+
+impl bacnet_objects::traits::EventReporting for UnsupportedFaultReindication {
+    fn evaluate_intrinsic_reporting(
+        &mut self,
+        _now: bacnet_time::Instant,
+    ) -> Option<bacnet_objects::event::TransitionOutcome> {
         Some(bacnet_objects::event::TransitionOutcome {
             change: EventStateChange {
                 from: EventState::FAULT,
@@ -97,17 +111,18 @@ fn unsupported_fault_reindication_is_retryable_without_sequence_consumption() {
     let proposal = db
         .get_mut(&oid)
         .unwrap()
-        .evaluate_intrinsic_reporting()
+        .event_reporting_mut()
+        .expect("lends event reporting")
+        .evaluate_intrinsic_reporting(crate::runtime_clock::core_now())
         .unwrap();
-    assert!(BACnetServer::<TestTransport>::commit_intrinsic_transition(
-        &mut db,
-        &oid,
-        proposal.clone(),
-    )
-    .is_none());
+    assert!(commit_intrinsic_transition(&mut db, &oid, proposal.clone()).is_err());
     assert_eq!(db.reserve_event_sequence_number().number(), 0);
     assert_eq!(
-        db.get_mut(&oid).unwrap().evaluate_intrinsic_reporting(),
+        db.get_mut(&oid)
+            .unwrap()
+            .event_reporting_mut()
+            .expect("lends event reporting")
+            .evaluate_intrinsic_reporting(crate::runtime_clock::core_now()),
         Some(proposal)
     );
 }
@@ -206,10 +221,11 @@ async fn committed_ack_required_snapshot_survives_notification_class_replacement
         let outcome = guard
             .get_mut(&oid)
             .unwrap()
-            .evaluate_intrinsic_reporting()
+            .event_reporting_mut()
+            .expect("lends event reporting")
+            .evaluate_intrinsic_reporting(crate::runtime_clock::core_now())
             .unwrap();
-        BACnetServer::<TestTransport>::commit_intrinsic_transition(&mut guard, &oid, outcome)
-            .unwrap()
+        commit_intrinsic_transition(&mut guard, &oid, outcome).unwrap()
     };
 
     {
@@ -238,7 +254,7 @@ async fn committed_ack_required_snapshot_survives_notification_class_replacement
             db: &db,
             network: &network,
             comm_state: &Arc::new(CommState::default()),
-            learned_routers: &Arc::new(Mutex::new(LearnedRouterCache::new())),
+            learned_routers: &Arc::new(RouterLearning::new()),
             notification_transactions: &NotificationTransactions::new(),
             device_bindings: &Arc::new(RwLock::new(
                 crate::server::device_bindings::DeviceBindingTable::new(),
@@ -246,6 +262,7 @@ async fn committed_ack_required_snapshot_survives_notification_class_replacement
             suppressions: &Default::default(),
             retry_timeout_ms: 1000,
             local_apdu_capacity: 1476,
+            device: crate::server::event_delivery::fixture_device(&db).await,
         },
         &oid,
         committed,

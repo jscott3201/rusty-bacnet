@@ -13,15 +13,19 @@
 //! - `load`: a 1,000 events/s burst, and the render-time budget.
 //! - `event_loop`: the `select!` loop on a `TestBackend` with scripted input.
 //! - `network`: the Network screen against real B/IP transports and BBMDs
-//!   on loopback; `network_frames`: its frames from synthetic events.
+//!   on loopback; `network_frames`: its frames from synthetic events;
+//!   `network_nat`: our FDT entry behind a NAT router; `network_bip6`: a
+//!   B/IPv6 foreign device's registration on it and the status bar.
 //! - `discovery`: the `:find` panel and the Networks tab, from synthetic
 //!   events and against a real BBMD and `BACnetRouter`.
 //! - `sc_profiles`: profiles created through the screen and reloaded, the
 //!   refusal of an invalid SC profile before any dial, the flags-only path,
 //!   and the SC connection screen's frames.
 //! - `sc_screen`: the SC screen from synthetic reports, with its frames;
-//!   `sc_hub`: the SC worker against in-process mTLS hubs; `sc_lint`: the
-//!   credential lint on the preview, in the coordinator and on the SC screen.
+//!   `sc_hub`: the SC worker against in-process mTLS hubs; `sc_codes`: the
+//!   error code a real failure reports, as the screen shows it; `sc_lint`:
+//!   the credential lint on the preview, in the coordinator and on the SC
+//!   screen.
 //! - `mstp_monitor`: the MS/TP monitor and the safe-join wizard end to end,
 //!   on the scripted ring of `bacnet-transport`'s `test-support`.
 //! - `mstp_screen`: the MS/TP screen and the join confirmation from
@@ -64,6 +68,7 @@ mod device_mgmt_capture;
 mod device_mgmt_worker;
 mod devices_layout;
 mod discovery;
+mod duplicates;
 mod event_loop;
 mod footer;
 mod frames;
@@ -73,6 +78,16 @@ mod inprocess;
 #[path = "../../../tests/support/lab.rs"]
 mod lab;
 mod load;
+#[cfg(feature = "mcp")]
+mod mcp_agent_pane;
+#[cfg(feature = "mcp")]
+mod mcp_approve;
+#[cfg(feature = "mcp")]
+mod mcp_approve_keys;
+#[cfg(feature = "mcp")]
+mod mcp_approve_revert;
+#[cfg(feature = "mcp")]
+mod mcp_attach;
 mod mstp_join_audit;
 mod mstp_layout;
 mod mstp_monitor;
@@ -92,7 +107,10 @@ mod names_cache;
 mod names_filter;
 mod names_site;
 mod network;
+mod network_bip6;
 mod network_frames;
+mod network_names;
+mod network_nat;
 mod network_notes;
 mod passive_discovery;
 mod passive_lifecycle;
@@ -103,15 +121,24 @@ mod passive_retention;
 mod port_retry;
 mod profile_ui;
 mod request_gate;
+mod routed_path_hint;
+#[cfg(feature = "sc-tls")]
+mod sc_codes;
 #[cfg(feature = "sc-tls")]
 mod sc_hub;
 mod sc_layout;
 mod sc_lint;
+mod sc_profile_tls;
 mod sc_profiles;
 #[cfg(feature = "sc-tls")]
 mod sc_reconnect;
 mod sc_screen;
+/// Loopback datagrams judged by their sender (#2718), shared with the CLI's
+/// integration tests.
+#[path = "../../../tests/support/sender.rs"]
+mod sender;
 mod site;
+mod stray_datagrams;
 mod values;
 mod watch;
 mod watch_routed;
@@ -119,6 +146,7 @@ mod watch_rows;
 mod writes;
 mod writes_app;
 mod writes_arrays;
+mod writes_by_instance;
 mod writes_by_name;
 mod writes_indexed;
 mod writes_ledger;
@@ -138,7 +166,7 @@ use super::app::picker::Picker;
 use super::app::{Action, App, AppConfig, update};
 use super::keymap::map_key;
 use super::log_layer::LogRing;
-use super::message::{Command, DeviceRow, WorkerEvent};
+use super::message::{Command, DeviceRow, Failure, WorkerEvent};
 use crate::core::interfaces::Ipv4Interface;
 
 /// One fixed start time per test process, so ages are exact offsets from it.
@@ -180,16 +208,30 @@ pub(super) fn connected_app() -> App {
     app
 }
 
+/// The address `text` names, or for a label that names none (`"old"`) a
+/// local one made from it, so rows with different labels are different
+/// devices.
+pub(super) fn address_of(text: &str) -> bacnet_ops::DeviceAddress {
+    text.parse().unwrap_or_else(|_| {
+        let mut mac = [0xEE, 0, 0, 0, 0, 0];
+        for (i, octet) in text.bytes().enumerate() {
+            mac[1 + i % 5] ^= octet.rotate_left(i as u32);
+        }
+        bacnet_ops::DeviceAddress::local(&mac).unwrap()
+    })
+}
+
 /// A synthetic device row seen `seen` seconds after `t0()`.
 pub(super) fn row(instance: u32, address: &str, vendor_id: u16, seen: u64) -> DeviceRow {
     DeviceRow {
         instance,
+        at: address_of(address),
         address: address.into(),
         via: None,
         network: None,
         vendor_id,
         max_apdu: 1476,
-        segmentation: Segmentation::NONE,
+        segmentation: Segmentation::NO_SEGMENTATION,
         last_seen: at(seen),
     }
 }
@@ -220,6 +262,28 @@ pub(super) fn worker(app: &mut App, event: WorkerEvent) -> Vec<Command> {
     update(app, Action::Worker(event))
 }
 
+/// The failure a session reported in `event`, whether or not its
+/// generation wraps it.
+pub(super) fn connect_failure(event: &WorkerEvent) -> Option<&Failure> {
+    match event {
+        WorkerEvent::Session { event, .. } => connect_failure(event),
+        WorkerEvent::ConnectFailed { error } => Some(error),
+        _ => None,
+    }
+}
+
+/// A session's failed start on a port the test picked and freed: when the
+/// session's own bind found another socket on the port, its OS error, which
+/// [`port_retry::rerun_on_lost_port`] reruns the test for (#2216). Any other
+/// failure panics. Binding the port afterwards can't tell: a socket that held
+/// the port and then let it go leaves that bind free (#2776).
+pub(super) fn lost_port(failure: &Failure) -> std::io::Error {
+    match failure.os_code.map(std::io::Error::from_raw_os_error) {
+        Some(os) if port_retry::lost_to_another_socket(&os) => os,
+        _ => panic!("the session failed, and not on a port another socket held: {failure}"),
+    }
+}
+
 /// Press a key through the real keymap.
 pub(super) fn press(app: &mut App, code: KeyCode) -> Vec<Command> {
     press_with(app, code, KeyModifiers::NONE)
@@ -240,8 +304,11 @@ pub(super) fn type_text(app: &mut App, text: &str) {
     }
 }
 
-/// Move the app's clock to `now` with no other change.
+/// Move the app's clock to `now` with no other change. A frame is drawn
+/// first, as the UI loop draws between ticks, so a dialog on screen has
+/// been seen (its key guard runs from then).
 pub(super) fn tick(app: &mut App, now: Instant) {
+    render(app, 120, 40);
     let dropped = app.dropped;
     let log_generation = app.log.generation();
     update(

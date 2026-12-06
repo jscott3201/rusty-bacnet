@@ -8,8 +8,8 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier, RejectReason};
 use bacnet_types::primitives::ObjectIdentifier;
 use tokio::sync::broadcast::error::RecvError;
 
-fn cov_notification(process_id: u32) -> COVNotificationRequest {
-    COVNotificationRequest {
+pub(super) fn cov_notification(process_id: u32) -> CovNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier: process_id,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 100).unwrap(),
         monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap(),
@@ -23,16 +23,16 @@ fn cov_notification(process_id: u32) -> COVNotificationRequest {
     }
 }
 
-fn received_cov_notification(process_id: u32) -> ReceivedCOVNotification {
-    ReceivedCOVNotification::new(
+fn received_cov_notification(process_id: u32) -> CovEvent {
+    CovEvent::Object(ReceivedCOVNotification::new(
         cov_notification(process_id),
         &[],
         &None,
-        COVNotificationDelivery::Unconfirmed,
-    )
+        CovNotificationDelivery::Unconfirmed,
+    ))
 }
 
-async fn send_cov_notification<T: TransportPort>(
+pub(super) async fn send_cov_notification<T: TransportPort>(
     transport: &T,
     client_mac: &[u8],
     apdu: Apdu,
@@ -60,7 +60,7 @@ async fn receive_peer_apdu(
     receive_peer_npdu_apdu(peer_rx).await.1
 }
 
-async fn receive_peer_npdu_apdu(
+pub(super) async fn receive_peer_npdu_apdu(
     peer_rx: &mut tokio::sync::mpsc::Receiver<bacnet_transport::port::ReceivedNpdu>,
 ) -> (Npdu, Apdu) {
     let received = timeout(Duration::from_secs(2), peer_rx.recv())
@@ -99,14 +99,7 @@ async fn cov_notification_channel_uses_configured_capacity() {
     client.cov_tx.send(received_cov_notification(1)).unwrap();
     client.cov_tx.send(received_cov_notification(2)).unwrap();
     assert!(matches!(rx.recv().await, Err(RecvError::Lagged(1))));
-    assert_eq!(
-        rx.recv()
-            .await
-            .unwrap()
-            .notification
-            .subscriber_process_identifier,
-        2
-    );
+    assert_eq!(rx.recv().await.unwrap().subscriber_process_identifier(), 2);
     client.stop().await.unwrap();
 }
 
@@ -127,7 +120,7 @@ async fn unconfirmed_cov_notification_includes_source_and_delivery() {
 
     let notification = cov_notification(10);
     let mut service_request = BytesMut::new();
-    notification.encode(&mut service_request);
+    notification.encode(&mut service_request).unwrap();
     send_cov_notification(
         &peer_transport,
         &client_mac,
@@ -142,8 +135,10 @@ async fn unconfirmed_cov_notification_includes_source_and_delivery() {
     let received = timeout(Duration::from_secs(2), rx.recv())
         .await
         .expect("timed out waiting for COV notification")
-        .expect("COV channel closed");
-    assert_eq!(received.delivery, COVNotificationDelivery::Unconfirmed);
+        .expect("COV channel closed")
+        .into_object()
+        .expect("a single-object notification");
+    assert_eq!(received.delivery, CovNotificationDelivery::Unconfirmed);
     assert_eq!(&received.source_mac[..], &peer_mac);
     assert_eq!(received.source_network, Some(200));
     assert_eq!(
@@ -175,7 +170,7 @@ async fn confirmed_cov_notification_enqueues_and_sends_simple_ack() {
 
     let notification = cov_notification(11);
     let mut service_request = BytesMut::new();
-    notification.encode(&mut service_request);
+    notification.encode(&mut service_request).unwrap();
     send_cov_notification(
         &peer_transport,
         &client_mac,
@@ -198,8 +193,10 @@ async fn confirmed_cov_notification_enqueues_and_sends_simple_ack() {
     let received = timeout(Duration::from_secs(2), rx.recv())
         .await
         .expect("timed out waiting for COV notification")
-        .expect("COV channel closed");
-    assert_eq!(received.delivery, COVNotificationDelivery::Confirmed);
+        .expect("COV channel closed")
+        .into_object()
+        .expect("a single-object notification");
+    assert_eq!(received.delivery, CovNotificationDelivery::Confirmed);
     assert_eq!(&received.source_mac[..], &peer_mac);
     assert_eq!(received.source_network, None);
     assert_eq!(received.source_address, None);
@@ -234,7 +231,7 @@ async fn confirmed_cov_notification_routes_ack_to_npdu_source() {
 
     let notification = cov_notification(14);
     let mut service_request = BytesMut::new();
-    notification.encode(&mut service_request);
+    notification.encode(&mut service_request).unwrap();
     send_cov_notification(
         &router_transport,
         &client_mac,
@@ -257,8 +254,10 @@ async fn confirmed_cov_notification_routes_ack_to_npdu_source() {
     let received = timeout(Duration::from_secs(2), rx.recv())
         .await
         .expect("timed out waiting for COV notification")
-        .expect("COV channel closed");
-    assert_eq!(received.delivery, COVNotificationDelivery::Confirmed);
+        .expect("COV channel closed")
+        .into_object()
+        .expect("a single-object notification");
+    assert_eq!(received.delivery, CovNotificationDelivery::Confirmed);
     assert_eq!(&received.source_mac[..], &router_mac);
     assert_eq!(received.source_network, Some(300));
     assert_eq!(
@@ -297,7 +296,7 @@ async fn confirmed_cov_notification_ack_policy_can_reject() {
     let mut client = BACnetClient::generic_builder()
         .transport(client_transport)
         .confirmed_cov_notification_ack_policy(|received| {
-            assert_eq!(received.delivery, COVNotificationDelivery::Confirmed);
+            assert_eq!(received.delivery(), CovNotificationDelivery::Confirmed);
             ConfirmedCOVNotificationResponse::Reject(RejectReason::OTHER)
         })
         .build()
@@ -307,7 +306,7 @@ async fn confirmed_cov_notification_ack_policy_can_reject() {
 
     let notification = cov_notification(12);
     let mut service_request = BytesMut::new();
-    notification.encode(&mut service_request);
+    notification.encode(&mut service_request).unwrap();
     send_cov_notification(
         &peer_transport,
         &client_mac,
@@ -330,7 +329,9 @@ async fn confirmed_cov_notification_ack_policy_can_reject() {
     let received = timeout(Duration::from_secs(2), rx.recv())
         .await
         .expect("timed out waiting for COV notification")
-        .expect("COV channel closed");
+        .expect("COV channel closed")
+        .into_object()
+        .expect("a single-object notification");
     assert_eq!(received.notification.subscriber_process_identifier, 12);
 
     let Apdu::Reject(reject) = receive_peer_apdu(&mut peer_rx).await else {
@@ -360,7 +361,7 @@ async fn confirmed_cov_notification_ack_policy_can_suppress_response() {
 
     let notification = cov_notification(13);
     let mut service_request = BytesMut::new();
-    notification.encode(&mut service_request);
+    notification.encode(&mut service_request).unwrap();
     send_cov_notification(
         &peer_transport,
         &client_mac,
@@ -383,7 +384,9 @@ async fn confirmed_cov_notification_ack_policy_can_suppress_response() {
     let received = timeout(Duration::from_secs(2), rx.recv())
         .await
         .expect("timed out waiting for COV notification")
-        .expect("COV channel closed");
+        .expect("COV channel closed")
+        .into_object()
+        .expect("a single-object notification");
     assert_eq!(received.notification.subscriber_process_identifier, 13);
     assert!(
         timeout(Duration::from_millis(100), peer_rx.recv())

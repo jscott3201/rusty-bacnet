@@ -294,11 +294,7 @@ async fn event_enrollment_ack_policy_is_the_commit_time_snapshot() {
             crate::event_enrollment::evaluate_event_enrollments_for_delivery(&mut guard, 1);
         assert_eq!(evaluation.deliveries.len(), 1);
         let committed = evaluation.deliveries.pop().unwrap();
-        crate::server::event_notifications::resolve_committed_event_enrollment_transition(
-            &guard, committed,
-        )
-        .unwrap()
-        .2
+        committed.into_notification()
     };
 
     {
@@ -329,7 +325,7 @@ async fn event_enrollment_ack_policy_is_the_commit_time_snapshot() {
             db: &db,
             network: &Arc::new(NetworkLayer::new(capture.transport())),
             comm_state: &Arc::new(CommState::default()),
-            learned_routers: &Arc::new(Mutex::new(LearnedRouterCache::new())),
+            learned_routers: &Arc::new(RouterLearning::new()),
             notification_transactions: &NotificationTransactions::new(),
             device_bindings: &Arc::new(RwLock::new(
                 crate::server::device_bindings::DeviceBindingTable::new(),
@@ -337,6 +333,7 @@ async fn event_enrollment_ack_policy_is_the_commit_time_snapshot() {
             suppressions: &Default::default(),
             retry_timeout_ms: 1000,
             local_apdu_capacity: 1476,
+            device: crate::server::event_delivery::fixture_device(&db).await,
         },
         &enrollment_oid,
         transition,

@@ -1,7 +1,7 @@
 //! Whichever endpoint holder lets go of the object database last drops it
 //! off the async runtime (#1561): the session as it drops, stopped or not;
-//! the server role's responder, held by a cloned role handle or by the
-//! aborted dispatch task; the source Audit runtime, held by an audited read
+//! the full server of its server role, whose aborted tasks let go last; the
+//! source Audit runtime, held by an audited read
 //! in flight; the Number task's handle, upgraded across its lock wait; and a
 //! registered Number owner. A durable class whose save storage still holds
 //! no longer parks the runtime's thread while it drops.
@@ -22,6 +22,8 @@ use std::sync::mpsc as std_mpsc;
 use std::sync::{Mutex as StdMutex, Weak};
 use std::thread::ThreadId;
 
+#[path = "durable_server_tests.rs"]
+mod durable_server;
 #[path = "durable_stop_tests.rs"]
 mod durable_stop;
 
@@ -52,6 +54,7 @@ fn destination(instance: u32) -> BACnetDestination {
 fn snapshot(list: &[BACnetDestination]) -> NotificationClassSnapshot {
     NotificationClassSnapshot {
         recipient_list: Some(list.to_vec()),
+        description: None,
     }
 }
 
@@ -105,7 +108,10 @@ impl NotificationClassPersistence for Reporting {
         }
         let attempt = self.storage.attempts.fetch_add(1, Ordering::SeqCst) + 1;
         if self.storage.fail_on.load(Ordering::SeqCst) == attempt {
-            return Err(Error::Encoding("injected durable save failure".into()));
+            return Err(Error::from(bacnet_types::error::PersistenceError::new(
+                bacnet_types::error::PersistenceErrorKind::BackendFailed,
+                "injected durable save failure",
+            )));
         }
         *self.storage.saved.lock().unwrap() = Some(saved.clone());
         Ok(())
@@ -173,7 +179,7 @@ async fn stage_held_save(db: &RwLock<ObjectDatabase>, storage: &Storage) -> std_
         .write()
         .await
         .get_mut(&oid(ObjectType::NOTIFICATION_CLASS, 1))
-        .and_then(|class| class.durable_writes_internal())
+        .and_then(|class| class.durable_writes())
         .expect("the class saves")
         .stage_writes(&[PendingWrite {
             property: PropertyIdentifier::RECIPIENT_LIST,
@@ -253,8 +259,8 @@ async fn a_session_dropped_last_lets_its_database_go_off_the_runtime() {
             bounded(endpoint.session.stop()).await.unwrap();
         }
         let db = database(&endpoint);
-        // For the stopped case, stage only after graceful settlement so this
-        // fixture still makes Drop encounter an unfinished save.
+        // For the stopped case, stage after the stop, so this fixture still
+        // makes Drop encounter an unfinished save.
         let go = stage_held_save(&db, &storage).await;
         let weak = Arc::downgrade(&db);
         drop(db);
@@ -270,38 +276,27 @@ async fn a_session_dropped_last_lets_its_database_go_off_the_runtime() {
     }
 }
 
+/// A session whose server role holds the database last, dropped unstopped,
+/// lets it go off the runtime: the full server's tasks, aborted by the
+/// drop, let go of it only once the runtime cancels them, after the
+/// session's own handle has gone.
 #[tokio::test]
-async fn a_responder_let_go_of_last_drops_the_database_off_the_runtime() {
-    for by_handle in [true, false] {
-        let storage = Storage::holding();
-        let (class, dropped_on) = reporting_class(&storage);
-        let mut endpoint = started_with(SessionRole::ServerOnly, class).await;
-        let handle = if by_handle {
-            let handle = endpoint.session.cloned_server_handle().unwrap();
-            bounded(endpoint.session.stop()).await.unwrap();
-            Some(handle)
-        } else {
-            None
-        };
-        let db = database(&endpoint);
-        // Keep an unfinished save for the final holder's Drop, including
-        // when the retained role outlives an already stopped session.
-        let go = stage_held_save(&db, &storage).await;
-        let weak = Arc::downgrade(&db);
-        drop(db);
-        // A cloned server role handle keeps the responder past a stopped
-        // session's drop. Without stop(), the drop aborts the dispatch task,
-        // which lets its responder go only once the runtime cancels it,
-        // after the session's own handle has gone.
-        let (progress, watchdog) = watchdog(go);
-        drop(endpoint);
-        drop(handle);
-        assert!(
-            thread_was_free(weak, progress, watchdog).await,
-            "the responder held the runtime's thread (by handle: {by_handle})"
-        );
-        dropped_off_the_runtime(dropped_on, &storage).await;
-    }
+async fn a_server_role_let_go_of_last_drops_the_database_off_the_runtime() {
+    let storage = Storage::holding();
+    let (class, dropped_on) = reporting_class(&storage);
+    let endpoint = started_with(SessionRole::ServerOnly, class).await;
+    let db = database(&endpoint);
+    // Keep an unfinished save for the final holder's Drop.
+    let go = stage_held_save(&db, &storage).await;
+    let weak = Arc::downgrade(&db);
+    drop(db);
+    let (progress, watchdog) = watchdog(go);
+    drop(endpoint);
+    assert!(
+        thread_was_free(weak, progress, watchdog).await,
+        "the server role held the runtime's thread"
+    );
+    dropped_off_the_runtime(dropped_on, &storage).await;
 }
 
 #[tokio::test]
@@ -318,9 +313,7 @@ async fn an_audited_read_in_flight_lets_the_source_database_go_off_the_runtime()
     // the source Audit runtime in hand once it has taken its permit.
     let reading = Arc::clone(&db).read_owned().await;
     let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
-    let read = endpoint.read(EndpointApduDestination::Direct {
-        destination_mac: mac(PEER),
-    });
+    let read = endpoint.read(direct_read());
     bounded(async {
         while source.available_operations() == 64 {
             tokio::task::yield_now().await;
@@ -351,16 +344,37 @@ async fn the_number_task_lets_its_upgraded_database_go_off_the_runtime() {
     let recipient = BACnetRecipient::Device(oid(ObjectType::DEVICE, 999));
     let mut endpoint = unstarted_source(SessionRole::ClientOnly, recipient, None);
     add_class(&mut endpoint, class);
+    // On the wall clock: the Number task, which takes its waits as the
+    // session starts on this thread, listens briefly.
+    bacnet_network::network_number::waits_for_tests(Some(
+        bacnet_network::network_number::NumberWaits::for_tests(
+            Duration::from_millis(300),
+            Duration::from_millis(50),
+            bacnet_network::network_number::CUE_HOLD_MIN,
+            bacnet_network::network_number::CUE_HOLD_MAX,
+        ),
+    ));
     endpoint.start(false).await;
     let db = database(&endpoint);
     let go = stage_held_save(&db, &storage).await;
     // A learned number makes the Number task upgrade its handle and wait to
     // read the database for the source recipient, which this write holds.
+    // It is learned as from a router (#2839): the announcement has the
+    // session ask, the answer comes in that question's window, and no
+    // router answers the query the window ends in.
     let writing = Arc::clone(&db).write_owned().await;
     let before = Arc::strong_count(&db);
     let [high, low] = THIS_NETWORK.to_be_bytes();
     let announcement = Bytes::copy_from_slice(&[1, 0x80, 0x13, high, low, 0]);
+    endpoint
+        .deliver(mac(ROUTER), announcement.clone(), true)
+        .await;
+    assert_eq!(endpoint.next().await.npdu.as_ref(), WHAT_IS);
     endpoint.deliver(mac(ROUTER), announcement, true).await;
+    assert_eq!(
+        endpoint.next().await.npdu.as_ref(),
+        [1, 0x80, 0x00, high, low]
+    );
     bounded(async {
         while Arc::strong_count(&db) == before {
             tokio::task::yield_now().await;

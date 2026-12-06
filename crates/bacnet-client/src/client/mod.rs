@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bytes::{Bytes, BytesMut};
-use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Duration;
 #[cfg(test)]
@@ -34,8 +34,9 @@ use bacnet_encoding::npdu::{Npdu, encode_npdu};
 use bacnet_endpoint_core::coordinator::{CanonicalPeer, OutboundTransactionCoordinator};
 use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_transport::any::AnyTransport;
+use bacnet_transport::bbmd_lookup::BbmdResolver;
 use bacnet_transport::bip::{BipMode, BipMulticast, BipTransport};
 #[cfg(feature = "ipv6")]
 use bacnet_transport::bip6::{Bip6ForeignDeviceConfig, Bip6Transport};
@@ -43,13 +44,16 @@ use bacnet_transport::port::{TransportPort, TransportProvenance};
 use bacnet_transport::warn_throttle::WarnThrottle;
 use bacnet_transport::warn_throttled;
 use bacnet_types::MacAddr;
-use bacnet_types::enums::{ConfirmedServiceChoice, RejectReason, UnconfirmedServiceChoice};
-use bacnet_types::error::{Error, RemoteError};
+use bacnet_types::enums::{
+    ConfirmedServiceChoice, RejectReason, Segmentation, UnconfirmedServiceChoice,
+};
+use bacnet_types::error::{Error, Lifecycle, Refusal, RemoteError};
 
-use crate::discovery::{DeviceTable, DeviceUpsertResult, DiscoveredDevice, RoutedDeviceConfig};
+use crate::discovery::{Change, DeviceTable, DiscoveredDevice, RoutedDeviceConfig};
 use crate::segmentation::{
     SegmentReceiver, SegmentedPduType, duplicate_in_window, max_segment_payload, split_payload,
 };
+use crate::sync_mutex::SyncMutex;
 use crate::tsm::{
     ProgressReceiver, RequestTimerExpiration, SegmentAckPhase, SegmentTimerExpiration,
     SegmentedResponseAdmission, TransactionOwner, TransactionProgress, Tsm, TsmConfig, TsmResponse,
@@ -73,11 +77,20 @@ pub const DEVICE_EVENT_CHANNEL_CAPACITY: usize = 64;
 /// Type of change observed in the device discovery table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceEventKind {
-    /// A new device instance was inserted into the discovery table.
+    /// An I-Am added a device to the discovery table: from a new address,
+    /// or from a known one announcing another instance, after that
+    /// address's old device is reported `Lost`. Also a routed station on
+    /// this client's own network that became its local row when the client
+    /// learned the network's number, after its routed row is reported
+    /// `Lost` (#2572).
     Discovered,
-    /// An existing device instance was refreshed by a later I-Am.
+    /// A later I-Am from the same address, for the same instance, refreshed
+    /// its row.
     Updated,
-    /// A previously discovered device was purged as stale.
+    /// A device left the table: purged as stale, replaced at its address
+    /// by a device announcing another instance, or, as a routed station on
+    /// this client's own network, folded into its local row once the client
+    /// learned the network's number.
     Lost,
 }
 
@@ -90,13 +103,22 @@ pub struct DeviceEvent {
     pub device: DiscoveredDevice,
 }
 
-/// Notification emitted when two endpoints claim the same Device instance.
+/// Notification that the addresses claiming one Device instance changed
+/// while two or more claim it, or claimed it just before.
+///
+/// The discovery table keeps a row for every claimant (see
+/// [`DeviceTable`]). A contest begins or grows when an I-Am from another
+/// address claims the instance, and shrinks or ends when the purge removes a
+/// claimant, a claimant announces another instance, or a routed row on this
+/// client's own network folds into its local row. Each notice describes the
+/// table after that change.
 #[derive(Debug, Clone)]
 pub struct DeviceCollisionEvent {
-    /// Snapshot of the authoritative discovery-table row that was retained.
-    pub retained: DiscoveredDevice,
-    /// Snapshot constructed from the conflicting incoming I-Am.
-    pub incoming: DiscoveredDevice,
+    /// The Device instance claimed.
+    pub instance: u32,
+    /// The rows that claim it now, ordered by address: two or more while
+    /// the contest lasts, fewer once it has ended.
+    pub claimants: Vec<DiscoveredDevice>,
 }
 
 /// Client configuration.
@@ -114,6 +136,14 @@ pub struct ClientConfig {
     /// `BipTransport::set_share_port_by_address` for what changes. Only the
     /// B/IP builder reads it; a transport passed to `start` has its own.
     pub share_port_by_address: bool,
+    /// B/IP and B/IPv6: share an explicitly requested port with other
+    /// sockets on this host, as before #2366 (B/IP) and #2385 (B/IPv6). Off
+    /// by default: the transport claims the port, so a second bind of it
+    /// fails. See `BipTransport::set_share_wildcard_port` and
+    /// `Bip6Transport::set_share_wildcard_port` for what sharing costs. Only
+    /// the B/IP and B/IPv6 builders read it; a transport passed to `start`
+    /// has its own.
+    pub share_wildcard_port: bool,
     /// APDU timeout in milliseconds.
     pub apdu_timeout_ms: u64,
     /// Number of APDU retries.
@@ -123,15 +153,42 @@ pub struct ClientConfig {
     /// transport's limit at that moment, so it follows a limit that changes
     /// after start (#2086).
     pub max_apdu_length: u16,
-    /// Maximum segments this client accepts (`None` = unspecified).
+    /// Maximum segments this client accepts (`None` = unspecified): what
+    /// its requests state, and the most it keeps of one segmented answer or
+    /// notification. Stated only while the client receives segments.
     ///
     /// Values 0 and 1 are invalid. Finite values between the BACnet wire
     /// encodings are conservatively rounded down (for example, 5 advertises 4).
     pub max_segments: Option<u8>,
-    /// Whether this client accepts segmented responses.
-    pub segmented_response_accepted: bool,
+    /// Which ways this client segments (default
+    /// [`Segmentation::SEGMENTED_BOTH`]), as a Device's
+    /// Segmentation_Supported says it (#2617).
+    ///
+    /// While it receives segments (SEGMENTED_BOTH or SEGMENTED_RECEIVE) its
+    /// requests state that it accepts a segmented answer, and it reassembles
+    /// a confirmed request its sender segments before it answers it
+    /// (#2646); otherwise such a request's first segment draws an Abort
+    /// (SEGMENTATION_NOT_SUPPORTED). While it transmits them (SEGMENTED_BOTH
+    /// or SEGMENTED_TRANSMIT) it sends a request too long for one APDU as
+    /// segments; otherwise such a request fails before anything is sent,
+    /// with [`SegmentationError::LocalCannotTransmit`](bacnet_types::error::SegmentationError::LocalCannotTransmit).
+    /// Any other value fails the build. An endpoint session's client takes
+    /// its Device's.
+    pub segmentation: Segmentation,
     /// Proposed window size for segmented transfers (1-127, default 1).
+    /// A segmented request sends segment zero alone with it and takes the
+    /// window from the answer; a peer that leaves segment zero unanswered
+    /// for a segment timeout gets the whole first window at once from then
+    /// on (#2742).
     pub proposed_window_size: u8,
+    /// The segment timeout in milliseconds (Clause 5.3): how long a
+    /// segmented request waits for each Segment-ACK before it sends its
+    /// window again, and, four times over, how long a segmented answer may
+    /// pause between segments. `None` (the default) takes
+    /// [`apdu_timeout_ms`](Self::apdu_timeout_ms); zero fails the build. An
+    /// endpoint session's client takes its Device's APDU_Segment_Timeout
+    /// (#2617).
+    pub apdu_segment_timeout_ms: Option<u64>,
     /// Least time, in milliseconds, from the latest confirmed request sent
     /// to a destination finishing (reply, error or cancellation) to the next
     /// being sent; while it is still outstanding, the next waits that long
@@ -146,6 +203,15 @@ pub struct ClientConfig {
     /// [`MAX_MIN_REQUEST_INTERVAL_MS`], an hour; more fails the build. The
     /// endpoint client takes the same setting from its session (#1542).
     pub min_request_interval_ms: u64,
+    /// Whether a Complex-ACK completes a request whose service is
+    /// acknowledged with a Simple-ACK, such as WriteProperty, as a success
+    /// (default `false`: it fails the request with
+    /// [`Error::UnexpectedAck`],
+    /// #2721). Turn it on only for a device found in the field that
+    /// answers such requests with a Complex-ACK, whose answer this client
+    /// then takes as the success the device means. A Simple-ACK for a
+    /// service whose answer carries data stays an error either way.
+    pub accept_complex_ack_for_simple_services: bool,
 }
 
 /// Additional client startup options.
@@ -161,6 +227,8 @@ pub struct ClientOptions {
     /// Slow receivers observe lag; valid confirmed notifications are still acknowledged.
     pub event_channel_capacity: usize,
     confirmed_cov_notification_ack_policy: ConfirmedCOVNotificationAckPolicy,
+    /// See [`Self::with_node_dcc_override`].
+    node_dcc_override: bool,
 }
 
 impl Default for ClientConfig {
@@ -170,13 +238,16 @@ impl Default for ClientConfig {
             port: 0xBAC0,
             broadcast_address: Ipv4Addr::BROADCAST,
             share_port_by_address: false,
+            share_wildcard_port: false,
             apdu_timeout_ms: 6000,
             apdu_retries: 3,
             max_apdu_length: 1476,
             max_segments: None,
-            segmented_response_accepted: true,
+            segmentation: Segmentation::SEGMENTED_BOTH,
             proposed_window_size: 1,
+            apdu_segment_timeout_ms: None,
             min_request_interval_ms: 0,
+            accept_complex_ack_for_simple_services: false,
         }
     }
 }
@@ -188,35 +259,25 @@ impl Default for ClientOptions {
             event_channel_capacity: DEFAULT_EVENT_CHANNEL_CAPACITY,
             confirmed_cov_notification_ack_policy:
                 cov_notifications::default_confirmed_cov_notification_ack_policy(),
+            node_dcc_override: false,
         }
     }
 }
 
+/// The client's TSM, its configuration made from the client's here, once,
+/// at start. The client's stays the source: a request's wait reads its
+/// timers from it, not from the TSM (#2896).
 pub(crate) fn new_coordinated_tsm(
     config: &ClientConfig,
     coordinator: Arc<OutboundTransactionCoordinator>,
 ) -> Tsm {
     Tsm::new_coordinated(
         TsmConfig {
-            apdu_timeout_ms: config.apdu_timeout_ms,
-            apdu_segment_timeout_ms: config.apdu_timeout_ms,
-            apdu_retries: config.apdu_retries,
+            apdu_segment_timeout_ms: config.segment_timeout_ms(),
+            accept_complex_ack_for_simple_services: config.accept_complex_ack_for_simple_services,
         },
         coordinator,
     )
-}
-
-pub(crate) fn confirmed_response_result(response: TsmResponse) -> Result<Bytes, Error> {
-    match response {
-        TsmResponse::SimpleAck => Ok(Bytes::new()),
-        TsmResponse::ComplexAck { service_data } => Ok(service_data),
-        TsmResponse::Remote {
-            error: RemoteError::Error { class, code },
-            detail,
-        } => Err(Error::with_detail(class, code, detail)),
-        TsmResponse::Remote { error, .. } => Err(Error::Remote(error)),
-        TsmResponse::NetworkPathTooLong { dnet } => Err(Error::RoutedPathTooLong { dnet }),
-    }
 }
 
 impl ClientOptions {
@@ -224,22 +285,6 @@ impl ClientOptions {
     pub fn with_cov_channel_capacity(mut self, capacity: usize) -> Self {
         self.cov_channel_capacity = capacity;
         self
-    }
-
-    fn validate(&self) -> Result<(), Error> {
-        if !(1..=MAX_COV_CHANNEL_CAPACITY).contains(&self.cov_channel_capacity) {
-            return Err(Error::Encoding(format!(
-                "invalid cov-channel-capacity {}; expected 1..={}",
-                self.cov_channel_capacity, MAX_COV_CHANNEL_CAPACITY
-            )));
-        }
-        if !(1..=MAX_EVENT_CHANNEL_CAPACITY).contains(&self.event_channel_capacity) {
-            return Err(Error::Encoding(format!(
-                "invalid event-channel-capacity {}; expected 1..={}",
-                self.event_channel_capacity, MAX_EVENT_CHANNEL_CAPACITY
-            )));
-        }
-        Ok(())
     }
 }
 
@@ -280,7 +325,7 @@ impl<T: TransportPort + 'static> ClientBuilder<T> {
     pub async fn build(self) -> Result<BACnetClient<T>, Error> {
         let transport = self
             .transport
-            .ok_or_else(|| Error::Encoding("transport not set on ClientBuilder".into()))?;
+            .ok_or(Error::invalid_config("transport not set on ClientBuilder"))?;
         BACnetClient::start_with_options(self.config, transport, self.options).await
     }
 }
@@ -291,6 +336,10 @@ pub struct BipClientBuilder {
     options: ClientOptions,
     mode: BipMode,
     multicast: Option<BipMulticast>,
+    /// See [`Self::release_previous_bbmd`].
+    release_previous_bbmd: bool,
+    /// See [`Self::bbmd_resolver`].
+    bbmd_resolver: Option<Arc<dyn BbmdResolver>>,
 }
 
 impl BipClientBuilder {
@@ -336,7 +385,7 @@ impl BipClientBuilder {
     /// let mut client = BACnetClient::bip_builder()
     ///     .port(0)
     ///     .mode(BipMode::Foreign(ForeignDeviceConfig {
-    ///         bbmd_ip: Ipv4Addr::new(192, 0, 2, 10), bbmd_port: 47808,
+    ///         bbmd: (Ipv4Addr::new(192, 0, 2, 10), 47808).into(),
     ///         ttl: 60, renewal_interval: Some(Duration::from_secs(20)),
     ///     }))
     ///     .build().await?;
@@ -376,6 +425,16 @@ impl BipClientBuilder {
     /// See [`BipTransport::set_share_port_by_address`] for what changes.
     pub fn share_port_by_address(mut self, enabled: bool) -> Self {
         self.config.share_port_by_address = enabled;
+        self
+    }
+
+    /// Share an explicitly requested port with other sockets on this host
+    /// that bind it the same way (#2366). Off by default: the transport
+    /// claims the port, and `build` fails when another socket holds it. With
+    /// sharing on, unicast to the port reaches only one of the sockets on
+    /// it. See [`BipTransport::set_share_wildcard_port`].
+    pub fn share_wildcard_port(mut self, enabled: bool) -> Self {
+        self.config.share_wildcard_port = enabled;
         self
     }
 
@@ -555,25 +614,41 @@ struct SegmentAckRoute {
 /// so `BACnetClient` alone names a client over any built-in transport;
 /// `BACnetClient<BipTransport>` and the like name one over a concrete
 /// transport.
+//
+// A new field here must be considered in `source_audit::runner` (#2617),
+// which builds from these fields the copy of a client that runs an audited
+// request: the copy shares the state the request path must share (the TSM,
+// the layer, the discovery table, the routed paths, the segment-ack routes,
+// the cleanup channel) and keeps its own pacer and no task. The compiler
+// only checks that every field is set there, not that it is shared rightly,
+// and a field the request path reads but the copy gets wrong changes what
+// an audited request does without failing a build.
 pub struct BACnetClient<T: TransportPort = AnyTransport> {
     config: ClientConfig,
     network: Arc<NetworkLayer<T>>,
-    tsm: Arc<Mutex<Tsm>>,
-    device_table: Arc<Mutex<DeviceTable>>,
-    cov_tx: broadcast::Sender<ReceivedCOVNotification>,
+    tsm: Arc<SyncMutex<Tsm>>,
+    /// The discovery table, with the asking for the network's number
+    /// beside it (#2572).
+    device_table: Arc<network_number::Discovery>,
+    cov_tx: broadcast::Sender<CovEvent>,
     event_tx: broadcast::Sender<ReceivedEventNotification>,
     device_tx: broadcast::Sender<DeviceEvent>,
     device_collision_tx: broadcast::Sender<DeviceCollisionEvent>,
     i_have_tx: broadcast::Sender<ReceivedIHave>,
     network_report_tx: broadcast::Sender<bacnet_network::layer::ReceivedNetworkReport>,
+    /// The routing-table query's state (#2612), behind one pointer to keep
+    /// the client small.
+    routing_query: Arc<routing_table::RoutingQueries>,
     dispatch_task: Option<JoinHandle<()>>,
     network_number_task: Option<JoinHandle<()>>,
+    /// Purges devices not heard from; see `lifecycle::spawn_device_purge`.
+    device_purge_task: Option<JoinHandle<()>>,
     /// Owner-qualified channels feeding SegmentACKs to in-flight segmented sends.
     ///
     /// Dispatch may hold [`Self::tsm`] while acquiring this lock so phase
     /// validation and delivery cannot race terminal completion. No path may
     /// acquire the locks in the opposite order.
-    seg_ack_senders: Arc<Mutex<HashMap<SegAckKey, SegmentAckRoute>>>,
+    seg_ack_senders: Arc<SyncMutex<HashMap<SegAckKey, SegmentAckRoute>>>,
     cleanup_tx: mpsc::UnboundedSender<TransactionCleanup>,
     #[cfg(test)]
     segmented_post_wait_cleanup: Arc<SegmentedPostWaitCleanupHook>,
@@ -600,6 +675,8 @@ impl BACnetClient<BipTransport> {
             options: ClientOptions::default(),
             mode: BipMode::Normal,
             multicast: None,
+            release_previous_bbmd: false,
+            bbmd_resolver: None,
         }
     }
 }
@@ -747,9 +824,9 @@ impl ScClientBuilder {
     /// are checked (scheme, host) before dialling.
     ///
     /// [`build`](Self::build) starts on the failover hub when the primary
-    /// cannot be dialled, and the connector also turns to it when the primary
-    /// refuses the first Connect-Request or the reconnect attempts to the
-    /// primary are used up. While on the failover hub it keeps trying the
+    /// cannot be dialled or refuses the first Connect-Request. After a lost
+    /// connection, each reconnect round tries the primary and then the
+    /// failover hub. While on the failover hub it keeps trying the
     /// primary and returns to it when it can. Follow it through
     /// `connection_events()` and `connection_status()` on
     /// [`BACnetClient::transport`].
@@ -760,10 +837,11 @@ impl ScClientBuilder {
 
     /// Enable automatic reconnection with the given configuration.
     ///
-    /// Reconnects redial the hub that was in use, with exponential backoff
-    /// from `initial_delay_ms` up to `max_delay_ms`, for `max_retries`
-    /// attempts, before turning to the failover hub, if one is set. Required
-    /// by [`failover_hub_url`](Self::failover_hub_url).
+    /// After a lost connection, each reconnect round waits its backoff
+    /// (exponential, from `initial_delay_ms` up to `max_delay_ms`), then
+    /// dials the primary hub and, if that fails, the failover hub when one is
+    /// set. `max_retries` bounds the rounds; `None` keeps going. Required by
+    /// [`failover_hub_url`](Self::failover_hub_url).
     pub fn reconnect(mut self, config: bacnet_transport::sc::ScReconnectConfig) -> Self {
         self.reconnect = Some(config);
         self
@@ -771,24 +849,26 @@ impl ScClientBuilder {
 
     fn validate_identity(&self) -> Result<(), Error> {
         match self.vmac {
-            bacnet_transport::sc_frame::UNKNOWN_VMAC => Err(Error::Encoding(
-                "SC client builder: vmac must not be the reserved unknown VMAC".into(),
+            bacnet_transport::sc_frame::UNKNOWN_VMAC => Err(Error::invalid_config(
+                "SC client builder: vmac must not be the reserved unknown VMAC",
             )),
-            bacnet_transport::sc_frame::BROADCAST_VMAC => Err(Error::Encoding(
-                "SC client builder: vmac must not be the reserved broadcast VMAC".into(),
+            bacnet_transport::sc_frame::BROADCAST_VMAC => Err(Error::invalid_config(
+                "SC client builder: vmac must not be the reserved broadcast VMAC",
             )),
-            _ if self.device_uuid == [0; 16] => Err(Error::Encoding(
-                "SC client builder: device_uuid is required and must not be all zero".into(),
+            _ if self.device_uuid == [0; 16] => Err(Error::invalid_config(
+                "SC client builder: device_uuid is required and must not be all zero",
             )),
             _ => Ok(()),
         }
     }
 
-    fn sc_transport<W: bacnet_transport::sc::WebSocketPort>(
+    /// This node's own settings on a transport the hub dialer made, or on
+    /// one over a test socket.
+    fn sc_settings<W: bacnet_transport::sc::WebSocketPort>(
         &self,
-        ws: W,
+        transport: bacnet_transport::sc::ScTransport<W>,
     ) -> bacnet_transport::sc::ScTransport<W> {
-        bacnet_transport::sc::ScTransport::new(ws, self.vmac)
+        transport
             .with_device_uuid(self.device_uuid)
             .with_npdu_per_origin_limit(self.npdu_admission_policy.per_origin_limit)
             .with_control_rate_limit(self.npdu_admission_policy.control_rate)
@@ -805,32 +885,8 @@ impl ScClientBuilder {
         ws: W,
     ) -> Result<BACnetClient<bacnet_transport::sc::ScTransport<W>>, Error> {
         self.validate()?;
-        let transport = self.sc_transport(ws);
+        let transport = self.sc_settings(bacnet_transport::sc::ScTransport::new(ws, self.vmac));
         BACnetClient::start_with_options(self.config, transport, self.options).await
-    }
-}
-
-/// Routing target for confirmed requests.
-#[derive(Clone, Copy)]
-enum ConfirmedTarget<'a> {
-    Local {
-        mac: &'a [u8],
-    },
-    Routed {
-        router_mac: &'a [u8],
-        dest_network: u16,
-        dest_mac: &'a [u8],
-    },
-}
-
-impl<'a> ConfirmedTarget<'a> {
-    fn additional_npdu_header_len(&self) -> u16 {
-        match self {
-            Self::Local { .. } => 0,
-            Self::Routed { dest_mac, .. } => u16::try_from(dest_mac.len())
-                .unwrap_or(u16::MAX)
-                .saturating_add(4),
-        }
     }
 }
 
@@ -838,13 +894,18 @@ fn max_apdu_bucket_at_or_below(limit: u16) -> Option<u16> {
     bacnet_encoding::apdu::max_apdu_header_at_or_below(u32::from(limit)).ok()
 }
 
+/// Called for every request: the refusal is built out of line, so this
+/// stays small enough to inline (#1833).
 fn cap_max_apdu_to_transport(configured: u16, transport_limit: u16) -> Result<u16, Error> {
     let limit = configured.min(transport_limit);
-    max_apdu_bucket_at_or_below(limit).ok_or_else(|| {
-        Error::Encoding(format!(
-            "transport max-APDU-length {transport_limit} leaves no valid BACnet APDU bucket"
-        ))
-    })
+    max_apdu_bucket_at_or_below(limit).ok_or_else(|| no_apdu_bucket(transport_limit))
+}
+
+#[cold]
+#[inline(never)]
+fn no_apdu_bucket(transport_limit: u16) -> Error {
+    let label = "transport max-APDU-length {} leaves no valid BACnet APDU bucket";
+    Error::InvalidConfig(Refusal::new(label).with_value(u64::from(transport_limit)))
 }
 
 mod audit;
@@ -857,61 +918,96 @@ mod builder_options;
 mod cov;
 mod cov_notifications;
 mod cov_renewal;
-mod cov_target;
+mod data_attributes;
+use data_attributes::Attributes;
+pub use data_attributes::WithDataAttributes;
 mod device_events;
 mod device_mgmt;
 mod discovery;
 mod dispatch;
 mod dispatch_context;
+mod dispatch_turn;
 mod inbound_replies;
 use inbound_replies::InboundReply;
 mod event_notifications;
 mod file_list;
+pub(crate) mod first_window;
 mod i_have;
 mod lifecycle;
+mod messages;
 mod network_reports;
 mod object_mgmt;
 pub(crate) mod pacing;
 mod property;
 mod read_range;
+pub(crate) mod request_reassembly;
 mod requests;
 mod response_admission;
+mod route_checks;
 mod routed_path_limits;
+mod routed_path_listing;
+mod routing_table;
+mod seat;
+pub use seat::SeatedClientBuilder;
 mod segmentation;
 mod segmentation_abort;
 mod segmentation_context;
+mod segmented_receive;
 mod segmented_request;
+mod send_checks;
+pub use send_checks::RemoteBroadcast;
+mod service;
+mod source_audit;
+mod source_audit_targets;
+#[doc(hidden)]
+pub use source_audit::{AuditedRequest, SourceAuditor};
+#[doc(hidden)]
+pub use source_audit_targets::{AuditTarget, AuditedOutcome};
+mod station;
 mod summaries;
 mod transaction_cleanup;
 mod transaction_peer;
 mod transport_access;
 mod write_group;
+use requests::answered_by_peer;
 pub(crate) use routed_path_limits::check_routed_unicast;
 use routed_path_limits::{
     RoutedPathLease, RoutedPathLimits, forwarded_npci_len, routed_path_quarantine_horizon,
 };
 pub(crate) use transaction_peer::TransactionPeer;
 
+pub use bacnet_network::layer::RoutingTableEntry;
 pub use cov::CovPropertySubscription;
 pub use cov_notifications::{
-    COVNotificationDelivery, ConfirmedCOVNotificationAckPolicy, ConfirmedCOVNotificationResponse,
-    ReceivedCOVNotification,
+    ConfirmedCOVNotificationAckPolicy, ConfirmedCOVNotificationResponse, CovEvent,
+    CovNotificationDelivery, ReceivedCOVNotification, ReceivedCOVNotificationMultiple,
 };
 pub use cov_renewal::{
     ManagedCOVSubscription, ManagedCOVSubscriptionEvent, ManagedCOVSubscriptionOptions,
 };
-pub use cov_target::CovTarget;
 pub use event_notifications::{
     DEFAULT_EVENT_CHANNEL_CAPACITY, EventNotificationDelivery, MAX_EVENT_CHANNEL_CAPACITY,
     ReceivedEventNotification,
 };
-pub use i_have::{I_HAVE_CHANNEL_CAPACITY, ReceivedIHave};
+pub use i_have::{I_HAVE_CHANNEL_CAPACITY, MAX_I_HAVE_REPLIES, ReceivedIHave, collect_answers};
 pub use network_reports::{DiscoveredRouter, NETWORK_REPORT_CHANNEL_CAPACITY};
 pub use pacing::MAX_MIN_REQUEST_INTERVAL_MS;
-pub use write_group::WriteGroupDestination;
+pub use routed_path_limits::DEFAULT_ROUTED_PATH_MAX_NPDU;
+pub use routed_path_listing::{RoutedPathLimit, RoutedPathLimitSource};
+pub use routing_table::{
+    DEFAULT_ROUTING_TABLE_MAX_ENTRIES, RoutingTable, RoutingTableError, RoutingTableWait,
+};
+use station::ConfirmedTarget;
+pub use station::{Broadcast, Station, ToStation};
 
 #[cfg(test)]
+mod ack_kind_tests;
+#[cfg(test)]
 mod acknowledge_alarm_tests;
+#[cfg(test)]
+mod answer_path_tests;
+#[cfg(test)]
+mod answer_refresh_tests;
 #[cfg(test)]
 mod audit_tests;
 #[cfg(test)]
@@ -925,6 +1021,8 @@ mod confirmed_request_dispatch_tests;
 #[cfg(test)]
 mod coordinator_tests;
 #[cfg(test)]
+mod cov_multiple_notification_tests;
+#[cfg(test)]
 mod cov_notification_tests;
 #[cfg(test)]
 mod cov_renewal_gate_tests;
@@ -937,9 +1035,15 @@ mod cov_tests;
 #[cfg(test)]
 mod device_events_tests;
 #[cfg(test)]
+mod device_identity_tests;
+#[cfg(test)]
+mod dispatch_turn_tests;
+#[cfg(test)]
 mod event_notification_tests;
 #[cfg(test)]
 pub(crate) mod fake_device;
+#[cfg(test)]
+mod future_size_tests;
 #[cfg(test)]
 mod group_source_request_tests;
 #[cfg(test)]
@@ -963,7 +1067,15 @@ mod response_correlation_tests;
 #[cfg(test)]
 mod routed_max_apdu_tests;
 #[cfg(test)]
+mod routed_path_answered_tests;
+#[cfg(test)]
+mod routed_path_change_tests;
+#[cfg(test)]
+mod routed_path_floor_tests;
+#[cfg(test)]
 mod routed_path_limit_tests;
+#[cfg(test)]
+mod routed_path_listing_tests;
 #[cfg(test)]
 mod routed_reply_tests;
 #[cfg(all(test, feature = "sc-tls"))]
@@ -996,6 +1108,8 @@ mod tests;
 mod transport_access_tests;
 #[cfg(test)]
 mod typed_error_wire_tests;
+#[cfg(test)]
+mod typed_wire_tests;
 #[cfg(test)]
 mod wpm_validation_tests;
 #[cfg(test)]

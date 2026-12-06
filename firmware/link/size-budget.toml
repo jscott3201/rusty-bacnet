@@ -358,6 +358,578 @@
 # .text grew by 728 / 820 / 996 / 748 octets and flash by 736 / 860 /
 # 1,036 / 756 on thumbv7m / thumbv6m / riscv32imc / thumbv7em; RAM is
 # unchanged. Every image stays within its budget; no budget changed.
+#
+# 2026-11-02 (#2307): the move in the node scenario now releases the BBMD
+# it leaves (Foreign::release_previous): bacnet-bip-core admits one
+# Delete-Foreign-Device-Table-Entry exchange, the port sends it, and the
+# node counts its answer. Measured with Rust 1.99.0 against dev at
+# a1d54afb8, node .text grew from 13968 / 15604 / 16280 / 13936 to
+# 14720 / 16476 / 17132 / 14660 octets (+752 / +872 / +852 / +724) on
+# thumbv7m / thumbv6m / riscv32imc / thumbv7em, flash by the same less 32
+# octets of .rodata on riscv32imc, and RAM is unchanged. 220 to 420
+# octets of that is bacnet-bip-core's own code (the action, the counters
+# and the move's admission), the rest the port's send and the scenario's
+# extra steps, inlined into the image. thumbv6m and riscv32imc reached or passed their
+# .text budgets, so the node rows' text and flash budgets are the new
+# sizes plus 12%; the other budgets are unchanged, and the bbmd image grew
+# by at most 4 octets.
+#
+# The objects rows are from when that image joined, on 2026-10-30, same
+# toolchain (#2178), as flash / ram:
+#
+#   thumbv7m objects      130144 / 16480
+#   thumbv7em objects     129488 / 16480
+#   riscv32imac objects   156694 / 16480
+#
+# It is bacnet-device-core's Responder over a bacnet-objects database (a
+# Device, two Analog Inputs and two Binary Values) with a 16 KiB heap arena
+# in .bss, answering Who-Is, Who-Has and ReadProperty.
+# It needs an allocator with compare-and-swap atomics, so it builds only on
+# thumbv7m, thumbv7em and riscv32imac, not on thumbv6m or riscv32imc.
+# Against the design's floor for a Device answering Who-Is (docs/design/
+# device-core.md, section 8.1: 100,776 octets of thumbv7m text), most of
+# the difference is bacnet-objects (about 46 KB) and the encoders (about
+# 13 KB); the core itself is about 12 KB. Its counts are what it links,
+# with no headroom: it linked 7 core::fmt functions, for the default Device
+# and Network Port names, until #2187 (below); the 64-bit division and memmove limits are the routines it
+# links today, so a new one fails the check. Once #2181 dropped the objects'
+# pre-migration property-list fallbacks, the image measured 4.9-5.7 KB less
+# flash, links no 64-bit division and two memmove routines: flash 125256 /
+# 124608 / 151030 on thumbv7m / thumbv7em / riscv32imac, RAM unchanged. The
+# counts are those; the octet budgets stay as first set.
+#
+# The scenario writes BV-1's Present_Value and reads it back since PR 2 of
+# #2178, so the image links WriteProperty: the value decoding every write
+# path shares and the local form of device references. The objects' own
+# write methods were linked before: each object's vtable keeps them
+# whether or not anything calls them, and bacnet-objects' .text didn't
+# grow. Measured with Rust 1.99.0 against dev at 69555845b, flash grew
+# from 125256 / 124608 / 151030 to 158456 / 157840 / 191882 on thumbv7m /
+# thumbv7em / riscv32imac, RAM unchanged at 16480. On thumbv7m, .text is
+# 140624 (from 110564) and .rodata 16808 (from 13668); most of the growth
+# is bacnet-encoding's structured decoders (13178 to 33696 octets of
+# .text), which the generic value decoding reaches for any property, and
+# the core's write path (11272 to 13904). The octet budgets are the new
+# sizes plus 12%; the counts are unchanged.
+#
+# Since #2209 each request names its sender, BV-1 is commandable again, the
+# write commands priority 8, and a fourteenth request reads Priority_Array
+# back. Measured with Rust 1.99.0 against dev at d1078b7e0, flash went from
+# 166568 / 166024 / 200702 to 166992 / 166288 / 200590 on thumbv7m /
+# thumbv7em / riscv32imac, RAM unchanged at 16480: the objects' vtables
+# linked most of the commandable write path already. Budgets unchanged.
+#
+# #2187 writes the default Device and Network Port names (device-<n>,
+# port-<n>) without core::fmt; the port's links though the image declares
+# no port, from build_database_with_extra's loop. The image now links no
+# core::fmt: flash 165536 / 164760 / 198838 on thumbv7m / thumbv7em /
+# riscv32imac (from 166992 / 166288 / 200590), RAM unchanged at 16480. The
+# fmt_functions rows are 0, and the octet budgets are --suggest's (size
+# plus 12%).
+#
+# #2177 gives each property a datatype and shape: the array and list checks,
+# the NULL rule and the local form of references read them from the
+# metadata rows, which take the standard value type table in bacnet-types
+# when a row states none, and the write policy (typed list elements,
+# references kept inside the device) is a small table in bacnet-device-core.
+# The value type table replaces the smaller array and list
+# matches, and each row grew by one optional value type (16 to 20 octets).
+# Measured with Rust 1.99.0 against dev at c89b112d3, as text / rodata /
+# flash:
+#
+#   thumbv7m objects      145416 / 17448 / 163888   149440 / 18304 / 168768
+#   thumbv7em objects     144640 / 17448 / 163112   148512 / 18304 / 167840
+#   riscv32imac objects   178064 / 18896 / 196982   180044 / 22264 / 202330
+#
+# RAM unchanged at 16480. riscv32imac's .rodata outgrew its budget (its
+# switch tables land there), so that budget is the new size plus 12%; the
+# other budgets are unchanged.
+#
+# #2179 (ten PRs, from #2220 to this one) cut BACnetObject to its core and
+# capability accessors; its last PR moves creation-only properties, their
+# initializers and deleteability to the CreateObject table, three vtable
+# slots fewer per type. Measured with Rust 1.99.0, as text / rodata /
+# flash: on dev before the series (f0e8b7a29^), on dev before the last PR
+# (93676f20f), and after it:
+#
+#   thumbv7m objects     146616 / 17896 / 165536
+#                        149656 / 17992 / 168672
+#                        149476 / 17944 / 168444
+#   thumbv7em objects    145840 / 17896 / 164760
+#                        148740 / 17992 / 167756
+#                        148564 / 17944 / 167532
+#   riscv32imac objects  179472 / 19344 / 198838
+#                        180216 / 21904 / 202142
+#                        180040 / 21848 / 201910
+#
+# RAM unchanged at 16480. The window also holds #2177, whose rows above
+# grew the image by 4880 / 4728 / 5348 octets of flash; the rest of the
+# window, the series and the PRs between, comes to about 2 KB less flash,
+# near the floor of the design pass's estimate, since each accessor is a
+# vtable entry too. The last PR saved 228 / 224 / 232
+# octets. Sizes plus 12% are looser than every objects budget but
+# riscv32imac's .rodata, which tightens to 24480; the others stay.
+# Re-measured after merging dev at c3bbc9932, whose own changes add to the
+# image: 150088 / 17944 / 169056, 149188 / 17944 / 168156 and
+# 180756 / 21856 / 202634; riscv32imac's .rodata plus 12% is still 24480.
+#
+# #2215 gives bacnet-objects two capability features, `event-reporting`
+# and `durable-writes`, which `std` turns on. The image takes bacnet-objects
+# with `alloc` alone, so it builds with both off: its responder drives
+# neither, and the objects lend nothing through those accessors. Measured
+# with Rust 1.99.0 against dev at c921e47e6, as text / rodata / flash: both
+# on (as before), event-reporting off, durable-writes off, both off (the
+# image now):
+#
+#   thumbv7m objects     149728 / 17896 / 168648
+#                        146796 / 17808 / 165628
+#                        147728 / 17852 / 166604
+#                        144908 / 17764 / 163696
+#   thumbv7em objects    149048 / 17896 / 167968
+#                        146672 / 17808 / 165504
+#                        147168 / 17852 / 166044
+#                        144736 / 17764 / 163524
+#   riscv32imac objects  180408 / 21976 / 202406
+#                        176812 / 21888 / 198722
+#                        178148 / 21932 / 200102
+#                        174556 / 21844 / 196422
+#
+# RAM unchanged at 16480. Both off save 4952 / 4444 / 5984 octets of
+# flash. A spike that also compiled out audit, COV and the clock binding
+# saved under 400 octets each, so those have no feature. The text, rodata
+# (but riscv32imac's) and flash budgets tighten to the new sizes plus 12%.
+#
+# #2210 gives bacnet-device-core a `structured-writes` feature, which `std`
+# turns on: WriteProperty's own decoding of a BACnetEventParameter and of
+# the elements of a BACnetPortPermission or BACnetStageLimitValue array.
+# The image takes bacnet-device-core with `alloc` alone, so it builds
+# without it, and a write of one of those datatypes is refused with
+# WRITE_ACCESS_DENIED. The decoding picks its arm from a datatype read at
+# run time, so every decoder an arm calls linked, whatever the image's
+# objects serve. A single BACnetRecipient stays decoded: the Device's own
+# Audit_Notification_Recipient write links that decoder anyway, and gating
+# it measured 80 octets larger. Measured with Rust 1.99.0 against dev at
+# 0ce5890a7, as text / rodata / flash, with the feature and without (the
+# image now):
+#
+#   thumbv7m objects     145164 / 17764 / 163952
+#                        127452 / 15108 / 143584
+#   thumbv7em objects    144988 / 17764 / 163776
+#                        127232 / 15108 / 143364
+#   riscv32imac objects  174836 / 21844 / 196702
+#                        153860 / 18636 / 172518
+#
+# RAM unchanged at 16480. bacnet-encoding's .text went from 34988 / 35050 /
+# 41756 to 20534 / 20542 / 24632 octets; decode_event_parameter alone was
+# 11424 on thumbv7m. The text, rodata and flash budgets tighten to the new
+# sizes plus 12%.
+#
+# The reporting rows are from when that image joined, on 2026-11-02, Rust
+# 1.99.0 against dev at b0269c402 (#2303). It runs the objects image's
+# scenario, then subscribes, renews and cancels through
+# bacnet-device-core's COV table (CovTable::subscribe_cov and
+# subscribe_cov_property, capped at 8 subscriptions), in the same 16 KiB
+# arena. As text / rodata / flash, the objects image, then this one:
+#
+#   thumbv7m             127328 / 15108 / 143460
+#                        148368 / 16420 / 165812
+#   thumbv7em            127104 / 15108 / 143236
+#                        148156 / 16424 / 165604
+#   riscv32imac          153324 / 18636 / 171982
+#                        178092 / 20096 / 198210
+#
+# RAM unchanged at 16480. So the COV table and its two services cost about
+# 21-25 KB of .text and 22-26 KB of flash. On Arm they link two memmove
+# routines more (four), which the counts allow with no headroom.
+# bacnet-device-core has no `cov` feature: built without its COV module,
+# the objects image measured 127536 octets of thumbv7m .text, the same as
+# with it within the layout's few hundred octets, since the linker drops
+# what nothing reaches. The budgets are --suggest's (size plus 12%).
+#
+# On 2026-11-03 (#2303, PR 2b, Rust 1.99.0) the reporting image runs
+# through bacnet-device-core's Reporter: it subscribes, renews and cancels,
+# pops and sends the notifications (one confirmed one resent three times,
+# then failed; one acknowledged), reports a change to six subscribers and
+# reads Active_COV_Subscriptions through the overlay. Its arena grows by
+# 8 KiB to 24 KiB (the host test's peak is 20840 octets), for the
+# subscriptions' baselines, the outbox (6 entries, 256 octets) and the
+# confirmed table. As text / rodata / flash, then RAM:
+#
+#   thumbv7m             192856 / 17316 / 211196    24672
+#   thumbv7em            192920 / 17320 / 211264    24672
+#   riscv32imac          235144 / 20984 / 256150    24672
+#
+# about 44-57 KB of .text more than PR 1's image; the objects rows moved
+# by codegen alone (+32 / +160 / -44 octets of .text). riscv32imac's
+# image fills 256150 of the layout's 262144 octets of flash: PR 3 needs
+# the larger region first (design 8.2). The budgets are --suggest's.
+#
+# On 2026-11-03 (#2363) the reporting image is trimmed: the objects
+# requests go through the same Reporter, its overlay leaves the Multiple
+# list to the Device, the table's keys order as the Device's list does
+# (no sorts), and its flights and per-peer counts are sorted vectors, not
+# B-trees. riscv32imac gets its own layout, memory-riscv32imac.x, with
+# 512 KiB of flash (an ESP32-C6-class part), so PR 3 has room. As text /
+# rodata / flash, then RAM:
+#
+#   thumbv7m             170760 / 17276 / 189060    24680
+#   thumbv7em            171200 / 17280 / 189504    24680
+#   riscv32imac          205664 / 20944 / 226630    24680
+#
+# 22096 / 21720 / 29480 octets of .text less; the objects rows are
+# unchanged. The reporting budgets are --suggest's again.
+#
+# On 2026-11-04 (#2363, Rust 1.99.0, dev at 32c21b87d merged) the Reporter
+# takes three of PR 2b's review nits: a deadline looks at only as many
+# owed references as there are free outbox entries, oldest first, and
+# counts each owed subscription once. As text / rodata / flash, then RAM:
+#
+#   thumbv7m             171156 / 17276 / 189456    24680
+#   thumbv7em            171584 / 17280 / 189888    24680
+#   riscv32imac          205972 / 20944 / 226938    24680
+#
+# 396 / 384 / 308 octets of .text more; .rodata and RAM are unchanged, as
+# the owed list already keeps the order references became owed in. The
+# merge moved no row. The reporting budgets are --suggest's again.
+#
+# Later on 2026-11-04 (#2363's review round, dev at f423d3804 merged), a
+# look drops an owed reference whose object or subscription is gone, hands
+# a still-free entry to the next owed one, and keeps one the budget
+# dropped. As text / rodata / flash, then RAM:
+#
+#   thumbv7m             171756 / 17280 / 190060    24680
+#   thumbv7em            172040 / 17284 / 190348    24680
+#   riscv32imac          206580 / 20948 / 227550    24680
+#
+# 600 / 456 / 608 octets of .text more; the objects rows didn't move. The
+# reporting budgets are --suggest's again.
+#
+# Its second review round (dev at f0dd882c6 merged) refuses at admission a
+# report too large for one input's budget of octets, as one too large for
+# the outbox is: 171440 / 171936 / 206732 octets of .text and 189744 /
+# 190244 / 227702 of flash; .rodata and RAM unchanged. The reporting
+# budgets are --suggest's again.
+#
+# On 2026-11-10 (#2320, Rust 1.99.0) the `Reporter` runs
+# SubscribeCOVPropertyMultiple behind bacnet-device-core's `cov-multiple`
+# feature, which the reporting image leaves off. Its outbox entries carry
+# their service, 152 octets of .text more on thumbv7m (177160, 195840 of
+# flash); no budget moved. With the feature on and one COV-multiple
+# context in the scenario (the crate's `reporting-multiple` feature, which
+# this check doesn't build) the image measures 330228 / 331144 / 399418
+# octets of flash (thumbv7m / thumbv7em / riscv32imac) and 36968 of RAM,
+# with three 64-bit division routines (two on riscv32imac): over the thumb
+# targets' 256 KiB region and this table's limits, so the row waits for
+# the path to be trimmed (docs/design/device-core-events.md, decision 18).
+#
+# On 2026-11-11 (#2446, Rust 1.99.0, against PR 2's branch at 0c2e1f314)
+# the scenario runs the application's control loop through the Reporter's
+# local writes: four cycles, each an `update` of AI-2's reading, which its
+# six subscribers hear of, then BV-2 commanded at 8 and at 12 and
+# relinquished at both (`command`, `relinquish`); the last cycle also sets
+# a fault (`set_reliability`); and after CHANGE an `update` of the
+# out-of-service AI-2 is refused. As text / rodata / flash, before then
+# after; RAM unchanged at 24680:
+#
+#   thumbv7m             177164 / 17656 / 195844
+#                        181416 / 17804 / 200244
+#   thumbv7em            177976 / 17660 / 196660
+#                        181616 / 17808 / 200448
+#   riscv32imac          214052 / 21340 / 235414
+#                        218536 / 21552 / 240110
+#
+# So 4400 / 3788 / 4696 octets of flash. A spike with the five calls
+# stubbed out measured 198132 / 198976 / 237706, which puts 2112 / 1472 /
+# 2404 octets on the facade and the rest on the scenario's own loop and
+# summary. Of the facade's 2108 octets of thumbv7m .text, apply_local is
+# 1544 (the local write inlined into it), and source resolution, the name
+# index and the array-index check, which the network write doesn't reach,
+# are 446; the code it shares with the request path (handle and
+# commit_attempt), outlined now rather than inlined there, nets 288 less.
+# core::fmt and the 64-bit division routines stay at 0, and the memmove
+# count doesn't move. The host test's heap peak goes from 19136 to 19768
+# octets (31848 to 32560 with `reporting-multiple`), within the arena. The
+# rows were last set by #2363's second review round, at 171440 / 171936 /
+# 206732 octets of .text, and the image grew to the sizes before this
+# change without a re-set; they are --suggest's again.
+#
+# The points rows are from when that image joined, on 2026-11-10, Rust
+# 1.99.0 against dev at 420a0d6ad (#2445). It answers the objects image's
+# requests, and two reads of its own, from a database that bacnet-objects'
+# point-list builder (points::build_database) makes: the objects image's
+# four points and one each of the other seven analog, binary and
+# multi-state types, so all nine the builder covers, in a 28 KiB arena. As
+# text / rodata / flash, then RAM, the objects image, then this one:
+#
+#   thumbv7m             128736 / 15168 / 144928    16480
+#                        168576 / 21572 / 191172    28768
+#   thumbv7em            128860 / 15168 / 145052    16480
+#                        168648 / 21572 / 191244    28768
+#   riscv32imac          155612 / 18712 / 174346    16480
+#                        203016 / 25084 / 228122    28768
+#
+# So the builder's price for all nine types is 46244 / 46192 / 53776
+# octets of flash, and 12 KiB more arena. The builder reaches every type's
+# constructor, and so its vtable, whatever the list holds. A spike that
+# built the same eleven objects by hand, with the same settings and no
+# builder, measured 161876 / 21584 / 184484 on thumbv7m: the seven more
+# types cost about 39.6 KB of flash (21.3 KB of it .text in their own
+# functions), and the builder 6.7 KB (its checks, the setters it calls and
+# the match over a list it can't see; build_database, with the nine
+# constructors inlined, is 16.6 KB of .text). Boxing two of the larger
+# objects (1488 and 1392 octets) copies them with __aeabi_memmove8 on Arm,
+# a third memmove entry point, which the hand-built spike linked too. The
+# counts are what the image links, with no headroom; the octet budgets are
+# --suggest's.
+#
+# Its heap, on a 64-bit host, whose blocks bound a 32-bit target's
+# (tests/points.rs, capability features off as the image builds them, the
+# identity's 32 octets counted in each figure but the list's): the list
+# 1624 octets, the build's peak 22144 and the database it leaves 21672,
+# the scenario's peak 25320. A host that keeps its list and builds from a
+# clone, so that the list and the database are both live, peaks at 23768.
+# An output or a value takes about 2 KB of it on the host, an input about
+# 0.5 KB.
+#
+# On 2026-11-11 (#2456, Rust 1.99.0, dev at 1d4fb5fb1) the builder covers
+# the Integer Value too. The scenario's list holds none, but the builder
+# reaches its constructor, and so its vtable, whatever the list holds. As
+# text / rodata / flash, dev then this change:
+#
+#   thumbv7m             168576 / 21572 / 191172
+#                        171576 / 22088 / 194688
+#   thumbv7em            168648 / 21572 / 191244
+#                        171752 / 22088 / 194864
+#   riscv32imac          203016 / 25084 / 228122
+#                        206796 / 25640 / 232458
+#
+# So the Integer Value costs 3516 / 3620 / 4336 octets of flash (2718 /
+# 2844 / 3028 of them bacnet-objects .text) and nothing more of RAM or of
+# the arena, which makes the builder's price for all ten types 49760 /
+# 49812 / 58112. core::fmt and the 64-bit division routines stay at 0 and
+# the memmove count doesn't move. Every row was within its budget, so
+# none moved.
+#
+# On 2026-11-12 (#2303, PR 3b part three, Rust 1.99.0, dev at 5e2da52a5)
+# the reporting image reports intrinsic events: `reporting` turns on
+# bacnet-device-core's `event-reporting` (and so bacnet-objects'), the
+# `Reporter` sweeps every second, and the scenario takes AI-3 over its
+# limit, sends the transition after its Time_Delay, answers a
+# GetEventInformation and acknowledges the alarm locally. As text /
+# rodata / flash, PR 3b part two then this change:
+#
+#   thumbv7m             183256 / 17812 / 202092
+#                        243240 / 21320 / 265584
+#   thumbv7em            183056 / 17812 / 201892
+#                        242992 / 21320 / 265336
+#   riscv32imac          220764 / 21596 / 242382
+#                        299100 / 26608 / 325730
+#
+# 63492 / 63444 / 83348 octets of flash; RAM unchanged (24680), and the
+# scenario's host heap peaks at 22360 of the 24 KiB arena. With LTO,
+# callers hold what they inline: `Reporter::handle` (the write path with
+# the event evaluation, GetEventInformation and AcknowledgeAlarm) is 25.8
+# KB of thumbv7m .text, `Reporter::report` 8.0 KB, the EventNotification
+# encoder 4.6 KB, distribution 4.5 KB and the intrinsic commit 2.4 KB; by
+# crate, bacnet-device-core 73.5 KB and bacnet-objects 56.4 KB (its
+# detectors, Notification Class and the event properties of every object
+# type). The image is over the shared 256 KiB layout on the thumb targets
+# too, so it takes riscv32imac's 512 KiB one on every target (build.rs).
+# core::fmt and the 64-bit division routines stay at 0; the memmove count
+# doesn't move. The objects rows didn't move: the clockless Recipient_List
+# filter compiles only with `event-reporting`. The reporting budgets are
+# --suggest's again.
+#
+# On 2026-11-12 (#2532, Rust 1.99.0, dev at c958470e9) the staged-save
+# stale check #2529 added to bacnet-objects' reporting store compiles only
+# with its `durable-writes` feature, which the image leaves off: nothing
+# there stages, so no step can be stale. #2529 had linked the check, and
+# through its encoding fallback the write-configuration encoder and the
+# Event Enrollment parameter encoders, which also left the EventNotification
+# encoder inlined into `Reporter::distribute`. As text / rodata / flash,
+# #2528, dev, then this change; RAM unchanged at 24680:
+#
+#   thumbv7m             243316 / 21320 / 265660
+#                        253280 / 23604 / 277908
+#                        242744 / 21320 / 265088
+#   thumbv7em            243080 / 21320 / 265424
+#                        252896 / 23604 / 277524
+#                        242288 / 21320 / 264632
+#   riscv32imac          299228 / 26608 / 325858
+#                        311500 / 29300 / 340822
+#                        298324 / 26528 / 324874
+#
+# So 572 / 792 / 984 octets of flash under #2528, from the rest of #2529:
+# snapshots go to storage behind an Arc, and the store's kept path is
+# outlined from each object's write_property. The 12% headroom of
+# these rows hid the growth (12248 octets on thumbv7m, in about 31 KB of
+# room), so a PR touching the crates this image links reports its rows
+# against dev's. The objects rows didn't move. The reporting budgets are
+# --suggest's again.
+#
+# On 2026-11-12 (#2524, Rust 1.99.0, dev at e454108ea) the event path is
+# trimmed, each step measured against the one before it, as octets of
+# flash on thumbv7m / thumbv7em / riscv32imac:
+#
+#   every change runs one out-of-line tail               12 /  144 /   56
+#   AcknowledgeAlarm and GetEventInformation out of
+#   Reporter::handle                                   1076 / 1112 / 1820
+#   the Event Log step comes from a log's vtable       1428 / 1424 / 2376
+#   the Reporter encodes the intrinsic forms only      3416 / 3416 / 4820
+#
+# As text / rodata / flash, dev then this change:
+#
+#   thumbv7m             242744 / 21320 / 265088
+#                        237332 / 20800 / 259156
+#   thumbv7em            242288 / 21320 / 264632
+#                        236720 / 20800 / 258544
+#   riscv32imac          298324 / 26528 / 324874
+#                        289932 / 25848 / 315802
+#
+# 5932 / 6088 / 9072 octets of flash; RAM unchanged (24680). Its review
+# round (dev at a988b4432, rows unchanged there) keeps the encoder's match
+# exhaustive, each arm checking the mask first: the rows hold, but for 8
+# octets of alignment on thumbv7em. core::fmt and the 64-bit division
+# routines stay at 0, and the memmove count doesn't move. The objects rows move by 8 octets of .text on the thumb
+# targets with no function changed in size (alignment), so their budgets
+# stay. The thumb images would fit the 256 KiB layout again, by about
+# 3 KB; they keep the 512 KiB one (docs/design/device-core-events.md,
+# section 8.3). The reporting budgets are --suggest's again.
+#
+# On 2026-11-13 (#2319, PR 3, Rust 1.99.0, dev at 4a982f29c) the
+# enrollment image joins: the reporting image's scenario with
+# bacnet-device-core's `event-enrollment` on, then a second device whose
+# `Reporter` sweeps and runs the Event Enrollment pass once a second, with
+# one Event Enrollment (OUT_OF_RANGE with a Time_Delay and
+# FAULT_OUT_OF_RANGE) on an Analog Input: a transition, its local
+# acknowledgement, its return and a fault, five notifications. The
+# reporting image keeps the feature off, and its rows, the objects' and the
+# points' don't move. As text / rodata / flash, the reporting image then
+# this one; RAM 24680 for both, and the host heap's peak 22360 of the same
+# 24 KiB arena:
+#
+#   thumbv7m             237332 / 20800 / 259156
+#                        304260 / 26272 / 331556
+#   thumbv7em            236720 / 20800 / 258544
+#                        304188 / 26272 / 331484
+#   riscv32imac          289932 / 25848 / 315802
+#                        370644 / 33048 / 403714
+#
+# So algorithmic reporting costs 72400 / 72940 / 87912 octets of flash, at
+# the top of the 60-75 KB estimate (design section 8.2). Of the thumbv7m
+# .text: the pass (evaluate_event_enrollments_for_delivery, with its
+# algorithms and commit inlined) 12.4 KB, the scenario's own loop and
+# second database 9.7 KB, decode_event_parameter 8.4 KB and
+# BACnetEventParameter::decode 4.4 KB, decode_fault_parameters 3.4 KB, the
+# Event Enrollment payload projection 2.8 KB, and the Event Enrollment
+# object's constructor inlined into the database builder 4.3 KB; by crate,
+# bacnet-device-core 23.9 KB, bacnet-encoding 20.8 KB, bacnet-objects
+# 10.7 KB and bacnet-types 8.2 KB. The Reporter encodes the intrinsic forms
+# and the six the pass builds, not every form, which keeps 4024 / 4052
+# octets (thumbv7m / riscv32imac) out. core::fmt and the 64-bit division
+# routines stay at 0 (the pass converts its delays in 32 bits), and the
+# memmove count is the reporting image's. The budgets are --suggest's.
+
+# On 2026-11-13 (#2538, Rust 1.99.0, dev at f94e54541, then 4a02d5a3e) bacnet-objects' staged
+# saves compile only with `durable-writes`, which the image leaves off: the
+# built-in objects don't implement `DurableWrites` without it, and the
+# staging half of `StagedSaves` (the staged write, its ticket, correction
+# and expiry) isn't compiled, so none of it links. The inline save path
+# stays. As flash, dev then this change; RAM unchanged at 24680:
+#
+#   thumbv7m             259156, 255264
+#   thumbv7em            258544, 254496
+#   riscv32imac          315802, 309786
+#
+# The objects image falls by 1764 / 1768 / 2296 octets of flash and the
+# points image by 1588 / 1608 / 2076; their rows keep their old budgets.
+# The enrollment image, which leaves `durable-writes` off too, measures
+# 327556 / 327516 / 397678 octets of flash (thumbv7m / thumbv7em /
+# riscv32imac), about 4 KB under what its budget rows were taken from. The
+# reporting and enrollment budgets are --suggest's again.
+
+# On 2026-11-18 (#2669, Rust 1.99.0, dev at 612be0858) the database keeps
+# the local Device's Object_List and Database_Revision, which the read plan
+# and the property references now read from it; a rename moves the
+# revision, and a File added or removed during a backup or a restore
+# doesn't. Before, these images served the list as built after any
+# application add or remove. As flash, dev then this change; RAM, the
+# memmove counts and the 32 images without a database unchanged:
+#
+#   thumbv7m      objects 142892, 143952     points 184096, 185068
+#                 reporting 253444, 254172   enrollment 325788, 326768
+#   thumbv7em     objects 142716, 143768     points 184028, 185004
+#                 reporting 252532, 253540   enrollment 325532, 326628
+#   riscv32imac   objects 171530, 172618     points 220706, 221886
+#                 reporting 307622, 308622   enrollment 395846, 396650
+#
+# 728 to 1180 octets of flash. On thumbv7m's objects image the largest
+# parts are the database's read of the two properties (about 450), the
+# read plan's row source (114) and the list, rename and backup upkeep in
+# `add`, `remove` and the write path (about 280), with the Device's own
+# list code 212 less. Every budget stays.
+#
+# On 2026-11-20 (#2684, Rust 1.99.0) the router's budgets for text, rodata
+# and flash were raised to --suggest's (decision of the maintainer that
+# day), for port isolation: a router can mark ports as isolated, carry
+# nothing between two of them and hide each from the other. It is a flag
+# on a port at run time, so the two-port image links all of it although it
+# marks none: the checks on the forwarding, answering and relaying paths,
+# the split relay of network lists, the search that remembers which ports
+# it left out, the reject for a blocked sender and the refusal of route
+# moves onto an isolated port. As text / rodata / data / bss, then flash /
+# ram, before (the branch it sits on, 6e260eef6) and after:
+#
+#   thumbv7m router     41996 / 1428 / 0 / 15632   44448 / 15632
+#                       44484 / 1428 / 0 / 15640   46936 / 15640
+#   thumbv6m router     45204 / 1436 / 0 / 15632   46832 / 15632
+#                       47968 / 1436 / 0 / 15640   49596 / 15640
+#   riscv32imc router   48652 / 1956 / 0 / 15632   50630 / 15632
+#                       51612 / 1972 / 0 / 15640   53606 / 15640
+#   thumbv7em router    41884 / 1428 / 0 / 15632   44336 / 15632
+#                       44376 / 1428 / 0 / 15640   46828 / 15640
+#
+# .text is 2,488 / 2,764 / 2,960 / 2,492 octets larger. The contributed
+# feature alone was 1,852 / 2,140 / 2,428 / 1,852 of that (measured on
+# dfe7a4289), which already put riscv32imc over; the rest is the reject,
+# the two counts and the refusals, 140 to 188 of it for settling a
+# refusal over a whole I-Am-Router before any of it is learned. .bss is 8
+# octets larger, the two new u32 counts in the router's storage; the .bss
+# and ram budgets stay at 17,376. The other images are unchanged.
+#
+# On 2026-11-22 (#2395 and #2407, Rust 1.99.0, dev at eb05b52ab) a peer may
+# write the Device clock's zone, behind bacnet-objects' and
+# bacnet-device-core's `zone-writes` feature, which no image turns on, and
+# a Device's Tags file and the Audit Log's slot can hold more. As flash,
+# dev then this change, and in brackets with `zone-writes` on in the
+# objects images; RAM, the memmove counts and the 32 images without a
+# database unchanged:
+#
+#   thumbv7m      objects 143952, 144108 (147752)    points 185068, 185212 (188864)
+#                 reporting 254176, 254472 (256948)  enrollment 326768, 326980 (329860)
+#   thumbv7em     objects 143768, 143924 (147540)    points 185004, 185140 (188764)
+#                 reporting 253540, 253828 (256380)  enrollment 326628, 326812 (329820)
+#   riscv32imac   objects 172618, 172898 (177058)    points 221886, 222170 (226338)
+#                 reporting 308622, 309062 (312354)  enrollment 396650, 397050 (400358)
+#
+# 136 to 440 octets of flash without the feature, from the code it doesn't
+# gate (the Tags format's zone section, the Device's check of a loaded
+# zone and the clock port's three provided methods; not measured part by
+# part). With it, 2.8 to 4.5 KB. Every budget stays.
+#
+# On 2026-12-05 (#2920, Rust 1.99.0) the object database's event index
+# keeps two lists of identifiers in order with Vec::insert and Vec::remove.
+# On Cortex-M those calls link __aeabi_memmove4, one more entry point in
+# front of the memmove the objects and points images already link, so
+# their memmove_functions budgets rise by one on thumbv7m and thumbv7em
+# (objects 2 to 3, points 3 to 4). No routine is added and no other budget
+# moves: against the same lists kept in order by swaps, which link no new
+# entry point, .text is 16 octets smaller on thumbv7m and thumbv7em and 24
+# larger on riscv32imac, whose count stays at 2. The swaps were the cost:
+# 10,000 points going into fault one after another took 74 to 155
+# milliseconds in all with them, up to about 50 microseconds for one
+# write, and take 8 to 9 milliseconds with the two calls, about 1
+# microsecond a write (a release build on an arm64 host).
 
 [thumbv7m-none-eabi.mstp]
 text = 18320
@@ -404,11 +976,11 @@ div64_functions = 0
 memmove_functions = 0
 
 [thumbv7m-none-eabi.node]
-text = 15088
+text = 16496
 rodata = 352
 data = 64
 bss = 272
-flash = 16576
+flash = 18000
 ram = 272
 fmt_functions = 0
 div64_functions = 0
@@ -426,11 +998,11 @@ div64_functions = 0
 memmove_functions = 0
 
 [thumbv7m-none-eabi.router]
-text = 44416
-rodata = 1456
+text = 49824
+rodata = 1600
 data = 64
 bss = 17376
-flash = 47024
+flash = 52576
 ram = 17376
 fmt_functions = 0
 div64_functions = 0
@@ -446,6 +1018,50 @@ ram = 3920
 fmt_functions = 0
 div64_functions = 0
 memmove_functions = 0
+
+[thumbv7m-none-eabi.objects]
+text = 142752
+rodata = 16928
+data = 64
+bss = 18464
+flash = 160816
+ram = 18464
+fmt_functions = 0
+div64_functions = 0
+memmove_functions = 3
+
+[thumbv7m-none-eabi.reporting]
+text = 261456
+rodata = 23296
+data = 64
+bss = 27648
+flash = 285904
+ram = 27648
+fmt_functions = 0
+div64_functions = 0
+memmove_functions = 4
+
+[thumbv7m-none-eabi.points]
+text = 188816
+rodata = 24160
+data = 64
+bss = 32224
+flash = 214112
+ram = 32224
+fmt_functions = 0
+div64_functions = 0
+memmove_functions = 4
+
+[thumbv7m-none-eabi.enrollment]
+text = 336304
+rodata = 29424
+data = 64
+bss = 27648
+flash = 366864
+ram = 27648
+fmt_functions = 0
+div64_functions = 0
+memmove_functions = 4
 
 [thumbv6m-none-eabi.mstp]
 text = 19696
@@ -492,11 +1108,11 @@ div64_functions = 0
 memmove_functions = 0
 
 [thumbv6m-none-eabi.node]
-text = 16480
+text = 18464
 rodata = 368
 data = 64
 bss = 272
-flash = 17056
+flash = 19088
 ram = 272
 fmt_functions = 0
 div64_functions = 0
@@ -514,11 +1130,11 @@ div64_functions = 0
 memmove_functions = 0
 
 [thumbv6m-none-eabi.router]
-text = 47376
-rodata = 1472
+text = 53728
+rodata = 1616
 data = 64
 bss = 17376
-flash = 49056
+flash = 55552
 ram = 17376
 fmt_functions = 0
 div64_functions = 0
@@ -580,11 +1196,11 @@ div64_functions = 0
 memmove_functions = 0
 
 [riscv32imc-unknown-none-elf.node]
-text = 17088
+text = 19200
 rodata = 864
 data = 64
 bss = 272
-flash = 17968
+flash = 20096
 ram = 272
 fmt_functions = 0
 div64_functions = 0
@@ -602,11 +1218,11 @@ div64_functions = 0
 memmove_functions = 0
 
 [riscv32imc-unknown-none-elf.router]
-text = 50896
-rodata = 2048
+text = 57808
+rodata = 2208
 data = 64
 bss = 17376
-flash = 52960
+flash = 60048
 ram = 17376
 fmt_functions = 0
 div64_functions = 0
@@ -668,11 +1284,11 @@ div64_functions = 0
 memmove_functions = 0
 
 [thumbv7em-none-eabihf.node]
-text = 15024
+text = 16432
 rodata = 352
 data = 64
 bss = 272
-flash = 16512
+flash = 17936
 ram = 272
 fmt_functions = 0
 div64_functions = 0
@@ -690,11 +1306,11 @@ div64_functions = 0
 memmove_functions = 0
 
 [thumbv7em-none-eabihf.router]
-text = 44240
-rodata = 1456
+text = 49712
+rodata = 1600
 data = 64
 bss = 17376
-flash = 46848
+flash = 52448
 ram = 17376
 fmt_functions = 0
 div64_functions = 0
@@ -710,3 +1326,91 @@ ram = 3920
 fmt_functions = 0
 div64_functions = 0
 memmove_functions = 0
+
+[thumbv7em-none-eabihf.objects]
+text = 142512
+rodata = 16928
+data = 64
+bss = 18464
+flash = 160576
+ram = 18464
+fmt_functions = 0
+div64_functions = 0
+memmove_functions = 3
+
+[thumbv7em-none-eabihf.reporting]
+text = 260592
+rodata = 23296
+data = 64
+bss = 27648
+flash = 285040
+ram = 27648
+fmt_functions = 0
+div64_functions = 0
+memmove_functions = 4
+
+[thumbv7em-none-eabihf.points]
+text = 188896
+rodata = 24160
+data = 64
+bss = 32224
+flash = 214208
+ram = 32224
+fmt_functions = 0
+div64_functions = 0
+memmove_functions = 4
+
+[thumbv7em-none-eabihf.enrollment]
+text = 336256
+rodata = 29424
+data = 64
+bss = 27648
+flash = 366832
+ram = 27648
+fmt_functions = 0
+div64_functions = 0
+memmove_functions = 4
+
+[riscv32imac-unknown-none-elf.objects]
+text = 172336
+rodata = 20880
+data = 64
+bss = 18464
+flash = 193232
+ram = 18464
+fmt_functions = 0
+div64_functions = 0
+memmove_functions = 2
+
+[riscv32imac-unknown-none-elf.reporting]
+text = 318000
+rodata = 28960
+data = 64
+bss = 27648
+flash = 346960
+ram = 27648
+fmt_functions = 0
+div64_functions = 0
+memmove_functions = 2
+
+[riscv32imac-unknown-none-elf.points]
+text = 227392
+rodata = 28096
+data = 64
+bss = 32224
+flash = 255504
+ram = 32224
+fmt_functions = 0
+div64_functions = 0
+memmove_functions = 2
+
+[riscv32imac-unknown-none-elf.enrollment]
+text = 408368
+rodata = 37024
+data = 64
+bss = 27648
+flash = 445408
+ram = 27648
+fmt_functions = 0
+div64_functions = 0
+memmove_functions = 2

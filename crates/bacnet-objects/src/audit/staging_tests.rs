@@ -1,5 +1,6 @@
 //! Audit Log commits off the database lock (#1270).
 
+use crate::traits::Timed;
 use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -10,10 +11,13 @@ use std::time::{Duration, Instant};
 use bacnet_types::constructed::{AuditPropertyReference, BACnetAuditNotification, BACnetRecipient};
 use bacnet_types::enums::{AuditOperation, ObjectType, PropertyIdentifier};
 use bacnet_types::error::Error;
+#[cfg_attr(not(feature = "durable-writes"), allow(unused_imports))]
 use bacnet_types::primitives::{BACnetTimeStamp, Date, ObjectIdentifier, PropertyValue, Time};
 
 use crate::clock::{ClockFrame, ClockReader};
+#[cfg_attr(not(feature = "durable-writes"), allow(unused_imports))]
 use crate::durable::{DurableWrites, PendingWrite, SaveWait, StageStep};
+#[cfg_attr(not(feature = "durable-writes"), allow(unused_imports))]
 use crate::traits::BACnetObject;
 
 use super::{
@@ -36,6 +40,8 @@ pub(super) struct SlowPersistence {
 impl SlowPersistence {
     /// Make every later commit report its generation on the first channel
     /// and wait for a message on the second.
+    // std: holds a commit open on the writer thread.
+    #[cfg(feature = "std")]
     pub(super) fn hold(&self) -> (mpsc::Receiver<u64>, mpsc::Sender<()>) {
         let (started, started_rx) = mpsc::channel();
         let (go, go_rx) = mpsc::channel();
@@ -59,7 +65,7 @@ impl AuditLogPersistence for SlowPersistence {
             let _ = go.recv();
         }
         if self.fail.load(Ordering::SeqCst) {
-            return Err(Error::Transport(std::io::Error::other(
+            return Err(Error::from(crate::snapshot::backend_failed(
                 "injected commit failure",
             )));
         }
@@ -133,7 +139,10 @@ pub(super) fn receipt(key: &[u8]) -> CompletedAuditReceipt {
 pub(super) fn log() -> (AuditLogObject, Arc<SlowPersistence>) {
     let storage = Arc::new(SlowPersistence::default());
     let mut log = AuditLogObject::new(1, "audit", 10, storage.clone()).unwrap();
-    log.bind_clock_internal(Some(Arc::new(FixedClock)));
+    log.bind_clocks(&crate::traits::Clocks {
+        clock: Some(Arc::new(FixedClock)),
+        ..crate::traits::Clocks::default()
+    });
     (log, storage)
 }
 
@@ -164,6 +173,8 @@ pub(super) fn block_on(future: impl Future<Output = ()>) {
     }
 }
 
+// std: holds a commit open on the writer thread.
+#[cfg(feature = "std")]
 #[test]
 fn a_staged_batch_commits_while_the_log_serves_its_committed_state() {
     let (mut log, storage) = log();
@@ -234,6 +245,8 @@ fn a_staged_batch_whose_commit_fails_leaves_the_log_as_it_was() {
     assert_eq!(log.generation(), generation + 1);
 }
 
+// std: holds a commit open on the writer thread.
+#[cfg(feature = "std")]
 #[test]
 fn a_second_batch_waits_for_the_first_commit_then_builds_on_it() {
     let (mut log, storage) = log();
@@ -268,6 +281,8 @@ fn a_second_batch_waits_for_the_first_commit_then_builds_on_it() {
     assert_eq!(storage.committed().generation, generation + 2);
 }
 
+// std: holds a commit open on the writer thread.
+#[cfg(feature = "std")]
 #[test]
 fn an_in_place_change_lets_a_staged_batch_land_first() {
     let (mut log, storage) = log();
@@ -334,6 +349,7 @@ fn a_duplicate_or_empty_change_stages_nothing() {
     assert_eq!(storage.commits.load(Ordering::SeqCst), commits);
 }
 
+#[cfg_attr(not(feature = "durable-writes"), allow(dead_code))]
 pub(super) fn staged_write(step: StageStep) -> SaveWait {
     match step {
         StageStep::Staged(wait) => wait,
@@ -341,27 +357,28 @@ pub(super) fn staged_write(step: StageStep) -> SaveWait {
     }
 }
 
+// std: holds a commit open on the writer thread.
+#[cfg(feature = "std")]
 #[test]
 fn a_staged_log_enable_write_commits_off_the_lock_and_is_taken_by_the_write() {
     let (mut log, storage) = log();
     let generation = log.generation();
     let (started, go) = storage.hold();
     let wait = staged_write(log.stage_write(
-        PropertyIdentifier::LOG_ENABLE,
+        PropertyIdentifier::ENABLE,
         None,
         &PropertyValue::Boolean(false),
     ));
     started.recv_timeout(WAIT).unwrap();
     assert!(log.log_enable());
     assert_eq!(
-        log.read_property(PropertyIdentifier::LOG_ENABLE, None)
-            .unwrap(),
+        log.read_property(PropertyIdentifier::ENABLE, None).unwrap(),
         PropertyValue::Boolean(true)
     );
     go.send(()).unwrap();
     block_on(wait.clone());
     log.write_property(
-        PropertyIdentifier::LOG_ENABLE,
+        PropertyIdentifier::ENABLE,
         None,
         PropertyValue::Boolean(false),
         None,
@@ -374,12 +391,13 @@ fn a_staged_log_enable_write_commits_off_the_lock_and_is_taken_by_the_write() {
     assert!(!storage.committed().log_enable);
 }
 
+#[cfg(feature = "durable-writes")]
 #[test]
 fn a_staged_log_enable_write_its_request_dropped_leaves_storage_with_the_served_log() {
     let (mut log, storage) = log();
     let generation = log.generation();
     let wait = staged_write(log.stage_write(
-        PropertyIdentifier::LOG_ENABLE,
+        PropertyIdentifier::ENABLE,
         None,
         &PropertyValue::Boolean(false),
     ));
@@ -395,12 +413,15 @@ fn a_staged_log_enable_write_its_request_dropped_leaves_storage_with_the_served_
     // A reload serves what the log served, and the next commit follows on.
     drop(log);
     let mut reopened = AuditLogObject::new(1, "audit", 10, storage.clone()).unwrap();
-    reopened.bind_clock_internal(Some(Arc::new(FixedClock)));
+    reopened.bind_clocks(&crate::traits::Clocks {
+        clock: Some(Arc::new(FixedClock)),
+        ..crate::traits::Clocks::default()
+    });
     assert!(reopened.log_enable());
     assert_eq!(reopened.generation(), generation + 1);
     reopened
         .write_property(
-            PropertyIdentifier::LOG_ENABLE,
+            PropertyIdentifier::ENABLE,
             None,
             PropertyValue::Boolean(false),
             None,
@@ -415,7 +436,7 @@ fn a_finished_batch_its_request_forgot_lands_from_the_operation_task() {
     let batch = staged(log.stage_notification_batch(&[notification(1)], 3_000, None));
     block_on(batch.saved());
     assert!(log.records().is_empty());
-    log.advance_monotonic_time_internal(Duration::ZERO);
+    log.advance_monotonic_time(Duration::ZERO);
     assert_eq!(log.records().len(), 1);
     // A request that comes back late still gets its outcome.
     assert_eq!(
@@ -424,22 +445,29 @@ fn a_finished_batch_its_request_forgot_lands_from_the_operation_task() {
     );
 }
 
+#[cfg(feature = "durable-writes")]
 #[test]
 fn staging_skips_a_write_with_nothing_to_commit() {
     let (mut log, storage) = log();
     let skipped = |step| matches!(step, StageStep::Skip);
     assert!(skipped(log.stage_write(
-        PropertyIdentifier::LOG_ENABLE,
+        PropertyIdentifier::ENABLE,
         None,
         &PropertyValue::Boolean(true),
     )));
     assert!(skipped(log.stage_write(
-        PropertyIdentifier::LOG_ENABLE,
+        PropertyIdentifier::ENABLE,
         None,
         &PropertyValue::Unsigned(0),
     )));
+    // A NULL to Description changes nothing, so it commits nothing (#2407).
     assert!(skipped(log.stage_write(
         PropertyIdentifier::DESCRIPTION,
+        None,
+        &PropertyValue::Null,
+    )));
+    assert!(skipped(log.stage_write(
+        PropertyIdentifier::OBJECT_NAME,
         None,
         &PropertyValue::CharacterString("x".into()),
     )));
@@ -455,14 +483,16 @@ fn reopen(storage: &Arc<SlowPersistence>) -> AuditLogObject {
     AuditLogObject::new(1, "audit", 10, storage.clone()).unwrap()
 }
 
+#[cfg(feature = "durable-writes")]
 fn stage_log_disable(log: &mut AuditLogObject) -> SaveWait {
     staged_write(log.stage_write(
-        PropertyIdentifier::LOG_ENABLE,
+        PropertyIdentifier::ENABLE,
         None,
         &PropertyValue::Boolean(false),
     ))
 }
 
+#[cfg(feature = "durable-writes")]
 #[test]
 fn a_log_dropped_with_a_staged_change_puts_storage_back_to_the_served_log() {
     let (mut log, storage) = log();
@@ -482,13 +512,14 @@ fn a_log_dropped_with_a_staged_change_puts_storage_back_to_the_served_log() {
     assert_eq!(reopened.generation(), generation + 1);
 }
 
+#[cfg(feature = "durable-writes")]
 #[test]
 fn a_log_dropped_after_its_staged_change_was_made_keeps_it() {
     let (mut log, storage) = log();
     let wait = stage_log_disable(&mut log);
     block_on(wait.clone());
     log.write_property(
-        PropertyIdentifier::LOG_ENABLE,
+        PropertyIdentifier::ENABLE,
         None,
         PropertyValue::Boolean(false),
         None,
@@ -500,6 +531,7 @@ fn a_log_dropped_after_its_staged_change_was_made_keeps_it() {
     assert!(!reopen(&storage).log_enable());
 }
 
+#[cfg(feature = "durable-writes")]
 #[test]
 fn a_log_dropped_with_a_staged_change_whose_commit_failed_leaves_storage_alone() {
     let (mut log, storage) = log();
@@ -513,13 +545,14 @@ fn a_log_dropped_with_a_staged_change_whose_commit_failed_leaves_storage_alone()
     assert!(reopen(&storage).log_enable());
 }
 
+#[cfg(feature = "durable-writes")]
 #[test]
 fn a_log_dropped_part_way_through_staged_changes_keeps_the_steps_taken() {
     let (mut log, storage) = log();
     let generation = log.generation();
     let wait = staged_write(log.stage_writes(&[
         PendingWrite {
-            property: PropertyIdentifier::LOG_ENABLE,
+            property: PropertyIdentifier::ENABLE,
             array_index: None,
             value: PropertyValue::Boolean(false),
         },
@@ -533,7 +566,7 @@ fn a_log_dropped_part_way_through_staged_changes_keeps_the_steps_taken() {
     assert_eq!(storage.committed().capacity, 5);
     // The request makes its first write, then goes before its second.
     log.write_property(
-        PropertyIdentifier::LOG_ENABLE,
+        PropertyIdentifier::ENABLE,
         None,
         PropertyValue::Boolean(false),
         None,
@@ -546,6 +579,8 @@ fn a_log_dropped_part_way_through_staged_changes_keeps_the_steps_taken() {
     assert_eq!(reopened.generation(), generation + 2);
 }
 
+// std: holds a commit open on the writer thread.
+#[cfg(feature = "std")]
 #[test]
 fn a_log_dropped_while_its_staged_commit_runs_puts_storage_back_after_it() {
     let (mut log, storage) = log();
@@ -574,6 +609,8 @@ fn a_log_dropped_with_a_committed_batch_keeps_it_as_settling_would() {
     assert_eq!(reopen(&storage).records().len(), 1);
 }
 
+// std: holds a commit open on the writer thread.
+#[cfg(feature = "std")]
 #[test]
 fn settling_forgotten_writes_puts_storage_back_and_takes_a_batch_once_committed() {
     let (mut log, storage) = log();

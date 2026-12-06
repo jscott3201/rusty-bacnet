@@ -9,13 +9,13 @@ use std::fmt;
 use bacnet_encoding::primitives::charset;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::traits::BACnetObject;
+use bacnet_types::PROTOCOL_VERSION;
 use bacnet_types::bitstring::ServicesSupported;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier, ServiceSupported};
 use bacnet_types::primitives::PropertyValue;
-use bacnet_types::{PROTOCOL_REVISION, PROTOCOL_VERSION};
 
-use crate::local_device::announcement_device;
 use crate::server::ServerConfig;
+use bacnet_device_core::discovery::announcement_device;
 
 // ───────────────────────────── Data model ──────────────────────────────────
 
@@ -26,7 +26,17 @@ pub struct Pics {
     pub vendor_info: VendorInfo,
     /// Device profile claimed.
     pub device_profile: DeviceProfile,
-    /// Object types present in the database with their creation, deletion and property support.
+    /// Object types with their creation, deletion and property support, in
+    /// ascending type order: each type present in the database, and each
+    /// type CreateObject builds even before it has an instance. Until its
+    /// first instance, a table type is described from an object its own
+    /// built-in constructor makes, which the database never sees. A registered type
+    /// with no instance gets a row without property detail, with its
+    /// registration's creation-only list and the type's deleteability: the
+    /// server never calls an application's constructor just to describe the
+    /// type. Deleteability is the type's answer, so an Audit Reporter shows
+    /// as deleteable even while a running Audit runtime keeps one instance
+    /// from removal.
     pub supported_object_types: Vec<ObjectTypeSupport>,
     /// Services the server can initiate or execute.
     pub supported_services: Vec<ServiceSupport>,
@@ -38,6 +48,9 @@ pub struct Pics {
     pub character_sets: Vec<CharacterSet>,
     /// Free-text descriptions of special functionality.
     pub special_functionality: Vec<String>,
+    /// What the device's BACnet/SC TLS configurations support, by role,
+    /// from [`PicsConfig::sc_tls`]; each role prints its own block (#2871).
+    pub sc_tls: PicsScTls,
 }
 
 /// Vendor and device identification.
@@ -141,7 +154,12 @@ pub struct PropertySupport {
 pub struct ObjectTypeSupport {
     /// Object type described.
     pub object_type: ObjectType,
-    /// Whether the type can be created remotely with CreateObject.
+    /// Whether the type can be created remotely with CreateObject: the
+    /// server configuration registers a constructor for it
+    /// ([`ServerConfig::object_types`]), or the built-in table
+    /// ([`bacnet_objects::creation`]) builds it. Every createable type has a
+    /// row, with or without an instance in the database: see
+    /// [`Pics::supported_object_types`].
     pub createable: bool,
     /// The properties a CreateObject initial value may set whole on a type
     /// that is createable, although WriteProperty can't change them later
@@ -281,6 +299,37 @@ pub struct PicsConfig {
     pub character_sets: Vec<CharacterSet>,
     /// Free-text descriptions of special functionality.
     pub special_functionality: Vec<String>,
+    /// What the device's BACnet/SC TLS configurations can negotiate, by
+    /// role (#2871), printed as the declaration of what each supports
+    /// beyond the required TLS profile. With no role set, nothing is
+    /// printed. A server that runs over BACnet/SC declares its own node
+    /// configuration; see [`PicsScTls`].
+    pub sc_tls: PicsScTls,
+}
+
+impl PicsConfig {
+    /// Whether a device claiming `claimed` can declare these data links: a
+    /// claim past
+    /// [`HIGHEST_WITH_SECURE_CONNECT`](bacnet_types::protocol_revision::ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT)
+    /// beside [`DataLinkSupport::BacnetSc`] is refused, as a server is at
+    /// its start on that link (#2852). A BACnet/SC TLS role declared in
+    /// [`sc_tls`](Self::sc_tls) is such a link too, listed or not: the PICS
+    /// would print its block (#2871).
+    ///
+    /// The generator prints what it is given and does not call this: call
+    /// it with the Device identity's revision before generating a PICS for
+    /// a device that isn't running, where no start has made the check.
+    pub fn check_claim(
+        &self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        if self.data_link_layers.contains(&DataLinkSupport::BacnetSc)
+            || self.sc_tls.declares_a_role()
+        {
+            claimed.check_data_link(bacnet_types::data_link::DataLink::Sc)?;
+        }
+        Ok(())
+    }
 }
 
 impl Default for PicsConfig {
@@ -295,6 +344,7 @@ impl Default for PicsConfig {
             },
             character_sets: vec![CharacterSet::Utf8],
             special_functionality: Vec::new(),
+            sc_tls: PicsScTls::default(),
         }
     }
 }
@@ -308,7 +358,9 @@ pub struct PicsGenerator<'a> {
     db: &'a ObjectDatabase,
     server_config: &'a ServerConfig,
     pics_config: &'a PicsConfig,
-    served: bool,
+    /// The running server's execution profile, when the PICS is the
+    /// server's: then its Device is read through the server's view.
+    served: Option<crate::device_view::DeviceExecution>,
 }
 
 impl<'a> PicsGenerator<'a> {
@@ -322,12 +374,20 @@ impl<'a> PicsGenerator<'a> {
             db,
             server_config,
             pics_config,
-            served: false,
+            served: None,
         }
     }
 
-    pub(crate) fn for_server(mut self) -> Self {
-        self.served = true;
+    /// The served Device's execution profile. A standalone generator, which
+    /// serves no Device, reads as a full server that executes time
+    /// synchronization (#2617).
+    fn execution(&self) -> crate::device_view::DeviceExecution {
+        self.served
+            .unwrap_or(crate::device_view::DeviceExecution::FullServer { time_sync: true })
+    }
+
+    pub(crate) fn for_server(mut self, execution: crate::device_view::DeviceExecution) -> Self {
+        self.served = Some(execution);
         self
     }
 
@@ -342,8 +402,9 @@ impl<'a> PicsGenerator<'a> {
     /// protocol version and revision are its Protocol_Version and
     /// Protocol_Revision; without a Device, or when either property isn't an
     /// unsigned value that fits in a `u16`, the stack's own
-    /// [`bacnet_types::PROTOCOL_VERSION`] and
-    /// [`bacnet_types::PROTOCOL_REVISION`] stand in. The vendor ID is the
+    /// [`bacnet_types::PROTOCOL_VERSION`] and the revision the database
+    /// claims ([`ObjectDatabase::protocol_revision`], #2846) stand in. The
+    /// vendor ID is the
     /// same Device's Vendor_Identifier, which for the server's identity
     /// Device is the [`ServerConfig`] identity's vendor ID; without a Device,
     /// or when the value isn't an unsigned that fits in a `u16`, that
@@ -358,6 +419,7 @@ impl<'a> PicsGenerator<'a> {
             network_layer: self.pics_config.network_layer.clone(),
             character_sets: self.pics_config.character_sets.clone(),
             special_functionality: self.pics_config.special_functionality.clone(),
+            sc_tls: self.pics_config.sc_tls.clone(),
         }
     }
 
@@ -367,16 +429,13 @@ impl<'a> PicsGenerator<'a> {
         // through the server's view, which for the identity Device serves
         // the identity's Vendor_Identifier; the standalone view has no
         // identity and passes every property read here through raw.
-        let device = (self.served)
+        let device = (self.served.is_some())
             .then(|| announcement_device(self.db, &self.server_config.device))
             .flatten()
             .or_else(|| self.db.selected_device())
             .and_then(|oid| self.db.get(&oid));
-        let view = crate::device_view::DeviceReadContext::new(
-            self.db,
-            crate::device_view::DeviceExecution::FullServer,
-        )
-        .with_identity(self.served.then_some(&self.server_config.device));
+        let view = crate::device_view::DeviceReadContext::new(self.db, self.execution())
+            .with_identity(self.served.map(|_| &self.server_config.device));
         let read = |property| device.map(|d| view.object(d).read_property(property, None));
         let unsigned = |property, fallback| match read(property) {
             Some(Ok(PropertyValue::Unsigned(raw))) => u16::try_from(raw).unwrap_or(fallback),
@@ -396,102 +455,29 @@ impl<'a> PicsGenerator<'a> {
             firmware_revision: text(PropertyIdentifier::FIRMWARE_REVISION),
             application_software_version: text(PropertyIdentifier::APPLICATION_SOFTWARE_VERSION),
             protocol_version: unsigned(PropertyIdentifier::PROTOCOL_VERSION, PROTOCOL_VERSION),
-            protocol_revision: unsigned(PropertyIdentifier::PROTOCOL_REVISION, PROTOCOL_REVISION),
+            protocol_revision: unsigned(
+                PropertyIdentifier::PROTOCOL_REVISION,
+                self.db.protocol_revision().get(),
+            ),
         }
-    }
-
-    fn build_object_types(&self) -> Vec<ObjectTypeSupport> {
-        let mut by_type: BTreeMap<u32, Vec<&dyn bacnet_objects::traits::BACnetObject>> =
-            BTreeMap::new();
-        for (_oid, obj) in self.db.iter_objects() {
-            by_type
-                .entry(obj.object_identifier().object_type().to_raw())
-                .or_default()
-                .push(obj);
-        }
-
-        let mut result = Vec::with_capacity(by_type.len());
-        for (raw_type, objects) in &by_type {
-            let object_type = ObjectType::from_raw(*raw_type);
-            let representative = objects[0];
-            let view = (self.served && object_type == ObjectType::DEVICE).then(|| {
-                crate::device_view::DeviceReadContext::new(
-                    self.db,
-                    crate::device_view::DeviceExecution::FullServer,
-                )
-                .with_identity(Some(&self.server_config.device))
-            });
-            let supported_properties =
-                Self::union_property_support(objects.iter().flat_map(|object| {
-                    if let Some(view) = &view {
-                        Self::object_property_support(&view.object(*object))
-                    } else {
-                        Self::object_property_support(*object)
-                    }
-                }));
-
-            // Factory/deletion capabilities are type-level declarations, not
-            // per-instance property capabilities. Preserve that separate policy.
-
-            let createable = representative.is_createable();
-            let deleteable = representative.is_deleteable();
-            let written_through = |property: &PropertyIdentifier| {
-                supported_properties
-                    .iter()
-                    .any(|row| row.property_id == *property && row.written_through.is_some())
-            };
-            let creation_only_properties = if createable {
-                let mut properties = representative.creation_only_properties().to_vec();
-                properties.retain(|property| !written_through(property));
-                properties
-            } else {
-                Vec::new()
-            };
-
-            result.push(ObjectTypeSupport {
-                object_type,
-                createable,
-                creation_only_properties,
-                deleteable,
-                supported_properties,
-            });
-        }
-        result
     }
 
     fn object_property_support(
         object: &dyn bacnet_objects::traits::BACnetObject,
     ) -> Vec<PropertySupport> {
-        let metadata = object.property_metadata();
-        if metadata.is_empty() {
-            let all_props = object.property_list();
-            let required = object.required_properties();
-            all_props
-                .iter()
-                .map(|&property_id| PropertySupport {
-                    property_id,
-                    access: PropertyAccess {
-                        readable: true,
-                        writable: object.is_writable_property(property_id),
-                        optional: !required.contains(&property_id),
-                    },
-                    written_through: None,
-                })
-                .collect()
-        } else {
-            metadata
-                .iter()
-                .map(|row| PropertySupport {
-                    property_id: row.property_identifier,
-                    access: PropertyAccess {
-                        readable: true,
-                        writable: row.write_capability.is_writable(),
-                        optional: !row.is_required(),
-                    },
-                    written_through: row.write_capability.written_through(),
-                })
-                .collect()
-        }
+        object
+            .property_metadata()
+            .iter()
+            .map(|row| PropertySupport {
+                property_id: row.property_identifier,
+                access: PropertyAccess {
+                    readable: true,
+                    writable: row.write_capability.is_writable(),
+                    optional: !row.is_required(),
+                },
+                written_through: row.write_capability.written_through(),
+            })
+            .collect()
     }
 
     fn union_property_support(
@@ -549,7 +535,7 @@ impl<'a> PicsGenerator<'a> {
         // full server always uses its fixed execution profile, filtered by
         // database clock availability; a mutable/custom Device cannot override
         // that contract.
-        let effective_executed = (!self.served)
+        let effective_executed = (self.served.is_none())
             .then(|| {
                 let device = self.db.get(&self.db.selected_device()?)?;
                 match device
@@ -567,9 +553,7 @@ impl<'a> PicsGenerator<'a> {
         let clock_available = self.db.clock_frame().is_some();
         let executed: Box<dyn Iterator<Item = ServiceSupported> + '_> = match &effective_executed {
             Some(services) => Box::new(services.iter()),
-            None => {
-                Box::new(crate::device_view::DeviceExecution::FullServer.services(clock_available))
-            }
+            None => Box::new(self.execution().services(clock_available)),
         };
         for service in executed {
             service_map
@@ -664,7 +648,10 @@ pub fn service_display_name(service: ServiceSupported) -> Option<&'static str> {
 }
 
 mod device_text;
+mod object_types;
 mod render;
+mod sc_tls;
+pub use sc_tls::{PicsScTls, PicsScTlsMismatch};
 
 // ─────────────────────────────── Tests ─────────────────────────────────────
 
@@ -697,6 +684,12 @@ mod selected_device_tests;
 
 #[cfg(test)]
 mod creation_only_tests;
+
+#[cfg(test)]
+mod createable_rows_tests;
+
+#[cfg(test)]
+mod catalogue_consistency_tests;
 
 #[cfg(test)]
 mod data_link_tests;

@@ -50,8 +50,11 @@ fn vmac_text_refuses_other_text() {
         "bip6:99999999999999999999",
     ] {
         match parse_vmac_text(text) {
-            Err(Error::OutOfRange(message)) => {
-                assert!(message.contains("0..=4194303"), "{text}: {message}")
+            Err(Error::InvalidArgument(message)) => {
+                assert!(
+                    message.to_string().contains("0..=4194303"),
+                    "{text}: {message}"
+                )
             }
             other => panic!("{text}: {other:?}"),
         }
@@ -72,9 +75,9 @@ fn vmac_text_refuses_other_text() {
         "1234",
     ] {
         match parse_vmac_text(text) {
-            Err(Error::Encoding(message)) => {
+            Err(Error::InvalidArgument(message)) => {
                 assert!(
-                    message.contains("bip6:0x<6 hex digits>"),
+                    message.to_string().contains("bip6:0x<6 hex digits>"),
                     "{text}: {message}"
                 )
             }
@@ -100,8 +103,7 @@ async fn out_of_range_device_instance_fails_before_bip6_startup() {
 async fn random_vmac_foreign_device_fails_before_bip6_startup() {
     let mut transport = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, None);
     transport.register_as_foreign_device(Bip6ForeignDeviceConfig {
-        bbmd_ip: Ipv6Addr::LOCALHOST,
-        bbmd_port: 47_808,
+        bbmd: (Ipv6Addr::LOCALHOST, 47_808).into(),
         ttl: 60,
     });
 
@@ -109,7 +111,7 @@ async fn random_vmac_foreign_device_fails_before_bip6_startup() {
     assert!(
         matches!(error, Error::Transport(error) if error.kind() == std::io::ErrorKind::InvalidInput)
     );
-    assert!(transport.socket.is_none());
+    assert!(!transport.socket.is_some());
 }
 
 #[tokio::test]
@@ -157,11 +159,12 @@ async fn peer_probe_collision_fails_startup_without_publishing_socket() {
             && error.to_string() == "configured BACnet Device instance VMAC is already in use"),
         "{error:?}"
     );
-    assert!(transport.socket.is_none());
+    assert!(!transport.socket.is_some());
     let send_error = transport.send_broadcast(&[0x01, 0x00]).await.unwrap_err();
-    assert!(
-        matches!(send_error, Error::Transport(error) if error.kind() == std::io::ErrorKind::NotConnected)
-    );
+    assert!(matches!(
+        send_error,
+        Error::State(bacnet_types::error::Lifecycle::NotRunning, _)
+    ));
 }
 
 #[test]

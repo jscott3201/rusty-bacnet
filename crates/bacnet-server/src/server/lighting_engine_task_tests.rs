@@ -14,7 +14,7 @@ use crate::server::test_transport::{SendLog, TestTransport};
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::lighting::LightingOutputObject;
 use bacnet_objects::traits::BACnetObject;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 
 const PV: PropertyIdentifier = PropertyIdentifier::PRESENT_VALUE;
 const TV: PropertyIdentifier = PropertyIdentifier::TRACKING_VALUE;
@@ -32,12 +32,16 @@ async fn start(
     let mut object = LightingOutputObject::new(1, "LO-1").unwrap();
     configure(&mut object);
     let oid = object.object_identifier();
-    let mut db = ObjectDatabase::new();
+    // The database is made with the claim its Device states (#2846).
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     db.add(Box::new(
         DeviceObject::new(DeviceConfig {
             identity: bacnet_objects::DeviceIdentity::new(1384, 0)
                 .expect("valid Device identity")
-                .with_name("Lighting-engine-device"),
+                .with_name("Lighting-engine-device")
+                .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
             ..DeviceConfig::default()
         })
         .unwrap(),
@@ -45,7 +49,9 @@ async fn start(
     .unwrap();
     db.add(Box::new(object)).unwrap();
     let config = ServerConfig {
-        device: bacnet_objects::DeviceIdentity::new(1384, 0).unwrap(),
+        device: bacnet_objects::DeviceIdentity::new(1384, 0)
+            .unwrap()
+            .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
         enable_event_enrollment: false,
         ..ServerConfig::default()
     };
@@ -131,7 +137,7 @@ fn reports(sent: &SendLog) -> Vec<(u32, PropertyIdentifier, Vec<u8>)> {
                 if request.service_choice
                     == UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION =>
             {
-                let report = COVNotificationRequest::decode(&request.service_request).unwrap();
+                let report = CovNotificationRequest::decode(&request.service_request).unwrap();
                 let first = &report.list_of_values[0];
                 Some((
                     report.subscriber_process_identifier,
@@ -190,11 +196,13 @@ async fn a_fade_shorter_than_the_routine_pass_is_sampled_and_ended_on_time() {
     );
     let deadline = server
         .database()
-        .read()
+        .write()
         .await
-        .get(&oid)
+        .get_mut(&oid)
         .unwrap()
-        .next_monotonic_deadline_internal();
+        .timed()
+        .unwrap()
+        .next_monotonic_deadline();
     assert_eq!(deadline, None);
     advance(5_000).await;
     assert_eq!(reports(&sent), []);
@@ -336,11 +344,13 @@ async fn a_trim_change_fades_in_on_the_task_and_reports_trim_active() {
     );
     let deadline = server
         .database()
-        .read()
+        .write()
         .await
-        .get(&oid)
+        .get_mut(&oid)
         .unwrap()
-        .next_monotonic_deadline_internal();
+        .timed()
+        .unwrap()
+        .next_monotonic_deadline();
     assert_eq!(deadline, None);
     server.stop().await.unwrap();
 }
@@ -352,7 +362,7 @@ async fn subscribe_tracking(
     oid: ObjectIdentifier,
     process: u32,
     increment: Option<f32>,
-) -> crate::cov::CovSubscriptionKey {
+) -> bacnet_device_core::cov::CovSubscriptionKey {
     server
         .cov_table
         .write()

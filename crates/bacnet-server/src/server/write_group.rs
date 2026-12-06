@@ -221,10 +221,13 @@ async fn write_channel<T: TransportPort + 'static>(
     requester: &BACnetRecipient,
 ) -> Result<TakenRuns, Error> {
     // A Channel's Present_Value is one value, never a list.
-    let value = handlers::decode_write_property_value(
+    let value = bacnet_device_core::write::decode_write_property_value(
         PropertyIdentifier::PRESENT_VALUE,
+        bacnet_objects::property_metadata::standard_value_type(
+            ObjectType::CHANNEL,
+            PropertyIdentifier::PRESENT_VALUE,
+        ),
         None,
-        false,
         write.value,
     )?;
     let write_group = LocalWrite::WriteGroup {
@@ -234,7 +237,7 @@ async fn write_channel<T: TransportPort + 'static>(
         inhibit_delay: request.inhibit_delay == Some(true),
         requester,
     };
-    writer.write(&write.channel, write_group, value, None).await
+    writer.write(&write.channel, write_group, value).await
 }
 
 impl<T: TransportPort + 'static> BACnetServer<T> {

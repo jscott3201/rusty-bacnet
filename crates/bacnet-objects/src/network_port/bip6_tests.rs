@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::database::ObjectDatabase;
-use crate::property_metadata::{PropertyConformance, PropertyWriteCapability};
+use crate::property_metadata::{
+    PropertyConformance, PropertyPresenceCondition, PropertyWriteCapability,
+};
 use bacnet_types::bip_port::BipPortMode;
 use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier as P};
 use bacnet_types::error::RemoteError;
@@ -81,13 +83,47 @@ fn error_code(result: Result<impl std::fmt::Debug, Error>) -> ErrorCode {
 #[test]
 fn a_configured_snapshot_serves_the_ipv6_rows_read_only() {
     let mut object = NetworkPortObject::new_bip6(1, "NP6", config()).unwrap();
-    assert_eq!(object.property_list().as_ref(), ALL);
+    assert_eq!(
+        crate::test_rows::listed(&object.property_metadata()),
+        crate::test_rows::listed_from(ALL)
+    );
     for row in object.property_metadata().iter() {
-        let expected = match row.property_identifier {
-            P::DESCRIPTION | P::LINK_SPEED => PropertyConformance::Optional,
-            _ => PropertyConformance::RequiredRead,
+        // Table 12-71 footnotes 3 and 25 (#2174), and 14 and 15 for the
+        // IPv6 rows (#2191).
+        let (expected, condition) = match row.property_identifier {
+            P::DESCRIPTION => (PropertyConformance::Optional, None),
+            P::NETWORK_NUMBER | P::NETWORK_NUMBER_QUALITY | P::APDU_LENGTH => (
+                PropertyConformance::Optional,
+                Some(PropertyPresenceCondition::ApplicationProtocolLevel),
+            ),
+            P::MAC_ADDRESS => (
+                PropertyConformance::Optional,
+                Some(PropertyPresenceCondition::NotPointToPoint),
+            ),
+            P::BACNET_IPV6_MODE | P::BACNET_IPV6_UDP_PORT | P::BACNET_IPV6_MULTICAST_ADDRESS => (
+                PropertyConformance::Optional,
+                Some(PropertyPresenceCondition::BacnetIpv6Application),
+            ),
+            P::IPV6_ADDRESS
+            | P::IPV6_PREFIX_LENGTH
+            | P::IPV6_DEFAULT_GATEWAY
+            | P::IPV6_DNS_SERVER => (
+                PropertyConformance::Optional,
+                Some(PropertyPresenceCondition::Ipv6Port),
+            ),
+            _ => (PropertyConformance::RequiredRead, None),
         };
         assert_eq!(row.conformance, expected, "{}", row.property_identifier);
+        assert_eq!(
+            row.presence_condition, condition,
+            "{}",
+            row.property_identifier
+        );
+        assert!(
+            row.is_required() || row.property_identifier == P::DESCRIPTION,
+            "{}",
+            row.property_identifier
+        );
         if ALL[15..].contains(&row.property_identifier) {
             assert_eq!(row.write_capability, PropertyWriteCapability::ReadOnly);
         }
@@ -295,6 +331,14 @@ fn registration_publishes_the_bound_port_vmac_and_group() {
     );
     drop(lease);
     assert_eq!(db.registered_port_internal(), None);
+    // Withdrawn once its owner has gone, as a refused start withdraws it
+    // (#2752): the configured address, UDP port 0, VMAC and group again,
+    // and the next reservation matches them.
+    db.withdraw_network_port_internal();
+    assert_eq!(db.configured_bip6_port_internal(&oid()), Some(config()));
+    let object = db.get(&oid()).unwrap();
+    assert_eq!(read(object, P::MAC_ADDRESS), octets(&[0x0A, 0x0B, 0x0C]));
+    assert!(db.reserve_bip6_port_internal(oid(), ip(5), 0).is_ok());
 }
 
 #[test]

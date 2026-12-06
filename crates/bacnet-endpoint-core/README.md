@@ -5,6 +5,8 @@ Shared outbound transaction coordination and single-owner APDU ingress for the
 [`coordinator::OutboundTransactionCoordinator`] leases device-wide invoke IDs
 and matches decoded responses to their owning operation. [`endpoint_ingress`]
 classifies incoming APDUs into bounded role queues above one network layer.
+[`segmented_request`] reassembles segmented Confirmed-Requests on the answering
+side, without I/O: the full server's receiver, and the full client's.
 Applications that need a complete client/server lifecycle can use
 `bacnet-endpoint`; this crate provides the underlying coordination components.
 
@@ -70,7 +72,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Ownership and limits
 
-The coordinator has one device-wide pool of 256 invoke IDs. Local generation
+The coordinator has one device-wide pool of 256 invoke IDs. Made with
+[`coordinator::OutboundTransactionCoordinator::with_reserves`], it keeps part
+of the pool for each lease owner: either may always hold up to its reserve,
+and beyond it borrows what the other's reserve doesn't keep, so the client
+role and the server role of one node never take each other's share. A node
+with both roles keeps [`coordinator::REQUESTER_RESERVE`] (128) and
+[`coordinator::NOTIFICATION_RESERVE`] (64);
+[`coordinator::OutboundTransactionCoordinator::new`] keeps nothing back.
+[`coordinator::OutboundTransactionCoordinator::room`] says what an owner
+could lease now. Local generation
 tokens distinguish successive leases for cleanup, but do not distinguish stale
 on-wire responses after invoke-ID reuse: the generation is not carried in the
 response. Admission does not release a lease; its owner must complete, cancel
@@ -82,7 +93,29 @@ updating its in-memory state. The example needs no Tokio runtime, but the
 crate's ingress and asynchronous notification facilities still depend on Tokio.
 [`endpoint_ingress::EndpointIngress`] owns network ingress and bounded role
 classification; it does not provide the endpoint's application lifecycle or
-full standalone-server service dispatch.
+full standalone-server service dispatch. It never waits for a role queue, and
+a full one never ends classification: what finds no room is dropped, counted
+by class ([`endpoint_ingress::IngressDropCounters`]) and logged at most once
+per [`endpoint_ingress::DROP_LOG_INTERVAL`]. An Unconfirmed-Request may fill
+the request queue only down to a quarter of it, which stays for confirmed
+requests; given the endpoint's coordinator
+([`endpoint_ingress::EndpointIngress::with_coordinator`]), an answer no
+lease holds may fill the answer queue only down to a quarter kept for
+answers its leases hold. A queue of one keeps no reserve.
+
+## A client seat
+
+[`seat::ClientSeat`] shares the endpoint's started network layer and its
+coordinator with a full client, which `bacnet-client` runs on it in place of
+a transport of its own. Ingress hands the seat what is the client's: a copy
+of each Unconfirmed-Request, each ConfirmedCOVNotification, the answers whose
+lease [`coordinator::OutboundTransactionCoordinator::holder_of`] reads as a
+full client's, and the network controls. It never waits for the seat: a full
+queue is skipped and counted. Its queue has three tiers: copies of
+Unconfirmed-Requests fill at most half of it, Confirmed-Requests to the
+client all but its last quarter, and answers to the client's requests all
+of it. The module's documentation has the whole rule and how the link stops
+around a seat.
 
 The example establishes local lease and duplicate-terminal behavior. It does
 not exercise network delivery, transport security, firmware, or a physical

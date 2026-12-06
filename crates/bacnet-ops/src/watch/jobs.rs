@@ -1,8 +1,13 @@
 //! The requests a device's scheduler runs as jobs, one at a time: starting
 //! a point (a first read, then a managed COV subscription), cancelling
-//! one, and polling a batch.
+//! one, polling a batch, and asking where a device that stopped answering
+//! went. Every one goes to the point's address: a local station at its
+//! MAC, a routed one through the router its row in the discovery table
+//! names; none looks the device up by its instance. A start and a poll
+//! also say what instance the table names at the address once answered,
+//! and a verify reads only that, sending nothing (#2603).
 //!
-//! Every request takes its turn at the device's gate in the engine's
+//! Every request takes its turn at the device's gate in the client's
 //! limits, so the hub, the browser and the writes never have more than one
 //! confirmed request outstanding to a device between them. The managed
 //! subscription's renewals, sent by its own task once per lifetime, take
@@ -14,35 +19,89 @@ use std::time::{Duration, SystemTime};
 use tokio::time::Instant;
 
 use bacnet_client::client::{
-    CovPropertySubscription, CovTarget, ManagedCOVSubscription, ManagedCOVSubscriptionOptions,
+    CovPropertySubscription, ManagedCOVSubscription, ManagedCOVSubscriptionOptions, Station,
 };
 use bacnet_transport::port::TransportPort;
-use bacnet_types::enums::PropertyIdentifier;
-use bacnet_types::error::Error;
+use bacnet_types::enums::{ErrorCode, ObjectType, PropertyIdentifier};
+use bacnet_types::error::{Error, RemoteError};
+use bacnet_types::primitives::ObjectIdentifier;
+use bytes::Bytes;
 
-use super::first::first_read;
+use super::hub::Inner;
+use super::hub::first::first_read;
 use super::options::{Fallback, Reads};
-use super::poll::{self, PollRow, Polled};
 use super::shared::Shared;
-use super::{Inner, Point, Watched};
-use crate::engine::{Halt, network_of, unreachable};
-use crate::format::{RawRow, RowError};
+use super::support::{CovSupport, fills_table, refuses_service};
+use super::{Binding, Point, Watched};
+use crate::client::batch::{self, BatchRow, Missing};
+use crate::client::{device_error, failed_locally, unreachable};
+pub(super) use crate::device::Answer;
+use crate::device::confirm::{left_silence, named, silence};
+use crate::device::{DeviceAddress, Settled, path_to};
+use crate::format::{PropertyError, RawRow, owned_octets};
 
 /// How long one cancel may take before it is given up.
 const CANCEL_WAIT: Duration = Duration::from_secs(30);
 
 /// How a point's start went.
 pub(super) struct Started {
-    /// Where the device is; `None` when it isn't in the device table, and
-    /// then nothing was sent.
-    pub(super) target: Option<CovTarget>,
-    /// The first read, unless the device is missing.
+    /// Where the device is; `None` when no route to its address is known,
+    /// and then nothing was sent.
+    pub(super) target: Option<Station>,
+    /// The instance at the address as the start began: what the device
+    /// last named itself to the client, else the discovery table's row,
+    /// else one read by the wildcard instance once the first read was
+    /// answered (#2603).
+    pub(super) before: Option<u32>,
+    /// `before` is the device's own word, not the table's.
+    pub(super) vouched: bool,
+    /// The instance the discovery table, or a read by the wildcard
+    /// instance, names at the address once the start is answered, if
+    /// either does: not what it named when the start began, which a
+    /// device taking the address meanwhile can change.
+    pub(super) instance: Option<u32>,
+    /// The first read, unless no route is known.
     pub(super) first: Option<Result<Vec<RawRow>, Error>>,
     /// When the first read ended, for its sample.
     pub(super) read_at: Option<(Instant, SystemTime)>,
-    /// The subscription, or why there is none; `None` when it wasn't
-    /// asked for because the first read had no answer.
-    pub(super) outcome: Option<Result<ManagedCOVSubscription, Error>>,
+    /// The subscription, or why there is none.
+    pub(super) outcome: Outcome,
+    /// What is known of the point's COV now.
+    pub(super) cov: CovSupport,
+    /// A following point's device was asked which it is before anything
+    /// was read, and nothing more was sent (#2795).
+    pub(super) skipped: Option<Skipped>,
+}
+
+/// Why nothing was read for a following point's start (#2795).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Skipped {
+    /// The device at the address named another instance (`before`).
+    Elsewhere,
+    /// The device there refuses the read that names it: nothing there can
+    /// confirm it.
+    Unconfirmed,
+    /// Two or more addresses claiming the instance may be the device, its
+    /// place settled as a handle's first placement is (#2824).
+    Ambiguous,
+    /// The Who-Is for the instance, sent before its place is first watched
+    /// (#2824), couldn't be sent: nothing confirmed the place.
+    Unsent,
+    /// The discovery table was full once that Who-Is settled: the device's
+    /// own claim may have been dropped (#2824).
+    TableFull,
+}
+
+/// Whether a start asked for its subscription, and how that went.
+pub(super) enum Outcome {
+    /// Not asked: the first read had no answer, or no route is known.
+    NotAsked,
+    /// Not asked: the device refused the service itself before.
+    Refused,
+    /// Not asked: the hub's settings poll every point.
+    PollOnly,
+    /// Asked: the subscription, or the device's refusal or silence.
+    Asked(Result<ManagedCOVSubscription, Error>),
 }
 
 /// The properties `point` reads, each with its element: for a poll, and
@@ -61,13 +120,13 @@ pub(super) fn wanted(reads: &Reads, point: &Point) -> Vec<(PropertyIdentifier, O
 }
 
 /// `point` as a row of a poll.
-pub(super) fn poll_row(reads: &Reads, process: u32, point: &Point) -> PollRow<u32> {
+pub(super) fn poll_row(reads: &Reads, process: u32, point: &Point) -> BatchRow<u32> {
     let wanted = wanted(reads, point);
     let one_by_one = match reads.fallback {
         Fallback::All => wanted.len(),
         Fallback::Watched => 1,
     };
-    PollRow {
+    BatchRow {
         key: process,
         object: point.object,
         wanted,
@@ -75,46 +134,165 @@ pub(super) fn poll_row(reads: &Reads, process: u32, point: &Point) -> PollRow<u3
     }
 }
 
-/// Look `shared`'s device up and note where it is, read the point once,
-/// and subscribe unless the read had no answer.
+/// Note where `shared`'s device is, read the point once, and subscribe
+/// unless the read had no answer or the device refused the service before.
+/// When neither the discovery table nor an earlier read knows the instance
+/// at the address, it is read once by the wildcard instance after the
+/// first read is answered, and remembered for the address (#2603). A
+/// following point's place, unless confirmed already, is settled first as
+/// a handle's first placement is, one Who-Is for the instance before its
+/// claims are asked (#2824): two or more that may be the device give the
+/// point up as unconfirmed, nothing read or subscribed.
 pub(super) async fn start<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
     shared: Arc<Shared>,
+    address: DeviceAddress,
 ) -> Started {
-    let (process, point) = (shared.process, shared.point);
-    let engine = &inner.engine;
-    let Some(device) = engine.device(point.device).await else {
+    let (process, point) = (shared.process, &shared.point);
+    let address = &address;
+    let client = &inner.client;
+    if let Binding::Follows { instance, network } = point.device {
+        let key = client.key(network, instance);
+        let skipped = match client.settle_place(key, address).await {
+            Settled::Ambiguous => Some(Skipped::Ambiguous),
+            Settled::Unsent => Some(Skipped::Unsent),
+            Settled::TableFull => Some(Skipped::TableFull),
+            Settled::Here | Settled::Open => None,
+        };
+        if skipped.is_some() {
+            return Started {
+                target: None,
+                before: None,
+                vouched: false,
+                instance: Some(instance),
+                first: None,
+                read_at: None,
+                outcome: Outcome::NotAsked,
+                cov: client.cov_known(address, &point.watched),
+                skipped,
+            };
+        }
+    }
+    let said = client.said(address);
+    let before = match said {
+        Some(said) => Some(said),
+        None => client.instance_at(address).await,
+    };
+    // The point's device from here, so a notification overtaking this
+    // start is checked against what the device last said of itself.
+    shared.learn(before, said.is_some());
+    let known = client.cov_known(address, &point.watched);
+    let target = path_to(client.low_level(), address).await;
+    // No route: nothing is sent, and the point waits for one.
+    let Ok(target) = target else {
         return Started {
             target: None,
+            before,
+            vouched: said.is_some(),
+            instance: before,
             first: None,
             read_at: None,
-            outcome: None,
+            outcome: Outcome::NotAsked,
+            cov: known,
+            skipped: None,
         };
     };
-    let target = CovTarget::of_device(&device);
     // Before anything is sent: the device may notify as soon as it takes
     // the subscription, before this job is back with the scheduler, and
     // the receiver only takes notifications from where the device is.
     shared.lock().target = Some(target.clone());
-    let first = read(&inner, &point).await;
+    let first = read(&inner, point, address, before).await;
     let read_at = Some((Instant::now(), SystemTime::now()));
-    if let Err(error) = &first
-        && unreachable(error)
-    {
-        // Subscribing would only time out too.
+    // The point's device, from what answered at its address, unless an
+    // answer named it already or the device refused that read before. A
+    // following point's device is its own instance (#2795): the table's row
+    // names nothing of the device there, so it is asked, once an address,
+    // unless it named itself to the client already.
+    let unknown = shared.confirmed().is_none() && !client.wildcard_refused(address);
+    let follows = point.device.instance();
+    let ask = before.is_none() || (follows.is_some() && said.is_none());
+    let mut refused = follows.is_some() && said.is_none() && client.wildcard_refused(address);
+    let (before, vouched) = match before {
+        _ if ask && unknown && first.is_ok() => match client.ask_instance(address).await {
+            Ok(found) => (Some(found), true),
+            Err(error) => {
+                refused |= !unreachable(&error) && !failed_locally(&error);
+                (None, true)
+            }
+        },
+        known => (known, said.is_some()),
+    };
+    // Nothing of the start is a following point's, and nothing is asked of
+    // the device, when the device there named another instance, or can't
+    // say which it is (it refuses that read): a read of the instance's own
+    // Device object names nothing, and no address the device left was
+    // asked. The first read's values are dropped.
+    let skipped = match follows {
+        Some(own) if vouched && before.is_some_and(|found| found != own) => {
+            Some(Skipped::Elsewhere)
+        }
+        Some(_)
+            if refused
+                && !first
+                    .as_ref()
+                    .is_err_and(|e| unreachable(e) || failed_locally(e)) =>
+        {
+            Some(Skipped::Unconfirmed)
+        }
+        _ => None,
+    };
+    if skipped.is_some() {
         return Started {
             target: Some(target),
-            first: Some(first),
-            read_at,
-            outcome: None,
+            before,
+            vouched,
+            instance: before,
+            first: None,
+            read_at: None,
+            outcome: Outcome::NotAsked,
+            cov: known,
+            skipped,
         };
     }
-    let outcome = subscribe(&inner, target.clone(), process, point).await;
+    let (outcome, observed, cov) = if first.as_ref().is_err_and(unreachable) {
+        // Subscribing would only time out too.
+        (Outcome::NotAsked, None, known)
+    } else if !inner.options.subscribe {
+        (Outcome::PollOnly, None, known)
+    } else if known == CovSupport::Refused {
+        (Outcome::Refused, None, CovSupport::Refused)
+    } else {
+        let outcome = subscribe(&inner, (target.clone(), address), process, point).await;
+        let (observed, cov) = match &outcome {
+            Ok(_) => (Some(true), CovSupport::Accepted),
+            // Not the device's last word: it is asked again. A request
+            // the client itself failed (a link reconnecting, say) is no
+            // word of the device's at all.
+            Err(error) if unreachable(error) || failed_locally(error) || fills_table(error) => {
+                (None, known)
+            }
+            Err(error) => (refuses_service(error).then_some(false), CovSupport::Refused),
+        };
+        (Outcome::Asked(outcome), observed, cov)
+    };
+    // What the table names at the address now, once the start is answered.
+    let instance = client.instance_at(address).await;
+    // Kept for the address, unless another device may have answered.
+    if let Some(accepted) = observed
+        && (before.is_none() || instance.is_none() || before == instance)
+    {
+        client.cov_observed(address, &point.watched, accepted, before.or(instance));
+    }
     Started {
         target: Some(target),
+        before,
+        vouched,
+        instance,
         first: Some(first),
         read_at,
-        outcome: Some(outcome),
+        outcome,
+        cov,
+        skipped: None,
     }
 }
 
@@ -124,20 +302,29 @@ pub(super) async fn start<T: TransportPort + 'static>(
 async fn read<T: TransportPort + 'static>(
     inner: &Inner<T>,
     point: &Point,
+    address: &DeviceAddress,
+    instance: Option<u32>,
 ) -> Result<Vec<RawRow>, Error> {
-    let engine = &inner.engine;
+    let client = &inner.client;
     let reads = &inner.options.reads;
     let mut wanted = wanted(reads, point);
-    let mut reader = engine.reader(point.device);
+    let mut reader = client.reader(address, instance);
     let alone = wanted.len() == 1 && reads.first.is_empty() && !reads.name;
     if let Watched::Property { property, index } = point.watched
         && (alone || index.is_some())
     {
-        return match reader.rp(point.object, property, index).await {
-            Ok(data) => Ok(vec![(property, Ok(data))]),
-            Err(Halt::Device(error)) if unreachable(&error) => Err(error),
-            Err(Halt::Device(error)) => Ok(vec![(property, Err(RowError::from(error)))]),
-            Err(Halt::Cancelled) => Err(Error::Encoding("the read was stopped".into())),
+        // The client's readers are never stopped by their flag.
+        return match reader
+            .rp(point.object, property, index)
+            .await
+            .map_err(device_error)
+        {
+            // The client's own buffer, of this value alone: kept as it is.
+            Ok(data) => Ok(vec![(property, Ok(Bytes::from(data)))]),
+            // A request never sent fails the first read as it does for a
+            // whole object's (`Reader::properties`, #2610), not as a row.
+            Err(error) if unreachable(&error) || failed_locally(&error) => Err(error),
+            Err(error) => Ok(vec![(property, Err(PropertyError::from(error)))]),
         };
     }
     wanted.extend(reads.first.iter().map(|p| (*p, None)));
@@ -150,38 +337,46 @@ async fn read<T: TransportPort + 'static>(
         reads.state_texts,
     )
     .await;
-    engine.settle(&reader);
-    read.map_err(|halt| match halt {
-        Halt::Device(error) => error,
-        Halt::Cancelled => Error::Encoding("the read was stopped".into()),
-    })
+    client.settle(&reader);
+    // The hub keeps these rows past the read: an RPM answer's values are
+    // copied out of it, a ReadProperty value keeps its own buffer.
+    read.map(kept).map_err(device_error)
+}
+
+/// `rows` with each value in a buffer of its own, for the hub to keep
+/// ([`owned_octets`]): a ReadPropertyMultiple value is a slice of that whole
+/// answer, which a point's snapshot and its samples would otherwise keep
+/// alive for as long as they hold the value, so it is copied out at its own
+/// size; a ReadProperty value already holds the client's buffer alone and
+/// is kept as it is.
+pub(super) fn kept(rows: Vec<RawRow>) -> Vec<RawRow> {
+    rows.into_iter()
+        .map(|(property, value)| (property, value.map(|raw| Bytes::from(owned_octets(raw)))))
+        .collect()
 }
 
 /// Ask for the managed subscription: SubscribeCOV for an object,
 /// SubscribeCOVProperty for one property, unconfirmed and finite.
 async fn subscribe<T: TransportPort + 'static>(
     inner: &Inner<T>,
-    target: CovTarget,
+    (target, address): (Station, &DeviceAddress),
     process: u32,
-    point: Point,
+    point: &Point,
 ) -> Result<ManagedCOVSubscription, Error> {
-    let engine = &inner.engine;
     let options = &inner.options;
-    let client = engine.client();
-    let limits = engine.limits();
-    let device = point.device;
-    let network = network_of(client, limits, device).await;
+    let client = inner.client.low_level();
+    let limits = inner.client.limits();
     let managed = ManagedCOVSubscriptionOptions::default()
         .with_renewal_margin(options.renewal_margin)
-        .with_renewal_gate(limits.gate(device));
+        .with_renewal_gate(limits.gate(address));
     // The first request goes under this turn; renewals take the gate
     // themselves.
-    let _turn = limits.turn_on(device, network).await;
+    let _turn = limits.turn(address).await;
     match point.watched {
         Watched::Object => {
             Arc::clone(client)
                 .manage_cov_subscription(
-                    target,
+                    &target,
                     process,
                     point.object,
                     false,
@@ -201,27 +396,225 @@ async fn subscribe<T: TransportPort + 'static>(
                 cov_increment: None,
             };
             Arc::clone(client)
-                .manage_cov_property_subscription(target, subscription, managed)
+                .manage_cov_property_subscription(&target, subscription, managed)
                 .await
         }
     }
 }
 
-/// Poll `rows` of `device` together, by RPM unless it refused it.
+/// One poll of a device's rows.
+#[derive(Debug)]
+pub(super) struct Polled {
+    /// The rows read, in the order asked for: each its properties as read,
+    /// or missing from the device's answer.
+    pub(super) rows: Vec<(u32, Result<Vec<RawRow>, Missing>)>,
+    /// Why the rows in `unread` weren't read: the device stopped answering,
+    /// or it couldn't be reached at all (no row for it, or no route).
+    pub(super) stopped: Option<Error>,
+    /// The rows not read, one read only in part included; empty when every
+    /// row was.
+    pub(super) unread: Vec<u32>,
+    /// The instance the device named in the same ReadPropertyMultiple, its
+    /// Device object read by the wildcard instance: the poll's answer is
+    /// that device's. `None` without RPM, or when it gave none.
+    pub(super) answered: Option<u32>,
+    /// The instance the discovery table, or a read by the wildcard
+    /// instance, names at the address once the poll is answered.
+    pub(super) table: Option<u32>,
+}
+
+/// The key of a poll's row that reads the Device object by the wildcard
+/// instance: no subscriber process identifier is this one.
+const IDENTITY_ROW: u32 = u32::MAX;
+
+/// The row asking the device which instance it is, by the wildcard
+/// instance, in a ReadPropertyMultiple: it rides with the first batch,
+/// costs no request of its own, and none is sent for it without RPM.
+fn identity_row() -> BatchRow<u32> {
+    let any = ObjectIdentifier::new(ObjectType::DEVICE, ObjectIdentifier::WILDCARD_INSTANCE)
+        .expect("the wildcard instance is a valid instance");
+    BatchRow {
+        key: IDENTITY_ROW,
+        object: any,
+        wanted: vec![(PropertyIdentifier::OBJECT_IDENTIFIER, None)],
+        one_by_one: 0,
+    }
+}
+
+impl Polled {
+    /// The device stopped answering: the poll gave up on the rows left.
+    pub(super) fn unreachable(&self) -> bool {
+        self.stopped.as_ref().is_some_and(unreachable)
+    }
+}
+
+/// Poll `rows` of the device at `address` together, by RPM unless it
+/// refused it, asking in the same request which instance the device is
+/// (#2603), unless it refused the wildcard instance before.
 pub(super) async fn poll<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
-    device: u32,
-    rows: Vec<PollRow<u32>>,
-) -> Polled<u32> {
-    let engine = &inner.engine;
-    let rpm = !engine.refused_rpm(device);
-    let polled = poll::poll(engine.client(), engine.limits(), device, &rows, rpm).await;
-    if polled.refused_rpm {
-        let mut reader = engine.reader(device);
-        reader.rpm = false;
-        engine.settle(&reader);
+    address: DeviceAddress,
+    rows: Vec<BatchRow<u32>>,
+) -> Polled {
+    let client = &inner.client;
+    let rpm = !client.refused_rpm(&address);
+    let ask = rpm && !client.wildcard_refused(&address);
+    // First, so it rides with the first batch whatever its size.
+    let asked: Vec<BatchRow<u32>> = ask
+        .then(identity_row)
+        .into_iter()
+        .chain(rows.iter().cloned())
+        .collect();
+    let read = batch::read(client.low_level(), client.limits(), &address, &asked, rpm).await;
+    if read.as_ref().is_ok_and(|read| read.refused_rpm) {
+        client.refuse_rpm(&address);
     }
-    polled
+    let riders_refused = read.as_ref().is_ok_and(|read| read.riders_refused);
+    let (mut read_rows, stopped) = match read {
+        Ok(read) => {
+            let mut read_rows = read.rows;
+            // A row read only in part counts as not read: its point gets
+            // the poll's error, not half a reading.
+            if read.partial {
+                read_rows.pop();
+            }
+            (read_rows, read.stopped)
+        }
+        Err(error) => (Vec::new(), Some(error)),
+    };
+    let identity = read_rows
+        .iter()
+        .position(|(key, _)| *key == IDENTITY_ROW)
+        .map(|at| read_rows.remove(at).1);
+    let answered = identity
+        .as_ref()
+        .and_then(|rows| rows.as_deref().ok())
+        .and_then(named);
+    // Answered with no instance (an error, or left out), or its batch
+    // failed with it and was asked again without it: it isn't asked so
+    // again.
+    if ask && answered.is_none() && (identity.is_some() || riders_refused) {
+        client.refuse_wildcard(&address);
+    }
+    let unread = match stopped {
+        Some(_) => rows
+            .iter()
+            .map(|row| row.key)
+            .filter(|key| !read_rows.iter().any(|(read, _)| read == key))
+            .collect(),
+        None => Vec::new(),
+    };
+    Polled {
+        // The hub keeps these rows past the poll: an RPM answer's values are
+        // copied out of it, a ReadProperty value keeps its own buffer.
+        rows: read_rows
+            .into_iter()
+            .map(|(key, rows)| (key, rows.map(kept)))
+            .collect(),
+        stopped,
+        unread,
+        answered,
+        table: client.instance_at(&address).await,
+    }
+}
+
+/// The instance the discovery table, or a read by the wildcard instance,
+/// names at `address` now, after announcements there were missed. Sends
+/// nothing.
+pub(super) async fn verify<T: TransportPort + 'static>(
+    inner: Arc<Inner<T>>,
+    address: DeviceAddress,
+) -> Option<u32> {
+    inner.client.instance_at(&address).await
+}
+
+/// Ask the device at `address` which instance it is (#2603): one
+/// ReadProperty of its Device object's Object_Identifier by the wildcard
+/// instance, or, for a device that refused that before, of `watched`'s
+/// Device object, which only that device has. Through the device's gate
+/// and the client's rate, as any request.
+pub(super) async fn confirm<T: TransportPort + 'static>(
+    inner: Arc<Inner<T>>,
+    address: DeviceAddress,
+    watched: u32,
+) -> Answer {
+    inner.client.which_at(&address, watched, silence).await
+}
+
+/// [`confirm`], asked whether device `watched` is still at `address` now
+/// that another address names itself so (#2812): only a request timing out
+/// is its silence ([`left_silence`]).
+pub(super) async fn still_there<T: TransportPort + 'static>(
+    inner: Arc<Inner<T>>,
+    address: DeviceAddress,
+    watched: u32,
+) -> Answer {
+    inner.client.which_at(&address, watched, left_silence).await
+}
+
+/// The instance the device at `address` names itself, read by the
+/// wildcard instance (one request), unless it refused that read before.
+pub(super) async fn name<T: TransportPort + 'static>(
+    inner: Arc<Inner<T>>,
+    address: DeviceAddress,
+) -> Option<u32> {
+    let client = &inner.client;
+    if client.wildcard_refused(&address) {
+        return None;
+    }
+    client.ask_instance(&address).await.ok()
+}
+
+/// Whether the device at `address` has device `instance`'s Device object:
+/// one ReadProperty of its Object_Identifier ([`Answer::Has`], with the
+/// instance the answer holds); another answers that it has no such object
+/// ([`Answer::Not`]). Through the device's gate and the client's rate.
+pub(super) async fn probe<T: TransportPort + 'static>(
+    inner: Arc<Inner<T>>,
+    address: DeviceAddress,
+    instance: u32,
+) -> Answer {
+    inner.client.has_device(&address, instance, silence).await
+}
+
+/// A device's Time_Of_Device_Restart, as read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Restart {
+    /// Its encoded value.
+    At(Vec<u8>),
+    /// The device has no such property, or wouldn't give it.
+    Absent,
+    /// The device has no Device object of the instance read.
+    NoDevice,
+    /// No answer.
+    Silent,
+}
+
+/// Read device `instance`'s Time_Of_Device_Restart at `address`, once.
+pub(super) async fn restart_time<T: TransportPort + 'static>(
+    inner: Arc<Inner<T>>,
+    address: DeviceAddress,
+    instance: u32,
+) -> Restart {
+    let Ok(device) = ObjectIdentifier::new(ObjectType::DEVICE, instance) else {
+        return Restart::NoDevice;
+    };
+    let property = PropertyIdentifier::TIME_OF_DEVICE_RESTART;
+    let reader = inner.client.reader(&address, Some(instance));
+    match reader
+        .rp(device, property, None)
+        .await
+        .map_err(device_error)
+    {
+        Ok(raw) => Restart::At(raw),
+        Err(error) if unreachable(&error) || failed_locally(&error) => Restart::Silent,
+        Err(error) => match error.remote() {
+            Some(RemoteError::Error { code, .. }) if code == ErrorCode::UNKNOWN_OBJECT => {
+                Restart::NoDevice
+            }
+            _ => Restart::Absent,
+        },
+    }
 }
 
 /// Cancel `point`'s subscription, held or possibly made: stop renewing it,
@@ -229,48 +622,58 @@ pub(super) async fn poll<T: TransportPort + 'static>(
 /// flag, which the device takes as a cancellation, to `target`, the way
 /// the subscription went. It takes the device's turn first, so no renewal
 /// is in flight when the renewals stop. Not charged to the hub's bucket.
+/// False when the device didn't answer it.
 pub(super) async fn cancel<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
     process: u32,
-    point: Point,
-    target: CovTarget,
+    (point, address): (Point, DeviceAddress),
+    target: Station,
     managed: Option<ManagedCOVSubscription>,
-) {
-    let engine = &inner.engine;
-    let client = engine.client();
-    let limits = engine.limits();
+) -> bool {
+    let client = inner.client.low_level();
+    let limits = inner.client.limits();
     let cancel = async {
-        let network = network_of(client, limits, point.device).await;
-        let _turn = limits.turn_on(point.device, network).await;
+        let _turn = limits.turn(&address).await;
         if let Some(managed) = managed {
             managed.stop().await;
         }
         match point.watched {
-            Watched::Object => {
-                client
-                    .unsubscribe_cov_target(&target, process, point.object)
-                    .await
-            }
+            Watched::Object => client.unsubscribe_cov(&target, process, point.object).await,
             Watched::Property { property, index } => {
                 client
-                    .unsubscribe_cov_property_target(
-                        &target,
-                        process,
-                        point.object,
-                        property,
-                        index,
-                    )
+                    .unsubscribe_cov_property(&target, process, point.object, property, index)
                     .await
             }
         }
     };
     match tokio::time::timeout(CANCEL_WAIT, cancel).await {
-        Ok(Ok(())) => tracing::debug!("watch of {point:?}: COV subscription cancelled"),
-        Ok(Err(error)) => tracing::debug!(
-            "watch of {point:?}: the cancel failed ({error}); it ends with its lifetime"
-        ),
-        Err(_) => tracing::debug!(
-            "watch of {point:?}: the cancel took too long; it ends with its lifetime"
-        ),
+        Ok(Ok(())) => {
+            tracing::debug!("watch of {point}: COV subscription cancelled");
+            true
+        }
+        Ok(Err(error)) => {
+            tracing::debug!(
+                "watch of {point}: the cancel failed ({error}); it ends with its lifetime"
+            );
+            !unreachable(&error)
+        }
+        Err(_) => {
+            tracing::debug!(
+                "watch of {point}: the cancel took too long; it ends with its lifetime"
+            );
+            false
+        }
     }
+}
+
+/// Where the device last at `address`, claiming `instance`, may answer
+/// now, after a request there went unanswered (see
+/// [`Client::relocated`](crate::Client)): a candidate, which moves no
+/// handle; `None` while it may still be there.
+pub(super) async fn locate<T: TransportPort + 'static>(
+    inner: Arc<Inner<T>>,
+    address: DeviceAddress,
+    instance: u32,
+) -> Option<DeviceAddress> {
+    inner.client.relocated(instance, &address).await
 }

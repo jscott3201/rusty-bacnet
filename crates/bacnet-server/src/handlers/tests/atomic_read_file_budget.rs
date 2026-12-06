@@ -3,6 +3,7 @@ use crate::server::AtomicReadFileBudget;
 use bacnet_objects::file::{
     FileObject, FileRecordRead, FileStorage, FileStreamRead, FileWriteStart,
 };
+use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_services::file::{
     AtomicReadFileAck, AtomicReadFileRequest, FileAccessMethod, FileReadAckMethod,
 };
@@ -49,10 +50,10 @@ impl BACnetObject for Probe {
     ) -> Result<(), Error> {
         panic!("read-only test")
     }
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        Cow::Borrowed(&[])
+    fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+        crate::test_rows::read_only(&[])
     }
-    fn file_storage_internal(&self) -> Option<&dyn FileStorage> {
+    fn file_storage(&self) -> Option<&dyn FileStorage> {
         self.hook.then_some(self)
     }
 }
@@ -143,13 +144,9 @@ fn call(
     cap: AtomicReadFileBudget,
 ) -> (Result<(), Error>, BytesMut) {
     let mut out = BytesMut::from(&b"sentinel"[..]);
-    let result =
-        handle_atomic_read_file_budgeted(db, request, &mut out, cap).map_err(
-            |failure| match failure {
-                AtomicReadFileFailure::Service(error) => error,
-                AtomicReadFileFailure::Budget(reason) => Error::abort(reason),
-            },
-        );
+    // The entry other crates' tests take, which refuses as the dispatcher
+    // does (#2924).
+    let result = handle_atomic_read_file_configured(db, request, &mut out, cap);
     if result.is_err() {
         assert_eq!(&out[..], b"sentinel");
         assert_eq!(out.capacity(), 8);

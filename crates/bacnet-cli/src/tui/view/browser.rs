@@ -13,8 +13,9 @@
 //! labels padded to the longest among the objects listed, and leaves the
 //! names out when fewer than [`MIN_NAME`] columns are left for them.
 
-use bacnet_ops::engine::ReadVia;
-use bacnet_ops::label::{PRIORITIES, kebab, object_label, priority_label};
+use bacnet_ops::Priority;
+use bacnet_ops::client::ReadVia;
+use bacnet_ops::label::{kebab, object_label};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
@@ -34,7 +35,7 @@ use crate::tui::point::{ObjectView, PriorityView};
 const LEFT_WIDTH: u16 = 46;
 /// Height of the priority pane: every slot, Relinquish_Default and
 /// Present_Value, and the border.
-const PRIORITY_HEIGHT: u16 = PRIORITIES as u16 + 4;
+const PRIORITY_HEIGHT: u16 = Priority::COUNT as u16 + 4;
 /// Narrowest priority pane beside the properties.
 const PRIORITY_WIDTH: u16 = 38;
 /// Columns a priority row uses before its value: marker, slot and label.
@@ -157,6 +158,15 @@ fn card_pane(frame: &mut Frame, area: Rect, browser: &Browser, theme: &Theme) {
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
+/// The routed path hint (#2667), wrapped inside a pane `inner` columns
+/// wide, with a space each side.
+fn hint_lines<'a>(hint: &str, inner: usize, theme: &Theme) -> Vec<Line<'a>> {
+    wrap(hint, inner.saturating_sub(2))
+        .into_iter()
+        .map(|line| Line::styled(format!(" {line}"), theme.warn()))
+        .collect()
+}
+
 fn list_status(browser: &Browser) -> String {
     match &browser.list {
         ListState::Card => " reading the device ".into(),
@@ -240,7 +250,7 @@ fn objects_pane(frame: &mut Frame, area: Rect, browser: &Browser, names: Names, 
                 let marker = if chosen { ">  " } else { "   " };
                 let text = object_label(*object);
                 let mut spans = vec![Span::raw(format!("{marker}{text}"))];
-                let name = names.text(browser.device, Some(*object));
+                let name = names.text(browser.device, &browser.address, Some(*object));
                 if named && !name.is_empty() {
                     let pad = " ".repeat(label.saturating_sub(text_width(&text)) + 2);
                     let style = if name_marker(name) {
@@ -260,6 +270,14 @@ fn objects_pane(frame: &mut Frame, area: Rect, browser: &Browser, names: Names, 
             }
         })
         .collect();
+    // A failed device read lists nothing: under its "failed", why a device
+    // behind a router may not answer, and what to set (#2667).
+    let lines = match (&browser.list, &browser.list_hint) {
+        (ListState::Failed(_), Some(hint)) if lines.is_empty() => {
+            hint_lines(hint, usize::from(area.width.saturating_sub(2)), theme)
+        }
+        _ => lines,
+    };
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
@@ -309,6 +327,12 @@ fn properties_pane(frame: &mut Frame, area: Rect, browser: &Browser, theme: &The
             wrap(&format!("Read failed: {error}"), inner.saturating_sub(2))
                 .into_iter()
                 .map(|line| Line::styled(format!(" {line}"), theme.danger()))
+                .chain(
+                    browser
+                        .view_hint
+                        .iter()
+                        .flat_map(|hint| hint_lines(hint, inner, theme)),
+                )
                 .collect(),
         ),
         ViewState::Ready(view) => (title(view), property_lines(view, inner, theme)),
@@ -325,6 +349,8 @@ fn title(view: &ObjectView) -> String {
     let via = match view.via {
         ReadVia::Rpm => "",
         ReadVia::Rp => " (via RP)",
+        // One object's read is never part one way, part the other.
+        ReadVia::Mixed => " (via RPM and RP)",
     };
     format!(" {}{via} ", object_label(view.object))
 }
@@ -480,16 +506,14 @@ fn priority_pane(
         None => " Priority array: relinquished ".to_string(),
     };
     let block = pane_block(title, focused, theme);
-    let mut lines: Vec<Line> = priority
-        .slots
-        .iter()
-        .enumerate()
-        .map(|(index, value)| {
-            let slot = index + 1;
+    let mut lines: Vec<Line> = Priority::all()
+        .zip(priority.slots.iter())
+        .map(|(level, value)| {
+            let slot = usize::from(level.get());
             let marker = if winner == Some(slot) { ">" } else { " " };
             let text = format!(
                 "{marker}{slot:>2} {:<22} {}",
-                priority_label(slot),
+                level.purpose(),
                 value.as_deref().unwrap_or("-")
             );
             if winner == Some(slot) {

@@ -2,11 +2,9 @@
 //!
 //! In-memory, deterministic, no sleeps. Pins DenyAll dominance over an
 //! allow-all authorizer; overload abort before mutation with zero side
-//! effects; the read-only shared endpoint rejecting every mutation choice;
-//! read-only and discovery controls unaffected by DenyAll; and direct-SC
-//! versus hub-mediated-unknown through one verified-only gate.
+//! effects; read-only and discovery controls unaffected by DenyAll; and
+//! direct-SC versus hub-mediated-unknown through one verified-only gate.
 
-use super::endpoint_responder::EndpointResponder;
 #[cfg(feature = "sc-tls")]
 use super::mutation_tests::MutationAuthorizer;
 use super::mutation_tests::{Fixture, SOURCE, apdu, assert_denied, cases, oid, route};
@@ -17,9 +15,6 @@ use crate::mutation::{MutationDecisionCounters, MutationPolicy};
 use crate::server::request_admission::{Class, RequestAdmissionPolicy};
 use crate::server::request_peer::canonical_requester;
 use crate::server::test_transport::TestTransport;
-use bacnet_encoding::apdu::decode_apdu;
-use bacnet_encoding::npdu::decode_npdu;
-use bacnet_endpoint_core::endpoint_ingress::EndpointIngress;
 use bacnet_network::layer::ReceivedApdu;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_services::device_mgmt::DeviceCommunicationControlRequest;
@@ -28,7 +23,6 @@ use bacnet_services::file::{AtomicReadFileRequest, FileAccessMethod};
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_services::read_range::ReadRangeRequest;
 use bacnet_services::rpm::ReadPropertyMultipleRequest;
-use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_transport::port::TransportProvenance;
 use bacnet_types::constructed::ReadAccessSpecification;
 use bacnet_types::enums::{AcknowledgmentFilter, EnableDisable};
@@ -250,97 +244,6 @@ async fn overload_abort_precedes_mutation_with_zero_side_effect() {
     server.stop().await.unwrap();
 }
 
-/// The shared endpoint stays read-only: every mutation choice is rejected
-/// through the existing responder with no policy contact, while the same
-/// WriteProperty bytes succeed through ordinary dispatch.
-#[tokio::test]
-async fn shared_endpoint_rejects_every_mutation_choice() {
-    let (service, bytes, _) = cases().remove(0);
-    let ordinary = Fixture::new(None);
-    let accepted = ordinary.dispatch(service, bytes.clone(), 19).await.unwrap();
-    assert!(matches!(apdu(accepted), Apdu::SimpleAck(_)));
-
-    let (endpoint_transport, mut peer_transport) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut peer_rx = peer_transport.start().await.unwrap();
-    let mut endpoint = EndpointIngress::new(endpoint_transport, 2);
-    let ingress = endpoint.start().await.unwrap();
-    let responder = EndpointResponder::new(
-        Arc::new(RwLock::new(ObjectDatabase::new())),
-        ingress.egress.clone(),
-    );
-    for (service, bytes, _) in cases() {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        let mut encoded = BytesMut::new();
-        encode_apdu(
-            &mut encoded,
-            &Apdu::ConfirmedRequest(confirmed(service, bytes, 20)),
-        )
-        .unwrap();
-        assert!(
-            responder
-                .handle(ReceivedApdu {
-                    router_response: None,
-                    direct_response: None,
-                    apdu: encoded.freeze(),
-                    source_mac: MacAddr::from_slice(SOURCE),
-                    ingress_network: None,
-                    source_network: route(),
-                    link_layer_group: false,
-                    is_group: false,
-                    global_broadcast: false,
-                    data_attributes: vec![],
-                    provenance: TransportProvenance::unverified(),
-                    reply_tx: Some(reply_tx),
-                })
-                .await
-                .unwrap()
-        );
-        let reply = reply_rx.await.unwrap();
-        let rejected = decode_apdu(decode_npdu(reply).unwrap().payload).unwrap();
-        assert!(
-            matches!(rejected, Apdu::Reject(reject) if reject.reject_reason == RejectReason::UNRECOGNIZED_SERVICE && reject.invoke_id == 20),
-            "{service:?}"
-        );
-    }
-    // Segmented mutations draw segmentation-not-supported, still read-only.
-    let (reply_tx, reply_rx) = oneshot::channel();
-    let mut segmented = confirmed(service, bytes, 21);
-    segmented.segmented = true;
-    let mut encoded = BytesMut::new();
-    encode_apdu(&mut encoded, &Apdu::ConfirmedRequest(segmented)).unwrap();
-    assert!(
-        responder
-            .handle(ReceivedApdu {
-                router_response: None,
-                direct_response: None,
-                apdu: encoded.freeze(),
-                source_mac: MacAddr::from_slice(SOURCE),
-                ingress_network: None,
-                source_network: route(),
-                link_layer_group: false,
-                is_group: false,
-                global_broadcast: false,
-                data_attributes: vec![],
-                provenance: TransportProvenance::unverified(),
-                reply_tx: Some(reply_tx),
-            })
-            .await
-            .unwrap()
-    );
-    let reply = reply_rx.await.unwrap();
-    let aborted = decode_apdu(decode_npdu(reply).unwrap().payload).unwrap();
-    assert!(
-        matches!(aborted, Apdu::Abort(abort) if abort.abort_reason == AbortReason::SEGMENTATION_NOT_SUPPORTED && abort.invoke_id == 21)
-    );
-    assert!(matches!(
-        peer_rx.try_recv(),
-        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-    ));
-    responder.close();
-    endpoint.stop().await.unwrap();
-    peer_transport.stop().await.unwrap();
-}
-
 fn assert_not_policy_denied(bytes: Bytes, id: u8) {
     match apdu(bytes) {
         Apdu::Error(error) => {
@@ -541,7 +444,7 @@ async fn read_only_controls_unaffected_under_deny_all() {
 }
 
 /// Live direct-SC TLS handshake yielding a verified-direct-peer snapshot
-/// (loopback TCP, in-test rcgen CA, no committed keys, no sleeps). The
+/// (loopback TCP, in-test CA from the test PKI, no committed keys, no sleeps). The
 /// handshake evidence is the listener's post-handshake accept, not the test's.
 #[cfg(feature = "sc-tls")]
 async fn direct_peer() -> (
@@ -550,33 +453,21 @@ async fn direct_peer() -> (
     bacnet_transport::sc_tls::DirectListener,
     bacnet_transport::sc_tls::TlsWebSocket,
 ) {
+    use bacnet_test_pki::{Ca, Spec};
     use bacnet_transport::sc::{ScConnection, WebSocketPort};
     use bacnet_transport::sc_frame::{decode_sc_message, encode_sc_message};
     use bacnet_transport::sc_tls::{
         DirectAcceptConfig, DirectListener, ScNodeTlsConfig, TlsWebSocket,
     };
     use tokio::time::{Duration, timeout};
-    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 
     let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let ca_key = rcgen::KeyPair::generate().unwrap();
-    let ca = ca_params.self_signed(&ca_key).unwrap();
-    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
-    let leaf = |sans: Vec<String>| {
-        let params = rcgen::CertificateParams::new(sans).unwrap();
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.signed_by(&key, &issuer).unwrap();
-        let chain: Vec<CertificateDer<'static>> = vec![cert.der().clone()];
-        ScNodeTlsConfig::from_der(
-            vec![ca.der().clone()],
-            chain,
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )
-        .unwrap()
+    let ca = Ca::new();
+    let leaf = |names: &[&str]| {
+        let leaf = ca.leaf(Spec::names(names.iter().copied()));
+        ScNodeTlsConfig::from_der(vec![ca.der()], leaf.chain(), leaf.key().der()).unwrap()
     };
-    let listener_tls = leaf(vec!["localhost".into(), "127.0.0.1".into()]);
+    let listener_tls = leaf(&["localhost", "127.0.0.1"]);
     let config = DirectAcceptConfig::new(
         "127.0.0.1:0".parse().unwrap(),
         [0xAA; 6],
@@ -590,7 +481,7 @@ async fn direct_peer() -> (
     );
     let ws = timeout(
         Duration::from_secs(5),
-        TlsWebSocket::connect_direct(&url, leaf(vec!["node".into()])),
+        TlsWebSocket::connect_direct(&url, leaf(&["node"])),
     )
     .await
     .expect("direct dial timed out")

@@ -66,7 +66,9 @@ impl WebSocketPort for HeartbeatSendFailureWebSocket {
             *self.connect_request_id.lock().await = Some(request.message_id);
             Ok(())
         } else {
-            Err(Error::Encoding("scripted heartbeat send failure".into()))
+            Err(Error::Transport(std::io::Error::other(
+                "scripted heartbeat send failure",
+            )))
         }
     }
 
@@ -122,7 +124,9 @@ async fn sc_recv_error_transitions_to_disconnected_without_reconnect() {
     transport.stop().await.unwrap();
 }
 
-#[tokio::test]
+// Paused clock (#2310): the 50 ms heartbeat (#2124) and the 500 ms state wait
+// both run on virtual time, so runner load can't stretch one past the other.
+#[tokio::test(start_paused = true)]
 async fn sc_heartbeat_send_error_transitions_to_disconnected() {
     let client_vmac = [0x01; 6];
     let hub_vmac = [0x10; 6];
@@ -188,7 +192,7 @@ async fn sc_reconnect_exhaustion_leaves_connection_disconnected() {
         .with_reconnect(ScReconnectConfig {
             initial_delay_ms: 10,
             max_delay_ms: 10,
-            max_retries: 1,
+            max_retries: Some(1),
         });
 
     let hub_task = tokio::spawn(async move {

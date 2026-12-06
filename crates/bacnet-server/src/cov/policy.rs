@@ -1,230 +1,14 @@
-//! COV policies, canonical-recipient accounting, and telemetry counters.
+//! The server's COV telemetry atomics and its confirmed in-flight tracker.
 
-use super::CovRecipient;
+use bacnet_device_core::cov::{CovCounters, CovRecipient};
+use bacnet_types::sync::MutexExt;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use bacnet_types::MacAddr;
-use bacnet_types::constructed::BACnetAddress;
-use bacnet_types::error::Error;
+use bacnet_transport::warn_throttle::WarnThrottle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-
-/// Configuration policy for COV subscriptions and notification work budgets.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CovPolicy {
-    /// Global maximum number of active COV subscriptions across all peers.
-    pub max_subscriptions_global: usize,
-    /// Maximum number of active COV subscriptions allowed for a single peer.
-    pub max_subscriptions_per_peer: usize,
-    /// Number of subscription slots reserved for reserved peers.
-    pub reserved_capacity: usize,
-    /// List of MAC addresses of direct peers permitted to use reserved subscription capacity.
-    pub reserved_peers: Vec<MacAddr>,
-    /// List of canonical peer keys permitted to use reserved subscription capacity.
-    pub reserved_recipients: Vec<CovRecipient>,
-    /// Whether indefinite (infinite lifetime) subscriptions are permitted.
-    pub allow_indefinite_subscriptions: bool,
-    /// Maximum number of indefinite subscriptions allowed for a single peer.
-    pub max_indefinite_per_peer: usize,
-    /// Maximum notifications emitted per single COV event (fanout budget).
-    pub max_notifications_per_event: usize,
-    /// Maximum bytes across all notifications emitted per single COV event.
-    pub max_notification_bytes_per_event: usize,
-    /// Maximum in-flight confirmed COV notifications per peer.
-    pub max_confirmed_in_flight_per_peer: usize,
-}
-
-impl Default for CovPolicy {
-    fn default() -> Self {
-        Self {
-            max_subscriptions_global: 1024,
-            max_subscriptions_per_peer: 64,
-            reserved_capacity: 64,
-            reserved_peers: Vec::new(),
-            reserved_recipients: Vec::new(),
-            allow_indefinite_subscriptions: true,
-            max_indefinite_per_peer: 16,
-            max_notifications_per_event: 64,
-            max_notification_bytes_per_event: 65_536,
-            max_confirmed_in_flight_per_peer: 16,
-        }
-    }
-}
-
-impl CovPolicy {
-    /// Return an unlimited policy with maximum quotas and no restrictions.
-    pub fn unlimited() -> Self {
-        Self {
-            max_subscriptions_global: usize::MAX,
-            max_subscriptions_per_peer: usize::MAX,
-            reserved_capacity: 0,
-            reserved_peers: Vec::new(),
-            reserved_recipients: Vec::new(),
-            allow_indefinite_subscriptions: true,
-            max_indefinite_per_peer: usize::MAX,
-            max_notifications_per_event: usize::MAX,
-            max_notification_bytes_per_event: usize::MAX,
-            max_confirmed_in_flight_per_peer: usize::MAX,
-        }
-    }
-
-    /// Reject a policy that would refuse all COV work or reserve capacity for
-    /// a peer that can never be matched. The server runs this before it
-    /// starts a transport.
-    ///
-    /// The subscription caps, the per-event notification and byte budgets
-    /// and the confirmed in-flight limit must be positive. `reserved_capacity`
-    /// and `max_indefinite_per_peer` may be zero, and a value larger than the
-    /// cap it shares is clamped by [`sanitized`](Self::sanitized), not
-    /// refused. Reserved entries follow the DCC source restriction rule: a
-    /// MAC of 1 to [`BACnetAddress::MAX_MAC_LEN`] (18) octets, and for a
-    /// routed recipient a network in 1..=65534. The network layer drops any
-    /// other source, direct or routed (#1141, #1198), so such an entry could
-    /// never match a subscriber (#1199).
-    pub fn validate(&self) -> Result<(), Error> {
-        for (name, value) in [
-            ("max_subscriptions_global", self.max_subscriptions_global),
-            (
-                "max_subscriptions_per_peer",
-                self.max_subscriptions_per_peer,
-            ),
-            (
-                "max_notifications_per_event",
-                self.max_notifications_per_event,
-            ),
-            (
-                "max_notification_bytes_per_event",
-                self.max_notification_bytes_per_event,
-            ),
-            (
-                "max_confirmed_in_flight_per_peer",
-                self.max_confirmed_in_flight_per_peer,
-            ),
-        ] {
-            if value == 0 {
-                return Err(Error::Encoding(format!(
-                    "COV policy {name} must be positive"
-                )));
-            }
-        }
-        let mac_length = |field: &str, mac: &MacAddr| {
-            if (1..=BACnetAddress::MAX_MAC_LEN).contains(&mac.len()) {
-                Ok(())
-            } else {
-                Err(Error::Encoding(format!(
-                    "COV policy {field} entries need a MAC of 1..={} octets",
-                    BACnetAddress::MAX_MAC_LEN
-                )))
-            }
-        };
-        for mac in &self.reserved_peers {
-            mac_length("reserved_peers", mac)?;
-        }
-        for recipient in &self.reserved_recipients {
-            match recipient {
-                CovRecipient::Direct(mac) => mac_length("reserved_recipients", mac)?,
-                CovRecipient::Routed(source) => {
-                    if !(1..=65534).contains(&source.network) {
-                        return Err(Error::Encoding(
-                            "COV policy reserved_recipients networks must be 1..=65534".into(),
-                        ));
-                    }
-                    mac_length("reserved_recipients", &source.mac_address)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Return a sanitized copy with valid bounds.
-    pub fn sanitized(&self) -> Self {
-        let mut policy = self.clone();
-        policy.reserved_capacity = policy
-            .reserved_capacity
-            .min(policy.max_subscriptions_global);
-        policy.max_indefinite_per_peer = policy
-            .max_indefinite_per_peer
-            .min(policy.max_subscriptions_per_peer);
-        policy
-    }
-
-    /// Check if a peer is in the reserved peers list.
-    pub fn is_peer_reserved(&self, peer: &CovRecipient) -> bool {
-        if self.reserved_recipients.contains(peer) {
-            return true;
-        }
-        match peer {
-            CovRecipient::Direct(mac) => self.reserved_peers.contains(mac),
-            CovRecipient::Routed(_) => false,
-        }
-    }
-
-    /// Return the effective unreserved capacity available to unreserved peers.
-    ///
-    /// When neither `reserved_peers` nor `reserved_recipients` is configured or
-    /// `reserved_capacity` is 0, no capacity is set aside, and the entire global
-    /// capacity is available to unreserved peers.
-    pub fn effective_unreserved_capacity(&self) -> usize {
-        if (self.reserved_peers.is_empty() && self.reserved_recipients.is_empty())
-            || self.reserved_capacity == 0
-        {
-            self.max_subscriptions_global
-        } else {
-            self.max_subscriptions_global
-                .saturating_sub(self.reserved_capacity)
-        }
-    }
-}
-
-/// Telemetry counters for COV operations.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct CovCounters {
-    /// Number of currently active subscriptions.
-    pub subscriptions_active: u64,
-    /// Total number of subscriptions created.
-    pub subscriptions_created: u64,
-    /// Total number of subscriptions rejected due to per-peer quota.
-    pub subscriptions_rejected_quota: u64,
-    /// Total number of subscriptions rejected due to global or reserved capacity.
-    pub subscriptions_rejected_capacity: u64,
-    /// Total number of subscriptions rejected due to indefinite policy or quota.
-    pub subscriptions_rejected_indefinite: u64,
-    /// Total number of subscriptions explicitly cancelled.
-    pub subscriptions_cancelled: u64,
-    /// Total number of expired subscriptions purged.
-    pub subscriptions_purged: u64,
-    /// Total number of COV notifications sent (confirmed + unconfirmed).
-    pub notifications_sent: u64,
-    /// Total number of confirmed COV notifications sent.
-    pub notifications_confirmed: u64,
-    /// Total number of unconfirmed COV notifications sent.
-    pub notifications_unconfirmed: u64,
-    /// Total number of notification payload bytes sent.
-    pub notification_bytes_sent: u64,
-    /// Total number of notifications throttled due to per-event fanout or byte budget.
-    pub notifications_throttled_fanout: u64,
-    /// Total number of notifications throttled due to peer in-flight confirmed limit.
-    pub notifications_throttled_peer: u64,
-    /// Total number of pending timestamped COV-multiple changes discarded while
-    /// their reference stayed subscribed: evicted on overflow of the
-    /// per-context history bound, superseded by a newer delivered change when
-    /// an older notification failed, or, counted once per change, losing a
-    /// value too large for any notification to the subscriber even alone (the
-    /// rest of such a change still goes out). Changes split across several
-    /// notifications, one value per notification included, are not counted.
-    /// Only the first drop of each cause in a context logs a warning until the
-    /// context is admitted afresh, so this count is the running signal, for
-    /// instance for a subscriber whose maximum APDU cannot hold one timestamped
-    /// value.
-    pub timed_changes_dropped: u64,
-    /// Total number of times a COV-multiple report left out an untimestamped
-    /// reference because its values alone exceed one notification to the
-    /// subscriber. The value is not queued: the reference is evaluated again
-    /// at its next fanout, and each report that leaves it out counts once.
-    pub untimed_references_oversized: u64,
-}
 
 /// Atomic storage for COV telemetry counters.
 #[derive(Debug, Default)]
@@ -253,7 +37,12 @@ pub struct AtomicCovCounters {
     pub notification_bytes_sent: AtomicU64,
     /// Total number of notifications throttled due to per-event fanout or byte budget.
     pub notifications_throttled_fanout: AtomicU64,
-    /// Total number of notifications throttled due to peer in-flight confirmed limit.
+    /// Total number of confirmed notifications held back because their
+    /// peer already had its limit in flight, each counted once: a
+    /// subscription held back at several changes counts several times but
+    /// waits once, and goes with the value then current once its peer has
+    /// room, which may take more than one of the peer's reports ending
+    /// (#2671).
     pub notifications_throttled_peer: AtomicU64,
     /// Total number of pending timestamped COV-multiple changes discarded while
     /// their reference stayed subscribed: evicted on overflow of the
@@ -272,9 +61,77 @@ pub struct AtomicCovCounters {
     /// subscriber. The value is not queued: the reference is evaluated again
     /// at its next fanout, and each report that leaves it out counts once.
     pub untimed_references_oversized: AtomicU64,
+    /// Times a reference entered the queue of those waiting for room for
+    /// a confirmed report: when its report found no invoke ID free (#2661),
+    /// its peer at its in-flight limit or the pool of in-flight slots full
+    /// (#2671), unless it waited already, and again each time a look at it
+    /// was refused for want of room. Not in [`CovCounters`] yet, so the
+    /// server's API doesn't report these three. `queued` is `delivered`
+    /// plus `dropped` plus those still waiting.
+    pub(crate) owed_revisits_queued: AtomicU64,
+    /// Of those, handed to the fanout once room came back, or sent by
+    /// another fanout that found room first.
+    pub(crate) owed_revisits_delivered: AtomicU64,
+    /// Of those, dropped while they waited: the subscription was
+    /// cancelled, expired, removed or replaced (a replacement reports for
+    /// itself), or the server stopped.
+    pub(crate) owed_revisits_dropped: AtomicU64,
+    /// Confirmed notifications held back because the pool of in-flight
+    /// slots was full (#2671), each counted once, as
+    /// `notifications_throttled_peer` counts its own. Not in
+    /// [`CovCounters`] yet; the log line is throttled, so this is the count.
+    pub(crate) notifications_throttled_pool: AtomicU64,
+    /// The same for want of an invoke ID (#2661).
+    pub(crate) notifications_throttled_invoke_id: AtomicU64,
+    /// Confirmed reports refused because their subscriber, relayed from
+    /// another network, is at a broadcast or group form there (the one
+    /// octet `0xFF`, two octets starting `0x00` or `0xFF`, three of `0xFF`,
+    /// or six starting `FF:FF:FF:FF`; #2732): one per fanout that would
+    /// have sent the subscription a confirmed report. Its baseline never
+    /// moves, so once its value leaves the baseline every later fanout
+    /// counts again, a forced one (the initial report, a renewal) included.
+    /// Its unconfirmed notifications aren't held back. Not in
+    /// [`CovCounters`] yet; the warning is throttled, so this is the
+    /// count.
+    pub(crate) confirmed_broadcast_subscriber: AtomicU64,
 }
 
 impl AtomicCovCounters {
+    /// Add the counts a table mutation or evaluation reports (subscriptions,
+    /// and notifications cut off at their budget), and take its live count.
+    pub(crate) fn add(&self, counts: &CovCounters) {
+        for (counter, count) in [
+            (&self.subscriptions_created, counts.subscriptions_created),
+            (
+                &self.subscriptions_rejected_quota,
+                counts.subscriptions_rejected_quota,
+            ),
+            (
+                &self.subscriptions_rejected_capacity,
+                counts.subscriptions_rejected_capacity,
+            ),
+            (
+                &self.subscriptions_rejected_indefinite,
+                counts.subscriptions_rejected_indefinite,
+            ),
+            (
+                &self.subscriptions_cancelled,
+                counts.subscriptions_cancelled,
+            ),
+            (&self.subscriptions_purged, counts.subscriptions_purged),
+            (
+                &self.notifications_throttled_fanout,
+                counts.notifications_throttled_fanout,
+            ),
+        ] {
+            if count != 0 {
+                counter.fetch_add(count, Ordering::Relaxed);
+            }
+        }
+        self.subscriptions_active
+            .store(counts.subscriptions_active, Ordering::Relaxed);
+    }
+
     /// Return an instantaneous snapshot of all counters.
     pub fn snapshot(&self) -> CovCounters {
         CovCounters {
@@ -316,13 +173,27 @@ pub enum InFlightAcquireError {
 #[derive(Debug, Default)]
 pub struct CovInFlightTracker {
     peer_in_flight: Mutex<HashMap<CovRecipient, usize>>,
+    /// Wakes, once a notification's peer slot and pool permit are both
+    /// back, what waits for one to end: references owed a look (#2661,
+    /// #2671).
+    ended: tokio::sync::Notify,
+    /// The warning for a confirmed report held back by the full pool, and
+    /// the one for a report held back for want of an invoke ID: both wait
+    /// and lose nothing, so each warns at most once an interval (#2671).
+    pool_warning: WarnThrottle,
+    id_warning: WarnThrottle,
+    /// The warning for a confirmed report refused because its subscriber is
+    /// at a broadcast or group form on another network (#2732).
+    broadcast_warning: WarnThrottle,
 }
 
 /// RAII permit for an in-flight confirmed notification holding both a peer slot and a global permit.
 pub struct CovInFlightGuard {
     peer: CovRecipient,
     tracker: Arc<CovInFlightTracker>,
-    _global_permit: OwnedSemaphorePermit,
+    /// Given back first when the guard drops, so the wake that follows
+    /// finds the pool's permit returned too.
+    global_permit: Option<OwnedSemaphorePermit>,
 }
 
 impl std::fmt::Debug for CovInFlightGuard {
@@ -335,6 +206,7 @@ impl std::fmt::Debug for CovInFlightGuard {
 
 impl Drop for CovInFlightGuard {
     fn drop(&mut self) {
+        drop(self.global_permit.take());
         self.tracker.release(&self.peer);
     }
 }
@@ -347,7 +219,7 @@ impl CovInFlightTracker {
         max_per_peer: usize,
         global_semaphore: &Arc<Semaphore>,
     ) -> Result<CovInFlightGuard, InFlightAcquireError> {
-        let mut guard = self.peer_in_flight.lock().unwrap();
+        let mut guard = self.peer_in_flight.locked();
         let current = guard.get(&peer).copied().unwrap_or(0);
         if current >= max_per_peer {
             return Err(InFlightAcquireError::PeerLimitExceeded);
@@ -360,8 +232,36 @@ impl CovInFlightTracker {
         Ok(CovInFlightGuard {
             peer,
             tracker: Arc::clone(self),
-            _global_permit: global_permit,
+            global_permit: Some(global_permit),
         })
+    }
+
+    /// The throttle on the warning for a report the full pool held back.
+    pub(crate) fn pool_warning(&self) -> &WarnThrottle {
+        &self.pool_warning
+    }
+
+    /// The throttle on the warning for a report held back for want of an
+    /// invoke ID.
+    pub(crate) fn id_warning(&self) -> &WarnThrottle {
+        &self.id_warning
+    }
+
+    /// The throttle on the warning for a confirmed report refused because
+    /// its subscriber is at a broadcast or group form (#2732).
+    pub(crate) fn broadcast_warning(&self) -> &WarnThrottle {
+        &self.broadcast_warning
+    }
+
+    /// Each peer's confirmed notifications in flight now.
+    pub(crate) fn in_flight(&self) -> HashMap<CovRecipient, usize> {
+        self.peer_in_flight.locked().clone()
+    }
+
+    /// Completes once a confirmed notification in flight ends after this
+    /// is made, whether or not it was polled by then.
+    pub(crate) fn ended(&self) -> tokio::sync::futures::Notified<'_> {
+        self.ended.notified()
     }
 
     #[cfg(test)]
@@ -370,12 +270,14 @@ impl CovInFlightTracker {
     }
 
     fn release(&self, peer: &CovRecipient) {
-        let mut guard = self.peer_in_flight.lock().unwrap();
+        let mut guard = self.peer_in_flight.locked();
         if let Some(count) = guard.get_mut(peer) {
             *count = count.saturating_sub(1);
             if *count == 0 {
                 guard.remove(peer);
             }
         }
+        drop(guard);
+        self.ended.notify_waiters();
     }
 }

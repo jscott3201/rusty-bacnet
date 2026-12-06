@@ -2,55 +2,99 @@
 //! This request-scoped adapter never changes the database or service dispatch.
 #[path = "device_view_identity.rs"]
 mod identity;
-use crate::cov::active::LiveDeviceCov;
+use bacnet_device_core::cov::active::LiveDeviceCov;
+use bacnet_device_core::read::ReadOverlay;
+use bacnet_device_core::write::{identity_property, owned};
+use bacnet_objects::property_metadata::is_array_property;
 use bacnet_objects::{
-    audit::{AuditLogForwarding, AuditLogStorage, AuditReporterObject, ObjectAuditPolicy},
+    audit::AuditReporterObject,
     database::ObjectDatabase,
     device::EXECUTED_SERVICES,
-    event::EnrollmentSummaryCapability,
-    event_enrollment::{EventEnrollmentEvalState, EventEnrollmentMonitoredSource},
     file::{FileConfiguration, FileStorage},
-    log_buffer::{LogBufferRecords, LogRecordIdentity},
-    log_reporting::BufferReadyReport,
     property_metadata::{PropertyConformance, PropertyMetadata, PropertyWriteCapability},
-    schedule::ScheduleWrite,
-    traits::{BACnetObject, CovReportedProperty},
+    traits::{
+        AuditLog, AuditPolicy, BACnetObject, CalendarState, CommandRunner, CovReporting,
+        EnrollmentEval, EventReporting, LogBuffer,
+    },
 };
 use bacnet_types::{
-    calendar::SpecificDate,
-    constructed::BACnetObjectPropertyReference,
     enums::{ErrorClass, ErrorCode, ObjectType, PropertyIdentifier as P, ServiceSupported},
     error::Error,
     primitives::{ObjectIdentifier, PropertyValue},
 };
-use identity::{IdentityView, identity_property};
+use identity::IdentityView;
 use std::borrow::Cow;
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::sync::OnceLock;
 
-#[derive(Clone, Copy)]
+/// What a full client executes beside a full server on one node (#2617):
+/// I-Am and I-Have, which its discovery takes in, and the COV
+/// notifications of its subscriptions, of one object or of several
+/// (#2654), whose confirmed forms it acknowledges. The server already lists
+/// both event notifications, whose confirmed form it acknowledges.
+pub(crate) const NODE_CLIENT_SERVICES: &[ServiceSupported] = &[
+    ServiceSupported::I_AM,
+    ServiceSupported::I_HAVE,
+    ServiceSupported::CONFIRMED_COV_NOTIFICATION,
+    ServiceSupported::UNCONFIRMED_COV_NOTIFICATION,
+    ServiceSupported::CONFIRMED_COV_NOTIFICATION_MULTIPLE,
+    ServiceSupported::UNCONFIRMED_COV_NOTIFICATION_MULTIPLE,
+];
+
+/// What the Device's Protocol_Services_Supported lists, fixed when the
+/// server starts and carried by every read (two octets).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DeviceExecution {
-    FullServer,
-    Endpoint { writes: bool, reinitialize: bool },
+    /// A full server. With `time_sync` it executes TimeSynchronization and
+    /// UTCTimeSynchronization once a Device clock is installed: its policy
+    /// [executes](crate::server::TimeSyncPolicy::executes) them (#2617).
+    FullServer { time_sync: bool },
+    /// A full server on a node's seat beside the node's client role, which
+    /// executes [`NODE_CLIENT_SERVICES`] too: the Device lists what the
+    /// whole node executes (Clause 12.11.14). `time_sync` as for
+    /// [`FullServer`](Self::FullServer).
+    Node { time_sync: bool },
 }
 
+const _: () = assert!(std::mem::size_of::<DeviceExecution>() == 2);
+
+/// The Device's COV subscription lists every profile serves (Table 12-13,
+/// notes 9 and 18): the server runs SubscribeCOVPropertyMultiple too.
+const COV_LISTS: &[P] = &[
+    P::ACTIVE_COV_SUBSCRIPTIONS,
+    P::ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS,
+];
+
 impl DeviceExecution {
+    /// A full server's profile, beside a node's client role when `node`,
+    /// executing time synchronization as `policy` does.
+    pub(crate) fn server(node: bool, policy: &crate::server::TimeSyncPolicy) -> Self {
+        let time_sync = policy.executes();
+        if node {
+            Self::Node { time_sync }
+        } else {
+            Self::FullServer { time_sync }
+        }
+    }
+
+    /// Whether the profile executes both time-synchronization services
+    /// once a Device clock is installed.
+    fn time_sync(self) -> bool {
+        match self {
+            Self::FullServer { time_sync } | Self::Node { time_sync } => time_sync,
+        }
+    }
+
+    /// What the profile executes, with both time-synchronization services
+    /// only when it executes them and `clock`, a Device clock, is installed.
     pub(crate) fn services(self, clock: bool) -> impl Iterator<Item = ServiceSupported> {
+        let clock = clock && self.time_sync();
         let services = match self {
-            Self::FullServer => EXECUTED_SERVICES.to_vec(),
-            Self::Endpoint {
-                writes,
-                reinitialize,
-            } => {
-                let mut services = vec![ServiceSupported::READ_PROPERTY];
-                if writes {
-                    services.push(ServiceSupported::WRITE_PROPERTY);
-                }
-                if reinitialize {
-                    services.push(ServiceSupported::REINITIALIZE_DEVICE);
-                }
-                services
-            }
+            Self::FullServer { .. } => EXECUTED_SERVICES.to_vec(),
+            Self::Node { .. } => EXECUTED_SERVICES
+                .iter()
+                .chain(NODE_CLIENT_SERVICES)
+                .copied()
+                .collect(),
         };
         services.into_iter().filter(move |service| {
             clock
@@ -63,14 +107,10 @@ impl DeviceExecution {
     }
 }
 
-/// One execution profile and lazy clock availability, shared across a served request.
+/// One execution profile and lazy clock availability, shared across a served
+/// request: the server's [`ReadOverlay`]. The request's work limit and
+/// wildcard targets are its [`ReadScope`](bacnet_device_core::read::ReadScope).
 pub(crate) struct DeviceReadContext<'a> {
-    pub(crate) registered_port: Option<ObjectIdentifier>,
-    /// Result rows a single-property read of a Group's Present_Value may
-    /// expand, its own row and the member rows (#1172). ReadPropertyMultiple
-    /// charges its own budget instead; this starts at that budget's default,
-    /// and the endpoint responder sets its configured limit (#1215).
-    pub(crate) work_limit: usize,
     execution: DeviceExecution,
     db: &'a ObjectDatabase,
     clock: OnceLock<bool>,
@@ -83,8 +123,6 @@ impl<'a> DeviceReadContext<'a> {
     /// snapshot with [`with_live`](Self::with_live) once its plan is known.
     pub(crate) fn new(db: &'a ObjectDatabase, execution: DeviceExecution) -> Self {
         Self {
-            registered_port: None,
-            work_limit: crate::server::ReadPropertyMultipleBudget::default().max_result_elements,
             execution,
             db,
             clock: OnceLock::new(),
@@ -92,7 +130,7 @@ impl<'a> DeviceReadContext<'a> {
             identity: None,
         }
     }
-    /// The same context, serving the selected Device's COV lists from `live`.
+    /// The same context, serving the local Device's COV lists from `live`.
     /// A request plans with the context alone, since planning reads no value,
     /// then samples the lists its plan reads and serves them from here (#1213).
     pub(crate) fn with_live<'b>(self, live: Option<&'b LiveDeviceCov>) -> DeviceReadContext<'b>
@@ -100,8 +138,6 @@ impl<'a> DeviceReadContext<'a> {
         'a: 'b,
     {
         DeviceReadContext {
-            registered_port: self.registered_port,
-            work_limit: self.work_limit,
             execution: self.execution,
             db: self.db,
             clock: self.clock,
@@ -109,11 +145,12 @@ impl<'a> DeviceReadContext<'a> {
             identity: self.identity,
         }
     }
-    /// Only full-server service bits depend on clock availability. Cache both
-    /// answers for this request; Device time values and metadata stay live.
+    /// Only a server's time-synchronization bits depend on clock
+    /// availability, and only while it executes those services. Cache the
+    /// clock answer for this request; Device time values and metadata stay
+    /// live.
     fn clock_available(&self) -> bool {
-        matches!(self.execution, DeviceExecution::FullServer)
-            && *self.clock.get_or_init(|| self.db.clock_frame().is_some())
+        self.execution.time_sync() && *self.clock.get_or_init(|| self.db.clock_frame().is_some())
     }
     pub(crate) fn with_identity(
         mut self,
@@ -126,14 +163,6 @@ impl<'a> DeviceReadContext<'a> {
     pub(crate) fn device_oid(&self) -> Option<ObjectIdentifier> {
         self.identity.map(|identity| identity.oid)
     }
-    pub(crate) fn with_registered_port(mut self, oid: Option<ObjectIdentifier>) -> Self {
-        self.registered_port = oid;
-        self
-    }
-    pub(crate) fn with_work_limit(mut self, limit: usize) -> Self {
-        self.work_limit = limit;
-        self
-    }
     pub(crate) fn object<'b>(&'b self, object: &'b dyn BACnetObject) -> DeviceReadView<'b> {
         DeviceReadView {
             object,
@@ -142,29 +171,20 @@ impl<'a> DeviceReadContext<'a> {
     }
 }
 
+impl<'c> ReadOverlay for DeviceReadContext<'c> {
+    type View<'a>
+        = DeviceReadView<'a>
+    where
+        Self: 'a;
+
+    fn view<'a>(&'a self, stored: &'a dyn BACnetObject) -> Option<DeviceReadView<'a>> {
+        Some(self.object(stored))
+    }
+}
+
 pub(crate) struct DeviceReadView<'a> {
     object: &'a dyn BACnetObject,
     context: &'a DeviceReadContext<'a>,
-}
-
-fn owned(property: P) -> bool {
-    matches!(
-        property,
-        P::PROTOCOL_SERVICES_SUPPORTED
-            | P::PROPERTY_LIST
-            | P::ACTIVE_COV_SUBSCRIPTIONS
-            | P::ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS
-            | P::DEVICE_ADDRESS_BINDING
-    )
-}
-/// Executor-owned fields cannot be assigned through a custom Device writer.
-/// Call only after the existing object/index/value and authorization preflight.
-pub(crate) fn check_executor_owned_write(oid: ObjectIdentifier, property: P) -> Result<(), Error> {
-    if oid.object_type() == ObjectType::DEVICE && (owned(property) || identity_property(property)) {
-        Err(property_error(ErrorCode::WRITE_ACCESS_DENIED))
-    } else {
-        Ok(())
-    }
 }
 
 fn property_error(code: ErrorCode) -> Error {
@@ -184,8 +204,8 @@ impl DeviceReadView<'_> {
     fn is_device(&self) -> bool {
         self.object.object_identifier().object_type() == ObjectType::DEVICE
     }
-    fn cov_present(&self) -> bool {
-        matches!(self.context.execution, DeviceExecution::FullServer)
+    fn cov_present(&self, property: P) -> bool {
+        COV_LISTS.contains(&property)
     }
 }
 
@@ -208,64 +228,40 @@ impl BACnetObject for DeviceReadView<'_> {
         if !self.is_device() || !owned(property) {
             return self.object.read_property(property, index);
         }
-        if index.is_some() && !self.is_array_property(property) {
+        if index.is_some() && !is_array_property(self, property) {
             return Err(property_error(ErrorCode::PROPERTY_IS_NOT_AN_ARRAY));
         }
         match property {
-            P::PROPERTY_LIST => {
-                let properties: Vec<_> = self
-                    .property_list()
-                    .iter()
-                    .copied()
-                    .filter(|property| {
-                        !matches!(
-                            *property,
-                            P::OBJECT_IDENTIFIER
-                                | P::OBJECT_NAME
-                                | P::OBJECT_TYPE
-                                | P::PROPERTY_LIST
-                        )
-                    })
-                    .collect();
-                match index {
-                    None => Ok(PropertyValue::List(
-                        properties
-                            .iter()
-                            .map(|property| PropertyValue::Enumerated(property.to_raw()))
-                            .collect(),
-                    )),
-                    Some(0) => Ok(PropertyValue::Unsigned(properties.len() as u64)),
-                    Some(index) => properties
-                        .get((index - 1) as usize)
-                        .map(|property| PropertyValue::Enumerated(property.to_raw()))
-                        .ok_or_else(|| property_error(ErrorCode::INVALID_ARRAY_INDEX)),
-                }
-            }
+            P::PROPERTY_LIST => bacnet_objects::property_metadata::read_property_list(
+                &self.property_metadata(),
+                index,
+            ),
+            // As long as the claimed revision's Clause 21 production
+            // (#2846): the identity's claim for its Device, the one source
+            // Protocol_Revision and the object-types string have too; the
+            // database's for any other Device it holds.
             P::PROTOCOL_SERVICES_SUPPORTED => {
-                // Clause 21 BACnetServicesSupported: 49 defined bits, MSB first.
-                let mut data = vec![0; 7];
-                for service in self
+                let services = self
                     .context
                     .execution
-                    .services(self.context.clock_available())
-                {
-                    let bit = usize::from(service.to_raw());
-                    data[bit / 8] |= 0x80 >> (bit % 8);
-                }
-                Ok(PropertyValue::BitString {
-                    unused_bits: 7,
-                    data,
-                })
+                    .services(self.context.clock_available());
+                let claimed = self.identity().map_or_else(
+                    || self.context.db.protocol_revision(),
+                    |identity| identity.revision,
+                );
+                Ok(bacnet_objects::device::supported_bits_value(
+                    claimed.services_supported(services),
+                ))
             }
             // The server's bindings, as the request sampled them for the
-            // selected Device (#1369). Any other Device, and an endpoint,
-            // which keeps no bindings to serve, read an empty list.
+            // local Device, the identity's (#1369, #2227). Any other Device
+            // reads an empty list.
             P::DEVICE_ADDRESS_BINDING => Ok(self
                 .context
                 .live
                 .and_then(|live| live.resolve(self.object_identifier(), property))
                 .unwrap_or_else(|| PropertyValue::List(Vec::new()))),
-            _ if self.cov_present() => Ok(self
+            _ if self.cov_present(property) => Ok(self
                 .context
                 .live
                 .and_then(|live| live.resolve(self.object_identifier(), property))
@@ -286,33 +282,7 @@ impl BACnetObject for DeviceReadView<'_> {
         if !self.is_device() {
             return self.object.property_metadata();
         }
-        let original = self.object.property_metadata();
-        let mut rows: Vec<_> = if original.is_empty() {
-            let required = self.object.required_properties();
-            self.object
-                .property_list()
-                .iter()
-                .copied()
-                .map(|property| {
-                    PropertyMetadata::new(
-                        property,
-                        if required.contains(&property) {
-                            PropertyConformance::RequiredRead
-                        } else {
-                            PropertyConformance::Optional
-                        },
-                        None,
-                        if self.object.is_writable_property(property) {
-                            PropertyWriteCapability::Always
-                        } else {
-                            PropertyWriteCapability::ReadOnly
-                        },
-                    )
-                })
-                .collect()
-        } else {
-            original.into_owned()
-        };
+        let mut rows = self.object.property_metadata().into_owned();
         rows.retain(|row| !self.owns(row.property_identifier));
         if let Some(identity) = self.identity() {
             rows.extend(identity.properties().map(|property| {
@@ -336,180 +306,56 @@ impl BACnetObject for DeviceReadView<'_> {
                 PropertyWriteCapability::ReadOnly,
             ));
         }
-        if self.cov_present() {
-            for property in [
-                P::ACTIVE_COV_SUBSCRIPTIONS,
-                P::ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS,
-            ] {
-                rows.push(PropertyMetadata::new(
-                    property,
-                    PropertyConformance::Optional,
-                    None,
-                    PropertyWriteCapability::ReadOnly,
-                ));
-            }
+        for &property in COV_LISTS {
+            rows.push(PropertyMetadata::new(
+                property,
+                PropertyConformance::Optional,
+                None,
+                PropertyWriteCapability::ReadOnly,
+            ));
         }
         rows.sort_by_key(|row| row.property_identifier.to_raw());
         Cow::Owned(rows)
     }
-    fn property_list(&self) -> Cow<'static, [P]> {
-        if !self.is_device() {
-            return self.object.property_list();
-        }
-        Cow::Owned(
-            self.property_metadata()
-                .iter()
-                .map(|row| row.property_identifier)
-                .collect(),
-        )
-    }
-    fn required_properties(&self) -> Cow<'static, [P]> {
-        if !self.is_device() {
-            return self.object.required_properties();
-        }
-        bacnet_objects::property_metadata::required_properties_from_metadata(
-            &self.property_metadata(),
-        )
-    }
-    fn is_array_property(&self, property: P) -> bool {
-        if self.is_device() && self.owns(property) {
-            property == P::PROPERTY_LIST
-        } else {
-            self.object.is_array_property(property)
-        }
-    }
-    /// ReadRange asks this of the served object (#1046): the two COV lists
-    /// and Device_Address_Binding are BACnetLISTs, Property_List is an array
-    /// and the services bit string is a single value.
-    fn is_list_property(&self, property: P) -> bool {
-        if self.is_device() && self.owns(property) {
-            matches!(
-                property,
-                P::ACTIVE_COV_SUBSCRIPTIONS
-                    | P::ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS
-                    | P::DEVICE_ADDRESS_BINDING
-            )
-        } else {
-            self.object.is_list_property(property)
-        }
-    }
-    fn is_writable_property(&self, property: P) -> bool {
-        if self.is_device() && self.owns(property) {
-            false
-        } else {
-            self.object.is_writable_property(property)
-        }
-    }
-    /// A frozen copy can't carry this request's executor-owned values, so a
-    /// Device offers none and a caller reads the view itself.
-    fn cov_snapshot_internal(&self) -> Option<Box<dyn BACnetObject>> {
-        if self.is_device() {
-            None
-        } else {
-            self.object.cov_snapshot_internal()
-        }
-    }
-
     // Every other read-only query is the wrapped object's own answer (#1076);
     // `tests::the_view_forwards_every_read_query` runs each query the trait
     // declares and fails on one this list lacks. The mutating hooks keep their
     // trait defaults: the view borrows the object shared and serves reads only.
-    fn audit_object_policy_internal(&self) -> ObjectAuditPolicy {
-        self.object.audit_object_policy_internal()
+    fn audit_policy(&self) -> Option<&dyn AuditPolicy> {
+        self.object.audit_policy()
     }
-    fn audit_reporter_internal(&self) -> Option<&AuditReporterObject> {
-        self.object.audit_reporter_internal()
+    fn audit_reporter(&self) -> Option<&AuditReporterObject> {
+        self.object.audit_reporter()
     }
-    fn next_monotonic_deadline_internal(&self) -> Option<Duration> {
-        self.object.next_monotonic_deadline_internal()
+    fn command_runner(&self) -> Option<&dyn CommandRunner> {
+        self.object.command_runner()
     }
-    fn lighting_blink_count_internal(&self) -> u64 {
-        self.object.lighting_blink_count_internal()
+    fn event_reporting(&self) -> Option<&dyn EventReporting> {
+        self.object.event_reporting()
     }
-    fn is_createable(&self) -> bool {
-        self.object.is_createable()
+    fn event_standing(&self) -> bacnet_objects::traits::EventStanding {
+        self.object.event_standing()
     }
-    fn creation_only_properties(&self) -> &'static [P] {
-        self.object.creation_only_properties()
+    fn enrollment_eval(&self) -> Option<&dyn EnrollmentEval> {
+        self.object.enrollment_eval()
     }
-    fn is_deleteable(&self) -> bool {
-        self.object.is_deleteable()
+    fn cov(&self) -> Option<&dyn CovReporting> {
+        self.object.cov()
     }
-    fn supports_access_event_batch_internal(&self) -> bool {
-        self.object.supports_access_event_batch_internal()
+    fn calendar_state(&self) -> Option<&dyn CalendarState> {
+        self.object.calendar_state()
     }
-
-    fn supports_cov(&self) -> bool {
-        self.object.supports_cov()
+    fn audit_log(&self) -> Option<&dyn AuditLog> {
+        self.object.audit_log()
     }
-    fn supports_subscribe_cov_property(&self) -> bool {
-        self.object.supports_subscribe_cov_property()
+    fn file_configuration(&self) -> Option<&dyn FileConfiguration> {
+        self.object.file_configuration()
     }
-    fn staging_generation_internal(&self) -> Option<u64> {
-        self.object.staging_generation_internal()
+    fn file_storage(&self) -> Option<&dyn FileStorage> {
+        self.object.file_storage()
     }
-    fn command_generation_internal(&self) -> Option<u64> {
-        self.object.command_generation_internal()
-    }
-    fn enrollment_summary_capability_internal(&self) -> Option<EnrollmentSummaryCapability> {
-        self.object.enrollment_summary_capability_internal()
-    }
-    fn supports_cov_property(&self, property: P) -> bool {
-        self.object.supports_cov_property(property)
-    }
-    fn cov_increment(&self) -> Option<f64> {
-        self.object.cov_increment()
-    }
-    fn cov_reported_properties(&self) -> &'static [CovReportedProperty] {
-        self.object.cov_reported_properties()
-    }
-    fn calendar_state_internal(&self, day: SpecificDate) -> Option<bool> {
-        self.object.calendar_state_internal(day)
-    }
-    fn retry_refusals_naming(&self, target: ObjectIdentifier) -> Option<ScheduleWrite> {
-        self.object.retry_refusals_naming(target)
-    }
-    fn enrollment_eval_state_internal(&self) -> Option<EventEnrollmentEvalState> {
-        self.object.enrollment_eval_state_internal()
-    }
-    fn enrollment_eval_source_internal(&self) -> Option<Option<EventEnrollmentMonitoredSource>> {
-        self.object.enrollment_eval_source_internal()
-    }
-    fn input_reference_internal(&self) -> Option<Option<&BACnetObjectPropertyReference>> {
-        self.object.input_reference_internal()
-    }
-    fn reliability_evaluation_inhibited_internal(&self) -> bool {
-        self.object.reliability_evaluation_inhibited_internal()
-    }
-    fn audit_log_storage_internal(&self) -> Option<&dyn AuditLogStorage> {
-        self.object.audit_log_storage_internal()
-    }
-    fn audit_log_forwarding_internal(&self) -> Option<Arc<AuditLogForwarding>> {
-        self.object.audit_log_forwarding_internal()
-    }
-    fn file_configuration_internal(&self) -> Option<&dyn FileConfiguration> {
-        self.object.file_configuration_internal()
-    }
-    fn file_storage_internal(&self) -> Option<&dyn FileStorage> {
-        self.object.file_storage_internal()
-    }
-    fn log_record_identities_internal(&self) -> Option<Vec<LogRecordIdentity>> {
-        self.object.log_record_identities_internal()
-    }
-    fn log_buffer_internal(&self) -> Option<&dyn LogBufferRecords> {
-        self.object.log_buffer_internal()
-    }
-    fn logs_received_event_notifications_internal(&self) -> bool {
-        self.object.logs_received_event_notifications_internal()
-    }
-    fn log_collecting_internal(&self) -> bool {
-        self.object.log_collecting_internal()
-    }
-    fn buffer_ready_report_internal(&self) -> Option<BufferReadyReport> {
-        self.object.buffer_ready_report_internal()
-    }
-    fn event_algorithm_inhibit_reference_internal(&self) -> Option<BACnetObjectPropertyReference> {
-        self.object.event_algorithm_inhibit_reference_internal()
+    fn log_buffer(&self) -> Option<&dyn LogBuffer> {
+        self.object.log_buffer()
     }
 }
 

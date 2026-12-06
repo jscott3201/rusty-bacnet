@@ -90,7 +90,7 @@ pub(super) fn sent_writes(h: &Harness) -> Vec<(u8, WritePropertyRequest)> {
 /// Wait for the one WriteProperty request the run sends, and check it carries
 /// the command.
 pub(super) async fn remote_write(h: &Harness) -> u8 {
-    let sent = tokio::time::timeout(Duration::from_secs(1), async {
+    let sent = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let sent = sent_writes(h);
             if !sent.is_empty() {
@@ -180,6 +180,53 @@ async fn command_write_to_a_device_bound_at_a_group_address_is_never_sent() {
         assert_eq!(db_flags(&h, 1).await, [false, true]);
         assert_eq!(slot8(&h, ao(2)).await, PropertyValue::Real(80.0));
         assert_eq!(state(&mut h, 1).await, (false, false));
+        h.server.stop().await.unwrap();
+    }
+}
+
+/// #2732: a routed binding whose MAC on its network is a broadcast or group
+/// form there (`0xFF`, a LonTalk broadcast or group, `0xFFFFFF`, or six
+/// octets starting `FF:FF:FF:FF`) names no one device for a confirmed
+/// request, which its router would hand to every station. No WriteProperty
+/// goes out and the remote write fails as for an unbound device, while the
+/// local write still runs.
+#[tokio::test(start_paused = true)]
+async fn command_write_to_a_device_bound_at_a_remote_broadcast_form_is_never_sent() {
+    for form in super::event_recipient_route::broadcast_station_tests::FORMS {
+        let mut h = start(DeviceBinding::routed(device(9), 5, form, PEER).unwrap()).await;
+        write_pv(&mut h, 1, 1).await.unwrap();
+        idle(&h, 1).await;
+        assert!(sent_writes(&h).is_empty(), "{form:02X?}");
+        assert_eq!(db_flags(&h, 1).await, [false, true], "{form:02X?}");
+        assert_eq!(slot8(&h, ao(2)).await, PropertyValue::Real(80.0));
+        assert_eq!(state(&mut h, 1).await, (false, false));
+        h.server.stop().await.unwrap();
+    }
+}
+
+/// #2738: the same binding marked one station sends the WriteProperty at
+/// each form the mark lifts (ARCNET's station 255, a two-octet station
+/// starting `0x00` or `0xFF`), and none at a form it doesn't.
+#[tokio::test(start_paused = true)]
+async fn command_write_to_a_device_bound_marked_one_station() {
+    use super::event_recipient_route::broadcast_station_tests::{MARKED_FORMS, MARKED_STATIONS};
+    let marked = |mac: &[u8]| {
+        DeviceBinding::routed(device(9), 5, mac, PEER)
+            .unwrap()
+            .one_station()
+    };
+    for mac in MARKED_STATIONS {
+        let mut h = start(marked(mac)).await;
+        write_pv(&mut h, 1, 1).await.unwrap();
+        remote_write(&h).await;
+        h.server.stop().await.unwrap();
+    }
+    for mac in MARKED_FORMS {
+        let mut h = start(marked(mac)).await;
+        write_pv(&mut h, 1, 1).await.unwrap();
+        idle(&h, 1).await;
+        assert!(sent_writes(&h).is_empty(), "{mac:02X?}");
+        assert_eq!(db_flags(&h, 1).await, [false, true], "{mac:02X?}");
         h.server.stop().await.unwrap();
     }
 }

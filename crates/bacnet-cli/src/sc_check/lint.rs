@@ -9,11 +9,14 @@
 //!   after the inspection time; a key that does not match the leaf or cannot be
 //!   used; and an input that cannot be read or decoded.
 //! - Warnings (expiry within 30 days, a leaf no bundle CA issued directly, a
-//!   key file others can read, an unreadable CA or chain entry, a leaf that
-//!   starts within the skew allowance, inputs past the inspection limits, and
+//!   chain longer than a peer's default limit of 4 certificates, a key file
+//!   others can read, an unreadable CA or chain entry, a leaf that starts
+//!   within the skew allowance, inputs past the inspection limits, and
 //!   interpretation limits) can be overridden: the TUI asks for an explicit
 //!   confirmation, one-shots log them and go on.
-//! - Notices only record what was not assessed.
+//! - Notices record what was not assessed, and sc-check's warning on a leaf
+//!   off the required profile's P-256 and SHA-256: a site picks its key type
+//!   on purpose, so a dial neither logs that nor asks to confirm it (#2873).
 
 use super::{Diagnostic, projection};
 use bacnet_transport::sc_tls::inspection::{
@@ -97,6 +100,8 @@ fn weigh(report: &ScPemInspection, diagnostic: Diagnostic) -> Finding {
             _ => Weight::Hard,
         },
         ("error", _) => Weight::Hard,
+        // A site's chosen key type, not a fault: sc-check warns, a dial notes it.
+        ("warning", "algorithm.beyond_required_profile") => Weight::Notice,
         ("warning", _) => Weight::Warning,
         _ => Weight::Notice,
     };
@@ -180,23 +185,57 @@ impl Lint {
     }
 }
 
+/// The pre-dial warnings of a node's hub check (#2855): `hub_name_check.off`
+/// when the check is off, and `hub_key_pins.none` when it is off with no
+/// pin, saying what that allows. None at the default. They are warnings,
+/// never refusals: off is a setting the operator chose, and AB.7.4 itself
+/// does not check the name. The TUI asks for them to be confirmed;
+/// one-shots log them.
+pub(crate) fn hub_check(
+    name_check: bacnet_transport::sc::ScHubNameCheck,
+    pins: &bacnet_transport::sc::ScHubKeyPins,
+) -> Vec<Finding> {
+    if name_check != bacnet_transport::sc::ScHubNameCheck::Off {
+        return Vec::new();
+    }
+    let mut findings = vec![Finding {
+        weight: Weight::Warning,
+        code: "hub_name_check.off".into(),
+        text: "Hub name check off: the hub's certificate need not name the host in the hub \
+               URL; every other check still applies."
+            .into(),
+    }];
+    if pins.is_empty() {
+        findings.push(Finding {
+            weight: Weight::Warning,
+            code: "hub_key_pins.none".into(),
+            text: "No key pin: with the hub name check off, any holder of a certificate from \
+                   a trusted CA who can take the hub's address could pose as the hub."
+                .into(),
+        });
+    }
+    findings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bacnet_test_pki::{Ca, Key, KeyAlg, Leaf, Spec};
 
     const NOW: i64 = 1_704_067_200; // 2024-01-01T00:00:00Z
 
     /// A self-signed certificate valid from NOW for `days`, and its key.
     fn files(dir: &Path, days: u64) -> (std::path::PathBuf, std::path::PathBuf) {
-        let pair = rcgen::KeyPair::generate().unwrap();
-        let mut params = rcgen::CertificateParams::new(vec!["node".into()]).unwrap();
-        params.not_before = rcgen::date_time_ymd(2024, 1, 1);
-        params.not_after = params.not_before + std::time::Duration::from_secs(days * 86_400);
+        let leaf = Leaf::self_signed(Spec::names(["node"]).valid_for((2024, 1, 1), days_of(days)));
         let cert = dir.join("node.pem");
         let key = dir.join("node.key");
-        std::fs::write(&cert, params.self_signed(&pair).unwrap().pem()).unwrap();
-        std::fs::write(&key, pair.serialize_pem()).unwrap();
+        std::fs::write(&cert, leaf.pem()).unwrap();
+        std::fs::write(&key, leaf.key().pem()).unwrap();
         (cert, key)
+    }
+
+    fn days_of(days: u64) -> std::time::Duration {
+        std::time::Duration::from_secs(days * 86_400)
     }
 
     fn codes(lint: &Lint, weight: Weight) -> Vec<&str> {
@@ -241,7 +280,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (cert, _) = files(dir.path(), 400);
         let other = dir.path().join("other.key");
-        std::fs::write(&other, rcgen::KeyPair::generate().unwrap().serialize_pem()).unwrap();
+        std::fs::write(&other, Key::generate(KeyAlg::P256).pem()).unwrap();
         let lint = Lint::run(&cert, Some(&cert), Some(&other), Some(NOW)).unwrap();
         assert_eq!(codes(&lint, Weight::Hard), ["key.mismatch"]);
         assert!(lint.refusal().unwrap().contains("Key file:"));
@@ -271,13 +310,7 @@ mod tests {
 
     /// A self-signed CA certificate, as PEM.
     fn ca_pem(name: &str) -> String {
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        params
-            .distinguished_name
-            .push(rcgen::DnType::CommonName, name);
-        let key = rcgen::KeyPair::generate().unwrap();
-        params.self_signed(&key).unwrap().pem()
+        Ca::root(Spec::new().common_name(name)).pem()
     }
 
     #[test]
@@ -300,6 +333,152 @@ mod tests {
         assert_eq!(codes(&lint, Weight::Hard), ["certificate.malformed"]);
     }
 
+    /// This node's chain past a peer's default limit of 4 (#2891) warns:
+    /// the hub would refuse it with certificate_unknown, naming no count.
+    /// Four certificates do not, and neither refuses the dial.
+    #[test]
+    fn a_chain_past_the_default_peer_limit_warns() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = files(dir.path(), 400);
+        let leaf = std::fs::read_to_string(&cert).unwrap();
+        for (cas, warned) in [(3, false), (4, true)] {
+            let chain = dir.path().join(format!("chain-{cas}.pem"));
+            let extra: String = (0..cas).map(|i| ca_pem(&format!("CA {i}"))).collect();
+            std::fs::write(&chain, format!("{leaf}{extra}")).unwrap();
+            let lint = Lint::run(&chain, Some(&cert), Some(&key), Some(NOW)).unwrap();
+            assert!(lint.refusal().is_none(), "{cas}: {:?}", lint.findings);
+            let finding = lint
+                .of(Weight::Warning)
+                .find(|f| f.code == "chain.over_default_limit");
+            assert_eq!(finding.is_some(), warned, "{cas}: {:?}", lint.findings);
+            if let Some(finding) = finding {
+                assert!(
+                    finding.text.starts_with("Operational certificate: ")
+                        && finding.text.contains("holds 5 certificates")
+                        && finding.text.contains("more than 4"),
+                    "{finding:?}"
+                );
+            }
+        }
+    }
+
+    /// A CA with a key of `ca_key` and a leaf with a key of `leaf_key` that
+    /// it issued, valid from NOW for 400 days, as files: the CA, the leaf
+    /// and its key.
+    fn site(dir: &Path, name: &str, ca_key: KeyAlg, leaf_key: KeyAlg) -> [std::path::PathBuf; 3] {
+        let ca = Ca::root(Spec::new().common_name(format!("{name} CA")).key(ca_key));
+        let leaf = ca.leaf(
+            Spec::names(["node"])
+                .key(leaf_key)
+                .valid_for((2024, 1, 1), days_of(400)),
+        );
+        let paths = [
+            dir.join(format!("{name}-ca.pem")),
+            dir.join(format!("{name}.pem")),
+            dir.join(format!("{name}.key")),
+        ];
+        for (path, text) in paths.iter().zip([ca.pem(), leaf.pem(), leaf.key().pem()]) {
+            std::fs::write(path, text).unwrap();
+        }
+        paths
+    }
+
+    /// A leaf off the required profile's one signature (#2873) is a warning
+    /// in sc-check and a notice before a dial, and the finding names each
+    /// part that is off it: the leaf's key, the signature on it, and the key
+    /// of the CA file's CA that signed it. A P-256 site has no such finding,
+    /// and none of these refuses a dial.
+    #[test]
+    fn a_leaf_beyond_the_required_profile_is_a_notice_before_a_dial() {
+        let dir = tempfile::tempdir().unwrap();
+        let p384 = || KeyAlg::P384;
+        let rsa = || KeyAlg::Rsa3072;
+        let p256 = || KeyAlg::P256;
+        const CODE: &str = "algorithm.beyond_required_profile";
+        let leaf_key = "the leaf's key is";
+        let signed = "its CA signed it with";
+        let ca_key = "the --sc-ca CA that signed it has a key of";
+        let cases = [
+            ("p256", p256(), p256(), None),
+            (
+                "p384",
+                p384(),
+                p384(),
+                Some(vec![
+                    "the leaf's key is ECDSA P-384",
+                    "its CA signed it with ecdsa-with-SHA384",
+                    "the --sc-ca CA that signed it has a key of ECDSA P-384",
+                ]),
+            ),
+            (
+                "rsa",
+                rsa(),
+                rsa(),
+                Some(vec![
+                    "the leaf's key is RSA 3072",
+                    "its CA signed it with sha256WithRSAEncryption",
+                    "the --sc-ca CA that signed it has a key of RSA 3072",
+                ]),
+            ),
+            // A P-256 leaf of a P-384 CA: only the CA's part is off.
+            (
+                "mixed",
+                p384(),
+                p256(),
+                Some(vec![
+                    "its CA signed it with ecdsa-with-SHA384",
+                    "the --sc-ca CA that signed it has a key of ECDSA P-384",
+                ]),
+            ),
+        ];
+        for (name, ca, leaf, parts) in cases {
+            let [ca, cert, key] = site(dir.path(), name, ca, leaf);
+            let lint = Lint::run(&cert, Some(&ca), Some(&key), Some(NOW)).unwrap();
+            assert!(lint.refusal().is_none(), "{name}: {:?}", lint.findings);
+            let found: Vec<&Finding> = lint.findings.iter().filter(|f| f.code == CODE).collect();
+            // sc-check's own diagnostic, which the lint reweighs.
+            let audit: Vec<&str> = projection::diagnostics(lint.report.as_ref().unwrap())
+                .into_iter()
+                .filter(|d| d.code == CODE)
+                .map(|d| d.severity)
+                .collect();
+            let Some(parts) = parts else {
+                assert!(found.is_empty() && audit.is_empty(), "{name}: {found:?}");
+                continue;
+            };
+            assert_eq!(audit, ["warning"], "{name}");
+            let [finding] = found[..] else {
+                panic!("{name}: {found:?}")
+            };
+            assert_eq!(finding.weight, Weight::Notice, "{name}");
+            let text = &finding.text;
+            assert!(
+                text.starts_with("Operational certificate [0]: ")
+                    && text.contains("whose one signature is ecdsa_secp256r1_sha256")
+                    && text.contains("peer that implements only that profile cannot"),
+                "{name}: {text}"
+            );
+            for part in [leaf_key, signed, ca_key] {
+                let expected = parts.iter().find(|p| p.starts_with(part));
+                match expected {
+                    Some(expected) => assert!(text.contains(expected), "{name}: {text}"),
+                    None => assert!(!text.contains(part), "{name}: {text}"),
+                }
+            }
+            // Without a CA file the leaf's own parts are still found.
+            if name == "p384" {
+                let lint = Lint::run(&cert, None, Some(&key), Some(NOW)).unwrap();
+                let text = &lint
+                    .of(Weight::Notice)
+                    .find(|f| f.code == CODE)
+                    .expect("a notice without a CA file")
+                    .text;
+                assert!(text.contains(leaf_key) && text.contains(signed), "{text}");
+                assert!(!text.contains(ca_key), "{text}");
+            }
+        }
+    }
+
     #[test]
     fn inputs_past_the_inspection_limits_warn_instead_of_refusing() {
         let dir = tempfile::tempdir().unwrap();
@@ -314,5 +493,33 @@ mod tests {
             codes(&lint, Weight::Warning),
             ["credentials.too_many_certificates"]
         );
+    }
+
+    /// The hub check warns only when off (#2855), and says what no pin
+    /// allows only when there is none; never a refusal.
+    #[test]
+    fn a_hub_name_check_turned_off_warns() {
+        use bacnet_transport::sc::{ScHubKeyPins, ScHubNameCheck, ScKeyPin};
+        let none = ScHubKeyPins::default();
+        let one = ScHubKeyPins::new([ScKeyPin::from_sha256([7; 32])]).unwrap();
+        let codes = |check, pins: &ScHubKeyPins| -> Vec<String> {
+            let findings = super::hub_check(check, pins);
+            assert!(findings.iter().all(|f| f.weight == Weight::Warning));
+            findings.into_iter().map(|f| f.code).collect()
+        };
+        assert!(codes(ScHubNameCheck::Required, &none).is_empty());
+        assert!(codes(ScHubNameCheck::Required, &one).is_empty());
+        assert_eq!(codes(ScHubNameCheck::Off, &one), ["hub_name_check.off"]);
+        assert_eq!(
+            codes(ScHubNameCheck::Off, &none),
+            ["hub_name_check.off", "hub_key_pins.none"]
+        );
+        let texts: Vec<String> = super::hub_check(ScHubNameCheck::Off, &none)
+            .into_iter()
+            .map(|f| f.text)
+            .collect();
+        assert!(texts[0].starts_with("Hub name check off:"), "{texts:?}");
+        assert!(texts[1].starts_with("No key pin:"), "{texts:?}");
+        assert!(texts[1].contains("could pose as the hub"), "{texts:?}");
     }
 }

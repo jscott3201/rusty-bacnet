@@ -1,6 +1,6 @@
 [
   {
-    "label": "Start with v0.15",
+    "label": "Start with v0.16",
     "items": [
       {
         "label": "Choose your path",
@@ -64,6 +64,10 @@
         "slug": "connect/bacnet-sc"
       },
       {
+        "label": "Post-quantum key exchange",
+        "slug": "connect/post-quantum"
+      },
+      {
         "label": "MS/TP & RS-485",
         "slug": "connect/mstp"
       },
@@ -91,6 +95,10 @@
       {
         "label": "AI agents (MCP)",
         "slug": "guides/ai-agents"
+      },
+      {
+        "label": "MCP host setup",
+        "slug": "guides/mcp-hosts"
       }
     ]
   },
@@ -265,6 +273,10 @@
       {
         "label": "Upgrade notes",
         "slug": "project/upgrading"
+      },
+      {
+        "label": "Upgrade to v0.16.0",
+        "slug": "project/upgrading/v0-16"
       },
       {
         "label": "Upgrade to v0.15.0",

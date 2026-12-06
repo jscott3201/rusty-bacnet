@@ -13,7 +13,7 @@ use bacnet_types::enums::{LifeSafetyState, SilencedState};
 
 /// Decode one unconfirmed COV notification, keeping the subscriber handle so
 /// tests can attribute each payload to its subscription.
-fn decode_cov_notification(apdu: &Apdu) -> COVNotificationRequest {
+fn decode_cov_notification(apdu: &Apdu) -> CovNotificationRequest {
     let Apdu::UnconfirmedRequest(request) = apdu else {
         panic!("expected unconfirmed COV notification, got {apdu:?}");
     };
@@ -21,13 +21,13 @@ fn decode_cov_notification(apdu: &Apdu) -> COVNotificationRequest {
         request.service_choice,
         UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION
     );
-    COVNotificationRequest::decode(&request.service_request).unwrap()
+    CovNotificationRequest::decode(&request.service_request).unwrap()
 }
 
 /// Assert a single-notification payload carries its property plus exactly one
 /// Status_Flags, and never Event_State.
 fn assert_exact_single_payload(
-    notification: &COVNotificationRequest,
+    notification: &CovNotificationRequest,
     property: PropertyIdentifier,
 ) {
     let properties: Vec<_> = notification
@@ -177,7 +177,7 @@ async fn silence_unsilence_dispatch_fans_out_exact_property_deltas() {
                 "Silenced/OE-only operation must not blast Present_Value"
             );
         }
-        let by_subscriber: std::collections::HashMap<u32, &COVNotificationRequest> = notifications
+        let by_subscriber: std::collections::HashMap<u32, &CovNotificationRequest> = notifications
             .iter()
             .map(|n| (n.subscriber_process_identifier, n))
             .collect();

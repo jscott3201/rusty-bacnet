@@ -19,7 +19,9 @@ impl CallGate {
         self.entered.notify_one();
         self.release.acquire().await.unwrap().forget();
         if self.fail {
-            Err(Error::Encoding("per-call send failure".into()))
+            Err(Error::Transport(std::io::Error::other(
+                "per-call send failure",
+            )))
         } else {
             Ok(())
         }
@@ -39,7 +41,10 @@ async fn command(f: &Fixture, value: f32) {
         )
         .unwrap();
 }
-async fn observation(f: &Fixture, sub: &CovSubscriptionSnapshot) -> crate::cov::CovObservation {
+async fn observation(
+    f: &Fixture,
+    sub: &CovSubscriptionSnapshot,
+) -> bacnet_device_core::cov::CovObservation {
     f.table
         .read()
         .await
@@ -79,8 +84,8 @@ async fn delayed_older_success(kind: CovNotificationKind, ordinary: bool, record
         p.monitored_property = None;
     }
     p.last_notified_observation = Some(
-        crate::cov::CovObservation::new(
-            crate::cov::CovSample::new(&PropertyValue::Real(0.0)).unwrap(),
+        bacnet_device_core::cov::CovObservation::new(
+            bacnet_device_core::cov::CovSample::new(&PropertyValue::Real(0.0)).unwrap(),
             Some(&PropertyValue::BitString {
                 unused_bits: 4,
                 data: vec![0],
@@ -279,6 +284,7 @@ async fn cov_order_specialized_whole_tuple_is_never_partially_replaced() {
 struct Dispatch {
     counters: Arc<crate::cov::AtomicCovCounters>,
     tracker: Arc<crate::cov::CovInFlightTracker>,
+    timed: crate::cov::timed_store::HistoryStore,
 }
 impl Dispatch {
     async fn new(f: &Fixture) -> Self {
@@ -286,10 +292,11 @@ impl Dispatch {
         Self {
             counters: table.counters().clone(),
             tracker: table.in_flight_tracker().clone(),
+            timed: table.timed().clone(),
         }
     }
     async fn send(&self, f: &Fixture, subs: &[CovSubscriptionSnapshot]) {
-        let mut budget = super::super::cov_notifications::EventBudget::new(&f.config.cov_policy);
+        let mut budget = bacnet_device_core::cov::EventBudget::new(&f.config.cov_policy);
         BACnetServer::<TestTransport>::fire_cov_notifications_for_subscriptions(
             &crate::server::cov_notify_context::CovFanoutHandles {
                 ctx: &crate::server::cov_notify_context::CovNotifyContext {
@@ -303,6 +310,7 @@ impl Dispatch {
                 },
                 in_flight_tracker: &self.tracker,
                 counters: &self.counters,
+                timed: &self.timed,
             },
             &object(),
             subs,
@@ -355,6 +363,10 @@ async fn cov_order_ordinary_ticket_precedes_earlier_property_send_await() {
     assert_eq!(observation(&f, &ordinary).await, newest);
     f.finish(false).await;
 }
+/// The ticket is issued under the database read guard the capture used,
+/// then the table's (#2303): a database write cannot come between a capture
+/// and its ticket, so tickets follow capture order however the later table
+/// checks and sends interleave.
 #[tokio::test]
 async fn cov_order_single_capture_precedes_final_table_await() {
     for property in [
@@ -372,24 +384,25 @@ async fn cov_order_single_capture_precedes_final_table_await() {
         let mut older = Box::pin(dispatch.send(&f, &subs));
         assert!(futures_util::poll!(older.as_mut()).is_pending());
         assert!(f.sent.lock().unwrap().is_empty());
-        // The older DB read guard has been released; its complete preparation
-        // must already own the earlier ticket while the table check is blocked.
-        command(&f, 20.0).await;
-        let mut newer = Box::pin(dispatch.send(&f, &subs));
-        assert!(futures_util::poll!(newer.as_mut()).is_pending());
+        // The older capture waits for its ticket still holding the database
+        // read guard, so the newer write waits for it.
+        let mut write = Box::pin(command(&f, 20.0));
+        assert!(futures_util::poll!(write.as_mut()).is_pending());
         drop(guard);
-        // Poll each table reader through to its own held send, avoiding a
-        // queued read permit blocking the other completion's write guard.
-        let b = CallGate::new(true, false);
-        f.gates.lock().unwrap().push_back(b.clone());
-        assert!(futures_util::poll!(newer.as_mut()).is_pending());
-        tokio::time::timeout(Duration::from_secs(2), b.entered.notified())
-            .await
-            .unwrap();
         let a = CallGate::new(true, false);
         f.gates.lock().unwrap().push_back(a.clone());
         assert!(futures_util::poll!(older.as_mut()).is_pending());
         tokio::time::timeout(Duration::from_secs(2), a.entered.notified())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), write)
+            .await
+            .unwrap();
+        let b = CallGate::new(true, false);
+        f.gates.lock().unwrap().push_back(b.clone());
+        let mut newer = Box::pin(dispatch.send(&f, &subs));
+        assert!(futures_util::poll!(newer.as_mut()).is_pending());
+        tokio::time::timeout(Duration::from_secs(2), b.entered.notified())
             .await
             .unwrap();
         b.release.add_permits(1);
@@ -402,7 +415,7 @@ async fn cov_order_single_capture_precedes_final_table_await() {
             .await
             .unwrap();
         assert_eq!(observation(&f, &sub).await, newest);
-        assert_eq!(recorded(&f, CovNotificationKind::Single), [20.0, 10.0]);
+        assert_eq!(recorded(&f, CovNotificationKind::Single), [10.0, 20.0]);
         f.finish(false).await;
     }
 }

@@ -8,7 +8,7 @@
 
 use bacnet_types::constructed::{
     BACnetDeviceObjectPropertyReference, BACnetDeviceObjectReference, BACnetPropertyStates,
-    ChangeOfValueChoice, EventNotificationRequest, NotificationParameters,
+    ChangeOfValueChoice, EventNotificationRequest, NotificationParameters, OpaqueChoice,
 };
 use bacnet_types::enums::{
     AccessEvent, EventState, EventType, LifeSafetyMode, LifeSafetyOperation, LifeSafetyState,
@@ -20,8 +20,8 @@ use bytes::BytesMut;
 
 use super::tagged::{misplaced, misplaced_tag, unclosed_kind};
 use super::{
-    decode_bacnet_property_value_in_list, encode_bacnet_property_value, validate_tlv_sequence,
-    MAX_FRAMED_ITEMS,
+    MAX_FRAMED_ITEMS, decode_bacnet_property_value_in_list, encode_bacnet_property_value,
+    validate_tlv_sequence,
 };
 use crate::{primitives, tags};
 use decode_helpers::{
@@ -31,16 +31,36 @@ use property_states::{
     decode_device_obj_prop_ref, decode_property_states, encode_property_states, extract_raw_context,
 };
 
+mod decode_changes;
 mod decode_helpers;
+mod decode_ranges;
 mod decode_timer;
 mod parameters_decode;
+#[cfg(test)]
+mod parameters_decode_base;
+#[cfg(test)]
+mod parameters_decode_differential;
 mod parameters_encode;
 mod property_states;
 mod structured;
 mod tolerant;
 
+/// Whether a NotificationParameters alternative under `tag` is kept as
+/// [`NotificationParameters::Opaque`], primitive or constructed: a tag the
+/// 2020 production gives no alternative, 7 (deprecated), 12 (reserved for a
+/// later addendum) or 23 and up (a later revision's), short of 255, which no
+/// tag may use. Tag 20 isn't one: it pairs with the event type that reports
+/// no values, so a choice under it is refused. Every other tag has its own
+/// variant.
+fn is_opaque_tag(tag: u8) -> bool {
+    matches!(tag, 7 | 12 | 23..=254)
+}
+
 pub use parameters_decode::decode_notification_parameters;
-pub use parameters_encode::encode_notification_parameters;
+pub use parameters_encode::{
+    ALL_NOTIFICATION_FORMS, encode_notification_parameters, encode_notification_parameters_of,
+    notification_forms,
+};
 pub use tolerant::decode_event_notification_tolerant;
 
 /// Append the encoded request parameters to `buf`; `buf` is unchanged if validation fails.
@@ -48,15 +68,28 @@ pub fn encode_event_notification(
     request: &EventNotificationRequest,
     buf: &mut BytesMut,
 ) -> Result<(), Error> {
+    encode_event_notification_of::<ALL_NOTIFICATION_FORMS>(request, buf)
+}
+
+/// [`encode_event_notification`] for a sender whose event values take
+/// only the forms the mask `FORMS` takes
+/// ([`encode_notification_parameters_of`]): a request carrying another form
+/// is refused, with `buf` unchanged.
+pub fn encode_event_notification_of<const FORMS: u32>(
+    request: &EventNotificationRequest,
+    buf: &mut BytesMut,
+) -> Result<(), Error> {
     let mut encoded = BytesMut::new();
-    encode_into(request, &mut encoded)?;
-    validate_tlv_sequence(&encoded, "EventNotification")
-        .map_err(Error::into_encode_refusal)?;
+    encode_into::<FORMS>(request, &mut encoded)?;
+    validate_tlv_sequence(&encoded, "EventNotification").map_err(Error::into_encode_refusal)?;
     buf.extend_from_slice(&encoded);
     Ok(())
 }
 
-fn encode_into(request: &EventNotificationRequest, buf: &mut BytesMut) -> Result<(), Error> {
+fn encode_into<const FORMS: u32>(
+    request: &EventNotificationRequest,
+    buf: &mut BytesMut,
+) -> Result<(), Error> {
     // [0] processIdentifier
     primitives::encode_ctx_unsigned(buf, 0, request.process_identifier as u64);
     // [1] initiatingDeviceIdentifier
@@ -89,11 +122,12 @@ fn encode_into(request: &EventNotificationRequest, buf: &mut BytesMut) -> Result
     primitives::encode_ctx_enumerated(buf, 11, request.to_state.to_raw());
     // [12] eventValues — optional
     if request.notify_type != NotifyType::ACK_NOTIFICATION
-        && let Some(ref params) = request.event_values {
-            tags::encode_opening_tag(buf, 12);
-            encode_notification_parameters(params, buf)?;
-            tags::encode_closing_tag(buf, 12);
-        }
+        && let Some(ref params) = request.event_values
+    {
+        tags::encode_opening_tag(buf, 12);
+        encode_notification_parameters_of::<FORMS>(params, buf)?;
+        tags::encode_closing_tag(buf, 12);
+    }
     Ok(())
 }
 
@@ -170,9 +204,18 @@ pub fn decode_event_notification(data: &[u8]) -> Result<EventNotificationRequest
     )?;
     offset = new_offset;
 
-    // [9] ackRequired (optional — present for ALARM/EVENT)
+    // [9] ackRequired, [10] fromState and [12] eventValues describe an
+    // ALARM or EVENT transition, and an ACK_NOTIFICATION leaves all three
+    // out (Clauses 13.8.1.1.10, .11 and .13; Clause 13.9 has the same
+    // parameters). The encoder drops them for one, so a decoder that read
+    // them there would hand back values that can't survive a re-encode
+    // (#2247): such a request is refused, with the stray tag where To State
+    // [11] is due or with eventValues as octets past the request's end.
+    let transition = notify_type != NotifyType::ACK_NOTIFICATION;
+
+    // [9] ackRequired (ALARM/EVENT only; read as false when left out)
     let mut ack_required = false;
-    if offset < data.len() {
+    if transition && offset < data.len() {
         let (peek, _) = tags::decode_tag(data, offset)?;
         if peek.is_context(9) {
             (ack_required, offset) =
@@ -180,19 +223,17 @@ pub fn decode_event_notification(data: &[u8]) -> Result<EventNotificationRequest
         }
     }
 
-    // [10] fromState (absent for ACK_NOTIFICATION)
+    // [10] fromState (required for ALARM/EVENT)
     let mut from_state = EventState::NORMAL;
-    if offset < data.len() {
-        let (peek, _) = tags::decode_tag(data, offset)?;
-        if peek.is_context(10) {
-            (from_state, offset) = decode_context_enum(
-                data,
+    if transition {
+        if offset >= data.len() {
+            return Err(Error::missing(
                 offset,
-                10,
-                "EventNotification fromState",
-                EventState::from_raw,
-            )?;
-        } else if notify_type != NotifyType::ACK_NOTIFICATION {
+                "EventNotification missing fromState",
+            ));
+        }
+        let (peek, _) = tags::decode_tag(data, offset)?;
+        if !peek.is_context(10) {
             return Err(misplaced_tag(
                 data,
                 &peek,
@@ -201,11 +242,13 @@ pub fn decode_event_notification(data: &[u8]) -> Result<EventNotificationRequest
                 "EventNotification expected fromState",
             ));
         }
-    } else if notify_type != NotifyType::ACK_NOTIFICATION {
-        return Err(Error::missing(
+        (from_state, offset) = decode_context_enum(
+            data,
             offset,
-            "EventNotification missing fromState",
-        ));
+            10,
+            "EventNotification fromState",
+            EventState::from_raw,
+        )?;
     }
 
     // [11] toState
@@ -217,6 +260,14 @@ pub fn decode_event_notification(data: &[u8]) -> Result<EventNotificationRequest
         EventState::from_raw,
     )?;
     offset = new_offset;
+
+    // An ACK_NOTIFICATION ends at To State.
+    if !transition && offset < data.len() {
+        return Err(Error::trailing(
+            offset,
+            "EventNotification ACK_NOTIFICATION has octets after toState",
+        ));
+    }
 
     // [12] eventValues — optional
     let mut event_values = None;

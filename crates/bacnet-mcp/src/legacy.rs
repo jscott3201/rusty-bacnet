@@ -61,6 +61,8 @@ pub(crate) fn subscribe<T: TransportPort + 'static>(
     ctx: &Ctx<T>,
     text: &str,
 ) -> Result<(), ErrorData> {
+    #[cfg(test)]
+    crate::tests::panic_on(text);
     let parsed = uri::parse(text).map_err(|why| refusal(&ToolError::invalid("uri", why)))?;
     if ctx.subs.legacy_has(text) {
         return Ok(());
@@ -74,8 +76,32 @@ pub(crate) fn subscribe<T: TransportPort + 'static>(
         return Err(refusal(&too_many(ctx)));
     }
     let hold = match parsed {
-        Uri::Point(point) => {
-            ctx.reach_check(point.device).map_err(|e| refusal(&e))?;
+        Uri::Point(uri) => {
+            ctx.reach_check(uri.device).map_err(|e| refusal(&e))?;
+            // The one address its instance names now; gone since the check,
+            // it is unknown again.
+            let changed = || ToolError::UnknownDevice {
+                device: uri.device.to_string(),
+                hint: "the discovery table changed meanwhile; subscribe again".into(),
+            };
+            let at = ctx
+                .known_at(uri.device)
+                .ok_or_else(|| refusal(&changed()))?;
+            // A subscription goes only where the device confirmed the
+            // instance to the client's own question (#2824): nothing here
+            // asks, so a tool's call on the device does first.
+            if ctx.confirmed_at(uri.device).is_none() {
+                return Err(refusal(&ToolError::refused(
+                    "unconfirmed-device",
+                    format!(
+                        "device {} isn't confirmed at the address claiming it ({at}): call a \
+                         tool on the device first (bacnet_describe_device, say), which asks it \
+                         which device it is, then subscribe",
+                        uri.device
+                    ),
+                )));
+            }
+            let point = uri.at(at);
             let hold = ctx
                 .subs
                 .hold(ctx, point)
@@ -94,8 +120,11 @@ pub(crate) fn subscribe<T: TransportPort + 'static>(
             )));
         }
     };
+    // The session's and the ledger's signal, taken before the answer, so
+    // no change after it is missed.
+    let signal = ctx.writes.signals.of(parsed);
     ctx.subs
-        .legacy_add(text, hold, max_uris(ctx))
+        .legacy_add(text, (hold, signal), max_uris(ctx))
         .map_err(|reason| match reason {
             SHUTTING_DOWN => refusal(&over_cap(reason)),
             _ => refusal(&too_many(ctx)),
@@ -127,7 +156,7 @@ pub(crate) async fn notify<T: TransportPort + 'static>(ctx: Arc<Ctx<T>>, peer: P
     let mut follow = Follow::new();
     // Subscriptions made before this task first ran: the receiver counts
     // them as seen already.
-    follow.set(ctx.engine.as_deref(), ctx.subs.legacy_snapshot());
+    follow_legacy(&ctx, &mut follow);
     loop {
         let wake = tokio::select! {
             biased;
@@ -136,7 +165,7 @@ pub(crate) async fn notify<T: TransportPort + 'static>(ctx: Arc<Ctx<T>>, peer: P
                 if seen.is_err() {
                     return;
                 }
-                follow.set(ctx.engine.as_deref(), ctx.subs.legacy_snapshot());
+                follow_legacy(&ctx, &mut follow);
                 continue;
             }
             wake = follow.next() => wake,
@@ -165,6 +194,13 @@ pub(crate) async fn notify<T: TransportPort + 'static>(ctx: Arc<Ctx<T>>, peer: P
             }
         }
     }
+}
+
+/// Follow the session's legacy subscriptions as they stand now.
+fn follow_legacy<T: TransportPort + 'static>(ctx: &Ctx<T>, follow: &mut Follow) {
+    let (uris, signals) = ctx.subs.legacy_snapshot();
+    follow.adopt(signals);
+    follow.set(ctx.client.as_ref(), &ctx.writes.signals, uris);
 }
 
 async fn send(peer: &Peer<RoleServer>, uri: String) -> Result<(), rmcp::service::ServiceError> {

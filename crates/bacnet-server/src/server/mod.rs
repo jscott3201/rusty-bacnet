@@ -21,25 +21,28 @@ use tracing::{debug, warn};
 use event_delivery::EventDelivery;
 
 use bacnet_encoding::apdu::{
-    self, AbortPdu, Apdu, ComplexAck, ConfirmedRequest as ConfirmedRequestPdu, ErrorPdu, RejectPdu,
+    self, AbortPdu, Apdu, ComplexAck, ConfirmedRequest as ConfirmedRequestPdu, RejectPdu,
     SegmentAck as SegmentAckPdu, SimpleAck, UnconfirmedRequest as UnconfirmedRequestPdu,
     encode_apdu,
 };
+// The server's tests build Error and Reject PDUs; its code takes them from
+// bacnet_device_core::reply.
+#[cfg(test)]
+use bacnet_encoding::apdu::ErrorPdu;
 use bacnet_encoding::npdu::NpduAddress;
 use bacnet_encoding::primitives::encode_property_value;
-use bacnet_encoding::segmentation::{
-    SegmentReceiver, SegmentedPduType, duplicate_in_window, max_segment_payload, split_payload,
-};
+use bacnet_encoding::segmentation::{SegmentedPduType, max_segment_payload, split_payload};
 use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
 use bacnet_objects::database::ObjectDatabase;
-use bacnet_objects::notification_class::{
-    lookup_notification_recipients, resolve_transition_priority_ack,
-};
 use bacnet_services::alarm_event::EventNotificationRequest;
+// The server's tests name these through `use super::*`; the Single fanout
+// that used them here builds its notifications in bacnet-device-core now.
+#[cfg(test)]
 use bacnet_services::common::BACnetPropertyValue;
-use bacnet_services::cov::COVNotificationRequest;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+#[cfg(test)]
+use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_services::who_is::{DeviceInstanceRange, IAmRequest, WhoIsRequest};
 use bacnet_transport::any::AnyTransport;
 use bacnet_transport::bip::{BipMode, BipMulticast, BipTransport};
@@ -48,9 +51,11 @@ use bacnet_transport::warn_throttle::WarnThrottle;
 use bacnet_transport::warn_throttled;
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{
-    AbortReason, ConfirmedServiceChoice, ErrorClass, ErrorCode, LifeSafetyOperation, NotifyType,
-    ObjectType, PropertyIdentifier, RejectReason, Segmentation, UnconfirmedServiceChoice,
+    AbortReason, ConfirmedServiceChoice, ErrorClass, ErrorCode, LifeSafetyOperation, ObjectType,
+    PropertyIdentifier, Segmentation, UnconfirmedServiceChoice,
 };
+#[cfg(test)]
+use bacnet_types::enums::{NotifyType, RejectReason};
 use bacnet_types::error::{Error, RemoteError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
@@ -58,18 +63,19 @@ use crate::audit_notification::{
     AuditNotificationAuthorizationContext, MAX_AUDIT_NOTIFICATION_BYTES, MAX_AUDIT_NOTIFICATIONS,
     UnconfirmedAuditNotificationAuthorizationContext,
 };
-pub use crate::cov::{CovCounters, CovPolicy};
-use crate::cov::{
-    CovNotificationKind, CovSubscription, CovSubscriptionSnapshot, CovSubscriptionTable,
-};
+use crate::cov::CovSubscriptionTable;
 use crate::life_safety::LifeSafetyOperationAuthorizationContext;
 use crate::{handlers, runtime_clock};
+use bacnet_device_core::cov::CovNotificationKind;
+use bacnet_device_core::cov::{CovCounters, CovPolicy};
+use bacnet_device_core::cov::{CovSubscription, CovSubscriptionSnapshot};
+use bacnet_device_core::event::GetEventInformationBudget;
+use bacnet_network::router_learning::{RouterLearning, RouterReports};
 use confirmed_request_tracker::{
     ConfirmedRequestAdmission, ConfirmedRequestTracker, PendingConfirmedRequest,
 };
 pub use device_bindings::DeviceBinding;
 use device_bindings::{DeviceBindingTable, register_configured_binding};
-use learned_router_cache::LearnedRouterCache;
 use lso_replay::{LsoAdmission, PendingLsoReplay};
 use notification_transactions::{
     InitiationRestricted, NotificationTransactions, NotificationWorkerResult,
@@ -80,24 +86,6 @@ use request_services::{DispatchContext, RequestOrigin, RequestServices, Unconfir
 use requests::ConfirmedRequestOwnership;
 use requests::confirmed_response::ResponseTarget;
 use segmentation::{ComplexAckParams, SegmentedSendResources};
-
-/// Maximum number of concurrent segmented reassembly sessions.
-const MAX_SEG_RECEIVERS: usize = 128;
-
-/// Hard per-request reassembly ceiling: the sequence-number space (#364).
-///
-/// A local storage bound, not a protocol one. Clause 20.1.2.7 makes the
-/// request sequence number modulo 256, so a longer request is entirely
-/// representable on the wire — this server simply keys its segment store by
-/// that `u8` and cannot tell segment 256 from segment 0. A Device object
-/// configured to receive segments does publish a tighter advertisement — its
-/// `Max_Segments_Accepted` (Clause 12.11) defaults to `Unsigned(65)` — but
-/// enforcing it here is deliberately not done: accepting more segments than
-/// advertised is permissive, not a violation, while the sequence space is the
-/// line past which acceptance silently corrupts. Exactly 256 segments
-/// reassemble correctly and must keep working; 257 is the first that would
-/// corrupt the payload.
-const MAX_REQUEST_SEGMENTS: usize = 256;
 
 /// Maximum number of concurrent segmented response send sessions.
 const MAX_SEG_SENDERS: usize = 128;
@@ -134,6 +122,9 @@ pub struct TimeSyncData {
 
 mod config;
 pub use config::ServerConfig;
+mod object_type_registry;
+pub use object_type_registry::ObjectTypeRegistry;
+pub(crate) use object_type_registry::construct as construct_registered_object;
 mod audit_batch_queue;
 mod audit_batch_runtime;
 mod audit_context_preparation;
@@ -157,6 +148,7 @@ pub struct ServerBuilder<T: TransportPort = AnyTransport> {
     db: Option<ObjectDatabase>,
     transport: Option<T>,
     configured_device_bindings: Vec<DeviceBinding>,
+    clock_zone: ClockConfig,
 }
 
 impl<T: TransportPort + 'static> ServerBuilder<T> {
@@ -229,11 +221,13 @@ impl<T: TransportPort + 'static> ServerBuilder<T> {
         self
     }
 
-    /// Build and start the server.
-    pub async fn build(mut self) -> Result<BACnetServer<T>, Error> {
-        let transport = self
-            .transport
-            .ok_or_else(|| Error::Encoding("transport not set on ServerBuilder".into()))?;
+    /// Build and start the server. A refusal hands back the database
+    /// ([`StartError`]).
+    pub async fn build(mut self) -> Result<BACnetServer<T>, StartError> {
+        let Some(transport) = self.transport else {
+            let error = Error::invalid_config("transport not set on ServerBuilder");
+            return Err(StartError::new(error, self.db));
+        };
         let db = crate::local_device::prepare_database(
             &mut self.config,
             self.db,
@@ -243,111 +237,14 @@ impl<T: TransportPort + 'static> ServerBuilder<T> {
             self.config,
             db,
             transport,
-            Some(ClockConfig::default()),
+            Some(self.clock_zone),
             self.configured_device_bindings,
         )
         .await
     }
 }
 
-/// BIP-specific builder that constructs `BipTransport` from interface/port/broadcast fields.
-pub struct BipServerBuilder {
-    config: ServerConfig,
-    db: Option<ObjectDatabase>,
-    configured_device_bindings: Vec<DeviceBinding>,
-    mode: BipMode,
-    multicast: Option<BipMulticast>,
-}
-
-impl BipServerBuilder {
-    /// Set the one Device identity. With no supplied database, startup creates
-    /// a stock Device after resolving the owned transport's receive capacity.
-    pub fn device(mut self, identity: bacnet_objects::DeviceIdentity) -> Self {
-        self.config.device = identity;
-        self
-    }
-
-    /// Set the object database (transfers ownership).
-    pub fn database(mut self, db: ObjectDatabase) -> Self {
-        self.db = Some(db);
-        self
-    }
-
-    /// Register one explicit unicast route for a Device recipient.
-    pub fn device_binding(mut self, binding: DeviceBinding) -> Result<Self, Error> {
-        register_configured_binding(&mut self.configured_device_bindings, binding)?;
-        Ok(self)
-    }
-
-    /// Select the only local Audit Log that receives authorized notifications.
-    pub fn audit_notification_sink(mut self, sink: ObjectIdentifier) -> Self {
-        self.config.audit_notification_sink = Some(sink);
-        self
-    }
-
-    /// Enable periodic fault detection / reliability evaluation.
-    ///
-    /// When enabled, every object's opt-in reliability hook runs every 10
-    /// seconds; the default hook is a no-op.
-    ///
-    /// Reliability evaluation only; Event Enrollment evaluation is configured
-    /// by [`enable_event_enrollment`](Self::enable_event_enrollment).
-    pub fn enable_fault_detection(mut self, enabled: bool) -> Self {
-        self.config.enable_fault_detection = enabled;
-        self
-    }
-
-    /// Enable periodic Event Enrollment evaluation (default `true`).
-    pub fn enable_event_enrollment(mut self, enabled: bool) -> Self {
-        self.config.enable_event_enrollment = enabled;
-        self
-    }
-
-    /// Set the interval in seconds between Event Enrollment evaluation passes
-    /// (default 10).
-    pub fn event_enrollment_interval_secs(mut self, secs: u64) -> Self {
-        self.config.event_enrollment_interval_secs = secs;
-        self
-    }
-
-    /// Set the discovery rate-limiting and duplicate suppression policy.
-    pub fn discovery_policy(mut self, policy: DiscoveryPolicy) -> Self {
-        self.config.discovery_policy = policy;
-        self
-    }
-
-    /// Set the COV quota and notification work budget policy, checked by
-    /// [`CovPolicy::validate`] before transport startup.
-    pub fn cov_policy(mut self, policy: CovPolicy) -> Self {
-        self.config.cov_policy = policy;
-        self
-    }
-
-    /// Build and start the server, constructing a BipTransport from the config.
-    pub async fn build(mut self) -> Result<BACnetServer<BipTransport>, Error> {
-        let config = &self.config;
-        let mut transport =
-            BipTransport::new(config.interface, config.port, config.broadcast_address);
-        transport.set_share_port_by_address(config.share_port_by_address);
-        transport.set_mode(self.mode);
-        transport.set_multicast(self.multicast)?;
-        let db = crate::local_device::prepare_database(
-            &mut self.config,
-            self.db,
-            transport.local_receive_apdu_capacity(),
-        )?;
-        BACnetServer::start_with_clock_mode_and_bindings(
-            self.config,
-            db,
-            transport,
-            Some(ClockConfig::default()),
-            self.configured_device_bindings,
-        )
-        .await
-    }
-}
-
-type TransportCleanup<T> = JoinHandle<(NetworkLayer<T>, Result<(), Error>)>;
+type TransportCleanup<T> = JoinHandle<(Arc<NetworkLayer<T>>, Result<(), Error>)>;
 
 /// BACnet server with APDU dispatch and service handling.
 ///
@@ -363,16 +260,28 @@ pub struct BACnetServer<T: TransportPort = AnyTransport> {
     #[allow(dead_code)] // Retained with the server, including direct dispatch tests.
     time_sync_limiter: Arc<TimeSyncLimiter>,
     /// Server-owned clock controller; absent in explicit clockless mode.
-    _clock: Option<Arc<ServerClock>>,
+    clock: Option<Arc<ServerClock>>,
     /// Shared network layer (also held by dispatch task; read by
     /// [`write_local`](Self::write_local) for post-write COV/event sends).
     network: Option<Arc<NetworkLayer<T>>>,
     broadcaster: Arc<broadcaster::BroadcasterState<T>>,
     transport_cleanup: Option<TransportCleanup<T>>,
     transport_cleanup_error: Option<String>,
+    /// What this server's BACnet/SC TLS configuration can negotiate, for
+    /// its PICS (#2871); `None` on every other link.
+    pub(crate) sc_tls: Option<bacnet_transport::sc::ScTlsAlgorithms>,
     network_number_task: Option<JoinHandle<()>>,
+    /// The checks of [`Self::learned_routers`] (#2831).
+    router_task: Option<JoinHandle<()>>,
     /// Shared object database.
     db: Arc<RwLock<ObjectDatabase>>,
+    /// Marks the database as served, which fixes its claimed
+    /// Protocol_Revision (#2846): from the start's success to the stop, or
+    /// to the drop.
+    serving: Option<bacnet_objects::database::ServingInternal>,
+    /// The node that stopped this server took its handle on the database
+    /// back (`__endpoint_into_database`, #2766): its drop lets go of none.
+    database_handed_back: bool,
     /// COV subscription table (also held by dispatch task; read by
     /// [`write_local`](Self::write_local) to fire post-write notifications).
     cov_table: Arc<RwLock<CovSubscriptionTable>>,
@@ -387,8 +296,9 @@ pub struct BACnetServer<T: TransportPort = AnyTransport> {
     /// Operational cap of 255 concurrent confirmed COV notification workers.
     /// Invoke-ID ownership is handled by `notification_transactions`.
     cov_in_flight: Arc<Semaphore>,
-    /// Bounded DNET-to-router cache learned from admitted notification terminals.
-    learned_routers: Arc<Mutex<LearnedRouterCache>>,
+    /// The routers this server's own requests to other networks go through,
+    /// learned and replaced only through its own router query (#2831).
+    learned_routers: Arc<RouterLearning>,
     /// Invoke-ID ownership and terminal admission for confirmed notifications.
     notification_transactions: Arc<NotificationTransactions>,
     /// Server-lifetime exact inbound ConfirmedRequest duplicate state.
@@ -419,6 +329,12 @@ pub struct BACnetServer<T: TransportPort = AnyTransport> {
     /// Follow-up fanout after acknowledged confirmed COV reports (#896).
     cov_revisit_task: Option<JoinHandle<()>>,
     local_mac: MacAddr,
+    /// `Some` on a node's seat, whose node owns the link (#2617); its seat
+    /// takes another server once this drops.
+    seated: Option<server_seat::Seated>,
+    /// The Device's execution profile, which local reads and the PICS
+    /// serve too.
+    execution: crate::device_view::DeviceExecution,
 }
 
 /// Cloneable handle for unsolicited I-Am announcements while its server runs.
@@ -439,25 +355,17 @@ impl<T: TransportPort> Clone for IAmBroadcaster<T> {
     }
 }
 
-impl BACnetServer<BipTransport> {
-    /// Create a BIP-specific builder with interface/port/broadcast fields.
-    pub fn bip_builder() -> BipServerBuilder {
-        BipServerBuilder {
-            config: ServerConfig::default(),
-            db: None,
-            configured_device_bindings: Vec::new(),
-            mode: BipMode::Normal,
-            multicast: None,
-        }
-    }
-}
-
+mod bip_builder;
+pub use bip_builder::BipServerBuilder;
+mod start_error;
+pub use start_error::StartError;
+#[doc(hidden)]
+pub use start_error::refused as __endpoint_start_refused;
 mod clock;
 mod command_runs;
+pub(crate) mod device_storage;
 mod reinitialize;
 mod time_sync_policy;
-#[doc(hidden)]
-pub use reinitialize::EndpointReinitializeAudit as __endpoint_ReinitializeAudit;
 pub use reinitialize::{ReinitializeContext, ReinitializeHandler};
 mod write_group;
 pub use clock::ClockConfig;
@@ -472,7 +380,6 @@ mod binary_lighting_lifecycle;
 #[cfg(test)]
 mod confirmed_issuance_tests;
 mod confirmed_request_tracker;
-mod cov_clock;
 mod cov_encoding;
 mod cov_fanout;
 mod cov_notifications;
@@ -481,32 +388,30 @@ mod cov_snapshot;
 mod dcc_disable_rate;
 pub(crate) mod dcc_outcomes;
 mod dcc_policy;
+#[cfg(test)]
+mod device_core_parity_tests;
 mod lso_replay;
 pub use dcc_disable_rate::DccDisableRateLimit;
 mod dcc_timer;
 pub use dcc_outcomes::DccOutcomeCounters;
 pub use dcc_policy::{DccPolicy, DccSource, DccSourceRestriction};
+mod password_throttle;
 use dcc_timer::CommState;
 pub use dcc_timer::DccState;
+pub use password_throttle::{PasswordFailureLimit, PasswordThrottle, ReinitOutcomeCounters};
 mod binding_probes;
 mod device_bindings;
 mod discovery;
-#[doc(hidden)]
-pub use discovery::iam_request_for as discovery_iam_for_test;
 pub use discovery::{DiscoveryCounters, DiscoveryPolicy};
 pub(crate) use discovery::{DiscoveryLimiter, PreCheckDecision, WhoHasTarget};
 mod audit_log_purge;
 mod dispatch;
 mod durable_writes;
-#[doc(hidden)]
-pub use durable_writes::settle_endpoint as __endpoint_settle_durable_writes;
 mod event_delivery;
 mod event_enrollment_lifecycle;
 mod event_forwarding;
 pub use event_forwarding::MAX_FORWARDED_DESTINATIONS;
 mod event_forwarding_repeats;
-mod event_message_policy;
-pub(crate) mod event_notification_payload;
 mod event_notifications;
 mod event_recipient_route;
 mod event_send;
@@ -515,11 +420,13 @@ pub use event_suppression::EventNotificationCounters;
 mod received_event_log;
 pub use received_event_log::{RECEIVED_EVENT_LOG_RATE, RECEIVED_EVENT_LOG_SOURCES};
 mod confirmed_answer;
-pub(crate) mod event_timestamp;
+#[cfg(test)]
+mod event_timestamp_tests;
 mod handles;
-mod learned_router_cache;
 mod lifecycle;
 mod local_authorization;
+#[cfg(test)]
+mod router_replacement_tests;
 pub use local_authorization::LocalAuthorizationResult;
 mod local_writes;
 mod network_port;
@@ -530,6 +437,8 @@ mod network_port_tests;
 #[cfg(test)]
 #[path = "../../../bacnet-endpoint/tests/support/port_retry.rs"]
 mod port_retry;
+#[cfg(test)]
+mod start_refusal_tests;
 pub use confirmed_answer::CovAckResult;
 mod remote_writes;
 pub(crate) use remote_writes::RemoteRequestError;
@@ -543,13 +452,9 @@ pub use notification_transactions::{
     NotificationReserveError as __endpoint_NotificationReserveError,
     NotificationTransactions as __endpoint_NotificationTransactions,
     NotificationWorkerResult as __endpoint_NotificationWorkerResult,
-    canonical_direct_peer as __endpoint_canonical_direct_peer,
-    canonical_routed_peer as __endpoint_canonical_routed_peer,
     run_notification_worker as __endpoint_run_notification_worker,
 };
 mod requests;
-#[doc(hidden)]
-pub use requests::endpoint_responder::EndpointResponder as __endpoint_EndpointResponder;
 #[cfg(feature = "sc-tls")]
 mod sc_builder;
 #[cfg(test)]
@@ -565,18 +470,16 @@ mod segmentation;
 mod segmented_receive;
 mod segmented_send;
 pub(crate) use segmented_send::*;
+mod alarm_summary_budget;
 mod request_admission;
 mod rpm_budget;
-pub use rpm_budget::ReadPropertyMultipleBudget;
-mod alarm_summary_budget;
 pub use alarm_summary_budget::GetAlarmSummaryBudget;
 mod atomic_read_file_budget;
 mod atomic_write_file_budget;
 mod read_range_budget;
 pub use read_range_budget::ReadRangeBudget;
-mod event_information_budget;
-pub use event_information_budget::GetEventInformationBudget;
 mod enrollment_summary_budget;
+mod event_information_budget;
 pub use atomic_read_file_budget::AtomicReadFileBudget;
 pub use atomic_write_file_budget::AtomicWriteFileBudget;
 pub use enrollment_summary_budget::GetEnrollmentSummaryBudget;
@@ -589,7 +492,9 @@ mod enrollment_summary_tests;
 mod request_peer;
 mod request_services;
 mod request_tasks;
+mod server_seat;
 pub use request_admission::{RequestAdmissionCounters, RequestAdmissionPolicy};
+pub use server_seat::{NodeBuilderFacts, NodeLink, SeatedServerBuilder};
 mod shutdown;
 pub use shutdown::drop_database_off_runtime;
 
@@ -599,6 +504,8 @@ mod access_door_event_tests;
 mod access_door_pulse_task_tests;
 #[cfg(test)]
 mod access_zone_event_tests;
+#[cfg(test)]
+mod accumulator_pulse_feed_tests;
 #[cfg(test)]
 mod acknowledge_alarm_tests;
 #[cfg(test)]
@@ -612,6 +519,8 @@ mod averaging_sample_tests;
 #[cfg(test)]
 mod binary_lighting_task_tests;
 #[cfg(test)]
+mod catalogue_wire_tests;
+#[cfg(test)]
 mod channel_member_concurrency_tests;
 #[cfg(test)]
 mod channel_reliability_tests;
@@ -623,6 +532,8 @@ mod channel_remote_write_tests;
 mod channel_run_tests;
 #[cfg(test)]
 mod channel_wire_tests;
+#[cfg(test)]
+mod claim_on_router_tests;
 #[cfg(test)]
 mod color_channel_member_tests;
 #[cfg(test)]
@@ -638,6 +549,8 @@ mod command_run_cancel_tests;
 #[cfg(test)]
 mod command_run_stop_tests;
 #[cfg(test)]
+mod commanding_delete_tests;
+#[cfg(test)]
 mod confirmed_broadcast_tests;
 #[cfg(test)]
 mod cov_background_tests;
@@ -650,19 +563,39 @@ mod cov_confirmed_context_tests;
 #[cfg(test)]
 mod cov_multiple_admission_tests;
 #[cfg(test)]
+mod cov_multiple_context_order_tests;
+#[cfg(test)]
 mod cov_notifications_tests;
 #[cfg(test)]
+mod cov_owed_id_forms_tests;
+#[cfg(test)]
+mod cov_owed_id_room_tests;
+#[cfg(test)]
+mod cov_owed_id_tests;
+#[cfg(test)]
+mod cov_owed_limit_life_tests;
+#[cfg(test)]
+mod cov_owed_limit_room_tests;
+#[cfg(test)]
+mod cov_owed_limit_tests;
+#[cfg(test)]
 mod cov_quota_tests;
+#[cfg(test)]
+mod cov_stalled_send_tests;
 #[cfg(test)]
 mod cov_timed_capture_order_tests;
 #[cfg(test)]
 mod cov_timed_chunk_tests;
+#[cfg(test)]
+mod cov_timed_claim_return_tests;
 #[cfg(test)]
 mod cov_timed_deadline_tests;
 #[cfg(test)]
 mod cov_timed_multiple_tests;
 #[cfg(test)]
 mod cov_timed_producer_tests;
+#[cfg(test)]
+mod cov_timed_schedule_pass_tests;
 #[cfg(test)]
 mod cov_timed_value_split_tests;
 #[cfg(test)]
@@ -680,9 +613,15 @@ mod direct_principal_tests;
 #[cfg(test)]
 mod discovery_dcc_tests;
 #[cfg(test)]
+mod discovery_lock_tests;
+#[cfg(test)]
 mod discovery_tests;
 #[cfg(test)]
+mod empty_array_wire_tests;
+#[cfg(test)]
 mod event_confirmed_routing_tests;
+#[cfg(test)]
+mod event_delay_timing_tests;
 #[cfg(test)]
 mod event_enable_distribution_tests;
 #[cfg(test)]
@@ -706,6 +645,10 @@ mod event_notifications_tests;
 #[cfg(test)]
 mod event_recipient_routing_tests;
 #[cfg(test)]
+mod event_router_application_tests;
+#[cfg(test)]
+mod legacy_event_parameters_wire_tests;
+#[cfg(test)]
 mod life_safety_application_tests;
 #[cfg(test)]
 mod life_safety_cov_tests;
@@ -726,6 +669,8 @@ mod local_network_number_tests;
 #[cfg(test)]
 mod local_network_outbound_tests;
 #[cfg(test)]
+mod local_write_sweep_window_tests;
+#[cfg(test)]
 mod log_reference_resize_tests;
 #[cfg(test)]
 mod loop_controlled_variable_tests;
@@ -738,7 +683,13 @@ mod noncommandable_null_cov_tests;
 #[cfg(test)]
 mod notification_dcc_tests;
 #[cfg(test)]
+mod notification_initiator_tests;
+#[cfg(test)]
 mod notification_transactions_tests;
+#[cfg(test)]
+mod object_list_wire_tests;
+#[cfg(test)]
+mod program_state_application_tests;
 #[cfg(test)]
 mod pulse_converter_cov_tests;
 #[cfg(test)]
@@ -748,6 +699,8 @@ mod rb07_provenance_tests;
 #[cfg(test)]
 mod reference_write_wire_tests;
 #[cfg(test)]
+mod remote_broadcast_recipient_tests;
+#[cfg(test)]
 mod remote_write_answer_tests;
 #[cfg(test)]
 mod remote_write_discovery_tests;
@@ -755,6 +708,10 @@ mod remote_write_discovery_tests;
 mod run_cycle_tests;
 #[cfg(test)]
 mod schedule_create_retry_tests;
+#[cfg(test)]
+mod schedule_delete_tests;
+#[cfg(test)]
+mod schedule_ownership_tests;
 #[cfg(test)]
 mod schedule_reference_list_tests;
 #[cfg(test)]
@@ -765,6 +722,10 @@ mod schedule_write_tests;
 mod segmentation_tests;
 #[cfg(test)]
 mod staging_cov_tests;
+#[cfg(test)]
+mod staging_delete_tests;
+#[cfg(test)]
+mod staging_ref_change_tests;
 #[cfg(test)]
 mod staging_reference_write_tests;
 #[cfg(test)]
@@ -778,6 +739,12 @@ pub(crate) mod test_transport;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod time_sync_services_tests;
+#[cfg(test)]
+mod timer_state_change_tests;
+#[cfg(test)]
+mod timer_task_tests;
+#[cfg(test)]
 mod trailing_octet_wire_tests;
 #[cfg(test)]
 mod truncated_request_wire_tests;
@@ -787,37 +754,6 @@ mod value_cov_increment_tests;
 mod value_source_local_tests;
 #[cfg(test)]
 mod warn_spy;
-
-impl<T: TransportPort + 'static> BACnetServer<T> {
-    /// Get a snapshot of discovery rate-limiting counters.
-    pub fn discovery_counters(&self) -> DiscoveryCounters {
-        self.discovery_limiter.counters()
-    }
-
-    /// Get a snapshot of COV operational and telemetry counters.
-    pub fn cov_counters(&self) -> CovCounters {
-        self.cov_counters.snapshot()
-    }
-
-    /// Sample lifetime mutation authorization decisions, including after `stop()`.
-    /// Counts decisions, not completed handlers or response delivery; see
-    /// [`MutationDecisionCounters`](crate::mutation::MutationDecisionCounters).
-    pub fn mutation_decision_counters(&self) -> crate::mutation::MutationDecisionCounters {
-        self.mutation_decisions.snapshot()
-    }
-
-    /// Remove COV subscriptions using this current immediate MAC and routed source.
-    /// Cleanup of an obsolete router leaves subscriptions renewed onto another route.
-    /// Only removed entries release their contribution to the shared quota group.
-    pub async fn remove_peer_subscriptions(
-        &self,
-        mac: &[u8],
-        network: Option<&NpduAddress>,
-    ) -> usize {
-        let mut table = self.cov_table.write().await;
-        table.remove_peer_subscriptions(mac, network)
-    }
-}
 
 #[cfg(test)]
 mod cov_identity_completion_tests;

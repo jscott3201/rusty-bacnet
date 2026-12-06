@@ -15,20 +15,20 @@ use bacnet_types::error::{DecodeError, DecodingKind, Error};
 use bacnet_types::primitives::ObjectIdentifier;
 
 use crate::common::MAX_DECODED_ITEMS;
-use crate::cov::COVNotificationRequest;
+use crate::cov::CovNotificationRequest;
 
 /// Structured failure returned when decoding a confirmed COV notification.
 ///
 /// Confirmed-service responders need the Clause 18.9 Reject reason in
 /// addition to the ordinary decoder error retained by
-/// [`COVNotificationRequest::decode`].
+/// [`CovNotificationRequest::decode`].
 #[derive(Debug)]
-pub struct COVNotificationDecodeError {
+pub struct CovNotificationDecodeError {
     error: Error,
     reject_reason: RejectReason,
 }
 
-impl COVNotificationDecodeError {
+impl CovNotificationDecodeError {
     fn new(error: Error, reject_reason: RejectReason) -> Self {
         Self {
             error,
@@ -47,16 +47,16 @@ impl COVNotificationDecodeError {
     }
 }
 
-type COVDecodeResult<T> = Result<T, COVNotificationDecodeError>;
+type CovDecodeResult<T> = Result<T, CovNotificationDecodeError>;
 
-fn failure(error: Error, reject_reason: RejectReason) -> COVNotificationDecodeError {
-    COVNotificationDecodeError::new(error, reject_reason)
+fn failure(error: Error, reject_reason: RejectReason) -> CovNotificationDecodeError {
+    CovNotificationDecodeError::new(error, reject_reason)
 }
 
 /// A decoder's refusal with the reason the server gives the same fault in
 /// any confirmed request (#1446; the table on
 /// [`DecodingKind::reject_reason`](bacnet_types::error::DecodingKind::reject_reason)).
-fn syntax(error: Error) -> COVNotificationDecodeError {
+fn syntax(error: Error) -> CovNotificationDecodeError {
     let reject_reason = error
         .reject_reason()
         .unwrap_or(RejectReason::INVALID_DATA_ENCODING);
@@ -71,7 +71,7 @@ fn decode_required_context<'a>(
     offset: usize,
     expected_tag: u8,
     field: &'static str,
-) -> COVDecodeResult<(&'a [u8], usize)> {
+) -> CovDecodeResult<(&'a [u8], usize)> {
     if offset >= data.len() {
         return Err(syntax(
             DecodeError::new(DecodingKind::Missing, offset, "is missing")
@@ -87,7 +87,7 @@ fn decode_required_u32(
     offset: usize,
     expected_tag: u8,
     field: &'static str,
-) -> COVDecodeResult<(u32, usize)> {
+) -> CovDecodeResult<(u32, usize)> {
     let (content, end) = decode_required_context(data, offset, expected_tag, field)?;
     let value = decode_canonical_unsigned(content, offset, field).map_err(syntax)?;
     let value = u32::try_from(value).map_err(|_| {
@@ -100,10 +100,10 @@ fn decode_required_u32(
     Ok((value, end))
 }
 
-impl COVNotificationRequest {
+impl CovNotificationRequest {
     /// Decode a confirmed COV notification and retain its Clause 18.9 Reject
     /// classification if the service parameters are malformed.
-    pub fn decode_detailed(data: &[u8]) -> COVDecodeResult<Self> {
+    pub fn decode_detailed(data: &[u8]) -> CovDecodeResult<Self> {
         let mut offset = 0;
 
         let (subscriber_process_identifier, end) =

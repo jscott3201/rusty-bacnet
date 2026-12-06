@@ -91,7 +91,7 @@ async fn default_refusal(record: bool) {
             let storage = guard
                 .get(&ObjectIdentifier::new(ObjectType::FILE, 1).unwrap())
                 .unwrap()
-                .file_storage_internal()
+                .file_storage()
                 .unwrap();
             let unchanged = if record {
                 storage.read_records(0, 10000).unwrap().records == vec![b"sentinel".to_vec()]
@@ -159,22 +159,25 @@ async fn atomic_write_file_all_builders_validate_before_start_or_dial() {
             TestTransport::never_start(),
         )
         .await
+        .map_err(Error::from)
         .err();
         let generic = BACnetServer::generic_builder()
             .transport(TestTransport::never_start())
             .atomic_write_file_budget(budget)
             .build()
             .await
+            .map_err(Error::from)
             .err();
         let bip = BACnetServer::bip_builder()
             .port(0)
             .atomic_write_file_budget(budget)
             .build()
             .await
+            .map_err(Error::from)
             .err();
         for result in [direct, generic, bip] {
             assert!(
-                matches!(result, Some(Error::Encoding(m)) if m.contains("atomic_write_file_max_"))
+                matches!(result, Some(Error::InvalidConfig(m)) if m.to_string().contains("atomic_write_file_max_"))
             );
         }
         #[cfg(feature = "sc-tls")]
@@ -186,9 +189,10 @@ async fn atomic_write_file_all_builders_validate_before_start_or_dial() {
                 .atomic_write_file_budget(budget)
                 .build()
                 .await
+                .map_err(Error::from)
                 .err();
             assert!(
-                matches!(result, Some(Error::Encoding(m)) if m.contains("atomic_write_file_max_"))
+                matches!(result, Some(Error::InvalidConfig(m)) if m.to_string().contains("atomic_write_file_max_"))
             );
         }
     }
@@ -197,6 +201,7 @@ async fn atomic_write_file_all_builders_validate_before_start_or_dial() {
 #[tokio::test]
 async fn atomic_write_file_opaque_abort_keeps_legacy_service_mapping() {
     use bacnet_objects::file::{FileRecordRead, FileStorage, FileStreamRead, FileWriteStart};
+    use bacnet_objects::property_metadata::PropertyMetadata;
     use bacnet_objects::traits::BACnetObject;
     use std::borrow::Cow;
     struct ErrorFile(FileObject);
@@ -207,8 +212,8 @@ async fn atomic_write_file_opaque_abort_keeps_legacy_service_mapping() {
         fn object_name(&self) -> &str {
             self.0.object_name()
         }
-        fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-            Cow::Borrowed(&[])
+        fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+            crate::test_rows::read_only(&[])
         }
         fn read_property(
             &self,
@@ -226,10 +231,10 @@ async fn atomic_write_file_opaque_abort_keeps_legacy_service_mapping() {
         ) -> Result<(), Error> {
             unreachable!()
         }
-        fn file_storage_internal(&self) -> Option<&dyn FileStorage> {
+        fn file_storage(&self) -> Option<&dyn FileStorage> {
             Some(self)
         }
-        fn file_storage_internal_mut(&mut self) -> Option<&mut dyn FileStorage> {
+        fn file_storage_mut(&mut self) -> Option<&mut dyn FileStorage> {
             Some(self)
         }
     }
@@ -276,7 +281,7 @@ async fn atomic_write_file_opaque_abort_keeps_legacy_service_mapping() {
         let mut out = BytesMut::new();
         let error = handlers::handle_atomic_write_file(&mut db, &wire, &mut out).unwrap_err();
         assert!(out.is_empty());
-        let expected = BACnetServer::<BipTransport>::error_apdu_from_error(
+        let expected = bacnet_device_core::reply::error_apdu(
             80,
             ConfirmedServiceChoice::ATOMIC_WRITE_FILE,
             &error,

@@ -1,6 +1,6 @@
 use super::*;
 use crate::server::ReadRangeBudget;
-use bacnet_types::enums::EngineeringUnits;
+use bacnet_types::enums::{AbortReason, EngineeringUnits};
 use bacnet_types::error::RemoteError;
 
 fn page(
@@ -174,6 +174,41 @@ fn count_width_255_256_and_default_exact_limit() {
         unlimited.encode(&mut expected);
         assert_eq!(actual, expected);
     }
+}
+
+/// The entry other crates' tests and the benchmarks take refuses a page
+/// past its octet limit with the abort the dispatcher sends, and answers as
+/// the budgeted handler does within it (#2924).
+#[test]
+fn configured_entry_refuses_as_the_dispatcher_does() {
+    let items = vec![PropertyValue::Unsigned(1); 4];
+    let (db, oid) = list_db(PropertyIdentifier::LOG_BUFFER, items, None);
+    let mut request = BytesMut::new();
+    ReadRangeRequest {
+        object_identifier: oid,
+        property_identifier: PropertyIdentifier::LOG_BUFFER,
+        property_array_index: None,
+        range: None,
+    }
+    .encode(&mut request)
+    .unwrap();
+    let tiny = ReadRangeBudget {
+        max_returned_items: 4,
+        max_service_ack_bytes: 1,
+    };
+    let mut out = BytesMut::new();
+    assert!(matches!(
+        handle_read_range_configured(&db, &request, &mut out, tiny),
+        Err(Error::Remote(RemoteError::Abort { reason })) if reason == AbortReason::BUFFER_OVERFLOW
+    ));
+    assert!(out.is_empty());
+    let mut configured = BytesMut::new();
+    handle_read_range_configured(&db, &request, &mut configured, ReadRangeBudget::default())
+        .unwrap();
+    let mut budgeted = BytesMut::new();
+    handle_read_range_budgeted(&db, &request, &mut budgeted, ReadRangeBudget::default()).unwrap();
+    assert_eq!(configured, budgeted);
+    assert_eq!(ReadRangeAck::decode(&configured).unwrap().item_count, 4);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 # GetAlarmSummary service budgets
 
-Configured Rust and Python servers default to **4096 total database objects**
-and **16384 logical encoded service-ACK bytes** per GetAlarmSummary request.
+Configured Rust and Python servers default to **4096 objects read** and
+**16384 logical encoded service-ACK bytes** per GetAlarmSummary request.
 These positive, unbenchmarked thresholds are owner-approved local policy, not
 Standard-mandated values or CPU/memory guarantees.
 
@@ -32,18 +32,23 @@ server = BACnetServer(
 Zero raises `ValueError`; negative/native-integer-overflow values raise
 `OverflowError`, and non-integer values raise `TypeError`. Constructor
 validation happens before transport startup, including SC dial or serial open.
-The legacy public low-level `handlers::handle_get_alarm_summary(db, buf)` stays
-unconfigured and compatible; manual callers do not acquire server limits.
 
 ## Complete response or whole-service refusal
 
-Under the same database read view used for projection, `db.len()` is checked
-**before any object metadata, identifier or property callbacks**. Every object
-counts, including Device and non-alarming objects. A database over the work cap
-receives a server Abort **OUT_OF_RESOURCES**, without projection callbacks.
+Under the same database read view used for projection, the objects the request
+would read are counted **before any object metadata, identifier or property
+callbacks**. Since #2920 those are the objects the database's event index gives
+(`ObjectDatabase::event_walk`), not every object: the ones out of NORMAL or
+holding an unacknowledged transition, the ones that don't say where they stand
+(custom objects keeping `BACnetObject::event_standing`'s default), and at most
+the one object last borrowed mutably. Built-in objects in NORMAL with nothing to
+acknowledge, and those with no event state, are not read and don't count. A
+request over the work cap receives a server Abort **OUT_OF_RESOURCES**, without
+projection callbacks.
 
-Within the work cap, existing database iteration order, selection, detection
-enable filtering and strict projection errors remain unchanged. Entries are
+Within the work cap, selection, detection enable filtering and strict projection
+errors remain unchanged. The answer lists its entries in object-identifier order;
+before #2920 the order was the database's own, which wasn't fixed. Entries are
 encoded incrementally using a bounded logical scratch buffer and one temporary
 entry, not accumulated as a complete vector. A triple that cannot fit triggers
 a server Abort **BUFFER_OVERFLOW**, discards scratch and prevents later object

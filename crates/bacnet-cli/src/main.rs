@@ -6,24 +6,30 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)] // a command-line tool prints its results
 #![forbid(unsafe_code)]
 
+use std::future::Future;
+use std::net::Ipv4Addr;
+use std::pin::Pin;
 use std::time::Duration;
-use std::{io::IsTerminal, net::Ipv4Addr};
 
+use crate::destination::Destination;
 use bacnet_client::client::BACnetClient;
-use bacnet_ops::destination::{self, Destination};
-use bacnet_ops::{parse, target};
-use bacnet_transport::{bip::BipTransport, port::TransportPort};
+use bacnet_ops::parse;
+use bacnet_transport::port::TransportPort;
 use clap::{CommandFactory, FromArgMatches};
 
 mod args;
+mod bip_commands;
 mod commands;
 mod core;
 // The one-shot capture (`pcap`) and the TUI's Capture screen each use a
 // part of it.
 #[cfg_attr(not(all(feature = "pcap", feature = "tui")), allow(dead_code))]
 mod decode;
+mod destination;
 mod entry;
 mod foreign;
+mod formats;
+mod heap;
 #[cfg(feature = "mcp")]
 mod mcp;
 mod mstp;
@@ -32,7 +38,13 @@ mod multicast;
 mod output;
 #[cfg(feature = "tui")]
 mod paths;
+mod routed_paths;
 mod sc_check;
+// The TUI's SC screen and `sc-check --connect` (sc-tls) read the doctor; a
+// build with only one of the two uses less of it.
+#[cfg(any(feature = "tui", feature = "sc-tls"))]
+#[cfg_attr(not(all(feature = "tui", feature = "sc-tls")), allow(dead_code))]
+mod sc_doctor;
 mod timestamp;
 mod transport;
 #[cfg(feature = "tui")]
@@ -41,52 +53,24 @@ mod tui;
 use crate::core::guard;
 use crate::core::range::parse_discover_range;
 use args::{Cli, Command};
+use bip_commands::execute_bip_command;
+use heap::boxed;
 use output::OutputFormat;
 
-fn setup_tracing(verbosity: u8, to_stderr: bool) {
-    use tracing_subscriber::EnvFilter;
-    let filter = match verbosity {
-        0 => "warn",
-        1 => "info",
-        2 => "debug",
-        _ => "trace",
-    };
-    let subscriber = tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::new(filter))
-        .with_target(false);
-    if to_stderr {
-        // SC close/handshake diagnostics, and a foreign device's refused or
-        // lapsed registration, must not corrupt a JSON result.
-        subscriber.with_writer(std::io::stderr).init();
-    } else {
-        subscriber.init();
-    }
-}
-
-fn resolve_format(cli: &Cli) -> OutputFormat {
-    if cli.json {
-        return OutputFormat::Json;
-    }
-    match cli.format.as_deref() {
-        Some("json") => OutputFormat::Json,
-        Some("table") => OutputFormat::Table,
-        _ => {
-            if std::io::stdout().is_terminal() {
-                OutputFormat::Table
-            } else {
-                OutputFormat::Json
-            }
-        }
-    }
-}
+/// A boxed future, as the one-shot dispatch's helpers return them (see
+/// [`heap`]).
+type Boxed<'a, T> = Pin<Box<dyn Future<Output = Result<T, Box<dyn std::error::Error>>> + 'a>>;
 
 /// Resolve a target string to a MAC on this network, for commands without a
-/// routed client call (see [`destination::resolve_mac`]).
-async fn resolve_target_mac<T: TransportPort + 'static>(
-    client: &BACnetClient<T>,
-    target_str: &str,
-) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    Ok(destination::resolve_mac(client, target_str).await?)
+/// routed client call (see [`destination::resolve_mac`]). Boxed, as each
+/// command is (see [`heap`]).
+fn resolve_target_mac<'a, T: TransportPort + 'static>(
+    client: &'a BACnetClient<T>,
+    target_str: &'a str,
+) -> Boxed<'a, Vec<u8>> {
+    boxed(
+        move || async move { Ok(destination::resolve_mac(client, target_str, routed_wait()).await?) },
+    )
 }
 
 /// How long a routed target waits for its device to answer a Who-Is sent
@@ -107,21 +91,24 @@ fn routed_wait() -> Duration {
 }
 
 /// Resolve a device command's target string: besides an address or a
-/// discovered instance, it takes `dnet:instance` and `dnet:0xMAC` for a
-/// device behind a router.
-async fn resolve_destination<T: TransportPort + 'static>(
-    client: &BACnetClient<T>,
-    target_str: &str,
-) -> Result<Destination, Box<dyn std::error::Error>> {
-    Ok(destination::resolve(client, target_str, routed_wait()).await?)
+/// discovered instance, it takes `dnet:instance` and `dnet:0xMAC` (with
+/// `:one-station` for a MAC that looks like a broadcast) for a device
+/// behind a router. Boxed, as each command is (see [`heap`]).
+fn resolve_destination<'a, T: TransportPort + 'static>(
+    client: &'a BACnetClient<T>,
+    target_str: &'a str,
+) -> Boxed<'a, Destination> {
+    boxed(move || async move { Ok(destination::resolve(client, target_str, routed_wait()).await?) })
 }
 
 /// Execute a one-shot CLI command.
 async fn execute_command<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
-    cmd: &Command,
+    cli: &Cli,
     format: OutputFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // Plain `bacnet` became `tui` while parsing (see `entry`).
+    let cmd = cli.command.as_ref().expect("a command after parsing");
     match cmd {
         Command::Tui { .. }
         | Command::Mcp { .. }
@@ -135,7 +122,7 @@ async fn execute_command<T: TransportPort + 'static>(
             target,
             bbmd,
             dnet,
-            ..
+            global,
         } => {
             if bbmd.is_some() {
                 return Err(
@@ -143,32 +130,28 @@ async fn execute_command<T: TransportPort + 'static>(
                 );
             }
             let range = parse_discover_range(range.as_deref())?;
-            if let Some(target_str) = target {
-                let mac = target::address_mac(
-                    client.transport(),
-                    target_str,
-                    target::TARGET_NOT_AN_ADDRESS,
-                )
-                .await?;
-                commands::discover::discover_directed(client, &mac, range, *wait, format).await?;
-            } else if let Some(network) = dnet {
-                commands::discover::discover_network(client, *network, range, *wait, format)
+            let scope =
+                boxed(|| commands::discover::scope(client, target.as_deref(), *dnet, *global))
                     .await?;
-            } else {
-                commands::discover::discover(client, range, *wait, format).await?;
-            }
+            boxed(|| commands::discover::discover(client, &scope, range, *wait, format)).await?;
         }
         Command::Find {
             name,
             name_flag,
             wait,
+            target,
+            dnet,
+            global,
         } => {
             // clap takes exactly one of the two.
             let name = name
                 .as_ref()
                 .or(name_flag.as_ref())
                 .ok_or("find needs a NAME")?;
-            commands::discover::find_by_name(client, name, *wait, format).await?;
+            let scope =
+                boxed(|| commands::discover::scope(client, target.as_deref(), *dnet, *global))
+                    .await?;
+            boxed(|| commands::discover::find_by_name(client, name, &scope, *wait, format)).await?;
         }
         Command::Read {
             target,
@@ -178,20 +161,29 @@ async fn execute_command<T: TransportPort + 'static>(
             let to = resolve_destination(client, target).await?;
             let (object_type, instance) = parse::parse_object_specifier(object)?;
             let (prop, index) = parse::parse_property(property)?;
-            commands::read::read_property_cmd(
-                client,
-                &to,
-                object_type,
-                instance,
-                prop,
-                index,
-                format,
-            )
+            boxed(|| {
+                commands::read::read_property_cmd(
+                    client,
+                    &to,
+                    object_type,
+                    instance,
+                    prop,
+                    index,
+                    format,
+                )
+            })
             .await?;
+        }
+        Command::Export { format } => {
+            boxed(|| commands::export::export_cmd(client, format)).await?
+        }
+        Command::Inventory { .. } => {
+            let args = commands::inventory::InventoryArgs::of(cmd, formats::layout(cli));
+            boxed(|| commands::inventory::inventory_cmd(client, args)).await?;
         }
         Command::Readm { target, specs } => {
             let to = resolve_destination(client, target).await?;
-            commands::read::read_multiple_cmd(client, &to, specs, format).await?;
+            boxed(|| commands::read::read_multiple_cmd(client, &to, specs, format)).await?;
         }
         Command::Write {
             target,
@@ -200,31 +192,35 @@ async fn execute_command<T: TransportPort + 'static>(
             value,
             priority,
         } => {
-            let to = resolve_destination(client, target).await?;
             let (object_type, instance) = parse::parse_object_specifier(object)?;
             let (prop, index) = parse::parse_property(property)?;
             let (val, inline_priority) =
                 parse::parse_value_for_with_priority(object_type, prop, index, value)?;
-            let pri = priority.or(inline_priority);
-            commands::write::write_property_cmd(
-                client,
-                &to,
-                commands::write::WritePropertyArgs {
-                    object_type,
-                    instance,
-                    property: prop,
-                    index,
-                    value: val,
-                    priority: pri,
-                },
-                format,
-            )
+            // `72.5@8 --priority 10` names two: refused, never one picked.
+            let pri = bacnet_ops::write::one_priority(inline_priority, *priority)?;
+            let to = resolve_destination(client, target).await?;
+            boxed(|| {
+                commands::write::write_property_cmd(
+                    client,
+                    &to,
+                    commands::write::WritePropertyArgs {
+                        object_type,
+                        instance,
+                        property: prop,
+                        index,
+                        value: val,
+                        priority: pri.map(bacnet_ops::Priority::get),
+                    },
+                    format,
+                )
+            })
             .await?;
         }
         Command::Writem { target, specs } => {
             let to = resolve_destination(client, target).await?;
             let specs = commands::write::parse_write_multiple(specs)?;
-            commands::write::write_property_multiple_cmd(client, &to, specs, format).await?;
+            boxed(|| commands::write::write_property_multiple_cmd(client, &to, specs, format))
+                .await?;
         }
         Command::Subscribe {
             target,
@@ -240,13 +236,15 @@ async fn execute_command<T: TransportPort + 'static>(
                 lifetime: *lifetime,
                 confirmed: *confirmed,
             };
-            commands::subscribe::subscribe_cmd(
-                client,
-                &to,
-                subscription,
-                format,
-                commands::subscribe::stop_signal(),
-            )
+            boxed(|| {
+                commands::subscribe::subscribe_cmd(
+                    client,
+                    &to,
+                    subscription,
+                    format,
+                    commands::subscribe::stop_signal(),
+                )
+            })
             .await?;
         }
         Command::Control {
@@ -256,14 +254,16 @@ async fn execute_command<T: TransportPort + 'static>(
             password,
         } => {
             let to = resolve_destination(client, target).await?;
-            commands::device::control_cmd(
-                client,
-                &to,
-                action,
-                *duration,
-                password.as_deref(),
-                format,
-            )
+            boxed(|| {
+                commands::device::control_cmd(
+                    client,
+                    &to,
+                    action,
+                    *duration,
+                    password.value(),
+                    format,
+                )
+            })
             .await?;
         }
         Command::Reinit {
@@ -272,19 +272,21 @@ async fn execute_command<T: TransportPort + 'static>(
             password,
         } => {
             let to = resolve_destination(client, target).await?;
-            commands::device::reinit_cmd(client, &to, state, password.as_deref(), format).await?;
+            boxed(|| commands::device::reinit_cmd(client, &to, state, password.value(), format))
+                .await?;
         }
         Command::Alarms { target, max } => {
             let to = resolve_destination(client, target).await?;
-            commands::alarms::alarms_cmd(client, &to, *max, format).await?;
+            boxed(|| commands::alarms::alarms_cmd(client, &to, *max, format)).await?;
         }
         Command::AlarmSummary { target } => {
             let to = resolve_destination(client, target).await?;
-            commands::alarms::alarm_summary_cmd(client, &to, format).await?;
+            boxed(|| commands::alarms::alarm_summary_cmd(client, &to, format)).await?;
         }
         Command::EnrollmentSummary { target, filters } => {
             let to = resolve_destination(client, target).await?;
-            commands::alarms::enrollment_summary_cmd(client, &to, filters, format).await?;
+            boxed(|| commands::alarms::enrollment_summary_cmd(client, &to, filters, format))
+                .await?;
         }
         Command::FileRead {
             target,
@@ -295,18 +297,20 @@ async fn execute_command<T: TransportPort + 'static>(
             output,
         } => {
             let to = resolve_destination(client, target).await?;
-            commands::file::file_read_cmd(
-                client,
-                &to,
-                *file_instance,
-                commands::file::FileReadOptions {
-                    access: *access,
-                    start_position: *start,
-                    count: *count,
-                    output_path: output.as_deref(),
-                },
-                format,
-            )
+            boxed(|| {
+                commands::file::file_read_cmd(
+                    client,
+                    &to,
+                    *file_instance,
+                    commands::file::FileReadOptions {
+                        access: *access,
+                        start_position: *start,
+                        count: *count,
+                        output_path: output.as_deref(),
+                    },
+                    format,
+                )
+            })
             .await?;
         }
         Command::FileWrite {
@@ -316,8 +320,10 @@ async fn execute_command<T: TransportPort + 'static>(
             input,
         } => {
             let to = resolve_destination(client, target).await?;
-            commands::file::file_write_cmd(client, &to, *file_instance, *start, input, format)
-                .await?;
+            boxed(|| {
+                commands::file::file_write_cmd(client, &to, *file_instance, *start, input, format)
+            })
+            .await?;
         }
         Command::Bdt { .. }
         | Command::Fdt { .. }
@@ -325,8 +331,15 @@ async fn execute_command<T: TransportPort + 'static>(
         | Command::Unregister { .. } => {
             return Err("BBMD management commands (bdt, fdt, register, unregister) are only supported on BACnet/IP transport".into());
         }
-        Command::WhoisRouter { dnet, wait } => {
-            commands::router::whois_router_cmd(client, *dnet, *wait, format).await?;
+        Command::WhoisRouter { dnet, router, wait } => {
+            boxed(|| {
+                commands::router::whois_router_cmd(client, *dnet, router.as_deref(), *wait, format)
+            })
+            .await?;
+        }
+        Command::RoutingTable { target, wait } => {
+            let mac = resolve_target_mac(client, target).await?;
+            boxed(|| commands::router::routing_table_cmd(client, &mac, *wait, format)).await?;
         }
         Command::AckAlarm {
             target,
@@ -338,19 +351,21 @@ async fn execute_command<T: TransportPort + 'static>(
         } => {
             let (object_type, instance) = parse::parse_object_specifier(object)?;
             let to = resolve_destination(client, target).await?;
-            commands::device::acknowledge_alarm_cmd(
-                client,
-                &to,
-                commands::device::AcknowledgeAlarmArgs {
-                    object_type,
-                    instance,
-                    event_state: bacnet_types::enums::EventState::from_raw(*state),
-                    source,
-                    timestamp: timestamp.clone(),
-                    time_of_acknowledgment: ack_time.clone(),
-                },
-                format,
-            )
+            boxed(|| {
+                commands::device::acknowledge_alarm_cmd(
+                    client,
+                    &to,
+                    commands::device::AcknowledgeAlarmArgs {
+                        object_type,
+                        instance,
+                        event_state: bacnet_types::enums::EventState::from_raw(*state),
+                        source,
+                        timestamp: timestamp.clone(),
+                        time_of_acknowledgment: ack_time.clone(),
+                    },
+                    format,
+                )
+            })
             .await?;
         }
         Command::ReadRange {
@@ -362,100 +377,45 @@ async fn execute_command<T: TransportPort + 'static>(
             let to = resolve_destination(client, target).await?;
             let (object_type, instance) = parse::parse_object_specifier(object)?;
             let (prop, index) = parse::parse_property(property)?;
-            commands::read_range::read_range_cmd(
-                client,
-                &to,
-                object_type,
-                instance,
-                prop,
-                index,
-                range,
-                format,
-            )
+            boxed(|| {
+                commands::read_range::read_range_cmd(
+                    client,
+                    &to,
+                    object_type,
+                    instance,
+                    prop,
+                    index,
+                    range,
+                    format,
+                )
+            })
             .await?;
         }
         Command::CreateObject { target, object } => {
             let to = resolve_destination(client, target).await?;
             let (object_type, instance) = parse::parse_object_specifier(object)?;
-            commands::device::create_object_cmd(client, &to, object_type, instance, format).await?;
+            boxed(|| {
+                commands::device::create_object_cmd(client, &to, object_type, instance, format)
+            })
+            .await?;
         }
         Command::DeleteObject { target, object } => {
             let to = resolve_destination(client, target).await?;
             let (object_type, instance) = parse::parse_object_specifier(object)?;
-            commands::device::delete_object_cmd(client, &to, object_type, instance, format).await?;
+            boxed(|| {
+                commands::device::delete_object_cmd(client, &to, object_type, instance, format)
+            })
+            .await?;
         }
         Command::Capture { .. } => {
             return Err("capture command should be handled before client setup".into());
         }
         Command::TimeSync { target, utc } => {
             let to = resolve_destination(client, target).await?;
-            commands::device::time_sync_cmd(client, &to, *utc, format).await?;
+            boxed(|| commands::device::time_sync_cmd(client, &to, *utc, format)).await?;
         }
     }
     Ok(())
-}
-
-/// Try to execute a BIP-specific BBMD management command.
-/// Returns `Ok(true)` if handled, `Ok(false)` if not a BIP-specific command.
-async fn execute_bip_command(
-    client: &BACnetClient<BipTransport>,
-    cmd: &Command,
-    ttl: u16,
-    format: OutputFormat,
-) -> Result<bool, Box<dyn std::error::Error>> {
-    match cmd {
-        Command::Discover {
-            range,
-            wait,
-            target,
-            bbmd: Some(bbmd_addr),
-            dnet,
-        } => {
-            let bbmd_mac = target::address_mac(
-                client.transport(),
-                bbmd_addr,
-                "--bbmd requires an IP address, not a device instance",
-            )
-            .await?;
-            client.register_foreign_device_bvlc(&bbmd_mac, ttl).await?;
-            eprintln!("Registered as foreign device with BBMD {bbmd_addr}");
-            // Brief pause to allow registration to propagate.
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            let range = parse_discover_range(range.as_deref())?;
-            if let Some(target_str) = target {
-                let mac = target::address_mac(
-                    client.transport(),
-                    target_str,
-                    target::TARGET_NOT_AN_ADDRESS,
-                )
-                .await?;
-                commands::discover::discover_directed(client, &mac, range, *wait, format).await?;
-            } else if let Some(network) = dnet {
-                commands::discover::discover_network(client, *network, range, *wait, format)
-                    .await?;
-            } else {
-                commands::discover::discover(client, range, *wait, format).await?;
-            }
-        }
-        Command::Bdt { target } => {
-            let mac = resolve_target_mac(client, target).await?;
-            commands::router::bdt_cmd(client, &mac, format).await?;
-        }
-        Command::Fdt { target } => {
-            let mac = resolve_target_mac(client, target).await?;
-            commands::router::fdt_cmd(client, &mac, format).await?;
-        }
-        Command::Register { target } => {
-            let mac = resolve_target_mac(client, target).await?;
-            commands::router::register_cmd(client, &mac, ttl, format).await?;
-        }
-        Command::Unregister { target } => {
-            let mac = resolve_target_mac(client, target).await?;
-            commands::router::unregister_cmd(client, &mac, format).await?;
-        }
-        _ => return Ok(false),
-    }
-    Ok(true)
 }
 
 /// Run the one-shot command and stop the client.
@@ -464,9 +424,8 @@ async fn run<T: TransportPort + 'static>(
     cli: &Cli,
     format: OutputFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Plain `bacnet` became `tui` while parsing (see `entry`).
-    let cmd = cli.command.as_ref().expect("a command after parsing");
-    execute_command(&client, cmd, format).await?;
+    let command = boxed(|| execute_command(&client, cli, format));
+    boxed(|| routed_paths::around(&client, cli, format, command)).await?;
     client.stop().await?;
     Ok(())
 }
@@ -487,7 +446,10 @@ type CliResult = Result<(), Box<dyn std::error::Error>>;
 // subcommand's arguments inline). So the command line is parsed on a thread of
 // its own (#953). A read or a discover then needs about 240 KiB of the main
 // thread's stack in a debug build, where it needed 860 KiB before.
-fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
+//
+// A fatal error is printed here, with Display (`report`), and exits 1 as an
+// `Err` from `main` would; std's own report would use Debug (#2325).
+fn main() -> std::process::ExitCode {
     let cli = parse_on_large_stack(|| {
         let mut matches = Cli::command().get_matches();
         // Capture provenance before FromArgMatches removes argument values.
@@ -504,28 +466,112 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
         }
         cli
     });
-    dispatch(cli, &mut guard::Stdin, |cli| {
+    let result = dispatch(cli, &mut guard::Stdin, |cli| {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .expect("Failed building the Runtime")
             .block_on(boxed_cli_main(cli))
+    });
+    result.unwrap_or_else(|error| {
+        let _ = report(&*error, &mut std::io::stderr().lock());
+        std::process::ExitCode::FAILURE
     })
+}
+
+/// Write a fatal error as `Error: ` and its [`error_text`].
+fn report(
+    error: &(dyn std::error::Error + 'static),
+    out: &mut dyn std::io::Write,
+) -> std::io::Result<()> {
+    writeln!(out, "Error: {}", error_text(error))
+}
+
+/// A fatal error's text: its Display text, then each source whose text the
+/// line doesn't already hold, after `: `. Most errors here put their source
+/// in their own message, and that isn't repeated. A BACnet/SC connection
+/// failure ends with its error code by name (#2438). Stderr gets it after
+/// `Error: `, and a JSON stream that fails ends with it (#2783).
+pub(crate) fn error_text(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut line = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !line.contains(&text) {
+            line.push_str(": ");
+            line.push_str(&text);
+        }
+        source = cause.source();
+    }
+    if let Some(code) = sc_error_code(error) {
+        line.push_str(&format!(" (BACnet/SC error code {code})"));
+    }
+    if loopback_broadcast_refused(error) {
+        line.push_str(" (the -b/--broadcast option)");
+    }
+    line
+}
+
+/// Whether `error` or one of its sources is a broadcast a B/IP transport
+/// on a loopback interface refused (#2691), whose message can't name the
+/// CLI's option.
+fn loopback_broadcast_refused(error: &(dyn std::error::Error + 'static)) -> bool {
+    use bacnet_transport::bip::LoopbackBroadcastRefused as Refused;
+    let mut next = Some(error);
+    while let Some(error) = next {
+        let found = match (
+            error.downcast_ref::<bacnet_types::error::Error>(),
+            error.downcast_ref::<std::io::Error>(),
+        ) {
+            (Some(bacnet), _) => Refused::from_error(bacnet).is_some(),
+            (_, Some(io)) => Refused::from_io_error(io).is_some(),
+            _ => false,
+        };
+        if found {
+            return true;
+        }
+        next = error.source();
+    }
+    false
+}
+
+/// The error code Annex AB.7.5 gives a failed BACnet/SC connection, when
+/// `error` or one of its sources is one and a code applies.
+fn sc_error_code(
+    error: &(dyn std::error::Error + 'static),
+) -> Option<bacnet_types::enums::ErrorCode> {
+    use bacnet_transport::sc::{ScConnectError, ScDisconnectCause};
+    let mut next = Some(error);
+    while let Some(error) = next {
+        if let Some(bacnet) = error.downcast_ref::<bacnet_types::error::Error>()
+            && ScConnectError::from_error(bacnet).is_some()
+        {
+            return ScDisconnectCause::from_error(bacnet).error_code();
+        }
+        next = error.source();
+    }
+    None
 }
 
 /// The network path owns runtime/tracing/transport initialization. Keeping it
 /// behind this boundary makes offline dispatch testable without any of them,
 /// and the write guard runs here, before any of them (#972).
 fn dispatch(
-    cli: Cli,
+    mut cli: Cli,
     confirm: &mut dyn guard::Confirm,
     network: impl FnOnce(Cli) -> CliResult,
 ) -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
-    if let Some(Command::ScCheck { at_unix }) = cli.command {
+    // A format the command doesn't print is a usage error, before anything
+    // else runs (#2778).
+    if let Some(status) = formats::refuse(&cli) {
+        return Ok(status);
+    }
+    if let Some(Command::ScCheck { at_unix, connect }) = cli.command {
         let status = sc_check::execute(
             &cli,
             at_unix,
-            resolve_format(&cli),
+            connect,
+            formats::output(&cli),
             &mut std::io::stdout().lock(),
             &mut std::io::stderr().lock(),
         );
@@ -534,7 +580,7 @@ fn dispatch(
     if let Some(Command::MstpPorts) = cli.command {
         let status = mstp::ports_cmd(
             mstp::list_ports(),
-            resolve_format(&cli),
+            formats::output(&cli),
             &mut std::io::stdout().lock(),
             &mut std::io::stderr().lock(),
         );
@@ -542,11 +588,19 @@ fn dispatch(
     }
     if let Err(refusal) = guard_one_shot(&cli, confirm) {
         // Errors go to stderr and leave stdout empty, in either format.
-        match resolve_format(&cli) {
+        match formats::output(&cli) {
             OutputFormat::Json => eprintln!("{}", refusal.to_json()),
             OutputFormat::Table => output::print_error(&refusal.message),
         }
         return Ok(std::process::ExitCode::from(guard::EXIT_REFUSED));
+    }
+    // A password from stdin, the prompt or the environment (#2915), after
+    // the guard so a refused command asks for none; a usage error, as clap's.
+    // The stdin lock is let go of here, before the command runs.
+    let resolved = args::password::resolve(&mut cli, &mut args::password::ProcessPasswords::new());
+    if let Err(refusal) = resolved {
+        eprintln!("error: {refusal}");
+        return Ok(std::process::ExitCode::from(2));
     }
     network(cli).map(|()| std::process::ExitCode::SUCCESS)
 }
@@ -563,8 +617,8 @@ fn guard_one_shot(cli: &Cli, confirm: &mut dyn guard::Confirm) -> Result<(), gua
     };
     // A name that wasn't captured classifies as nothing, so it is refused.
     let name = cli.command_name.as_deref().unwrap_or_default();
-    let class = bacnet_ops::class::of(name).map(|class| match command {
-        Command::Subscribe { lifetime, .. } => bacnet_ops::class::of_subscribe(*lifetime),
+    let class = bacnet_tool::class::of(name).map(|class| match command {
+        Command::Subscribe { lifetime, .. } => bacnet_tool::class::of_subscribe(*lifetime),
         _ => class,
     });
     guard::check(name, class, target, cli.policy(), confirm)
@@ -589,27 +643,26 @@ fn parse_on_large_stack<T: Send + 'static>(parse: impl FnOnce() -> T + Send + 's
 
 /// Create `cli_main`'s future and move it to the heap. The full-size temporary
 /// that creating it takes is in this frame, which returns before polling
-/// starts.
+/// starts. The command line goes in boxed too, so the future holds a pointer
+/// to it, not its copies of the whole `Cli`.
 #[inline(never)]
 fn boxed_cli_main(cli: Cli) -> std::pin::Pin<Box<impl std::future::Future<Output = CliResult>>> {
-    Box::pin(cli_main(cli))
+    Box::pin(cli_main(Box::new(cli)))
 }
 
-async fn cli_main(cli: Cli) -> CliResult {
+async fn cli_main(cli: Box<Cli>) -> CliResult {
     if matches!(cli.command, Some(Command::Tui { .. })) {
         // The TUI sets up its own tracing: nothing may write to the terminal
-        // while it is in raw mode. Boxed so its state stays out of this future.
-        return Box::pin(run_tui(cli)).await;
+        // while it is in raw mode. Boxed so its state stays out of this future
+        // and its poll frame (see `heap`), as each session below is.
+        return boxed(|| run_tui(*cli)).await;
     }
     if matches!(cli.command, Some(Command::Mcp { .. })) {
         // Stdout is the MCP stream: it sets up its own tracing, on stderr.
-        return Box::pin(run_mcp(cli)).await;
+        return boxed(|| run_mcp(*cli)).await;
     }
-    setup_tracing(
-        cli.verbose,
-        cli.sc || cli.foreign_bbmd.is_some() || cli.mstp.is_some(),
-    );
-    let format = resolve_format(&cli);
+    output::setup_tracing(cli.verbose);
+    let format = formats::output(&cli);
 
     // A one-shot binds --interface, or every interface without it.
     let interface = cli.interface.unwrap_or(Ipv4Addr::UNSPECIFIED);
@@ -655,13 +708,13 @@ async fn cli_main(cli: Cli) -> CliResult {
     }
 
     if args.mstp.is_some() {
-        return mstp::run(&cli, &args, format).await;
+        return boxed(|| mstp::run(&cli, &args, format)).await;
     }
     if args.sc {
         #[cfg(feature = "sc-tls")]
         {
             let client = transport::build_sc_client(&args).await?;
-            run(client, &cli, format).await?;
+            boxed(|| run(client, &cli, format)).await?;
         }
         #[cfg(not(feature = "sc-tls"))]
         {
@@ -671,26 +724,47 @@ async fn cli_main(cli: Cli) -> CliResult {
             std::process::exit(1);
         }
     } else if args.ipv6 {
-        let client = transport::build_bip6_client(&args).await?;
-        run(client, &cli, format).await?;
+        let mut client = transport::build_bip6_client(&args).await?;
+        // Broadcasts reach the remote network once the BBMD has taken the
+        // registration (#2365, #2388).
+        if let Some(foreign) = &args.bip6_foreign_device {
+            match foreign::await_bip6_registration(&client, &foreign.bbmd).await {
+                Ok(bbmd) => tracing::info!("BBMD {bbmd} accepted the foreign-device registration"),
+                Err(e) => {
+                    return Err(match client.stop().await {
+                        Ok(()) => e,
+                        Err(stop) => format!("{e}; stopping the client also failed: {stop}"),
+                    }
+                    .into());
+                }
+            }
+        }
+        boxed(|| run(client, &cli, format)).await?;
     } else {
         let mut client = transport::build_bip_client(&args).await?;
         let cmd = cli.command.as_ref().expect("a command after parsing");
         // Broadcasts reach the remote network once the BBMD has taken the
         // registration (#938).
-        if let Some(bbmd) = cli.foreign_bbmd
-            && let Err(e) = foreign::await_registration(&client, bbmd).await
-        {
-            // The registration's failure is the error to report.
-            return Err(match client.stop().await {
-                Ok(()) => e,
-                Err(stop) => format!("{e}; stopping the client also failed: {stop}"),
+        if let Some(bbmd) = args.foreign_device.as_ref().map(|config| &config.bbmd) {
+            match foreign::await_registration(&client, bbmd).await {
+                Ok(bbmd) => tracing::info!("BBMD {bbmd} accepted the foreign-device registration"),
+                // The registration's failure is the error to report.
+                Err(e) => {
+                    return Err(match client.stop().await {
+                        Ok(()) => e,
+                        Err(stop) => format!("{e}; stopping the client also failed: {stop}"),
+                    }
+                    .into());
+                }
             }
-            .into());
         }
-        if !execute_bip_command(&client, cmd, cli.ttl, format).await? {
-            execute_command(&client, cmd, format).await?;
-        }
+        let command = boxed(|| async {
+            if !boxed(|| execute_bip_command(&client, cmd, cli.ttl, format)).await? {
+                boxed(|| execute_command(&client, &cli, format)).await?;
+            }
+            Ok(())
+        });
+        boxed(|| routed_paths::around(&client, &cli, format, command)).await?;
         client.stop().await?;
     }
 
@@ -732,3 +806,6 @@ async fn run_mcp(cli: Cli) -> CliResult {
 #[cfg(test)]
 #[path = "main_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod future_size_tests;

@@ -1,7 +1,10 @@
+use bacnet_objects::property_metadata::{is_array_property, is_list_property};
 use std::ops::Range;
 
-use super::group_present_value::GroupMembers;
 use super::*;
+use bacnet_device_core::read::RowSource;
+use bacnet_device_core::read::group;
+use bacnet_device_core::read::{PropertyPlan, ReadScope};
 use bacnet_objects::log_buffer::{LogRecordIdentity, TimestampKey};
 use bacnet_objects::traits::BACnetObject;
 use bacnet_services::read_range::{RangeSpec, ReadRangeAck, ReadRangeRequest};
@@ -87,7 +90,7 @@ pub(super) fn select_time_range(
     identities: Option<&LogIdentities<'_>>,
     reference_time: (Date, Time),
     count: i32,
-) -> Result<(SignedRangeSelection, Option<u64>), Error> {
+) -> Result<SignedRangeSelection, Error> {
     let identities = identities.ok_or_else(list_item_not_timestamped)?;
     if identities.len() != item_count {
         return Err(list_item_not_timestamped());
@@ -95,12 +98,10 @@ pub(super) fn select_time_range(
     let reference = TimestampKey::of(reference_time.0, reference_time.1)
         .ok_or_else(list_item_not_timestamped)?;
     let anchor = identities.time_anchor(reference, count)?;
-    let selection = select_signed_range(item_count, anchor, count);
-    let first_sequence_number =
-        (!selection.range.is_empty()).then(|| identities.sequence_number(selection.range.start));
-    Ok((selection, first_sequence_number))
+    Ok(select_signed_range(item_count, anchor, count))
 }
 
+#[cfg(test)]
 pub(super) fn append_read_range_ack_with<F>(
     request: &ReadRangeRequest,
     items: &RangeItems<'_>,
@@ -138,10 +139,11 @@ where
 /// use aligned resident identities supplied for `LOG_BUFFER` by the object. A
 /// built-in log's `LOG_BUFFER`, which ReadProperty refuses, comes from its
 /// record store: each item is one encoded record.
-/// Like [`handle_read_property`], this low-level helper has no executor
-/// context: a built-in Device's COV subscription lists read as the object
+/// Like the device core's reads with no overlay, this low-level helper has no
+/// executor context: a built-in Device's COV subscription lists read as the object
 /// holds them, empty. Running server reads page the live subscription table.
-pub fn handle_read_range(
+#[cfg(test)]
+pub(crate) fn handle_read_range(
     db: &ObjectDatabase,
     service_data: &[u8],
     response: &mut BytesMut,
@@ -153,19 +155,25 @@ pub fn handle_read_range(
         }
     };
     let request = ReadRangeRequest::decode(service_data).map_err(Error::into_request_reject)?;
-    let plan = plan_read_range(db, None, &request).map_err(unlimited)?;
-    let selected = prepare_read_range(db, None, request, plan.into_members()).map_err(unlimited)?;
+    let plan = plan_read_range(db, &ReadScope::UNLIMITED, None, &request).map_err(unlimited)?;
+    let selected = prepare_read_range(db, None, request, plan.into_source()).map_err(unlimited)?;
+    // As the budgeted page numbers its first item.
+    let first_sequence_number = selected
+        .identities
+        .as_ref()
+        .filter(|_| !selected.selection.range.is_empty())
+        .map(|identities| identities.sequence_number(selected.selection.range.start));
     append_read_range_ack_with(
         &selected.request,
         &selected.items,
         &selected.selection,
-        selected.first_sequence_number,
+        first_sequence_number,
         response,
         encode_property_value,
     )
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn handle_read_range_budgeted(
     db: &ObjectDatabase,
     service_data: &[u8],
@@ -174,20 +182,22 @@ pub(crate) fn handle_read_range_budgeted(
 ) -> Result<(), ReadRangeFailure> {
     let request = ReadRangeRequest::decode(service_data)
         .map_err(|error| ReadRangeFailure::Service(error.into_request_reject()))?;
-    let plan = plan_read_range(db, None, &request)?;
+    let plan = plan_read_range(db, &ReadScope::UNLIMITED, None, &request)?;
     read_range_request_observed(db, None, request, plan, response, budget, |_, _, _, _| {})
 }
 
 /// Plan a ReadRange of the object the request names: its row and, for a
-/// Group's whole Present_Value, the member rows, charged to the view's work
+/// Group's whole Present_Value, the member rows, charged to the scope's work
 /// limit before any value is read (#1172, #1213).
 pub(crate) fn plan_read_range(
     db: &ObjectDatabase,
+    scope: &ReadScope,
     view: Option<&DeviceReadContext<'_>>,
     request: &ReadRangeRequest,
 ) -> Result<PropertyPlan, ReadRangeFailure> {
     Ok(PropertyPlan::new(
         db,
+        scope,
         view,
         request.object_identifier,
         db.get(&request.object_identifier),
@@ -214,7 +224,7 @@ pub(crate) fn read_range_request_observed(
     let target = request.object_identifier;
     let property = request.property_identifier;
     let index = request.property_array_index;
-    let result = prepare_read_range(db, view, request, plan.into_members()).and_then(|selected| {
+    let result = prepare_read_range(db, view, request, plan.into_source()).and_then(|selected| {
         page::append_page_with(&selected, response, budget, encode_property_value)
     });
     let result = match result {
@@ -230,7 +240,8 @@ struct PreparedReadRange<'a> {
     request: ReadRangeRequest,
     items: RangeItems<'a>,
     selection: SignedRangeSelection,
-    first_sequence_number: Option<u64>,
+    /// The log record identities a sequence or time selection read; they
+    /// number the page's first item.
     identities: Option<LogIdentities<'a>>,
 }
 
@@ -246,11 +257,11 @@ fn read_range_items(
     view: Option<&DeviceReadContext<'_>>,
     object: &dyn BACnetObject,
     request: &ReadRangeRequest,
-    members: Option<GroupMembers>,
+    source: RowSource,
 ) -> Result<Vec<PropertyValue>, ReadRangeFailure> {
     let property = request.property_identifier;
     let index = request.property_array_index;
-    if index.is_some() && !object.is_array_property(property) {
+    if index.is_some() && !is_array_property(object, property) {
         // Read the whole property first so an unknown one keeps its error.
         object.read_property(property, None)?;
         return Err(ReadRangeFailure::Service(Error::protocol(
@@ -258,21 +269,17 @@ fn read_range_items(
             ErrorCode::PROPERTY_IS_NOT_AN_ARRAY,
         )));
     }
-    let value =
-        group_present_value::read_served_property(db, view, object, property, index, members)?;
+    let value = group::read_served_property(db, view, object, property, index, source)?;
     // An indexed array element is never a list: 135-2020 defines no
     // BACnetARRAY of BACnetLIST property.
-    if index.is_some() || !object.is_list_property(property) {
+    if index.is_some() || !is_list_property(object, property) {
         return Err(ReadRangeFailure::Service(Error::protocol(
             ErrorClass::SERVICES,
             ErrorCode::PROPERTY_IS_NOT_A_LIST,
         )));
     }
-    Ok(items::list_items(
-        request.object_identifier.object_type(),
-        property,
-        value,
-    )?)
+    let value_type = bacnet_objects::property_metadata::object_value_type(object, property);
+    Ok(items::list_items(value_type, value)?)
 }
 
 /// Select the request's page from one read of the target list. A running
@@ -284,7 +291,7 @@ fn prepare_read_range<'a>(
     db: &'a ObjectDatabase,
     view: Option<&DeviceReadContext<'_>>,
     request: ReadRangeRequest,
-    members: Option<GroupMembers>,
+    source: RowSource,
 ) -> Result<PreparedReadRange<'a>, ReadRangeFailure> {
     let stored = db.get(&request.object_identifier).ok_or(Error::protocol(
         ErrorClass::OBJECT,
@@ -295,24 +302,22 @@ fn prepare_read_range<'a>(
     let (items, mut buffer_identities) = match logs::log_buffer(stored, &request)? {
         Some((items, identities)) => (items, Some(identities)),
         None => (
-            RangeItems::Values(read_range_items(db, view, object, &request, members)?),
+            RangeItems::Values(read_range_items(db, view, object, &request, source)?),
             None,
         ),
     };
     let mut log_identities = || {
         buffer_identities.take().or_else(|| {
             object
-                .log_record_identities_internal()
+                .log_buffer()
+                .map(|log| log.record_identities())
                 .map(LogIdentities::Listed)
         })
     };
 
     let mut resident_identities = None;
-    let (selection, first_sequence_number) = match &request.range {
-        None => (
-            SignedRangeSelection::from_range(items.len(), 0..items.len()),
-            None,
-        ),
+    let selection = match &request.range {
+        None => SignedRangeSelection::from_range(items.len(), 0..items.len()),
         Some(RangeSpec::ByPosition {
             reference_index,
             count,
@@ -320,7 +325,7 @@ fn prepare_read_range<'a>(
             let reference = reference_index
                 .checked_sub(1)
                 .and_then(|reference| usize::try_from(reference).ok());
-            (select_signed_range(items.len(), reference, *count), None)
+            select_signed_range(items.len(), reference, *count)
         }
         Some(RangeSpec::BySequenceNumber {
             reference_seq,
@@ -335,10 +340,8 @@ fn prepare_read_range<'a>(
             }
             let reference = identities.position(*reference_seq)?;
             let selection = select_signed_range(items.len(), reference, *count);
-            let first_sequence_number = (!selection.range.is_empty())
-                .then(|| identities.sequence_number(selection.range.start));
             resident_identities = Some(identities);
-            (selection, first_sequence_number)
+            selection
         }
         Some(RangeSpec::ByTime {
             reference_time,
@@ -361,7 +364,6 @@ fn prepare_read_range<'a>(
         request,
         items,
         selection,
-        first_sequence_number,
         identities: resident_identities,
     })
 }

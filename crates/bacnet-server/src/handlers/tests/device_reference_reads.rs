@@ -47,10 +47,12 @@ fn read(db: &ObjectDatabase, object: ObjectIdentifier, property: PropertyIdentif
     .unwrap();
     let mut ack = BytesMut::new();
     handle_read_property_multiple(db, &request, &mut ack).unwrap();
-    let ack = ReadPropertyMultipleACK::decode(&ack).unwrap();
+    let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&ack)).unwrap();
     assert_eq!(
-        ack.list_of_read_access_results[0].list_of_results[0].property_value,
-        Some(value.clone())
+        ack.list_of_read_access_results[0].list_of_results[0]
+            .property_value
+            .as_deref(),
+        Some(&value[..])
     );
     value
 }

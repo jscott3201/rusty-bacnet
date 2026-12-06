@@ -10,13 +10,14 @@ import asyncio
 import ast
 import inspect
 import socket
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
 
-from rusty_bacnet import BacnetError, BACnetServer, ScHub
+from rusty_bacnet import BacnetError, BacnetStateError, BACnetServer, ScHub
+
+from openssl_fixture import site_authority
 
 # Deterministic test provisioning only, not defaults for deployed devices.
 HUB_UUID = bytes.fromhex("9a21f1641a15454d9ed7e3a2710d7001")
@@ -28,20 +29,33 @@ STATUS_KEYS = {
     "listening",
     "max_clients",
     "max_handshakes",
+    "max_handshakes_per_source",
     "client_count",
     "handshake_count",
     "admin_denied",
     "broadcast_sender_exhausted",
     "broadcast_global_exhausted",
     "outcomes",
+    "key_exchange_policy",
+    "key_exchange_policy_note",
+    "key_exchange_fips_fallback",
+    "authentication_policy",
+    "authentication_policy_note",
+    "hybrid_sessions",
+    "classical_sessions",
 }
 
 
 OUTCOME_KEYS = {
+    "authentication_refusals",
     "connect_timeouts",
+    "control_rate_drops",
     "handshake_accept_drops",
     "heartbeat_retirements",
+    "key_exchange_refusals",
+    "peer_chain_refusals",
     "registered_capacity_rejections",
+    "source_handshake_accept_drops",
     "tls_timeouts",
     "total_active_accept_drops",
     "unicast_no_target",
@@ -51,6 +65,7 @@ OUTCOME_KEYS = {
     "uuid_replacements",
     "vmac_collision_rejections",
     "websocket_timeouts",
+    "websocket_upgrade_refusals",
 }
 
 
@@ -136,6 +151,7 @@ class HubConstructorTests(unittest.TestCase):
             cases = [
                 (dict(max_clients=0), ValueError, "nonzero"),
                 (dict(max_handshakes=0), ValueError, "nonzero"),
+                (dict(max_handshakes_per_source=0), ValueError, "nonzero"),
                 (dict(max_clients=2**64 - 1, max_handshakes=1), ValueError, "overflow"),
                 (dict(admission_policy="deny_list"), ValueError, "allow_all.*deny_all"),
                 (dict(admission_policy=""), ValueError, "allow_all.*deny_all"),
@@ -152,6 +168,7 @@ class HubConstructorTests(unittest.TestCase):
                 with self.subTest(kwargs=kwargs), self.assertRaisesRegex(exc, message):
                     ScHub(**hub_kwargs(listen=f"127.0.0.1:{port}", **kwargs))
             for kwargs in (dict(max_clients=-1), dict(max_handshakes=-1),
+                           dict(max_handshakes_per_source=-1),
                            dict(graceful_overall_ms=-1)):
                 with self.subTest(kwargs=kwargs), self.assertRaises(OverflowError):
                     ScHub(**hub_kwargs(listen=f"127.0.0.1:{port}", **kwargs))
@@ -188,27 +205,7 @@ class HubTlsFixture(unittest.IsolatedAsyncioTestCase):
         cls.addClassCleanup(cls.temp.cleanup)
         cls.root = Path(cls.temp.name)
 
-        def run(*args):
-            subprocess.run(["openssl", *args], cwd=cls.root, check=True,
-                           capture_output=True, timeout=10)
-
-        run("req", "-x509", "-newkey", "ec", "-pkeyopt",
-            "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
-            "-subj", "/CN=site", "-keyout", "site.key", "-out", "site.pem",
-            "-addext", "basicConstraints=critical,CA:TRUE",
-            "-addext", "keyUsage=critical,keyCertSign,cRLSign")
-        (cls.root / "leaf.cnf").write_text(
-            "[leaf]\nbasicConstraints=critical,CA:FALSE\n"
-            "keyUsage=critical,digitalSignature\n"
-            "extendedKeyUsage=serverAuth,clientAuth\n"
-            "subjectAltName=DNS:localhost,IP:127.0.0.1\n")
-        for name in ("hub", "server"):
-            run("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-                "-nodes", "-subj", f"/CN={name}", "-keyout", f"{name}.key",
-                "-out", f"{name}.csr")
-            run("x509", "-req", "-in", f"{name}.csr", "-CA", "site.pem",
-                "-CAkey", "site.key", "-CAcreateserial", "-days", "1",
-                "-extfile", "leaf.cnf", "-extensions", "leaf", "-out", f"{name}.pem")
+        site_authority().provide(cls.root, "hub", "server")
 
     def path(self, name):
         return str(self.root / name)
@@ -222,6 +219,7 @@ class HubTlsFixture(unittest.IsolatedAsyncioTestCase):
                      device_uuid=overrides.get("device_uuid", HUB_UUID),
                      max_clients=overrides.get("max_clients", 256),
                      max_handshakes=overrides.get("max_handshakes", 256),
+                     max_handshakes_per_source=overrides.get("max_handshakes_per_source", 8),
                      admission_policy=overrides.get("admission_policy", "allow_all"),
                      graceful_disconnect_ack_ms=overrides.get(
                          "graceful_disconnect_ack_ms", 5000),
@@ -255,7 +253,7 @@ class HubLifecycleTests(HubTlsFixture):
         await asyncio.wait_for(hub.stop(), 5)
 
     async def test_status_snapshot_is_redacted_counts_and_labels(self):
-        hub = self.make_hub(max_clients=7, max_handshakes=9)
+        hub = self.make_hub(max_clients=7, max_handshakes=9, max_handshakes_per_source=3)
         await asyncio.wait_for(hub.start(), 10)
         try:
             status = await hub.status()
@@ -263,16 +261,73 @@ class HubLifecycleTests(HubTlsFixture):
             self.assertIs(status["listening"], True)
             self.assertEqual(status["max_clients"], 7)
             self.assertEqual(status["max_handshakes"], 9)
-            for key in STATUS_KEYS - {"listening", "outcomes"}:
+            self.assertEqual(status["max_handshakes_per_source"], 3)
+            for key in STATUS_KEYS - {"listening", "outcomes", "key_exchange_policy",
+                                      "key_exchange_policy_note",
+                                      "key_exchange_fips_fallback",
+                                      "authentication_policy",
+                                      "authentication_policy_note"}:
                 self.assertIsInstance(status[key], int)
+            self.assertEqual(status["authentication_policy"], "any-supported")
+            self.assertIsNone(status["authentication_policy_note"])
+            self.assertEqual(status["key_exchange_policy"], "prefer-hybrid")
+            self.assertIsNone(status["key_exchange_policy_note"])
+            self.assertIs(status["key_exchange_fips_fallback"], False)
             self.assertEqual(status["client_count"], 0)
             self.assertEqual(status["handshake_count"], 0)
             self.assertEqual(status["admin_denied"], 0)
             self.assertEqual(status["outcomes"], dict.fromkeys(OUTCOME_KEYS, 0))
             # Redacted by construction: no key/cert/VMAC/UUID material.
-            blob = repr(status).lower()
+            # The values are searched without the policy's own fields,
+            # whose names hold the word "key" (#2871) and whose values are
+            # checked above.
+            policy_fields = {"key_exchange_policy", "key_exchange_policy_note",
+                             "key_exchange_fips_fallback"}
+            rest = {key: value for key, value in status.items() if key not in policy_fields}
+            rest["outcomes"] = {key: value for key, value in status["outcomes"].items()
+                                if key != "key_exchange_refusals"}
+            self.assertEqual(status["outcomes"]["key_exchange_refusals"], 0)
+            blob = repr(rest).lower()
             for token in ("key", "cert", "pem", HUB_UUID.hex(), repr(HUB_VMAC).lower(), "begin"):
                 self.assertNotIn(token, blob)
+        finally:
+            await asyncio.wait_for(hub.stop(), 5)
+
+    async def test_one_source_over_its_handshake_share_is_dropped_at_accept(self):
+        # #2914: a connection that never sends a ClientHello holds one of its
+        # source's pending slots. With two handshake slots the share applies
+        # from the first pending one (half of two), so the next from the same
+        # address is dropped at accept and counted apart from the hub-wide
+        # handshake cap.
+        hub = self.make_hub(max_handshakes=2, max_handshakes_per_source=1)
+        await asyncio.wait_for(hub.start(), 10)
+        try:
+            host, port = (await hub.address()).rsplit(":", 1)
+            _, idle = await asyncio.wait_for(asyncio.open_connection(host, int(port)), 5)
+            try:
+                for _ in range(200):
+                    if (await hub.status())["handshake_count"] == 1:
+                        break
+                    await asyncio.sleep(0.02)
+                else:
+                    self.fail("the idle connection was never counted")
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection(host, int(port)), 5)
+                try:
+                    try:
+                        dropped = await asyncio.wait_for(reader.read(1), 5)
+                    except ConnectionResetError:
+                        dropped = b""
+                    self.assertEqual(dropped, b"")
+                finally:
+                    writer.close()
+                status = await hub.status()
+                self.assertEqual(status["max_handshakes_per_source"], 1)
+                self.assertEqual(status["handshake_count"], 1)
+                self.assertEqual(status["outcomes"]["source_handshake_accept_drops"], 1)
+                self.assertEqual(status["outcomes"]["handshake_accept_drops"], 0)
+            finally:
+                idle.close()
         finally:
             await asyncio.wait_for(hub.stop(), 5)
 
@@ -300,10 +355,12 @@ class HubLifecycleTests(HubTlsFixture):
         hub = self.make_hub()
         await asyncio.wait_for(hub.start(), 10)
         self.assertEqual(await asyncio.wait_for(hub.shutdown_gracefully(), 20), "graceful")
-        with self.assertRaisesRegex(RuntimeError, "not started"):
-            await hub.status()
-        with self.assertRaisesRegex(RuntimeError, "not started"):
-            await hub.shutdown_gracefully()
+        for call in (hub.status, hub.shutdown_gracefully):
+            with self.assertRaisesRegex(RuntimeError, "not started") as caught:
+                await call()
+            # The hub starts again after its stop (#2819).
+            self.assertIsInstance(caught.exception, BacnetStateError)
+            self.assertEqual(caught.exception.state, "not_running")
         # stop() stays a safe no-op after a graceful run.
         await asyncio.wait_for(hub.stop(), 5)
 
@@ -313,8 +370,16 @@ class HubLifecycleTests(HubTlsFixture):
         self.assertIsNone(await asyncio.wait_for(hub.__aexit__(None, None, None), 5))
         self.assertIsNone(await asyncio.wait_for(hub.stop(), 5))
         self.assertIsNone(await asyncio.wait_for(hub.stop(), 5))
-        with self.assertRaisesRegex(RuntimeError, "not started"):
+        with self.assertRaisesRegex(RuntimeError, "not started") as caught:
             await hub.status()
+        self.assertIsInstance(caught.exception, BacnetStateError)
+        self.assertEqual(caught.exception.state, "not_running")
+        # And it does start again.
+        await asyncio.wait_for(hub.start(), 10)
+        try:
+            self.assertTrue((await hub.status())["listening"])
+        finally:
+            await asyncio.wait_for(hub.stop(), 5)
 
     async def test_context_manager_exit_and_double_exit(self):
         async with self.make_hub() as hub:

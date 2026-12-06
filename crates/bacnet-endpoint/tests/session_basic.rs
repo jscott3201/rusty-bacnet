@@ -36,10 +36,12 @@ fn object_id(instance: u32) -> bacnet_types::primitives::ObjectIdentifier {
     bacnet_types::primitives::ObjectIdentifier::new(ObjectType::ANALOG_INPUT, instance).unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn start_once_stop_once() {
     let (transport, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut session = EndpointSession::new(transport, SessionRole::Both, session_config()).unwrap();
+    let mut session = EndpointSession::new(transport, SessionRole::Both, session_config())
+        .unwrap()
+        .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap());
     session.start().await.unwrap();
     // Second start fails (start-once).
     assert!(session.start().await.is_err());
@@ -48,22 +50,21 @@ async fn start_once_stop_once() {
     assert!(session.stop().await.is_err());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn client_only_and_server_only_compose() {
-    // Client-only session has a client handle, no server handle.
+    // A client-only session has no server; either gives a client.
     let (client_transport, server_transport) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
     let mut client =
         EndpointSession::new(client_transport, SessionRole::ClientOnly, session_config()).unwrap();
     let mut server =
         EndpointSession::new(server_transport, SessionRole::ServerOnly, session_config())
             .unwrap()
+            .device(bacnet_endpoint::DeviceIdentity::new(902, 42).unwrap())
             .with_database(database_with_analog(7, 42.0));
     client.start().await.unwrap();
     server.start().await.unwrap();
-    assert!(client.client().is_some());
     assert!(client.server().is_none());
     assert!(server.server().is_some());
-    assert!(server.client().is_none());
 
     let ack = tokio::time::timeout(
         WAIT,
@@ -83,14 +84,16 @@ async fn client_only_and_server_only_compose() {
     server.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn both_roles_round_trip() {
     let (transport_a, transport_b) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
     let mut session_a = EndpointSession::new(transport_a, SessionRole::Both, session_config())
         .unwrap()
+        .device(bacnet_endpoint::DeviceIdentity::new(903, 42).unwrap())
         .with_database(database_with_analog(1, 11.0));
     let mut session_b = EndpointSession::new(transport_b, SessionRole::Both, session_config())
         .unwrap()
+        .device(bacnet_endpoint::DeviceIdentity::new(904, 42).unwrap())
         .with_database(database_with_analog(2, 22.0));
     session_a.start().await.unwrap();
     session_b.start().await.unwrap();
@@ -127,7 +130,7 @@ async fn both_roles_round_trip() {
     session_b.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn concurrent_equal_inbound_outbound_ids_stay_unambiguous() {
     // Both sessions start with empty coordinators, so both outbound requests
     // use numeric invoke ID 0 while each also serves an inbound request with
@@ -136,17 +139,19 @@ async fn concurrent_equal_inbound_outbound_ids_stay_unambiguous() {
     let (transport_a, transport_b) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
     let mut session_a = EndpointSession::new(transport_a, SessionRole::Both, session_config())
         .unwrap()
+        .device(bacnet_endpoint::DeviceIdentity::new(905, 42).unwrap())
         .with_database(database_with_analog(1, 1.0));
     let mut session_b = EndpointSession::new(transport_b, SessionRole::Both, session_config())
         .unwrap()
+        .device(bacnet_endpoint::DeviceIdentity::new(906, 42).unwrap())
         .with_database(database_with_analog(1, 2.0));
     session_a.start().await.unwrap();
     session_b.start().await.unwrap();
     assert_eq!(session_a.active_leases(), 0);
     assert_eq!(session_b.active_leases(), 0);
 
-    let client_a = session_a.cloned_client_handle().unwrap();
-    let client_b = session_b.cloned_client_handle().unwrap();
+    let client_a = session_a.client().unwrap();
+    let client_b = session_b.client().unwrap();
     let (result_a, result_b) = tokio::join!(
         client_a.read_property(
             &[0x02],

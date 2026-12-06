@@ -69,7 +69,10 @@ impl<S: Clone> HeldStorage<S> {
             let _ = go.recv();
         }
         if self.fail.load(Ordering::SeqCst) {
-            return Err(Error::Encoding("storage unavailable".into()));
+            return Err(Error::from(bacnet_types::error::PersistenceError::new(
+                bacnet_types::error::PersistenceErrorKind::BackendFailed,
+                "storage unavailable",
+            )));
         }
         *self.saved.lock().unwrap() = Some(snapshot.clone());
         self.saves.fetch_add(1, Ordering::SeqCst);
@@ -144,7 +147,10 @@ async fn fixture(storage: &Arc<HeldStorage>) -> (Arc<Fixture>, ObjectIdentifier)
 
 /// Send `request`, hold its save, and check that the database answers a
 /// reader and a writer while the save runs. Returns the response and whether
-/// the database answered both, each `within` the given time.
+/// the database answered both, each `within` the given time. Only the first
+/// save is held: a later one the request makes runs at once, so a request
+/// that saves twice ends and fails its test's count rather than hanging,
+/// and the response is awaited for at most [`WAIT`].
 pub(super) async fn while_saving<S: Clone>(
     fixture: &Arc<Fixture>,
     storage: &HeldStorage<S>,
@@ -168,7 +174,12 @@ pub(super) async fn while_saving<S: Clone>(
         .await
         .is_ok();
     go.send(()).unwrap();
-    (sending.await.unwrap(), readable && writable)
+    drop(go);
+    let response = tokio::time::timeout(WAIT, sending)
+        .await
+        .expect("the request answered")
+        .unwrap();
+    (response, readable && writable)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -402,6 +413,7 @@ async fn a_denied_write_property_multiple_attempt_never_reaches_storage() {
         Some(ForwarderSnapshot {
             recipient_list: Some(vec![destination(4)]),
             subscribed_recipients: Vec::new(),
+            description: None,
         })
     );
     assert_eq!(
@@ -446,16 +458,17 @@ async fn a_list_that_cannot_be_saved_is_refused_on_the_wire_and_the_old_list_sta
 async fn a_write_property_multiple_stopped_before_its_list_write_puts_the_served_list_back() {
     let storage = Arc::new(HeldStorage::default());
     let (fixture, nf) = fixture(&storage).await;
-    // The first attempt fails, since Description takes a character string,
-    // so the list write after it, staged and already saved, never reaches
-    // the forwarder.
+    // The first attempt fails, since Local_Forwarding_Only takes a
+    // BOOLEAN, so the list write after it, staged and already saved, never
+    // reaches the forwarder. (The forwarder keeps Description, so a refused
+    // one would end the staging, #2364.)
     let mut unsigned = BytesMut::new();
     bacnet_encoding::primitives::encode_app_unsigned(&mut unsigned, 1);
     let request = wpm(
         nf,
         vec![
             BACnetPropertyValue {
-                property_identifier: PropertyIdentifier::DESCRIPTION,
+                property_identifier: PropertyIdentifier::LOCAL_FORWARDING_ONLY,
                 property_array_index: None,
                 value: unsigned.to_vec(),
                 priority: None,

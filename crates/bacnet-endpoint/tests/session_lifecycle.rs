@@ -1,10 +1,14 @@
-//! RB-15 lifecycle tests (Loopback, deterministic, no sleeps).
+//! RB-15 lifecycle tests (Loopback, deterministic, on paused time).
 //!
 //! Covers: cancellation at await boundaries, shutdown with pending
 //! replies/segments, single ingress consumer + one-use reply ownership, no
 //! detached role outlives the endpoint.
 
 use std::time::Duration;
+
+#[path = "support/eventually.rs"]
+mod eventually;
+use eventually::eventually;
 
 use bacnet_encoding::apdu::{Apdu, ComplexAck, decode_apdu, encode_apdu};
 use bacnet_encoding::npdu::NpduAddress;
@@ -47,7 +51,7 @@ fn object_id(instance: u32) -> bacnet_types::primitives::ObjectIdentifier {
     bacnet_types::primitives::ObjectIdentifier::new(ObjectType::ANALOG_INPUT, instance).unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cancel_pending_request_releases_exact_lease() {
     let (client_transport, peer_transport) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
     let mut client =
@@ -58,9 +62,12 @@ async fn cancel_pending_request_releases_exact_lease() {
     let mut peer_rx = peer.start().await.unwrap();
     // Consume the request so the peer side does not apply backpressure, but
     // never send a reply.
-    let client_handle = client.cloned_client_handle().unwrap();
+    // The client stays alive outside the task: only the cancelled request,
+    // not a dropped client, may give the lease back.
+    let client_handle = std::sync::Arc::new(client.client().unwrap());
+    let request_client = std::sync::Arc::clone(&client_handle);
     let request = tokio::spawn(async move {
-        client_handle
+        request_client
             .read_property(
                 &[0x02],
                 object_id(1),
@@ -78,22 +85,18 @@ async fn cancel_pending_request_releases_exact_lease() {
     // the exact lease via the request guard (no strand).
     request.abort();
     let _ = request.await;
-    let deadline = tokio::time::Instant::now() + WAIT;
-    loop {
-        if client.active_leases() == 0 {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "cancelled request stranded its lease"
-        );
-        tokio::task::yield_now().await;
-    }
+    eventually(WAIT, "cancelled request stranded its lease", async || {
+        client.active_leases() == 0
+    })
+    .await;
+    // Cancelling one request does not end the client that issued it.
+    assert_eq!(std::sync::Arc::strong_count(&client_handle), 1);
     client.stop().await.unwrap();
+    drop(client_handle);
     peer.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shutdown_with_pending_reply_cleans_up() {
     let (client_transport, peer_transport) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
     let mut client =
@@ -102,7 +105,7 @@ async fn shutdown_with_pending_reply_cleans_up() {
     let mut peer = bacnet_network::layer::NetworkLayer::new(peer_transport);
     let mut peer_rx = peer.start().await.unwrap();
 
-    let client_handle = client.cloned_client_handle().unwrap();
+    let client_handle = client.client().unwrap();
     let pending = tokio::spawn(async move {
         client_handle
             .read_property(
@@ -135,11 +138,11 @@ async fn shutdown_with_pending_reply_cleans_up() {
     peer.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shutdown_with_pending_segmented_response_cleans_up() {
-    // Server sends a segmented ComplexAck the requester cannot reassemble
-    // (unsegmented requester): the session must abort + release without hang,
-    // and stop() with that in flight must still terminate.
+    // A peer sends segment zero of a segmented answer and never the rest:
+    // the client acknowledges the segment and waits. A stop with that
+    // reassembly in flight ends the request and releases its lease.
     let (client_transport, peer_transport) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
     let mut client =
         EndpointSession::new(client_transport, SessionRole::ClientOnly, session_config()).unwrap();
@@ -148,7 +151,7 @@ async fn shutdown_with_pending_segmented_response_cleans_up() {
     let mut peer_rx = peer.start().await.unwrap();
     let coordinator = client.coordinator();
 
-    let client_handle = client.cloned_client_handle().unwrap();
+    let client_handle = client.client().unwrap();
     let pending = tokio::spawn(async move {
         client_handle
             .read_property(
@@ -187,31 +190,31 @@ async fn shutdown_with_pending_segmented_response_cleans_up() {
     )
     .await
     .unwrap();
-    // The requester answers with a client Abort and releases the exact lease;
-    // the waiter observes Abort, never a hang.
-    let abort = tokio::time::timeout(WAIT, peer_rx.recv())
+    let acknowledged = tokio::time::timeout(WAIT, peer_rx.recv())
         .await
-        .expect("abort must arrive")
+        .expect("the segment's acknowledgment must arrive")
         .expect("peer closed");
-    match decode_apdu(abort.apdu).unwrap() {
-        Apdu::Abort(abort) => {
-            assert!(!abort.sent_by_server);
-            assert_eq!(abort.invoke_id, invoke_id);
+    match decode_apdu(acknowledged.apdu).unwrap() {
+        Apdu::SegmentAck(ack) => {
+            assert!(!ack.sent_by_server && !ack.negative_ack);
+            assert_eq!((ack.invoke_id, ack.sequence_number), (invoke_id, 0));
         }
-        other => panic!("expected client Abort, got {other:?}"),
+        other => panic!("expected a SegmentACK, got {other:?}"),
     }
+    assert_eq!(coordinator.active_count().unwrap(), 1);
+    assert!(!pending.is_finished());
+    client.stop().await.unwrap();
     let outcome = tokio::time::timeout(WAIT, pending)
         .await
         .expect("segment path hung");
     assert!(outcome.unwrap().is_err());
     assert_eq!(coordinator.active_count().unwrap(), 0);
-    client.stop().await.unwrap();
     peer.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reply_sender_is_single_consumer_one_use() {
-    // `ReceivedApdu::clone` drops reply authority; the responder takes it
+    // `ReceivedApdu::clone` drops reply authority; the server takes it
     // exactly once via `.take()`.
     let (reply_tx, reply_rx) = oneshot::channel();
     let received = ReceivedApdu {
@@ -273,27 +276,26 @@ async fn reply_sender_is_single_consumer_one_use() {
     assert_eq!(cloned.ingress_network, Some(1));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn no_detached_role_outlives_session() {
     let (transport_a, transport_b) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
     let mut session_a = EndpointSession::new(transport_a, SessionRole::Both, session_config())
         .unwrap()
+        .device(bacnet_endpoint::DeviceIdentity::new(1, 42).unwrap())
         .with_database(database_with_analog(1, 1.0));
     let mut session_b = EndpointSession::new(transport_b, SessionRole::Both, session_config())
         .unwrap()
+        .device(bacnet_endpoint::DeviceIdentity::new(2, 42).unwrap())
         .with_database(database_with_analog(1, 2.0));
     session_a.start().await.unwrap();
     session_b.start().await.unwrap();
 
-    // Clone role Arcs out of the session (detached handles).
-    let detached_client = session_a.cloned_client_handle().unwrap();
-    let detached_server = session_a.cloned_server_handle().unwrap();
-    assert!(detached_server.is_session_alive());
+    // The session's client, kept past the session.
+    let detached_client = session_a.client().unwrap();
 
-    // Dropping the session ends role work: Weak upgrade fails, methods fail
-    // closed, no orphaned task keeps the lease pool alive.
+    // Dropping the session ends the client's work: its seat has closed, so
+    // its calls fail and no task of its own keeps the lease pool alive.
     drop(session_a);
-    assert!(!detached_server.is_session_alive());
     assert!(
         detached_client
             .read_property(
@@ -309,18 +311,20 @@ async fn no_detached_role_outlives_session() {
     session_b.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn context_preservation_does_not_change_group_decision() {
-    // Raw `link_layer_group` is preserved structurally but the responder scope
+    // Raw `link_layer_group` is preserved structurally but the server's
     // decision still uses effective `is_group` only (compat-mode: no new
     // decisions). A unicast NPDU carried over a group link (routed unicast
     // via broadcast DA, Clause 6.5.3) is still served.
     let (transport_a, transport_b) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
     let mut session_a = EndpointSession::new(transport_a, SessionRole::Both, session_config())
         .unwrap()
+        .device(bacnet_endpoint::DeviceIdentity::new(1, 42).unwrap())
         .with_database(database_with_analog(8, 8.0));
     let mut session_b = EndpointSession::new(transport_b, SessionRole::Both, session_config())
         .unwrap()
+        .device(bacnet_endpoint::DeviceIdentity::new(2, 42).unwrap())
         .with_database(database_with_analog(8, 9.0));
     session_a.start().await.unwrap();
     session_b.start().await.unwrap();

@@ -5,7 +5,7 @@ use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
 use bacnet_benchmarks::stress::output::{DegradationPoint, LatencyRecorder};
-use bacnet_client::client::{BACnetClient, DeviceEventKind};
+use bacnet_client::client::{BACnetClient, Broadcast, DeviceEventKind, Station};
 use bacnet_transport::bip::{BipMode, BipTransport, ForeignDeviceConfig};
 use bacnet_transport::bvll::encode_bip_mac;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
@@ -52,18 +52,17 @@ pub async fn read_loop(
     let oid = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap();
     let property = PropertyIdentifier::PRESENT_VALUE;
     let mut recorder = LatencyRecorder::new();
+    let routed = via.map(|via| {
+        let router = encode_bip_mac(via.router_ip, via.router_port);
+        Station::routed(&router, via.network, &mac)
+    });
     let start = Instant::now();
     let deadline = start + duration;
     while Instant::now() < deadline {
         let t0 = Instant::now();
-        let result = match via {
+        let result = match &routed {
             None => client.read_property(&mac, oid, property, None).await,
-            Some(via) => {
-                let router = encode_bip_mac(via.router_ip, via.router_port);
-                client
-                    .read_property_routed(&router, via.network, &mac, oid, property, None)
-                    .await
-            }
+            Some(station) => client.read_property(station, oid, property, None).await,
         };
         match result {
             Ok(_) => recorder.record_success(t0),
@@ -134,7 +133,7 @@ pub async fn discovery(fleet: u64, duration: Duration) -> Result<DegradationPoin
         let mut events = client.device_events();
         let mut seen = HashSet::new();
         let t0 = Instant::now();
-        client.who_is(None).await?;
+        client.who_is(Broadcast::Global, None).await?;
         let round_end = t0 + ROUND_TIMEOUT;
         while (seen.len() as u64) < fleet {
             let left = round_end.saturating_duration_since(Instant::now());
@@ -195,8 +194,7 @@ pub async fn foreign(param: u64, duration: Duration) -> Result<DegradationPoint,
         .broadcast_address(Ipv4Addr::new(172, 20, 4, 255))
         .apdu_timeout_ms(5000)
         .mode(BipMode::Foreign(ForeignDeviceConfig {
-            bbmd_ip: Ipv4Addr::new(172, 20, 0, 2),
-            bbmd_port: 47808,
+            bbmd: (Ipv4Addr::new(172, 20, 0, 2), 47808).into(),
             ttl: 300,
             renewal_interval: None,
         }))
@@ -217,10 +215,13 @@ pub async fn foreign(param: u64, duration: Duration) -> Result<DegradationPoint,
     let Some(registered) = registered else {
         let snapshot = client.foreign_registration()?;
         let _ = client.stop().await;
-        return Err(Error::Encoding(format!(
-            "no registration with bbmd-a within 10 seconds (last outcome {:?})",
-            snapshot.last_outcome
-        )));
+        return Err(Error::State(
+            bacnet_types::error::Lifecycle::NotConnected,
+            bacnet_types::error::Refusal::text(format!(
+                "no registration with bbmd-a within 10 seconds (last outcome {:?})",
+                snapshot.last_outcome
+            )),
+        ));
     };
     eprintln!(
         "  registered with bbmd-a in {:.1} ms",
@@ -232,7 +233,7 @@ pub async fn foreign(param: u64, duration: Duration) -> Result<DegradationPoint,
     let range = bacnet_services::who_is::DeviceInstanceRange::new(instance, instance)?;
     let mut events = client.device_events();
     let t0 = Instant::now();
-    client.who_is(Some(range)).await?;
+    client.who_is(Broadcast::Global, Some(range)).await?;
     let found = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             match events.recv().await {
@@ -256,9 +257,11 @@ pub async fn foreign(param: u64, duration: Duration) -> Result<DegradationPoint,
     }
     if found.as_deref() != Some(&encode_bip_mac(address, 47808)[..]) {
         let _ = client.stop().await;
-        return Err(Error::Encoding(
-            "the foreign device did not discover server-a at its address".into(),
-        ));
+        // No address of server-a's own claims it: the client's unknown
+        // device (#1833). What did answer, if anything, is printed above.
+        return Err(Error::UnknownDevice {
+            device: SERVER_A.0.to_string(),
+        });
     }
 
     let point = read_loop(&client, "foreign_rp", param, address, None, duration).await;

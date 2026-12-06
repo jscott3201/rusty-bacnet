@@ -12,7 +12,7 @@
 //! string is the top bit (`0x80`) of the first content byte, bit 8 is the top
 //! bit of the second byte, and so on. Every type here reads bit *N* of the
 //! string as "feature N", matching how the device object packs these fields
-//! (see `bacnet-objects`'s `compute_object_types_supported`).
+//! (see [`crate::protocol_revision::ProtocolRevision::object_types_supported`]).
 //!
 //! [`crate::primitives::StatusFlags`] predates this module and keeps its own
 //! right-aligned representation; it is re-exported and mapped by the resolver as

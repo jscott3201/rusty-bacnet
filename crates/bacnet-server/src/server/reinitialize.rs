@@ -1,18 +1,19 @@
 //! ReinitializeDevice (Clause 16.4): the application handler that carries a
 //! request out, the requester context it receives, the builder setters for
-//! the handler and the password, and the guarded reply the full server and
-//! endpoint sessions share.
+//! the handler and the password, and the server's guarded reply.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use bacnet_transport::port::{DirectScIdentity, TransportProvenance};
 use bacnet_types::enums::{AuditOperation, ReinitializedState};
+use bacnet_types::sync::MutexExt;
 
-use super::requests::confirmed_response::error_apdu_from_error;
 use super::*;
+use crate::handlers::device_mgmt::PasswordRefusal;
+use bacnet_device_core::reply::error_apdu;
 
-/// Carries out a ReinitializeDevice request (Clause 16.4) on a full server or
-/// an endpoint session.
+/// Carries out a ReinitializeDevice request (Clause 16.4) on a full server,
+/// standalone or on an endpoint session.
 ///
 /// It is called only for a request that decoded, passed its password check
 /// and names a state the clause defines. `Ok(())` sends the SimpleACK; an
@@ -39,8 +40,7 @@ use super::*;
 ///   timer and resumes held COV, even if the reply later fails.
 /// - **Be quick.** It runs synchronously on a runtime worker with the object
 ///   database write-locked, so every other request waits for it. Hand slow
-///   work, such as writing backup files, to a task. On an endpoint session a
-///   blocking handler stalls the whole session. Never wait on another task
+///   work, such as writing backup files, to a task. Never wait on another task
 ///   or thread from it (a `block_on`, a channel receive, a join): if that
 ///   work needs the database, the server deadlocks.
 /// - **Database edits are raw.** On a full server, changes made through the
@@ -67,8 +67,9 @@ use super::*;
 /// - **Colour outputs on an in-process restart.** A server start drives each
 ///   Color and Color Temperature output to its default (#1526). An
 ///   application that carries WARMSTART or COLDSTART out in process, without
-///   building a new server, should do the same: call `start_output` on each
-///   colour object, which is safe to call again (a zero default then keeps
+///   building a new server, should do the same: call
+///   `ObjectDatabase::start_outputs` (`Timed::start_output` on each timed
+///   object), which is safe to call again (a zero default then keeps
 ///   the current value). It is a raw database edit, so it sends no COV
 ///   notification of its own.
 /// - **Audited once accepted.** With Audit Reporters configured, an accepted
@@ -94,8 +95,9 @@ pub type ReinitializeHandler =
 
 /// Records an accepted ReinitializeDevice request on an endpoint session
 /// (#1564): the Table 19-5 operation and the requester, called under the
-/// database guard once the request is accepted. The session supplies it
-/// when its Audit Reporter is configured.
+/// database guard once the request is accepted. The session gives it to the
+/// full server on its seat when its source Audit Reporter is configured
+/// (#2617).
 pub type EndpointReinitializeAudit = Arc<
     dyn Fn(&mut ObjectDatabase, AuditOperation, &bacnet_objects::device::AuditWriteSource)
         + Send
@@ -146,9 +148,7 @@ struct AfterReplyHooks(Arc<std::sync::Mutex<Vec<AfterReplyHook>>>);
 
 impl AfterReplyHooks {
     fn hooks(&self) -> std::sync::MutexGuard<'_, Vec<AfterReplyHook>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0.locked()
     }
 
     fn take(&self) -> AfterReply {
@@ -235,8 +235,9 @@ impl ReinitializeContext {
 
     /// Test seam: take and run the hooks registered so far, as the server
     /// does once the reply is handed off, and return how many there were.
-    /// For a binding's tests of a handler built on [`after_reply`](Self::after_reply);
-    /// never call it from a handler.
+    /// For a binding's tests of a handler built on [`after_reply`](Self::after_reply),
+    /// so built only for tests and with the `test-support` feature.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn run_after_reply_for_test(&self) -> usize {
         let hooks = self.after_reply.take();
@@ -270,8 +271,9 @@ impl ReinitializeContext {
         self.provenance.direct_sc_identity()
     }
 
-    /// The requester as an endpoint's Audit record names it: its address,
-    /// the originating one when routed, with the request's invoke ID.
+    /// The requester as an endpoint's source Audit record names it: its
+    /// address, the originating one when routed, with the request's invoke
+    /// ID.
     pub(in crate::server) fn audit_source(&self) -> bacnet_objects::device::AuditWriteSource {
         use bacnet_types::constructed::{BACnetAddress, BACnetRecipient};
         let (network_number, mac_address) = match &self.source_network {
@@ -328,12 +330,13 @@ impl Requester {
     }
 }
 
-/// Answer a ReinitializeDevice request: decode it, check its password and its
-/// state, then run `handler` with the database write-locked. A valid request
-/// with no handler is refused with SERVICES / SERVICE_REQUEST_DENIED.
+/// Answer a ReinitializeDevice request: decode it, check its password with
+/// `check_password` and its state, then run `handler` with the database
+/// write-locked. With no handler, or for a state Clause 16.4 does not
+/// define, a request that decodes is refused with SERVICES /
+/// SERVICE_REQUEST_DENIED before its password is compared (#2938): it is
+/// refused whatever the password, so the answer can't depend on it.
 ///
-/// `still_open` runs once the write lock is held, so an owner that closed
-/// while the request waited refuses it before the handler runs.
 /// `on_accepted` runs only once the request is accepted, meaning the handler
 /// accepted it and any Network Port activation succeeded, under the same
 /// guard and with no suspension before the reply is built: the place for the
@@ -345,13 +348,17 @@ impl Requester {
 pub(in crate::server) async fn response(
     db: &RwLock<ObjectDatabase>,
     request: &ConfirmedRequestPdu,
-    password: &Option<String>,
+    check_password: impl FnOnce(&Requester, Option<&str>) -> Result<(), PasswordRefusal>,
     handler: Option<&ReinitializeHandler>,
     requester: Requester,
-    still_open: impl FnOnce() -> Result<(), Error>,
     on_accepted: impl FnOnce(&ReinitializeContext, &mut ObjectDatabase),
 ) -> (Apdu, AfterReply) {
-    let outcome = match handlers::handle_reinitialize_device(&request.service_request, password) {
+    let checked = handlers::device_mgmt::reinitialize_state(
+        &request.service_request,
+        handler.is_none(),
+        |supplied| check_password(&requester, supplied),
+    );
+    let outcome = match checked {
         Ok(state) => match handler {
             Some(handler) => {
                 let context = ReinitializeContext::new(
@@ -362,8 +369,9 @@ pub(in crate::server) async fn response(
                     request.invoke_id,
                 );
                 let mut db = db.write().await;
-                let outcome = still_open()
-                    .and_then(|()| check_network_ports(state, &mut db))
+                // After the password (#2938): this refusal depends on the
+                // device's pending Network Port settings, not the request.
+                let outcome = check_network_ports(state, &mut db)
                     .and_then(|()| invoke(handler, &context, &mut db))
                     .and_then(|()| activate_network_ports(state, &mut db));
                 // Taken under the guard, so a clone the handler kept adds
@@ -374,6 +382,7 @@ pub(in crate::server) async fn response(
                     hooks
                 })
             }
+            // Refused above already; kept so no path accepts without one.
             None => Err(services_error(ErrorCode::SERVICE_REQUEST_DENIED)),
         },
         Err(error) => Err(error),
@@ -387,7 +396,7 @@ pub(in crate::server) async fn response(
             (ack, hooks)
         }
         Err(error) => (
-            error_apdu_from_error(request.invoke_id, request.service_choice, &error),
+            error_apdu(request.invoke_id, request.service_choice, &error),
             AfterReply::default(),
         ),
     }
@@ -410,13 +419,23 @@ pub(in crate::server) async fn server_response<T: TransportPort + 'static>(
     let cov_resume = services.cov_table.read().await.timed().clone();
     let mut slot = services.dcc_timer.lock().await;
     let mut restart_accepted = false;
+    // The password goes through the throttle both services share (#2915).
+    let passwords = &services.dcc_outcomes.passwords;
+    let check_password = |requester: &Requester, supplied: Option<&str>| {
+        let configured = services.config.reinit_password.as_deref();
+        let routed = requester.source_network.as_ref();
+        let checked = passwords.check(configured, supplied, &requester.source_mac, routed);
+        if let Err(refusal) = checked {
+            passwords.record_reinit(refusal);
+        }
+        checked
+    };
     let reply = response(
         &services.db,
         request,
-        &services.config.reinit_password,
+        check_password,
         services.config.on_reinitialize.as_ref(),
         requester,
-        || Ok(()),
         |context, db| {
             if matches!(
                 context.state,
@@ -427,6 +446,10 @@ pub(in crate::server) async fn server_response<T: TransportPort + 'static>(
             }
             if let Some(operation) = audit_operation(context.state) {
                 audit.device_operation(db, operation);
+                // A node's source Audit records it too (#2617).
+                if let Some(observer) = &services.config.accepted_reinitialize_audit {
+                    observer(db, operation, &context.audit_source());
+                }
             }
         },
     )
@@ -543,23 +566,28 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// local Device, under that Device's audit policy, as a peer's reset's
     /// does, and does nothing when no Reporter selects it. It returns once
     /// the record is admitted, not delivered, so call it before the restart
-    /// begins and give delivery time before the process exits.
+    /// begins and give delivery time before the process exits. The database
+    /// is never waited for in the caller's task, and a call dropped part way
+    /// is as [`write_local`](Self::write_local)'s Cancellation section describes
+    /// (#2772): one dropped after its task took the guard may still record.
     ///
     /// # Errors
     ///
     /// The stopped-server error once [`stop`](Self::stop) has run.
     pub async fn report_device_reset_local(&self) -> Result<(), Error> {
-        let network = self.active_network()?;
-        let mut db = self.db.write().await;
-        if let Some(mut audit) = super::audit_reporter::WriteAudit::local(
-            &self.config,
-            network,
-            &self.notification_transactions,
-            &db,
-        ) {
-            audit.device_operation(&mut db, AuditOperation::DEVICE_RESET);
-        }
-        Ok(())
+        let network = Arc::clone(self.active_network()?);
+        let config = Arc::clone(&self.config);
+        let transactions = Arc::clone(&self.notification_transactions);
+        let report = move |mut db: tokio::sync::OwnedRwLockWriteGuard<ObjectDatabase>| {
+            super::audit_reporter::WriteAudit::local(&config, &network, &transactions)
+                .device_operation(&mut db, AuditOperation::DEVICE_RESET);
+        };
+        // Never waited for in the caller's task (#2772).
+        self.request_tasks
+            .for_caller(Arc::clone(&self.db).write_owned(), report)
+            .await
+            // `None`: no change; its runtime dropped the task before it took its locks.
+            .ok_or_else(broadcaster::stopped)
     }
 }
 

@@ -64,10 +64,10 @@ use bacnet_objects::channel::{
     ChannelDistribution, ChannelMember, MemberDatatype, coerce_channel_value,
 };
 use bacnet_objects::command::{CommandRun, WriteFailure};
-use bacnet_objects::database::ObjectDatabase;
 use bacnet_types::constructed::BACnetActionCommand;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
+use bacnet_types::sync::MutexExt;
 use futures_util::StreamExt;
 use futures_util::stream::{self, FuturesUnordered};
 use tokio::time::Instant;
@@ -75,7 +75,7 @@ use tracing::debug;
 
 use super::remote_slots::RemoteSlot;
 use super::target::{self, Failed};
-use super::{Owner, RunHost};
+use super::{Owner, RunHost, is_current as current};
 use crate::server::RemoteRequestError;
 
 /// What a distribution's members share while they are written.
@@ -88,15 +88,11 @@ struct Shared {
 
 impl Shared {
     fn is_silent(&self, device: ObjectIdentifier) -> bool {
-        self.silent
-            .lock()
-            .is_ok_and(|silent| silent.contains(&device))
+        self.silent.locked().contains(&device)
     }
 
     fn found_silent(&self, device: ObjectIdentifier) {
-        if let Ok(mut silent) = self.silent.lock() {
-            silent.push(device);
-        }
+        self.silent.locked().push(device);
     }
 
     fn due(&self, member: &ChannelMember) -> Instant {
@@ -169,13 +165,6 @@ pub(super) async fn distribute<H: RunHost>(
         owner.progress(made, outcome);
     }
     Some(outcome)
-}
-
-/// Whether `run` is still its object's current run.
-fn current(db: &ObjectDatabase, run: &CommandRun) -> bool {
-    db.get(&run.source)
-        .and_then(|object| object.command_generation_internal())
-        == Some(run.generation)
 }
 
 /// Learn the datatype of `member`, in `device`, then write it once its delay
@@ -293,9 +282,14 @@ async fn remember<H: RunHost>(
     member: &ChannelMember,
     datatype: Option<MemberDatatype>,
 ) {
+    #[cfg(test)]
+    remember_hook::note_request();
     let mut db = host.database().write().await;
-    if let Some(channel) = db.get_mut(&run.source) {
-        channel.remember_member_datatype_internal(member.slot, &member.reference, datatype);
+    let runner = db
+        .get_mut(&run.source)
+        .and_then(|channel| channel.command_runner_mut());
+    if let Some(channel) = runner {
+        channel.remember_member_datatype(member.slot, &member.reference, datatype);
     }
 }
 
@@ -321,9 +315,11 @@ async fn write_member<H: RunHost>(
         match remote {
             Some((device, datatype)) => (Some(device), datatype),
             None => {
+                // Read as any reference reads (#2669). For the Device's
+                // read-only Object_List and Database_Revision the datatype
+                // comes out the same either way.
                 let value = db.get(&reference.object_identifier).and_then(|object| {
-                    object
-                        .read_property(property, reference.property_array_index)
+                    db.read_object_property(object, property, reference.property_array_index)
                         .ok()
                 });
                 let object_type = reference.object_identifier.object_type();
@@ -405,4 +401,24 @@ async fn write_member<H: RunHost>(
             Err(failed.failure)
         }
     })
+}
+
+/// Test hook: how many times `remember` asked for the database's write guard
+/// on this thread, so a test that holds the database waits for that ask itself
+/// rather than for any queued writer (#2507).
+#[cfg(test)]
+pub(crate) mod remember_hook {
+    use std::cell::Cell;
+
+    thread_local! {
+        static REQUESTS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn note_request() {
+        REQUESTS.with(|count| count.set(count.get() + 1));
+    }
+
+    pub(crate) fn requests() -> usize {
+        REQUESTS.with(Cell::get)
+    }
 }

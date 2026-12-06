@@ -1,5 +1,6 @@
 //! Shared Device declarations and stock object construction.
 mod network_port;
+use crate::common::numbered_name;
 use crate::prelude::*;
 use crate::{
     database::ObjectDatabase,
@@ -9,8 +10,9 @@ use crate::{
 };
 use bacnet_types::{
     enums::{NetworkType, ObjectType, PropertyIdentifier as P, Segmentation, ServiceSupported},
-    error::Error,
+    error::{Error, Refusal},
     primitives::{ObjectIdentifier, PropertyValue},
+    protocol_revision::{ProtocolRevision, RevisionError},
 };
 use core::net::{Ipv4Addr, Ipv6Addr};
 pub use network_port::NetworkPortEntry;
@@ -31,7 +33,7 @@ pub use network_port::NetworkPortEntry;
 /// assert_eq!(identity.vendor_id(), 42);
 /// # Ok::<(), bacnet_types::error::Error>(())
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceIdentity {
     instance: u32,
     vendor_id: u16,
@@ -42,30 +44,70 @@ pub struct DeviceIdentity {
     network_ports: Vec<NetworkPortEntry>,
     device_uuid: [u8; 16],
     name: String,
+    protocol_revision: ProtocolRevision,
 }
 
 impl DeviceIdentity {
     /// Creates an identity with endpoint-composed defaults.
     ///
-    /// Defaults: `max_apdu = 1476`, `segmentation = NONE`,
-    /// `services = [READ_PROPERTY]` (narrow endpoint reality, no superset),
-    /// no ports, zero UUID (B/IP-only may keep zeros; SC dial requires
-    /// [`with_device_uuid`](Self::with_device_uuid)). Returns
-    /// [`Error::Encoding`] for an
-    /// out-of-range Device instance.
+    /// Defaults: `max_apdu = 1476`, `segmentation = SEGMENTED_BOTH` with a
+    /// 5000 ms segment timeout (#2617), `services = [READ_PROPERTY]`, no
+    /// ports, zero UUID (B/IP-only may keep zeros; SC dial requires
+    /// [`with_device_uuid`](Self::with_device_uuid)). A device that segments
+    /// neither way, such as one answered by `bacnet-device-core`'s
+    /// `Responder`, says so with
+    /// [`with_segmentation`](Self::with_segmentation). Returns
+    /// [`Error::Range`] for an instance past 4194303, or for 4194303 itself,
+    /// which no object may have (Clause 12.1.1, #2171).
     pub fn new(instance: u32, vendor_id: u16) -> Result<Self, Error> {
-        ObjectIdentifier::new(ObjectType::DEVICE, instance)?;
+        ObjectIdentifier::new_addressable(ObjectType::DEVICE, instance)?;
         Ok(Self {
             instance,
             vendor_id,
             max_apdu_length: 1476,
-            segmentation_supported: Segmentation::NONE,
+            segmentation_supported: Segmentation::SEGMENTED_BOTH,
             apdu_segment_timeout_ms: 5000,
             services: vec![ServiceSupported::READ_PROPERTY],
             network_ports: Vec::new(),
             device_uuid: [0; 16],
-            name: format!("device-{instance}"),
+            name: numbered_name("device-", instance),
+            protocol_revision: ProtocolRevision::DEFAULT,
         })
+    }
+
+    /// Sets the Protocol_Revision the device claims (default 22, #2846).
+    ///
+    /// The one setting everything that states or follows the revision reads:
+    /// the Device's Protocol_Revision, the length of its
+    /// Protocol_Services_Supported and Protocol_Object_Types_Supported, the
+    /// object types it lists and its database takes
+    /// ([`build_database`](Self::build_database)), and the PICS. A device
+    /// that holds Color or Color Temperature objects, Lighting Output trims
+    /// or a lighting colour link claims 24.
+    ///
+    /// A device with a BACnet/SC link can't claim past
+    /// [`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`] yet (#2852): a server
+    /// or an endpoint session refuses to start on one, with
+    /// [`Error::Revision`], since only it knows its link.
+    ///
+    /// ```
+    /// use bacnet_objects::device_identity::DeviceIdentity;
+    /// use bacnet_types::protocol_revision::ProtocolRevision;
+    ///
+    /// let identity = DeviceIdentity::new(1001, 42)?;
+    /// assert_eq!(identity.protocol_revision(), ProtocolRevision::R22);
+    /// let identity = identity.with_protocol_revision(ProtocolRevision::R24);
+    /// assert_eq!(identity.protocol_revision().get(), 24);
+    /// # Ok::<(), bacnet_types::error::Error>(())
+    /// ```
+    pub fn with_protocol_revision(mut self, revision: ProtocolRevision) -> Self {
+        self.protocol_revision = revision;
+        self
+    }
+
+    /// The Protocol_Revision the device claims.
+    pub fn protocol_revision(&self) -> ProtocolRevision {
+        self.protocol_revision
     }
 
     /// Sets the raw requested receive ceiling (at least 50 bytes).
@@ -75,40 +117,38 @@ impl DeviceIdentity {
     /// it against the owned transport's stable local receive capacity.
     pub fn with_max_apdu(mut self, max_apdu: u16) -> Result<Self, Error> {
         if max_apdu < 50 {
-            return Err(Error::Encoding(
-                "Device max-APDU must be at least 50".into(),
-            ));
+            return Err(Error::invalid_config("Device max-APDU must be at least 50"));
         }
         self.max_apdu_length = max_apdu;
         Ok(self)
     }
 
-    /// Overrides segmentation support for a matching full server.
-    ///
-    /// Narrow EndpointSession roles require NONE and reject any other identity
-    /// before ingress starts. A full server uses this declaration with the
-    /// segment timeout supplied by this identity.
+    /// Overrides segmentation support (default SEGMENTED_BOTH): the
+    /// Device's Segmentation_Supported and the I-Am's. A full server, and
+    /// both roles of an endpoint session, do what it says, with this
+    /// identity's segment timeout. NO_SEGMENTATION suits a constrained link
+    /// or a device core that can't segment.
     pub fn with_segmentation(mut self, segmentation: Segmentation) -> Self {
         self.segmentation_supported = segmentation;
         self
     }
 
-    /// Sets the Device and full-server segment timeout. EndpointSession roles
-    /// require segmentation NONE; client timers remain caller-owned.
+    /// Sets the segment timeout (default 5000 ms): the Device's
+    /// APDU_Segment_Timeout, which a full server and an endpoint session's
+    /// client use while they segment. APDU timeouts and retries stay the
+    /// caller's.
     pub fn with_apdu_segment_timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.apdu_segment_timeout_ms = timeout_ms;
         self
     }
 
-    /// Overrides the services profile (must equal what roles can do; no superset).
+    /// Overrides the services profile: the Protocol_Services_Supported of a
+    /// Device [`build_database`](Self::build_database) builds (default
+    /// `[READ_PROPERTY]`). List only services the device executes.
     ///
-    /// Default `[READ_PROPERTY]` matches the narrow endpoint responder.
-    /// `EndpointSession::with_device_writes` adds `WRITE_PROPERTY` and
-    /// `EndpointSession::with_reinitialize` adds `REINITIALIZE_DEVICE`; other
-    /// service bits are rejected. Server-role startup also rejects missing
-    /// ReadProperty or unsupported bits with neither opt-in, before ingress starts.
-    /// ClientOnly has no responder and retains this as a local declaration.
-    /// Broader executing profiles require a matching full server.
+    /// An endpoint session with a server role doesn't use it: its full
+    /// server lists what the node executes (#2617). A client-only session
+    /// keeps it as a local declaration.
     pub fn with_services(mut self, services: &[ServiceSupported]) -> Self {
         self.services = services.to_vec();
         self
@@ -144,10 +184,10 @@ impl DeviceIdentity {
             .iter()
             .any(|e| e.instance == entry.instance)
         {
-            return Err(Error::Encoding(format!(
-                "duplicate Network-Port instance {}",
-                entry.instance
-            )));
+            return Err(Error::InvalidConfig(
+                Refusal::new("duplicate Network-Port instance {}")
+                    .with_value(u64::from(entry.instance)),
+            ));
         }
         self.network_ports.push(entry);
         Ok(self)
@@ -203,7 +243,7 @@ impl DeviceIdentity {
             .network_ports
             .iter()
             .find(|entry| entry.instance == oid.instance_number())
-            .ok_or_else(|| Error::Encoding("selected Network Port missing from identity".into()))?;
+            .ok_or_else(|| Error::invalid_config("selected Network Port missing from identity"))?;
         entry.build_object()?;
         Ok(entry)
     }
@@ -220,8 +260,8 @@ impl DeviceIdentity {
             || entry.udp_port != config.udp_port
             || entry.network_number != u32::from(config.network_number)
         {
-            return Err(Error::Encoding(
-                "selected identity Network Port differs from database".into(),
+            return Err(Error::invalid_config(
+                "selected identity Network Port differs from database",
             ));
         }
         Ok(())
@@ -243,8 +283,8 @@ impl DeviceIdentity {
             || entry.udp_port != config.udp_port
             || entry.network_number != u32::from(config.network_number)
         {
-            return Err(Error::Encoding(
-                "selected identity Network Port differs from database".into(),
+            return Err(Error::invalid_config(
+                "selected identity Network Port differs from database",
             ));
         }
         Ok(())
@@ -327,21 +367,37 @@ impl DeviceIdentity {
 
     /// Check the pure Device declaration. Executors also validate deadlines.
     pub fn validate(&self) -> Result<(), Error> {
-        ObjectIdentifier::new(ObjectType::DEVICE, self.instance)?;
+        ObjectIdentifier::new_addressable(ObjectType::DEVICE, self.instance)?;
         if self.max_apdu_length < 50 {
-            return Err(Error::Encoding(
-                "Device max-APDU must be at least 50".into(),
+            return Err(Error::invalid_config("Device max-APDU must be at least 50"));
+        }
+        if self.segmentation_supported.to_raw() > Segmentation::NO_SEGMENTATION.to_raw() {
+            return Err(Error::invalid_config("invalid Device segmentation support"));
+        }
+        if self.segmentation_supported != Segmentation::NO_SEGMENTATION
+            && self.apdu_segment_timeout_ms == 0
+        {
+            return Err(Error::invalid_config(
+                "APDU_Segment_Timeout must be positive when segmentation is supported",
             ));
         }
-        if self.segmentation_supported.to_raw() > Segmentation::NONE.to_raw() {
-            return Err(Error::Encoding(
-                "invalid Device segmentation support".into(),
-            ));
-        }
-        if self.segmentation_supported != Segmentation::NONE && self.apdu_segment_timeout_ms == 0 {
-            return Err(Error::Encoding(
-                "APDU_Segment_Timeout must be positive when segmentation is supported".into(),
-            ));
+        Ok(())
+    }
+
+    /// Check a database this identity's device is to serve from: it claims
+    /// the identity's Protocol_Revision, so it has refused every object
+    /// newer than that (#2846). [`build_database`](Self::build_database)
+    /// makes one that does; a database built by hand is made with
+    /// [`ObjectDatabase::with_protocol_revision`], given this identity's
+    /// [`protocol_revision`](Self::protocol_revision). A database of another
+    /// claim is refused with [`RevisionError::Database`].
+    pub fn validate_database(&self, database: &ObjectDatabase) -> Result<(), Error> {
+        if database.protocol_revision() != self.protocol_revision {
+            return Err(RevisionError::Database {
+                database: database.protocol_revision(),
+                claimed: self.protocol_revision,
+            }
+            .into());
         }
         Ok(())
     }
@@ -350,40 +406,60 @@ impl DeviceIdentity {
     pub fn validate_device(&self, device: &dyn BACnetObject) -> Result<(), Error> {
         self.validate()?;
         if device.object_identifier() != self.device_oid() {
-            return Err(Error::Encoding(
-                "selected Device identifier must match identity".into(),
+            return Err(Error::invalid_config(
+                "selected Device identifier must match identity",
             ));
         }
-        for (property, expected) in [
+        // One whole static message per property, which names it as its
+        // `Debug` form does (#1833).
+        for (property, expected, refusal) in [
             (
                 P::OBJECT_IDENTIFIER,
                 PropertyValue::ObjectIdentifier(self.device_oid()),
+                "selected Device PropertyIdentifier::OBJECT_IDENTIFIER must match identity",
             ),
             (
                 P::VENDOR_IDENTIFIER,
                 PropertyValue::Unsigned(u64::from(self.vendor_id)),
+                "selected Device PropertyIdentifier::VENDOR_IDENTIFIER must match identity",
             ),
             (
                 P::MAX_APDU_LENGTH_ACCEPTED,
                 PropertyValue::Unsigned(u64::from(self.max_apdu_length)),
+                "selected Device PropertyIdentifier::MAX_APDU_LENGTH_ACCEPTED must match identity",
             ),
             (
                 P::SEGMENTATION_SUPPORTED,
                 PropertyValue::Enumerated(u32::from(self.segmentation_supported.to_raw())),
+                "selected Device PropertyIdentifier::SEGMENTATION_SUPPORTED must match identity",
             ),
         ] {
             if device.read_property(property, None)? != expected {
-                return Err(Error::Encoding(format!(
-                    "selected Device {property:?} must match identity"
-                )));
+                return Err(Error::invalid_config(refusal));
             }
         }
-        if self.segmentation_supported != Segmentation::NONE
+        let claimed = PropertyValue::Unsigned(u64::from(self.protocol_revision.get()));
+        match device.read_property(P::PROTOCOL_REVISION, None)? {
+            stated if stated == claimed => {}
+            PropertyValue::Unsigned(device) => {
+                return Err(RevisionError::Mismatch {
+                    device,
+                    claimed: self.protocol_revision,
+                }
+                .into());
+            }
+            _ => {
+                return Err(Error::invalid_config(
+                    "selected Device PropertyIdentifier::PROTOCOL_REVISION must match identity",
+                ));
+            }
+        }
+        if self.segmentation_supported != Segmentation::NO_SEGMENTATION
             && device.read_property(P::APDU_SEGMENT_TIMEOUT, None)?
                 != PropertyValue::Unsigned(self.apdu_segment_timeout_ms)
         {
-            return Err(Error::Encoding(
-                "selected Device APDU_Segment_Timeout must match identity".into(),
+            return Err(Error::invalid_config(
+                "selected Device APDU_Segment_Timeout must match identity",
             ));
         }
         Ok(())
@@ -411,36 +487,28 @@ impl DeviceIdentity {
 
     /// Device object identifier derived from the instance.
     pub fn device_oid(&self) -> ObjectIdentifier {
-        ObjectIdentifier::new(ObjectType::DEVICE, self.instance)
+        ObjectIdentifier::new_addressable(ObjectType::DEVICE, self.instance)
             .expect("identity instance was validated at construction")
     }
 
-    /// Constructs the ObjectDatabase (Device + Network-Port + DEVICE_UUID).
+    /// Constructs the ObjectDatabase (Device + Network-Port + DEVICE_UUID),
+    /// which claims this identity's Protocol_Revision.
     ///
     /// Truth direction: identity -> database. For extra application objects
-    /// use [`build_database_with_extra`]: it seeds `Object_List` with
-    /// Device + ports + extras upfront so no post-add mutation is needed.
+    /// use [`build_database_with_extra`]. The Device's Object_List is the
+    /// database's own ([`ObjectDatabase::object_list`]): the Device, then the
+    /// ports.
     pub fn build_database(&self) -> Result<ObjectDatabase, Error> {
-        let mut device = DeviceObject::new(DeviceConfig {
-            identity: self.clone(),
-            firmware_revision: env!("CARGO_PKG_VERSION").into(),
-            application_software_version: env!("CARGO_PKG_VERSION").into(),
-            ..DeviceConfig::default()
-        })?;
+        let mut device = DeviceObject::new(stock_config(self))?;
         device.set_services_supported(&self.services);
         device.set_device_uuid(self.device_uuid);
-        let device_oid = device.object_identifier();
 
-        let mut oids = vec![device_oid];
         let mut ports = Vec::new();
         for entry in &self.network_ports {
-            let port = entry.build_object()?;
-            oids.push(port.object_identifier());
-            ports.push(port);
+            ports.push(entry.build_object()?);
         }
-        device.set_object_list(oids);
 
-        let mut db = ObjectDatabase::new();
+        let mut db = ObjectDatabase::with_protocol_revision(self.protocol_revision);
         db.add(Box::new(device))?;
         for port in ports {
             db.add(Box::new(port))?;
@@ -451,10 +519,13 @@ impl DeviceIdentity {
 
 /// Builds a database from an identity plus extra application objects.
 ///
-/// Truth direction stays identity-first: the Device `Object_List` is seeded
-/// with Device + ports + every extra OID upfront, so no post-add mutation
-/// (and no device/network-port fork) is needed. Extra objects are boxed
-/// `BACnetObject`s (e.g. Analog Input for proofs).
+/// Truth direction stays identity-first: the database claims the identity's
+/// Protocol_Revision, so an extra object newer than it is refused with
+/// [`Error::Revision`] (#2846). The Device's Object_List is the
+/// database's own ([`ObjectDatabase::object_list`]), which follows every
+/// later add and remove: the Device, the ports, then the extra objects in
+/// order. Extra objects are boxed `BACnetObject`s (e.g. Analog Input for
+/// proofs).
 ///
 /// ```
 /// use bacnet_objects::device_identity::{build_database_with_extra, DeviceIdentity};
@@ -472,12 +543,43 @@ pub fn build_database_with_extra(
     identity: &DeviceIdentity,
     extra: Vec<Box<dyn crate::traits::BACnetObject>>,
 ) -> Result<ObjectDatabase, Error> {
-    let mut device = DeviceObject::new(DeviceConfig {
+    let device = DeviceObject::new(stock_config(identity))?;
+    assemble(identity, device, extra)
+}
+
+/// [`build_database_with_extra`], with the Device built on `persistence`
+/// ([`DeviceObject::with_tags_persistence`]), so it keeps what peers write
+/// to it across a restart (#2730): a written Description and, where the
+/// server lets peers write the clock's zone, a written UTC_Offset and
+/// Daylight_Savings_Status. The Device has no Tags row, as one built
+/// without storage has none. Fails as `with_tags_persistence` does on
+/// storage it can't load.
+pub fn build_database_with_tags_persistence(
+    identity: &DeviceIdentity,
+    persistence: alloc::sync::Arc<dyn crate::object_profile::TagsPersistence>,
+    extra: Vec<Box<dyn crate::traits::BACnetObject>>,
+) -> Result<ObjectDatabase, Error> {
+    let device = DeviceObject::with_tags_persistence(stock_config(identity), persistence)?;
+    assemble(identity, device, extra)
+}
+
+/// The stock Device's configuration for `identity`.
+fn stock_config(identity: &DeviceIdentity) -> DeviceConfig {
+    DeviceConfig {
         identity: identity.clone(),
         firmware_revision: env!("CARGO_PKG_VERSION").into(),
         application_software_version: env!("CARGO_PKG_VERSION").into(),
         ..DeviceConfig::default()
-    })?;
+    }
+}
+
+/// The database holding `device`, given `identity`'s services and UUID, the
+/// identity's ports and `extra`, refusing a repeated identifier.
+fn assemble(
+    identity: &DeviceIdentity,
+    mut device: DeviceObject,
+    extra: Vec<Box<dyn crate::traits::BACnetObject>>,
+) -> Result<ObjectDatabase, Error> {
     device.set_services_supported(&identity.services);
     device.set_device_uuid(identity.device_uuid);
     let device_oid = device.object_identifier();
@@ -492,9 +594,18 @@ pub fn build_database_with_extra(
     for obj in &extra {
         oids.push(obj.object_identifier());
     }
-    device.set_object_list(oids);
+    // The database replaces an object added under an identifier it already
+    // holds, which would silently drop the Device, a declared port or an
+    // earlier extra object. Refuse before anything is added (#2250).
+    let mut seen = crate::collections::HashSet::with_capacity(oids.len());
+    if !oids.iter().all(|oid| seen.insert(*oid)) {
+        return Err(Error::protocol(
+            bacnet_types::enums::ErrorClass::OBJECT,
+            bacnet_types::enums::ErrorCode::OBJECT_IDENTIFIER_ALREADY_EXISTS,
+        ));
+    }
 
-    let mut db = ObjectDatabase::new();
+    let mut db = ObjectDatabase::with_protocol_revision(identity.protocol_revision);
     db.add(Box::new(device))?;
     for port in ports {
         db.add(Box::new(port))?;
@@ -512,3 +623,12 @@ impl Default for DeviceIdentity {
             .with_name("BACnet Device")
     }
 }
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod identity_tests;
+
+#[cfg(test)]
+mod network_port_tests;

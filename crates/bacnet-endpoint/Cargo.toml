@@ -26,7 +26,9 @@ bacnet-transport.workspace = true
 bacnet-network.workspace = true
 bacnet-endpoint-core.workspace = true
 bacnet-client.workspace = true
-bacnet-objects.workspace = true
+# The source Reporter hands both capability features' accessors on to the
+# object it wraps (#2215); `std` implies them.
+bacnet-objects = { workspace = true, features = ["std", "event-reporting", "durable-writes"] }
 bacnet-server.workspace = true
 bytes = { workspace = true, features = ["std"] }
 tracing.workspace = true
@@ -42,14 +44,31 @@ sc-tls = [
 ]
 
 [dev-dependencies]
-# The B/IPv6 Network Port tests run on a real Bip6Transport (#1940).
-bacnet-transport = { workspace = true, features = ["ipv6"] }
+# A short What-Is-Network-Number window for the SC client's wall-clock wire
+# test (#2826).
+bacnet-client = { workspace = true, features = ["test-support"] }
+# The control-writer count, to tell a control's queued write from the
+# server's own tasks' (#2507).
+bacnet-server = { workspace = true, features = ["test-support"] }
+# The local-write sources the tests hand the server, and the I-Am a Device
+# builds (#2617).
+bacnet-device-core = { workspace = true, features = ["std"] }
+# The B/IPv6 Network Port tests run on a real Bip6Transport (#1940); the
+# dedicated-thread MS/TP tests run their node on the test's paused time
+# (`test-support`, #2284).
+bacnet-transport = { workspace = true, features = ["ipv6", "test-support"] }
+# A router known at once, for tests of sends through one (#2831).
+bacnet-network = { workspace = true, features = ["test-support"] }
 socket2.workspace = true
 tokio-tungstenite.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "test-util", "net"] }
-rcgen.workspace = true
+# The tests' certificates (#2917).
+bacnet-test-pki.workspace = true
 futures-util.workspace = true
 tokio-rustls.workspace = true
+# The instants the forwarding probe and intrinsic tests pass to event
+# reporting (#2303).
+bacnet-time.workspace = true
 rustls.workspace = true
 
 [lints]

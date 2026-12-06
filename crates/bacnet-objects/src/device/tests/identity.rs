@@ -5,10 +5,10 @@ use bacnet_types::error::RemoteError;
 #[test]
 fn mode_derived_max_segments_accepted() {
     let cases = [
-        ("none", Segmentation::NONE, None),
-        ("transmit", Segmentation::TRANSMIT, Some(1)),
-        ("receive", Segmentation::RECEIVE, Some(65)),
-        ("both", Segmentation::BOTH, Some(65)),
+        ("none", Segmentation::NO_SEGMENTATION, None),
+        ("transmit", Segmentation::SEGMENTED_TRANSMIT, Some(1)),
+        ("receive", Segmentation::SEGMENTED_RECEIVE, Some(65)),
+        ("both", Segmentation::SEGMENTED_BOTH, Some(65)),
     ];
 
     for (name, segmentation, expected_max_segments) in cases {
@@ -59,7 +59,9 @@ fn mode_derived_max_segments_accepted() {
 #[test]
 fn segment_timeout_absence_custom_value_and_zero_validation() {
     let none = DeviceObject::new(DeviceConfig {
-        identity: crate::DeviceIdentity::default().with_apdu_segment_timeout_ms(0),
+        identity: crate::DeviceIdentity::default()
+            .with_segmentation(Segmentation::NO_SEGMENTATION)
+            .with_apdu_segment_timeout_ms(0),
         ..Default::default()
     })
     .unwrap();
@@ -67,15 +69,14 @@ fn segment_timeout_absence_custom_value_and_zero_validation() {
         matches!(none.read_property(PropertyIdentifier::APDU_SEGMENT_TIMEOUT, None),
         Err(Error::Remote(RemoteError::Error { code, .. })) if code == ErrorCode::UNKNOWN_PROPERTY)
     );
-    assert!(
-        !none
-            .property_list()
-            .contains(&PropertyIdentifier::APDU_SEGMENT_TIMEOUT)
-    );
+    assert!(!crate::property_metadata::has_property(
+        &none.property_metadata(),
+        PropertyIdentifier::APDU_SEGMENT_TIMEOUT
+    ));
     for mode in [
-        Segmentation::TRANSMIT,
-        Segmentation::RECEIVE,
-        Segmentation::BOTH,
+        Segmentation::SEGMENTED_TRANSMIT,
+        Segmentation::SEGMENTED_RECEIVE,
+        Segmentation::SEGMENTED_BOTH,
     ] {
         assert!(
             DeviceObject::new(DeviceConfig {
@@ -111,20 +112,19 @@ fn segment_timeout_absence_custom_value_and_zero_validation() {
                 .unwrap(),
             PropertyValue::Unsigned(3)
         );
-        assert!(
-            device
-                .property_list()
-                .contains(&PropertyIdentifier::APDU_SEGMENT_TIMEOUT)
-        );
+        assert!(crate::property_metadata::has_property(
+            &device.property_metadata(),
+            PropertyIdentifier::APDU_SEGMENT_TIMEOUT
+        ));
     }
 }
 
 #[test]
 fn segment_timeout_is_present_for_segmented_devices() {
     for segmentation in [
-        Segmentation::TRANSMIT,
-        Segmentation::RECEIVE,
-        Segmentation::BOTH,
+        Segmentation::SEGMENTED_TRANSMIT,
+        Segmentation::SEGMENTED_RECEIVE,
+        Segmentation::SEGMENTED_BOTH,
     ] {
         let dev = DeviceObject::new(DeviceConfig {
             identity: crate::DeviceIdentity::default().with_segmentation(segmentation),

@@ -4,7 +4,7 @@ use bacnet_types::error::RemoteError;
 use bacnet_objects::life_safety::{LifeSafetyPointObject, LifeSafetyZoneObject};
 use bacnet_services::cov::SubscribeCOVPropertyRequest;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_types::constructed::PropertyReference;
 
@@ -123,10 +123,10 @@ fn life_safety_multiple_property_cov_rejection_keeps_the_earlier_reference() {
             issue_confirmed_notifications: false,
             lifetime: Some(300),
             max_notification_delay: Some(10),
-            list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+            list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
                 monitored_object_identifier: oid,
                 list_of_cov_references: vec![
-                    COVReference {
+                    CovReference {
                         monitored_property: PropertyReference {
                             property_identifier: PropertyIdentifier::SILENCED,
                             property_array_index: None,
@@ -134,7 +134,7 @@ fn life_safety_multiple_property_cov_rejection_keeps_the_earlier_reference() {
                         cov_increment: None,
                         timestamped: false,
                     },
-                    COVReference {
+                    CovReference {
                         monitored_property: PropertyReference {
                             property_identifier: property,
                             property_array_index: None,
@@ -202,5 +202,30 @@ fn life_safety_property_cancellation_bypasses_current_capability_checks() {
         handle_subscribe_cov_property_with_initial(&mut table, &db, &[1], &encoded).unwrap();
 
     assert!(initial.is_empty());
+    assert!(table.is_empty());
+}
+
+#[test]
+fn single_property_cov_refuses_an_object_that_lends_no_cov_reporting() {
+    let mut db = ObjectDatabase::new();
+    let class = bacnet_objects::notification_class::NotificationClass::new(4, "class").unwrap();
+    assert!(class.cov().is_none());
+    db.add(Box::new(class)).unwrap();
+    let oid = ObjectIdentifier::new(ObjectType::NOTIFICATION_CLASS, 4).unwrap();
+    let mut table = CovSubscriptionTable::new();
+    // Present_Value isn't served, so a property check would answer
+    // UNKNOWN_PROPERTY; the object refusal comes first.
+    let error = handle_subscribe_cov_property(
+        &mut table,
+        &db,
+        &[1, 2, 3],
+        &property_request(oid, PropertyIdentifier::OBJECT_NAME),
+    )
+    .unwrap_err();
+    assert_protocol(
+        error,
+        ErrorClass::OBJECT,
+        ErrorCode::OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED,
+    );
     assert!(table.is_empty());
 }

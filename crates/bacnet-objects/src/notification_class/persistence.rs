@@ -13,26 +13,27 @@ use crate::prelude::*;
 #[cfg(feature = "std")]
 use std::path::Path;
 
-#[cfg(feature = "std")]
-use bacnet_encoding::constructed::{decode_destination, encode_destination_list};
 use bacnet_types::constructed::BACnetDestination;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
-#[cfg(feature = "std")]
-use bytes::BytesMut;
 
-#[cfg(feature = "std")]
-use super::MAX_RECIPIENT_LIST_DESTINATIONS;
 #[cfg(feature = "std")]
 use crate::durable::file::ObjectFile;
+#[cfg(feature = "std")]
+use crate::snapshot::notification_class as format;
 
-/// What a Notification Class keeps across a restart.
+/// What a Notification Class keeps across a restart: a written
+/// Recipient_List, and a written Description (#2364).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NotificationClassSnapshot {
     /// Recipient_List, in list order, once a write has set it. `None` until
     /// then: the destinations the application configures apply at each
     /// start.
     pub recipient_list: Option<Vec<BACnetDestination>>,
+    /// Description, once a write has set it (#2364); at most 16 KiB of
+    /// UTF-8, as a class with storage refuses a longer write. `None` until
+    /// then: the application's `set_description` applies at each start.
+    pub description: Option<String>,
 }
 
 /// Application-owned storage for one Notification Class's Recipient_List.
@@ -40,6 +41,10 @@ pub struct NotificationClassSnapshot {
 /// The class calls it from its writer thread, one call at a time. A written
 /// list lands in storage a moment before the class serves it: see [storage
 /// leads the served state](crate::durable#storage-leads-the-served-state).
+///
+/// An implementation must not own the object it serves, or the database
+/// holding it: the object's writer thread calls it, and dropping the object
+/// there would wait for that same thread to end, forever.
 pub trait NotificationClassPersistence: Send + Sync {
     /// What was last saved for `class`, or `None` when nothing was saved.
     fn load(&self, class: ObjectIdentifier) -> Result<Option<NotificationClassSnapshot>, Error>;
@@ -52,26 +57,23 @@ pub trait NotificationClassPersistence: Send + Sync {
     ) -> Result<(), Error>;
 }
 
-/// The format's tag. The Notification Forwarder's file (`RBNFWD01`) is a
-/// sibling: the same header, then both of a forwarder's lists.
+/// The most octets a file may take ([`snapshot::notification_class::MAX_LEN`]).
+///
+/// [`snapshot::notification_class::MAX_LEN`]: crate::snapshot::notification_class::MAX_LEN
 #[cfg(feature = "std")]
-const MAGIC: &[u8; 8] = b"RBNNCL01";
-/// The Notification Forwarder's cap: a full Recipient_List of the longest
-/// destinations is 1,504 octets, so anything much larger is not a file this
-/// backend wrote.
-#[cfg(feature = "std")]
-pub(super) const MAX_FILE_BYTES: u64 = 64 * 1024;
+pub(super) const MAX_FILE_BYTES: u64 = format::MAX_LEN as u64;
 
 /// A file holding one Notification Class's Recipient_List, replaced whole on
 /// each save, the same way as [`FileNotificationForwarderPersistence`]: a
 /// failed save leaves the previous list in place, and a completed one
-/// survives a power loss.
-///
-/// The file holds a magic tag, the class's object identifier, one octet that
-/// is 1 when a Recipient_List follows and 0 when not, and then the encoded
-/// Recipient_List. It does not coordinate between processes.
+/// survives a power loss. It does not coordinate between processes.
 ///
 /// [`FileNotificationForwarderPersistence`]: crate::notification_forwarder::FileNotificationForwarderPersistence
+///
+/// The file holds what [`snapshot::notification_class::encode`] returns; that module
+/// documents the format.
+///
+/// [`snapshot::notification_class::encode`]: crate::snapshot::notification_class::encode
 #[derive(Clone, Debug)]
 #[cfg(feature = "std")]
 pub struct FileNotificationClassPersistence {
@@ -83,8 +85,21 @@ impl FileNotificationClassPersistence {
     /// Keep the Recipient_List in the file at `path`.
     pub fn new(path: impl AsRef<Path>) -> Result<Self, Error> {
         Ok(Self {
-            file: ObjectFile::new(path.as_ref(), MAGIC, MAX_FILE_BYTES, "Notification Class")?,
+            file: ObjectFile::new(path.as_ref(), MAX_FILE_BYTES, "Notification Class file")?,
         })
+    }
+
+    /// Test support, not a stable API: keep the file in `memory`'s entry 0
+    /// instead of on disk, decoding and encoding it as on disk (#2233).
+    /// [`path`](Self::path) is then a placeholder.
+    /// Nothing reaches disk: the state is gone when the process ends, so
+    /// never use this outside tests.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn in_memory(memory: crate::durable::MemoryFiles) -> Self {
+        let mut store = Self::new("in-memory").expect("a path that isn't empty");
+        store.file.keep_in(memory);
+        store
     }
 
     /// The file the Recipient_List is kept in.
@@ -96,19 +111,10 @@ impl FileNotificationClassPersistence {
 #[cfg(feature = "std")]
 impl NotificationClassPersistence for FileNotificationClassPersistence {
     fn load(&self, class: ObjectIdentifier) -> Result<Option<NotificationClassSnapshot>, Error> {
-        let Some(body) = self.file.load(class)? else {
+        let Some(octets) = self.file.read_octets()? else {
             return Ok(None);
         };
-        let recipient_list = match body.split_first() {
-            Some((0, [])) => None,
-            Some((1, list)) => Some(self.file.decode_capped(
-                list,
-                MAX_RECIPIENT_LIST_DESTINATIONS,
-                decode_destination,
-            )?),
-            _ => return Err(self.file.corrupt("has no valid header")),
-        };
-        Ok(Some(NotificationClassSnapshot { recipient_list }))
+        Ok(Some(format::decode(class, &octets)?))
     }
 
     fn save(
@@ -116,11 +122,6 @@ impl NotificationClassPersistence for FileNotificationClassPersistence {
         class: ObjectIdentifier,
         snapshot: &NotificationClassSnapshot,
     ) -> Result<(), Error> {
-        let mut body = BytesMut::new();
-        body.extend_from_slice(&[u8::from(snapshot.recipient_list.is_some())]);
-        if let Some(list) = &snapshot.recipient_list {
-            encode_destination_list(&mut body, list)?;
-        }
-        self.file.save(class, &body)
+        self.file.save_octets(format::encode(class, snapshot)?)
     }
 }

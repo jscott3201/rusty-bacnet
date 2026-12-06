@@ -54,7 +54,7 @@ fn reconnect() -> ScReconnectConfig {
     ScReconnectConfig {
         initial_delay_ms: 10,
         max_delay_ms: 10,
-        max_retries: 1,
+        max_retries: Some(1),
     }
 }
 
@@ -313,8 +313,8 @@ async fn builder_redial(f: &mut Fixture, client_subject: bool, erased: bool) {
     );
     let error = bounded(f.bad_server.as_mut().unwrap()).await.unwrap();
     f.bad_server = None;
-    // Generated CAs share a subject, not a signing key: BadSignature/DecryptError.
-    assert!(format!("{error:?}").contains("DecryptError"), "{error:?}");
+    // The node does not know the unrelated CA: it answers with unknown_ca.
+    assert!(format!("{error:?}").contains("UnknownCA"), "{error:?}");
     assert!(
         bounded(f.read()).await.is_err(),
         "auth-failing redial must not downgrade"
@@ -404,7 +404,7 @@ async fn node_tls_generic_failover_connector_cannot_bypass_typed_policy() {
             let transport = ScTransport::new(ws, [2; 6])
                 .with_device_uuid(CLIENT_UUID)
                 .with_reconnect(ScReconnectConfig {
-                    max_retries: 0,
+                    max_retries: Some(1),
                     ..reconnect()
                 })
                 .with_failover_connector(move || {
@@ -440,7 +440,7 @@ async fn node_tls_generic_failover_connector_cannot_bypass_typed_policy() {
             } else {
                 let error = result.expect("untrusted failover must be rejected");
                 assert!(
-                    error.contains("TLS handshake") && error.contains("BadSignature"),
+                    error.contains("TLS handshake") && error.contains("UnknownIssuer"),
                     "{error}"
                 );
                 assert!(bounded(f.read()).await.is_err());

@@ -1,7 +1,9 @@
 //! Transaction State Machine (TSM) per ASHRAE 135-2020 Clause 5.4.
 //!
-//! Tracks in-flight confirmed requests. Each request gets a unique invoke_id
-//! (0-255) scoped per destination MAC. Responses are delivered via oneshot channels.
+//! Tracks in-flight confirmed requests. Each request leases its invoke ID
+//! (0-255) from the node's outbound transaction coordinator, which hands
+//! each ID to one transaction at a time across every peer. Responses are
+//! delivered via oneshot channels.
 
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{AbortReason, ConfirmedServiceChoice};
@@ -12,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
+mod ack_form;
 mod final_segment;
 #[cfg(test)]
 pub(crate) use final_segment::TerminalResponseAdmission;
@@ -21,30 +24,37 @@ pub(crate) use segmented_response::SegmentedResponseAdmission;
 mod completion;
 mod coordinated;
 mod progress;
+use bacnet_endpoint_core::coordinator::LeaseToken;
+use coordinated::PendingRelease;
 pub(crate) use coordinated::{
-    CoordinatedCompletion, CoordinatedTerminalPhase, SegmentedAckArrival,
+    CoordinatedCompletion, CoordinatedRegistrationError, CoordinatedTerminalPhase,
+    SegmentedAckArrival,
 };
-use coordinated::{PendingLease, PendingRelease};
 use progress::TransactionShared;
 pub(crate) use progress::{ProgressReceiver, TransactionProgress};
 
-/// TSM configuration.
+/// The settings the TSM itself reads. A client makes them from its
+/// [`ClientConfig`](crate::client::ClientConfig) once, when it starts. The
+/// APDU timeout and retries a request waits by are not here: the request
+/// reads them from the client's configuration (#2896).
 #[derive(Debug, Clone)]
 pub struct TsmConfig {
-    /// APDU timeout in milliseconds (default 6000).
-    pub apdu_timeout_ms: u64,
-    /// APDU segment timeout in milliseconds (default = apdu_timeout_ms).
+    /// Segment timeout in milliseconds (default 6000). The TSM uses it when
+    /// it reassembles a segmented request that this client answers. A
+    /// client sets it from its
+    /// [`apdu_segment_timeout_ms`](crate::client::ClientConfig::apdu_segment_timeout_ms),
+    /// or from its APDU timeout when that is unset.
     pub apdu_segment_timeout_ms: u64,
-    /// Number of APDU retries (default 3).
-    pub apdu_retries: u8,
+    /// See [`ClientConfig::accept_complex_ack_for_simple_services`](crate::client::ClientConfig::accept_complex_ack_for_simple_services)
+    /// (default `false`).
+    pub accept_complex_ack_for_simple_services: bool,
 }
 
 impl Default for TsmConfig {
     fn default() -> Self {
         Self {
-            apdu_timeout_ms: 6000,
             apdu_segment_timeout_ms: 6000,
-            apdu_retries: 3,
+            accept_complex_ack_for_simple_services: false,
         }
     }
 }
@@ -72,11 +82,18 @@ pub enum TsmResponse {
         /// others); `None` for a plain error, a Reject or an Abort.
         detail: Option<bacnet_types::error::ErrorDetail>,
     },
-    /// A router rejected the active message as too long for its routed path.
-    NetworkPathTooLong {
-        /// Destination network named by the network-layer rejection.
-        dnet: u16,
-    },
+    /// The transaction ended without an answer the request can use, and
+    /// this is the error it fails with: the router the request went through
+    /// refused it, as too long for the routed path
+    /// ([`Error::RoutedPathTooLong`](bacnet_types::error::Error::RoutedPathTooLong))
+    /// or for another reason that ends a request at once
+    /// ([`Error::NetworkRejected`](bacnet_types::error::Error::NetworkRejected),
+    /// #2724), or the device acknowledged it with the other kind of
+    /// acknowledgement than its service takes
+    /// ([`Error::UnexpectedAck`](bacnet_types::error::Error::UnexpectedAck),
+    /// #2721). One boxed variant for these rare endings keeps every
+    /// completion's size and variant tags as they were.
+    Failed(Box<bacnet_types::error::Error>),
 }
 
 impl TsmResponse {
@@ -98,49 +115,45 @@ impl TsmResponse {
             detail: None,
         }
     }
-}
 
-/// Invoke ID allocator scoped to a single destination MAC.
-struct InvokeIdAllocator {
-    next_id: u8,
-    in_use: [bool; 256],
-}
-
-impl InvokeIdAllocator {
-    fn new() -> Self {
-        Self {
-            next_id: 0,
-            in_use: [false; 256],
+    /// What a request ends with: an acknowledgement's service data (empty
+    /// for a Simple-ACK), or the error the completion reports. Each arm
+    /// takes all its variant holds and returns or hands off in a tail call,
+    /// so an acknowledgement's ending needs no stack frame and no check of
+    /// what is left to drop.
+    pub(crate) fn into_result(self) -> Result<Bytes, bacnet_types::error::Error> {
+        match self {
+            Self::SimpleAck => Ok(Bytes::new()),
+            Self::ComplexAck { service_data } => Ok(service_data),
+            Self::Remote { error, detail } => remote_failure(error, detail),
+            Self::Failed(error) => failed(error),
         }
     }
+}
 
-    fn allocate(&mut self) -> Option<u8> {
-        let start = self.next_id;
-        loop {
-            let id = self.next_id;
-            self.next_id = self.next_id.wrapping_add(1);
-            if !self.in_use[id as usize] {
-                self.in_use[id as usize] = true;
-                return Some(id);
-            }
-            if self.next_id == start {
-                return None;
-            }
-        }
-    }
-
-    fn release(&mut self, id: u8) {
-        self.in_use[id as usize] = false;
-    }
-
-    fn all_free(&self) -> bool {
-        !self.in_use.iter().any(|&used| used)
+/// The error an Error, Reject or Abort PDU's completion ends with: an
+/// Error PDU's class and code with any structured detail; a Reject or
+/// Abort, which has no detail, as itself.
+#[inline(never)]
+fn remote_failure(
+    error: RemoteError,
+    detail: Option<bacnet_types::error::ErrorDetail>,
+) -> Result<Bytes, bacnet_types::error::Error> {
+    use bacnet_types::error::Error;
+    match error {
+        RemoteError::Error { class, code } => Err(Error::with_detail(class, code, detail)),
+        _ => Err(Error::Remote(error)),
     }
 }
 
-/// Maximum number of distinct destination MACs tracked by the TSM.
-/// Prevents unbounded memory growth from spoofed source addresses.
-const MAX_TSM_DESTINATIONS: usize = 1024;
+/// The error a [`TsmResponse::Failed`] holds, taken out of its box here
+/// rather than in [`TsmResponse::into_result`], which only hands it off.
+#[cold]
+#[inline(never)]
+#[allow(clippy::boxed_local)] // unboxing out of line is this function's job
+fn failed(error: Box<bacnet_types::error::Error>) -> Result<Bytes, bacnet_types::error::Error> {
+    Err(*error)
+}
 
 /// What `complete_transaction` did with a response.
 #[derive(Debug, PartialEq, Eq)]
@@ -194,12 +207,37 @@ impl TransactionOwner {
     pub(crate) fn same_as(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
+
+    /// Send every frame of this transaction's request with `attributes`,
+    /// when it was made with some (#2723); set before the first frame goes.
+    #[inline]
+    pub(crate) fn set_data_attributes(
+        &self,
+        attributes: Option<&Arc<[bacnet_transport::port::DataAttribute]>>,
+    ) {
+        if let Some(attributes) = attributes {
+            self.0.set_data_attributes(Arc::clone(attributes));
+        }
+    }
+
+    /// The data attributes this transaction's frames carry: empty unless
+    /// its request was made with some.
+    #[inline]
+    pub(crate) fn data_attributes(&self) -> &[bacnet_transport::port::DataAttribute] {
+        self.0.data_attributes()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RequestTimerExpiration {
     Retry,
-    SegmentedResponse { generation: u64 },
+    /// A retry was due while the node's DeviceCommunicationControl
+    /// restricts initiation (#2617): the transaction ended, its invoke ID
+    /// released, and nothing more is sent.
+    Withdrawn,
+    SegmentedResponse {
+        generation: u64,
+    },
     TimedOut,
     NoTransaction,
 }
@@ -234,7 +272,8 @@ struct PendingTransaction {
     /// of the request being acknowledged. A different choice therefore
     /// cannot identify this transaction's response.
     expected_service_choice: ConfirmedServiceChoice,
-    lease: PendingLease,
+    /// The coordinator's lease on this transaction's invoke ID.
+    lease: LeaseToken,
 }
 
 /// Transaction State Machine.
@@ -245,126 +284,42 @@ struct PendingTransaction {
 pub struct Tsm {
     config: TsmConfig,
     // Only this client inserts: see bacnet_types::map_hash (#1713).
-    allocators: HashMap<MacAddr, InvokeIdAllocator, BuildMapHasher>,
     pending: HashMap<(MacAddr, u8), PendingTransaction, BuildMapHasher>,
     coordinator: Option<Arc<bacnet_endpoint_core::coordinator::OutboundTransactionCoordinator>>,
+    /// The coordinator a new transaction leases from: `coordinator` itself,
+    /// except while the node this client is seated on restricts initiation
+    /// (DeviceCommunicationControl), while the client's requests are its
+    /// node's to audit (source Audit), and once its seat has closed (#2617).
+    /// Registration reads only this, so neither costs a request anything it
+    /// didn't already check; `restricted` and `diverted` say, on the cold
+    /// path of a refused registration, which emptied it.
+    leasing: Option<Arc<bacnet_endpoint_core::coordinator::OutboundTransactionCoordinator>>,
+    /// The node restricts initiation (DeviceCommunicationControl).
+    restricted: bool,
+    /// The client's registrations go to its node's source Audit.
+    diverted: bool,
+    /// The task reassembling the segmented requests this client answers,
+    /// once the first came (#2646). Only the cold branches of the dispatch,
+    /// `stop`, the drop and a closing seat touch it.
+    pub(crate) request_reassembly:
+        Option<Box<crate::client::request_reassembly::RequestReassembly>>,
 }
 
 impl Tsm {
-    /// Create a transaction state machine with the given timing and retry configuration.
-    pub fn new(config: TsmConfig) -> Self {
-        Self {
-            config,
-            allocators: HashMap::default(),
-            pending: HashMap::default(),
-            coordinator: None,
-        }
+    /// The segment timeout this client's transfers use, which the
+    /// reassembly of segmented requests takes when it starts (#2646).
+    pub(crate) fn segment_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.config.apdu_segment_timeout_ms)
     }
 
-    /// Timing and retry configuration in force.
-    pub fn config(&self) -> &TsmConfig {
-        &self.config
-    }
-
-    /// Allocate an invoke ID for the given destination MAC.
-    /// Returns `None` if all 256 IDs are in use for this destination,
-    /// or if the maximum number of tracked destinations has been reached.
-    pub fn allocate_invoke_id(&mut self, destination_mac: &[u8]) -> Option<u8> {
-        let key = MacAddr::from_slice(destination_mac);
-        if !self.allocators.contains_key(&key) && self.allocators.len() >= MAX_TSM_DESTINATIONS {
-            return None;
-        }
-        let allocator = self
-            .allocators
-            .entry(key)
-            .or_insert_with(InvokeIdAllocator::new);
-        allocator.allocate()
-    }
-
-    /// Release an invoke ID back to the pool for the given destination.
-    /// Removes the allocator entry if all IDs are now free (prevents unbounded growth).
-    pub fn release_invoke_id(&mut self, destination_mac: &[u8], invoke_id: u8) {
-        let key = MacAddr::from_slice(destination_mac);
-        if let Some(allocator) = self.allocators.get_mut(&key) {
-            allocator.release(invoke_id);
-            if allocator.all_free() {
-                self.allocators.remove(&key);
-            }
-        }
-    }
-
-    /// Register a pending transaction. Returns a receiver that will deliver
-    /// the response when it arrives.
-    ///
-    /// `service_choice` is the confirmed service being requested; a response
-    /// labelled for any other service will not complete this transaction.
-    pub fn register_transaction(
-        &mut self,
-        destination_mac: MacAddr,
-        invoke_id: u8,
-        service_choice: ConfirmedServiceChoice,
-    ) -> oneshot::Receiver<TsmResponse> {
-        self.register_transaction_with_progress(destination_mac, invoke_id, service_choice)
-            .response
-    }
-
-    pub(crate) fn register_transaction_with_progress(
-        &mut self,
-        destination_mac: MacAddr,
-        invoke_id: u8,
-        service_choice: ConfirmedServiceChoice,
-    ) -> TransactionRegistration {
-        self.register_transaction_in_phase(
-            destination_mac,
-            invoke_id,
-            service_choice,
-            TransactionPhase::AwaitingResponse,
-            PendingLease::Legacy,
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn register_segmented_transaction_with_progress(
-        &mut self,
-        destination_mac: MacAddr,
-        invoke_id: u8,
-        service_choice: ConfirmedServiceChoice,
-    ) -> TransactionRegistration {
-        self.register_transaction_in_phase(
-            destination_mac,
-            invoke_id,
-            service_choice,
-            TransactionPhase::SegmentedRequest {
-                sent_all_segments: false,
-            },
-            PendingLease::Legacy,
-        )
-    }
-
-    fn register_transaction_in_phase(
-        &mut self,
-        destination_mac: MacAddr,
-        invoke_id: u8,
-        service_choice: ConfirmedServiceChoice,
-        phase: TransactionPhase,
-        lease: PendingLease,
-    ) -> TransactionRegistration {
-        let (pending, registration) = Self::new_pending_transaction(service_choice, phase, lease);
-        debug_assert!(
-            !self
-                .pending
-                .contains_key(&(destination_mac.clone(), invoke_id)),
-            "duplicate TSM registration for invoke_id {}",
-            invoke_id
-        );
-        self.pending.insert((destination_mac, invoke_id), pending);
-        registration
-    }
-
+    // Inlined into each registration, as it was when one body registered
+    // through the coordinator: a second, the diverted one (#2617), made the
+    // compiler call it instead, about 20 instructions on every request.
+    #[inline(always)]
     fn new_pending_transaction(
         service_choice: ConfirmedServiceChoice,
         phase: TransactionPhase,
-        lease: PendingLease,
+        lease: LeaseToken,
     ) -> (PendingTransaction, TransactionRegistration) {
         let (tx, rx) = oneshot::channel();
         let owner = TransactionOwner::new();
@@ -601,6 +556,10 @@ impl Tsm {
     /// Returning [`RequestTimerExpiration::Retry`] authorizes one retry. The
     /// caller then releases the enclosing TSM lock before transport I/O; a
     /// segmented-response transition that follows does not revoke that send.
+    /// While the node this client is seated on restricts initiation, a retry
+    /// is not authorized: the transaction ends with
+    /// [`RequestTimerExpiration::Withdrawn`] (#2617), as the server's own
+    /// confirmed notifications do.
     pub(crate) fn expire_request_timer(
         &mut self,
         destination_mac: &[u8],
@@ -620,15 +579,20 @@ impl Tsm {
                 generation: pending.segment_generation,
             };
         }
-        if !final_timeout {
+        if !final_timeout && !self.initiation_restricted() {
             return RequestTimerExpiration::Retry;
         }
+        let withdrawn = !final_timeout;
         let pending = self
             .pending
             .remove(&key)
             .expect("pending transaction exists");
-        self.release_pending(destination_mac, invoke_id, pending, PendingRelease::Release);
-        RequestTimerExpiration::TimedOut
+        self.release_pending(pending, PendingRelease::Release);
+        if withdrawn {
+            RequestTimerExpiration::Withdrawn
+        } else {
+            RequestTimerExpiration::TimedOut
+        }
     }
 
     /// Cancel only if no segment activity has advanced past `generation`.
@@ -658,22 +622,8 @@ impl Tsm {
             .pending
             .remove(&key)
             .expect("pending transaction exists");
-        self.release_pending(destination_mac, invoke_id, pending, PendingRelease::Release);
+        self.release_pending(pending, PendingRelease::Release);
         SegmentTimerExpiration::TimedOut
-    }
-
-    /// The confirmed service a pending transaction is waiting on, if any.
-    ///
-    /// Doubles as the "is a transaction pending" predicate: an inbound
-    /// segmented response for an invoke ID nobody is waiting on should not be
-    /// allocated a reassembly session.
-    pub fn expected_service_choice(
-        &self,
-        source_mac: &[u8],
-        invoke_id: u8,
-    ) -> Option<ConfirmedServiceChoice> {
-        let key = (MacAddr::from_slice(source_mac), invoke_id);
-        self.pending.get(&key).map(|p| p.expected_service_choice)
     }
 
     pub(crate) fn owner_is_current(
@@ -706,7 +656,8 @@ impl Tsm {
     }
 
     /// Cancel a pending transaction. Returns `true` if found.
-    pub fn cancel_transaction(&mut self, destination_mac: &[u8], invoke_id: u8) -> bool {
+    #[cfg(test)]
+    pub(crate) fn cancel_transaction(&mut self, destination_mac: &[u8], invoke_id: u8) -> bool {
         self.cancel_transaction_inner(destination_mac, invoke_id, None)
     }
 
@@ -735,7 +686,7 @@ impl Tsm {
         }
         match self.pending.remove(&key) {
             Some(pending) => {
-                self.release_pending(destination_mac, invoke_id, pending, PendingRelease::Cancel);
+                self.release_pending(pending, PendingRelease::Cancel);
                 true
             }
             _ => false,
@@ -743,7 +694,8 @@ impl Tsm {
     }
 
     /// Number of confirmed transactions currently awaiting a response.
-    pub fn pending_count(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn pending_count(&self) -> usize {
         self.pending.len()
     }
 
@@ -758,4 +710,10 @@ impl Tsm {
 #[path = "tsm/coordinated_tests.rs"]
 mod coordinated_tests;
 #[cfg(test)]
+#[path = "tsm/test_support.rs"]
+pub(crate) mod test_support;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "tsm/timer_tests.rs"]
+mod timer_tests;

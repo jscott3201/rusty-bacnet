@@ -40,7 +40,14 @@
 #
 # A crate in `cas_only` needs atomic compare-and-swap (alloc::sync::Arc), so
 # it is checked only on the targets that have it: ARMv6-M is passed over
-# (#1615).
+# (#1615, and bacnet-device-core over it, #2178).
+#
+# bacnet-objects' capability features (#2215) each change what it compiles:
+# `alloc` alone has them all off, then each is off alone, then all are on.
+# bacnet-device-core's structured-writes (#2210) likewise: off, then on, then
+# its COV-multiple path alone (#2320), its event reporting alone (#2303), its
+# Event Enrollment algorithms with alloc (#2319), its peer zone writes
+# (#2395), then every feature, its test-support hooks (#2303) included.
 #
 # To cover another crate or feature set, add a line to `checks`.
 set -euo pipefail
@@ -68,6 +75,7 @@ checks=(
   "bacnet-router-core bip,mstp"
   "bacnet-types -"
   "bacnet-types alloc"
+  "bacnet-types qudt"
   "bacnet-types serde"
   "bacnet-encoding -"
   "bacnet-encoding heapless"
@@ -76,6 +84,18 @@ checks=(
   "bacnet-services -"
   "bacnet-services alloc"
   "bacnet-objects alloc"
+  "bacnet-objects alloc,durable-writes"
+  "bacnet-objects alloc,event-reporting"
+  "bacnet-objects alloc,event-reporting,durable-writes"
+  "bacnet-objects alloc,zone-writes"
+  "bacnet-objects alloc,event-reporting,durable-writes,zone-writes"
+  "bacnet-device-core alloc"
+  "bacnet-device-core alloc,structured-writes"
+  "bacnet-device-core alloc,cov-multiple"
+  "bacnet-device-core alloc,event-reporting"
+  "bacnet-device-core alloc,event-enrollment"
+  "bacnet-device-core alloc,zone-writes"
+  "bacnet-device-core alloc,structured-writes,cov-multiple,event-reporting,event-enrollment,zone-writes,test-support"
 )
 default_targets=(thumbv6m-none-eabi thumbv7em-none-eabihf riscv32imac-unknown-none-elf)
 # Crates that need std (or, for tracing, atomics the no_std crates don't
@@ -84,7 +104,7 @@ host_only=(tracing tracing-core tokio socket2)
 # The firmware stand-in for ARMv6-M builds that use bytes; see above.
 harness=nostd-harness
 # The crates that need compare-and-swap, and the targets that lack it.
-cas_only=(bacnet-objects)
+cas_only=(bacnet-objects bacnet-device-core)
 no_cas_target_re='^thumbv6m-'
 # The crates whose builds without `alloc` (or `std` or `serde`, which turn it
 # on) are their allocation-free profile (#1614), and the packages that

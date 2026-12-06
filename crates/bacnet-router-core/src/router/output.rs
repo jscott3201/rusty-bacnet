@@ -9,9 +9,10 @@
 //! queues at most two tasks, and a frame's own output always comes before
 //! them, so the queue never fills.
 
+use super::config::{PortConfig, isolated, isolated_pair};
 use super::counters::bump;
 use super::host::{Event, Host};
-use super::tasks::{Task, TaskKind};
+use super::tasks::Task;
 use super::{RejectOrigin, Storage};
 use crate::npdu::{NetworkMessageType, RejectMessageReason};
 use crate::npdu::{NetworkPriority, Npdu};
@@ -57,7 +58,8 @@ pub struct Send<'a> {
 /// A link-layer destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dest<'a> {
-    /// One node, by its MAC on the port.
+    /// One node, by its MAC on the port: always 1 to
+    /// [`MAX_MAC_LEN`](crate::npdu::MAX_MAC_LEN) octets.
     Unicast(&'a [u8]),
     /// Every node on the port.
     Broadcast,
@@ -149,6 +151,17 @@ pub(super) enum Target<'m> {
     Broadcast(PortId),
     /// A broadcast on every port but this one.
     AllBut(PortId),
+    /// A follow-up search restricted to isolated ports.
+    IsolatedBut(PortId),
+}
+
+/// A mixed network-list relay sends its full list to ordinary ports before
+/// compacting that same scratch buffer for isolated ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Recipients {
+    All,
+    Ordinary,
+    Isolated,
 }
 
 /// The NPDU in the scratch and where it goes next.
@@ -167,6 +180,7 @@ pub(super) struct Current {
     port: PortId,
     /// The next port a fan-out tries.
     next: u16,
+    recipients: Recipients,
     /// Where the NPDU starts in the scratch: 0 but for a tail.
     start: u16,
     /// A fan-out's trailing send to `port`, of the same NPDU without its
@@ -194,6 +208,7 @@ impl Current {
         fan_out: false,
         port: PortId(0),
         next: 0,
+        recipients: Recipients::All,
         start: 0,
         tail: 0,
         tail_control: 0,
@@ -231,9 +246,22 @@ impl Current {
             priority,
             ..Self::NONE
         };
-        // Every MAC here came from a parsed frame, a port or a stored
-        // route, all within the bound, so none is lost.
-        let mac = |octets: &[u8]| Mac::from_slice(octets).unwrap_or(Mac::EMPTY);
+        // Every MAC here is within the bound, so the fallback never runs:
+        // a task's is a `Mac`; a forward's is a route's next hop (a `Mac`)
+        // or a parsed DADR, which the NPDU view bounds; an originate's DADR
+        // is refused past it before anything is written
+        // (`Storage::originate`). Were one longer, the empty fallback on a
+        // unicast would be a send to no one, so a debug build stops there.
+        // Kept infallible rather than checked so the receive path does no
+        // more work.
+        let mac = |octets: &[u8]| {
+            debug_assert!(
+                octets.len() <= crate::MAX_MAC_LEN,
+                "a {}-octet link destination",
+                octets.len()
+            );
+            Mac::from_slice(octets).unwrap_or(Mac::EMPTY)
+        };
         match target {
             Target::Toward(port, to) => {
                 current.port = port;
@@ -241,12 +269,20 @@ impl Current {
                 current.to = mac(to);
             }
             Target::Unicast(port, to) => {
+                // A task's target: an admitted link source or a decoded
+                // SADR, neither of them ever empty.
+                debug_assert!(!to.is_empty(), "a unicast to no MAC");
                 current.port = port;
                 current.to = mac(to);
             }
             Target::Broadcast(port) => {
                 current.port = port;
                 current.broadcast = true;
+            }
+            Target::IsolatedBut(port) => {
+                current.port = port;
+                current.fan_out = true;
+                current.recipients = Recipients::Isolated;
             }
             Target::AllBut(port) => {
                 current.port = port;
@@ -272,12 +308,25 @@ impl Current {
         self
     }
 
-    /// Whether it has a send left on a router of `ports` ports.
-    fn has_more(&self, ports: usize) -> bool {
+    /// Whether the current fan-out should send on this port.
+    fn eligible<G>(&self, ports: &[PortConfig<G>], port: PortId) -> bool {
+        port != self.port
+            && (self.tag == Tag::Originate || !isolated_pair(ports, self.port, port))
+            && match self.recipients {
+                Recipients::All => true,
+                Recipients::Ordinary => !isolated(ports, port),
+                Recipients::Isolated => isolated(ports, port),
+            }
+    }
+
+    /// Whether the current output has another send to poll.
+    fn has_more<G>(&self, ports: &[PortConfig<G>]) -> bool {
         self.active
             && (!self.fan_out
                 || self.tail != 0
-                || (usize::from(self.next)..ports).any(|port| port != usize::from(self.port.0)))
+                || self.recipients == Recipients::Ordinary
+                || (usize::from(self.next)..ports.len())
+                    .any(|p| self.eligible(ports, PortId(p as u8))))
     }
 
     fn kind(&self) -> Kind {
@@ -295,6 +344,10 @@ impl Current {
     }
 }
 
+/// Where the data of a network message with no addresses starts: after its
+/// version, control and message type octets (Clause 6.2).
+const BARE_HEADER: usize = 3;
+
 /// The tasks a queue holds at most: twice what one call queues.
 const QUEUE: usize = 4;
 
@@ -304,8 +357,11 @@ pub(super) struct Outputs {
     pub(super) current: Current,
     tasks: [Task; QUEUE],
     len: usize,
-    /// The last send polled came from a table answer.
-    last_table_ack: bool,
+    /// The last send owns the current front task at its current cursor.
+    /// Advancing or removing that task ends the ownership. Appending behind
+    /// it leaves the owner intact. Keeping the marker here leaves the
+    /// original requester's return addresses in just the task itself.
+    front_is_continuation: bool,
     /// The port of the last send polled.
     last_port: PortId,
 }
@@ -315,13 +371,13 @@ impl Outputs {
         current: Current::NONE,
         tasks: [Task::EMPTY; QUEUE],
         len: 0,
-        last_table_ack: false,
+        front_is_continuation: false,
         last_port: PortId(0),
     };
 
     /// How many outputs wait on a router of `ports` ports: the current
     /// one, if it has sends left, and the tasks.
-    pub(super) fn pending(&self, ports: usize) -> usize {
+    pub(super) fn pending<G>(&self, ports: &[PortConfig<G>]) -> usize {
         usize::from(self.current.has_more(ports)) + self.len
     }
 
@@ -336,18 +392,20 @@ impl Outputs {
 
     /// The task at the front.
     pub(super) fn front(&self) -> Option<Task> {
-        self.tasks[..self.len].first().copied()
+        self.tasks.get(..self.len)?.first().copied()
     }
 
     /// Move the front task's cursor on.
     pub(super) fn advance(&mut self, cursor: u32) {
-        if let Some(task) = self.tasks[..self.len].first_mut() {
+        self.front_is_continuation = false;
+        if let Some(task) = self.tasks.get_mut(..self.len).and_then(<[Task]>::first_mut) {
             task.cursor = cursor;
         }
     }
 
     /// Drop the front task.
     pub(super) fn pop(&mut self) {
+        self.front_is_continuation = false;
         if self.len > 0 {
             // The front slot moves to the back one swap at a time, with no
             // memmove (`swap_apart`).
@@ -355,7 +413,9 @@ impl Outputs {
                 swap_apart(&mut self.tasks, at - 1, at);
             }
             self.len -= 1;
-            self.tasks[self.len] = Task::EMPTY;
+            if let Some(last) = self.tasks.get_mut(self.len) {
+                *last = Task::EMPTY;
+            }
         }
     }
 }
@@ -376,7 +436,7 @@ impl<
         let announcements = self.flows[..self.port_count]
             .iter_mut()
             .fold(0, |count, flow| count + usize::from(flow.take_pending()));
-        let pending = self.out.pending(self.port_count) + announcements;
+        let pending = self.out.pending(&self.ports[..self.port_count]) + announcements;
         if pending > 0 {
             let pending = u32::try_from(pending).unwrap_or(u32::MAX);
             self.counters.undrained = self.counters.undrained.saturating_add(pending);
@@ -388,7 +448,7 @@ impl<
     /// writer refuses is counted and sends nothing.
     pub(super) fn write_now(&mut self, npdu: &Npdu<'_>, kind: Kind, target: Target<'_>) -> bool {
         debug_assert_eq!(
-            self.out.pending(self.port_count),
+            self.out.pending(&self.ports[..self.port_count]),
             0,
             "a frame's output comes first"
         );
@@ -420,9 +480,45 @@ impl<
         }
         let octets = self.out.current.len;
         let ports = &self.ports[..self.port_count];
+        let listed = matches!(
+            kind,
+            Kind::Relay(
+                NetworkMessageType::I_AM_ROUTER_TO_NETWORK
+                    | NetworkMessageType::ROUTER_BUSY_TO_NETWORK
+                    | NetworkMessageType::ROUTER_AVAILABLE_TO_NETWORK
+            )
+        );
+        // The common list contains networks outside the isolated set,
+        // preserving order and duplicates.
+        let hidden_bytes = if listed && self.has_isolated_pair && !isolated(ports, except) {
+            npdu.payload
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .filter(|n| self.isolated_network(u16::from_be_bytes(**n)))
+                .count()
+                * 2
+        } else {
+            0
+        };
+        if hidden_bytes != 0 {
+            self.out.current.recipients = Recipients::Ordinary;
+        }
         for (index, config) in ports.iter().enumerate() {
+            let port = PortId(index as u8);
+            if port == except || isolated_pair(ports, except, port) {
+                continue;
+            }
+            let octets = if config.isolated && hidden_bytes != 0 {
+                if hidden_bytes == npdu.payload.len() {
+                    continue;
+                }
+                octets - hidden_bytes
+            } else {
+                octets
+            };
             let limit = config.max_npdu.get(true);
-            if index != usize::from(except.0) && octets > limit {
+            if octets > limit {
                 host.observe(Event::TooLong {
                     // At most 255 ports, so the index fits in a u8.
                     port: PortId(index as u8),
@@ -435,12 +531,48 @@ impl<
         true
     }
 
+    fn isolated_network(&self, network: u16) -> bool {
+        self.table
+            .lookup(network)
+            .is_some_and(|r| isolated(&self.ports, r.port()))
+    }
+
+    /// The full network-list relay is drained. Reuse its buffer for the
+    /// ordinary networks visible from every isolated port. An empty result
+    /// must be suppressed, especially for Busy/Available where it means all.
+    fn prepare_isolated_relay(&mut self) -> bool {
+        if self.out.current.recipients != Recipients::Ordinary {
+            return false;
+        }
+        let mut write = BARE_HEADER;
+        for read in (BARE_HEADER..self.out.current.len).step_by(2) {
+            // The list is whole pairs within the scratch.
+            let Some(&[high, low]) = self.scratch.get(read..read + 2) else {
+                break;
+            };
+            let network = u16::from_be_bytes([high, low]);
+            if !self.isolated_network(network) {
+                if let Some(pair) = self.scratch.get_mut(write..write + 2) {
+                    pair.copy_from_slice(&network.to_be_bytes());
+                }
+                write += 2;
+            }
+        }
+        let current = &mut self.out.current;
+        current.recipients = Recipients::Isolated;
+        current.len = write;
+        current.next = 0;
+        current.active = write > BARE_HEADER;
+        current.active
+    }
+
     /// The next action: the current output's next send, or the next task's
     /// first, or [`Action::Idle`].
     pub(super) fn poll(&mut self) -> Action<'_> {
+        self.out.front_is_continuation = false;
         loop {
             if let Some((port, broadcast)) = self.next_target() {
-                self.out.last_table_ack = self.out.current.table_ack;
+                self.out.front_is_continuation = self.out.current.table_ack;
                 self.out.last_port = port;
                 let current = &self.out.current;
                 return Action::Send(Send {
@@ -460,6 +592,9 @@ impl<
                         Cause::Ingress
                     },
                 });
+            }
+            if self.prepare_isolated_relay() {
+                continue;
             }
             if !self.write_task() {
                 return Action::Idle;
@@ -494,7 +629,7 @@ impl<
             // At most 255 ports, so the index fits in a u8.
             let port = PortId(current.next as u8);
             current.next += 1;
-            if port == current.port {
+            if !current.eligible(ports, port) {
                 continue;
             }
             if fits(port, true) {
@@ -545,12 +680,7 @@ impl<
     /// The caller refused the send just polled: end the table answer it
     /// belonged to. [`Router::refused`](super::Router::refused) counts it.
     pub(super) fn end_refused_answer(&mut self) {
-        if core::mem::take(&mut self.out.last_table_ack)
-            && self
-                .out
-                .front()
-                .is_some_and(|task| task.kind == TaskKind::TableAck)
-        {
+        if self.out.front_is_continuation {
             self.out.pop();
         }
     }

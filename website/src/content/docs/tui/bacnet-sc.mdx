@@ -14,7 +14,13 @@ BACnet/SC runs over TLS WebSockets to a hub, so most failures are certificate or
 
 ![The BACnet/SC profile editor.](../../../assets/tui/sc-profile-editor.webp)
 
-An SC profile reconnects on its own after it loses its hub, so a long session survives a hub restart. The first retry comes after 10 seconds, the wait doubles up to 10 minutes, and after 10 tries a failover hub, if the profile has one, takes over until the primary answers again. Set **Reconnect** to `off` in the editor (`reconnect = false` in the file) to leave a lost hub down instead. A failover hub needs reconnect on. The editor's **Connect ms** bounds each dial and handshake (10 seconds by default). The backoff itself (`reconnect_initial_delay_ms`, `reconnect_max_delay_ms`, `reconnect_max_retries`) is set in the profile file.
+An SC profile reconnects on its own after it loses its hub, so a long session survives a hub restart. The first retry comes after 10 seconds and the wait doubles up to 10 minutes. Each retry dials the primary hub and, when it doesn't answer, a failover hub if the profile has one, so the failover hub can take over about 10 to 15 seconds after the loss and serves until the primary answers again. After 10 rounds, about 50 minutes of waiting with both hubs down, the profile stops retrying; `reconnect_max_retries = 0` stops at the first loss, and `reconnect_max_retries = "unlimited"` keeps trying for as long as a hub can be dialled (with `reconnect_initial_delay_ms` of at least 1000). The connection view shows which. Set **Reconnect** to `off` in the editor (`reconnect = false` in the file) to leave a lost hub down instead. A failover hub needs reconnect on. The editor's **Connect ms** bounds each dial and handshake (10 seconds by default). The backoff itself (`reconnect_initial_delay_ms`, `reconnect_max_delay_ms` up to 600000, which is ten minutes, and `reconnect_max_retries`) is set in the profile file; a value out of range is a profile error naming its key.
+
+The editor has three more fields, each checked as the command line checks its flag: **Key exchange** (`key_exchange` in the file, `prefer-hybrid` by default), **Chain limit** (`peer_chain_limit`) and **Auth policy** (`authentication`, `any-supported` by default, or `ml-dsa-required`, which needs `hybrid-required` key exchange: a profile with one and not the other does not load). The [BACnet/SC guide](/rusty-bacnet/connect/bacnet-sc/#require-ml-dsa-authentication) says when to require ML-DSA. The preview and the connection view show both policies before the dial.
+
+`peer_chain_limit` is the most certificates the hub may present in the handshake, its own included: 1 to 16, 4 by default. A hub that presents more is refused before any of its certificates is checked, and the doctor names the count and the limit. The connection view shows the limit, the Hub connection view the limit the open connection was made under, and `--sc-peer-chain-limit` overrides it for one run.
+
+The file also takes `hub_name_check` (`"required"` by default, or `"off"`) and `hub_key_pins`, a list of up to 8 `spki-sha256:` pins of the hub's key. Off accepts a hub certificate that does not name the hub URL's host once every other check passes; a pin must then match the hub's key. The preview asks for `y` on "Hub name check off" and, without a pin, on "No key pin", and the connection view shows both settings. `--sc-hub-name-check` and `--sc-hub-key-pin` override them for one run. The [BACnet/SC guide](/rusty-bacnet/connect/bacnet-sc/#check-the-hubs-name-or-pin-its-key) says when to turn the check off and where to take a pin from.
 
 Flags work too: `bacnet --sc --sc-url wss://hub:443 --sc-ca ca.pem --sc-cert me.pem --sc-key me.key tui`. Add `--sc-failover-url wss://hub2:443` for a failover hub, or `--sc-reconnect` to reconnect to the one hub; without either, a flags-only session doesn't reconnect. `--sc-connect-timeout` sets the connect timeout in milliseconds. The same flags override a profile's settings.
 
@@ -33,18 +39,20 @@ An expired or not-yet-valid operational certificate, or a key that doesn't match
 
 ## The SC screen
 
-![The SC screen connected: hub connector, VMAC and UUID, and the hub's certificate chain.](../../../assets/tui/sc-hub-certs.webp)
+![The SC screen connected: hub connector, VMAC and UUID, what TLS negotiated with the hub, and the hub's leaf certificate.](../../../assets/tui/sc-hub-connection.webp)
 
 - **Hub connector**, top left: the state and the hub in use (primary or failover), the hub's URL, the latest reconnect attempt and its backoff, and how long ago the hub was last heard, with the latest heartbeat round trip.
 - **VMAC and UUID**, top right: this node's VMAC, the profile's device UUID, the hub's VMAC, and any duplicate-VMAC refusals.
 - **The middle panel**, which Tab and Shift-Tab switch between three views, below.
 - **Events**, at the bottom: connects, losses, reconnect attempts, failover and the primary's return, starting with the first connect. They also go to the log pane, and the status bar names the hub in use.
 
-Each pane takes the height its content needs, and Events gets what is left. A pane that still runs out of room ends with a `+N more` line. At 80 columns long values such as the device UUID wrap rather than being cut. From 160 columns, My credentials sits beside the hub certificates or the doctor, and Tab still steps through all three.
+Each pane takes the height its content needs, and Events gets what is left. A pane that still runs out of room ends with a `+N more` line. At 80 columns long values such as the device UUID wrap rather than being cut. From 160 columns, My credentials sits beside the hub connection or the doctor, and Tab still steps through all three.
 
-### Hub certificates
+### Hub connection
 
-The certificate chain the connected hub presented, leaf first, with each subject, issuer, expiry and signature algorithm, by name where it is a common one (such as `ecdsa-with-SHA256` or `sha256WithRSAEncryption`) and as its OID otherwise. TLS has already verified it; this view is for reading.
+The certificates the connected hub sent, leaf first, with each subject, issuer, expiry and signature algorithm, by name where it is a common one (such as `ecdsa-with-SHA256` or `sha256WithRSAEncryption`) and as its OID otherwise. TLS verified the leaf, through a path to a CA in the profile's CA file, before the connection was made, and built that path from whichever later entries it needed. The entries after the leaf are listed as the hub sent them, and TLS may not have used them, so only the leaf describes authentication. This view is for reading.
+
+The view labels the leaf `leaf` and each later entry `sent`. Above the certificates it shows what the TLS connection to the hub negotiated: the protocol version, the cipher suite and the key-exchange group with its kind (hybrid or classical), whether the handshake was full or resumed, this profile's key-exchange policy, the peer chain limit the connection was made under, the scheme the hub signed its handshake with (`not observed` on a resumed connection, which carries no such signature), and the algorithms of the hub's leaf certificate. Only the leaf line describes authentication, and only the leaf. A policy other than the default, `prefer-hybrid`, is marked `[!]` with what it gives up. An authentication policy other than the default, `any-supported`, adds an Auth line under the policy, marked `[!]` with what it refuses; at the default the line is left out. An Identity line says whether the hub's certificate named the host and whether a key pin matched. Set it with `key_exchange` in the profile's `[sc]` table or `--sc-key-exchange`; the [BACnet/SC guide](/rusty-bacnet/connect/bacnet-sc/#choose-the-key-exchange-policy) says when to, and [post-quantum key exchange](/rusty-bacnet/connect/post-quantum/) says what a hybrid group protects.
 
 ### The connection doctor
 
@@ -52,7 +60,11 @@ The doctor checks a dial in the order it happens: the URL, DNS, the TCP connecti
 
 ![The connection doctor with every phase passed.](../../../assets/tui/sc-doctor.webp)
 
-When a dial fails, the doctor opens by itself, marks the phase that failed, and says what to try. It recognises an untrusted CA, an expired or future-dated certificate (with clock skew when the dates are close), a key that doesn't match, a certificate without client-authentication key usage, a proxy that drops the upgrade, and a duplicate VMAC.
+When a dial fails, the doctor opens by itself, marks the phase that failed, and says what to try. It recognises an untrusted CA, an expired or future-dated certificate (with clock skew when the dates are close), a key that doesn't match, a certificate without client-authentication key usage, a proxy that drops the upgrade or mangles its WebSocket headers, a hub address with no route, and a duplicate VMAC. Below the hint it names the failure's BACnet error code, such as `TCP_CONNECTION_REFUSED`.
+
+The doctor also recognises a key exchange refused under the session's key-exchange policy, and a peer refused under its authentication policy. Each hint names the policy, or both policies, and what to check, and never suggests a lower policy, because a station on the network path can cause that failure. A hub chain too long for the TLS library to take in one handshake message, which ML-DSA-87 certificates reach at about eight, gets its own hint.
+
+For a hub certificate for another host, the hint says every other check passed and that the error's detail lists the names the certificate carries, and, where site policy allows turning the hub name check off, to pin the hub's key taken from its certificate file. A hub key that matches no pin gets its own hint, naming the key the hub presented.
 
 ![The connection doctor after a failed dial: TLS failed because the hub's CA is not trusted.](../../../assets/tui/sc-doctor-failure.webp)
 
@@ -64,7 +76,7 @@ What the pre-dial lint found, first: every finding, the key match, and whether a
 
 ![My credentials: this node's certificate, the CA bundle, the key match and the issuer check.](../../../assets/tui/sc-credentials.webp)
 
-The note at the bottom says that this node also requires the hub's certificate to name the hub URL's host and to allow server authentication. That is stricter than the Annex AB.7.4 default, on purpose.
+The note at the bottom says that this node also requires, by default, the hub's certificate to name the hub URL's host and to allow server authentication. That is stricter than the Annex AB.7.4 default, on purpose. The note adds that `--sc-hub-name-check off` drops the name part.
 
 ## Devices over SC
 
@@ -76,6 +88,6 @@ Discovery, browsing, watching and writing work as on B/IP. Addresses are VMACs.
 
 These pages describe **v{release}**. Source review is not a claim of hardware qualification. BACnet/SC is ASHRAE 135 Annex AB.
 
-<a href={`${repository}/blob/v${release}/docs/CLI.md#plain-bacnet`}>SC screen reference</a> · <a href={`${repository}/blob/v${release}/docs/sc-check.md`}>sc-check and the credential lint</a> · <a href={`${repository}/blob/v${release}/crates/bacnet-cli/src/tui/sc/doctor.rs`}>Connection doctor</a>.
+<a href={`${repository}/blob/v${release}/docs/CLI.md#plain-bacnet`}>SC screen reference</a> · <a href={`${repository}/blob/v${release}/docs/sc-check.md`}>sc-check and the credential lint</a> · <a href={`${repository}/blob/v${release}/crates/bacnet-cli/src/sc_doctor.rs`}>Connection doctor</a>.
 
 <NextStep href="/rusty-bacnet/tui/mstp/" label="Monitor and join MS/TP" description="Listen to a trunk without transmitting, then join it at a free MAC." />

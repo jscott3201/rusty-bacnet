@@ -26,6 +26,8 @@ vocabulary! {
         InputTooLarge => "input_too_large", CertificateTooLarge => "certificate_too_large",
         TooManyCertificates => "too_many_certificates", EmptyCertificates => "empty_certificates",
         MalformedPem => "malformed_pem", MissingPrivateKey => "missing_private_key",
+        MultiplePrivateKeys => "multiple_private_keys",
+        UnsupportedPrivateKey => "unsupported_private_key",
         ClockOutOfRange => "clock_out_of_range"
     }
 }
@@ -145,6 +147,8 @@ impl fmt::Debug for ScExtensionInspection {
 }
 
 /// One original DER fingerprint with optional interpretation. No DER is retained.
+/// Only inspection builds one, so fields can be added without a break.
+#[non_exhaustive]
 #[derive(Clone, PartialEq, Eq)]
 pub struct ScInspectedCertificate {
     /// Local identity chain or peer-validation trust bundle.
@@ -153,6 +157,10 @@ pub struct ScInspectedCertificate {
     pub index: usize,
     /// SHA-256 over the exact decoded DER, including any malformed content.
     pub sha256: [u8; 32],
+    /// The key pin of the certificate's public key, as a hub dial computes
+    /// it (#2855): the SHA-256 of its DER SubjectPublicKeyInfo. `None` when
+    /// the TLS library's certificate parser refuses the certificate.
+    pub spki_sha256: Option<crate::sc::ScKeyPin>,
     /// Generic bounded metadata, absent on certificate parse failure.
     pub metadata: Option<ScCertificateMetadata>,
     /// Stated interval compared with the report's exact inspection time.

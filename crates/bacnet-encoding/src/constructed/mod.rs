@@ -44,7 +44,7 @@ mod property_value;
 pub mod tagged;
 
 pub use property_element::{ConstructedElement, ElementShape, property_element};
-pub use property_value::{PropertyValueBoundary, extract_property_value};
+pub use property_value::{PropertyValueBoundary, check_property_value, extract_property_value};
 
 alloc_only! {
     pub mod access_credential;
@@ -84,6 +84,7 @@ alloc_only! {
     pub mod schedule;
     mod shed_level;
     pub mod staging;
+    mod timer_state_change;
     mod value_source;
 
     pub use access_credential::{
@@ -119,7 +120,8 @@ alloc_only! {
     pub use event_log_record::{decode_event_log_record, encode_event_log_record};
     pub use event_notification::{
         decode_event_notification, decode_event_notification_tolerant, decode_notification_parameters,
-        encode_event_notification, encode_notification_parameters,
+        encode_event_notification, encode_event_notification_of, encode_notification_parameters,
+        encode_notification_parameters_of, notification_forms, ALL_NOTIFICATION_FORMS,
     };
     pub use event_notification_subscription::{
         decode_event_notification_subscription, encode_event_notification_subscription,
@@ -136,8 +138,12 @@ alloc_only! {
     pub use lighting_command::{
         decode_lighting_command, decode_lighting_command_value, encode_lighting_command,
     };
+    pub use log_fields::is_record_too_deep;
     pub use log_multiple_record::{decode_log_multiple_record, encode_log_multiple_record};
     pub use log_record::{decode_log_record, encode_log_record};
+    pub use timer_state_change::{
+        decode_timer_state_change_value, encode_timer_state_change_value,
+    };
     pub use name_value::{decode_name_value, encode_name_value};
     pub use network_port::{
         decode_bdt_entry, decode_bdt_entry_list, decode_fdt_entry, decode_fdt_entry_list,
@@ -185,9 +191,10 @@ alloc_only! {
 
 /// Upper bound on decoded SEQUENCE OF / list lengths, mirroring the socket-
 /// facing posture of `bacnet-services`' `MAX_DECODED_ITEMS`. Prevents memory
-/// exhaustion from malformed framed payloads.
-#[cfg(feature = "alloc")]
-const MAX_FRAMED_ITEMS: usize = 10_000;
+/// exhaustion from malformed framed payloads. The tag tree's element bound,
+/// `tags::tree::MAX_TAG_TREE_NODES`, is this one too; a constant links no
+/// code, so it is in every profile.
+pub(crate) const MAX_FRAMED_ITEMS: usize = 10_000;
 
 // ---------------------------------------------------------------------------
 // BACnetPropertyStates (Clause 21 CHOICE) — spec-tagged framing

@@ -5,6 +5,8 @@ no-default-features = false
 exclude = ["bacnet-benchmarks"]
 
 [advisories]
+# See docs/ci.md for the release gate and the one temporary maintenance
+# exception (humantime, in bacnet-benchmarks, which the graph leaves out).
 ignore = []
 
 [licenses]

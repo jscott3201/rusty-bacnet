@@ -32,13 +32,17 @@ tokio = { workspace = true, features = ["net", "rt", "sync", "macros", "time", "
 socket2 = { workspace = true, features = ["all"] }
 tokio-tungstenite = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
-aws-lc-rs = { version = "1.17", default-features = false, optional = true }
+# 1.19: its aws-lc-sys carries AWS-LC's fix for ML-KEM on x86-64 CPUs with
+# AVX2 but without BMI2, which stopped with an illegal instruction (#2871).
+aws-lc-rs = { version = "1.19", default-features = false, optional = true }
 tokio-serial = { version = "5", optional = true }
 gpiocdev = { version = "0.8", optional = true }
 libc = { workspace = true }
-getrandom = { workspace = true }
+# `std` for the library's own conversion of its error to an I/O error.
+getrandom = { workspace = true, features = ["std"] }
 x509-parser = { version = "0.18.1", default-features = false, features = ["verify-aws"], optional = true }
 
 # Safe recvmsg, sendmsg and socket options for UDP packet info and receive
@@ -69,16 +73,29 @@ sc-tls = [
     "dep:futures-util",
     "dep:aws-lc-rs",
     "dep:x509-parser",
+    "dep:zeroize",
 ]
 serial = ["dep:tokio-serial"]
 serial-gpio = ["serial", "dep:gpiocdev"]
 ethernet = []
 # The scripted MS/TP line and token ring the monitor's own tests use, as
-# `mstp::monitor::script`, for tools built on the monitor (#1854).
+# `mstp::monitor::script`, for tools built on the monitor (#1854); and
+# `MstpThreadConfig::with_test_time`, which runs a dedicated-thread MS/TP
+# node on a paused test runtime's time (#2284); and `test_transport`, the one
+# `TransportPort` double the workspace's tests share (#2557).
 test-support = []
 
 [dev-dependencies]
+proptest.workspace = true
+# The tests' certificates (#2917); rcgen itself only for the certificate
+# inspection tests' hand-made extensions and the hub's doc examples.
+bacnet-test-pki.workspace = true
 rcgen.workspace = true
+# `tls12` on purpose: the tests then prove that an SC ClientHello lists no
+# TLS 1.2 suite even in a build that compiles TLS 1.2 in (#2871).
+rustls = { workspace = true, features = ["tls12"] }
+# The tests read a refused chain's webpki error by its type (#2917).
+rustls-webpki.workspace = true
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }
 
 # The tests' rlimit, interface-index and packet-info oracle calls (#1881).

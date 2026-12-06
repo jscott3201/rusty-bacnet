@@ -7,16 +7,15 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
 
-use bacnet_npdu::NpduLimits;
 use bacnet_transport::mstp::{LoopbackSerial, MstpConfig, MstpTransport};
-use bacnet_transport::port::{GroupDestinations, ReceivedNpdu, TransportPort};
-use bacnet_types::error::Error;
+use bacnet_transport::port::{ReceivedNpdu, TransportPort};
+use bacnet_transport::test_transport::{SendMode, TestTransport};
 use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
 
 use super::{BACnetRouter, RouterOptions, RouterPort, StartedRouter};
 use crate::router_table::PortId;
-use bacnet_npdu::Mac;
+use bacnet_npdu::{Mac, NpduLimits};
 
 /// A station of masters 0 and 1 at 38400 baud, without extended frames.
 fn standard(station: u8) -> MstpConfig {
@@ -38,14 +37,8 @@ async fn a_routers_mstp_ports_take_extended_frames() {
     let (router_serial_1, peer_serial_1) = LoopbackSerial::pair();
     let (router_serial_2, _peer_serial_2) = LoopbackSerial::pair();
     let ports = vec![
-        RouterPort {
-            transport: MstpTransport::new(router_serial_1, standard(0)),
-            network_number: 1,
-        },
-        RouterPort {
-            transport: MstpTransport::new(router_serial_2, standard(0)),
-            network_number: 2,
-        },
+        RouterPort::new(MstpTransport::new(router_serial_1, standard(0)), 1),
+        RouterPort::new(MstpTransport::new(router_serial_2, standard(0)), 2),
     ];
     let StartedRouter {
         mut router,
@@ -80,60 +73,18 @@ async fn a_routers_mstp_ports_take_extended_frames() {
 }
 
 /// An MS/TP port that records the APDU limits it reports once started,
-/// after the router has prepared it.
-struct Watched {
-    inner: MstpTransport<LoopbackSerial>,
-    /// `local_receive_apdu_capacity` and `egress_apdu_limit` at start.
-    limits: Arc<[AtomicU16; 2]>,
-}
-
-impl TransportPort for Watched {
-    fn prepare_for_routing(&mut self) {
-        self.inner.prepare_for_routing();
-    }
-
-    async fn start(&mut self) -> Result<mpsc::Receiver<ReceivedNpdu>, Error> {
-        let received = self.inner.start().await?;
-        self.limits[0].store(self.inner.local_receive_apdu_capacity(), Ordering::SeqCst);
-        self.limits[1].store(self.inner.egress_apdu_limit(), Ordering::SeqCst);
-        Ok(received)
-    }
-
-    async fn stop(&mut self) -> Result<(), Error> {
-        self.inner.stop().await
-    }
-
-    async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {
-        self.inner.send_unicast(npdu, mac).await
-    }
-
-    async fn send_broadcast(&self, npdu: &[u8]) -> Result<(), Error> {
-        self.inner.send_broadcast(npdu).await
-    }
-
-    fn local_mac(&self) -> &[u8] {
-        self.inner.local_mac()
-    }
-
-    fn local_receive_apdu_capacity(&self) -> u16 {
-        self.inner.local_receive_apdu_capacity()
-    }
-
-    fn egress_apdu_limit(&self) -> u16 {
-        self.inner.egress_apdu_limit()
-    }
-
-    fn max_npdu(&self) -> NpduLimits {
-        self.inner.max_npdu()
-    }
-
-    fn is_broadcast_mac(&self, mac: &[u8]) -> bool {
-        self.inner.is_broadcast_mac(mac)
-    }
-
-    fn group_destinations(&self) -> GroupDestinations {
-        self.inner.group_destinations()
-    }
+/// after the router has prepared it: `local_receive_apdu_capacity` and
+/// `egress_apdu_limit`, in `limits`.
+fn watched(inner: MstpTransport<LoopbackSerial>, limits: Arc<[AtomicU16; 2]>) -> TestTransport {
+    TestTransport::builder()
+        .inner(inner)
+        .unicast(SendMode::Forward)
+        .broadcast(SendMode::Forward)
+        .on_started(move |started| {
+            limits[0].store(started.receive_capacity, Ordering::SeqCst);
+            limits[1].store(started.egress_limit, Ordering::SeqCst);
+        })
+        .build()
 }
 
 /// The router forwards a 1000-octet NPDU from network 2 to station 1 on
@@ -149,20 +100,20 @@ async fn a_routers_mstp_port_sends_extended_frames() {
         .map(|_| Arc::new([AtomicU16::new(0), AtomicU16::new(0)]))
         .collect();
     let ports = vec![
-        RouterPort {
-            transport: Watched {
-                inner: MstpTransport::new(router_serial_1, standard(0)),
-                limits: limits[0].clone(),
-            },
-            network_number: 1,
-        },
-        RouterPort {
-            transport: Watched {
-                inner: MstpTransport::new(router_serial_2, standard(0)),
-                limits: limits[1].clone(),
-            },
-            network_number: 2,
-        },
+        RouterPort::new(
+            watched(
+                MstpTransport::new(router_serial_1, standard(0)),
+                limits[0].clone(),
+            ),
+            1,
+        ),
+        RouterPort::new(
+            watched(
+                MstpTransport::new(router_serial_2, standard(0)),
+                limits[1].clone(),
+            ),
+            2,
+        ),
     ];
     let StartedRouter { mut router, .. } = BACnetRouter::start(ports, RouterOptions::new())
         .await
@@ -212,51 +163,33 @@ async fn a_routers_mstp_port_sends_extended_frames() {
     source.stop().await.unwrap();
 }
 
-/// An MS/TP port that a router may prepare, or not: one it doesn't keeps
-/// standard frames, so it carries NPDUs of at most 501 octets, as an MS/TP
-/// port behind a wrapper that skips `prepare_for_routing` would.
-struct Routed {
-    inner: MstpTransport<LoopbackSerial>,
-    prepare: bool,
+/// How a router's MS/TP port is set up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Port {
+    /// Prepared for routing: extended frames, 1,497 octets.
+    Prepared,
+    /// Not prepared: standard frames, so it carries NPDUs of at most 501
+    /// octets, as an MS/TP port behind a wrapper that skips
+    /// `prepare_for_routing` would.
+    Standard,
+    /// Standard frames behind a wrapper that tells the router it carries
+    /// 1,497 octets: the router's own length check passes what the link
+    /// itself then refuses.
+    Overstated,
 }
 
-impl TransportPort for Routed {
-    fn prepare_for_routing(&mut self) {
-        if self.prepare {
-            self.inner.prepare_for_routing();
-        }
-    }
-
-    async fn start(&mut self) -> Result<mpsc::Receiver<ReceivedNpdu>, Error> {
-        self.inner.start().await
-    }
-
-    async fn stop(&mut self) -> Result<(), Error> {
-        self.inner.stop().await
-    }
-
-    async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {
-        self.inner.send_unicast(npdu, mac).await
-    }
-
-    async fn send_broadcast(&self, npdu: &[u8]) -> Result<(), Error> {
-        self.inner.send_broadcast(npdu).await
-    }
-
-    fn local_mac(&self) -> &[u8] {
-        self.inner.local_mac()
-    }
-
-    fn local_receive_apdu_capacity(&self) -> u16 {
-        self.inner.local_receive_apdu_capacity()
-    }
-
-    fn max_npdu(&self) -> NpduLimits {
-        self.inner.max_npdu()
-    }
-
-    fn group_destinations(&self) -> GroupDestinations {
-        self.inner.group_destinations()
+fn routed(inner: MstpTransport<LoopbackSerial>, port: Port) -> TestTransport {
+    let builder = TestTransport::builder()
+        .inner(inner)
+        .unicast(SendMode::Forward)
+        .broadcast(SendMode::Forward);
+    match port {
+        Port::Prepared => builder.build(),
+        Port::Standard => builder.skip_prepare_for_routing().build(),
+        Port::Overstated => builder
+            .skip_prepare_for_routing()
+            .max_npdu(NpduLimits::both(1497))
+            .build(),
     }
 }
 
@@ -264,19 +197,19 @@ impl TransportPort for Routed {
 type Peer = (MstpTransport<LoopbackSerial>, mpsc::Receiver<ReceivedNpdu>);
 
 /// A router on two MS/TP links, network 1 and network 2, at station 0 on
-/// each, preparing the ports `prepare` says; and a started peer at station
+/// each, its ports set up as `ports` says; and a started peer at station
 /// 1 on each link, with extended frames where its link has them.
-async fn two_links(prepare: [bool; 2]) -> (BACnetRouter, [Peer; 2]) {
+async fn two_links(ports: [Port; 2]) -> (BACnetRouter, [Peer; 2]) {
     let (router_1, peer_1) = LoopbackSerial::pair();
     let (router_2, peer_2) = LoopbackSerial::pair();
-    let ports = [(router_1, 1, prepare[0]), (router_2, 2, prepare[1])]
+    let prepare = ports.map(|port| port == Port::Prepared);
+    let ports = [(router_1, 1, ports[0]), (router_2, 2, ports[1])]
         .into_iter()
-        .map(|(serial, network_number, prepare)| RouterPort {
-            transport: Routed {
-                inner: MstpTransport::new(serial, standard(0)),
-                prepare,
-            },
-            network_number,
+        .map(|(serial, network_number, port)| {
+            RouterPort::new(
+                routed(MstpTransport::new(serial, standard(0)), port),
+                network_number,
+            )
         })
         .collect();
     let StartedRouter { router, .. } = BACnetRouter::start(ports, RouterOptions::new())
@@ -338,8 +271,8 @@ fn reject_of(npdu: &[u8]) -> (u8, u16) {
 /// next router.
 #[tokio::test(start_paused = true)]
 async fn an_npdu_too_long_for_an_mstp_port_draws_reason_4() {
-    let (mut router, [(mut next_router, mut at_next), (mut source, mut at_source)]) =
-        two_links([true, true]).await;
+    let (mut router, [(next_router, mut at_next), (source, mut at_source)]) =
+        two_links([Port::Prepared, Port::Prepared]).await;
     {
         let now = router.now();
         let mut table = router.table();
@@ -368,13 +301,8 @@ async fn an_npdu_too_long_for_an_mstp_port_draws_reason_4() {
 /// network 1, and one at 501 goes out.
 #[tokio::test(start_paused = true)]
 async fn a_standard_frame_mstp_port_refuses_502_octets() {
-    let (
-        mut router,
-        [
-            (mut destination, mut at_destination),
-            (mut source, mut at_source),
-        ],
-    ) = two_links([false, true]).await;
+    let (mut router, [(destination, mut at_destination), (source, mut at_source)]) =
+        two_links([Port::Standard, Port::Prepared]).await;
 
     let too_long = npdu_of(503, 1, 1);
     source.send_unicast(&too_long, &[0]).await.unwrap();
@@ -386,6 +314,36 @@ async fn a_standard_frame_mstp_port_refuses_502_octets() {
     let delivered = next_npdu(&mut at_destination).await;
     assert_eq!(delivered.len(), 501, "the 502-octet rewrite never went");
     assert_eq!(delivered[..6], [0x01, 0x08, 0x00, 0x02, 0x01, 0x01]);
+    router.stop().await.unwrap();
+    destination.stop().await.unwrap();
+    source.stop().await.unwrap();
+}
+
+/// The link's own length refusal draws reason 4 too (#1833). An MS/TP port
+/// with standard frames tells the router it carries 1,497 octets, so the
+/// router's length check passes a 600-octet NPDU for station 1 on network
+/// 1, and the MS/TP transport refuses it as too long for its frames
+/// ([`Error::SendTooLong`](bacnet_types::error::Error::SendTooLong)). The
+/// router answers the source with reject reason 4 for network 1, as for a
+/// refusal of its own, and counts it; nothing reaches the station.
+#[tokio::test(start_paused = true)]
+async fn the_mstp_links_own_length_refusal_draws_reason_4() {
+    let (mut router, [(destination, mut at_destination), (source, mut at_source)]) =
+        two_links([Port::Overstated, Port::Prepared]).await;
+
+    let too_long = npdu_of(600, 1, 1);
+    source.send_unicast(&too_long, &[0]).await.unwrap();
+    assert_eq!(reject_of(&next_npdu(&mut at_source).await), (4, 1));
+    let counters = router.counters();
+    assert_eq!(
+        (counters.egress_too_long, counters.refused, counters.rejects),
+        (1, 1, 1)
+    );
+
+    // One that fits goes, and is the first the station gets.
+    let fits = npdu_of(400, 1, 1);
+    source.send_unicast(&fits, &[0]).await.unwrap();
+    assert_eq!(next_npdu(&mut at_destination).await.len(), 399);
     router.stop().await.unwrap();
     destination.stop().await.unwrap();
     source.stop().await.unwrap();

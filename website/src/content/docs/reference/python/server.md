@@ -4,7 +4,7 @@ description: "BACnetServer, its policies and counters, and ScHub, generated from
 ---
 
 :::note[On `dev` after the release]
-This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.15.0 that the released wheel doesn't have. The [v0.15.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.15.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
+This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.16.0 that the released wheel doesn't have. The [v0.16.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.16.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
 :::
 
 The server, its policies and counters, and the BACnet/SC hub. The [Python reference](/rusty-bacnet/reference/python/) lists every group. Each page opens with its main classes, then the other classes, the dictionaries (`TypedDict`) and the type aliases, in stub order.
@@ -18,10 +18,22 @@ BACnet server that hosts objects and responds to client requests.
 For SC, sc\_ca\_cert, sc\_client\_cert, and sc\_client\_key must be nonempty
 paths; omission, None, or empty strings raise ValueError at construction.
 Their None defaults preserve non-SC use and positional layout only.
-start() loads the explicit site CA and operational cert/key before dialing
-or draining registrations. Local TLS configuration errors raise RuntimeError;
-repair the files and retry on the same server. Later startup failures do not
-have a general registration rollback guarantee.
+start() loads the explicit site CA and operational cert/key, each file read
+up to 1 MiB, before dialing or draining registrations. Local TLS
+configuration errors, a larger file included, raise RuntimeError;
+repair the files and retry on the same server. So does any other refused
+start: a `registered_network_port` that names no Network Port or
+differs from the transport's, an SC hub that refuses the dial, a Device
+that cannot be prepared (#2748), and a refusal inside the Rust server's
+own startup, such as a transport that will not bind (#2752). Only a
+cancel that lands once the registrations are in the Rust server's
+builder drops them: an SC dial and a router lookup wait before that
+hand-off, while a B/IP, B/IPv6 or MS/TP start hands them over at once.
+
+Every `add_*` builder checks its object at the call (#2711, #2748):
+instance 4194303 raises BacnetError; an identifier or name the Device or
+an earlier registration already has raises ValueError. A repeated
+identifier is refused, not replaced: register each object once.
 
 SC also requires keyword-only sc\_device\_uuid: exactly 16 bytes, not all zero,
 copied at construction. Missing, None, wrong length, or all-zero values
@@ -30,10 +42,25 @@ Provision before deployment and durably reuse the same UUID for the device's
 lifetime. No generation, persistence, change detection, or version/variant
 enforcement is provided. Non-SC transports ignore this option.
 
-Segmentation defaults to NONE. When enabled, apdu\_segment\_timeout\_ms must
-be positive; it supplies Device APDU\_SEGMENT\_TIMEOUT, response SegmentACK
-waits, and the 4\*Tseg receive inactivity timer. A separate 16-second
+Segmentation defaults to SEGMENTED\_BOTH, as the Rust server's and the
+endpoints' do (#2617); `segmentation_supported=Segmentation.NO_SEGMENTATION`
+keeps every request and answer to one APDU. While it segments,
+apdu\_segment\_timeout\_ms must be positive; it supplies Device
+APDU\_SEGMENT\_TIMEOUT, response SegmentACK waits, and the 4\*Tseg receive
+inactivity timer. A separate 16-second
 no-progress resource limit aborts abandoned request transfers with OTHER.
+
+`device_instance` takes 0 to 4194302. Instance 4194303 is reserved, as
+no object may have it, so it, or anything larger, raises ValueError at
+construction (#2171).
+
+`await endpoint.server()` returns this class too (#2617): the server
+the endpoint's session runs on the endpoint's one address, with its
+objects and the endpoint's server keywords. Its runtime calls work as
+here. Its `start()` and `stop()` raise RuntimeError, since the
+endpoint starts it and the endpoint's `close()` stops it, after which
+its calls raise RuntimeError too; so do its `add_*` and `configure_*`
+calls, since the endpoint configures it before its start.
 
 Usage:
 
@@ -42,6 +69,15 @@ server = BACnetServer(device_instance=1234, device_name="My Device")
 server.add_analog_input(1, "Temperature", units=62)
 await server.start()
 ```
+
+For B/IP, `interface` accepts an IPv4 literal or the exact OS interface
+name (the adapter friendly name on Windows), resolved once, at
+construction, to one usable IPv4 address; `broadcast_address` is not
+derived from it. See "Selecting an interface" in docs/python-api.md.
+
+Properties:
+
+- `protocol_revision: int`: The Protocol\_Revision this server's device claims (#2846): the constructor's `protocol_revision`, 22 unless given; on an endpoint's server, the endpoint's. The Device's Protocol\_Revision reads the same.
 
 ### BACnetServer.__init__
 
@@ -86,6 +122,7 @@ def __init__(
     max_unconfirmed_in_flight_per_peer: int = 8,
     confirmed_recovery_reserve: int = 4,
     max_recovery_in_flight_per_peer: int = 1,
+    max_segmented_responses_per_peer: int = 8,
     rpm_max_result_elements: int = 256,
     rpm_max_service_ack_bytes: int = 16384,
     alarm_summary_max_objects: int = 4096,
@@ -107,8 +144,14 @@ def __init__(
     registered_network_port: Optional[int] = None,
     cov_policy: CovPolicy | None = None,
     time_sync_policy: TimeSyncPolicy | None = None,
+    password_throttle: PasswordThrottle | None = None,
+    utc_offset_minutes: int = 0,
+    daylight_savings: bool = False,
+    clock_zone_writable: bool = False,
+    device_storage_path: Optional[str] = None,
     share_port_by_address: bool = False,
-    segmentation_supported: Segmentation = Segmentation.NONE,
+    share_wildcard_port: bool = False,
+    segmentation_supported: Segmentation = Segmentation.SEGMENTED_BOTH,
     apdu_segment_timeout_ms: int = 5000,
     bbmd: Optional[Bbmd] = None,
     foreign_device: Optional[ForeignDevice] = None,
@@ -118,12 +161,35 @@ def __init__(
     on_reinitialize: Optional[ReinitializeHandler] = None,
     after_reinitialize: Optional[AfterReinitialize] = None,
     router: Optional[BACnetRouter] = None,
+    protocol_revision: int = 22,
+    sc_key_exchange: ScKeyExchangePolicy | None = None,
+    sc_peer_chain_limit: int | None = None,
+    sc_hub_name_check: ScHubNameCheck | None = None,
+    sc_hub_key_pins: Sequence[str] | None = None,
+    sc_authentication: ScAuthenticationPolicy | None = None,
 ) -> None
 ```
+
+`sc_key_exchange` (#2871, SC only, else ValueError): the TLS
+key-exchange policy of every hub dial, an `ScKeyExchangePolicy`
+name; any other value raises ValueError. None, the default, is
+`"prefer-hybrid"`.
+
+`sc_peer_chain_limit` (#2891), `sc_hub_name_check` and
+`sc_hub_key_pins` (#2855), and `sc_authentication` (#2872),
+each SC only, else ValueError: as on `BACnetClient`.
 
 `dcc_password` and `reinit_password` hold 1 to 20
 characters; a longer one (#2060) or an empty one (#2094) raises
 ValueError here. None configures no password.
+
+`password_throttle` (keyword-only, default None: the defaults): a
+`PasswordThrottle` dict for the throttle on wrong `dcc_password`
+and `reinit_password` guesses (#2915), which is always on. A
+source out of guesses gets PASSWORD\_FAILURE for the right password
+too until a token comes back. A key it doesn't have, or a value of
+the wrong type, raises TypeError; a negative or oversized integer
+OverflowError; a value out of range ValueError.
 
 `transport="router"` with `router` (a `BACnetRouter` built
 with `application="client_and_server"`): host the device on the
@@ -136,10 +202,27 @@ to the router reach this server, except confirmed COV notifications,
 which go to the client, and confirmed event notifications, which
 reach both with only this server's answer sent; confirmed audit
 notifications reach this server alone. Unconfirmed requests reach
-both. A start refused before the server runs, such as for a
-duplicate object name, leaves the share for the next start.
+both. A start refused before the Rust server's own startup, such as
+a Device that cannot be prepared, leaves the share
+for the next start; one that server refuses after it took the share
+spends it, though the registrations come back (#2752). Its
+local broadcasts, such as its I-Am and an unconfirmed event
+notification to a local-broadcast recipient, go to each of the
+router's networks, isolated ports included (#2601); a recipient
+that names one network's number reaches that network alone.
 `apdu_segment_timeout_ms` must be under 60000. `router` without
 `transport="router"`, or the reverse, raises ValueError.
+
+`protocol_revision` (keyword-only, default 22): the
+Protocol\_Revision the device claims, 22, 23 or 24 (#2846). The
+Device's Protocol\_Revision reads it, and
+Protocol\_Object\_Types\_Supported has the length that revision gives
+it: 63 bits at 22 and 23, 65 at 24. An `add_*` call for something
+a later revision added raises ValueError naming the revision to
+claim: `add_color` and `add_color_temperature`, and a lighting
+output's trim and colour keywords, need `protocol_revision=24`.
+Any other integer raises ValueError naming the three, and so does 24
+with `transport="sc"` for now (#2852): claim 23 there.
 
 `on_reinitialize` (default None): carry out ReinitializeDevice
 (#1566). It is called with a `ReinitializeRequest` once a request
@@ -171,6 +254,54 @@ at once can drop the reply; wait a short while first.
 interface address itself, so devices on other addresses of this host
 can share the port. Needs an explicit interface and a nonzero port;
 broadcasts and unicast are still handled in the order they arrived.
+
+`share_wildcard_port` (B/IP and B/IPv6 only, default False): share
+an explicitly requested port with other sockets on this host that
+bind it the same way. By default the server claims its port, so a
+second bind of it fails, and `start()` raises when another socket
+holds it. With sharing, broadcasts reach every socket on the port,
+but each unicast reaches only one of them; prefer
+`share_port_by_address` (B/IP) or separate ports. macOS and the
+BSDs never let two sockets share one address and port this way, so
+there the keyword only lets a stack bound to `0.0.0.0` or `::`
+start beside one bound to a specific address (a B/IPv6 foreign
+device), or the reverse. Another transport raises ValueError.
+
+`utc_offset_minutes` / `daylight_savings` (keyword-only,
+default 0 and False): the zone the Device clock starts in, as
+`set_clock_zone` takes them and checked the same way, at
+construction. Every `start()` begins in it, so the Schedule pass
+that runs as the server starts already judges local time there;
+`set_clock_zone` changes it while the server runs, until `stop()`.
+
+`clock_zone_writable` (keyword-only, default False): let peers
+write the Device's UTC\_Offset and Daylight\_Savings\_Status. Off, both
+are read-only on the wire, as before. On, a WriteProperty or
+WritePropertyMultiple of either moves the clock as
+`set_clock_zone` does, and an Audit Reporter monitoring the Device
+reports it like any write. UTC\_Offset takes a multiple of 15 within
+-1440..=1440 (else VALUE\_OUT\_OF\_RANGE), Daylight\_Savings\_Status a
+BOOLEAN. Without `device_storage_path` a written zone lasts until
+`set_clock_zone`, which is newer, or `stop()`; the next
+`start()` uses the constructor's zone. With it, the written half
+is kept and wins over the constructor's zone at the next start.
+
+`device_storage_path` (keyword-only, default None): the file in
+which the Device keeps what peers write to it (#2730): a written
+Description, and with `clock_zone_writable` a written UTC\_Offset
+and Daylight\_Savings\_Status. Each such write is saved before it is
+answered, and the next server started on the same path serves it
+again. Without it the writes are answered and served until
+`stop()`, then lost. The Device has no Tags row. A relative path
+is resolved against the current directory here. A missing file or
+directory starts with nothing kept; `start()` raises BacnetError,
+naming the path, for a file it can't read or load (damaged, from a
+newer release, or another Device's, which names both Devices: remove
+or move it, or give each instance its own path), and leaves the file
+alone. A write whose save fails is refused with DEVICE /
+OPERATIONAL\_PROBLEM. One server at a time per path; an empty path
+raises BacnetError, as an object's `storage_path` does. The full
+rules are in docs/rust-api.md, "The Device's storage".
 
 `bbmd` / `foreign_device` (at most one, else ValueError): run
 the device as a BBMD (B/IP only), or register it with a BBMD on
@@ -232,8 +363,29 @@ def add_analog_input(
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
     profile_name: Optional[str] = None,
+    high_limit: float | None = None,
+    low_limit: float | None = None,
+    deadband: float | None = None,
+    limit_enable: BitString | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+    storage_path: Optional[str] = None,
+    clear_written_reporting: bool = False,
 ) -> None
 ```
+
+The nine analog, binary and multi-state builders check each
+registration as the endpoints' builders do, in the same order
+(#2711), before anything is kept: instance 4194303 or past raises
+BacnetError; an object identifier or name the Device or an earlier
+registration already has raises ValueError (a repeated identifier
+used to replace the earlier object silently); then the profile
+keywords and the values. A refused registration leaves the others
+for start and touches no `storage_path` file, even with
+`clear_written_reporting=True`. `present_value` must
+be finite: NaN or an infinity raises BacnetProtocolError
+VALUE\_OUT\_OF\_RANGE. A multi-state builder takes 1 to 1024 states;
+another count raises BacnetError.
 
 `tags`, `profile_location` and `profile_name` provision the
 optional Tags, Profile\_Location and Profile\_Name rows; each is served
@@ -243,6 +395,73 @@ primitive, a location whose URI scheme isn't http, https or bacnet,
 or a profile name without its vendor-number prefix (`"555-room"`)
 raises BacnetProtocolError, and wrong shapes TypeError or
 ValueError.
+
+`storage_path` (a `str`) keeps the reporting settings a peer
+writes (Notification\_Class, Event\_Enable, Notify\_Type,
+Event\_Detection\_Enable, Event\_Message\_Texts\_Config and the
+Event\_Algorithm\_Inhibit pair) and a written Description in that
+file: such a write is saved before it is answered, refused when it
+can't be, and served again after a restart; a Description past
+16 KiB is refused with NO\_SPACE\_TO\_WRITE\_PROPERTY. The analog,
+binary and multi-state builders keep the event algorithm parameters
+a peer writes there too, and the restarted object's event detection
+uses them: Time\_Delay and Time\_Delay\_Normal on all nine, High\_Limit,
+Low\_Limit, Deadband and Limit\_Enable on the analog ones, Alarm\_Value
+on a Binary Input or Value, and Alarm\_Values on a Multi-state Input
+or Value. The three multi-state builders keep a written State\_Text
+there too, and with it the state count, which the restarted object
+takes over `number_of_states`; with `storage_path` a write
+leaving more than 1,024 labels or a label past 512 octets of UTF-8
+is refused with NO\_SPACE\_TO\_WRITE\_PROPERTY. `add_access_door`,
+`add_access_zone` and `add_event_enrollment` keep theirs too,
+as each says.
+`clear_written_reporting=True` drops what was saved first,
+Description and parameters included, so the object starts from its
+defaults. A file that doesn't load, or holds a value the object
+refuses on the wire, raises BacnetError, with the clear too: the
+file is read before it is cleared. One such value doesn't:
+saved Alarm\_Values naming a state past the object's count are
+restored as written. A peer that added a state and listed it
+leaves the State\_Text that added it saved beside the list, so the
+count comes back with it. A list naming a state past the count can
+still arise two ways: a file holding no State\_Text (one saved
+before State\_Text was kept among them) on an object now built with
+a smaller `number_of_states`, and an `alarm_values` keyword,
+checked against `number_of_states` before the file is read,
+beside a restored State\_Text with fewer states. Either way the
+object serves the list. A Multi-state Input reports no fault and
+alarms on the states it has; a Multi-state Value reports
+CONFIGURATION\_ERROR and is in FAULT, raising no OFFNORMAL on any
+listed state, until a list within its states is written. Every analog, binary and
+multi-state builder takes both, as do `add_access_door`,
+`add_access_zone`, `add_event_enrollment` and
+`add_alert_enrollment`.
+
+The parameter keywords configure those parameters (#2410):
+`high_limit`, `low_limit` and `deadband` (floats),
+`limit_enable` (a `BitString` of two bits, low limit first, the
+form a read of Limit\_Enable gives: `BitString(6, b"\x40")` enables
+the high limit alone), and `time_delay` and `time_delay_normal`
+(seconds) on the analog builders; `alarm_value` (0 or 1, for
+INACTIVE or ACTIVE) and the delays on a Binary Input or Value;
+`alarm_values` (a list of states) and the delays on a Multi-state
+Input or Value; the delays alone on a Binary or Multi-state Output.
+None leaves the object's default. Each value is checked as a write
+of the property is, and one the object refuses raises
+BacnetProtocolError: VALUE\_OUT\_OF\_RANGE for a non-finite limit, a
+negative deadband, an `alarm_value` past 1 or a state of 0 or
+past `number_of_states`, and INVALID\_DATA\_ENCODING for a
+`limit_enable` that isn't two bits wide. A negative delay raises
+OverflowError.
+The keywords apply before storage attaches, so they are never saved:
+a value a peer wrote and the file holds is served over its keyword,
+and the keyword applies again on a start that passes
+`clear_written_reporting=True`. A `write_property_local` of a
+parameter after the builder call is kept like a peer's write. An
+`alarm_values` keyword is checked against `number_of_states`,
+so a restored State\_Text with fewer states (#2414) leaves it naming
+a state past the count: a Multi-state Value then reports
+CONFIGURATION\_ERROR.
 
 ### BACnetServer.add_analog_output
 
@@ -256,10 +475,18 @@ def add_analog_output(
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
     profile_name: Optional[str] = None,
+    high_limit: float | None = None,
+    low_limit: float | None = None,
+    deadband: float | None = None,
+    limit_enable: BitString | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+    storage_path: Optional[str] = None,
+    clear_written_reporting: bool = False,
 ) -> None
 ```
 
-Profile keywords as on `add_analog_input`.
+Profile and parameter keywords as on `add_analog_input`.
 
 ### BACnetServer.add_analog_value
 
@@ -278,6 +505,14 @@ def add_analog_value(
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
     profile_name: Optional[str] = None,
+    high_limit: float | None = None,
+    low_limit: float | None = None,
+    deadband: float | None = None,
+    limit_enable: BitString | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+    storage_path: Optional[str] = None,
+    clear_written_reporting: bool = False,
 ) -> None
 ```
 
@@ -290,7 +525,7 @@ Priority\_Array), `"writable"` (a write replaces Present\_Value) or
 object: the writer of the last Present\_Value write, who alone may
 then correct it. A commandable object tracks its sources through
 Priority\_Array already, so asking it to track raises ValueError.
-Profile keywords as on `add_analog_input`.
+Profile and parameter keywords as on `add_analog_input`.
 
 ### BACnetServer.add_binary_input
 
@@ -300,13 +535,26 @@ def add_binary_input(
     instance: int,
     name: str,
     *,
+    polarity: Polarity | int = 0,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
     profile_name: Optional[str] = None,
+    alarm_value: int | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+    storage_path: Optional[str] = None,
+    clear_written_reporting: bool = False,
 ) -> None
 ```
 
-Profile keywords as on `add_analog_input`.
+Profile and parameter keywords as on `add_analog_input`.
+
+`polarity` is a `Polarity` or its number: NORMAL (0, the default)
+or REVERSE (1), which inverts the state `set_physical_input_local`
+reports on its way to Present\_Value. Any other int, negative
+included, raises BacnetProtocolError VALUE\_OUT\_OF\_RANGE. Clients can
+read Polarity but not write it; `set_polarity_local` changes it
+later.
 
 ### BACnetServer.add_binary_output
 
@@ -316,13 +564,25 @@ def add_binary_output(
     instance: int,
     name: str,
     *,
+    polarity: Polarity | int = 0,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
     profile_name: Optional[str] = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+    storage_path: Optional[str] = None,
+    clear_written_reporting: bool = False,
 ) -> None
 ```
 
-Profile keywords as on `add_analog_input`.
+Profile and parameter keywords as on `add_analog_input`.
+
+`polarity` is a `Polarity` or its number: NORMAL (0, the default)
+or REVERSE (1), which inverts the state `physical_output_local`
+gives for the commanded Present\_Value. Any other int, negative
+included, raises BacnetProtocolError VALUE\_OUT\_OF\_RANGE. Clients can
+read Polarity but not write it; `set_polarity_local` changes it
+later.
 
 ### BACnetServer.add_binary_value
 
@@ -340,11 +600,17 @@ def add_binary_value(
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
     profile_name: Optional[str] = None,
+    alarm_value: int | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+    storage_path: Optional[str] = None,
+    clear_written_reporting: bool = False,
 ) -> None
 ```
 
 Optional BV Audit rows: None is absent; priority 'inherit' is present NULL.
-Access, Value\_Source and profile keywords as on `add_analog_value`.
+Access, Value\_Source and profile keywords as on `add_analog_value`,
+parameter keywords as on `add_analog_input`.
 
 ### BACnetServer.add_multistate_input
 
@@ -358,10 +624,15 @@ def add_multistate_input(
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
     profile_name: Optional[str] = None,
+    alarm_values: list[int] | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+    storage_path: Optional[str] = None,
+    clear_written_reporting: bool = False,
 ) -> None
 ```
 
-Profile keywords as on `add_analog_input`.
+Profile and parameter keywords as on `add_analog_input`.
 
 ### BACnetServer.add_multistate_output
 
@@ -375,10 +646,14 @@ def add_multistate_output(
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
     profile_name: Optional[str] = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+    storage_path: Optional[str] = None,
+    clear_written_reporting: bool = False,
 ) -> None
 ```
 
-Profile keywords as on `add_analog_input`.
+Profile and parameter keywords as on `add_analog_input`.
 
 ### BACnetServer.add_multistate_value
 
@@ -394,10 +669,16 @@ def add_multistate_value(
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
     profile_name: Optional[str] = None,
+    alarm_values: list[int] | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+    storage_path: Optional[str] = None,
+    clear_written_reporting: bool = False,
 ) -> None
 ```
 
-Access, Value\_Source and profile keywords as on `add_analog_value`.
+Access, Value\_Source and profile keywords as on `add_analog_value`,
+parameter keywords as on `add_analog_input`.
 
 ### BACnetServer.add_calendar
 
@@ -494,10 +775,11 @@ def add_notification_class(
 ```
 
 Add a Notification Class (Clause 12.21). With `storage_path`, a
-Recipient\_List a client writes is kept in that file across restarts; a
-write whose list cannot be saved is refused with DEVICE /
-OPERATIONAL\_PROBLEM and the old list stays. Without it the list lives in
-memory only.
+Recipient\_List or Description a client writes is kept in that file
+across restarts; a write that cannot be saved is refused with DEVICE /
+OPERATIONAL\_PROBLEM and the old value stays, and a Description past
+16 KiB is refused with RESOURCES / NO\_SPACE\_TO\_WRITE\_PROPERTY. Without
+it they live in memory only.
 
 `storage_path` is a `str`; a `pathlib.Path` raises TypeError, as
 for `add_notification_forwarder`. Give each class a file of its own:
@@ -533,8 +815,10 @@ def add_notification_forwarder(
 Add a Notification Forwarder (Clause 12.51) that sends the event
 notifications this server receives on to its Recipient\_List and
 Subscribed\_Recipients. `process_identifier_filter=None` forwards every
-process identifier. With `storage_path`, Recipient\_List and
-Subscribed\_Recipients are kept in that file across restarts.
+process identifier. With `storage_path`, Recipient\_List,
+Subscribed\_Recipients and a Description a client writes are kept in
+that file across restarts; a Description past 16 KiB is refused with
+RESOURCES / NO\_SPACE\_TO\_WRITE\_PROPERTY.
 
 `recipients` seeds Recipient\_List in order; more than 32 destinations,
 or an address MAC past 18 octets, raises BacnetProtocolError, as a
@@ -562,6 +846,7 @@ def add_trend_log(
     align_intervals: bool | None = None,
     interval_offset: int | None = None,
     storage_path: Optional[str] = None,
+    clear_written_reporting: bool = False,
     total_record_count: int = 0,
 ) -> None
 ```
@@ -607,9 +892,13 @@ a reader's handling of the wrap be tested. Out of range raises
 OverflowError.
 
 `storage_path` keeps the log in files, as on
-`add_trend_log_multiple`. `client_cov_increment` and
-`cov_resubscription_interval` aren't saved: they apply on every
-start, reopened or not.
+`add_trend_log_multiple`. A Client\_COV\_Increment or
+COV\_Resubscription\_Interval written over the network, or with
+`write_property_local`, is saved too, and refused when it can't be;
+once saved it wins over `client_cov_increment` and
+`cov_resubscription_interval` at every later start.
+`clear_written_reporting=True` drops the saved writes first, so
+the keywords apply again. Unwritten, they apply on every start.
 
 ### BACnetServer.add_trend_log_multiple
 
@@ -628,6 +917,7 @@ def add_trend_log_multiple(
     align_intervals: bool | None = None,
     interval_offset: int | None = None,
     storage_path: Optional[str] = None,
+    clear_written_reporting: bool = False,
     total_record_count: int = 0,
 ) -> None
 ```
@@ -674,12 +964,16 @@ minute, and once more at `stop()`, so a power loss costs at most
 about a minute of records; a failed commit is retried. A log reopened
 from those files serves its saved records, Total\_Record\_Count,
 BUFFER\_READY counts and Notification\_Threshold, Enable,
-Stop\_When\_Full and every setting a peer can write, and appends one
+Stop\_When\_Full and every setting a peer can write, Notification\_Class,
+the other reporting settings and Description among them
+(`clear_written_reporting=True` drops those first, as on
+`add_trend_log`; a Description past 16 KiB is refused with
+RESOURCES / NO\_SPACE\_TO\_WRITE\_PROPERTY), and appends one
 LOG\_INTERRUPTED record to mark the restart (none when it reopens full
 and stopped); the saved state wins over the keyword arguments.
 `buffer_size` wins over the saved Buffer\_Size: a smaller one keeps
-the newest records. A durable Trend Log Multiple holds at most 15849
-records (178437 for an Event Log, 828302 for a Trend Log); a larger
+the newest records. A durable Trend Log Multiple holds at most 15848
+records (178426 for an Event Log, 828251 for a Trend Log); a larger
 `buffer_size`, or a file pair that can't be read or holds another
 object's state, raises BacnetError. To tell whether a log will
 reopen, check whether either slot file exists before the call. The
@@ -696,6 +990,7 @@ def add_event_log(
     log_received_notifications: bool = False,
     *,
     storage_path: Optional[str] = None,
+    clear_written_reporting: bool = False,
     total_record_count: int = 0,
 ) -> None
 ```
@@ -718,7 +1013,10 @@ from a peer.
 `add_trend_log`; BUFFER\_READY counts from the seeded value.
 
 `storage_path` keeps the log in files, as on
-`add_trend_log_multiple`. `log_received_notifications` isn't
+`add_trend_log_multiple`, Notification\_Class, the other reporting
+settings and Description a write set included; such a write is
+refused when it can't be saved, and `clear_written_reporting=True`
+drops them first, as on `add_trend_log`. `log_received_notifications` isn't
 saved and applies on every start.
 
 ### BACnetServer.add_audit_log
@@ -869,7 +1167,7 @@ VALUE\_OUT\_OF\_RANGE; a priority outside 0..=255 raises OverflowError.
 Peers can write Action (DIRECT until written).
 
 Controlled\_Variable\_Reference and Manipulated\_Variable\_Reference read
-as `application_data` holding the context-tagged reference; while
+as a `tagged` value holding the context-tagged reference; while
 unset they name instance 4194303 (an Analog Input and an Analog Output
 respectively), and writing a reference to that instance unsets them.
 A null written to any Loop reference succeeds and changes nothing.
@@ -898,14 +1196,127 @@ VALUE\_OUT\_OF\_RANGE.
 ### BACnetServer.add_timer
 
 ```python
-def add_timer(self, instance: int, name: str) -> None
+def add_timer(
+    self,
+    instance: int,
+    name: str,
+    *,
+    state_change_values: Optional[list[Optional[PropertyValue]]] = None,
+    references: Optional[list[tuple[ObjectIdentifier, PropertyIdentifier] | tuple[ObjectIdentifier, PropertyIdentifier, Optional[int]] | DeviceObjectPropertyReference]] = None,
+    priority_for_writing: Optional[int] = None,
+    storage_path: Optional[str] = None,
+    clear_written_config: bool = False,
+) -> None
 ```
+
+Add a Timer object.
+
+With `state_change_values` or `references` the Timer serves
+State\_Change\_Values, List\_Of\_Object\_Property\_References and
+Priority\_For\_Writing, and each transition writes its entry of
+`state_change_values` to every reference at
+`priority_for_writing` (16 when omitted). The seven entries run from
+IDLE\_TO\_RUNNING to EXPIRED\_TO\_RUNNING; `None` writes nothing and a
+NULL relinquishes. References take the `add_channel` members shape.
+A wrong entry count, or `priority_for_writing` without either of
+the other two, raises ValueError, a non-primitive entry TypeError,
+and a priority outside 1..=16 BacnetProtocolError with
+VALUE\_OUT\_OF\_RANGE.
+
+With `storage_path` the Timer keeps in that file what a peer writes
+to State\_Change\_Values, List\_Of\_Object\_Property\_References (with
+Priority\_For\_Writing), Default\_Timeout and Description, and a saved
+write wins over the keywords at the next start; such a write is refused when it can't
+be saved, and a Description past 16 KiB is refused with RESOURCES /
+NO\_SPACE\_TO\_WRITE\_PROPERTY. `clear_written_config=True` drops what
+was saved first, so the keywords apply again. A file that doesn't
+load raises BacnetError.
 
 ### BACnetServer.add_load_control
 
 ```python
-def add_load_control(self, instance: int, name: str) -> None
+def add_load_control(
+    self,
+    instance: int,
+    name: str,
+    *,
+    shed_levels: Optional[Sequence[tuple[int, str]]] = None,
+    shed: Optional[Callable[[ShedRequest], ShedStatus]] = None,
+    stop: Optional[Callable[[], object]] = None,
+    full_duty_baseline: Optional[float] = None,
+    state_description: Optional[str] = None,
+    agreed_duty_window: Optional[int] = None,
+    storage_path: Optional[str] = None,
+    clear_written_shed_levels: bool = False,
+) -> None
 ```
+
+Add a Load Control object (#2479).
+
+`shed_levels` sets Shed\_Levels and Shed\_Level\_Descriptions as
+`(level, description)` pairs in order of increasing shed; a level
+of 0, the no-shed level, raises BacnetProtocolError with
+VALUE\_OUT\_OF\_RANGE. Clients may rewrite a level but not resize the
+array.
+
+`shed` is the application's route for the loads. The object calls
+it with a `ShedRequest` each time it looks at a request, on every
+write that changes it, on a change of its shed levels or baseline
+through `set_load_control_shed_levels_local` or
+`set_load_control_full_duty_baseline_local`, and on the server's
+once-a-second pass while
+one is pending or under way, and it answers `(progress, expected, actual)`: `"waiting"`, `"shedding"` or `"compliant"`, then
+the expected and actual levels as `ShedLevel` mappings in the
+requested choice. `stop` (optional, needs `shed`) is called with
+no arguments once a request `shed` was asked about ends, removal
+of the object included, and when a start that asked fails or is
+cancelled. A start that fails keeps the request for the next start
+(#2752); a cancelled one drops the objects, so only the file a
+`storage_path` names keeps it. Make
+it idempotent: it may come with no loads shed, and twice with no
+`shed` between. Without `shed` nothing is shed: a request runs
+SHED\_NON\_COMPLIANT from Start\_Time to its end.
+
+Both run with the server's object database locked: they must return
+at once, may not await, and may not start a binding operation (it
+raises RuntimeError), nor wait on the event loop or another thread
+for one. An exception, or an answer of another shape (a coroutine
+from either callable included, closed unawaited), is shown through
+`sys.unraisablehook`; `shed` then counts as nothing shed, and the
+request ends anyway after `stop`.
+A callable that isn't callable raises TypeError, and `stop`
+without `shed` ValueError.
+
+`full_duty_baseline` (kilowatts, finite and not negative, or
+BacnetProtocolError) and `state_description` serve those optional
+properties, read-only; the baseline reaches `shed` as
+`ShedRequest.full_duty_baseline`. `agreed_duty_window` (minutes,
+0 when omitted) is the Duty\_Window a request takes when no client
+wrote one, and the one a finished request returns to.
+
+With `storage_path` the object keeps its shed request in that file
+(#2497): the request properties, the agreed Duty\_Window, the shed
+state, Enable, and a Description and the Shed\_Levels elements a
+client wrote (#2502). A rebuilt object looks at a request that was
+pending or being shed again, as though Start\_Time had just been
+written, and calls `shed` for it; one that was being shed calls
+`stop` when it ends. A write that cannot be saved is refused with
+DEVICE / OPERATIONAL\_PROBLEM. The shed levels, baseline and state
+description are configuration the file does not keep: give them as
+keywords at every start, so a restored request is put to `shed`
+with them. A written Shed\_Levels element wins over the
+`shed_levels` keyword's level for it, one past the end of the
+keyword's array is dropped, and `set_load_control_shed_levels_local`
+drops them all; `clear_written_shed_levels=True` drops them first,
+so the keyword applies whole (a refused level raises with the file
+untouched; without `storage_path` the keyword does nothing).
+Without `shed_levels` the written ones
+are neither served nor dropped: the file keeps them for a start that
+gives the levels. The
+`set_load_control_*_local` methods work only once the server runs,
+after that first look, so use them for changes while it runs. Give
+each Load Control its own file; one that holds another object's
+request raises BacnetError.
 
 ### BACnetServer.add_program
 
@@ -935,8 +1346,9 @@ def add_lighting_output(
 
 Add a Lighting Output object.
 
-Its Lighting\_Command reads and writes as `application_data` holding
-the context-tagged BACnetLightingCommand, operation NONE
+Its Lighting\_Command reads as a `tagged` value, and writes as
+`application_data`, holding the context-tagged BACnetLightingCommand,
+operation NONE
 (`b"\x09\x00"`) until written. An `octet_string` or any other
 datatype is refused with INVALID\_DATA\_TYPE, and a command its operation
 can't take with VALUE\_OUT\_OF\_RANGE. The object carries each command
@@ -958,7 +1370,9 @@ Trim\_Fade\_Time, set in milliseconds (0 to 86400000) by
 `trim_fade_time`; without a trim none of the three rows is served.
 A value out of range raises BacnetProtocolError (VALUE\_OUT\_OF\_RANGE).
 The colour keywords are as on `add_binary_lighting_output`, and the
-profile keywords as on `add_analog_input`.
+profile keywords as on `add_analog_input`. The trim and colour
+keywords need a server made with `protocol_revision=24`
+(ValueError otherwise, #2846).
 
 ### BACnetServer.add_binary_lighting_output
 
@@ -988,7 +1402,8 @@ a `color_reference` (ValueError otherwise). `color_override=False`
 on its own means no override. A reference to another object type raises
 BacnetProtocolError (VALUE\_OUT\_OF\_RANGE). All three rows take writes;
 `lighting_color` follows them. Profile keywords as on
-`add_analog_input`.
+`add_analog_input`. The three colour keywords need a server made
+with `protocol_revision=24` (ValueError otherwise, #2846).
 
 ### BACnetServer.add_color
 
@@ -1001,6 +1416,7 @@ def add_color(
     present_value: Optional[tuple[float, float]] = None,
     default_color: Optional[tuple[float, float]] = None,
     storage_path: Optional[str] = None,
+    clear_written_default: bool = False,
     value_source_tracking: bool = False,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
@@ -1021,7 +1437,20 @@ keeps the colour from before the restart instead, kept in
 `storage_path` (the file the object keeps Present\_Value in); with
 nothing stored it keeps `present_value`, and with neither,
 In\_Progress reads NOT\_CONTROLLED until a write drives the output.
-A file that doesn't load raises BacnetError.
+The file keeps a Default\_Color written over the network too, which
+wins over `default_color` at the next start; such a write is
+refused when it can't be saved. `clear_written_default=True` drops
+a saved one first, so `default_color` applies again. The file
+keeps a Description a client writes as well, across restarts: it is
+saved before the write is answered, refused with DEVICE /
+OPERATIONAL\_PROBLEM when it can't be, and refused with RESOURCES /
+NO\_SPACE\_TO\_WRITE\_PROPERTY past 16 KiB. `clear_written_default`
+leaves a saved Description in place. A file that doesn't load
+raises BacnetError.
+
+The Color object type came with Protocol\_Revision 24: on a server
+made without `protocol_revision=24` this raises ValueError, before
+any file is opened (#2846).
 
 ### BACnetServer.add_color_temperature
 
@@ -1036,6 +1465,7 @@ def add_color_temperature(
     max_pres_value: Optional[int] = None,
     default_color_temperature: Optional[int] = None,
     storage_path: Optional[str] = None,
+    clear_written_default: bool = False,
     value_source_tracking: bool = False,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
@@ -1050,9 +1480,10 @@ range and come together (ValueError otherwise); `present_value` is
 clamped to them. A value out of range raises BacnetProtocolError.
 `value_source_tracking` is as on `add_color`.
 `default_color_temperature` (4000 unless given, clamped to the
-limits) and `storage_path` work as `default_color` and
-`storage_path` on `add_color`, with 0 keeping the temperature
-from before the restart.
+limits), `storage_path` and `clear_written_default` work as on
+`add_color`, with 0 keeping the temperature from before the
+restart; the file keeps a written Description the same way. It
+needs `protocol_revision=24` as `add_color` does (#2846).
 
 ### BACnetServer.add_channel
 
@@ -1067,6 +1498,8 @@ def add_channel(
     control_groups: Optional[list[int]] = None,
     *,
     allow_group_delay_inhibit: bool = False,
+    storage_path: Optional[str] = None,
+    clear_written_config: bool = False,
 ) -> None
 ```
 
@@ -1092,6 +1525,15 @@ count that differs from the member count or an empty group list
 raises BacnetProtocolError with VALUE\_OUT\_OF\_RANGE; more than
 1024 members or 64 groups, NO\_SPACE\_TO\_WRITE\_PROPERTY. Nothing is
 registered after any of them.
+
+With `storage_path` the Channel keeps in that file what a peer
+writes to its members, Execution\_Delay, Channel\_Number,
+Control\_Groups, Allow\_Group\_Delay\_Inhibit and Description, and each
+saved write wins over its argument at the next start; such a write is refused
+when it can't be saved, and a Description past 16 KiB is refused with
+RESOURCES / NO\_SPACE\_TO\_WRITE\_PROPERTY. `clear_written_config=True`
+drops what was saved first, so the arguments apply again. A file
+that doesn't load raises BacnetError.
 
 ### BACnetServer.add_life_safety_point
 
@@ -1160,6 +1602,8 @@ def add_access_door(
     alarm_values: Optional[list[int]] = None,
     fault_values: Optional[list[int]] = None,
     masked_alarm_values: Optional[list[int]] = None,
+    storage_path: Optional[str] = None,
+    clear_written_reporting: bool = False,
 ) -> None
 ```
 
@@ -1181,6 +1625,17 @@ door to NORMAL. An alarm value raises a CHANGE\_OF\_STATE alarm after
 Time\_Delay, and a fault value makes Reliability MULTI\_STATE\_FAULT. Any
 other number, NORMAL (0) included, raises BacnetProtocolError with
 VALUE\_OUT\_OF\_RANGE, and nothing is registered.
+
+`storage_path` and `clear_written_reporting` keep the reporting
+settings and Description a peer writes in that file, as on
+`add_analog_input`, and the door's event algorithm parameters:
+Time\_Delay, Time\_Delay\_Normal, Alarm\_Values, Fault\_Values and
+Masked\_Alarm\_Values. A list a peer wrote is served again after a
+restart, over its keyword here, and the door's event detection uses
+it; `clear_written_reporting=True` drops it, so the keyword
+applies again. A saved list is held to what a write is, so a file
+naming NORMAL or a number outside the enumeration raises
+BacnetError.
 
 ### BACnetServer.add_access_credential
 
@@ -1311,7 +1766,7 @@ Add an Access Rights object to the server (before starting).
 
 `positive_access_rules` and `negative_access_rules` set the two
 rule arrays as `AccessRule` mappings, and `enable` sets Enable
-(`PropertyIdentifier.LOG_ENABLE`, property 133), whose FALSE
+(`PropertyIdentifier.ENABLE`, property 133), whose FALSE
 disables every rule. Peers can write all three over the network. A
 wrong shape or type raises TypeError, an unknown or missing key or a
 device that isn't a Device raises ValueError, and a location naming
@@ -1332,10 +1787,12 @@ whose device isn't a Device raises ValueError, and any other object
 type raises BacnetProtocolError with VALUE\_OUT\_OF\_RANGE. A read
 gives the reference back in the form the keyword takes.
 
-With `storage_path`, a rule array, Enable or Accompaniment that a
-client writes is kept in that file across restarts, and wins over the
-keyword given for it at the next start, which is then checked but not
-applied; a saved Accompaniment is served even without the keyword.
+With `storage_path`, a rule array, Enable, Accompaniment or
+Description that a client writes is kept in that file across
+restarts, and wins over the keyword given for it at the next start,
+which is then checked but not applied; a saved Accompaniment is
+served even without the keyword. A Description past 16 KiB is
+refused with RESOURCES / NO\_SPACE\_TO\_WRITE\_PROPERTY.
 To lift a saved requirement, write the no-accompaniment reference
 (instance 4194303), which keeps the row; to drop the row, remove the
 storage file, which also drops the saved rules and Enable. A
@@ -1387,6 +1844,8 @@ def add_access_zone(
     entry_points: Optional[list[ObjectIdentifier | tuple[ObjectIdentifier, ObjectIdentifier]]] = None,
     exit_points: Optional[list[ObjectIdentifier | tuple[ObjectIdentifier, ObjectIdentifier]]] = None,
     alarm_values: Optional[list[int]] = None,
+    storage_path: Optional[str] = None,
+    clear_written_reporting: bool = False,
 ) -> None
 ```
 
@@ -1408,6 +1867,16 @@ BACnetAccessZoneOccupancyState numbers other than NORMAL (1 to 6, or
 included, raises BacnetProtocolError with VALUE\_OUT\_OF\_RANGE and
 `first_failed_element_number` naming it, from 1, and nothing is
 registered. Left out, the list starts empty.
+
+`storage_path` and `clear_written_reporting` keep the reporting
+settings and Description a peer writes in that file, as on
+`add_analog_input`, and the zone's event algorithm parameters:
+Time\_Delay, Time\_Delay\_Normal and Alarm\_Values. A list a peer wrote
+is served again after a restart, over `alarm_values` here, and
+the zone's event detection uses it;
+`clear_written_reporting=True` drops it, so the keyword applies
+again. A saved list is held to what a write is, so a file naming
+NORMAL or a number outside the enumeration raises BacnetError.
 
 ### BACnetServer.add_credential_data_input
 
@@ -1444,8 +1913,17 @@ def add_alert_enrollment(
     instance: int,
     name: str,
     initial_source: ObjectIdentifier,
+    *,
+    storage_path: Optional[str] = None,
+    clear_written_reporting: bool = False,
 ) -> None
 ```
+
+Add an Alert Enrollment to the server (before starting).
+
+`storage_path` and `clear_written_reporting` keep the reporting
+settings and Description a peer writes in that file, as on
+`add_analog_input`.
 
 ### BACnetServer.add_event_enrollment
 
@@ -1455,6 +1933,13 @@ def add_event_enrollment(
     instance: int,
     name: str,
     event_type: EventType = ...,
+    *,
+    object_property_reference: tuple[ObjectIdentifier, PropertyIdentifier] | tuple[ObjectIdentifier, PropertyIdentifier, Optional[int]] | DeviceObjectPropertyReference | None = None,
+    event_parameters: Optional[PropertyValue] = None,
+    fault_parameters: Optional[PropertyValue] = None,
+    time_delay_normal: Optional[int] = None,
+    storage_path: Optional[str] = None,
+    clear_written_reporting: bool = False,
 ) -> None
 ```
 
@@ -1472,6 +1957,40 @@ Object\_Property\_Reference, read-only to peers, reads as one typed
 Fault\_Parameters reads as the context-tagged `none` choice while no
 fault algorithm is set, and writing that clears it; a null written to
 it succeeds and changes nothing.
+
+`storage_path` and `clear_written_reporting` keep the reporting
+settings and Description a peer writes in that file, as on
+`add_analog_input`. The file keeps a written Event\_Parameters,
+Fault\_Parameters and Time\_Delay\_Normal too, and the restarted
+enrollment is evaluated with them: Event\_Type and Fault\_Type follow
+the restored parameters. Time\_Delay is a member of
+Event\_Parameters and is kept with them. With `storage_path`,
+Event\_Parameters or Fault\_Parameters whose encoding is past 64 KiB
+are refused with NO\_SPACE\_TO\_WRITE\_PROPERTY; without it the
+enrollment takes them as before.
+
+`object_property_reference` names the property the enrollment
+monitors, as an `(object, property)` or `(object, property, array_index)` tuple or a `DeviceObjectPropertyReference` mapping,
+the forms `add_trend_log` takes for `reference`. Peers can't
+write it, so it applies at every start and is never saved; without
+it the enrollment monitors nothing.
+
+The parameter keywords configure those three (#2426):
+`event_parameters` and `fault_parameters`, each a
+`PropertyValue` in the form `write_property_local` takes for the
+property (the encoding through `PropertyValue.application_data`,
+or a value a read of the property returned), and
+`time_delay_normal` (seconds). None leaves the enrollment's
+default. Each value is checked as a write of the property is, and
+one the enrollment refuses raises BacnetProtocolError, such as
+octets that aren't one whole parameter value. A negative delay
+raises OverflowError. A keyword value is not held to the 64 KiB
+cap, which only a saved write meets. The keywords apply before storage attaches,
+so they are never saved: a value a peer wrote and the file holds is
+served over its keyword, and the keyword applies again on a start
+that passes `clear_written_reporting=True`. A
+`write_property_local` of a parameter after the builder call is
+kept like a peer's write.
 
 ### BACnetServer.add_elevator_group
 
@@ -1621,7 +2140,7 @@ def add_pulse_converter(
 
 Add a Pulse Converter (Clause 12.23) to the server (before starting).
 
-Input\_Reference reads as `application_data` holding the
+Input\_Reference reads as a `tagged` value holding the
 context-tagged reference; while unset it reads as Accumulator
 4194303's Present\_Value, and writing a reference to instance 4194303
 unsets it. A null written to it succeeds and changes nothing.
@@ -1779,17 +2298,42 @@ def start(self) -> Awaitable[None]
 
 Start the server and begin accepting BACnet requests.
 
+Every registration was checked at its `add_*` call, so the database
+takes them all. A refused start keeps them, with the Audit recipient,
+the forwarders' save counters and the forwarding configuration, for
+the next call: a `registered_network_port` that names no port or
+differs from the transport's, an SC hub that refuses the dial, a
+Device that cannot be prepared (#2748), and a refusal from the Rust
+server's own start, such as a port already in use or start-up
+validation (#2752). That last kind spends a router's application
+port: start the router again before the next start. A
+cancel gives the registrations back only before they reach the Rust
+server: an SC dial and a router lookup wait before that, while a
+B/IP, B/IPv6 or MS/TP start hands them over at once, so cancelling it
+once it runs drops them. What a cancelled start gives back returns
+when its future is dropped, so an immediate retry can raise "in
+progress" once. A running
+server raises RuntimeError; so do `add_*`, `set_file_*`, Audit
+selection and a second `start()` while a start is in progress. An endpoint's server
+(`await endpoint.server()`) raises RuntimeError: it started with its
+endpoint.
+
 ### BACnetServer.stop
 
 ```python
 def stop(self) -> Awaitable[None]
 ```
 
-Join admitted work and release the owned transport.
+Join admitted work and release the owned transport. An endpoint's
+server (`await endpoint.server()`) raises RuntimeError: the
+endpoint's `close()` stops it.
 
 Cancelling the returned Future retains shutdown ownership. Call stop()
 again to join it; a cleanup error also retains the owner for retry.
-Local mutation is rejected once shutdown starts.
+Local mutation is rejected once shutdown starts. Calls already running
+return first: a local write waiting for its event notifications (a
+Device recipient's I-Am) does so within cov\_retry\_timeout\_ms. Other
+calls run beside such a write rather than waiting for it.
 
 A Notification Forwarder, Notification Class or Audit Log write staged
 for a request that stop() cut short is dropped, and stop() waits, with
@@ -1817,7 +2361,9 @@ instance and subsequent address queries raise RuntimeError.
 ### BACnetServer.foreign_registration
 
 ```python
-def foreign_registration(self) -> Awaitable[ForeignRegistrationStatus]
+def foreign_registration(
+    self,
+) -> Awaitable[Union[ForeignRegistrationStatus, Bip6ForeignRegistrationStatus]]
 ```
 
 How the foreign-device registration is going (#938), as for
@@ -1842,8 +2388,9 @@ property returns: a Group's Present\_Value is rebuilt from its
 members, Device instance 4194303 names this server's Device, and the
 Device's COV subscription lists are live. Its Device\_Address\_Binding
 is a list with one `"address_binding"` element per device binding
-the server holds (each `add_device_binding`, and each device whose
-I-Am it heard in the last ten minutes): a mapping of
+the server holds (each `add_device_binding`, and each device that
+answered the server's own Who-Is, while heard from in the last ten
+minutes; an I-Am the server did not ask for lists nothing): a mapping of
 `device_identifier`, `network_number` (0 on this network) and
 `mac_address`. An unknown object or
 property raises `BacnetProtocolError` with the network error, and a
@@ -1913,13 +2460,104 @@ and Unsigned 1..=Number\_Of\_States for Multi-state Input. A noncommandable
 Analog, Binary or Multi-state Value takes the same datatype as its Input
 counterpart; a commandable one raises OPTIONAL\_FUNCTIONALITY\_NOT\_SUPPORTED
 (use `write_property_local` with a priority). Binary values are
-BACnet logical values after Polarity, not raw hardware/interface levels.
+BACnet logical values after Polarity, not raw hardware/interface levels
+(a raw Binary Input state goes through `set_physical_input_local`).
 An object with Out\_Of\_Service set rejects this update to preserve
 network simulation ownership. A Life Safety Point or Zone takes an
 Enumerated BACnetLifeSafetyState (standard, or 256..=65535) whether or
 not Out\_Of\_Service is set, since clients never write its Present\_Value;
 Tracking\_Value, Silenced and Operation\_Expected stay as they are. Other
 object types are not writable through this method.
+
+### BACnetServer.set_reliability_local
+
+```python
+def set_reliability_local(
+    self,
+    object_id: ObjectIdentifier,
+    reliability: Reliability,
+) -> Awaitable[None]
+```
+
+Set the Reliability the application works out for an object, such as
+NO\_SENSOR when its hardware reports a missing sensor.
+
+The built-in Inputs, Outputs and Values, the Integer Value, Loop,
+Schedule, Life Safety Point and Zone, Access Zone, Credential Data Input
+and Accumulator take it. Status\_Flags' FAULT follows the change, and a
+COV subscriber is notified of it. The value stays until the application
+sets another: the object's own evaluation doesn't clear it. Like the
+other `*_local` inputs it is not audited.
+
+An object with Out\_Of\_Service set, whose Reliability a client may be
+simulating, raises WRITE\_ACCESS\_DENIED, and so does one whose
+Reliability\_Evaluation\_Inhibit is TRUE. A value outside
+BACnetReliability (11, 26 to 63, or past 65535) raises
+VALUE\_OUT\_OF\_RANGE. An unknown object raises UNKNOWN\_OBJECT and one that
+takes no Reliability OPTIONAL\_FUNCTIONALITY\_NOT\_SUPPORTED. Raises
+RuntimeError before `start()`.
+
+### BACnetServer.set_physical_input_local
+
+```python
+def set_physical_input_local(
+    self,
+    object_id: ObjectIdentifier,
+    on: bool,
+) -> Awaitable[None]
+```
+
+Report the state the application read from a Binary Input's
+physical input, `True` for ON.
+
+In service Present\_Value becomes that state through Polarity: ACTIVE
+for ON under NORMAL (0), INACTIVE for ON under REVERSE (1). A logical
+value goes through `set_present_value_local` instead. This route is
+taken while Out\_Of\_Service is set too: Present\_Value then keeps a
+client's simulated value, and the return to service derives it from
+the latest input. Event and COV processing see the logical
+Present\_Value. An unknown object raises UNKNOWN\_OBJECT and any object
+other than a Binary Input OPTIONAL\_FUNCTIONALITY\_NOT\_SUPPORTED.
+Raises RuntimeError before `start()`.
+
+### BACnetServer.set_polarity_local
+
+```python
+def set_polarity_local(
+    self,
+    object_id: ObjectIdentifier,
+    polarity: Polarity | int,
+) -> Awaitable[None]
+```
+
+Set the Polarity of a Binary Input or Binary Output: a `Polarity`
+or its number, NORMAL (0) or REVERSE (1). Clients can't write it.
+
+In service a Binary Input derives Present\_Value again from the
+physical input it last took, and a Binary Output drives its physical
+output from its unchanged Present\_Value with the new Polarity; out of
+service neither changes until the return to service. Any other int,
+negative included, raises VALUE\_OUT\_OF\_RANGE before anything is
+awaited, an unknown object UNKNOWN\_OBJECT and any other object
+OPTIONAL\_FUNCTIONALITY\_NOT\_SUPPORTED. Raises RuntimeError before
+`start()`.
+
+### BACnetServer.physical_output_local
+
+```python
+def physical_output_local(self, object_id: ObjectIdentifier) -> Awaitable[bool]
+```
+
+The state to drive a Binary Output's physical output to, `True`
+for ON.
+
+In service it is the commanded Present\_Value through Polarity: ON for
+ACTIVE under NORMAL, OFF for ACTIVE under REVERSE. While
+Out\_Of\_Service is set it stays at the state it had when
+Out\_Of\_Service was set, though commands keep moving Present\_Value. An
+unknown object raises UNKNOWN\_OBJECT and any object other than a
+Binary Output OPTIONAL\_FUNCTIONALITY\_NOT\_SUPPORTED. Raises
+RuntimeError before `start()`.
 
 ### BACnetServer.report_access_event_local
 
@@ -2033,6 +2671,90 @@ a client's simulated Tracking\_Value stays in place. In service a
 SubscribeCOVProperty on Tracking\_Value is notified of the change; a
 SubscribeCOV report doesn't carry it.
 
+### BACnetServer.set_program_state_local
+
+```python
+def set_program_state_local(
+    self,
+    object_id: ObjectIdentifier,
+    value: PropertyValue,
+) -> Awaitable[None]
+```
+
+Report a Program's Program\_State, the state of the process the application runs.
+
+Program\_State is read-only on the network, and `write_property_local`
+refuses it with WRITE\_ACCESS\_DENIED too, so this is the application's
+route; a client asks for a change through Program\_Change. The value
+is an Enumerated BACnetProgramState from 0 (IDLE) to 5 (UNLOADING): a
+larger number raises VALUE\_OUT\_OF\_RANGE and another datatype
+INVALID\_DATA\_TYPE. An unknown object raises UNKNOWN\_OBJECT and any
+object other than a Program OPTIONAL\_FUNCTIONALITY\_NOT\_SUPPORTED.
+
+### BACnetServer.set_load_control_shed_levels_local
+
+```python
+def set_load_control_shed_levels_local(
+    self,
+    object_id: ObjectIdentifier,
+    shed_levels: Sequence[tuple[int, str]],
+) -> Awaitable[None]
+```
+
+Replace a running Load Control's Shed\_Levels and Shed\_Level\_Descriptions (#2497).
+
+`shed_levels` is the `add_load_control` shape, `(level, description)` pairs in order of increasing shed, and may be a
+different number from before. A level of 0 raises
+BacnetProtocolError with VALUE\_OUT\_OF\_RANGE and changes nothing; an
+unknown object raises UNKNOWN\_OBJECT and any object other than a
+Load Control OPTIONAL\_FUNCTIONALITY\_NOT\_SUPPORTED. A request under
+way is put to `shed` again, and stays in its state unless the
+answer moves it; what that moves is reported through COV and saved
+with the request. Storage keeps only the elements a client wrote
+(#2502), not these levels: give them as `add_load_control`
+keywords at every start, so a restored request is put to `shed`
+with them. These replace the written elements, which win over the
+keywords' levels until then, and storage drops those in a save
+nobody waits for. If that save fails, the file holds the older state,
+written elements included, until a retry succeeds, and a restart
+before then serves them: the running server's next look tries again,
+and later tries back off to once every 64 s. Not audited, like
+`set_reliability_local`.
+
+### BACnetServer.set_load_control_full_duty_baseline_local
+
+```python
+def set_load_control_full_duty_baseline_local(
+    self,
+    object_id: ObjectIdentifier,
+    kilowatts: Optional[float],
+) -> Awaitable[None]
+```
+
+Set a running Load Control's Full\_Duty\_Baseline in kilowatts, or clear it with None (#2497).
+
+A negative or non-finite value raises VALUE\_OUT\_OF\_RANGE; the other
+errors are those of `set_load_control_shed_levels_local`. A request
+under way is put to `shed` again with the new
+`ShedRequest.full_duty_baseline`. Not audited.
+
+### BACnetServer.set_load_control_state_description_local
+
+```python
+def set_load_control_state_description_local(
+    self,
+    object_id: ObjectIdentifier,
+    text: Optional[str],
+) -> Awaitable[None]
+```
+
+Set a running Load Control's State\_Description, or clear it with None (#2497).
+
+The errors are those of `set_load_control_shed_levels_local`. A
+SubscribeCOVProperty on State\_Description hears of the change; the
+request is not looked at again. Clearing it sends a subscriber
+nothing, and the call is not audited.
+
 ### BACnetServer.report_device_reset_local
 
 ```python
@@ -2042,7 +2764,9 @@ def report_device_reset_local(self) -> Awaitable[None]
 Record a reset the application makes for its own reasons: a
 DEVICE\_RESET Audit record from this device, with no invoke ID
 (#1564). A peer's accepted restart is recorded already. RuntimeError
-when the server is not running.
+when the server is not running. On an endpoint's server (#2617) the
+record goes through the endpoint's `source_audit_reporter`, as its
+peers' resets do, and nothing is recorded without one.
 
 ### BACnetServer.purge_audit_log
 
@@ -2116,6 +2840,70 @@ on one of them is notified when it changes (by the subscription's COV
 increment, if it gave one); SubscribeCOV on an Averaging object is
 refused.
 
+### BACnetServer.add_pulses_local
+
+```python
+def add_pulses_local(self, object_id: ObjectIdentifier, pulses: int) -> Awaitable[None]
+```
+
+Feed an Accumulator the input pulses its meter produced since the
+last call, counted by the application.
+
+In service the pulses step Present\_Value, through Prescale's ratio
+when the object has one, rolling over modulo Max\_Pres\_Value + 1. They
+also count toward Pulse\_Rate: once Limit\_Monitoring\_Interval is set
+(`write_property_local` or a client's write), the server closes a
+window at the end of each interval and Pulse\_Rate becomes that
+window's count, which a SubscribeCOVProperty on it is notified of.
+While Out\_Of\_Service is set Present\_Value holds and Pulse\_Rate keeps
+a client's value: the pulses still fill the rate window, but
+Present\_Value drops them rather than catching up later. Present\_Value
+takes a write only then, an Unsigned up to Max\_Pres\_Value, and once
+back in service the pulses count on from the written value.
+Reliability takes a write only then too, to simulate a fault: one
+that isn't an Enumerated raises INVALID\_DATA\_TYPE, and the return to
+service puts back the Reliability held before.
+`pulses` is an unsigned 64-bit count; a negative or larger int
+raises OverflowError. An unknown object raises
+UNKNOWN\_OBJECT and any object other than an Accumulator
+OPTIONAL\_FUNCTIONALITY\_NOT\_SUPPORTED.
+
+### BACnetServer.set_clock_zone
+
+```python
+def set_clock_zone(
+    self,
+    utc_offset_minutes: int,
+    daylight_savings: bool,
+) -> Awaitable[None]
+```
+
+Change the Device clock's zone while the server runs.
+
+`utc_offset_minutes` becomes the Device's UTC\_Offset: minutes west
+of UTC, east negative, a multiple of 15 within -1440..=1440.
+`daylight_savings` becomes its Daylight\_Savings\_Status, which puts
+local time an hour ahead. A server starts in the zone its
+constructor's keywords of the same names give, and the change lasts
+until `stop()`.
+
+The clock keeps its UTC instant, and one a TimeSynchronization set
+stays set, so Local\_Date and Local\_Time move by the difference
+between the zones. Schedules, calendars, Notification Class
+recipient windows and new timestamps follow at their next look at
+the clock; timestamps already recorded stay. A request sees the old
+pair or the new, never one of each. Both properties stay read-only
+to a peer unless the constructor's `clock_zone_writable` is True;
+a peer's write then moves the clock the same way. With
+`device_storage_path` too, this change, newer, drops a half a peer
+wrote from the file first; a save that fails raises and changes
+nothing.
+
+An offset outside that range or off the 15-minute grid raises
+ValueError when called, and an int past 16 bits OverflowError;
+nothing changes. The awaitable raises RuntimeError before start and
+after stop, and ValueError if the local date would leave 1900..=2154.
+
 ### BACnetServer.comm_state
 
 ```python
@@ -2171,7 +2959,13 @@ apdu\_too\_large counts notifications not sent to one destination
 because they exceed the local APDU size, received\_not\_forwarded
 counts received event notifications no Notification Forwarder took,
 and forwarding\_cap\_dropped counts destinations dropped because one
-notification already had 64 across the forwarders.
+notification already had 64 across the forwarders. Each destination's
+notifications wait in a lane of their own to go out in order:
+lane\_full counts notifications dropped because their destination
+already had 64 waiting, lanes\_entries\_full those dropped with 1,024
+waiting in all, and lanes\_full those dropped with 256 destinations
+waiting. cov\_wait\_expired counts changes whose COV notifications went
+out before their event notifications had, past the APDU timeout.
 Fields are sampled independently. Raises
 RuntimeError before start and after stop.
 
@@ -2198,7 +2992,38 @@ Sample completed admitted DCC handlers; zero on each new server lifetime.
 Accepted means state/timer commit, not response delivery. Independent
 samples are not an atomic aggregate. Excludes incomplete cancellation,
 duplicates, pre-handler rejection and timer expiry. No trace bridge or
-subscriber installation. Raises RuntimeError before start/after stop.
+subscriber installation. `throttled_total` counts the requests
+`password_throttle` refused without comparing the password (#2915).
+Raises RuntimeError before start/after stop.
+
+### BACnetServer.reinit_outcome_counters
+
+```python
+def reinit_outcome_counters(self) -> Awaitable[ReinitOutcomeCounters]
+```
+
+Sample ReinitializeDevice password refusals; zero on each new server lifetime (#2915).
+
+`password_failure_total` counts wrong or missing passwords,
+`throttled_total` the requests `password_throttle` refused without
+comparing the password. A request that fails to decode is not
+counted. Independent samples are not an atomic aggregate. Raises
+RuntimeError before start/after stop.
+
+### BACnetServer.device_binding_conflicts
+
+```python
+def device_binding_conflicts(self) -> Awaitable[int]
+```
+
+Count the server's Who-Is for a device that two or more stations answered.
+
+None of them was bound (#2825), and each is logged with the device
+and the stations: a first contact's Who-Is, a lapsed binding's, or
+the broadcast of a binding check's second read, when a station other
+than the one claiming the device answered it. The device is asked
+again later; a configured `add_device_binding` settles it. Zero at
+each start. Raises RuntimeError before start and after stop.
 
 ### BACnetServer.sc_npdu_drop_counts
 
@@ -2210,6 +3035,17 @@ Copy SC ingress counters; requires a started SC owner.
 
 Available while disconnected. Each call returns an independent dictionary;
 a new transport starts fresh counters. No network I/O is performed.
+
+### BACnetServer.sc_peer_info
+
+```python
+def sc_peer_info(self) -> Awaitable[ScPeerInfo | None]
+```
+
+Observe the accepted active SC Hub without I/O, as
+`BACnetClient.sc_peer_info()` does (#2889); None while disconnected.
+RuntimeError for non-SC or stopped servers. Historical results own
+data only. Observation time is not certificate validation time.
 
 ### BACnetServer.request_admission_counters
 
@@ -2247,8 +3083,8 @@ async with ScHub(..., device_uuid=provisioned_hub_uuid) as hub:
 `ca_cert` must name trusted issuer CA PEM certificates for mutual TLS.
 Omitted, None, or empty values raise ValueError at construction. The None
 default retains the existing positional layout only; there is no insecure
-mode. Invalid/unreadable credentials raise BacnetError from start(), before
-binding. Connections require TLS 1.3 and a valid trusted client certificate.
+mode. Invalid/unreadable credentials, or a file over 1 MiB, raise BacnetError
+from start(), before binding. Connections require TLS 1.3 and a valid trusted client certificate.
 
 `device_uuid` is required, keyword-only and copied from bytes/bytearray into
 owned storage. Missing/None, wrong length or all-zero UUID raises ValueError
@@ -2260,8 +3096,14 @@ length), neither all zero nor all ff (ValueError). CA presence remains first,
 then VMAC validation, then UUID. No certificate-to-identity binding is implied.
 
 Admission and timeout policy is constructor-validated, before bind:
-`max_clients`/`max_handshakes` caps (zero/overflowing raise ValueError,
-negative values raise OverflowError); `admission_policy` is the static
+`max_clients`/`max_handshakes`/`max_handshakes_per_source` caps
+(zero/overflowing raise ValueError, negative values raise OverflowError);
+`max_handshakes_per_source` (default 8) caps unregistered connections
+from one source address, checked first at accept but only while the hub
+holds at least half of `max_handshakes` of them, so a burst from one
+site reaches a quiet hub (#2914). A source is an IPv4 address, the /64
+of an off-link IPv6 address, or the whole address of a link-local peer
+or one in the hub's own /64; `admission_policy` is the static
 string `"allow_all"` (default), `"deny_all"` or
 `"deny_uuid_replacement"` (unknown strings raise
 ValueError, non-strings including callables raise TypeError — no Python
@@ -2289,6 +3131,8 @@ cleanup and graceful shutdown stay separate. Unicast counters keep their scope.
 These values must be positive whole milliseconds \<=2\*\*63-1 and fit the native
 monotonic clock. Broadcast sender/global burst/per-second settings use native
 token buckets: bounds 1..=(2\*\*64-1)//1\_000\_000\_000, silent drops, existing counters.
+The sender budget is per client certificate (#2900): reconnects and parallel
+connections under one certificate share it, and so do clients that share one.
 All are constructor-validated before I/O. Negative/over-u64 integers raise
 OverflowError, nonintegers TypeError, other invalid bounds ValueError.
 `certificate_bindings=None` retains CA-valid admission. A nonempty group
@@ -2297,6 +3141,32 @@ existing admission\_policy can further deny. Shared native validation rejects
 overlapping ownership and local Hub VMAC conflicts before PEM I/O/bind.
 Inputs are copied; status/repr/errors do not expose certificate contents.
 This is installation policy, not end-to-end relayed authentication.
+`key_exchange` (#2871) is the TLS key-exchange policy of every accepted
+connection, an `ScKeyExchangePolicy` name (ValueError otherwise);
+`status()` reports it with the sessions by kind and `sessions()`
+lists what each client negotiated.
+`authentication` (#2872) is the TLS authentication policy of every
+accepted connection, an `ScAuthenticationPolicy` name (ValueError
+otherwise). `"ml-dsa-required"` needs
+`key_exchange="hybrid-required"` (ValueError otherwise) and ML-DSA-65
+or ML-DSA-87 files for `ca_cert`, `cert` and `key`, checked at
+`start()`; a client of another kind is refused and counted in
+`status()["outcomes"]["authentication_refusals"]`.
+`peer_chain_limit` (#2891, default 4, 1 to 16, ValueError outside
+that) is how many certificates a client may present, its own included:
+a longer chain is refused before any of it is checked and counted in
+`status()["outcomes"]["peer_chain_refusals"]`. It counts
+certificates, not bytes.
+`control_rate_limit` (#2034, default None: the BACnet/SC transports'
+256 then 32 a second) is `(burst, per_second)`, the network-layer
+messages each client certificate may have relayed back to back and then
+each second. The burst must be 1 to 4096 and the rate at least 1
+(ValueError otherwise; negative values raise OverflowError). A message
+over its certificate's budget is dropped before relay, unicast or
+broadcast, spends no broadcast budget, and counts in
+`status()["outcomes"]["control_rate_drops"]`. APDUs are never
+charged. Reconnects and parallel connections under one certificate
+share its budget, and so do clients that share a certificate.
 `stop()` is forceful and idempotent; `shutdown_gracefully()` runs the
 Disconnect/Ack/close exchange and consumes the hub; dropping the hub
 without awaiting close only seals admission and cannot guarantee cleanup.
@@ -2315,6 +3185,7 @@ def __init__(
     device_uuid: Optional[Union[bytes, bytearray]] = None,
     max_clients: int = 256,
     max_handshakes: int = 256,
+    max_handshakes_per_source: int = 8,
     admission_policy: Literal["allow_all", "deny_all", "deny_uuid_replacement"] = "allow_all",
     graceful_disconnect_ack_ms: int = 5000,
     graceful_ws_close_ms: int = 5000,
@@ -2331,8 +3202,12 @@ def __init__(
     broadcast_sender_per_second: int = 128,
     broadcast_global_burst: int = 4096,
     broadcast_global_per_second: int = 512,
+    control_rate_limit: tuple[int, int] | None = None,
     relay_send_budget_ms: int = 5000,
     certificate_bindings: Sequence[ScHubCertificateBinding] | None = None,
+    key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
+    peer_chain_limit: int = 4,
+    authentication: ScAuthenticationPolicy = "any-supported",
 ) -> None
 ```
 
@@ -2367,6 +3242,16 @@ def status(self) -> Awaitable[ScHubStatus]
 ```
 
 Bounded redacted snapshot (RuntimeError before start/after stop).
+
+### ScHub.sessions
+
+```python
+def sessions(self) -> Awaitable[list[ScHubSession]]
+```
+
+What each registered client's TLS handshake negotiated (#2871),
+ordered by VMAC: one entry per client, so at most `max_clients`.
+RuntimeError before start and after stop.
 
 ### ScHub.__aenter__
 
@@ -2414,6 +3299,21 @@ Properties:
 - `source_network: Optional[int]`: The originating network of a routed request, else None.
 - `source_address: Optional[bytes]`: The originating MAC of a routed request, else None.
 - `invoke_id: int`
+
+## ShedRequest
+
+A Load Control shed request handed to the `shed` callable of
+`BACnetServer.add_load_control` (#2479). Not copyable or picklable.
+
+Properties:
+
+- `requested: ShedLevel`: Requested\_Shed\_Level.
+- `shed_level: Optional[int]`: For a level request, the index in `shed_levels` of the level whose action it selects: the one requested, or the nearest below. None for a percent or an amount, or with no level at or below it.
+- `start_time: tuple[BACnetDate, BACnetTime]`: Start\_Time.
+- `shed_duration: int`: Shed\_Duration, in minutes.
+- `duty_window: int`: Duty\_Window, in minutes.
+- `full_duty_baseline: Optional[float]`: Full\_Duty\_Baseline in kilowatts, or None while none is served.
+- `started: bool`: Whether Start\_Time has come.
 
 ## MutationContext
 
@@ -2540,7 +3440,7 @@ Keys:
 
 `class EventNotificationCounters(TypedDict)`
 
-Undelivered event notifications, zero at each start; independent u64 totals, saturating at 2\*\*64-1.
+Undelivered event notifications, and confirmed ones that waited for an invoke ID or COV fanouts that stopped waiting; zero at each start; independent u64 totals, saturating at 2\*\*64-1.
 
 Keys:
 
@@ -2551,7 +3451,7 @@ Keys:
 - `device_recipient_unbound: int`
 - `recipient_unroutable: int`
 - `confirmed_broadcast_recipient: int`
-- `confirmed_no_invoke_id: int`
+- `confirmed_waited_for_invoke_id: int`
 - `confirmed_rejected: int`
 - `confirmed_unanswered: int`
 - `unconfirmed_send_failed: int`
@@ -2559,6 +3459,10 @@ Keys:
 - `received_not_forwarded: int`
 - `forwarding_cap_dropped: int`
 - `received_not_logged: int`
+- `lane_full: int`
+- `lanes_entries_full: int`
+- `lanes_full: int`
+- `cov_wait_expired: int`
 
 ## DccOutcomeCounters
 
@@ -2573,6 +3477,18 @@ Keys:
 - `password_failure_total: int`
 - `deprecated_denied_total: int`
 - `malformed_total: int`
+- `throttled_total: int`
+
+## ReinitOutcomeCounters
+
+`class ReinitOutcomeCounters(TypedDict)`
+
+ReinitializeDevice password refusals (#2915): independent u64 lifetime totals, saturating at 2\*\*64-1; not an audit log.
+
+Keys:
+
+- `password_failure_total: int`
+- `throttled_total: int`
 
 ## ScNpduDropCounts
 
@@ -2614,6 +3530,8 @@ Keys:
 - `abort_admitted_total: int`
 - `confirmed_fallback_dropped_total: int`
 - `abort_shutdown_rejected_total: int`
+- `segmented_global_overloaded_total: int`
+- `segmented_peer_overloaded_total: int`
 
 ## ScHubOutcomeCounts
 
@@ -2626,16 +3544,22 @@ Keys:
 - `uuid_replacements: int`
 - `vmac_collision_rejections: int`
 - `registered_capacity_rejections: int`
+- `source_handshake_accept_drops: int`: TCP accepts dropped because their source address already held `max_handshakes_per_source` unregistered connections while the hub held at least half of `max_handshakes` (#2914). Checked first, so these are not also counted in the two drops below.
 - `total_active_accept_drops: int`
 - `handshake_accept_drops: int`
 - `tls_timeouts: int`
 - `websocket_timeouts: int`
+- `websocket_upgrade_refusals: int`: WebSocket upgrades the hub refused (#2888): no BACnet/SC hub subprotocol offered, counted once the hub's 400 answer is written, or a request that is not a valid upgrade (method, HTTP version, a missing or malformed upgrade header or key, an unparseable request, or one too large or split across many small reads). Timeouts, a peer that resets before the 400 is written and a peer that ends the connection mid-request are not counted here.
 - `connect_timeouts: int`
 - `unicast_no_target: int`
 - `unicast_target_limit: int`
 - `unicast_send_timeout: int`
 - `unicast_send_error: int`
 - `heartbeat_retirements: int`
+- `key_exchange_refusals: int`: Handshakes refused because the client offered no group the hub's key-exchange policy allows (#2871).
+- `peer_chain_refusals: int`: Handshakes refused because the client presented more certificates than the hub's `peer_chain_limit` (#2891), counted before any of them was checked.
+- `authentication_refusals: int`: Handshakes refused under the hub's `authentication` policy (#2872): a client whose certificates or handshake signature are not of a kind the policy verifies, or that offered no scheme it allows.
+- `control_rate_drops: int`: Network-layer messages over their client certificate's budget under the hub's `control_rate_limit` (#2034), dropped before relay, unicast or broadcast alike. APDUs are never charged.
 
 ## ScHubStatus
 
@@ -2645,15 +3569,35 @@ Bounded hub snapshot: counts and kind labels only (no keys/VMAC maps).
 
 Keys:
 
+- `key_exchange_policy: ScKeyExchangePolicy`
+- `key_exchange_policy_note: str | None`
+- `key_exchange_fips_fallback: bool`: True when the policy is `"classical-only"` because the TLS library's FIPS module cannot run ML-KEM on this CPU.
+- `authentication_policy: ScAuthenticationPolicy`: The hub's authentication policy (#2872).
+- `authentication_policy_note: str | None`: Set for a policy other than the default: what it refuses.
+- `hybrid_sessions: int`
+- `classical_sessions: int`
 - `listening: bool`
 - `max_clients: int`
 - `max_handshakes: int`
+- `max_handshakes_per_source: int`
 - `client_count: int`
 - `handshake_count: int`
 - `admin_denied: int`
 - `broadcast_sender_exhausted: int`
 - `broadcast_global_exhausted: int`
 - `outcomes: ScHubOutcomeCounts`
+
+## PasswordThrottle
+
+```python
+PasswordThrottle = TypedDict(
+    "PasswordThrottle",
+    {"per_source": tuple[int, int], "global": tuple[int, int], "max_sources": int},
+    total=False,
+)
+```
+
+BACnetServer(password\_throttle=...): the throttle on wrong DCC and ReinitializeDevice passwords (#2915), checked at construction; omitted keys keep their defaults. `per_source` and `global` are `(capacity, refill_interval_ms)` token buckets: capacity 1 to 65535, interval 1 to 86400000 ms. Each wrong or missing password spends a token from its source's bucket and from the global one; while either is empty, the source's requests get PASSWORD\_FAILURE whatever the password, the right one included. Defaults: 5 per source, one back a minute; 50 across the server, one back every 6 s. `max_sources` (1 to 65536, default 256) caps the table of sources; a new source past it replaces the one whose last wrong password is oldest. A source is the routed requester when a router relayed the request, else the link address. The throttle is always on, and applies only to a service with a configured password. The global bucket is there because source addresses can be forged; the price is that while an attacker keeps it empty, the operator's right password is refused too. Likewise, forging one operator's address keeps that operator out with a wrong password per refill interval. Declared in this form because `global` is a Python keyword.
 
 ## ReinitializeHandler
 

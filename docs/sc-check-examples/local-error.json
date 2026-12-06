@@ -27,6 +27,8 @@
           "not_after_unix": 1826689769,
           "public_key_algorithm_oid": "1.2.840.10045.2.1",
           "signature_algorithm_oid": "1.2.840.10045.4.3.2",
+          "public_key_algorithm": "ECDSA P-256",
+          "signature_algorithm": "ecdsa-with-SHA256",
           "text_truncated": false
         },
         "validity": "expired",
@@ -59,6 +61,8 @@
           "not_after_unix": 1826689769,
           "public_key_algorithm_oid": "1.2.840.10045.2.1",
           "signature_algorithm_oid": "1.2.840.10045.4.3.2",
+          "public_key_algorithm": "ECDSA P-256",
+          "signature_algorithm": "ecdsa-with-SHA256",
           "text_truncated": false
         },
         "validity": "expired",

@@ -1,7 +1,7 @@
 //! RB-08 direct-accept provenance gaps (Refs #518, Refs #524 — baseline only).
 //!
 //! Pins two genuine gaps in the accept-side spoof-resistance story, with
-//! loopback TLS fixtures only (in-test `rcgen` CA, no committed keys, no
+//! loopback TLS fixtures only (in-test CA from the test PKI, no committed keys, no
 //! site scans, no sleeps):
 //! - pre-handshake NPDU bytes (post-TLS, pre-Connect-Request) close the
 //!   connection with no `ReceivedNpdu` and therefore no verified value;
@@ -19,9 +19,9 @@ use crate::sc_frame::{
     encode_sc_message,
 };
 use crate::sc_tls::ScNodeTlsConfig;
+use bacnet_test_pki::{Ca, Spec};
 use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bytes::{Bytes, BytesMut};
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -30,41 +30,16 @@ const LISTENER_UUID: [u8; 16] = [9; 16];
 const DIAL_UUID: [u8; 16] = [7; 16];
 const NPDU: &[u8] = &[0x01, 0x00, 0x30];
 
-struct TestCa {
-    params: rcgen::CertificateParams,
-    key: rcgen::KeyPair,
-    ca: CertificateDer<'static>,
-}
+struct TestCa(Ca);
 
 impl TestCa {
     fn generate() -> Self {
-        let mut params =
-            rcgen::CertificateParams::new(Vec::<String>::new()).expect("empty SANs are valid");
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.self_signed(&key).unwrap();
-        Self {
-            params,
-            key,
-            ca: cert.der().clone(),
-        }
+        Self(Ca::new())
     }
 
-    fn node_config(&self, sans: Vec<String>) -> ScNodeTlsConfig {
-        let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
-        let params = rcgen::CertificateParams::new(sans).unwrap();
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.signed_by(&key, &issuer).unwrap();
-        let chain: Vec<CertificateDer<'static>> =
-            rustls::pki_types::pem::PemObject::pem_slice_iter(cert.pem().as_bytes())
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-        ScNodeTlsConfig::from_der(
-            vec![self.ca.clone()],
-            chain,
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )
-        .unwrap()
+    fn node_config(&self, names: &[&str]) -> ScNodeTlsConfig {
+        let leaf = self.0.leaf(Spec::names(names.iter().copied()));
+        ScNodeTlsConfig::from_der(vec![self.0.der()], leaf.chain(), leaf.key().der()).unwrap()
     }
 }
 
@@ -78,24 +53,7 @@ async fn start_listener(
     DirectListener,
     tokio::sync::mpsc::Receiver<crate::port::ReceivedNpdu>,
 ) {
-    let (chain, key) = {
-        let issuer = rcgen::Issuer::from_params(&ca.params, &ca.key);
-        let params =
-            rcgen::CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.signed_by(&key, &issuer).unwrap();
-        let chain: Vec<CertificateDer<'static>> =
-            rustls::pki_types::pem::PemObject::pem_slice_iter(cert.pem().as_bytes())
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-        (chain, key)
-    };
-    let tls = ScNodeTlsConfig::from_der(
-        vec![ca.ca.clone()],
-        chain,
-        PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-    )
-    .unwrap();
+    let tls = ca.node_config(&["localhost", "127.0.0.1"]);
     let config = DirectAcceptConfig::new(loopback_addr(), LISTENER_VMAC, LISTENER_UUID, tls);
     DirectListener::start(config).await.unwrap()
 }
@@ -119,7 +77,7 @@ async fn pre_handshake_npdu_closes_without_delivery_or_verified_value() {
     let ca = TestCa::generate();
     let (mut listener, mut rx) = start_listener(&ca).await;
     let url = direct_url(&listener.local_addr());
-    let ws = tls_dial(&url, ca.node_config(vec!["node".into()])).await;
+    let ws = tls_dial(&url, ca.node_config(&["node"])).await;
 
     // Encapsulated-NPDU as the first post-TLS frame: the handshake expects
     // Connect-Request, so this must close with no delivery (hence no verified
@@ -156,7 +114,7 @@ async fn colliding_vmac_connect_request_naks_duplicate_without_delivery() {
     let ca = TestCa::generate();
     let (mut listener, mut rx) = start_listener(&ca).await;
     let url = direct_url(&listener.local_addr());
-    let ws = tls_dial(&url, ca.node_config(vec!["node".into()])).await;
+    let ws = tls_dial(&url, ca.node_config(&["node"])).await;
 
     // Well-formed Connect-Request that collides with the listener identity.
     let mut payload = Vec::with_capacity(26);

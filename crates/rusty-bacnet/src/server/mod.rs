@@ -6,19 +6,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use tokio::sync::Mutex;
 
 use bacnet_objects::access_control::{
     AccessCredentialObject, AccessDoorObject, AccessPointObject, AccessRightsObject,
     AccessUserObject, AccessZoneObject, CredentialDataInputObject,
 };
 use bacnet_objects::accumulator::{AccumulatorObject, PulseConverterObject};
-use bacnet_objects::analog::{AnalogInputObject, AnalogOutputObject, AnalogValueObject};
 use bacnet_objects::audit::{AuditLogObject, AuditReporterObject, FileAuditLogPersistence};
 use bacnet_objects::averaging::AveragingObject;
-use bacnet_objects::binary::{BinaryInputObject, BinaryOutputObject, BinaryValueObject};
 use bacnet_objects::command::CommandObject;
-use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::elevator::{ElevatorGroupObject, EscalatorObject, LiftObject};
 use bacnet_objects::event_enrollment::{AlertEnrollmentObject, EventEnrollmentObject};
@@ -27,11 +23,8 @@ use bacnet_objects::file::FileObject;
 use bacnet_objects::group::{GlobalGroupObject, StructuredViewObject};
 use bacnet_objects::life_safety::{LifeSafetyPointObject, LifeSafetyZoneObject};
 use bacnet_objects::lighting::{BinaryLightingOutputObject, LightingOutputObject};
-use bacnet_objects::load_control::LoadControlObject;
+use bacnet_objects::load_control::{FileLoadControlPersistence, LoadControlObject};
 use bacnet_objects::loop_obj::LoopObject;
-use bacnet_objects::multistate::{
-    MultiStateInputObject, MultiStateOutputObject, MultiStateValueObject,
-};
 use bacnet_objects::notification_class::{FileNotificationClassPersistence, NotificationClass};
 use bacnet_objects::program::ProgramObject;
 use bacnet_objects::schedule::{CalendarObject, ScheduleObject};
@@ -54,14 +47,29 @@ use bacnet_transport::bip6::Bip6Transport;
 use bacnet_types::constructed::{
     BACnetDeviceObjectPropertyReference, BACnetDeviceObjectReference, BACnetStageLimitValue,
 };
-use bacnet_types::enums::EventType;
+use bacnet_types::enums::{EventType, ObjectType};
 use bacnet_types::primitives::PropertyValue;
+use bacnet_types::sync::MutexExt;
 
 use crate::errors::to_py_err;
+use crate::point_registration::admit;
 use crate::types::{PyEventType, PyObjectIdentifier, PyPropertyIdentifier, PyPropertyValue};
 
 mod audit_configuration;
 use audit_configuration::AuditNotificationSink;
+mod host;
+mod registered_port;
+mod start_claim;
+pub(crate) use audit_configuration::{
+    reporter_audit_level, reporter_auditable_operations, validate_audit_recipient,
+};
+pub(crate) use host::{SeatedHost, ServerHost};
+
+/// What a call only an unstarted server takes raises once a start has
+/// begun (#2819): `BacnetStateError`, `state` `"already_started"`.
+fn already_started(message: &str) -> PyErr {
+    crate::errors::lifecycle_error(bacnet_types::error::Lifecycle::AlreadyStarted, message)
+}
 
 /// Async BACnet server that hosts objects and responds to requests.
 ///
@@ -93,18 +101,29 @@ use audit_configuration::AuditNotificationSink;
 /// Later startup failures retain existing behavior, not general rollback.
 #[pyclass(name = "BACnetServer", module = "rusty_bacnet")]
 pub struct BACnetServer {
-    inner: Arc<Mutex<Option<server::BACnetServer<AppTransport>>>>,
+    /// The running server. Every call takes a read guard, so a local write
+    /// that waits for its event notifications (a Device recipient's I-Am,
+    /// #2537) holds up no other call; `start` and `stop` take the write
+    /// guard, `stop` once the calls in flight have returned. An endpoint's
+    /// server takes its endpoint's session lock in the same way (#2617).
+    inner: ServerHost,
     device_instance: u32,
+    /// The Protocol_Revision the device claims (#2846): every `add_*`
+    /// call is held to it, and the Device is built with it at start.
+    protocol_revision: bacnet_types::protocol_revision::ProtocolRevision,
     segmentation_supported: bacnet_types::enums::Segmentation,
     apdu_segment_timeout_ms: u64,
     device_name: String,
     transport_type: String,
     // BIP config
-    interface: String,
+    interface: std::net::Ipv4Addr,
     port: u16,
     broadcast_address: String,
     /// See `BipTransport::set_share_port_by_address` (#1538).
     share_port_by_address: bool,
+    /// See `BipTransport::set_share_wildcard_port` (#2366) and
+    /// `Bip6Transport::set_share_wildcard_port` (#2385).
+    share_wildcard_port: bool,
     /// The B/IP mode `bbmd=` or `foreign_device=` asked for (#938).
     bip_mode: bacnet_transport::bip::BipMode,
     /// The B/IPv6 foreign-device registration `foreign_device=` asked for
@@ -123,6 +142,9 @@ pub struct BACnetServer {
     sc_client_key: Option<String>,
     sc_heartbeat_interval_ms: Option<u64>,
     sc_heartbeat_timeout_ms: Option<u64>,
+    /// The TLS key-exchange policy (#2871) and peer chain limit (#2891)
+    /// of every hub dial.
+    sc_tls: crate::tls::ScNodeTlsSettings,
     // IPv6 config
     ipv6_interface: Option<String>,
     /// The MS/TP keywords, `serial_port` included.
@@ -136,31 +158,48 @@ pub struct BACnetServer {
     dcc_source_restriction: Option<server::DccSourceRestriction>,
     dcc_disable_rate_limit: Option<server::DccDisableRateLimit>,
     reinit_password: Option<String>,
+    /// The throttle on wrong DCC and ReinitializeDevice passwords
+    /// (`password_throttle`, #2915).
+    password_throttle: server::PasswordThrottle,
     /// The `on_reinitialize` and `after_reinitialize` callables (#1566).
     reinitialize: Option<Arc<crate::reinitialize::PyReinitialize>>,
     request_admission_policy: server::RequestAdmissionPolicy,
-    read_property_multiple_budget: server::ReadPropertyMultipleBudget,
+    read_property_multiple_budget: bacnet_device_core::read::ReadPropertyMultipleBudget,
     get_alarm_summary_budget: server::GetAlarmSummaryBudget,
     get_enrollment_summary_budget: server::GetEnrollmentSummaryBudget,
     atomic_read_file_budget: server::AtomicReadFileBudget,
     atomic_write_file_budget: server::AtomicWriteFileBudget,
     read_range_budget: server::ReadRangeBudget,
-    get_event_information_budget: server::GetEventInformationBudget,
-    cov_policy: server::CovPolicy,
+    get_event_information_budget: bacnet_device_core::event::GetEventInformationBudget,
+    cov_policy: bacnet_device_core::cov::CovPolicy,
     time_sync_policy: server::TimeSyncPolicy,
+    /// The zone the Device clock starts in (`utc_offset_minutes`,
+    /// `daylight_savings`).
+    clock_zone: server::ClockConfig,
+    /// Whether a peer may write the Device's UTC_Offset and
+    /// Daylight_Savings_Status (`clock_zone_writable`, #2395).
+    clock_zone_writable: bool,
+    /// The file that keeps what peers write to the Device
+    /// (`device_storage_path`, #2730).
+    device_storage: Option<bacnet_objects::object_profile::FileTagsPersistence>,
     audit_notification_sink: Option<AuditNotificationSink>,
     audit_reporters: Option<server::AuditReportersConfig>,
-    audit_recipient: std::sync::Mutex<Option<bacnet_types::constructed::BACnetRecipient>>,
+    audit_recipient: Arc<std::sync::Mutex<Option<bacnet_types::constructed::BACnetRecipient>>>,
     device_bindings: std::collections::BTreeMap<u32, server::DeviceBinding>,
     /// Freeze forwarding and Reporter settings at ownership transfer, including startup in flight.
-    forwarding_configuration_started: AtomicBool,
+    forwarding_configuration_started: Arc<AtomicBool>,
+    /// Whether a `start()` holds the registrations it took and has not
+    /// finished: `add_*` and a second `start()` refuse meanwhile, so what
+    /// a refused start gives back cannot clash with a later call.
+    start_in_flight: Arc<AtomicBool>,
     /// Whether the server has been started.
     started: Arc<AtomicBool>,
-    /// Objects to add before starting. Cleared after start.
-    pending_objects: std::sync::Mutex<Vec<Box<dyn BACnetObject + Send>>>,
+    /// Objects to add before starting. A start takes them; one that is
+    /// refused before it hands them to the database gives them back.
+    pending_objects: Arc<std::sync::Mutex<Vec<Box<dyn BACnetObject + Send>>>>,
     /// Save counters of the pending Notification Forwarders, by instance,
     /// pushed with each forwarder under the `pending_objects` lock.
-    pending_forwarder_save_counters: std::sync::Mutex<Vec<ForwarderSaveCounterEntry>>,
+    pending_forwarder_save_counters: Arc<std::sync::Mutex<Vec<ForwarderSaveCounterEntry>>>,
     /// Save counters of the forwarders the running server holds, replaced
     /// under the `inner` lock when a start publishes its server.
     forwarder_save_counters: Arc<std::sync::Mutex<Vec<ForwarderSaveCounterEntry>>>,
@@ -176,25 +215,132 @@ type ForwarderSaveCounterEntry = (
 );
 
 impl BACnetServer {
-    /// Lock the pending_objects mutex, converting poison errors into PyRuntimeError.
-    fn lock_pending(
-        &self,
-    ) -> PyResult<std::sync::MutexGuard<'_, Vec<Box<dyn BACnetObject + Send>>>> {
-        self.pending_objects
-            .lock()
-            .map_err(|_| PyRuntimeError::new_err("internal lock poisoned"))
+    /// Lock the pending_objects mutex, poisoned or not (#2559): objects are
+    /// pushed or drained in one step, and the in-place edits (file
+    /// contents, Audit settings) go through the object's own validated
+    /// setters, so a panic under the lock leaves whole objects.
+    fn lock_pending(&self) -> std::sync::MutexGuard<'_, Vec<Box<dyn BACnetObject + Send>>> {
+        self.pending_objects.locked()
     }
 
-    /// Atomically check that the server is not started and push an object.
-    /// Prevents TOCTOU race between checking `started` and modifying `pending_objects`.
-    fn push_pending(&self, obj: Box<dyn BACnetObject + Send>) -> PyResult<()> {
-        let mut guard = self.lock_pending()?;
-        if self.started.load(Ordering::Acquire) {
+    /// Keep `object` for start, once [`admit`] has checked its identifier
+    /// and name against the Device and the objects kept so far, under the
+    /// same lock as the check that the server takes objects (#2748).
+    /// Every `add_*` builder ends here, so each raises at the call: a
+    /// ValueError for a repeated identifier or name, or for an object or
+    /// property a later Protocol_Revision than the server's claim added
+    /// (#2846); a BacnetError for an instance no object may have.
+    fn push_pending(&self, object: Box<dyn BACnetObject + Send>) -> PyResult<()> {
+        let name = object.object_name().to_string();
+        let identifier = object.object_identifier();
+        self.admit_pending(
+            (
+                identifier.object_type(),
+                identifier.instance_number(),
+                &name,
+            ),
+            || Ok(()),
+            || Ok(object),
+        )
+    }
+
+    /// [`admit`] one object into the pending list: refuse a call that comes
+    /// too late, then run the checks of `admit` against the Device and
+    /// every object kept, then `build` it and keep it. A builder with
+    /// storage passes its own `check` and `build`, so a refusal comes
+    /// before anything touches a file.
+    fn admit_pending(
+        &self,
+        identity: (ObjectType, u32, &str),
+        check: impl FnOnce() -> PyResult<()>,
+        build: impl FnOnce() -> PyResult<Box<dyn BACnetObject + Send>>,
+    ) -> PyResult<()> {
+        self.admit_pending_with(identity, check, build, || Ok(()))
+    }
+
+    /// [`admit_pending`](Self::admit_pending), running `kept` once the
+    /// object is admitted and built, before it joins the list and under
+    /// the same lock: a refusal from it keeps nothing.
+    fn admit_pending_with(
+        &self,
+        identity: (ObjectType, u32, &str),
+        check: impl FnOnce() -> PyResult<()>,
+        build: impl FnOnce() -> PyResult<Box<dyn BACnetObject + Send>>,
+        kept: impl FnOnce() -> PyResult<()>,
+    ) -> PyResult<()> {
+        let mut pending = self.lock_pending();
+        self.check_takes_objects()?;
+        let taken = self.taken(&pending);
+        crate::protocol_revision::check_type(self.protocol_revision, identity.0)?;
+        let object = admit(identity, taken, check, build)?;
+        // The rows too: a property a later revision added (#2846).
+        crate::protocol_revision::check_object(self.protocol_revision, object.as_ref())?;
+        kept()?;
+        pending.push(object);
+        Ok(())
+    }
+
+    /// Run the checks a builder with storage makes before it opens or
+    /// clears a file (#2748): the same ones [`push_pending`](Self::push_pending)
+    /// repeats under the lock when the object is kept.
+    fn precheck_pending(&self, object_type: ObjectType, instance: u32, name: &str) -> PyResult<()> {
+        let pending = self.lock_pending();
+        self.check_takes_objects()?;
+        let taken = self.taken(&pending);
+        crate::protocol_revision::check_type(self.protocol_revision, object_type)?;
+        admit((object_type, instance, name), taken, || Ok(()), || Ok(()))
+    }
+
+    /// What a new object's identifier and name are checked against: the
+    /// Device, then the objects kept so far.
+    fn taken<'a>(
+        &'a self,
+        pending: &'a [Box<dyn BACnetObject + Send>],
+    ) -> impl Iterator<Item = (ObjectType, u32, &'a str)> {
+        let device = (
+            ObjectType::DEVICE,
+            self.device_instance,
+            self.device_name.as_str(),
+        );
+        let kept = pending.iter().map(|object| {
+            let identifier = object.object_identifier();
+            (
+                identifier.object_type(),
+                identifier.instance_number(),
+                object.object_name(),
+            )
+        });
+        std::iter::once(device).chain(kept)
+    }
+
+    /// Refuse a change to the pending registrations while a `start()` holds
+    /// them: what it gives back after a refusal must not meet a newer call.
+    fn check_start_not_in_flight(&self) -> PyResult<()> {
+        if self.start_in_flight.load(Ordering::Acquire) {
+            return Err(already_started(
+                "start() is in progress: registrations and their configuration \
+                 cannot change until it ends",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuse an object once the server runs (call it under the pending
+    /// lock). An endpoint's server (#2617) takes its objects from the
+    /// endpoint only.
+    fn check_takes_objects(&self) -> PyResult<()> {
+        if self.inner.is_seated() {
             return Err(PyRuntimeError::new_err(
+                "an endpoint's server takes its objects from the endpoint: add them with the \
+                 endpoint's add_* calls before its start",
+            ));
+        }
+        self.check_start_not_in_flight()?;
+        if self.started.load(Ordering::Acquire) {
+            return Err(already_started(
                 "cannot add objects after start() — server is already running",
             ));
         }
-        guard.push(obj);
         Ok(())
     }
 
@@ -216,18 +362,26 @@ impl BACnetServer {
     }
 }
 
+// The endpoints' `cov_policy` and `time_sync_policy` keywords are read as
+// `BACnetServer`'s are (#2617).
+pub(crate) use server_methods::{cov_policy, time_sync_policy};
+
 mod server_methods {
     mod access_control_methods;
     mod access_credential_methods;
     mod access_input_methods;
     mod access_rights_methods;
+    mod accumulator_methods;
     mod audit_log_methods;
     mod averaging_methods;
+    mod binary_io_methods;
+    mod binding_conflicts;
     mod channel_methods;
+    mod clock_zone;
     mod constructor;
     mod constructor_budgets;
     mod cov_counters;
-    mod cov_policy;
+    pub(crate) mod cov_policy;
     mod dcc_outcomes;
     mod event_notification_counters;
     mod file_configuration;
@@ -235,14 +389,18 @@ mod server_methods {
     mod life_safety_methods;
     mod lifecycle;
     mod lighting_methods;
+    mod load_control_methods;
     mod loop_methods;
     mod network_port;
     mod notification_forwarder;
+    mod password_throttle;
     mod policy_dict;
+    mod program_methods;
     mod registration;
+    mod reliability_methods;
     mod request_admission;
     mod sc_npdu;
-    mod time_sync_policy;
+    pub(crate) mod time_sync_policy;
     mod trend_log_methods;
     mod value_registration;
 }

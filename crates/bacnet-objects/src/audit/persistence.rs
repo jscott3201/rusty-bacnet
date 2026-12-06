@@ -1,9 +1,6 @@
 //! Explicit persistence for one AuditLog object. The object calls it from its
 //! writer thread, never under the database guard ([`crate::durable`]).
 
-// Without std there is no file backend, so the snapshot format goes unused.
-#![cfg_attr(not(feature = "std"), allow(dead_code))]
-
 use crate::prelude::*;
 #[cfg(feature = "std")]
 use std::fs::{File, OpenOptions};
@@ -12,36 +9,21 @@ use std::io::{ErrorKind, Read, Write};
 #[cfg(feature = "std")]
 use std::path::{Path, PathBuf};
 
-use bacnet_encoding::constructed::{decode_audit_log_record, encode_audit_log_record};
-use bacnet_types::bitstring::LogStatus;
-use bacnet_types::constructed::{
-    BACnetAuditLogDatum, BACnetAuditLogRecord, BACnetAuditLogRecordResult,
-};
+use bacnet_types::constructed::BACnetAuditLogRecordResult;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::BytesMut;
 
-use crate::durable::crc32;
+use super::receipt::CompletedAuditReceipt;
 
-use super::receipt::{self, CompletedAuditReceipt};
-
-mod receipt_codec;
+pub(crate) mod codec;
+#[cfg(feature = "std")]
+use crate::snapshot::{PersistenceError, PersistenceErrorKind, audit_log};
+#[cfg(feature = "std")]
+use codec::MAX_SNAPSHOT_BYTES;
 
 /// Maximum configured AuditLog capacity accepted by the repository.
 pub const MAX_AUDIT_RECORDS: u32 = 10_000;
-
-const MAGIC: &[u8; 8] = b"RBALOG01";
-const SCHEMA_VERSION_V1: u16 = 1;
-/// Adds completed receipts. Like v1, it holds log-status records in the
-/// reversed bit order of releases up to 0.11.0.
-const SCHEMA_VERSION_V2: u16 = 2;
-/// Holds log-status records in the bit0-first order of every BACnet bit
-/// string.
-const SCHEMA_VERSION: u16 = 3;
-const HEADER_LEN: usize = 8 + 2 + 4 + 8 + 4;
-const TRAILER_LEN: usize = 4;
-const MAX_RECORD_BYTES: usize = 1024 * 1024;
-const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 
 /// Complete durable state for exactly one AuditLog object.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +43,10 @@ pub struct AuditLogSnapshot {
     pub records: Vec<BACnetAuditLogRecordResult>,
     /// Bounded completed confirmed-request receipts owned by this Audit Log.
     pub completed_receipts: Vec<CompletedAuditReceipt>,
+    /// Description, once a peer's write has set it (#2407), at most 16 KiB
+    /// of UTF-8; `None` until then. Only a snapshot holding one takes
+    /// schema version 4, so one without it keeps version 3's octets.
+    pub description: Option<String>,
 }
 
 /// Application-owned persistence port for one AuditLog object.
@@ -68,6 +54,10 @@ pub struct AuditLogSnapshot {
 /// The object calls it from its writer thread, one call at a time. A commit
 /// lands in storage a moment before the log serves it: see [storage leads
 /// the served state](crate::durable#storage-leads-the-served-state).
+///
+/// An implementation must not own the object it serves, or the database
+/// holding it: the object's writer thread calls it, and dropping the object
+/// there would wait for that same thread to end, forever.
 pub trait AuditLogPersistence: Send + Sync {
     /// Load the newest valid compatible snapshot, or `None` if neither slot exists.
     fn load(&self, expected_object: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error>;
@@ -83,10 +73,20 @@ pub trait AuditLogPersistence: Send + Sync {
 /// [`durable`](crate::durable)). This protects the previous valid slot from a
 /// failed commit, but does not provide multi-process coordination or stronger
 /// portable power-loss guarantees than `sync_all`.
+///
+/// Each slot holds what [`snapshot::audit_log::encode`] returns, and loading
+/// picks a slot as [`snapshot::audit_log::newest`] does; that module
+/// documents the format and the rules.
+///
+/// [`snapshot::audit_log::encode`]: crate::snapshot::audit_log::encode
+/// [`snapshot::audit_log::newest`]: crate::snapshot::audit_log::newest
 #[derive(Clone, Debug)]
 #[cfg(feature = "std")]
 pub struct FileAuditLogPersistence {
     slot_paths: [PathBuf; 2],
+    /// Test support: keep the slots here instead of at `slot_paths`.
+    #[cfg(feature = "test-support")]
+    memory: Option<crate::durable::MemoryFiles>,
 }
 
 #[cfg(feature = "std")]
@@ -95,8 +95,8 @@ impl FileAuditLogPersistence {
     pub fn new(base_path: impl AsRef<Path>) -> Result<Self, Error> {
         let base_path = base_path.as_ref();
         if base_path.as_os_str().is_empty() {
-            return Err(Error::OutOfRange(
-                "AuditLog persistence base path must not be empty".into(),
+            return Err(Error::invalid_config(
+                "AuditLog persistence base path must not be empty",
             ));
         }
         let base = base_path.as_os_str();
@@ -106,7 +106,40 @@ impl FileAuditLogPersistence {
         slot1.push(".slot1");
         Ok(Self {
             slot_paths: [PathBuf::from(slot0), PathBuf::from(slot1)],
+            #[cfg(feature = "test-support")]
+            memory: None,
         })
+    }
+
+    /// Test support, not a stable API: keep the slots in `memory`'s
+    /// entries 0 and 1 instead of on disk, decoding, selecting and encoding
+    /// them as on disk (#2233). [`slot_paths`](Self::slot_paths) are then
+    /// empty placeholders, which cost no allocation.
+    /// Nothing reaches disk: the state is gone when the process ends, so
+    /// never use this outside tests.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn in_memory(memory: crate::durable::MemoryFiles) -> Self {
+        Self {
+            slot_paths: [PathBuf::new(), PathBuf::new()],
+            memory: Some(memory),
+        }
+    }
+
+    /// Slot `slot`'s octets, or `None` when it doesn't exist.
+    fn read_slot(&self, slot: usize) -> Result<Option<Vec<u8>>, SlotReadFailure> {
+        #[cfg(feature = "test-support")]
+        if let Some(memory) = &self.memory {
+            let data = memory.read(slot, MAX_SNAPSHOT_BYTES + 1);
+            if data
+                .as_ref()
+                .is_some_and(|data| data.len() > MAX_SNAPSHOT_BYTES)
+            {
+                return Err(SlotReadFailure::Recoverable(too_large()));
+            }
+            return Ok(data);
+        }
+        read_slot_file(&self.slot_paths[slot])
     }
 
     /// Concrete slot paths, exposed for application backup and diagnostics.
@@ -116,32 +149,40 @@ impl FileAuditLogPersistence {
 }
 
 #[cfg(feature = "std")]
-enum SlotState {
-    Missing,
-    Recoverable(Error),
+enum SlotReadFailure {
+    /// The slot can't be a snapshot (it is past the size cap): damage, so
+    /// the other slot may still serve.
+    Recoverable(PersistenceError),
+    /// Reading failed: the load fails.
     Fatal(Error),
-    Valid(AuditLogSnapshot),
 }
 
+/// The refusal of a slot past the size cap, found before reading it.
 #[cfg(feature = "std")]
-enum SlotReadFailure {
-    Recoverable(Error),
-    Fatal(Error),
+fn too_large() -> PersistenceError {
+    PersistenceError::new(
+        PersistenceErrorKind::TooLarge,
+        "length exceeds the slot cap",
+    )
+    .in_format(codec::WHAT)
 }
 
 #[cfg(feature = "std")]
 impl AuditLogPersistence for FileAuditLogPersistence {
     fn load(&self, expected_object: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        let slots = [
-            read_slot(&self.slot_paths[0], expected_object),
-            read_slot(&self.slot_paths[1], expected_object),
-        ];
-        select_newest_slot(slots)
+        let reads = [0, 1].map(|slot| self.read_slot(slot));
+        choose_slot(reads, expected_object)
     }
 
     fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        let bytes = encode_snapshot(snapshot)?;
-        let path = &self.slot_paths[(snapshot.generation % 2) as usize];
+        let bytes = audit_log::encode(snapshot)?;
+        let slot = (snapshot.generation % 2) as usize;
+        #[cfg(feature = "test-support")]
+        if let Some(memory) = &self.memory {
+            memory.write(slot, bytes);
+            return Ok(());
+        }
+        let path = &self.slot_paths[slot];
         if let Some(parent) = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -175,49 +216,43 @@ impl AuditLogPersistence for FileAuditLogPersistence {
     }
 }
 
+/// The snapshot to load from the two slots' reads, by
+/// [`audit_log::newest`]'s rules. A read that failed fails the load, in
+/// slot order: slot 0 refused as a snapshot this log must not take is
+/// reported ahead of slot 1's read failure, as each slot's state always
+/// was. A slot found past the size cap without being read counts as
+/// damage, reported only when nothing loads and no read slot was damaged.
 #[cfg(feature = "std")]
-fn select_newest_slot(slots: [SlotState; 2]) -> Result<Option<AuditLogSnapshot>, Error> {
-    let mut newest: Option<AuditLogSnapshot> = None;
-    let mut present = false;
-    let mut last_error = None;
-
-    for slot in slots {
-        match slot {
-            SlotState::Missing => {}
-            SlotState::Recoverable(error) => {
-                present = true;
-                last_error = Some(error);
-            }
-            SlotState::Fatal(error) => return Err(error),
-            SlotState::Valid(snapshot) => {
-                present = true;
-                match newest.as_ref() {
-                    None => newest = Some(snapshot),
-                    Some(current) if snapshot.generation > current.generation => {
-                        newest = Some(snapshot);
-                    }
-                    Some(current) if snapshot.generation == current.generation => {
-                        if encode_snapshot(&snapshot)? != encode_snapshot(current)? {
-                            return Err(Error::Encoding(
-                                "AuditLog slots contain divergent snapshots at the same generation"
-                                    .into(),
-                            ));
-                        }
-                    }
-                    Some(_) => {}
+fn choose_slot(
+    reads: [Result<Option<Vec<u8>>, SlotReadFailure>; 2],
+    expected_object: ObjectIdentifier,
+) -> Result<Option<AuditLogSnapshot>, Error> {
+    let mut skipped = None;
+    let mut slots: [Option<Vec<u8>>; 2] = [None, None];
+    for (slot, read) in reads.into_iter().enumerate() {
+        match read {
+            Ok(octets) => slots[slot] = octets,
+            Err(SlotReadFailure::Fatal(error)) => {
+                // Slot 0 is chosen from before slot 1 fails: its refusal
+                // comes first.
+                if let Some(Err(refused)) = slots[0]
+                    .as_deref()
+                    .filter(|_| slot == 1)
+                    .map(|octets| audit_log::decode(expected_object, octets))
+                    && !refused.is_damage()
+                {
+                    return Err(refused.into());
                 }
+                return Err(error);
             }
+            Err(SlotReadFailure::Recoverable(error)) => skipped = Some(error),
         }
     }
-
-    if newest.is_some() {
-        Ok(newest)
-    } else if present {
-        Err(last_error.unwrap_or_else(|| {
-            Error::Encoding("AuditLog persistence has no valid compatible slot".into())
-        }))
-    } else {
-        Ok(None)
+    let chosen = audit_log::newest(expected_object, [slots[0].as_deref(), slots[1].as_deref()]);
+    match (chosen, skipped) {
+        (Ok(None), Some(error)) => Err(error.into()),
+        (Ok(chosen), _) => Ok(chosen.map(|chosen| chosen.snapshot)),
+        (Err(error), _) => Err(error.into()),
     }
 }
 
@@ -229,21 +264,9 @@ fn invalidate_failed_slot(file: &File) {
     let _ = file.sync_all();
 }
 
+/// The octets of the slot file at `path`, or `None` when it doesn't exist.
 #[cfg(feature = "std")]
-fn read_slot(path: &Path, expected_object: ObjectIdentifier) -> SlotState {
-    match read_slot_inner(path, expected_object) {
-        Ok(Some(snapshot)) => SlotState::Valid(snapshot),
-        Ok(None) => SlotState::Missing,
-        Err(SlotReadFailure::Recoverable(error)) => SlotState::Recoverable(error),
-        Err(SlotReadFailure::Fatal(error)) => SlotState::Fatal(error),
-    }
-}
-
-#[cfg(feature = "std")]
-fn read_slot_inner(
-    path: &Path,
-    expected_object: ObjectIdentifier,
-) -> Result<Option<AuditLogSnapshot>, SlotReadFailure> {
+fn read_slot_file(path: &Path) -> Result<Option<Vec<u8>>, SlotReadFailure> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -252,480 +275,69 @@ fn read_slot_inner(
     let metadata = file
         .metadata()
         .map_err(|error| SlotReadFailure::Fatal(error.into()))?;
-    let length = usize::try_from(metadata.len()).map_err(|_| {
-        SlotReadFailure::Recoverable(Error::OutOfRange(
-            "AuditLog snapshot length exceeds usize".into(),
-        ))
-    })?;
-    if length > MAX_SNAPSHOT_BYTES {
-        return Err(SlotReadFailure::Recoverable(Error::OutOfRange(format!(
-            "AuditLog snapshot length {length} exceeds {MAX_SNAPSHOT_BYTES}"
-        ))));
-    }
+    let length = usize::try_from(metadata.len())
+        .ok()
+        .filter(|length| *length <= MAX_SNAPSHOT_BYTES)
+        .ok_or(SlotReadFailure::Recoverable(too_large()))?;
     let mut data = Vec::with_capacity(length.min(MAX_SNAPSHOT_BYTES + 1));
     file.take((MAX_SNAPSHOT_BYTES + 1) as u64)
         .read_to_end(&mut data)
         .map_err(|error| SlotReadFailure::Fatal(error.into()))?;
     if data.len() > MAX_SNAPSHOT_BYTES {
-        return Err(SlotReadFailure::Recoverable(Error::OutOfRange(format!(
-            "AuditLog snapshot length exceeds {MAX_SNAPSHOT_BYTES}"
-        ))));
+        return Err(SlotReadFailure::Recoverable(too_large()));
     }
     if data.len() != length {
-        return Err(SlotReadFailure::Fatal(Error::Encoding(
-            "AuditLog snapshot changed while being read".into(),
-        )));
-    }
-
-    verify_snapshot_integrity(&data).map_err(SlotReadFailure::Recoverable)?;
-    let version = u16::from_be_bytes(data[8..10].try_into().unwrap());
-    if !matches!(
-        version,
-        SCHEMA_VERSION_V1 | SCHEMA_VERSION_V2 | SCHEMA_VERSION
-    ) {
-        return Err(SlotReadFailure::Fatal(Error::Encoding(format!(
-            "AuditLog snapshot schema version {version} is unsupported"
-        ))));
-    }
-    let object_identifier =
-        ObjectIdentifier::decode(&data[10..14]).map_err(SlotReadFailure::Recoverable)?;
-    if object_identifier != expected_object {
-        return Err(SlotReadFailure::Fatal(Error::Encoding(
-            "AuditLog snapshot object identity does not match".into(),
-        )));
-    }
-    decode_verified_snapshot(&data, object_identifier, version)
-        .map(Some)
-        .map_err(SlotReadFailure::Recoverable)
-}
-
-fn verify_snapshot_integrity(data: &[u8]) -> Result<(), Error> {
-    if data.len() > MAX_SNAPSHOT_BYTES {
-        return Err(Error::OutOfRange(format!(
-            "AuditLog snapshot length {} exceeds {MAX_SNAPSHOT_BYTES}",
-            data.len()
-        )));
-    }
-    if data.len() < HEADER_LEN + TRAILER_LEN {
-        return Err(Error::Encoding("AuditLog snapshot is truncated".into()));
-    }
-    if &data[..8] != MAGIC {
-        return Err(Error::Encoding("AuditLog snapshot magic is invalid".into()));
-    }
-    let payload_len = u32::from_be_bytes(data[22..26].try_into().unwrap()) as usize;
-    let expected_len = HEADER_LEN
-        .checked_add(payload_len)
-        .and_then(|length| length.checked_add(TRAILER_LEN))
-        .ok_or_else(|| Error::OutOfRange("AuditLog snapshot length overflow".into()))?;
-    if expected_len != data.len() {
-        return Err(Error::Encoding(
-            "AuditLog snapshot declared length does not match file length".into(),
+        // The file, not its octets: the other slot is no fallback for it.
+        return Err(SlotReadFailure::Fatal(
+            crate::snapshot::backend_failed("changed while being read")
+                .in_format(codec::WHAT)
+                .into(),
         ));
     }
-    let checksum_start = data.len() - TRAILER_LEN;
-    let stored_checksum = u32::from_be_bytes(data[checksum_start..].try_into().unwrap());
-    if crc32(&data[..checksum_start]) != stored_checksum {
-        return Err(Error::Encoding(
-            "AuditLog snapshot checksum is invalid".into(),
-        ));
-    }
-    Ok(())
+    Ok(Some(data))
 }
 
-fn encode_snapshot(snapshot: &AuditLogSnapshot) -> Result<Vec<u8>, Error> {
-    encode_snapshot_for_version(snapshot, SCHEMA_VERSION)
+/// Check `snapshot` as the codec does before writing it: the stack's
+/// [`Error::Persistence`], of kind
+/// [`OutOfRange`](bacnet_types::error::PersistenceErrorKind::RefusedOnEncode) for a cap or size and
+/// [`Damaged`](bacnet_types::error::PersistenceErrorKind::Damaged) for state that doesn't hold
+/// together.
+pub(super) fn validate_snapshot(snapshot: &AuditLogSnapshot) -> Result<(), Error> {
+    codec::check(snapshot).map_err(|error| error.in_format(codec::WHAT).into())
 }
 
-#[cfg(all(test, feature = "std"))]
+/// The encoded length of `record`, refusing one past the record cap.
+pub(super) fn validate_record(
+    record: &bacnet_types::constructed::BACnetAuditLogRecord,
+) -> Result<usize, Error> {
+    codec::record_len(record, &mut BytesMut::new())
+        .map_err(|error| error.in_format(codec::WHAT).into())
+}
+
+/// A schema-v1 slot for `snapshot`, which must hold no receipts.
+#[cfg(test)]
 pub(super) fn encode_snapshot_v1(snapshot: &AuditLogSnapshot) -> Result<Vec<u8>, Error> {
-    if !snapshot.completed_receipts.is_empty() {
-        return Err(Error::Encoding(
-            "AuditLog schema-v1 snapshot cannot contain completed receipts".into(),
-        ));
-    }
-    encode_snapshot_for_version(snapshot, SCHEMA_VERSION_V1)
+    Ok(codec::encode_for_version(
+        snapshot,
+        codec::SCHEMA_VERSION_V1,
+    )?)
 }
 
 /// Encode `snapshot` under the schema-v2 header. The records are encoded as
 /// today's codec does, so a test reproduces a 0.11.0 file by handing it the
 /// log statuses that encode to the old octets.
+// std: only the file-backed schema tests write v2.
 #[cfg(all(test, feature = "std"))]
 pub(super) fn encode_snapshot_v2(snapshot: &AuditLogSnapshot) -> Result<Vec<u8>, Error> {
-    encode_snapshot_for_version(snapshot, SCHEMA_VERSION_V2)
+    Ok(codec::encode_for_version(
+        snapshot,
+        codec::SCHEMA_VERSION_V2,
+    )?)
 }
 
-fn encode_snapshot_for_version(
-    snapshot: &AuditLogSnapshot,
-    version: u16,
-) -> Result<Vec<u8>, Error> {
-    validate_snapshot(snapshot)?;
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&snapshot.capacity.to_be_bytes());
-    payload.push(u8::from(snapshot.log_enable));
-    payload.extend_from_slice(&snapshot.total_record_count.to_be_bytes());
-    payload.extend_from_slice(&(snapshot.records.len() as u32).to_be_bytes());
-    for result in &snapshot.records {
-        validate_record_dynamic_size(&result.record)?;
-        let mut record = BytesMut::new();
-        encode_audit_log_record(&result.record, &mut record)?;
-        if record.len() > MAX_RECORD_BYTES {
-            return Err(Error::OutOfRange(format!(
-                "AuditLog record length {} exceeds {MAX_RECORD_BYTES}",
-                record.len()
-            )));
-        }
-        let projected = HEADER_LEN
-            .checked_add(payload.len())
-            .and_then(|length| length.checked_add(8 + 4 + record.len()))
-            .and_then(|length| length.checked_add(TRAILER_LEN))
-            .ok_or_else(|| Error::OutOfRange("AuditLog snapshot length overflow".into()))?;
-        if projected > MAX_SNAPSHOT_BYTES {
-            return Err(Error::OutOfRange(format!(
-                "AuditLog snapshot length exceeds {MAX_SNAPSHOT_BYTES}"
-            )));
-        }
-        payload.extend_from_slice(&result.sequence_number.to_be_bytes());
-        payload.extend_from_slice(&(record.len() as u32).to_be_bytes());
-        payload.extend_from_slice(&record);
-    }
-    if version != SCHEMA_VERSION_V1 {
-        receipt_codec::encode(&snapshot.completed_receipts, &mut payload)?;
-    }
-    let total_len = HEADER_LEN
-        .checked_add(payload.len())
-        .and_then(|length| length.checked_add(TRAILER_LEN))
-        .ok_or_else(|| Error::OutOfRange("AuditLog snapshot length overflow".into()))?;
-    if total_len > MAX_SNAPSHOT_BYTES {
-        return Err(Error::OutOfRange(format!(
-            "AuditLog snapshot length {total_len} exceeds {MAX_SNAPSHOT_BYTES}"
-        )));
-    }
+#[cfg(test)]
+mod codec_tests;
 
-    let mut data = Vec::with_capacity(total_len);
-    data.extend_from_slice(MAGIC);
-    data.extend_from_slice(&version.to_be_bytes());
-    data.extend_from_slice(&snapshot.object_identifier.encode());
-    data.extend_from_slice(&snapshot.generation.to_be_bytes());
-    data.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    data.extend_from_slice(&payload);
-    let checksum = crc32(&data);
-    data.extend_from_slice(&checksum.to_be_bytes());
-    Ok(data)
-}
-
-fn decode_verified_snapshot(
-    data: &[u8],
-    object_identifier: ObjectIdentifier,
-    version: u16,
-) -> Result<AuditLogSnapshot, Error> {
-    let generation = u64::from_be_bytes(data[14..22].try_into().unwrap());
-    if generation == 0 {
-        return Err(Error::Encoding(
-            "AuditLog snapshot generation must be nonzero".into(),
-        ));
-    }
-    let checksum_start = data.len() - TRAILER_LEN;
-    let payload = &data[HEADER_LEN..checksum_start];
-    let mut offset = 0;
-    let capacity = take_u32(payload, &mut offset, "capacity")?;
-    if capacity > MAX_AUDIT_RECORDS {
-        return Err(Error::OutOfRange(format!(
-            "AuditLog persisted capacity {capacity} exceeds {MAX_AUDIT_RECORDS}"
-        )));
-    }
-    let log_enable = match take(payload, &mut offset, 1, "log-enable")?[0] {
-        0 => false,
-        1 => true,
-        _ => {
-            return Err(Error::Encoding(
-                "AuditLog persisted log-enable is not Boolean".into(),
-            ));
-        }
-    };
-    let total_record_count = take_u64(payload, &mut offset, "total-record-count")?;
-    let record_count = take_u32(payload, &mut offset, "record-count")?;
-    if record_count > capacity || record_count > MAX_AUDIT_RECORDS {
-        return Err(Error::OutOfRange(format!(
-            "AuditLog persisted record count {record_count} exceeds capacity {capacity}"
-        )));
-    }
-    let mut records = Vec::with_capacity(record_count as usize);
-    for _ in 0..record_count {
-        let sequence_number = take_u64(payload, &mut offset, "sequence-number")?;
-        let record_len = take_u32(payload, &mut offset, "record-length")? as usize;
-        if record_len > MAX_RECORD_BYTES {
-            return Err(Error::OutOfRange(format!(
-                "AuditLog persisted record length {record_len} exceeds {MAX_RECORD_BYTES}"
-            )));
-        }
-        let record_data = take(payload, &mut offset, record_len, "record")?;
-        let mut record = decode_audit_log_record(record_data)?;
-        if version != SCHEMA_VERSION {
-            restore_pre_v3_log_status(&mut record);
-        }
-        records.push(BACnetAuditLogRecordResult {
-            sequence_number,
-            record,
-        });
-    }
-    let completed_receipts = if version == SCHEMA_VERSION_V1 {
-        Vec::new()
-    } else {
-        receipt_codec::decode(payload, &mut offset)?
-    };
-    if offset != payload.len() {
-        return Err(Error::Encoding(
-            "AuditLog snapshot payload has trailing bytes".into(),
-        ));
-    }
-
-    let snapshot = AuditLogSnapshot {
-        object_identifier,
-        generation,
-        capacity,
-        log_enable,
-        total_record_count,
-        records,
-        completed_receipts,
-    };
-    validate_snapshot(&snapshot)?;
-    Ok(snapshot)
-}
-
-/// Recover the log status a v1 or v2 snapshot meant to store.
-///
-/// Up to 0.11.0 the encoder shifted the three status bits up by five, so
-/// log-disabled (bit 0) landed on the `0x20` bit that belongs to
-/// log-interrupted, and log-interrupted on `0x80`. Today's decoder reads
-/// that octet bit0-first, which yields the intended three bits in reverse
-/// order: reversing them once more restores the record. Other records are
-/// left as they are.
-fn restore_pre_v3_log_status(record: &mut BACnetAuditLogRecord) {
-    if let BACnetAuditLogDatum::LogStatus(status) = &mut record.datum {
-        *status = LogStatus::from_bits_truncate(status.bits().reverse_bits() >> 5);
-    }
-}
-
-pub(super) fn validate_snapshot(snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-    if snapshot.generation == 0 {
-        return Err(Error::OutOfRange(
-            "AuditLog snapshot generation must be nonzero".into(),
-        ));
-    }
-    if snapshot.capacity > MAX_AUDIT_RECORDS {
-        return Err(Error::OutOfRange(format!(
-            "AuditLog capacity {} exceeds {MAX_AUDIT_RECORDS}",
-            snapshot.capacity
-        )));
-    }
-    if snapshot.records.len() > snapshot.capacity as usize {
-        return Err(Error::OutOfRange(format!(
-            "AuditLog record count {} exceeds capacity {}",
-            snapshot.records.len(),
-            snapshot.capacity
-        )));
-    }
-    receipt::validate_receipts(&snapshot.completed_receipts)?;
-    // A counted log may hold no records: one grown from Buffer_Size 0 keeps
-    // its count with an empty ring (#1238).
-    if (snapshot.total_record_count == 0 && !snapshot.records.is_empty())
-        || snapshot
-            .records
-            .last()
-            .is_some_and(|last| last.sequence_number != snapshot.total_record_count)
-    {
-        return Err(Error::Encoding(
-            "AuditLog snapshot record identities do not match Total_Record_Count".into(),
-        ));
-    }
-    for pair in snapshot.records.windows(2) {
-        let expected = if pair[0].sequence_number == u64::MAX {
-            1
-        } else {
-            pair[0].sequence_number + 1
-        };
-        if pair[0].sequence_number == 0 || pair[1].sequence_number != expected {
-            return Err(Error::Encoding(
-                "AuditLog snapshot sequence identities are not contiguous".into(),
-            ));
-        }
-    }
-    if snapshot
-        .records
-        .first()
-        .is_some_and(|first| first.sequence_number == 0)
-    {
-        return Err(Error::Encoding(
-            "AuditLog snapshot sequence identities must be nonzero".into(),
-        ));
-    }
-
-    let mut projected_len = HEADER_LEN
-        .checked_add(4 + 1 + 8 + 4)
-        .and_then(|length| length.checked_add(TRAILER_LEN))
-        .ok_or_else(|| Error::OutOfRange("AuditLog snapshot length overflow".into()))?;
-    for result in &snapshot.records {
-        let encoded_len = validate_record(&result.record)?;
-        projected_len = projected_len
-            .checked_add(8 + 4 + encoded_len)
-            .ok_or_else(|| Error::OutOfRange("AuditLog snapshot length overflow".into()))?;
-        if projected_len > MAX_SNAPSHOT_BYTES {
-            return Err(Error::OutOfRange(format!(
-                "AuditLog snapshot length exceeds {MAX_SNAPSHOT_BYTES}"
-            )));
-        }
-    }
-    // An empty receipt list contributes no projected bytes here so every valid
-    // schema-v1 snapshot remains loadable. The v2 encoder's final concrete
-    // length check still includes its four-byte zero count.
-    let receipt_len = if snapshot.completed_receipts.is_empty() {
-        0
-    } else {
-        receipt_codec::encoded_len(&snapshot.completed_receipts)?
-    };
-    projected_len = projected_len
-        .checked_add(receipt_len)
-        .ok_or_else(|| Error::OutOfRange("AuditLog snapshot length overflow".into()))?;
-    if projected_len > MAX_SNAPSHOT_BYTES {
-        return Err(Error::OutOfRange(format!(
-            "AuditLog snapshot length exceeds {MAX_SNAPSHOT_BYTES}"
-        )));
-    }
-    Ok(())
-}
-
-pub(super) fn validate_record(
-    record: &bacnet_types::constructed::BACnetAuditLogRecord,
-) -> Result<usize, Error> {
-    validate_record_dynamic_size(record)?;
-    let mut encoded = BytesMut::new();
-    encode_audit_log_record(record, &mut encoded)?;
-    if encoded.len() > MAX_RECORD_BYTES {
-        return Err(Error::OutOfRange(format!(
-            "AuditLog record length {} exceeds {MAX_RECORD_BYTES}",
-            encoded.len()
-        )));
-    }
-    Ok(encoded.len())
-}
-
-fn validate_record_dynamic_size(
-    record: &bacnet_types::constructed::BACnetAuditLogRecord,
-) -> Result<(), Error> {
-    let bacnet_types::constructed::BACnetAuditLogDatum::AuditNotification(notification) =
-        &record.datum
-    else {
-        return Ok(());
-    };
-    let recipient_size = |recipient: &bacnet_types::constructed::BACnetRecipient| match recipient {
-        bacnet_types::constructed::BACnetRecipient::Device(_) => 4,
-        bacnet_types::constructed::BACnetRecipient::Address(address) => address.mac_address.len(),
-    };
-    let lengths = [
-        recipient_size(&notification.source_device),
-        recipient_size(&notification.target_device),
-        notification.source_comment.as_ref().map_or(0, String::len),
-        notification.target_comment.as_ref().map_or(0, String::len),
-        notification.target_value.as_ref().map_or(0, Vec::len),
-        notification.current_value.as_ref().map_or(0, Vec::len),
-    ];
-    let dynamic = lengths.into_iter().try_fold(0usize, |sum, length| {
-        sum.checked_add(length)
-            .ok_or_else(|| Error::OutOfRange("AuditLog record length overflow".into()))
-    })?;
-    if dynamic > MAX_RECORD_BYTES {
-        return Err(Error::OutOfRange(format!(
-            "AuditLog record dynamic length {dynamic} exceeds {MAX_RECORD_BYTES}"
-        )));
-    }
-    Ok(())
-}
-
-fn take<'a>(
-    data: &'a [u8],
-    offset: &mut usize,
-    length: usize,
-    field: &str,
-) -> Result<&'a [u8], Error> {
-    let end = offset
-        .checked_add(length)
-        .ok_or_else(|| Error::OutOfRange(format!("AuditLog {field} length overflow")))?;
-    if end > data.len() {
-        return Err(Error::Encoding(format!(
-            "AuditLog snapshot {field} is truncated"
-        )));
-    }
-    let value = &data[*offset..end];
-    *offset = end;
-    Ok(value)
-}
-
-fn take_u32(data: &[u8], offset: &mut usize, field: &str) -> Result<u32, Error> {
-    Ok(u32::from_be_bytes(
-        take(data, offset, 4, field)?.try_into().unwrap(),
-    ))
-}
-
-fn take_u64(data: &[u8], offset: &mut usize, field: &str) -> Result<u64, Error> {
-    Ok(u64::from_be_bytes(
-        take(data, offset, 8, field)?.try_into().unwrap(),
-    ))
-}
-
+// std: these read and write slot files.
 #[cfg(all(test, feature = "std"))]
-mod tests {
-    use super::*;
-    use bacnet_types::enums::ObjectType;
-
-    fn snapshot() -> AuditLogSnapshot {
-        AuditLogSnapshot {
-            object_identifier: ObjectIdentifier::new(ObjectType::AUDIT_LOG, 1).unwrap(),
-            generation: 1,
-            capacity: 1,
-            log_enable: true,
-            total_record_count: 0,
-            records: Vec::new(),
-            completed_receipts: Vec::new(),
-        }
-    }
-
-    fn io_failure() -> SlotState {
-        SlotState::Fatal(Error::Transport(std::io::Error::other(
-            "injected slot read failure",
-        )))
-    }
-
-    #[test]
-    fn audit_slot_selection_never_masks_io_failure_with_valid_peer() {
-        assert!(matches!(
-            select_newest_slot([io_failure(), SlotState::Valid(snapshot())]),
-            Err(Error::Transport(_))
-        ));
-        assert!(matches!(
-            select_newest_slot([SlotState::Valid(snapshot()), io_failure()]),
-            Err(Error::Transport(_))
-        ));
-    }
-
-    #[test]
-    fn audit_slot_selection_requires_identical_same_generation_snapshots() {
-        let expected = snapshot();
-        let selected = select_newest_slot([
-            SlotState::Valid(expected.clone()),
-            SlotState::Valid(expected.clone()),
-        ])
-        .unwrap()
-        .unwrap();
-        assert_eq!(selected, expected);
-
-        let mut divergent = snapshot();
-        divergent.log_enable = false;
-        assert!(matches!(
-            select_newest_slot([
-                SlotState::Valid(snapshot()),
-                SlotState::Valid(divergent),
-            ]),
-            Err(Error::Encoding(message)) if message.contains("same generation")
-        ));
-    }
-}
+mod file_tests;

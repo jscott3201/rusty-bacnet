@@ -31,6 +31,11 @@
 //! therefore never carries more than about a minute beyond what it had left,
 //! so a device that restarts often still sees each entry run out.
 //!
+//! A written Description is kept in the same file (#2364), saved and staged
+//! as a list write is. A NULL changes nothing, so it is neither saved nor
+//! staged, and one past 16 KiB is refused with RESOURCES /
+//! NO_SPACE_TO_WRITE_PROPERTY.
+//!
 //! A failed save is logged and counted in [`ForwarderSaveCounters`]. The
 //! operation task retries its saves a minute later, and storage keeps the last
 //! lists that were saved.
@@ -50,7 +55,9 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
 use super::persistence::{ForwarderSnapshot, NotificationForwarderPersistence};
+#[cfg_attr(not(feature = "durable-writes"), allow(unused_imports))]
 use crate::durable::staged::{StagedSaves, Step};
+#[cfg_attr(not(feature = "durable-writes"), allow(unused_imports))]
 use crate::durable::{SaveWait, SaveWriter, StageStep};
 use crate::subscribed_recipients::SubscribedRecipients;
 
@@ -83,10 +90,12 @@ impl ForwarderSaveCounters {
     }
 }
 
-/// The list a write leaves, in the form the forwarder holds it.
+/// The list a write leaves, in the form the forwarder holds it, or the
+/// written Description (#2364).
 pub(super) enum NextList {
     RecipientList(Vec<BACnetDestination>),
     SubscribedRecipients(SubscribedRecipients),
+    Description(String),
 }
 
 /// Put the list `next` leaves into `snapshot`.
@@ -96,6 +105,7 @@ pub(super) fn apply(snapshot: &mut ForwarderSnapshot, next: &NextList) {
         NextList::SubscribedRecipients(store) => {
             snapshot.subscribed_recipients = store.subscriptions();
         }
+        NextList::Description(text) => snapshot.description = Some(text.clone()),
     }
 }
 
@@ -155,6 +165,7 @@ impl Storage {
     }
 
     /// [`busy`](Self::busy), judged at `now`.
+    // std: judged on the wall clock.
     #[cfg(all(test, feature = "std"))]
     pub(super) fn busy_at(&mut self, now: Instant) -> Option<SaveWait> {
         self.saves.busy_at(now)
@@ -163,6 +174,7 @@ impl Storage {
     /// Stage one save of the lists `steps` leave, made from write count
     /// `base` on; `served` holds the lists the forwarder serves meanwhile
     /// (see [`StagedSaves::stage`]).
+    #[cfg(feature = "durable-writes")]
     pub(super) fn stage(
         &mut self,
         steps: Vec<Step<NextList>>,
@@ -184,6 +196,7 @@ impl Storage {
     }
 
     /// Whether a list write is staged (see [`StagedSaves::is_staged`]).
+    #[cfg(feature = "durable-writes")]
     pub(super) fn is_staged(&self) -> bool {
         self.saves.is_staged()
     }
@@ -201,6 +214,7 @@ impl Storage {
 
     /// The request that staged a write and was given `wait` is done. A
     /// staged write another request made is left alone.
+    #[cfg(feature = "durable-writes")]
     pub(super) fn release(&mut self, wait: &SaveWait) {
         self.saves.release(wait);
     }
@@ -213,6 +227,7 @@ impl Storage {
 
     /// No request is left to take or release a staged write (see
     /// [`StagedSaves::drop_forgotten`]).
+    #[cfg(feature = "durable-writes")]
     pub(super) fn drop_forgotten(
         &mut self,
         served: impl FnOnce() -> ForwarderSnapshot,

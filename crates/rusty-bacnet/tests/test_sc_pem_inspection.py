@@ -1,4 +1,5 @@
 """Offline installed-extension reports, with independent OpenSSL/hashlib inputs."""
+import base64
 import errno
 import hashlib
 import importlib.util
@@ -8,7 +9,6 @@ import math
 import os
 import pickle
 import ssl
-import subprocess
 import sys
 import tempfile
 import time
@@ -16,8 +16,9 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
+from openssl_fixture import run as openssl_run
 from rusty_bacnet import (
-    ScPemInspection, ScInspectedCertificate, ScInspectionFinding,
+    BACnetClient, ScPemInspection, ScInspectedCertificate, ScInspectionFinding,
     ScExtensionInspection, ScKeyFilePermissions, inspect_sc_pem, inspect_sc_pem_files,
 )
 
@@ -39,9 +40,10 @@ class ScPemInspectionTests(unittest.TestCase):
         cls.addClassCleanup(cls.temp.cleanup)
         cls.root = Path(cls.temp.name)
 
+        # Self-signed 25-day identities of its own (not the SC site chain):
+        # made here once for this class, and the per-test commands share the root.
         def run(*args):
-            return subprocess.run(["openssl", *args], cwd=cls.root, check=True,
-                                  capture_output=True, timeout=15).stdout
+            return openssl_run(cls.root, *args)
         cls.openssl = staticmethod(run)
         for name in ("identity", "other"):
             run("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
@@ -89,6 +91,24 @@ class ScPemInspectionTests(unittest.TestCase):
         self.assertEqual(cert.key_usage.values, ("digital_signature",))
         self.assertEqual(cert.extended_key_usage.values, ("server_auth", "client_auth"))
         self.assertEqual(cert.findings, ())
+
+    def test_each_certificate_carries_its_key_pin(self):
+        # #2855: the pin sc_hub_key_pins takes, cross-checked against
+        # openssl, which prints the key as a PEM SubjectPublicKeyInfo whose
+        # DER the pin hashes. Each certificate has its own key's pin.
+        report = self.report(peer_trust_pem=self.trust)
+        for cert, name in zip(report.certificates, ("identity", "other")):
+            public = self.openssl("x509", "-in", f"{name}.pem", "-noout", "-pubkey")
+            body = b"".join(line for line in public.splitlines()
+                            if line and not line.startswith(b"-----"))
+            expected = "spki-sha256:" + hashlib.sha256(base64.b64decode(body)).hexdigest()
+            self.assertEqual(cert.spki_sha256, expected, name)
+        identity, other = report.certificates
+        self.assertNotEqual(identity.spki_sha256, other.spki_sha256)
+        # The pin the bindings take is the one the report gives.
+        BACnetClient(transport="sc", sc_hub="wss://localhost:1", sc_vmac=b"\x02\0\0\0\0\2",
+                     sc_device_uuid=b"a" * 16, sc_ca_cert="/no/ca", sc_client_cert="/no/cert",
+                     sc_client_key="/no/key", sc_hub_key_pins=[identity.spki_sha256])
 
     def test_subject_alt_names_keep_the_certificate_text(self):
         # #2022: exact text, no case folding, wildcards as written; reprs
@@ -278,6 +298,7 @@ class ScPemInspectionTests(unittest.TestCase):
         invalid = b"-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n"
         cert = inspect_sc_pem(invalid).certificates[0]
         self.assertIsNone(cert.metadata)
+        self.assertIsNone(cert.spki_sha256)
         self.assertFalse(cert.san.assessed)
         finding = cert.findings[0]
         self.assertIsInstance(finding, ScInspectionFinding)
@@ -285,19 +306,23 @@ class ScPemInspectionTests(unittest.TestCase):
         with self.assertRaises(AttributeError):
             finding.kind = "changed"
 
-    def test_key_outcomes_first_key_and_encoding_contracts(self):
+    def test_key_outcomes_one_key_and_encoding_contracts(self):
         self.assertEqual(inspect_sc_pem(self.identity).key_consistency, "not_assessed")
         other = (self.root / "other.key").read_bytes()
         self.assertEqual(inspect_sc_pem(self.identity, private_key_pem=other).key_consistency, "mismatch")
         unusable = b"-----BEGIN PRIVATE KEY-----\nYWJj\n-----END PRIVATE KEY-----\n"
         self.assertEqual(inspect_sc_pem(self.identity, private_key_pem=unusable).key_consistency, "unusable")
-        tail = self.key + other + b"-----BEGIN SECRET invalid\n"
-        self.assertEqual(inspect_sc_pem(self.identity, private_key_pem=tail).key_consistency, "match")
+        # The key rule of the TLS configurations (#2600): one key, in PEM well
+        # formed throughout, as a connect requires.
+        for key, kind in [(self.key + other, "multiple_private_keys"),
+                          (self.key + b"-----BEGIN SECRET invalid\n", "malformed_pem")]:
+            with self.assertRaisesRegex(ValueError, kind):
+                inspect_sc_pem(self.identity, private_key_pem=key)
         sec1 = self.openssl("ec", "-in", "identity.key", "-outform", "PEM")
         self.assertIn(b"EC PRIVATE KEY", sec1)
         self.assertEqual(inspect_sc_pem(self.identity, private_key_pem=sec1).key_consistency, "match")
         encrypted = self.openssl("pkcs8", "-topk8", "-in", "identity.key", "-passout", "pass:fixture-only")
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "unsupported_private_key"):
             inspect_sc_pem(self.identity, private_key_pem=encrypted)
 
     def test_rsa_pkcs1_key_matches_its_identity(self):

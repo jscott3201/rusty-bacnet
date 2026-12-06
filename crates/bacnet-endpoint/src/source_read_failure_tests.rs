@@ -1,4 +1,5 @@
 use super::*;
+use bacnet_transport::test_transport::TestTransport;
 
 fn failure_flags() -> AuditOperationFlags {
     let mut flags = AuditOperationFlags::empty();
@@ -10,7 +11,9 @@ pub(super) fn failure_database(confirmed: bool) -> ObjectDatabase {
     let mut db = database(confirmed);
     db.get_mut(&selected())
         .unwrap()
-        .configure_audit_reporter_internal(
+        .audit_reporter_mut()
+        .expect("an Audit Reporter")
+        .configure(
             AuditLevel::AUDIT_ALL,
             failure_flags(),
             confirmed,
@@ -46,12 +49,12 @@ fn expected_summary(count: u64, timestamp: BACnetTimeStamp) -> BACnetAuditNotifi
     }
 }
 pub(super) async fn complete_read(
-    session: &EndpointSession<BipTransport>,
-    peer: &NetworkLayer<BipTransport>,
+    client: &Client,
+    peer: &NetworkLayer<TestTransport>,
     requests: &mut bacnet_network::layer::ApduReceiver,
 ) {
     let read = start_read(
-        session,
+        client,
         peer.local_mac(),
         PropertyIdentifier::PRESENT_VALUE,
         None,
@@ -62,23 +65,24 @@ pub(super) async fn complete_read(
     assert!(read.await.unwrap().is_ok());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn source_failure_permit_losses_wire_shape_reverse_completion_and_sequence_wrap() {
-    let (mut peer, mut requests) = network().await;
-    let (mut sink, mut records) = network().await;
+    let (peer, mut requests) = network().await;
+    let (sink, mut records) = network().await;
     for confirmed in [false, true] {
         let mut db = failure_database(confirmed);
         for _ in 0..u16::MAX {
             db.next_event_sequence_number();
         }
-        let mut session = session(db, SessionRole::Both, &sink);
+        let mut session = session(db, SessionRole::ClientOnly, &sink);
         session.start().await.unwrap();
+        let client = client_of(&session);
         let owner = session.notifications.as_ref().unwrap();
         let permits: Vec<_> = (0..64).map(|_| owner.try_admit_audit().unwrap()).collect();
         let mut operations = Vec::new();
         for _ in 0..3 {
             let read = start_read(
-                &session,
+                &client,
                 peer.local_mac(),
                 PropertyIdentifier::PRESENT_VALUE,
                 None,
@@ -110,13 +114,10 @@ async fn source_failure_permit_losses_wire_shape_reverse_completion_and_sequence
             )
             .await;
         }
-        timeout(WAIT, async {
-            while reliability(&session).await != Reliability::NO_FAULT_DETECTED.to_raw() {
-                tokio::task::yield_now().await;
-            }
+        eventually(WAIT, "Reliability is NO_FAULT_DETECTED", async || {
+            reliability(&session).await == Reliability::NO_FAULT_DETECTED.to_raw()
         })
-        .await
-        .unwrap();
+        .await;
         assert!(
             records.try_recv().is_err(),
             "ordinary records are never replayed"
@@ -127,13 +128,14 @@ async fn source_failure_permit_losses_wire_shape_reverse_completion_and_sequence
     sink.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn source_failure_pending_context_invalidates_without_another_read() {
-    let (mut peer, mut requests) = network().await;
-    let (mut sink, mut records) = network().await;
+    let (peer, mut requests) = network().await;
+    let (sink, mut records) = network().await;
     for change in ["mode-aba", "level-aba", "filter-aba"] {
         let mut session = session(failure_database(true), SessionRole::ClientOnly, &sink);
         session.start().await.unwrap();
+        let client = client_of(&session);
         let permits: Vec<_> = (0..64)
             .map(|_| {
                 session
@@ -144,14 +146,14 @@ async fn source_failure_pending_context_invalidates_without_another_read() {
                     .unwrap()
             })
             .collect();
-        complete_read(&session, &peer, &mut requests).await;
+        complete_read(&client, &peer, &mut requests).await;
         let old_status;
         {
             let mut db = session.database.as_ref().unwrap().write().await;
             old_status = db
                 .get(&selected())
                 .unwrap()
-                .audit_reporter_internal()
+                .audit_reporter()
                 .unwrap()
                 .status_internal();
             let object = db.get_mut(&selected()).unwrap();
@@ -166,7 +168,9 @@ async fn source_failure_pending_context_invalidates_without_another_read() {
                 _ => unreachable!(),
             };
             object
-                .configure_audit_reporter_internal(
+                .audit_reporter_mut()
+                .expect("an Audit Reporter")
+                .configure(
                     level,
                     flags,
                     confirmed,
@@ -176,7 +180,9 @@ async fn source_failure_pending_context_invalidates_without_another_read() {
                 )
                 .unwrap();
             object
-                .configure_audit_reporter_internal(
+                .audit_reporter_mut()
+                .expect("an Audit Reporter")
+                .configure(
                     AuditLevel::AUDIT_ALL,
                     failure_flags(),
                     true,
@@ -201,14 +207,14 @@ async fn source_failure_pending_context_invalidates_without_another_read() {
     sink.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn source_failure_pending_worker_stop_and_drop_reclaim_owner() {
-    let (mut peer, mut requests) = network().await;
-    let (mut sink, mut records) = network().await;
+    let (peer, mut requests) = network().await;
+    let (sink, mut records) = network().await;
     for stop in [true, false] {
         let mut session = session(failure_database(true), SessionRole::ClientOnly, &sink);
         session.start().await.unwrap();
-        let client = session.cloned_client_handle().unwrap();
+        let client = client_of(&session);
         let weak_db = Arc::downgrade(session.database.as_ref().unwrap());
         let weak_source = Arc::downgrade(session.source_audit.as_ref().unwrap());
         let coordinator = Arc::clone(&session.coordinator);
@@ -222,19 +228,16 @@ async fn source_failure_pending_worker_stop_and_drop_reclaim_owner() {
                     .unwrap()
             })
             .collect();
-        complete_read(&session, &peer, &mut requests).await;
+        complete_read(&client, &peer, &mut requests).await;
         if stop {
             session.stop().await.unwrap();
         }
         drop(session);
         drop(permits);
-        timeout(WAIT, async {
-            while weak_db.upgrade().is_some() || weak_source.upgrade().is_some() {
-                tokio::task::yield_now().await;
-            }
+        eventually(WAIT, "the database and source are dropped", async || {
+            weak_db.upgrade().is_none() && weak_source.upgrade().is_none()
         })
-        .await
-        .unwrap();
+        .await;
         assert_eq!(coordinator.active_count().unwrap(), 0);
         assert!(records.try_recv().is_err());
         drop(client);

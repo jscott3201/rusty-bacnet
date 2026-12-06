@@ -4,6 +4,7 @@
 //! work limit, so a read that would pass it gets the abort any
 //! ReadPropertyMultiple over its work budget gets (#1172).
 use super::*;
+use bacnet_device_core::read::ReadPropertyMultipleBudget;
 use bacnet_objects::group::GroupObject;
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_services::read_range::{ReadRangeAck, ReadRangeRequest};
@@ -74,7 +75,7 @@ pub(super) fn read_range(object: ObjectIdentifier) -> (ConfirmedServiceChoice, B
 
 /// Every member row of a Present_Value, across its ReadAccessResult elements.
 fn member_rows(present_value: &[u8]) -> Vec<ReadResultElement> {
-    ReadPropertyMultipleACK::decode(present_value)
+    ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(present_value))
         .unwrap()
         .list_of_read_access_results
         .into_iter()

@@ -4,32 +4,51 @@ use alloc::borrow::Cow;
 use bacnet_types::enums::PropertyIdentifier as P;
 
 use crate::log_buffer::{BUFFER_SIZE_METADATA, LOG_BUFFER_METADATA, TOTAL_RECORD_COUNT_METADATA};
-use crate::log_lifecycle::{LOG_ENABLE_METADATA, RECORD_COUNT_METADATA, STOP_WHEN_FULL_METADATA};
+use crate::log_lifecycle::{ENABLE_METADATA, RECORD_COUNT_METADATA, STOP_WHEN_FULL_METADATA};
 use crate::log_reporting::BUFFER_READY_METADATA;
 use crate::property_metadata::{
-    PropertyConformance::{Optional, RequiredRead, RequiredWrite},
-    PropertyMetadata, PropertyWriteCapability,
+    PropertyConformance::{Optional, RequiredRead},
+    PropertyMetadata, PropertyPresenceCondition, PropertyWriteCapability,
     PropertyWriteCapability::{Always, ReadOnly},
 };
 
+const MONITORED: PropertyPresenceCondition = PropertyPresenceCondition::MonitoredBacnetProperty;
+
+/// Align_Intervals on a log that supports clock-aligned logging, as both
+/// trend objects here do (Table 12-29 footnote 5, Table 12-35 footnote 3).
+pub(super) const ALIGN_INTERVALS_METADATA: PropertyMetadata = PropertyMetadata::new(
+    P::ALIGN_INTERVALS,
+    Optional,
+    Some(PropertyPresenceCondition::ClockAlignedLogging),
+    Always,
+);
+
+/// Interval_Offset, under the same condition as Align_Intervals.
+pub(super) const INTERVAL_OFFSET_METADATA: PropertyMetadata = PropertyMetadata::new(
+    P::INTERVAL_OFFSET,
+    Optional,
+    Some(PropertyPresenceCondition::ClockAlignedLogging),
+    Always,
+);
+
 // The legacy rows keep their order, then the window, alignment and Trigger
-// rows follow as on a Trend Log Multiple. Table 12-29 marks Start_Time,
-// Stop_Time, Log_Interval and Log_DeviceObjectProperty optional, but its
+// rows follow as on a Trend Log Multiple. Table 12-29 classes Start_Time,
+// Stop_Time, Log_Interval and Log_DeviceObjectProperty optional, and its
 // footnotes 1 and 8 require them of a log that samples a BACnet property,
-// and sampling one is the only thing a Trend Log here does (#1481). So they
-// are classed required: Start_Time and Stop_Time as writable ones (footnote
-// 2), and Log_Interval and Log_DeviceObjectProperty as readable. Log_Interval
-// has to be writable only while POLLED (footnote 3), so, as on a Trend Log
-// Multiple, its write capability follows Logging_Type rather than its class;
-// this device also takes Log_DeviceObjectProperty writes held to this device
-// (#1234). There is no Out_Of_Service
-// row (#985), and Reliability stays read-only. Logging_Type takes POLLED,
-// TRIGGERED or COV (#1480). The device supports clock-aligned logging, so Align_Intervals
-// and Interval_Offset are present (footnote 5) and writable, as Trigger is,
-// to ask for an acquisition. The two COV rows Table 12-29 lists follow, both
-// optional and writable (#1480). The log reports BUFFER_READY (#1347), so the
-// intrinsic reporting rows footnote 4 asks for come last, each marked as
-// present for that reason.
+// the only thing a Trend Log here does (#1481). So they keep the table's
+// optional class and carry that condition, which makes them required
+// (#2174). The window is writable (footnote 2). Log_Interval has to be
+// writable only while POLLED (footnote 3), so, as on a Trend Log Multiple,
+// its write capability follows Logging_Type; this device also takes
+// Log_DeviceObjectProperty writes held to this device (#1234). There is no
+// Out_Of_Service row (#985), and Reliability stays read-only. Logging_Type
+// takes POLLED, TRIGGERED or COV (#1480). The device supports clock-aligned
+// logging, which footnote 5 makes the condition for Align_Intervals and
+// Interval_Offset, so both are present, required and writable, as Trigger
+// is, to ask for an acquisition. The two COV rows Table 12-29 lists follow,
+// both optional and writable (#1480). The log reports BUFFER_READY (#1347),
+// so the intrinsic reporting rows footnote 4 asks for come last, each marked
+// as present for that reason.
 const fn rows(log_interval: PropertyWriteCapability) -> [PropertyMetadata; 37] {
     let r = BUFFER_READY_METADATA;
     [
@@ -37,8 +56,8 @@ const fn rows(log_interval: PropertyWriteCapability) -> [PropertyMetadata; 37] {
         PropertyMetadata::new(P::OBJECT_NAME, RequiredRead, None, ReadOnly),
         PropertyMetadata::new(P::DESCRIPTION, Optional, None, Always),
         PropertyMetadata::new(P::OBJECT_TYPE, RequiredRead, None, ReadOnly),
-        LOG_ENABLE_METADATA,
-        PropertyMetadata::new(P::LOG_INTERVAL, RequiredRead, None, log_interval),
+        ENABLE_METADATA,
+        PropertyMetadata::new(P::LOG_INTERVAL, Optional, Some(MONITORED), log_interval),
         STOP_WHEN_FULL_METADATA,
         BUFFER_SIZE_METADATA,
         LOG_BUFFER_METADATA,
@@ -48,11 +67,16 @@ const fn rows(log_interval: PropertyWriteCapability) -> [PropertyMetadata; 37] {
         PropertyMetadata::new(P::EVENT_STATE, RequiredRead, None, ReadOnly),
         PropertyMetadata::new(P::RELIABILITY, Optional, None, ReadOnly),
         PropertyMetadata::new(P::LOGGING_TYPE, RequiredRead, None, Always),
-        PropertyMetadata::new(P::LOG_DEVICE_OBJECT_PROPERTY, RequiredRead, None, Always),
-        PropertyMetadata::new(P::START_TIME, RequiredWrite, None, Always),
-        PropertyMetadata::new(P::STOP_TIME, RequiredWrite, None, Always),
-        PropertyMetadata::new(P::ALIGN_INTERVALS, Optional, None, Always),
-        PropertyMetadata::new(P::INTERVAL_OFFSET, Optional, None, Always),
+        PropertyMetadata::new(
+            P::LOG_DEVICE_OBJECT_PROPERTY,
+            Optional,
+            Some(MONITORED),
+            Always,
+        ),
+        PropertyMetadata::new(P::START_TIME, Optional, Some(MONITORED), Always),
+        PropertyMetadata::new(P::STOP_TIME, Optional, Some(MONITORED), Always),
+        ALIGN_INTERVALS_METADATA,
+        INTERVAL_OFFSET_METADATA,
         PropertyMetadata::new(P::TRIGGER, Optional, None, Always),
         PropertyMetadata::new(P::COV_RESUBSCRIPTION_INTERVAL, Optional, None, Always),
         PropertyMetadata::new(P::CLIENT_COV_INCREMENT, Optional, None, Always),
@@ -89,6 +113,7 @@ mod tests {
     use super::*;
     use crate::clock::{ClockFrame, ClockReader};
     use crate::event_log::EventLogObject;
+    use crate::property_metadata::PropertyConformance::RequiredWrite;
     use crate::property_metadata::PropertyPresenceCondition;
     use crate::traits::BACnetObject;
     use crate::trend::TrendLogMultipleObject;
@@ -106,6 +131,18 @@ mod tests {
 
     /// The rows only the two trend objects serve (#1235, #1354).
     const TREND_ONLY: [P; 3] = [P::ALIGN_INTERVALS, P::INTERVAL_OFFSET, P::TRIGGER];
+
+    /// The clock-aligned logging pair (#1354, #2174).
+    const ALIGNMENT: [P; 2] = [P::ALIGN_INTERVALS, P::INTERVAL_OFFSET];
+
+    /// The Trend Log rows required because it samples a BACnet property
+    /// (Table 12-29 footnotes 1 and 8, #1481).
+    const MONITORED_ROWS: [P; 4] = [
+        P::LOG_INTERVAL,
+        P::LOG_DEVICE_OBJECT_PROPERTY,
+        P::START_TIME,
+        P::STOP_TIME,
+    ];
 
     /// The COV rows only a Trend Log serves (Table 12-29, #1480).
     const TREND_LOG_COV: [P; 2] = [P::COV_RESUBSCRIPTION_INTERVAL, P::CLIENT_COV_INCREMENT];
@@ -198,7 +235,7 @@ mod tests {
             P::OBJECT_NAME,
             P::DESCRIPTION,
             P::OBJECT_TYPE,
-            P::LOG_ENABLE,
+            P::ENABLE,
             P::LOG_INTERVAL,
             P::STOP_WHEN_FULL,
             P::BUFFER_SIZE,
@@ -213,7 +250,7 @@ mod tests {
             P::OBJECT_IDENTIFIER,
             P::OBJECT_NAME,
             P::OBJECT_TYPE,
-            P::LOG_ENABLE,
+            P::ENABLE,
             P::STOP_WHEN_FULL,
             P::BUFFER_SIZE,
             P::LOG_BUFFER,
@@ -252,6 +289,11 @@ mod tests {
                         // Table 12-29 footnote 1 (#1481).
                         required.extend(WINDOW);
                     }
+                    if kind != ObjectType::EVENT_LOG {
+                        // Clock-aligned logging requires the pair (Table
+                        // 12-29 footnote 5, Table 12-35 footnote 3, #2174).
+                        required.extend(ALIGNMENT);
+                    }
                     // Intrinsic reporting requires every BUFFER_READY row but
                     // the ones it only permits (#1485).
                     required.extend(
@@ -260,39 +302,57 @@ mod tests {
                             .filter(|p| !REPORTING_PERMITTED.contains(p)),
                     );
                     required.push(P::PROPERTY_LIST);
-                    assert_eq!(object.property_list().as_ref(), all);
-                    assert_eq!(object.required_properties().as_ref(), required);
-                    assert!(!object.is_createable());
-                    assert!(object.is_deleteable());
-                    assert!(!object.supports_cov());
-                    assert!(!object.is_array_property(P::LOG_BUFFER));
+                    assert_eq!(
+                        crate::test_rows::listed(&object.property_metadata()),
+                        crate::test_rows::listed_from(&all)
+                    );
+                    assert_eq!(
+                        crate::test_rows::required(&object.property_metadata()),
+                        required
+                    );
+                    assert!(crate::creation::builtin_deleteable(
+                        object.object_identifier().object_type()
+                    ));
+                    assert!(!object.cov().is_some_and(|cov| cov.supports_subscribe_cov()));
+                    assert!(!crate::property_metadata::is_array_property(
+                        &*object,
+                        P::LOG_BUFFER
+                    ));
                     let metadata = object.property_metadata();
                     assert!(matches!(metadata, Cow::Borrowed(_)));
                     assert_eq!(metadata.len(), all.len() + 1);
                     for row in metadata.iter() {
                         let p = row.property_identifier;
                         let reporting = REPORTING.contains(&p);
+                        // Rows the tables class optional but whose footnotes
+                        // require them here carry the reason (#2174): a Trend
+                        // Log samples a BACnet property (Table 12-29
+                        // footnotes 1 and 8), and both trend objects log
+                        // clock-aligned (footnote 5, Table 12-35 footnote 3).
                         let condition = if REPORTING_PERMITTED.contains(&p) {
-                            PropertyPresenceCondition::IntrinsicReportingOptional
+                            Some(PropertyPresenceCondition::IntrinsicReportingOptional)
+                        } else if reporting {
+                            Some(PropertyPresenceCondition::IntrinsicReportingRequired)
+                        } else if kind == ObjectType::TREND_LOG && MONITORED_ROWS.contains(&p) {
+                            Some(PropertyPresenceCondition::MonitoredBacnetProperty)
+                        } else if ALIGNMENT.contains(&p) {
+                            Some(PropertyPresenceCondition::ClockAlignedLogging)
                         } else {
-                            PropertyPresenceCondition::IntrinsicReportingRequired
+                            None
                         };
-                        assert_eq!(row.presence_condition, reporting.then_some(condition));
-                        // A Trend Log's window has to be writable (Table
-                        // 12-29 footnote 2); Log_Interval only while POLLED,
-                        // which its capability carries, as on a Trend Log
-                        // Multiple (footnote 3, Table 12-35 footnote 2).
-                        let trend_write = kind == ObjectType::TREND_LOG && WINDOW.contains(&p);
-                        let conformance =
-                            if matches!(p, P::LOG_ENABLE | P::RECORD_COUNT) || trend_write {
-                                RequiredWrite
-                            } else if reporting {
-                                Optional
-                            } else if required.contains(&p) {
-                                RequiredRead
-                            } else {
-                                Optional
-                            };
+                        assert_eq!(row.presence_condition, condition, "{kind:?} {p:?}");
+                        // Only Enable and Record_Count are W in the
+                        // tables; a writable R or O row says so in its
+                        // capability.
+                        let conformance = if matches!(p, P::ENABLE | P::RECORD_COUNT) {
+                            RequiredWrite
+                        } else if condition.is_some() {
+                            Optional
+                        } else if required.contains(&p) {
+                            RequiredRead
+                        } else {
+                            Optional
+                        };
                         assert_eq!(row.conformance, conformance, "{kind:?} {p:?}");
                         assert!(
                             crate::property_metadata_tests::metadata_row_reads(object.as_ref(), p),
@@ -329,7 +389,14 @@ mod tests {
                         ErrorClass::PROPERTY,
                         ErrorCode::INVALID_ARRAY_INDEX,
                     );
-                    assert_eq!(object.log_buffer_internal().unwrap().record_count(), 0);
+                    assert_eq!(
+                        object
+                            .log_buffer()
+                            .and_then(|log| log.buffer_records())
+                            .unwrap()
+                            .record_count(),
+                        0
+                    );
                 }
             }
         }
@@ -339,13 +406,16 @@ mod tests {
     fn property_metadata_log_family_write_capabilities_match_dispatch() {
         for logging_type in LOGGING_TYPES {
             for mut object in objects(8, logging_type) {
-                object.bind_clock_internal(Some(Arc::new(FixedClock)));
+                object.timed().unwrap().bind_clocks(&crate::traits::Clocks {
+                    clock: Some(Arc::new(FixedClock)),
+                    ..crate::traits::Clocks::default()
+                });
                 let kind = object.object_identifier().object_type();
                 let metadata = object.property_metadata().into_owned();
                 for row in &metadata {
                     let p = row.property_identifier;
                     let capability = match p {
-                        P::LOG_ENABLE
+                        P::ENABLE
                         | P::STOP_WHEN_FULL
                         | P::RECORD_COUNT
                         | P::DESCRIPTION
@@ -364,7 +434,10 @@ mod tests {
                         _ => ReadOnly,
                     };
                     assert_eq!(row.write_capability, capability, "{kind:?} {p:?}");
-                    assert_eq!(object.is_writable_property(p), capability.is_writable());
+                    assert_eq!(
+                        crate::property_metadata::is_writable_property(&*object, p),
+                        capability.is_writable()
+                    );
                     if p == P::LOG_BUFFER {
                         // Present but readable only by ReadRange (#1237);
                         // writes are denied.
@@ -378,7 +451,7 @@ mod tests {
                         continue;
                     }
                     let value = match p {
-                        P::LOG_ENABLE => PropertyValue::Boolean(false),
+                        P::ENABLE => PropertyValue::Boolean(false),
                         P::LOG_INTERVAL => PropertyValue::Unsigned(17),
                         P::STOP_WHEN_FULL => PropertyValue::Boolean(true),
                         P::RECORD_COUNT => PropertyValue::Unsigned(0),
@@ -454,7 +527,7 @@ mod tests {
                         .filter(|_| kind == ObjectType::EVENT_LOG),
                 );
                 for p in absent {
-                    assert!(!object.is_writable_property(p));
+                    assert!(!crate::property_metadata::is_writable_property(&*object, p));
                     assert_error(
                         object.read_property(p, None).unwrap_err(),
                         ErrorClass::PROPERTY,
@@ -478,22 +551,33 @@ mod tests {
         for mut object in objects(3, LoggingType::POLLED) {
             let metadata = object.property_metadata().into_owned();
             for (p, value) in [
-                (P::LOG_ENABLE, PropertyValue::Boolean(false)),
+                (P::ENABLE, PropertyValue::Boolean(false)),
                 (P::RECORD_COUNT, PropertyValue::Unsigned(0)),
             ] {
-                assert!(object.is_writable_property(p));
+                assert!(crate::property_metadata::is_writable_property(&*object, p));
                 assert_error(
                     object.write_property(p, None, value, None).unwrap_err(),
                     ErrorClass::DEVICE,
                     ErrorCode::OPERATIONAL_PROBLEM,
                 );
                 assert_eq!(
-                    object.read_property(P::LOG_ENABLE, None).unwrap(),
+                    object.read_property(P::ENABLE, None).unwrap(),
                     PropertyValue::Boolean(true)
                 );
-                assert_eq!(object.log_buffer_internal().unwrap().record_count(), 0);
+                assert_eq!(
+                    object
+                        .log_buffer()
+                        .and_then(|log| log.buffer_records())
+                        .unwrap()
+                        .record_count(),
+                    0
+                );
                 assert_eq!(object.property_metadata().as_ref(), metadata);
             }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "metadata_rows_tests.rs"]
+mod rows_tests;

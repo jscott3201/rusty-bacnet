@@ -5,7 +5,11 @@
 //!
 //! Each row holds a lease on its point and reads the point's sample stream,
 //! so every value reaches the row's history and the CSV log, whatever the
-//! hub folds together. [`run`] is polled beside the session loop under
+//! hub folds together. A row names its device by instance, so its point
+//! follows the instance (#2795): the hub watches it where the device
+//! answers, and moves it, row and all, once its own reads say the device
+//! went elsewhere; the list is told in a notice. [`run`] is polled beside
+//! the session loop under
 //! `join!`, like the browser, and its loop's arms never await. When the
 //! session ends it shuts the hub down, which cancels every subscription
 //! (Clauses 13.14.2 and 13.15.2), waiting at most [`CANCEL_WAIT`] for the
@@ -19,25 +23,25 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
-use bacnet_client::client::BACnetClient;
-use bacnet_ops::engine::Engine;
 use bacnet_ops::label::{kebab, object_label};
 use bacnet_ops::limits::RequestLimits;
-use bacnet_ops::watch::{
-    self as hub, Backoff, Hub, Lease, Lifetime, MissingDevice, Reads, Samples, Snapshot, Via,
-    Watched, Why,
+use bacnet_ops::target::AddressStyle;
+use bacnet_ops::watch::hub::{
+    self, Backoff, Hub, Lease, Lifetime, MissingDevice, Reads, Samples, Snapshot,
 };
+use bacnet_ops::watch::{Binding, Moved, Point as WatchPoint, Watched, Why};
+use bacnet_ops::{Client, DeviceAddress};
 use bacnet_transport::port::TransportPort;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::mpsc;
 
 use self::csv::{CsvLog, field};
-use self::sample::{Reading, RowFormat};
+use self::sample::{Details, Taken, Writer, Written};
 use super::EventSink;
 use crate::tui::message::{Command, WorkerEvent};
-use crate::tui::watched::{Point, RowId, Sample, Source, WatchCommand, WatchEvent, WatchStats};
+use crate::tui::watched::{Point, RowId, Source, WatchCommand, WatchEvent, WatchStats};
 
 /// Default `--cov-lifetime`, in seconds.
 pub(crate) const DEFAULT_COV_LIFETIME: u32 = 300;
@@ -114,9 +118,10 @@ pub(crate) fn hub_options(options: &WatchOptions) -> hub::WatchOptions {
     }
 }
 
-/// A row's point as the hub watches it: Present_Value by SubscribeCOV on
-/// the object, any other property by SubscribeCOVProperty.
-pub(crate) fn hub_point(point: &Point) -> hub::Point {
+/// A row's point as the hub watches it, following its device's instance
+/// on the row's network (#2795): Present_Value by SubscribeCOV on the
+/// object, any other property by SubscribeCOVProperty.
+pub(crate) fn hub_point(point: &Point) -> WatchPoint {
     let watched = if point.whole_object() {
         Watched::Object
     } else {
@@ -125,8 +130,11 @@ pub(crate) fn hub_point(point: &Point) -> hub::Point {
             index: None,
         }
     };
-    hub::Point {
-        device: point.device,
+    WatchPoint {
+        device: Binding::Follows {
+            instance: point.device,
+            network: point.network,
+        },
         object: point.object,
         watched,
     }
@@ -137,12 +145,19 @@ pub(crate) fn hub_point(point: &Point) -> hub::Point {
 fn source_of(snapshot: &Snapshot, lifetime: u32) -> Option<Source> {
     match (&snapshot.why, snapshot.source) {
         (None, Some(hub::Source::Cov)) => Some(Source::Cov { lifetime }),
-        (Some(Why::Missing), _) => snapshot.note.clone().map(Source::Failed),
+        (Some(Why::Missing | Why::Moved { .. } | Why::Replaced { .. } | Why::Unconfirmed), _) => {
+            snapshot.note.clone().map(Source::Failed)
+        }
         (Some(why), Some(hub::Source::Poll)) => Some(Source::Polled(match why {
             Why::Refused(error) => format!("COV refused: {error}"),
+            Why::ForeignSender { sender } => {
+                format!("notifications name device {sender}, which can't be told apart")
+            }
             Why::NoAnswer(error) => format!("no answer: {error}"),
+            Why::Full(error) => format!("COV table full: {error}"),
             Why::Lapsed(Some(error)) => format!("renewal failed: {error}"),
-            Why::Lapsed(None) | Why::Missing => "renewal stopped".to_string(),
+            Why::Lapsed(None) => "renewal stopped".to_string(),
+            other => format!("polled: {other:?}"),
         })),
         _ => None,
     }
@@ -156,8 +171,12 @@ struct Row {
     source: Source,
     /// Samples the stream had dropped at the last tick.
     dropped: u64,
-    /// How its values are written, from its first read.
-    format: RowFormat,
+    /// Whether its start was over at the last tick.
+    started: bool,
+    /// The device's latest move the row was told of.
+    moved: Option<Moved>,
+    /// Writes its values out with the format of its first read.
+    writer: Writer,
 }
 
 type Closing = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -166,6 +185,8 @@ struct State<'s, T: TransportPort + 'static> {
     sink: &'s EventSink,
     options: &'s WatchOptions,
     hub: Hub<T>,
+    /// How the link writes addresses, for the notices.
+    style: AddressStyle,
     rows: BTreeMap<RowId, Row>,
     /// Notifications the hub's receiver had lost at the last tick.
     lagged: u64,
@@ -182,19 +203,29 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
 
     fn command(&mut self, command: WatchCommand) {
         match command {
-            WatchCommand::Add { row, point } => self.add(row, point),
-            WatchCommand::Remove { row } => {
-                // The hub cancels what the point holds once its last
-                // lease goes.
-                self.rows.remove(&row);
-            }
+            WatchCommand::Add { row, point, at } => self.add(row, point, at),
+            WatchCommand::Remove { row } => self.remove(row),
             WatchCommand::Csv(on) => self.csv(on),
         }
     }
 
-    fn add(&mut self, id: RowId, point: Point) {
+    /// Drop a row. The hub cancels what the point holds once its last
+    /// lease goes; what waited for its first read is lost with it, and
+    /// counted.
+    fn remove(&mut self, id: RowId) {
+        if let Some(row) = self.rows.remove(&id) {
+            self.sink.add_dropped(row.writer.held());
+        }
+    }
+
+    fn add(&mut self, id: RowId, point: Point, at: Option<DeviceAddress>) {
         if self.rows.len() >= MAX_ROWS || self.rows.contains_key(&id) {
             self.source(id, Source::Failed(format!("at most {MAX_ROWS} rows")));
+            return;
+        }
+        if at.is_none() {
+            let missing = format!("device {} is not in the device table", point.device);
+            self.source(id, Source::Failed(missing));
             return;
         }
         match self.hub.watch(hub_point(&point)) {
@@ -208,11 +239,44 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
                         samples,
                         source: Source::Starting,
                         dropped: 0,
-                        format: RowFormat::default(),
+                        started: false,
+                        moved: None,
+                        writer: Writer::new(point),
                     },
                 );
             }
             Err(error) => self.source(id, Source::Failed(error.to_string())),
+        }
+    }
+
+    /// Watch row `id` at the address its device answers at now, by its
+    /// address: the hub can't follow a device that won't say which it is.
+    fn pin(&mut self, id: RowId) {
+        let Some(row) = self.rows.get_mut(&id) else {
+            return;
+        };
+        let mut point = row.lease.point();
+        let at = row.lease.at();
+        tracing::info!(
+            "watch row {id}: device {} won't say which it is at {}; watching that address",
+            row.point.device_label(),
+            at.styled(self.style)
+        );
+        point.device = Binding::At(at);
+        match self.hub.watch(point) {
+            Ok(lease) => {
+                row.samples = lease.samples();
+                row.dropped = 0;
+                row.started = false;
+                row.lease = lease;
+            }
+            Err(error) => {
+                let failed = Source::Failed(error.to_string());
+                self.outbox.push_back(WatchEvent::Source {
+                    row: id,
+                    source: failed,
+                });
+            }
         }
     }
 
@@ -246,61 +310,67 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
     }
 
     /// Every tick: hand each row's new values to the UI and the CSV, report
-    /// a changed source, count what was lost, and report the counters.
-    fn tick(&mut self, rate: &RequestLimits) {
+    /// a changed source, count what was lost, and report the counters. The
+    /// `last`, as the session ends, lets out what waits for a first read.
+    fn tick(&mut self, rate: &RequestLimits, last: bool) {
         let lifetime = self.options.lifetime;
         let mut samples = Vec::new();
         let mut gone = Vec::new();
+        let mut moves = Vec::new();
+        let mut pinned = Vec::new();
         for (&id, row) in &mut self.rows {
             let snapshot = row.lease.snapshot();
-            let polled = snapshot.source == Some(hub::Source::Poll);
-            while let Some(sample) = row.samples.try_next() {
-                let property = row.point.property;
-                let reading = match &sample.values {
-                    Ok(rows) => match sample.via {
-                        Via::Poll => Some(
-                            sample::from_rows(property, rows)
-                                .unwrap_or_else(|| Reading::failed(hub::poll::MISSING.into())),
-                        ),
-                        Via::First | Via::Notification => sample::from_rows(property, rows),
-                    },
-                    // A first read that failed leaves the row without a
-                    // value until the next.
-                    Err(_) if sample.via == Via::First => None,
-                    Err(error) => Some(Reading::failed(error.clone())),
-                };
-                let Some(mut reading) = reading else {
-                    continue;
-                };
-                reading.at = sample.at.into_std();
-                if let (Via::First, Ok(rows)) = (sample.via, &sample.values) {
-                    row.format = RowFormat::from_rows(rows);
-                    self.outbox.push_back(WatchEvent::Details {
-                        row: id,
-                        name: bacnet_ops::format::object_name(rows),
-                        units: row.format.units_name(),
-                    });
+            if snapshot.why == Some(Why::Unconfirmed) {
+                // Its device refuses the read that names it, so the hub
+                // can't follow it (#2795): the row watches its address, as
+                // the list did before following.
+                pinned.push(id);
+                continue;
+            }
+            if snapshot.moved != row.moved {
+                row.moved.clone_from(&snapshot.moved);
+                if let Some(moved) = &snapshot.moved {
+                    tracing::info!(
+                        "watch row {id}: device {} answers at {} now, moved from {}",
+                        row.point.device_label(),
+                        moved.to.styled(self.style),
+                        moved.from.styled(self.style)
+                    );
+                    let (from, to) = (moved.from.styled(self.style), moved.to.styled(self.style));
+                    let notice = (row.point.device_label(), from, to);
+                    if !moves.contains(&notice) {
+                        moves.push(notice);
+                    }
                 }
-                let source = match sample.via {
-                    Via::Notification => "cov",
-                    Via::Poll => "polled",
-                    Via::First if polled => "polled",
-                    Via::First => "cov",
-                };
-                let at = sample
-                    .time
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |since| since.as_millis());
-                let (shown, logged) = row.format.sample(&row.point, reading);
+            }
+            let polled = snapshot.source == Some(hub::Source::Poll);
+            let mut taken = Taken::default();
+            while let Some(sample) = row.samples.try_next() {
+                row.writer.take(sample, polled, &mut taken);
+            }
+            if row.started || last {
+                // The start was over a tick ago, so its first read was
+                // handed on by now: one not among the samples was lost.
+                row.writer.release(polled, &mut taken);
+            }
+            row.started = snapshot.state != hub::Phase::Starting;
+            for Details { name, units } in taken.details {
+                self.outbox.push_back(WatchEvent::Details {
+                    row: id,
+                    name,
+                    units,
+                });
+            }
+            for written in taken.written {
                 if let Some(log) = &self.csv
-                    && !log.line(csv_line(&row.point, &shown, &logged, at, source))
+                    && !log.line(csv_line(&row.point, &written))
                 {
                     self.sink.add_dropped(1);
                 }
-                samples.push((id, shown));
+                samples.push((id, written.shown));
             }
             let dropped = row.samples.dropped();
-            self.sink.add_dropped(dropped - row.dropped);
+            self.sink.add_dropped(dropped - row.dropped + taken.dropped);
             row.dropped = dropped;
             if let Some(source) = source_of(&snapshot, lifetime)
                 && source != row.source
@@ -316,7 +386,7 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
                     }
                     Source::Starting => {}
                 }
-                if snapshot.state == hub::State::Gone {
+                if snapshot.state == hub::Phase::Gone {
                     // Nothing watches it any more.
                     gone.push(id);
                 }
@@ -326,7 +396,15 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
             }
         }
         for id in gone {
-            self.rows.remove(&id);
+            self.remove(id);
+        }
+        for id in pinned {
+            self.pin(id);
+        }
+        for (device, from, to) in moves {
+            self.outbox.push_back(WatchEvent::Notice(format!(
+                "Device {device} moved from {from} to {to}; its watch rows follow it."
+            )));
         }
         if !samples.is_empty() {
             samples.sort_by_key(|(_, sample)| sample.at);
@@ -340,6 +418,7 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
         let stats = WatchStats {
             subscriptions: hub_stats.cov + hub_stats.cancelling,
             recent_requests: rate.recent(),
+            agent_requests: rate.recent_agents(),
             csv: self.csv.as_ref().map(|log| log.path.display().to_string()),
         };
         if stats != self.stats {
@@ -365,19 +444,15 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
     }
 }
 
-/// One CSV line: the value in full (`logged`), not the screen's rounding.
-fn csv_line(
-    point: &Point,
-    sample: &Sample,
-    logged: &Result<String, String>,
-    at: u128,
-    source: &str,
-) -> String {
-    let value = match logged {
+/// One CSV line: the value in full, not the screen's rounding.
+fn csv_line(point: &Point, written: &Written) -> String {
+    let value = match &written.logged {
         Ok(value) => value.clone(),
         Err(error) => format!("error: {error}"),
     };
-    let flags = sample
+    let (at, source) = (written.time, written.source);
+    let flags = written
+        .shown
         .flags
         .map(|flags| flags.badges().concat())
         .unwrap_or_default();
@@ -392,17 +467,28 @@ fn csv_line(
     )
 }
 
-/// Serve watch commands until `commands` closes or the session is
-/// cancelled, then shut the hub down, cancelling every subscription.
+/// The watch list's hub over `client`, with how its link writes
+/// addresses. The session makes it before the MCP listener's, so it takes
+/// the client's first range of subscriber process identifiers whatever
+/// order the workers start in (#2185).
+pub(crate) fn hub<T: TransportPort + 'static>(
+    client: &Client<T>,
+    options: &WatchOptions,
+) -> Result<(Hub<T>, AddressStyle), String> {
+    let hub = Hub::new(client.clone(), hub_options(options)).map_err(|error| error.to_string())?;
+    Ok((hub, client.address_style()))
+}
+
+/// Serve watch commands on `hub` until `commands` closes or the session
+/// is cancelled, then shut the hub down, cancelling every subscription.
 pub(crate) async fn run<T: TransportPort + 'static>(
-    client: &Arc<BACnetClient<T>>,
+    hub: Result<(Hub<T>, AddressStyle), String>,
     sink: &EventSink,
     mut commands: mpsc::Receiver<Command>,
     rate: &Arc<RequestLimits>,
     options: &WatchOptions,
 ) {
-    let engine = Arc::new(Engine::new(Arc::clone(client), Arc::clone(rate)));
-    let hub = match Hub::new(engine, hub_options(options)) {
+    let (hub, style) = match hub {
         Ok(hub) => hub,
         Err(error) => {
             tracing::error!("the watch list can't start: {error}");
@@ -413,6 +499,7 @@ pub(crate) async fn run<T: TransportPort + 'static>(
         sink,
         options,
         hub,
+        style,
         rows: BTreeMap::new(),
         lagged: 0,
         csv: None,
@@ -433,7 +520,7 @@ pub(crate) async fn run<T: TransportPort + 'static>(
                 None => break,
             },
             Some(()) = closing.next(), if !closing.is_empty() => {}
-            _ = tick.tick() => state.tick(rate),
+            _ = tick.tick() => state.tick(rate, false),
         }
         for log in state.closing.drain(..) {
             closing.push(Box::pin(log.close()));
@@ -441,7 +528,7 @@ pub(crate) async fn run<T: TransportPort + 'static>(
         state.send_outbox();
     }
     // The CSV gets what arrived since the last tick.
-    state.tick(rate);
+    state.tick(rate, true);
     state.rows.clear();
     state.hub.shutdown(CANCEL_WAIT).await;
     if let Some(log) = state.csv.take() {

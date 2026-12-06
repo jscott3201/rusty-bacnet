@@ -1,11 +1,11 @@
 use super::*;
-use crate::cov::MultipleRefusal;
-use bacnet_services::cov_multiple::{COVReference, COVSubscriptionSpecification};
+use bacnet_device_core::cov::MultipleRefusal;
+use bacnet_services::cov_multiple::{CovReference, CovSubscriptionSpecification};
 use bacnet_types::constructed::PropertyReference;
 use bacnet_types::error::RemoteError;
 
 fn encode_unchecked(
-    specs: &[COVSubscriptionSpecification],
+    specs: &[CovSubscriptionSpecification],
     lifetime: Option<u32>,
     max_notification_delay: Option<u32>,
 ) -> BytesMut {
@@ -49,9 +49,9 @@ fn subscribe_cov_property_multiple_rejects_invalid_service_parameters() {
     let db = make_db_with_ai();
     let mut table = CovSubscriptionTable::new();
     let mac = vec![192, 168, 1, 1, 0xBA, 0xC0];
-    let specs = vec![COVSubscriptionSpecification {
+    let specs = vec![CovSubscriptionSpecification {
         monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap(),
-        list_of_cov_references: vec![COVReference {
+        list_of_cov_references: vec![CovReference {
             monitored_property: PropertyReference {
                 property_identifier: PropertyIdentifier::PRESENT_VALUE,
                 property_array_index: None,
@@ -102,7 +102,7 @@ fn subscribe_cov_property_multiple_context_delay_is_last_write_wins_per_form() {
     let mut table = CovSubscriptionTable::new();
     let mac = vec![192, 168, 1, 1, 0xBA, 0xC0];
     let oid = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap();
-    let reference = |property_identifier| COVReference {
+    let reference = |property_identifier| CovReference {
         monitored_property: PropertyReference {
             property_identifier,
             property_array_index: None,
@@ -120,7 +120,7 @@ fn subscribe_cov_property_multiple_context_delay_is_last_write_wins_per_form() {
             list_of_cov_subscription_specifications: if properties.is_empty() {
                 Vec::new()
             } else {
-                vec![COVSubscriptionSpecification {
+                vec![CovSubscriptionSpecification {
                     monitored_object_identifier: oid,
                     list_of_cov_references: properties.iter().copied().map(reference).collect(),
                 }]
@@ -145,7 +145,7 @@ fn subscribe_cov_property_multiple_context_delay_is_last_write_wins_per_form() {
     assert!(subscribe(1, false, 900, 30, &[]).unwrap().is_empty());
     assert!(subscribe(2, false, 900, 30, &[]).unwrap().is_empty());
     // Rejected late input leaves every stored delay unchanged.
-    let specs = vec![COVSubscriptionSpecification {
+    let specs = vec![CovSubscriptionSpecification {
         monitored_object_identifier: oid,
         list_of_cov_references: vec![reference(pv)],
     }];
@@ -187,9 +187,9 @@ fn clockless_timestamped_first_reference_is_refused_by_name_but_can_cancel() {
     let mut table = CovSubscriptionTable::new();
     let mac = vec![192, 168, 1, 1, 0xBA, 0xC0];
     let oid = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap();
-    let specifications = vec![COVSubscriptionSpecification {
+    let specifications = vec![CovSubscriptionSpecification {
         monitored_object_identifier: oid,
-        list_of_cov_references: vec![COVReference {
+        list_of_cov_references: vec![CovReference {
             monitored_property: PropertyReference {
                 property_identifier: PropertyIdentifier::PRESENT_VALUE,
                 property_array_index: None,
@@ -244,7 +244,9 @@ fn clockless_timestamped_first_reference_is_refused_by_name_but_can_cancel() {
                 subscriber_process_identifier: 1,
                 monitored_object_identifier: oid,
                 issue_confirmed_notifications: false,
-                expires_at: Some(crate::runtime_clock::now() + Duration::from_secs(300)),
+                expires_at: Some(
+                    crate::runtime_clock::core_now() + bacnet_time::Duration::from_secs(300),
+                ),
                 last_notified_observation: None,
                 monitored_property: Some(PropertyIdentifier::PRESENT_VALUE),
                 monitored_property_array_index: None,
@@ -322,9 +324,9 @@ fn timestamped_admission_captures_the_initial_report_with_the_clock_it_validated
         issue_confirmed_notifications: false,
         lifetime: Some(300),
         max_notification_delay: Some(10),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: oid,
-            list_of_cov_references: vec![COVReference {
+            list_of_cov_references: vec![CovReference {
                 monitored_property: PropertyReference {
                     property_identifier: PropertyIdentifier::PRESENT_VALUE,
                     property_array_index: None,

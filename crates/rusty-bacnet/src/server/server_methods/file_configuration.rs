@@ -3,7 +3,7 @@ use super::super::*;
 use bacnet_objects::file::FileConfiguration;
 use bacnet_types::enums::{FileAccessMethod, ObjectType};
 use bacnet_types::primitives::ObjectIdentifier;
-use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{PyBytes, PyList};
 
 const INVALID_ACCESS_METHOD: &str = "access_method must be 'stream' or 'record'";
@@ -39,17 +39,17 @@ impl BACnetServer {
         operation: impl FnOnce(&dyn FileConfiguration) -> PyResult<R>,
     ) -> PyResult<R> {
         let oid = file_oid(instance)?;
-        let guard = self.lock_pending()?;
+        let guard = self.lock_pending();
+        self.check_start_not_in_flight()?;
         if self.started.load(Ordering::Acquire) {
-            return Err(PyRuntimeError::new_err(STARTED_CONFIGURATION));
+            return Err(already_started(STARTED_CONFIGURATION));
         }
         let object = guard
             .iter()
-            .rev()
             .find(|object| object.object_identifier() == oid)
             .ok_or_else(|| missing_file(instance))?;
         let configuration = object
-            .file_configuration_internal()
+            .file_configuration()
             .ok_or_else(|| missing_configuration(instance))?;
         operation(configuration)
     }
@@ -60,17 +60,17 @@ impl BACnetServer {
         operation: impl FnOnce(&mut dyn FileConfiguration) -> PyResult<R>,
     ) -> PyResult<R> {
         let oid = file_oid(instance)?;
-        let mut guard = self.lock_pending()?;
+        let mut guard = self.lock_pending();
+        self.check_start_not_in_flight()?;
         if self.started.load(Ordering::Acquire) {
-            return Err(PyRuntimeError::new_err(STARTED_CONFIGURATION));
+            return Err(already_started(STARTED_CONFIGURATION));
         }
         let object = guard
             .iter_mut()
-            .rev()
             .find(|object| object.object_identifier() == oid)
             .ok_or_else(|| missing_file(instance))?;
         let configuration = object
-            .file_configuration_internal_mut()
+            .file_configuration_mut()
             .ok_or_else(|| missing_configuration(instance))?;
         operation(configuration)
     }
@@ -176,74 +176,15 @@ mod tests {
     use bacnet_objects::binary::BinaryValueObject;
     use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier};
     use bacnet_types::error::Error;
+    use pyo3::exceptions::PyRuntimeError;
     use std::borrow::Cow;
 
     fn test_server() -> BACnetServer {
-        BACnetServer {
-            registered_network_port: None,
-            inner: Arc::new(Mutex::new(None)),
-            device_instance: 1,
-            segmentation_supported: bacnet_types::enums::Segmentation::NONE,
-            apdu_segment_timeout_ms: 5000,
-            device_name: "Test Device".into(),
-            transport_type: "bip".into(),
-            interface: "0.0.0.0".into(),
-            port: 0,
-            broadcast_address: "255.255.255.255".into(),
-            share_port_by_address: false,
-            bip_mode: Default::default(),
-            bip6_foreign: None,
-            multicast: None,
-            sc_hub: None,
-            sc_vmac: None,
-            sc_device_uuid: [0; 16],
-            sc_npdu_admission_policy: Default::default(),
-            sc_ca_cert: None,
-            sc_client_cert: None,
-            sc_client_key: None,
-            sc_heartbeat_interval_ms: None,
-            sc_heartbeat_timeout_ms: None,
-            ipv6_interface: None,
-            mstp: crate::mstp_py::MstpOptions {
-                serial_port: None,
-                baud: 38_400,
-                mac: 1,
-                max_master: 127,
-                max_info_frames: 1,
-                extended_frames: false,
-                echo: false,
-                echo_grace_ms: None,
-                timing: crate::mstp_py::MstpTiming::default(),
-            },
-            dcc_password: None,
-            mutation_policy: bacnet_server::mutation::MutationPolicy::default(),
-            mutation_callback: None,
-            dcc_policy: server::DccPolicy::default(),
-            dcc_source_restriction: None,
-            dcc_disable_rate_limit: None,
-            reinit_password: None,
-            reinitialize: None,
-            request_admission_policy: server::RequestAdmissionPolicy::default(),
-            read_property_multiple_budget: server::ReadPropertyMultipleBudget::default(),
-            get_alarm_summary_budget: server::GetAlarmSummaryBudget::default(),
-            get_enrollment_summary_budget: server::GetEnrollmentSummaryBudget::default(),
-            atomic_read_file_budget: server::AtomicReadFileBudget::default(),
-            atomic_write_file_budget: server::AtomicWriteFileBudget::default(),
-            read_range_budget: server::ReadRangeBudget::default(),
-            get_event_information_budget: server::GetEventInformationBudget::default(),
-            cov_policy: server::CovPolicy::default(),
-            time_sync_policy: server::TimeSyncPolicy::default(),
-            audit_notification_sink: None,
-            audit_reporters: None,
-            audit_recipient: std::sync::Mutex::new(None),
-            device_bindings: std::collections::BTreeMap::new(),
-            forwarding_configuration_started: AtomicBool::new(false),
-            started: Arc::new(AtomicBool::new(false)),
-            pending_objects: std::sync::Mutex::new(Vec::new()),
-            pending_forwarder_save_counters: std::sync::Mutex::new(Vec::new()),
-            forwarder_save_counters: Arc::new(std::sync::Mutex::new(Vec::new())),
-            router: None,
-        }
+        let mut server = BACnetServer::unconfigured(crate::server::ServerHost::own(), 1);
+        server.device_name = "Test Device".into();
+        server.interface = std::net::Ipv4Addr::UNSPECIFIED;
+        server.broadcast_address = "255.255.255.255".into();
+        server
     }
 
     fn file(instance: u32, name: &str, data: &[u8]) -> FileObject {
@@ -277,7 +218,7 @@ mod tests {
             _property: PropertyIdentifier,
             _array_index: Option<u32>,
         ) -> Result<PropertyValue, Error> {
-            Err(Error::Encoding("not used by this test".into()))
+            Err(Error::unsupported("not used by this test"))
         }
 
         fn write_property(
@@ -287,16 +228,47 @@ mod tests {
             _value: PropertyValue,
             _priority: Option<u8>,
         ) -> Result<(), Error> {
-            Err(Error::Encoding("not used by this test".into()))
+            Err(Error::unsupported("not used by this test"))
         }
 
-        fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-            Cow::Borrowed(&[])
+        fn property_metadata(
+            &self,
+        ) -> Cow<'_, [bacnet_objects::property_metadata::PropertyMetadata]> {
+            use bacnet_objects::property_metadata::{
+                PropertyConformance as C, PropertyMetadata as M, PropertyWriteCapability as W,
+            };
+            const ROWS: &[M] = &[
+                M::new(
+                    PropertyIdentifier::OBJECT_IDENTIFIER,
+                    C::RequiredRead,
+                    None,
+                    W::ReadOnly,
+                ),
+                M::new(
+                    PropertyIdentifier::OBJECT_NAME,
+                    C::RequiredRead,
+                    None,
+                    W::ReadOnly,
+                ),
+                M::new(
+                    PropertyIdentifier::OBJECT_TYPE,
+                    C::RequiredRead,
+                    None,
+                    W::ReadOnly,
+                ),
+                M::new(
+                    PropertyIdentifier::PROPERTY_LIST,
+                    C::RequiredRead,
+                    None,
+                    W::ReadOnly,
+                ),
+            ];
+            Cow::Borrowed(ROWS)
         }
     }
 
     #[test]
-    fn pending_lookup_uses_file_identity_and_reverse_replacement_order() {
+    fn pending_lookup_uses_file_identity() {
         Python::initialize();
         let server = test_server();
         server
@@ -306,7 +278,7 @@ mod tests {
             .push_pending(Box::new(BinaryValueObject::new(4, "NON-FILE").unwrap()))
             .unwrap();
         server
-            .push_pending(Box::new(file(4, "SECOND", b"second")))
+            .push_pending(Box::new(file(5, "SECOND", b"second")))
             .unwrap();
 
         Python::attach(|py| {
@@ -315,23 +287,51 @@ mod tests {
                 .unwrap();
         });
 
-        let guard = server.lock_pending().unwrap();
+        let guard = server.lock_pending();
         assert_eq!(
             guard[0]
-                .file_configuration_internal()
-                .unwrap()
-                .stream_data()
-                .unwrap(),
-            b"first"
-        );
-        assert_eq!(
-            guard[2]
-                .file_configuration_internal()
+                .file_configuration()
                 .unwrap()
                 .stream_data()
                 .unwrap(),
             b"effective"
         );
+        assert_eq!(
+            guard[2]
+                .file_configuration()
+                .unwrap()
+                .stream_data()
+                .unwrap(),
+            b"second"
+        );
+    }
+
+    /// A panic under the pending-objects lock leaves configuration working:
+    /// the lock is taken as the panic left it, where it once raised
+    /// `RuntimeError` "lock poisoned" (#2559).
+    #[test]
+    fn a_poisoned_pending_lock_still_configures_files() {
+        Python::initialize();
+        let server = test_server();
+        server
+            .push_pending(Box::new(file(9, "FILE", b"kept")))
+            .unwrap();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = server.pending_objects.lock();
+            panic!("poison the pending objects");
+        }));
+        assert!(unwound.is_err());
+        assert!(server.pending_objects.is_poisoned());
+        Python::attach(|py| {
+            server
+                .set_file_data(9, &PyBytes::new(py, b"changed"))
+                .unwrap();
+            assert_eq!(server.get_file_data(py, 9).unwrap().as_bytes(), b"changed");
+        });
+        server
+            .push_pending(Box::new(file(10, "SECOND", b"two")))
+            .unwrap();
+        assert_eq!(server.lock_pending().len(), 2);
     }
 
     #[test]
@@ -413,12 +413,17 @@ mod tests {
             let error = started
                 .set_file_data(8, &PyBytes::new(py, b"changed"))
                 .unwrap_err();
+            // A lifecycle refusal (#2819): BacnetStateError, still a
+            // RuntimeError, with its text unchanged.
             assert!(error.is_instance_of::<PyRuntimeError>(py));
+            assert!(error.is_instance_of::<crate::errors::BacnetError>(py));
+            let state: String = error.value(py).getattr("state").unwrap().extract().unwrap();
+            assert_eq!(state, "already_started");
             assert_eq!(py_message(py, &error), STARTED_CONFIGURATION);
         });
         assert_eq!(
-            started.lock_pending().unwrap()[0]
-                .file_configuration_internal()
+            started.lock_pending()[0]
+                .file_configuration()
                 .unwrap()
                 .stream_data()
                 .unwrap(),
@@ -429,7 +434,7 @@ mod tests {
         drained
             .push_pending(Box::new(file(9, "DRAINED", b"gone")))
             .unwrap();
-        drained.lock_pending().unwrap().drain(..);
+        drained.lock_pending().drain(..);
         Python::attach(|py| {
             let error = drained.get_file_data(py, 9).unwrap_err();
             assert!(error.is_instance_of::<PyValueError>(py));

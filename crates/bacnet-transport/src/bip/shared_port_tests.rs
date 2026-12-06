@@ -169,8 +169,7 @@ async fn a_bbmd_and_a_foreign_device_share_a_port_on_two_addresses() {
             t.enable_foreign_device_registration(ForeignDevicePolicy::default());
         } else {
             t.register_as_foreign_device(ForeignDeviceConfig {
-                bbmd_ip,
-                bbmd_port: port,
+                bbmd: (bbmd_ip, port).into(),
                 renewal_interval: None,
                 ttl: 60,
             });
@@ -313,7 +312,7 @@ async fn an_address_and_port_are_not_shared_twice() {
         squatter(Ipv4Addr::UNSPECIFIED).is_err(),
         "SO_REUSEADDR on 0.0.0.0"
     );
-    let [mut node] = [node];
+    let [node] = [node];
     node.transport.stop().await.unwrap();
 }
 

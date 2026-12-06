@@ -17,8 +17,9 @@ use bacnet_transport::sc_tls::{DirectAcceptConfig, DirectListener, ScNodeTlsConf
 use bacnet_types::enums::LifeSafetyState;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::AtomicUsize;
-use tokio_rustls::rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 
+#[path = "direct_principal_admission_tests.rs"]
+mod admission;
 #[path = "direct_principal_certificate_tests.rs"]
 mod certificates;
 #[path = "direct_principal_complete_tests.rs"]
@@ -40,31 +41,14 @@ use super::warn_spy;
 const PEER_MAC: [u8; 6] = [0x22; 6];
 const PEER_UUID: [u8; 16] = [7; 16];
 
-struct TestCa {
-    params: rcgen::CertificateParams,
-    key: rcgen::KeyPair,
-    der: CertificateDer<'static>,
-}
+struct TestCa(bacnet_test_pki::Ca);
 impl TestCa {
     fn new() -> Self {
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = rcgen::KeyPair::generate().unwrap();
-        let der = params.self_signed(&key).unwrap().der().clone();
-        Self { params, key, der }
+        Self(bacnet_test_pki::Ca::new())
     }
     fn tls(&self, name: &str) -> ScNodeTlsConfig {
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = rcgen::CertificateParams::new(vec![name.into()])
-            .unwrap()
-            .signed_by(&key, &rcgen::Issuer::from_params(&self.params, &self.key))
-            .unwrap();
-        ScNodeTlsConfig::from_der(
-            vec![self.der.clone()],
-            vec![cert.der().clone()],
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )
-        .unwrap()
+        let leaf = self.0.leaf(bacnet_test_pki::Spec::names([name]));
+        ScNodeTlsConfig::from_der(vec![self.0.der()], leaf.chain(), leaf.key().der()).unwrap()
     }
 }
 
@@ -95,6 +79,15 @@ struct Fixture {
 }
 impl Fixture {
     async fn new(ca: &TestCa, config: ServerConfig, db: ObjectDatabase) -> Self {
+        Self::with_peers(ca, config, db, 1).await
+    }
+    /// A fixture whose listener keeps up to `peers` connections at once.
+    async fn with_peers(
+        ca: &TestCa,
+        config: ServerConfig,
+        db: ObjectDatabase,
+        peers: usize,
+    ) -> Self {
         let (listener, admitted) = DirectListener::start(
             DirectAcceptConfig::new(
                 "127.0.0.1:0".parse().unwrap(),
@@ -102,7 +95,7 @@ impl Fixture {
                 [9; 16],
                 ca.tls("localhost"),
             )
-            .with_max_established_peers(1),
+            .with_max_established_peers(peers),
         )
         .await
         .unwrap();
@@ -128,6 +121,19 @@ impl Fixture {
         tls: ScNodeTlsConfig,
         configure: impl FnOnce(&mut ScConnection),
     ) -> Peer {
+        self.connect(tls, PEER_MAC, PEER_UUID, configure).await
+    }
+    /// A peer that claims `vmac` and `uuid` in place of the usual pair.
+    async fn peer_as(&mut self, tls: ScNodeTlsConfig, vmac: [u8; 6], uuid: [u8; 16]) -> Peer {
+        self.connect(tls, vmac, uuid, |_| {}).await
+    }
+    async fn connect(
+        &mut self,
+        tls: ScNodeTlsConfig,
+        vmac: [u8; 6],
+        uuid: [u8; 16],
+        configure: impl FnOnce(&mut ScConnection),
+    ) -> Peer {
         let url = format!(
             "wss://localhost:{}/.bacnet/sc",
             self.listener.local_addr().port()
@@ -135,7 +141,7 @@ impl Fixture {
         let ws = bounded(TlsWebSocket::connect_direct(&url, tls))
             .await
             .unwrap();
-        let mut connection = ScConnection::new(PEER_MAC, PEER_UUID);
+        let mut connection = ScConnection::new(vmac, uuid);
         configure(&mut connection);
         let mut wire = BytesMut::new();
         encode_sc_message(&mut wire, &connection.build_connect_request());
@@ -185,7 +191,7 @@ impl Fixture {
         );
         peer.ws.send(&wire).await.unwrap();
         let admitted = bounded(self.admitted.recv()).await.unwrap();
-        assert_eq!(admitted.source_mac.as_ref(), PEER_MAC);
+        assert_eq!(admitted.source_mac.as_ref(), peer.connection.local_vmac);
         assert!(admitted.provenance.direct_sc_identity().is_some());
         admitted
     }
@@ -248,6 +254,17 @@ async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(3), future)
         .await
         .expect("fixture made no progress")
+}
+
+/// What a peer reads once the listener stops (#2520): its Disconnect-Request,
+/// which is no application frame, then the close that ends the stream.
+async fn assert_listener_goodbye(ws: &TlsWebSocket) {
+    let request = bounded(ws.recv()).await.expect("no Disconnect-Request");
+    assert_eq!(
+        decode_sc_message(&request).unwrap().function,
+        bacnet_transport::sc_frame::ScFunction::DisconnectRequest
+    );
+    assert!(bounded(ws.recv()).await.is_err());
 }
 fn csv_oid() -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::CHARACTERSTRING_VALUE, 1).unwrap()

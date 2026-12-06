@@ -1,11 +1,12 @@
 //! An opt-in, bounded and lossy tap on the link-layer frames a transport
 //! sends and receives (#957).
 //!
-//! B/IP, B/IPv6, BACnet/SC and MS/TP each own a [`FrameTap`], reached with
-//! their `frame_tap()` method (through `BACnetClient::transport()` on a
-//! running client). [`FrameTap::subscribe`] returns a [`FrameTapReceiver`]
-//! that gets a [`TappedFrame`] for every frame the transport sends, and
-//! every frame it receives, control traffic included:
+//! B/IP, B/IPv6, BACnet/SC, MS/TP and Ethernet each own a [`FrameTap`],
+//! reached with their `frame_tap()` method (through
+//! `BACnetClient::transport()` on a running client). [`FrameTap::subscribe`]
+//! returns a [`FrameTapReceiver`] that gets a [`TappedFrame`] for every frame
+//! the transport sends, and every frame it receives, control traffic
+//! included:
 //!
 //! - B/IP and B/IPv6: every BVLL message, as the UDP datagram's payload. A
 //!   received one appears if the transport takes it: what a B/IP broadcast
@@ -14,17 +15,38 @@
 //!   WebSocket message's payload.
 //! - MS/TP: every frame, preamble to CRC, Token and Poll For Master
 //!   included, that the station sends or hears on the line: other
-//!   stations' traffic too, since the bus is shared. Frames are found from
-//!   the octets alone, without the master node's inter-octet timing, so one
-//!   the node aborted for a gap can still appear.
+//!   stations' traffic too, since the bus is shared. Frames are found with
+//!   the master node's inter-octet timing: a frame the node gives up, for a
+//!   silence longer than T_frame_abort in the middle of it or because it
+//!   started to send, is not reported.
+//! - Ethernet: every 802.3 frame, from the destination MAC to the padding,
+//!   as the packet socket sends or reads it (the network card adds and
+//!   strips the frame check sequence). XID and TEST commands and their
+//!   responses are included. A received frame appears if the transport
+//!   takes it: one addressed to this station or to the broadcast, and not
+//!   sent from this station's MAC, whatever the node then does with it.
 //!
 //! # What it is not
 //!
 //! The tap sees what this process sends and receives, inside the process.
-//! On B/IP, B/IPv6 and BACnet/SC that is this node's own traffic only, so
-//! it does not replace a wire capture. For BACnet/SC it is the plaintext:
+//! On B/IP, B/IPv6, BACnet/SC and Ethernet that is this node's own traffic
+//! only, so it does not replace a wire capture. For BACnet/SC it is the plaintext:
 //! frames are taken before TLS encrypts them on the way out and after it
 //! decrypts them on the way in.
+//!
+//! # Order
+//!
+//! A receiver gets frames in the order the transport hands them over, and
+//! a reply never comes ahead of the request that drew it (#2519). On B/IP,
+//! B/IPv6, BACnet/SC and Ethernet one task sends while another receives, so
+//! a send is handed over just before the socket writes it, and a received
+//! frame just after the read: an answer that comes back while the send has
+//! yet to return still follows it. Frames that cross on the wire, neither
+//! answering the other, may come either way round. A sent frame is reported
+//! even if its write then fails or is given up; the sender learns of the
+//! failure as before. On MS/TP one task writes and reads the line, so a
+//! frame is reported once written, before the station reads on, and a frame
+//! whose write fails is not reported.
 //!
 //! # Cost and loss
 //!
@@ -35,7 +57,10 @@
 //! [`FrameTap::subscribe_with_capacity`]). The transport never waits for a
 //! receiver: a frame that finds a receiver's queue full is dropped for that
 //! receiver and counted, in [`FrameTapReceiver::dropped`] and in the
-//! tap-wide [`FrameTapCounters::dropped`].
+//! tap-wide [`FrameTapCounters::dropped`]. The next frame queued to that
+//! receiver carries the size of the gap in front of it, in
+//! [`TappedFrame::missed_before`], so a reader can tell where frames went
+//! missing; the queue keeps the oldest frames and loses the newest.
 //!
 //! ```
 //! use bacnet_transport::tap::FrameTap;
@@ -51,10 +76,12 @@
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex, Weak};
+use std::task::{Context, Poll};
+use std::time::{Instant, SystemTime};
 
 use bacnet_types::data_link::DataLink;
+use bacnet_types::sync::MutexExt;
 use bytes::Bytes;
 use tokio::sync::mpsc;
 
@@ -70,7 +97,8 @@ pub const DEFAULT_TAP_CAPACITY: usize = 1024;
 pub enum TapDirection {
     /// Received by this node.
     Inbound,
-    /// Sent by this node.
+    /// Handed to the socket by this node to send: on MS/TP, written to the
+    /// line. See [Order](crate::tap#order) for a send that then fails.
     Outbound,
 }
 
@@ -87,15 +115,25 @@ pub enum TapPeer {
     /// MS/TP: the frame's source station for an inbound frame, its
     /// destination (255 for broadcast) for an outbound one.
     Mstp(u8),
+    /// Ethernet: the frame's source MAC for an inbound frame, its
+    /// destination MAC (the all-ones broadcast included) for an outbound
+    /// one.
+    Ethernet([u8; 6]),
 }
 
-/// One link-layer frame a transport sent or received.
+/// One link-layer frame a transport sent or received, as one receiver got
+/// it: every receiver gets its own copy, which differs from the others'
+/// only in [`missed_before`](Self::missed_before).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TappedFrame {
     /// Wall-clock time the transport handed the frame to the tap: just
-    /// after the send returned, or just after the receive did.
+    /// before the socket write for a sent frame (on MS/TP, just after it),
+    /// just after the read for a received one. See [Order](crate::tap#order).
     pub timestamp: SystemTime,
+    /// Monotonic time at the same capture point as [`Self::timestamp`].
+    /// Use this for elapsed times: wall-clock adjustments cannot reorder it.
+    pub monotonic_timestamp: Instant,
     /// Sent or received.
     pub direction: TapDirection,
     /// The data link the frame is on.
@@ -103,8 +141,16 @@ pub struct TappedFrame {
     /// The other end.
     pub peer: TapPeer,
     /// The frame as the link carries it: a BVLL message for B/IP and
-    /// B/IPv6, a BVLC-SC message for BACnet/SC, a whole frame for MS/TP.
+    /// B/IPv6, a BVLC-SC message for BACnet/SC, a whole frame for MS/TP,
+    /// and a whole 802.3 frame, headers and padding, for Ethernet.
     pub bytes: Bytes,
+    /// Frames this receiver lost to its full queue since the frame queued
+    /// to it before this one (since it subscribed, for its first frame):
+    /// the gap just ahead of this frame. Frames lost after the last one
+    /// queued show only in [`FrameTapReceiver::dropped`] until another
+    /// frame is queued, so `dropped` is the sum of this over the frames
+    /// queued so far plus that trailing gap.
+    pub missed_before: u64,
 }
 
 /// A snapshot of a tap's counts.
@@ -124,6 +170,10 @@ pub struct FrameTapCounters {
 struct Sink {
     tx: mpsc::Sender<TappedFrame>,
     dropped: Arc<AtomicU64>,
+    /// Frames dropped for this receiver since the last one queued to it,
+    /// for the next frame's [`TappedFrame::missed_before`]. Read and written
+    /// only under the sinks lock, in [`FrameTap::publish`].
+    gap: u64,
 }
 
 #[derive(Default)]
@@ -170,6 +220,7 @@ impl FrameTap {
         sinks.push(Sink {
             tx,
             dropped: dropped.clone(),
+            gap: 0,
         });
         drop(sinks);
         self.shared.subscribers.fetch_add(1, Ordering::Release);
@@ -210,37 +261,141 @@ impl FrameTap {
         }
     }
 
-    #[cold]
-    #[inline(never)]
-    fn publish(&self, direction: TapDirection, link: DataLink, peer: TapPeer, bytes: &[u8]) {
+    /// Hand a frame to the receivers as a transport would: for tests in
+    /// other crates (feature `test-support`), which can't build a
+    /// [`TappedFrame`] or reach a transport's own calls.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn record_for_test(
+        &self,
+        direction: TapDirection,
+        link: DataLink,
+        peer: TapPeer,
+        bytes: &[u8],
+    ) {
+        self.record(direction, link, || peer, bytes);
+    }
+
+    /// Stage the moment a publisher has met a full queue and not yet
+    /// counted it, for tests in other crates (feature `test-support`).
+    ///
+    /// Holds the sinks lock as `record` does, offers the frame to
+    /// every receiver, and runs `while_in_flight` before it counts the
+    /// rejections. A receiver that closes inside `while_in_flight` has to
+    /// wait for the count to finish.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn record_with_overflow_in_flight_for_test(
+        &self,
+        direction: TapDirection,
+        link: DataLink,
+        peer: TapPeer,
+        bytes: &[u8],
+        while_in_flight: impl FnOnce(&OverflowInFlight),
+    ) {
+        let mut sinks = self.lock_sinks();
         let frame = TappedFrame {
             timestamp: SystemTime::now(),
+            monotonic_timestamp: Instant::now(),
             direction,
             link,
             peer,
             bytes: Bytes::copy_from_slice(bytes),
+            missed_before: 0,
         };
+        let mut full = Vec::new();
+        let mut rejected = Vec::new();
+        for (index, sink) in sinks.iter_mut().enumerate() {
+            let mut copy = frame.clone();
+            copy.missed_before = sink.gap;
+            match sink.tx.try_send(copy) {
+                Ok(()) => sink.gap = 0,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    sink.gap = sink.gap.saturating_add(1);
+                    full.push(sink.tx.clone());
+                    rejected.push(index);
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {}
+            }
+        }
+        while_in_flight(&OverflowInFlight { full });
+        for index in rejected {
+            sinks[index].dropped.fetch_add(1, Ordering::Relaxed);
+            self.shared.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn publish(&self, direction: TapDirection, link: DataLink, peer: TapPeer, bytes: &[u8]) {
+        let bytes = Bytes::copy_from_slice(bytes);
+        // A rejected frame is counted while this lock is held: a receiver's
+        // `close` takes the lock after sealing its queue, so its final count
+        // includes a rejection in flight. Keep the count under the lock;
+        // `record_with_overflow_in_flight_for_test` mirrors this loop.
         let mut sinks = self.lock_sinks();
-        sinks.retain(|sink| match sink.tx.try_send(frame.clone()) {
-            Ok(()) => {
-                self.shared.delivered.fetch_add(1, Ordering::Relaxed);
-                true
+        // Stamped under the lock, so that frames two threads report at once
+        // are queued in the order of their timestamps.
+        let frame = TappedFrame {
+            timestamp: SystemTime::now(),
+            monotonic_timestamp: Instant::now(),
+            direction,
+            link,
+            peer,
+            bytes,
+            missed_before: 0,
+        };
+        sinks.retain_mut(|sink| {
+            // Each receiver gets its own copy (the octets are shared), with
+            // the gap in front of it.
+            let mut copy = frame.clone();
+            copy.missed_before = sink.gap;
+            match sink.tx.try_send(copy) {
+                Ok(()) => {
+                    sink.gap = 0;
+                    self.shared.delivered.fetch_add(1, Ordering::Relaxed);
+                    true
+                }
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    sink.gap = sink.gap.saturating_add(1);
+                    sink.dropped.fetch_add(1, Ordering::Relaxed);
+                    self.shared.dropped.fetch_add(1, Ordering::Relaxed);
+                    true
+                }
+                // The receiver is gone; its drop already counted it out.
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
             }
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                sink.dropped.fetch_add(1, Ordering::Relaxed);
-                self.shared.dropped.fetch_add(1, Ordering::Relaxed);
-                true
-            }
-            // The receiver is gone; its drop already counted it out.
-            Err(mpsc::error::TrySendError::Closed(_)) => false,
         });
     }
 
     fn lock_sinks(&self) -> std::sync::MutexGuard<'_, Vec<Sink>> {
-        self.shared
-            .sinks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.shared.sinks.locked()
+    }
+}
+
+/// Full-queue rejections a publisher has seen and not yet counted: see
+/// [`FrameTap::record_with_overflow_in_flight_for_test`].
+#[cfg(any(test, feature = "test-support"))]
+pub struct OverflowInFlight {
+    full: Vec<mpsc::Sender<TappedFrame>>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl OverflowInFlight {
+    /// Block until every receiver that met the full queue has sealed it
+    /// (closed it or been dropped), then hold the publisher's lock for a
+    /// further 25 ms. Panics if no receiver seals within ten seconds.
+    pub fn wait_until_sealed(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !self.full.iter().all(mpsc::Sender::is_closed) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a receiver never sealed its queue"
+            );
+            std::thread::yield_now();
+        }
+        // A close that does not wait for the count reads it now. Give it
+        // 25 ms to; one that waits stays blocked, so this never fails a
+        // correct close.
+        std::thread::sleep(std::time::Duration::from_millis(25));
     }
 }
 
@@ -263,6 +418,12 @@ impl std::fmt::Debug for FrameTapReceiver {
 }
 
 impl FrameTapReceiver {
+    /// Poll for the next frame without keeping a mutable borrow across an
+    /// await. Like [`Self::recv`], cancellation before readiness loses no frame.
+    pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<TappedFrame>> {
+        self.rx.poll_recv(cx)
+    }
+
     /// The next frame, waiting for one. After the transport stops this
     /// keeps waiting, since it may start again; it returns `None` once the
     /// transport that owns the tap is dropped and the queue is empty.
@@ -275,7 +436,22 @@ impl FrameTapReceiver {
         self.rx.try_recv().ok()
     }
 
-    /// Frames dropped for this receiver because its queue was full.
+    /// Unsubscribe, discard queued frames and return the final overflow count.
+    /// This includes a full-queue rejection that a publisher was still counting
+    /// when the receiver closed.
+    pub fn close(mut self) -> u64 {
+        self.rx.close();
+        if let Some(shared) = self.shared.upgrade() {
+            // A publisher may have observed Full just before the queue closed.
+            // Its increment completes under this lock before the final snapshot.
+            shared.sinks.locked().retain(|sink| !sink.tx.is_closed());
+        }
+        self.dropped()
+    }
+
+    /// Frames dropped for this receiver because its queue was full, so far:
+    /// the gaps the queued frames' [`TappedFrame::missed_before`] report,
+    /// and any frames lost after the last one queued.
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }

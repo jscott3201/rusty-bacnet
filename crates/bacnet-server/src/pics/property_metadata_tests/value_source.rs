@@ -39,11 +39,13 @@ fn objects(tracked: bool) -> Vec<Box<dyn BACnetObject>> {
 }
 
 fn pics(tracked: bool) -> Pics {
-    let mut db = ObjectDatabase::new();
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     for object in objects(tracked) {
         db.add(object).unwrap();
     }
-    generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
+    generate_pics(&db, &ServerConfig::default(), &PicsConfig::default()).instance_types_only(&db)
 }
 
 #[test]

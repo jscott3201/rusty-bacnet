@@ -9,6 +9,9 @@ mod connect_accept_tests;
 #[path = "dial_failure_tests.rs"]
 mod dial_failure_tests;
 
+#[path = "error_code_tests.rs"]
+mod error_code_tests;
+
 #[path = "mu_liveness_tests.rs"]
 mod mu_liveness_tests;
 
@@ -68,8 +71,9 @@ async fn observe_connections(rounds: usize) -> Vec<HandshakeKind> {
                 assert_eq!(info.handshake_kind(), if round == 0 { super::ScHandshakeKind::Full } else { super::ScHandshakeKind::Resumed });
                 assert_eq!(info.peer_address(), listener.local_addr().unwrap());
                 assert_eq!(info.server_name(), "localhost");
-                assert_eq!(info.protocol_version(), Some("TLSv1_3"));
-                assert!(info.cipher_suite().unwrap().starts_with("TLS13_"));
+                assert_eq!(info.session().version(), Some(crate::sc::ScTlsVersion::Tls13));
+                assert!(info.session().cipher_suite().unwrap().name().unwrap().starts_with("TLS_"));
+                assert_eq!(info.session().side(), crate::sc::ScTlsSide::Dialled);
                 if let Some(previous) = previous {
                     assert_ne!(previous.connection_id(), info.connection_id());
                     assert_eq!(previous.certificates(), info.certificates());

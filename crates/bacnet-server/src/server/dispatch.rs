@@ -2,40 +2,42 @@ use super::request_admission::{Class, Rejection};
 use super::*;
 
 impl<T: TransportPort + 'static> BACnetServer<T> {
-    /// Admit an answer to a confirmed request this server sent. With
-    /// `local_network`, this network's number, known, an answer relayed with
-    /// it as SNET answers a request sent to its SADR (#1465), and teaches no
-    /// next hop: sends to this network go out locally.
-    async fn admit_notification_terminal(
-        learned_routers: &Arc<Mutex<LearnedRouterCache>>,
-        notification_transactions: &Arc<NotificationTransactions>,
+    /// Admit an answer to a confirmed request this server sent. An answer
+    /// relayed with `local_network`, this network's known number, as SNET
+    /// completes only a request still keyed to that routed form, never one
+    /// sent straight to its SADR (#2831). A routed answer completes a
+    /// request sent through a router only when it arrives from that router.
+    /// No answer teaches a router: one the request's network's router
+    /// carried only shows that router still works
+    /// ([`RouterLearning::heard`], #2831).
+    fn admit_notification_terminal(
+        learned_routers: &RouterLearning,
+        notification_transactions: &NotificationTransactions,
         source_mac: &[u8],
         source_network: Option<&NpduAddress>,
         local_network: Option<u16>,
         apdu: &Apdu,
     ) -> bool {
-        if !notification_transactions.admit_terminal(
+        let admitted = notification_transactions.admit_terminal(
             source_mac,
             source_network,
             local_network,
             apdu,
-        ) {
-            return false;
+        );
+        if admitted && let Some(source) = source_network {
+            learned_routers.heard(source.network, source_mac);
         }
-
-        if let Some(source) = source_network.filter(|source| {
-            !source.mac_address.is_empty() && Some(source.network) != local_network
-        }) {
-            learned_routers
-                .lock()
-                .await
-                .learn_router(source.network, &MacAddr::from_slice(source_mac));
-        }
-        true
+        admitted
     }
 
-    async fn route_segmented_send_event(
+    /// Hand a requester's Segment-ACK or Abort to the segmented answer it
+    /// belongs to; the final Segment-ACK or the Abort also ends the answered
+    /// request ([`SegmentedSendHandle::end_request`]). Not `async`: nothing
+    /// here waits, and as a future it would add its arguments to the
+    /// dispatch future every request is served in.
+    fn route_segmented_send_event(
         seg_ack_senders: &Arc<segmented_send::SegmentedSendRegistry>,
+        tracker: &ConfirmedRequestTracker,
         key: SegKey,
         event: SegmentedSendEvent,
     ) -> bool {
@@ -51,6 +53,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         match event {
             SegmentedSendEvent::Abort(abort) => {
                 handle.send_control(SegmentedSendControlEvent::Abort(abort));
+                handle.end_request(tracker);
                 true
             }
             SegmentedSendEvent::SegmentAck(ack) => {
@@ -67,7 +70,15 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 }
 
                 match handle.segment_ack_tx.try_send(ack) {
-                    Ok(()) => true,
+                    Ok(()) => {
+                        // One accepted names the segment in flight (or
+                        // asks again for the one before it), so one naming
+                        // the last segment is the final acknowledgment.
+                        if usize::from(seq) + 1 == handle.total_segments {
+                            handle.final_ack(tracker);
+                        }
+                        true
+                    }
                     Err(mpsc::error::TrySendError::Full(_)) => {
                         warn_throttled!(
                             seg_ack_senders.warning,
@@ -98,7 +109,8 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         let mac = MacAddr::from_slice(source_mac);
         let source = received.source_network.clone();
         let route = received.response_route();
-        let peer = super::request_peer::canonical_requester(&mac, source.as_ref());
+        let peer =
+            super::request_peer::admission_requester(&mac, source.as_ref(), &received.provenance);
         let _ = ctx
             .request_tasks
             .try_spawn(Class::Abort, peer, || async move {
@@ -161,7 +173,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         }
         // Ingress provenance travels with `received` into request diagnostics
         // and authorization. NotificationTransactions owns outgoing terminal
-        // admission; learned_routers stores only next hops from admitted replies.
+        // admission; learned_routers only hears what a known router carries.
         let route = received.response_route();
         match apdu {
             Apdu::ConfirmedRequest(req) => {
@@ -170,86 +182,71 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 // window resends byte-identical bytes with a single execution.
                 // Pending in-flight duplicates preserve DISCARD. This is a
                 // local service-specific extension, not a Standard mandate.
-                if req.service_choice == ConfirmedServiceChoice::LIFE_SAFETY_OPERATION {
-                    let lso_pending = match confirmed_request_tracker.lso.begin(
-                        source_mac,
-                        received.source_network.as_ref(),
-                        received.provenance.clone(),
-                        req.clone(),
-                    ) {
-                        LsoAdmission::Replay(bytes) => {
-                            let reply_tx = received.reply_tx.take();
-                            let replay_mac = MacAddr::from_slice(source_mac);
-                            let replay_network = received.source_network.clone();
-                            requests::confirmed_response::send_replay_bytes(
-                                network,
-                                &bytes,
-                                &replay_mac,
-                                replay_network.as_ref(),
-                                &route,
-                                reply_tx,
-                            )
-                            .await;
+                // Either admission ends in the one spawn below, which hands
+                // the handler the ownership it took.
+                let ownership =
+                    if req.service_choice == ConfirmedServiceChoice::LIFE_SAFETY_OPERATION {
+                        // Never the request a segmented answer answers: during
+                        // one under its requester and invoke ID, it draws the
+                        // Abort and ends that answer (#2770).
+                        if confirmed_request_tracker.supersede_answer(
+                            source_mac,
+                            received.source_network.as_ref(),
+                            &received.provenance,
+                            req.invoke_id,
+                        ) {
                             return;
                         }
-                        LsoAdmission::DuplicatePending => return,
-                        LsoAdmission::New(pending) => pending,
-                    };
-                    let invoke_id = req.invoke_id;
-                    let mut reply_tx = received.reply_tx.take();
-                    let services = services.clone();
-                    let requester_mac = MacAddr::from_slice(source_mac);
-                    let source_network = received.source_network.clone();
-                    let descendants = request_tasks.spawner();
-                    let peer = super::request_peer::canonical_requester(
-                        &requester_mac,
-                        source_network.as_ref(),
-                    );
-                    let class = super::request_admission::confirmed_class(
-                        req.service_choice,
-                        &req.service_request,
-                    );
-                    let result = request_tasks.try_spawn(class, peer, || {
-                        let reply_tx = reply_tx.take();
-                        async move {
-                            Self::handle_admitted_confirmed_request(
-                                &services,
-                                &descendants,
-                                RequestOrigin {
-                                    mac: &requester_mac,
-                                    network: source_network,
-                                    route,
-                                },
-                                req,
-                                reply_tx,
-                                Some(ConfirmedRequestOwnership::LifeSafety(lso_pending)),
-                            )
-                            .await;
+                        match confirmed_request_tracker.lso.begin(
+                            source_mac,
+                            received.source_network.as_ref(),
+                            received.provenance.clone(),
+                            req.clone(),
+                        ) {
+                            LsoAdmission::Replay(bytes) => {
+                                let reply_tx = received.reply_tx.take();
+                                let replay_mac = MacAddr::from_slice(source_mac);
+                                let replay_network = received.source_network.clone();
+                                requests::confirmed_response::send_replay_bytes(
+                                    network,
+                                    &bytes,
+                                    &replay_mac,
+                                    replay_network.as_ref(),
+                                    &route,
+                                    reply_tx,
+                                )
+                                .await;
+                                return;
+                            }
+                            LsoAdmission::DuplicatePending => return,
+                            LsoAdmission::New(pending) => {
+                                ConfirmedRequestOwnership::LifeSafety(pending)
+                            }
                         }
-                    });
-                    if result == Err(Rejection::Overloaded) {
-                        Self::spawn_overload_abort(ctx, source_mac, &received, invoke_id, reply_tx);
-                    }
-                    return;
-                }
-                let pending = match confirmed_request_tracker.begin(
-                    source_mac,
-                    received.source_network.as_ref(),
-                    received.provenance.clone(),
-                    req.clone(),
-                ) {
-                    ConfirmedRequestAdmission::Duplicate => return,
-                    ConfirmedRequestAdmission::New(pending) => pending,
-                };
+                    } else {
+                        match confirmed_request_tracker.begin(
+                            source_mac,
+                            received.source_network.as_ref(),
+                            received.provenance.clone(),
+                            req.clone(),
+                        ) {
+                            ConfirmedRequestAdmission::Duplicate
+                            | ConfirmedRequestAdmission::AbortsAnswer => return,
+                            ConfirmedRequestAdmission::New(pending) => {
+                                ConfirmedRequestOwnership::Generic(pending)
+                            }
+                        }
+                    };
                 let invoke_id = req.invoke_id;
                 let mut reply_tx = received.reply_tx.take();
                 let services = services.clone();
                 let requester_mac = MacAddr::from_slice(source_mac);
                 let source_network = received.source_network.clone();
                 let descendants = request_tasks.spawner();
-                let peer = super::request_peer::canonical_requester(
+                let peer = super::request_peer::admission_requester(
                     &requester_mac,
                     source_network.as_ref(),
+                    &received.provenance,
                 );
                 let class = super::request_admission::confirmed_class(
                     req.service_choice,
@@ -264,7 +261,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                         route,
                         req,
                         reply_tx: reply_tx.take(),
-                        ownership: Some(ConfirmedRequestOwnership::Generic(pending)),
+                        ownership: Some(ownership),
                     })
                 });
                 if result == Err(Rejection::Overloaded) {
@@ -276,6 +273,11 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 }
             }
             Apdu::UnconfirmedRequest(req) => {
+                // A frame a network's known router carries from there keeps
+                // that router; it teaches none (#2831).
+                if let Some(source) = &received.source_network {
+                    learned_routers.heard(source.network, source_mac);
+                }
                 let now = runtime_clock::now();
                 if req.service_choice == UnconfirmedServiceChoice::WHO_IS {
                     match discovery_limiter.pre_check_who_is(&req.service_request, &received, now) {
@@ -331,9 +333,10 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 }
 
                 let services = ctx.unconfirmed_services();
-                let peer = super::request_peer::canonical_requester(
+                let peer = super::request_peer::admission_requester(
                     source_mac,
                     received.source_network.as_ref(),
+                    &received.provenance,
                 );
                 let _ = request_tasks.try_spawn(Class::Unconfirmed, peer, || async move {
                     Self::handle_unconfirmed_request(&services, req, &received).await;
@@ -349,8 +352,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                     received.source_network.as_ref(),
                     network.local_network_number().get(),
                     &Apdu::SimpleAck(sa),
-                )
-                .await;
+                );
                 debug!(
                     invoke_id,
                     admitted, "SimpleAck received for outgoing confirmed notification"
@@ -367,8 +369,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                     received.source_network.as_ref(),
                     network.local_network_number().get(),
                     &Apdu::Error(err),
-                )
-                .await;
+                );
                 debug!(
                     invoke_id,
                     error_class,
@@ -386,8 +387,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                     received.source_network.as_ref(),
                     network.local_network_number().get(),
                     &Apdu::Reject(rej),
-                )
-                .await;
+                );
                 debug!(
                     invoke_id,
                     admitted, "Reject received for outgoing confirmed notification"
@@ -398,6 +398,13 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 let routed_segmented = if abort.sent_by_server {
                     false
                 } else {
+                    // A segmented request it ends is answered no more (#2751).
+                    confirmed_request_tracker.requester_aborted(
+                        source_mac,
+                        received.source_network.as_ref(),
+                        &received.provenance,
+                        invoke_id,
+                    );
                     let key = segmented_transaction_key(
                         source_mac,
                         received.source_network.as_ref(),
@@ -406,10 +413,10 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                     );
                     Self::route_segmented_send_event(
                         seg_ack_senders,
+                        confirmed_request_tracker,
                         key,
                         SegmentedSendEvent::Abort(abort.clone()),
                     )
-                    .await
                 };
                 let admitted = Self::admit_notification_terminal(
                     learned_routers,
@@ -418,8 +425,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                     received.source_network.as_ref(),
                     network.local_network_number().get(),
                     &Apdu::Abort(abort),
-                )
-                .await;
+                );
                 debug!(
                     invoke_id,
                     routed_segmented,
@@ -446,11 +452,10 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 );
                 if !Self::route_segmented_send_event(
                     seg_ack_senders,
+                    confirmed_request_tracker,
                     key,
                     SegmentedSendEvent::SegmentAck(sa),
-                )
-                .await
-                {
+                ) {
                     debug!(
                         invoke_id,
                         "Server ignoring SegmentAck for unknown transaction"
@@ -466,8 +471,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                     received.source_network.as_ref(),
                     network.local_network_number().get(),
                     &Apdu::ComplexAck(ack),
-                )
-                .await;
+                );
                 if admitted {
                     debug!(invoke_id, "ComplexAck answered a read this server sent");
                 } else {
@@ -477,3 +481,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "life_safety_dispatch_tests.rs"]
+mod life_safety_dispatch_tests;

@@ -1,7 +1,8 @@
 //! Segmented outgoing path limits retain their independent egress budget.
 use super::*;
 
-#[tokio::test]
+// Paused time: see `harness`.
+#[tokio::test(start_paused = true)]
 async fn reason_4_during_segmented_send_prevents_window_retransmission() {
     let router = vec![2];
     let dadr = vec![3];
@@ -19,8 +20,7 @@ async fn reason_4_during_segmented_send_prevents_window_retransmission() {
         .unwrap(),
     );
     client
-        .configure_routed_path_max_npdu(&router, DNET, 128)
-        .await
+        .configure_routed_path_max_npdu(&router, DNET, 300)
         .unwrap();
 
     let task = routed_request(
@@ -28,7 +28,7 @@ async fn reason_4_during_segmented_send_prevents_window_retransmission() {
         router.clone(),
         DNET,
         dadr.clone(),
-        vec![0x77; 300],
+        vec![0x77; 800],
     );
     let first = confirmed_request(outbound.recv().await.unwrap(), &router);
     assert!(first.segmented);

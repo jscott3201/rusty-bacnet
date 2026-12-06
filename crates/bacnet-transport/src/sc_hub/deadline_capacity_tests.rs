@@ -18,7 +18,7 @@ async fn hub_admission_abort_before_first_poll_reclaims_slot() {
     let task = tokio::spawn(super::connection::serve_connection(
         tcp,
         address,
-        tls.acceptor,
+        tls.acceptor.into(),
         super::context::HubConnectionContext {
             hub: ([0x10; 6], [0x10; 16]),
             clients: clients(),
@@ -50,7 +50,7 @@ async fn hub_admission_abort_during_tls_reclaims_slot() {
     let mut operation = Box::pin(super::connection::serve_connection(
         tcp,
         address,
-        tls.acceptor,
+        tls.acceptor.into(),
         super::context::HubConnectionContext {
             hub: ([0x10; 6], [0x10; 16]),
             clients: clients(),
@@ -97,7 +97,7 @@ impl CountedHub {
         let task = tokio::spawn(super::connection::accept_loop_with_counter(
             super::context::HubListener {
                 listener,
-                tls_acceptor: tls.acceptor.clone(),
+                tls_acceptor: tls.acceptor.clone().into(),
                 timeouts,
             },
             ([0x10; 6], [0x10; 16]),
@@ -120,6 +120,8 @@ impl CountedHub {
                 admission,
                 clients,
                 active,
+                key_exchange: tls.hub_config.key_exchange(),
+                authentication: tls.hub_config.authentication_policy(),
             },
         }
     }
@@ -141,10 +143,12 @@ async fn hub_actual_512_stalled_slots_expire_and_legitimate_mtls_recovers() {
         &tls,
         timeouts,
         // Split-capacity accounting: 512 stalled handshakes stay under the
-        // 512-handshake bound and the 256 + 512 = 768 total.
+        // 512-handshake bound and the 256 + 512 = 768 total. They all come
+        // from loopback, so the per-source cap is lifted to the hub-wide one.
         ScHubAdmissionLimits {
             max_clients: 256,
             max_handshakes: 512,
+            max_handshakes_per_source: 512,
         },
     )
     .await;
@@ -224,6 +228,9 @@ async fn hub_phase_error_upgrade_timeout_and_connect_timeout_release_slots() {
     assert_eq!(
         hub.hub.status().await.outcomes,
         ScHubOutcomeCounts {
+            // The bad HTTP request is refused (#2888); the bad TLS record
+            // and the idle upgrade are not refusals.
+            websocket_upgrade_refusals: 1,
             websocket_timeouts: 1,
             connect_timeouts: 1,
             ..ScHubOutcomeCounts::default()

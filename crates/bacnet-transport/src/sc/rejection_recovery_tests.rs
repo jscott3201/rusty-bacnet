@@ -21,7 +21,7 @@ fn config(retries: u32) -> ScReconnectConfig {
     ScReconnectConfig {
         initial_delay_ms: 40,
         max_delay_ms: 40,
-        max_retries: retries,
+        max_retries: Some(retries),
     }
 }
 
@@ -74,7 +74,9 @@ async fn rejection_deadline_no_factory_never_rehandshakes_or_flushes_retired_soc
         let _rx = started(&mut transport, &hub).await;
         expire(&transport, &hub, &observed).await;
         let before = snapshot(&observed);
-        within(transport.recv_task.take().unwrap()).await.unwrap();
+        within(transport.recv_task.get_mut().unwrap().take().unwrap())
+            .await
+            .unwrap();
         assert!(transport.send_broadcast(&[1, 0]).await.is_err());
         transport.stop().await.unwrap();
         assert_retired(&observed, before);
@@ -91,11 +93,13 @@ async fn rejection_deadline_without_reconnect_does_not_dial_or_consume_failover(
         .with_failover(failover)
         .with_connector(move || {
             count.fetch_add(1, Ordering::SeqCst);
-            async { Err(Error::Encoding("unexpected dial".into())) }
+            async { Err(Error::Transport(std::io::Error::other("unexpected dial"))) }
         });
     let _rx = started(&mut transport, &hub).await;
     expire(&transport, &hub, &observed).await;
-    within(transport.recv_task.take().unwrap()).await.unwrap();
+    within(transport.recv_task.get_mut().unwrap().take().unwrap())
+        .await
+        .unwrap();
     assert_eq!(dials.load(Ordering::SeqCst), 0);
     assert_eq!(snapshot(&failover_observed), (0, 0));
     transport.stop().await.unwrap();
@@ -267,7 +271,9 @@ async fn rejection_deadline_fresh_primary_restore_and_outstanding_disconnect_cle
                 if attempt == 1 {
                     Ok(client)
                 } else {
-                    Err(Error::Encoding("scripted dial failure".into()))
+                    Err(Error::Transport(std::io::Error::other(
+                        "scripted dial failure",
+                    )))
                 }
             }
         });
@@ -296,7 +302,9 @@ async fn rejection_deadline_fresh_primary_restore_and_outstanding_disconnect_cle
     expire(&transport, &fresh, &fresh_observed).await;
     wait_count(&failover_observed.disconnect_dropped, 1).await;
     let fresh_before = snapshot(&fresh_observed);
-    within(transport.recv_task.take().unwrap()).await.unwrap();
+    within(transport.recv_task.get_mut().unwrap().take().unwrap())
+        .await
+        .unwrap();
     assert_eq!(count.load(Ordering::SeqCst), 3);
     assert!(transport.restore_disconnect_task.lock().unwrap().is_none());
     failover_observed.release.notify_waiters();
@@ -320,7 +328,7 @@ async fn rejection_deadline_active_failover_expiry_does_not_reuse_or_change_reco
             .with_reconnect(ScReconnectConfig {
                 initial_delay_ms: 500,
                 max_delay_ms: 500,
-                max_retries: 1,
+                max_retries: Some(1),
             });
     let (rx, ()) = tokio::join!(
         transport.start(),
@@ -330,7 +338,9 @@ async fn rejection_deadline_active_failover_expiry_does_not_reuse_or_change_reco
     let primary_before = snapshot(&observed);
     expire(&transport, &failover_hub, &failover_observed).await;
     let failover_before = snapshot(&failover_observed);
-    within(transport.recv_task.take().unwrap()).await.unwrap();
+    within(transport.recv_task.get_mut().unwrap().take().unwrap())
+        .await
+        .unwrap();
     assert_eq!(
         *transport.connection_state_changes().borrow(),
         ScConnectionState::Disconnected
@@ -423,11 +433,24 @@ async fn rejection_deadline_drop_terminates_pending_nak_without_claiming_socket_
     let (client, hub, observed) = GateSocket::pair();
     let mut transport = transport(client);
     let _rx = started(&mut transport, &hub).await;
-    let retained = transport.ws_shared.as_ref().unwrap().lock().await.clone();
+    let retained = transport
+        .ws_shared
+        .as_ref()
+        .unwrap()
+        .lock()
+        .await
+        .clone()
+        .unwrap();
     observed.hold_nak.store(true, Ordering::SeqCst);
     hub.send(&rejection_wires()[0]).await.unwrap();
     wait_count(&observed.nak_started, 1).await;
-    let task = transport.recv_task.as_ref().unwrap().abort_handle();
+    let task = transport
+        .recv_task
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .abort_handle();
     drop(transport);
     let task = &task;
     until(

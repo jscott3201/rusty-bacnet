@@ -46,6 +46,15 @@ impl BACnetServer {
         port_filter: Option<Vec<(u8, bool)>>,
     ) -> PyResult<()> {
         let recipients = crate::types::destinations(recipients)?;
+        self.precheck_pending(ObjectType::NOTIFICATION_FORWARDER, instance, name)?;
+        // The recipient list's checks, run on a scratch forwarder first: the
+        // real one opens its storage file, which a refusal must leave alone.
+        let mut scratch = NotificationForwarderObject::new(instance, name).map_err(to_py_err)?;
+        for destination in &recipients {
+            scratch
+                .add_destination(destination.clone())
+                .map_err(to_py_err)?;
+        }
         let mut nf = match storage_path {
             Some(path) => {
                 let storage =
@@ -67,18 +76,22 @@ impl BACnetServer {
                 .collect()
         }));
         let counters = (instance, nf.save_counters());
-        let mut pending = self.lock_pending()?;
-        if self.started.load(Ordering::Acquire) {
-            return Err(PyRuntimeError::new_err(
-                "cannot add objects after start() — server is already running",
-            ));
-        }
-        self.pending_forwarder_save_counters
-            .lock()
-            .map_err(|_| PyRuntimeError::new_err("internal lock poisoned"))?
-            .push(counters);
-        pending.push(Box::new(nf));
-        Ok(())
+        let identifier = nf.object_identifier();
+        let name = nf.object_name().to_string();
+        // Its save counters join the pending list's, under the same lock.
+        self.admit_pending_with(
+            (
+                identifier.object_type(),
+                identifier.instance_number(),
+                &name,
+            ),
+            || Ok(()),
+            || Ok(Box::new(nf)),
+            || {
+                self.pending_forwarder_save_counters.locked().push(counters);
+                Ok(())
+            },
+        )
     }
 
     /// Sample each Notification Forwarder's save counters, keyed by
@@ -88,16 +101,13 @@ impl BACnetServer {
     /// `storage_path` stays at zero. Raises RuntimeError("server not
     /// started") before start and after stop.
     fn forwarder_save_counters<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let inner = Arc::clone(&self.inner);
+        let inner = self.inner.clone();
         let counters = Arc::clone(&self.forwarder_save_counters);
         crate::py_async::future_into_py(py, async move {
-            let guard = inner.lock().await;
-            if guard.is_none() {
-                return Err(PyRuntimeError::new_err("server not started"));
-            }
+            let guard = inner.read().await;
+            guard.server()?;
             let entries = counters
-                .lock()
-                .map_err(|_| PyRuntimeError::new_err("internal lock poisoned"))?
+                .locked()
                 .iter()
                 .map(|(instance, counters)| {
                     (

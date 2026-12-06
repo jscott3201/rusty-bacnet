@@ -8,7 +8,8 @@
 //! drop the same frames for the same reasons, in the same order:
 //!
 //! 1. A link source longer than [`MAX_MAC_LEN`](crate::MAX_MAC_LEN) is
-//!    dropped (#1198).
+//!    dropped (#1198), and so is an empty one, which names no node to
+//!    answer (#2851).
 //! 2. The NPDU is decoded: a DLEN or SLEN past the same bound is dropped
 //!    (#1141), as is anything else [`Npdu::decode`] refuses. Only a router
 //!    answers the first with a reject (Clause 6.6.3.5).
@@ -77,24 +78,29 @@ pub(crate) fn admit<'f>(source: &[u8], npdu: &'f [u8]) -> Result<Npdu<'f>, Refus
     admit_npdu(npdu)
 }
 
-/// The first check: the link source's length. A router keeps the stored
-/// source for the rest of the frame's handling, so it calls this and
-/// [`admit_npdu`] apart, building its one arrival record between them.
+/// The first check: the link source's length, 1 to
+/// [`MAX_MAC_LEN`](crate::MAX_MAC_LEN) octets. An empty one names no node
+/// a reply could reach (#2851), so it goes the way of an over-long one. A
+/// router keeps the stored source for the rest of the frame's handling, so
+/// it calls this and [`admit_npdu`] apart, building its one arrival record
+/// between them.
 pub(crate) fn admit_source(source: &[u8]) -> Result<Mac, Refused<'static>> {
-    Mac::from_slice(source).map_err(|_| {
-        Refused::only(
-            Discard::SourceTooLong {
+    match Mac::from_slice(source) {
+        Ok(mac) if !source.is_empty() => Ok(mac),
+        _ => Err(Refused::only(
+            Discard::LinkSourceLength {
                 length: source.len(),
             },
             Count::AddressLength,
-        )
-    })
+        )),
+    }
 }
 
 /// The checks after the link source: the NPDU's decode, a DADR beside
 /// DNET 0xFFFF, and what a broadcast may carry.
 pub(crate) fn admit_npdu(npdu: &[u8]) -> Result<Npdu<'_>, Refused<'_>> {
-    let npdu = match Npdu::decode(npdu) {
+    // Inlined whatever else decodes NPDUs (#2829): see `decode_inline`.
+    let npdu = match Npdu::decode_inline(npdu) {
         Ok(npdu) => npdu,
         Err(DecodeError::AddressTooLong {
             field,
@@ -181,7 +187,8 @@ pub struct Apdu<'f> {
 #[non_exhaustive]
 pub struct Counters {
     /// Frames refused because the link source, the DLEN or the SLEN was
-    /// past [`MAX_MAC_LEN`](crate::MAX_MAC_LEN) (#1141, #1198).
+    /// past [`MAX_MAC_LEN`](crate::MAX_MAC_LEN) (#1141, #1198), or the link
+    /// source was empty (#2851).
     pub address_length_drops: u32,
     /// Frames dropped for a DADR beside DNET 0xFFFF (#1379).
     pub global_broadcast_dadr_drops: u32,

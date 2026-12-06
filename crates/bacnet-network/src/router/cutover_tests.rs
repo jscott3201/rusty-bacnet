@@ -227,9 +227,11 @@ async fn refused(ports: Vec<RouterPort<LoopbackTransport>>) -> Option<Error> {
 fn loopback_ports(macs: &[Vec<u8>]) -> Vec<RouterPort<LoopbackTransport>> {
     macs.iter()
         .enumerate()
-        .map(|(index, mac)| RouterPort {
-            transport: LoopbackTransport::pair(mac.clone(), vec![0xEE]).0,
-            network_number: 100 + index as u16,
+        .map(|(index, mac)| {
+            RouterPort::new(
+                LoopbackTransport::pair(mac.clone(), vec![0xEE]).0,
+                100 + index as u16,
+            )
         })
         .collect()
 }
@@ -239,16 +241,26 @@ fn loopback_ports(macs: &[Vec<u8>]) -> Vec<RouterPort<LoopbackTransport>> {
 /// before the engine started without ports or with more than 255.
 #[tokio::test]
 async fn start_refuses_what_the_engine_cannot_run() {
+    // One text, the variant by cause (#1833).
     let none = refused(Vec::new()).await.expect("no port");
-    assert!(none.to_string().contains("1 to 255 ports"), "{none}");
+    assert!(
+        matches!(&none, Error::InvalidConfig(text) if text.to_string() == "A router needs 1 to 255 ports, not 0"),
+        "{none:?}"
+    );
     let many = refused(loopback_ports(&vec![vec![1]; 256]))
         .await
         .expect("256 ports");
-    assert!(many.to_string().contains("not 256"), "{many}");
+    assert!(
+        matches!(&many, Error::LimitReached(text) if text.to_string() == "A router needs 1 to 255 ports, not 256"),
+        "{many:?}"
+    );
     let long = refused(loopback_ports(&[vec![1], vec![2; 19]]))
         .await
         .expect("a 19-octet MAC");
-    assert!(long.to_string().contains("network 101"), "{long}");
+    assert!(
+        matches!(&long, Error::Unsupported(text) if text.to_string().contains("network 101")),
+        "{long:?}"
+    );
     let StartedRouter { mut router, .. } = BACnetRouter::start(
         loopback_ports(&[vec![1], vec![2; 18]]),
         RouterOptions::new(),
@@ -263,31 +275,48 @@ async fn start_refuses_what_the_engine_cannot_run() {
 /// be an SNET (Clause 6.2.2.1).
 #[tokio::test]
 async fn start_refuses_a_reserved_network_before_any_transport_starts() {
-    use super::driven_port::Driven;
+    use super::driven_port::driven;
     use std::sync::atomic::Ordering;
 
     for reserved in [0, 0xFFFF] {
-        let (first, first_handle) = Driven::new(1, 1497);
-        let (second, second_handle) = Driven::new(2, 1497);
-        let ports = vec![
-            RouterPort {
-                transport: first,
-                network_number: 1,
-            },
-            RouterPort {
-                transport: second,
-                network_number: reserved,
-            },
-        ];
+        let (first, first_handle) = driven(1, 1497);
+        let (second, second_handle) = driven(2, 1497);
+        let ports = vec![RouterPort::new(first, 1), RouterPort::new(second, reserved)];
         let error = BACnetRouter::start(ports, RouterOptions::new())
             .await
             .err()
             .expect("a reserved network");
         let named = format!("network {reserved}");
-        assert!(error.to_string().contains(&named), "{error}");
+        assert!(
+            matches!(&error, Error::InvalidConfig(refusal) if refusal.to_string().contains(&named)),
+            "{error:?}"
+        );
         assert!(!first_handle.started.load(Ordering::SeqCst));
         assert!(!second_handle.started.load(Ordering::SeqCst));
     }
+}
+
+/// Two ports on one network are refused as configuration before any
+/// transport starts (#1833).
+#[tokio::test]
+async fn start_refuses_two_ports_on_one_network_before_any_transport_starts() {
+    use super::driven_port::driven;
+    use std::sync::atomic::Ordering;
+
+    let (first, first_handle) = driven(1, 1497);
+    let (second, second_handle) = driven(2, 1497);
+    let ports = vec![RouterPort::new(first, 2), RouterPort::new(second, 2)];
+    let error = BACnetRouter::start(ports, RouterOptions::new())
+        .await
+        .err()
+        .expect("a duplicate network");
+    assert!(
+        matches!(&error, Error::InvalidConfig(refusal)
+            if refusal.to_string() == "Duplicate network number 2 in router ports"),
+        "{error:?}"
+    );
+    assert!(!first_handle.started.load(Ordering::SeqCst));
+    assert!(!second_handle.started.load(Ordering::SeqCst));
 }
 
 /// The engine's 65,556-octet scratch bounds what it writes, and no port's

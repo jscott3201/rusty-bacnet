@@ -1,5 +1,7 @@
 use super::*;
 use crate::server::GetAlarmSummaryBudget;
+use bacnet_objects::property_metadata::PropertyMetadata;
+use bacnet_types::enums::AbortReason;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -19,9 +21,9 @@ impl BACnetObject for Counted {
         self.callbacks.fetch_add(1, Ordering::SeqCst);
         self.object.object_name()
     }
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
+    fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
         self.callbacks.fetch_add(1, Ordering::SeqCst);
-        self.object.property_list()
+        self.object.property_metadata()
     }
     fn read_property(&self, p: PropertyIdentifier, i: Option<u32>) -> Result<PropertyValue, Error> {
         self.callbacks.fetch_add(1, Ordering::SeqCst);
@@ -80,28 +82,43 @@ fn all_object_preflight_exact_over_and_no_callbacks() {
     );
 }
 
+/// The entry other crates' tests take refuses past either limit with the
+/// abort the dispatcher sends, and answers as the budgeted handler does
+/// within them (#2924).
+#[test]
+fn configured_entry_refuses_as_the_dispatcher_does() {
+    let mut db = ObjectDatabase::new();
+    add(&mut db, AlarmSummaryFixture::alarm(1));
+    add(&mut db, AlarmSummaryFixture::alarm(2));
+    let refused = |budget| {
+        let mut out = BytesMut::new();
+        let Err(Error::Remote(RemoteError::Abort { reason })) =
+            handle_get_alarm_summary_configured(&db, &mut out, budget)
+        else {
+            panic!("expected an abort");
+        };
+        assert!(out.is_empty());
+        reason
+    };
+    assert_eq!(refused(limits(1, 100)), AbortReason::OUT_OF_RESOURCES);
+    assert_eq!(refused(limits(2, 19)), AbortReason::BUFFER_OVERFLOW);
+    let mut configured = BytesMut::new();
+    handle_get_alarm_summary_configured(&db, &mut configured, limits(2, 20)).unwrap();
+    let mut budgeted = BytesMut::new();
+    handle_get_alarm_summary_budgeted(&db, &mut budgeted, limits(2, 20)).unwrap();
+    assert_eq!(configured, budgeted);
+}
+
 #[test]
 fn byte_exact_over_tiny_empty_and_legacy_compatibility() {
     let mut db = ObjectDatabase::new();
     add(&mut db, AlarmSummaryFixture::alarm(1));
     add(&mut db, AlarmSummaryFixture::alarm(2));
-    // Independently specified triples: application object-id(5), enum(2), bits(3).
-    let expected: Vec<u8> = db
-        .iter_objects()
-        .flat_map(|(oid, _)| {
-            [
-                0xc4,
-                0,
-                0,
-                0,
-                oid.instance_number() as u8,
-                0x91,
-                2,
-                0x82,
-                5,
-                0xe0,
-            ]
-        })
+    // Independently specified triples: application object-id(5), enum(2),
+    // bits(3), in identifier order (#2920).
+    let expected: Vec<u8> = [1u8, 2]
+        .into_iter()
+        .flat_map(|instance| [0xc4, 0, 0, 0, instance, 0x91, 2, 0x82, 5, 0xe0])
         .collect();
     for cap in [1, 9, 10, 19, 20, 21] {
         let mut out = BytesMut::from(&b"prefix"[..]);
@@ -127,12 +144,10 @@ fn byte_failure_stops_later_callbacks_and_service_errors_do_not_commit() {
     let mut db = ObjectDatabase::new();
     let first = counted(&mut db, AlarmSummaryFixture::alarm(1));
     let second = counted(&mut db, AlarmSummaryFixture::alarm(2));
-    first.store(0, Ordering::SeqCst);
-    let later = if db.iter_objects().nth(1).unwrap().0.instance_number() == 1 {
-        first
-    } else {
-        second
-    };
+    // The request reads in identifier order (#2920): 2 comes later.
+    drop(first);
+    let later = second;
+    later.store(0, Ordering::SeqCst);
     let mut out = BytesMut::from(&b"prefix"[..]);
     assert!(matches!(
         handle_get_alarm_summary_budgeted(&db, &mut out, limits(2, 9)),

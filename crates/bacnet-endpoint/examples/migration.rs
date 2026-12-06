@@ -29,13 +29,16 @@ fn migrate_bip_client(
     port: u16,
     broadcast: Ipv4Addr,
 ) -> Result<EndpointSession<BipTransport>, bacnet_types::error::Error> {
-    BipEndpointBuilder::new(interface, port, broadcast)
+    // `?` turns a refused build into `Error`, its database let go of.
+    Ok(BipEndpointBuilder::new(interface, port, broadcast)
         .role(SessionRole::ClientOnly)
-        .build_session()
+        .build_session()?)
 }
 
 /// Old: `BACnetServer::bip_builder().database(db)...build().await`
-/// New: server-only endpoint session with the identity-built database.
+/// New: server-only endpoint session with the identity-built database. It
+/// runs the read-only server; give `with_server` a builder for another
+/// policy.
 fn migrate_bip_server(
     interface: Ipv4Addr,
     port: u16,
@@ -43,11 +46,11 @@ fn migrate_bip_server(
     identity: DeviceIdentity,
 ) -> Result<EndpointSession<BipTransport>, bacnet_types::error::Error> {
     let db = build_database_with_extra(&identity, Vec::new())?;
-    BipEndpointBuilder::new(interface, port, broadcast)
+    Ok(BipEndpointBuilder::new(interface, port, broadcast)
         .role(SessionRole::ServerOnly)
         .database(db)
         .device(identity)
-        .build_session()
+        .build_session()?)
 }
 
 /// Old: `BACnetClient::sc_builder()...build().await` (after hub dial).
@@ -58,9 +61,9 @@ fn migrate_sc_loopback(
     uuid: [u8; 16],
     ws: LoopbackWebSocket,
 ) -> Result<EndpointSession<ScTransport<LoopbackWebSocket>>, bacnet_types::error::Error> {
-    ScEndpointBuilder::new(vmac, uuid)
-        .role(SessionRole::Both)
-        .build_loopback_session(ws)
+    Ok(ScEndpointBuilder::new(vmac, uuid)
+        .role(SessionRole::ClientOnly)
+        .build_loopback_session(ws)?)
 }
 
 /// Old: `generic_builder().transport(MstpTransport::new(serial, ...))`.
@@ -69,19 +72,24 @@ fn migrate_mstp<S: bacnet_transport::mstp::SerialPort>(
     serial: S,
     station: u8,
 ) -> Result<EndpointSession<MstpTransport<S>>, bacnet_types::error::Error> {
-    MstpEndpointBuilder::new(serial, station)
-        .role(SessionRole::Both)
-        .build_session()
+    Ok(MstpEndpointBuilder::new(serial, station)
+        .role(SessionRole::ClientOnly)
+        .build_session()?)
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Standalone Loopback composition keeps working untouched; the endpoint
     // equivalent owns the same transport shape above both roles.
+    // A session with a server role names its Device, which its read-only
+    // default server serves.
     let (transport, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let standalone_shape =
-        EndpointSession::new(transport, SessionRole::Both, SessionConfig::default())?;
+    let mut standalone_shape =
+        EndpointSession::new(transport, SessionRole::Both, SessionConfig::default())?
+            .device(DeviceIdentity::new(1002, 42)?);
+    standalone_shape.start().await?;
     assert_eq!(standalone_shape.active_leases(), 0);
+    standalone_shape.stop().await?;
     println!("loopback shape OK.");
 
     let client = migrate_bip_client(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)?;

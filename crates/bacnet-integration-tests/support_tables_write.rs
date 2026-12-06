@@ -1,7 +1,8 @@
 //! Rewrites the website's generated conformance pages from the code (#1496):
 //! the capability tables, `website/src/data/support.json`, and the sample
 //! PICS, `website/src/content/docs/project/sample-pics.md`.
-//! `cargo run -p bacnet-integration-tests --example support-tables`.
+//! `cargo run -p bacnet-integration-tests --features sc-tls --example support-tables`
+//! (the sample PICS reads its BACnet/SC TLS section from the TLS library).
 #![forbid(unsafe_code)]
 #![allow(clippy::print_stdout, clippy::print_stderr)] // a command-line tool reports what it did
 

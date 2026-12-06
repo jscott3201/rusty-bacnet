@@ -21,11 +21,21 @@ pub mod calendar;
 #[cfg(feature = "alloc")]
 pub mod constructed;
 pub mod data_link;
+pub mod datatype;
 pub mod enums;
 pub mod error;
 pub mod map_hash;
 pub mod network_number;
+// Owned strings and a list, like `constructed`.
+#[cfg(feature = "alloc")]
+pub mod points;
 pub mod primitives;
+pub mod protocol_revision;
+#[cfg(feature = "qudt")]
+pub mod qudt;
+// std's locks, taken whether poisoned or not (#2559).
+#[cfg(feature = "std")]
+pub mod sync;
 pub mod text;
 
 /// BACnet MAC address — stack-allocated for typical sizes (≤6 bytes).
@@ -42,12 +52,3 @@ pub type MacAddr = smallvec::SmallVec<[u8; 6]>;
 /// The Device object and the PICS generator both take it from here, so they
 /// can't disagree (#2125).
 pub const PROTOCOL_VERSION: u16 = 1;
-
-/// The BACnet protocol revision this stack implements: the Device object's
-/// Protocol_Revision (Clause 12.11.13).
-///
-/// The stack implements ASHRAE 135-2020, which the standard's History of
-/// Revisions lists as version 1, revision 22. Later addenda raise the
-/// revision; they are not implemented as a whole, so the stack doesn't claim
-/// them.
-pub const PROTOCOL_REVISION: u16 = 22;

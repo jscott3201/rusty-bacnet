@@ -47,7 +47,7 @@ bacnet --foreign-bbmd 192.168.1.10 discover
 bacnet --foreign-bbmd 192.168.1.10:47808 --ttl 600 --renewal 20 discover 1000-2000
 ```
 
-The BBMD takes `IP` or `IP:port`, with port 47808 by default. A one-shot command waits for the first registration to be answered, and fails when the BBMD refuses or stays silent. While the transport manages the registration, `register` and `unregister` to that BBMD are refused. Log lines go to stderr, so `--json` output stays clean. The terminal UI shows the registration, its countdown and the last BVLC-Result on its Network screen; see the <a href={`${repository}/blob/v${release}/docs/CLI.md#foreign-device-mode`}>CLI reference</a>.
+The BBMD takes `IP`, a host name, or either with `:port`, with port 47808 by default. A host name is looked up when the CLI starts; until it first resolves it is tried again 30 seconds after each failure, and from then on it is looked up alongside the registrations, at most every 30 seconds. A one-shot command waits for the first registration to be answered, and fails when the BBMD refuses or stays silent, or when its host name doesn't resolve. While the transport manages the registration, `register` and `unregister` to that BBMD are refused. Log lines go to stderr, so `--json` output stays clean. The terminal UI shows the registration, its countdown and the last BVLC-Result on its Network screen; see the <a href={`${repository}/blob/v${release}/docs/CLI.md#foreign-device-mode`}>CLI reference</a>.
 
 `register` sends one registration from an otherwise normal node and exits without renewing it, so its broadcasts stay local. `unregister` deletes an FDT entry and is a write:
 
@@ -73,24 +73,24 @@ from rusty_bacnet import BACnetClient, ForeignDevice
 async def main():
     bbmd = ForeignDevice("192.168.1.10:47808", ttl=600, renewal=20)
     async with BACnetClient(port=0, foreign_device=bbmd) as client:
-        devices = await client.discover(timeout_ms=3000)
+        devices = await client.discover(wait=3.0)
         status = await client.foreign_registration()
         print(status["last_outcome"], status["lease_remaining"])
         for device in devices:
-            print(device.object_identifier.instance)
+            print(device.address, device.instance)
 
 
 asyncio.run(main())
 ```
 
-The client, server or endpoint registers when it starts, and its first broadcasts wait for that registration to be answered. `foreign_registration()` reads the state without sending anything. `registered` and `lease_remaining` describe the lease; `last_outcome` and `last_result` describe the latest attempt. They are separate: a lease can still be live while a renewal is pending, refused or timed out. The totals (`attempts`, `accepted`, `refused`, `lapses`, `renewal_hints`) survive a stop. See <a href={`${repository}/blob/v${release}/docs/python-api.md#bbmd-and-foreign-device-modes`}>BBMD and foreign-device modes</a> for every field.
+The BBMD may be a host name, such as `ForeignDevice("bbmd.example:47808")`, looked up when the owner starts and then alongside the registrations, at most every 30 seconds. The client, server or endpoint registers when it starts, and its first broadcasts wait for that registration to be answered. A host name that doesn't resolve still starts it: registration waits, broadcasts are held and then refused, and the name is tried again every 30 seconds. `foreign_registration()` reads the state without sending anything. `registered` and `lease_remaining` describe the lease; `last_outcome` and `last_result` describe the latest attempt. They are separate: a lease can still be live while a renewal is pending, refused or timed out. The totals (`attempts`, `accepted`, `refused`, `lapses`, `renewal_hints`) survive a stop. For a host name, `bbmd_lookups` and `bbmd_lookup_failures` count the lookups, `last_bbmd_lookup_failure` says why the newest failed, and `waiting_for_bbmd` is true until the name first resolves. See <a href={`${repository}/blob/v${release}/docs/python-api.md#bbmd-and-foreign-device-modes`}>BBMD and foreign-device modes</a> for every field.
 
 </TabItem>
 <TabItem label="Rust">
 
 ## Register from Rust
 
-Pass `BipMode::Foreign(ForeignDeviceConfig { bbmd_ip, bbmd_port, ttl, renewal_interval })` to `.mode(..)` on the client, server or endpoint builder. `BACnetClient::foreign_registration()`, `BACnetServer::foreign_registration()` and `EndpointSession::foreign_registration()` return a `ForeignRegistrationSnapshot` with the same fields as Python's. The <a href={`${repository}/blob/v${release}/docs/rust-api.md#bip-modes-on-the-builders`}>B/IP modes on the builders</a> section has a complete example.
+Pass `BipMode::Foreign(ForeignDeviceConfig { bbmd, ttl, renewal_interval })` to `.mode(..)` on the client, server or endpoint builder. `bbmd` is a `ForeignBbmd`: an address, `(ip, port).into()`, or a host name with its port, `"bbmd.example:47808".parse()?`, looked up as the CLI's is. `BACnetClient::foreign_registration()`, `BACnetServer::foreign_registration()` and `EndpointSession::foreign_registration()` return a `ForeignRegistrationSnapshot` with the same fields as Python's. The <a href={`${repository}/blob/v${release}/docs/rust-api.md#bip-modes-on-the-builders`}>B/IP modes on the builders</a> section has a complete example.
 
 </TabItem>
 </Tabs>

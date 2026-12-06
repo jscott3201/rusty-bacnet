@@ -147,6 +147,78 @@ fn faster_or_another_transport_needs_authorizing_again() {
     }
 }
 
+/// #2889: an MCP server takes the peer chain limit from its BACnet/SC
+/// profile only (every `mcp` action refuses the flag, args/tests.rs). A
+/// limit other than the default is part of the transport a consent covers,
+/// so it is authorized again, and it reaches the transport settings the
+/// server dials with.
+#[test]
+fn a_peer_chain_limit_is_authorized_and_reaches_the_server() {
+    use crate::tui::profile::sc::PeerChainLimit;
+    use bacnet_transport::sc::ScPeerChainLimit;
+    let files = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().to_path_buf());
+    let mut profile =
+        crate::tui::profile::sc_tests::sc_profile(files.path(), "wss://hub.example.com");
+    profile.sc_mut().assign_identity().unwrap();
+    profile.mcp = Some(Box::default());
+    store.save("site", &profile, true).unwrap();
+    authorize(&store, "site", &mut typed(true, Some("site"))).unwrap();
+    assert!(authorized(&store));
+
+    let three = ScPeerChainLimit::new(3).unwrap();
+    let mut profile = store.load("site").unwrap();
+    profile.sc_mut().peer_chain_limit = PeerChainLimit(three);
+    store.save("site", &profile, false).unwrap();
+    assert!(!authorized(&store), "a new limit is authorized again");
+    authorize(&store, "site", &mut typed(true, Some("site"))).unwrap();
+    assert!(authorized(&store));
+    let args = store.load("site").unwrap().transport_args().unwrap();
+    assert_eq!(args.sc_peer_chain_limit, three);
+}
+
+/// #2855: the hub name check and the hub key pins come from the profile
+/// only, as the chain limit does. Turning the check off, and changing the
+/// pins, each changes the transport a consent covers, so each is
+/// authorized again before an MCP server dials with it.
+#[test]
+fn a_hub_check_change_is_authorized_again_and_reaches_the_server() {
+    use crate::tui::profile::sc::{HubKeyPins, HubNameCheck};
+    use bacnet_transport::sc::{ScHubKeyPins, ScHubNameCheck, ScKeyPin};
+    let files = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().to_path_buf());
+    let mut profile =
+        crate::tui::profile::sc_tests::sc_profile(files.path(), "wss://hub.example.com");
+    profile.sc_mut().assign_identity().unwrap();
+    profile.mcp = Some(Box::default());
+    store.save("site", &profile, true).unwrap();
+    authorize(&store, "site", &mut typed(true, Some("site"))).unwrap();
+    assert!(authorized(&store));
+
+    let mut profile = store.load("site").unwrap();
+    profile.sc_mut().hub_name_check = HubNameCheck(ScHubNameCheck::Off);
+    store.save("site", &profile, false).unwrap();
+    assert!(
+        !authorized(&store),
+        "turning the check off is authorized again"
+    );
+    authorize(&store, "site", &mut typed(true, Some("site"))).unwrap();
+    assert!(authorized(&store));
+
+    let pins = ScHubKeyPins::new([ScKeyPin::from_sha256([3; 32])]).unwrap();
+    let mut profile = store.load("site").unwrap();
+    profile.sc_mut().hub_key_pins = HubKeyPins(pins.clone());
+    store.save("site", &profile, false).unwrap();
+    assert!(!authorized(&store), "a new pin is authorized again");
+    authorize(&store, "site", &mut typed(true, Some("site"))).unwrap();
+    assert!(authorized(&store));
+    let args = store.load("site").unwrap().transport_args().unwrap();
+    assert_eq!(args.sc_hub_name_check, ScHubNameCheck::Off);
+    assert_eq!(args.sc_hub_key_pins, pins);
+}
+
 /// A consent time without the table and transport it covered, as a hand
 /// edit might leave, authorizes nothing.
 #[test]
@@ -189,7 +261,7 @@ fn writes_and_a_plan_become_the_write_policy() {
         transport: "BIP",
         local: "0.0.0.0:47808".into(),
     };
-    let writes = write_policy(&section, workspace).unwrap();
+    let writes = write_policy(&section, workspace.clone()).unwrap();
     assert_eq!(writes.mode, WriteMode::Elicit);
     assert_eq!(writes.arm, ArmMode::Elicit);
     let grant = writes.plan.unwrap();
@@ -208,6 +280,16 @@ fn writes_and_a_plan_become_the_write_policy() {
         "{}",
         person.asked[0]
     );
+    // Authorizing starts the plan's write count at zero (#2159), under the
+    // key `serve` computes from the stored profile.
+    let site = store.workspace("site").unwrap();
+    let stored = store.load("site").unwrap().mcp.unwrap();
+    let served = Workspace {
+        dir: site.clone(),
+        ..workspace.clone()
+    };
+    let grant = write_policy(&stored, served).unwrap().plan.unwrap();
+    assert_eq!(grant.budget_used(&site), Ok(0));
     let mut profile = store.load("site").unwrap();
     let mcp = profile.mcp.as_mut().unwrap();
     mcp.plan.as_mut().unwrap().max_writes = 51;
@@ -300,4 +382,60 @@ fn the_profile_defaults_are_the_servers() {
             caps.budget.as_secs()
         ]
     );
+}
+
+/// `bacnet mcp connect` finds the socket of the profile named, or of the
+/// only profile whose listener holds its lock (a stale socket file alone
+/// doesn't count), and asks for a name when several are listening.
+#[cfg(unix)]
+#[test]
+fn connect_finds_the_listening_profile() {
+    /// A listener's lock on `name`'s workspace, as the TUI holds it.
+    fn listen(store: &Store, name: &str) -> std::fs::File {
+        let dir = store.workspace(name).unwrap();
+        let lock = std::fs::File::create(dir.join(bacnet_mcp::attach::LOCK_FILE)).unwrap();
+        lock.try_lock().unwrap();
+        lock
+    }
+    let (_dir, store) = store_with(None);
+    store.save("plant", &Profile::default(), true).unwrap();
+    let error = attached_socket(&store, None).unwrap_err();
+    assert!(error.contains("no TUI is listening"), "{error}");
+    let named = attached_socket(&store, Some("plant")).unwrap();
+    assert_eq!(
+        named,
+        store.workspace_path("plant").unwrap().join("mcp.sock")
+    );
+    assert!(attached_socket(&store, Some("../x")).is_err());
+    let stale = store.workspace("plant").unwrap().join("mcp.sock");
+    drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+    let error = attached_socket(&store, None).unwrap_err();
+    assert!(
+        error.contains("no TUI is listening"),
+        "a stale socket: {error}"
+    );
+    let _site = listen(&store, "site");
+    let site = store.workspace_path("site").unwrap().join("mcp.sock");
+    assert_eq!(attached_socket(&store, None).unwrap(), site);
+    let _plant = listen(&store, "plant");
+    let error = attached_socket(&store, None).unwrap_err();
+    assert!(error.contains("plant, site"), "{error}");
+}
+
+/// `--share-port` is a transport flag (#2366): `mcp serve --profile` refuses
+/// it, since an authorized profile's transport changes only by editing the
+/// profile, whose `share_port` it reads.
+#[test]
+fn serve_with_a_profile_refuses_the_share_port_flag() {
+    let flag = crate::tui::profile::tests::cli(&[
+        "bacnet",
+        "mcp",
+        "serve",
+        "--stdio",
+        "--profile",
+        "site",
+        "--share-port",
+    ]);
+    let refused = from_profile(&flag, "site").err();
+    assert_eq!(refused.as_deref(), Some(FLAGS_WITH_PROFILE));
 }

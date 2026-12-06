@@ -7,6 +7,9 @@
 //! writable, so the transition bits were stuck at (F, F, F).
 
 use super::*;
+use crate::event::test_clock::test_now;
+use crate::property_metadata::is_writable_property;
+use crate::traits::EventReporting as _;
 use bacnet_encoding::primitives::{decode_timestamp_choice, encode_timestamp_choice};
 use bacnet_types::bitstring::EventTransitionBits;
 use bacnet_types::enums::{ErrorClass, ErrorCode, EventState};
@@ -92,8 +95,8 @@ fn assert_write_access_denied(
 }
 
 /// Every property that commissions intrinsic reporting must survive a network
-/// write and read back, and be advertised in both `property_list` and
-/// `is_writable_property` so the PICS matches dispatch.
+/// write and read back, and be advertised in both the served Property_List
+/// and `is_writable_property` so the PICS matches dispatch.
 fn assert_event_properties_round_trip(object: &mut dyn BACnetObject, label: &str) {
     for (property, value) in [
         (
@@ -126,11 +129,11 @@ fn assert_event_properties_round_trip(object: &mut dyn BACnetObject, label: &str
             "{label}: {property:?} must read back what was written"
         );
         assert!(
-            object.property_list().contains(&property),
+            crate::property_metadata::has_property(&object.property_metadata(), property),
             "{label}: {property:?} must be advertised in Property_List"
         );
         assert!(
-            object.is_writable_property(property),
+            is_writable_property(&*object, property),
             "{label}: {property:?} must be advertised writable"
         );
     }
@@ -206,12 +209,14 @@ fn assert_event_properties_round_trip(object: &mut dyn BACnetObject, label: &str
         PropertyIdentifier::ACKED_TRANSITIONS,
         label,
     );
-    assert!(!object.is_writable_property(PropertyIdentifier::ACKED_TRANSITIONS));
-    assert!(
-        object
-            .property_list()
-            .contains(&PropertyIdentifier::ACKED_TRANSITIONS)
-    );
+    assert!(!is_writable_property(
+        &*object,
+        PropertyIdentifier::ACKED_TRANSITIONS
+    ));
+    assert!(crate::property_metadata::has_property(
+        &object.property_metadata(),
+        PropertyIdentifier::ACKED_TRANSITIONS
+    ));
 
     // Event_State is maintained by the detector, never assignable from the
     // network — a write arm would let a client fake an alarm state.
@@ -225,7 +230,10 @@ fn assert_event_properties_round_trip(object: &mut dyn BACnetObject, label: &str
         PropertyIdentifier::EVENT_STATE,
         label,
     );
-    assert!(!object.is_writable_property(PropertyIdentifier::EVENT_STATE));
+    assert!(!is_writable_property(
+        &*object,
+        PropertyIdentifier::EVENT_STATE
+    ));
 }
 
 #[test]
@@ -312,17 +320,18 @@ fn binary_alarm_value_round_trips_and_matches_pics() {
                 .unwrap(),
             PropertyValue::Enumerated(0)
         );
-        assert!(
-            object
-                .property_list()
-                .contains(&PropertyIdentifier::ALARM_VALUE)
-        );
-        assert!(object.is_writable_property(PropertyIdentifier::ALARM_VALUE));
-        assert!(
-            !object
-                .property_list()
-                .contains(&PropertyIdentifier::ALARM_VALUES)
-        );
+        assert!(crate::property_metadata::has_property(
+            &object.property_metadata(),
+            PropertyIdentifier::ALARM_VALUE
+        ));
+        assert!(is_writable_property(
+            &*object,
+            PropertyIdentifier::ALARM_VALUE
+        ));
+        assert!(!crate::property_metadata::has_property(
+            &object.property_metadata(),
+            PropertyIdentifier::ALARM_VALUES
+        ));
         assert_protocol_error(
             object.write_property(
                 PropertyIdentifier::ALARM_VALUE,
@@ -364,7 +373,7 @@ fn fresh_binary_input_is_default_armed_for_active() {
     let mut bi = BinaryInputObject::new(1, "BI-1").unwrap();
     bi.set_present_value(1);
     let outcome = bi
-        .evaluate_intrinsic_reporting()
+        .evaluate_intrinsic_reporting(test_now())
         .expect("ACTIVE is the default Alarm_Value");
     assert_eq!(outcome.change.to, EventState::OFFNORMAL);
 }
@@ -399,7 +408,10 @@ fn binary_event_history_is_listed_readable_and_read_only() {
             (PropertyIdentifier::EVENT_TIME_STAMPS, &timestamps),
             (PropertyIdentifier::EVENT_MESSAGE_TEXTS, &messages),
         ] {
-            assert!(object.property_list().contains(&property), "{label}");
+            assert!(
+                crate::property_metadata::has_property(&object.property_metadata(), property),
+                "{label}"
+            );
             assert_eq!(object.read_property(property, None).unwrap(), *expected);
             assert_eq!(
                 object.read_property(property, Some(0)).unwrap(),
@@ -421,7 +433,7 @@ fn binary_event_history_is_listed_readable_and_read_only() {
                 property,
                 label,
             );
-            assert!(!object.is_writable_property(property));
+            assert!(!is_writable_property(&*object, property));
         }
     }
 }
@@ -452,8 +464,9 @@ macro_rules! assert_seeded_binary_event_history {
                 },
             },
         ];
-        object.event_history.time_stamps = expected_timestamps.clone();
-        object.event_history.message_texts = ["offnormal".into(), "fault".into(), "normal".into()];
+        object.core.event_history.time_stamps = expected_timestamps.clone();
+        object.core.event_history.message_texts =
+            ["offnormal".into(), "fault".into(), "normal".into()];
 
         assert_timestamp_array(
             object
@@ -533,8 +546,8 @@ fn binary_seeded_event_history_preserves_array_order_and_timestamp_choices() {
 macro_rules! assert_binary_history_reset {
     ($object:expr_2021, $label:literal) => {{
         let mut object = $object;
-        object.event_history.time_stamps[0] = BACnetTimeStamp::SequenceNumber(91);
-        object.event_history.message_texts[1] = "seeded".into();
+        object.core.event_history.time_stamps[0] = BACnetTimeStamp::SequenceNumber(91);
+        object.core.event_history.message_texts[1] = "seeded".into();
         object
             .write_property(
                 PropertyIdentifier::EVENT_DETECTION_ENABLE,

@@ -103,6 +103,7 @@
 //! | A datagram whose UDP source is a group address is dropped before its frame is read (#1504) | `node_receive.rs` `group_sources_and_origins_are_dropped` |
 //! | A B/IP-M node's subnet directed broadcast stays a group address, as a UDP source and as a Forwarded-NPDU origin | `node_multicast.rs` `a_members_directed_broadcast_stays_a_group` |
 //! | A Forwarded-NPDU whose origin is a group address is dropped (#1493) | `node_receive.rs` `group_sources_and_origins_are_dropped` |
+//! | A Forwarded-NPDU for this link carrying an answer or a confirmed request is dropped: nothing checks its origin, and a broadcast carries neither (Clause 6.3, J.3; #2829) | `node_forwarded_content.rs` `an_answer_or_confirmed_request_inside_a_forward_is_never_shown_as_its_origins` |
 //! | The node's own frames, and Forwarded-NPDUs naming it as the origin, are dropped | `node_receive.rs` `own_echoes_are_dropped` |
 //! | A broadcast listener keeps only this link's broadcasts, from its own interface (#1538) | `node_receive.rs` `listeners_keep_only_this_links_broadcasts` |
 //! | `Link::listener_keeps` gives a listener's datagram the verdict `receive` gives it, so a host's frame tap can't drift from the node (#1856) | `node_listener.rs` `the_predicate_and_receive_agree` |
@@ -114,7 +115,9 @@
 //! | A datagram whose destination the host can't report is dropped, never guessed at (#1678) | `node_receive.rs` `ingress_fails_closed_for_destination_mismatch_missing_metadata_and_truncation` |
 //! | A foreign device takes Forwarded-NPDUs only from its BBMD by unicast | `node_receive.rs` `foreign_trust_takes_forwards_only_from_the_bbmd_by_unicast` |
 //! | Broadcasts are held, bounded, until the first registration attempt resolves | `node_registration.rs` `broadcasts_are_held_until_the_first_attempt_resolves` |
+//! | A foreign device whose BBMD isn't known yet waits: no attempt due, broadcasts held up to the hold and refused beyond it, no Forwarded-NPDU trusted; its first move to a known BBMD ends the wait (#2308) | `node_waiting.rs` `a_node_without_a_bbmd_waits_with_no_attempt_due`, `broadcasts_wait_in_the_hold_or_are_refused`, `the_first_move_to_a_known_bbmd_ends_the_wait` |
 //! | A foreign device refuses manual requests a success answers to its own BBMD, whose registration it owns | `node_registration.rs` `a_foreign_device_refuses_manual_requests_to_its_bbmd` |
+//! | With [`Foreign::release_previous`], a move to another BBMD asks the old one once to delete the device's entry (J.2.9, J.5.2.1.2); success, its NAK and silence are only counted, and the move never waits (#2307) | `node_release.rs` `a_move_asks_the_old_bbmd_to_delete_the_entry_and_its_success_counts`, `a_nak_from_the_old_bbmd_is_counted_and_the_move_stands`, `silence_from_the_old_bbmd_is_counted_as_unanswered` |
 //! | NPDUs longer than the datagram budget allows are refused | `node_send.rs` `the_budget_caps_each_cast` |
 //! | A unicast to one of the link's group addresses is refused before anything is encoded (#1677) | `node_send.rs` `unicast_group_destinations_are_rejected_before_encoding_or_send` |
 
@@ -139,6 +142,7 @@ pub use engine::{Inbound, Node};
 pub use exchange::{ExchangeId, ExchangeRefusal, LocalFailure, Operation};
 pub use receive::{
     Datagram, Delivery, Discard, ForBbmd, Path, Permissive, Policy, Received, Response,
+    forward_content_allowed,
 };
 pub use registration::{Admission, AttemptOutcome, Lease, RegistrationEvent, RegistrationSnapshot};
 pub use send::{Cast, Outgoing, SendRefusal};

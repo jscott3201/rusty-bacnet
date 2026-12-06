@@ -51,13 +51,14 @@ fn object_id(t: ObjectType, instance: u32) -> ObjectIdentifier {
 
 #[test]
 fn identity_defaults_are_endpoint_composed_no_superset() {
-    // Default = narrow endpoint reality (READ_PROPERTY only), not the full
-    // server EXECUTED_SERVICES. No superset flags.
+    // Default = READ_PROPERTY only, not the full server EXECUTED_SERVICES.
+    // No superset flags.
     let id = DeviceIdentity::new(42, 7).unwrap();
     assert_eq!(id.instance(), 42);
     assert_eq!(id.vendor_id(), 7);
     assert_eq!(id.max_apdu_length(), 1476);
-    assert_eq!(id.segmentation(), Segmentation::NONE);
+    // Segmented both ways, as the session's roles are (#2617).
+    assert_eq!(id.segmentation(), Segmentation::SEGMENTED_BOTH);
     assert_eq!(id.services(), &[ServiceSupported::READ_PROPERTY]);
     assert_eq!(id.device_uuid(), [0; 16]);
     assert!(id.network_ports().is_empty());
@@ -79,7 +80,7 @@ fn identity_builds_device_plus_ports_plus_uuid() {
         .unwrap()
         .with_max_apdu(480)
         .unwrap()
-        .with_segmentation(Segmentation::NONE)
+        .with_segmentation(Segmentation::NO_SEGMENTATION)
         .with_device_uuid(uuid)
         .with_bip_port(1, 10, Ipv4Addr::new(127, 0, 0, 1), 47808)
         .unwrap()
@@ -108,7 +109,7 @@ fn identity_builds_device_plus_ports_plus_uuid() {
     assert_eq!(
         dev.read_property(PropertyIdentifier::SEGMENTATION_SUPPORTED, None)
             .unwrap(),
-        PropertyValue::Enumerated(Segmentation::NONE.to_raw() as u32)
+        PropertyValue::Enumerated(Segmentation::NO_SEGMENTATION.to_raw() as u32)
     );
     assert_eq!(
         dev.read_property(PropertyIdentifier::DEVICE_UUID, None)
@@ -128,9 +129,11 @@ fn identity_builds_device_plus_ports_plus_uuid() {
         other => panic!("expected BitString, got {other:?}"),
     }
     // Object_List contains Device + both ports (port rule: one entry per
-    // bound transport; instances caller-stable, B/IP=1 SC=2 here).
-    match dev
-        .read_property(PropertyIdentifier::OBJECT_LIST, Some(0))
+    // bound transport; instances caller-stable, B/IP=1 SC=2 here). The
+    // database keeps it for the local Device (#2669).
+    assert!(db.keeps_device_property(dev, PropertyIdentifier::OBJECT_LIST));
+    match db
+        .read_device_property(PropertyIdentifier::OBJECT_LIST, Some(0))
         .unwrap()
     {
         PropertyValue::Unsigned(n) => assert_eq!(n, 3),
@@ -202,24 +205,24 @@ fn identity_iam_bytes_match_server_discovery_construction() {
         object_id(ObjectType::DEVICE, 1234)
     );
     assert_eq!(decoded.max_apdu_length, 1476);
-    assert_eq!(decoded.segmentation_supported, Segmentation::NONE);
+    assert_eq!(decoded.segmentation_supported, Segmentation::SEGMENTED_BOTH);
     assert_eq!(decoded.vendor_id, 99);
 
     // Server side builds the same four fields from the derived config.
     let server_config = bacnet_endpoint::identity::server_config(&id);
-    let server_req = bacnet_server::server::discovery_iam_for_test(&server_config);
+    let server_req = bacnet_device_core::discovery::i_am(&server_config.device);
     assert_eq!(
         server_req,
         bacnet_services::who_is::IAmRequest {
             object_identifier: id.device_oid(),
             max_apdu_length: 1476,
-            segmentation_supported: Segmentation::NONE,
+            segmentation_supported: Segmentation::SEGMENTED_BOTH,
             vendor_id: 99,
         }
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn session_identity_overrides_480_and_iam_broadcasts() {
     // SessionConfig 480 default is kept for standalone sessions; composed
     // identity overrides to 1476. I-Am broadcast derives from identity.
@@ -240,10 +243,10 @@ async fn session_identity_overrides_480_and_iam_broadcasts() {
     assert!(a.identity().is_some());
     assert_eq!(a.identity().unwrap().max_apdu_length(), 1476);
 
-    // Narrow admin borrow works while roles run; roles expose no lifecycle.
+    // The session's own counters and server are there while it runs.
     assert_eq!(a.active_leases(), 0);
-    let _ = a.policy_counters().await;
-    assert!(a.client().is_some() && a.server().is_some());
+    let _ = a.policy_counters();
+    assert!(a.server().is_some());
 
     a.broadcast_i_am().await.unwrap();
     let got = tokio::time::timeout(WAIT, b_rx.recv())
@@ -262,9 +265,10 @@ async fn session_identity_overrides_480_and_iam_broadcasts() {
         other => panic!("expected I-Am, got {other:?}"),
     }
 
-    // Missing identity errors without sending (no invented device).
+    // Missing identity errors without sending (no invented device). A
+    // session with a server role needs one, so this one is a client.
     let (t_c, _t_d) = LoopbackTransport::pair(vec![0x03], vec![0x04]);
-    let mut c = EndpointSession::new(t_c, SessionRole::Both, session_config()).unwrap();
+    let mut c = EndpointSession::new(t_c, SessionRole::ClientOnly, session_config()).unwrap();
     c.start().await.unwrap();
     assert!(c.broadcast_i_am().await.is_err());
     c.stop().await.unwrap();
@@ -273,26 +277,21 @@ async fn session_identity_overrides_480_and_iam_broadcasts() {
     b_net.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn capability_matrix_services_and_segmentation_refuse() {
-    // Services == reality: ReadProperty succeeds; WriteProperty (unexecuted)
-    // draws Reject UNRECOGNIZED_SERVICE from the narrow responder.
-    // Segmentation NONE: segmented request draws server Abort; segmented
-    // ComplexAck draws client Abort (both directions refuse, Loopback here;
-    // real-loopback proofs assert the same aborts on wire).
-    use bacnet_encoding::apdu::{
-        AbortPdu, ConfirmedRequest as ConfirmedPdu, RejectPdu, encode_apdu,
-    };
+    // ReadProperty succeeds; WriteProperty draws the read-only server's
+    // Error SERVICES / SERVICE_REQUEST_DENIED.
+    // An identity of NO_SEGMENTATION: a segmented request draws the server's
+    // Abort (Loopback here; real-loopback proofs assert the same on wire).
+    use bacnet_encoding::apdu::{AbortPdu, ConfirmedRequest as ConfirmedPdu, encode_apdu};
     use bacnet_services::read_property::ReadPropertyRequest;
-    use bacnet_types::enums::{AbortReason, ConfirmedServiceChoice, RejectReason};
+    use bacnet_types::enums::{AbortReason, ConfirmedServiceChoice};
     use bytes::BytesMut;
 
     let id = DeviceIdentity::new(55, 5).unwrap();
     let db_a = build_database_with_extra(&id, vec![analog(9, 3.25)]).unwrap();
-    let db_b = {
-        let id_b = DeviceIdentity::new(56, 5).unwrap();
-        build_database_with_extra(&id_b, vec![analog(9, 9.5)]).unwrap()
-    };
+    let id_b = DeviceIdentity::new(56, 5).unwrap();
+    let db_b = build_database_with_extra(&id_b, vec![analog(9, 9.5)]).unwrap();
     // Pair for baseline: two full sessions so ReadProperty has a responder.
     let (t_a, t_b) = LoopbackTransport::pair(vec![0xA1], vec![0xB2]);
     let mut a = EndpointSession::new(t_a, SessionRole::Both, session_config())
@@ -301,7 +300,8 @@ async fn capability_matrix_services_and_segmentation_refuse() {
         .device(id);
     let mut b = EndpointSession::new(t_b, SessionRole::Both, session_config())
         .unwrap()
-        .with_database(db_b);
+        .with_database(db_b)
+        .device(id_b);
     a.start().await.unwrap();
     b.start().await.unwrap();
 
@@ -323,8 +323,11 @@ async fn capability_matrix_services_and_segmentation_refuse() {
         object_id(ObjectType::ANALOG_INPUT, 9)
     );
 
-    // Separate pair for Reject/Abort: peer sends, session responds.
-    let id_c = DeviceIdentity::new(57, 5).unwrap();
+    // Separate pair for Reject/Abort: peer sends, session responds. This
+    // node declares no segmentation, which its server then refuses (#2617).
+    let id_c = DeviceIdentity::new(57, 5)
+        .unwrap()
+        .with_segmentation(Segmentation::NO_SEGMENTATION);
     let db_c = build_database_with_extra(&id_c, vec![analog(9, 1.0)]).unwrap();
     let (t_c, t_d) = LoopbackTransport::pair(vec![0xC1], vec![0xD2]);
     let mut c = EndpointSession::new(t_c, SessionRole::Both, session_config())
@@ -335,16 +338,17 @@ async fn capability_matrix_services_and_segmentation_refuse() {
     let mut peer_rx = peer.start().await.unwrap();
     c.start().await.unwrap();
 
-    // Unexecuted service (WriteProperty) draws Reject on the wire.
+    // A WriteProperty draws the read-only server's denial on the wire.
     let mut svc = BytesMut::new();
-    // Minimal WriteProperty body: object id + property id + value (the
-    // responder rejects before parsing detail, so exact body is inert).
-    ReadPropertyRequest {
+    bacnet_services::write_property::WritePropertyRequest {
         object_identifier: object_id(ObjectType::ANALOG_INPUT, 9),
-        property_identifier: PropertyIdentifier::PRESENT_VALUE,
+        property_identifier: PropertyIdentifier::OUT_OF_SERVICE,
         property_array_index: None,
+        property_value: vec![0x11],
+        priority: None,
     }
-    .encode(&mut svc);
+    .encode(&mut svc)
+    .unwrap();
     let write_req = Apdu::ConfirmedRequest(ConfirmedPdu {
         segmented: false,
         more_follows: false,
@@ -364,17 +368,20 @@ async fn capability_matrix_services_and_segmentation_refuse() {
         .unwrap();
     let reply = tokio::time::timeout(WAIT, peer_rx.recv())
         .await
-        .expect("reject must arrive")
+        .expect("the denial must arrive")
         .expect("peer closed");
     match decode_apdu(reply.apdu).unwrap() {
-        Apdu::Reject(RejectPdu {
-            invoke_id,
-            reject_reason,
-        }) => {
-            assert_eq!(invoke_id, 21);
-            assert_eq!(reject_reason, RejectReason::UNRECOGNIZED_SERVICE);
+        Apdu::Error(error) => {
+            assert_eq!(error.invoke_id, 21);
+            assert_eq!(
+                (error.error_class, error.error_code),
+                (
+                    bacnet_types::enums::ErrorClass::SERVICES,
+                    bacnet_types::enums::ErrorCode::SERVICE_REQUEST_DENIED
+                )
+            );
         }
-        other => panic!("expected Reject, got {other:?}"),
+        other => panic!("expected Error, got {other:?}"),
     }
 
     // Segmented request draws server Abort SEGMENTATION_NOT_SUPPORTED.
@@ -421,7 +428,7 @@ async fn capability_matrix_services_and_segmentation_refuse() {
 
     // Role-attempt-to-stop-transport fails: roles expose no stop; session
     // stop-once holds (second stop errs); post-stop role calls fail closed.
-    let detached = a.cloned_client_handle().unwrap();
+    let detached = a.client().unwrap();
     a.stop().await.unwrap();
     b.stop().await.unwrap();
     c.stop().await.unwrap();
@@ -530,7 +537,10 @@ fn configured_port_both_database_builders_keep_capacity_separate_from_device() {
             PropertyIdentifier::IP_DNS_SERVER,
         ] {
             assert!(sc.read_property(p, None).is_err());
-            assert!(!sc.property_list().contains(&p));
+            assert!(!bacnet_objects::property_metadata::has_property(
+                &sc.property_metadata(),
+                p
+            ));
         }
     }
 }
@@ -620,7 +630,7 @@ fn identity_maps_its_segment_timeout_to_both_database_builders_and_full_server()
     for timeout in [5000, 7300] {
         let mut identity = DeviceIdentity::new(42, 7)
             .unwrap()
-            .with_segmentation(Segmentation::BOTH);
+            .with_segmentation(Segmentation::SEGMENTED_BOTH);
         if timeout != 5000 {
             identity = identity.with_apdu_segment_timeout_ms(timeout);
         }
@@ -643,86 +653,131 @@ fn identity_maps_its_segment_timeout_to_both_database_builders_and_full_server()
             );
         }
     }
-    let identity = DeviceIdentity::new(42, 7).unwrap();
-    let db = identity.build_database().unwrap();
-    assert!(
-        !db.get(&object_id(ObjectType::DEVICE, 42))
+    // Without segmentation the Device serves no segment timeout.
+    let unsegmented = DeviceIdentity::new(42, 7)
+        .unwrap()
+        .with_segmentation(Segmentation::NO_SEGMENTATION);
+    let db = unsegmented.build_database().unwrap();
+    assert!(!bacnet_objects::property_metadata::has_property(
+        &db.get(&object_id(ObjectType::DEVICE, 42))
             .unwrap()
-            .property_list()
-            .contains(&PropertyIdentifier::APDU_SEGMENT_TIMEOUT)
-    );
+            .property_metadata(),
+        PropertyIdentifier::APDU_SEGMENT_TIMEOUT
+    ));
+    // A client takes the identity's segmentation (#2617); its APDU timing
+    // stays the caller's.
     let mut client = bacnet_client::client::ClientConfig {
         apdu_timeout_ms: 1234,
         ..Default::default()
     };
-    bacnet_endpoint::identity::apply_to_client_config(&identity, &mut client);
+    bacnet_endpoint::identity::apply_to_client_config(&unsegmented, &mut client);
     assert_eq!(
         client.apdu_timeout_ms, 1234,
         "client timing remains caller-owned"
     );
+    assert_eq!(client.segmentation, Segmentation::NO_SEGMENTATION);
+    assert_eq!(client.max_segments, None);
+    assert_eq!(client.apdu_segment_timeout_ms, None);
+    let segmented = DeviceIdentity::new(42, 7)
+        .unwrap()
+        .with_apdu_segment_timeout_ms(7300);
+    bacnet_endpoint::identity::apply_to_client_config(&segmented, &mut client);
+    assert_eq!(client.segmentation, Segmentation::SEGMENTED_BOTH);
+    // More than 64 segments, as the Device's Max_Segments_Accepted of 65.
+    assert_eq!(client.max_segments, Some(65));
+    assert_eq!(client.apdu_segment_timeout_ms, Some(7300));
+    assert_eq!(client.apdu_timeout_ms, 1234);
 }
 
-#[tokio::test]
-async fn endpoint_roles_reject_non_none_identity_before_consuming_transport() {
+/// Every role starts with every segmentation mode its identity names
+/// (#2617); a mode outside the enumeration is refused before the link
+/// starts, and the same session then starts with a valid identity.
+#[tokio::test(start_paused = true)]
+async fn endpoint_roles_start_with_every_segmentation_mode() {
     for role in [
         SessionRole::ClientOnly,
         SessionRole::ServerOnly,
         SessionRole::Both,
     ] {
         for mode in [
-            Segmentation::TRANSMIT,
-            Segmentation::RECEIVE,
-            Segmentation::BOTH,
-            Segmentation::from_raw(64),
+            Segmentation::NO_SEGMENTATION,
+            Segmentation::SEGMENTED_TRANSMIT,
+            Segmentation::SEGMENTED_RECEIVE,
+            Segmentation::SEGMENTED_BOTH,
         ] {
-            let identity = DeviceIdentity::new(42, 7).unwrap();
+            let identity = DeviceIdentity::new(42, 7).unwrap().with_segmentation(mode);
             let (transport, _peer) = LoopbackTransport::pair(vec![1], vec![2]);
             let mut endpoint = EndpointSession::new(transport, role, session_config())
                 .unwrap()
                 .with_database(identity.build_database().unwrap())
-                .device(identity.clone().with_segmentation(mode));
-            let error = endpoint
-                .start()
-                .await
-                .expect_err("narrow role cannot claim segmentation");
-            assert!(error.to_string().contains("segmentation NONE"));
-            // Failed validation leaves configuration and the unstarted transport
-            // reusable. A valid identity can start the exact same session.
-            let mut endpoint = endpoint.device(identity);
+                .device(identity);
             endpoint.start().await.unwrap();
             endpoint.stop().await.unwrap();
         }
-    }
-}
-
-#[tokio::test]
-async fn endpoint_roles_reject_segmented_database_without_identity_and_allow_correction() {
-    for role in [
-        SessionRole::ClientOnly,
-        SessionRole::ServerOnly,
-        SessionRole::Both,
-    ] {
         let identity = DeviceIdentity::new(42, 7).unwrap();
         let (transport, _peer) = LoopbackTransport::pair(vec![1], vec![2]);
         let mut endpoint = EndpointSession::new(transport, role, session_config())
             .unwrap()
+            .with_database(identity.build_database().unwrap())
+            .device(
+                identity
+                    .clone()
+                    .with_segmentation(Segmentation::from_raw(64)),
+            );
+        let error = endpoint
+            .start()
+            .await
+            .expect_err("a mode outside the enumeration is refused");
+        assert!(error.to_string().contains("segmentation"), "{error}");
+        let mut endpoint = endpoint.device(identity);
+        endpoint.start().await.unwrap();
+        endpoint.stop().await.unwrap();
+    }
+}
+
+/// A supplied database whose Device states other segmentation than the
+/// identity's is refused before the link starts, and the session starts once
+/// corrected. A client-only session without an identity serves no Device, so
+/// any database goes.
+#[tokio::test(start_paused = true)]
+async fn a_database_disagreeing_with_the_identitys_segmentation_is_refused() {
+    for role in [SessionRole::ServerOnly, SessionRole::Both] {
+        let identity = DeviceIdentity::new(42, 7).unwrap();
+        let (transport, _peer) = LoopbackTransport::pair(vec![1], vec![2]);
+        let mut endpoint = EndpointSession::new(transport, role, session_config())
+            .unwrap()
+            .device(identity.clone())
             .with_database(
                 identity
                     .clone()
-                    .with_segmentation(Segmentation::BOTH)
+                    .with_segmentation(Segmentation::NO_SEGMENTATION)
                     .build_database()
                     .unwrap(),
             );
         let error = endpoint
             .start()
             .await
-            .expect_err("database cannot claim unsupported segmentation");
+            .expect_err("the Device must state the identity's segmentation");
         assert!(
-            error
-                .to_string()
-                .contains("selected Device requires segmentation NONE")
+            error.to_string().contains("SEGMENTATION_SUPPORTED"),
+            "{error}"
         );
         let mut endpoint = endpoint.with_database(identity.build_database().unwrap());
+        endpoint.start().await.unwrap();
+        endpoint.stop().await.unwrap();
+    }
+    for mode in [Segmentation::NO_SEGMENTATION, Segmentation::SEGMENTED_BOTH] {
+        let (transport, _peer) = LoopbackTransport::pair(vec![1], vec![2]);
+        let mut endpoint =
+            EndpointSession::new(transport, SessionRole::ClientOnly, session_config())
+                .unwrap()
+                .with_database(
+                    DeviceIdentity::new(42, 7)
+                        .unwrap()
+                        .with_segmentation(mode)
+                        .build_database()
+                        .unwrap(),
+                );
         endpoint.start().await.unwrap();
         endpoint.stop().await.unwrap();
     }

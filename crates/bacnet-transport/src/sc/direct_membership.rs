@@ -5,6 +5,7 @@
 //! uncommitted reservation is rollback. Generations never repeat in this process.
 use super::direct_egress::{DirectEgress, DirectWrite};
 use crate::sc_frame::Vmac;
+use bacnet_types::sync::MutexExt;
 use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex,
@@ -38,6 +39,40 @@ struct Entry {
     role: DirectRole,
     retired: watch::Sender<bool>,
     route: Option<DirectEgress>,
+    /// An accepted peer's TLS session (#2887), kept as long as the entry,
+    /// so the list of them is bounded by the accepted-peer limit.
+    #[cfg(feature = "sc-tls")]
+    session: Option<DirectSession>,
+}
+
+/// What a direct listener keeps about an accepted peer's TLS session: the
+/// decoded report, of bounded size.
+#[cfg(feature = "sc-tls")]
+#[derive(Clone)]
+pub(crate) struct DirectSession {
+    pub(crate) peer_address: std::net::SocketAddr,
+    pub(crate) tls: Arc<crate::sc::ScTlsSession>,
+}
+
+#[cfg(all(test, feature = "sc-tls"))]
+impl DirectSession {
+    /// A session from `peer_address`, for tests that run the Connect
+    /// exchange without a TLS handshake.
+    pub(crate) fn for_tests(peer_address: std::net::SocketAddr) -> Self {
+        use crate::sc::{
+            ScCertificateAlgorithms, ScKeyExchangePolicy, ScPublicKeyAlgorithm,
+            ScSignatureAlgorithm, ScTlsSession,
+        };
+        let leaf = ScCertificateAlgorithms::new(
+            ScPublicKeyAlgorithm::EcP256,
+            ScSignatureAlgorithm::EcdsaSha256,
+        );
+        let tls = ScTlsSession::for_tests(ScKeyExchangePolicy::PreferHybrid, None, leaf);
+        Self {
+            peer_address,
+            tls: Arc::new(tls),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -62,7 +97,7 @@ impl DirectMembership {
         role: DirectRole,
         cap: usize,
     ) -> Result<Reservation, Refusal> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         if state.sealed {
             return Err(Refusal::Resources);
         }
@@ -111,29 +146,48 @@ impl DirectMembership {
                 role,
                 retired,
                 route: None,
+                #[cfg(feature = "sc-tls")]
+                session: None,
             },
         );
         Ok(Reservation {
             owner: Arc::clone(self),
             generation,
+            #[cfg(feature = "sc-tls")]
+            session: None,
         })
     }
 
     pub(crate) fn route(&self, vmac: &Vmac) -> Option<DirectEgress> {
         self.state
-            .lock()
-            .unwrap()
+            .locked()
             .established
             .values()
             .find(|entry| &entry.vmac == vmac)
             .and_then(|entry| entry.route.clone())
     }
     pub(crate) fn retire_all(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         state.sealed = true;
         for (_, entry) in state.established.drain() {
             entry.retired.send_replace(true);
         }
+    }
+
+    /// The VMAC, device UUID and TLS session of each established accepted
+    /// peer, ordered by VMAC. Peers this node dialled are left out.
+    #[cfg(feature = "sc-tls")]
+    pub(crate) fn accepted_sessions(&self) -> Vec<(Vmac, Uuid, DirectSession)> {
+        let mut sessions: Vec<_> = self
+            .state
+            .locked()
+            .established
+            .values()
+            .filter(|entry| entry.role == DirectRole::Accepted)
+            .filter_map(|entry| Some((entry.vmac, entry.uuid, entry.session.clone()?)))
+            .collect();
+        sessions.sort_unstable_by_key(|(vmac, ..)| *vmac);
+        sessions
     }
 
     #[cfg(test)]
@@ -164,19 +218,38 @@ impl DirectMembership {
 pub(crate) struct Reservation {
     owner: Arc<DirectMembership>,
     generation: u64,
+    /// Moved into the entry by the commit.
+    #[cfg(feature = "sc-tls")]
+    session: Option<DirectSession>,
 }
 
 impl Reservation {
+    /// Keep `session` with the entry this reservation commits.
+    #[cfg(feature = "sc-tls")]
+    pub(crate) fn with_session(mut self, session: DirectSession) -> Self {
+        self.session = Some(session);
+        self
+    }
+
     #[cfg(test)]
     pub(crate) fn commit(self) -> Arc<Membership> {
         self.commit_with_limits((1476, 1476), Duration::from_secs(1))
     }
-    pub(crate) fn commit_with_limits(self, limits: (u16, u16), wait: Duration) -> Arc<Membership> {
-        let mut state = self.owner.state.lock().unwrap();
+    #[cfg_attr(not(feature = "sc-tls"), allow(unused_mut))]
+    pub(crate) fn commit_with_limits(
+        mut self,
+        limits: (u16, u16),
+        wait: Duration,
+    ) -> Arc<Membership> {
+        let mut state = self.owner.state.locked();
         let mut entry = state
             .reserved
             .remove(&self.generation)
             .expect("owned reservation");
+        #[cfg(feature = "sc-tls")]
+        {
+            entry.session = self.session.take();
+        }
         let previous = state
             .established
             .values()
@@ -210,12 +283,7 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        self.owner
-            .state
-            .lock()
-            .unwrap()
-            .reserved
-            .remove(&self.generation);
+        self.owner.state.locked().reserved.remove(&self.generation);
     }
 }
 
@@ -232,11 +300,7 @@ pub(crate) struct Membership {
 
 impl Membership {
     pub(crate) fn take_writes(&self) -> tokio::sync::mpsc::Receiver<DirectWrite> {
-        self.writes
-            .lock()
-            .unwrap()
-            .take()
-            .expect("one socket writer")
+        self.writes.locked().take().expect("one socket writer")
     }
     pub(crate) fn retirement(&self) -> watch::Receiver<bool> {
         self.retired.subscribe()
@@ -247,14 +311,13 @@ impl Membership {
     // Admission and replacement have one linearization point. The callback
     // must be synchronous, bounded and must not re-enter this registry.
     pub(crate) fn with_current<T>(&self, f: impl FnOnce() -> T) -> Option<T> {
-        let state = self.owner.state.lock().unwrap();
+        let state = self.owner.state.locked();
         state.established.contains_key(&self.generation).then(f)
     }
     pub(crate) fn retire(&self) {
         self.owner
             .state
-            .lock()
-            .unwrap()
+            .locked()
             .established
             .remove(&self.generation);
         self.retired.send_replace(true);

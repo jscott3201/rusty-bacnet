@@ -1,5 +1,6 @@
 use super::super::audit_forwarder::ForwardBatch;
 use super::*;
+use bacnet_types::error::RangeError;
 
 mod durable_receipt;
 pub(super) use bacnet_objects::audit::ConfirmedAuditNotificationOutcome::{Duplicate, Stored};
@@ -19,8 +20,8 @@ pub(super) async fn receive_confirmed_audit_notification(
     ),
     Error,
 > {
-    validate_payload_size("ConfirmedAuditNotification", &confirmed.service_request)?;
-    let request = decode_request("ConfirmedAuditNotification", &confirmed.service_request)?;
+    validate_payload_size(&CONFIRMED, &confirmed.service_request)?;
+    let request = decode_request(&CONFIRMED, &confirmed.service_request)?;
     let sink = config.audit_notification_sink.ok_or_else(request_denied)?;
     let precheck_at = current_unix_millis()?;
     let receipt_identity =
@@ -64,6 +65,7 @@ pub(super) async fn receive_confirmed_audit_notification(
     )?;
     store_staged(
         db,
+        crate::local_device::initiating_device(&config.device),
         sink,
         &request,
         Some(receipt),
@@ -72,12 +74,65 @@ pub(super) async fn receive_confirmed_audit_notification(
     .await
 }
 
+/// Answer `call`'s ConfirmedAuditNotification once it is stored, starting
+/// the forwarding its commit allows; `None` for a retransmission already
+/// stored, which draws no answer. Moved out of the general handler's body
+/// (#2558).
+pub(super) async fn confirmed_response<T: TransportPort + 'static>(
+    call: &super::other_services::ServiceCall<'_, T>,
+    provenance: bacnet_transport::port::TransportProvenance,
+) -> Option<Apdu> {
+    let super::other_services::ServiceCall {
+        services,
+        req,
+        source_mac,
+        source_network,
+        invoke_id,
+        service_choice,
+        ..
+    } = *call;
+    let RequestServices {
+        db,
+        network,
+        notification_transactions,
+        device_bindings,
+        config,
+        ..
+    } = &**services;
+    let response = match receive_confirmed_audit_notification(
+        db,
+        config,
+        source_mac,
+        source_network.as_ref(),
+        provenance,
+        req,
+    )
+    .await
+    {
+        Ok((Stored, forward)) => {
+            if let Some(forward) = forward {
+                forward.start(
+                    network,
+                    notification_transactions,
+                    device_bindings,
+                    u32::from(config.device.max_apdu_length()),
+                );
+            }
+            simple_ack(invoke_id, service_choice)
+        }
+        Ok((Duplicate, _)) => return None,
+        Err(error) => bacnet_device_core::reply::error_apdu(invoke_id, service_choice, &error),
+    };
+    Some(response)
+}
+
 /// Store an authorized batch in `sink` with its commit staged, so the commit
 /// runs while the database guard is dropped (#1270). The batch reaches
 /// memory, and a confirmed one's acknowledgment goes out, only once the
 /// commit is durable. Returns the outcome and the post-commit forwarding.
 async fn store_staged(
     db: &Arc<RwLock<ObjectDatabase>>,
+    device: ObjectIdentifier,
     sink: ObjectIdentifier,
     request: &bacnet_services::audit::AuditNotificationRequest,
     receipt: Option<bacnet_objects::audit::CompletedAuditReceipt>,
@@ -94,7 +149,13 @@ async fn store_staged(
     loop {
         let staged = {
             let mut db = db.write().await;
-            match handlers::stage_audit_notification(&mut db, sink, request, receipt.clone())? {
+            match handlers::stage_audit_notification(
+                &mut db,
+                device,
+                sink,
+                request,
+                receipt.clone(),
+            )? {
                 AuditBatchStage::Done(outcome, changed) => {
                     let forward = ForwardBatch::after_commit(&db, sink, changed, payload.clone());
                     return Ok((outcome, forward));
@@ -129,8 +190,8 @@ pub(super) async fn receive_unconfirmed_audit_notification(
     provenance: bacnet_transport::port::TransportProvenance,
     service_request: &Bytes,
 ) -> Result<Option<ForwardBatch>, Error> {
-    validate_payload_size("UnconfirmedAuditNotification", service_request)?;
-    let request = decode_request("UnconfirmedAuditNotification", service_request)?;
+    validate_payload_size(&UNCONFIRMED, service_request)?;
+    let request = decode_request(&UNCONFIRMED, service_request)?;
     let sink = config.audit_notification_sink.ok_or_else(request_denied)?;
     let context = UnconfirmedAuditNotificationAuthorizationContext {
         source_mac: MacAddr::from_slice(source_mac),
@@ -151,29 +212,47 @@ pub(super) async fn receive_unconfirmed_audit_notification(
     if !allowed {
         return Err(request_denied());
     }
-    let (_, forward) = store_staged(db, sink, &request, None, service_request).await?;
+    let device = crate::local_device::initiating_device(&config.device);
+    let (_, forward) = store_staged(db, device, sink, &request, None, service_request).await?;
     Ok(forward)
 }
 
-fn validate_payload_size(service: &str, service_request: &Bytes) -> Result<(), Error> {
+/// The labels of one audit notification service's size refusals: static
+/// [`Error::Range`] forms, with the old text (#1833).
+struct Limits {
+    payload: &'static str,
+    list: &'static str,
+}
+
+const CONFIRMED: Limits = Limits {
+    payload: "ConfirmedAuditNotification payload exceeds {} bytes",
+    list: "ConfirmedAuditNotification list exceeds {} items",
+};
+
+const UNCONFIRMED: Limits = Limits {
+    payload: "UnconfirmedAuditNotification payload exceeds {} bytes",
+    list: "UnconfirmedAuditNotification list exceeds {} items",
+};
+
+fn validate_payload_size(service: &Limits, service_request: &Bytes) -> Result<(), Error> {
     if service_request.len() > MAX_AUDIT_NOTIFICATION_BYTES {
-        return Err(Error::OutOfRange(format!(
-            "{service} payload exceeds {MAX_AUDIT_NOTIFICATION_BYTES} bytes"
-        )));
+        return Err(RangeError::new(service.payload)
+            .with_value(MAX_AUDIT_NOTIFICATION_BYTES as u64)
+            .into());
     }
     Ok(())
 }
 
 fn decode_request(
-    service: &str,
+    service: &Limits,
     service_request: &Bytes,
 ) -> Result<bacnet_services::audit::AuditNotificationRequest, Error> {
     let request = bacnet_services::audit::AuditNotificationRequest::decode(service_request)
         .map_err(Error::into_request_reject)?;
     if request.notifications.len() > MAX_AUDIT_NOTIFICATIONS {
-        return Err(Error::OutOfRange(format!(
-            "{service} list exceeds {MAX_AUDIT_NOTIFICATIONS} items"
-        )));
+        return Err(RangeError::new(service.list)
+            .with_value(MAX_AUDIT_NOTIFICATIONS as u64)
+            .into());
     }
     Ok(request)
 }
@@ -181,9 +260,9 @@ fn decode_request(
 fn current_unix_millis() -> Result<u64, Error> {
     let elapsed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| Error::OutOfRange("system time precedes Unix epoch".into()))?;
+        .map_err(|_| Error::range("system time precedes Unix epoch"))?;
     u64::try_from(elapsed.as_millis())
-        .map_err(|_| Error::OutOfRange("system time exceeds Unix millisecond range".into()))
+        .map_err(|_| Error::range("system time exceeds Unix millisecond range"))
 }
 
 pub(in crate::server) fn fail_closed_authorize(authorize: impl FnOnce() -> bool) -> bool {
@@ -194,12 +273,17 @@ pub(in crate::server) fn fail_closed_authorize(authorize: impl FnOnce() -> bool)
 /// [`ask_mutation_policy`] does for mutations
 /// (#2032): the request task awaits the answer, so a policy that blocks holds
 /// no runtime worker and `stop()` can still abort the request. A panic, or a
-/// call that never reports back, denies.
+/// call that never reports back, denies. A policy that
+/// [`decides_inline`](crate::ServerPolicy::decides_inline) is asked on the
+/// request task instead, with no trip (#2049).
 pub(in crate::server) async fn ask_policy<C: Send + 'static>(
     policy: &Arc<dyn crate::ServerPolicy>,
     context: C,
     ask: fn(&dyn crate::ServerPolicy, &C) -> bool,
 ) -> bool {
+    if policy.decides_inline() {
+        return fail_closed_authorize(|| ask(&**policy, &context));
+    }
     let policy = Arc::clone(policy);
     tokio::task::spawn_blocking(move || fail_closed_authorize(|| ask(&*policy, &context)))
         .await

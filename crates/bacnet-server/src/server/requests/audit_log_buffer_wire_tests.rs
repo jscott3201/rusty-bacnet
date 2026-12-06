@@ -1,5 +1,5 @@
 //! An Audit Log's Buffer_Size on the wire (#1238). A write is refused while
-//! Log_Enable is TRUE; once logging is off it resizes the log, its commit
+//! Enable is TRUE; once logging is off it resizes the log, its commit
 //! running with the database guard dropped, and a commit that fails is
 //! refused with DEVICE / OPERATIONAL_PROBLEM. Record_Count stays read-only,
 //! so no write purges the log.
@@ -17,13 +17,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex as StdMutex, mpsc};
 use std::time::Duration;
 
-const WAIT: Duration = Duration::from_secs(10);
-const SIMPLE_ACK_WRITE: [u8; 3] = [0x20, 5, 15];
-const SIMPLE_ACK_WPM: [u8; 3] = [0x20, 5, 16];
+pub(super) const WAIT: Duration = Duration::from_secs(10);
+pub(super) const SIMPLE_ACK_WRITE: [u8; 3] = [0x20, 5, 15];
+pub(super) const SIMPLE_ACK_WPM: [u8; 3] = [0x20, 5, 16];
 
 /// The WriteProperty Error PDU for invoke ID 5: class, then code, each an
 /// application-tagged Enumerated.
-fn write_error(class: ErrorClass, code: ErrorCode) -> Vec<u8> {
+pub(super) fn write_error(class: ErrorClass, code: ErrorCode) -> Vec<u8> {
     vec![
         0x50,
         5,
@@ -38,22 +38,22 @@ fn write_error(class: ErrorClass, code: ErrorCode) -> Vec<u8> {
 /// Audit Log storage whose commits can fail, or wait until the test lets
 /// each one go.
 #[derive(Default)]
-struct HeldStorage {
+pub(super) struct HeldStorage {
     snapshot: StdMutex<Option<AuditLogSnapshot>>,
-    commits: AtomicUsize,
-    fail: AtomicBool,
+    pub(super) commits: AtomicUsize,
+    pub(super) fail: AtomicBool,
     hold: StdMutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
 impl HeldStorage {
-    fn hold(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    pub(super) fn hold(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
         let (started, started_rx) = mpsc::channel();
         let (go, go_rx) = mpsc::channel();
         *self.hold.lock().unwrap() = Some((started, go_rx));
         (started_rx, go)
     }
 
-    fn committed(&self) -> AuditLogSnapshot {
+    pub(super) fn committed(&self) -> AuditLogSnapshot {
         self.snapshot.lock().unwrap().clone().unwrap()
     }
 }
@@ -102,7 +102,7 @@ impl ClockReader for FixedClock {
     }
 }
 
-fn audit_log() -> ObjectIdentifier {
+pub(super) fn audit_log() -> ObjectIdentifier {
     oid(ObjectType::AUDIT_LOG, 7)
 }
 
@@ -120,7 +120,7 @@ async fn install(fixture: &Fixture, storage: &Arc<HeldStorage>) {
         db.get_mut(&audit_log())
             .unwrap()
             .write_property(
-                PropertyIdentifier::LOG_ENABLE,
+                PropertyIdentifier::ENABLE,
                 None,
                 PropertyValue::Boolean(on),
                 None,
@@ -129,7 +129,7 @@ async fn install(fixture: &Fixture, storage: &Arc<HeldStorage>) {
     }
 }
 
-async fn fixture(storage: &Arc<HeldStorage>) -> Arc<Fixture> {
+pub(super) async fn fixture(storage: &Arc<HeldStorage>) -> Arc<Fixture> {
     let fixture = Fixture::new(None);
     install(&fixture, storage).await;
     Arc::new(fixture)
@@ -149,7 +149,11 @@ fn write_request(property: PropertyIdentifier, written: PropertyValue) -> Bytes 
     request.freeze()
 }
 
-async fn write(fixture: &Fixture, property: PropertyIdentifier, written: PropertyValue) -> Vec<u8> {
+pub(super) async fn write(
+    fixture: &Fixture,
+    property: PropertyIdentifier,
+    written: PropertyValue,
+) -> Vec<u8> {
     wire(
         fixture,
         ConfirmedServiceChoice::WRITE_PROPERTY,
@@ -158,7 +162,7 @@ async fn write(fixture: &Fixture, property: PropertyIdentifier, written: Propert
     .await
 }
 
-fn attempt(property: PropertyIdentifier, written: PropertyValue) -> BACnetPropertyValue {
+pub(super) fn attempt(property: PropertyIdentifier, written: PropertyValue) -> BACnetPropertyValue {
     BACnetPropertyValue {
         property_identifier: property,
         property_array_index: None,
@@ -175,7 +179,8 @@ async fn held(fixture: &Fixture) -> Vec<u64> {
         .await
         .get(&audit_log())
         .unwrap()
-        .audit_log_storage_internal()
+        .audit_log()
+        .map(|log| log.storage())
         .unwrap()
         .retained_records()
         .iter()
@@ -190,7 +195,7 @@ async fn buffer_size_is_written_only_while_logging_is_off() {
     assert_eq!(
         write(
             &fixture,
-            PropertyIdentifier::LOG_ENABLE,
+            PropertyIdentifier::ENABLE,
             PropertyValue::Boolean(true)
         )
         .await,
@@ -212,7 +217,7 @@ async fn buffer_size_is_written_only_while_logging_is_off() {
     assert_eq!(
         write(
             &fixture,
-            PropertyIdentifier::LOG_ENABLE,
+            PropertyIdentifier::ENABLE,
             PropertyValue::Boolean(false)
         )
         .await,
@@ -331,7 +336,7 @@ async fn a_buffer_size_write_that_cannot_be_committed_is_refused_and_changes_not
     assert_eq!(storage.committed(), before);
 }
 
-fn log_attempts(first: BACnetPropertyValue, second: BACnetPropertyValue) -> Bytes {
+pub(super) fn log_attempts(first: BACnetPropertyValue, second: BACnetPropertyValue) -> Bytes {
     wpm(vec![WriteAccessSpecification {
         object_identifier: audit_log(),
         list_of_properties: vec![first, second],
@@ -345,7 +350,7 @@ async fn a_write_property_multiple_turns_logging_off_then_resizes_in_one_commit_
     assert_eq!(
         write(
             &fixture,
-            PropertyIdentifier::LOG_ENABLE,
+            PropertyIdentifier::ENABLE,
             PropertyValue::Boolean(true)
         )
         .await,
@@ -356,10 +361,7 @@ async fn a_write_property_multiple_turns_logging_off_then_resizes_in_one_commit_
     let commits = storage.commits.load(Ordering::SeqCst);
     let request = log_attempts(
         attempt(PropertyIdentifier::BUFFER_SIZE, PropertyValue::Unsigned(2)),
-        attempt(
-            PropertyIdentifier::LOG_ENABLE,
-            PropertyValue::Boolean(false),
-        ),
+        attempt(PropertyIdentifier::ENABLE, PropertyValue::Boolean(false)),
     );
     let response = fixture
         .dispatch(ConfirmedServiceChoice::WRITE_PROPERTY_MULTIPLE, request, 5)
@@ -376,9 +378,7 @@ async fn a_write_property_multiple_turns_logging_off_then_resizes_in_one_commit_
         PropertyIdentifier::BUFFER_SIZE.to_raw()
     );
     assert_eq!(
-        fixture
-            .read(audit_log(), PropertyIdentifier::LOG_ENABLE)
-            .await,
+        fixture.read(audit_log(), PropertyIdentifier::ENABLE).await,
         PropertyValue::Boolean(true)
     );
     assert_eq!(held(&fixture).await, [1, 2, 3, 4]);
@@ -391,10 +391,7 @@ async fn a_write_property_multiple_turns_logging_off_then_resizes_in_one_commit_
     let sending = tokio::spawn({
         let fixture = Arc::clone(&fixture);
         let request = log_attempts(
-            attempt(
-                PropertyIdentifier::LOG_ENABLE,
-                PropertyValue::Boolean(false),
-            ),
+            attempt(PropertyIdentifier::ENABLE, PropertyValue::Boolean(false)),
             attempt(PropertyIdentifier::BUFFER_SIZE, PropertyValue::Unsigned(2)),
         );
         async move {
@@ -410,11 +407,8 @@ async fn a_write_property_multiple_turns_logging_off_then_resizes_in_one_commit_
         .await
         .unwrap()
         .expect("the commit started");
-    let enabled = tokio::time::timeout(
-        WAIT,
-        fixture.read(audit_log(), PropertyIdentifier::LOG_ENABLE),
-    )
-    .await;
+    let enabled =
+        tokio::time::timeout(WAIT, fixture.read(audit_log(), PropertyIdentifier::ENABLE)).await;
     let writable = tokio::time::timeout(WAIT, fixture.db.write()).await.is_ok();
     let answered_early = sending.is_finished();
     go.send(()).unwrap();
@@ -437,16 +431,14 @@ async fn a_log_enable_write_that_cannot_be_committed_is_refused_and_changes_noth
     assert_eq!(
         write(
             &fixture,
-            PropertyIdentifier::LOG_ENABLE,
+            PropertyIdentifier::ENABLE,
             PropertyValue::Boolean(true)
         )
         .await,
         write_error(ErrorClass::DEVICE, ErrorCode::OPERATIONAL_PROBLEM)
     );
     assert_eq!(
-        fixture
-            .read(audit_log(), PropertyIdentifier::LOG_ENABLE)
-            .await,
+        fixture.read(audit_log(), PropertyIdentifier::ENABLE).await,
         PropertyValue::Boolean(false)
     );
     assert_eq!(held(&fixture).await, [1, 2, 3]);

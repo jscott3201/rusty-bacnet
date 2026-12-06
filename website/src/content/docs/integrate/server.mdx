@@ -5,6 +5,7 @@ description: "Build a BACnetServer in Rust or Python, serve objects over BACnet/
 
 import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
 import { release, repository } from '../../../lib/site.mjs';
+import SampleNote from '../../../components/SampleNote.astro';
 import serverSource from '../../../../examples/rust/server-device/src/main.rs?raw';
 import serverManifest from '../../../../examples/rust/server-device/Cargo.toml?raw';
 import serverPython from '../../../../examples/python/server_device.py?raw';
@@ -13,7 +14,7 @@ import serverPython from '../../../../examples/python/server_device.py?raw';
 
 A `BACnetServer` makes your application a BACnet device: it holds a Device object and the objects you add, and answers reads, writes, subscriptions and discovery for them. Your application supplies the values the server can't know, such as a measured temperature, and acts on the commands peers write. This page builds one on BACnet/IP in Rust and in Python and describes **v{release}**.
 
-The server has the full service set. If one device must also send requests through the same socket, use a [shared endpoint](/rusty-bacnet/integrate/shared-endpoints/) instead, whose responder is narrower.
+The server has the full service set. If one device must also send requests through the same socket, use a [shared endpoint](/rusty-bacnet/integrate/shared-endpoints/) instead, which runs this server beside a client, read-only unless given a policy.
 
 ## Build a server
 
@@ -41,7 +42,9 @@ Each runs until you press Enter or send end of input, then stops the server and 
 
 ### Save the Rust program and manifest
 
-These files target **v{release}**, whose minimum Rust version is **1.95**. Put [Cargo.toml](/rusty-bacnet/examples/rust/server-device/Cargo.toml) in a new directory and [main.rs](/rusty-bacnet/examples/rust/server-device/src/main.rs) in its `src` subdirectory. The BACnet crates are pinned to the release, and the empty workspace table makes the directory a standalone Cargo project.
+<SampleNote sample="server-device" />
+
+Put [Cargo.toml](/rusty-bacnet/examples/rust/server-device/Cargo.toml) in a new directory and [main.rs](/rusty-bacnet/examples/rust/server-device/src/main.rs) in its `src` subdirectory. The empty workspace table makes the directory a standalone Cargo project.
 
 <Code code={serverManifest} lang="toml" title="Cargo.toml" />
 
@@ -58,7 +61,11 @@ cargo run
 
 ### Save the Python program
 
-The Python program does the same with the v{release} `rusty-bacnet` package; [install it in a virtual environment](/rusty-bacnet/start/python/) first. Save [server_device.py](/rusty-bacnet/examples/server_device.py) and run it with that environment's interpreter:
+The Python program does the same.
+
+<SampleNote sample="server_device.py" />
+
+Save [server_device.py](/rusty-bacnet/examples/server_device.py) and run it with that environment's interpreter:
 
 ```sh
 .venv/bin/python server_device.py
@@ -96,7 +103,7 @@ CI compiles the Rust file and runs it in the `server_device` integration tests, 
 An input's value comes from your application, not from the network. Set it through the server, so that subscribers are notified:
 
 - Rust's `set_present_value_local(&oid, value)` takes Analog, Binary and Multi-state Inputs, Values whose Present_Value isn't commandable, a Loop's output, and Life Safety Points and Zones. For the Inputs, Values and Loop it refuses an object whose Out_Of_Service is TRUE, since a client is then simulating its value; a Life Safety object takes the value either way. `write_local(..)` makes the same write a network WriteProperty would, at a priority, for commandable objects.
-- Python's `set_present_value_local(object_id, value)` takes Analog, Binary and Multi-state Inputs, a Loop's output and Life Safety objects. `write_property_local(..., source_object=None)` makes a network-equivalent write.
+- Python's `set_present_value_local(object_id, value)` takes the same objects, with the same Out_Of_Service rule. `write_property_local(..., source_object=None)` makes a network-equivalent write.
 
 Local writes are trusted: no [server policy](/rusty-bacnet/integrate/security/) is asked. Read a served value back with Rust's `read_local(..)` or Python's `read_property(..)`, which evaluate it as a network ReadProperty does. In Rust, `server.database()` is the raw object database, behind a Tokio lock; don't hold its guard across an `.await`.
 
@@ -114,6 +121,14 @@ The server answers SubscribeCOV, SubscribeCOVProperty and SubscribeCOVPropertyMu
 
 Rust's builder takes a `CovPolicy` with `cov_policy(..)`, and Python's constructor a `cov_policy` dict. `cov_counters()` reports the subscriptions held and the notifications sent and throttled.
 
+## Let clients create objects
+
+A client's CreateObject builds Analog, Binary and Multi-state Inputs, Outputs and Values, the twelve value types (Integer Value through DateTime Pattern Value), and the configuration objects clients set up: Calendar, Schedule, Notification Class, Trend Log, Event Enrollment and Structured View. Each starts with its defaults, then the server applies the request's initial values as writes. The PICS marks those types createable.
+
+A configuration object created without initial values starts empty, and the client configures it with WriteProperty afterwards. A Schedule with no references writes nowhere, a Trend Log with nothing to log records nothing, and an Event Enrollment with no reference or parameters runs no algorithm. Once configured, each starts working without a restart; a created Schedule writes its value at once. A few properties stay read-only to WriteProperty but are accepted as initial values: Object_Name on all but the Event Enrollment, a Notification Class's Priority and Ack_Required, a Trend Log's Buffer_Size (at most 10,000 records, 100 by default), an Event Enrollment's Object_Property_Reference, and a Structured View's node and subordinate properties. A Structured View's Subordinate_List and Subordinate_Annotations hold at most 1024 entries and keep one size: either one alone sets it, and both given in one request must match. The PICS lists them for each type.
+
+In Rust you can make your own object types creatable, or give a built-in type your own defaults, by registering a constructor for the type with `object_constructor(object_type, constructor)` on the builder. The constructor gets the new object's identifier and a default name and returns the object, of a type that implements `Creatable` (where the type lists the properties it takes only at creation; `impl Creatable for MyType {}` when there are none); the server policy, the initial values and the audit then work as for a built-in type, and the PICS marks the type createable. A type can be registered once, and only a type the Device lists (other than Device and Network Port, which are never created) or a proprietary one (128 to 1023). The constructor runs while the server holds its object database, so keep it short and don't block in it. `keep_from_deletion(object_type)` on the builder keeps a type from DeleteObject. Python can't register constructors. See <a href={`${repository}/blob/v${release}/docs/rust-api.md#createobject-constructors`}>CreateObject constructors</a>.
+
 ## Know the limits
 
 | Limit | Default | What happens at the limit |
@@ -121,12 +136,16 @@ Rust's builder takes a `CovPolicy` with `cov_policy(..)`, and Python's construct
 | COV subscriptions, all peers | 1,024 | The next subscription is refused |
 | COV subscriptions, one peer | 64 | That peer's next subscription is refused |
 | Objects created by CreateObject | Until the database holds 10,000 objects | CreateObject fails with RESOURCES / NO_SPACE_FOR_OBJECT |
+| Confirmed requests being handled, all peers | 60, plus 4 kept for DeviceCommunicationControl recovery | The next request is refused with an Abort |
+| Confirmed requests being handled, one peer | 16 | That peer's next request is refused with an Abort |
 
-The COV limits are `CovPolicy` fields you can change. The CreateObject limit counts every object in the database but doesn't stop your application from adding more. Requests in flight, in total and per peer, have their own limits: see <a href={`${repository}/blob/v${release}/docs/request-admission.md`}>request admission</a>.
+The COV limits are `CovPolicy` fields you can change. The CreateObject limit counts every object in the database but doesn't stop your application from adding more.
+
+The request limits are `RequestAdmissionPolicy` fields, set with the builder's `request_admission_policy` (Python: `BACnetServer(max_confirmed_in_flight=...)` and its neighbours). Nothing waits for a free slot. A refused request gets an immediate Abort with reason OUT_OF_RESOURCES from one of 8 Abort workers; if all 8 are busy, the request is dropped silently, and that client waits out one request timeout before its retry is served. A request holds its slot until its reply has been handed to the transport, so a client that sends again as soon as it has its reply can briefly hold two, and refusals can start a little below the limit. Past the limit, how many requests are refused depends on scheduling and varies between runs. To avoid refusals, set `max_confirmed_in_flight` above the most confirmed requests you expect at once, plus the reserve of 4, with headroom. See <a href={`${repository}/blob/v${release}/docs/request-admission.md`}>request admission</a> for the unconfirmed limits and the counters.
 
 ## Describe the device in a PICS
 
-Rust's `server.generate_pics(&PicsConfig)` builds a Protocol Implementation Conformance Statement from the served objects and the server's services. `PicsConfig` supplies what the server can't know, such as the vendor and model names, and `Pics::generate_text()` or `generate_markdown()` renders it. Python has no PICS generator. [Generate a PICS for your device](/rusty-bacnet/integrate/pics/) walks through a program and the fields you fill in. See <a href={`https://docs.rs/bacnet-server/${release}/bacnet_server/pics/index.html`}>bacnet_server::pics</a> on docs.rs.
+Rust's `server.generate_pics(&PicsConfig)` builds a Protocol Implementation Conformance Statement from the served objects and the server's services. `PicsConfig` supplies what the server can't know, such as the vendor and model names, and `Pics::generate_text()` or `generate_markdown()` renders it. The call returns a `Result`: a server over BACnet/SC refuses a TLS declaration that differs from the configuration it runs. Python has no PICS generator. [Generate a PICS for your device](/rusty-bacnet/integrate/pics/) walks through a program and the fields you fill in. See <a href={`https://docs.rs/bacnet-server/${release}/bacnet_server/pics/index.html`}>bacnet_server::pics</a> on docs.rs.
 
 ## Stop the server
 

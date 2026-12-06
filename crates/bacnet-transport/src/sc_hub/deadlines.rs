@@ -9,6 +9,9 @@ pub(super) struct ConnectDeadline {
     expires: Instant,
     committed: AtomicBool,
     committed_notify: Notify,
+    /// The connection's place among unregistered ones (#2914): given back
+    /// by the commit, or with the deadline when the connection ends first.
+    pending: Option<crate::sc_tls::pending_handshakes::PendingSlot>,
     #[cfg(test)]
     pub(super) admission_started: AtomicBool,
     #[cfg(test)]
@@ -23,6 +26,7 @@ impl ConnectDeadline {
             expires,
             committed: AtomicBool::new(false),
             committed_notify: Notify::new(),
+            pending: None,
             #[cfg(test)]
             admission_started: AtomicBool::new(false),
             #[cfg(test)]
@@ -30,6 +34,15 @@ impl ConnectDeadline {
             #[cfg(test)]
             close_started: AtomicBool::new(false),
         }
+    }
+
+    /// The same deadline, holding the connection's pending slot.
+    pub(super) fn holding(
+        mut self,
+        pending: Option<crate::sc_tls::pending_handshakes::PendingSlot>,
+    ) -> Self {
+        self.pending = pending;
+        self
     }
 
     #[cfg(test)]
@@ -43,12 +56,17 @@ impl ConnectDeadline {
     }
 
     /// Called only under the registry lock, before any irreversible mutation.
+    /// A commit registers the connection in the same critical section, so it
+    /// gives the pending slot back: the connection is no longer a handshake.
     pub fn commit(&self) -> bool {
         if Instant::now() >= self.expires {
             return false;
         }
         self.committed.store(true, Ordering::Release);
         self.committed_notify.notify_one();
+        if let Some(pending) = &self.pending {
+            pending.release();
+        }
         true
     }
 
@@ -107,14 +125,15 @@ pub(super) async fn serve(
         #[cfg(test)]
         deadline.close_started.store(true, Ordering::Release);
         lease.cleanup(&clients, &write).await;
-    } else if expired {
-        let grace = Instant::now() + std::time::Duration::from_secs(1);
+    } else if expired || lease.hub_ends() {
+        let grace = Instant::now() + crate::sc::CLOSE_GRACE;
         #[cfg(test)]
         deadline.close_started.store(true, Ordering::Release);
-        let _ = before(grace, async {
-            write.lock().await.send(Message::Close(None)).await
-        })
-        .await;
+        // The hub gives up on a peer that sent no Connect-Request in time,
+        // or refused the one it sent (after the NAK, if any): an orderly
+        // close (#2463), unless the peer's fault ended it first.
+        let close = lease.close_message();
+        let _ = before(grace, async { write.lock().await.send(close).await }).await;
     }
 }
 

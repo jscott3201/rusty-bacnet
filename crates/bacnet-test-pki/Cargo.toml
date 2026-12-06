@@ -1,0 +1,25 @@
+[package]
+name = "bacnet-test-pki"
+description = "The workspace's one test PKI: certificate authorities, intermediates and leaves for the TLS tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+# A test fixture: crates take it as a dev-dependency through a path-only
+# workspace entry, which `cargo publish` strips from their manifests, so it
+# is never published (#2917).
+publish = false
+
+[dependencies]
+rcgen.workspace = true
+# The certificate and key types rustls takes; rcgen already builds on them.
+rustls-pki-types.workspace = true
+
+[dev-dependencies]
+# The crate's own tests check its certificates with rustls's verifiers, and
+# read the webpki errors rustls passes through without a variant of its own.
+rustls.workspace = true
+rustls-webpki.workspace = true
+
+[lints]
+workspace = true

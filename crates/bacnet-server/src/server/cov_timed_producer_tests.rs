@@ -12,9 +12,10 @@ use super::cov_wire_test_support::*;
 use super::*;
 use bacnet_objects::binary::BinaryOutputObject;
 use bacnet_objects::life_safety::LifeSafetyPointObject;
+use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_objects::staging::{StagingConfig, StagingObject};
 use bacnet_services::common::BACnetPropertyValue;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_services::life_safety::LifeSafetyOperationRequest;
 use bacnet_services::wpm::{WriteAccessSpecification, WritePropertyMultipleRequest};
 use bacnet_types::constructed::{BACnetDeviceObjectReference, BACnetStageLimitValue};
@@ -39,7 +40,7 @@ fn flags(bits: u8) -> Vec<u8> {
 }
 
 /// Rows of one monitored object, in wire order.
-fn object_rows(notification: &COVNotificationMultipleRequest, oid: ObjectIdentifier) -> Vec<Row> {
+fn object_rows(notification: &CovNotificationMultipleRequest, oid: ObjectIdentifier) -> Vec<Row> {
     notification
         .list_of_cov_notifications
         .iter()
@@ -468,19 +469,29 @@ impl bacnet_objects::traits::BACnetObject for WritablePoint {
         Ok(())
     }
 
-    fn supports_cov(&self) -> bool {
-        true
+    fn cov(&self) -> Option<&dyn bacnet_objects::traits::CovReporting> {
+        Some(self)
     }
 
-    fn property_list(&self) -> std::borrow::Cow<'static, [PropertyIdentifier]> {
-        std::borrow::Cow::Borrowed(&[
-            PropertyIdentifier::OBJECT_IDENTIFIER,
-            PropertyIdentifier::OBJECT_NAME,
-            PropertyIdentifier::OBJECT_TYPE,
-            PropertyIdentifier::PRESENT_VALUE,
-            PropertyIdentifier::STATUS_FLAGS,
-            PropertyIdentifier::OUT_OF_SERVICE,
-        ])
+    fn property_metadata(&self) -> std::borrow::Cow<'_, [PropertyMetadata]> {
+        crate::test_rows::rows(
+            &[
+                PropertyIdentifier::PRESENT_VALUE,
+                PropertyIdentifier::STATUS_FLAGS,
+                PropertyIdentifier::OUT_OF_SERVICE,
+            ],
+            &[
+                PropertyIdentifier::PRESENT_VALUE,
+                PropertyIdentifier::OUT_OF_SERVICE,
+            ],
+        )
+    }
+}
+
+// A custom Life Safety Point takes the standardized property surface.
+impl bacnet_objects::traits::CovReporting for WritablePoint {
+    fn supports_cov_property(&self, property: PropertyIdentifier) -> bool {
+        bacnet_objects::life_safety::COV_PROPERTIES.contains(&property)
     }
 }
 

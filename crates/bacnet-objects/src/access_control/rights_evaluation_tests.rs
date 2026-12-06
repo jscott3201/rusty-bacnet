@@ -3,6 +3,7 @@
 //! carries, unresolved assignments and the caller's errors. The time-range
 //! and location rules are in `rights_evaluation_term_tests.rs`.
 
+use crate::property_metadata::PropertyMetadata;
 use bacnet_types::error::RemoteError;
 use std::borrow::Cow;
 
@@ -259,8 +260,8 @@ impl BACnetObject for Stub {
         Err(common::write_access_denied_error())
     }
 
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        Cow::Borrowed(&[])
+    fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+        crate::test_rows::read_only(&[])
     }
 }
 
@@ -288,7 +289,7 @@ pub(super) fn stub_rights(
     Stub::new(
         rights(instance),
         vec![
-            (PropertyIdentifier::LOG_ENABLE, enable),
+            (PropertyIdentifier::ENABLE, enable),
             (
                 PropertyIdentifier::POSITIVE_ACCESS_RULES,
                 served_rules(positive),
@@ -646,7 +647,7 @@ fn rule_arrays_that_do_not_decode_are_unreadable() {
     db.add(Stub::new(
         rights(1),
         vec![
-            (PropertyIdentifier::LOG_ENABLE, PropertyValue::Boolean(true)),
+            (PropertyIdentifier::ENABLE, PropertyValue::Boolean(true)),
             (
                 PropertyIdentifier::POSITIVE_ACCESS_RULES,
                 served_rules(&[anytime(None)]),

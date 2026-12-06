@@ -24,7 +24,10 @@ pub(super) struct AuditRoutes {
 }
 
 impl AuditRoutes {
-    fn capture<T: TransportPort>(bindings: &DeviceBindingTable, transport: &T) -> Self {
+    fn capture(
+        bindings: &DeviceBindingTable,
+        bip_broadcast: Option<std::net::SocketAddrV4>,
+    ) -> Self {
         Self {
             devices: bindings
                 .configured_resolutions()
@@ -33,7 +36,7 @@ impl AuditRoutes {
                 })
                 .filter(|(_, route)| next_hop(route).is_some())
                 .collect(),
-            bip_broadcast: transport.bip_broadcast_endpoint(),
+            bip_broadcast,
             ..Self::default()
         }
     }
@@ -44,8 +47,42 @@ impl AuditRoutes {
         bindings: &DeviceBindingTable,
         transport: &T,
     ) -> Result<Self, Error> {
+        let is_group = |mac: &[u8]| transport.is_group_destination(mac);
+        Self::prepare_for(
+            db,
+            config,
+            bindings,
+            transport.bip_broadcast_endpoint(),
+            &is_group,
+        )
+    }
+
+    /// [`Self::prepare`] from what a node knows of its link before it starts
+    /// (#2617): the B/IP broadcast endpoint and the link's own group check.
+    /// A provisioned Address recipient on this network that `is_group`
+    /// calls a group address is refused here, as the started link's rule
+    /// refuses it after start.
+    pub(super) fn prepare_for(
+        db: &mut ObjectDatabase,
+        config: &ServerConfig,
+        bindings: &DeviceBindingTable,
+        bip_broadcast: Option<std::net::SocketAddrV4>,
+        is_group: &dyn Fn(&[u8]) -> bool,
+    ) -> Result<Self, Error> {
         let routes = if config.audit_reporters.is_some() {
-            Self::capture(bindings, transport)
+            let mut routes = Self::capture(bindings, bip_broadcast);
+            let device = crate::local_device::initiating_device(&config.device);
+            let recipient = db
+                .get_mut(&device)
+                .and_then(|object| object.device_authority_internal())
+                .and_then(|authority| authority.provisioned_audit_recipient().cloned());
+            if let Some(BACnetRecipient::Address(address)) = recipient
+                && address.network_number == 0
+                && is_group(&address.mac_address)
+            {
+                routes.configured_groups.insert(address.mac_address);
+            }
+            routes
         } else {
             Self::default()
         };
@@ -53,13 +90,31 @@ impl AuditRoutes {
         Ok(routes)
     }
 
-    /// Finalize link facts and configured next hops after start, before shared ownership.
+    /// Finalize link facts and configured next hops after start, before
+    /// shared ownership; a refusal stops the server's own link.
     pub(super) async fn finish<T: TransportPort + 'static>(
-        mut self,
+        self,
         db: &mut ObjectDatabase,
         config: &ServerConfig,
         network: &mut NetworkLayer<T>,
     ) -> Result<Arc<Self>, Error> {
+        match self.settle(db, config, network) {
+            Ok(routes) => Ok(Arc::new(routes)),
+            Err(error) => {
+                let _ = network.stop().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Take the started link's facts and check the configured next hops
+    /// against them. Leaves the link alone: a node's seat shares it (#2617).
+    pub(super) fn settle<T: TransportPort + 'static>(
+        mut self,
+        db: &mut ObjectDatabase,
+        config: &ServerConfig,
+        network: &NetworkLayer<T>,
+    ) -> Result<Self, Error> {
         if config.audit_reporters.is_some() {
             self.bip_broadcast = network.transport().bip_broadcast_endpoint();
             self.groups = network.transport().group_destinations();
@@ -91,12 +146,9 @@ impl AuditRoutes {
                     }
                 })
             });
-            if let Err(error) = super::audit_recipient::validate(db, config, &self) {
-                let _ = network.stop().await;
-                return Err(error);
-            }
+            super::audit_recipient::validate(db, config, &self)?;
         }
-        Ok(Arc::new(self))
+        Ok(self)
     }
 
     /// Whether `mac` reaches a group of nodes on the started link: a
@@ -124,8 +176,12 @@ impl AuditRoutes {
     /// station, and target Audit routes no Address off this link, so it has
     /// no route ([`Self::awaits_local_number`]). No route goes to a group
     /// address ([`Self::is_group`], #1493): an Address at one is no unicast,
-    /// and every route's next hop passes the check every confirmed request's
-    /// route gets ([`RecipientRoute::into_confirmed`]).
+    /// and every route's next hop passes the link's group check
+    /// ([`RecipientRoute::into_unicast`]). The route serves unconfirmed
+    /// notifications too, so a Device bound at a broadcast or group form on
+    /// another network keeps it here; a reporter that sends confirmed ones
+    /// takes [`Self::resolve_for`], and delivery refuses a confirmed one
+    /// there too ([`ConfirmedRecipientRoute::broadcast_station`], #2732).
     pub(super) fn resolve(
         &self,
         recipient: &BACnetRecipient,
@@ -158,7 +214,20 @@ impl AuditRoutes {
                 route
             }
         };
-        route.into_confirmed(is_group).ok().map(Arc::new)
+        route.into_unicast(is_group).ok().map(Arc::new)
+    }
+
+    /// [`Self::resolve`] for a reporter that sends `confirmed` notifications:
+    /// a confirmed one has no route to a Device bound at a broadcast or group
+    /// form on another network (#2732), so its reporter reads a configuration
+    /// error, as for a binding at a group address of the link (#1493).
+    pub(super) fn resolve_for(
+        &self,
+        recipient: &BACnetRecipient,
+        confirmed: bool,
+    ) -> Option<Arc<ConfirmedRecipientRoute>> {
+        self.resolve(recipient)
+            .filter(|route| route.serves(confirmed))
     }
 
     /// Whether `recipient` is an Address on a network numbered 1 to 65534

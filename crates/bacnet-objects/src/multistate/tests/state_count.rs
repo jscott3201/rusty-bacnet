@@ -133,9 +133,9 @@ fn holders() -> Vec<(&'static str, Box<dyn BACnetObject>)> {
     let mut simulated = MultiStateInputObject::new(1, "MSI-1", 4).unwrap();
     simulated.set_present_value(3);
     let mut input_alarms = MultiStateInputObject::new(2, "MSI-2", 4).unwrap();
-    input_alarms.set_alarm_values(vec![1, 3]);
+    input_alarms.set_alarm_values(vec![1, 3]).unwrap();
     let mut value_alarms = MultiStateValueObject::new(2, "MSV-2", 4).unwrap();
-    value_alarms.set_alarm_values(vec![3]);
+    value_alarms.set_alarm_values(vec![3]).unwrap();
     let mut output_default = MultiStateOutputObject::new(2, "MSO-2", 4).unwrap();
     output_default.set_relinquish_default(3).unwrap();
     let mut value_default = MultiStateValueObject::new(3, "MSV-3", 4).unwrap();
@@ -288,5 +288,97 @@ fn a_count_at_index_0_that_would_strand_a_held_state_is_refused() {
         assert_eq!(snapshot(&*object), before, "{what}");
         resize(&mut *object, 3).unwrap();
         assert_eq!(count(&*object), PropertyValue::Unsigned(3), "{what}");
+    }
+}
+
+#[test]
+fn an_output_relinquish_default_alone_blocks_a_shrink_past_it() {
+    // A command at state 1 keeps Present_Value off the default, so the
+    // default is the only held state past a count of 3.
+    let mut output = MultiStateOutputObject::new(1, "MSO-1", 4).unwrap();
+    output.set_relinquish_default(4).unwrap();
+    output
+        .write_property_from(
+            P::PRESENT_VALUE,
+            None,
+            PropertyValue::Unsigned(1),
+            Some(8),
+            &test_origin(),
+        )
+        .unwrap();
+    assert_eq!(
+        output.read_property(P::PRESENT_VALUE, None).unwrap(),
+        PropertyValue::Unsigned(1)
+    );
+    let before = snapshot(&output);
+    assert_eq!(
+        code(output.write_property(P::STATE_TEXT, None, labels(3), None)),
+        ErrorCode::VALUE_OUT_OF_RANGE
+    );
+    assert_eq!(snapshot(&output), before);
+    assert_eq!(code(resize(&mut output, 3)), ErrorCode::VALUE_OUT_OF_RANGE);
+    assert_eq!(snapshot(&output), before);
+}
+
+/// The application's count meets the cap a client's does (#2711): each
+/// constructor and `set_number_of_states` take 1 to MAX_NUMBER_OF_STATES,
+/// and refuse a count past it before State_Text holds a label per state.
+#[test]
+fn a_local_count_meets_the_cap_a_client_count_does() {
+    let past = MAX_NUMBER_OF_STATES + 1;
+    let refused = |result: Result<(), Error>, what: &str| match result {
+        Err(Error::Range(refused)) => assert_eq!(
+            refused.message().to_string(),
+            format!("number_of_states must be at most {MAX_NUMBER_OF_STATES}"),
+            "{what}"
+        ),
+        other => panic!("{what}: expected Range, got {other:?}"),
+    };
+    let writable = crate::present_value_access::PresentValueAccess::Writable;
+    for states in [past, u32::MAX] {
+        refused(
+            MultiStateInputObject::new(1, "MSI-1", states).map(drop),
+            "input",
+        );
+        refused(
+            MultiStateOutputObject::new(1, "MSO-1", states).map(drop),
+            "output",
+        );
+        refused(
+            MultiStateValueObject::new(1, "MSV-1", states).map(drop),
+            "value",
+        );
+        refused(
+            MultiStateValueObject::with_access(1, "MSV-1", states, writable).map(drop),
+            "value with access",
+        );
+    }
+    // The cap itself is a count every constructor takes.
+    for object in all_three(MAX_NUMBER_OF_STATES) {
+        assert_eq!(
+            count(&*object),
+            PropertyValue::Unsigned(MAX_NUMBER_OF_STATES.into())
+        );
+    }
+    let mut input = MultiStateInputObject::new(1, "MSI-1", 3).unwrap();
+    let mut output = MultiStateOutputObject::new(1, "MSO-1", 3).unwrap();
+    let mut value = MultiStateValueObject::new(1, "MSV-1", 3).unwrap();
+    for states in [past, u32::MAX] {
+        refused(input.set_number_of_states(states), "input setter");
+        refused(output.set_number_of_states(states), "output setter");
+        refused(value.set_number_of_states(states), "value setter");
+    }
+    assert_eq!(
+        snapshot(&input),
+        snapshot(&MultiStateInputObject::new(1, "MSI-1", 3).unwrap())
+    );
+    input.set_number_of_states(MAX_NUMBER_OF_STATES).unwrap();
+    output.set_number_of_states(MAX_NUMBER_OF_STATES).unwrap();
+    value.set_number_of_states(MAX_NUMBER_OF_STATES).unwrap();
+    for object in [&input as &dyn BACnetObject, &output, &value] {
+        assert_eq!(
+            count(object),
+            PropertyValue::Unsigned(MAX_NUMBER_OF_STATES.into())
+        );
     }
 }

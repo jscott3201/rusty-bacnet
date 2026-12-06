@@ -69,6 +69,10 @@ async fn complete_json_preserves_inventory_and_native_paths_without_runtime_cons
                 hash.bytes()
                     .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
             );
+            // The key pin a hub dial compares (#2855).
+            let pin = entry["spki_sha256"].as_str().unwrap();
+            assert!(pin.starts_with("spki-sha256:"), "{pin}");
+            assert_eq!(pin.len(), 12 + 64);
             assert_eq!(entry["metadata"]["subject"], "CN=CLI offline fixture");
             assert_eq!(entry["metadata"]["issuer"], "CN=CLI offline fixture");
             assert_eq!(entry["metadata"]["not_before_unix"].as_i64(), Some(NOW));
@@ -84,6 +88,12 @@ async fn complete_json_preserves_inventory_and_native_paths_without_runtime_cons
             assert_eq!(
                 entry["metadata"]["signature_algorithm_oid"],
                 "1.2.840.10045.4.3.2"
+            );
+            // Each algorithm by the transport's name beside its OID (#2871).
+            assert_eq!(entry["metadata"]["public_key_algorithm"], "ECDSA P-256");
+            assert_eq!(
+                entry["metadata"]["signature_algorithm"],
+                "ecdsa-with-SHA256"
             );
             assert_eq!(entry["validity"], "within_interval");
             assert_eq!(entry["expiry"], "none");
@@ -102,6 +112,7 @@ async fn complete_json_preserves_inventory_and_native_paths_without_runtime_cons
             assert_eq!(entry["findings"], serde_json::json!([]));
         }
         assert_eq!(entries[0]["sha256"], entries[1]["sha256"]);
+        assert_eq!(entries[0]["spki_sha256"], entries[1]["spki_sha256"]);
         assert!(!String::from_utf8_lossy(&output.stdout).contains(&fixture.key_pem));
         assert_eq!(std::fs::read_to_string(&fixture.cert).unwrap(), fixture.pem);
         assert_eq!(
@@ -216,6 +227,10 @@ async fn human_pipe_output_and_json_precedence_preserve_the_same_decision() {
         "SHA-256:",
         "Subject:",
         "Issuer:",
+        "  Public key algorithm: ECDSA P-256\n",
+        "  Signature algorithm: ecdsa-with-SHA256\n",
+        "  Public key algorithm OID: 1.2.840.10045.2.1\n",
+        "  Signature algorithm OID: 1.2.840.10045.4.3.2\n",
         "Not before:",
         "Not after:",
         "SAN: absent",
@@ -259,6 +274,8 @@ async fn malformed_der_is_completed_with_every_item_and_unknown_key_is_never_a_m
     assert_eq!(entries.len(), 64);
     assert_eq!(entries[63]["index"], 63);
     assert_eq!(entries[0]["sha256"], ABC_SHA256);
+    // No key to pin in a certificate that does not parse.
+    assert!(entries[0]["spki_sha256"].is_null());
     assert!(entries[0]["metadata"].is_null());
     assert_eq!(entries[0]["san"]["assessed"], false);
     assert_eq!(doc["inspection"]["key_consistency"], "unknown");

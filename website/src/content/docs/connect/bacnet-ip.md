@@ -13,7 +13,7 @@ Most configuration mistakes come from mixing settings that sound similar but act
 | Local UDP port | `--port` | `port` | The port used by this local client |
 | Discovery broadcast destination | `--broadcast` | `broadcast_address` | Where broadcast discovery is directed |
 | APDU timeout | `--timeout` | `apdu_timeout_ms` | Request timeout in milliseconds |
-| Foreign-device registration | `--foreign-bbmd`, `--ttl`, `--renewal` | `foreign_device=ForeignDevice(bbmd, ttl, renewal)` | Register with a BBMD and keep renewing; B/IP only |
+| Foreign-device registration | `--foreign-bbmd`, `--ttl`, `--renewal` | `foreign_device=ForeignDevice(bbmd, ttl, renewal)` | Register with a BBMD, given as an address or a host name, and keep renewing; B/IPv6 registers too, without a renewal setting ([BACnet/IPv6](/rusty-bacnet/connect/ipv6/#register-as-a-foreign-device)) |
 | Request pacing | `--min-interval-ms` | `min_request_interval_ms` | Least time between requests to one device, in milliseconds; 0 by default |
 | Remote endpoint | Command target | Method `address` | Target address and, where needed, remote port |
 
@@ -53,6 +53,6 @@ Documentation, GitHub Pages, public issues, and screenshots must not contain rea
 
 ## Sources and release scope
 
-These instructions target **v0.15.0**. Source review is not a claim of hardware qualification.
+These instructions target **v0.16.0**. Source review is not a claim of hardware qualification.
 
-[CLI definitions](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/crates/bacnet-cli/src/args.rs) · [CLI transport construction](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/crates/bacnet-cli/src/transport.rs) · [Python constructor](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/python-api.md).
+[CLI definitions](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/crates/bacnet-cli/src/args.rs) · [CLI transport construction](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/crates/bacnet-cli/src/transport.rs) · [Python constructor](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/python-api.md).

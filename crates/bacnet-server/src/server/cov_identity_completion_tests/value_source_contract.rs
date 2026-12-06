@@ -1,7 +1,8 @@
 use super::value_source::{FIELDS, decoded};
 use super::*;
+use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_objects::traits::BACnetObject;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_types::enums::EngineeringUnits;
 use std::borrow::Cow;
 
@@ -23,24 +24,21 @@ impl BACnetObject for Probe {
     fn object_name(&self) -> &str {
         "command COV probe"
     }
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        let mut list = self.inner.property_list().into_owned();
+    fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+        let mut rows = self.inner.property_metadata().into_owned();
         if self.state.lock().unwrap().noncommandable {
-            list.retain(|p| *p != PropertyIdentifier::PRIORITY_ARRAY);
+            rows.retain(|row| row.property_identifier != PropertyIdentifier::PRIORITY_ARRAY);
         }
-        Cow::Owned(list)
+        Cow::Owned(rows)
     }
-    fn supports_cov(&self) -> bool {
-        true
-    }
-    fn cov_increment(&self) -> Option<f64> {
-        Some(2.0)
+    fn cov(&self) -> Option<&dyn bacnet_objects::traits::CovReporting> {
+        Some(self)
     }
     fn read_property(&self, p: PropertyIdentifier, i: Option<u32>) -> Result<PropertyValue, Error> {
         let mut state = self.state.lock().unwrap();
         *state.reads.entry(p).or_default() += 1;
         if state.fail == Some(p) {
-            return Err(Error::Encoding("injected companion read failure".into()));
+            return Err(Error::unsupported("injected companion read failure"));
         }
         if let Some(value) = state.overrides.get(&p) {
             return Ok(value.clone());
@@ -54,7 +52,13 @@ impl BACnetObject for Probe {
         _: PropertyValue,
         _: Option<u8>,
     ) -> Result<(), Error> {
-        Err(Error::Encoding("read only probe".into()))
+        Err(Error::unsupported("read only probe"))
+    }
+}
+
+impl bacnet_objects::traits::CovReporting for Probe {
+    fn cov_increment(&self) -> Option<f64> {
+        Some(2.0)
     }
 }
 async fn fixture(
@@ -79,7 +83,7 @@ async fn fixture(
 async fn baseline(
     f: &Fixture,
     sub: &CovSubscriptionSnapshot,
-) -> Option<crate::cov::CovObservation> {
+) -> Option<bacnet_device_core::cov::CovObservation> {
     f.table
         .read()
         .await
@@ -237,7 +241,7 @@ async fn multiple_dedup_qualification_and_timestamps(noncommandable: bool) {
     else {
         panic!()
     };
-    let report = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+    let report = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
     let values = &report.list_of_cov_notifications[0].list_of_values;
     assert_eq!(values.len(), fields.len());
     for &field in fields {
@@ -296,7 +300,7 @@ async fn multiple_dedup_qualification_and_timestamps(noncommandable: bool) {
     else {
         panic!()
     };
-    let report = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+    let report = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
     let values = &report.list_of_cov_notifications[0].list_of_values;
     assert_eq!(values.len(), fields.len());
     for value in values {
@@ -382,7 +386,7 @@ async fn value_source_cov_multiple_timestamped_sibling_merges_flags_only_when_qu
     else {
         panic!()
     };
-    let report = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+    let report = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
     let values = &report.list_of_cov_notifications[0].list_of_values;
     assert_eq!(values.len(), 5);
     for v in values {
@@ -415,7 +419,7 @@ async fn value_source_cov_multiple_timestamped_sibling_merges_flags_only_when_qu
     else {
         panic!()
     };
-    let report = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+    let report = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
     // The unqualified timestamped PV selector adds no companion timestamps.
     // Its own field, carried by the Value_Source report, still needs a time.
     // PV moved less than the selector's increment, so the selector captured
@@ -448,7 +452,7 @@ async fn value_source_cov_multiple_timestamped_sibling_merges_flags_only_when_qu
     else {
         panic!()
     };
-    let later = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+    let later = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
     let pv_times: Vec<_> = later.list_of_cov_notifications[0]
         .list_of_values
         .iter()

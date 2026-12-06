@@ -1,19 +1,206 @@
 //! Sort a failed TLS exchange by the TLS library's typed error, never by its
-//! text: the reason travels on [`ScConnectError`](crate::sc::ScConnectError)
-//! so a caller can explain a refusal without matching on a message.
+//! text: the reason travels on [`ScConnectError`] so a caller can explain a
+//! refusal without matching on a message.
 
 use std::io;
 use std::time::Duration;
 
+use bacnet_types::error::Error;
 use rustls::{AlertDescription, CertificateError};
 
-use crate::sc::{ScCertificateRejection, ScTlsAlert, ScTlsFailure};
+use super::session::Local;
+use crate::sc::{
+    ScAuthenticationFailure, ScAuthenticationPolicy, ScCertificateRejection, ScConnectError,
+    ScHubNameCheck, ScKeyExchangeFailure, ScKeyExchangePolicy, ScTlsAlert, ScTlsFailure, ScTlsSide,
+    ScWebSocketErrorKind,
+};
 
 /// The reason a TLS stream's I/O error carries, or `None` when the error is
 /// not a TLS one (a reset or an end of stream, say).
 pub(crate) fn classify(error: &io::Error) -> Option<ScTlsFailure> {
     let tls = error.get_ref()?.downcast_ref::<rustls::Error>()?;
     Some(from_rustls(tls))
+}
+
+/// The reason a failed dial carries, under the policies of `local`, this
+/// end's settings.
+///
+/// A policy that narrows the offer can be the reason a peer ends the
+/// handshake: a server with none of the offered key-exchange groups
+/// (`ClassicalOnly`, `HybridRequired`), or with no certificate key for the
+/// offered signature schemes (`ml-dsa-required`, #2872), answers the
+/// ClientHello with an alert, before it sends a certificate. So such an
+/// alert, with no server certificate seen, is sorted as a refused offer.
+/// The two causes send the same alert, and `ml-dsa-required` always runs
+/// with `HybridRequired`, so under it the verdict is
+/// [`ScAuthenticationFailure::RefusedOffer`], which names both policies;
+/// otherwise it is [`ScKeyExchangeFailure::RefusedOffer`]. Either is an
+/// inference. Alerts at that point are not authenticated, so a station on
+/// the path can send one; the caller must not treat it as a reason to lower
+/// a policy.
+///
+/// A refusal this end's own authentication policy made, of the peer's
+/// certificates or its handshake signature, is named by that policy.
+pub(crate) fn classify_dial(
+    error: &io::Error,
+    local: Local,
+    certificate_seen: bool,
+) -> Option<ScTlsFailure> {
+    let policy = local.key_exchange.policy;
+    let authentication = local.authentication;
+    let side = ScTlsSide::Dialled;
+    if let Some(failure) = super::authentication::refusal_of(error, authentication, side) {
+        return Some(ScTlsFailure::Authentication(failure));
+    }
+    let failure = classify(error)?;
+    let ScTlsFailure::AlertReceived(alert) = failure else {
+        return Some(failure);
+    };
+    if certificate_seen || !refuses_an_offer(alert) {
+        return Some(failure);
+    }
+    Some(if authentication != ScAuthenticationPolicy::AnySupported {
+        ScTlsFailure::Authentication(ScAuthenticationFailure::RefusedOffer {
+            policy: authentication,
+            key_exchange_policy: policy,
+            alert,
+        })
+    } else if policy != ScKeyExchangePolicy::PreferHybrid {
+        ScTlsFailure::KeyExchange(ScKeyExchangeFailure::RefusedOffer { policy, alert })
+    } else {
+        failure
+    })
+}
+
+/// The text a failed dial's message gives for `error`, which
+/// [`classify_dial`] sorted as `tls`: a refusal that one of this end's own
+/// settings made is told in this stack's words. `hub_name_check` is the
+/// setting a hub dial ran under, `None` for a direct dial.
+pub(crate) fn dial_detail(
+    tls: Option<ScTlsFailure>,
+    error: &io::Error,
+    hub_name_check: Option<ScHubNameCheck>,
+) -> String {
+    use ScCertificateRejection as R;
+    match tls {
+        Some(ScTlsFailure::KeyExchange(failure)) => format!("{failure} ({error})"),
+        Some(ScTlsFailure::Authentication(failure)) => format!("{failure} ({error})"),
+        // The library prints these errors' inner values raw; the sentence
+        // says all they hold.
+        Some(ScTlsFailure::PeerCertificate(R::TooManyCertificates { .. })) => {
+            super::chain_limit::refusal(error)
+                .map_or_else(|| error.to_string(), |refused| refused.to_string())
+        }
+        Some(ScTlsFailure::PeerCertificate(R::KeyNotPinned { .. })) => {
+            super::hub_identity::refusal(error)
+                .map_or_else(|| error.to_string(), |refused| refused.to_string())
+        }
+        // The setting that made it (#2855): only a hub dial has one.
+        Some(ScTlsFailure::PeerCertificate(R::NameMismatch))
+            if hub_name_check == Some(ScHubNameCheck::Required) =>
+        {
+            format!("{error} (this node's hub name check is required)")
+        }
+        _ => error.to_string(),
+    }
+}
+
+/// The certificate error inside a failed handshake's I/O error, when it
+/// is one: where both ends read back the typed refusals this stack's own
+/// verifier wrappers make (#2891, #2855).
+pub(crate) fn certificate_error(error: &io::Error) -> Option<&CertificateError> {
+    match error.get_ref()?.downcast_ref::<rustls::Error>()? {
+        rustls::Error::InvalidCertificate(problem) => Some(problem),
+        _ => None,
+    }
+}
+
+/// The alerts a TLS 1.3 server answers an offer it cannot use with:
+/// handshake_failure (40), illegal_parameter (47), insufficient_security (71).
+fn refuses_an_offer(alert: ScTlsAlert) -> bool {
+    matches!(alert, ScTlsAlert::Other(40 | 47 | 71))
+}
+
+/// Whether a failed accept is the TLS library finding no key-exchange group
+/// in common with the client's offer.
+pub(crate) fn no_common_group(error: &io::Error) -> bool {
+    matches!(
+        error
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<rustls::Error>()),
+        Some(rustls::Error::PeerIncompatible(
+            rustls::PeerIncompatible::NoKxGroupsInCommon
+        ))
+    )
+}
+
+/// A dial to `addr` whose handshake finished on a group outside this end's
+/// policy: the check behind the library's negotiation fired, and the
+/// connection is dropped before any WebSocket upgrade.
+pub(crate) fn outside_policy(addr: &str, failure: ScKeyExchangeFailure) -> Error {
+    ScConnectError::WebSocket {
+        http_status: None,
+        close_status: None,
+        untrusted_peer: None,
+        tls: Some(ScTlsFailure::KeyExchange(failure)),
+        kind: ScWebSocketErrorKind::TlsHandshake,
+        message: format!("WebSocket TLS handshake with {addr} refused: {failure}"),
+    }
+    .into_bacnet_error()
+}
+
+/// A dial to `addr` whose handshake finished with a peer outside this end's
+/// authentication policy (#2872): the check behind the library's own
+/// fired, and the connection is dropped before any WebSocket upgrade.
+pub(crate) fn outside_authentication(addr: &str, failure: ScAuthenticationFailure) -> Error {
+    ScConnectError::WebSocket {
+        http_status: None,
+        close_status: None,
+        untrusted_peer: None,
+        tls: Some(ScTlsFailure::Authentication(failure)),
+        kind: ScWebSocketErrorKind::TlsHandshake,
+        message: format!("WebSocket TLS handshake with {addr} refused: {failure}"),
+    }
+    .into_bacnet_error()
+}
+
+/// A dial to `addr` whose TLS session finished verified but holds no peer
+/// certificate (#1833). rustls verifies the peer's chain before it finishes
+/// a handshake, so this shouldn't happen; if it does, it is a failure of
+/// the TLS handshake, reported as the handshake's other failures are: the
+/// TLS library's own error for a peer that sent no certificate, wrapped as
+/// the TLS stream wraps its errors.
+pub(crate) fn no_peer_certificate(addr: &str) -> Error {
+    let error = io::Error::new(
+        io::ErrorKind::InvalidData,
+        rustls::Error::NoCertificatesPresented,
+    );
+    ScConnectError::WebSocket {
+        http_status: None,
+        close_status: None,
+        untrusted_peer: None,
+        tls: classify(&error),
+        kind: ScWebSocketErrorKind::TlsHandshake,
+        message: format!("WebSocket TLS handshake with {addr} failed: {error}"),
+    }
+    .into_bacnet_error()
+}
+
+/// A dial to `addr` through the hub identity wrapper that finished without
+/// the wrapper's record (#2855). It shouldn't happen: the wrapper runs on
+/// every handshake of its configuration. If it does, the dial fails as a
+/// TLS handshake refusal of the "other" kind, so no session reports a hub
+/// name or key pin check nobody saw.
+pub(crate) fn identity_unrecorded(addr: &str, missing: super::hub_identity::Unrecorded) -> Error {
+    ScConnectError::WebSocket {
+        http_status: None,
+        close_status: None,
+        untrusted_peer: None,
+        tls: Some(ScTlsFailure::Other),
+        kind: ScWebSocketErrorKind::TlsHandshake,
+        message: format!("WebSocket TLS handshake with {addr} refused: {missing}"),
+    }
+    .into_bacnet_error()
 }
 
 fn from_rustls(error: &rustls::Error) -> ScTlsFailure {
@@ -23,7 +210,20 @@ fn from_rustls(error: &rustls::Error) -> ScTlsFailure {
         }
         rustls::Error::AlertReceived(alert) => ScTlsFailure::AlertReceived(alert_of(*alert)),
         rustls::Error::PeerIncompatible(_) => ScTlsFailure::PeerIncompatible,
+        rustls::Error::InvalidMessage(rustls::InvalidMessage::HandshakePayloadTooLarge) => {
+            ScTlsFailure::HandshakeMessageTooLarge
+        }
         _ => ScTlsFailure::Other,
+    }
+}
+
+/// Why the TLS library's certificate verifier refused a chain, sorted as a
+/// live handshake's refusal is. An error that is not a verdict on a
+/// certificate is [`ScCertificateRejection::Other`].
+pub(crate) fn certificate_rejection(error: &rustls::Error) -> ScCertificateRejection {
+    match error {
+        rustls::Error::InvalidCertificate(problem) => rejection(problem),
+        _ => ScCertificateRejection::Other,
     }
 }
 
@@ -55,6 +255,23 @@ fn rejection(problem: &CertificateError) -> ScCertificateRejection {
         }
         C::InvalidPurpose | C::InvalidPurposeContext { .. } => ScCertificateRejection::WrongPurpose,
         C::Revoked => ScCertificateRejection::Revoked,
+        // The refusals of this stack's own wrappers, the peer chain limit's
+        // (#2891) and the hub key pins' (#2855), are the only "other"
+        // errors given names of their own.
+        C::Other(_) => {
+            if let Some(refused) = super::chain_limit::of_certificate_error(problem) {
+                ScCertificateRejection::TooManyCertificates {
+                    presented: refused.presented,
+                    limit: refused.limit,
+                }
+            } else if let Some(refused) = super::hub_identity::of_certificate_error(problem) {
+                ScCertificateRejection::KeyNotPinned {
+                    presented: refused.presented,
+                }
+            } else {
+                ScCertificateRejection::Other
+            }
+        }
         _ => ScCertificateRejection::Other,
     }
 }
@@ -136,6 +353,34 @@ mod tests {
                 Some(ScTlsFailure::PeerCertificate(expected))
             );
         }
+    }
+
+    /// A verified session with no peer certificate fails the dial as a TLS
+    /// handshake failure: a transport error, the TLS kind of disconnect.
+    #[test]
+    fn a_session_with_no_peer_certificate_is_a_tls_failure() {
+        let error = no_peer_certificate("hub.example:443");
+        let Error::Transport(io) = &error else {
+            panic!("a session with no peer certificate must be a transport error");
+        };
+        assert_eq!(io.kind(), io::ErrorKind::InvalidData);
+        assert!(matches!(
+            ScConnectError::from_error(&error),
+            Some(ScConnectError::WebSocket {
+                kind: ScWebSocketErrorKind::TlsHandshake,
+                tls: Some(ScTlsFailure::Other),
+                ..
+            })
+        ));
+        assert_eq!(
+            crate::sc::ScDisconnectCause::from_error(&error),
+            crate::sc::ScDisconnectCause::Tls(ScTlsFailure::Other)
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("WebSocket TLS handshake with hub.example:443 failed")
+        );
     }
 
     #[test]

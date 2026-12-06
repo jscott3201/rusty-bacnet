@@ -21,9 +21,9 @@ use bacnet_types::enums::{
 use bacnet_types::error::Error;
 
 use super::constructed::{object_reference, on_device, reference};
-use super::primitive::hex;
 use super::{StateTexts, ValueFormat};
 use crate::label::{kebab, object_label};
+use crate::octets::hex;
 
 /// The renderer signature of the element table (see `constructed`).
 type Rendered = Result<(String, usize), Error>;
@@ -170,7 +170,8 @@ fn decode_read_access_result(
         return Err(Error::decoding(after, "expected the results [1]"));
     }
     let (_, end) = tags::extract_context_value(octets, contents, 1)?;
-    let ack = ReadPropertyMultipleACK::decode(&octets[offset..end])?;
+    let ack =
+        ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&octets[offset..end]))?;
     let [result] = <[ReadAccessResult; 1]>::try_from(ack.list_of_read_access_results)
         .map_err(|_| Error::decoding(offset, "expected one result"))?;
     Ok((result, end))
@@ -293,7 +294,7 @@ pub(super) fn factor_text(factor: &BACnetAuthenticationFactor) -> String {
         "{} class {} value 0x{}",
         kebab(factor.format_type),
         factor.format_class,
-        hex(&factor.value, "")
+        hex(&factor.value)
     )
 }
 

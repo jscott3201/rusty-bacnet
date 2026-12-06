@@ -1,5 +1,5 @@
 use super::*;
-use crate::cov::{CovObservation, CovSample, SubscriberEndpoint};
+use bacnet_device_core::cov::{CovObservation, CovSample, SubscriberEndpoint};
 
 fn routed(confirmed: bool) -> CovSubscription {
     let mut sub = proposal(
@@ -22,7 +22,7 @@ async fn migrate(fixture: &Fixture, old: &CovSubscriptionSnapshot) -> CovSubscri
         .subscribe_multiple(
             old.key().multiple_context().unwrap(),
             &route,
-            runtime_clock::now() + Duration::from_secs(600),
+            crate::runtime_clock::core_now() + bacnet_time::Duration::from_secs(600),
             1,
             None,
             vec![],
@@ -255,7 +255,7 @@ async fn cov_multiple_route_change_mid_flight_reports_the_held_change_on_the_new
     else {
         panic!("confirmed Multiple");
     };
-    let report = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+    let report = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
     assert_eq!(
         report.list_of_cov_notifications[0].list_of_values[0].value,
         {

@@ -2,9 +2,9 @@
 //! card, an object's properties, its health badges and its priority pane,
 //! each value written by the shared formatter ([`bacnet_ops::format`]).
 
-use bacnet_ops::engine::ReadVia;
+use bacnet_ops::Priority;
+use bacnet_ops::client::ReadVia;
 use bacnet_ops::format::{Floats, RawRow, StateTexts, ValueFormat, decode_all, object_name, units};
-use bacnet_ops::label::PRIORITIES;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier, ResolvedBits, resolve_bits};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue, StatusFlags};
 
@@ -107,7 +107,7 @@ fn priority(rows: &[RawRow], format: &ValueFormat<'_>) -> Option<PriorityView> {
         .iter()
         .find(|(p, _)| *p == PropertyIdentifier::PRIORITY_ARRAY)?;
     let values = decode_all(data.as_ref().ok()?)?;
-    if values.len() != PRIORITIES {
+    if values.len() != Priority::COUNT {
         return None;
     }
     let mut view = PriorityView::default();
@@ -167,16 +167,16 @@ pub(crate) fn object_view(object: ObjectIdentifier, rows: &[RawRow], via: ReadVi
 #[cfg(test)]
 mod tests {
     use bacnet_encoding::primitives::encode_property_value;
-    use bytes::BytesMut;
+    use bytes::{Bytes, BytesMut};
 
     use super::*;
 
-    fn encoded(values: &[PropertyValue]) -> Vec<u8> {
+    fn encoded(values: &[PropertyValue]) -> Bytes {
         let mut buf = BytesMut::new();
         for value in values {
             encode_property_value(&mut buf, value).unwrap();
         }
-        buf.to_vec()
+        buf.freeze()
     }
 
     #[test]
@@ -227,14 +227,14 @@ mod tests {
 #[cfg(test)]
 mod card_tests {
     use bacnet_encoding::primitives::encode_property_value;
-    use bytes::BytesMut;
+    use bytes::{Bytes, BytesMut};
 
     use super::*;
 
-    fn encoded(value: &PropertyValue) -> Vec<u8> {
+    fn encoded(value: &PropertyValue) -> Bytes {
         let mut buf = BytesMut::new();
         encode_property_value(&mut buf, value).unwrap();
-        buf.to_vec()
+        buf.freeze()
     }
 
     #[test]
@@ -252,7 +252,8 @@ mod card_tests {
         let card = card(&rows, ReadVia::Rpm);
         assert!(card.rows.contains(&("Name", "AHU-1".into())), "{card:?}");
         assert!(
-            card.rows.contains(&("Segmentation", "none".into())),
+            card.rows
+                .contains(&("Segmentation", "no-segmentation".into())),
             "{card:?}"
         );
     }
@@ -274,7 +275,7 @@ mod card_tests {
                     for slot in &slots {
                         encode_property_value(&mut buf, slot).unwrap();
                     }
-                    buf.to_vec()
+                    buf.freeze()
                 }),
             ),
             (

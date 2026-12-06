@@ -6,7 +6,7 @@ use bacnet_encoding::apdu::decode_apdu;
 use bacnet_encoding::npdu::decode_npdu;
 use bacnet_objects::life_safety::{LifeSafetyPointObject, LifeSafetyPointResetCommit};
 use bacnet_services::common::BACnetPropertyValue;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_services::life_safety::LifeSafetyOperationRequest;
 use bacnet_services::wpm::{WriteAccessSpecification, WritePropertyMultipleRequest};
 use bacnet_services::write_property::WritePropertyRequest;
@@ -29,7 +29,7 @@ fn subscription(
         issue_confirmed_notifications: false,
         // A Multiple context always has a finite lifetime.
         expires_at: (kind == CovNotificationKind::Multiple)
-            .then(|| Instant::now() + Duration::from_secs(3600)),
+            .then(|| crate::runtime_clock::core_now() + bacnet_time::Duration::from_secs(3600)),
         last_notified_observation: None,
         monitored_property: property,
         monitored_property_array_index: None,
@@ -61,7 +61,7 @@ fn single_properties(apdu: &Apdu) -> Vec<PropertyIdentifier> {
         request.service_choice,
         UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION
     );
-    COVNotificationRequest::decode(&request.service_request)
+    CovNotificationRequest::decode(&request.service_request)
         .unwrap()
         .list_of_values
         .into_iter()
@@ -194,9 +194,9 @@ async fn exact_single_cov_filters_whole_and_property_payloads() {
         .await
         .get_mut(&point_oid())
         .unwrap()
-        .set_life_safety_operation_expected_internal(
-            bacnet_types::enums::LifeSafetyOperation::SILENCE,
-        )
+        .life_safety()
+        .unwrap()
+        .set_life_safety_operation_expected(bacnet_types::enums::LifeSafetyOperation::SILENCE)
         .unwrap();
     fixture
         .fire(&[PropertyIdentifier::OPERATION_EXPECTED])
@@ -274,7 +274,7 @@ async fn exact_multiple_cov_groups_matching_properties_and_one_status_flags() {
         request.service_choice,
         UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION_MULTIPLE
     );
-    let notification = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+    let notification = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
     assert!(notification.timestamp.is_some());
     let values = &notification.list_of_cov_notifications[0].list_of_values;
     assert_eq!(values.len(), 2);
@@ -354,7 +354,7 @@ struct DispatchFixture {
     seg_ack_senders: Arc<segmented_send::SegmentedSendRegistry>,
     seg_send_permits: Arc<Semaphore>,
     cov_in_flight: Arc<Semaphore>,
-    learned_routers: Arc<Mutex<LearnedRouterCache>>,
+    learned_routers: Arc<RouterLearning>,
     transactions: Arc<NotificationTransactions>,
     tracker: Arc<ConfirmedRequestTracker>,
     device_bindings: Arc<RwLock<DeviceBindingTable>>,
@@ -385,7 +385,7 @@ impl DispatchFixture {
             seg_ack_senders: Arc::new(segmented_send::SegmentedSendRegistry::default()),
             seg_send_permits: Arc::new(Semaphore::new(MAX_SEG_SENDERS)),
             cov_in_flight: Arc::new(Semaphore::new(255)),
-            learned_routers: Arc::new(Mutex::new(LearnedRouterCache::new())),
+            learned_routers: Arc::new(RouterLearning::new()),
             transactions: NotificationTransactions::new(),
             tracker: Arc::new(ConfirmedRequestTracker::default()),
             device_bindings: Arc::new(RwLock::new(DeviceBindingTable::new())),
@@ -654,7 +654,9 @@ async fn operation_ack_precedes_exact_cov_and_duplicate_replays_ack_without_seco
         let mut db = fixture.db.write().await;
         db.get_mut(&point_oid())
             .unwrap()
-            .set_life_safety_operation_expected_internal(LifeSafetyOperation::SILENCE)
+            .life_safety()
+            .unwrap()
+            .set_life_safety_operation_expected(LifeSafetyOperation::SILENCE)
             .unwrap();
     }
     let silence = LifeSafetyOperationRequest {

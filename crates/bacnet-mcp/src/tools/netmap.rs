@@ -3,10 +3,11 @@
 //! B/IP network and a consistency verdict ([`super::bbmd`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::PoisonError;
 use std::time::Duration;
 
+use bacnet_ops::RouterDiscovery;
 use bacnet_transport::port::TransportPort;
+use bacnet_types::sync::MutexExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -150,13 +151,13 @@ pub(super) async fn run<T: TransportPort + 'static>(
     if let Some(network) = network {
         ctx.allow_network(network)?;
     }
-    let engine = ctx.engine()?;
+    let client = ctx.client()?;
     if !args.bbmd && !args.bbmds.is_empty() {
         return Err(ToolError::invalid("bbmds", "bbmds needs bbmd: true"));
     }
     // Checked before anything is sent, so a refusal sends nothing.
     let plan = match args.bbmd {
-        true => Some(bbmd::plan(ctx, engine, &args.bbmds).await?),
+        true => Some(bbmd::plan(ctx, client, &args.bbmds).await?),
         false => None,
     };
     if args.send
@@ -167,10 +168,10 @@ pub(super) async fn run<T: TransportPort + 'static>(
         }
         return Err(error);
     }
-    let style = engine.address_style();
+    let style = client.address_style();
     let address = |mac: &[u8]| style.locate(mac, None).0;
     let (heard, known) = {
-        let routers = ctx.routers.lock().unwrap_or_else(PoisonError::into_inner);
+        let routers = ctx.routers.locked();
         match &routers.heard {
             Some((at, found)) => (Some(at.elapsed().as_secs()), found.clone()),
             None => (None, Vec::new()),
@@ -199,7 +200,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         }
         routers.push(json!({ "address": at, "networks": reach }));
     }
-    for found in engine.devices().await {
+    for found in client.devices().await {
         let on = found.source_network.unwrap_or(0);
         let instance = found.object_identifier.instance_number();
         if !wanted(on) || !ctx.policy.allows_device(instance) {
@@ -244,7 +245,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         "limits": ctx.limits(None),
     });
     if let Some(plan) = &plan {
-        body["bbmd"] = bbmd::run(ctx, engine, call, plan).await;
+        body["bbmd"] = bbmd::run(ctx, client, call, plan).await;
     }
     Ok(body)
 }
@@ -266,7 +267,7 @@ async fn ask_routers<T: TransportPort + 'static>(
     network: Option<u16>,
     wait_s: Option<u64>,
 ) -> Result<(), ToolError> {
-    let engine = ctx.engine()?;
+    let client = ctx.client()?;
     ctx.allow_network(0)?;
     if !ctx.policy.broad_discovery {
         return Err(ToolError::refused(
@@ -280,7 +281,7 @@ async fn ask_routers<T: TransportPort + 'static>(
     let wanted = Duration::from_secs(wait_s.unwrap_or(3).clamp(1, 30));
     // Checked and claimed under one lock, so parallel calls can't both go.
     let previous_claim = {
-        let mut routers = ctx.routers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut routers = ctx.routers.locked();
         if let Some(at) = routers.asked
             && at.elapsed() < ROUTER_INTERVAL
         {
@@ -288,17 +289,21 @@ async fn ask_routers<T: TransportPort + 'static>(
             return Err(ToolError::Refused {
                 reason: "rate-limited",
                 message: "one Who-Is-Router-To-Network a minute".into(),
+                claims: None,
                 retry_after_s: Some(wait.as_secs().max(1)),
             });
         }
         routers.asked.replace(asked)
     };
-    match engine
-        .discover_routers(network, wanted, Some(call.deadline))
-        .await
-    {
+    let mut request = RouterDiscovery::local()
+        .wait(wanted)
+        .deadline(call.deadline);
+    if let Some(network) = network {
+        request = request.network(network);
+    }
+    match client.discover_routers(request).await {
         Ok(found) => {
-            let mut routers = ctx.routers.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut routers = ctx.routers.locked();
             // Asking about one network hears only its routers: keep the
             // others known before, after the ones just heard, so the cap
             // drops old routers first.
@@ -324,10 +329,7 @@ async fn ask_routers<T: TransportPort + 'static>(
         }
         Err(error) => {
             // It never left: drop the claim, and let the next try go.
-            ctx.routers
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .asked = previous_claim;
+            ctx.routers.locked().asked = previous_claim;
             Err(ToolError::Failed(error.to_string()))
         }
     }

@@ -48,7 +48,7 @@ fn commit(
     timestamp: BACnetTimeStamp,
 ) {
     let from = *state;
-    EventTransitionState::new(state, acked, history)
+    EventTransitionState::new(true, state, acked, history)
         .commit(EventTransitionCommit {
             change: EventStateChange { from, to },
             coordinate: EventTransition::for_target_state(to),
@@ -59,7 +59,7 @@ fn commit(
         .unwrap();
 }
 
-fn assert_service_error(result: Result<(), Error>, expected: ErrorCode) {
+fn assert_service_error<T>(result: Result<T, Error>, expected: ErrorCode) {
     assert!(matches!(
         result,
         Err(Error::Remote(RemoteError::Error { class, code }))
@@ -136,7 +136,7 @@ fn latest_same_coordinate_timestamp_replaces_the_older_timestamp() {
 
     assert_service_error(
         history.acknowledge_correlated(&mut acked, EventState::LOW_LIMIT, &sequence(1)),
-        ErrorCode::INVALID_TIME_STAMP,
+        ErrorCode::INVALID_TIMESTAMP,
     );
     assert_eq!((acked, history.clone()), before);
     assert_service_error(
@@ -164,7 +164,7 @@ fn request_side_offnormal_wildcard_matches_every_residual_offnormal_state() {
         commit(&mut state, &mut acked, &mut history, stored, sequence(9));
 
         let detailed = history
-            .acknowledge_correlated_detailed(&mut acked, EventState::OFFNORMAL, &sequence(9))
+            .acknowledge_correlated(&mut acked, EventState::OFFNORMAL, &sequence(9))
             .unwrap()
             .expect("committed transitions retain their exact From State");
         assert_eq!(acked, ALL, "stored state {stored:?}");
@@ -187,7 +187,7 @@ fn missing_optional_from_state_preserves_a_correlated_acknowledgment() {
     let mut acked = FAULT | NORMAL;
 
     let detailed = history
-        .acknowledge_correlated_detailed(&mut acked, EventState::OFFNORMAL, &sequence(9))
+        .acknowledge_correlated(&mut acked, EventState::OFFNORMAL, &sequence(9))
         .unwrap();
 
     assert_eq!(detailed, None);
@@ -238,7 +238,7 @@ fn uninitialized_sequence_zero_slot_is_not_a_committed_transition() {
 
     assert_service_error(
         history.acknowledge_correlated(&mut acked, EventState::HIGH_LIMIT, &sequence(0)),
-        ErrorCode::INVALID_TIME_STAMP,
+        ErrorCode::INVALID_TIMESTAMP,
     );
     assert_eq!((acked, history), before);
 }

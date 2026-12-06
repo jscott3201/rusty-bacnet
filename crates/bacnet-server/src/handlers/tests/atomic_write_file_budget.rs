@@ -3,6 +3,7 @@ use crate::server::AtomicWriteFileBudget;
 use bacnet_objects::file::{
     FileObject, FileRecordRead, FileStorage, FileStreamRead, FileWriteStart,
 };
+use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_services::file::{
     AtomicWriteFileAck, AtomicWriteFileRequest, FileWriteAccessMethod, FileWriteAckMethod,
 };
@@ -28,8 +29,8 @@ impl BACnetObject for Probe {
     fn object_name(&self) -> &str {
         self.file.object_name()
     }
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        Cow::Borrowed(&[])
+    fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+        crate::test_rows::read_only(&[])
     }
     fn read_property(&self, p: PropertyIdentifier, i: Option<u32>) -> Result<PropertyValue, Error> {
         assert!(
@@ -60,10 +61,10 @@ impl BACnetObject for Probe {
     ) -> Result<(), Error> {
         panic!("no property writes")
     }
-    fn file_storage_internal(&self) -> Option<&dyn FileStorage> {
+    fn file_storage(&self) -> Option<&dyn FileStorage> {
         (self.gate != 1).then_some(self)
     }
-    fn file_storage_internal_mut(&mut self) -> Option<&mut dyn FileStorage> {
+    fn file_storage_mut(&mut self) -> Option<&mut dyn FileStorage> {
         if self.gate == 6 { None } else { Some(self) }
     }
 }
@@ -148,7 +149,7 @@ fn state(db: &ObjectDatabase, record: bool) -> Vec<Vec<u8>> {
     let s = db
         .get(&ObjectIdentifier::new(ObjectType::FILE, 1).unwrap())
         .unwrap()
-        .file_storage_internal()
+        .file_storage()
         .unwrap();
     if record {
         s.read_records(0, 10000).unwrap().records
@@ -168,6 +169,26 @@ fn call(
         assert_eq!(out.capacity(), 8);
     }
     result.map(|()| out.split_off(8))
+}
+
+/// The entry other crates' tests take refuses a write past its budget with
+/// the abort the dispatcher sends, and passes an admitted one through
+/// (#2924).
+#[test]
+fn configured_entry_refuses_as_the_dispatcher_does() {
+    let defaults = AtomicWriteFileBudget::default();
+    let (mut db, _) = database(probe(false));
+    let mut out = BytesMut::new();
+    let over = wire(false, 0, vec![vec![42; 16385]]);
+    assert!(matches!(
+        handle_atomic_write_file_configured(&mut db, &over, &mut out, defaults),
+        Err(Error::Remote(RemoteError::Abort { reason })) if reason == AbortReason::OUT_OF_RESOURCES
+    ));
+    assert!(out.is_empty());
+    assert_eq!(state(&db, false), vec![b"sentinel".to_vec()]);
+    let admitted = wire(false, 0, vec![b"SEN".to_vec()]);
+    handle_atomic_write_file_configured(&mut db, &admitted, &mut out, defaults).unwrap();
+    assert_eq!(state(&db, false), vec![b"SENtinel".to_vec()]);
 }
 
 #[test]

@@ -47,7 +47,7 @@ pub(super) async fn cancel(slot: &mut Option<JoinHandle<()>>) {
 pub(super) fn enable_for_restart(
     slot: &Option<JoinHandle<()>>,
     comm: &CommState,
-    cov_resume: &crate::cov::timed::TimedStore,
+    cov_resume: &crate::cov::timed_store::HistoryStore,
 ) {
     if let Some(task) = slot {
         task.abort();
@@ -86,13 +86,14 @@ pub(super) async fn replace<T: TransportPort + 'static>(
     services: &super::request_services::RequestServices<T>,
     request: DccRequest<'_>,
     request_tasks: &super::request_tasks::RequestTaskSpawner,
-    cov_resume: &crate::cov::timed::TimedStore,
+    cov_resume: &crate::cov::timed_store::HistoryStore,
     audit: &mut super::audit_reporter::WriteAudit<'_, T>,
 ) -> Result<dcc_outcomes::DccMetadata, handlers::device_mgmt::DccFailure> {
     let super::request_services::RequestServices {
         dcc_timer: timer,
         comm_state,
         config,
+        dcc_outcomes,
         ..
     } = services;
     let DccRequest {
@@ -105,15 +106,9 @@ pub(super) async fn replace<T: TransportPort + 'static>(
     } = request;
     // Decode and validate once, retaining only non-secret proposed state and
     // metadata. Never change live state before a cancellable await.
-    let (proposed, duration) =
-        handlers::device_mgmt::validate_dcc(service_data, &config.dcc_password, config.dcc_policy)?;
-    let mode = bacnet_types::enums::EnableDisable::from(proposed).to_raw();
-    // Short-circuit source refusal, then the installed ServerPolicy (#1964; a
-    // panic in it denies), before touching the shared disable budget, so a
-    // refused requester never spends it. ENABLE never checks the budget. A
-    // successful charge precedes every cancellable await.
-    // The policy is asked on Tokio's blocking pool (#2032), so a policy that
-    // blocks can't hold up stop(); nothing has changed before that await.
+    // A source the exact-source restriction excludes is refused before its
+    // password is compared (#2938); a restriction outside RequirePassword,
+    // which configuration refuses, fails closed.
     let source_refused = config
         .dcc_source_restriction
         .as_ref()
@@ -121,8 +116,28 @@ pub(super) async fn replace<T: TransportPort + 'static>(
             config.dcc_policy != DccPolicy::RequirePassword
                 || !restriction.allows(source_mac, source, local_network)
         });
-    let policy_refused = match (&config.policy, source_refused) {
-        (Some(policy), false) => {
+    // The password goes through the throttle both services share (#2915).
+    let check_password = |supplied: Option<&str>| {
+        let configured = config.dcc_password.as_deref();
+        (dcc_outcomes.passwords).check(configured, supplied, source_mac, source)
+    };
+    let (proposed, duration) = handlers::device_mgmt::validate_dcc(
+        service_data,
+        config.dcc_policy,
+        source_refused,
+        check_password,
+    )?;
+    let mode = bacnet_types::enums::EnableDisable::from(proposed).to_raw();
+    // The installed ServerPolicy (#1964; a panic in it denies) sees only
+    // requests with a verified password, and is asked before the shared
+    // disable budget is touched, so a refused requester never spends it.
+    // ENABLE never checks the budget. A successful charge precedes every
+    // cancellable await.
+    // The policy is asked on Tokio's blocking pool (#2032), so a policy that
+    // blocks can't hold up stop(), unless it declared itself inline (#2049);
+    // nothing has changed before that await.
+    let policy_refused = match &config.policy {
+        Some(policy) => {
             let context = DeviceCommunicationControlAuthorizationContext {
                 source_mac: MacAddr::from_slice(source_mac),
                 source_network: source.cloned(),
@@ -136,10 +151,9 @@ pub(super) async fn replace<T: TransportPort + 'static>(
             })
             .await
         }
-        _ => false,
+        None => false,
     };
-    if source_refused
-        || policy_refused
+    if policy_refused
         || (proposed == DccState::DisableInitiation && !request_tasks.admit_dcc_disable())
     {
         return Err(handlers::device_mgmt::DccFailure {
@@ -249,13 +263,7 @@ impl<T: TransportPort + 'static> DccAudit<T> {
     /// Report a timed disable running out: DEVICE_ENABLE_COMM, with this
     /// device as its source and no invoke ID, since no request caused it.
     fn record_expiry(&self, db: &mut ObjectDatabase) {
-        if let Some(mut audit) = super::audit_reporter::WriteAudit::local(
-            &self.config,
-            &self.network,
-            &self.transactions,
-            db,
-        ) {
-            audit.device_operation(db, AuditOperation::DEVICE_ENABLE_COMM);
-        }
+        super::audit_reporter::WriteAudit::local(&self.config, &self.network, &self.transactions)
+            .device_operation(db, AuditOperation::DEVICE_ENABLE_COMM);
     }
 }

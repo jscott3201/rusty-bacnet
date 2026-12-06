@@ -12,6 +12,8 @@ use bacnet_types::primitives::ObjectIdentifier;
 
 use super::ObjectDatabase;
 use crate::device_reference::decode_reference;
+use crate::event_log::EventLogObject;
+use crate::traits::not_supported;
 
 impl ObjectDatabase {
     /// Record an event notification this device generated in each of its
@@ -43,9 +45,26 @@ impl ObjectDatabase {
     /// 12.27 leaves that parameter of a locally generated record to the device.
     pub fn log_event_notification(&mut self, notification: &EventNotificationRequest) {
         let logs = self.find_by_type(ObjectType::EVENT_LOG);
-        if logs.is_empty() {
-            return;
+        // The step comes from a log that lends its buffer, so an image
+        // without one links none of it (#2524). A log that lends none takes
+        // no record anyway; when none does, the step's debug lines (the
+        // filters', the clock's, "takes no records") aren't written either.
+        // A log lends `log_buffer` with `log_buffer_mut`, which adds them.
+        let logger = logs
+            .iter()
+            .find_map(|oid| Some(self.get(oid)?.log_buffer()?.notification_logger()));
+        if let Some(logger) = logger {
+            logger(self, logs, notification);
         }
+    }
+
+    /// [`log_event_notification`](Self::log_event_notification) once one of
+    /// `logs` lends its buffer ([`NotificationLogger`](crate::traits::NotificationLogger)).
+    pub(crate) fn record_event_notification(
+        &mut self,
+        logs: Vec<ObjectIdentifier>,
+        notification: &EventNotificationRequest,
+    ) {
         if reports_an_event_log_buffer(notification)
             || self.enrollment_watches_an_event_log(notification.event_object_identifier)
         {
@@ -61,10 +80,9 @@ impl ObjectDatabase {
     /// Whether any Event Log has opted in to the notifications the device
     /// receives. The server asks before it decodes one.
     pub fn collects_received_event_notifications(&self) -> bool {
-        self.find_by_type(ObjectType::EVENT_LOG).iter().any(|oid| {
-            self.get(oid)
-                .is_some_and(|log| log.logs_received_event_notifications_internal())
-        })
+        self.find_by_type(ObjectType::EVENT_LOG)
+            .iter()
+            .any(|oid| self.logs_received(oid))
     }
 
     /// Whether [`log_received_event_notification`](Self::log_received_event_notification)
@@ -109,11 +127,17 @@ impl ObjectDatabase {
     /// The Event Logs that take received notifications.
     fn received_notification_logs(&self) -> Vec<ObjectIdentifier> {
         let mut logs = self.find_by_type(ObjectType::EVENT_LOG);
-        logs.retain(|oid| {
-            self.get(oid)
-                .is_some_and(|log| log.logs_received_event_notifications_internal())
-        });
+        logs.retain(|oid| self.logs_received(oid));
         logs
+    }
+
+    /// Whether the object at `oid` is a built-in Event Log that has opted in
+    /// to received notifications: only
+    /// [`EventLogObject::set_log_received_notifications`] opts one in, so the
+    /// stored object itself is asked, never an adapter around it.
+    pub(crate) fn logs_received(&self, oid: &ObjectIdentifier) -> bool {
+        self.stored_as::<EventLogObject>(oid)
+            .is_some_and(EventLogObject::logs_received_notifications)
     }
 
     /// Whether a received notification is one a log may take: it isn't a
@@ -150,7 +174,11 @@ impl ObjectDatabase {
                 time: frame.local_time,
                 log_datum: EventLogDatum::Notification(notification.clone()),
             };
-            match log.add_event_log_record(record) {
+            let added = log.log_buffer_mut().map_or_else(
+                || Err(not_supported()),
+                |log| log.add_event_log_record(record),
+            );
+            match added {
                 Ok(()) => {}
                 Err(error) if is_unsupported(&error) => {
                     log_debug!(log = %oid, "Event Log object takes no records");

@@ -9,11 +9,11 @@ fn subscribe_cov_property_multiple_round_trip() {
         issue_confirmed_notifications: true,
         lifetime: Some(60),
         max_notification_delay: Some(10),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1)
                 .unwrap(),
             list_of_cov_references: vec![
-                COVReference {
+                CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PropertyIdentifier::PRESENT_VALUE,
                         property_array_index: None,
@@ -21,7 +21,7 @@ fn subscribe_cov_property_multiple_round_trip() {
                     cov_increment: Some(1.0),
                     timestamped: true,
                 },
-                COVReference {
+                CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PropertyIdentifier::STATUS_FLAGS,
                         property_array_index: None,
@@ -45,10 +45,10 @@ fn subscribe_cov_property_multiple_uses_standard_tags() {
         issue_confirmed_notifications: true,
         lifetime: Some(60),
         max_notification_delay: Some(5),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 10)
                 .unwrap(),
-            list_of_cov_references: vec![COVReference {
+            list_of_cov_references: vec![CovReference {
                 monitored_property: PropertyReference {
                     property_identifier: PropertyIdentifier::PRESENT_VALUE,
                     property_array_index: None,
@@ -97,10 +97,10 @@ fn subscribe_cov_property_multiple_minimal() {
         issue_confirmed_notifications: false,
         lifetime: None,
         max_notification_delay: None,
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: ObjectIdentifier::new(ObjectType::BINARY_INPUT, 5)
                 .unwrap(),
-            list_of_cov_references: vec![COVReference {
+            list_of_cov_references: vec![CovReference {
                 monitored_property: PropertyReference {
                     property_identifier: PropertyIdentifier::PRESENT_VALUE,
                     property_array_index: None,
@@ -118,7 +118,7 @@ fn subscribe_cov_property_multiple_minimal() {
 
 #[test]
 fn cov_notification_multiple_round_trip() {
-    let req = COVNotificationMultipleRequest {
+    let req = CovNotificationMultipleRequest {
         subscriber_process_identifier: 1,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 100).unwrap(),
         time_remaining: 60,
@@ -136,17 +136,17 @@ fn cov_notification_multiple_round_trip() {
                 hundredths: 0,
             },
         )),
-        list_of_cov_notifications: vec![COVNotificationItem {
+        list_of_cov_notifications: vec![CovNotificationItem {
             monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1)
                 .unwrap(),
             list_of_values: vec![
-                COVNotificationValue {
+                CovNotificationValue {
                     property_identifier: PropertyIdentifier::PRESENT_VALUE,
                     property_array_index: None,
                     value: vec![0x44, 0x42, 0x90, 0x00, 0x00],
                     time_of_change: None,
                 },
-                COVNotificationValue {
+                CovNotificationValue {
                     property_identifier: PropertyIdentifier::STATUS_FLAGS,
                     property_array_index: None,
                     value: vec![0x82, 0x04, 0x00],
@@ -162,21 +162,21 @@ fn cov_notification_multiple_round_trip() {
     };
     let mut buf = BytesMut::new();
     req.encode(&mut buf).unwrap();
-    let decoded = COVNotificationMultipleRequest::decode(&buf).unwrap();
+    let decoded = CovNotificationMultipleRequest::decode(&buf).unwrap();
     assert_eq!(req, decoded);
 }
 
 #[test]
 fn cov_notification_multiple_with_time_timestamp() {
-    let req = COVNotificationMultipleRequest {
+    let req = CovNotificationMultipleRequest {
         subscriber_process_identifier: 5,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 200).unwrap(),
         time_remaining: 0,
         timestamp: None,
-        list_of_cov_notifications: vec![COVNotificationItem {
+        list_of_cov_notifications: vec![CovNotificationItem {
             monitored_object_identifier: ObjectIdentifier::new(ObjectType::BINARY_VALUE, 3)
                 .unwrap(),
-            list_of_values: vec![COVNotificationValue {
+            list_of_values: vec![CovNotificationValue {
                 property_identifier: PropertyIdentifier::PRESENT_VALUE,
                 property_array_index: None,
                 value: vec![0x91, 0x01],
@@ -186,7 +186,7 @@ fn cov_notification_multiple_with_time_timestamp() {
     };
     let mut buf = BytesMut::new();
     req.encode(&mut buf).unwrap();
-    let decoded = COVNotificationMultipleRequest::decode(&buf).unwrap();
+    let decoded = CovNotificationMultipleRequest::decode(&buf).unwrap();
     assert_eq!(req, decoded);
 }
 
@@ -197,5 +197,5 @@ fn subscribe_cov_property_multiple_empty_input() {
 
 #[test]
 fn cov_notification_multiple_empty_input() {
-    assert!(COVNotificationMultipleRequest::decode(&[]).is_err());
+    assert!(CovNotificationMultipleRequest::decode(&[]).is_err());
 }

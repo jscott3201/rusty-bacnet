@@ -4,13 +4,14 @@
 //! An admitted worker owns that guard through startup/publication or teardown.
 //! Dropping its waiter never aborts partial transport startup or joined cleanup.
 
+use bacnet_types::sync::MutexExt;
 use std::future::Future;
 use std::sync::{Arc, Mutex as StdMutex};
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{RwLock, oneshot};
 
 /// The concrete owner must finish failed-start cleanup before returning Err;
 /// stop must settle teardown even when it reports a terminal dispatch error.
-pub(crate) trait Session: Send + 'static {
+pub(crate) trait Session: Send + Sync + 'static {
     type Error: Send + 'static;
     fn start(&mut self) -> impl Future<Output = Result<(), Self::Error>> + Send;
     fn stop(&mut self) -> impl Future<Output = Result<(), Self::Error>> + Send;
@@ -41,12 +42,16 @@ struct Preparation {
 struct CloseRequest(Arc<StdMutex<Preparation>>);
 impl Drop for CloseRequest {
     fn drop(&mut self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).closing -= 1;
+        self.0.locked().closing -= 1;
     }
 }
 
 pub(crate) struct Lifecycle<S, P> {
-    pub(crate) session: Arc<Mutex<Option<S>>>,
+    /// The running session. Start and close take it whole; every other
+    /// call shares it, so a server call that waits long holds up no other
+    /// call, and close waits for the calls in flight (#2617).
+    pub(crate) session: Arc<RwLock<Option<S>>>,
+    on_close: Option<Arc<dyn Fn() + Send + Sync>>,
     pending: Arc<StdMutex<Pending<P>>>,
     preparing: Arc<StdMutex<Preparation>>,
 }
@@ -55,6 +60,7 @@ impl<S, P> Clone for Lifecycle<S, P> {
     fn clone(&self) -> Self {
         Self {
             session: self.session.clone(),
+            on_close: self.on_close.clone(),
             pending: self.pending.clone(),
             preparing: self.preparing.clone(),
         }
@@ -64,7 +70,8 @@ impl<S, P> Clone for Lifecycle<S, P> {
 impl<S, P> Lifecycle<S, P> {
     pub(crate) fn new() -> Self {
         Self {
-            session: Arc::new(Mutex::new(None)),
+            session: Arc::new(RwLock::new(None)),
+            on_close: None,
             preparing: Arc::new(StdMutex::new(Preparation::default())),
             pending: Arc::new(StdMutex::new(Pending {
                 sealed: false,
@@ -73,21 +80,30 @@ impl<S, P> Lifecycle<S, P> {
         }
     }
 
-    pub(crate) fn push(&self, object: P) -> Result<(), ()> {
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+    /// Admit a registration under the same lock that seals the pending set.
+    pub(crate) fn with_open_registrations<T>(
+        &self,
+        register: impl FnOnce(&mut Vec<P>) -> T,
+    ) -> Option<T> {
+        let mut pending = self.pending.locked();
         if pending.sealed {
-            return Err(());
+            return None;
         }
-        pending.objects.push(object);
-        Ok(())
+        Some(register(&mut pending.objects))
+    }
+
+    /// End an owner's observations at close admission, while the session
+    /// lock excludes subscriptions and startup of a later generation.
+    pub(crate) fn with_close_observer(
+        mut self,
+        observer: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        self.on_close = Some(Arc::new(observer));
+        self
     }
 
     pub(crate) fn pending_count(&self) -> usize {
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .objects
-            .len()
+        self.pending.locked().objects.len()
     }
 }
 
@@ -101,7 +117,7 @@ impl<S: Session, P: Clone + Send + 'static> Lifecycle<S, P> {
         F: FnOnce(Vec<P>) -> Fut + Send + 'static,
         Fut: Future<Output = Result<S, S::Error>> + Send,
     {
-        let mut session = self.session.clone().lock_owned().await;
+        let mut session = self.session.clone().write_owned().await;
         if session.is_some() {
             return if reenter {
                 Ok(())
@@ -111,7 +127,7 @@ impl<S: Session, P: Clone + Send + 'static> Lifecycle<S, P> {
         }
         // No await between admission, registration sealing, and worker transfer.
         let objects = {
-            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pending = self.pending.locked();
             pending.sealed = true;
             std::mem::take(&mut pending.objects)
         };
@@ -119,7 +135,7 @@ impl<S: Session, P: Clone + Send + 'static> Lifecycle<S, P> {
         let preparing = self.preparing.clone();
         let (cancel, cancelled) = oneshot::channel();
         {
-            let mut preparation = preparing.lock().unwrap_or_else(|e| e.into_inner());
+            let mut preparation = preparing.locked();
             if preparation.closing > 0 {
                 let _ = cancel.send(());
             } else {
@@ -128,8 +144,8 @@ impl<S: Session, P: Clone + Send + 'static> Lifecycle<S, P> {
         }
         let (mut result, waiter) = oneshot::channel();
         tokio::spawn(async move {
-            // Preparation owns only local resources. TLS dial/handshake has no
-            // local timeout and no spawned tasks, so cancellation drops it safely.
+            // Preparation owns only local resources. The TLS dial spawns no
+            // tasks (its bound is a local timer), so cancellation drops it safely.
             // The transport session's start is a separate, retained phase below.
             let prepared = tokio::select! {
                 biased;
@@ -137,11 +153,7 @@ impl<S: Session, P: Clone + Send + 'static> Lifecycle<S, P> {
                 _ = cancelled => Some(Err(LifecycleError::StartupCancelled)),
                 prepared = build(objects.clone()) => Some(prepared.map_err(LifecycleError::Operation)),
             };
-            preparing
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .cancel
-                .take();
+            preparing.locked().cancel.take();
             let outcome = match prepared {
                 Some(Ok(mut running)) => {
                     match running.start().await {
@@ -161,7 +173,7 @@ impl<S: Session, P: Clone + Send + 'static> Lifecycle<S, P> {
                 None => Ok(()),
             };
             if session.is_none() {
-                let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
+                let mut pending = pending.locked();
                 pending.objects = objects;
                 pending.sealed = false;
             }
@@ -177,15 +189,18 @@ impl<S: Session, P: Clone + Send + 'static> Lifecycle<S, P> {
         // through the start-admission/sender-publication gap. Once admitted, this
         // request cannot cancel a later generation; cancellation drops it too.
         let request = {
-            let mut preparing = self.preparing.lock().unwrap_or_else(|e| e.into_inner());
+            let mut preparing = self.preparing.locked();
             preparing.closing += 1;
             if let Some(cancel) = preparing.cancel.take() {
                 let _ = cancel.send(());
             }
             CloseRequest(self.preparing.clone())
         };
-        let mut session = self.session.clone().lock_owned().await;
+        let mut session = self.session.clone().write_owned().await;
         drop(request);
+        if let Some(observer) = &self.on_close {
+            observer();
+        }
         let pending = self.pending.clone();
         let (result, waiter) = oneshot::channel();
         tokio::spawn(async move {
@@ -195,7 +210,7 @@ impl<S: Session, P: Clone + Send + 'static> Lifecycle<S, P> {
             };
             // stop has settled; dropping the terminal owner releases resources.
             session.take();
-            pending.lock().unwrap_or_else(|e| e.into_inner()).sealed = false;
+            pending.locked().sealed = false;
             let _ = result.send(outcome);
         });
         waiter.await.map_err(|_| LifecycleError::WorkerEnded)?
@@ -236,7 +251,7 @@ mod admission_gap_tests {
         });
         // One runtime worker holds session and waits on this exact private barrier.
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while owner.session.try_lock().is_ok() {
+            while owner.session.try_write().is_ok() {
                 tokio::task::yield_now().await;
             }
         })

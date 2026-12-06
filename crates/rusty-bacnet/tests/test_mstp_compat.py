@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import errno
 import inspect
 import re
 import sys
@@ -16,6 +17,7 @@ import rusty_bacnet
 from rusty_bacnet import (
     BACnetClient,
     BACnetServer,
+    BacnetTransportError,
     ObjectIdentifier,
     ObjectType,
     PropertyIdentifier,
@@ -69,14 +71,19 @@ MSTP_KEYWORD_ONLY = [
     "mstp_reply_timeout_ms",
 ]
 CLIENT_KEYWORD_ONLY = MSTP_KEYWORD_ONLY + [
-    "sc_device_uuid", "share_port_by_address", "min_request_interval_ms", "ipv6_device_instance",
+    "sc_device_uuid", "share_port_by_address", "share_wildcard_port", "min_request_interval_ms", "ipv6_device_instance",
     "bbmd", "foreign_device", "multicast", "reconnect", "sc_npdu_per_origin_limit", "sc_failover_hub",
-    "sc_connect_timeout_ms", "sc_control_rate_limit", "router",
+    "sc_connect_timeout_ms", "sc_key_exchange", "sc_peer_chain_limit", "sc_hub_name_check",
+    "sc_hub_key_pins", "sc_authentication", "sc_control_rate_limit", "router",
+    "write_policy",
+    "resolve_scope", "accept_complex_ack_for_simple_services",
+    "watch_lifetime", "watch_poll_interval", "watch_subscribe",
 ]
 SERVER_KEYWORD_ONLY = ["mutation_policy", "dcc_policy", "dcc_source_restriction", "dcc_disable_rate_limit"] + MSTP_KEYWORD_ONLY + [
     "max_confirmed_in_flight", "max_unconfirmed_in_flight",
     "max_confirmed_in_flight_per_peer", "max_unconfirmed_in_flight_per_peer",
     "confirmed_recovery_reserve", "max_recovery_in_flight_per_peer",
+    "max_segmented_responses_per_peer",
     "rpm_max_result_elements", "rpm_max_service_ack_bytes",
     "alarm_summary_max_objects", "alarm_summary_max_service_ack_bytes",
     "enrollment_summary_max_objects", "enrollment_summary_max_service_ack_bytes",
@@ -88,9 +95,12 @@ SERVER_KEYWORD_ONLY = ["mutation_policy", "dcc_policy", "dcc_source_restriction"
     "event_information_max_objects", "event_information_max_returned_summaries",
     "event_information_max_service_ack_bytes",
     "sc_device_uuid", "registered_network_port", "cov_policy", "time_sync_policy",
-    "share_port_by_address", "segmentation_supported", "apdu_segment_timeout_ms",
+    "password_throttle", "utc_offset_minutes", "daylight_savings", "clock_zone_writable", "device_storage_path",
+    "share_port_by_address", "share_wildcard_port", "segmentation_supported", "apdu_segment_timeout_ms",
     "bbmd", "foreign_device", "multicast", "sc_npdu_per_origin_limit", "sc_control_rate_limit",
-    "on_reinitialize", "after_reinitialize", "router",
+    "on_reinitialize", "after_reinitialize", "router", "protocol_revision",
+    "sc_key_exchange", "sc_peer_chain_limit", "sc_hub_name_check", "sc_hub_key_pins",
+    "sc_authentication",
 ]
 SUPPORTED_BAUD_RATES = (9_600, 19_200, 38_400, 57_600, 76_800, 115_200)
 SUPPORTED_BAUD_ERROR = (
@@ -103,6 +113,19 @@ def nonexistent_serial_path() -> str:
         Path(tempfile.gettempdir())
         / f"rusty-bacnet-missing-{uuid.uuid4()}"
         / "serial"
+    )
+
+
+def assert_serial_open_failed(
+    test: unittest.TestCase, error: BaseException, path: str
+) -> None:
+    """A serial port that fails to open is a transport error (#1833): an
+    OSError whose errno is the failure's kind and whose message names the
+    port, then the operating system's reason."""
+    test.assertIsInstance(error, OSError)
+    test.assertEqual(error.errno, errno.ENOENT)
+    test.assertTrue(
+        error.strerror.startswith(f"Serial open failed for {path}: "), error.strerror
     )
 
 
@@ -261,17 +284,17 @@ class MstpRuntimeTests(unittest.IsolatedAsyncioTestCase):
         for baud in SUPPORTED_BAUD_RATES:
             client = make_client(path, mstp_baud=baud)
             with self.subTest(kind="client", baud=baud), self.assertRaises(
-                RuntimeError
+                BacnetTransportError
             ) as caught:
                 await client.__aenter__()
-            self.assertTrue(str(caught.exception).startswith("Serial open failed"))
+            assert_serial_open_failed(self, caught.exception, path)
 
             server = make_server(path, mstp_baud=baud)
             with self.subTest(kind="server", baud=baud), self.assertRaises(
-                RuntimeError
+                BacnetTransportError
             ) as caught:
                 await server.start()
-            self.assertTrue(str(caught.exception).startswith("Serial open failed"))
+            assert_serial_open_failed(self, caught.exception, path)
 
     async def test_extended_frames_reach_serial_open_for_client_and_server(
         self,
@@ -282,17 +305,17 @@ class MstpRuntimeTests(unittest.IsolatedAsyncioTestCase):
         for baud in (9_600, 115_200):
             client = make_client(path, mstp_baud=baud, mstp_extended_frames=True)
             with self.subTest(kind="client", baud=baud), self.assertRaises(
-                RuntimeError
+                BacnetTransportError
             ) as caught:
                 await client.__aenter__()
-            self.assertTrue(str(caught.exception).startswith("Serial open failed"))
+            assert_serial_open_failed(self, caught.exception, path)
 
             server = make_server(path, mstp_baud=baud, mstp_extended_frames=True)
             with self.subTest(kind="server", baud=baud), self.assertRaises(
-                RuntimeError
+                BacnetTransportError
             ) as caught:
                 await server.start()
-            self.assertTrue(str(caught.exception).startswith("Serial open failed"))
+            assert_serial_open_failed(self, caught.exception, path)
 
     async def test_echo_options_reach_serial_open_for_client_and_server(
         self,
@@ -304,17 +327,17 @@ class MstpRuntimeTests(unittest.IsolatedAsyncioTestCase):
             options = {"mstp_echo": True, "mstp_echo_grace_ms": grace}
             client = make_client(path, **options)
             with self.subTest(kind="client", grace=grace), self.assertRaises(
-                RuntimeError
+                BacnetTransportError
             ) as caught:
                 await client.__aenter__()
-            self.assertTrue(str(caught.exception).startswith("Serial open failed"))
+            assert_serial_open_failed(self, caught.exception, path)
 
             server = make_server(path, **options)
             with self.subTest(kind="server", grace=grace), self.assertRaises(
-                RuntimeError
+                BacnetTransportError
             ) as caught:
                 await server.start()
-            self.assertTrue(str(caught.exception).startswith("Serial open failed"))
+            assert_serial_open_failed(self, caught.exception, path)
 
     async def test_invalid_echo_grace_fails_before_open_for_client_and_server(
         self,
@@ -362,17 +385,17 @@ class MstpRuntimeTests(unittest.IsolatedAsyncioTestCase):
         ):
             client = make_client(path, **options)
             with self.subTest(kind="client", **options), self.assertRaises(
-                RuntimeError
+                BacnetTransportError
             ) as caught:
                 await client.__aenter__()
-            self.assertTrue(str(caught.exception).startswith("Serial open failed"))
+            assert_serial_open_failed(self, caught.exception, path)
 
             server = make_server(path, **options)
             with self.subTest(kind="server", **options), self.assertRaises(
-                RuntimeError
+                BacnetTransportError
             ) as caught:
                 await server.start()
-            self.assertTrue(str(caught.exception).startswith("Serial open failed"))
+            assert_serial_open_failed(self, caught.exception, path)
 
     async def test_out_of_range_timing_fails_before_open_for_client_and_server(
         self,
@@ -519,17 +542,19 @@ class MstpRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 await client.__aenter__()
 
     async def test_serial_open_failure_keeps_server_retryable(self) -> None:
-        server = make_server(nonexistent_serial_path())
+        path = nonexistent_serial_path()
+        server = make_server(path)
         pending_count = getattr(server, "_pending_registration_count")
         server.add_binary_value(77, "Pending registration")
         self.assertEqual(pending_count(), 1)
 
         for attempt in range(2):
-            with self.subTest(attempt=attempt), self.assertRaises(RuntimeError) as caught:
+            with self.subTest(attempt=attempt), self.assertRaises(
+                BacnetTransportError
+            ) as caught:
                 await server.start()
-            message = str(caught.exception)
-            self.assertTrue(message.startswith("Serial open failed"), message)
-            self.assertEqual(message.count("Serial open failed"), 1)
+            assert_serial_open_failed(self, caught.exception, path)
+            self.assertEqual(caught.exception.strerror.count("Serial open failed"), 1)
             self.assertEqual(pending_count(), 1)
 
         # A failed open must also leave the registration phase usable.

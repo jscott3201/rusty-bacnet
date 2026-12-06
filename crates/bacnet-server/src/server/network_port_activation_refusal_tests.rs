@@ -116,10 +116,9 @@ async fn reinitialize(
     let (reply, hooks) = response(
         db,
         &request,
-        &None,
+        |_, _| Ok(()),
         Some(handler),
         requester,
-        || Ok(()),
         |_, _| accepted = true,
     )
     .await;

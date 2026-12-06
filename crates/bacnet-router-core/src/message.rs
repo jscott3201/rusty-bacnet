@@ -372,11 +372,11 @@ fn split_entry(octets: &[u8]) -> Option<(RoutingEntry<'_>, &[u8])> {
     let [high, low, port_id, info_len, ref rest @ ..] = *octets else {
         return None;
     };
-    let port_info = rest.get(..usize::from(info_len))?;
+    let (port_info, rest) = rest.split_at_checked(usize::from(info_len))?;
     let entry = RoutingEntry {
         network: u16::from_be_bytes([high, low]),
         port_id,
         port_info,
     };
-    Some((entry, &rest[port_info.len()..]))
+    Some((entry, rest))
 }

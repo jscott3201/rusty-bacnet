@@ -44,7 +44,9 @@ impl Probe {
             self.stop_release.notified().await;
         }
         match self.outcome.load(Ordering::SeqCst) {
-            1 => Err(Error::Encoding("injected cleanup failure".into())),
+            1 => Err(Error::Transport(std::io::Error::other(
+                "injected cleanup failure",
+            ))),
             2 => panic!("injected cleanup panic"),
             _ => {
                 let _ = self.events.send(Event::StopFinished);
@@ -276,7 +278,8 @@ async fn stopped_local_mutations_fail_before_effects_but_reads_remain() {
     let _ = server.dcc_outcome_counters();
     let _ = server
         .generate_pics(&crate::pics::PicsConfig::default())
-        .await;
+        .await
+        .unwrap();
     let error = server
         .write_local(
             &oid,

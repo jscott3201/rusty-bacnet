@@ -27,6 +27,6 @@ bacnet-network = { path = "../../../../crates/bacnet-network" }
 bacnet-transport = { path = "../../../../crates/bacnet-transport", features = ["sc-tls"] }
 tokio = { version = "1", features = ["full"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
-rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "logging", "std"] }
+rustls = { version = "0.23.47", default-features = false, features = ["aws_lc_rs", "logging", "std"] }
 time = "0.3"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

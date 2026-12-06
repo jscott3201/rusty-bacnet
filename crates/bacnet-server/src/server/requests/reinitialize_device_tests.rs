@@ -130,7 +130,7 @@ fn assert_error(apdu: Apdu, class: ErrorClass, code: ErrorCode) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn reinitialize_device_refuses_all_states_after_password_validation() {
+async fn reinitialize_device_without_a_handler_refuses_every_state() {
     for state in every_state() {
         for (configured, supplied) in [
             (Some("reinit-pw"), Some("reinit-pw")),
@@ -148,16 +148,37 @@ async fn reinitialize_device_refuses_all_states_after_password_validation() {
     }
 }
 
+/// With no handler every request is refused whatever its password, so the
+/// password is never compared (#2938).
 #[tokio::test(start_paused = true)]
-async fn reinitialize_device_password_failure_precedes_refusal() {
+async fn reinitialize_device_without_a_handler_is_refused_before_its_password() {
     for state in every_state() {
-        for supplied in [None, Some("wrong")] {
+        for supplied in [None, Some("wrong"), Some("reinit-pw")] {
             for initial in [DccState::Enable, DccState::DisableInitiation] {
                 assert_error(
                     dispatch(request_data(state, supplied), Some("reinit-pw"), initial).await,
+                    ErrorClass::SERVICES,
+                    ErrorCode::SERVICE_REQUEST_DENIED,
+                );
+            }
+        }
+    }
+}
+
+/// With a handler, a defined state's wrong or missing password is refused
+/// before the handler runs.
+#[tokio::test(start_paused = true)]
+async fn reinitialize_device_with_a_handler_checks_a_defined_states_password() {
+    for state in DEFINED_STATES {
+        for supplied in [None, Some("wrong")] {
+            for initial in [DccState::Enable, DccState::DisableInitiation] {
+                let (config, received) = recording_config(Some("reinit-pw"), || Ok(()));
+                assert_error(
+                    dispatch_with(request_data(state, supplied), config, initial).await,
                     ErrorClass::SECURITY,
                     ErrorCode::PASSWORD_FAILURE,
                 );
+                assert!(received.lock().unwrap().is_empty());
             }
         }
     }
@@ -248,22 +269,22 @@ async fn reinitialize_device_accepts_a_twenty_character_multi_octet_password() {
     assert!(states(&received).is_empty());
 }
 
+/// An undefined state is refused whatever its password, so even with a
+/// handler the password is never compared (#2938), and the handler never
+/// runs.
 #[tokio::test(start_paused = true)]
-async fn reinitialize_device_refuses_an_undefined_state_without_the_handler() {
+async fn reinitialize_device_refuses_an_undefined_state_before_its_password() {
     for state in UNDEFINED_STATES {
-        let (config, received) = recording_config(Some("reinit-pw"), || Ok(()));
+        for supplied in [None, Some("wrong"), Some("reinit-pw")] {
+            let (config, received) = recording_config(Some("reinit-pw"), || Ok(()));
 
-        assert_error(
-            dispatch_with(
-                request_data(state, Some("reinit-pw")),
-                config,
-                DccState::Enable,
-            )
-            .await,
-            ErrorClass::SERVICES,
-            ErrorCode::SERVICE_REQUEST_DENIED,
-        );
-        assert!(received.lock().unwrap().is_empty());
+            assert_error(
+                dispatch_with(request_data(state, supplied), config, DccState::Enable).await,
+                ErrorClass::SERVICES,
+                ErrorCode::SERVICE_REQUEST_DENIED,
+            );
+            assert!(received.lock().unwrap().is_empty());
+        }
     }
 }
 
@@ -331,8 +352,8 @@ async fn reinitialize_device_handler_panic_is_answered_services_other() {
 async fn reinitialize_device_handler_reject_is_answered_services_other() {
     let reject = || Error::reject(RejectReason::PARAMETER_OUT_OF_RANGE);
     let abort = || Error::abort(AbortReason::OTHER);
-    let encoding = || Error::Encoding("handler failure".into());
-    for error in [reject, abort, encoding] {
+    let local = || Error::Transport(std::io::Error::other("handler failure"));
+    for error in [reject, abort, local] {
         let (config, _) = recording_config(None, move || Err(error()));
         assert_error(
             dispatch_with(

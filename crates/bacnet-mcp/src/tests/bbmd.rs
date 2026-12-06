@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bacnet_client::client::BACnetClient;
-use bacnet_ops::bbmd::{address_of, mac};
-use bacnet_ops::engine::Engine;
+use bacnet_ops::Client;
+use bacnet_tool::bbmd::{address_of, mac};
 use bacnet_transport::bbmd::{BdtEntry, ForeignDevicePolicy};
 use bacnet_transport::bip::{
     BipMode, BipTransport, ForeignDeviceConfig, ForeignRegistrationOutcome,
@@ -99,13 +99,10 @@ async fn hostile_bbmd(peer: SocketAddrV4, extra: &[SocketAddrV4]) -> SocketAddrV
     own
 }
 
-/// A server over `client`, under `policy`, and an agent connected to it.
-fn serve(client: &Arc<BACnetClient<BipTransport>>, policy: Policy) -> Agent {
-    let engine = Arc::new(Engine::new(
-        Arc::clone(client),
-        Arc::new(policy.request_limits()),
-    ));
-    let mcp = McpServer::new(Some(engine), policy, "tester").unwrap();
+/// A server over `low`, under `policy`, and an agent connected to it.
+fn serve(low: &Arc<BACnetClient<BipTransport>>, policy: Policy) -> Agent {
+    let client = Client::new(Arc::clone(low), Arc::new(policy.request_limits()));
+    let mcp = McpServer::new(Some(client), policy, "tester").unwrap();
     Agent::connect(mcp).0
 }
 
@@ -194,8 +191,7 @@ async fn a_missing_peer_entry_is_reported_and_only_reads_go_out() {
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .mode(BipMode::Foreign(ForeignDeviceConfig {
-            bbmd_ip: *a_at.ip(),
-            bbmd_port: a_at.port(),
+            bbmd: (*a_at.ip(), a_at.port()).into(),
             ttl: 600,
             renewal_interval: Some(Duration::from_secs(300)),
         }))

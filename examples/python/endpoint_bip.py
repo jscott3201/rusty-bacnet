@@ -48,10 +48,11 @@ async def main() -> None:
             addr_second = await second.local_address()
             print(f"first at {addr_first}, second at {addr_second}")
 
+            # Each client is a BACnetClient on its endpoint's one socket (#2617).
             first_client = await first.client()
             second_client = await second.client()
             first_server = await first.server()
-            print(f"first server alive: {first_server.is_session_alive()}")
+            print(f"first server: {type(first_server).__name__}")
 
             oid = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
 
@@ -79,7 +80,7 @@ async def main() -> None:
 
             print(await first.status())
 
-    print("Done (both endpoints closed; role handles now fail closed).")
+    print("Done (both endpoints closed; the client and server handles now fail closed).")
 
 
 if __name__ == "__main__":

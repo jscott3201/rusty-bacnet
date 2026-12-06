@@ -4,7 +4,7 @@ import asyncio
 from rusty_bacnet import ScHub
 import test_sc_hub_mtls as mtls
 import test_sc_peer_uuid as peer
-from test_sc_hub_lifecycle import OUTCOME_KEYS
+from test_sc_hub_lifecycle import OUTCOME_KEYS, STATUS_KEYS
 
 
 class HubConflictAdmissionTests(mtls.MtlsFixture):
@@ -48,8 +48,9 @@ class HubConflictAdmissionTests(mtls.MtlsFixture):
                         self.assertEqual(response[:4], b"\x07\0\x22\x33")
                         # Default Annex AB accepts known UUID, then closes its
                         # incumbent; capacity1 does not prevent replacement.
-                        header = await asyncio.wait_for(old[0].readexactly(2), 3)
-                        self.assertEqual(header[0], 0x88)
+                        # A replacement is an orderly close: status 1000 (#2463).
+                        close = await asyncio.wait_for(old[0].readexactly(4), 3)
+                        self.assertEqual(close, b"\x88\x02\x03\xe8")
                         live, live_vmac, denied = incoming, new_vmac, 0
                     else:
                         self.assertEqual(response, b"\0\0\x22\x33\x06\1\0\0\3\0\0")
@@ -65,11 +66,7 @@ class HubConflictAdmissionTests(mtls.MtlsFixture):
                     status = await hub.status()
                     self.assertEqual(status["client_count"], 1)
                     self.assertEqual(status["admin_denied"], denied)
-                    self.assertEqual(set(status), {
-                        "listening", "max_clients", "max_handshakes", "client_count",
-                        "handshake_count", "admin_denied", "broadcast_sender_exhausted",
-                        "broadcast_global_exhausted", "outcomes",
-                    })
+                    self.assertEqual(set(status), STATUS_KEYS)
                     expected = dict.fromkeys(OUTCOME_KEYS, 0)
                     expected["uuid_replacements"] = int(policy == "allow_all")
                     expected["vmac_collision_rejections"] = 1

@@ -10,8 +10,11 @@
 //! - `LoopbackTransport` appears only in `rb16_bip_proof.rs` (bind-count
 //!   double) and `rb16_identity.rs` (determinism), never INSTEAD of these
 //!   real-UDP flows.
-//! - Endpoint server reality is unsegmented ReadProperty-only; COV/event
-//!   confirmed draws `Reject UNRECOGNIZED_SERVICE` (correct vs services).
+//! - The endpoint's server role is the full server, read-only unless given
+//!   a policy (#2617). A confirmed COV notification draws
+//!   `Reject UNRECOGNIZED_SERVICE`, since only a full client on the session
+//!   takes one; a malformed confirmed event notification draws
+//!   `Reject INVALID_TAG`, since the server executes those.
 
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -21,7 +24,6 @@ use bacnet_encoding::apdu::{
 };
 use bacnet_encoding::npdu::NpduAddress;
 use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
-use bacnet_endpoint::EndpointApduDestination;
 use bacnet_endpoint::bip::BipEndpointBuilder;
 use bacnet_endpoint::identity::{DeviceIdentity, build_database_with_extra};
 use bacnet_endpoint::session::SessionRole;
@@ -50,7 +52,7 @@ fn identity() -> DeviceIdentity {
         .unwrap()
         .with_max_apdu(1476)
         .unwrap()
-        .with_segmentation(Segmentation::NONE)
+        .with_segmentation(Segmentation::NO_SEGMENTATION)
         .with_services(&[ServiceSupported::READ_PROPERTY])
 }
 
@@ -90,7 +92,7 @@ async fn bip_same_id_opposite_directions_routed_and_wrong_peer() {
 
     // Same-ID opposite: endpoint→A and A→endpoint both use invoke ID 0 on
     // fresh coordinators. Run concurrently; both must deliver (no cross-talk).
-    let client = endpoint.cloned_client_handle().unwrap();
+    let client = endpoint.client().unwrap();
     let mac_a_c = mac_a.clone();
     let outbound = tokio::spawn(async move {
         client
@@ -156,7 +158,7 @@ async fn bip_same_id_opposite_directions_routed_and_wrong_peer() {
         property_value: val.to_vec(),
     };
     let mut svc_ack = BytesMut::new();
-    ack.encode(&mut svc_ack);
+    ack.encode(&mut svc_ack).unwrap();
     let resp = Apdu::ComplexAck(bacnet_encoding::apdu::ComplexAck {
         segmented: false,
         more_follows: false,
@@ -207,7 +209,7 @@ async fn bip_same_id_opposite_directions_routed_and_wrong_peer() {
     let peer_b = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
     let mut net_b = NetworkLayer::new(peer_b);
     let mut _rx_b = net_b.start().await.unwrap();
-    let client2 = endpoint.cloned_client_handle().unwrap();
+    let client2 = endpoint.client().unwrap();
     let mac_a2 = mac_a.clone();
     let pending = tokio::spawn(async move {
         client2
@@ -246,7 +248,7 @@ async fn bip_same_id_opposite_directions_routed_and_wrong_peer() {
                 property_value: v.to_vec(),
             };
             let mut s = BytesMut::new();
-            a.encode(&mut s);
+            a.encode(&mut s).unwrap();
             s.freeze()
         },
     });
@@ -271,7 +273,7 @@ async fn bip_same_id_opposite_directions_routed_and_wrong_peer() {
         property_value: val2.to_vec(),
     };
     let mut s2 = BytesMut::new();
-    ack2.encode(&mut s2);
+    ack2.encode(&mut s2).unwrap();
     let good = Apdu::ComplexAck(bacnet_encoding::apdu::ComplexAck {
         segmented: false,
         more_follows: false,
@@ -301,8 +303,8 @@ async fn bip_same_id_opposite_directions_routed_and_wrong_peer() {
 
 #[tokio::test]
 async fn bip_routed_and_confirmed_cov_event_flows() {
-    // Routed destination on wire + routed reply; confirmed COV/event draw
-    // Reject (narrow reality, == services). Raw UDP peer for full NPDU control.
+    // Routed destination on wire + routed reply; malformed confirmed COV and
+    // event notifications draw Rejects. Raw UDP peer for full NPDU control.
     let id = identity();
     let db = db_with_analog(&id, 1, 3.0);
     let mut endpoint = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
@@ -327,7 +329,7 @@ async fn bip_routed_and_confirmed_cov_event_flows() {
 
     // Trigger an outbound so we learn the endpoint's bound address: use the
     // endpoint client to send to the raw peer (raw speaks BVLL manually).
-    let client = endpoint.cloned_client_handle().unwrap();
+    let client = endpoint.client().unwrap();
     let raw_mac_c = raw_mac.clone();
     let outbound = tokio::spawn(async move {
         client
@@ -364,7 +366,7 @@ async fn bip_routed_and_confirmed_cov_event_flows() {
         property_value: val.to_vec(),
     };
     let mut svc = BytesMut::new();
-    ack.encode(&mut svc);
+    ack.encode(&mut svc).unwrap();
     let resp = Apdu::ComplexAck(bacnet_encoding::apdu::ComplexAck {
         segmented: false,
         more_follows: false,
@@ -402,17 +404,12 @@ async fn bip_routed_and_confirmed_cov_event_flows() {
     // Routed: endpoint client sends via router (raw peer as router MAC) to
     // DNET 77 / DADR [0x44]; raw asserts the routed destination on wire bytes,
     // then returns a routed reply (SNET 77) which the coordinator admits.
-    let client2 = endpoint.cloned_client_handle().unwrap();
+    let client2 = endpoint.client().unwrap();
     let raw_mac2 = raw_mac.clone();
     let routed = tokio::spawn(async move {
         client2
-            .read_property_with_destination(
-                EndpointApduDestination::Routed {
-                    router_mac: MacAddr::from_slice(&raw_mac2),
-                    destination_network: 77,
-                    destination_mac: MacAddr::from_slice(&[0x44]),
-                },
-                Vec::new(),
+            .read_property(
+                &bacnet_client::client::Station::routed(&raw_mac2, 77, &[0x44]),
                 oid(ObjectType::ANALOG_INPUT, 1),
                 PropertyIdentifier::PRESENT_VALUE,
                 None,
@@ -447,7 +444,7 @@ async fn bip_routed_and_confirmed_cov_event_flows() {
         property_value: v2.to_vec(),
     };
     let mut s2 = BytesMut::new();
-    ack2.encode(&mut s2);
+    ack2.encode(&mut s2).unwrap();
     let resp2 = Apdu::ComplexAck(bacnet_encoding::apdu::ComplexAck {
         segmented: false,
         more_follows: false,
@@ -488,12 +485,21 @@ async fn bip_routed_and_confirmed_cov_event_flows() {
         oid(ObjectType::ANALOG_INPUT, 1)
     );
 
-    // Confirmed COV + event draw Reject (services reality: only READ_PROPERTY
-    // executed). Raw sends Confirmed COV Notification; endpoint must Reject
-    // on the wire (flow completes, no hang), proving the matrix.
-    for (choice, iid) in [
-        (ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION, 61u8),
-        (ConfirmedServiceChoice::CONFIRMED_EVENT_NOTIFICATION, 62u8),
+    // Confirmed COV + event notifications with a malformed body draw a
+    // Reject on the wire (flow completes, no hang). The server executes no
+    // COV notification, which only a full client on the session takes, and
+    // executes the event notification, whose parameters it can't decode.
+    for (choice, iid, expected) in [
+        (
+            ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION,
+            61u8,
+            RejectReason::UNRECOGNIZED_SERVICE,
+        ),
+        (
+            ConfirmedServiceChoice::CONFIRMED_EVENT_NOTIFICATION,
+            62u8,
+            RejectReason::INVALID_TAG,
+        ),
     ] {
         let cov = Apdu::ConfirmedRequest(ConfirmedPdu {
             segmented: false,
@@ -537,7 +543,7 @@ async fn bip_routed_and_confirmed_cov_event_flows() {
                 reject_reason,
             }) => {
                 assert_eq!(invoke_id, iid);
-                assert_eq!(reject_reason, RejectReason::UNRECOGNIZED_SERVICE);
+                assert_eq!(reject_reason, expected);
             }
             other => panic!("COV/event must Reject, got {other:?}"),
         }

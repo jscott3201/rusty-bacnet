@@ -4,6 +4,8 @@
 //! incoming BVLL frames and extracts NPDU bytes + source MAC for the
 //! network layer. Optionally acts as a BBMD or foreign device.
 
+pub use crate::local_addresses::named::resolve_interface_ipv4;
+
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +30,7 @@ use crate::bvll::{
     decode_bip_mac, decode_bvll, forwarded_message, forwarded_wire, origin_of, raw_frame,
 };
 use crate::port::{BipPort, ReceivedNpdu, TransportPort};
+use crate::stopping::{StopGate, Tasks};
 #[cfg(test)]
 use crate::udp_metadata::{DestinationReceiver, IpVersion};
 use bacnet_bip_codec as codec;
@@ -36,15 +39,18 @@ use bacnet_bip_codec::{BdtEntries, BvlcFunction, BvlcResultCode, Bvll};
 use bacnet_bip_core::node::{Cast, Link, Mode};
 use bacnet_npdu::NpduLimits;
 use bacnet_types::bip_port::{BbmdTables, BipPortMode, ForeignRegistration};
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Lifecycle};
+use bacnet_types::sync::MutexExt;
 
-mod access;
 mod bbmd_receive;
 mod bbmd_start;
 mod client_snapshot;
+mod counter_reads;
+mod datagram;
 mod exchange;
+mod link_returns;
 pub use bacnet_bip_core::node::ExchangeRefusal;
-pub use exchange::BvlcExchangeError;
+pub use exchange::{BvlcExchangeError, BvlcGiveUp, BvlcTableReader};
 mod foreign_device;
 mod foreign_target;
 mod mode;
@@ -59,10 +65,12 @@ pub use client_snapshot::{
     BvlcClientSnapshot, BvlcClientStatus, BvlcRequestCounters, ForeignRegistrationOutcome,
     ForeignRegistrationSnapshot,
 };
-pub use foreign_device::ForeignDeviceConfig;
+pub use foreign_device::{ForeignBbmd, ForeignDeviceConfig};
 pub use mode::{BbmdOptions, BipMode};
 mod fanout;
 mod groups;
+pub use groups::is_unicast_station;
+pub(crate) mod listener_error;
 mod multicast;
 pub use multicast::BipMulticast;
 mod passive;
@@ -86,7 +94,6 @@ mod io;
 mod own_broadcast;
 mod rate_limit;
 mod receive_counters;
-pub use access::AsBip;
 pub use fanout::{FanoutCounters, FanoutPolicy};
 #[cfg(test)]
 use ingress::{Arrival, handle_datagram};
@@ -98,6 +105,8 @@ use rate_limit::ManagementRateLimiter;
 pub use receive_counters::ReceiveCounters;
 use receive_counters::ReceiveDrops;
 pub use send_counters::SendCounters;
+mod loopback_guard;
+pub use loopback_guard::LoopbackBroadcastRefused;
 use send_counters::SendRefusals;
 #[cfg(test)]
 use test_support::{Delivery, admitted_delivery, handle_bvll_message};
@@ -116,29 +125,37 @@ pub struct BipTransport {
     port: u16,
     /// Fixed at construction: a restart rebinds the remembered actual port,
     /// but only an explicitly requested one may be shared.
-    share_port: bool,
+    requested_port: bool,
+    /// See [`Self::set_share_wildcard_port`].
+    share_wildcard_port: bool,
     /// See [`Self::set_share_port_by_address`].
     share_port_by_address: bool,
     broadcast_address: Ipv4Addr,
     local_mac: [u8; 6],
-    socket: Option<Arc<BipSocket>>,
-    network_port_lease: Option<Arc<()>>,
+    /// A registered Network Port's lease, held until a stop lets go of it.
+    /// Only `start`, `stop` and the registration take the lock.
+    network_port_lease: std::sync::Mutex<Option<Arc<()>>>,
     registration_closed: bool,
-    recv_task: Option<JoinHandle<()>>,
+    /// The running transport's tasks, in the order `start` spawns them: the
+    /// fanout worker, the receive loop, a BBMD's FDT purge and the node's
+    /// driver. A stop through `&self` aborts and joins them (#2617).
+    tasks: Tasks,
+    /// One stop at a time (#2617).
+    stop_gate: StopGate,
     /// BBMD configuration before start (consumed by `start()`).
     bbmd_config: Option<BbmdConfig>,
     /// BBMD state (when acting as a BBMD, created in `start()`).
     bbmd: Option<Arc<std::sync::Mutex<BbmdState>>>,
-    /// BBMD FDT expiry purge task.
-    bbmd_fdt_purge_task: Option<JoinHandle<()>>,
     /// Foreign device registration (when registered as a foreign device),
     /// shared with the Network Port object that can change it.
     foreign_device: Option<Arc<foreign_target::ForeignTarget>>,
-    /// The node engine of the running transport: its link, its own
-    /// management exchanges and a foreign device's registration.
+    /// Looks up FD_BBMD_Address host names (#1852).
+    bbmd_resolver: Arc<dyn crate::bbmd_lookup::BbmdResolver>,
+    /// The node engine of the started transport: its link, its own
+    /// management exchanges and a foreign device's registration. A stop
+    /// leaves it here, stopped (#2617): it no longer holds the socket, and
+    /// every send through it fails. The next start replaces it.
     node: Option<Arc<NodeHandle>>,
-    /// The task that sends what the node asks for and runs its timers.
-    node_task: Option<JoinHandle<()>>,
     /// This transport's own management exchanges, across restarts.
     client_record: Arc<ClientRecord>,
     /// Optional persisted-BDT file (wire format, 10 bytes per entry): loaded
@@ -149,8 +166,6 @@ pub struct BipTransport {
     management_limiter: Arc<std::sync::Mutex<ManagementRateLimiter>>,
     /// Broadcast forwarding fanout policy.
     fanout_policy: FanoutPolicy,
-    /// Background worker task for broadcast forwarding.
-    fanout_task: Option<JoinHandle<()>>,
     /// Operational counters for broadcast forwarding fanout.
     fanout_counters: Arc<fanout::AtomicFanoutCounters>,
     /// See [`Self::group_source_drops`] and
@@ -177,7 +192,7 @@ pub struct BipTransport {
     /// Runs in a stop between stopping the node and clearing the client
     /// status, where a call racing the stop can land.
     #[cfg(test)]
-    between_stops: Option<Box<dyn FnOnce() + Send + Sync>>,
+    between_stops: std::sync::Mutex<Option<Box<dyn FnOnce() + Send + Sync>>>,
 }
 
 impl BipTransport {
@@ -193,7 +208,9 @@ impl BipTransport {
     ///   [`set_share_port_by_address`](Self::set_share_port_by_address) asks
     ///   for an explicit address's own socket.
     /// - `port`: UDP port (default 47808 / 0xBAC0). Port zero asks for a
-    ///   private ephemeral port.
+    ///   private ephemeral port. The transport claims the port either way, so
+    ///   a second bind of it on this host fails; see
+    ///   [`set_share_wildcard_port`](Self::set_share_wildcard_port).
     /// - `broadcast_address`: Directed broadcast address (e.g., `255.255.255.255`)
     pub fn new(interface: Ipv4Addr, port: u16, broadcast_address: Ipv4Addr) -> Self {
         let fanout_policy = FanoutPolicy::default();
@@ -204,25 +221,24 @@ impl BipTransport {
         Self {
             interface,
             port,
-            share_port: port != 0,
+            requested_port: port != 0,
+            share_wildcard_port: false,
             share_port_by_address: false,
             broadcast_address,
             local_mac: [0; 6],
-            socket: None,
-            network_port_lease: None,
+            network_port_lease: std::sync::Mutex::new(None),
             registration_closed: false,
-            recv_task: None,
+            tasks: Tasks::default(),
+            stop_gate: StopGate::default(),
             bbmd_config: None,
             bbmd: None,
-            bbmd_fdt_purge_task: None,
             foreign_device: None,
+            bbmd_resolver: Arc::new(crate::bbmd_lookup::SystemResolver),
             node: None,
-            node_task: None,
             client_record: Arc::default(),
             bdt_file: None,
             management_limiter: Arc::new(std::sync::Mutex::new(ManagementRateLimiter::new())),
             fanout_policy,
-            fanout_task: None,
             fanout_counters,
             group_drops: groups::GroupDrops::default(),
             receive_drops: Arc::default(),
@@ -234,34 +250,8 @@ impl BipTransport {
             #[cfg(test)]
             local_ipv4_for_test: None,
             #[cfg(test)]
-            between_stops: None,
+            between_stops: std::sync::Mutex::new(None),
         }
-    }
-
-    /// Bind the interface address itself, so transports on other addresses
-    /// of this host can share the port, each getting only its own unicast
-    /// (#1538). Off by default: the transport binds `0.0.0.0`. Call it before
-    /// `start()`, which fails unless the interface is an explicit address and
-    /// the port is nonzero.
-    ///
-    /// In this mode every send leaves from the interface address. On Linux,
-    /// macOS and the BSDs, broadcasts arrive on separate receive-only
-    /// listeners, and datagrams go up in the order the kernel stamped them
-    /// on arrival across those sockets (#1546): a unicast that depends on a
-    /// broadcast sent just before it is handled after it; datagrams without
-    /// distinct stamps go up in the order read. The listeners keep only
-    /// broadcasts that arrived on the interface's own link, as looked up at
-    /// start: restart the transport after its interface changes. The
-    /// configured broadcast address must be the interface's subnet broadcast
-    /// or 255.255.255.255 (a loopback interface may also name itself), or
-    /// `start()` fails. On
-    /// Windows one socket claims the address with `SO_EXCLUSIVEADDRUSE`; a
-    /// socket already bound to the wildcard address on that port doesn't stop
-    /// it, and under Windows' strong host model a multihomed BBMD reaches a
-    /// peer only through the interface it is bound to. See
-    /// `docs/rust-api.md` (BIP section) for each OS.
-    pub fn set_share_port_by_address(&mut self, enabled: bool) {
-        self.share_port_by_address = enabled;
     }
 
     /// Enable BBMD mode with the given initial BDT.
@@ -341,25 +331,6 @@ impl BipTransport {
         }
     }
 
-    /// Configure this transport as a foreign device.
-    /// Call before `start()`, which validates, before any I/O, the TTL and
-    /// renewal settings and the BBMD's address (not the unspecified address,
-    /// a group address or port 0), refuses a BBMD at the transport's own
-    /// address once bound, and starts an automatic worker. Startup is local
-    /// readiness, not a BBMD receipt; use [`Self::bvlc_client_snapshot`] to
-    /// observe outcomes.
-    /// `start()` fails on a transport that is also a BBMD
-    /// ([`enable_bbmd`](Self::enable_bbmd)).
-    ///
-    /// A registered Network Port object can move it to another BBMD or
-    /// time-to-live while it runs (FD_BBMD_Address and
-    /// FD_Subscription_Lifetime, activated by ReinitializeDevice); a later
-    /// start keeps the values it moved to.
-    pub fn register_as_foreign_device(&mut self, config: ForeignDeviceConfig) {
-        let target = foreign_target::ForeignTarget::new(config, self);
-        self.foreign_device = Some(Arc::new(target));
-    }
-
     /// Get the BBMD state (if BBMD mode is enabled). It appears when
     /// `start()` creates it.
     ///
@@ -379,44 +350,10 @@ impl BipTransport {
         self.broadcast_address
     }
 
-    /// Return the operational BBMD management counters.
-    pub fn management_counters(&self) -> ManagementCounters {
-        match self.management_limiter.lock() {
-            Ok(limiter) => limiter.counters(),
-            Err(poison) => poison.into_inner().counters(),
-        }
-    }
-
-    /// Return operational Foreign Device Table counters if BBMD mode is enabled.
-    pub fn fdt_counters(&self) -> Option<FdtCounters> {
-        self.bbmd
-            .as_ref()
-            .map(|bbmd| bbmd::lock(bbmd).fdt_counters())
-    }
-
-    /// Return the operational broadcast forwarding fanout counters.
-    pub fn fanout_counters(&self) -> FanoutCounters {
-        self.fanout_counters.snapshot()
-    }
-
-    /// Return the datagrams the receive path dropped since this transport
-    /// was created, by reason (see [`ReceiveCounters`]).
-    pub fn receive_counters(&self) -> ReceiveCounters {
-        self.receive_drops.snapshot()
-    }
-
-    /// Return the NPDUs this transport refused to send since it was
-    /// created, by reason (see [`SendCounters`]).
-    pub fn send_counters(&self) -> SendCounters {
-        self.send_refusals.snapshot()
-    }
-
     /// Set the broadcast forwarding fanout policy and rate limits.
     pub fn set_fanout_policy(&mut self, policy: FanoutPolicy) {
         let policy = policy.sanitized();
-        if let Ok(mut limiter) = self.fanout_limiter.lock() {
-            limiter.set_policy(policy.clone());
-        }
+        self.fanout_limiter.locked().set_policy(policy.clone());
         self.fanout_policy = policy;
     }
 
@@ -429,14 +366,11 @@ impl BipTransport {
     #[cfg(test)]
     const BBMD_FDT_PURGE_INTERVAL: Duration = Duration::from_millis(20);
 
-    /// Get the socket, returning an error if not started.
-    fn require_socket(&self) -> Result<&Arc<BipSocket>, Error> {
-        self.socket.as_ref().ok_or_else(|| {
-            Error::Transport(std::io::Error::new(
-                std::io::ErrorKind::NotConnected,
-                "Transport not started",
-            ))
-        })
+    /// The running node's socket, for tests: `None` before start and after
+    /// a stop.
+    #[cfg(test)]
+    fn socket(&self) -> Option<Arc<BipSocket>> {
+        self.node.as_ref()?.socket()
     }
 
     fn spawn_bbmd_fdt_purge_task(bbmd: Arc<std::sync::Mutex<BbmdState>>) -> JoinHandle<()> {
@@ -452,68 +386,93 @@ impl BipTransport {
         })
     }
 
-    fn abort_background_tasks(&mut self) -> Vec<JoinHandle<()>> {
-        // The node first: once it is stopped, under its own lock, a call
-        // still running (the receive loop, the driver, a request given up)
-        // counts nothing more, so the status cleared next stays clear.
-        if let Some(node) = self.node.take() {
+    /// What a stop and an abort do at once, through `&self` (#2617). The
+    /// node first: once it is stopped, under its own lock, it holds no
+    /// socket, so every later send fails, and a call still running (the
+    /// receive loop, the driver, a request given up) counts nothing more, so
+    /// the status cleared next stays clear. Then the tasks are aborted, in
+    /// place: a stop joins them, and after an abort they stay for a later
+    /// stop to join, or go with the transport.
+    fn stop_at_once(&self) {
+        if let Some(node) = &self.node {
             node.stop();
         }
+        self.detach_foreign_device();
         #[cfg(test)]
-        if let Some(between) = self.between_stops.take() {
-            between();
+        {
+            let between = self
+                .between_stops
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(between) = between {
+                between();
+            }
         }
         self.client_record.stop();
-        let mut tasks = Vec::new();
-        if let Some(task) = self.node_task.take() {
-            task.abort();
-            tasks.push(task);
-        }
-        if let Some(task) = self.bbmd_fdt_purge_task.take() {
-            task.abort();
-            tasks.push(task);
-        }
-        if let Some(task) = self.fanout_task.take() {
-            task.abort();
-            tasks.push(task);
-        }
-        if let Some(task) = self.recv_task.take() {
-            task.abort();
-            tasks.push(task);
-        }
-        self.own_broadcast = None;
-        self.socket = None;
+        self.tasks.abort();
         self.multicast.detach();
-        tasks
     }
 
-    /// The running node, or the error for a transport not started.
+    /// The started node, or the error for a transport not started. A
+    /// stopped node is still returned: its sends fail as a stopped
+    /// transport's do.
     fn require_node(&self) -> Result<&Arc<NodeHandle>, Error> {
-        self.require_socket()?;
-        self.node.as_ref().ok_or_else(|| {
-            Error::Transport(std::io::Error::new(
-                std::io::ErrorKind::NotConnected,
-                "Transport not started",
-            ))
-        })
+        self.node.as_ref().ok_or_else(not_started)
+    }
+
+    /// Let go of a registered Network Port's lease, as a stop or an abort
+    /// does.
+    fn release_network_port_lease(&self) {
+        self.network_port_lease.locked().take();
+    }
+
+    /// Whether the transport is running: started, and not stopped since.
+    fn is_running(&self) -> bool {
+        self.node.as_ref().is_some_and(|node| !node.is_stopped())
     }
 }
 
+/// The error for a transport that isn't started (#1833): it can start, so
+/// [`Lifecycle::NotRunning`], as after a stop ([`crate::port::stopped`]).
+/// Out of line but not `#[cold]`, as that one is: the send path names it.
+#[inline(never)]
+fn not_started() -> Error {
+    Error::state(Lifecycle::NotRunning, "Transport not started")
+}
+
 impl TransportPort for BipTransport {
+    fn data_link(&self) -> Option<bacnet_types::data_link::DataLink> {
+        Some(bacnet_types::data_link::DataLink::Bip)
+    }
+
+    fn bip_transport(&self) -> Option<&BipTransport> {
+        Some(self)
+    }
+
     fn retain_network_port_lease_internal(&mut self, lease: Arc<()>) -> Result<(), Error> {
-        if self.registration_closed
-            || self.socket.is_some()
-            || self.recv_task.is_some()
-            || self.network_port_lease.is_some()
-            || self.bip_port().is_none()
-        {
-            return Err(Error::Encoding(
-                "registered B/IP lease requires an unstarted transport in one B/IP mode".into(),
-            ));
+        // One text, the variant by cause: started (or a start tried), the
+        // lease held already, or no single B/IP mode to lend.
+        const REFUSED: &str =
+            "registered B/IP lease requires an unstarted transport in one B/IP mode";
+        if self.registration_closed || self.node.is_some() || self.tasks.is_running() {
+            return Err(Error::state(Lifecycle::AlreadyStarted, REFUSED));
         }
-        self.network_port_lease = Some(lease);
+        if self.network_port_lease.get_mut_locked().is_some() {
+            return Err(Error::limit_reached(REFUSED));
+        }
+        if self.bip_port().is_none() {
+            return Err(Error::invalid_config(REFUSED));
+        }
+        *self.network_port_lease.get_mut_locked() = Some(lease);
         Ok(())
     }
+    /// A foreign device's registration after a loss (#2572), counted
+    /// across restarts.
+    fn link_returns(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.client_record.returns.subscribe())
+    }
+
     fn supports_local_nonrouter_number_controls(&self) -> bool {
         true
     }
@@ -538,7 +497,7 @@ impl TransportPort for BipTransport {
             },
             (None, false) => BipPortMode::Normal,
         };
-        let ip = if self.socket.is_some() {
+        let ip = if self.is_running() {
             Ipv4Addr::new(
                 self.local_mac[0],
                 self.local_mac[1],
@@ -565,11 +524,12 @@ impl TransportPort for BipTransport {
     }
     async fn start(&mut self) -> Result<mpsc::Receiver<ReceivedNpdu>, Error> {
         self.registration_closed = true;
-        if self.recv_task.is_some() {
-            return Err(Error::Transport(std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
+        if self.tasks.is_running() {
+            return Err(crate::stopping::start_refused(
+                &self.stop_gate,
                 "BIP transport already started",
-            )));
+                "BIP transport aborted: stop it before starting again",
+            ));
         }
 
         // Validate what the configuration alone decides before probing
@@ -578,10 +538,9 @@ impl TransportPort for BipTransport {
         // own address, so they run after the bind. A node is in one B/IP mode: a BBMD distributes its own broadcasts,
         // and a foreign device hands them to its BBMD (#938).
         if self.foreign_device.is_some() && (self.bbmd_config.is_some() || self.bbmd.is_some()) {
-            return Err(Error::Encoding(
+            return Err(Error::invalid_config(
                 "a B/IP transport can't start as a BBMD that also registers as a foreign \
-                 device; run the two on separate transports"
-                    .into(),
+                 device; run the two on separate transports",
             ));
         }
         let foreign_config = self.foreign_device_config();
@@ -603,7 +562,8 @@ impl TransportPort for BipTransport {
         let plan = self.bind_plan_for_start().await;
         let listener_interface = plan.local.and_then(|local| local.index);
         let bound = socket::bind(plan).map_err(Error::Transport)?;
-        let lease = self.network_port_lease.clone();
+        loopback_guard::warn_at_start(&plan, multicast.is_some(), foreign_config.is_some());
+        let lease = self.network_port_lease.get_mut_locked().clone();
         let listeners = Listeners::open(bound, lease, &self.frame_tap).map_err(Error::Transport)?;
         let socket = Arc::clone(listeners.primary());
 
@@ -716,6 +676,7 @@ impl TransportPort for BipTransport {
             NodeHandle::new(
                 link,
                 Arc::clone(&socket),
+                plan.loopback_on_wildcard(),
                 Arc::clone(&self.client_record),
                 Arc::clone(&self.send_refusals),
             )
@@ -737,7 +698,6 @@ impl TransportPort for BipTransport {
         self.client_record.attach(&node);
         self.port = local_port;
         self.local_mac = encode_bip_mac(local_ip.octets(), local_port);
-        self.socket = Some(Arc::clone(&socket));
         self.node = Some(Arc::clone(&node));
         let group_swap = self.attach_multicast(&node, subnet_broadcast);
 
@@ -752,7 +712,7 @@ impl TransportPort for BipTransport {
             fanout_rx,
             Arc::clone(&self.fanout_counters),
         ));
-        self.fanout_task = Some(fanout_task);
+        self.tasks.push(fanout_task);
 
         let fanout_dispatcher = fanout::FanoutDispatcher::new(
             fanout_tx,
@@ -767,6 +727,7 @@ impl TransportPort for BipTransport {
 
         let recv_ctx = RecvContext {
             node: Arc::clone(&node),
+            socket: Arc::clone(&socket),
             npdu_tx,
             bbmd: self.bbmd.clone(),
             management_limiter: Arc::clone(&self.management_limiter),
@@ -783,29 +744,54 @@ impl TransportPort for BipTransport {
             listener_interface,
             interface_mismatch_seen: Default::default(),
         };
-        self.recv_task = Some(tokio::spawn(receive_loop(
+        self.tasks.push(tokio::spawn(receive_loop(
             listeners, ingress, recv_ctx, group_swap,
         )));
 
         if let Some(bbmd) = self.bbmd.clone() {
-            self.bbmd_fdt_purge_task = Some(Self::spawn_bbmd_fdt_purge_task(bbmd));
+            self.tasks.push(Self::spawn_bbmd_fdt_purge_task(bbmd));
         }
 
-        self.node_task = Some(tokio::spawn(node.drive()));
+        // Wakes the sends a full socket left waiting, until the stop joins
+        // it.
+        self.tasks.push(tokio::spawn(
+            Arc::clone(&node).relay_writable(Arc::clone(&socket)),
+        ));
+        // The driver goes last, so tests find it last.
+        self.tasks.push(tokio::spawn(node.drive()));
+        self.stop_gate.open();
 
         Ok(rx)
     }
 
-    async fn stop(&mut self) -> Result<(), Error> {
-        for task in self.abort_background_tasks() {
-            let _ = task.await;
-        }
-        self.network_port_lease = None;
+    /// Stop through a shared reference (#2617): the node lets go of the
+    /// socket, so every later send fails with [`crate::port::stopped`]'s
+    /// error; the tasks are aborted and joined, which closes the receive
+    /// channel and the listeners; and a registered Network Port's lease is
+    /// let go of. The port can then be bound again, and the transport
+    /// started again: a restart rebinds the port it had.
+    async fn stop(&self) -> Result<(), Error> {
+        let Some(stopping) = self.stop_gate.enter().await else {
+            return Ok(());
+        };
+        self.stop_at_once();
+        self.tasks.stop().await;
+        self.release_network_port_lease();
+        stopping.finish();
         Ok(())
     }
 
-    fn abort(&mut self) {
-        let _ = self.abort_background_tasks();
+    /// Abort through `&self` (#2617): what a stop does at once, so the node
+    /// lets go of the socket and every later send fails with
+    /// [`crate::port::stopped`]'s error, and the tasks are aborted; and a
+    /// registered Network Port's lease is let go of. The socket closes as
+    /// the runtime drops the aborted tasks, which still hold it. A start is
+    /// refused until a stop has joined them; then the transport starts
+    /// again, as after any stop.
+    fn abort(&self) {
+        self.stop_gate.abort();
+        self.stop_at_once();
+        self.release_network_port_lease();
     }
 
     async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {
@@ -876,12 +862,6 @@ impl TransportPort for BipTransport {
     }
 }
 
-impl Drop for BipTransport {
-    fn drop(&mut self) {
-        self.abort();
-    }
-}
-
 #[cfg(test)]
 mod acl_tests;
 #[cfg(test)]
@@ -947,6 +927,8 @@ mod send_budget_tests;
 mod send_to_tests;
 #[cfg(test)]
 mod shared_port_tests;
+#[cfg(test)]
+mod shared_stop_tests;
 #[cfg(test)]
 mod socket_tests;
 #[cfg(test)]

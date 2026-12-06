@@ -4,6 +4,7 @@ use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::event::{EventStateChange, EventTransition, EventTransitionCommit};
 use bacnet_objects::traits::BACnetObject;
+use bacnet_objects::traits::EventReporting as _;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::bitstring::{EventTransitionBits, LimitEnable};
 use bacnet_types::enums::{EngineeringUnits, EventState, ObjectType, PropertyIdentifier};
@@ -34,7 +35,7 @@ pub(super) fn database() -> ObjectDatabase {
     // The running detector sees the same high-limit condition as the committed history.
     alarm.set_present_value(81.0);
     alarm
-        .commit_event_transition_internal(EventTransitionCommit {
+        .commit_event_transition(EventTransitionCommit {
             change: EventStateChange {
                 from: EventState::NORMAL,
                 to: EventState::HIGH_LIMIT,
@@ -65,6 +66,21 @@ async fn invoke_at(
     arguments: &[&str],
     source_port: Option<u16>,
 ) -> std::process::Output {
+    let process = spawn_at(port, target, service, arguments, source_port);
+    if source_port.is_some() {
+        support::paused::output(process).await
+    } else {
+        process.output().await
+    }
+}
+
+fn spawn_at(
+    port: Option<u16>,
+    target: &str,
+    service: &str,
+    arguments: &[&str],
+    source_port: Option<u16>,
+) -> Process {
     let mut cmd = command();
     cmd.args([
         "--interface",
@@ -77,12 +93,7 @@ async fn invoke_at(
         cmd.args(["--foreign-bbmd", &format!("127.0.0.1:{port}")]);
     }
     cmd.arg(service).arg(target).args(arguments);
-    let process = Process::spawn(&mut cmd);
-    if source_port.is_some() {
-        support::paused::output(process).await
-    } else {
-        process.output().await
-    }
+    Process::spawn(&mut cmd)
 }
 
 fn success(output: &std::process::Output, message: &str) {
@@ -153,7 +164,7 @@ pub(super) async fn object_lifecycle<T: TransportPort + 'static>(
             source_port,
         )
         .await,
-        "OBJECT_IDENTIFIER_ALREADY_EXISTS",
+        "object-identifier-already-exists",
     );
     assert_eq!(object_values(&*server.database().read().await), expected);
     assert_eq!(server.database().read().await.len(), before + 1);
@@ -166,7 +177,7 @@ pub(super) async fn object_lifecycle<T: TransportPort + 'static>(
             source_port,
         )
         .await,
-        "OBJECT_DELETION_NOT_PERMITTED",
+        "object-deletion-not-permitted",
     );
     assert_eq!(object_values(&*server.database().read().await), expected);
     assert_eq!(server.database().read().await.len(), before + 1);
@@ -191,7 +202,7 @@ pub(super) async fn object_lifecycle<T: TransportPort + 'static>(
             source_port,
         )
         .await,
-        "UNKNOWN_OBJECT",
+        "unknown-object",
     );
     assert_eq!(server.database().read().await.len(), before);
     assert!(
@@ -238,8 +249,8 @@ async fn acknowledge<T: TransportPort + 'static>(
         EventTransitionBits::TO_FAULT | EventTransitionBits::TO_NORMAL
     );
     for (state, timestamp, error) in [
-        ("4", "sequence:42", "INVALID_EVENT_STATE"),
-        ("3", "sequence:41", "INVALID_TIME_STAMP"),
+        ("4", "sequence:42", "invalid-event-state"),
+        ("3", "sequence:41", "invalid-timestamp"),
     ] {
         failure(
             &invoke(
@@ -331,9 +342,8 @@ async fn direct_object_and_alarm_commands_preserve_output_and_state_changes() {
 
 #[tokio::test]
 async fn routed_object_and_ack_guards_refuse_before_foreign_registration() {
-    let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    socket.set_nonblocking(true).unwrap();
-    let port = socket.local_addr().unwrap().port();
+    let peer = Unsent::new();
+    let port = peer.port();
     for target in [format!("{DNET}:{INSTANCE}"), format!("{DNET}:0x05")] {
         for (service, args) in [
             ("create-object", vec!["bi:100"]),
@@ -363,7 +373,15 @@ async fn routed_object_and_ack_guards_refuse_before_foreign_registration() {
                 ],
             ),
         ] {
-            let output = invoke(Some(port), &target, service, &args).await;
+            let output = spawn_at(
+                Some(port),
+                &target,
+                service,
+                &args,
+                Some(peer.source_port()),
+            )
+            .output()
+            .await;
             assert_eq!(output.status.code(), Some(4));
             assert!(output.stdout.is_empty());
             let refusal: Value = serde_json::from_slice(&output.stderr).unwrap();
@@ -378,10 +396,7 @@ async fn routed_object_and_ack_guards_refuse_before_foreign_registration() {
                     service
                 }
             );
-            assert_eq!(
-                socket.recv_from(&mut [0; 1500]).unwrap_err().kind(),
-                std::io::ErrorKind::WouldBlock
-            );
+            peer.assert_nothing_sent(service);
         }
     }
 }

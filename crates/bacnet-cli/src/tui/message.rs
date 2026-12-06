@@ -7,6 +7,7 @@
 use std::net::{Ipv4Addr, SocketAddrV6};
 use std::time::{Duration, Instant};
 
+use bacnet_ops::DeviceAddress;
 use bacnet_services::who_is::DeviceInstanceRange;
 use bacnet_types::enums::Segmentation;
 
@@ -102,6 +103,10 @@ impl WhoIsSpec {
 }
 
 /// UI to worker.
+// One command per operator action crosses the channel, so a profile's size
+// (two of them in a save, a BBMD host name in each, #2308) costs nothing
+// worth a box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
     /// Load, save or start a named B/IP profile.
@@ -142,6 +147,8 @@ pub(crate) enum Command {
         req: ReqId,
         /// Device instance, from the discovery table.
         device: u32,
+        /// Where the device answers: the read goes there (#2560).
+        at: DeviceAddress,
         /// What to read.
         read: BrowseRead,
     },
@@ -174,6 +181,9 @@ pub(crate) enum Command {
     /// Write the ring to pcap files; the coordinator does it, on a
     /// blocking thread.
     CaptureExport(Box<super::capture::ExportJob>),
+    /// Set or clear a routed path's size limit on the session's client
+    /// (#2667); sends nothing.
+    PathLimit(super::routed_paths::PathLimit),
 }
 
 /// One row of the device table, already formatted for display.
@@ -181,6 +191,9 @@ pub(crate) enum Command {
 pub(crate) struct DeviceRow {
     /// Device instance.
     pub(crate) instance: u32,
+    /// Where it answers: what identifies it, and where its reads and
+    /// writes go (#2560).
+    pub(crate) at: DeviceAddress,
     /// Where it is, as a target the CLI reads back: its own address, or
     /// for a routed device its routed station, `2:0x05`.
     pub(crate) address: String,
@@ -218,6 +231,10 @@ pub(crate) struct Failure {
     pub(crate) summary: String,
     /// The whole error.
     pub(crate) detail: String,
+    /// The code of the OS error under the failure, if one caused it. The
+    /// tests judge by it whether another socket held a port the session
+    /// tried to bind (#2776).
+    pub(crate) os_code: Option<i32>,
 }
 
 impl Failure {
@@ -225,23 +242,39 @@ impl Failure {
     /// as such, anything else as its message.
     pub(crate) fn of(error: &bacnet_types::error::Error) -> Self {
         use bacnet_types::error::Error;
-        let summary = match error {
-            Error::Transport(io) => io_summary(io),
-            Error::Timeout(_) => "timed out".to_string(),
-            other => other.to_string(),
+        let (summary, os_code) = match error {
+            Error::Transport(io) => (io_summary(io), os_code(io)),
+            Error::Timeout(_) => ("timed out".to_string(), None),
+            other => (other.to_string(), None),
         };
         Self {
             summary,
             detail: error.to_string(),
+            os_code,
         }
     }
 
     /// `error` with `context` (a serial port, say) in front of both parts.
     pub(crate) fn within(context: &str, error: &bacnet_types::error::Error) -> Self {
-        let Self { summary, detail } = Self::of(error);
+        let Self {
+            summary,
+            detail,
+            os_code,
+        } = Self::of(error);
         Self {
             summary: format!("{context}: {summary}"),
             detail: format!("{context}: {detail}"),
+            os_code,
+        }
+    }
+
+    /// An I/O error that `context` (the passive listener, say) hit: worded
+    /// as [`Self::text`] words `context: error`, and keeping the code of the
+    /// OS error under it.
+    pub(crate) fn io(context: &str, error: &std::io::Error) -> Self {
+        Self {
+            os_code: os_code(error),
+            ..Self::text(format!("{context}: {error}"))
         }
     }
 
@@ -254,6 +287,7 @@ impl Failure {
         Self {
             summary: strip_os_error(&detail).to_string(),
             detail,
+            os_code: None,
         }
     }
 }
@@ -271,13 +305,41 @@ impl std::fmt::Display for Failure {
     }
 }
 
-/// An OS error by its kind (`address in use`); one the stack wrote itself
-/// (`own address not local`) by its own message.
+/// An OS error by its kind (`address in use`), wrapped or not; one the
+/// stack wrote itself (`own address not local`) by its own message.
 fn io_summary(error: &std::io::Error) -> String {
-    match error.raw_os_error() {
-        Some(_) => error.kind().to_string(),
+    match os_error(error) {
+        Some(os) => os.kind().to_string(),
         None => strip_os_error(&error.to_string()).to_string(),
     }
+}
+
+/// The code of the OS error in `error`'s source chain, if there is one.
+fn os_code(error: &std::io::Error) -> Option<i32> {
+    os_error(error).and_then(std::io::Error::raw_os_error)
+}
+
+/// The first error in `error`'s source chain, `error` included, that
+/// carries an OS code: B/IP wraps a bind error with advice and keeps the OS
+/// error as its source (#2231, #2366).
+fn os_error(error: &std::io::Error) -> Option<&std::io::Error> {
+    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(current) = next {
+        let Some(io) = current.downcast_ref::<std::io::Error>() else {
+            next = current.source();
+            continue;
+        };
+        if io.raw_os_error().is_some() {
+            return Some(io);
+        }
+        // An `io::Error`'s `source()` skips its own payload, which may be
+        // another `io::Error`.
+        next = match io.get_ref() {
+            Some(inner) => Some(inner),
+            None => std::error::Error::source(io),
+        };
+    }
+    None
 }
 
 /// `text` without a trailing ` (os error N)`.
@@ -333,13 +395,6 @@ pub(crate) enum WorkerEvent {
     Updated(DeviceRow),
     /// The client purged a stale device.
     Lost(DeviceRow),
-    /// Two endpoints claim the same instance; the client kept `retained`.
-    Collision {
-        /// The row the client's table kept.
-        retained: DeviceRow,
-        /// The conflicting answer.
-        incoming: DeviceRow,
-    },
     /// The client's whole table, sent after events were dropped.
     Snapshot(Vec<DeviceRow>),
     /// The Who-Is left; its listen window has started.
@@ -402,6 +457,57 @@ pub(crate) enum WorkerEvent {
     MonitorScan(super::monitor::scan::ScanReport),
     /// Captured frames and capture reports (#971).
     Capture(super::capture::CaptureEvent),
+    /// The MCP listener's state (#2185).
+    #[cfg_attr(not(feature = "mcp"), allow(dead_code))]
+    Mcp(McpListener),
+    /// What a [`Command::PathLimit`] did, or why it didn't.
+    PathLimit(String),
+}
+
+/// The session's MCP listener, for the status bar (#2185).
+#[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "mcp"), allow(dead_code))]
+pub(crate) enum McpListener {
+    /// Listening: the agents attached, always the latest count.
+    Agents(tokio::sync::watch::Receiver<usize>),
+    /// The profile asked for a listener, and it couldn't start.
+    Off,
+    /// An attached agent's write, for the person here to confirm; it
+    /// leaves the bar's state as it was.
+    #[cfg(feature = "mcp")]
+    Request(bacnet_mcp::attach::AgentApproval),
+    /// The listener's board, for the agent pane; it leaves the bar's state
+    /// as it was.
+    #[cfg(feature = "mcp")]
+    Board(bacnet_mcp::attach::Board),
+}
+
+impl McpListener {
+    /// The agents attached; `None` when the listener is off.
+    pub(crate) fn agents(&self) -> Option<usize> {
+        match self {
+            Self::Agents(count) => Some(*count.borrow()),
+            Self::Off => None,
+            #[cfg(feature = "mcp")]
+            Self::Request(_) | Self::Board(_) => None,
+        }
+    }
+}
+
+impl PartialEq for McpListener {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            #[cfg(feature = "mcp")]
+            (Self::Request(a), Self::Request(b)) => a == b,
+            #[cfg(feature = "mcp")]
+            (Self::Board(a), Self::Board(b)) => a == b,
+            #[cfg(feature = "mcp")]
+            (Self::Request(_) | Self::Board(_), _) | (_, Self::Request(_) | Self::Board(_)) => {
+                false
+            }
+            _ => self.agents() == other.agents(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -426,5 +532,41 @@ mod tests {
         assert!(!bounded.wants(100) && !bounded.wants(104));
         assert_eq!(bounded.describe(), "network 5 101-103");
         assert_eq!(spec(WhoIsScope::Global, None).describe(), "global, all");
+    }
+
+    /// A B/IP start on a held port fails with advice wrapping the OS error
+    /// (#2366): the summary is the OS error's kind, and the detail keeps
+    /// the advice.
+    #[tokio::test]
+    async fn a_held_port_summarizes_by_the_wrapped_os_error() {
+        use bacnet_transport::port::TransportPort;
+        let holder = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = holder.local_addr().unwrap().port();
+        let mut transport = bacnet_transport::bip::BipTransport::new(
+            std::net::Ipv4Addr::LOCALHOST,
+            port,
+            std::net::Ipv4Addr::BROADCAST,
+        );
+        let error = transport.start().await.expect_err("a held port");
+        let failure = Failure::of(&error);
+        assert_eq!(failure.summary, "address in use");
+        assert!(
+            failure.detail.contains("--share-port"),
+            "{}",
+            failure.detail
+        );
+        // The OS error's code stays under the advice (#2776).
+        let code = failure.os_code.expect("the OS error's code");
+        let kind = std::io::Error::from_raw_os_error(code).kind();
+        assert_eq!(kind, std::io::ErrorKind::AddrInUse);
+        // An `io::Error` that wraps the OS error directly, whose `source()`
+        // skips it.
+        let os = std::net::UdpSocket::bind(holder.local_addr().unwrap()).unwrap_err();
+        let code = os.raw_os_error();
+        let direct = std::io::Error::new(os.kind(), os);
+        assert_eq!(direct.raw_os_error(), None);
+        let failure = Failure::of(&bacnet_types::error::Error::Transport(direct));
+        assert_eq!(failure.summary, "address in use");
+        assert_eq!(failure.os_code, code);
     }
 }

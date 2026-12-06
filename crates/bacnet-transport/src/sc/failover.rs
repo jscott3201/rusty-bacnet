@@ -6,18 +6,104 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use bacnet_types::error::Error;
+use bacnet_types::sync::MutexExt;
 use bytes::BytesMut;
 use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 use tracing::warn;
 
-use crate::sc_frame::{ScMessage, encode_sc_message};
+use crate::sc_frame::{ScFunction, ScMessage, encode_sc_message};
 
 use super::{
-    HubLimits, ScActiveHub, ScConnection, ScConnectionState, WebSocketConnector, WebSocketPort,
-    connector::dial_connector, handshake::perform_handshake, observability::ScObserver,
+    HubLimits, ScActiveHub, ScConnection, ScConnectionState, ScTransport, TappedSocket,
+    WebSocketConnector, WebSocketPort,
+    connector::{dial_connector, dial_failover_ws},
+    handshake::{close_failed_connect, perform_handshake},
+    observability::ScObserver,
 };
+
+/// What `start` hands its first Connect exchange.
+pub(super) struct FirstSockets<'a, W> {
+    pub(super) primary: &'a Arc<TappedSocket<W>>,
+    pub(super) failover: &'a mut Option<Arc<TappedSocket<W>>>,
+    pub(super) failover_connector: &'a Option<WebSocketConnector<TappedSocket<W>>>,
+    pub(super) conn: &'a Arc<Mutex<ScConnection>>,
+    pub(super) state_tx: &'a watch::Sender<ScConnectionState>,
+    pub(super) observer: &'a ScObserver,
+}
+
+impl<W: WebSocketPort> ScTransport<W> {
+    /// The first Connect exchange: on the initial hub's socket and, when
+    /// that fails and the failover hub may be tried, on the failover hub.
+    /// Returns the connected socket and its hub, or the initial hub's error.
+    ///
+    /// A socket whose Connect exchange failed and that the transport gives
+    /// up gets the close for how it failed (#2520, `close_failed_connect`).
+    /// The primary socket stays open after a failover only when a primary
+    /// restore would try the Connect-Request on it again, which it does with
+    /// reconnect on and no primary connector.
+    pub(super) async fn first_connect(
+        &mut self,
+        sockets: FirstSockets<'_, W>,
+    ) -> Result<(Arc<TappedSocket<W>>, ScActiveHub), Error> {
+        let FirstSockets {
+            primary,
+            failover,
+            failover_connector,
+            conn,
+            state_tx,
+            observer,
+        } = sockets;
+        let timeout = self.connect_timeout_ms;
+        let primary_err = match perform_handshake(&**primary, conn, Some(state_tx), timeout).await {
+            Ok(()) => return Ok((primary.clone(), self.initial_hub)),
+            Err(error) => error,
+        };
+        observer.connect_failed(self.initial_hub, &primary_err);
+        let failover = if self.initial_hub == ScActiveHub::Failover
+            || !conn.lock().await.connect_retry_allowed
+        {
+            None
+        } else {
+            dial_failover_ws(failover_connector, failover, timeout).await
+        };
+        let Some(failover) = failover else {
+            self.local_vmac = conn.lock().await.local_vmac;
+            close_failed_connect(&**primary, &primary_err).await;
+            return Err(primary_err);
+        };
+        tracing::debug!("BACnet/SC primary connect failed, attempting failover");
+        observer.failover_engaged();
+        // Reset connection state for the retry.
+        {
+            let mut c = conn.lock().await;
+            c.reset_for_connect_retry();
+            state_tx.send_replace(c.state);
+        }
+        match perform_handshake(&*failover, conn, Some(state_tx), timeout).await {
+            Ok(()) => {
+                let reconnect = self.reconnect_config.is_some();
+                let connectors =
+                    [&self.primary_connector, &self.failover_connector].map(Option::is_some);
+                if !super::recovery::retries_lost_socket(
+                    reconnect,
+                    ScActiveHub::Primary,
+                    connectors,
+                ) {
+                    close_failed_connect(&**primary, &primary_err).await;
+                }
+                Ok((failover, ScActiveHub::Failover))
+            }
+            Err(error) => {
+                observer.connect_failed(ScActiveHub::Failover, &error);
+                close_failed_connect(&*failover, &error).await;
+                close_failed_connect(&**primary, &primary_err).await;
+                Err(primary_err)
+            }
+        }
+    }
+}
 
 /// The cadence of primary-restore attempts while the failover hub is active,
 /// first due one `period` from now (#1555).
@@ -39,6 +125,8 @@ pub(super) fn restore_interval(period: Duration) -> Interval {
 pub(super) struct PrimaryCandidate<W> {
     socket: Result<Arc<W>, Error>,
     connection: ScConnection,
+    /// Dialled for this attempt, not the kept primary socket.
+    fresh: bool,
 }
 
 pub(super) type PrimaryAttempt<W> = Pin<Box<dyn Future<Output = PrimaryCandidate<W>> + Send>>;
@@ -49,28 +137,42 @@ pub(super) async fn prepare_primary_restore<W: WebSocketPort>(
     probe: ScConnection,
     connect_timeout_ms: u64,
 ) -> PrimaryCandidate<W> {
+    let fresh = primary_connector.is_some();
     let socket = if let Some(connector) = primary_connector {
         dial_connector(&connector, connect_timeout_ms)
             .await
             .map(Arc::new)
     } else {
-        primary_ws
-            .ok_or_else(|| Error::Encoding("SC retired primary requires a fresh connector".into()))
+        primary_ws.ok_or(Error::invalid_config(
+            "SC retired primary requires a fresh connector",
+        ))
     };
     let probe = Arc::new(Mutex::new(probe));
     let socket = match socket {
-        Ok(ws) => perform_handshake(&*ws, &probe, None, connect_timeout_ms)
-            .await
-            .map(|()| ws),
+        Ok(ws) => match perform_handshake(&*ws, &probe, None, connect_timeout_ms).await {
+            Ok(()) => Ok(ws),
+            Err(error) => {
+                // A freshly dialled socket is given up; the kept primary
+                // is tried again at the next restore tick (#2520).
+                if fresh {
+                    close_failed_connect(&*ws, &error).await;
+                }
+                Err(error)
+            }
+        },
         Err(e) => Err(e),
     };
     let connection = probe.lock().await.clone();
-    PrimaryCandidate { socket, connection }
+    PrimaryCandidate {
+        socket,
+        connection,
+        fresh,
+    }
 }
 
 /// Live publication belongs exclusively to the receive loop.
 pub(super) struct PrimaryRestoreContext<'a, W> {
-    pub(super) active_ws: &'a Arc<Mutex<Arc<W>>>,
+    pub(super) active_ws: &'a super::HubSlot<W>,
     pub(super) conn: &'a Arc<Mutex<ScConnection>>,
     pub(super) restore_disconnect_task: &'a Arc<StdMutex<Option<JoinHandle<()>>>>,
     pub(super) state_tx: &'a watch::Sender<ScConnectionState>,
@@ -88,7 +190,16 @@ pub(super) async fn publish_primary_restore<W: WebSocketPort>(
     let mut c = ctx.conn.lock().await;
     // Stop can seal the live state while a candidate is finishing. Never
     // publish its success or failed-probe retry metadata after that boundary.
-    if c.state != ScConnectionState::Connected || !Arc::ptr_eq(&current, current_ws) {
+    let still_current = current
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, current_ws));
+    if c.state != ScConnectionState::Connected || !still_current {
+        drop((c, current));
+        // A connected candidate dialled for this attempt is given up: an
+        // orderly end, 1000 (#2520). The kept primary stays open.
+        if let (Ok(ws), true) = (&candidate.socket, candidate.fresh) {
+            super::close_within_grace(&**ws, Some(super::CLOSE_NORMAL)).await;
+        }
         return Ok(None);
     }
     let restored_ws = match candidate.socket {
@@ -100,31 +211,31 @@ pub(super) async fn publish_primary_restore<W: WebSocketPort>(
     };
     let disconnect_msg = c.clone().build_disconnect_request().ok();
     *c = candidate.connection;
-    *current = restored_ws.clone();
+    *current = Some(restored_ws.clone());
     ctx.hub_limits.publish(&c);
     ctx.state_tx.send_replace(c.state);
     let hub_vmac = c.hub_vmac;
     drop(c);
     drop(current);
     ctx.observer.primary_restored();
-    ctx.observer.connected(ScActiveHub::Primary, hub_vmac);
+    ctx.observer
+        .connected(ScActiveHub::Primary, hub_vmac, restored_ws.link_tls());
 
     let disconnect_ws = current_ws.clone();
     let timeout = ctx.connect_timeout_ms;
     let task = tokio::spawn(async move {
         send_disconnect_request(&*disconnect_ws, disconnect_msg, timeout).await;
     });
-    match ctx.restore_disconnect_task.lock() {
-        Ok(mut slot) => {
-            if let Some(previous) = slot.replace(task) {
-                previous.abort();
-            }
-        }
-        Err(_) => task.abort(),
+    if let Some(previous) = ctx.restore_disconnect_task.locked().replace(task) {
+        previous.abort();
     }
     Ok(Some(restored_ws))
 }
 
+/// Leave the failover hub once the primary is back: a Disconnect-Request,
+/// a wait of at most the close grace for its Disconnect-ACK (or NAK), then a
+/// close with 1000, as the requester does in Annex AB.6.2.2 (#2520). Nothing
+/// else reads this socket now. The answering close is not awaited.
 async fn send_disconnect_request<W: WebSocketPort>(
     ws: &W,
     disconnect_msg: Option<ScMessage>,
@@ -134,6 +245,9 @@ async fn send_disconnect_request<W: WebSocketPort>(
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &msg);
         match tokio::time::timeout(Duration::from_millis(timeout_ms), ws.send(&buf)).await {
+            Ok(Ok(())) if ws.awaits_disconnect_ack() => {
+                let _ = tokio::time::timeout(super::CLOSE_GRACE, disconnect_answered(ws)).await;
+            }
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
                 warn!(%e, "BACnet/SC failover disconnect request failed during primary restore");
@@ -143,22 +257,42 @@ async fn send_disconnect_request<W: WebSocketPort>(
             }
         }
     }
+    super::close_within_grace(ws, Some(super::CLOSE_NORMAL)).await;
+}
+
+/// Read until the peer answers a Disconnect-Request (an ACK, or a
+/// BVLC-Result, a NAK) or the socket fails.
+pub(super) async fn disconnect_answered<W: WebSocketPort>(ws: &W) {
+    while let Ok(data) = ws.recv().await {
+        let answer = crate::sc_frame::decode_sc_message(&data);
+        if answer
+            .is_ok_and(|m| matches!(m.function, ScFunction::DisconnectAck | ScFunction::Result))
+        {
+            return;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sc::LoopbackWebSocket;
 
     /// Stop marks the connection Disconnecting before its best-effort send.
     /// A restore already ready in that window must not resurrect it, and a
     /// failed probe must not apply its VMAC/retry metadata to that connection.
+    /// A connected candidate dialled for the attempt is closed with 1000;
+    /// the kept primary is not (#2520).
     #[tokio::test]
     async fn primary_restore_completion_after_shutdown_cannot_publish() {
-        for success in [true, false] {
-            let (live, _hub) = LoopbackWebSocket::pair();
+        use crate::sc::close_test_support::recorder;
+        for (success, fresh, closes) in [
+            (true, true, vec![Some(1000)]),
+            (true, false, vec![]),
+            (false, true, vec![]),
+        ] {
+            let (live, _hub) = recorder();
             let live = Arc::new(live);
-            let active = Arc::new(Mutex::new(live.clone()));
+            let active = Arc::new(Mutex::new(Some(live.clone())));
             let mut connection = ScConnection::new([1; 6], [1; 16]);
             connection.state = ScConnectionState::Connected;
             connection.hub_vmac = Some([0x20; 6]);
@@ -171,14 +305,15 @@ mod tests {
             probe.state = ScConnectionState::Connected;
             probe.hub_vmac = Some([0x10; 6]);
             probe.connect_retry_allowed = false;
-            let (candidate, _primary_hub) = LoopbackWebSocket::pair();
+            let (candidate, candidate_probe) = recorder();
             let candidate = PrimaryCandidate {
                 socket: if success {
                     Ok(Arc::new(candidate))
                 } else {
-                    Err(Error::Encoding("refused probe".into()))
+                    Err(Error::Transport(std::io::Error::other("refused probe")))
                 },
                 connection: probe,
+                fresh,
             };
             let result = publish_primary_restore(
                 &PrimaryRestoreContext {
@@ -201,7 +336,7 @@ mod tests {
             assert_eq!(c.local_vmac, [1; 6]);
             assert_eq!(c.hub_vmac, Some([0x20; 6]));
             assert!(c.connect_retry_allowed);
-            assert!(Arc::ptr_eq(&*active.lock().await, &live));
+            assert!(Arc::ptr_eq(active.lock().await.as_ref().unwrap(), &live));
             assert_eq!(*state.borrow(), ScConnectionState::Disconnecting);
             assert_eq!(limits.apdu(), super::super::DEFAULT_MAX_APDU_LENGTH);
             assert_eq!(
@@ -209,6 +344,7 @@ mod tests {
                 bacnet_npdu::NpduLimits::STANDARD
             );
             assert!(disconnect.lock().unwrap().is_none());
+            assert_eq!(candidate_probe.closes(), closes, "{success} {fresh}");
         }
     }
 }

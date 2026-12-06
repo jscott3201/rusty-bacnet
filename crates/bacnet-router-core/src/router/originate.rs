@@ -21,11 +21,12 @@
 
 use core::fmt;
 
+use super::NO_PORT;
 use super::counters::bump;
 use super::ingress::is_unconfirmed;
 use super::output::{Cause, Current, Kind, Target};
-use super::tasks::Task;
 use super::{Group, Storage};
+use crate::MAX_MAC_LEN;
 use crate::npdu::{Address, GLOBAL_NETWORK, NetworkPriority, Npdu};
 use crate::table::Reachability;
 use crate::{Instant, PortId};
@@ -131,7 +132,9 @@ pub enum OriginateError {
         /// The port's limit for that kind of send.
         limit: usize,
     },
-    /// Longer than the scratch, or with a field no NPDU may carry.
+    /// Longer than the scratch, or with a field no NPDU may carry, such as
+    /// a DADR longer than [`MAX_MAC_LEN`]. A DADR is checked before the
+    /// table is, so that one changes nothing and starts no search.
     Unwritable,
 }
 
@@ -161,9 +164,6 @@ impl fmt::Display for OriginateError {
 
 impl core::error::Error for OriginateError {}
 
-/// No port: a fan-out to "every port but this one" reaches every port.
-const NO_PORT: PortId = PortId(u8::MAX);
-
 impl<
     const P: usize,
     const R: usize,
@@ -190,6 +190,15 @@ impl<
         if global && !destination.mac.is_empty() {
             return Err(OriginateError::GlobalWithDadr);
         }
+        // A DADR past MAX_MAC_LEN names no node on any link. Onto a
+        // directly attached network it would become the link destination,
+        // which no send can carry, and the encoder refuses it in a routed
+        // NPDU, so it is refused here for both, before the table is read or
+        // touched.
+        if destination.mac.len() > MAX_MAC_LEN {
+            bump(&mut self.counters.write_failures);
+            return Err(OriginateError::Unwritable);
+        }
         let broadcast = destination.mac.is_empty();
         if !broadcast && self.is_own(destination) {
             return Err(OriginateError::OwnAddress);
@@ -210,13 +219,7 @@ impl<
         }
         let dnet = destination.network;
         let Some(route) = self.table.lookup(dnet) else {
-            if self
-                .discovery
-                .should_solicit(dnet, now, options.discovery_cooldown)
-            {
-                bump(&mut self.counters.solicitations);
-                self.out.push(Task::solicit(NO_PORT, dnet));
-            }
+            self.solicit(NO_PORT, dnet, now, options);
             return Err(OriginateError::NoRoute);
         };
         self.table.touch(dnet, now);
@@ -246,10 +249,11 @@ impl<
             }
             Group::Broadcast | Group::Refuse => return Err(OriginateError::GroupDestination),
         }
-        let source = from.filter(|&port| port != route.port()).map(|port| {
-            let config = &self.ports[usize::from(port.0)];
-            (config.network, config.mac)
-        });
+        // `from` is one of the ports, checked above.
+        let source = from
+            .filter(|&port| port != route.port())
+            .and_then(|port| self.ports.get(usize::from(port.0)))
+            .map(|config| (config.network, config.mac));
         npdu.source = source.as_ref().map(|(network, mac)| Address {
             network: *network,
             mac: mac.as_slice(),
@@ -308,10 +312,9 @@ impl<
         let ports = &self.ports[..self.port_count];
         // Only another port needs the source fields.
         let named = from.filter(|_| ports.len() > 1);
-        let source = named.map(|port| {
-            let config = &ports[usize::from(port.0)];
-            (config.network, config.mac)
-        });
+        let source = named
+            .and_then(|port| ports.get(usize::from(port.0)))
+            .map(|config| (config.network, config.mac));
         npdu.source = source.as_ref().map(|(network, mac)| Address {
             network: *network,
             mac: mac.as_slice(),

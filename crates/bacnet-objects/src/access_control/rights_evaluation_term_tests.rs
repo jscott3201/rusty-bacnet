@@ -2,6 +2,7 @@
 //! time-range value reads as TRUE or FALSE, the time ranges with nothing to
 //! judge, and which locations cover a point.
 
+use crate::property_metadata::PropertyMetadata;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -184,7 +185,7 @@ fn time_range_references_with_nothing_to_judge() {
     let missing = present_value(schedule(2));
     assert_eq!(judge(with_true_schedule(), missing), Judged::Never);
     let mut unserved = on.clone();
-    unserved.property_identifier = PropertyIdentifier::LOG_ENABLE.to_raw();
+    unserved.property_identifier = PropertyIdentifier::ENABLE.to_raw();
     assert_eq!(judge(with_true_schedule(), unserved), Judged::Never);
     // Another device, or the wildcard Device, even though Schedule 1 exists
     // here: never read.
@@ -382,8 +383,8 @@ impl BACnetObject for CountedZone {
             .write_property(property, array_index, value, priority)
     }
 
-    fn property_list(&self) -> std::borrow::Cow<'static, [PropertyIdentifier]> {
-        self.zone.property_list()
+    fn property_metadata(&self) -> std::borrow::Cow<'_, [PropertyMetadata]> {
+        self.zone.property_metadata()
     }
 }
 

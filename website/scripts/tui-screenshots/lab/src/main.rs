@@ -86,8 +86,7 @@ fn bbmd(port: u16, peers: &[u16]) -> BipTransport {
 fn foreign(port: u16, bbmd_port: u16) -> BipTransport {
     let mut t = BipTransport::new(Ipv4Addr::LOCALHOST, port, LOOPBACK_BROADCAST);
     t.register_as_foreign_device(ForeignDeviceConfig {
-        bbmd_ip: Ipv4Addr::LOCALHOST,
-        bbmd_port,
+        bbmd: (Ipv4Addr::LOCALHOST, bbmd_port).into(),
         ttl: 60,
         renewal_interval: Some(Duration::from_secs(20)),
     });
@@ -101,7 +100,7 @@ fn identity(instance: u32, name: &str) -> DeviceIdentity {
 }
 
 fn database(instance: u32, name: &str, model: &str, objects: Vec<Boxed>) -> ObjectDatabase {
-    let mut device = DeviceObject::new(DeviceConfig {
+    let device = DeviceObject::new(DeviceConfig {
         identity: identity(instance, name),
         vendor_name: "Rusty Lab".into(),
         model_name: model.into(),
@@ -110,9 +109,6 @@ fn database(instance: u32, name: &str, model: &str, objects: Vec<Boxed>) -> Obje
         ..Default::default()
     })
     .expect("device object");
-    let mut list = vec![device.object_identifier()];
-    list.extend(objects.iter().map(|o| o.object_identifier()));
-    device.set_object_list(list);
     let mut db = ObjectDatabase::new();
     db.add(Box::new(device)).unwrap();
     for o in objects {
@@ -433,14 +429,8 @@ async fn main() -> Res<()> {
         router, mut apdus, ..
     } = BACnetRouter::start(
         vec![
-            RouterPort {
-                transport: bbmd(p_r1, &[p_bbmd]),
-                network_number: 1,
-            },
-            RouterPort {
-                transport: bbmd(p_r2, &[]),
-                network_number: 2,
-            },
+            RouterPort::new(bbmd(p_r1, &[p_bbmd]), 1),
+            RouterPort::new(bbmd(p_r2, &[]), 2),
         ],
         RouterOptions::new(),
     )

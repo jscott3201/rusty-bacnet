@@ -6,6 +6,8 @@ mod identity;
 
 use super::*;
 use crate::clock::{ClockFrame, ClockReader};
+use crate::property_metadata::{is_array_property, is_writable_property};
+use crate::traits::Timed;
 use bacnet_types::error::RemoteError;
 use bacnet_types::primitives::{Date, Time};
 use std::sync::{Arc, Mutex};
@@ -49,7 +51,10 @@ fn clock_frame(hour: u8, minute: u8) -> ClockFrame {
 }
 
 fn bind_clock(device: &mut DeviceObject, clock: FakeClock) {
-    device.bind_clock_internal(Some(Arc::new(clock)));
+    device.bind_clocks(&crate::traits::Clocks {
+        clock: Some(Arc::new(clock)),
+        ..crate::traits::Clocks::default()
+    });
 }
 
 fn make_device() -> DeviceObject {
@@ -151,10 +156,10 @@ fn device_set_description_convenience() {
 #[test]
 fn device_description_in_property_list() {
     let dev = make_device();
-    assert!(
-        dev.property_list()
-            .contains(&PropertyIdentifier::DESCRIPTION)
-    );
+    assert!(crate::property_metadata::has_property(
+        &dev.property_metadata(),
+        PropertyIdentifier::DESCRIPTION
+    ));
 }
 
 #[test]
@@ -193,55 +198,6 @@ fn object_list_array_index() {
 }
 
 #[test]
-fn set_object_list() {
-    let mut dev = make_device();
-    let dev_oid = dev.object_identifier();
-    let ai1 = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap();
-    let ai2 = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 2).unwrap();
-    dev.set_object_list(vec![dev_oid, ai1, ai2]);
-
-    // arrayIndex absent: returns the full array
-    let val = dev
-        .read_property(PropertyIdentifier::OBJECT_LIST, None)
-        .unwrap();
-    assert_eq!(
-        val,
-        PropertyValue::List(vec![
-            PropertyValue::ObjectIdentifier(dev_oid),
-            PropertyValue::ObjectIdentifier(ai1),
-            PropertyValue::ObjectIdentifier(ai2),
-        ])
-    );
-
-    // arrayIndex 0: returns the count
-    let count = dev
-        .read_property(PropertyIdentifier::OBJECT_LIST, Some(0))
-        .unwrap();
-    assert_eq!(count, PropertyValue::Unsigned(3));
-}
-
-/// The Device held as a `dyn BACnetObject`, as a database holds it.
-#[test]
-fn set_object_list_through_the_device_authority() {
-    let mut dev: Box<dyn BACnetObject> = Box::new(make_device());
-    let dev_oid = dev.object_identifier();
-    let ai1 = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap();
-
-    dev.device_authority_internal()
-        .expect("the Device has an authority")
-        .set_object_list(vec![dev_oid, ai1]);
-
-    assert_eq!(
-        dev.read_property(PropertyIdentifier::OBJECT_LIST, None)
-            .unwrap(),
-        PropertyValue::List(vec![
-            PropertyValue::ObjectIdentifier(dev_oid),
-            PropertyValue::ObjectIdentifier(ai1),
-        ])
-    );
-}
-
-#[test]
 fn set_system_status_through_the_device_authority() {
     let mut dev: Box<dyn BACnetObject> = Box::new(make_device());
     assert_eq!(
@@ -264,13 +220,23 @@ fn set_system_status_through_the_device_authority() {
 #[test]
 fn property_list_contains_expected() {
     let dev = make_device();
-    let props = dev.property_list();
-    assert!(props.contains(&PropertyIdentifier::OBJECT_IDENTIFIER));
-    assert!(props.contains(&PropertyIdentifier::OBJECT_NAME));
-    assert!(props.contains(&PropertyIdentifier::OBJECT_TYPE));
+    let props = crate::test_rows::listed(&dev.property_metadata());
+    // Property_List leaves out the identity properties and itself, which
+    // are rows like the rest (Clause 12.1.1.4.1).
+    for excluded in [
+        PropertyIdentifier::OBJECT_IDENTIFIER,
+        PropertyIdentifier::OBJECT_NAME,
+        PropertyIdentifier::OBJECT_TYPE,
+        PropertyIdentifier::PROPERTY_LIST,
+    ] {
+        assert!(!props.contains(&excluded));
+        assert!(crate::property_metadata::has_property(
+            &dev.property_metadata(),
+            excluded
+        ));
+    }
     assert!(props.contains(&PropertyIdentifier::VENDOR_NAME));
     assert!(props.contains(&PropertyIdentifier::OBJECT_LIST));
-    assert!(props.contains(&PropertyIdentifier::PROPERTY_LIST));
     assert!(props.contains(&PropertyIdentifier::PROTOCOL_OBJECT_TYPES_SUPPORTED));
     assert!(props.contains(&PropertyIdentifier::PROTOCOL_SERVICES_SUPPORTED));
 }
@@ -283,11 +249,12 @@ fn read_protocol_object_types_supported() {
         .unwrap();
     match val {
         PropertyValue::BitString { unused_bits, data } => {
-            assert_eq!(unused_bits, 7);
+            // Claim 22, the default: 63 bits, ending at Audit Reporter (62).
+            assert_eq!(unused_bits, 1);
             assert_eq!(
                 data,
-                vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFD, 0xFF, 0xFF, 0xFF, 0x80],
-                "type 38 must stay clear while types 50 to 54 (51 Notification Forwarder, 53 Channel) and 64 remain set"
+                vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFD, 0xFF, 0xFF, 0xFE],
+                "type 38 must stay clear while types 50 to 54 (51 Notification Forwarder, 53 Channel) and 62 remain set"
             );
         }
         _ => panic!("Expected BitString"),
@@ -346,7 +313,7 @@ fn clockless_device_omits_clock_properties_and_sync_services() {
     use bacnet_types::bitstring::ServicesSupported;
 
     let dev = make_device();
-    let props = dev.property_list();
+    let props = crate::test_rows::listed(&dev.property_metadata());
     for property in [
         PropertyIdentifier::LOCAL_DATE,
         PropertyIdentifier::LOCAL_TIME,
@@ -407,7 +374,10 @@ fn bound_device_reads_one_advancing_clock_source() {
         PropertyIdentifier::UTC_OFFSET,
         PropertyIdentifier::DAYLIGHT_SAVINGS_STATUS,
     ] {
-        assert!(dev.property_list().contains(&property));
+        assert!(crate::property_metadata::has_property(
+            &dev.property_metadata(),
+            property
+        ));
     }
 }
 
@@ -445,10 +415,10 @@ fn active_cov_subscriptions_default_empty() {
 #[test]
 fn active_cov_subscriptions_in_property_list() {
     let dev = make_device();
-    assert!(
-        dev.property_list()
-            .contains(&PropertyIdentifier::ACTIVE_COV_SUBSCRIPTIONS)
-    );
+    assert!(crate::property_metadata::has_property(
+        &dev.property_metadata(),
+        PropertyIdentifier::ACTIVE_COV_SUBSCRIPTIONS
+    ));
 }
 
 #[test]
@@ -475,7 +445,10 @@ fn active_cov_multiple_subscriptions_standalone_optional_read_only_list() {
         dev.read_property(property, None).unwrap(),
         PropertyValue::ApplicationData(Vec::new())
     );
-    assert!(dev.property_list().contains(&property));
+    assert!(crate::property_metadata::has_property(
+        &dev.property_metadata(),
+        property
+    ));
     let metadata = dev.property_metadata();
     let row = metadata
         .iter()
@@ -483,7 +456,7 @@ fn active_cov_multiple_subscriptions_standalone_optional_read_only_list() {
         .unwrap();
     assert!(!row.is_required());
     assert!(!row.write_capability.is_writable());
-    assert!(!dev.is_array_property(property));
+    assert!(!is_array_property(&dev, property));
     let denied = dev.write_property(
         property,
         None,
@@ -495,26 +468,6 @@ fn active_cov_multiple_subscriptions_standalone_optional_read_only_list() {
         if class == ErrorClass::PROPERTY
             && code == ErrorCode::WRITE_ACCESS_DENIED)
     );
-}
-
-#[test]
-fn compute_object_types_supported_known_inputs() {
-    assert_eq!(compute_object_types_supported(&[0]), vec![0x80]);
-    assert_eq!(compute_object_types_supported(&[8]), vec![0x00, 0x80]);
-    assert_eq!(
-        compute_object_types_supported(&[0, 1, 2, 3, 4, 5]),
-        vec![0xFC]
-    );
-    assert_eq!(compute_object_types_supported(&[]), vec![0x00]);
-}
-
-#[test]
-fn compute_object_types_supported_old_bits_preserved() {
-    let old_types: Vec<u32> = vec![0, 1, 2, 3, 4, 5, 8, 13, 14, 19];
-    let bs = compute_object_types_supported(&old_types);
-    assert_eq!(bs[0], 0xFC);
-    assert_eq!(bs[1], 0x86);
-    assert_eq!(bs[2], 0x10);
 }
 
 #[test]
@@ -548,10 +501,10 @@ fn device_property_metadata_preserves_dynamic_list_and_write_dispatch() {
     use PropertyIdentifier as P;
 
     for segmentation_supported in [
-        Segmentation::NONE,
-        Segmentation::TRANSMIT,
-        Segmentation::RECEIVE,
-        Segmentation::BOTH,
+        Segmentation::NO_SEGMENTATION,
+        Segmentation::SEGMENTED_TRANSMIT,
+        Segmentation::SEGMENTED_RECEIVE,
+        Segmentation::SEGMENTED_BOTH,
     ] {
         let mut device = DeviceObject::new(DeviceConfig {
             identity: crate::DeviceIdentity::default().with_segmentation(segmentation_supported),
@@ -562,9 +515,10 @@ fn device_property_metadata_preserves_dynamic_list_and_write_dispatch() {
         // Bind, lose a sample, recover, and unbind on the same instance.
         for state in [0, 1, 2, 1, 0] {
             *clock.0.lock().unwrap() = (state == 1).then(|| clock_frame(12, 0));
-            device.bind_clock_internal(
-                (state != 0).then(|| Arc::new(clock.clone()) as Arc<dyn ClockReader>),
-            );
+            device.bind_clocks(&crate::traits::Clocks {
+                clock: (state != 0).then(|| Arc::new(clock.clone()) as Arc<dyn ClockReader>),
+                ..crate::traits::Clocks::default()
+            });
             let mut expected: Vec<_> = device.properties.keys().copied().collect();
             expected.extend([
                 P::OBJECT_LIST,
@@ -592,7 +546,15 @@ fn device_property_metadata_preserves_dynamic_list_and_write_dispatch() {
                     .collect::<Vec<_>>(),
                 expected
             );
-            assert_eq!(device.property_list().as_ref(), expected);
+            let listed: Vec<_> = expected
+                .iter()
+                .copied()
+                .filter(|p| *p != P::PROPERTY_LIST)
+                .collect();
+            assert_eq!(
+                crate::test_rows::listed(&device.property_metadata()),
+                crate::test_rows::listed_from(&listed)
+            );
             let wire: Vec<_> = expected
                 .iter()
                 .copied()
@@ -637,7 +599,7 @@ fn device_property_metadata_preserves_dynamic_list_and_write_dispatch() {
                         PropertyWriteCapability::ReadOnly
                     }
                 );
-                assert_eq!(device.is_writable_property(p), p == P::DESCRIPTION);
+                assert_eq!(is_writable_property(&device, p), p == P::DESCRIPTION);
                 let result = device.write_property(p, None, before.clone(), None);
                 if p == P::DESCRIPTION {
                     result.unwrap();

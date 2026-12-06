@@ -131,12 +131,13 @@ async fn third_peer_collision_preserves_both_incumbents() {
 #[path = "direct_reject_tests.rs"]
 mod direct_reject_tests;
 
+#[path = "direct_upgrade_key_tests.rs"]
+mod direct_upgrade_key_tests;
+
 async fn wait_counts(listener: &DirectListener, active: usize, pending: usize) {
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if listener.active_connections() == active
-                && listener.pending.load(std::sync::atomic::Ordering::Relaxed) == pending
-            {
+            if listener.active_connections() == active && listener.pending.total() == pending {
                 break;
             }
             tokio::task::yield_now().await;
@@ -377,5 +378,5 @@ async fn registered_listener_membership_survives_discovery_toggles() {
     listener.stop().await;
     assert_eq!(listener.membership.counts(), (0, 0));
     assert_eq!(listener.active_connections(), 0);
-    assert!(old.recv().await.is_err());
+    super::direct_close_tests::assert_goodbye(&old).await;
 }

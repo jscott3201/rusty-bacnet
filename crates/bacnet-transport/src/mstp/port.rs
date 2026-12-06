@@ -1,7 +1,10 @@
 use bacnet_mstp_codec::BROADCAST_MAC;
 use bacnet_mstp_core::{Duration as CoreDuration, QueueRefusal};
 use bacnet_time::HostClock;
-use bacnet_types::error::Error;
+use bacnet_types::data_link::DataLink;
+use bacnet_types::error::{Error, Lifecycle, Refusal};
+use bacnet_types::sync::MutexExt;
+use std::sync::Mutex as StdMutex;
 use tokio::sync::{Mutex, mpsc};
 
 use super::adapter::Task;
@@ -13,6 +16,7 @@ use super::{
 };
 use crate::port::{ReceivedNpdu, TransportPort};
 use crate::runtime_clock::tokio_clock;
+use crate::stopping::StopGate;
 
 // ---------------------------------------------------------------------------
 // MS/TP Transport
@@ -34,13 +38,46 @@ pub struct MstpTransport<S: SerialPort> {
     serial: Option<S>,
     config: MstpConfig,
     local_mac: [u8; 1],
+    /// What a send needs, from start on. A stop leaves it and closes its
+    /// queues, so every later send is refused (#2617).
     link: Option<Link>,
-    task: Option<tokio::task::JoinHandle<()>>,
+    /// The node's task and its thread, which a stop through `&self` ends;
+    /// only `start`, `stop` and `abort` lock it.
+    running: StdMutex<Running>,
+    /// One stop at a time (#2617).
+    stop_gate: StopGate,
     execution_mode: MstpExecutionMode,
-    dedicated_runtime: Option<DedicatedRuntime>,
     diagnostics: MstpDiagnostics,
     /// See [`Self::frame_tap`].
     frame_tap: crate::tap::FrameTap,
+}
+
+/// The started node: its task and, in dedicated execution, its thread. A
+/// stop takes each only once it has ended, so a cancelled stop leaves the
+/// rest to the next.
+#[derive(Default)]
+struct Running {
+    task: Option<tokio::task::JoinHandle<()>>,
+    runtime: Option<DedicatedRuntime>,
+}
+
+/// The node's task, which a stop waits for: back in [`Running`] if the
+/// wait is cancelled.
+struct Joining<'a> {
+    running: &'a StdMutex<Running>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Joining<'_> {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            lock(self.running).task = Some(task);
+        }
+    }
+}
+
+fn lock(running: &StdMutex<Running>) -> std::sync::MutexGuard<'_, Running> {
+    running.locked()
 }
 
 /// What a send needs from a started transport.
@@ -59,9 +96,9 @@ impl<S: SerialPort> MstpTransport<S> {
             config,
             local_mac: [mac],
             link: None,
-            task: None,
+            running: StdMutex::default(),
+            stop_gate: StopGate::default(),
             execution_mode: MstpExecutionMode::default(),
-            dedicated_runtime: None,
             diagnostics: MstpDiagnostics::new(),
             frame_tap: crate::tap::FrameTap::new(),
         }
@@ -151,31 +188,47 @@ impl<S: SerialPort> MstpTransport<S> {
             config: self.config.clone(),
             local_mac: self.local_mac,
             link: self.link.take(),
-            task: self.task.take(),
+            running: StdMutex::new(std::mem::take(self.running_mut())),
+            stop_gate: std::mem::take(&mut self.stop_gate),
             execution_mode: std::mem::take(&mut self.execution_mode),
-            dedicated_runtime: self.dedicated_runtime.take(),
             diagnostics: std::mem::replace(&mut self.diagnostics, MstpDiagnostics::new()),
             frame_tap: std::mem::replace(&mut self.frame_tap, crate::tap::FrameTap::new()),
         }
         // `self` now holds nothing its `Drop` would release.
     }
 
-    fn abort_task_and_release_state(&mut self) {
-        if let Some(task) = self.task.take() {
+    fn running_mut(&mut self) -> &mut Running {
+        self.running.get_mut_locked()
+    }
+
+    /// End the node without waiting, through `&self` (#2617): what an
+    /// abort and a drop do. The queues close, so every later send is
+    /// refused at once; the node's task is aborted, and the serial port
+    /// goes with it as the runtime drops it; a dedicated thread is told to
+    /// end. The task and the thread stay here, so a stop after an abort
+    /// still waits for both, and so for the serial port.
+    fn abort_task(&self) {
+        if let Some(link) = &self.link {
+            link.queues.close();
+        }
+        let mut running = lock(&self.running);
+        let Running { task, runtime } = &mut *running;
+        if let Some(task) = task {
+            if let Some(runtime) = runtime {
+                runtime.hold_until_node_dropped();
+            }
             task.abort();
         }
-        self.dedicated_runtime.take();
-        self.serial.take();
-        self.link.take();
+        if let Some(runtime) = runtime {
+            // The thread ends once its runtime has dropped the aborted node.
+            drop(runtime.stopping());
+        }
     }
 
     /// Queue an NPDU for the core, refusing it at once if it cannot be sent.
     fn enqueue(&self, destination: u8, npdu: &[u8]) -> Result<(), Error> {
         let Some(link) = &self.link else {
-            return Err(Error::Transport(std::io::Error::new(
-                std::io::ErrorKind::NotConnected,
-                "MS/TP transport not started",
-            )));
+            return Err(not_started());
         };
         let result = link
             .queues
@@ -184,22 +237,18 @@ impl<S: SerialPort> MstpTransport<S> {
         counts.publish_queues(&link.queues);
         match result {
             Ok(()) => Ok(()),
-            Err(EnqueueError::Closed) => Err(Error::Transport(std::io::Error::new(
-                std::io::ErrorKind::NotConnected,
-                "MS/TP transport is no longer running",
-            ))),
+            // Stopped, aborted, or the node's task ended: checked before the
+            // length, so a stopped port's refusal never draws a router's
+            // too-long reject.
+            Err(EnqueueError::Closed) => Err(no_longer_running()),
+            // Longer than the port's frames carry (#1833): a router answers
+            // it with reject reason 4, and a client may try a smaller one.
             Err(EnqueueError::Rejected(QueueRefusal::Oversize)) => {
                 increment(&counts.outbound_oversize);
-                let class = if self.config.extended_frames {
-                    "extended"
-                } else {
-                    "standard"
-                };
-                Err(Error::Encoding(format!(
-                    "MS/TP NPDU length {} exceeds {class}-frame maximum {}",
-                    npdu.len(),
-                    self.config.max_npdu_length()
-                )))
+                Err(Error::SendTooLong {
+                    length: npdu.len(),
+                    limit: self.config.max_npdu_length(),
+                })
             }
             Err(EnqueueError::Rejected(QueueRefusal::Full)) => {
                 increment(&counts.outbound_queue_full);
@@ -215,7 +264,46 @@ impl<S: SerialPort> MstpTransport<S> {
     }
 }
 
+/// What a send before start gets (#1833): the transport can start, so
+/// [`Lifecycle::NotRunning`].
+#[cold]
+#[inline(never)]
+fn not_started() -> Error {
+    Error::state(Lifecycle::NotRunning, "MS/TP transport not started")
+}
+
+/// What a start gets once the serial port went with an earlier start's
+/// task (#1833): [`Lifecycle::AlreadyStarted`] while that node runs, and
+/// [`Lifecycle::Closed`] once it `ended`, since the transport doesn't start
+/// again.
+#[cold]
+#[inline(never)]
+fn started_refusal(ended: bool) -> Error {
+    if ended {
+        Error::state(
+            Lifecycle::Closed,
+            "MS/TP transport is no longer running: it does not start again",
+        )
+    } else {
+        Error::state(Lifecycle::AlreadyStarted, "MS/TP transport already started")
+    }
+}
+
+/// What a send gets once the node's queues closed (#1833): after a stop or
+/// an abort, or once the node's task ended on a serial failure, which it
+/// reported then. The transport doesn't start again, so
+/// [`Lifecycle::Closed`]; nothing of the send was attempted.
+#[cold]
+#[inline(never)]
+fn no_longer_running() -> Error {
+    Error::state(Lifecycle::Closed, "MS/TP transport is no longer running")
+}
+
 impl<S: SerialPort> TransportPort for MstpTransport<S> {
+    fn data_link(&self) -> Option<DataLink> {
+        Some(DataLink::Mstp)
+    }
+
     fn supports_local_nonrouter_number_controls(&self) -> bool {
         true
     }
@@ -226,7 +314,14 @@ impl<S: SerialPort> TransportPort for MstpTransport<S> {
 
         let config = self.config.core_config()?;
         self.execution_mode.validate()?;
-        let not_started = || Error::Encoding("MS/TP transport already started".into());
+        // The serial port went with the first start's task: running, that
+        // is a second start; once the node ended (a stop, an abort, a
+        // serial failure), the transport doesn't start again (#1833).
+        let ended = self
+            .link
+            .as_ref()
+            .is_some_and(|link| link.queues.is_closed());
+        let not_started = || started_refusal(ended);
         self.serial
             .as_ref()
             .ok_or_else(not_started)?
@@ -235,7 +330,7 @@ impl<S: SerialPort> TransportPort for MstpTransport<S> {
 
         // The thread and its settings come first: if they fail, the serial
         // port stays here for another try.
-        let (dedicated_runtime, status) = match &self.execution_mode {
+        let (mut dedicated_runtime, status) = match &self.execution_mode {
             MstpExecutionMode::Tokio => (None, MstpExecutionStatus::default()),
             MstpExecutionMode::DedicatedThread(thread) => {
                 let (runtime, status) = DedicatedRuntime::new(thread.clone()).await?;
@@ -257,44 +352,86 @@ impl<S: SerialPort> TransportPort for MstpTransport<S> {
             transmit_pad: self.config.transmit_latency_pad,
             tap: self.frame_tap.clone(),
         };
-        let task = match &dedicated_runtime {
-            Some(runtime) => runtime.handle.spawn(task.run()),
+        let task = match &mut dedicated_runtime {
+            Some(runtime) => runtime.spawn(task.run()),
             None => tokio::spawn(task.run()),
         };
-        self.dedicated_runtime = dedicated_runtime;
         self.diagnostics.counters.publish_execution(status);
-        self.task = Some(task);
+        *self.running_mut() = Running {
+            task: Some(task),
+            runtime: dedicated_runtime,
+        };
         self.link = Some(Link {
             queues,
             clock,
             queue_max_age: config.queue_max_age,
         });
+        self.stop_gate.open();
         Ok(npdu_rx)
     }
 
-    async fn stop(&mut self) -> Result<(), Error> {
-        if let Some(task) = self.task.take() {
-            task.abort();
-            let _ = task.await;
+    /// Stop through a shared reference (#2617). Later sends are refused at
+    /// once, with the error for a transport no longer running; queued NPDUs
+    /// go with the task, which is aborted and joined, and the serial port
+    /// with it; then a dedicated thread ends. The stop hands no token on.
+    /// The transport does not start again after a stop: its serial port
+    /// went with the task.
+    async fn stop(&self) -> Result<(), Error> {
+        let Some(stopping) = self.stop_gate.enter().await else {
+            return Ok(());
+        };
+        // The node's own close on exit misses a task aborted before it ran.
+        if let Some(link) = &self.link {
+            link.queues.close();
         }
-        if let Some(runtime) = self.dedicated_runtime.take() {
-            runtime.stop().await;
+        let joining = {
+            let mut running = lock(&self.running);
+            running.task.take().map(|task| {
+                // The node ends on its own thread; test time waits for it.
+                let held = running.runtime.as_ref().map(DedicatedRuntime::hold_time);
+                if let Some(runtime) = &running.runtime {
+                    runtime.hold_until_node_dropped();
+                }
+                task.abort();
+                (held, task)
+            })
+        };
+        if let Some((_held, task)) = joining {
+            // A join cancelled here puts the task back for the next stop.
+            let mut joining = Joining {
+                running: &self.running,
+                task: Some(task),
+            };
+            if let Some(task) = joining.task.as_mut() {
+                let _ = task.await;
+            }
+            joining.task = None;
         }
-        // Queued NPDUs go with the task; later sends are refused.
-        self.link = None;
+        // The thread ends once the task is joined; it stays here until it
+        // has, so a cancelled stop leaves the wait to the next.
+        let ending = lock(&self.running)
+            .runtime
+            .as_mut()
+            .map(|runtime| (runtime.hold_time(), runtime.stopping()));
+        if let Some((_held, mut finished)) = ending {
+            // Returns once the thread sends, or with an error once it has
+            // gone: either way, it has ended.
+            let _ = finished.changed().await;
+        }
+        lock(&self.running).runtime.take();
+        stopping.finish();
         Ok(())
     }
 
-    fn abort(&mut self) {
-        self.abort_task_and_release_state();
+    fn abort(&self) {
+        self.abort_task();
     }
 
     async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {
         let [destination] = mac else {
-            return Err(Error::Encoding(format!(
-                "MS/TP MAC must be 1 byte, got {}",
-                mac.len()
-            )));
+            return Err(Error::InvalidArgument(
+                Refusal::new("MS/TP MAC must be 1 byte, got {}").with_value(mac.len() as u64),
+            ));
         };
         self.enqueue(*destination, npdu)
     }
@@ -344,7 +481,7 @@ impl<S: SerialPort> TransportPort for MstpTransport<S> {
 
 impl<S: SerialPort> Drop for MstpTransport<S> {
     fn drop(&mut self) {
-        self.abort_task_and_release_state();
+        self.abort_task();
     }
 }
 
@@ -413,12 +550,12 @@ impl SerialPort for LoopbackSerial {
         {
             own.send(data.to_vec())
                 .await
-                .map_err(|_| Error::Encoding("loopback echo failed".into()))?;
+                .map_err(|_| Error::state(Lifecycle::Closed, "loopback echo failed"))?;
         }
         self.tx
             .send(data.to_vec())
             .await
-            .map_err(|_| Error::Encoding("loopback write failed".into()))
+            .map_err(|_| Error::state(Lifecycle::Closed, "loopback write failed"))
     }
 
     async fn drain(&self) -> Result<(), Error> {
@@ -450,7 +587,7 @@ impl SerialPort for LoopbackSerial {
                     leftover.extend_from_slice(&data[len..]);
                     return Ok(len);
                 }
-                None => return Err(Error::Encoding("loopback channel closed".into())),
+                None => return Err(Error::state(Lifecycle::Closed, "loopback channel closed")),
             }
         }
     }
@@ -461,94 +598,5 @@ impl SerialPort for LoopbackSerial {
 }
 
 #[cfg(test)]
-mod abort_tests {
-    use std::future::pending;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
-
-    use super::*;
-
-    struct ExclusiveSerial(Arc<AtomicBool>);
-
-    impl ExclusiveSerial {
-        fn open(in_use: Arc<AtomicBool>) -> Option<Self> {
-            in_use
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .ok()
-                .map(|_| Self(in_use))
-        }
-    }
-
-    impl Drop for ExclusiveSerial {
-        fn drop(&mut self) {
-            self.0.store(false, Ordering::SeqCst);
-        }
-    }
-
-    impl SerialPort for ExclusiveSerial {
-        async fn write(&self, _data: &[u8]) -> Result<(), Error> {
-            Ok(())
-        }
-
-        async fn read(&self, _buf: &mut [u8]) -> Result<usize, Error> {
-            pending().await
-        }
-    }
-
-    async fn reopen(in_use: &Arc<AtomicBool>) -> ExclusiveSerial {
-        tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                if let Some(serial) = ExclusiveSerial::open(in_use.clone()) {
-                    break serial;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("aborted receive task retained the serial resource")
-    }
-
-    #[tokio::test]
-    async fn abort_takes_task_and_releases_serial_for_reopen() {
-        let in_use = Arc::new(AtomicBool::new(false));
-        let serial = ExclusiveSerial::open(in_use.clone()).unwrap();
-        let mut transport = MstpTransport::new(serial, MstpConfig::default());
-        let _rx = transport.start().await.unwrap();
-        assert!(ExclusiveSerial::open(in_use.clone()).is_none());
-
-        transport.abort();
-        assert!(transport.task.is_none());
-        assert!(transport.link.is_none());
-        assert!(transport.send_broadcast(&[1, 0]).await.is_err());
-        drop(reopen(&in_use).await);
-        assert!(!in_use.load(Ordering::SeqCst));
-    }
-
-    #[tokio::test]
-    async fn drop_aborts_task_and_releases_serial_for_reopen() {
-        let in_use = Arc::new(AtomicBool::new(false));
-        let serial = ExclusiveSerial::open(in_use.clone()).unwrap();
-        let mut transport = MstpTransport::new(serial, MstpConfig::default());
-        let _rx = transport.start().await.unwrap();
-
-        drop(transport);
-        drop(reopen(&in_use).await);
-        assert!(!in_use.load(Ordering::SeqCst));
-    }
-
-    #[tokio::test]
-    async fn a_refused_configuration_keeps_the_serial_port() {
-        let in_use = Arc::new(AtomicBool::new(false));
-        let serial = ExclusiveSerial::open(in_use.clone()).unwrap();
-        let config = MstpConfig {
-            this_station: 9,
-            max_master: 7,
-            ..MstpConfig::default()
-        };
-        let mut transport = MstpTransport::new(serial, config);
-        let error = transport.start().await.unwrap_err();
-        assert!(error.to_string().contains("exceeds configured max_master"));
-        assert!(transport.serial.is_some(), "the serial port was consumed");
-    }
-}
+#[path = "port_abort_tests.rs"]
+mod abort_tests;

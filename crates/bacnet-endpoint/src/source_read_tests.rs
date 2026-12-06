@@ -1,5 +1,6 @@
+use super::eventually::eventually;
 use super::*;
-use crate::bip::BipEndpointBuilder;
+use crate::session::bus_port::bus_port;
 use bacnet_encoding::apdu::{
     AbortPdu, ComplexAck, ErrorPdu, RejectPdu, SimpleAck, decode_apdu, encode_apdu,
 };
@@ -8,8 +9,8 @@ use bacnet_npdu::NetworkPriority;
 use bacnet_objects::audit::AuditReporterObject;
 use bacnet_services::audit::AuditNotificationRequest;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
-use bacnet_transport::bip::BipTransport;
 use bacnet_transport::bvll::{decode_bip_mac, encode_bip_mac};
+use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::MacAddr;
 use bacnet_types::bitstring::{AuditOperationFlags, BACnetPriorityFilter};
 use bacnet_types::constructed::{BACnetAuditNotification, BACnetObjectSelector, BACnetRecipient};
@@ -22,7 +23,14 @@ use bytes::{Bytes, BytesMut};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use tokio::time::{Duration, timeout};
 
+/// How long a test waits for a frame or a condition. Every test here runs
+/// on paused time, over [`bus_port`] or a loopback transport, so this is
+/// Tokio time, not the host's: a stalled host can't use it up, and a wait
+/// that never succeeds fails after 2 s of it (#2293). A wait in a loop must
+/// go through [`eventually`], since a loop that only yields stops paused
+/// time and its deadline never comes.
 const WAIT: Duration = Duration::from_secs(2);
+
 fn oid(kind: ObjectType, instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(kind, instance).unwrap()
 }
@@ -33,13 +41,16 @@ fn target() -> ObjectIdentifier {
     oid(ObjectType::ANALOG_VALUE, 7)
 }
 fn database(confirmed: bool) -> ObjectDatabase {
-    let mut db = crate::DeviceIdentity::new(123, 42)
-        .unwrap()
-        .build_database()
-        .unwrap();
+    database_for(&crate::DeviceIdentity::new(123, 42).unwrap(), confirmed)
+}
+/// [`database`] for Device `identity`.
+fn database_for(identity: &crate::DeviceIdentity, confirmed: bool) -> ObjectDatabase {
+    let mut db = identity.build_database().unwrap();
     let mut reporter = AuditReporterObject::new(1, "Source").unwrap();
     reporter
-        .configure_audit_reporter_internal(
+        .audit_reporter_mut()
+        .expect("an Audit Reporter")
+        .configure(
             AuditLevel::AUDIT_ALL,
             AuditOperationFlags::from_bits(1).unwrap(),
             confirmed,
@@ -52,50 +63,89 @@ fn database(confirmed: bool) -> ObjectDatabase {
     db
 }
 async fn network() -> (
-    NetworkLayer<BipTransport>,
+    NetworkLayer<TestTransport>,
     bacnet_network::layer::ApduReceiver,
 ) {
-    let mut network = NetworkLayer::new(BipTransport::new(
-        Ipv4Addr::LOCALHOST,
-        0,
-        Ipv4Addr::BROADCAST,
-    ));
+    let mut network = NetworkLayer::new(bus_port());
     let receiver = network.start().await.unwrap();
     (network, receiver)
 }
-fn address(network: &NetworkLayer<BipTransport>) -> SocketAddrV4 {
+fn address(network: &NetworkLayer<TestTransport>) -> SocketAddrV4 {
     let (ip, port) = decode_bip_mac(network.local_mac()).unwrap();
     SocketAddrV4::new(ip.into(), port)
 }
 fn session(
+    db: ObjectDatabase,
+    role: SessionRole,
+    sink: &NetworkLayer<TestTransport>,
+) -> EndpointSession<TestTransport> {
+    session_on(bus_port(), db, role, sink)
+}
+/// [`session`] on `link`, such as a [`bus_port`] behind a test hook.
+fn session_on(
+    link: TestTransport,
     mut db: ObjectDatabase,
     role: SessionRole,
-    sink: &NetworkLayer<BipTransport>,
-) -> EndpointSession<BipTransport> {
+    sink: &NetworkLayer<TestTransport>,
+) -> EndpointSession<TestTransport> {
     db.get_mut(&oid(ObjectType::DEVICE, 123))
         .unwrap()
         .device_authority_internal()
         .unwrap()
         .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 999)))
         .unwrap();
-    let session = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(role)
-        .database(db)
-        .client_timers(100, 0)
-        .source_audit_device_binding(oid(ObjectType::DEVICE, 999), address(sink))
-        .build_session()
+    let config = SessionConfig {
+        apdu_timeout_ms: 100,
+        apdu_retries: 0,
+        ..SessionConfig::default()
+    };
+    let mut session = EndpointSession::new(link, role, config)
         .unwrap()
+        .with_database(db)
         .with_source_audit_reporter(selected());
+    session
+        .source_audit_bindings
+        .push((oid(ObjectType::DEVICE, 999), address(sink)));
+    // A server role runs a full server on the node's identity; this one
+    // lets any peer write, and decides mutations, as source Audit requires.
     if role == SessionRole::Both {
-        session.with_device_writes(Arc::new(|_| true))
+        session
+            .device(crate::DeviceIdentity::new(123, 42).unwrap())
+            .with_server(allowing())
     } else {
         session
     }
 }
+/// Check a record's timestamp: the Device's date and time where the
+/// session runs a full server (`clocked`), whose clock the database reads
+/// (#2617), and its `sequence` number otherwise.
+#[track_caller]
+fn assert_stamp(stamp: &Option<BACnetTimeStamp>, clocked: bool, sequence: u16) {
+    if clocked {
+        assert!(
+            matches!(stamp, Some(BACnetTimeStamp::DateTime { .. })),
+            "{stamp:?}"
+        );
+    } else {
+        assert_eq!(stamp, &Some(BACnetTimeStamp::SequenceNumber(sequence)));
+    }
+}
+/// A server whose policy lets any peer write: it decides mutations.
+fn allowing<T: TransportPort + 'static>() -> bacnet_server::server::ServerBuilder<T> {
+    bacnet_server::server::BACnetServer::generic_builder().policy(
+        bacnet_server::policy::FnPolicy::new()
+            .inline()
+            .mutation(|_| true),
+    )
+}
+/// A session on its own [`bus_port`], with no database or source Audit.
+fn bare_session(role: SessionRole, config: SessionConfig) -> EndpointSession<TestTransport> {
+    EndpointSession::new(bus_port(), role, config).unwrap()
+}
 async fn receive(receiver: &mut bacnet_network::layer::ApduReceiver) -> ReceivedApdu {
     timeout(WAIT, receiver.recv()).await.unwrap().unwrap()
 }
-async fn send(network: &NetworkLayer<BipTransport>, mac: &[u8], pdu: Apdu) {
+async fn send(network: &NetworkLayer<TestTransport>, mac: &[u8], pdu: Apdu) {
     let mut bytes = BytesMut::new();
     encode_apdu(&mut bytes, &pdu).unwrap();
     network
@@ -111,7 +161,8 @@ fn ack(invoke: u8, request: &ReadPropertyRequest) -> Apdu {
         property_array_index: request.property_array_index,
         property_value: vec![0x21, 42],
     }
-    .encode(&mut service);
+    .encode(&mut service)
+    .unwrap();
     Apdu::ComplexAck(ComplexAck {
         segmented: false,
         more_follows: false,
@@ -157,7 +208,7 @@ fn notification(envelope: &ReceivedApdu, confirmed: bool) -> (BACnetAuditNotific
     assert_eq!(request.notifications.len(), 1);
     (request.notifications.remove(0), invoke)
 }
-async fn reliability(session: &EndpointSession<BipTransport>) -> u32 {
+async fn reliability<T: TransportPort + 'static>(session: &EndpointSession<T>) -> u32 {
     let db = session.database.as_ref().unwrap().read().await;
     let PropertyValue::Enumerated(value) = db
         .get(&selected())
@@ -169,25 +220,55 @@ async fn reliability(session: &EndpointSession<BipTransport>) -> u32 {
     };
     value
 }
+/// The session's client, shared with the tasks that call it.
+type Client = Arc<bacnet_client::client::BACnetClient<TestTransport>>;
+
+/// The one client a running session gives at a time.
+fn client_of(session: &EndpointSession<TestTransport>) -> Client {
+    Arc::new(session.client().unwrap())
+}
+
+/// A ReadProperty of `target()`, in a task of its own.
 fn start_read(
-    session: &EndpointSession<BipTransport>,
+    client: &Client,
     target_mac: &[u8],
     property: PropertyIdentifier,
     index: Option<u32>,
 ) -> tokio::task::JoinHandle<Result<ReadPropertyACK, Error>> {
-    let handle = session.cloned_client_handle().unwrap();
+    let client = Arc::clone(client);
     let mac = target_mac.to_vec();
-    tokio::spawn(async move { handle.read_property(&mac, target(), property, index).await })
+    tokio::spawn(async move {
+        client
+            .read_property(&mac[..], target(), property, index)
+            .await
+    })
 }
 
-#[tokio::test]
+/// Station `n` on the link, with no node behind it: nothing it is sent
+/// is answered. Each is a source Audit lane of its own (#2652).
+fn silent(n: usize) -> [u8; 6] {
+    encode_bip_mac([127, 0, 0, 1], u16::try_from(n + 1).unwrap())
+}
+
+/// The station of the `n`th of the 64 requests that fill the slots, a
+/// lane's share to each of 16 stations: the first is `peer`, so what
+/// reaches it is seen, and the rest are [`silent`].
+fn filling(peer: &NetworkLayer<TestTransport>, n: usize) -> Vec<u8> {
+    match n / crate::source_audit::slots::LANE_SHARE {
+        0 => peer.local_mac().to_vec(),
+        lane => silent(lane).to_vec(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn source_read_wire_fields_both_roles_modes_and_result_before_delivery() {
-    let (mut peer, mut requests) = network().await;
-    let (mut sink, mut records) = network().await;
+    let (peer, mut requests) = network().await;
+    let (sink, mut records) = network().await;
     for role in [SessionRole::ClientOnly, SessionRole::Both] {
         for confirmed in [false, true] {
             let mut session = session(database(confirmed), role, &sink);
             session.start().await.unwrap();
+            let client = client_of(&session);
             assert!(records.try_recv().is_err());
             // Reserve a competing request ID to prove record IDs are not guessed.
             let lease = session
@@ -200,7 +281,7 @@ async fn source_read_wire_fields_both_roles_modes_and_result_before_delivery() {
                 )
                 .unwrap();
             let read = start_read(
-                &session,
+                &client,
                 peer.local_mac(),
                 PropertyIdentifier::OBJECT_NAME,
                 Some(2),
@@ -213,10 +294,7 @@ async fn source_read_wire_fields_both_roles_modes_and_result_before_delivery() {
             // Confirmed audit ACK deliberately withheld until after caller result.
             let envelope = receive(&mut records).await;
             let (record, notification_invoke) = notification(&envelope, confirmed);
-            assert_eq!(
-                record.source_timestamp,
-                Some(BACnetTimeStamp::SequenceNumber(0))
-            );
+            assert_stamp(&record.source_timestamp, role == SessionRole::Both, 0);
             assert_eq!(
                 record.source_device,
                 BACnetRecipient::Device(oid(ObjectType::DEVICE, 123))
@@ -270,10 +348,10 @@ async fn source_read_wire_fields_both_roles_modes_and_result_before_delivery() {
 
 /// With several Devices the lowest is this device (#1204): source audit starts
 /// beside a higher Device and every record names the lowest.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn source_read_identity_is_the_lowest_of_several_devices() {
-    let (mut peer, mut requests) = network().await;
-    let (mut sink, mut records) = network().await;
+    let (peer, mut requests) = network().await;
+    let (sink, mut records) = network().await;
     let mut db = database(false);
     let mut other = crate::DeviceIdentity::new(456, 42)
         .unwrap()
@@ -288,8 +366,9 @@ async fn source_read_identity_is_the_lowest_of_several_devices() {
     .unwrap();
     let mut session = session(db, SessionRole::ClientOnly, &sink);
     session.start().await.unwrap();
+    let client = client_of(&session);
     let read = start_read(
-        &session,
+        &client,
         peer.local_mac(),
         PropertyIdentifier::OBJECT_NAME,
         None,
@@ -308,15 +387,20 @@ async fn source_read_identity_is_the_lowest_of_several_devices() {
     sink.stop().await.unwrap();
 }
 
-#[tokio::test]
+/// A peer's Error, Reject and Abort, no answer, and an answer that doesn't
+/// answer the read are each recorded with their Result. No answer is
+/// TIMEOUT, though the client reports it to its caller as an Abort for its
+/// transaction's timeout.
+#[tokio::test(start_paused = true)]
 async fn source_read_peer_and_local_failure_outcomes_are_not_success() {
-    let (mut peer, mut requests) = network().await;
-    let (mut sink, mut records) = network().await;
+    let (peer, mut requests) = network().await;
+    let (sink, mut records) = network().await;
     let mut session = session(database(false), SessionRole::ClientOnly, &sink);
     session.start().await.unwrap();
+    let client = client_of(&session);
     for case in 0..7 {
         let read = start_read(
-            &session,
+            &client,
             peer.local_mac(),
             PropertyIdentifier::PRESENT_VALUE,
             None,
@@ -383,9 +467,9 @@ async fn source_read_peer_and_local_failure_outcomes_are_not_success() {
         if let Some(reply) = reply {
             send(&peer, &envelope.source_mac, reply).await;
         }
-        assert!(read.await.unwrap().is_err());
+        assert!(read.await.unwrap().is_err(), "case {case}");
         let (record, _) = notification(&receive(&mut records).await, false);
-        assert_eq!(record.result, Some(expected));
+        assert_eq!(record.result, Some(expected), "case {case}");
         assert_eq!(record.invoke_id, Some(invoke_id));
         assert_eq!(
             record.source_timestamp,
@@ -397,15 +481,18 @@ async fn source_read_peer_and_local_failure_outcomes_are_not_success() {
     sink.stop().await.unwrap();
 }
 
-#[tokio::test]
+/// A caller that goes away loses nothing: the session's task retries with
+/// the same invoke ID and records the answer once.
+#[tokio::test(start_paused = true)]
 async fn source_read_dropped_waiter_retries_once_per_logical_request() {
-    let (mut peer, mut requests) = network().await;
-    let (mut sink, mut records) = network().await;
+    let (peer, mut requests) = network().await;
+    let (sink, mut records) = network().await;
     let mut session = session(database(false), SessionRole::Both, &sink);
     session.client_config.apdu_retries = 1;
     session.start().await.unwrap();
+    let client = client_of(&session);
     let read = start_read(
-        &session,
+        &client,
         peer.local_mac(),
         PropertyIdentifier::PRESENT_VALUE,
         None,
@@ -415,33 +502,36 @@ async fn source_read_dropped_waiter_retries_once_per_logical_request() {
     read.abort();
     let _ = read.await;
     let second = receive(&mut requests).await;
-    assert_eq!(read_request(&second).0, invoke);
+    assert_eq!(second.apdu, first.apdu);
     send(&peer, &second.source_mac, ack(invoke, &rp)).await;
     let (record, _) = notification(&receive(&mut records).await, false);
     assert_eq!(record.invoke_id, Some(invoke));
     assert_eq!(record.result, None);
-    assert_eq!(
-        record.source_timestamp,
-        Some(BACnetTimeStamp::SequenceNumber(0))
-    );
+    assert_stamp(&record.source_timestamp, true, 0);
     assert!(
         timeout(Duration::from_millis(30), records.recv())
             .await
             .is_err()
     );
+    eventually(WAIT, "the invoke ID is free", async || {
+        session.coordinator.active_count().unwrap() == 0
+    })
+    .await;
     session.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn source_read_selector_preflight_is_atomic_and_adapter_rejects_mutation() {
-    let (mut sink, _records) = network().await;
+    let (sink, _records) = network().await;
     for selectors in [vec![], vec![BACnetObjectSelector::None]] {
         let mut db = database(false);
         db.get_mut(&selected())
             .unwrap()
-            .configure_audit_reporter_internal(
+            .audit_reporter_mut()
+            .expect("an Audit Reporter")
+            .configure(
                 AuditLevel::AUDIT_ALL,
                 AuditOperationFlags::from_bits(1).unwrap(),
                 false,
@@ -467,7 +557,9 @@ async fn source_read_selector_preflight_is_atomic_and_adapter_rejects_mutation()
             PropertyValue::Boolean(false)
         );
         object
-            .configure_audit_reporter_internal(
+            .audit_reporter_mut()
+            .expect("an Audit Reporter")
+            .configure(
                 AuditLevel::AUDIT_ALL,
                 AuditOperationFlags::from_bits(1).unwrap(),
                 false,
@@ -482,7 +574,9 @@ async fn source_read_selector_preflight_is_atomic_and_adapter_rejects_mutation()
             let object = db.get_mut(&selected()).unwrap();
             assert!(
                 object
-                    .configure_audit_reporter_internal(
+                    .audit_reporter_mut()
+                    .expect("an Audit Reporter")
+                    .configure(
                         AuditLevel::NONE,
                         AuditOperationFlags::empty(),
                         true,
@@ -525,12 +619,12 @@ mod property_identity;
 #[path = "source_rpm_tests.rs"]
 mod rpm;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn source_read_ignores_remote_and_same_oid_local_value_object_policy() {
     use bacnet_objects::{analog::AnalogValueObject, audit::ObjectAuditPolicy};
     use bacnet_server::server::{BACnetServer, ServerConfig};
     use bacnet_types::enums::EngineeringUnits;
-    let (mut sink, mut records) = network().await;
+    let (sink, mut records) = network().await;
     let policy = ObjectAuditPolicy {
         level: Some(AuditLevel::NONE),
         operations: Some(AuditOperationFlags::empty()),
@@ -550,7 +644,7 @@ async fn source_read_ignores_remote_and_same_oid_local_value_object_policy() {
             ..Default::default()
         },
         remote_db,
-        BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST),
+        bus_port(),
     )
     .await
     .unwrap();
@@ -561,13 +655,12 @@ async fn source_read_ignores_remote_and_same_oid_local_value_object_policy() {
     db.add(Box::new(local)).unwrap();
     let mut session = session(db, SessionRole::ClientOnly, &sink);
     session.start().await.unwrap();
+    let client = client_of(&session);
     for property in [
         PropertyIdentifier::AUDITABLE_OPERATIONS,
         PropertyIdentifier::PRESENT_VALUE,
     ] {
-        let result = session
-            .client()
-            .unwrap()
+        let result = client
             .read_property(remote_server.local_mac(), target(), property, None)
             .await
             .unwrap();
@@ -594,5 +687,14 @@ mod delay_rejection;
 #[path = "source_write_tests.rs"]
 mod write;
 
+#[path = "source_full_client_tests.rs"]
+mod full_client;
+
 #[path = "source_reinitialize_tests.rs"]
 mod reinitialize;
+
+#[path = "source_server_tests.rs"]
+mod server;
+
+#[path = "source_link_tests.rs"]
+mod links;

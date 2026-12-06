@@ -1,3 +1,4 @@
+use crate::client::Station;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -35,7 +36,7 @@ async fn receive_invoke_id(
 async fn wait_for_active_count(client: &BACnetClient<LoopbackTransport>, expected: usize) {
     timeout(Duration::from_secs(2), async {
         loop {
-            if client.tsm.lock().await.coordinated_active_count() == expected {
+            if client.tsm.lock().coordinated_active_count() == expected {
                 return;
             }
             tokio::task::yield_now().await;
@@ -49,7 +50,6 @@ async fn seed_pending_transaction(client: &BACnetClient<LoopbackTransport>) {
     client
         .tsm
         .lock()
-        .await
         .register_coordinated_transaction_with_progress(
             MacAddr::from_slice(ROUTER_MAC),
             CanonicalPeer::direct(ROUTER_MAC),
@@ -67,10 +67,10 @@ async fn client_stop_releases_coordinated_pending_transactions() {
         .await
         .unwrap();
     seed_pending_transaction(&client).await;
-    assert_eq!(client.tsm.lock().await.coordinated_active_count(), 1);
+    assert_eq!(client.tsm.lock().coordinated_active_count(), 1);
 
     client.stop().await.unwrap();
-    assert_eq!(client.tsm.lock().await.coordinated_active_count(), 0);
+    assert_eq!(client.tsm.lock().coordinated_active_count(), 0);
 }
 
 #[tokio::test]
@@ -82,10 +82,10 @@ async fn client_drop_releases_coordinated_pending_transactions() {
         .unwrap();
     seed_pending_transaction(&client).await;
     let tsm = Arc::clone(&client.tsm);
-    assert_eq!(tsm.lock().await.coordinated_active_count(), 1);
+    assert_eq!(tsm.lock().coordinated_active_count(), 1);
 
     drop(client);
-    assert_eq!(tsm.lock().await.coordinated_active_count(), 0);
+    assert_eq!(tsm.lock().coordinated_active_count(), 0);
 }
 
 #[tokio::test]
@@ -103,8 +103,8 @@ async fn initial_send_failure_cancels_the_exact_coordinated_lease() {
             .await
             .is_err()
     );
-    assert_eq!(client.tsm.lock().await.pending_count(), 0);
-    assert_eq!(client.tsm.lock().await.coordinated_active_count(), 0);
+    assert_eq!(client.tsm.lock().pending_count(), 0);
+    assert_eq!(client.tsm.lock().coordinated_active_count(), 0);
 
     client.stop().await.unwrap();
 }
@@ -139,13 +139,13 @@ async fn client_uses_one_global_generation_safe_pool_across_direct_and_routed_pe
                     .await
             })
         } else {
-            let destination = index.to_be_bytes().to_vec();
+            // Two octets are LonTalk's: a first octet of 0x00 would be a
+            // broadcast there, which no confirmed request goes to (#2709).
+            let destination = (0x0100 | index).to_be_bytes().to_vec();
             tokio::spawn(async move {
                 request_client
-                    .confirmed_request_routed(
-                        ROUTER_MAC,
-                        index,
-                        &destination,
+                    .confirmed_request(
+                        &Station::routed(ROUTER_MAC, index, &destination),
                         ConfirmedServiceChoice::READ_PROPERTY,
                         &[0x0C],
                     )
@@ -167,7 +167,8 @@ async fn client_uses_one_global_generation_safe_pool_across_direct_and_routed_pe
     .expect("exhaustion did not return synchronously");
     assert!(matches!(
         exhausted,
-        Err(Error::Encoding(message)) if message == "all invoke IDs exhausted for destination"
+        Err(Error::LimitReached(message))
+            if message.to_string() == "invoke IDs exhausted: none free in the client's share of the pool"
     ));
     assert!(
         timeout(Duration::from_millis(50), peer_rx.recv())

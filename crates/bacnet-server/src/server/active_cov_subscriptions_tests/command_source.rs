@@ -60,7 +60,7 @@ async fn source(
 }
 async fn bind(wire: &Wire, peer: &Peer, instance: u32, ago: Duration) {
     let oid = ObjectIdentifier::new(ObjectType::DEVICE, instance).unwrap();
-    wire.server.device_bindings.write().await.observe_i_am_at(
+    wire.server.device_bindings.write().await.bind_found_at(
         oid,
         &peer.mac,
         peer.network.as_ref(),
@@ -198,7 +198,7 @@ async fn command_source_wire_origin_correlation_and_original_owner_matrix() {
 
 #[tokio::test]
 async fn command_source_local_required_identity_membership_and_owner_replacement() {
-    for instances in [vec![], vec![ObjectIdentifier::WILDCARD_INSTANCE], vec![813]] {
+    for instances in [vec![], vec![813]] {
         let mut wire = Wire::start_with_devices(ServerConfig::default(), &instances).await;
         let has_device = instances == [813];
         for initiating in [
@@ -387,7 +387,8 @@ async fn command_source_wire_wpm_prefix_and_create_initial_values_rollback() {
                 object_specifier: ObjectSpecifier::Identifier(oid),
                 list_of_initial_values: values,
             }
-            .encode(&mut bytes);
+            .encode(&mut bytes)
+            .unwrap();
             let response = wire
                 .send(&routed(), (ConfirmedServiceChoice::CREATE_OBJECT, bytes))
                 .await;
@@ -409,3 +410,7 @@ async fn command_source_wire_wpm_prefix_and_create_initial_values_rollback() {
     }
     wire.server.stop().await.unwrap();
 }
+
+// An I-Am the server did not ask for names no source (#2825).
+#[path = "claimed_source.rs"]
+mod claimed_source;

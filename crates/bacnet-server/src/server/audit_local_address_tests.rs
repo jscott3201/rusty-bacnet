@@ -253,7 +253,9 @@ async fn a_change_between_recipients_that_both_resolve_sends_no_broadcast() {
 }
 
 /// Health follows the network's number as the server's Number worker takes
-/// each announcement, before any audited operation.
+/// it, before any audited operation: each time from a router's announcement
+/// and its answer to the question that draws, a window and a router check
+/// later (#2839).
 #[tokio::test(start_paused = true)]
 async fn the_reporters_health_follows_each_change_of_number() {
     let (inbound, incoming) = mpsc::channel(8);
@@ -280,18 +282,25 @@ async fn the_reporters_health_follows_each_change_of_number() {
         (REMOTE_NETWORK, Reliability::CONFIGURATION_ERROR),
     ] {
         let [high, low] = number.to_be_bytes();
-        inbound
-            .send(ReceivedNpdu {
-                direct_response: None,
-                npdu: Bytes::copy_from_slice(&[1, 0x80, 0x13, high, low, 1]),
-                source_mac: MacAddr::from_slice(&NEW_STATION),
-                link_layer_group: true,
-                data_attributes: Vec::new(),
-                provenance: TransportProvenance::unverified(),
-                reply_tx: None,
-            })
-            .await
-            .unwrap();
+        // Past any hold the last announcement's question took.
+        tokio::time::sleep(Duration::from_secs(1_260)).await;
+        for _ in 0..2 {
+            inbound
+                .send(ReceivedNpdu {
+                    direct_response: None,
+                    npdu: Bytes::copy_from_slice(&[1, 0x80, 0x13, high, low, 1]),
+                    source_mac: MacAddr::from_slice(&NEW_STATION),
+                    link_layer_group: true,
+                    data_attributes: Vec::new(),
+                    provenance: TransportProvenance::unverified(),
+                    reply_tx: None,
+                })
+                .await
+                .unwrap();
+            settle().await;
+        }
+        // The window, then the router check.
+        tokio::time::sleep(Duration::from_millis(12_100 + 3_100)).await;
         let mut reached = false;
         for _ in 0..50 {
             settle().await;

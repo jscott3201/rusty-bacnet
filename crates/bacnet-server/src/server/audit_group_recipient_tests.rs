@@ -135,3 +135,240 @@ async fn an_address_recipient_at_a_group_address_is_refused() {
     );
     fixture.server.stop().await.unwrap();
 }
+
+/// #2732: a Device recipient bound through a router at a broadcast or group
+/// form on its network keeps its route for an unconfirmed reporter, whose
+/// record still goes there through the router. A confirmed reporter has no
+/// route to it: it reads a configuration error from the start, as for a
+/// binding at a group address of the link (#1493), and sends nothing.
+#[tokio::test(start_paused = true)]
+async fn a_device_bound_at_a_remote_broadcast_form_gets_unconfirmed_records_only() {
+    let recipient = oid(ObjectType::DEVICE, 20);
+    for form in crate::server::event_recipient_route::broadcast_station_tests::FORMS {
+        for confirmed in [false, true] {
+            let mut reporter = reporter();
+            reporter
+                .set_issue_confirmed_notifications(confirmed)
+                .unwrap();
+            let mut fixture = try_server(
+                reporter,
+                &[10],
+                Some(BACnetRecipient::Device(recipient)),
+                vec![DeviceBinding::routed(recipient, 5, form, LOGGER).unwrap()],
+            )
+            .await
+            .expect("a Device recipient starts");
+            let case = format!("{form:02X?}, confirmed {confirmed}");
+            let expected = if confirmed {
+                Reliability::CONFIGURATION_ERROR
+            } else {
+                Reliability::NO_FAULT_DETECTED
+            };
+            assert_eq!(health(&fixture.server).await, expected, "{case}");
+            assert!(matches!(
+                write_value(&fixture.server, None).await,
+                Apdu::SimpleAck(_)
+            ));
+            settle().await;
+            if confirmed {
+                assert!(fixture.transport.sent.lock().unwrap().is_empty(), "{case}");
+            } else {
+                assert_eq!(notifications(&fixture.transport.sent).len(), 1, "{case}");
+                let wire = fixture.transport.sent.lock().unwrap()[0].clone();
+                let to = decode_npdu(wire).unwrap().destination.unwrap();
+                assert_eq!((to.network, to.mac_address.as_slice()), (5, form), "{case}");
+            }
+            assert_eq!(health(&fixture.server).await, expected, "{case}");
+            fixture.server.stop().await.unwrap();
+        }
+    }
+}
+
+/// #2738: the same binding marked one station gives a confirmed reporter a
+/// route at each form the mark lifts, and its record goes there as a
+/// confirmed request through the router; at a form the mark doesn't lift it
+/// reads a configuration error and sends nothing, as unmarked.
+#[tokio::test(start_paused = true)]
+async fn a_device_bound_marked_one_station_gets_confirmed_records_where_the_mark_lifts() {
+    use crate::server::event_recipient_route::broadcast_station_tests::{
+        MARKED_FORMS, MARKED_STATIONS,
+    };
+    let recipient = oid(ObjectType::DEVICE, 20);
+    let lifted = MARKED_STATIONS.into_iter().map(|mac| (mac, true));
+    for (mac, routed) in lifted.chain(MARKED_FORMS.into_iter().map(|mac| (mac, false))) {
+        let mut reporter = reporter();
+        reporter.set_issue_confirmed_notifications(true).unwrap();
+        let binding = DeviceBinding::routed(recipient, 5, mac, LOGGER)
+            .unwrap()
+            .one_station();
+        let mut fixture = try_server(
+            reporter,
+            &[10],
+            Some(BACnetRecipient::Device(recipient)),
+            vec![binding],
+        )
+        .await
+        .expect("a Device recipient starts");
+        let expected = if routed {
+            Reliability::NO_FAULT_DETECTED
+        } else {
+            Reliability::CONFIGURATION_ERROR
+        };
+        assert_eq!(health(&fixture.server).await, expected, "{mac:02X?}");
+        assert!(matches!(
+            write_value(&fixture.server, None).await,
+            Apdu::SimpleAck(_)
+        ));
+        settle().await;
+        let sent = fixture.transport.sent.lock().unwrap().clone();
+        if routed {
+            let [wire] = sent.try_into().expect("one record");
+            let npdu = decode_npdu(wire).unwrap();
+            let to = npdu.destination.unwrap();
+            assert_eq!((to.network, to.mac_address.as_slice()), (5, mac));
+            assert!(matches!(
+                decode_apdu(npdu.payload).unwrap(),
+                Apdu::ConfirmedRequest(request)
+                    if request.service_choice == ConfirmedServiceChoice::CONFIRMED_AUDIT_NOTIFICATION
+            ));
+        } else {
+            assert!(sent.is_empty(), "{mac:02X?}");
+        }
+        fixture.server.stop().await.unwrap();
+    }
+}
+
+/// The copies of a record changing the recipient: each unicast as (its link
+/// MAC, confirmed), then each global broadcast as (`None`, confirmed).
+fn change_copies(fixture: &Fixture) -> Vec<(Option<Vec<u8>>, bool)> {
+    let read = |bytes: &Bytes| {
+        let npdu = decode_npdu(bytes.clone()).unwrap();
+        match decode_apdu(npdu.payload).unwrap() {
+            Apdu::ConfirmedRequest(request) => {
+                assert_eq!(
+                    request.service_choice,
+                    ConfirmedServiceChoice::CONFIRMED_AUDIT_NOTIFICATION
+                );
+                true
+            }
+            Apdu::UnconfirmedRequest(request) => {
+                assert_eq!(
+                    request.service_choice,
+                    UnconfirmedServiceChoice::UNCONFIRMED_AUDIT_NOTIFICATION
+                );
+                assert_eq!(npdu.destination.map(|to| to.network), Some(0xFFFF));
+                false
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    let macs = std::mem::take(&mut *fixture.transport.destinations.lock().unwrap());
+    let sent = std::mem::take(&mut *fixture.transport.sent.lock().unwrap());
+    let broadcasts = std::mem::take(&mut *fixture.transport.broadcasts.lock().unwrap());
+    macs.into_iter()
+        .zip(sent)
+        .map(|(mac, bytes)| (Some(mac), read(&bytes)))
+        .chain(broadcasts.iter().map(|bytes| (None, read(bytes))))
+        .collect()
+}
+
+/// #2732, Clause 12.11.66: a confirmed reporter's record of a recipient
+/// change goes to both recipients or by global broadcast. A recipient at a
+/// broadcast or group form on its network has no route for it, so, as for
+/// an old recipient with no route, an unconfirmed global broadcast stands in
+/// for its copy, whichever side of the change it is on.
+#[tokio::test(start_paused = true)]
+async fn a_recipient_change_broadcasts_for_a_side_at_a_remote_broadcast_form() {
+    let bad = oid(ObjectType::DEVICE, 20);
+    let good = oid(ObjectType::DEVICE, 21);
+    let mut reporter = reporter();
+    reporter.set_issue_confirmed_notifications(true).unwrap();
+    let mut capture = AuditCapture::default();
+    capture.record_broadcasts = true;
+    let mut fixture = try_servers_config(
+        vec![reporter],
+        &[10],
+        Some(BACnetRecipient::Device(bad)),
+        vec![
+            DeviceBinding::routed(bad, 5, [0xFF], LOGGER).unwrap(),
+            DeviceBinding::local(good, NEW_LOGGER).unwrap(),
+        ],
+        true,
+        1476,
+        capture,
+    )
+    .await
+    .expect("a Device recipient starts");
+    // Away from the broadcast form, then back to it: each time the other
+    // side gets its confirmed copy and the broadcast form's goes by global
+    // broadcast.
+    for to in [good, bad] {
+        let mut bytes = BytesMut::new();
+        bacnet_encoding::constructed::encode_recipient(&mut bytes, &BACnetRecipient::Device(to))
+            .unwrap();
+        fixture
+            .server
+            .write_local(
+                &oid(ObjectType::DEVICE, 10),
+                PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT,
+                None,
+                PropertyValue::ApplicationData(bytes.to_vec()),
+                None,
+                crate::LocalCommandSource::ServerDevice,
+            )
+            .await
+            .expect("the change is taken");
+        settle().await;
+        assert_eq!(
+            change_copies(&fixture),
+            [(Some(NEW_LOGGER.to_vec()), true), (None, false)],
+            "to {to}"
+        );
+    }
+    fixture.server.stop().await.unwrap();
+}
+
+/// A confirmed record to a Device bound behind the router `LOGGER` is
+/// acknowledged only through that router: another station's answer for the
+/// recipient completes nothing and is counted (#2831).
+#[tokio::test(start_paused = true)]
+async fn a_routed_recipients_record_takes_its_answer_only_through_its_router() {
+    let recipient = oid(ObjectType::DEVICE, 20);
+    let mut reporter = reporter();
+    reporter.set_issue_confirmed_notifications(true).unwrap();
+    let mut fixture = try_server(
+        reporter,
+        &[10],
+        Some(BACnetRecipient::Device(recipient)),
+        vec![DeviceBinding::routed(recipient, 5, [0x21], LOGGER).unwrap()],
+    )
+    .await
+    .expect("a Device recipient starts");
+    assert!(matches!(
+        write_value(&fixture.server, None).await,
+        Apdu::SimpleAck(_)
+    ));
+    settle().await;
+    let [wire] = fixture
+        .transport
+        .sent
+        .lock()
+        .unwrap()
+        .clone()
+        .try_into()
+        .expect("one record");
+    let npdu = decode_npdu(wire).unwrap();
+    let Apdu::ConfirmedRequest(request) = decode_apdu(npdu.payload).unwrap() else {
+        panic!("a confirmed record");
+    };
+    let ack = Apdu::SimpleAck(SimpleAck {
+        invoke_id: request.invoke_id,
+        service_choice: request.service_choice,
+    });
+    let transactions = &fixture.server.notification_transactions;
+    let source = npdu.destination.as_ref();
+    assert!(!transactions.admit_terminal(&STATION, source, None, &ack));
+    assert_eq!(fixture.server.off_path_answer_drops(), 1);
+    assert!(transactions.admit_terminal(LOGGER, source, None, &ack));
+    fixture.server.stop().await.unwrap();
+}

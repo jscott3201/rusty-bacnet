@@ -9,31 +9,8 @@ use bacnet_types::enums::{AbortReason, ConfirmedServiceChoice};
 use bytes::Bytes;
 
 use super::coordinated::{CoordinatedRegistrationError, SegmentedAckArrival};
+use super::test_support::{coordinated_tsm, register};
 use super::*;
-
-fn coordinated_tsm() -> (Tsm, Arc<OutboundTransactionCoordinator>) {
-    let coordinator = Arc::new(OutboundTransactionCoordinator::new());
-    (
-        Tsm::new_coordinated(TsmConfig::default(), Arc::clone(&coordinator)),
-        coordinator,
-    )
-}
-
-fn register(
-    tsm: &mut Tsm,
-    mac: &[u8],
-    peer: CanonicalPeer,
-    service: ConfirmedServiceChoice,
-    segmented: bool,
-) -> (u8, TransactionRegistration) {
-    tsm.register_coordinated_transaction_with_progress(
-        MacAddr::from_slice(mac),
-        peer,
-        service,
-        segmented,
-    )
-    .unwrap()
-}
 
 fn complete_phase_gated(
     tsm: &mut Tsm,
@@ -439,96 +416,226 @@ fn drop_releases_every_coordinated_lease() {
 }
 
 #[tokio::test]
-async fn error_service_is_checked_in_coordinated_and_pre_admitted_completion() {
+async fn error_service_is_checked_in_coordinated_completion() {
     use bacnet_encoding::apdu::ErrorPdu;
-    use bacnet_endpoint_core::coordinator::AdmissionOutcome;
     use bacnet_types::enums::{ErrorClass, ErrorCode};
-    for pre_admitted in [false, true] {
-        let (mut tsm, coordinator) = coordinated_tsm();
-        let mac = [7];
-        let peer = CanonicalPeer::direct(&mac);
-        let (invoke_id, mut registration) = register(
-            &mut tsm,
+    let (mut tsm, coordinator) = coordinated_tsm();
+    let mac = [7];
+    let peer = CanonicalPeer::direct(&mac);
+    let (invoke_id, mut registration) = register(
+        &mut tsm,
+        &mac,
+        peer.clone(),
+        ConfirmedServiceChoice::WRITE_PROPERTY,
+        false,
+    );
+    let error = |service_choice| {
+        Apdu::Error(ErrorPdu {
+            invoke_id,
+            service_choice,
+            error_class: ErrorClass::PROPERTY,
+            error_code: ErrorCode::WRITE_ACCESS_DENIED,
+            error_data: Bytes::new(),
+        })
+    };
+    let response = || {
+        TsmResponse::remote(RemoteError::Error {
+            class: ErrorClass::PROPERTY,
+            code: ErrorCode::WRITE_ACCESS_DENIED,
+        })
+    };
+    let wrong = error(ConfirmedServiceChoice::READ_PROPERTY);
+    let matching = error(ConfirmedServiceChoice::WRITE_PROPERTY);
+    assert!(matches!(
+        tsm.complete_coordinated_terminal_response(
             &mac,
-            peer.clone(),
-            ConfirmedServiceChoice::WRITE_PROPERTY,
-            false,
-        );
-        let error = |service_choice| {
-            Apdu::Error(ErrorPdu {
-                invoke_id,
-                service_choice,
-                error_class: ErrorClass::PROPERTY,
-                error_code: ErrorCode::WRITE_ACCESS_DENIED,
-                error_data: Bytes::new(),
-            })
-        };
-        let response = || {
-            TsmResponse::remote(RemoteError::Error {
+            invoke_id,
+            Some(&registration.owner),
+            &peer,
+            &wrong,
+            response()
+        ),
+        CoordinatedCompletion::ServiceChoiceMismatch { .. }
+    ));
+    assert!(registration.response.try_recv().is_err());
+    assert_eq!(tsm.pending_count(), 1);
+    assert_eq!(
+        tsm.complete_coordinated_terminal_response(
+            &mac,
+            invoke_id,
+            Some(&registration.owner),
+            &peer,
+            &matching,
+            response()
+        ),
+        CoordinatedCompletion::Completed(CompletionOutcome::Delivered)
+    );
+    assert!(matches!(
+        registration.response.await.unwrap(),
+        TsmResponse::Remote {
+            error: RemoteError::Error {
                 class: ErrorClass::PROPERTY,
                 code: ErrorCode::WRITE_ACCESS_DENIED,
-            })
-        };
-        let wrong = error(ConfirmedServiceChoice::READ_PROPERTY);
-        let matching = error(ConfirmedServiceChoice::WRITE_PROPERTY);
-        if pre_admitted {
-            let AdmissionOutcome::Admitted(admission) =
-                coordinator.admit(&peer, &matching).unwrap()
-            else {
-                panic!()
-            };
-            assert!(matches!(
-                tsm.complete_pre_admitted_terminal_response(&mac, &admission, &wrong, response()),
-                CoordinatedCompletion::ServiceChoiceMismatch { .. }
-            ));
-            assert!(registration.response.try_recv().is_err());
-            assert_eq!(tsm.pending_count(), 1);
-            assert_eq!(
-                tsm.complete_pre_admitted_terminal_response(
-                    &mac,
-                    &admission,
-                    &matching,
-                    response()
-                ),
-                CoordinatedCompletion::Completed(CompletionOutcome::Delivered)
-            );
-        } else {
-            assert!(matches!(
-                tsm.complete_coordinated_terminal_response(
-                    &mac,
-                    invoke_id,
-                    Some(&registration.owner),
-                    &peer,
-                    &wrong,
-                    response()
-                ),
-                CoordinatedCompletion::ServiceChoiceMismatch { .. }
-            ));
-            assert!(registration.response.try_recv().is_err());
-            assert_eq!(tsm.pending_count(), 1);
-            assert_eq!(
-                tsm.complete_coordinated_terminal_response(
-                    &mac,
-                    invoke_id,
-                    Some(&registration.owner),
-                    &peer,
-                    &matching,
-                    response()
-                ),
-                CoordinatedCompletion::Completed(CompletionOutcome::Delivered)
-            );
+            },
+            detail: None
         }
-        assert!(matches!(
-            registration.response.await.unwrap(),
-            TsmResponse::Remote {
-                error: RemoteError::Error {
-                    class: ErrorClass::PROPERTY,
-                    code: ErrorCode::WRITE_ACCESS_DENIED,
-                },
-                detail: None
-            }
-        ));
-        assert_eq!(coordinator.active_count().unwrap(), 0);
-        assert_eq!(tsm.pending_count(), 0);
-    }
+    ));
+    assert_eq!(coordinator.active_count().unwrap(), 0);
+    assert_eq!(tsm.pending_count(), 0);
+}
+
+/// Diverted registrations (#2617): the client's registration is refused
+/// as diverted, a diverted one goes through the coordinator and is
+/// answered as any other, the node's DeviceCommunicationControl refuses
+/// both while it restricts initiation and leaves the diversion when it
+/// lifts, and once the seat closes both are refused.
+#[test]
+fn diverted_registrations_take_the_coordinator_only_when_asked() {
+    let (mut tsm, coordinator) = coordinated_tsm();
+    let peer = CanonicalPeer::direct(&[7]);
+    let service = ConfirmedServiceChoice::READ_PROPERTY;
+    let plain = |tsm: &mut Tsm| {
+        tsm.register_coordinated_transaction_with_progress(
+            MacAddr::from_slice(&[7]),
+            CanonicalPeer::direct(&[7]),
+            service,
+            false,
+        )
+        .err()
+    };
+    tsm.divert_registrations();
+    assert_eq!(
+        plain(&mut tsm),
+        Some(CoordinatedRegistrationError::Diverted)
+    );
+    let (invoke_id, _registration) = tsm
+        .register_diverted(MacAddr::from_slice(&[7]), peer.clone(), service, false)
+        .unwrap();
+    assert_eq!(coordinator.active_count().unwrap(), 1);
+    assert_eq!(
+        tsm.coordinated_token(&[7], invoke_id).unwrap().invoke_id(),
+        invoke_id
+    );
+    // The diversion stays: the next plain registration is refused again.
+    assert_eq!(
+        plain(&mut tsm),
+        Some(CoordinatedRegistrationError::Diverted)
+    );
+    // DeviceCommunicationControl refuses both while it restricts, names
+    // itself, and leaves the diversion in place when it lifts.
+    tsm.restrict_initiation(true);
+    assert_eq!(
+        plain(&mut tsm),
+        Some(CoordinatedRegistrationError::InitiationRestricted)
+    );
+    assert_eq!(
+        tsm.register_diverted(MacAddr::from_slice(&[7]), peer.clone(), service, false)
+            .err(),
+        Some(CoordinatedRegistrationError::InitiationRestricted)
+    );
+    tsm.restrict_initiation(false);
+    assert_eq!(
+        plain(&mut tsm),
+        Some(CoordinatedRegistrationError::Diverted)
+    );
+    assert!(!tsm.initiation_restricted());
+    tsm.close_coordinated();
+    assert_eq!(coordinator.active_count().unwrap(), 0);
+    assert!(matches!(
+        tsm.register_diverted(MacAddr::from_slice(&[7]), peer, service, false),
+        Err(CoordinatedRegistrationError::CoordinatorUnavailable)
+    ));
+}
+
+/// The node's DeviceCommunicationControl (#2617): while it restricts
+/// initiation no transaction is leased, with a refusal that names it; a
+/// retry falling due ends its transaction, freeing the invoke ID; and once
+/// it is lifted the TSM leases again. A closed TSM stays closed.
+#[test]
+fn a_restricted_node_leases_nothing_and_withdraws_retries() {
+    let (mut tsm, coordinator) = coordinated_tsm();
+    let peer = CanonicalPeer::direct(&[7]);
+    let (waiting, registration) = register(
+        &mut tsm,
+        &[7],
+        peer.clone(),
+        ConfirmedServiceChoice::READ_PROPERTY,
+        false,
+    );
+    assert!(!tsm.initiation_restricted());
+
+    tsm.restrict_initiation(true);
+    assert!(tsm.initiation_restricted());
+    let refused = tsm
+        .register_coordinated_transaction_with_progress(
+            MacAddr::from_slice(&[7]),
+            peer.clone(),
+            ConfirmedServiceChoice::READ_PROPERTY,
+            false,
+        )
+        .err()
+        .expect("refused");
+    assert_eq!(refused, CoordinatedRegistrationError::InitiationRestricted);
+    assert!(matches!(
+        bacnet_types::error::Error::from(refused),
+        bacnet_types::error::Error::InitiationDisabled { sent: false }
+    ));
+    // The one already waiting gets no retry: it ends, and its ID is free.
+    assert_eq!(
+        tsm.expire_request_timer(&[7], waiting, &registration.owner, false),
+        RequestTimerExpiration::Withdrawn
+    );
+    assert_eq!(tsm.pending_count(), 0);
+    assert_eq!(coordinator.active_count().unwrap(), 0);
+
+    tsm.restrict_initiation(false);
+    register(
+        &mut tsm,
+        &[7],
+        peer.clone(),
+        ConfirmedServiceChoice::READ_PROPERTY,
+        false,
+    );
+
+    tsm.close_coordinated();
+    tsm.restrict_initiation(false);
+    let closed = tsm
+        .register_coordinated_transaction_with_progress(
+            MacAddr::from_slice(&[7]),
+            peer,
+            ConfirmedServiceChoice::READ_PROPERTY,
+            false,
+        )
+        .err()
+        .expect("closed");
+    assert_eq!(closed, CoordinatedRegistrationError::CoordinatorUnavailable);
+}
+
+/// A final timeout is a timeout, restricted or not.
+#[test]
+fn a_final_timeout_is_no_withdrawal() {
+    let (mut tsm, _coordinator) = coordinated_tsm();
+    let (waiting, registration) = register(
+        &mut tsm,
+        &[7],
+        CanonicalPeer::direct(&[7]),
+        ConfirmedServiceChoice::READ_PROPERTY,
+        false,
+    );
+    tsm.restrict_initiation(true);
+    assert_eq!(
+        tsm.expire_request_timer(&[7], waiting, &registration.owner, true),
+        RequestTimerExpiration::TimedOut
+    );
+}
+
+/// A closed TSM has let go of its coordinator, so the tests' count of
+/// active leases refuses it rather than reading 0 (#2924).
+#[test]
+#[should_panic(expected = "the seat is open")]
+fn the_active_lease_count_refuses_a_closed_tsm() {
+    let (mut tsm, coordinator) = coordinated_tsm();
+    tsm.close_coordinated();
+    assert_eq!(coordinator.active_count().unwrap(), 0);
+    let _ = tsm.coordinated_active_count();
 }

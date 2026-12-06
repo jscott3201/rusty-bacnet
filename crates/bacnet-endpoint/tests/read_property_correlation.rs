@@ -1,14 +1,19 @@
-//! Public endpoint correlation against the bundled server over real B/IP.
-use bacnet_endpoint::{DeviceIdentity, SessionRole, bip::BipEndpointBuilder};
+//! Public endpoint correlation against the bundled server.
+//!
+//! Every test runs on paused time over in-memory links, so a stalled test
+//! thread can't time a read out after its peer answered (#2298).
+use bacnet_endpoint::{DeviceIdentity, SessionRole};
 use bacnet_server::server::{BACnetServer, ServerConfig};
-use bacnet_transport::bip::BipTransport;
 use bacnet_types::{
     enums::{ObjectType, PropertyIdentifier},
     primitives::ObjectIdentifier,
 };
-use std::net::Ipv4Addr;
+use bus_port::bus_port;
 
-#[tokio::test]
+#[path = "support/bus_port.rs"]
+mod bus_port;
+
+#[tokio::test(start_paused = true)]
 async fn endpoint_device_wildcard_accepts_bundled_server_concrete_ack() {
     let database = DeviceIdentity::new(10, 42)
         .unwrap()
@@ -20,14 +25,16 @@ async fn endpoint_device_wildcard_accepts_bundled_server_concrete_ack() {
             ..Default::default()
         },
         database,
-        BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST),
+        bus_port(),
     )
     .await
     .unwrap();
-    let mut endpoint = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(SessionRole::ClientOnly)
-        .build_session()
-        .unwrap();
+    let mut endpoint = EndpointSession::new(
+        bus_port(),
+        SessionRole::ClientOnly,
+        SessionConfig::default(),
+    )
+    .unwrap();
     endpoint.start().await.unwrap();
     let ack = endpoint
         .client()
@@ -49,12 +56,12 @@ async fn endpoint_device_wildcard_accepts_bundled_server_concrete_ack() {
     server.stop().await.unwrap();
 }
 
-use bacnet_client::client::BACnetClient;
+use bacnet_client::client::{BACnetClient, Station};
 use bacnet_encoding::{
     apdu::{Apdu, ComplexAck, decode_apdu, encode_apdu},
     npdu::{Npdu, NpduAddress, decode_npdu, encode_npdu},
 };
-use bacnet_endpoint::{EndpointApduDestination, EndpointSession, SessionConfig};
+use bacnet_endpoint::{EndpointSession, SessionConfig};
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_transport::{loopback::LoopbackTransport, port::TransportPort};
 use bacnet_types::{MacAddr, enums::ConfirmedServiceChoice, error::Error};
@@ -65,9 +72,13 @@ fn oid(kind: ObjectType, instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(kind, instance).unwrap()
 }
 
+/// A client with a link of its own, or a session and its client.
 enum Reader {
     Standalone(BACnetClient<LoopbackTransport>),
-    Endpoint(Box<EndpointSession<LoopbackTransport>>),
+    Endpoint(
+        Box<EndpointSession<LoopbackTransport>>,
+        BACnetClient<LoopbackTransport>,
+    ),
 }
 impl Reader {
     async fn read(
@@ -80,43 +91,19 @@ impl Reader {
             request.property_identifier,
             request.property_array_index,
         );
-        match self {
-            Self::Standalone(client) if routed => {
-                client
-                    .read_property_routed(&[2], 100, &[3], object, property, index)
-                    .await
-            }
-            Self::Standalone(client) => client.read_property(&[2], object, property, index).await,
-            Self::Endpoint(session) if routed => {
-                session
-                    .client()
-                    .unwrap()
-                    .read_property_with_destination(
-                        EndpointApduDestination::Routed {
-                            router_mac: MacAddr::from_slice(&[2]),
-                            destination_network: 100,
-                            destination_mac: MacAddr::from_slice(&[3]),
-                        },
-                        vec![],
-                        object,
-                        property,
-                        index,
-                    )
-                    .await
-            }
-            Self::Endpoint(session) => {
-                session
-                    .client()
-                    .unwrap()
-                    .read_property(&[2], object, property, index)
-                    .await
-            }
+        let (Self::Standalone(client) | Self::Endpoint(_, client)) = self;
+        if routed {
+            client
+                .read_property(&Station::routed(&[2], 100, &[3]), object, property, index)
+                .await
+        } else {
+            client.read_property(&[2], object, property, index).await
         }
     }
     async fn stop(&mut self) {
         match self {
             Self::Standalone(client) => client.stop().await.unwrap(),
-            Self::Endpoint(session) => {
+            Self::Endpoint(session, _) => {
                 assert_eq!(session.active_leases(), 0);
                 session.stop().await.unwrap();
             }
@@ -132,7 +119,8 @@ async fn correlation_matrix(endpoint: bool, routed: bool) {
             EndpointSession::new(transport, SessionRole::ClientOnly, SessionConfig::default())
                 .unwrap();
         session.start().await.unwrap();
-        Reader::Endpoint(Box::new(session))
+        let client = session.client().unwrap();
+        Reader::Endpoint(Box::new(session), client)
     } else {
         Reader::Standalone(
             BACnetClient::generic_builder()
@@ -213,7 +201,7 @@ async fn correlation_matrix(endpoint: bool, routed: bool) {
             };
             let mut body = BytesMut::new();
             if i != last - 1 {
-                ack.encode(&mut body);
+                ack.encode(&mut body).unwrap();
             }
             let mut apdu = BytesMut::new();
             encode_apdu(
@@ -255,7 +243,7 @@ async fn correlation_matrix(endpoint: bool, routed: bool) {
                 "case{i}: {result:?}"
             );
         }
-        if let Reader::Endpoint(session) = &reader {
+        if let Reader::Endpoint(session, _) = &reader {
             assert_eq!(session.active_leases(), 0, "case{i} leaked lease");
         }
     }
@@ -263,19 +251,19 @@ async fn correlation_matrix(endpoint: bool, routed: bool) {
     peer.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn standalone_direct_read_property_correlates_ack_identity() {
     correlation_matrix(false, false).await;
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn standalone_routed_read_property_correlates_ack_identity() {
     correlation_matrix(false, true).await;
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn endpoint_direct_read_property_correlates_ack_identity() {
     correlation_matrix(true, false).await;
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn endpoint_routed_read_property_correlates_ack_identity() {
     correlation_matrix(true, true).await;
 }

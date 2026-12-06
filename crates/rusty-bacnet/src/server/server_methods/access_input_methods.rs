@@ -41,10 +41,8 @@ impl BACnetServer {
         let inner = self.inner.clone();
         let oid = object_id.to_rust();
         async move {
-            let guard = inner.lock().await;
-            let srv = guard
-                .as_ref()
-                .ok_or_else(|| PyRuntimeError::new_err("server not started"))?;
+            let guard = inner.read().await;
+            let srv = guard.server()?;
             match input {
                 AccessControlInput::AccessEvent(report) => {
                     srv.report_access_event_local(&oid, report).await
@@ -55,6 +53,8 @@ impl BACnetServer {
                 AccessControlInput::DoorState(report) => {
                     srv.report_door_state_local(&oid, report).await
                 }
+                // A kind of record this binding doesn't build yet.
+                _ => Err(bacnet_objects::traits::not_supported()),
             }
             .map_err(to_py_err)
         }

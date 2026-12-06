@@ -60,14 +60,22 @@ async fn check_invalid_start_and_repair(heartbeat_mode: &str) {
             let dials = dials.clone();
             move || {
                 dials.fetch_add(1, Ordering::SeqCst);
-                async { Err(Error::Encoding("unexpected primary dial".into())) }
+                async {
+                    Err(Error::Transport(std::io::Error::other(
+                        "unexpected primary dial",
+                    )))
+                }
             }
         })
         .with_failover_connector({
             let dials = dials.clone();
             move || {
                 dials.fetch_add(1, Ordering::SeqCst);
-                async { Err(Error::Encoding("unexpected failover dial".into())) }
+                async {
+                    Err(Error::Transport(std::io::Error::other(
+                        "unexpected failover dial",
+                    )))
+                }
             }
         });
     transport = match heartbeat_mode {
@@ -78,23 +86,18 @@ async fn check_invalid_start_and_repair(heartbeat_mode: &str) {
     let state = transport.connection_state_changes();
 
     for max_retries in [0, 10, u32::MAX] {
-        for (initial_delay_ms, max_delay_ms) in [
-            (0, 1),
-            (1, 0),
-            (0, 0),
-            (2, 1),
-            (1, 86_400_001),
-            (1, u64::MAX),
-        ] {
+        for (initial_delay_ms, max_delay_ms) in
+            [(0, 1), (1, 0), (0, 0), (2, 1), (1, 600_001), (1, u64::MAX)]
+        {
             transport = transport.with_reconnect(ScReconnectConfig {
                 initial_delay_ms,
                 max_delay_ms,
-                max_retries,
+                max_retries: Some(max_retries),
             });
             for _ in 0..2 {
                 let error = transport.start().await.unwrap_err();
                 assert!(
-                    matches!(&error, Error::OutOfRange(message) if message.contains("reconnect")),
+                    matches!(&error, Error::InvalidConfig(message) if message.to_string().contains("reconnect")),
                     "expected reconnect configuration error, got {error:?}"
                 );
                 tokio::task::yield_now().await;
@@ -105,10 +108,10 @@ async fn check_invalid_start_and_repair(heartbeat_mode: &str) {
                 assert!(!state.has_changed().unwrap());
                 assert_eq!(*state.borrow(), ScConnectionState::Disconnected);
                 assert!(transport.connection().is_none());
-                assert!(transport.ws.is_some());
-                assert!(transport.failover_ws.is_some());
+                assert!(transport.ws.lock().unwrap().is_some());
+                assert!(transport.failover_ws.lock().unwrap().is_some());
                 assert!(transport.ws_shared.is_none());
-                assert!(transport.recv_task.is_none());
+                assert!(transport.recv_task.lock().unwrap().is_none());
                 assert!(transport.restore_disconnect_task.lock().unwrap().is_none());
                 assert_eq!(transport.local_mac(), vmac);
                 assert_eq!(transport.device_uuid, uuid);
@@ -121,7 +124,7 @@ async fn check_invalid_start_and_repair(heartbeat_mode: &str) {
         .with_reconnect(ScReconnectConfig {
             initial_delay_ms: 1,
             max_delay_ms: 1,
-            max_retries: 0,
+            max_retries: Some(0),
         })
         .with_heartbeat_interval_ms(30_000)
         .with_heartbeat_timeout_ms(60_000);
@@ -137,7 +140,7 @@ async fn check_invalid_start_and_repair(heartbeat_mode: &str) {
     );
     transport.stop().await.unwrap();
     assert_eq!(counts.drops.load(Ordering::SeqCst), 2);
-    assert!(transport.recv_task.is_none());
+    assert!(transport.recv_task.lock().unwrap().is_none());
     assert!(transport.restore_disconnect_task.lock().unwrap().is_none());
 }
 
@@ -166,14 +169,16 @@ async fn hub_accept(hub: &LoopbackWebSocket, vmac: Vmac) {
     hub.send(&buf).await.unwrap();
 }
 
+/// Each round dials the primary, then the failover hub when it has a
+/// connector; `max_retries` rounds are all there is.
 #[tokio::test(start_paused = true)]
-async fn failing_connectors_obey_reconnect_budget_plus_single_failover_allowance() {
+async fn failing_connectors_get_one_dial_each_per_round() {
     for max_retries in [0, 1, 3, 10] {
         for with_failover in [false, true] {
             let config = ScReconnectConfig {
                 initial_delay_ms: 2,
                 max_delay_ms: 7,
-                max_retries,
+                max_retries: Some(max_retries),
             };
             config.validate().unwrap();
             let (primary, primary_hub) = LoopbackWebSocket::pair();
@@ -186,7 +191,11 @@ async fn failing_connectors_obey_reconnect_budget_plus_single_failover_allowance
                     let dials = primary_dials.clone();
                     move || {
                         dials.fetch_add(1, Ordering::SeqCst);
-                        async { Err(Error::Encoding("primary dial failed".into())) }
+                        async {
+                            Err(Error::Transport(std::io::Error::other(
+                                "primary dial failed",
+                            )))
+                        }
                     }
                 });
             if with_failover {
@@ -194,7 +203,11 @@ async fn failing_connectors_obey_reconnect_budget_plus_single_failover_allowance
                     let dials = failover_dials.clone();
                     move || {
                         dials.fetch_add(1, Ordering::SeqCst);
-                        async { Err(Error::Encoding("failover dial failed".into())) }
+                        async {
+                            Err(Error::Transport(std::io::Error::other(
+                                "failover dial failed",
+                            )))
+                        }
                     }
                 });
             }
@@ -207,20 +220,26 @@ async fn failing_connectors_obey_reconnect_budget_plus_single_failover_allowance
             drop(primary_hub);
 
             // Join the existing receive task: a transient Disconnected state is
-            // not proof that all retries (or the failover allowance) have ended.
+            // not proof that all rounds have ended.
             tokio::time::timeout(
                 Duration::from_secs(1),
-                transport.recv_task.as_mut().unwrap(),
+                transport.recv_task.get_mut().unwrap().as_mut().unwrap(),
             )
             .await
             .expect("reconnect budget did not terminate")
             .unwrap();
-            let _ = transport.recv_task.take();
+            let _ = transport.recv_task.get_mut().unwrap().take();
             let primary_count = primary_dials.load(Ordering::SeqCst);
             let failover_count = failover_dials.load(Ordering::SeqCst);
             assert_eq!(primary_count, max_retries as usize);
-            assert_eq!(failover_count, usize::from(with_failover));
-            assert!(primary_count + failover_count <= max_retries as usize + 1);
+            assert_eq!(
+                failover_count,
+                if with_failover {
+                    max_retries as usize
+                } else {
+                    0
+                }
+            );
             assert_eq!(
                 transport.connection().unwrap().lock().await.state,
                 ScConnectionState::Disconnected
@@ -230,40 +249,84 @@ async fn failing_connectors_obey_reconnect_budget_plus_single_failover_allowance
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn zero_retries_skips_active_hub_retry_but_allows_initial_failover_and_restoration() {
-    let (primary, primary_hub) = LoopbackWebSocket::pair();
-    let (failover, failover_hub) = LoopbackWebSocket::pair();
-    let dials = Arc::new(AtomicUsize::new(0));
-    let (hub_tx, mut hub_rx) = mpsc::unbounded_channel();
-    let mut transport = ScTransport::new(primary, [0x22; 6])
+/// A transport with zero reconnect rounds, a failover spare and a primary
+/// connector that counts its dials and hands each dial's hub end over.
+fn zero_round_transport(
+    primary: LoopbackWebSocket,
+    failover: LoopbackWebSocket,
+    dials: &Arc<AtomicUsize>,
+    hub_tx: mpsc::UnboundedSender<LoopbackWebSocket>,
+) -> ScTransport<LoopbackWebSocket> {
+    let dials = dials.clone();
+    ScTransport::new(primary, [0x22; 6])
         .with_device_uuid([1; 16])
         .with_failover(failover)
         .with_connect_timeout_ms(500)
         .with_reconnect(ScReconnectConfig {
             initial_delay_ms: 1_000,
             max_delay_ms: 1_000,
-            max_retries: 0,
+            max_retries: Some(0),
         })
-        .with_connector({
-            let dials = dials.clone();
-            move || {
-                dials.fetch_add(1, Ordering::SeqCst);
-                let (client, hub) = LoopbackWebSocket::pair();
-                hub_tx.send(hub).unwrap();
-                async { Ok(client) }
-            }
-        });
+        .with_connector(move || {
+            dials.fetch_add(1, Ordering::SeqCst);
+            let (client, hub) = LoopbackWebSocket::pair();
+            hub_tx.send(hub).unwrap();
+            async { Ok(client) }
+        })
+}
 
+/// `Some(0)` turns recovery off: losing the primary dials nothing, leaves
+/// the failover spare untouched and ends the transport.
+#[tokio::test(start_paused = true)]
+async fn zero_retries_give_up_at_the_first_loss() {
+    let (primary, primary_hub) = LoopbackWebSocket::pair();
+    let (failover, failover_hub) = LoopbackWebSocket::pair();
+    let dials = Arc::new(AtomicUsize::new(0));
+    let (hub_tx, mut hub_rx) = mpsc::unbounded_channel();
+    let mut transport = zero_round_transport(primary, failover, &dials, hub_tx);
     let (started, ()) = tokio::join!(transport.start(), hub_accept(&primary_hub, [0x10; 6]));
     let _rx = started.unwrap();
     wait_for_hub(&transport, [0x10; 6]).await;
-    assert_eq!(dials.load(Ordering::SeqCst), 0);
-    tokio::task::yield_now().await;
-
-    // Losing the active hub skips its retry loop, but still permits failover.
     drop(primary_hub);
-    hub_accept(&failover_hub, [0x20; 6]).await;
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        transport.recv_task.get_mut().unwrap().as_mut().unwrap(),
+    )
+    .await
+    .expect("zero rounds must end the transport")
+    .unwrap();
+    let _ = transport.recv_task.get_mut().unwrap().take();
+    assert_eq!(dials.load(Ordering::SeqCst), 0);
+    assert!(hub_rx.try_recv().is_err());
+    // The spare is dropped with the transport, never sent a Connect-Request.
+    assert!(
+        !matches!(
+            tokio::time::timeout(Duration::from_millis(1), failover_hub.recv()).await,
+            Ok(Ok(_))
+        ),
+        "the spare must stay unused"
+    );
+    assert_eq!(
+        transport.connection().unwrap().lock().await.state,
+        ScConnectionState::Disconnected
+    );
+    transport.stop().await.unwrap();
+}
+
+/// `Some(0)` leaves the start-up failover and primary restoration alone.
+#[tokio::test(start_paused = true)]
+async fn zero_retries_keep_the_initial_failover_and_restoration() {
+    let (primary, primary_hub) = LoopbackWebSocket::pair();
+    let (failover, failover_hub) = LoopbackWebSocket::pair();
+    let dials = Arc::new(AtomicUsize::new(0));
+    let (hub_tx, mut hub_rx) = mpsc::unbounded_channel();
+    let mut transport = zero_round_transport(primary, failover, &dials, hub_tx);
+
+    // The primary is gone before start: the start-up dial falls back to the
+    // failover spare.
+    drop(primary_hub);
+    let (started, ()) = tokio::join!(transport.start(), hub_accept(&failover_hub, [0x20; 6]));
+    let _rx = started.unwrap();
     wait_for_hub(&transport, [0x20; 6]).await;
     assert_eq!(dials.load(Ordering::SeqCst), 0);
     assert!(hub_rx.try_recv().is_err());
@@ -302,7 +365,7 @@ async fn zero_retries_skips_active_hub_retry_but_allows_initial_failover_and_res
     assert_eq!(message.destination_vmac, Some([0x33; 6]));
     assert_eq!(message.payload.as_ref(), [1, 2, 3]);
     transport.stop().await.unwrap();
-    assert!(transport.recv_task.is_none());
+    assert!(transport.recv_task.lock().unwrap().is_none());
     assert!(transport.restore_disconnect_task.lock().unwrap().is_none());
 }
 
@@ -351,7 +414,7 @@ async fn check_invalid_accept_failover_and_primary_probe(field: std::ops::Range<
         .with_reconnect(ScReconnectConfig {
             initial_delay_ms: 1000,
             max_delay_ms: 1000,
-            max_retries: 0,
+            max_retries: Some(0),
         })
         .with_connector(move || {
             let (client, hub) = LoopbackWebSocket::pair();
@@ -463,7 +526,7 @@ async fn check_invalid_accept_failover_and_primary_probe(field: std::ops::Range<
     assert_eq!(transport.local_mac(), vmac);
     assert_eq!(conn.lock().await.device_uuid, uuid);
     transport.stop().await.unwrap();
-    assert!(transport.recv_task.is_none());
+    assert!(transport.recv_task.lock().unwrap().is_none());
     assert!(transport.restore_disconnect_task.lock().unwrap().is_none());
 }
 
@@ -490,7 +553,7 @@ async fn check_invalid_accept_reconnect_probe(field: std::ops::Range<usize>) {
         .with_reconnect(ScReconnectConfig {
             initial_delay_ms: 1000,
             max_delay_ms: 1000,
-            max_retries: 2,
+            max_retries: Some(2),
         })
         .with_connector(move || {
             let (client, hub) = LoopbackWebSocket::pair();
@@ -544,5 +607,5 @@ async fn check_invalid_accept_reconnect_probe(field: std::ops::Range<usize>) {
     wait_for_hub(&transport, [0x44; 6]).await;
     assert_eq!(conn.lock().await.hub_device_uuid, Some([0x33; 16]));
     transport.stop().await.unwrap();
-    assert!(transport.recv_task.is_none());
+    assert!(transport.recv_task.lock().unwrap().is_none());
 }

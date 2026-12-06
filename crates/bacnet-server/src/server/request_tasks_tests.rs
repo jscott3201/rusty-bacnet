@@ -78,7 +78,9 @@ impl Held {
             "injected handler panic"
         );
         if self.fail_next.swap(false, Ordering::AcqRel) {
-            return Err(Error::Encoding("injected send error".into()));
+            return Err(Error::Transport(std::io::Error::other(
+                "injected send error",
+            )));
         }
         Ok(())
     }
@@ -107,7 +109,8 @@ async fn fixture_with_name(
     fixture_with_config(
         name,
         ServerConfig {
-            device: bacnet_objects::DeviceIdentity::default().with_segmentation(Segmentation::BOTH),
+            device: bacnet_objects::DeviceIdentity::default()
+                .with_segmentation(Segmentation::SEGMENTED_BOTH),
             ..ServerConfig::default()
         },
     )

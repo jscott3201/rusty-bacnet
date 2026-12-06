@@ -1,13 +1,16 @@
 //! Bounded observations of this transport's outgoing management exchanges.
 
 use std::net::SocketAddrV4;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use bacnet_bip_codec::BvlcResultCode;
 use bacnet_bip_core::node::{AttemptOutcome, ExchangeCounters, NodeCounters, Operation};
+use bacnet_types::sync::MutexExt;
 
+use super::link_returns::LinkReturns;
 use super::node::NodeHandle;
+use crate::bbmd_lookup::BbmdLookupFailure;
 
 /// One management function's locally observed exchanges, cumulative across
 /// stop/start on the same transport. Counts saturate at `u64::MAX`.
@@ -116,7 +119,9 @@ pub struct ForeignRegistrationSnapshot {
     /// Requests to delete this device's entry from a BBMD it moved away
     /// from, made because
     /// [`set_release_previous_bbmd`](super::BipTransport::set_release_previous_bbmd)
-    /// is on (#1852).
+    /// is on (#1852): the node engine's count
+    /// ([`NodeCounters::previous_releases`], #2307). Each one sent also
+    /// counts in `delete_fdt_entry`.
     pub previous_releases: u64,
     /// Of those, the ones the old BBMD answered with success.
     pub previous_released: u64,
@@ -126,6 +131,24 @@ pub struct ForeignRegistrationSnapshot {
     /// on this side before they were sent. The old entry then stays until
     /// its time-to-live runs out.
     pub previous_release_unanswered: u64,
+    /// Lookups of the BBMD's host name, while FD_BBMD_Address names one
+    /// (#1852): one at each activation, and one alongside a registration
+    /// attempt at most every 30 seconds, counted when they end with the
+    /// transport running.
+    pub bbmd_lookups: u64,
+    /// Of those, the ones that failed. The device kept registering with the
+    /// address it had, or, for a configured name with no address yet, kept
+    /// waiting for one, trying again 30 seconds later (#2308).
+    pub bbmd_lookup_failures: u64,
+    /// Why the newest lookup failed; `None` once one succeeds, and cleared
+    /// on stop/start.
+    pub last_bbmd_lookup_failure: Option<BbmdLookupFailure>,
+    /// Whether the automatic registration waits for its BBMD's address: the
+    /// BBMD was configured by a host name that hasn't resolved yet (#2308),
+    /// so no attempt is due and broadcasts are held, then refused, until
+    /// a lookup succeeds. False outside automatic foreign mode and after
+    /// stop.
+    pub waiting_for_bbmd: bool,
 }
 
 impl ForeignRegistrationSnapshot {
@@ -137,6 +160,8 @@ impl ForeignRegistrationSnapshot {
         self.next_attempt_in = None;
         self.registered = false;
         self.lease_remaining = None;
+        self.last_bbmd_lookup_failure = None;
+        self.waiting_for_bbmd = false;
     }
 }
 
@@ -220,19 +245,22 @@ pub(super) struct ClientRecord {
     snapshot: Mutex<BvlcClientSnapshot>,
     /// The running node, which knows the registration's lease and schedule.
     node: Mutex<Weak<NodeHandle>>,
+    /// A foreign device's link returns (#2572), kept across restarts.
+    pub(super) returns: LinkReturns,
 }
 
 impl ClientRecord {
     fn lock(&self) -> MutexGuard<'_, BvlcClientSnapshot> {
-        self.snapshot.lock().unwrap_or_else(PoisonError::into_inner)
+        self.snapshot.locked()
     }
 
     fn node_slot(&self) -> MutexGuard<'_, Weak<NodeHandle>> {
-        self.node.lock().unwrap_or_else(PoisonError::into_inner)
+        self.node.locked()
     }
 
     /// The transport started: clear the last-attempt status.
     pub(super) fn start(&self) {
+        self.returns.restart();
         let mut snapshot = self.lock();
         snapshot.reset_status();
         snapshot.running = true;
@@ -241,6 +269,11 @@ impl ClientRecord {
     /// The node the transport started runs the registration.
     pub(super) fn attach(&self, node: &Arc<NodeHandle>) {
         *self.node_slot() = Arc::downgrade(node);
+    }
+
+    /// The running node, or `None` while the transport is stopped.
+    pub(super) fn node(&self) -> Option<Arc<NodeHandle>> {
+        self.node_slot().upgrade()
     }
 
     /// The transport stopped: clear the last-attempt status.
@@ -262,53 +295,22 @@ impl ClientRecord {
     /// taken, since the node takes this record's under its own.
     pub(super) fn live_snapshot(&self) -> BvlcClientSnapshot {
         let mut snapshot = self.snapshot();
-        let node = self.node_slot().upgrade();
-        if let Some(node) = node {
+        if let Some(node) = self.node() {
             node.fill_registration(&mut snapshot.foreign_registration);
         }
         snapshot
     }
 
-    /// A request to delete this device's entry from the BBMD it left was
-    /// made.
-    pub(super) fn release_started(&self) {
+    /// A lookup of the BBMD's host name ended: it failed with `failure`, or
+    /// succeeded.
+    pub(super) fn bbmd_lookup_ended(&self, failure: Option<BbmdLookupFailure>) {
         let mut snapshot = self.lock();
         let foreign = &mut snapshot.foreign_registration;
-        foreign.previous_releases = foreign.previous_releases.saturating_add(1);
-    }
-
-    /// What came of a request [`release_started`](Self::release_started)
-    /// counted, sent to `bbmd`: counted, and logged.
-    pub(super) fn release_ended(
-        &self,
-        bbmd: SocketAddrV4,
-        result: &Result<(), super::BvlcExchangeError>,
-    ) {
-        let mut snapshot = self.lock();
-        let foreign = &mut snapshot.foreign_registration;
-        let count = match result {
-            Ok(()) => {
-                tracing::debug!(%bbmd, "The BBMD this foreign device left deleted its entry");
-                &mut foreign.previous_released
-            }
-            Err(super::BvlcExchangeError::Nak(code)) => {
-                tracing::info!(
-                    %bbmd,
-                    %code,
-                    "The BBMD this foreign device left refused to delete its entry; it lapses on its own"
-                );
-                &mut foreign.previous_release_refused
-            }
-            Err(error) => {
-                tracing::info!(
-                    %bbmd,
-                    %error,
-                    "The BBMD this foreign device left did not confirm deleting its entry; it lapses on its own"
-                );
-                &mut foreign.previous_release_unanswered
-            }
-        };
-        *count = count.saturating_add(1);
+        foreign.bbmd_lookups = foreign.bbmd_lookups.saturating_add(1);
+        if failure.is_some() {
+            foreign.bbmd_lookup_failures = foreign.bbmd_lookup_failures.saturating_add(1);
+        }
+        foreign.last_bbmd_lookup_failure = failure;
     }
 
     /// Add what the node counted since it last reported.
@@ -351,6 +353,16 @@ impl ClientRecord {
         add(
             &mut foreign.broadcasts_unregistered,
             counters.broadcasts_unregistered,
+        );
+        add(&mut foreign.previous_releases, counters.previous_releases);
+        add(&mut foreign.previous_released, counters.previous_released);
+        add(
+            &mut foreign.previous_release_refused,
+            counters.previous_release_refused,
+        );
+        add(
+            &mut foreign.previous_release_unanswered,
+            counters.previous_release_unanswered,
         );
         add(
             &mut snapshot.unmatched_responses,

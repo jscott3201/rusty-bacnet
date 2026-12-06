@@ -68,6 +68,9 @@ mod reject;
 mod reply;
 mod tasks;
 
+/// A fan-out excluding this index reaches every port.
+const NO_PORT: PortId = PortId(u8::MAX);
+
 use core::borrow::BorrowMut;
 use core::fmt;
 
@@ -101,9 +104,11 @@ use crate::{Instant, MAX_NPDU, PortId};
 /// that is on (`B` of 0 keeps none, and so suppresses nothing).
 ///
 /// With the default [`Groups`], [`new`](Self::new) is a `const fn` whose
-/// result is all zero bits. Firmware keeps it in a zero-initialized static
-/// (`.bss`) and lends it to
-/// the router; a host can box it. `P` is at most 255 and `N` at least
+/// result is all zero bits, whatever the sizes (the duplicate record's
+/// too, since #2679). Firmware keeps it in a zero-initialized static
+/// (`.bss`) and lends it to the router; a host can box it, and a box
+/// filled from the constant is zeroed memory, with no image of it in the
+/// program. `P` is at most 255 and `N` at least
 /// [`MAX_NPDU`], both checked when the program compiles:
 ///
 /// ```
@@ -132,6 +137,7 @@ pub struct Storage<
     /// Each port's congestion state (#1697).
     flows: [Flow; P],
     port_count: usize,
+    has_isolated_pair: bool,
     table: Table<R, H>,
     discovery: Discovery<D>,
     scratch: [u8; N],
@@ -157,8 +163,10 @@ impl<
     const B: usize,
 > Storage<P, R, H, D, N, G, B>
 {
-    /// Empty storage: all zero bits with the default [`Groups`] rule.
-    /// Custom rules supply their own unused-slot value through [`GroupClassifier::NONE`].
+    /// Empty storage: all zero bits with the default [`Groups`] rule,
+    /// whatever the sizes. Custom rules supply their own unused-slot value
+    /// through [`GroupClassifier::NONE`], and the storage is all zero bits
+    /// when that is.
     #[must_use]
     pub const fn new() -> Self {
         const { assert!(P <= 255, "a router has at most 255 ports") };
@@ -167,6 +175,7 @@ impl<
             ports: [const { PortConfig::ZERO }; P],
             flows: [Flow::CLEAR; P],
             port_count: 0,
+            has_isolated_pair: false,
             table: Table::new(),
             discovery: Discovery::new(),
             scratch: [0; N],
@@ -210,7 +219,7 @@ impl<
             .field("ports", &&self.ports[..self.port_count])
             .field("table", &self.table)
             .field("discovery", &self.discovery)
-            .field("pending", &self.out.pending(self.port_count))
+            .field("pending", &self.out.pending(&self.ports[..self.port_count]))
             .field("counters", &self.counters)
             .field("next_sweep", &self.next_sweep)
             .field("latest", &self.latest)
@@ -337,8 +346,9 @@ where
                     network: port.network,
                 });
             }
-            if ports[..index]
+            if ports
                 .iter()
+                .take(index)
                 .any(|other| other.network == port.network)
             {
                 return Err(ConfigError::DuplicateNetwork(port.network));
@@ -375,6 +385,7 @@ where
         // Release custom rules from ports a prior router used in this storage.
         store.ports[ports.len()..].fill_with(|| PortConfig::ZERO);
         store.port_count = ports.len();
+        store.has_isolated_pair = ports.iter().filter(|p| p.isolated).nth(1).is_some();
         store.flows = [Flow::CLEAR; P];
         for (index, port) in ports.iter().enumerate() {
             if !store.table.add_direct(port.network, PortId(index as u8)) {
@@ -401,8 +412,8 @@ where
     }
 
     /// Queue the startup announcements, port by port: a Network-Number-Is
-    /// with the port's number, then an I-Am-Router listing every other
-    /// port's network (none on a one-port router). They carry no ingress
+    /// with the port's number, then an I-Am-Router listing reachable peer
+    /// ports' networks when any are visible there. They carry no ingress
     /// data.
     pub fn start(&mut self) {
         let store = self.store();

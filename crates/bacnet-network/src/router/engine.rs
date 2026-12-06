@@ -20,7 +20,7 @@
 //! drive the transports'.
 
 use std::ops::{Deref, DerefMut};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use bacnet_npdu::NpduLimits;
 use bacnet_router_core::router::{
@@ -28,6 +28,7 @@ use bacnet_router_core::router::{
 };
 use bacnet_router_core::{Instant, Router, Storage};
 use bacnet_time::HostClock;
+use bacnet_types::sync::MutexExt;
 
 use super::Counters;
 use super::port_groups::PortGroups;
@@ -147,7 +148,7 @@ impl Engine {
     /// Under the guard, the engine's own `counters()` are the counts since
     /// the lock was taken: the last guard took the rest.
     pub(super) fn lock(&self) -> EngineGuard<'_> {
-        let router = self.router.lock().unwrap_or_else(PoisonError::into_inner);
+        let router = self.router.locked();
         EngineGuard {
             router,
             published: &self.published,
@@ -241,14 +242,30 @@ totals!(
     own_source_drops,
     not_next_hop,
     originated,
+    isolated_drops,
+    isolated_refusals,
     }
 );
 
-/// Zeroed storage on the heap. Built here, outside any async function, so
+/// Empty storage on the heap. Built here, outside any async function, so
 /// the large table and scratch never sit in a future's state.
+///
+/// The value is made when the program compiles (#2656). Built at run time,
+/// `Storage::new` put the storage's 150 KB, and temporaries for its parts,
+/// on the stack of the task that started the router before the copy to the
+/// heap: about 216 KiB in a release build on macOS arm64 and 331 KiB in a
+/// debug one. A constant takes no stack in a release build, and about
+/// 147 KiB in a debug one, which copies it through the stack.
+///
+/// Empty storage is all zero bits (#2679; the hosted group rule's empty
+/// value, no rule, is too), so a release build has no image of the
+/// constant to copy: this function compiles to one request for 150,032
+/// zeroed bytes from the allocator. Before #2679 the duplicate record's
+/// 512 empty slots each held one octet that was not zero, and every
+/// program with a router carried the whole storage as read-only data.
 #[inline(never)]
 fn boxed_storage() -> Box<HostedStorage> {
-    Box::new(Storage::new())
+    Box::new(const { Storage::new() })
 }
 
 #[cfg(test)]

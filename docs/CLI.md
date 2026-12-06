@@ -49,12 +49,15 @@ macOS and Windows ones don't yet (see [MS/TP](#mstp)).
 |------|---------|-------------|
 | `-i, --interface <IP>` | (see below) | Network interface IP to bind |
 | `-p, --port <PORT>` | `47808` | BACnet UDP port |
+| `--share-port` | off | Share `--port` with other programs on this host that bind it the same way; BACnet/IP and BACnet/IPv6 only. See [Port sharing](#port-sharing) |
 | `-b, --broadcast <IP>` | `255.255.255.255` | Broadcast address for WhoIs |
 | `-t, --timeout <MS>` | `6000` | APDU timeout in milliseconds |
+| `--routed-path-limit <ROUTER/NETWORK=MAX_NPDU>` | | Size requests to `NETWORK` through the router at `ROUTER` to at most `MAX_NPDU` octets of NPDU for this run (without it, 228); repeat it for more paths, before the command. See [Routed path limits](#routed-path-limits) |
 | `--min-interval-ms <MS>` | `0` | Least time from the latest confirmed request to a device finishing (or being sent, while it is still outstanding) to the next, at most 3600000, so paging or polling leaves a slow device room for others |
-| `--foreign-bbmd <ADDR>` | | Run as a foreign device registered with this BBMD (`ip` or `ip:port`), so broadcasts reach its network; BACnet/IP only. See [Foreign-device mode](#foreign-device-mode) |
+| `--foreign-bbmd <ADDR>` | | Run as a foreign device registered with this BBMD (`ip`, `host`, or either with `:port`), so broadcasts reach its network. With `--ipv6`, an IPv6 address (`ip`, `[ip]` or `[ip]:port`) or a host name, and `--device-instance`. See [Foreign-device mode](#foreign-device-mode) |
 | `--ttl <N>` | `300` | Time-to-live in seconds of a foreign-device registration, for `--foreign-bbmd`, `register` and `discover --bbmd` |
 | `--renewal <SECS>` | half the TTL | Seconds between `--foreign-bbmd` registrations, less than `--ttl` |
+| `--nat-global-address <IP:PORT>` | | Our address and port as the `--foreign-bbmd` BBMD records them when a NAT router translates the registration. The TUI's Network screen finds our FDT entry there; nothing sent changes. Needs `--foreign-bbmd` (or a named TUI profile with a BBMD) |
 | `--bip-multicast <GROUP>` | | Join this IPv4 multicast group (class D) as a B/IP-M node: broadcasts go to the group and only the group's are taken. Needs `--interface`; BACnet/IP only, not with `--foreign-bbmd`. See [Multicast mode](#multicast-mode) |
 | `--bip-multicast-ttl <TTL>` | `1` | Multicast TTL for `--bip-multicast`, 1 to 255; raise it for a group that spans IP routers |
 | `--bip-multicast-port <PORT>` | `--port` | UDP port of the `--bip-multicast` group; needed with `--port 0`, and for several stacks on one host at one address |
@@ -66,9 +69,11 @@ macOS and Windows ones don't yet (see [MS/TP](#mstp)).
 | `--sc-failover-url <URL>` | | SC failover hub, used when the primary can't be reached or its reconnects run out; turns on `--sc-reconnect` |
 | `--sc-reconnect` | off (a profile: on) | Redial a lost SC hub with backoff: 10 s doubling to 10 min, 10 attempts |
 | `--sc-connect-timeout <MS>` | 10000 | Bound on each SC hub dial and handshake, 1 to 600000 ms |
-| `--sc-ca <FILE>` | required for SC | Trusted site CA certificate(s) in PEM; no system-root fallback |
-| `--sc-cert <FILE>` | | SC TLS certificate PEM |
-| `--sc-key <FILE>` | | SC TLS private key PEM |
+| `--sc-key-exchange <POLICY>` | `prefer-hybrid` | TLS key-exchange policy of the SC hub connection: `prefer-hybrid`, `classical-only` or `hybrid-required`; refused off BACnet/SC (see below) |
+| `--sc-authentication <POLICY>` | `any-supported` | TLS authentication policy of the SC hub connection: `any-supported` or `ml-dsa-required`, which needs `--sc-key-exchange hybrid-required`; refused off BACnet/SC (see below) |
+| `--sc-ca <FILE>` | required for SC | Trusted site CA certificate(s) in PEM; no system-root fallback; read up to 1 MiB |
+| `--sc-cert <FILE>` | | SC TLS certificate PEM (read up to 1 MiB) |
+| `--sc-key <FILE>` | | SC TLS private key PEM: one unencrypted key (read up to 1 MiB) |
 | `--sc-vmac <HEX>` | | SC local VMAC as 12 hex digits or separated bytes |
 | `--sc-device-uuid <UUID>` | | SC device UUID as 32 hex digits or hyphenated text |
 | `--mstp <PORT>` | | Join an MS/TP trunk as a master station on this serial port; needs `--mstp-mac` and the `serial` feature. See [MS/TP](#mstp) |
@@ -78,14 +83,88 @@ macOS and Windows ones don't yet (see [MS/TP](#mstp)).
 | `--mstp-max-info-frames <N>` | `1` | Frames this station sends each time it holds the token (Max_Info_Frames), 1 to 255 |
 | `--mstp-rt-priority <N>` | | Linux only: run the station's token handling under `SCHED_FIFO` at priority N, 1 to 99. See [MS/TP](#mstp) |
 | `--mstp-cpus <CPUS>` | | Linux only: pin the station's token handling to these CPUs, such as `2,3` |
-| `--format <FMT>` | auto | Output format: `table` or `json` |
-| `--json` | | JSON output shorthand |
+| `--format <FMT>` | auto | Output format: `table` or `json`, and `csv` for [`inventory`](#device-inventory) alone; a format the command doesn't print is refused. See [Output formats](#output-formats) |
+| `--json` | | JSON output shorthand; it outranks `--format` |
 | `-v` | | Verbosity (`-v`, `-vv`, `-vvv`) |
 | `--allow-write` | | Let a command that changes a device run; see [Write guard](#write-guard) |
 | `--no-tui` | | With no command, print the usage instead of opening the terminal UI; see [Plain `bacnet`](#plain-bacnet) |
 | `--yes` | | Confirm communication control and reinitialize without typing the target; needed when stdin is not a terminal |
 
-Output auto-detects: tables in TTY, JSON when piped.
+**Loopback:** with `-i 127.0.0.1` and the default `-b 255.255.255.255`, a
+local broadcast (`discover` without `--bbmd`, a Who-Has, a bare instance
+resolved locally) fails before anything is sent: the socket is bound to
+`0.0.0.0`, so the host would route the broadcast onto the LAN (#2691).
+Unicast commands are unaffected. Pass `-b 127.255.255.255` to discover on
+loopback on Linux; see the
+[Python guide](python-api.md#loopback-interfaces-and-broadcasts) for macOS
+and Windows.
+
+Output auto-detects: tables in TTY, JSON when piped. Log lines (warnings, and
+more with `-v`) go to stderr in every mode, so stdout carries only the
+command's output and a warning can't corrupt its JSON.
+
+<a id="output-formats"></a>**Output formats:** `--format table|json|csv` or
+`--json` picks the output, and `--json` outranks `--format`. Every one-shot
+command prints `table` and `json`, except these:
+
+| Command | Formats |
+|---|---|
+| `inventory` | `table`, `json` and `csv` |
+| `export 223-experimental` | none: it writes Turtle |
+| `tui`, `mcp` | none |
+
+A command that changes a device prints a status line as its `table`, and
+`{"status": "ok", "message": ...}` as its `json`. An unknown `--format`, or
+one the command doesn't print (`csv` outside `inventory`, either flag on a
+command with none), is a usage error: the CLI exits with status 2 before
+anything is sent, and stderr names the formats the command prints, as in
+`bacnet read: --format csv is not available; this command supports table and
+json`. `--format` is checked even when `--json` outranks it.
+
+<a id="json-streams"></a>**JSON documents and streams:** a command that prints
+once prints one JSON document. The two long-running commands, `subscribe` and
+`capture`, print [JSON Lines](https://jsonlines.org/) instead: one compact JSON
+object a line, from the first line to the last, each written and flushed when
+it happens, and nothing else on stdout (notes, progress and log lines go to
+stderr). Each object names its kind in `type`:
+
+| `type` | Line |
+|---|---|
+| `subscribed` | `subscribe`'s first line, once the subscription is in place: `status` (`ok`) and `message` |
+| `cov` | A notification `subscribe` received (see [COV Subscriptions](#cov-subscriptions)) |
+| `packet` | A packet `capture` read (see [Packet Capture](#packet-capture)) |
+| `missed` | A gap: `count` notifications or packets the stream lost because the command fell behind (below). For `subscribe` it counts every notification the client received and the command never read, for any object, device or process id, including ones `subscribe` would not have printed |
+| `error` | The last line of a stream that fails once it is running, with `message` as stderr prints it after `Error: `; the exit status is the usual 1 |
+
+A command that can't keep up, as when its reader is slow, loses what comes
+meanwhile; a `missed` line, `{"count":3,"type":"missed"}`, says so in the
+stream, stderr notes it in every format, and the stream goes on. In
+`subscribe` it comes exactly where the gap is: `count` is how many
+notifications overflowed the client's buffer of 64 (a notification lost on
+the network can't be counted). A consumer that needs a value current should
+read it again (`bacnet read`) rather than wait for its next change. A live
+`capture` counts the packets the operating system dropped, where libpcap
+reports drops (some platforms report none). Its line marks a count, not a
+boundary: it comes when the capture learns of the drops, so up to a
+buffer's worth of packets after it can still precede the gap, though none
+from after the gap comes before it. Reading a file loses nothing.
+
+An error before a stream starts (a subscription the device refuses, a capture
+device that won't open) leaves stdout empty, as with any command. A stream
+stopped by Ctrl+C, SIGTERM, `--count` or the end of a capture file ends with
+no closing line. So does one whose reader goes away (`| head -1`): the
+command stops quietly with status 0, as at Ctrl+C, and `subscribe` cancels a
+finite subscription first. It notices only when it next writes a line, so a
+subscription whose value doesn't change keeps running until a notification
+arrives, and the cancel can take as long as the request timeout and its
+retries (`--timeout`, 6 seconds by default, tried four times). Any other
+failed write to stdout, such as a full disk, is an error (status 1). A
+consumer can read the stream a line at a time:
+
+```bash
+bacnet --json subscribe 192.168.1.100 ai:1 \
+  | jq --unbuffered -r 'select(.type == "cov") | .values.PRESENT_VALUE'
+```
 
 **Device text:** strings a device supplies (values, object names, state
 texts, event messages) are cleaned in table and text output, as the terminal
@@ -99,6 +178,34 @@ with control characters escaped as JSON requires; a script that prints a
 JSON string to a terminal should clean it first.
 
 **Interface selection:** A one-shot command without `--interface` binds `0.0.0.0`. The terminal UI on BACnet/IP without `-i` lists the available network interfaces in a dialog; named B/IP profiles use their saved interface.
+
+<a id="port-sharing"></a>**Port sharing:** on BACnet/IP and BACnet/IPv6 the
+CLI claims its `--port` (#2366, #2385). When another program on this host
+already holds the port
+(a BACnet device, a BMS, another `bacnet`), the CLI fails at once with an
+error naming the port, rather than binding beside it. Give the CLI another
+port (`-p 47809`, or `-p 0` for one the OS picks, which hears only the
+broadcasts sent to that port), stop the other program, or pass `--share-port`
+to bind beside it as earlier releases did. With sharing, broadcasts reach
+both programs, but each unicast to the port reaches only one of them (on
+Linux the one that bound last), so either program's replies can go astray.
+The other program must share the port too, and macOS and the BSDs never let
+two programs share a port on `0.0.0.0` this way. On BACnet/IPv6 (`--ipv6`)
+the port is claimed and shared the same way, with or without
+`--foreign-bbmd`: a second B/IPv6 program on the host and port, which earlier
+releases let in, now needs `--share-port` on both, and then both hear the
+multicast groups while each unicast reaches only one. On macOS and the BSDs
+two normal B/IPv6 programs on one port never both started, with or without
+the flag; what changed there is that a normal one and a foreign device
+(`--foreign-bbmd`) on one port, which used to both start in either order, now
+need `--share-port` on whichever starts later. `--share-port` has no
+effect with `-p 0`, nor on BACnet/SC or MS/TP. A named B/IP profile
+keeps the choice as `share_port = true` in its `[bip]` table; `bacnet tui
+--profile NAME --share-port` turns it on for that run, and `bacnet mcp serve
+--profile NAME` refuses the flag, as it refuses every transport flag, so set
+it in the profile and authorize the profile again. Passive listening (`--passive`)
+always binds the port shared, since it only listens beside another stack;
+that stack must share the port too.
 
 ## Target Resolution
 
@@ -117,6 +224,7 @@ Commands that take a `<target>` argument accept several formats:
 | Device instance | `1234` | Looks up address from discovered device cache |
 | DNET:instance | `2:1234` | Routed device (network:instance) |
 | DNET:0xMAC | `2:0x05` | Routed station by its MAC on that network (MS/TP station 5 here) |
+| DNET:0xMAC:one-station | `5:0xFF:one-station`, `9:0x0012:one-station` | Routed station whose MAC looks like a broadcast or group address but is one station (below) |
 
 When using a device instance number, the device must have been previously found via `discover` in the same process. A one-shot command starts with an empty device table, so give it an address, a `bip6:` or `mstp:` target, or a routed `DNET:instance` target, which it looks up itself.
 
@@ -124,9 +232,31 @@ When using a device instance number, the device must have been previously found 
 `enrollment-summary`, `file-read`, `file-write`, `write`, `writem`, `subscribe`, `control`, `reinit`, `time-sync`,
 `create-object`, `delete-object` and `ack-alarm` (`ack`) take
 `DNET:instance` and `DNET:0xMAC`. When the device isn't in the discovery table
-yet, the CLI sends a Who-Is to that network and waits up to three seconds for
-the device to answer, then sends the request through the router that answered
-for it. `read-range --all` keeps every metadata read and range request routed
+yet, `DNET:instance` sends a Who-Is for that instance on the named network.
+`DNET:0xMAC` directs its Who-Is to the named station. A MAC that is a
+broadcast or group form on its network (`2:0xFF`, two octets starting `0x00`
+or `0xFF`, `0xFFFFFF`, six octets starting `FF:FF:FF:FF`) is refused as no
+station. A station that really is at such a MAC, an ARCNET station 255
+(`5:0xFF`) or a gateway's two-octet virtual station (`9:0x0012`), is written
+with a third field, `5:0xFF:one-station` or `9:0x0012:one-station` (#2738):
+you say the address is one station, and the request goes there. The suffix is
+for exactly the MACs it lifts, the one octet `0xFF` and two octets from
+`0x0001` to `0x00FF` or `0xFF00` to `0xFFFE`, and the CLI refuses it
+anywhere else, naming why (an ordinary station, `0x0000`, `0xFFFF`, three or
+six octets, a device instance). A device at such an address is named by its
+address, never by `DNET:instance`. The write ledger, the audit file and
+the targets the CLI resolves write the suffix, so a saved target reads back
+as it was. Discovery and COV-source tables show a device's routed source
+as the router passed it on, without the suffix: the suffix is the
+operator's word that the MAC is one station, and an I-Am can't give it
+(typing such a row back is refused, naming the suffixed form). A device
+that is the only claimant of an instance at such an address is named by
+that address too.
+The TUI's device table lists no device at such an address (an I-Am can't
+mark itself), so its commands refuse the form and point to the one-shot
+commands and the MCP tools. The CLI waits up to
+three seconds for a reply, then sends the service request through the router
+that relayed it. `read-range --all` keeps every metadata read and range request routed
 to that device while paging its log. `file-read` routes every stream or record
 window; `file-write` retains stream access and requires `--allow-write`.
 `control` and `reinit` retain their write and confirmation guards. `time-sync`
@@ -137,6 +267,106 @@ calendar fields. Object creation/deletion and alarm acknowledgment require
 BVLC commands `bdt`, `fdt`, `register` and `unregister` address local B/IP peers
 and refuse routed targets. On BACnet/SC, device
 tables show a VMAC as hex octets (`02:00:00:00:00:01`), which every target argument takes back.
+
+<a id="routed-path-limits"></a>**Routed path limits.** The client sizes every
+request through a router to a limit for that path, the router and the
+destination network: 228 octets of NPDU, the least every router must carry
+(Table 6-1), unless set by hand or lowered by the router. A router that
+refuses a request as too long (reason 4, in its Reject-Message-To-Network)
+lowers its path's limit, except for a request of 228 octets or fewer, which no
+router that follows the standard refuses: the client doesn't believe such a
+reject, logs a warning, and the request runs on to its answer or its timeout
+(#2665). An older router that really carries less than 228 octets therefore
+shows as timeouts. Set its path's limit for the run with
+`--routed-path-limit ROUTER/NETWORK=MAX_NPDU`, before the command:
+
+```bash
+bacnet --routed-path-limit 192.168.1.20:47808/5=128 read 5:1234 ai:1 pv
+```
+
+`ROUTER` is the router's address on this network in any target form,
+`ip:port` or `ip` on B/IP, `mstp:N` on MS/TP, `bip6:0x...` or `[ipv6]:port` on
+B/IPv6, hex octets on BACnet/SC, as `whois-router` prints it; `NETWORK` is 1
+to 65534. Repeat the flag for more paths, each path once. A limit below 228 is
+taken; one that leaves no request the 50-octet minimum APDU after the routed
+header (under 66 on B/IP, 61 on MS/TP) is refused before the command sends
+anything, and so are a router named as a device or as a station behind a
+router (`1234`, `5:0x0a`) and one path named twice, however its router is
+written. A path's limit lasts for the run only. `tui`, `mcp`, plain `bacnet`,
+`capture`, `sc-check` and `mstp-ports` refuse the flag rather than ignore it.
+In the TUI, the command bar's `path-limit DEVICE SIZE` sets the limit of the
+path to a device for the session, and `path-limit DEVICE clear` puts the
+default back. DEVICE is a device from the device table as `watch` takes it
+(`1234`, `5:1234`, `5:0x0a`) or `.` for the device open in Browse or selected
+on the Devices screen; the path is the router and network the client reaches
+that device through, and a device on this network, which has none, is
+refused. `path-limit ROUTER/NETWORK=SIZE` and `path-limit ROUTER/NETWORK
+clear` name the path by its router instead, in the flag's forms but one: a
+B/IPv6 router is named by its `bip6:0x...` VMAC, since the TUI refuses a
+socket address rather than ask the router for its VMAC. A router form always
+has a `/` between the router and the network and a device never has one, so
+the first word says which form it is. They send nothing, and work at every
+write level. When a device behind a router stops answering after a small
+request was refused there, the browser says so under its failed read and
+names the command, the device form first.
+
+After the command, the CLI prints the client's routed paths to stderr when
+something happened that the command line didn't ask for: a path learned a
+limit from a router, the client dropped a too-long reject, it refused an
+answer that came by another path than its request took (#2831), or a window
+of answers about its network's number decided nothing (#2826). With `-v` it
+prints them whenever a path holds a limit. Stdout stays the command's own
+output. With table output it is a table, one row a path (the router in the
+link's own form, the network, the limit in force, where it comes from:
+`default`, `configured` or `learned`, the configured and learned limits, and
+whether a small request was refused there), a line with the two counts of
+rejects the client did not believe, a line with the count of answers it
+refused for the path they came by, and a line with the count of
+network-number answer windows that decided nothing. With JSON output it is
+one line:
+
+```json
+{"routed_paths":[{"router":"192.168.1.20:47808","network":5,"max_npdu":228,"source":"default","configured_max_npdu":null,"learned_max_npdu":null,"below_minimum_reject_seen":true}],"too_long_reject_drops":0,"below_minimum_reject_drops":4,"off_path_answer_drops":0,"network_number_disagreements":0,"hint":"a router refused a request of 228 NPDU octets or fewer as too long, ..."}
+```
+
+`too_long_reject_drops` counts rejects that could answer a larger frame of an
+earlier request on the same path, and clears by itself;
+`below_minimum_reject_drops` counts rejects for a request of 228 octets or
+fewer. `off_path_answer_drops` counts answers for a device's open request
+that came from another station than a routed request's router, or were
+relayed with this network's own number as SNET for a request sent straight
+to the device: a rise means a station is answering for other devices.
+`network_number_disagreements` counts the windows of answers to the
+client's What-Is-Network-Number that decided nothing because the answers
+disagreed or may have: they named two numbers, agreed on a network the
+client reaches through a router that a router on the link answered it
+routes to, or an answer may have been lost; a rise means stations on the
+link claim different numbers for it, or controls come faster than the
+client takes them. When the
+command timed out after such a reject, `hint` (a `Hint:` line
+in a table) names the flag to set for each path that drew one; otherwise it is
+`null`.
+
+<a id="network-rejects"></a>**Network rejects.** A router that won't pass a
+request on toward its network for another reason ends the command at once,
+with no retry, and the error names the router in the link's own form, the
+network, the reason by name and number, and whether the device can have the
+request (#2724):
+
+```text
+Reject-Message-To-Network from router 192.168.1.20:47808: no route to network 5 (not-directly-connected, reason 1); the request never reached the device
+```
+
+That is reason 1 (no route), 6 (an address length the router found invalid),
+0 (other), 5, or a reason the standard doesn't define. After a retry the
+error ends "an earlier attempt may have reached the device" instead: a write
+may have taken effect. A reject a farther router sent reads "through router
+X, from 5:0x0A". A busy router (reason 2) leaves the request to its retries;
+if they run out, the timeout names the router ("BACnet abort: tsm-timeout;
+on the way, Reject-Message-To-Network from router ...: busy for network 5").
+The TUI's browser shows the same text under a failed read, and MCP's reads
+return it as a `network-reject` error, or a timeout with `router_busy`. The
+next request to that network goes through the same router again.
 
 **B/IPv6 targets are VMACs.** A B/IPv6 node is addressed by its 3-octet VMAC,
 not its IPv6 address (Clause U.1.3), and a device's VMAC is its device instance
@@ -165,7 +395,7 @@ before the CLI binds a socket.
 
 | Class | Commands (aliases) | Needs |
 |---|---|---|
-| read | `discover` (`whois`), `find` (`whohas`), `read` (`rp`), `readm` (`rpm`), `read-range` (`rr`), `alarms`, `alarm-summary`, `enrollment-summary`, `file-read`, `bdt`, `fdt`, `whois-router`, `subscribe` (`cov`) with a finite lifetime (the default), `register`, `mstp-ports`, `capture`, `sc-check`, `tui`, `mcp`, `help` | nothing |
+| read | `discover` (`whois`), `find` (`whohas`), `read` (`rp`), `readm` (`rpm`), `read-range` (`rr`), `alarms`, `alarm-summary`, `enrollment-summary`, `file-read`, `bdt`, `fdt`, `whois-router`, `routing-table`, `subscribe` (`cov`) with a finite lifetime (the default), `register`, `mstp-ports`, `capture`, `sc-check`, `tui`, `mcp`, `help` | nothing |
 | write | `write` (`wp`), `writem` (`wpm`), `create-object`, `delete-object`, `file-write`, `ack-alarm` (`ack`), `time-sync` (`ts`), `unregister`, `subscribe --lifetime 0` | `--allow-write` |
 | device management | `control` (`dcc`), `reinit` | `--allow-write`, plus `--yes` or the typed confirmation |
 
@@ -212,9 +442,13 @@ JSON in this shape, which scripts can rely on:
 |---|---|
 | 0 | The command completed |
 | 1 | It failed while running: a timeout, an error or reject from the device, a bad value, a transport that wouldn't start |
-| 2 | Usage error from the argument parser (an unknown flag, a missing argument, or no command where the terminal UI can't open); nothing is sent |
+| 2 | Usage error from the argument parser (an unknown flag, a missing argument, a [format](#output-formats) the command doesn't print, or no command where the terminal UI can't open); nothing is sent |
 | 3 | `sc-check` could not complete (see [the SC check guide](sc-check.md)) |
 | 4 | The write guard refused the command; nothing is sent |
+| 5 | `sc-check --connect`: the credential inventory had no errors, but the dial, or its configuration, failed |
+
+A usage error (2) is decided before the write guard (4): `write` with a
+format it doesn't print exits 2 whether or not `--allow-write` is given.
 
 ## Commands
 
@@ -228,11 +462,20 @@ time. The identity file is required; trust and key inputs are optional.
 Output is human-readable in a terminal and JSON through a pipe, with explicit
 `--format table|json` and `--json` overrides. Exit 0 permits warnings, 1 reports
 local inspection errors, 2 rejects usage, and 3 means inspection/output could
-not complete. Transport flags such as `--sc` and `--sc-url` are rejected even
-though credential paths use the existing global flags. With `--sc-ca`, it also
-reports whether a CA in that file issued the certificate directly. Read the
-[command contract and examples](sc-check.md) for diagnostics, JSON fields, the
-same checks before every SC dial, and an OpenSSL recipe for a lab PKI.
+not complete. Offline, transport flags such as `--sc` and `--sc-url` are
+rejected even though credential paths use the existing global flags. With `--sc-ca`, it also
+reports whether a CA in that file issued the certificate directly.
+
+`bacnet sc-check --connect` (#2889) goes one step further: after an inventory
+without errors it dials the hub at `--sc-url` once, as a one-shot command
+would, reports what TLS negotiated (the TUI connection view's lines) or the
+phase that failed with the TUI doctor's hint, and disconnects. It also needs
+`--sc-ca`, `--sc-key`, `--sc-vmac` and `--sc-device-uuid`, takes
+`--sc-connect-timeout`, `--sc-key-exchange`, `--sc-authentication`,
+`--sc-peer-chain-limit`, `--sc-hub-name-check` and `--sc-hub-key-pin`, and exits 5 when the dial, or its configuration, fails; JSON output gains a `connection` object in the
+same document. Read the [command contract and examples](sc-check.md) for
+diagnostics, JSON fields, the same checks before every SC dial, and an
+OpenSSL recipe for a lab PKI.
 
 ### Terminal UI
 
@@ -262,8 +505,9 @@ session level: `READ-ONLY` by default (discovery, reads, finite COV
 subscriptions and foreign-device registrations), a red `WRITE mm:ss` while a
 write session is armed (`WRITE+DANGER mm:ss` on a profile with
 `dangerous = true`; see [Write sessions](#write-sessions)), or `PASSIVE`.
-Screens: `1` devices, `3` watch list, `4` network, `5` SC, `6` MS/TP and `7`
-[capture](#capture-screen). The design is in
+Screens: `1` devices, `3` watch list, `4` network, `5` SC, `6` MS/TP, `7`
+[capture](#capture-screen) and, while agents can attach, `8` the agent pane
+(see `bacnet mcp connect` below). The design is in
 [docs/design/tui.md](design/tui.md).
 
 Explicit global network flags without `--profile`, or `--no-profile`, start
@@ -330,9 +574,11 @@ interface; `0.0.0.0` binds all interfaces.
 **Profiles and connection lifecycle.** Press `p` to open the profile dialog,
 `x` to disconnect or cancel a connection attempt, and `c` to reconnect. A
 profile reconnect opens its preview again. Disconnect must finish before
-another profile can be loaded or edited. Failed connection attempts keep the
-TUI open. Rows, duplicates and running operations are reset between sessions;
-late events from a previous session cannot repopulate the new one. If a
+another profile can be loaded or edited. Disconnecting a BACnet/SC session
+sends the hub a Disconnect-Request and a close with status 1000 (#2520).
+Failed connection attempts keep the TUI open. Rows, duplicates and running
+operations are reset between sessions; late events from a previous session
+cannot repopulate the new one. If a
 Who-Is cancellation cannot enter a command queue, its status shows the
 failure; Ctrl-C retries immediately and `x` disconnects. The queued Who-Is
 may still run until cancellation is accepted or the connection is retired.
@@ -359,16 +605,128 @@ for a hand-written file) and kept from then on, so the device UUID stays the
 same across restarts. An SC profile reconnects with backoff after it loses its
 hub, primary-only profiles included, so a long session survives a hub restart:
 by default the first retry comes after 10 s, the delay doubles up to 10 min,
-and 10 attempts are made before a failover hub, if one is set, is tried.
-`reconnect = false` turns this off (a lost hub then stays down) and is refused
-with a failover URL, since the failover hub is reached by reconnecting. The
-backoff (`reconnect_initial_delay_ms`, `reconnect_max_delay_ms`,
-`reconnect_max_retries`) and the connect timeout (`connect_timeout_ms`, 1 to
-600000, default 10000) can be set in the file; the editor offers the connect
-timeout and reconnect on/off. `--sc-failover-url`, `--sc-reconnect` and
+and 10 rounds are made, each trying the primary and then a failover hub, if
+one is set. `reconnect_max_retries = 0` gives up at the first loss, and
+`reconnect_max_retries = "unlimited"` keeps trying for as long as a hub can be
+dialled, which needs `reconnect_initial_delay_ms` of at least 1000; a file
+without the key makes the 10 rounds. The connection view shows the rounds,
+`0` as no recovery. `reconnect = false` turns this off (a lost hub then stays
+down) and is refused with a failover URL, since the failover hub is reached by
+reconnecting. The backoff (`reconnect_initial_delay_ms`,
+`reconnect_max_delay_ms`, at most 600000, ten minutes, the most Annex AB.6.1
+lets the reconnect wait grow to, and `reconnect_max_retries`) and the connect
+timeout (`connect_timeout_ms`, 1 to 600000, default 10000) can be set in the
+file, and a value out of range is a profile error naming its key; the editor
+offers the connect timeout and reconnect on/off. `--sc-failover-url`, `--sc-reconnect` and
 `--sc-connect-timeout` override a profile like the other flags, and give a
 flags-only session the same settings (reconnect stays off there unless one of
 the first two is given).
+
+`--sc-key-exchange` (#2871) sets the TLS key-exchange policy of the hub
+connection, by the transport's own names: `prefer-hybrid` (the default: the
+hybrid post-quantum groups first, a classical group still accepted),
+`classical-only` (for a hub or middlebox confirmed to mishandle the larger
+hybrid offer) or `hybrid-required` (refuses a hub without a hybrid, and is
+outside the TLS profile every BACnet/SC device must support). A profile sets
+it with `key_exchange = "..."` in its `[sc]` table; the default is left out of
+a saved file, any other value is part of what an MCP consent covers, and the
+flag overrides it. The profile editor's "Key exchange" field sets it
+(#2903). With `-v` a
+one-shot command logs what the hub connection negotiated: version, suite,
+group and kind, full or resumed, the policy (marked `[!]` with what it gives
+up when it is not the default), the authentication policy and the leaf
+certificate's algorithms, which
+describe the leaf only. The TUI shows the same on the SC screen's Hub
+connection view and the policy in the connection view. A dial the policy
+refuses prints the typed cause and a hint: the apparent cause travels
+unauthenticated, so a station on the path can produce it, and a failed
+handshake is never by itself a reason to lower the policy. Off BACnet/SC the
+flag would do nothing, so it is refused unless `--sc` is given or a profile is
+named with `tui --profile NAME`: a terminal session without a named profile,
+plain `bacnet` included, runs on the flags alone, and a named profile that is
+not a BACnet/SC one refuses the flag when it opens. MS/TP sessions refuse it
+too, and so does every command that makes no BACnet/SC connection from the
+command line, `--sc` or not: `sc-check` (except with `--connect`, which dials
+with it), `capture`, `mstp-ports` and `mcp`.
+What the hybrid groups protect, and the standards and libraries behind them,
+are in the [post-quantum implementation note](sc-post-quantum.md).
+An MCP server takes its transport, and so the policy, from its profile only
+(`mcp serve --profile` refuses every transport flag), and `mcp serve
+--passive`, `mcp connect` and `mcp authorize` build no link.
+
+`--sc-authentication any-supported|ml-dsa-required` (#2872) sets the TLS
+authentication policy of the hub connection. `any-supported`, the default,
+verifies every signature scheme the stack supports, ML-DSA and classical
+alike. `ml-dsa-required` signs with and verifies ML-DSA-65 and ML-DSA-87
+alone: the files given with `--sc-ca`, `--sc-cert` and `--sc-key` must all be
+one of the two, and a hub whose certificates or key are not is refused. It is
+never a default and does not interoperate with other vendors' devices, whose
+required profile signs with ECDSA on P-256; set it only where every
+BACnet/SC device of the site verifies ML-DSA. It needs `--sc-key-exchange
+hybrid-required`: with any other key-exchange policy the command line is
+refused before anything is read or dialled, and the error names the flag to
+add. A profile sets it with `authentication = "ml-dsa-required"` beside
+`key_exchange = "hybrid-required"` in its `[sc]` table, and a profile with
+one and not the other does not load; the default is left out of a saved
+file, any other value is part of what an MCP consent covers, and the flag
+overrides it, with the resolved pair held to the same rule. The profile
+editor's "Auth policy" field sets it. The connection view and the `-v` log
+show the policy a connection ran under, and the SC screen's Hub connection
+view adds an "Auth" line under "Policy" when it is not the default, marked
+`[!]` with what the policy refuses.
+A dial the policy refuses prints a hint that names both policies and the
+fix, ML-DSA files on the peer and never a lower policy, and the TUI doctor
+gives the same hint; a hub chain too long for the TLS library to take in
+one message, which ML-DSA-87 certificates reach after about eight, gets its
+own diagnosis. `bacnet sc-check --sc-authentication ml-dsa-required` checks
+the three files against the policy before they are deployed, and has the TLS
+library verify the chain against the CA file
+([sc-check](sc-check.md#checking-files-against-an-authentication-policy)).
+The flag is refused wherever `--sc-key-exchange` is, for the same reason,
+except that offline `sc-check` takes it for that file check; an MCP server
+takes the policy from its profile only. The
+[post-quantum implementation note](sc-post-quantum.md#ml-dsa-authentication)
+has the operator's notes and how to change a site over.
+
+`--sc-peer-chain-limit <COUNT>` (#2889) sets how many certificates the hub
+may present in each dial's TLS handshake, its own included: 1 to 16, 4 by
+default, which leaves room for a leaf and three issuing CAs. A hub that
+presents more is refused on the count before any of its certificates is
+checked, and the error names the count and the limit. A profile sets it with
+`peer_chain_limit = N` in its `[sc]` table; the default is left out of a
+saved file, any other value is part of what an MCP consent covers, the flag
+overrides it, and the connection view shows it. The profile editor's
+"Chain limit" field sets it (#2903). It is refused wherever `--sc-key-exchange` is, for the same
+reason, and an MCP server takes it from its profile only. The limit is this
+node's check of the hub's chain; a hub's check of this node's chain is the
+hub's own setting, and `bacnet sc-check` warns when a certificate file holds
+more than 4.
+
+`--sc-hub-name-check required|off` and `--sc-hub-key-pin PIN` (#2855) set how
+each hub dial checks the hub. By default the hub's certificate must name the
+`--sc-url` host (and the failover URL's, on a failover dial), which goes past
+the Annex AB.7.4 default. `off` accepts a hub certificate that passes every
+other check (trusted issuer, dates, signature, server authentication) whatever
+host it names; the command logs a warning before the dial, and the transport
+logs one for each hub connection. `--sc-hub-key-pin`, repeatable up to 8,
+takes `spki-sha256:` and 64 hex digits, the SHA-256 of the hub certificate's
+public key: the hub's key must then match one, in addition to every other
+check, and a miss fails the dial naming the key the hub presented. A pin never
+stands in for the name check. With the check off and no pin, any holder of a
+certificate from a trusted CA who can take the hub's address could pose as the
+hub, so turn it off only where the hub's certificate cannot carry the name
+nodes dial, and pin its key. Take the pin from the hub's certificate file with
+`bacnet sc-check --sc-cert hub.pem` (`spki_sha256`, or `Key pin:` in text),
+never from a dial that was refused. Neither setting touches direct
+connections. A profile sets them with `hub_name_check = "off"` and
+`hub_key_pins = ["spki-sha256:..."]` in its `[sc]` table; the defaults are
+left out of a saved file, any other value is part of what an MCP consent
+covers, the flags override them (pins given on the command line replace the
+profile's), and the connection view shows both. The profile editor has no
+field for them. The preview asks for `y` on "Hub name check off" and, without
+a pin, on "No key pin". Both flags are refused wherever `--sc-key-exchange`
+is, a ninth or repeated pin at parse time, and an MCP server takes them from
+its profile only.
 
 Before a connection is attempted, the preview checks that each named file
 opens for reading, and on Unix warns when the key file is readable by group or
@@ -383,7 +741,8 @@ accepts the ones shown, and the check runs again just before the dial.
 The preview shows the settings after CLI overrides. Explicit values win even
 when equal to defaults, such as `--port 47808`, `--timeout 6000` or
 `--min-interval-ms 0`. They are not written to the profile by a connection or
-an authorization save. `--renewal` may use a named profile's saved BBMD.
+an authorization save. `--renewal` and `--nat-global-address` may use a named
+profile's saved BBMD.
 
 On first use, `a` explicitly attests that you are authorized to use BACnet on
 the displayed network. Its timestamp must be saved successfully before the
@@ -399,10 +758,17 @@ The config root is the platform directory returned by
 shows its path. `BACNET_CONFIG_DIR` replaces it completely, including all
 per-profile workspaces. Profiles are `profiles/NAME.toml`; workspaces are
 `workspaces/NAME/` and hold the session ledger (`ledger.json`), the audit log
-(`audit.jsonl`) and watch-list CSV logs.
+(`audit.jsonl`), watch-list CSV logs and, for a profile with an MCP plan
+grant, the plan's write count (`plan-budget.json`).
 Names use 1–64 ASCII letters, digits, `_` or `-`, excluding Windows device
 names. New-profile saves never overwrite an existing name. Failed saves keep
-the previous file; errors stay visible. Reload after changing a file outside
+the previous file, except when only the final directory sync fails: the error
+then says the new file is already in place (it may not survive a power loss),
+and saving the same profile again goes through (a new BACnet/SC profile's
+editor keeps the VMAC and device UUID it was given, so the retry matches the
+file). A filesystem that can't sync
+a directory at all counts as synced, with one warning in the log. Errors stay
+visible. Reload after changing a file outside
 the TUI. A profile uses this versioned schema:
 
 ```toml
@@ -419,6 +785,8 @@ min_interval_ms = 0
 ttl = 300
 # bbmd = "127.0.0.2:47808"
 # renewal_secs = 30
+# nat_global_address = "203.0.113.7:61000"  # needs bbmd; display only
+# share_port = true  # as --share-port; see Port sharing
 
 [safety]
 writes = "session"
@@ -442,10 +810,15 @@ device_uuid = "6f1c2a9e-4407-4b3d-9a51-0e7c8821d40b" # generated when blank
 timeout_ms = 6000
 min_interval_ms = 0
 connect_timeout_ms = 10000
+# key_exchange = "prefer-hybrid"  # or "classical-only", "hybrid-required"
+# authentication = "any-supported"  # or "ml-dsa-required", with "hybrid-required"
+# peer_chain_limit = 4            # 1 to 16 certificates the hub may present
+# hub_name_check = "required"     # or "off": see --sc-hub-name-check
+# hub_key_pins = ["spki-sha256:..."]  # up to 8; the hub's key must match one
 reconnect = true                  # false: a lost hub stays down (no failover then)
 reconnect_initial_delay_ms = 10000
 reconnect_max_delay_ms = 600000
-reconnect_max_retries = 10
+reconnect_max_retries = 10        # 0: no recovery; "unlimited": no limit
 
 [safety]
 writes = "session"
@@ -483,7 +856,7 @@ expires according to its TTL plus grace (J.5.2.2–J.5.2.3).
 
 | Field | Values |
 |---|---|
-| Scope | Local broadcast, global broadcast, directed (one address), or remote network |
+| Scope | Local broadcast (the default), global broadcast, directed (one address), or remote network |
 | Target | For directed: `IP` or `IP:port` on BACnet/IP; `bip6:N`, `bip6:0xVMAC` or `[IPv6]:port` on BACnet/IPv6, where the address is resolved to the VMAC of the node there before the Who-Is goes; an SC VMAC as 12 hex digits on BACnet/SC. For remote network: the network number |
 | Range | Blank for every instance, `N`, or `LOW-HIGH` (0 to 4194303) |
 | Listen | Seconds to show the request as running while replies arrive (1 to 60, default 3) |
@@ -500,7 +873,9 @@ otherwise left out. Each column is as wide as its header or its widest cell,
 so a wide terminal leaves the spare room at the right; instance and address
 are never cut. The filter also matches the router. When two addresses answer
 for the same instance, a `DUPLICATE` banner names both (a routed one as
-`2:0x05 via ROUTER`). If the UI falls behind a burst of I-Am traffic, events
+`2:0x05 via ROUTER`) until only one does; the table keeps the row it showed
+first, and a request naming that instance fails with both addresses, so name
+the device by its address. If the UI falls behind a burst of I-Am traffic, events
 are dropped rather than queued without limit; the status bar's `drop` counter shows how many, and the
 table is refreshed from the client's discovery table afterwards.
 
@@ -514,8 +889,8 @@ table is refreshed from the client's discovery table afterwards.
 | `d` | Who-Is form |
 | `/` | Filter rows by instance, address, network or vendor; Enter keeps the filter, Esc clears it |
 | `Enter` | Browse the selected device |
-| `1` / `2` / `3` / `4` / `5` / `6` / `7` | The devices / Browse, the open device's browser / the watch list / the Network screen (BBMD tables on B/IP; the Networks tab on every transport) / the SC screen / the MS/TP screen / Capture. The status bar's strip numbers those that apply to the session (Network once connected, SC on SC, MS/TP with a serial port), with the one shown in brackets. `1` keeps an open browser as it was, and `2` shows it again; with no device open, `2` stays on the devices and says so |
-| `:` | Command bar: `watch DEVICE OBJECT [PROPERTY]`, `csv on`, `csv off`, `writem DEVICE OBJECT PROPERTY VALUE[@P] ...`, `bbmd [ADDRESS]`, `find NAME`, `mstp rotation MS`, `mstp hold MS`, `mstp listen SECS`, `mstp scan SECS`, `mstp scan cancel`, `dcc enable`, `dcc ACTION [MINUTES|forever]`, `reinit STATE`; the footer shows the syntax of the commands matching what is typed |
+| `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` | The devices / Browse, the open device's browser / the watch list / the Network screen (BBMD tables on B/IP; the Networks tab on every transport) / the SC screen / the MS/TP screen / Capture / the agent pane, the attached agents' MCP calls and the write requests waiting for you (only while the profile's MCP listener runs; otherwise `8` stays and says so). The status bar's strip numbers those that apply to the session (Network once connected, SC on SC, MS/TP with a serial port, Agents with a listener), with the one shown in brackets. `1` keeps an open browser as it was, and `2` shows it again; with no device open, `2` stays on the devices and says so |
+| `:` | Command bar: `watch DEVICE OBJECT [PROPERTY]`, `csv on`, `csv off`, `writem DEVICE OBJECT PROPERTY VALUE[@P] ...`, `bbmd [ADDRESS]`, `find NAME`, `find --dnet N NAME`, `find --global NAME`, `path-limit DEVICE SIZE`, `path-limit DEVICE clear`, `path-limit ROUTER/NETWORK=SIZE`, `path-limit ROUTER/NETWORK clear`, `mstp rotation MS`, `mstp hold MS`, `mstp listen SECS`, `mstp scan SECS`, `mstp scan cancel`, `dcc enable`, `dcc ACTION [MINUTES|forever]`, `reinit STATE`; the footer shows the syntax of the commands matching what is typed |
 | `W` | Arm a write session, or disarm the armed one |
 | `w` / `n` | On an open object, in a write session: write a property / relinquish a priority slot |
 | `u` | The session ledger |
@@ -587,10 +962,33 @@ works on every transport. `4` shows the foreign-device panel and one BBMD's
 tables. With `--foreign-bbmd` (or a profile with a BBMD) the panel shows the
 BBMD, the TTL, the last BVLC-Result, a countdown to the next registration and
 the lease left; a refused registration raises a red banner on every screen.
+A B/IPv6 foreign device (`--ipv6 --foreign-bbmd`) gets the same panel without
+the tables: the BBMD, named by its host name and the address it stands for, or
+`(not resolved yet)`, the TTL, the BBMD's answer to the latest registration and
+how long ago it came (`registered, accepted 12 s ago`, `REFUSED 4 s ago`, `no
+answer to the last 2 registrations`, or `waiting for the BBMD's host name to
+resolve`), the broadcasts refused while waiting, the host name's lookups and
+failures with the newest reason, the registrations sent and refused (to every
+BBMD it has used), and the releases of BBMDs it left (#2388). The status bar
+reads `FD held`, `refused` or `no answer` as on B/IP, and a refusal or silence
+raises B/IP's banner; after a refusal it says broadcasts go undelivered, since
+B/IPv6 only logs the BBMD's refusal of each. A registration counts as unanswered
+once its renewal goes first: B/IPv6 renews at half the TTL whatever the answer.
+One that a Network Port activation replaces at once counts only once the BBMD has
+been silent for 3 seconds. `:bbmd`, `r` and `m` read tables on B/IP only, and say
+so on other transports.
 Once the BBMD accepts, the TUI reads its FDT and shows the entry the BBMD
-recorded for us, the address it forwards broadcasts to; when no entry has our
-address, a NAT router may have rewritten it. `:bbmd ADDRESS` reads any other
-BBMD, and `:bbmd` alone goes back to ours, as the footer says meanwhile. Tab
+recorded for us, the address it forwards broadcasts to. Behind a NAT router
+the BBMD records the router's address instead: give it with
+`--nat-global-address IP:PORT` (or `nat_global_address` in the profile), and
+the entry at that address is marked as ours (`us, via NAT` in the FDT, and
+`NAT-translated from` our local address in the panel, or `via NAT` when the
+line is short). It wins over an entry at our local address, which may be
+another site's device on the same private range or a stale entry; without
+the option, or with no entry at it, the local entry is ours. When neither
+address has an entry, the panel names both addresses, or, with no global
+address set, our own and the option. `:bbmd ADDRESS` reads any other BBMD,
+and `:bbmd` alone goes back to ours, as the footer says meanwhile. Tab
 switches between the BDT, with what each entry's mask means for forwarding,
 the FDT, with each entry's seconds left (`!` and `expiring` under 30 s), and
 the consistency matrix; `r` reads again. `m` reads the BDT of every BBMD the
@@ -605,10 +1003,15 @@ matches BBMDs by address, so a BBMD reached at an address other than its own
 BDT entry (behind NAT, its global address in peers' tables and its private one
 in its own) shows as two rows, one flagged with no entry for itself.
 
-**Who-Has and the Networks tab.** `:find NAME` broadcasts a Who-Has for the
-object named NAME (the rest of the line, exactly as typed, apostrophes and
-runs of spaces included; a name that is one quoted word, `"Zone  Temp"`, is
-unwrapped, and `:find ""` closes the panel like `:find` alone) and lists the
+**Who-Has and the Networks tab.** `:find NAME` broadcasts a Who-Has on this
+network alone for the object named NAME (the rest of the line, exactly as
+typed, apostrophes and runs of spaces included; a name that is one quoted
+word, `"Zone  Temp"`, is unwrapped, and `:find ""` closes the panel like
+`:find` alone). `:find --dnet N NAME` asks one remote network and
+`:find --global NAME` every network, as the one-shot `find` does (#2596); a
+name that starts with `--` is quoted. With no answer yet, the panel of a
+search of this network alone says that only this network was asked and how to
+widen it. The panel lists the
 devices whose I-Have answers it in a panel below the device table (beside
 it from 160 columns, when both fit at their content widths): the
 device, the object as the browser labels it (`analog-input 3`), the object's
@@ -631,24 +1034,41 @@ use (primary or failover) and its VMAC, the latest reconnect attempt and its
 backoff, and how long ago the hub was last heard with the latest heartbeat
 round trip. Beside it are the local VMAC, the profile's device UUID, the hub
 VMAC and any duplicate-VMAC refusals. Tab and Shift-Tab switch the middle
-panel between the connected hub's certificate chain (subject, issuer, expiry),
-the connection doctor, and **My credentials**: this node's own certificate,
-chain and CA file as the pre-dial lint read them (subject, issuer, key
+panel between **Hub connection** (what the hub connection's TLS negotiated,
+with the peer chain limit the connection was made under on its `Chain`
+line (#2902) and the scheme the hub signed its handshake with on its
+`Signature` line, `not observed` on a resumed session (#2904),
+then the certificates the hub sent, leaf first, with subject, issuer and
+expiry: TLS verified the leaf, and the later entries, labelled `sent`, are
+listed as the hub sent them and may not have been used), the connection
+doctor, and **My credentials**: this node's own
+certificate, chain and CA file as the pre-dial lint read them (subject, issuer, key
 algorithm, SAN, EKU, days to expiry with a warning at 30 and an alarm at 7),
 the key match, whether a CA in the CA file issued the certificate directly,
 and every finding, with a note on where the hub name check is stricter than
-the Annex AB.7.4 default. A dial the lint refused opens that view. The doctor walks a failed dial through its phases (URL,
+the Annex AB.7.4 default and how to turn it off. A dial the lint refused opens that view. The doctor walks a failed dial through its phases (URL,
 DNS, TCP, TLS, the WebSocket upgrade with the hub subprotocol, and
 Connect-Request/Accept), marks the one that failed and says what to try: an
 untrusted CA, an expired or future-dated certificate (with clock skew when it
-is close), a key mismatch, a missing client-authentication key usage, a proxy
+is close), a hub certificate for another host (the hint says every other check
+passed, and how to pin the hub's key if the check is turned off), a hub key
+that matches no pin, a key mismatch, a missing client-authentication key usage, a proxy
 that drops the upgrade or refuses it with an HTTP status (which the hint
-names), a dial that stalls (placed on the step it stalled in), a hub that
-never answers the Connect-Request, or a duplicate VMAC. A failed connect opens
+names), an upgrade answer with a bad WebSocket header, a malformed one or
+one with an HTTP version or status it cannot accept, an address with no
+route (#2463), a dial that stalls (placed on the step it stalled in), a hub
+that never answers the Connect-Request, a key exchange refused under the
+session's policy (the hint names the policy and never suggests a lower one),
+or a duplicate VMAC. Below the hint it names the failure's BACnet error code (Annex AB.7.5), such as
+`TCP_CONNECTION_REFUSED` or `WEBSOCKET_ENDPOINT_LEAVES` for a hub that closed
+the WebSocket going away, and the timeline's line for a failure ends with it
+(#2438). A failed connect opens
 the doctor. Connects, losses, reconnect attempts, failover, each failed probe
 of the primary while on the failover hub, and the primary's return go on the
 screen's timeline and in the log pane, and the status bar
-names the hub in use. The one-shot `--sc` commands report errors as before.
+names the hub in use. The one-shot `--sc` commands, and `bacnet mcp serve` on
+an SC profile, end a failed dial's error line with the same code, as in
+`(BACnet/SC error code TCP_CONNECTION_REFUSED)`.
 
 **Joining an MS/TP trunk.** An MS/TP session adds a master to the trunk's
 token ring, which every station on it notices, so the TUI asks before it opens
@@ -784,7 +1204,8 @@ sources:
   the ChmodBPF launch daemon that Wireshark installs, on Linux
   `sudo setcap cap_net_raw,cap_net_admin=eip "$(command -v bacnet)"`. With
   the tap running too, this node's own datagrams appear twice, once from
-  each source. If libpcap stops (no rights, the device gone), the list's
+  each source; one the socket failed to send appears once, from the tap,
+  which takes a datagram as it is handed to the socket. If libpcap stops (no rights, the device gone), the list's
   bottom line says why.
 
 The list shows, from 120 columns, the frame number, the time (UTC), the
@@ -873,7 +1294,7 @@ in a batch, because a failed batch names the failing write without its
 priority.
 
 The command bar splits its line into words itself (all but `:find`, which
-takes the rest of the line). Single or double quotes group words, and a
+takes the rest of the line after a `--dnet N` or `--global`). Single or double quotes group words, and a
 backslash makes the quote, whitespace character or backslash after it plain
 text; a quote left open is an error. A quoted or escaped VALUE is a
 CharacterString, with any priority after the last quote or escape:
@@ -946,8 +1367,13 @@ write to one array element (`state-text[2]`) keeps that element's old value and
 reverts just that element; if the element couldn't be read before the write,
 revert leaves the entry and says the old value is unknown. Writing index 0 (the
 array's length) is a resize, which is never reverted. Element and whole writes
-to one array revert to the array as it was before the first of them. A
-device not yet discovered (after a restart, say) is looked for first. Reverting
+to one array revert to the array as it was before the first of them. Each
+entry keeps the address its write went to, and a revert goes back there, so
+two devices sharing an instance keep their entries apart (#2560): after a
+restart a device on this network is written to at once, with no Who-Is, and
+one behind a router whose route was lost is asked for on its own network
+first. An entry from an earlier release, which kept only the instance, is
+looked for by that instance first, as before. Reverting
 needs a connection but not an armed session. Quitting with entries in the
 ledger, or with a write session request still out, opens the exit guard: `r`
 reverts all and quits, `k` keeps them, records that in the audit log and quits
@@ -979,8 +1405,8 @@ status bar shows `PASSIVE`. On B/IP (broadcast or unicast, not multicast) it
 binds a receive-only UDP listener on the chosen interface and port, and the
 link state reads `listening` once the bind succeeds. Router announcements
 fill the Networks tab, and `:find NAME` filters the I-Haves overheard so far,
-and new ones, by exact name without sending a Who-Has; object names are
-learned from those I-Haves. Foreign-device settings are
+and new ones, by exact name without sending a Who-Has (so `--dnet` and
+`--global` are refused there); object names are learned from those I-Haves. Foreign-device settings are
 ignored: there is no registration, renewal, responder or send path. B/IPv6,
 BACnet/SC, B/IP multicast and participant MS/TP sessions are refused in this
 mode; the MS/TP monitor (`--mstp-monitor`) still works. The listener sees only
@@ -992,9 +1418,9 @@ evicting the least recently heard first.
 **Footprint.** The status bar's `COV n` and `FD` show the state this session
 holds on other devices: COV subscriptions, and our entry in a BBMD's
 foreign-device table. `FD` appears only with a registration and says
-where it stands (`held`, `pending`, `refused`, `no answer` or `lapsed`), from
-the same state the Network screen's banner reads. `ledger n` counts changes
-still in effect.
+where it stands (`held`, `pending`, `refused`, `no answer`, `lapsed` or
+`waiting for name`), on B/IP and B/IPv6 alike, from the same state the
+Network screen's banner reads. `ledger n` counts changes still in effect.
 
 **Status bar and footer.** Both fit their width by priority: at 80 columns
 the least useful fields and keys go first, while the link state, the
@@ -1023,6 +1449,7 @@ feature.
 bacnet mcp authorize --profile plant-a          # once, in a terminal: review and consent
 bacnet mcp serve --stdio --profile plant-a      # what an agent host's configuration launches
 bacnet mcp serve --stdio --passive              # decode and list only; sends nothing
+bacnet mcp connect --profile plant-a            # attach to the TUI that has plant-a open
 ```
 
 `bacnet mcp serve --stdio` runs a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -1032,15 +1459,53 @@ it with the `mcp` cargo feature, which brings `tui` along for its profiles;
 a build without it prints rebuild advice for `bacnet mcp`. Stdout carries only JSON-RPC; logs go to stderr (`-v` or `RUST_LOG`
 set their level), with one line per read call and a summary at shutdown
 always on. SIGINT or SIGTERM (Ctrl-C on Windows) shuts it down gracefully.
-Experimental in 0.15.
+Experimental in 0.16.
 
 **mcp serve flags:**
 
 | Flag | Description |
 |------|-------------|
 | `--stdio` | Serve on stdin and stdout, the transport an agent host launches (required) |
-| `--profile <NAME>` | Named B/IP, BACnet/SC or MS/TP profile to connect with; its `[mcp]` table limits what the agent may reach. Needed unless `--passive`; global transport flags are refused with it, since they would change the transport that was authorized |
+| `--profile <NAME>` | Named B/IP, BACnet/SC or MS/TP profile to connect with; its `[mcp]` table limits what the agent may reach. Needed unless `--passive`; global transport flags, `--share-port` among them, are refused with it, since they would change the transport that was authorized (set `share_port` in the profile instead) |
 | `--passive` | Build no client and send nothing: only the tools that need no network are offered (`bacnet_decode`, and `bacnet_discover`, which only lists) |
+
+**mcp connect flags:**
+
+| Flag | Description |
+|------|-------------|
+| `--profile <NAME>` | The profile a `bacnet tui` has open. Without it, `connect` attaches to the only profile whose TUI is listening, and asks for a name when there are several |
+
+`bacnet mcp connect` attaches an agent host to a running `bacnet tui`
+instead of starting a client of its own. It passes its stdin and stdout
+to the local socket the TUI opens in the profile's workspace (on Windows,
+a named pipe whose name comes from the workspace and secret files in
+it, one of them new on each TUI run), byte for byte, so the agent's reads go
+through the TUI's client, transport and rate meter, and the profile's UDP
+port isn't contended for. The agent host launches it as it launches
+`bacnet mcp serve`. The TUI listens only on a profile authorized for MCP
+(below), unless its `[mcp]` table sets `tui_listener = false`; the status
+bar shows `MCP n` with the agents attached. Over the socket or pipe the tools are
+read-only unless `mcp_writes = "elicit"`: then each write an agent asks
+for opens the TUI's preview dialog, and only your confirmation there
+sends it. Disarming the TUI refuses every request still waiting
+(`not-armed`). Screen `8`, the agent pane, lists every call the agents
+made, newest first, with its outcome and cost (the requests charged to it),
+and the write requests waiting for you with their ages; the watch list's
+rate meter shows the agents' share. Agent hosts often end a tool call after
+about 60 s, while a request may wait up to 120 s here: raise the host's
+tool timeout if it has one. The table's rates join the TUI's only while an
+agent is attached. Only your own OS user can connect.
+On Unix the workspace is kept at mode 0700 (a looser one is narrowed when
+the listener starts), the socket is 0600, and each connection's peer
+credentials are checked. On Windows the pipe's access list grants your
+user alone, it takes no remote clients, and each client's process must
+run as your user; `connect` checks the TUI's process the same way.
+Refusals go to the audit log. The listener
+holds `mcp.lock` in the workspace, so a second TUI on the profile doesn't
+listen, and without `--profile` `connect` picks the only profile whose
+lock is held. With no TUI listening, `connect` exits
+non-zero with a message on stderr; when the TUI closes the profile, it
+exits cleanly. Details are in [docs/mcp.md](mcp.md#attached-to-the-tui).
 
 Live traffic needs an authorized profile. `bacnet mcp authorize --profile
 NAME` shows what the profile's `[mcp]` table lets an agent reach (networks,
@@ -1050,7 +1515,13 @@ agent can't run it. Widening the table later (more networks or devices, broad
 discovery, a higher rate or cap, a network taken off `slow_networks` or
 `fast_networks`), offering writes, letting the client arm, adding or changing
 a plan, or changing the profile's transport clears the authorization; dropping
-a plan doesn't.
+a plan doesn't. Authorizing a profile with an `[mcp.plan]` starts the plan's
+write count at zero in `plan-budget.json`, beside the ledger: the count holds
+across `bacnet mcp serve` restarts, and only authorizing again starts it
+afresh. A plan authorized by an earlier release has no count, so its writes are
+refused until it is authorized again. A running `bacnet mcp serve` reads the
+authorization when it starts: after authorizing again, restart it to pick up
+the new plan and its fresh count; until then it keeps spending the old count.
 
 The `[mcp]` table is optional; every key in it is too. Left out, the server
 may reach every network and device at the default rates, with no broad
@@ -1064,6 +1535,7 @@ slow_networks = [2001]        # MS/TP behind a router: 2 requests a second
 broad_discovery = false
 mcp_writes = "elicit"         # offer bacnet_write and bacnet_revert (default "never")
 mcp_arm = "elicit"            # the host's confirmation may arm a session (default "never")
+tui_listener = true           # let agents attach to `bacnet tui` (default: on once authorized)
 
 [mcp.plan]                    # writes approved in advance, without a prompt
 devices = ["1201"]
@@ -1086,14 +1558,21 @@ walks through setting up an agent host.
 ### Device Discovery
 
 ```bash
-bacnet discover                          # discover all devices
+bacnet discover                          # discover the devices on this network
 bacnet discover 1000-2000                # discover devices in instance range
 bacnet discover --wait 5                 # wait 5 seconds for responses (default: 3)
 bacnet discover --target 192.168.1.100   # directed (unicast) WhoIs
-bacnet discover --dnet 2                 # target a specific remote network
+bacnet discover --dnet 2                 # one remote network, through its router
+bacnet discover --global 1000-2000       # every network: a global broadcast
 bacnet discover --bbmd 10.0.0.1          # register once as a foreign device, then discover
 bacnet --foreign-bbmd 10.0.0.1 discover  # discover through the BBMD as a foreign device
 ```
+
+With no scope flag the Who-Is is a local broadcast: it reaches every device
+on this BACnet network, across BBMDs and to foreign devices, but no router
+passes it on, so devices behind routers don't hear it (#2560). `--dnet N`
+asks one remote network and `--global` every network. On a large routed site
+every device answers a global Who-Is, so give it a range, or name the network.
 
 **Discover flags:**
 
@@ -1101,24 +1580,61 @@ bacnet --foreign-bbmd 10.0.0.1 discover  # discover through the BBMD as a foreig
 |------|---------|-------------|
 | `--wait <N>` | `3` | Seconds to wait for responses |
 | `--target <ADDR>` | | Send directed WhoIs to a specific IP address |
-| `--dnet <N>` | | Target a specific remote network number |
+| `--dnet <N>` | | Broadcast on one remote network (1 to 65534) instead, through its router |
+| `--global` | | Broadcast on every network instead: a global broadcast, which every router passes on |
 | `--bbmd <ADDR>` | | Register once as a foreign device with this BBMD, for the global `--ttl`, before discovering (BIP only). The Who-Is still goes out as a local broadcast; `--foreign-bbmd` sends it through the BBMD |
 
+`--target`, `--dnet` and `--global` are one choice: give at most one.
+
 ```bash
-bacnet find "Zone Temp"           # find objects by name (WhoHas)
-bacnet find "Zone Temp" --wait 5  # wait 5 seconds for responses
+bacnet find "Zone Temp"                 # find objects by name on this network (WhoHas)
+bacnet find "Zone Temp" --wait 5        # wait 5 seconds for responses
+bacnet find "Zone Temp" --dnet 2        # one remote network, through its router
+bacnet find "Zone Temp" --global        # every network: a global broadcast
+bacnet find "Zone Temp" --target 192.168.1.100   # directed (unicast) WhoHas
 ```
 
 The name is one word: quote one with spaces. `--name "Zone Temp"` says the
 same; giving both, or neither, is a usage error (exit 2).
 
-`find` sends its Who-Has as a global broadcast, so routers pass it to every
-network, and prints every I-Have that answers within the wait, one row per device
-and object. With `--json` it prints an array, empty when nothing answered:
+`find` takes the scope flags `discover` takes (#2596). With none, the Who-Has
+is a local broadcast: it reaches every device on this BACnet network, across
+BBMDs and to foreign devices, but no router passes it on. `--dnet N` asks one
+remote network, `--global` every network, and `--target` one station on this
+network; give at most one, and `--dnet` refuses 0 and 65535 as `discover`
+does. Every device that hears a Who-Has searches its objects for the name, so
+on a large routed site ask the network that holds the object.
+
+`find` prints every I-Have that answers within the wait from the scope it
+asked, one row per device, object and station: an I-Have heard from
+elsewhere during the wait is not an answer, and a station's copy through a
+router on this client's own network is its local answer, as `discover` shows
+it. Each row says where the answer came
+from as `discover` writes a device: the station's address, or for a device
+behind a router the router's address, with the network (`DNET`) and the routed
+station (`2:0x05`). With `--json` it prints an array, empty when nothing
+answered; `network` and `station` appear only for a routed answer:
 
 ```json
-[{ "device": 1234, "object": "ANALOG_INPUT:7", "name": "Zone Temp" }]
+[{ "device": 1234, "object": "ANALOG_INPUT:7", "name": "Zone Temp", "address": "192.168.1.20:47808" }]
 ```
+
+When a search of this network alone finds nothing, `find` adds a note on
+stderr, in either output format, that only this network was asked and that
+`--dnet` or `--global` asks further: a miss there doesn't mean the site has no
+such object. The JSON on stdout stays the array, and the exit status is 0, as
+for a `discover` that finds nothing. `find` stops collecting at 4,096 answers
+and says so on stderr: the list may then be cut short.
+
+**Find flags:**
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--name <NAME>` | | The object name, as a flag instead of the positional NAME |
+| `--wait <N>` | `3` | Seconds to wait for responses |
+| `--target <ADDR>` | | Send a directed WhoHas to one station on this network |
+| `--dnet <N>` | | Broadcast on one remote network (1 to 65534) instead, through its router |
+| `--global` | | Broadcast on every network instead: a global broadcast, which every router passes on |
 
 ```bash
 bacnet whois-router                      # routers and the networks they reach
@@ -1142,6 +1658,7 @@ bacnet read-range 192.168.1.100 trend-log:1     # defaults to log-buffer
 bacnet read-range 192.168.1.100 trend-log:1 --position 1 --count 50
 bacnet read-range 192.168.1.100 trend-log:1 --sequence 1200 --count -20   # backward
 bacnet read-range 192.168.1.100 trend-log:1 --time 2026-10-05T09:00 --count 50
+bacnet read-range 192.168.1.100 trend-log,1 --time "2026-10-05 1 09:00:00.00"  # the RDF forms
 bacnet read-range 192.168.1.100 trend-log:1 --all --count 100            # the whole log
 bacnet --min-interval-ms 50 read-range 192.168.1.100 trend-log:1 --all --sequence 1201
 ```
@@ -1201,6 +1718,13 @@ Text output names what the device sent:
 - a list or array whole, every element, in brackets; an indexed read of an
   array as its one element (`weekly-schedule[3]` is Wednesday), and index 0
   as the array's size;
+- a value with a context tag and no decoded form (a vendor's property, a
+  Lighting_Command) as its tags, in wire order (#2618): each context field
+  by its tag, a constructed one with its members in parentheses, and
+  application values decoded inside, `[0] [raw 02], [1] (1.5, "hi"), 7`.
+  A context-tagged primitive's octets stay `[raw …]`, since only the
+  property's datatype says what they are, and so does an application value
+  inside that doesn't decode;
 - anything that doesn't decode as hex, `[raw 0e 0f]`, the one spelling every
   command uses for undecoded octets.
 
@@ -1230,6 +1754,7 @@ names' spelling:
 | Date, Time | `{"date": "2026-10-19"}`, `{"time": "07:00"}` |
 | Object identifier | `{"type": "analog-input", "type_number": 0, "instance": 1}` |
 | Constructed element | `{"element": "daily-schedule", "text": "Mon 07:00 = 72.5"}`: its kind and the text form |
+| A value shown as its tags | `{"element": "tagged", "text": "[0] [raw 02]", "fields": {"data": {"raw": "0902"}}}`: the tags as text, and the value's octets under `fields.data` |
 | Several values, a list or array | an array of the above |
 | Octets that don't decode | `{"raw": "0e0f"}` |
 
@@ -1237,20 +1762,26 @@ A constructed element's `text` is for display, like the table: its wording
 may change, so don't parse it. Branch on `element`; structured fields may
 join it later without removing `text`. The kinds are `access-rule`,
 `action-list`, `address-binding`, `authentication-factor`,
-`authentication-factor-format`, `authentication-policy`, `calendar-entry`,
-`cov-subscription`, `daily-schedule`, `date-range`, `destination`,
-`device-object-property-reference`, `device-object-reference`,
-`event-parameter`, `name-value`, `object-property-reference`,
+`authentication-factor-format`, `authentication-policy`, `bdt-entry`,
+`calendar-entry`, `cov-subscription`, `daily-schedule`, `date-range`,
+`destination`, `device-object-property-reference`,
+`device-object-reference`, `event-parameter`, `fdt-entry`, `host-n-port`
+(a Network Port's FD_BBMD_Address and BACnet_IP_Global_Address, shown as
+a BDT entry shows its BBMD), `name-value`, `object-property-reference`,
 `port-permission`, `prescale`, `property-access-result`,
 `read-access-result`, `read-access-specification`, `recipient`, `scale`,
-`shed-level`, `special-event`, `stage-limit-value`, `time-stamp` and
-`value-source`.
+`shed-level`, `special-event`, `stage-limit-value`, `tagged`, `time-stamp`
+and `value-source`.
 
 An `event-parameter` element also has `fields`, an object of the value's
 members by their snake-case names in wire order, each in the forms above:
 `algorithm` first (an enumerated named as its event type), then the
 algorithm's members, references as `device-object-property-reference`
-elements and change-of-state values as `property-state` elements:
+elements and change-of-state values as `property-state` elements (a state is
+named where its enumeration is known; one carried through the extended-value
+choice reads `sc-connection-state connected` or `sc-hub-connector-state
+connected-to-failover` for choices 258 and 259, and any other as
+`extended-value 260 2`, its tag then its value):
 
 ```json
 {
@@ -1349,6 +1880,292 @@ anything that doesn't decode ends the list as `[raw ..]`.
 
 **Aliases:** `rp` = read, `rpm` = readm, `rr` = read-range
 
+### Device inventory
+
+```bash
+bacnet inventory 192.168.1.100                           # every object: name, units, states
+bacnet inventory 1234 --values                           # with each value, state and priority in control
+bacnet inventory 1234 --details                          # with each Device_Type and Profile_Name
+bacnet inventory 2:1234 --types ai,ao,msv --values       # some object types only
+bacnet inventory 192.168.1.100 --format csv > ahu1.csv   # one row an object
+bacnet inventory 192.168.1.100 --values --json > ahu1.json
+```
+
+`inventory` lists a device's objects as point records: for each object its
+name, description, units, state texts and whether it takes commands. It
+reads every object the device's Object_List names, of any type, a vendor's
+included.
+
+**Inventory flags:**
+
+| Flag | Description |
+|------|-------------|
+| `--types <TYPES>` | Only these object types, comma-separated, by the target grammar's names (`ai`, `msv`, `trend-log` and so on) |
+| `--values` | Also read each object's Present_Value, Status_Flags, Event_State and Reliability, and the priority in control of one that takes commands: four more properties an object (five on an output), so a request holds 3 to 5 objects instead of 6 to 16 |
+| `--settings` | Also read each object's COV_Increment, Min_Pres_Value, Max_Pres_Value, Relinquish_Default and Polarity, where its type has them |
+| `--details` | Also read each object's Device_Type and Profile_Name: two more properties an object |
+| `--format table\|json\|csv`, `--json` | How to print; a table at a terminal and JSON through a pipe unless given |
+| `--csv-exact` | Write device text exactly in the CSV, without the formula guard; needs `--format csv`, and is refused with any other output (status 2) |
+
+- **What is read.** Object_Name and Description of every object; Units of
+  the analog and integer types, Accumulator and Pulse Converter; a binary
+  object's Active_Text and Inactive_Text; a multi-state object's
+  Number_Of_States and State_Text. With `--settings`, a binary input's or
+  output's Polarity too (`normal` or `reverse`); a binary value has none.
+  With `--values`, each object's Event_State and Reliability, named
+  (`normal`, `no-fault-detected`), and the priority in control of one
+  that takes commands: an output's (or Access Door's, or a lighting
+  output's) own Current_Command_Priority, which the 2020 tables require
+  there but is treated as optional, since a device built to an earlier
+  revision may not have it (left empty, no problem), or what a value
+  object's Priority_Array
+  shows, at no request of its own. It reads `8 (operator, manual)`, `10
+  (site defined)`, or `relinquish default` when no priority holds a
+  command. With `--details`, each object's Device_Type and Profile_Name,
+  as the device wrote them. Event_State is required on the types whose
+  property tables require it outright, such as the analog, binary and
+  multi-state objects. Reliability is treated as optional on every type,
+  though some tables require it (Access Door, Schedule, Network Port and
+  others), for the same reason; Device_Type and Profile_Name are optional.
+  An output is commandable by its type; a value object, or an object of a
+  type this release doesn't know, is commandable when it has a
+  Priority_Array, which is read to find out. An
+  optional property an object lacks is left empty; only the device's
+  answer that the property is unknown counts as lacking it, and any other
+  error for it is listed as a problem. A property that should
+  have read and didn't is listed with the device's error under the object's
+  problems and never fails the command; an object the device refuses is a
+  row whose properties are all problems. A value of another datatype than
+  the property has on that object type is a problem too, naming what came
+  back (`not a Real (got an Unsigned, 5)`), and is left empty; so is one
+  that can't be decoded, such as text in a character set this tool doesn't
+  convert. A State_Text entry that isn't a string is a problem the same
+  way, with or without `--settings`. A value a point list couldn't be
+  built with is shown as the device gave it and named under problems: an
+  empty name, units past 65535, a state count outside 1 to 1024 or state
+  texts that don't match it, an analog setting that isn't a finite number,
+  a negative COV increment, a minimum above the maximum, a polarity past
+  1, and where the object holds a relinquish default (an output, or a
+  value with a priority array) a binary one past 1 or a multi-state one
+  that names no state.
+- **What it costs.** The device summary, the Object_List, then one
+  ReadPropertyMultiple for each batch, filled in Object_List order up to
+  16 objects or 32 properties, whichever comes first: 10 analog inputs, 8
+  binary inputs or analog values, 6 multi-state values, 16 objects of a
+  type that reads only its name and description. N objects of one type
+  that each read p properties take N divided by the batch's size, rounded
+  up, where the size is the smaller of 16 and 32/p rounded down: 31 analog
+  inputs, at three properties each, take 4 requests. That is about N/8 + 2
+  requests for a typical controller, N/4 + 2 with `--values`, one at a
+  time. `--values` adds four properties an object (five on an output,
+  its Current_Command_Priority among them), so 4 analog inputs or outputs
+  go in a batch and 3 binary or multi-state outputs. `--settings` adds up
+  to four properties an object, so fewer objects fit a batch and a device
+  with many of them takes more requests: a binary input then reads five
+  (its Polarity among them) and goes six a batch, a binary output six and
+  goes five. `--details` adds two: 6 analog inputs a batch, 5 binary
+  inputs. A target given by address
+  costs one more, a read of the Device object by the wildcard instance. A device that can't send a batch's answer for its
+  size is asked for that batch an object at a time, and for at most half
+  as many objects a batch from then on, down to one: at most four such
+  refused batches. A device that fails a whole ReadPropertyMultiple with
+  an error of its own, not a refusal of the service, has that batch read
+  by ReadProperty and the next one tried by ReadPropertyMultiple again:
+  one wasted request a batch. A device that
+  refuses ReadPropertyMultiple costs one refused request, then a
+  ReadProperty a property: 13 for the summary, one for the Object_List, and
+  two to five an object (four more with `--values`, five on an output;
+  two more with `--details`).
+- **Output.** Stdout carries only the data, and a one-line summary goes to
+  stderr in every format. The table cleans device text for the screen
+  (control characters as spaces), and shows the values', settings' and
+  details' columns when they were read and a problems column when any
+  object has one. JSON keeps device text exactly as the device sent it, and so does
+  CSV but for its formula guard (below).
+- **Exit status.** 0 when every object was read, also when the device has
+  none of the selected types (stderr says so). 1 when the device doesn't
+  answer or refuses its Object_List, or an Object_List read element by
+  element fails partway (the error names the element: `Object_List element
+  3 of 40: ...`), with nothing on stdout; and 1 when it goes silent
+  while its objects are read: what was read is still printed, and stderr
+  says how many objects were not read.
+
+`--json` prints one document. `device.properties` holds the summary by
+property name; each value is its text under `value` and its typed form under
+`decoded`, as in [value output](#value-output). `cov` is what is known of
+SubscribeCOV at the device (`unknown`, `not-offered`, `offered`, `accepted`
+or `refused`). `unread` lists the objects not read when `stopped`, the
+error's text, is set:
+
+```json
+{
+  "address": "192.168.1.100:47808",
+  "device": {
+    "instance": 1234,
+    "name": "AHU-1",
+    "properties": { "vendor-name": { "value": "\"Acme\"", "decoded": "Acme" } }
+  },
+  "cov": "offered",
+  "points": [
+    {
+      "device": "192.168.1.100:47808",
+      "device_instance": 1234,
+      "object": { "type": "analog-input", "type_number": 0, "instance": 1 },
+      "name": "Zone Temp",
+      "description": "Room 101",
+      "device_type": null,
+      "profile_name": null,
+      "units": { "value": 64, "name": "degrees-fahrenheit", "symbol": "°F" },
+      "state_texts": { "active": null, "inactive": null, "states": [] },
+      "number_of_states": null,
+      "commandable": false,
+      "relinquish_default": null,
+      "cov_increment": null,
+      "min_present_value": null,
+      "max_present_value": null,
+      "polarity": null,
+      "present_value": { "value": "72.5 °F", "decoded": 72.5 },
+      "command_priority": null,
+      "status_flags": { "value": "none", "decoded": { "bits": "0000", "names": [] } },
+      "event_state": { "value": "normal", "decoded": { "value": 0, "name": "normal" } },
+      "reliability": { "value": "no-fault-detected", "decoded": { "value": 0, "name": "no-fault-detected" } },
+      "problems": []
+    }
+  ],
+  "unread": [],
+  "stopped": null
+}
+```
+
+Every record has every field, `null` where there is nothing to say. An
+object's priority in control is `{"value": "8 (operator, manual)",
+"decoded": 8}`, its `decoded` `null` with the value `relinquish default`
+when no priority holds a command. A
+problem is `{"property": "units", "error": "PROPERTY:UNKNOWN_PROPERTY"}`.
+Property names, in `problems` and as the keys of `device.properties`, are
+in kebab case (`units`, `vendor-name`).
+The field names are stable.
+
+`--format csv` prints a header and one row an object, the columns always
+these and in this order:
+
+```text
+device,device_instance,object,name,description,device_type,profile_name,units,state_texts,number_of_states,commandable,relinquish_default,cov_increment,min_present_value,max_present_value,polarity,present_value,command_priority,status_flags,event_state,reliability,problems
+192.168.1.100:47808,1234,analog-input:1,Zone Temp,"Room 101, east",,,degrees-fahrenheit,,,false,,,,,,72.5 °F,,none,normal,no-fault-detected,
+192.168.1.100:47808,1234,multi-state-value:1,Mode,,,,,Off|Low|High,3,true,,,,,,2 (Low),"8 (operator, manual)",none,normal,no-fault-detected,
+```
+
+- `object` is `type:instance`, the form the other commands take; `units` is
+  the unit's name; the values are their text, as the table shows them.
+- `state_texts` joins a binary object's Inactive_Text and Active_Text, or a
+  multi-state object's State_Text from state 1, with `|`. A `|` or a `\`
+  inside a text is written `\|` or `\\`.
+- `problems` joins each `property: error` with `; `.
+- A field holding a comma, a double quote or a line break is put in double
+  quotes with its quotes doubled (RFC 4180); other fields are bare, and an
+  empty field means nothing to say. Rows end with a line feed.
+- A spreadsheet runs a cell that starts with `=`, `+`, `-`, `@`, a tab or
+  a carriage return as a formula. So a `name`, `description`,
+  `device_type`, `profile_name` or `state_texts` cell that starts with one (for `state_texts`, the joined
+  cell) gets an apostrophe before it, which a spreadsheet shows as text:
+  `=1+1` is written `'=1+1`. Leading spaces and line breaks before such a
+  character don't hide it. A program that reads the CSV back sees the
+  apostrophe in guarded cells: use `--csv-exact` or JSON for machine use.
+  A value cell holding device text is guarded
+  the same way, though a string value prints in double quotes and so
+  never starts with one. Numbers (`-40`), addresses, objects, units and
+  `problems` are never changed. `--csv-exact` turns the guard off and
+  writes device text exactly; JSON is always exact.
+
+### Standard 223 export (experimental)
+
+```bash
+bacnet export 223-experimental 192.168.1.100 > ahu1.ttl
+bacnet export 223-experimental 1234 --base-iri https://example.com/site/ -o ahu1.ttl
+bacnet export 223-experimental 192.168.1.100 --types ai,ao,msv,integer-value --write-priority 8
+```
+
+Proposed ASHRAE Standard 223 is a semantic model of a building: its
+equipment, how the equipment connects, and the properties it observes and
+actuates. Its draft ontology ties a model's property to a BACnet point with
+an external reference. `export 223-experimental` writes that part for one
+device, as Turtle: one 223 property for each analog, binary and multi-state
+input, output and value and each integer value, with a reference naming
+the device, the object by identifier and by name, and `present-value`.
+`--types` narrows the objects read, by the target grammar's type names
+(`ai`, `msv`, `integer-value` and so on); by default it reads all ten
+types.
+
+- Inputs become observable properties, outputs and values with a
+  Priority_Array actuatable ones, and values without one plain properties.
+  Analog points and integer values are quantifiable; binary points use the
+  ontology's neutral logical kind; each multi-state point gets an
+  enumeration kind of its own, one member a state, named by its State_Text.
+- The units of analog points and integer values go out as QUDT units and
+  quantity kinds where the export's table maps them (about 90 common HVAC,
+  lighting and energy units).
+- `--write-priority N` (1 to 16) names a command priority in the reference
+  of every actuatable point. Present_Value itself is never read or written.
+- Node names come from object identifiers, so they don't change when an
+  object is renamed: `<BASE>device-1234/analog-input-3.present-value`. The
+  default base, `http://example.org/bacnet/`, is a documentation domain;
+  pass your own with `--base-iri`. The base must be ASCII, start with a
+  scheme (`http:`, `urn:` and so on), hold no space, control character,
+  backtick or any of `<>"{}|^\`, use `%` only in a two-digit hex escape,
+  hold at most one `#`, and end in `/` or `#`. Give each site or
+  internetwork a base of its own: a device instance is unique only within
+  one internetwork, so two sites' exports under one base can name
+  different devices with the same node.
+- Stdout carries only the Turtle, or nothing with `-o FILE`, which writes a
+  new file and refuses one that exists. A summary goes to stderr either
+  way; `--format` and `--json` are refused. When the device has no object
+  of the selected types, the model is empty, the header and stderr say so,
+  and the exit status is 0.
+- It reads as [`inventory`](#device-inventory) does, the ten exported
+  types only: the device summary, its Object_List and one
+  ReadPropertyMultiple for each batch of exported objects, six to ten
+  objects a request, one at a time. A device that refuses
+  ReadPropertyMultiple costs one refused request, then a ReadProperty a
+  property: 13 for the summary, and 3 per analog input or output, 4 per
+  analog value, integer value, binary input or output or multi-state input
+  or output, and 5 per binary or multi-state value. A target given by
+  address costs one more: a read of its Device object by the wildcard
+  instance, to learn the device's instance number. If the device stops
+  answering partway, the export writes what was read, says so in its
+  header, and exits 1.
+
+**Limits.** The draft and this export can change between releases, which
+is why the command name says experimental.
+
+- It is a point list, not a building model: no equipment, connections or
+  sensors. An integrator adds them.
+- Shape validation warns that each observable property has no sensor
+  observing it, and that each actuatable property has no equipment it
+  actuates. Both are expected for a point list.
+- The draft's identifier pattern refuses instance 0. An object or a device
+  numbered 0 has no identifier string in its reference; its name still
+  identifies it, and a comment marks the gap.
+- A unit the table doesn't map is exported with QUDT's unknown quantity
+  kind and no unit, since the draft requires a quantity kind on every
+  quantifiable property, plus a comment naming the BACnet unit. The header
+  counts these points.
+- An object that can't give its Object_Name (one the device refuses
+  altogether, say), the Units of an analog object or an integer value, or
+  a multi-state object's Number_Of_States is skipped, with a comment where
+  it would have been. The header counts the skipped objects.
+- Device text (names, descriptions, state texts) is kept exactly, escaped
+  so the file stays ASCII, except U+0000, which a string literal can't
+  hold: it becomes U+FFFD, and the header counts each one.
+
+The header comment names the Open223 ontology copy the mapping was written
+against. The project's golden exports were validated against that copy,
+which is kept in `testdata/open223/`; `scripts/check-223.py` validates any
+export (`-o FILE`) against its shapes with pySHACL. A live export isn't
+validated as it is written.
+
+The MCP server offers the same export to agents as the tool
+`bacnet_export_223` ([MCP server](mcp.md#standard-223-export-experimental)).
+
 ### Writing Properties
 
 ```bash
@@ -1373,8 +2190,11 @@ Every `write` needs `--allow-write` (see [Write guard](#write-guard)).
 **Write multiple properties (WritePropertyMultiple):** each object is followed
 by its comma-separated `property=value` writes, each value with an optional
 `@priority`. Like `write`, it needs `--allow-write` and takes routed targets.
-A value can't contain a comma, since the comma separates the writes. The
-TUI's `:writem` command takes a different grammar, `OBJECT PROPERTY VALUE`
+A comma ends a write only when a property and an `=` follow it, so a value
+may hold commas: `pv=object:ai,1`, `ef=in-alarm,fault`. A value that holds a
+comma, a real property name and an `=` (`desc=heat, mode=auto` writes
+Description `heat` and Mode `auto`) needs quotes, which a comma never splits:
+`desc='"heat, mode=auto"'`. The TUI's `:writem` command takes a different grammar, `OBJECT PROPERTY VALUE`
 groups separated by spaces; the one-shot takes `OBJECT prop=value,...`.
 
 ```bash
@@ -1396,9 +2216,14 @@ bacnet --allow-write writem 192.168.1.100 av:1 pv=72.5@8,desc='"Zone Temp"' av:2
 | `enumerated:N` | `enumerated:3` | Enumerated |
 | `date:YYYY-MM-DD` | `date:2024-03-15` | Date (use `*` for unspecified) |
 | `time:HH:MM:SS[.hh]` | `time:14:30:00` | Time (use `*` for unspecified) |
-| `object:type:inst` | `object:ai:1` | ObjectIdentifier |
+| `object:type:inst` | `object:ai:1`, `object:ai,1` | ObjectIdentifier |
 
 Inline priority: append `@N` to any value (e.g., `72.5@8`, `null@16`).
+`write` refuses a value whose `@N` differs from its `--priority`, sending
+nothing, since which one was meant is unknown; the same priority in both
+is fine.
+[Input Forms](#input-forms) lists every form an object, a date or a time
+takes, the coming BACnet RDF encoding's among them.
 
 **Values by name.** `write` and `writem` know the property they write, so
 a value can be typed as [Value output](#value-output) prints it, and a value
@@ -1419,13 +2244,13 @@ read pastes back as a write:
   (`active (On)`); a multi-state state by number, its text allowed after
   it (`2 (Heat)`);
 - a named bit string by its set bits, `in-alarm,fault` or `in-alarm |
-  fault` (quote a `|` for the shell; `writem` needs the `|` form, since a
-  comma separates its writes), as 0/1 digits first bit first (`1100`), or
+  fault` (quote a `|` for the shell; `writem` takes the comma form too, as no
+  property name follows the comma), as 0/1 digits first bit first (`1100`), or
   `none` for no bit set (an empty value is refused, so a blank field never
   clears every bit); a bit string without names as `bits(0101)`;
-- a date as `2026-10-19`, with a weekday (`2026-10-19 Mon`), `*` for any
-  field, the special months and days by name (`*-even-months-last-day`),
-  or `any date`; a time as `07:00`, `14:30:05` or `14:30:05.25`, `*` for any
+- a date as `2026-10-19`, with a weekday (`2026-10-19 Mon`, or as a digit,
+  Monday 1, `2026-10-19 1`), `*` for any field, the special months and days
+  by name (`*-even-months-last-day`), or `any date`; a time as `07:00`, `14:30:05` or `14:30:05.25`, `*` for any
   field, or `any time`; hundredths are two digits (`.05`, `.50`). The
   `date:` and `time:` prefixes take the same forms;
 - a date-time as a date then a time, `2026-10-19 Mon 07:00`, or
@@ -1456,7 +2281,7 @@ written as above:
 | Element | JSON |
 |---------|------|
 | Day | `[["07:00", 72.5], ["18:00", null]]`; an entry may also be `{"time": "07:00", "value": 72.5}` |
-| Calendar entry | `{"kind": "date", "date": "2026-12-25"}`, `{"kind": "date_range", "start_date": "2026-07-01", "end_date": "2026-07-04"}` or `{"kind": "week_n_day", "month": 12, "week_of_month": 1, "day_of_week": 1}` (`null` or 255 for any) |
+| Calendar entry | `{"kind": "date", "date": "2026-12-25"}`, `{"kind": "date_range", "start_date": "2026-07-01", "end_date": "2026-07-04"}` or `{"kind": "week_n_day", "month": 12, "week_of_month": 1, "day_of_week": 1}` (`null` or 255 for any); a week-n-day may instead be one text, `{"kind": "week_n_day", "week_n_day": "12,1,1"}` (`*` for any; see [Input Forms](#input-forms)) |
 | Special event | `{"period": <calendar entry or "calendar:1">, "time_values": <day>, "priority": 10}` |
 | Destination | `{"recipient": "device:99", "process_identifier": 7}`, optionally with `valid_days` (`["mon", "tue"]` or Python's bit number), `from_time`, `to_time`, `issue_confirmed_notifications` and `transitions` (`["to-offnormal"]` or a number); left out, a destination covers every day, all day, every transition, unconfirmed. A recipient may also be `{"kind": "device", "object_identifier": "device:99"}` or `{"kind": "address", "network_number": 5, "mac_address": "0a:00:00:64:ba:c0"}` |
 
@@ -1497,6 +2322,26 @@ its lifetime.
 
 Each notification's values are decoded for the monitored object, as `read`
 decodes them; JSON adds their typed forms under `decoded`, keyed by property.
+Its sender, the link peer it came from (the router, for a routed device),
+prints in the link's own form, as other commands print a peer: `source=` in
+the text and `source_mac` in JSON, `192.168.1.100:47808` on BACnet/IP, a
+`bip6:` VMAC on BACnet/IPv6, `mstp:5` on MS/TP and hex octets on BACnet/SC.
+A routed device's station is `routed_source` (`2:0x05`); each reads back as a
+target.
+
+With `--json` (or through a pipe) the watch is a stream of
+[JSON Lines](#json-streams): the `subscribed` line, then a `cov` line a
+notification, as each arrives. A renewal or cancel that fails ends it with an
+`error` line. Notifications that overflow the watch's buffer while it falls
+behind are noted on stderr and, in JSON, marked by a `missed` line where
+they would have come, with their count ([gaps](#json-streams)); read the
+object again if you need its present value. For example, the opening line
+and the device's first notification:
+
+```json
+{"message":"Subscribed to ANALOG_INPUT:1 (process_id=4242; lifetime 300s, renewed while watching, cancelled on exit). Watching... (Ctrl+C to stop)","status":"ok","type":"subscribed"}
+{"decoded":{"PRESENT_VALUE":72.5,"STATUS_FLAGS":{"bits":"0000","names":[]}},"delivery":"unconfirmed","device":"device:1234","object":"ANALOG_INPUT:1","routed_source":null,"source_mac":"192.168.1.100:47808","source_network":null,"time_remaining":300,"type":"cov","values":{"PRESENT_VALUE":"72.5","STATUS_FLAGS":"none"}}
+```
 
 **Alias:** `cov` = subscribe
 
@@ -1612,19 +2457,34 @@ shows each transition's last event time in the printed form, which
 bacnet --allow-write control 192.168.1.100 disable-initiation --duration 5
 bacnet --allow-write control 192.168.1.100 disable-initiation
 bacnet --allow-write control 192.168.1.100 enable
-bacnet --allow-write control 192.168.1.100 disable-initiation --password secret
+bacnet --allow-write control 192.168.1.100 disable-initiation --password   # asks for it
 
 # Reinitialize
 bacnet --allow-write reinit 192.168.1.100 coldstart
-bacnet --allow-write reinit 192.168.1.100 warmstart --password secret
+bacnet --allow-write reinit 192.168.1.100 warmstart --password
 bacnet --allow-write reinit 192.168.1.100 start-backup
 bacnet --allow-write --yes reinit 1234 activate-changes   # in a script
+
+# A password in a script: from a file on stdin, or from the environment
+bacnet --allow-write --yes reinit 1234 warmstart --password-stdin < reinit.pw
+BACNET_PASSWORD="$DEVICE_PW" bacnet --allow-write --yes control 1234 enable --password
 ```
 
 Communication control and reinitialize need `--allow-write`. At a terminal they
 then ask you to type the device instance (or the address target as given)
 before anything is sent; add `--yes` to skip that, which a script must do
 because its stdin is not a terminal. See [Write guard](#write-guard).
+
+**Passwords.** A password typed after `--password` can be read by other
+users of the machine (in `ps`) and stays in your shell history. Instead,
+give `--password` last with no value: it reads `BACNET_PASSWORD` when that
+is set, and otherwise asks at a prompt that doesn't echo it (in builds with
+the TUI; others refuse). Or pipe it in with `--password-stdin` (the first
+line of standard input). Without either flag no password is sent, even with
+`BACNET_PASSWORD` set, so an exported password never goes to a device you
+didn't ask it for. Every source refuses an empty password and one over 20
+characters before anything is sent. `--password-stdin` and `--password`
+can't be given together.
 
 **Control actions:** `enable`, `disable`, `disable-initiation`. `disable` is
 deprecated, and a rusty-bacnet server refuses it under every DCC policy.
@@ -1634,7 +2494,8 @@ deprecated, and a rusty-bacnet server refuses it under every DCC policy.
 | Flag | Description |
 |------|-------------|
 | `--duration <M>` | Duration in minutes |
-| `--password <P>` | Password, 1 to 20 characters; leave the flag out to send none |
+| `--password [<P>]` | Password, 1 to 20 characters; with no value, reads `BACNET_PASSWORD` or else asks for it without echo; leave the flag out to send none |
+| `--password-stdin` | Read the password from the first line of standard input |
 
 **Aliases:** `dcc` = control
 
@@ -1644,7 +2505,8 @@ deprecated, and a rusty-bacnet server refuses it under every DCC policy.
 
 | Flag | Description |
 |------|-------------|
-| `--password <P>` | Password, 1 to 20 characters; leave the flag out to send none |
+| `--password [<P>]` | Password, 1 to 20 characters; with no value, reads `BACNET_PASSWORD` or else asks for it without echo; leave the flag out to send none |
+| `--password-stdin` | Read the password from the first line of standard input |
 
 ```bash
 # Time synchronization
@@ -1708,6 +2570,7 @@ concurrent-writer no-clobber guarantee.
 ```bash
 bacnet whois-router                       # routers and the networks they reach
 bacnet whois-router --dnet 2 --wait 5     # only the router to network 2
+bacnet whois-router --router 192.0.2.1:47808   # ask one router alone
 ```
 
 `whois-router` broadcasts a Who-Is-Router-To-Network and lists each router
@@ -1719,8 +2582,53 @@ named. With `--json` it prints an array, empty when no router answered:
 [{ "router": "192.168.1.1:47808", "networks": [2, 3] }]
 ```
 
+With `--router ADDRESS` the question goes to that one router on the local
+network, and only its own answers are listed; an empty, broadcast or group
+address is refused with nothing sent. A router asked about a network it
+does not know may ask further before it answers. The router answers with a
+local broadcast, not to the asker alone, so a B/IP router on another IP
+subnet takes the question but its answer arrives only through a BBMD
+(`--foreign-bbmd`). Without one, an empty list is the expected result.
+
 A device on one of those networks is then a routed target, such as
 `bacnet read 2:1234 ai:1 pv` for device 1234 on network 2.
+
+```bash
+bacnet routing-table 192.168.1.1:47808           # one router's whole table
+bacnet --json routing-table 192.168.1.1:47808 --wait 5
+```
+
+`routing-table` reads the table of one router on the local network, at the
+address `whois-router` printed, and changes nothing: it sends an
+Initialize-Routing-Table with a port count of zero, a query the command
+cannot turn into an update. Each entry is a network and the router's
+identifier for the port that reaches it (`port_id`), with the port
+information octets in hex only when the entry has any (the standard leaves
+them an octet string, typically dial-up details). `--wait` is the seconds to
+wait for the first answer (default 3); the command then listens up to ten
+seconds more for the rest. A long table comes as several answers with
+nothing to mark the last, so the command lists what arrived until the
+router has been quiet for half a second since its last answer, or the time
+is up. `--json` prints an object:
+
+```json
+{ "router": "192.168.1.1:47808",
+  "entries": [{ "network": 1, "port_id": 1, "port_info": null },
+              { "network": 2, "port_id": 2, "port_info": null }],
+  "truncated": false }
+```
+
+`truncated` is `true` when the time or size bound ended the answer. It
+covers those bounds only: on MS/TP the answers after the first wait for the
+router's token, so a quiet end does not prove the table whole. A router
+that sends nothing is an error that names the time waited, not an empty
+table: an older router that ignores the message and an address with no
+router look alike, and on B/IP so does a router that answers from another
+address or port than the one asked. A router that refuses with a
+Reject-Message-To-Network is an error that names the reason (rejects for a
+network number are ignored, as this message has none). An older router's
+answer with no data counts as an empty table. A router behind another
+router cannot be asked, because the query is a local message.
 
 ### BBMD Management
 
@@ -1753,11 +2661,51 @@ bacnet --foreign-bbmd 203.0.113.7:47808 --ttl 600 --renewal 20 discover 1000-200
 A one-shot command waits for the BBMD to answer the first registration and
 fails if it refuses or doesn't answer. The TUI reports the outcome, keeps
 trying either way, and shows the registration on its Network screen.
+
+The BBMD may be a host name (`--foreign-bbmd bbmd.example:47808`, #2308), looked
+up when the CLI starts. Until it first resolves it is tried again 30 seconds after
+each failure; from then on it is looked up alongside the registrations, at most
+every 30 seconds. A name that doesn't resolve still starts the transport, with
+nothing registered and broadcasts held: a one-shot command then fails at once,
+saying why the name didn't resolve and counting its lookups (`its host name did
+not resolve (1 name lookup, 1 failed)`), and the TUI logs that reason and keeps
+trying the name. A one-shot command's other registration errors name the BBMD with
+the address its name stood for and its lookups (`BBMD bbmd.example:47808 (at
+192.0.2.10:47808; 1 name lookup, 0 failed) did not answer the foreign-device
+registration`). In the TUI the status bar reads `FD waiting for name` until the
+name resolves, and once a lookup fails a WAITING banner says why. The Network
+screen's panel shows the name and the address it stands for, or `(not resolved
+yet)`, counts the lookups and failures beside the registration's counters, with
+the newest failure's reason, and follows the name to its address when it resolves
+later or elsewhere.
+
+With `--ipv6`, `--foreign-bbmd` takes a B/IPv6 BBMD (#2365): an IPv6 address as `ip`,
+`[ip]` or `[ip]:port`, or a host name, which stands for its IPv6 addresses; it needs
+`--device-instance`, and `--renewal` is refused (B/IPv6 renews at half the TTL, at
+most every 30 seconds). Without `--ipv6-interface` the transport binds `::` and picks
+its source from the route to the BBMD, so a host name must resolve at start, or the
+command fails saying why. With `--ipv6-interface` the transport starts and waits for
+the name as B/IP does, and its broadcasts fail meanwhile. A one-shot command waits for
+the name's first lookup: one that doesn't resolve fails it (`BBMD bbmd.example:47808
+could not be registered with: its host name did not resolve (1 name lookup, 1
+failed)`). It then waits for the BBMD to answer the first registration, as on B/IP
+(#2388), and fails if it refuses (`BBMD [2001:db8::10]:47808 refused the
+foreign-device registration (REGISTER_FOREIGN_DEVICE_NAK)`) or doesn't answer within
+5 seconds; an accepting BBMD is logged, a named one with its address
+(`bbmd.example:47808 (at [2001:db8::10]:47808; 1 name lookup, 0 failed)`). The TUI
+logs the outcome and carries on. Its status bar reads `FD waiting for name` until
+the name resolves, then the BBMD's answer as on B/IP; a WAITING banner says why a
+lookup failed, and broadcasts are refused meanwhile; and the Network screen's panel
+shows the name, the address it stands for, the answer and the counts (#2378).
+
 Behind NAT, keep `--renewal` short so the mapping the BBMD's replies come back
-on stays open; the TTL can stay long. While the transport manages the
+on stays open; the TTL can stay long. If you know the address and port the NAT
+router gives the registration, `--nat-global-address IP:PORT` lets the TUI's
+Network screen find our FDT entry there; it is a display hint only, and changes
+neither the registration nor anything else sent. While the transport manages the
 registration, `register` and `unregister` to that BBMD are refused; use
-another BBMD or a normal-mode CLI. With `--foreign-bbmd`, log lines go to
-stderr so they can't corrupt JSON output.
+another BBMD or a normal-mode CLI. Log lines go to stderr here as in every
+mode, so they can't corrupt JSON output.
 
 #### Multicast mode
 
@@ -1829,6 +2777,11 @@ bacnet capture --device eth0 --filter "host 10.0.0.1" --decode --save filtered.p
 
 Note: `--read` and `--device` are mutually exclusive; `--quiet` requires `--save`.
 
+A capture runs until Ctrl+C, SIGTERM or SIGHUP (on Unix), `--count`, the end
+of the file, or its reader going away; each ends it cleanly, with the summary
+(`Captured N packets`) on stderr and status 0. A live capture notices the
+signal within a second.
+
 **Output example (summary):**
 ```
 12:34:56.789  192.168.1.100:47808 -> 192.168.1.255:47808  ORIGINAL_BROADCAST_NPDU  WHO_IS
@@ -1843,6 +2796,19 @@ Note: `--read` and `--device` are mutually exclusive; `--quiet` requires `--save
   NPDU: version=1, no-routing
   APDU: Confirmed-Request, invoke-id=1, seg=no
   Service: READ_PROPERTY
+```
+
+**JSON output** is a stream of [JSON Lines](#json-streams), one `packet` line
+a packet (`detail` holds the decode lines with `--decode`). Packets the
+operating system dropped because the capture fell behind are noted on stderr
+and, in JSON, counted by a `missed` line ([gaps](#json-streams)); the
+capture asks for that count before each packet it prints, and with
+`--quiet` at most every 250 ms, for stderr's note alone. A read that
+fails part way, such as a file cut short, ends the stream with an `error`
+line:
+
+```json
+{"type":"packet","timestamp":"12:34:56.789","src":"192.168.1.100:47808","dst":"192.168.1.255:47808","bvlc":"ORIGINAL_BROADCAST_NPDU","service":"WHO_IS"}
 ```
 
 ### Transport Variants
@@ -1867,9 +2833,17 @@ quote paths containing spaces in a shell. TLS 1.3-only remains local policy.
 
 SC construction rejects missing/empty CA paths, unreadable/empty/malformed or
 unusable CA PEM, and invalid or mismatched local cert/key before DNS/TCP dialing.
+The files load through `ScNodeTlsConfig::from_pem_files` (#2600), and each
+refusal starts with the flag of the file at fault (`--sc-ca: the CA bundle holds
+no certificate, so nothing would be trusted`, `--sc-key: no PKCS#8, SEC1 or
+PKCS#1 private key found`). Each file is read up to 1 MiB. The key file must
+hold exactly one unencrypted PKCS#8, SEC1 or PKCS#1 key, in PEM that is well
+formed throughout; an encrypted key (`ENCRYPTED PRIVATE KEY`, or OpenSSL's
+older `Proc-Type: 4,ENCRYPTED` form) and an OpenSSH key are named as such, and
+`bacnet sc-check` decodes the key by the same rule.
 Failures retain nonzero exit status and stderr diagnostics, not a successful JSON
-result. SC tracing (including connection-close warnings) also goes to stderr so
-it cannot corrupt JSON stdout. Before any DNS or TCP, the credential lint of
+result. SC tracing (including connection-close warnings) goes to stderr, as
+every mode's does, so it cannot corrupt JSON stdout. Before any DNS or TCP, the credential lint of
 [`bacnet sc-check`](sc-check.md#before-a-dial) refuses an expired or
 not-yet-valid operational certificate, an unreadable one, and a key that does
 not match it, with the reason on stderr; its warnings (expiry within 30 days, a
@@ -1935,8 +2909,9 @@ Flag mistakes are usage errors: the CLI exits with status 2 before opening the
 port and prints nothing on stdout, and the message on stderr names the values
 the flag takes. That includes an empty port name and, on either side of the
 subcommand, any B/IP, B/IPv6 or BACnet/SC flag (`-i`, `-p`, `-b`,
-`--foreign-bbmd`, `--ttl`, `--renewal`, `--ipv6*`, `--device-instance`,
-`--sc*`), which MS/TP would otherwise ignore. A port that can't be opened exits with status 1.
+`--foreign-bbmd`, `--ttl`, `--renewal`, `--nat-global-address`, `--ipv6*`,
+`--device-instance`, `--sc*`), which MS/TP would otherwise ignore. A port that
+can't be opened exits with status 1.
 
 The station runs its token handling on a dedicated thread. Its timing defaults
 suit a USB adapter: it waits up to 100 ms for the rest of a frame, and its
@@ -2046,6 +3021,71 @@ All BACnet object types are also accepted by full name in kebab-case (e.g., `ana
 | `all` | ALL (reads all properties via RPM) |
 
 All BACnet properties are also accepted by full name in kebab-case (e.g., `present-value`, `reliability`, `notification-class`) or by numeric value. Array indices use bracket syntax: `ol[3]`, `pa[8]`.
+
+## Input Forms
+
+The one-shot CLI, the TUI (its `:` command bar and write form) and the MCP
+server (tool arguments, resource URIs, prompts) read objects, dates, times
+and constructed values with one parser (`bacnet_ops::parse`), so a form one
+of them takes, they all take. Beside the forms we print, the parser takes the
+text forms of the coming BACnet RDF encoding, so a value copied from an RDF
+model can be typed in. That encoding isn't published yet (it is due as an
+addendum to Standard 135; the forms here come from its public drafts), so
+these forms may still change, and the parser will follow them when it is
+published. What we print is unchanged.
+
+| Value | Forms | Also taken, in the RDF encoding's form |
+|-------|-------|-----------------------------------------|
+| Object | `type:instance`: `analog-input:3`, `ai:3`, `ANALOG_INPUT:3`, `128:5` | `type,instance`: `analog-input,3`, `128,5` |
+| Date | `2026-11-10`, with a weekday by name (`2026-11-10 Tue`), `*` for any field, the special months and days by name (`*-even-months-last-day`), `any date` | a weekday digit, Monday 1, or `*` for any: `2026-11-10 2`, `2026-11-10 *`, `*-*-* *` |
+| Time | `16:35`, `16:35:05`, `16:35:05.25`, `*` for any field, `any time` | `16:35:00.00`, `*:*:*.*` (the forms above already take these) |
+| Date-time | a date then a time, `2026-11-10 Tue 16:35`; `unspecified` | `2026-11-10 2 16:35:00.00` |
+| Week-n-day, in a calendar entry | `{"kind": "week_n_day", "month": 11, "week_of_month": 4, "day_of_week": 4}` (`null` or 255 for any) | `{"kind": "week_n_day", "week_n_day": "11,4,4"}` (`*` for any field: `*,*,1` is every Monday) |
+| `read-range --time`, and an MCP log tool's `from` and `to` | `2026-10-05T09:00[:SS[.hh]]`, a space for the `T` | `2026-11-10 2 16:35:00.00` |
+
+- **Objects.** The type is a name in any case, with `-` or `_`, one of the
+  [shorthands](#object-type-shorthand), or a number, 0 to 1023, for a type
+  without a name. The instance is 0 to 4194303; a larger one is refused
+  (`instance number 4194304 exceeds max 4194303`), whichever form names it.
+  Either form works wherever an object is typed: each command's OBJECT, each
+  object of `readm` and `writem`, the TUI's `:watch` and `:writem`, an MCP
+  tool's `object`, a resource URI (`bacnet://device/1201/object/analog-input,3`),
+  the `investigate_point` prompt, an `object:` value (`object:ai,1`), and a
+  JSON `"calendar,1"` period or `"device,99"` recipient.
+- **Commas in `writem`.** The one-shot `writem` ends a write at a comma only
+  when a property and an `=` follow it, so an `object:` value takes either
+  form (`pv=object:ai,1`), as do a comma-separated bit or enumeration list
+  and a date with commas. Text that holds a comma, a property name and an `=`
+  needs quotes: `desc='"heat, mode=auto"'` is one Description write.
+- **Weekdays.** A weekday after a date, by name or by digit, is kept as
+  typed and not checked against the date, as a name always has been:
+  `2026-11-10 3` writes that date with Wednesday, though it is a Tuesday. The
+  `read-range --time` and MCP log windows work out the weekday from the
+  date, so there a digit naming another day is refused, and `*` takes the
+  date's own.
+- **Week-n-day.** The month is 1 to 14 (13 and 14 the odd and the even
+  months), the week of the month 1 to 9, the day 1 (Monday) to 7. Give the
+  three numbers or the one `week_n_day` text, not both. The text works in a
+  Date_List entry and in an Exception_Schedule period alike.
+- **Python** takes typed values rather than these texts:
+  `ObjectIdentifier(ObjectType.ANALOG_INPUT, 3)`, dates as tuples, and the
+  calendar entry mapping with numbers ([Python API](python-api.md)).
+
+**Forms we print.** Each output keeps its own form of an object:
+
+| Where | Form | Example |
+|-------|------|---------|
+| An object identifier value, as `read` shows it, and the TUI's lists | a label | `analog-input 3` |
+| MCP tool results and resource URIs | `type:instance`, kebab case | `analog-input:3` |
+| One-shot CLI rows (`find`, and the object of `read`, `readm` and `read-range`) | `TYPE:instance` | `ANALOG_INPUT:3`, `128:5` |
+| JSON `decoded` | an object | `{"type": "analog-input", "type_number": 0, "instance": 3}` |
+| [Standard 223 export](#standard-223-export-experimental) | `type,instance`; instance 0 is left out | `analog-input,3` |
+| Python `repr` | the constructor | `ObjectIdentifier(ANALOG_INPUT, 3)` |
+
+All of these but the label read back as input. Dates print as
+`2026-11-10 Tue`, times as `16:35` with seconds and hundredths when they
+aren't zero, and the wire view as `2026-11-10` and `16:35:00.00`; every date,
+time and date-time printed reads back.
 
 ## Pre-built Binaries
 

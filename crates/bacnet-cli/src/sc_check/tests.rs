@@ -32,9 +32,7 @@ fn write_and_flush_failures_override_completed_success_or_errors() {
     }
     let _cleanup = Cleanup(directory.clone());
     let path = directory.join("cert.pem");
-    let pair = rcgen::KeyPair::generate().unwrap();
-    let params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-    let valid = params.self_signed(&pair).unwrap().pem();
+    let valid = bacnet_test_pki::Leaf::self_signed(bacnet_test_pki::Spec::new()).pem();
     for (pem, expected) in [
         (valid.as_str(), 0),
         (
@@ -57,6 +55,7 @@ fn write_and_flush_failures_override_completed_success_or_errors() {
                 execute(
                     &cli,
                     Some(1_704_067_200),
+                    false,
                     format,
                     &mut Vec::new(),
                     &mut Vec::new()
@@ -69,6 +68,7 @@ fn write_and_flush_failures_override_completed_success_or_errors() {
                     execute(
                         &cli,
                         Some(1_704_067_200),
+                        false,
                         format,
                         &mut FailingWriter { flush_only },
                         &mut stderr

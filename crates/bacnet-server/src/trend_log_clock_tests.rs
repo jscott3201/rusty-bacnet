@@ -70,7 +70,7 @@ fn database(clock: Arc<dyn ClockReader>) -> (Arc<RwLock<ObjectDatabase>>, Object
     db.add(Box::new(trend)).unwrap();
     db.set_clock_reader(Some(clock));
     let origin = tokio::time::Instant::now();
-    db.set_monotonic_clock_internal(Some(Arc::new(move || {
+    db.set_monotonic_clock(Some(Arc::new(move || {
         tokio::time::Instant::now().duration_since(origin)
     })));
     (Arc::new(RwLock::new(db)), oid)
@@ -78,7 +78,10 @@ fn database(clock: Arc<dyn ClockReader>) -> (Arc<RwLock<ObjectDatabase>>, Object
 
 /// The records ReadRange serves, each as its encoded bytes.
 fn served(obj: &dyn BACnetObject) -> Vec<Vec<u8>> {
-    let records = obj.log_buffer_internal().unwrap();
+    let records = obj
+        .log_buffer()
+        .and_then(|log| log.buffer_records())
+        .unwrap();
     (0..records.record_count())
         .map(|index| {
             let mut bytes = bytes::BytesMut::new();
@@ -88,7 +91,7 @@ fn served(obj: &dyn BACnetObject) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// The served records, then Record_Count, Total_Record_Count and Log_Enable.
+/// The served records, then Record_Count, Total_Record_Count and Enable.
 fn snapshot(db: &ObjectDatabase, oid: ObjectIdentifier) -> Vec<PropertyValue> {
     let obj = db.get(&oid).unwrap();
     let records = served(obj)
@@ -100,7 +103,7 @@ fn snapshot(db: &ObjectDatabase, oid: ObjectIdentifier) -> Vec<PropertyValue> {
         [
             PropertyIdentifier::RECORD_COUNT,
             PropertyIdentifier::TOTAL_RECORD_COUNT,
-            PropertyIdentifier::LOG_ENABLE,
+            PropertyIdentifier::ENABLE,
         ]
         .map(|p| obj.read_property(p, None).unwrap()),
     );
@@ -115,7 +118,7 @@ async fn ordinary_poll_uses_exact_device_local_timestamp_and_hundredths() {
     poll_trend_logs(&db).await;
     let guard = db.read().await;
     let obj = guard.get(&oid).unwrap();
-    let identities = obj.log_record_identities_internal().unwrap();
+    let identities = obj.log_buffer().map(|log| log.record_identities()).unwrap();
     assert_eq!(identities.len(), 1);
     assert_eq!(identities[0].date(), expected.local_date);
     assert_eq!(identities[0].time(), expected.local_time);
@@ -144,7 +147,8 @@ async fn ordinary_poll_uses_exact_device_local_timestamp_and_hundredths() {
     let identities = guard
         .get(&oid)
         .unwrap()
-        .log_record_identities_internal()
+        .log_buffer()
+        .map(|log| log.record_identities())
         .unwrap();
     assert_eq!(identities.len(), 2);
     assert_eq!(identities[1].time(), next.local_time);
@@ -264,3 +268,6 @@ async fn interval_fifty_is_half_a_second() {
 
 #[path = "trend_poll_lifecycle_tests.rs"]
 mod lifecycle;
+
+#[path = "trend_log_waits_tests.rs"]
+mod waits;

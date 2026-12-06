@@ -6,17 +6,22 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use bacnet_client::client::{COVNotificationDelivery, CovTarget, ReceivedCOVNotification};
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_client::client::{CovNotificationDelivery, ReceivedCOVNotification, Station};
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_types::MacAddr;
 use bacnet_types::constructed::BACnetPropertyValue;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::PropertyValue;
 use tokio::time::Instant;
 
-use super::test_lab::{LAB, Lab, RP, RPM, SUBSCRIBE_COV, ai, nc, object, oid, settle};
-use super::tests::present_value;
+use super::hub::Phase;
+use super::hub::*;
+use super::test_lab::{
+    Lab, RP, RPM, SUBSCRIBE_COV, ai, lab_at, nc, object, oid, routed_at, settle,
+};
+use super::tests::{event, present_value};
 use super::*;
+use crate::DeviceAddress;
 
 fn retrying() -> WatchOptions {
     WatchOptions {
@@ -47,7 +52,7 @@ async fn polled_points_of_a_device_share_one_request() {
     assert_eq!(lab.sent(RPM, from), 3, "{:?}", lab.services());
     for lease in &leases {
         assert_eq!(lease.snapshot().polls, 3);
-        assert_eq!(lease.snapshot().state, State::Live);
+        assert_eq!(lease.snapshot().state, Phase::Live);
     }
     let vias: Vec<Via> = std::iter::from_fn(|| samples.try_next())
         .map(|s| s.via)
@@ -71,13 +76,13 @@ async fn a_batch_too_large_is_asked_a_row_at_a_time() {
     assert_eq!(lab.sent(RP, from), 0);
     for lease in &leases {
         assert_eq!(lease.snapshot().polls, 1);
-        assert_eq!(lease.snapshot().state, State::Live);
+        assert_eq!(lease.snapshot().state, Phase::Live);
     }
     lab.stop().await;
 }
 
 /// A device that refuses RPM is read by ReadProperty, remembered by the
-/// engine; under [`Reads::value`] a poll reads only the watched property.
+/// client; under [`Reads::value`] a poll reads only the watched property.
 #[tokio::test(start_paused = true)]
 async fn a_device_refusing_rpm_is_polled_by_readproperty() {
     let options = WatchOptions {
@@ -90,11 +95,13 @@ async fn a_device_refusing_rpm_is_polled_by_readproperty() {
         .map(|n| lab.hub.watch(object(nc(n))).unwrap())
         .collect();
     settle().await;
-    assert!(lab.engine.refused_rpm(LAB));
+    assert!(lab.client.refused_rpm(&lab_at()));
     let from = Instant::now();
     tokio::time::sleep(Duration::from_secs(10)).await;
     assert_eq!(lab.sent(RPM, from), 0, "{:?}", lab.services());
-    assert_eq!(lab.sent(RP, from), 2, "one property a point");
+    // One property a point, and once the device's name by the wildcard
+    // instance, as these polls can't ask which device answers.
+    assert_eq!(lab.sent(RP, from), 3, "one property a point");
     lab.stop().await;
 }
 
@@ -110,15 +117,21 @@ async fn a_failed_batch_is_read_one_property_at_a_time() {
     lab.quirks.fail_rpm.store(true, Ordering::Relaxed);
     let from = Instant::now();
     tokio::time::sleep(Duration::from_secs(11)).await;
-    assert_eq!(lab.sent(RPM, from), 1);
+    // Asked again without the question of which device answers, in case
+    // that was what failed it, then one property at a time.
+    assert_eq!(lab.sent(RPM, from), 2);
+    // The device isn't asked its name: failing the row, it was taken as
+    // refusing the wildcard.
     assert_eq!(lab.sent(RP, from), 3 * POINT_PROPERTIES.len());
-    assert!(!lab.engine.refused_rpm(LAB));
+    assert!(!lab.client.refused_rpm(&lab_at()));
     for lease in &leases {
         let snapshot = lease.snapshot();
-        assert_eq!((snapshot.polls, snapshot.state), (1, State::Live));
+        assert_eq!((snapshot.polls, snapshot.state), (1, Phase::Live));
     }
     tokio::time::sleep(Duration::from_secs(10)).await;
-    assert_eq!(lab.sent(RPM, from), 2, "RPM again at the next poll");
+    // The question of which device answers isn't put to it again.
+    assert!(lab.client.wildcard_refused(&lab_at()));
+    assert_eq!(lab.sent(RPM, from), 3, "RPM again at the next poll");
     lab.stop().await;
 }
 
@@ -148,7 +161,7 @@ async fn a_silent_device_is_polled_with_a_growing_wait() {
     let polls = lab.sent(RPM, from);
     assert!((6..=12).contains(&polls), "{polls} polls in 300 s");
     for lease in &leases {
-        assert_eq!(lease.snapshot().state, State::Unreachable);
+        assert_eq!(lease.snapshot().state, Phase::Unreachable);
     }
     lab.quirks.muted.store(false, Ordering::Relaxed);
     lab.stop().await;
@@ -165,12 +178,12 @@ async fn an_unanswered_subscription_is_retried_after_its_backoff() {
     tokio::time::sleep(Duration::from_millis(1_100)).await;
     let snapshot = lease.snapshot();
     assert_eq!(snapshot.source, Some(Source::Poll), "{snapshot:?}");
-    assert_eq!(snapshot.state, State::Unreachable);
+    assert_eq!(snapshot.state, Phase::Unreachable);
     assert!(
-        matches!(snapshot.why, Some(Why::Refused(_))),
+        matches!(snapshot.why, Some(Why::NoAnswer(_))),
         "{snapshot:?}"
     );
-    assert!(snapshot.note.unwrap().starts_with("COV refused"));
+    assert!(snapshot.note.unwrap().starts_with("no answer"));
     assert!(lab.table().await.is_empty());
     tokio::time::sleep(Duration::from_secs(25)).await;
     assert_eq!(
@@ -180,14 +193,15 @@ async fn an_unanswered_subscription_is_retried_after_its_backoff() {
     tokio::time::sleep(Duration::from_secs(6)).await;
     let snapshot = lease.snapshot();
     assert_eq!(snapshot.source, Some(Source::Cov), "{snapshot:?}");
-    assert_eq!(snapshot.state, State::Live);
+    assert_eq!(snapshot.state, Phase::Live);
     assert_eq!(snapshot.note, None);
     assert_eq!(snapshot.why, None, "subscribed: nothing to explain");
     assert_eq!(lab.table().await.len(), 1);
-    // Polled meanwhile; the retry read the point again first.
+    // Polled meanwhile; the retry read the point again first, and the
+    // first subscription read the device's restart time.
     let services = lab.services();
     assert_eq!(services.iter().filter(|s| **s == SUBSCRIBE_COV).count(), 2);
-    assert_eq!(&services[services.len() - 2..], [RPM, SUBSCRIBE_COV]);
+    assert_eq!(&services[services.len() - 3..], [RPM, SUBSCRIBE_COV, RP]);
     assert!(
         services.iter().filter(|s| **s == RPM).count() >= 3,
         "{services:?}"
@@ -259,8 +273,8 @@ async fn a_refusal_is_not_retried() {
     lab.stop().await;
 }
 
-/// Under [`MissingDevice::Fail`] a point whose device isn't in the table
-/// is given up: nothing is sent, then or later.
+/// Under [`MissingDevice::Fail`] a point with no route to its address is
+/// given up: nothing is sent, then or later.
 #[tokio::test(start_paused = true)]
 async fn a_missing_device_can_be_given_up() {
     let options = WatchOptions {
@@ -269,15 +283,16 @@ async fn a_missing_device_can_be_given_up() {
     };
     let lab = Lab::start(options).await;
     let point = Point {
-        device: 2002,
+        device: Binding::At(routed_at()),
         ..object(ai(1))
     };
     let lease = lab.hub.watch(point).unwrap();
     settle().await;
     let snapshot = lease.snapshot();
-    assert_eq!(snapshot.state, State::Gone);
-    assert!(snapshot.note.unwrap().contains("device table"));
-    lab.engine.client().add_device(2002, &[2]).await.unwrap();
+    assert_eq!(snapshot.state, Phase::Gone);
+    assert_eq!(snapshot.why, Some(Why::Missing));
+    assert!(snapshot.note.unwrap().contains("no route"));
+    lab.route().await;
     tokio::time::sleep(Duration::from_secs(120)).await;
     assert!(lab.services().is_empty(), "{:?}", lab.services());
     assert_eq!(lease.snapshot().polls, 0);
@@ -301,8 +316,8 @@ async fn the_value_reads_name_units_and_state_texts_first() {
     settle().await;
     assert_eq!(
         lab.services(),
-        [RPM, RPM, SUBSCRIBE_COV, RPM, SUBSCRIBE_COV],
-        "texts for the binary object only"
+        [RPM, RPM, SUBSCRIBE_COV, RP, RPM, SUBSCRIBE_COV, RP],
+        "texts for the binary object only; the device's name and restart time once"
     );
     let has = |lease: &Lease, property| lease.snapshot().rows.iter().any(|(p, _)| *p == property);
     for property in [
@@ -497,7 +512,7 @@ fn the_margin_covers_a_gate_wait_and_a_renewal_within_half_the_lifetime() {
 /// routed) by device `instance` about AI 1.
 fn from(instance: u32, mac: &[u8], routed: Option<(u16, &[u8])>) -> ReceivedCOVNotification {
     ReceivedCOVNotification {
-        notification: COVNotificationRequest {
+        notification: CovNotificationRequest {
             subscriber_process_identifier: PROCESS_BASE,
             initiating_device_identifier: oid(ObjectType::DEVICE, instance),
             monitored_object_identifier: ai(1),
@@ -512,7 +527,7 @@ fn from(instance: u32, mac: &[u8], routed: Option<(u16, &[u8])>) -> ReceivedCOVN
         source_mac: MacAddr::from_slice(mac),
         source_network: routed.map(|(network, _)| network),
         source_address: routed.map(|(_, address)| MacAddr::from_slice(address)),
-        delivery: COVNotificationDelivery::Unconfirmed,
+        delivery: CovNotificationDelivery::Unconfirmed,
     }
 }
 
@@ -527,16 +542,33 @@ fn from(instance: u32, mac: &[u8], routed: Option<(u16, &[u8])>) -> ReceivedCOVN
 fn a_routed_device_is_matched_by_its_address() {
     const DEVICE: u32 = 2001;
     let point = Point {
-        device: DEVICE,
+        device: Binding::At(DeviceAddress::new(10, &[3]).unwrap()),
         ..object(ai(1))
     };
-    let target = CovTarget::routed(&[2], 10, &[3]);
-    let belongs =
-        |received: &ReceivedCOVNotification| dispatch::belongs(&point, Some(&target), received);
+    let target = Station::routed(&[2], 10, &[3]);
+    let belongs = |received: &ReceivedCOVNotification| {
+        dispatch::belongs(&point, Some(&target), &event(received), None)
+    };
     // Through its router, as the instance match would take it.
     assert!(belongs(&from(DEVICE, &[2], Some((10, &[3])))));
-    // On the client's own network, sending from its address as a MAC.
-    assert!(belongs(&from(DEVICE, &[3], None)));
+    // On the client's own network, sending from its address as a MAC: only
+    // once the client knows network 10 is its own, as the client's managed
+    // subscriptions match (`Station::is_source_of`). Before, that MAC on this link
+    // is some other station.
+    let local = from(DEVICE, &[3], None);
+    assert!(!belongs(&local));
+    assert!(dispatch::belongs(
+        &point,
+        Some(&target),
+        &event(&local),
+        Some(10)
+    ));
+    assert!(!dispatch::belongs(
+        &point,
+        Some(&target),
+        &event(&local),
+        Some(11)
+    ));
     // Another device behind the same router: another address.
     assert!(!belongs(&from(2002, &[2], Some((10, &[4])))));
     // The same address on another network.
@@ -551,7 +583,8 @@ fn a_routed_device_is_matched_by_its_address() {
     assert!(!dispatch::belongs(
         &point,
         None,
-        &from(DEVICE, &[2], Some((10, &[3])))
+        &event(&from(DEVICE, &[2], Some((10, &[3])))),
+        Some(10)
     ));
 }
 

@@ -1,6 +1,7 @@
 use super::*;
 use crate::ServerPolicy;
 use crate::mutation::MutationPolicy;
+use bacnet_device_core::read::ReadPropertyMultipleBudget;
 
 /// Server configuration.
 #[derive(Clone)]
@@ -39,6 +40,13 @@ pub struct ServerConfig {
     /// `BipTransport::set_share_port_by_address` for what changes. Only the
     /// B/IP builder reads it; a transport passed to `start` has its own.
     pub share_port_by_address: bool,
+    /// B/IP only: share an explicitly requested port with other sockets on
+    /// this host, as before #2366. Off by default: the transport claims the
+    /// port, so a second bind of it fails. See
+    /// `BipTransport::set_share_wildcard_port` for what sharing costs. Only
+    /// the B/IP builder reads it; a transport passed to `start` has its own
+    /// (on B/IPv6, `Bip6Transport::set_share_wildcard_port`, #2385).
+    pub share_wildcard_port: bool,
     /// Device declarations shared by stock objects, discovery and active limits.
     /// Startup resolves its receive ceiling against the owned transport. An
     /// explicitly supplied selected Device must match; an empty database may
@@ -50,7 +58,35 @@ pub struct ServerConfig {
     /// completed, before the next retry. The transport bounds the send itself.
     /// It is also the base of the COV hold-off after a failed confirmed report,
     /// one full retry cycle: this timeout times the attempts (#896).
+    ///
+    /// It also caps how long a change's COV notifications wait for its event
+    /// notifications to be handed off (#889, #2537), past which they go and
+    /// the wait is counted in
+    /// [`EventNotificationCounters::cov_wait_expired`](crate::server::EventNotificationCounters::cov_wait_expired),
+    /// for a peer's write, a local write, a local authorization, the
+    /// intrinsic-reporting sweep and the Staging plan a start-up or local
+    /// write starts. On a server with a transport of its own it is this
+    /// setting, not the Device's APDU_Timeout property (which defaults to
+    /// 6000 ms), that times them. On a node's seat both are the node's
+    /// APDU timeout, the session's `apdu_timeout_ms` (#2617).
+    ///
+    /// Starting a server with 0 fails, with an error naming this field:
+    /// every report's deadline would be the instant it begins. Any other
+    /// value is accepted, but a very small one makes the timing tight. A
+    /// report's deadline, the hold-off after a failed one and the cutoff
+    /// at which its worker ends all shrink with the timeout, and a worker
+    /// delayed on a loaded host, by the COV table's lock for example, can
+    /// outlive its deadline, so the table treats a report still being sent
+    /// as abandoned (#2412). Keep it well above how long a loaded host
+    /// takes to answer.
     pub cov_retry_timeout_ms: u64,
+    /// How many times a confirmed request the server initiates is sent
+    /// again after `cov_retry_timeout_ms` passes with no answer: COV and
+    /// event notifications, and the writes and reads its Command and Channel
+    /// objects make in other devices (default 3, Clause 12.11.29's suggested
+    /// Number_Of_APDU_Retries). A server on a node's seat takes the node's
+    /// (#2617).
+    pub notification_retries: u8,
     /// Opt-in inbound time-sync restrictions; default allows all, with no step cap.
     pub time_sync_policy: TimeSyncPolicy,
     /// Optional fast, nonblocking observer invoked after the clock changes.
@@ -77,6 +113,12 @@ pub struct ServerConfig {
     /// with [`Error::protocol`]: a panic or an [`Error::reject`] is answered
     /// SERVICES / OTHER.
     pub on_reinitialize: Option<ReinitializeHandler>,
+    /// Told of each ReinitializeDevice the server accepts, after its own
+    /// Audit record, under the same database guard: a node's source Audit
+    /// on its seat records it too (#2617). Set by the node, not by an
+    /// application.
+    #[doc(hidden)]
+    pub accepted_reinitialize_audit: Option<super::reinitialize::EndpointReinitializeAudit>,
     /// Local mutation authorization mode (default: permissive). SC mTLS channel/peer
     /// authentication is not service authorization. See [`MutationPolicy`].
     /// `DenyAll` denies every covered mutation without asking
@@ -110,10 +152,16 @@ pub struct ServerConfig {
     pub dcc_disable_rate_limit: Option<DccDisableRateLimit>,
     /// Optional password required for ReinitializeDevice.
     pub reinit_password: Option<String>,
+    /// The throttle on wrong DeviceCommunicationControl and
+    /// ReinitializeDevice passwords, per source and for the whole server
+    /// (#2915). Always on; see [`PasswordThrottle`] for its defaults and
+    /// why its global bucket can lock an operator out during an attack.
+    pub password_throttle: PasswordThrottle,
     /// Enable periodic fault detection / reliability evaluation.
     /// When true, the server invokes every object's opt-in, object-owned
     /// reliability evaluation hook every 10 seconds. Stock objects currently
-    /// inherit the no-op default.
+    /// inherit the no-op default. A Reliability a hook changes commits the
+    /// event transition it causes in the same pass, as a write does.
     ///
     /// This governs reliability evaluation only. Event Enrollment evaluation
     /// is configured separately via [`enable_event_enrollment`](Self::enable_event_enrollment).
@@ -161,6 +209,29 @@ pub struct ServerConfig {
     pub cov_policy: CovPolicy,
     /// Positive independent top-level request handler limits.
     pub request_admission_policy: RequestAdmissionPolicy,
+    /// The application's CreateObject constructors (default: none), each
+    /// making its type creatable or standing in for the built-in one. See
+    /// [`ObjectTypeRegistry::register`] for which types it takes and how a
+    /// constructor must behave: it runs with the database write-locked.
+    pub object_types: ObjectTypeRegistry,
+    /// Whether a peer may write the Device's UTC_Offset and
+    /// Daylight_Savings_Status (#2395). Off by default: both are then
+    /// read-only on the wire, as Clause 12.11 permits. On, a write moves
+    /// the Device clock as
+    /// [`set_clock_zone`](super::BACnetServer::set_clock_zone) does, and
+    /// is audited like any other write. Off, a half a peer wrote that the
+    /// Device's Tags storage still holds is left there unapplied, with a
+    /// warning at start. A clockless server has neither property, so this
+    /// changes nothing there.
+    pub clock_zone_writable: bool,
+    /// The file that keeps what peers write to the Device a builder builds
+    /// (#2730): see [`ServerBuilder::device_storage_path`], which sets it.
+    /// Only the builders read it, when they build the Device from
+    /// [`device`](Self::device); a start that finds it still set, beside a
+    /// database the application gave, is refused, since that database's
+    /// Device brings its own storage. `None` by default: such writes then
+    /// last until the server stops.
+    pub device_storage_path: Option<std::path::PathBuf>,
 }
 
 impl std::fmt::Debug for ServerConfig {
@@ -187,8 +258,10 @@ impl std::fmt::Debug for ServerConfig {
             .field("port", &self.port)
             .field("broadcast_address", &self.broadcast_address)
             .field("share_port_by_address", &self.share_port_by_address)
+            .field("share_wildcard_port", &self.share_wildcard_port)
             .field("device", &self.device)
             .field("cov_retry_timeout_ms", &self.cov_retry_timeout_ms)
+            .field("notification_retries", &self.notification_retries)
             .field("time_sync_policy", &self.time_sync_policy)
             .field("mutation_policy", &self.mutation_policy)
             .field(
@@ -209,6 +282,7 @@ impl std::fmt::Debug for ServerConfig {
                 "reinit_password",
                 &self.reinit_password.as_ref().map(|_| "***"),
             )
+            .field("password_throttle", &self.password_throttle)
             .field("enable_fault_detection", &self.enable_fault_detection)
             .field("enable_event_enrollment", &self.enable_event_enrollment)
             .field(
@@ -218,11 +292,26 @@ impl std::fmt::Debug for ServerConfig {
             .field("discovery_policy", &self.discovery_policy)
             .field("cov_policy", &self.cov_policy)
             .field("request_admission_policy", &self.request_admission_policy)
+            .field("object_types", &self.object_types)
+            .field("clock_zone_writable", &self.clock_zone_writable)
+            .field("device_storage_path", &self.device_storage_path)
             .finish()
     }
 }
 
 impl ServerConfig {
+    /// Refuse a zero `cov_retry_timeout_ms`, whose confirmed reports would
+    /// have a deadline equal to their start (#2412). No other value is
+    /// refused.
+    pub(crate) fn validate_cov_retry_timeout(&self) -> Result<(), bacnet_types::error::Error> {
+        if self.cov_retry_timeout_ms == 0 {
+            return Err(bacnet_types::error::Error::invalid_config(
+                "cov_retry_timeout_ms is 0; it must be at least 1 millisecond",
+            ));
+        }
+        Ok(())
+    }
+
     /// The installed policy, if it decides mutations
     /// ([`ServerPolicy::decides_mutations`]). `None` takes the no-policy
     /// path: allowed without decoding for authorization.
@@ -230,6 +319,15 @@ impl ServerConfig {
         self.policy
             .as_ref()
             .filter(|policy| policy.decides_mutations())
+    }
+
+    /// How the COV table times confirmed notifications: this config's retry
+    /// timeout and the server's retries, which the notification workers use.
+    pub(crate) fn cov_flight_timing(&self) -> bacnet_device_core::cov::FlightTiming {
+        bacnet_device_core::cov::FlightTiming::new(
+            bacnet_time::Duration::from_millis(self.cov_retry_timeout_ms),
+            self.notification_retries,
+        )
     }
 }
 
@@ -250,10 +348,13 @@ impl Default for ServerConfig {
             port: 0xBAC0,
             broadcast_address: Ipv4Addr::BROADCAST,
             share_port_by_address: false,
+            share_wildcard_port: false,
             cov_retry_timeout_ms: 3000,
+            notification_retries: super::DEFAULT_APDU_RETRIES,
             time_sync_policy: TimeSyncPolicy::default(),
             on_time_sync: None,
             on_reinitialize: None,
+            accepted_reinitialize_audit: None,
             mutation_policy: MutationPolicy::default(),
             policy: None,
             audit_notification_sink: None,
@@ -262,12 +363,16 @@ impl Default for ServerConfig {
             dcc_source_restriction: None,
             dcc_disable_rate_limit: None,
             reinit_password: None,
+            password_throttle: PasswordThrottle::default(),
             enable_fault_detection: false,
             enable_event_enrollment: true,
             event_enrollment_interval_secs: 10,
             discovery_policy: DiscoveryPolicy::default(),
             cov_policy: CovPolicy::default(),
             request_admission_policy: RequestAdmissionPolicy::default(),
+            object_types: ObjectTypeRegistry::default(),
+            clock_zone_writable: false,
+            device_storage_path: None,
         }
     }
 }
@@ -356,6 +461,16 @@ impl BipServerBuilder {
         self
     }
 
+    /// Share an explicitly requested port with other sockets on this host
+    /// that bind it the same way (#2366). Off by default: the transport
+    /// claims the port, and `build` fails when another socket holds it. With
+    /// sharing on, unicast to the port reaches only one of the sockets on
+    /// it. See [`BipTransport::set_share_wildcard_port`].
+    pub fn share_wildcard_port(mut self, enabled: bool) -> Self {
+        self.config.share_wildcard_port = enabled;
+        self
+    }
+
     /// Select local mutation authorization (default: [`MutationPolicy::Permissive`]).
     /// SC mTLS channel/peer authentication is not service authorization.
     ///
@@ -413,6 +528,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             db: None,
             transport: None,
             configured_device_bindings: Vec::new(),
+            clock_zone: super::ClockConfig::default(),
         }
     }
 }

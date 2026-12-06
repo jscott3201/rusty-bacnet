@@ -48,9 +48,6 @@ impl BACnetObject for CountedValue {
         self.writes.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        self.inner.property_list()
-    }
     fn property_metadata(&self) -> Cow<'_, [bacnet_objects::property_metadata::PropertyMetadata]> {
         self.inner.property_metadata()
     }
@@ -89,8 +86,11 @@ impl Gate {
                 finished,
             })
             .unwrap();
-        wait.await
-            .unwrap_or_else(|_| Err(Error::Encoding("test send cancelled".into())))
+        wait.await.unwrap_or_else(|_| {
+            Err(Error::Transport(std::io::Error::other(
+                "test send cancelled",
+            )))
+        })
     }
 }
 /// A link with local MAC `[2]` that exposes each unicast as [`Issued`] and

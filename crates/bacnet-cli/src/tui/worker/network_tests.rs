@@ -1,6 +1,7 @@
 //! The BDT survey reads several BBMDs at once and gives the result reading
 //! them one at a time does (#1823). The fixtures run on paused time, so a
-//! silent peer's three seconds cost no wall-clock time.
+//! silent peer's three seconds cost no wall-clock time; the survey over
+//! real sockets runs on real time.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -10,7 +11,7 @@ use bacnet_transport::bbmd::BdtEntry;
 use bacnet_transport::bvll::BvlcResultCode;
 use tokio::time::Instant;
 
-use bacnet_ops::bbmd::Matrix;
+use bacnet_tool::bbmd::Matrix;
 
 use super::*;
 
@@ -178,9 +179,11 @@ async fn a_lone_seed_is_read_once() {
     assert_eq!((took, most), (Duration::ZERO, 1));
 }
 
-/// Against a real BBMD on loopback, on paused time: three peers that never
-/// answer cost one BVLC timeout.
-#[tokio::test(start_paused = true)]
+/// Against a real BBMD on loopback: three peers that never answer cost one
+/// BVLC timeout. On real time, since the BBMD's reply crosses a real
+/// socket: paused time would jump past the timeout while it is still on its
+/// way, and the seed would read as silent (#2835).
+#[tokio::test]
 async fn a_real_survey_waits_out_silent_peers_together() {
     let mut seed = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST);
     seed.enable_bbmd(Vec::new());
@@ -241,7 +244,7 @@ async fn a_real_survey_waits_out_silent_peers_together() {
 /// that listed them and why, for the matrix view to list (#2130).
 #[tokio::test(start_paused = true)]
 async fn entries_not_followed_come_back_with_their_reason() {
-    use bacnet_ops::bbmd::{NotFollowed, Unfollowed};
+    use bacnet_tool::bbmd::{NotFollowed, Unfollowed};
     let row = |address: SocketAddrV4| BdtRow {
         address,
         mask: Ipv4Addr::BROADCAST,

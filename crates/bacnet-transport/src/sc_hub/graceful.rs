@@ -59,7 +59,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Refusal};
 use bytes::{Bytes, BytesMut};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{Mutex, Notify, watch};
@@ -90,7 +90,7 @@ const GRACEFUL_DISCONNECT_ID: u16 = 0;
 ///
 /// All values are validated before any socket opens (via
 /// [`super::ScHubTlsConfig::with_graceful_timeouts`] at startup) and again
-/// by [`Self::new`]. Invalid bounds return [`Error::Encoding`].
+/// by [`Self::new`]. Invalid bounds return [`Error::InvalidConfig`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScHubGracefulTimeouts {
     disconnect_ack: Duration,
@@ -111,15 +111,15 @@ impl ScHubGracefulTimeouts {
             ("Graceful overall", overall, Duration::from_secs(2)),
         ] {
             if value < minimum || value > Duration::from_secs(300) {
-                return Err(Error::Encoding(format!(
+                return Err(Error::InvalidConfig(Refusal::text(format!(
                     "Hub {name} timeout must be between {minimum:?} and 300s"
-                )));
+                ))));
             }
         }
         if overall < disconnect_ack.saturating_add(ws_close) {
-            return Err(Error::Encoding(format!(
+            return Err(Error::InvalidConfig(Refusal::text(format!(
                 "Hub graceful overall timeout ({overall:?}) must cover ack ({disconnect_ack:?}) + close ({ws_close:?})"
-            )));
+            ))));
         }
         Ok(Self {
             disconnect_ack,
@@ -293,6 +293,9 @@ pub(super) async fn exchange(
         debug!("Hub graceful: {peer_addr} closed before DisconnectRequest");
         return;
     }
+    // From here the shutdown ends this connection: any close the lease
+    // sends after a failed exchange says 1001, as the exchange's own does.
+    lease.note_going_away();
     if !send_disconnect_request(peer_addr, write, ctx).await {
         ctx.note_failed();
         return;
@@ -317,6 +320,11 @@ pub(super) async fn exchange(
             lease.note_peer_close();
             ctx.note_failed();
         }
+        AckOutcome::ReceiveError => {
+            // A fault, as in dispatch: its close keeps no status (#2463).
+            lease.note_fault();
+            ctx.note_failed();
+        }
         AckOutcome::Failed => ctx.note_failed(),
     }
 }
@@ -324,6 +332,7 @@ pub(super) async fn exchange(
 enum AckOutcome {
     Acked,
     PeerClosed,
+    ReceiveError,
     Failed,
 }
 
@@ -421,7 +430,7 @@ async fn await_ack(
                 message = read.next() => {
                     match message {
                         None => return AckOutcome::Failed,
-                        Some(Err(_)) => return AckOutcome::Failed,
+                        Some(Err(_)) => return AckOutcome::ReceiveError,
                         Some(Ok(Message::Close(_))) => {
                             debug!("Hub graceful: {peer_addr} closed before Ack");
                             return AckOutcome::PeerClosed;
@@ -508,8 +517,9 @@ fn is_nak_for_disconnect(msg: &ScMessage) -> bool {
     }
 }
 
-/// AB.7.5.5 close handshake after an observed Ack: send Close, await the
-/// peer Close echo within the per-close bound. Returns true on echo.
+/// AB.7.5.5 close handshake after an observed Ack: send Close with status
+/// 1001, the hub going away (#2463), await the peer Close echo within the
+/// per-close bound. Returns true on echo.
 async fn close_handshake(
     peer_addr: SocketAddr,
     read: &mut futures_util::stream::SplitStream<
@@ -520,7 +530,7 @@ async fn close_handshake(
 ) -> bool {
     let send = tokio::time::timeout(ctx.timeouts.ws_close(), async {
         let mut sink = write.lock().await;
-        sink.send(Message::Close(None)).await
+        sink.send(super::retirement::going_away_close()).await
     })
     .await;
     if !matches!(send, Ok(Ok(()))) {
@@ -540,7 +550,8 @@ async fn close_handshake(
     matches!(echo, Ok(true))
 }
 
-/// Silent Close for half-handshakes: never a Disconnect-Request.
+/// Silent Close for half-handshakes: never a Disconnect-Request. Silent
+/// means no BVLC message; the close frame still says 1001 (#2463).
 async fn silent_close(
     peer_addr: SocketAddr,
     read: &mut futures_util::stream::SplitStream<
@@ -551,7 +562,7 @@ async fn silent_close(
 ) -> bool {
     let send = tokio::time::timeout(ctx.timeouts.ws_close(), async {
         let mut sink = write.lock().await;
-        sink.send(Message::Close(None)).await
+        sink.send(super::retirement::going_away_close()).await
     })
     .await;
     if !matches!(send, Ok(Ok(()))) {

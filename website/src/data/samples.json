@@ -1,0 +1,42 @@
+{
+  "bip-router": {
+    "path": "rust/bip-router",
+    "language": "rust"
+  },
+  "first-read": {
+    "path": "rust/first-read",
+    "language": "rust"
+  },
+  "pics": {
+    "path": "rust/pics",
+    "language": "rust"
+  },
+  "sc-operator-policy": {
+    "path": "rust/sc-operator-policy",
+    "language": "rust"
+  },
+  "server-device": {
+    "path": "rust/server-device",
+    "language": "rust"
+  },
+  "shared-endpoint": {
+    "path": "rust/shared-endpoint",
+    "language": "rust"
+  },
+  "bip_router.py": {
+    "path": "python/bip_router.py",
+    "language": "python"
+  },
+  "first_read.py": {
+    "path": "python/first_read.py",
+    "language": "python"
+  },
+  "loopback_lab.py": {
+    "path": "python/loopback_lab.py",
+    "language": "python"
+  },
+  "server_device.py": {
+    "path": "python/server_device.py",
+    "language": "python"
+  }
+}

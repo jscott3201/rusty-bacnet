@@ -1,121 +1,227 @@
 use super::*;
+use bacnet_services::who_am_i::WhoAmIRequest;
 use bacnet_services::who_has::{WhoHasObject, WhoHasRequest};
 use bacnet_services::who_is::{DeviceInstanceRange, WhoIsRequest};
 
 impl<T: TransportPort + 'static> BACnetClient<T> {
-    /// Resolve a device instance to its MAC address and optional routing info.
+    /// The station the discovery table holds for `device_instance`, for any
+    /// typed call: [`Station::Local`] at the row's MAC, or
+    /// [`Station::Routed`] through the router the row's I-Am came through
+    /// (#2588). A call by instance is this and the call:
     ///
-    /// # Snapshot/coherence contract
+    /// ```no_run
+    /// # use bacnet_client::client::BACnetClient;
+    /// # use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+    /// # use bacnet_types::primitives::ObjectIdentifier;
+    /// # async fn example(client: &BACnetClient) -> Result<(), bacnet_types::error::Error> {
+    /// let object = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1)?;
+    /// let device = client.resolve_device(1234).await?;
+    /// let ack = client
+    ///     .read_property(&device, object, PropertyIdentifier::PRESENT_VALUE, None)
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
     ///
-    /// This returns an address/routing snapshot taken under one
-    /// [`DeviceTable`] lock; the lock is released before any network I/O.
-    /// The request's later capability lookup (Max APDU/segmentation) takes a
-    /// second lock, so a table update between the two reads can make the
-    /// capability decision observe a newer entry than the address snapshot.
-    /// This is an intentional non-atomic snapshot boundary, not a promise
-    /// that both reads use the same row forever; holding the lock across the
-    /// request would serialize all in-flight requests.
-    pub(super) async fn resolve_device(
-        &self,
-        device_instance: u32,
-    ) -> Result<(Vec<u8>, Option<(u16, Vec<u8>)>), Error> {
-        let dt = self.device_table.lock().await;
-        let device = dt.get(device_instance).ok_or_else(|| {
-            Error::Encoding(format!("device {device_instance} not in device table"))
-        })?;
-        let routing = match (&device.source_network, &device.source_address) {
-            (Some(snet), Some(sadr)) => Some((*snet, sadr.to_vec())),
-            _ => None,
-        };
-        Ok((device.mac_address.to_vec(), routing))
+    /// The lookup comes first, so its error comes before any the request's
+    /// own checks would give.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::AmbiguousDevice`] when two or more addresses claim the
+    /// instance (the device's address names it then), and
+    /// [`Error::UnknownDevice`] naming the instance when the table holds
+    /// none (#1833): discover it first. Nothing is sent either way.
+    ///
+    /// # Snapshot
+    ///
+    /// The station is the row as it was under one [`DeviceTable`] lock,
+    /// released before anything is sent. A request to it takes the row at
+    /// its address again for the device's Max APDU and segmentation, so a
+    /// table update in between can size the request by a newer row than
+    /// the one that placed it; holding the lock across the request would
+    /// serialize every request.
+    pub async fn resolve_device(&self, device_instance: u32) -> Result<Station, Error> {
+        let table = self.device_table.lock();
+        let device = table
+            .find(device_instance)?
+            .ok_or_else(|| not_in_table(device_instance))?;
+        Ok(Station::from(device))
     }
 
     // -----------------------------------------------------------------------
     // Discovery
     // -----------------------------------------------------------------------
 
-    /// Send a WhoIs broadcast to discover devices.
+    /// Send a Who-Is to `scope` to discover devices: [`Broadcast::Global`]
+    /// reaches devices behind routers too, [`Broadcast::Local`] this
+    /// network alone, [`Broadcast::Network`] one remote network.
     ///
     /// `range` limits the devices that answer to those whose instance lies
     /// in it; `None` asks every device. A [`DeviceInstanceRange`] holds both
     /// limits, low no greater than high, so the request can't carry one
     /// alone (Clause 16.10, #1483).
-    pub async fn who_is(&self, range: Option<DeviceInstanceRange>) -> Result<(), Error> {
-        let mut buf = BytesMut::new();
-        WhoIsRequest { range }.encode(&mut buf);
-
-        self.broadcast_global_unconfirmed(UnconfirmedServiceChoice::WHO_IS, &buf)
-            .await
+    ///
+    /// The client's first Who-Is, of any scope, goes right after one
+    /// What-Is-Network-Number while the client doesn't know its network's
+    /// number (#2572): the answer lets a device a router relays back from
+    /// this network be one device. A question that fails to send doesn't
+    /// hold the Who-Is back.
+    pub async fn who_is(
+        &self,
+        scope: Broadcast,
+        range: Option<DeviceInstanceRange>,
+    ) -> Result<(), Error> {
+        self.tell_all(scope, WhoIsRequest { range }).await
     }
 
-    /// Send a directed (unicast) WhoIs to a specific device, with the same
-    /// `range` as [`Self::who_is`].
+    /// Send one Who-Is to `to`, limited to `range` as in [`Self::who_is`].
+    /// A remote station's network and MAC are carried in the NPDU. An
+    /// explicit or learned router receives it by unicast. Without a known
+    /// router it goes onto the local link by broadcast, still addressed to
+    /// that one remote station.
     pub async fn who_is_directed(
         &self,
-        destination_mac: &[u8],
+        to: &(impl ToStation + ?Sized),
         range: Option<DeviceInstanceRange>,
     ) -> Result<(), Error> {
-        let mut buf = BytesMut::new();
-        WhoIsRequest { range }.encode(&mut buf);
-
-        self.unconfirmed_request(destination_mac, UnconfirmedServiceChoice::WHO_IS, &buf)
-            .await
+        self.tell(to, WhoIsRequest { range }).await
     }
 
-    /// Send a WhoIs broadcast to a specific remote network, with the same
-    /// `range` as [`Self::who_is`].
-    pub async fn who_is_network(
-        &self,
-        dest_network: u16,
-        range: Option<DeviceInstanceRange>,
-    ) -> Result<(), Error> {
-        let mut buf = BytesMut::new();
-        WhoIsRequest { range }.encode(&mut buf);
-
-        self.broadcast_network_unconfirmed(UnconfirmedServiceChoice::WHO_IS, &buf, dest_network)
-            .await
-    }
-
-    /// Send a WhoHas as a global broadcast, as [`Self::who_is`] does, so that
-    /// devices behind routers hear it too, to find an object by identifier
-    /// or name, asking the devices in `range`, or every device for `None`
-    /// (Clause 16.9, #1483).
+    /// Send a Who-Has to `scope` to find an object by identifier or name,
+    /// asking the devices in `range`, or every device for `None` (Clause
+    /// 16.9, #1483). [`Broadcast::Global`] reaches devices behind routers
+    /// too.
     pub async fn who_has(
         &self,
+        scope: Broadcast,
         object: WhoHasObject,
         range: Option<DeviceInstanceRange>,
     ) -> Result<(), Error> {
-        let mut buf = BytesMut::new();
-        WhoHasRequest { range, object }.encode(&mut buf)?;
-
-        self.broadcast_global_unconfirmed(UnconfirmedServiceChoice::WHO_HAS, &buf)
-            .await
+        self.tell_all(scope, WhoHasRequest { range, object }).await
     }
 
-    /// Get a snapshot of all discovered devices.
+    /// Send a Who-Has to the station `to` alone, as [`Self::who_has`]
+    /// does to a scope.
+    pub async fn who_has_directed(
+        &self,
+        to: &(impl ToStation + ?Sized),
+        object: WhoHasObject,
+        range: Option<DeviceInstanceRange>,
+    ) -> Result<(), Error> {
+        self.tell(to, WhoHasRequest { range, object }).await
+    }
+
+    /// Send a Who-Am-I to `scope` (Clause 16.11): this device asks to be
+    /// given an identity, naming itself by the vendor, model name and
+    /// serial number in `request`, which should be its Device object's.
+    /// A model name or serial number that can't be encoded fails before
+    /// anything is sent.
+    ///
+    /// Each call sends one; pacing repeats is the caller's. The standard
+    /// lets a device send a Who-Am-I at any time but not repeat it more
+    /// often than once in five minutes, unless it answers a Who-Is or an
+    /// operator asks for it (Clause 16.11.2).
+    pub async fn who_am_i(&self, scope: Broadcast, request: &WhoAmIRequest) -> Result<(), Error> {
+        self.tell_all(scope, request).await
+    }
+
+    /// Send a Who-Am-I to the station `to` alone, as [`Self::who_am_i`]
+    /// does to a scope: to answer a Who-Is from it, say.
+    pub async fn who_am_i_directed(
+        &self,
+        to: &(impl ToStation + ?Sized),
+        request: &WhoAmIRequest,
+    ) -> Result<(), Error> {
+        self.tell(to, request).await
+    }
+
+    /// Get a snapshot of all discovered devices, one per address, ordered by
+    /// network number and then MAC. An instance two addresses claim is
+    /// listed twice.
     pub async fn discovered_devices(&self) -> Vec<DiscoveredDevice> {
-        self.device_table.lock().await.all()
+        self.device_table.lock().all()
     }
 
-    /// Look up a discovered device by instance number.
-    pub async fn get_device(&self, instance: u32) -> Option<DiscoveredDevice> {
-        self.device_table.lock().await.get(instance).cloned()
+    /// Snapshot the discovered stations using the current local network number.
+    /// The returned number is the one used to place the rows. A routed copy
+    /// from that network appears at its local MAC. When a local row already
+    /// exists there it wins, except that an announced or explicitly configured
+    /// routed row supersedes an `add_device` placeholder. This reads the table
+    /// without changing its rows or emitting device events.
+    pub fn localized_device_snapshot(&self) -> (Option<u16>, Vec<DiscoveredDevice>) {
+        let table = self.device_table.lock();
+        let own = self.network_number();
+        (own, table.localized_rows(own))
+    }
+
+    /// Look up the discovered device that claims `instance`, or `Ok(None)`
+    /// when no address does.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::AmbiguousDevice`], naming every claimant's address, when two
+    /// or more addresses claim the instance. [`Self::get_device_at`] finds
+    /// each of them.
+    pub async fn get_device(&self, instance: u32) -> Result<Option<DiscoveredDevice>, Error> {
+        Ok(self.device_table.lock().find(instance)?.cloned())
+    }
+
+    /// Look up the discovered device at `mac` on `network`: network 0 is the
+    /// local network; on a remote network `mac` is the device's MAC there,
+    /// not its router's.
+    pub async fn get_device_at(&self, network: u16, mac: &[u8]) -> Option<DiscoveredDevice> {
+        self.device_table.lock().get(network, mac).cloned()
+    }
+
+    /// Whether the discovered devices table is full (4,096 addresses): an
+    /// I-Am from an address it holds no row for is dropped, unheard, until
+    /// a row goes, so a device answering a Who-Is now may go unseen. A
+    /// lookup that must hear every claim checks this after its Who-Is.
+    pub fn device_table_full(&self) -> bool {
+        self.device_table.lock().is_full()
     }
 
     /// Clear the discovered devices table.
     pub async fn clear_devices(&self) {
-        self.device_table.lock().await.clear();
+        self.device_table.lock().clear();
     }
 
     /// Manually register a local device in the device table.
     ///
     /// Useful for adding known devices without requiring WhoIs/IAm exchange.
-    /// The metadata defaults below (max_apdu_length 1476, segmentation NONE,
+    /// The metadata defaults below (max_apdu_length 1476, segmentation NO_SEGMENTATION,
     /// vendor_id 0) are local/manual registration defaults, **not** values
     /// learned from an I-Am; requests to this device are bounded by them
     /// until a real I-Am refreshes the row. The row is unambiguously local:
-    /// routed lookups by SNET/SADR will not match it.
+    /// routed lookups by SNET/SADR will not match it. Like a discovered
+    /// row, it is one claim on `instance`: another address claiming it too
+    /// makes the instance ambiguous (see [`DeviceTable`]).
+    ///
+    /// The table holds one device per address: registering `instance` at
+    /// a MAC that holds another instance replaces that row, so
+    /// [`Self::get_device`] no longer finds the instance it held there.
+    ///
+    /// A row registered so is the application's own word on the address,
+    /// never announced: `bacnet-ops` places a handle made from its instance
+    /// there without a Who-Is or a question to the device (#2824). Register
+    /// only an address known to be the device's.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`], leaving the table unchanged, when `mac` is
+    /// empty or longer than [`MAX_MAC_LEN`](bacnet_npdu::MAX_MAC_LEN), the
+    /// bound [`Self::add_routed_device`] holds a station's MAC to: no
+    /// link's MAC is longer, and an empty one names no station (#2606).
+    /// An `instance` past 4194303 is refused as
+    /// [`ObjectIdentifier::new`](bacnet_types::primitives::ObjectIdentifier::new)
+    /// refuses it.
     pub async fn add_device(&self, instance: u32, mac: &[u8]) -> Result<(), Error> {
+        if !(1..=bacnet_npdu::MAX_MAC_LEN).contains(&mac.len()) {
+            return Err(Error::InvalidArgument(
+                Refusal::new("device MAC address must contain 1..={} octets")
+                    .with_value(bacnet_npdu::MAX_MAC_LEN as u64),
+            ));
+        }
         let oid = bacnet_types::primitives::ObjectIdentifier::new(
             bacnet_types::enums::ObjectType::DEVICE,
             instance,
@@ -124,16 +230,17 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             object_identifier: oid,
             mac_address: MacAddr::from_slice(mac),
             max_apdu_length: 1476,
-            segmentation_supported: bacnet_types::enums::Segmentation::NONE,
+            segmentation_supported: bacnet_types::enums::Segmentation::NO_SEGMENTATION,
             max_segments_accepted: None,
             vendor_id: 0,
-            last_seen: std::time::Instant::now(),
+            last_seen: crate::discovery::now(),
+            last_announced: None,
             source_network: None,
             source_address: None,
         };
-        // Placeholder capability defaults (NONE, 1476) are not I-Am evidence;
+        // Placeholder capability defaults (NO_SEGMENTATION, 1476) are not I-Am evidence;
         // they must never drive a segmentation-capability decision (#371).
-        self.device_table.lock().await.upsert_placeholder(device);
+        self.device_table.lock().upsert_placeholder(device);
         Ok(())
     }
 
@@ -142,7 +249,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ///
     /// `router_mac` is only the immediate transport next hop (Clause 6.2.2);
     /// the peer's identity is the (`remote_network`, `remote_mac`) SNET/SADR
-    /// pair, which is what [`BACnetClient::confirmed_request_routed`] and the
+    /// pair, which is what a request to a routed [`Station`] and the
     /// device-table routed lookup match against. The supplied Max APDU
     /// Length Accepted, segmentation capability, and optional Max Segments
     /// Accepted are treated as advertised peer limits for request sizing.
@@ -152,20 +259,33 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ///
     /// Malformed routing metadata is rejected deliberately: an empty
     /// `router_mac` or `remote_mac` cannot identify a next hop or a peer, so
-    /// such a registration returns [`Error::Encoding`] and the table is left
+    /// such a registration returns [`Error::InvalidArgument`] and the table is left
     /// unchanged (an empty SADR could never satisfy a routed lookup). A
     /// `remote_network` outside 1..=65534 or a `remote_mac` longer than
     /// [`MAX_MAC_LEN`](bacnet_npdu::MAX_MAC_LEN) is refused the same way, since
-    /// [`BACnetClient::confirmed_request_routed`] refuses that destination.
+    /// a routed confirmed request ([`BACnetClient::confirmed_request`])
+    /// refuses that destination.
+    ///
+    /// A `remote_network` that is this client's own network, once the client
+    /// has learned its number, names a local device: it is stored as the
+    /// local row at `remote_mac`, as requests to it go out locally (#1358).
+    /// One registered before the number was learned became that local row
+    /// when it was (#2572). Like the other manual registrations, this sends
+    /// no device or collision notices. A routed device registered while the
+    /// number is unknown has the client ask for it first, once (#2572).
+    ///
+    /// As with [`Self::add_device`], the row is the application's own word:
+    /// `bacnet-ops` places a handle made from its instance there without a
+    /// Who-Is or a question to the device (#2824).
     pub async fn add_routed_device(&self, config: RoutedDeviceConfig) -> Result<(), Error> {
         if config.router_mac.is_empty() {
-            return Err(Error::Encoding(
-                "router_mac must not be empty: it is the immediate transport next hop".into(),
+            return Err(Error::invalid_argument(
+                "router_mac must not be empty: it is the immediate transport next hop",
             ));
         }
         if config.remote_mac.is_empty() {
-            return Err(Error::Encoding(
-                "remote_mac must not be empty: it is half of the routed peer's identity".into(),
+            return Err(Error::invalid_argument(
+                "remote_mac must not be empty: it is half of the routed peer's identity",
             ));
         }
         check_routed_unicast(config.remote_network, config.remote_mac.len())?;
@@ -173,18 +293,55 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             bacnet_types::enums::ObjectType::DEVICE,
             config.instance,
         )?;
-        let device = DiscoveredDevice {
-            object_identifier: oid,
-            mac_address: MacAddr::from_slice(&config.router_mac),
-            max_apdu_length: config.max_apdu_length,
-            segmentation_supported: config.segmentation_supported,
-            max_segments_accepted: config.max_segments_accepted,
-            vendor_id: 0,
-            last_seen: std::time::Instant::now(),
-            source_network: Some(config.remote_network),
-            source_address: Some(MacAddr::from_slice(&config.remote_mac)),
+        // A station on this client's own network is the local device at that
+        // MAC (#1358). The number is read under the lock its learning folds
+        // the table under (#2572): a routed row registered before then has
+        // become the local row, and none is registered after.
+        let this_network = {
+            let mut table = self.device_table.lock();
+            let this_network = self.network.local_network_number().get();
+            let local = this_network == Some(config.remote_network);
+            let remote_mac = MacAddr::from_slice(&config.remote_mac);
+            let (mac_address, source_network, source_address) = if local {
+                (remote_mac, None, None)
+            } else {
+                let router = MacAddr::from_slice(&config.router_mac);
+                (router, Some(config.remote_network), Some(remote_mac))
+            };
+            let device = DiscoveredDevice {
+                object_identifier: oid,
+                mac_address,
+                max_apdu_length: config.max_apdu_length,
+                segmentation_supported: config.segmentation_supported,
+                max_segments_accepted: config.max_segments_accepted,
+                vendor_id: 0,
+                last_seen: crate::discovery::now(),
+                last_announced: None,
+                source_network,
+                source_address,
+            };
+            if local {
+                table.upsert_by_number(device);
+            } else {
+                table.upsert(device);
+            }
+            this_network
         };
-        self.device_table.lock().await.upsert(device);
+        // A routed row stored while the number is unknown may be a local
+        // device's twin: ask, once (#2572).
+        if this_network.is_none() {
+            self.device_table.asking.first_need(&self.network).await;
+        }
         Ok(())
+    }
+}
+
+/// No row claims `instance` (#1833): the device can't be placed, so nothing
+/// is sent, as for a routed address with no known router.
+#[cold]
+#[inline(never)]
+fn not_in_table(instance: u32) -> Error {
+    Error::UnknownDevice {
+        device: instance.to_string(),
     }
 }

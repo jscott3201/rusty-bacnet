@@ -236,21 +236,95 @@ What the table shows:
 ### 3.3 ReadRange of a full Trend Log
 
 Suite `read_range`. The server's cost to answer one ReadRange for 100
-records from the middle of a full Trend Log, by request kind and log size.
-The page is the same size at every log size, so growth with the log is the
+records from the middle of a full Trend Log, by request kind and log size,
+running the server's own ReadRange on the object database with its default
+page limits and no transport. The suite plans the read with no work limit,
+where a running server first charges it to the request's work limit. The
+page is the same size at every log size, so growth with the log is the
 cost of finding the window.
 
 | Request kind | Median time, 10,000-record log (microseconds) | Median time, 100,000-record log (microseconds) |
 | --- | --- | --- |
-| By position | 7.6 | 7.5 |
-| By sequence number | 7.7 | 7.6 |
-| By time | 7.7 | 7.7 |
-| By time, in a log whose clock stepped back once | 30.9 | 152.7 |
+| By position | 10.9 | 11.1 |
+| By sequence number | 11.6 | 11.6 |
+| By time | 11.8 | 11.7 |
+| By time, in a log whose clock stepped back once | 33.9 | 152.3 |
 
 Position, sequence and time lookups cost the same at 10 times the log
 size. A log whose clock stepped back can't be searched by halving, so the
 time lookup scans it, and grows with the log: still under a fifth of a
 millisecond at 100,000 records.
+
+These times are from one run after
+[#2924](https://github.com/jscott3201/rusty-bacnet/issues/2924), when the
+suite moved to the server's own ReadRange. Its page encoder checks the
+reply against the server's size limit as it adds each record, which costs
+about 3 to 4 microseconds on a 100-record page: before, the suite timed an
+encoder without that check, at 7.5 to 7.7 microseconds for the first three
+kinds.
+
+### 3.4 Event summaries of a 4,000-object and a 10,000-object device
+
+Suite `event_summary`. The cost of answering one GetEventInformation, one
+GetAlarmSummary and two GetEnrollmentSummary requests, with each handler
+running directly on the object database and no transport. Each runs the
+handler the server uses, with its default limits: the object limit is
+raised to the device's size for the larger device, and the reply limit to
+the size of the unfiltered GetEnrollmentSummary's answer. Each device has
+the Device object, 20 Notification Class objects, and Analog and Binary
+Inputs that report their own events, each through one of the 20 classes:
+3,979 inputs in the 4,000-object device and 9,979 in the 10,000-object
+one. One input in 50 (2 percent: 80 and 200) is in alarm with the alarm
+not yet acknowledged; the rest are normal. GetEventInformation and
+GetAlarmSummary each answer with the inputs in alarm. GetEnrollmentSummary
+is asked twice: for every enrollment, which answers with all the inputs,
+and for the active ones, which answers with the inputs in alarm.
+
+Median times in microseconds, before and after the event index of
+[#2920](https://github.com/jscott3201/rusty-bacnet/issues/2920). The
+"before" and "after" columns are one run each. Other work was running on
+the machine during these runs, so read differences under a fifth as noise.
+
+| Request | 4,000 objects, before | 4,000 objects, after | 10,000 objects, before | 10,000 objects, after |
+| --- | --- | --- | --- | --- |
+| GetEventInformation | 970 | 32 | 2,491 | 78 |
+| GetAlarmSummary | 128 | 5.2 | 296 | 14 |
+| GetEnrollmentSummary, every enrollment | 358 | 377 | 863 | 962 |
+| GetEnrollmentSummary, active only | 277 | 8.5 | 707 | 23 |
+
+The summary rows were timed with handlers that skipped the server's limits
+on the objects read and the reply size. Since
+[#2924](https://github.com/jscott3201/rusty-bacnet/issues/2924) the suite
+runs the server's own handlers, with those checks. One run then gave, for
+the 4,000-object and the 10,000-object device: GetAlarmSummary 6.7 and 16
+microseconds, GetEnrollmentSummary for every enrollment 376 and 954, and
+for active enrollments 8.7 and 21. GetEventInformation, whose handler did
+not change, measured 28 and 68 in the same run, so read differences of a
+fifth or less as the machine's.
+
+Before the index, every request read every object of the device. The
+object database now keeps a list of the objects that are in alarm or have
+a transition to acknowledge, updated as each object changes, and a request
+reads only the objects that can be in its answer. GetEventInformation,
+GetAlarmSummary and a GetEnrollmentSummary filtered to active enrollments
+read the inputs in alarm and nothing else, so their cost follows the
+number of alarms, not the size of the device: 20 to 30 times faster here.
+They also answer on a device larger than the 4,096-object limit, which
+now counts the objects a request reads.
+
+A GetEnrollmentSummary for every enrollment still has every input in its
+answer. It passes over the database's storage once, as before, then sorts
+the objects it will read by identifier so the answer comes in identifier
+order. That sort is extra work: the request is about 5 percent slower on
+the 4,000-object device and 11 percent slower on the 10,000-object one in
+these runs, which is within the noise of this machine but in the direction
+the extra work predicts. Keeping the reporting objects in identifier order
+in storage would remove the sort, and is the next step for this request.
+
+An earlier step of #2920 had already made GetEventInformation two and a
+half times faster on the 4,000-object device (2,044 to 829 microseconds
+on the machine it was measured on), by reading each Notification Class's
+number and priorities once per request, not once per summarized input.
 
 ## 4. Transports
 
@@ -475,6 +549,22 @@ not a matched repeat dataset. The normalized B/IP comparison and typed errors
 in [section 10.1](#101-repeated-comparison-for-1979) replace the earlier causal
 claim; B/IPv6 and BACnet/SC failure categories were not remeasured. Peak resident
 memory in this historical B/IP run was 49 megabytes.
+
+Those failures are the server's admission policy at work, not a fault. By
+default the server handles at most 60 ordinary confirmed requests at once
+and refuses the rest at once with an Abort, so with one request outstanding
+per client, refusals start at about 60 clients, a little below it at times
+because a request keeps its slot until its reply has been sent. Above the
+limit, how many are refused depends on scheduling and varies widely between
+runs; with the limit raised to leave room for 100 clients, almost none
+were. A few refusals at start-up find all 8 Abort workers busy and are
+dropped silently, which costs each such client one 5-second request timeout
+before its retry succeeds.
+[Section 10.5](#105-the-1979-shifts-explained-by-counts) sums this up,
+[perf-s2](benchmarks/results/perf-s2/README.md) has the counts of Aborts
+per 100,000 requests from 50 to 100 clients, and
+[request admission](docs/request-admission.md#under-load) says how to size
+the limit.
 
 ### 6.2 Object database size
 
@@ -1155,6 +1245,537 @@ meet its fixed native latency acceptance criteria. The candidate was rejected
 and production source restored. The report retains every observation, the rejected
 patch and data-reconstruction tools; it does not qualify a production speedup.
 
+### 10.4 Counting harness
+
+Wall-clock comparisons of small changes stalled on run-to-run spread (sections
+10.1 and 10.3), so changes aimed at
+[#1978](https://github.com/jscott3201/rusty-bacnet/issues/1978) and
+[#1979](https://github.com/jscott3201/rusty-bacnet/issues/1979) are judged on
+counts instead: callgrind's instruction reads and the allocator's calls.
+Counts move far less than timings, but not never: timer and clock work
+follows wall time, which machine load stretches, so only values from one
+interleaved matrix compare.
+
+- **What it runs.** `benchmarks/counts/` is a package of its own, with its own
+  `Cargo.lock`, so two commits build with the same third-party versions. Its
+  `counts` binary runs a ReadProperty (`rp`), a WriteProperty (`wp`) or a
+  ten-object ReadPropertyMultiple (`rpm`) round trip over B/IP loopback,
+  client and server in one process, on Tokio's current-thread runtime (`ct`)
+  or its multi-thread runtime with two workers (`mt`). Its `codec-counts`
+  binary loops the seven `encoding` suite workloads. Both check the values
+  they read, write or encode before and after the counted loop. The client
+  API takes the written value and the ReadPropertyMultiple specifications by
+  value, so their clones count as part of each request.
+- **Built like the release.** The harness builds with whole-program LTO and
+  one codegen unit, as the published CLI and wheels do (the `dist`
+  profile), with line tables for attribution. Under the default release
+  profile, a change that only moved the compiler's inlining across codegen
+  units showed as +120 to +170 instructions per request; built this way it
+  doesn't (#2314).
+- **Fixed allocator settings.** Every counted run sets `GLIBC_TUNABLES`: a
+  per-thread cache of 32 chunks per size and fixed mmap, trim and top-pad
+  thresholds. This is a measurement setting only: the shipped binaries use
+  glibc's defaults. With those defaults, which free chunk a request found
+  depended on how the tasks interleaved, and the ReadPropertyMultiple
+  counts of one binary spread over hundreds of instructions; with these
+  settings they spread over tens, and ReadProperty's count is unchanged.
+- **Fixed hash-map keys.** Rust's standard hash maps take random keys once
+  per process, and the server keeps its objects in such a map. About one
+  process in twelve drew keys under which a looked-up object shares its
+  probe group with another, so each lookup checked more slots: that
+  process's ReadPropertyMultiple cost about 30 to 70 more instructions per
+  request, and its WriteProperty 80 to 290 more. Whether such a process was
+  among the twelve baseline values decided those rows' noise floors, which
+  for unchanged code ranged from 6 to 300 instructions per request
+  ([#2591](https://github.com/jscott3201/rusty-bacnet/issues/2591)). The
+  harness therefore fixes the keys. The standard library reaches the C
+  library's `getrandom` function through a symbol a measurement may
+  replace, and the harness's binaries supply their own: given the seed the
+  script passes (`--hash-seed`, 1 by default), it hands out the same bytes
+  every time, so every run of every build draws the same keys. Like the
+  allocator settings, this is a measurement setting only: no library of the
+  stack changes, the harness isn't published, and production builds keep
+  their random keys. Tokio seeds its random choices from the same keys,
+  so those repeat too (which branch a `select!` polls first, which worker
+  the multi-thread runtime steals from); how that runtime's workers
+  interleave still doesn't. Since the hook relies on how the standard
+  library looks the function up, the script stops a count whose runs
+  report random keys, or keys unlike the first run's, rather than let it
+  run on random keys.
+- **What the seed means for a pull request.** Any seed serves for a
+  comparison, since both builds use it. The default, 1, happens to make one
+  of ReadPropertyMultiple's ten lookups probe further than it does under
+  most keys: that row counts about 23 instructions per request more than
+  the common per-process figure, all in the hash table's probing, while
+  ReadProperty and WriteProperty count the common figure. A pull request
+  that changes how the server's object map is laid out can move this
+  probing by a few dozen instructions per request either way, under any
+  seed, as real work would. Four changes do that: a map or a field built
+  from a fresh `RandomState` ahead of `objects` in `ObjectDatabase::new`
+  (each one shifts the keys the object map gets); a different capacity for
+  that map; a different `Hash` for `ObjectIdentifier`; and inserts that
+  `ObjectDatabase::add` adds or drops. Objects the harness itself adds are
+  the same in both builds. Such a shift shows in `attribute` as hash-table
+  lines (`hashbrown`) inside the database lookups, with no change in calls;
+  to tell it from real work, run the pair again with another seed (the
+  workflow's `hash_seed` input): a layout shift moves or disappears, real
+  work stays. The workflow's `hash_seed: none` runs with per-process keys,
+  as production does.
+- **Older harnesses.** The harness comes from the candidate, so an older
+  candidate brings a harness without the fixed keys, and its runs keep
+  per-process keys; every row names the keys its runs had, and the
+  workflow's `harness: workflow` input builds the current harness into
+  both trees instead.
+- **What fixing the keys changed.** Eight matrices against one baseline
+  (ea9f3d728), all floors in instructions per request:
+
+  | Row | Per-process keys (4 matrices) | Fixed keys (4 matrices) |
+  | --- | --- | --- |
+  | ReadPropertyMultiple, current-thread | 6.0, 39.9, 38.8, 42.5 | 7.8, 9.7, 10.0, 9.5 |
+  | ReadPropertyMultiple, multi-thread | 41.4, 78.7, 41.8, 53.9 | 33.4, 41.9, 110.9, 23.2 |
+  | WriteProperty, current-thread | 11.5, 104.9 (two matrices) | 4.0, 9.0, 7.1, 8.0 |
+  | WriteProperty, multi-thread | 103.7, 109.7 (two matrices) | 10.2, 13.0, 6.8, 11.3 |
+  | ReadProperty, both runtimes | 6.5 to 9.9 | 4.3 to 15.1 |
+
+  A candidate whose ReadPropertyMultiple rose by about 50 failed both
+  runtimes in both fixed-key matrices; with per-process keys one of two
+  matrices passed it on the multi-thread runtime. One whose
+  ReadPropertyMultiple rose by about 20 passed both per-process matrices,
+  and failed the current-thread row in both fixed-key ones. What is left on
+  the multi-thread runtime is its workers' parking and timer work, which
+  follows the runner's load: in the matrix with the floor of 110.9, the
+  values of the middle block of the order rose by 30 to 80 for both builds
+  alike, in `park_internal`, clock reads and the I/O driver.
+- **Older figures don't compare.** Counts from before
+  [perf-s0b](benchmarks/results/perf-s0b/README.md) used the default release
+  profile and glibc's default allocator settings, so they aren't comparable
+  with later ones: ReadProperty on the current-thread runtime is 39,864.6
+  instructions per request in perf-s0 and 33,827.3 in perf-s0b, mostly
+  from the build. Compare only counts taken with the same harness and
+  settings, ideally in one matrix.
+- **Per request.** Each run happens twice, with 1,000 and with 10,000 requests
+  after 200 warm-up requests (100,000 and 1,000,000 iterations for the codec
+  workloads). The difference in instructions divided by the difference in
+  length is the cost of one request, without setup, checks or shutdown. The
+  harness's own counting allocator (about 42 instructions per allocation) is
+  subtracted. Allocations per request are the counted loop's allocator
+  calls and requested bytes divided by its length.
+- **The system allocator is reported, not gated.** The gated figure also
+  leaves out the work of glibc's allocator: the instructions it runs in its
+  own functions (`malloc`, `free` and internals such as `_int_malloc` and
+  `unlink_chunk`), the copy it makes when `realloc` moves a block to a new
+  place, and, on arm64, the small atomic helper functions it calls inside
+  the C library for its locks. Every other copy stays in the gated figure,
+  including the program's own copies that callgrind books to `malloc`
+  because the program reaches `malloc` with a tail call. Which free chunk
+  serves a request depends on where earlier allocations landed in the
+  heap. That can differ between two builds whose request path is the same,
+  and on ReadPropertyMultiple between runs of one binary too: 16 bytes of
+  padding in one server struct moved that row by about 200 instructions
+  per request, all inside glibc, with the same allocation calls and bytes
+  ([#2555](https://github.com/jscott3201/rusty-bacnet/issues/2555)). In
+  the two matrices that checked this change, two clean builds of one
+  commit spread over 673 and 536 instructions per request on
+  ReadPropertyMultiple (current-thread runtime) with the allocator
+  counted, and over 9 and 66 without it. The table shows the allocator's
+  share and the total (the two together, the figure gated before #2555)
+  beside the gated figure, each with its change, and the total with its
+  own noise floor; those columns are marked as reported only. Allocation
+  calls stay gated, so allocating more still fails; a change that only
+  makes each allocation dearer, such as a size that moves to a larger bin,
+  shows in the allocator's column and isn't gated. A note under the table
+  names each row whose allocator share rose by more than the total's own
+  noise floor.
+- **Finding the allocator.** Its functions are named from glibc's
+  debugging symbols, which the image installs with Valgrind, and listed in
+  `scripts/perf/count_analysis.py`. These stop the comparison rather than
+  gate a figure that still holds the allocator, or one that lost the
+  program's own copies: a run that allocated without those functions
+  (another C library, or a static or stripped one); a function in glibc's
+  allocator sources that the list doesn't name (a newer glibc); a loop
+  whose allocations cost the allocator fewer than 10 instructions per
+  allocation call (glibc's own cost 182 to 208 on the round trips), which
+  means another allocator serves them while glibc runs only at start-up;
+  and a run in which callgrind books more copies to the allocator than
+  `realloc` moved blocks. After a deliberate glibc update, the lists in
+  that file are refreshed from the new image's symbols.
+- **Builds and order.** Each commit is exported into its own tree, built in a
+  fresh Docker volume at the same paths with `--locked`. A comparison builds
+  the baseline twice (A and A') and the candidate once (B), and runs them in
+  the order A B A' A' B A, three times, so each build gets six values per
+  workload and runtime. Every run first checks its binary's SHA-256.
+- **Noise floor.** The range (the highest minus the lowest) of the twelve
+  A and A' values of the gated figure per workload and runtime, in
+  instructions per request, from the same matrix as the verdict. Two clean
+  builds of one commit give byte-identical binaries, and each value comes
+  from its own pair of processes, so the range measures how far one
+  commit's count moves from process to process. With the hash-map keys
+  fixed, what is left is timer work that follows wall time, and on the
+  multi-thread runtime the order in which its workers meet. A noise run
+  (`--noise`) measures only this.
+- **Gates.** A comparison is accepted only when it covers `rp`, `wp` and
+  `rpm` on both runtimes and every row passes. The aimed workload (`rp`
+  unless `--aim` names others) must fall by at least 100 instructions per
+  request and by more than three noise floors, with all six A and B pairs
+  lower; an aimed codec workload has the same rule without the
+  100-instruction minimum. Every other row may not rise by more than its
+  noise floor, and no row's allocation calls may rise by more than 0.01 per
+  request. Each instruction rule judges the gated figure, so a saving made
+  only inside the system allocator doesn't count as one. Requested bytes
+  and the allocator's instructions are reported, not gated. Wire bytes must stay
+  identical; the existing test suites check that. The script exits non-zero
+  when a comparison isn't accepted. A run of fewer round trips, such as
+  `rpm` alone, judges its rows but can't be accepted however they come out;
+  its summary says when every row passed, then why the run can't accept.
+  Runs whose hash-map keys differ (fixed in some, per process in others)
+  aren't accepted either.
+- **No-regression check.** A change that isn't an optimization, such as a
+  refactor or a feature, runs with `--aim none` (the workflow's `aim`
+  input). It is accepted when no row rises by more than its noise floor and
+  no row adds allocation calls; each row reports its change in floors.
+- **Accepting an explained rise.** A rise above the floor fails, however
+  small. When `attribute` has explained it and the pull request accepts it
+  without a code fix, say because the compiler moved some code in a
+  function the change didn't touch, the comparison runs again with an
+  override (`--allow rpm/ct:21`, the workflow's `allow` input): each named
+  row passes a rise above its floor up to its bound, in instructions per
+  request. Cite the attribution in the pull request and set the bound just
+  above the measured rise, not wider. Rows not named are judged as always,
+  a named row that passed anyway reports its override as unused, a rise
+  past the bound still fails, and no override covers allocation calls. The
+  summary then reads "Accepted with override" and lists each row with its
+  bound, its rise and its floor. An unknown row, an aimed row, or a bound
+  that isn't a number above zero stops the run before anything is built
+  (maintainer's decision on #2591, 2026-11-25).
+- **When a comparison fails.** Compare per-function call counts first:
+  `perf_counts.py attribute <run directory> --workload rp --runtime ct`
+  lists the calls per request that changed, then the instructions, marking
+  the system allocator's functions, and then the share the gate leaves
+  out: the allocator's functions, its block copies and the atomic helpers
+  it calls. The workflow writes the same
+  for each round trip to `attribution.md` when it fails. Unchanged calls
+  with changed instructions point at code generation, such as a function
+  the compiler stopped inlining, rather than at more work per request.
+- **Where.** On Apple silicon, in local Docker; on GitHub, the manual
+  `Perf counts` workflow (`.github/workflows/perf-counts.yml`, run from the
+  Actions tab with a baseline ref, a candidate ref and the workloads) on an
+  arm64 runner. It isn't part of the CI OK or Native OK checks. The image is
+  `scripts/perf/Dockerfile`, with its apt packages from a dated Ubuntu
+  snapshot.
+
+```bash
+# A comparison: baseline built twice, candidate once, one matrix
+python3 scripts/perf/perf_counts.py run --baseline dev --candidate my-branch --out /tmp/compare
+# The noise floor of one commit alone
+python3 scripts/perf/perf_counts.py run --noise dev --workloads all --out /tmp/noise
+# The analysis script's tests
+python3 -m unittest discover -s scripts/perf
+```
+
+`--callers` adds one pair of profile runs per round trip with callgrind's
+`--separate-callers`, and splits the Tokio semaphore's cost (#1978 item 2a)
+by caller: the client's locks, the server's locks (item 2b) and bounded
+channels' permit returns, in `callers.md`. A channel receive inlined into
+its caller, like the network layer's APDU receiver, leaves no channel frame,
+so that receiver counts as the channel. For quick local iteration only, `--noise-floors /tmp/noise/summary.json`
+skips the A' build and takes the floors from an earlier noise run on the
+same machine; each row of the table names its floor's source. Floors are
+used only for the figure they were measured on: the manifest records it,
+and both the run and a later `perf_counts.py analyze` refuse floors from a
+noise run before #2555, which hold the allocator's spread.
+`perf_counts.py analyze` of a run recorded before #2555 takes the
+allocator's share from its raw callgrind files. Each run
+writes `summary.md` (the verdict table), per-function and per-line
+instruction slopes under `profiles/`, and the #1978 items' share in
+`items.md`. The first baseline and noise floors on dev are in
+[benchmarks/results/perf-s0](benchmarks/results/perf-s0/README.md), and
+the first built like the release with the fixed allocator settings in
+[benchmarks/results/perf-s0b](benchmarks/results/perf-s0b/README.md).
+Both hold floors of the total, before #2555, so quick mode refuses them;
+measure new floors with a noise run.
+
+### 10.5 The #1979 shifts, explained by counts
+
+The counting harness settled the questions sections 10.1 and 10.2 left
+open ([perf-s1](benchmarks/results/perf-s1/README.md),
+[perf-s2](benchmarks/results/perf-s2/README.md)).
+
+- **Built like the release, dev's codecs run fewer instructions than
+  v0.13.0's.** A whole ReadProperty request costs 1,412 instructions
+  instead of 1,838, and decoding a 100-byte NPDU 172 instead of 219.
+- **The timed encode rise is a build-profile effect.** The Criterion suite
+  builds without link-time optimization. Built that way, the whole request
+  costs 222 more instructions on dev, 257 of them from #1780's encoders:
+  without link-time optimization, their writes through a stack buffer are
+  separate function calls.
+- **Instruction counts don't explain the timed decode rise.** Built as the
+  suite times it, dev's NPDU decode runs 3 fewer instructions: #1788's
+  decoding through the borrowed view added 51 and #1821's removal of a
+  buffer clone took 55. Why the same count runs slower is not established:
+  no cache or branch simulation ran, #1997's explanation (copies of the
+  decoded header through the stack) is untested here, and the two atomic
+  operations #1821 removed would on their own predict a faster decode.
+- **Each change is tied to a merge.** Counts at each merge between the two
+  releases add up to both differences, as any such sweep must; the larger
+  steps are also traced to the functions they changed.
+- **The 100-client Aborts are the admission policy.** The server runs at
+  most 60 ordinary confirmed requests at once (64 less a reserve of 4) and
+  refuses the rest with an Abort, so refusals start at about 60 clients.
+  With room for 100, almost none were refused. A request keeps its slot
+  until its reply is sent, so a client can briefly hold two, and refusals
+  can start just below the limit.
+
+### 10.6 Request-path copies (#1978 items 1 and 7)
+
+Two changes on the B/IP request path, each counted against its own
+baseline with the harness above
+([benchmarks/results/perf-s3](benchmarks/results/perf-s3/README.md)):
+
+- **MAC address copies.** Cloning a MAC address copied it one byte at a
+  time, eight times per ReadProperty round trip. The client, the
+  transaction coordinator and the server now copy the bytes at once or
+  borrow them. That saves about 515 instructions per request on
+  ReadProperty, WriteProperty and ten-object ReadPropertyMultiple, on both
+  runtimes, with every pair lower and allocations unchanged. This is the
+  section 10.3 candidate again, now judged on counts rather than wall-clock
+  time.
+- **Response route.** The server built each request's response route twice;
+  it now builds it once. That saves about 80 instructions per ReadProperty
+  and WriteProperty request, under the 100-instruction bar for an
+  optimization, and adds nothing anywhere. It is kept as a simplification
+  of the receive loop.
+
+### 10.7 WriteProperty address copies (#2342)
+
+After S3 (section 10.6), WriteProperty still copied the writer's address
+one byte at a time, four times per request, while the commanded object
+tracked its Value_Source. `BACnetAddress` now copies its MAC at once, and a
+command no longer copies the published source just to compare it
+([benchmarks/results/perf-wp-clones](benchmarks/results/perf-wp-clones/README.md)).
+WriteProperty falls by about 500 instructions per request on both runtimes,
+with every pair lower and allocations unchanged, and its profile has no
+byte-by-byte address copies left. ReadProperty and ReadPropertyMultiple are
+not higher.
+
+### 10.8 Locks and clocks (#1978 items 2a and 6)
+
+Two more request-path changes, each counted against its own baseline
+([benchmarks/results/perf-s4](benchmarks/results/perf-s4/README.md)):
+
+- **Client locks.** The client's transaction, device and SegmentACK route
+  tables were Tokio mutexes, four semaphore acquires and releases per
+  ReadProperty round trip. No lock of theirs is held across an await, so
+  they are now blocking mutexes. That saves about 845 instructions per
+  ReadProperty and WriteProperty request and 495 to 660 per
+  ReadPropertyMultiple, on both runtimes, with every ReadProperty pair
+  lower and allocations unchanged.
+- **Clock reads.** The server's receive loop read the clock twice per APDU
+  to expire segmented requests, even with none open. It now reads it only
+  while one is. That saves about 240 to 280 instructions per ReadProperty
+  and WriteProperty request, and 270 per ReadPropertyMultiple on the
+  current-thread runtime; on the multi-thread runtime ReadPropertyMultiple
+  moved +65.6, inside its floor of 1,192.4. It changes no timeout.
+
+The manual Perf counts workflow then compared dev with the two changes
+together (GitHub run 41643594249): ReadProperty fell by 1,117.1
+instructions per request on the current-thread runtime and 1,111.0 on the
+multi-thread one, WriteProperty by 1,109.9 and 1,089.4, and
+ReadPropertyMultiple by 921.1 and 1,162.5, with every pair lower and
+allocations unchanged.
+
+### 10.9 Allocations on the request path (#1978 items 3, 5 and 4)
+
+Three changes aimed at allocations, each counted against its own baseline
+on dev after section 10.8's changes
+([benchmarks/results/perf-s5](benchmarks/results/perf-s5/README.md)):
+
+- **The ReadProperty value.** A ReadProperty reply encoded the value into
+  a buffer of its own and copied it twice on the way into the reply. It
+  is now encoded straight into the reply, with the same bytes. That saves
+  about 460 to 475 instructions and two allocator calls per ReadProperty
+  request (22 to 20), on both runtimes, with every pair lower.
+  WriteProperty and ReadPropertyMultiple don't take this path and are not
+  higher.
+- **The B/IP send buffer.** Each B/IP unicast copied the network-layer
+  message into a new buffer behind its four-octet header. The socket now
+  sends the header and the message as one datagram without the copy (a
+  vectored send), with the same bytes on the wire. That saves about 420
+  instructions per ReadProperty request on both runtimes, and 422 per
+  WriteProperty request on the current-thread runtime and 479 on the
+  multi-thread one, with every pair of both lower, and two allocator calls
+  per round trip (one per send). Ten-object ReadPropertyMultiple fell by
+  444 on the current-thread runtime; its multi-thread figure, 611, is
+  only 1.2 times its floor of 530, with 5 of 6 pairs lower, so it is no
+  measured saving. Callgrind counts only the program's own instructions,
+  so the kernel's side of the vectored send isn't in these figures.
+- **Not accepted: one box per request handler.** Every confirmed service
+  but ReadProperty boxed its handler a second time. Removing that box saved
+  one allocator call and about 270 to 310 instructions per WriteProperty
+  request, but on the multi-thread runtime only 1.6 times the run-to-run
+  floor, where the rule asks for more than 3. ReadProperty did not rise.
+  The change was dropped.
+
+The manual Perf counts workflow then compared dev with the two accepted
+changes together (GitHub run 41890882196): ReadProperty fell by 883.5
+instructions per request on the current-thread runtime and 907.2 on the
+multi-thread one, and WriteProperty by 420.8 and 452.8, with every pair
+lower; ReadProperty makes four allocator calls fewer (22 to 18) and
+WriteProperty two (27 to 25). ReadPropertyMultiple fell by 274.2 and
+499.2, inside or close to its floors of 873.0 and 350.6, with two
+allocator calls fewer (141 to 139).
+
+### 10.10 The B/IP receive clock read (#2373)
+
+The B/IP transport read the clock for every datagram it received, only to
+pass the time to the B/IP core's management rate-limit check, which used
+it for nothing. The core's receive no longer takes the time, so an
+ordinary datagram costs no clock read
+([benchmarks/results/perf-2373](benchmarks/results/perf-2373/README.md)).
+Counted against dev after section 10.9's changes:
+
+- **Two clock reads per round trip.** On both runtimes, every round trip
+  makes exactly two clock reads fewer, one per received datagram, and no
+  other call count changes. Allocations are unchanged.
+- **About 240 instructions per request.** ReadProperty falls by 242.9
+  instructions per request on the current-thread runtime and 253.7 on the
+  multi-thread one, and WriteProperty by 240.1 and 239.9, with every pair
+  lower. Ten-object ReadPropertyMultiple falls by 241.9 on the
+  current-thread runtime; its multi-thread figure, 154.8, is inside its
+  floor of 985.4. That is about 120 instructions per received datagram.
+- **Short of the rule on one row, locally.** On the multi-thread runtime,
+  ReadProperty's 253.7 is 2.5 times its floor of 101.5, where the rule
+  asks for more than 3. One baseline run, the first, sets that floor; the
+  other eleven baseline values lie within 42.6 instructions per request.
+
+The manual Perf counts workflow then compared dev with the change (GitHub
+run 41923877549): ReadProperty fell by 240.2 instructions per request on
+the current-thread runtime and 230.8 on the multi-thread one, 18.7 and 5.5
+times its floors, and WriteProperty by 243.1 and 281.2, with every pair
+lower; the change was accepted. Ten-object ReadPropertyMultiple fell by
+242.7 and 154.4, the latter inside its floor of 480.5. Allocations are
+unchanged.
+
+### 10.11 A cheap policy's trip to the blocking pool (#2049)
+
+Since #2032 the server asks every `ServerPolicy` decision on Tokio's
+blocking pool, so that a policy that blocks can't hold a runtime worker or
+`stop()`. A policy that only compares a field pays for that trip on every
+mutating request; one that declares `decides_inline` is now called on the
+request task instead. A WriteProperty round trip with such a policy,
+counted the harness's way from one build
+([benchmarks/results/perf-2049](benchmarks/results/perf-2049/README.md)):
+
+- **The trip costs about 4,000 to 4,800 instructions per request.** Asked
+  on the pool, the policy costs 3,952.3 instructions per request more than
+  asked inline on the current-thread runtime and 4,840.5 more on the
+  multi-thread one, every pair of runs at least 12 times its range apart,
+  plus one allocator call (the blocking task) and 256 bytes.
+- **Most of its cost is waiting.** Callgrind doesn't see the kernel's side
+  of the two thread wake-ups. In wall time, on the same laptop under other
+  builds, the pool added about 12 microseconds to a 5.8-microsecond round
+  trip on the current-thread runtime and about 21 to a 17-microsecond one
+  on the multi-thread runtime; inline, the policy added about 0.1.
+- **What's left inline is shared work.** Inline, the policy still costs
+  about 1,760 to 1,795 instructions and four allocator calls per request
+  over no policy: decoding the request for it, building its context and
+  carrying its decision. A server without a policy doesn't reach the new
+  branch, and its count is within 0.15% of the official WriteProperty
+  count after section 10.10.
+
+### 10.12 Codec savings for builds without link-time optimization (#2334)
+
+One small change ships from this work: the write into the output buffer
+is now inlined into the crates that call the encoders. In a build without
+link-time optimization, encoding a ReadProperty request falls from 705 to
+611 instructions, and a whole ReadProperty request (network layer,
+application layer and service) from 2,157 to 2,063. Built like the
+release, with link-time optimization, nothing changes: 306 and 1,412
+instructions before and after. No other codec workload moves in either
+profile, and allocations are unchanged.
+
+Section 10.5's counts pointed at three places where the codecs spend
+instructions they needn't, mostly in builds without link-time
+optimization. Each was changed on its own and counted in two build
+profiles
+([benchmarks/results/perf-2334](benchmarks/results/perf-2334/README.md)):
+built like the release, and with Cargo's default release profile, which is
+what a crate that depends on the stack gets unless it turns link-time
+optimization on. Codec counts are exact: two builds of one commit give the
+same count to the instruction, so any change counts. A change was kept
+only if its workloads fell in one profile and nothing rose in the other.
+
+- **ReadProperty request encode: kept.** Two larger changes were counted
+  and not taken. Inlining the write into the encoders' stack buffer as well
+  reaches 395 instructions in the default profile, and encoding the
+  request straight into the output reaches 330; but built like the release
+  they cost 22 and 2 instructions more, not fewer. About 280 instructions
+  per request are still there for a build without link-time optimization.
+- **NPDU decode: measured and dropped.** Reading a frame straight into the
+  owned NPDU, instead of through the borrowed view, took decoding an NPDU
+  that carries 100 bytes from 219 to 154 instructions in the default
+  profile and from 172 to 153 built like the release. The maintainer
+  decided on 2026-11-10 not to ship it: the stack's own network layer does
+  not call `decode_npdu`, the change added a second NPDU parser of about
+  160 lines, and it grew the one firmware image that calls `decode_npdu`
+  by about 600 bytes of flash.
+- **NPDU encode: not kept.** `encode_npdu` fills its output with zeros
+  before it writes the NPDU over them. Appending the header and the
+  payload instead saves 25 instructions per NPDU of 100 bytes built like
+  the release (384 to 359). In the default profile it costs 1 more (446 to
+  447), and 10 more for a whole ReadProperty request: there the extra copy
+  of the header costs what the fill did. The change was reverted.
+
+The shipped change does not show in a round trip. ReadProperty,
+WriteProperty and ten-object ReadPropertyMultiple, built like the
+release, moved by at most 0.3 times their run-to-run floors on both
+runtimes, with allocations unchanged. The firmware image that encodes
+with the allocator-using profile (apdu) grows by 56 bytes of flash on a
+Cortex-M3, to 42,924 of its budget of 47,840.
+
+### 10.13 The client's dispatch loop and two write-path clock reads (#1978 items 8 and 6)
+
+One more request-path change, and one measured and dropped, each counted
+against its own baseline
+([benchmarks/results/perf-1978-dispatch](benchmarks/results/perf-1978-dispatch/README.md)):
+
+- **The client's dispatch loop.** It waited on four sources at once: the
+  received APDUs, the network-control messages, the cleanups of requests
+  given up on, and the five-minute device purge. Every wake polled all four,
+  and each idle one registered the task to be woken again; a ReadProperty
+  round trip wakes the loop twice. The loop now takes its work in a fixed
+  order and polls an idle source only when the turn would otherwise wait,
+  and the purge runs as a task of its own. After 16 APDUs in a row a turn
+  looks at the cleanups first, so a steady stream of APDUs can't hold one
+  back. That saves 768.7 instructions per ReadProperty request on the
+  current-thread runtime and 766.9 on the multi-thread one, 85 and 54 times
+  the run-to-run floor, 761.1 and 769.1 per WriteProperty request, and 209.3 and
+  902.6 per ten-object ReadPropertyMultiple request, with every pair lower
+  and allocations unchanged. On the current-thread ReadPropertyMultiple row
+  the same loop savings are partly offset by the memory allocator's work
+  (the same calls, finding other free chunks), a heap-layout effect.
+- **Not accepted: clock reads on a write.** A ReadProperty round trip
+  still reads the clock about 12 times, but only one read is the stack's
+  own: the client's request timer, which is the deadline itself. The
+  others are Tokio's (its timer and I/O drivers, and its busy-time
+  metrics). A WriteProperty reads it twice more on the server, to resolve
+  learned device bindings and to filter COV subscriptions, even with
+  neither there. Skipping both when there was nothing to resolve or filter
+  saved 156.9 instructions per WriteProperty request on both runtimes,
+  with 12 of 12 pairs lower and allocations unchanged, but only 1.7 and 2.6
+  times the run-to-run floor, where the rule asks for more than three
+  times. The change was dropped; nothing else moved.
+
+These counts were taken locally, in Docker on the laptop. The official
+count, the manual Perf counts workflow on GitHub's arm64 runner, is still
+to come. Wall-clock time was not measured: other builds shared the machine
+throughout, so timings from it would not compare.
+
+The kernel's side of the vectored B/IP send (section 10.9) is not in these
+counts, as callgrind sees only the program's own instructions. Weighing it
+needs a wall-clock comparison of `bip_latency` and `bip_throughput` on a
+quiet machine, or kernel instruction counts on Linux, against a build that
+sends one joined buffer.
+
 ## 11. How to reproduce
 
 Run one suite at a time on an idle machine. Each Criterion suite takes 1 to
@@ -1169,6 +1790,7 @@ checkout with its own target directory, and alternate runs of the two
 cargo bench -p bacnet-benchmarks --bench encoding
 cargo bench -p bacnet-benchmarks --bench codecs
 cargo bench -p bacnet-benchmarks --bench read_range
+cargo bench -p bacnet-benchmarks --bench event_summary
 cargo bench -p bacnet-benchmarks --bench bip_latency
 cargo bench -p bacnet-benchmarks --bench bip_throughput
 cargo bench -p bacnet-benchmarks --bench bip6_latency

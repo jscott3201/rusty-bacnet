@@ -3,7 +3,7 @@
 use std::io;
 use std::sync::Arc;
 
-use rcgen::{CertificateParams, Issuer, KeyPair, date_time_ymd};
+use bacnet_test_pki::{Ca, Leaf, Spec};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls;
@@ -17,8 +17,7 @@ use tokio_tungstenite::tungstenite::handshake::client::Response;
 use bacnet_transport::sc::ScTransport;
 use bacnet_transport::sc_frame::Vmac;
 use bacnet_transport::sc_hub::{ScHub, ScHubHandshakeTimeouts, ScHubTlsConfig};
-use bacnet_transport::sc_tls::{ScNodeTlsConfig, TlsWebSocket};
-use bacnet_types::error::Error;
+use bacnet_transport::sc_tls::{ScNodeTlsConfig, ScTlsConfigError, TlsWebSocket};
 
 /// Generated certificate material for testing.
 pub struct CertMaterial {
@@ -100,46 +99,41 @@ fn generate_test_certs_profile(
     // Install the default crypto provider (ignore if already installed).
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
-    // CA — use empty SANs; CA certs don't need subject alt names.
-    let mut ca_params =
-        CertificateParams::new(Vec::<String>::new()).expect("empty SANs should not fail");
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let ca_key = KeyPair::generate().unwrap();
-    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
-    let ca_issuer = Issuer::from_params(&ca_params, &ca_key);
+    let ca = Ca::new();
+    let server = ca.leaf(with_validity(Spec::names(server_sans), server_validity));
+    let client = ca.leaf(with_validity(
+        Spec::names(["bacnet-client"]),
+        client_validity,
+    ));
+    material(&ca, &server, &client)
+}
 
-    // Server
-    let mut server_params = CertificateParams::new(server_sans).unwrap();
-    apply_validity(&mut server_params, server_validity);
-    let server_key = KeyPair::generate().unwrap();
-    let server_cert = server_params.signed_by(&server_key, &ca_issuer).unwrap();
+/// Generate certs whose client certificate comes from a CA with the site
+/// CA's subject and another key: a hub finds the issuer by its name, but
+/// the trusted key does not verify the client's certificate.
+pub fn generate_test_certs_with_namesake_client() -> CertMaterial {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let ca = Ca::new();
+    let server = ca.leaf(Spec::names(["localhost", "127.0.0.1"]));
+    let client = ca.impostor().leaf(Spec::names(["bacnet-client"]));
+    material(&ca, &server, &client)
+}
 
-    // Client
-    let mut client_params = CertificateParams::new(vec!["bacnet-client".into()]).unwrap();
-    apply_validity(&mut client_params, client_validity);
-    let client_key = KeyPair::generate().unwrap();
-    let client_cert = client_params.signed_by(&client_key, &ca_issuer).unwrap();
-
+fn material(ca: &Ca, server: &Leaf, client: &Leaf) -> CertMaterial {
     CertMaterial {
-        ca_cert_pem: ca_cert.pem(),
-        server_cert_pem: server_cert.pem(),
-        server_key_pem: server_key.serialize_pem(),
-        client_cert_pem: client_cert.pem(),
-        client_key_pem: client_key.serialize_pem(),
+        ca_cert_pem: ca.pem(),
+        server_cert_pem: server.pem(),
+        server_key_pem: server.key().pem(),
+        client_cert_pem: client.pem(),
+        client_key_pem: client.key().pem(),
     }
 }
 
-fn apply_validity(params: &mut CertificateParams, validity: CertValidity) {
+fn with_validity(spec: Spec, validity: CertValidity) -> Spec {
     match validity {
-        CertValidity::Valid => {}
-        CertValidity::Expired => {
-            params.not_before = date_time_ymd(2000, 1, 1);
-            params.not_after = date_time_ymd(2000, 1, 2);
-        }
-        CertValidity::NotYetValid => {
-            params.not_before = date_time_ymd(4090, 1, 1);
-            params.not_after = date_time_ymd(4096, 1, 1);
-        }
+        CertValidity::Valid => spec,
+        CertValidity::Expired => spec.valid((2000, 1, 1), (2000, 1, 2)),
+        CertValidity::NotYetValid => spec.valid((4090, 1, 1), (4096, 1, 1)),
     }
 }
 
@@ -237,29 +231,25 @@ pub fn try_make_server_tls_config_mtls(
     Ok(Arc::new(config))
 }
 
-/// Parse in-memory PEM into owned DER and build validated SC hub TLS policy.
+/// Build validated SC hub TLS policy from in-memory PEM.
 ///
 /// Returns configuration errors without binding or performing file/network I/O.
 /// Unlike the raw peer helper, validates every certificate in the hub chain.
-pub fn try_make_hub_tls_config(certs: &CertMaterial) -> Result<ScHubTlsConfig, Error> {
-    let cert_chain = bacnet_transport::sc_tls::pem::certificates(certs.server_cert_pem.as_bytes())
-        .map_err(|e| Error::Encoding(format!("failed to parse server certificates: {e}")))?;
-    let key = bacnet_transport::sc_tls::pem::private_key(certs.server_key_pem.as_bytes())
-        .map_err(|e| Error::Encoding(format!("failed to parse server key: {e}")))?;
-    let ca_certs = bacnet_transport::sc_tls::pem::certificates(certs.ca_cert_pem.as_bytes())
-        .map_err(|e| Error::Encoding(format!("failed to parse CA certificates: {e}")))?;
-    ScHubTlsConfig::from_der(ca_certs, cert_chain, key)
+pub fn try_make_hub_tls_config(certs: &CertMaterial) -> Result<ScHubTlsConfig, ScTlsConfigError> {
+    ScHubTlsConfig::from_pem(
+        certs.ca_cert_pem.as_bytes(),
+        certs.server_cert_pem.as_bytes(),
+        certs.server_key_pem.as_bytes(),
+    )
 }
 
 /// Build the strict local node policy from in-memory PEM, without file/network I/O.
-pub fn try_make_node_tls_config(certs: &CertMaterial) -> Result<ScNodeTlsConfig, Error> {
-    let chain = bacnet_transport::sc_tls::pem::certificates(certs.client_cert_pem.as_bytes())
-        .map_err(|e| Error::Encoding(format!("failed to parse client certificates: {e}")))?;
-    let key = bacnet_transport::sc_tls::pem::private_key(certs.client_key_pem.as_bytes())
-        .map_err(|e| Error::Encoding(format!("failed to parse client key: {e}")))?;
-    let ca = bacnet_transport::sc_tls::pem::certificates(certs.ca_cert_pem.as_bytes())
-        .map_err(|e| Error::Encoding(format!("failed to parse CA certificates: {e}")))?;
-    ScNodeTlsConfig::from_der(ca, chain, key)
+pub fn try_make_node_tls_config(certs: &CertMaterial) -> Result<ScNodeTlsConfig, ScTlsConfigError> {
+    ScNodeTlsConfig::from_pem(
+        certs.ca_cert_pem.as_bytes(),
+        certs.client_cert_pem.as_bytes(),
+        certs.client_key_pem.as_bytes(),
+    )
 }
 
 /// Build a raw rustls ClientConfig with client credentials for independent peers.

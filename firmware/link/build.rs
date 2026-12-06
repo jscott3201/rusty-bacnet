@@ -1,6 +1,8 @@
 //! Hands the linker the image's memory layout on a bare-metal target: the
-//! generic `memory.x`, which the link test's images use, or in the emulation
-//! build the layout of the board its one board feature names, from `boards/`.
+//! generic `memory.x`, which the link test's images use, riscv32imac's
+//! larger `memory-riscv32imac.x` (#2363), which the `reporting` image uses
+//! on every target since it reports events (#2303), or in the emulation build the
+//! layout of the board its one board feature names, from `boards/`.
 //! The emulation build also gets the board's QEMU machine name and the target
 //! triple, which its images print.
 //!
@@ -24,6 +26,7 @@ const BOARDS: [(&str, &str, &str); 4] = [
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=memory.x");
+    println!("cargo:rerun-if-changed=memory-riscv32imac.x");
     println!("cargo:rerun-if-changed=boards");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("none") {
         return;
@@ -34,6 +37,16 @@ fn main() {
             println!("cargo:rustc-env=FIRMWARE_LINK_BOARD={machine}");
             println!("cargo:rustc-env=FIRMWARE_LINK_TARGET={target}");
             format!("boards/{machine}.x")
+        }
+        None if env::var("TARGET").is_ok_and(|target| target.starts_with("riscv32imac-")) => {
+            "memory-riscv32imac.x".to_owned()
+        }
+        // The reporting image with intrinsic events (#2303) is over 256
+        // KiB on the Cortex-M targets too, and so is its measurement build
+        // with the COV-multiple path (#2320): the same 512 KiB layout,
+        // whose addresses are memory.x's.
+        None if env::var_os("CARGO_FEATURE_REPORTING").is_some() => {
+            "memory-riscv32imac.x".to_owned()
         }
         None => "memory.x".to_owned(),
     };

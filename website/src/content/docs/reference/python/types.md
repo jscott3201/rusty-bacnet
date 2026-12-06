@@ -4,7 +4,7 @@ description: "Object identifiers, property values, structured values and B/IP mo
 ---
 
 :::note[On `dev` after the release]
-This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.15.0 that the released wheel doesn't have. The [v0.15.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.15.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
+This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.16.0 that the released wheel doesn't have. The [v0.16.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.16.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
 :::
 
 Identifiers, property values, structured values and B/IP modes. The [Python reference](/rusty-bacnet/reference/python/) lists every group. Each page opens with its main classes, then the other classes, the dictionaries (`TypedDict`) and the type aliases, in stub order.
@@ -140,6 +140,38 @@ def __getitem__(self, index: int) -> bool
 Bit `index` (negative counts from the last bit); IndexError
 past the end.
 
+## PropertyReadContext
+
+The object, property and array index the ACK of a ReadProperty or
+ReadPropertyMultiple named, which can differ from the request (a
+wildcard Device instance names the device's own). It holds no octets:
+decode a value's `.octets`. A primitive's `.octets` are a
+re-encoding, so the device's character set and any non-minimal integer
+form are not kept. A value class: equal when all three fields are,
+hashable, and it copies and pickles on its own.
+
+Properties:
+
+- `object_id: ObjectIdentifier`
+- `property_id: int`
+- `array_index: int | None`
+
+## PropertyDecodeResult
+
+What `decode_property_as` made of some octets: `value` (with
+`value_names` when names were given) when `status` is `"decoded"`,
+otherwise a `diagnostic`. `raw` is the input, kept in every case.
+A value class: equal when every field is, hashable, and it copies and
+pickles.
+
+Properties:
+
+- `status: Literal["decoded", "type_mismatch", "unsupported_encoding", "malformed", "limit_exceeded"]`
+- `value: PropertyValue | None`
+- `raw: bytes`
+- `diagnostic: str | None`
+- `value_names: tuple[str | None, ...] | None`
+
 ## PropertyValue
 
 A decoded BACnet property value with tag and Python-native value.
@@ -204,20 +236,36 @@ Data Input's Present\_Value (`"authentication_factor"`:
 `report_access_event_local` and `report_credential_read_local`
 take), and an Event Enrollment's Event\_Parameters
 (`"event_parameter"`: a mapping whose `kind` names the algorithm;
-see docs/python-api.md). Access\_Event\_Time and Last\_Restore\_Time read
-as `"timestamp"`, and Subordinate\_List as a list of
+see docs/python-api.md), and a Network Port's
+BBMD\_Broadcast\_Distribution\_Table (`"bdt_entry"`: a `BdtEntry`)
+and BBMD\_Foreign\_Device\_Table (`"fdt_entry"`: an `FdtEntry`, as
+`read_fdt` gives it). A whole read of those two is tagged `"bdt"`
+or `"fdt"`, not `"list"`, empty ones included (#2690);
+`PropertyValue.bdt(rows)` builds a BDT to write from rows (#2710),
+and the FDT is read-only. A Network Port's FD\_BBMD\_Address and
+BACnet\_IP\_Global\_Address read as `"host_n_port"`: the address text
+a `BdtEntry` gives its BBMD, `None` for no host (#2710). Access\_Event\_Time and
+Last\_Restore\_Time read as `"timestamp"`, and Subordinate\_List as a list of
 `"device_object_reference"`. Tags elements are `"name_value"`
 mappings with `"name": str` and `"value": None | PropertyValue`. Semantic tags
 have `None`; valued NULL is `PropertyValue.null()`. Date and Time
 are separate primitive values, not a combined pair. Whole Tags reads
 are lists, indexed reads one element, and index zero an unsigned count.
 Each element keeps its octets, so the value
-writes back unchanged. A value that isn't those elements, to the last
-octet, follows the rules below.
-- Other context-tagged content (a Load Control's shed levels, an Event
-Enrollment's Event\_Parameters), or content this type has no form for
-(a UCS-4, DBCS or JIS string, bad UTF-8, an ENUMERATED past 32 bits),
-is `application_data` holding the octets exactly as served.
+writes back unchanged, and equality compares those octets: two
+encodings of the same entry are unequal. A value that isn't those
+elements, to the last octet, follows the rules below.
+- Other content with a context tag (a Lighting Output's
+Lighting\_Command, a vendor's proprietary property) is `tagged`
+(#2618): `value` is the tree of its tags, a list of `TagNode`, and
+`octets` are the octets exactly as served, so a write sends them
+back unchanged. Every tag reads without the property's datatype
+(Clause 20.2.1.6); a context-tagged primitive's contents stay
+`bytes`, since only the property's datatype says what they are.
+- Content this type has no form for (a UCS-4, DBCS or JIS string, bad
+UTF-8, an ENUMERATED past 32 bits, anywhere in the value), or a tree
+past the decoder's 10,000 elements, is `application_data` holding
+the octets exactly as served.
 - A whole read (no `array_index`) of a property the stack's
 classification table marks as an array or list on that object type
 (every BACnetARRAY and BACnetLIST of the 2020 object tables) is a
@@ -243,10 +291,11 @@ octets it was read from.
 
 Properties:
 
-- `tag: str`: Type tag: 'null', 'boolean', 'unsigned', 'signed', 'real', 'double', 'octet\_string', 'character\_string', 'bit\_string', 'enumerated', 'date', 'time', 'object\_identifier', 'list', 'application\_data', or one typed constructed element: 'destination', 'port\_permission', 'read\_access\_specification', 'read\_access\_result', 'action\_list', 'device\_object\_reference', 'authentication\_factor\_format', 'stage\_limit\_value', 'access\_rule', 'device\_object\_property\_reference', 'object\_property\_reference', 'property\_access\_result', 'recipient', 'daily\_schedule', 'special\_event', 'calendar\_entry', 'date\_range', 'timestamp', 'cov\_subscription', 'value\_source', 'scale', 'prescale', 'address\_binding', 'shed\_level', 'authentication\_factor', 'event\_parameter'.
-- `value: Any`: The Python-native value (int, float, str, bytes, bool, dict, tuple, ObjectIdentifier, BitString, list, or None); `application_data` is `bytes` (except a DateTime Value's set Priority\_Array slot, `[date, time]`), and a typed constructed element the form its typed write takes, or the form docs/python-api.md gives it. A date is `(year, month, day, day_of_week)` with the full year, or 255 for an unspecified year, as in every other date the binding reads. A bit string is a `BitString`, named when the value was read from a property of known bit-string type.
+- `tag: str`: Type tag: 'null', 'boolean', 'unsigned', 'signed', 'real', 'double', 'octet\_string', 'character\_string', 'bit\_string', 'enumerated', 'date', 'time', 'object\_identifier', 'list', 'application\_data', 'tagged' (a value read as its tags, `value` a list of `TagNode`), 'bdt' or 'fdt' (a whole Network Port BDT or FDT, `value` a list of `BdtEntry` or `FdtEntry`), or one typed constructed element: 'destination', 'port\_permission', 'read\_access\_specification', 'read\_access\_result', 'action\_list', 'device\_object\_reference', 'authentication\_factor\_format', 'stage\_limit\_value', 'access\_rule', 'device\_object\_property\_reference', 'object\_property\_reference', 'property\_access\_result', 'recipient', 'daily\_schedule', 'special\_event', 'calendar\_entry', 'date\_range', 'timestamp', 'cov\_subscription', 'value\_source', 'scale', 'prescale', 'address\_binding', 'shed\_level', 'authentication\_factor', 'event\_parameter', 'bdt\_entry', 'fdt\_entry', 'host\_n\_port'.
+- `value: Any`: The Python-native value (int, float, str, bytes, bool, dict, tuple, ObjectIdentifier, BitString, list, or None); `application_data` is `bytes` (except a DateTime Value's set Priority\_Array slot, `[date, time]`), `tagged` a list of `TagNode`, `bdt` a list of `BdtEntry`, `fdt` a list of `FdtEntry`, `host_n_port` the address text (`"ip:port"`, `"[v6]:port"` or `"name:port"`, `None` for no host), and a typed constructed element the form its typed write takes, or the form docs/python-api.md gives it. A date is `(year, month, day, day_of_week)` with the full year, or 255 for an unspecified year, as in every other date the binding reads. A bit string is a `BitString`, named when the value was read from a property of known bit-string type.
 - `name: str | None`: The name of an enumerated value read from a property whose enumeration is known (`"HIGH_LIMIT"` for an Event\_State of 3), else None. `value` stays the number. Values built with the constructors carry no property, so their name is None; copies and pickles of a read value keep it.
-- `octets: bytes`: The value's octets as a write of it carries them: a typed constructed element's are the octets it was read from, a whole typed collection's its elements' back to back, and any other value its application-tagged encoding. Raises ValueError for a value that doesn't encode.
+- `read_context: PropertyReadContext | None`: The object, property and array index the ACK named, for a value a network `read_property` or `read_property_multiple` returned; None for any other value (local reads, COV values, Group members, values you build). It takes no part in equality, hashing or `repr`; copies and pickles keep it.
+- `octets: bytes`: The value's octets as a write of it carries them. For a read value, a `tagged` or `application_data` value and a typed constructed element hold the octets exactly as received, and a whole typed collection its elements' back to back. A primitive (or a list of them) is re-encoded from its decoded value in the shortest form, so it decodes to the same value but can differ from what the device sent (an integer with leading zero octets, a character string in UCS-2 or ISO 8859-1 comes back as UTF-8). Raises ValueError for a value that doesn't encode.
 
 ### PropertyValue.null
 
@@ -371,6 +420,81 @@ def application_data(bytes: bytes) -> PropertyValue
 
 Create an ApplicationData value from pre-encoded application-layer bytes (e.g. a framed BACnetEventParameter).
 
+### PropertyValue.tagged
+
+```python
+@staticmethod
+def tagged(octets: bytes) -> PropertyValue
+```
+
+The value `octets` encode, as their tags: what a read of a value
+with no typed form and a context tag gives (#2618). `value` is a
+list of `TagNode`; the octets are kept as given, so a write sends
+them unchanged. Octets that don't read as tagged elements (cut short,
+a closing tag that closes nothing, opening tags nested past 32, more
+than 10,000 elements), or hold an application value this type has no
+form for, raise ValueError. A `list` of tagged values keeps its
+items tagged.
+
+### PropertyValue.bdt
+
+```python
+@staticmethod
+def bdt(rows: Iterable[BdtEntry]) -> PropertyValue
+```
+
+A Network Port's BBMD\_Broadcast\_Distribution\_Table to write,
+built from rows in the form a whole read of it gives (#2710): each
+a `BdtEntry` mapping, `address` as `"ip:port"`,
+`"[v6]:port"` or `"name:port"` and `broadcast_mask` dotted
+text, `None` or left out. Each row is encoded with the stack's BDT
+entry codec; the value is tagged `"bdt"` and `.value` gives the
+rows back, so `PropertyValue.bdt(read.value)` equals a read the
+stack could have encoded.
+
+The entry form gives a B/IP BBMD a mask and a B/IPv6 one none; the
+builder encodes each row's mask as given, whatever its address, and
+leaves the rule to the device the table is written to. This stack's
+own B/IP BBMD refuses, when the table is written (WriteProperty
+VALUE\_OUT\_OF\_RANGE), a row that names its BBMD by host name or IPv6
+address, or that has no mask.
+
+A row the entry can't hold raises ValueError naming it
+(`rows[2]: ...`): an `address` that is `None` or missing (the
+list holds no entry without a host), a port that isn't plain decimal
+from 0 to 65535 (no sign, no leading zero), an IPv6 address without
+brackets or with a zone, a host that is neither an IPv4 address nor
+a host name (RFC 1123 labels, at most 253 octets, not digits and
+dots alone, the rule `ForeignDevice` targets follow), a mask that
+isn't four dotted octets, or another key. A row of the wrong type
+raises TypeError. A read can show a name that rule refuses (one with
+a colon, say): write such a table back as the read value itself.
+A 2020 BBMD takes its BDT this way, through WriteProperty and an
+ACTIVATE\_CHANGES reinitialize; `BACnetClient.write_bdt` stays the
+path for an older one.
+
+## TagNode
+
+One tagged element of a value read as its tags (#2618), frozen:
+`PropertyValue.tagged` values hold a list of them.
+
+BACnet tags read without knowing a value's datatype (Clause 20.2.1.6):
+an application tag names its datatype, every primitive gives its length,
+and a constructed element sits between an opening and a closing tag of
+one number. A context tag's meaning is the property's to say, so a
+context-tagged primitive keeps its contents as `bytes`.
+
+Two nodes are equal when they hold the same octets, and equal nodes hash
+alike. `copy` and `pickle` rebuild a node from its octets.
+
+Properties:
+
+- `tag_class: Literal["application", "context"]`: The tag's class (Clause 20.2.1.1).
+- `tag_number: int`: The tag number, 0 to 254: an application tag's datatype (0 NULL, 1 BOOLEAN, 2 Unsigned, 3 Signed, 4 REAL, 5 Double, 6 OCTET STRING, 7 CharacterString, 8 BIT STRING, 9 ENUMERATED, 10 Date, 11 Time, 12 BACnetObjectIdentifier; Clause 20.2.1.4), or a context tag's field.
+- `constructed: bool`: Whether it is the members between an opening and a closing tag (Clause 20.2.1.3.2).
+- `value: PropertyValue | bytes | list[TagNode]`: An application primitive's `PropertyValue` (the value a bare read of it gives, without names from a property), a context primitive's contents as `bytes`, or a constructed element's members.
+- `octets: bytes`: The element's octets exactly as read: its tag and contents, or its opening tag through its closing tag.
+
 ## DiscoveredDevice
 
 A device discovered via Who-Is / I-Am.
@@ -382,16 +506,1078 @@ Properties:
 - `max_apdu_length: int`
 - `segmentation_supported: Segmentation`
 - `vendor_id: int`
-- `seconds_since_seen: float`
+- `seconds_since_seen: float`: Seconds since the device was last heard from when this object was made: its latest I-Am, or its latest answer to one of this client's confirmed requests.
 - `source_network: Optional[int]`
 - `source_address: Optional[bytes]`
 
-## CovNotification
+## Inventory223Experimental
 
-A Change-of-Value notification received from a remote device.
+A device's objects as the experimental Standard 223 export read them
+(`BACnetClient.export_223_experimental`). Device text is kept exactly
+as the device sent it. Refuses `copy` and `pickle`.
 
 Properties:
 
+- `device_instance: int`: The device instance.
+- `device_name: Optional[str]`: The Device object's Object\_Name, exactly as the device sent it; None when it couldn't be read.
+- `objects: tuple[Object223Experimental, ...]`: The objects read, in Object\_List order, as a tuple.
+- `stopped: Optional[str]`: Why the reading stopped early, None when it didn't: a request to the device timed out or its link failed while its objects were being read, so the objects after that point are missing.
+
+### Inventory223Experimental.to_turtle
+
+```python
+def to_turtle(
+    self,
+    base_iri: Optional[str] = None,
+    write_priority: Optional[int] = None,
+) -> str
+```
+
+The inventory as Turtle. `base_iri` defaults to
+`http://example.org/bacnet/`; each device's nodes go under
+`<base_iri>device-<instance>/`. `write_priority` (1 to 16) goes in
+the reference of every commandable point. A bad base IRI or a
+priority outside 1 to 16 raises ValueError saying which rule failed;
+a priority outside 0 to 255 raises OverflowError.
+
+## Object223Experimental
+
+One object of an `Inventory223Experimental`: a point, or an object
+whose read failed, which has only its identifier and `error`.
+
+Properties:
+
+- `object_identifier: ObjectIdentifier`: The object.
+- `name: Optional[str]`: Its Object\_Name; None when its read failed.
+- `description: Optional[str]`: Its Description; None when it has none or couldn't be read.
+- `units: Optional[EngineeringUnits]`: The Units of an analog object or an integer value; None for other objects or when its read failed.
+- `number_of_states: Optional[int]`: A multi-state object's Number\_Of\_States; None for other objects or when its read failed.
+- `state_texts: list[str]`: A multi-state object's State\_Text, state 1 first; empty for other objects, when it has none or when its read failed. An entry that wasn't a string is "".
+- `commandable: bool`: Whether it has a Priority\_Array: always for an output, and for a value when the device gave one. The Turtle makes such a point actuatable.
+- `error: Optional[str]`: Why its read failed, None when it didn't: the device's error, which names the property when the object lacked its Object\_Name, the Units of an analog object or an integer value, or a multi-state object's Number\_Of\_States. The Turtle skips such an object.
+
+## Value
+
+One value a high-level call read or sent (#2561): typed (`value`),
+as text (`text`), as plain data (`data`) and as octets (`raw`).
+
+A value class: two are equal when they hold the same octets, text and
+data (what they are a value of isn't compared), equal values hash
+alike, comparing with anything else gives NotImplemented, and one
+copies and pickles. It keeps nothing of the client or
+the device it came from. `value` is the typed Python form, so there
+are no `as_float`-style accessors: `reading.value.value` is the
+float, int, str or other value itself.
+
+Properties:
+
+- `value: PropertyValue`: The value as a `PropertyValue`, shaped as `read_property` of the same property returns it (a Priority\_Array slot as a read of that slot by its index).
+- `text: str`: The value as text, as the `bacnet` tool writes it: every digit of a number, a state or enumeration by its name (`"active"`), `"null"` for NULL. A `read_many` that reads the object's units or state texts in the same call names them (`"21.5 °C"`, `"2 (Heat)"`); a single `read` names neither.
+- `data: Any`: The value as plain data, the shape of the `bacnet` tool's JSON: None, a bool, an int, a float (a REAL as the shortest decimal that reads back as it) or a str, or a dict or list of them; an enumeration is `{"value": 1, "name": "active"}`. A new copy each time.
+- `raw: bytes`: The value's octets as the device sent them, or as a write sends them: application-tagged.
+
+## Reading
+
+One property as a bulk read read it (#2561): `value`, or `error`
+when the device gave none. Exactly one of the two is None. Refuses
+`copy` and `pickle`; its `value` copies and pickles.
+
+Properties:
+
+- `object_id: ObjectIdentifier`: The object read.
+- `property_id: PropertyIdentifier`: The property read.
+- `array_index: Optional[int]`: The array element read, None for the whole property.
+- `value: Optional[Value]`: The value; None when the device gave none (see `error`).
+- `error: Optional[BacnetError]`: Why the device gave no value, as the exception a typed read of the property would raise, never raised here: a `BacnetProtocolError` with `error_class` and `error_code` for an unknown property or object, a reject or abort error, or a `BacnetError` for an answer that left the property out. None when the device gave a value.
+- `text: Optional[str]`: The value's text; None when the device gave no value.
+- `ok: bool`: True when the device gave a value.
+
+## Readings
+
+What `Device.read_many` or `Device.read_object` read (#2561): a
+`Reading` each property, in the order asked for, and whether the
+device stopped answering part way. Iterating it gives the readings;
+`len` and an index work too. Refuses `copy` and `pickle`.
+
+Properties:
+
+- `readings: tuple[Reading, ...]`: The readings, in the order asked for; after `stopped`, those read before the device stopped answering.
+- `via: Optional[Literal["rpm", "rp", "mixed"]]`: How the values were read: `"rpm"` (ReadPropertyMultiple), `"rp"` (ReadProperty each) or `"mixed"`; None when nothing was read.
+- `stopped: Optional[BacnetError]`: Set when the read ended after it began: the device stopped answering (the `BacnetTimeoutError` or `BacnetTransportError` a single read would have raised), or the client's own link failed a later request (a `BacnetError`). Never raised here. The properties after `readings` weren't read. Always None for `read_object`.
+
+### Readings.get
+
+```python
+def get(
+    self,
+    object: ObjectIdentifier | str,
+    property: PropertyIdentifier | str | None = None,
+    *,
+    index: Optional[int] = None,
+) -> Optional[Reading]
+```
+
+The first reading of `property` of `object` (its
+Present\_Value when `property` is left out), in the forms
+`Device.read` takes; None when the read holds none.
+
+### Readings.__len__
+
+```python
+def __len__(self) -> int
+```
+
+### Readings.__iter__
+
+```python
+def __iter__(self) -> Iterator[Reading]
+```
+
+### Readings.__getitem__
+
+```python
+def __getitem__(self, index: int) -> Reading
+```
+
+## ObjectList
+
+A device's Object\_List as read (`Device.objects`, #2561).
+Iterating it gives the `ObjectIdentifier`s; `len`, an index and
+`in` (an `ObjectIdentifier` or text such as `"ai:1"`) work too.
+Refuses `copy` and `pickle`.
+
+Properties:
+
+- `objects: tuple[ObjectIdentifier, ...]`: The objects, in the device's order.
+- `indexed: bool`: True when the list was read an element at a time, because the device couldn't send it in one answer.
+- `stopped: Optional[str]`: Why an element-by-element read ended early, as text; None when the whole list was read. `objects` then holds the elements before it.
+
+### ObjectList.__len__
+
+```python
+def __len__(self) -> int
+```
+
+### ObjectList.__iter__
+
+```python
+def __iter__(self) -> Iterator[ObjectIdentifier]
+```
+
+### ObjectList.__getitem__
+
+```python
+def __getitem__(self, index: int) -> ObjectIdentifier
+```
+
+### ObjectList.__contains__
+
+```python
+def __contains__(self, object: ObjectIdentifier | str) -> bool
+```
+
+## DeviceSummary
+
+A device's summary (`Device.summary`, #2561): its instance, and
+the Device object's identifying properties (name, vendor, model,
+firmware, protocol revision, what it supports). Refuses `copy` and
+`pickle`.
+
+Properties:
+
+- `instance: int`: The device instance.
+- `name: Optional[str]`: The device's Object\_Name with control characters removed, for display; None when the device gave none. Text the device supplied.
+- `readings: Readings`: The properties read: one the device refused has its `error` set.
+
+### DeviceSummary.value
+
+```python
+def value(self, property: PropertyIdentifier | str) -> Optional[Value]
+```
+
+The `Value` of `property` of the Device object
+(`"vendor-name"`, `PropertyIdentifier.MODEL_NAME`); None when
+the summary doesn't read it or the device gave none.
+
+## Point
+
+One object of a device as `Device.inventory` and `Device.points`
+read it (#2561): where it is, what it is called, its units or state
+texts, whether it takes commands, and what else the options read.
+
+A field is None when the object's type has no such property, the
+object lacks an optional one, the options didn't ask for it, or its
+read failed, which `problems` then lists. Text the device supplied
+(`name`, `description`, `device_type`, `profile_name`,
+`active_text`, `inactive_text`, `state_texts`) is exactly as it
+sent it: clean it before showing it. Frozen; compares by identity and
+refuses `copy` and `pickle`, as the other read results do; its
+`Value`s copy and pickle.
+
+Properties:
+
+- `address: str`: Where the device answers, as text `BACnetClient.device` reads back.
+- `device_instance: int`: The device's instance.
+- `object_id: ObjectIdentifier`: The object.
+- `name: Optional[str]`: Its Object\_Name. Text the device supplied, exactly as sent.
+- `description: Optional[str]`: Its Description. Text the device supplied, exactly as sent.
+- `device_type: Optional[str]`: Its Device\_Type, read with `details`. Text the device supplied.
+- `profile_name: Optional[str]`: Its Profile\_Name, read with `details`. Text the device supplied.
+- `units: Optional[EngineeringUnits]`: Its Units, for the types that have them.
+- `units_text: Optional[str]`: Its Units as the `bacnet` tool writes them (`"degrees-celsius"`); a unit without a name as its number.
+- `active_text: Optional[str]`: A binary object's Active\_Text. Text the device supplied.
+- `inactive_text: Optional[str]`: A binary object's Inactive\_Text. Text the device supplied.
+- `state_texts: tuple[str, ...]`: A multi-state object's State\_Text, state 1 first; empty for other types. Text the device supplied; an entry that wasn't a string is `""` and a problem.
+- `number_of_states: Optional[int]`: A multi-state object's Number\_Of\_States.
+- `commandable: bool`: Whether its Present\_Value takes command priorities: always for an output, and for a value object when it has a Priority\_Array. False beside a Priority\_Array problem means the device wouldn't say.
+- `relinquish_default: Optional[Value]`: Its Relinquish\_Default, read with `settings`.
+- `cov_increment: Optional[Value]`: Its COV\_Increment, read with `settings`.
+- `min_present_value: Optional[Value]`: Its Min\_Pres\_Value, read with `settings`.
+- `max_present_value: Optional[Value]`: Its Max\_Pres\_Value, read with `settings`.
+- `polarity: Optional[Value]`: A Binary Input's or Output's Polarity, read with `settings`.
+- `present_value: Optional[Value]`: Its Present\_Value, read with `values`; its text names the units or the state (`"72.5 °F"`).
+- `command_priority: Optional[Value]`: The priority in control of a commandable object's Present\_Value, read with `values`: 1 to 16, or NULL when Relinquish\_Default applies.
+- `status_flags: Optional[Value]`: Its Status\_Flags, read with `values`.
+- `event_state: Optional[Value]`: Its Event\_State, read with `values`.
+- `reliability: Optional[Value]`: Its Reliability, read with `values`.
+- `problems: tuple[tuple[PropertyIdentifier, BacnetError], ...]`: The properties asked for that gave no usable value, in the order asked, as `(property, error)` pairs: the exception a typed read of it would raise (a `BacnetProtocolError` with `error_code`), or a `BacnetError` saying what was wrong with the value the device gave; never raised. An optional property the object lacks is no problem.
+
+### Point.problem
+
+```python
+def problem(self, property: PropertyIdentifier | str) -> Optional[BacnetError]
+```
+
+The problem with `property`, None when it had none.
+
+## Inventory
+
+What `Device.inventory` read (#2561): the device's summary and a
+`Point` for each object of the types asked for, in Object\_List
+order; when the device went silent part way, why (`stopped`) and
+which objects weren't read (`unread`). Iterating it gives the
+points; `len` and an index work on it. Frozen; compares by identity
+and refuses `copy` and `pickle`, as a `Point` does.
+
+Properties:
+
+- `address: str`: Where the device answers, as text `BACnetClient.device` reads back.
+- `summary: DeviceSummary`: The device's summary, as `Device.summary()` reads it. Its `name` is cleaned for display, where the Device object's `Point.name` is the device's text exactly as sent.
+- `cov_support: Literal["unknown", "not-offered", "offered", "accepted", "refused"]`: What is known of the device's COV support, as `Device.cov_support()` says it: from the services the summary lists, or from what this client's subscriptions met.
+- `points: tuple[Point, ...]`: The points read, in Object\_List order.
+- `unread: tuple[ObjectIdentifier, ...]`: The objects of the types asked for that weren't read because the device stopped answering, in Object\_List order; empty when it didn't.
+- `stopped: Optional[BacnetError]`: Set when the device went silent, or the way to it failed, while its objects were being read: the `BacnetTimeoutError` or other error a single read would have raised, unraised. `points` holds what was read before it.
+
+### Inventory.point
+
+```python
+def point(self, object: ObjectIdentifier | str) -> Optional[Point]
+```
+
+The point of `object`, None when it wasn't read.
+
+### Inventory.__len__
+
+```python
+def __len__(self) -> int
+```
+
+### Inventory.__iter__
+
+```python
+def __iter__(self) -> Iterator[Point]
+```
+
+### Inventory.__getitem__
+
+```python
+def __getitem__(self, index: int) -> Point
+```
+
+## PointIterator
+
+A device's points, read as they are iterated: what `await device.points(...)` returns (#2561). Each `__anext__` gives the
+next `Point`, reading the next batch of objects (one request while
+the device takes ReadPropertyMultiple) once the last batch's points
+are out. A device that stops answering raises from `__anext__` once
+the points read before it are out, and iterating again tries the first
+object not read again. A cancel that lands while a point is on its way
+puts it back: the next `__anext__` returns it first. Concurrent
+`__anext__` calls complete one at a time, each with the next point.
+After the client's `stop()`, the points already read come out first,
+then `__anext__` raises `RuntimeError`. Frozen; compares by
+identity and refuses `copy` and `pickle`, as a `Point` does.
+
+Properties:
+
+- `objects: tuple[ObjectIdentifier, ...]`: The objects it reads, in order: the Object\_List's of the types asked for, or those named, each once.
+
+### PointIterator.__len__
+
+```python
+def __len__(self) -> int
+```
+
+### PointIterator.__aiter__
+
+```python
+def __aiter__(self) -> PointIterator
+```
+
+### PointIterator.__anext__
+
+```python
+def __anext__(self) -> Awaitable[Point]
+```
+
+## Watch
+
+A watch of a device's points: what `await device.watch(points)`
+returns (#2561). An async iterator of `WatchUpdate`s, each point's
+latest value and how its watch goes; `async with` closes it on the
+way out.
+
+The watch runs on one of its client's watch hubs, which every watch of
+the same settings (`lifetime`, `poll_interval`, `subscribe`)
+shares (#2603): a point two of them hold is one subscription. Each
+point is read, then subscribed for COV for `lifetime` seconds at a
+time and renewed before each lifetime ends; a point the device won't
+subscribe, or every point when `subscribe` is False, is polled with
+the device's other polled points. An update comes with each value read
+or notified and each change of a point's state. A consumer that falls
+behind gets one update a point, with its latest value and state, never
+a queue of old ones (`folded` counts the changes folded away). A
+cancel that lands while an update is on its way puts it back: the next
+`__anext__` returns it first. Concurrent `__anext__` calls complete
+one at a time, each with the next update. `add` and `remove`
+change the points while another task iterates. The watch never ends on
+its own, even when a point is given up or every point removed.
+
+A watch of a handle made from an instance (`follows`) follows its
+device (#2795): once the watch's own reads find the device at another
+address and its old one no longer answering as it, the points move
+there, each update saying so (`WatchUpdate.moved`) and where it is
+watched (`WatchUpdate.address`). An announcement alone moves nothing.
+A watch of a handle made from an address stays there.
+
+It ends on `close()`, when the object goes away, or on its client's
+`stop()`, whichever comes first: `__anext__` raises
+`StopAsyncIteration` then and ever after, saying why, and the
+subscriptions no other watch holds are cancelled, the device's answers
+waited for up to 5 s; any not answered by then lapse with their
+lifetime. It holds the client only through its hub, which a stop shuts
+before it stops the client: a stop with live watches waits for their
+cancels, all at once, up to 5 s for a device that doesn't answer, and
+up to 2 s more for the hubs to let go of the client. A client started
+again doesn't revive it: watch again. A client runs at most 256 hubs
+at once, one for each set of watch settings in use (each with a range
+of subscriber process identifiers of its own): a watch of a 257th
+raises `RuntimeError` until one ends. Frozen; compares by identity
+and refuses `copy` and `pickle`.
+
+Properties:
+
+- `address: str`: Where the device answered when the watch was made, as text `BACnetClient.device` reads back. A watch of a handle made from an address keeps every point there; one of a handle made from an instance follows the device, and each update's `address` says where it answers now.
+- `follows: bool`: True when the watch follows its device's instance from address to address (a handle made from an instance), False when it watches one address.
+- `points: tuple[tuple[ObjectIdentifier, PropertyIdentifier, Optional[int]], ...]`: The points watched, in the order named, added ones last, each once, as `(object, property, array_index)`: Present\_Value for a point named by its object alone.
+- `lifetime: int`: Each subscription's lifetime, in seconds.
+- `poll_interval: float`: The least time between two polls of the device, in seconds.
+- `subscribe: bool`: Whether points are subscribed for COV where the device takes it; False polls every point.
+- `folded: int`: Changes folded into a later update of the same point because the watch hadn't handed the earlier one out yet, as of the last update handed out.
+- `closed: bool`: True once the watch has ended: closed, or its client stopped.
+
+### Watch.add
+
+```python
+def add(
+    self,
+    points: Iterable[str | ObjectIdentifier | tuple[ObjectIdentifier | str, PropertyIdentifier | str] | tuple[ObjectIdentifier | str, PropertyIdentifier | str, int]],
+) -> Awaitable[int]
+```
+
+Watch `points` too, of the watch's device (at its address, or
+following it, as the watch does), each in what `read_many` takes;
+those watched already are left as they are.
+Resolves to the count newly watched. Each new point is read, then
+subscribed (or polled) under the watch's settings; one another
+watch of the same settings holds joins its subscription. Raised:
+`TypeError` or `ValueError` for a bad argument (one str, bytes
+or bytearray, no points, more than 4096, ALL, REQUIRED or OPTIONAL)
+before the awaitable is made; on await `BacnetStateError`
+(`state` `"closed"`, also a `RuntimeError`) once the watch has
+ended, or `RuntimeError` when the points would take the watch's hub
+past 4096 (nothing is added then).
+
+### Watch.remove
+
+```python
+def remove(
+    self,
+    points: Iterable[str | ObjectIdentifier | tuple[ObjectIdentifier | str, PropertyIdentifier | str] | tuple[ObjectIdentifier | str, PropertyIdentifier | str, int]],
+) -> Awaitable[int]
+```
+
+Stop watching `points` in this watch, each in what
+`read_many` takes. Done before this returns: no `__anext__`
+begun after hands out one of them, an update already waiting
+included; one already waiting may still get an update it had
+taken. Resolves to the count removed. A point no other watch holds
+is cancelled on the wire afterwards, best effort, without delaying
+this. Raised: `TypeError` or `ValueError` for a bad argument,
+`BacnetStateError` (`state` `"closed"`, also a
+`RuntimeError`) once the watch has ended.
+
+### Watch.close
+
+```python
+def close(self) -> Awaitable[None]
+```
+
+End the watch: the iterator ends at once, then its subscriptions
+are cancelled. The await waits up to 5 s for the cancels; any the
+device hasn't answered by then lapse with their lifetime. A
+cancelled await leaves the cancels running. Closing again does
+nothing.
+
+### Watch.__len__
+
+```python
+def __len__(self) -> int
+```
+
+### Watch.__aiter__
+
+```python
+def __aiter__(self) -> Watch
+```
+
+### Watch.__anext__
+
+```python
+def __anext__(self) -> Awaitable[WatchUpdate]
+```
+
+### Watch.__aenter__
+
+```python
+def __aenter__(self) -> Awaitable[Watch]
+```
+
+### Watch.__aexit__
+
+```python
+def __aexit__(
+    self,
+    _exc_type: Optional[type[BaseException]] = None,
+    _exc_val: Optional[BaseException] = None,
+    _exc_tb: Optional[Any] = None,
+) -> Awaitable[None]
+```
+
+Close the watch, as `close()`.
+
+## WatchUpdate
+
+One change of a watched point, as a `Watch` hands it out (#2561):
+the point, its latest value, and how its watch goes. Frozen; refuses
+`copy` and `pickle`, as the other read results do, and its
+`Value` copies and pickles.
+
+`value` and `error` together say where the value stands: `value`
+alone is the value as last read or notified; both, a value read
+earlier while the latest read failed; `error` alone, no value yet or
+the device answers the property with an error; neither, no value
+yet.
+
+Properties:
+
+- `address: str`: Where the point is watched now, as text `BACnetClient.device` reads back: the watch's address, or, for a watch that follows its device, where the device answers now.
+- `instance: Optional[int]`: The device's instance, when known: the one a following watch follows, else the one the device at the address named, or the discovery table's.
+- `moved: Optional[WatchMove]`: For a watch that follows its device: the latest move the watch took (it watches the point at `moved.to`, which is `address`, since `moved.timestamp`); None before any move, and always for a watch of one address. A consumer that falls behind sees the latest move only: compare its `count` to tell a new one. The update a move makes is `"starting"`, with the value read before; values from the new address follow.
+- `object_id: ObjectIdentifier`: The object.
+- `property_id: PropertyIdentifier`: The property whose value `value` is: Present\_Value for a point named by its object alone.
+- `array_index: Optional[int]`: The array element watched, None for the whole property.
+- `state: Literal["starting", "subscribed", "polled", "unreachable", "gone", "other"]`: How the point's watch goes: `"starting"` (its first read and subscription haven't finished), `"subscribed"` (values come as COV notifications), `"polled"` (read with the device's other polled points; `why` says why), `"unreachable"` (the device didn't answer the last request, polled again after a backoff; or, for a watch that follows its device, another device answers at its address, `why.kind == "replaced"`, while the watch looks for it) or `"gone"` (a watch of one address only: given up, nothing more is sent for it and nothing its address sends is taken as its own; `why` says whether the device moved or another device took its address). `"other"` for a state this version doesn't name.
+- `why: Optional[WatchReason]`: Why the point isn't subscribed; None while it is subscribed or starting.
+- `value: Optional[Value]`: The value as last read or notified, its text naming the object's units or state; None before any. With `error` set too, it is a value read earlier while the latest read failed.
+- `error: Optional[BacnetError]`: Why the latest read gave no value, as the exception a typed read of the property would raise, never raised here: the device's error for the property or the object, or a `BacnetError` for an answer that left it out. None once a value was read or notified since.
+- `status_flags: Optional[Value]`: The object's Status\_Flags as last read or notified with the value, a `Value` as an inventory's `Point.status_flags` is: its `value` a `PropertyValue` whose bit string names the set flags (`"IN_ALARM"`, `"FAULT"`, `"OVERRIDDEN"`, `"OUT_OF_SERVICE"`); None before any.
+- `via: Optional[Literal["read", "cov", "poll"]]`: How the value came: `"read"` (the watch's first read, or the read before a retried subscription), `"cov"` (a COV notification) or `"poll"`; None before any value.
+- `timestamp: Optional[float]`: When the value came, as POSIX seconds by the wall clock, as `time.time()`; None before any.
+- `cov_support: Literal["unknown", "not-offered", "offered", "accepted", "refused"]`: What is known of the point's COV subscription: `"unknown"`, `"not-offered"` or `"offered"` (from the device's services, before it was asked), `"accepted"` or `"refused"`.
+
+## WatchReason
+
+Why a watched point isn't subscribed: polled, unreachable or given
+up (#2561). `kind` names it; the fields that kind carries are set,
+the others None; `str()` says it in a line. Frozen; refuses `copy`
+and `pickle`.
+
+Properties:
+
+- `kind: Literal['refused', 'poll-only', 'no-answer', 'full', 'lapsed', 'missing', 'moved', 'replaced', 'foreign-sender', 'unconfirmed', 'other']`: The reason: `"refused"` (the device refused the subscription; not asked again), `"poll-only"` (the watch polls every point, `subscribe=False`), `"no-answer"` (the first read or the subscription went unanswered), `"full"` (the device's subscription table was full) or `"lapsed"` (a renewal failed), each subscribed again after a backoff; `"missing"` (no router to a remote device's network is known); `"moved"` (the device answers at `to` now) or `"replaced"` (device `found` answers at the address now, not `watched`), either of which gives up a point of a watch of one address (a following watch is unreachable for `"replaced"` while it looks for its device, and follows a move); `"foreign-sender"` (its notifications name device `sender`, which can't be told from another device there, so it is polled); `"unconfirmed"` (a following watch's device refuses the read that names it at its address, so nothing it answers is taken: watch it by its address). `"other"` for a reason this version doesn't name.
+- `error: Optional[str]`: The device's error, or the client's, as text, for `"refused"`, `"no-answer"`, `"full"` and `"lapsed"`; else None.
+- `to: Optional[str]`: For `"moved"`: where the device answers now, as text `BACnetClient.device` reads back; else None.
+- `watched: Optional[int]`: For `"replaced"`: the instance an earlier answer named for the point; else None.
+- `found: Optional[int]`: For `"replaced"`: the instance the device at the address answers for now; else None.
+- `sender: Optional[int]`: For `"foreign-sender"`: the instance the notifications name; else None.
+
+## WatchMove
+
+Where a followed device moved, as a watch took it (#2795): its own
+reads named the device at `to`, and its old address no longer
+answered as it. Frozen; refuses `copy` and `pickle`.
+
+Properties:
+
+- `from_: str`: Where the device answered before, as text `BACnetClient.device` reads back. `from_`, as `from` is a keyword.
+- `to: str`: Where it answers now, as text `BACnetClient.device` reads back.
+- `count: int`: How many moves the watch has taken for the point, this one included: compare it to tell a new move.
+- `timestamp: float`: When the watch took the move, as POSIX seconds by the wall clock, as `time.time()`.
+
+## Discovered
+
+One device that answered a `BACnetClient.discover()` (#2561). A
+`BACnetClient.device()` target, which pins the handle to `address`.
+Refuses `copy` and `pickle`.
+
+Properties:
+
+- `address: str`: Where the device answers, as text `device()` reads back: `"192.168.1.10:47808"`, `"mstp:5"`, `"bip6:0x0004D2"`, an SC VMAC in hex, or a routed station as `"2:0x05"`.
+- `network: int`: The network it is on: 0 for this client's own, else the number of the remote network a router passed its answer on from.
+- `instance: int`: Its Device instance.
+- `duplicate: bool`: True when another address claims the same instance: name this one by its address, or by this row, never by the instance.
+- `entry: DiscoveredDevice`: Its row in the discovery table: the largest APDU it takes, its segmentation support and its vendor.
+
+## PriorityView
+
+An object's commands as read: its Priority\_Array's sixteen slots,
+the slot in control, Relinquish\_Default and Present\_Value
+(`Device.priority_array` and `Device.relinquish`, #2561). Refuses `copy` and `pickle`; its values
+copy and pickle.
+
+Properties:
+
+- `object_id: ObjectIdentifier`: The object read.
+- `slots: tuple[Optional[Value], ...]`: The sixteen slots, priority 1 first (`slots[7]` is priority 8): each a `Value`, or None for an empty slot.
+- `in_control: Optional[int]`: The slot in control: the lowest-numbered priority holding a command. None when every slot is empty, so Present\_Value follows Relinquish\_Default.
+- `relinquish_default: Optional[Value]`: Relinquish\_Default; None when the device gave none.
+- `present_value: Value`: Present\_Value.
+
+### PriorityView.slot
+
+```python
+def slot(self, priority: int) -> Optional[Value]
+```
+
+The command at `priority` (an int from 1 to 16), None when its
+slot is empty. Another int raises ValueError, a bool or a non-int
+TypeError.
+
+## Written
+
+A write the device acknowledged, as it was sent (#2561): what
+`Device.write` returns, and a `BacnetReadBackError`'s and a
+`BacnetNoPriorityArrayError`'s `written`. Refuses `copy` and
+`pickle`.
+
+Properties:
+
+- `address: str`: The device's address the write went to: `"ip:port"`, `"mstp:N"`, a B/IPv6 VMAC (`"bip6:0x0004D2"`), or on BACnet/SC its VMAC in hex (`"02:00:00:00:00:04"`), or a routed station as `"2:0x05"`: text `BACnetClient.device` reads back.
+- `object_id: ObjectIdentifier`: The object written.
+- `property_id: PropertyIdentifier`: The property written.
+- `array_index: Optional[int]`: The array index written, None for the whole property.
+- `value: Value`: The value as sent: NULL for a relinquish.
+- `priority: Optional[int]`: The priority sent: the one asked for, or 16 for a property the standard makes commandable when none was. None when none was sent: a property that isn't commandable, or one that may be, written without one (the device then takes it at 16 if it is).
+- `commandable: Literal["always", "optional", "never"]`: Whether the property takes priorities, as its object type and identifier say with nothing read: `"always"` (an output's Present\_Value), `"optional"` (a value object's, commandable only when the object has a Priority\_Array) or `"never"`.
+
+## WritePreview
+
+What `Device.write` of the same arguments would do, read first and
+sent nowhere (`Device.preview_write`, #2561). Refuses `copy` and
+`pickle`.
+
+Properties:
+
+- `address: str`: Where the read went, and the write would go, as `Device.address` writes it.
+- `object_id: ObjectIdentifier`: The object it would write.
+- `property_id: PropertyIdentifier`: The property it would write.
+- `array_index: Optional[int]`: The array index it would write, None for the whole property.
+- `value: Value`: The value as it would be sent.
+- `priority: Optional[int]`: The slot it would take: the priority asked for, or 16, on a property the read found commandable; None on one it found isn't.
+- `occupancy: Literal["empty", "held", "not-commandable", "unknown"]`: Who holds that slot now: `"empty"`, `"held"` (the write replaces a command, without telling whoever sent it), `"not-commandable"`, or `"unknown"` when the device wouldn't give its slots.
+- `before: Optional[Value]`: What the write replaces: the slot's command when one holds it, or the property's value for one that isn't commandable. None for an empty slot, or when the device refused the read.
+- `effect: Literal["changes", "unchanged", "not-present-value", "unknown"]`: What the write does to Present\_Value: `"changes"` (see `changes_from` and `changes_to`), `"unchanged"` (a stronger slot keeps control when `held_by` names one), `"not-present-value"` for a write to another property, or `"unknown"`.
+- `changes_from: Optional[str]`: Present\_Value's text now, when `effect` is `"changes"`.
+- `changes_to: Optional[str]`: Present\_Value's text after the write, when `effect` is `"changes"`.
+- `held_by: Optional[int]`: The stronger priority that keeps control, when `effect` is `"unchanged"` because of one.
+- `priorities: Optional[PriorityView]`: The object's commands as read, for a commandable property.
+- `denied: Optional[BacnetWriteDeniedError]`: The `BacnetWriteDeniedError` that `Device.write` would raise, never raised here, when the client's write policy refuses the priority; else None.
+
+## Device
+
+One device, as a `BACnetClient` reaches it: what `await client.device(target)` returns (#2561). Its methods are the high-level
+calls.
+
+Made from an address (`"192.168.1.10"`, `"mstp:5"`, `"2:0x05"`, a
+`discover()` row) it is pinned there. Made from an instance (`1234`,
+`"2:1234"`) it follows the instance, from where a device confirmed it
+to the client's own question: when the device stops answering at its
+address and one other address claims the instance and answers as it,
+the handle moves there. Its calls go to the device one at a time.
+
+An object is an `ObjectIdentifier` or text (`"ai:1"`,
+`"analog-input:1"`); a property a `PropertyIdentifier` or text
+(`"pv"`, `"present-value"`, `"priority-array[8]"`). A wrong type
+raises TypeError and text the grammar refuses ValueError, when the call
+is made.
+
+A handle belongs to its client and keeps nothing of it between calls,
+so a `Device` left alive never holds a `stop()` back. After the
+client's `stop()` a call raises RuntimeError, as any call on a stopped
+client does, and `address` and `instance` say what was last known.
+After the client starts again, the next call makes the handle again
+from what it was named by, and it works as before: an address at once,
+an instance by looking it up afresh, which raises `BacnetLookupError`
+until the client has heard from the device again. Refuses `copy` and
+`pickle`.
+
+Properties:
+
+- `address: str`: Where the device answers now, as text `BACnetClient.device` reads back: a pinned handle's address, or where a following handle last reached its instance.
+- `instance: Optional[int]`: The device instance, when known: from discovery, the instance the handle follows, or an earlier `summary()` or `resolve_instance()`. None for a handle made from an address nothing has named yet.
+- `follows: bool`: True when the handle follows its instance, False when it is pinned to its address.
+
+### Device.cov_support
+
+```python
+def cov_support(
+    self,
+) -> Literal["unknown", "not-offered", "offered", "accepted", "refused"]
+```
+
+What is known of the device's COV support, with nothing sent:
+`"not-offered"` or `"offered"` from the services `summary()`
+read, `"accepted"` or `"refused"` from a subscription a watch
+made, else `"unknown"`, as it is while the client is stopped.
+
+### Device.read
+
+```python
+def read(
+    self,
+    object: ObjectIdentifier | str,
+    property: PropertyIdentifier | str | None = None,
+    *,
+    index: Optional[int] = None,
+) -> Awaitable[Value]
+```
+
+Read one property: one ReadProperty.
+
+`property` is Present\_Value when left out, and `index` an array
+element (0 is an array's size). With no `property`, `object`
+may be both as text: `"ai:1 pv"`. The text of the value names no
+units and no state: `read_many` with the object's units or state
+texts in the same call names them.
+
+On await, the device's refusal raises `BacnetProtocolError`,
+`BacnetRejectError` or `BacnetAbortError`; no answer
+`BacnetTimeoutError` (where `read_property` raises
+`BacnetAbortError`, reason 10); a following handle whose device
+can't be placed any more `BacnetLookupError`. ALL, REQUIRED and
+OPTIONAL raise ValueError: `read_object` reads those.
+
+### Device.read_many
+
+```python
+def read_many(
+    self,
+    properties: Iterable[str | ObjectIdentifier | tuple[ObjectIdentifier | str, PropertyIdentifier | str] | tuple[ObjectIdentifier | str, PropertyIdentifier | str, int]],
+) -> Awaitable[Readings]
+```
+
+Read many properties of any of the device's objects, in batches
+of ReadPropertyMultiple (up to 16 objects and 32 properties each;
+ReadProperty each once the device has refused that), in the order
+asked for.
+
+Each item is text (`"ai:1 pv"`, `"ai:1"`), an
+`ObjectIdentifier` (its Present\_Value), or an `(object, property)` or `(object, property, index)` tuple of the forms
+`read` takes. A value's text names its object's units, and its
+state by the object's texts, when the same call reads them.
+
+A property the device refuses, or one of an object it doesn't
+have, never raises: its `Reading.error` is set and the rest
+stand. A device that stops answering part way ends the read with
+what was read, and `Readings.stopped` says so; so does a later
+request the client's own link fails (a route lost, a send
+refused). A read raises only when nothing could be read:
+`properties` as one str, bytes or bytearray, or a bad item,
+TypeError or ValueError when the call is made; on await a device
+that can't be placed `BacnetLookupError`, and a link that fails
+the first request what a single read raises for it (a
+`BacnetError`).
+
+### Device.read_object
+
+```python
+def read_object(
+    self,
+    object: ObjectIdentifier | str,
+    properties: Optional[Iterable[PropertyIdentifier | str]] = None,
+) -> Awaitable[Readings]
+```
+
+Read one object's properties in one ReadPropertyMultiple (or by
+ReadProperty each once the device has refused that): every property
+when `properties` is left out, else those listed, whole
+properties only (one str, bytes or bytearray raises TypeError when
+the call is made). A property the device refused has its
+`Reading.error` set. A device that stops answering raises
+`BacnetTimeoutError` and keeps nothing, since an object's rows go
+together: `stopped` is always None.
+
+### Device.write
+
+```python
+def write(
+    self,
+    object: ObjectIdentifier | str,
+    property: PropertyIdentifier | str,
+    value: str | int | float | PropertyValue,
+    *,
+    priority: Optional[int] = None,
+    index: Optional[int] = None,
+) -> Awaitable[Written]
+```
+
+Write one property: one WriteProperty, acknowledged.
+
+`value` is text in the value grammar, read for the property's
+datatype (`"72.5"`, `"active"`, `'"a string"'` in quotes,
+`"72.5@8"` with a priority), an int or a float (read as its
+text; a bool raises TypeError), or a typed `PropertyValue`, sent
+as it is. The priority is `priority`, or the one the text names,
+or both when they agree. A property the standard makes commandable
+(an output's Present\_Value) goes at the priority given, or at 16;
+one that may be (a value object's) at the priority given, or with
+none; any other with none. `Written.priority` says what went.
+
+Raised with nothing sent: TypeError or ValueError when the call is
+made, for a wrong type, bad text or a priority outside 1 to 16; on
+await ValueError for a value the property's datatype refuses, two
+different priorities, a priority on a property that isn't
+commandable, NULL to a commandable Present\_Value (use
+`relinquish`) and any write to Priority\_Array; and
+`BacnetWriteDeniedError` for a priority the client's
+`write_policy` refuses (1, 2, 5 and 6 unless allowed). Then the
+device's refusal raises the usual protocol, reject or abort error,
+and no answer `BacnetTimeoutError`: the write may or may not have
+been applied, and is never sent again.
+
+### Device.preview_write
+
+```python
+def preview_write(
+    self,
+    object: ObjectIdentifier | str,
+    property: PropertyIdentifier | str,
+    value: str | int | float | PropertyValue,
+    *,
+    priority: Optional[int] = None,
+    index: Optional[int] = None,
+) -> Awaitable[WritePreview]
+```
+
+What `write` of the same arguments would do, read first and
+sent nowhere: the slot it takes and who holds it, whether a
+stronger slot keeps Present\_Value where it is, and what
+Present\_Value becomes. One request. It raises what `write` raises
+before sending, except for the write policy, which
+`WritePreview.denied` reports instead.
+
+### Device.relinquish
+
+```python
+def relinquish(
+    self,
+    object: ObjectIdentifier | str,
+    priority: int,
+) -> Awaitable[PriorityView]
+```
+
+Release a command: NULL written to `object`'s Present\_Value at
+`priority`, so the next slot down, or Relinquish\_Default, takes
+over; then the object's priorities as read just after. One
+WriteProperty, then one ReadPropertyMultiple, or a ReadProperty of
+each of the three properties when the device refuses that.
+
+`priority` is required and is an int from 1 to 16: a bool, a
+float or anything else raises `TypeError`, and another int
+`ValueError`, when the call is made. On await, with nothing sent:
+an object type with no Priority\_Array (an input, or a Channel)
+raises `ValueError`, and a priority the client's `write_policy`
+refuses (1, 2, 5 and 6 by default) `BacnetWriteDeniedError`. Then
+the device's refusal of the write raises the usual protocol, reject
+or abort error, and no answer `BacnetTimeoutError`. A relinquish
+the device acknowledged whose read after it failed raises
+`BacnetReadBackError`, and one whose read says the object has no
+Priority\_Array `BacnetNoPriorityArrayError`; both say what was
+written (`written`), which needs no second send.
+
+### Device.priority_array
+
+```python
+def priority_array(self, object: ObjectIdentifier | str) -> Awaitable[PriorityView]
+```
+
+Read `object`'s commands: its Priority\_Array,
+Relinquish\_Default and Present\_Value in one ReadPropertyMultiple (a
+ReadProperty of each when the device refuses that). An object type
+with no Priority\_Array raises `ValueError` on await with nothing
+sent; a device that says the object has none
+`BacnetNoPriorityArrayError`; no answer `BacnetTimeoutError`.
+
+### Device.objects
+
+```python
+def objects(self) -> Awaitable[ObjectList]
+```
+
+The device's Object\_List: whole, or an element at a time when
+the device can't send it in one answer.
+
+### Device.summary
+
+```python
+def summary(self) -> Awaitable[DeviceSummary]
+```
+
+The device's summary: its name, vendor, model, firmware,
+protocol revision and what it supports, in one request. A handle
+that doesn't know its instance reads that first.
+
+### Device.inventory
+
+```python
+def inventory(
+    self,
+    *,
+    types: Optional[Iterable[ObjectType | str]] = None,
+    values: bool = False,
+    settings: bool = False,
+    details: bool = False,
+) -> Awaitable[Inventory]
+```
+
+The device's objects as point records, as an `Inventory`: the
+device's summary, its Object\_List, then the objects of `types`
+(all by default; `ObjectType` or text such as `"ai"`) in
+batches of ReadPropertyMultiple, up to 16 objects or 32 properties
+a request (ReadProperty each once the device has refused that).
+Each `Point` holds the object's name, description, units or state
+texts and whether it takes commands; `values` adds its
+Present\_Value, Status\_Flags, Event\_State, Reliability and priority
+in control, `settings` its COV\_Increment, range,
+Relinquish\_Default and Polarity, `details` its Device\_Type and
+Profile\_Name.
+
+The whole read is one call: it holds the client throughout, so a
+`stop()` waits for it, and nothing comes back until every object
+is read. For a large device, `points` hands the same records out
+a batch at a time.
+
+A property the device can't give is a problem on its record, never
+raised. A device that goes silent while its objects are read ends
+the read with the records read so far: `Inventory.stopped` says
+why and `Inventory.unread` lists the rest. Raised: TypeError or
+ValueError for a bad argument when the call is made (`types` as
+one str, an empty `types`, a flag that isn't a bool); on await
+`BacnetLookupError` for a device that can't be placed, and what a
+single read raises for a device that doesn't answer the summary or
+the Object\_List, or refuses the list (a list read element by
+element that fails at one element names it).
+
+### Device.points
+
+```python
+def points(
+    self,
+    objects: Optional[Iterable[ObjectIdentifier | str]] = None,
+    *,
+    types: Optional[Iterable[ObjectType | str]] = None,
+    values: bool = False,
+    settings: bool = False,
+    details: bool = False,
+) -> Awaitable[PointIterator]
+```
+
+The device's points as an async iterator, read as they are
+iterated: a `PointIterator` of the `Point` records `inventory`
+reads, for a large device or a screen that fills as it goes. The
+await reads the Object\_List (whole, or element by element) and
+keeps the objects of `types`, each once; with `objects` it takes
+those of `types`, each once, in order, and reads nothing.
+Iterating reads the next batch of objects whenever the last batch's
+points are out, one ReadPropertyMultiple while the device takes
+them: a large device's first points come at once, and an `async for` broken off reads no more. Each batch holds the client for its
+read alone; `inventory` reads the whole device in one call.
+
+A device that stops answering raises from `__anext__` (a
+`BacnetTimeoutError`, say) once the points read before it are
+out; iterating again tries the first object not read again. A
+cancelled `__anext__` stops its request, and the next reads that
+batch again: no point is lost or repeated. After the client's
+`stop()`, the points already read come out first, then
+`__anext__` raises `RuntimeError`. Raised: TypeError or
+ValueError for a bad argument when the call is made; on await what
+`inventory` raises for the Object\_List.
+
+### Device.watch
+
+```python
+def watch(
+    self,
+    points: Iterable[str | ObjectIdentifier | tuple[ObjectIdentifier | str, PropertyIdentifier | str] | tuple[ObjectIdentifier | str, PropertyIdentifier | str, int]],
+    *,
+    lifetime: Optional[int] = None,
+    poll_interval: Optional[float] = None,
+    subscribe: Optional[bool] = None,
+) -> Awaitable[Watch]
+```
+
+Watch `points` of the device, as a `Watch`: an async
+iterator of `WatchUpdate`s, each point's latest value and how its
+watch goes.
+
+Each item of `points` is what `read_many` takes: text
+(`"ai:1"`, `"ao:2 priority-array[8]"`), an `ObjectIdentifier`
+(its Present\_Value), or an `(object, property)` or `(object, property, index)` tuple; each point once. A Present\_Value is
+watched by SubscribeCOV on its object, any other property or element
+by SubscribeCOVProperty. Each point is read once, then subscribed
+for `lifetime` seconds at a time (1 to 28800), renewed before
+each lifetime ends; a point the device won't subscribe, or every
+point with `subscribe=False`, is polled, with the device's other
+polled points, every `poll_interval` seconds (1 to 3600). A
+keyword left None takes the client's (`watch_lifetime`,
+`watch_poll_interval`, `watch_subscribe`); watches with equal
+settings share their subscriptions (#2603).
+
+A handle made from an instance (`follows`) watches its device
+wherever it answers (#2795): once the watch's own reads find the
+device at another address and its old one no longer answering as
+it, the points move there, each update saying so (`moved`, a
+`WatchMove`) and where it is watched (`address`); while another
+device answers at its address the points are `"unreachable"`
+(`why.kind == "replaced"`), never taken for it. A handle made from
+an address watches that address: a device that moves away is
+reported (`"gone"`, `why.kind == "moved"`), another device there
+too (`"replaced"`). An announcement alone moves nothing.
+
+The watch runs on its own until it ends: `close()` (or leaving
+`async with`), the object going away, or the client's `stop()`.
+Its iterator then raises `StopAsyncIteration`, and its
+subscriptions are cancelled, waiting up to 5 s for the device's
+answers. Raised: TypeError or ValueError for a bad argument when
+the call is made (one str, no points, more than 4096, ALL, REQUIRED
+or OPTIONAL, a lifetime outside 1 to 28800, a `poll_interval`
+outside 1 to 3600; a bool for either, and anything but a bool for
+`subscribe`); on await what any call raises on a stopped client,
+and `BacnetLookupError` for a following handle whose device can't
+be placed, and `RuntimeError` when the client already runs
+watches of 256 different settings. Nothing is sent until the watch
+starts. Each renewal leaves room for two requests with every retry
+on the client's own timers (its `apdu_timeout_ms`; for a client
+from `endpoint.client()`, the endpoint's `apdu_timeout_ms` and
+`apdu_retries`).
+
+### Device.resolve_instance
+
+```python
+def resolve_instance(self) -> Awaitable[int]
+```
+
+The device instance: as known (`instance`), or from one read
+of the Device object by the wildcard instance, remembered
+afterwards.
+
+### Device.moved_to
+
+```python
+def moved_to(self) -> Awaitable[Optional[str]]
+```
+
+For a pinned handle whose instance is known: the one other
+address its instance is heard at now, while its own has gone quiet,
+as text `BACnetClient.device` reads back; else None. Always None
+for a following handle, which moves itself. Sends nothing.
+
+## WritePolicy
+
+Which command priorities a `BACnetClient`'s `relinquish` may use,
+given with its `write_policy=` keyword (#2561).
+
+`WritePolicy()` refuses 1 and 2 (life safety, Table 19-1), 5
+(critical equipment) and 6 (minimum on and off times, Clause 19.2.3):
+the four a program should not reach by accident. `allow_priorities`
+gives a policy that allows some of them as well. The check costs no
+traffic: a refused call raises `BacnetWriteDeniedError` and sends
+nothing. `write_property` and the other typed calls don't look at
+it. Frozen (the class too: `GUARDED` can't be reassigned), equal to
+another policy refusing the same priorities, and hashable.
+
+Usage:
+
+```python
+policy = WritePolicy().allow_priorities([1])
+async with BACnetClient(write_policy=policy) as client:
+    await client.relinquish("192.168.1.100:47808", oid, 1)
+```
+
+Attributes:
+
+- `GUARDED: tuple[int, ...]`: The priorities the default refuses: `(1, 2, 5, 6)`.
+
+Properties:
+
+- `refused: tuple[int, ...]`: The priorities refused, 1 first.
+
+### WritePolicy.__init__
+
+```python
+def __init__(self) -> None
+```
+
+The default policy, refusing `GUARDED`.
+
+### WritePolicy.allow_priorities
+
+```python
+def allow_priorities(self, priorities: Iterable[int]) -> WritePolicy
+```
+
+The same policy, allowing `priorities` (ints from 1 to 16) as
+well; this one is unchanged. One that isn't an int raises TypeError,
+a bool included, and an int outside 1 to 16 ValueError.
+
+### WritePolicy.allows
+
+```python
+def allows(self, priority: int) -> bool
+```
+
+Whether a relinquish at `priority` may go.
+
+## CovNotification
+
+A Change-of-Value notification about one object received from a remote
+device: a ConfirmedCOVNotification or UnconfirmedCOVNotification, which
+`subscribe_cov` and `subscribe_cov_property` subscriptions bring.
+
+Properties:
+
+- `kind: Literal["object"]`: `"object"`; a `CovNotificationMultiple` reads `"multiple"`.
 - `subscriber_process_identifier: int`
 - `initiating_device_identifier: ObjectIdentifier`
 - `monitored_object_identifier: ObjectIdentifier`
@@ -402,9 +1588,32 @@ Properties:
 - `source_address: Optional[bytes]`
 - `values: Any`: List of property value change entries: dicts with `property_id`, `array_index` and `value`. `value` is a `PropertyValue` shaped as a read result is, or `bytes` when the octets' framing is broken.
 
+## CovNotificationMultiple
+
+A Change-of-Value notification about several objects received from a
+remote device: a ConfirmedCOVNotificationMultiple or
+UnconfirmedCOVNotificationMultiple, which `subscribe_cov_property_multiple`
+subscriptions bring (#2654). It arrives on `cov_notifications()` beside
+`CovNotification` objects, in the order they came.
+
+Properties:
+
+- `kind: Literal["multiple"]`: `"multiple"`; a `CovNotification` reads `"object"`.
+- `subscriber_process_identifier: int`
+- `initiating_device_identifier: ObjectIdentifier`
+- `time_remaining: int`
+- `timestamp: Optional[tuple[tuple[int, int, int, int], tuple[int, int, int, int]]]`: When the last change the notification conveys happened, as `((year, month, day, day_of_week), (hour, minute, second, hundredths))`, the year in full; `None` when no value carries a time of change.
+- `delivery: str`
+- `source_mac: bytes`
+- `source_network: Optional[int]`
+- `source_address: Optional[bytes]`
+- `objects: Any`: The objects reported, in order: dicts with `monitored_object_identifier` and `values`. Each value is a dict with `property_id`, `array_index`, `value` (as in `CovNotification.values`) and `time_of_change`, an `(hour, minute, second, hundredths)` tuple, or `None` when the subscription didn't ask for timestamps. One property may appear more than once, a timestamped one changing several times.
+
 ## CovNotificationIterator
 
-Async iterator yielding `CovNotification` objects. One that falls behind
+Async iterator yielding `CovNotification` and
+`CovNotificationMultiple` objects, in the order they arrived; `kind`
+tells them apart. One that falls behind
 the client's COV channel loses the oldest and adds them to `missed`. A
 cancel that lands while a notification is being delivered, as a timed-out
 `asyncio.wait_for` does, puts it back: the next `__anext__` returns it
@@ -427,7 +1636,7 @@ def __aiter__(self) -> CovNotificationIterator
 ### CovNotificationIterator.__anext__
 
 ```python
-def __anext__(self) -> Awaitable[CovNotification]
+def __anext__(self) -> Awaitable[CovNotification | CovNotificationMultiple]
 ```
 
 ## IHave
@@ -480,6 +1689,46 @@ Properties:
 - `mac: bytes`: The router's MAC on the local network: the next hop to `networks`.
 - `networks: list[int]`: Every network it listed, ascending, each once.
 
+## RoutingTableEntry
+
+One entry of a router's routing table (#2612), frozen. Refuses
+`copy` and `pickle`.
+
+Properties:
+
+- `network: int`: The network the entry is for.
+- `port_id: int`: The router's identifier for the port that reaches `network`.
+- `port_info: bytes`: The port information octets, which the standard defines only as an octet string (typically dial-up details for a point-to-point link); empty when the entry has none.
+
+## RoutingTable
+
+A router's routing table, as `BACnetClient.routing_table()` read it
+(#2612), frozen. Refuses `copy` and `pickle`.
+
+Properties:
+
+- `entries: list[RoutingTableEntry]`: The entries in the order the router listed them, across every acknowledgement. Empty for a router that answered with an empty table: a router that did not answer raises instead.
+- `acks: int`: How many acknowledgements carried the entries.
+- `truncated: bool`: Whether the call stopped at its `total` or `max_entries` bound, or lost acknowledgements, rather than after a quiet interval. It covers those cases only: a quiet end does not prove the table whole (on MS/TP, acknowledgements after the first wait for the router's token), so use a larger `quiet` on a slow trunk. A late acknowledgement of an earlier query to the same router can also be counted by the next one (nothing pairs answers with questions), so leave a gap between repeated queries; entries are reported as received, so a network number can appear twice.
+
+## RoutedPathLimit
+
+One routed path, a router on the local link and a destination
+network, with the size limit the client holds for it, as
+`BACnetClient.routed_path_limits()` lists it (#2667), frozen. Its
+`repr` writes the router in the link's own form. Refuses `copy` and
+`pickle`.
+
+Properties:
+
+- `router: bytes`: The router's MAC on the local link, as `DiscoveredRouter.mac` gives it; the routed-path calls take it back.
+- `network: int`: The destination network.
+- `max_npdu: int`: The limit requests on the path are sized to, in NPDU octets: the configured limit (228 without one), lowered to the learned one.
+- `source: Literal["default", "configured", "learned"]`: Where `max_npdu` comes from: `"default"` (228 octets), `"configured"`, or `"learned"` from a router's too-long reject when that is lower than the configured limit.
+- `configured_max_npdu: Optional[int]`: The limit set with `configure_routed_path_max_npdu`, or None.
+- `learned_max_npdu: Optional[int]`: One octet under the smallest frame a router refused as too long on this path, or None; never below 228.
+- `below_minimum_reject_seen: bool`: Whether a too-long reject for a request of 228 NPDU octets or fewer was dropped on this path since its limit was last set or cleared: the sign of a router that carries less than every router must, whose requests end by timeout.
+
 ## NetworkReport
 
 A network-layer report this client received (#1850), frozen. Fields
@@ -487,13 +1736,14 @@ that don't apply to its `kind` are None.
 
 Properties:
 
-- `kind: Literal['i_am_router_to_network', 'network_number_is', 'reject_message_to_network', 'other']`
+- `kind: Literal['i_am_router_to_network', 'network_number_is', 'reject_message_to_network', 'routing_table', 'other']`
 - `source_mac: bytes`: The link-layer peer that sent it: for an I-Am-Router-To-Network, the router to send through.
 - `source_network: int | None`: SNET, when a router passed it on from another network.
 - `source_address: bytes | None`: SADR, when a router passed it on from another network.
 - `networks: list[int] | None`: The networks an I-Am-Router-To-Network lists, in its order.
 - `network: int | None`: A Network-Number-Is's network, or the one a refused message was for.
 - `configured: bool | None`: Whether a Network-Number-Is sender had its number configured.
+- `entries: list[RoutingTableEntry] | None`: The entries one Initialize-Routing-Table-Ack lists, for the `"routing_table"` kind (#2612).
 - `reason: int | None`: A Reject-Message-To-Network's reason octet.
 
 ## NetworkReportIterator
@@ -530,11 +1780,17 @@ A foreign-device registration, for the `foreign_device=` keyword of
 `BACnetClient`, `BACnetServer` and `BipEndpoint` (B/IP), and of
 `BACnetClient` and `BACnetServer` with `transport="ipv6"` (#1941).
 
-`bbmd` names a B/IP BBMD as `"ip"` or `"ip:port"`, or a B/IPv6 one
-as `"ip"`, `"[ip]"` or `"[ip]:port"` (port 47808 by default; an
-IPv6 port needs the brackets, since `"2001:db8::10:4780"` is read as a
-bare address); the owner's transport must match, else its constructor
-raises ValueError. A B/IPv6
+`bbmd` names a B/IP BBMD as `"ip"`, `"host"` or either with
+`":port"`, or a B/IPv6 one as `"ip"`, `"[ip]"` or `"[ip]:port"`
+(port 47808 by default; an IPv6 port needs the brackets, since
+`"2001:db8::10:4780"` is read as a bare address); the owner's
+transport must match, else its constructor raises ValueError. A host
+name (#2308) serves either transport (B/IPv6 since #2365): it is looked
+up when the owner starts and again alongside its registrations; one
+that doesn't resolve still starts the owner, whose registration waits,
+tried again every 30 seconds. A B/IPv6 owner bound to `::` picks its
+source address from the route to the BBMD, so its start fails instead;
+give it an interface to start and wait. A B/IPv6
 BBMD must be a unicast host: an unspecified, multicast, link-local,
 IPv4-mapped or IPv4-compatible address, a zone index or port 0 raises
 ValueError saying which. `ttl` is how many seconds the BBMD keeps the
@@ -548,9 +1804,10 @@ OverflowError for an integer out of range.
 
 The owner registers at start and renews on its own. Its broadcasts go
 through the BBMD; on B/IP the first few wait for the first registration
-to be answered, and `foreign_registration()` reports how it goes (B/IP
-only). A B/IPv6 client needs `ipv6_device_instance`: a B/IPv6 foreign
-device uses its instance's VMAC.
+to be answered, and `foreign_registration()` reports how it goes. A
+B/IPv6 client needs `ipv6_device_instance`: a B/IPv6 foreign device
+uses its instance's VMAC. While a B/IPv6 one waits for its BBMD's name,
+its broadcasts raise BacnetError.
 
 Properties:
 
@@ -664,6 +1921,90 @@ Properties:
 
 ```python
 def __init__(self, group: str, *, ttl: int = 1, port: Optional[int] = None) -> None
+```
+
+## RoutedTarget
+
+A station on another BACnet network (#2612), where `BACnetClient`'s
+`read_property`, `read_property_multiple`, `read_range`,
+`read_log_page`, `write_property`, `atomic_read_file`,
+`atomic_write_file`, `subscribe_cov`, `unsubscribe_cov`,
+`subscribe_cov_property`, `unsubscribe_cov_property` and
+`subscribe_cov_property_multiple` take an `address` (#2617, #2613,
+\#2588); the other typed calls take a local address only:
+`RoutedTarget(network, address, router=None, *, one_station=False)`,
+in that order. A `str` address always names a station on the local link.
+
+`network` is the station's network number, an `int` from 1 to 65534
+(ValueError outside it, OverflowError outside 0 to 65535, TypeError for
+a `bool`). `address` is the station's MAC on that network, 1 to 18
+octets: `bytes` as given, such as a `DiscoveredDevice`'s
+`source_address`, or a string in the binding's address forms:
+`"ip:port"` (a B/IP station's MAC is its IPv4 address and UDP port on
+any B/IP network, local or not), `"bip6:N"` or `"bip6:0x..."` (a
+B/IPv6 VMAC), two or more hex octets `"aa:bb:..."`, or one octet in
+decimal as `"N"` or `"mstp:N"` (0 to 254), so
+`RoutedTarget(5, "10") == RoutedTarget(5, b"\x0a")`. The string forms
+refuse 255 (MS/TP's broadcast). A call raises BacnetError, before
+anything is sent or looked up, for an `address` that is a broadcast or
+a group on its network (#2709): `b"\xff"` (MS/TP's broadcast), two
+octets beginning `0x00` or `0xFF` (a LonTalk broadcast or group),
+three octets of `0xFF` (no device's VMAC), or six beginning with four
+(the B/IP limited broadcast at any port, an Ethernet group, BACnet/SC's
+broadcast). `one_station=True` marks the address one station on its
+network (#2738), for the forms that are a station on some links: a call
+then goes to `b"\xff"` (station 255 on ARCNET) and to two octets
+beginning `0x00` or `0xFF` (a gateway's virtual network numbering
+its stations in two octets), but not to `b"\x00\x00"` or
+`b"\xff\xff"`; three and six octets are checked as unmarked. The
+mark only lifts, never refuses: `b"\x00"` goes marked or not, so an
+ARCNET network's broadcast there is not caught.
+With no `router`, a marked station at one of those forms is reached
+through its discovery-table row alone. A `router` that is a broadcast
+or group address on the local link raises BacnetError when a call is
+made, before anything is sent.
+
+`router` is the next hop's address on the local link, in the same
+forms or as `bytes`, such as a routed `DiscoveredDevice`'s
+`mac_address`, or `BACnetClient.discover_routers()`' `mac`; each
+request goes through it. Without one, the client uses the route it
+knows: the router its discovery table names for the station, after
+one Who-Is addressed to that station when it has none, as
+`BACnetClient.device()` does, and with no answer one Who-Is to its
+network that only the station's own address answers (an MS/TP slave
+behind a slave proxy is found that way, and asked on its network first
+from then on). A station that answers neither raises
+`BacnetLookupError`, and for 30 seconds a call to it with no router
+raises at once without asking again, unless an I-Am from it arrives
+first; calls made together for one station share one lookup. To scan
+stations that never announce themselves, such as MS/TP slaves with no
+proxy, pass `router` from `BACnetClient.discover_routers()`: without
+it each costs two 3-second Who-Is waits. A station on the client's own network,
+once it knows the number, is sent to directly either way. Other values raise ValueError, a type
+other than `str` or `bytes` TypeError, and so does a call in another
+order, since `network` takes an `int`.
+
+Frozen; compares and hashes by its network, octets and one-station mark,
+however they were written; copies and pickles.
+
+Properties:
+
+- `network: int`
+- `address: bytes`: The station's MAC on its network.
+- `router: bytes | None`: The router's MAC on the local link, or None for the route the client knows.
+- `one_station: bool`: Whether the address is marked one station: `b"\xff"` and two octets beginning `0x00` or `0xFF` (but `b"\x00\x00"` and `b"\xff\xff"`) are a station.
+
+### RoutedTarget.__init__
+
+```python
+def __init__(
+    self,
+    network: int,
+    address: str | bytes,
+    router: str | bytes | None = None,
+    *,
+    one_station: bool = False,
+) -> None
 ```
 
 ## UNSPECIFIED
@@ -821,6 +2162,19 @@ Keys:
 
 - `name: str`
 - `value: NotRequired[PropertyValue | None]`
+
+## ShedLevel
+
+`class ShedLevel(TypedDict)`
+
+A Load Control shed level (`BACnetShedLevel`), the form a typed
+read of Requested\_Shed\_Level gives: a `percent` or a `level` with an
+`int` value, or an `amount` of kilowatts with a `float`.
+
+Keys:
+
+- `kind: Literal["percent", "level", "amount"]`
+- `value: int | float`
 
 ## CalendarDate
 
@@ -1122,6 +2476,19 @@ Keys:
 - `kind: Literal["time_change"]`
 - `time_change: float`
 
+## AuditOtherDatum
+
+`class AuditOtherDatum(TypedDict)`
+
+A datum under a tag the standard doesn't assign, as received (#2483).
+
+Keys:
+
+- `kind: Literal["other"]`
+- `tag: int`
+- `constructed: bool`
+- `data: bytes`
+
 ## AuditLogRecord
 
 `class AuditLogRecord(TypedDict)`
@@ -1167,7 +2534,16 @@ latest attempt was accepted, and can remain true during a pending,
 refused or timed-out renewal. The totals
 survive it: `lapses` counts leases that ran out with no newer success,
 and `renewal_hints` the BBMD's Distribute-Broadcast-To-Network NAKs,
-each of which brings the next attempt forward.
+each of which brings the next attempt forward. A BBMD named by host name
+(#2308) counts its lookups in `bbmd_lookups`, the failed ones in
+`bbmd_lookup_failures`, and names why the newest failed in
+`last_bbmd_lookup_failure` (`"not_resolved"`, `"timed_out"` after
+10 seconds, `"no_ipv4_address"`, `"unusable_address"`,
+`"abandoned"`, or `"other"` for a failure this version doesn't
+name), None once one succeeds and cleared when the owner
+stops. `waiting_for_bbmd` is true while that name hasn't resolved yet:
+no attempt is due, and it is tried again 30 seconds after each
+failure.
 
 Keys:
 
@@ -1182,12 +2558,90 @@ Keys:
 - `refused: int`
 - `lapses: int`
 - `renewal_hints: int`
+- `bbmd_lookups: int`
+- `bbmd_lookup_failures: int`
+- `last_bbmd_lookup_failure: Optional[Literal['not_resolved', 'timed_out', 'no_ipv4_address', 'unusable_address', 'abandoned', 'other']]`
+- `waiting_for_bbmd: bool`
+
+## Bip6ForeignRegistrationStatus
+
+`class Bip6ForeignRegistrationStatus(TypedDict)`
+
+A B/IPv6 foreign device's registration, as `foreign_registration()`
+reports it on a `transport="ipv6"` owner (#2365). `bbmd` is the
+address in use, `"[ip]:port"`, or
+None while a host name hasn't resolved yet, when `waiting_for_bbmd` is
+true. `bbmd_name` is the host name the BBMD is known by,
+`"host:port"` (configured, or written to FD\_BBMD\_Address), or None for
+a BBMD known by address; a waiting device waits for it. While waiting,
+nothing is registered, broadcasts are refused with BacnetStateError
+(`state` `"not_connected"`) and counted in `broadcasts_refused`,
+and the name is tried again 30 seconds after
+each failure. `bbmd_lookups`, `bbmd_lookup_failures` and
+`last_bbmd_lookup_failure` are as in `ForeignRegistrationStatus`,
+with `"no_ipv6_address"` for a name with no IPv6 address. The
+`previous_release*` totals count the deletions asked of BBMDs the
+device moved away from, by `release_previous_bbmd`: released,
+refused, or unanswered. `registrations_sent` counts the
+Register-Foreign-Device messages sent. The BBMD's answer to the latest
+one (#2388) reads as on B/IP: `last_outcome` is `"accepted"` or
+`"refused"`, with `last_result` the BVLC result code (0x0090 for a
+refusal), or `"timed_out"` when its renewal went first, the BBMD
+silent, or an activation's registration did after 3 s of silence, with
+`last_result` None; both are None before the BBMD's first answer, and
+clear when the BBMD changes, while waiting, and when the owner stops.
+`last_outcome_age` is how many seconds ago that outcome came,
+`unanswered` how many registrations in a row the BBMD left unanswered,
+and `refused` counts its refusals. The totals survive a stop; outside
+`foreign_device=` they are 0.
+
+Keys:
+
+- `bbmd: Optional[str]`
+- `bbmd_name: Optional[str]`
+- `waiting_for_bbmd: bool`
+- `bbmd_lookups: int`
+- `bbmd_lookup_failures: int`
+- `last_bbmd_lookup_failure: Optional[Literal['not_resolved', 'timed_out', 'no_ipv6_address', 'unusable_address', 'abandoned', 'other']]`
+- `previous_releases: int`
+- `previous_released: int`
+- `previous_release_refused: int`
+- `previous_release_unanswered: int`
+- `broadcasts_refused: int`
+- `registrations_sent: int`
+- `last_outcome: Optional[Literal["accepted", "refused", "timed_out"]]`
+- `last_result: Optional[int]`
+- `last_outcome_age: Optional[float]`
+- `refused: int`
+- `unanswered: int`
+
+## BdtEntry
+
+`class BdtEntry(TypedDict)`
+
+One entry of a Network Port's BBMD\_Broadcast\_Distribution\_Table, as
+a read of the property gives it (#2690). `address` is the BBMD in
+the `"ip:port"` text `read_bdt()` uses for IPv4, `"[v6]:port"`
+for IPv6 and `"name:port"` for a host name; `None` when the entry
+names no host. `broadcast_mask` is dotted text, `None` when the
+entry has none. The value's `.octets` are the exact form.
+`PropertyValue.bdt(rows)` builds a table to write from these rows
+(#2710); a row whose `address` is `None`, or names a host the
+host-name rule refuses, doesn't build. Rows aren't accepted as
+`Bbmd(bdt=)` input, which configures this device's own BBMD.
+
+Keys:
+
+- `address: str | None`
+- `broadcast_mask: str | None`
 
 ## FdtEntry
 
 `class FdtEntry(TypedDict)`
 
-A Foreign Device Table entry, as `read_fdt()` returns it.
+A Foreign Device Table entry, as `read_fdt()` returns it, and as
+a read of a Network Port's BBMD\_Foreign\_Device\_Table gives each entry
+(`address` then `"[v6]:port"` for an IPv6 registrant).
 `seconds_remaining` is what the BBMD reports, its grace period
 included.
 
@@ -1222,6 +2676,14 @@ A date `(year, month, day, day_of_week)` with the full year, and a time `(hour, 
 ```python
 BACnetTime = tuple[int, int, int, int]
 ```
+
+## ShedStatus
+
+```python
+ShedStatus = tuple[Literal["waiting", "shedding", "compliant"], ShedLevel, ShedLevel]
+```
+
+What a Load Control's `shed` callable answers (#2479): where the loads stand, then the expected and the actual level, in the requested choice.
 
 ## TimeValue
 
@@ -1277,6 +2739,6 @@ AtomicWriteFileResult = Union[AtomicWriteFileStreamResult, AtomicWriteFileRecord
 ## AuditLogDatum
 
 ```python
-AuditLogDatum = AuditLogStatusDatum | AuditNotificationDatum | AuditTimeChangeDatum
+AuditLogDatum = AuditLogStatusDatum | AuditNotificationDatum | AuditTimeChangeDatum | AuditOtherDatum
 ```
 <!-- generated:end -->

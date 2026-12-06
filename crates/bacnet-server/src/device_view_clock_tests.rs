@@ -6,6 +6,7 @@ use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_types::bitstring::ServicesSupported;
 use bacnet_types::enums::EngineeringUnits;
 use bacnet_types::primitives::{Date, Time};
+use std::sync::Arc;
 use std::sync::{
     Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -99,7 +100,7 @@ fn services(context: &DeviceReadContext<'_>, db: &ObjectDatabase) -> PropertyVal
 fn context_and_ordinary_reads_do_not_sample_the_clock() {
     let clock = CountingClock::new(true);
     let db = database(Some(clock.clone()));
-    let context = DeviceReadContext::new(&db, DeviceExecution::FullServer);
+    let context = DeviceReadContext::new(&db, DeviceExecution::FullServer { time_sync: true });
     assert_eq!(clock.reads(), 0, "construction does not need availability");
     let analog = AnalogInputObject::new(1, "AI", EngineeringUnits::DEGREES_CELSIUS).unwrap();
     context
@@ -117,28 +118,18 @@ fn context_and_ordinary_reads_do_not_sample_the_clock() {
     );
 }
 
+/// A profile whose time-sync policy is off lists neither service and never
+/// asks the installed clock, on a node's seat as standalone (#2674).
 #[test]
-fn endpoint_services_do_not_sample_the_clock() {
+fn services_without_time_sync_do_not_sample_the_clock() {
     let clock = CountingClock::new(true);
     let db = database(Some(clock.clone()));
-    for writes in [false, true] {
-        for reinitialize in [false, true] {
-            let context = DeviceReadContext::new(
-                &db,
-                DeviceExecution::Endpoint {
-                    writes,
-                    reinitialize,
-                },
-            );
-            let value = services(&context, &db);
-            assert_clock_services(value.clone(), false);
-            let supported = supported(value);
-            assert_eq!(supported.contains(ServiceSupported::WRITE_PROPERTY), writes);
-            assert_eq!(
-                supported.contains(ServiceSupported::REINITIALIZE_DEVICE),
-                reinitialize
-            );
-        }
+    for execution in [
+        DeviceExecution::FullServer { time_sync: false },
+        DeviceExecution::Node { time_sync: false },
+    ] {
+        let context = DeviceReadContext::new(&db, execution);
+        assert_clock_services(services(&context, &db), false);
     }
     assert_eq!(clock.reads(), 0);
 }
@@ -148,7 +139,7 @@ fn service_availability_is_lazy_and_cached_through_live_attachment() {
     for available in [false, true] {
         let clock = CountingClock::new(!available);
         let db = database(Some(clock.clone()));
-        let context = DeviceReadContext::new(&db, DeviceExecution::FullServer);
+        let context = DeviceReadContext::new(&db, DeviceExecution::FullServer { time_sync: true });
         clock.set(available);
         assert_clock_services(services(&context, &db), available);
         assert_eq!(clock.reads(), 1);
@@ -161,7 +152,7 @@ fn service_availability_is_lazy_and_cached_through_live_attachment() {
             1,
             "cache both availability and unavailability"
         );
-        let next = DeviceReadContext::new(&db, DeviceExecution::FullServer);
+        let next = DeviceReadContext::new(&db, DeviceExecution::FullServer { time_sync: true });
         assert_clock_services(services(&next, &db), !available);
         assert_eq!(
             clock.reads(),
@@ -175,7 +166,10 @@ fn service_availability_is_lazy_and_cached_through_live_attachment() {
 fn later_requests_observe_missing_and_rebound_readers() {
     let mut db = database(None);
     let read = |db: &ObjectDatabase| {
-        services(&DeviceReadContext::new(db, DeviceExecution::FullServer), db)
+        services(
+            &DeviceReadContext::new(db, DeviceExecution::FullServer { time_sync: true }),
+            db,
+        )
     };
     assert_clock_services(read(&db), false);
     let first = CountingClock::new(false);
@@ -199,7 +193,7 @@ fn rpm_repeated_service_rows_share_one_availability_sample() {
     for available in [false, true] {
         let clock = CountingClock::new(available);
         let db = database(Some(clock.clone()));
-        let context = DeviceReadContext::new(&db, DeviceExecution::FullServer);
+        let context = DeviceReadContext::new(&db, DeviceExecution::FullServer { time_sync: true });
         let request = ReadPropertyMultipleRequest {
             list_of_read_access_specs: vec![ReadAccessSpecification {
                 object_identifier: device(),
@@ -212,19 +206,21 @@ fn rpm_repeated_service_rows_share_one_availability_sample() {
                 ],
             }],
         };
-        let plan = crate::handlers::RpmPlan::new(&db, &request, 3, Some(&context)).unwrap();
+        let scope = bacnet_device_core::read::ReadScope::UNLIMITED;
+        let plan = bacnet_device_core::read::RpmPlan::new(&db, &scope, Some(&context), &request, 3)
+            .unwrap();
         assert_eq!(clock.reads(), 0, "explicit-row planning needs no clock");
         let context = context.with_live(None);
         let mut out = bytes::BytesMut::new();
         let mut observed = 0;
-        plan.read_observed(&db, Some(&context), &mut out, 4096, |_, _, _, _| {
+        plan.read(&db, Some(&context), &mut out, 4096, |_, _, _, _| {
             observed += 1;
             clock.set(!available);
         })
         .unwrap();
         assert_eq!(observed, 3);
         assert_eq!(clock.reads(), 1);
-        let ack = ReadPropertyMultipleACK::decode(&out).unwrap();
+        let ack = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&out)).unwrap();
         let rows = &ack.list_of_read_access_results[0].list_of_results;
         assert_eq!(rows.len(), 3);
         for row in rows {
@@ -241,7 +237,7 @@ fn rpm_repeated_service_rows_share_one_availability_sample() {
 fn cached_service_availability_does_not_freeze_time_or_metadata() {
     let clock = CountingClock::new(true);
     let db = database(Some(clock.clone()));
-    let context = DeviceReadContext::new(&db, DeviceExecution::FullServer);
+    let context = DeviceReadContext::new(&db, DeviceExecution::FullServer { time_sync: true });
     assert_clock_services(services(&context, &db), true);
     let view = context.object(db.get(&device()).unwrap());
     assert_eq!(
@@ -256,10 +252,16 @@ fn cached_service_availability_does_not_freeze_time_or_metadata() {
         PropertyValue::Time(changed.local_time)
     );
     clock.set(false);
-    assert!(!view.property_list().contains(&P::LOCAL_TIME));
+    assert!(!bacnet_objects::property_metadata::has_property(
+        &view.property_metadata(),
+        P::LOCAL_TIME
+    ));
     assert!(view.read_property(P::LOCAL_TIME, None).is_err());
     assert_clock_services(services(&context, &db), true);
     clock.set(true);
-    assert!(view.property_list().contains(&P::LOCAL_TIME));
+    assert!(bacnet_objects::property_metadata::has_property(
+        &view.property_metadata(),
+        P::LOCAL_TIME
+    ));
     assert!(view.read_property(P::LOCAL_TIME, None).is_ok());
 }

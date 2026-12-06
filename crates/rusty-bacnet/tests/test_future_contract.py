@@ -23,13 +23,15 @@ def native_future_exports(sources):
 
     methods = {}
     for source in sources:
-        for method in re.finditer(r"^    fn (\w+).*?^    }", source, re.M | re.S):
-            methods[method.group(1)] = method.group()
+        # Any indent, so the methods a macro generates (endpoint/builders.rs)
+        # count; the body ends at the closing brace on the fn's own indent.
+        for method in re.finditer(r"^( +)fn (\w+).*?^\1}", source, re.M | re.S):
+            methods[method.group(2)] = method.group()
     native = {name for name, body in methods.items()
               if "crate::py_async::future_into_py" in body}
     forwards = {}
     for name, body in methods.items():
-        target = re.search(r"\n        self\.(\w+)\(py\)\n    }$", body)
+        target = re.search(r"\n +self\.(\w+)\(py\)\n +}$", body)
         if target:
             forwards[name] = target.group(1)
     while resolved := {name for name, target in forwards.items() if target in native} - native:
@@ -88,15 +90,15 @@ class NativeFutureTests(unittest.IsolatedAsyncioTestCase):
             entered = await self.future_result("BipEndpoint", "__aenter__", endpoint.__aenter__())
             self.assertIs(entered, endpoint)
             role = await self.future_result("BipEndpoint", "client", endpoint.client())
-            self.assertIsInstance(role, rb.EndpointClient)
+            self.assertIsInstance(role, rb.BACnetClient)
             owner_role = await self.future_result("BipEndpoint", "server", endpoint.server())
-            self.assertIsInstance(owner_role, rb.EndpointServer)
+            self.assertIsInstance(owner_role, rb.BACnetServer)
             oid = rb.ObjectIdentifier(rb.ObjectType.DEVICE, 858)
-            value = await self.future_result("EndpointClient", "read_property",
+            value = await self.future_result("BACnetClient", "read_property",
                                             role.read_property(address, oid, rb.PropertyIdentifier.OBJECT_NAME))
             self.assertIsInstance(value, rb.PropertyValue)
             with self.assertRaises(ValueError):
-                role.read_property_multiple("invalid-address", [])
+                await role.read_property_multiple("invalid-address", [])
             await self.future_result("BipEndpoint", "__aexit__", endpoint.__aexit__(None, None, None))
         finally:
             await endpoint.close()
@@ -151,9 +153,10 @@ class NativeFutureInventoryTests(unittest.TestCase):
             "BACnetClient": sorted((source / "client/client_methods").glob("*.rs")),
             "BACnetServer": sorted((source / "server/server_methods").glob("*.rs")),
             "ScHub": [source / "hub.rs"],
-            "EndpointClient": [source / "endpoint/roles.rs"],
             "CovNotificationIterator": [source / "types/cov.rs"],
-            **{name: [source / f"endpoint/{stem}.rs"] for name, stem in (
+            # endpoint/builders.rs holds the methods the three owners share.
+            **{name: [source / f"endpoint/{stem}.rs", source / "endpoint/builders.rs"]
+               for name, stem in (
                 ("BipEndpoint", "bip"), ("ScEndpoint", "sc"), ("MstpEndpoint", "mstp"))},
         }
         classes = installed_classes()

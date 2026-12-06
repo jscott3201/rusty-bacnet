@@ -10,6 +10,11 @@ use bacnet_encoding::apdu::{AbortPdu, ErrorPdu, RejectPdu};
 use bacnet_types::enums::{AbortReason, ErrorClass, ErrorCode, RejectReason};
 use bacnet_types::error::RemoteError;
 
+/// What a request ends with for `response`.
+fn confirmed_response_result(response: TsmResponse) -> Result<Bytes, Error> {
+    response.into_result()
+}
+
 /// An application-tagged ENUMERATED (tag 9) with the fewest content octets,
 /// written out by hand so the test does not lean on the encoder it checks.
 fn enumerated(value: u32) -> Vec<u8> {
@@ -126,10 +131,10 @@ fn every_reject_and_abort_reason_round_trips_through_the_wire() {
 }
 
 #[test]
-fn display_keeps_the_numeric_reasons() {
+fn display_names_reasons_and_numbers_unnamed_ones() {
     assert_eq!(
         Error::reject(RejectReason::UNDEFINED_ENUMERATION).to_string(),
-        "BACnet reject: reason=8"
+        "BACnet reject: undefined-enumeration"
     );
     assert_eq!(
         Error::abort(AbortReason::from_raw(200)).to_string(),

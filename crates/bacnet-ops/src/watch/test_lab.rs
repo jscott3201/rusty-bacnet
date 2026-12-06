@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bacnet_client::client::{BACnetClient, ClientConfig};
+use bacnet_encoding::apdu::{Apdu, UnconfirmedRequest, encode_apdu};
 use bacnet_encoding::constructed::decode_cov_subscription;
 use bacnet_encoding::npdu::decode_npdu;
 use bacnet_objects::analog::AnalogInputObject;
@@ -15,34 +16,59 @@ use bacnet_objects::device_identity::{DeviceIdentity, build_database_with_extra}
 use bacnet_objects::notification_class::NotificationClass;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_server::server::BACnetServer;
+use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
+use bacnet_services::who_is::IAmRequest;
 use bacnet_transport::loopback::LoopbackTransport;
-use bacnet_transport::port::{ReceivedNpdu, TransportPort};
+use bacnet_transport::port::ReceivedNpdu;
+use bacnet_transport::test_transport::{SendMode, StartMode, TestTransport, TestTransportHandle};
 use bacnet_types::MacAddr;
-use bacnet_types::constructed::BACnetCOVSubscription;
+use bacnet_types::constructed::{BACnetCOVSubscription, BACnetPropertyValue};
 use bacnet_types::enums::{
     AbortReason, EngineeringUnits, ErrorClass, ErrorCode, ObjectType, PropertyIdentifier,
-    RejectReason,
+    RejectReason, Segmentation, UnconfirmedServiceChoice,
 };
-use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
-use bytes::Bytes;
-use tokio::sync::mpsc;
+use bytes::{Bytes, BytesMut};
 use tokio::time::Instant;
 
-use super::{Hub, Point, WatchOptions, Watched};
-use crate::engine::Engine;
+use super::hub::{Hub, WatchOptions};
+use super::{Point, Watched};
+use crate::client::Client;
 use crate::limits::RequestLimits;
 
 pub(super) const LAB: u32 = 1001;
+
+/// Where the lab device answers.
+pub(super) fn lab_at() -> crate::DeviceAddress {
+    crate::DeviceAddress::local(&[2]).unwrap()
+}
+/// A station on network 9 behind the lab device's MAC, as a router, which
+/// the lab device doesn't answer for.
+pub(super) fn routed_at() -> crate::DeviceAddress {
+    crate::DeviceAddress::new(9, &[7]).unwrap()
+}
+
 pub(super) const RPM: u8 = 14;
 pub(super) const RP: u8 = 12;
 pub(super) const SUBSCRIBE_COV: u8 = 5;
+/// SubscribeCOVProperty.
+pub(super) const SUBSCRIBE_COV_PROPERTY: u8 = 28;
+/// ReadProperty.
+pub(super) const READ_PROPERTY: u8 = 12;
 
 /// How the client's link misbehaves.
 #[derive(Default)]
 pub(super) struct Quirks {
-    /// Nothing sent arrives.
+    /// Nothing sent arrives, but at [`ELSEWHERE`].
     pub(super) muted: AtomicBool,
+    /// The link refuses to send a ReadProperty or an RPM: nothing leaves,
+    /// and the send fails, as a router's application refuses a station
+    /// that names no network.
+    pub(super) unsent_reads: AtomicBool,
+    /// The link refuses to send a SubscribeCOV or SubscribeCOVProperty, the
+    /// same way: a link reconnecting as a watch starts.
+    pub(super) unsent_cov: AtomicBool,
     /// Every RPM is rejected as an unknown service.
     pub(super) refuse_rpm: AtomicBool,
     /// Every RPM fails with an OBJECT-class error, as a device failing a
@@ -52,43 +78,107 @@ pub(super) struct Quirks {
     pub(super) abort_rpm: AtomicU8,
     /// The next SubscribeCOV requests vanish, retries included.
     pub(super) swallow_cov: AtomicU8,
+    /// Every SubscribeCOV and SubscribeCOVProperty is rejected as an unknown
+    /// service, as by a device without COV.
+    pub(super) refuse_cov: AtomicBool,
+    /// The next SubscribeCOV requests are refused for a full subscription
+    /// table.
+    pub(super) full_cov: AtomicU8,
+    /// Every SubscribeCOV's lifetime is refused as longer than the device
+    /// takes (a services-class value-out-of-range error).
+    pub(super) short_lifetimes: AtomicBool,
+    /// The device's answers to RPM take half a second.
+    pub(super) slow_rpm_ack: AtomicBool,
     /// The device's acknowledgements of SubscribeCOV take half a second.
     pub(super) slow_cov_ack: AtomicBool,
+    /// The device's acknowledgements of SubscribeCOV come half a second
+    /// late, after what it sent meanwhile: its notifications overtake them.
+    pub(super) late_cov_ack: AtomicBool,
+    /// The Time_Of_Device_Restart the device answers a ReadProperty with
+    /// (an Unsigned, which the hub only compares); `None` for its server's
+    /// answer, which has no such property.
+    pub(super) restart_time: Mutex<Option<u8>>,
+    /// The instance the device names itself, in place of [`LAB`], when its
+    /// Device object is read by the wildcard instance and as the sender of
+    /// its COV notifications: another device there, as far as which device
+    /// answers goes.
+    pub(super) named: Mutex<Option<u32>>,
+    /// The instance the device's COV notifications name as their sender,
+    /// in place of [`LAB`] (and of `named`): a gateway naming itself.
+    pub(super) sender: Mutex<Option<u32>>,
+    /// A ReadProperty of the Device object by the wildcard instance draws
+    /// an unknown-object error, as from a device without the wildcard.
+    pub(super) refuse_wildcard: AtomicBool,
+    /// An RPM asking for the Device object by the wildcard instance is
+    /// rejected as an unknown service, as some devices answer a request
+    /// they can't take whole.
+    pub(super) reject_wildcard_rpm: AtomicBool,
+    /// A ReadProperty of any Device object's Object_Identifier is answered,
+    /// as by a gateway that answers for every instance.
+    pub(super) any_device: AtomicBool,
+    /// A ReadProperty of another Device object's Object_Identifier is
+    /// answered with the device's own, as by a device that ignores the
+    /// instance asked for.
+    pub(super) self_device: AtomicBool,
+    /// A ReadProperty of another Device object draws a property error, not
+    /// unknown-object, as from a device that answers a missing instance
+    /// with another error.
+    pub(super) deny_missing: AtomicBool,
+    /// The instance a device at [`ELSEWHERE`] names itself when its Device
+    /// object is read by the wildcard instance, as one a device is said to
+    /// have moved to; `None`, or any other request there: no answer.
+    pub(super) elsewhere: Mutex<Option<u32>>,
+    /// How a ReadProperty of the lab device's own Device object's
+    /// Object_Identifier, by its instance, is answered in place of its
+    /// server: with this instance's identifier, as by a device that ignores
+    /// the instance asked for, or with this error.
+    pub(super) own_device: Mutex<Option<Result<u32, ErrorCode>>>,
+    /// Once `Some`, every answer to an RPM, as the link hands it to the
+    /// client: where the client's buffers lie (#2944). Holding them keeps
+    /// their addresses from being reused.
+    pub(super) rpm_acks: Mutex<Option<Vec<Bytes>>>,
 }
 
-/// The client's link to the lab device.
-pub(super) struct Link {
-    inner: LoopbackTransport,
-    quirks: Arc<Quirks>,
-    /// Each confirmed request sent: its service and when.
-    sent: Arc<Mutex<Vec<(u8, Instant)>>>,
-    inject: Arc<Mutex<Option<mpsc::Sender<ReceivedNpdu>>>>,
-}
+/// The MAC of a station on the client's link besides the lab device's,
+/// which only [`Quirks::elsewhere`] answers for.
+pub(super) const ELSEWHERE: u8 = 9;
 
-impl Link {
-    /// Answer request `invoke` with `apdu`'s tail, as the device would.
-    fn answer(&self, apdu: Vec<u8>) {
-        let mut frame = vec![1, 0];
-        frame.extend(apdu);
-        let inject = self.inject.lock().unwrap().clone();
-        if let Some(inject) = inject {
-            let _ = inject.try_send(ReceivedNpdu::unverified(
-                Bytes::from(frame),
-                MacAddr::from_slice(&[2]),
-                false,
-                Vec::new(),
-                None,
-            ));
-        }
-    }
-}
+/// Device,4194303 as a context-tagged object identifier in a request.
+const WILDCARD_DEVICE: [u8; 5] = [0x0C, 0x02, 0x3F, 0xFF, 0xFF];
 
 /// Whether `npdu` acknowledges a SubscribeCOV.
 fn is_cov_ack(npdu: &ReceivedNpdu) -> bool {
+    is_ack_of(npdu, 2, SUBSCRIBE_COV)
+}
+
+/// Whether `npdu` is an answer of PDU type `kind` (2 simple, 3 complex) to
+/// `service`.
+fn is_ack_of(npdu: &ReceivedNpdu, kind: u8, service: u8) -> bool {
     decode_npdu(npdu.npdu.clone()).is_ok_and(|decoded| {
         let apdu = &decoded.payload;
-        apdu.len() >= 3 && apdu[0] >> 4 == 2 && apdu[2] == SUBSCRIBE_COV
+        apdu.len() >= 3 && apdu[0] >> 4 == kind && apdu[2] == service
     })
+}
+
+/// `npdu`, an unconfirmed COV notification the lab device sent, naming
+/// device `named` as its sender in place of [`LAB`].
+fn renamed(mut npdu: ReceivedNpdu, named: u32) -> ReceivedNpdu {
+    // Context tag 1, four octets: the initiating device's identifier.
+    let sender = |instance: u32| {
+        let mut value = BytesMut::new();
+        let device = oid(ObjectType::DEVICE, instance);
+        bacnet_encoding::primitives::encode_app_object_id(&mut value, &device);
+        [&[0x1C][..], &value[1..]].concat()
+    };
+    let (from, to) = (sender(LAB), sender(named));
+    let mut bytes = npdu.npdu.to_vec();
+    if bytes.get(..4) == Some(&[1, 0, 0x10, 0x02][..])
+        && let Some(at) = bytes.windows(from.len()).position(|w| w == from.as_slice())
+    {
+        bytes[at..at + to.len()].copy_from_slice(&to);
+        npdu.npdu = Bytes::from(bytes);
+    }
+    npdu
 }
 
 fn take(counter: &AtomicU8) -> bool {
@@ -97,81 +187,382 @@ fn take(counter: &AtomicU8) -> bool {
         .is_ok()
 }
 
-impl TransportPort for Link {
-    async fn start(&mut self) -> Result<mpsc::Receiver<ReceivedNpdu>, Error> {
-        let mut from_device = self.inner.start().await?;
-        let (sender, receiver) = mpsc::channel(256);
-        *self.inject.lock().unwrap() = Some(sender.clone());
-        let quirks = Arc::clone(&self.quirks);
-        tokio::spawn(async move {
-            while let Some(npdu) = from_device.recv().await {
+/// The client's link to the lab device: `inner`, relayed through a channel
+/// the link can also inject answers into, recording each confirmed request
+/// in `sent` and playing `quirks`; with a handle a test injects frames from
+/// the lab device's MAC through.
+pub(super) fn link(
+    inner: LoopbackTransport,
+    quirks: Arc<Quirks>,
+    sent: Arc<Mutex<Vec<(u8, Instant, u8)>>>,
+) -> (TestTransport, TestTransportHandle) {
+    let builder = TestTransport::builder()
+        .inner(inner)
+        .unicast(SendMode::Forward)
+        .broadcast(SendMode::Forward)
+        .start(StartMode::Relay(256));
+    let (late, injecting, test) = (builder.handle(), builder.handle(), builder.handle());
+    let inbound_quirks = Arc::clone(&quirks);
+    let send_quirks = Arc::clone(&quirks);
+    let link = builder
+        .on_send(move |frame| {
+            let reads = send_quirks.unsent_reads.load(Ordering::Relaxed);
+            let cov = send_quirks.unsent_cov.load(Ordering::Relaxed);
+            let read = !frame.broadcast
+                && decode_npdu(frame.npdu.clone()).is_ok_and(|decoded| {
+                    let apdu = &decoded.payload;
+                    let confirmed = apdu.len() >= 4 && apdu[0] >> 4 == 0;
+                    confirmed
+                        && ((reads && [READ_PROPERTY, RPM].contains(&apdu[3]))
+                            || (cov && [SUBSCRIBE_COV, SUBSCRIBE_COV_PROPERTY].contains(&apdu[3])))
+                });
+            async move {
+                match read {
+                    true => Err(bacnet_types::error::Error::invalid_argument(
+                        "the link refused the send",
+                    )),
+                    false => Ok(()),
+                }
+            }
+        })
+        .on_inbound(move |npdu| {
+            let quirks = Arc::clone(&inbound_quirks);
+            let late = late.clone();
+            let sender = *quirks.sender.lock().unwrap();
+            let named = sender.or(*quirks.named.lock().unwrap());
+            let npdu = match named {
+                Some(named) => renamed(npdu, named),
+                None => npdu,
+            };
+            if let Some(acks) = quirks.rpm_acks.lock().unwrap().as_mut()
+                && is_ack_of(&npdu, 3, RPM)
+            {
+                acks.push(npdu.npdu.clone());
+            }
+            async move {
                 if quirks.slow_cov_ack.load(Ordering::Relaxed) && is_cov_ack(&npdu) {
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
-                if sender.send(npdu).await.is_err() {
-                    break;
+                if quirks.slow_rpm_ack.load(Ordering::Relaxed) && is_ack_of(&npdu, 3, RPM) {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
                 }
+                if quirks.late_cov_ack.load(Ordering::Relaxed) && is_cov_ack(&npdu) {
+                    if let Some(sender) = late.inbound() {
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                            let _ = sender.send(npdu).await;
+                        });
+                    }
+                    return None;
+                }
+                Some(npdu)
             }
-        });
-        Ok(receiver)
+        })
+        .intercept(move |frame| {
+            let verdict = if frame.broadcast {
+                true
+            } else {
+                forwards(&frame, &quirks, &sent, &injecting)
+            };
+            async move { verdict }
+        })
+        .build();
+    (link, test)
+}
+
+/// Answer request `invoke` with `apdu`'s tail, as the device would.
+fn answer(handle: &TestTransportHandle, apdu: Vec<u8>) {
+    let mut frame = vec![1, 0];
+    frame.extend(apdu);
+    inject(handle, frame);
+}
+
+/// Answer a request to [`routed_at`] with `apdu`, from that station
+/// through the lab device's MAC.
+fn answer_routed(handle: &TestTransportHandle, apdu: Vec<u8>) {
+    // SNET 9, SADR 7.
+    let mut frame = vec![1, 0x08, 0, 9, 1, 7];
+    frame.extend(apdu);
+    inject(handle, frame);
+}
+
+fn inject(handle: &TestTransportHandle, frame: Vec<u8>) {
+    inject_from(handle, frame, 2);
+}
+
+/// `frame` from the station at MAC `station`.
+fn inject_from(handle: &TestTransportHandle, frame: Vec<u8>, station: u8) {
+    if let Some(inject) = handle.inbound() {
+        let _ = inject.try_send(ReceivedNpdu::unverified(
+            Bytes::from(frame),
+            MacAddr::from_slice(&[station]),
+            false,
+            Vec::new(),
+            None,
+        ));
     }
-    async fn stop(&mut self) -> Result<(), Error> {
-        self.inject.lock().unwrap().take();
-        self.inner.stop().await
-    }
-    async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {
-        let decoded = decode_npdu(Bytes::copy_from_slice(npdu))?;
-        let apdu = &decoded.payload;
-        if !decoded.is_network_message() && apdu.len() >= 4 && apdu[0] >> 4 == 0 {
-            let (invoke, service) = (apdu[2], apdu[3]);
-            self.sent.lock().unwrap().push((service, Instant::now()));
-            let quirks = &self.quirks;
-            if quirks.muted.load(Ordering::Relaxed) {
-                return Ok(());
+}
+
+/// Answer request `invoke`, a read of the lab device's own Device object's
+/// Object_Identifier, as [`Quirks::own_device`] says.
+fn answer_own(handle: &TestTransportHandle, invoke: u8, own: Result<u32, ErrorCode>) {
+    let read = READ_PROPERTY;
+    let code = match own {
+        Ok(instance) => {
+            let mut value = BytesMut::new();
+            let named = oid(ObjectType::DEVICE, instance);
+            bacnet_encoding::primitives::encode_app_object_id(&mut value, &named);
+            let mut ack = BytesMut::from(&[0x30, invoke, read][..]);
+            ReadPropertyACK {
+                object_identifier: oid(ObjectType::DEVICE, LAB),
+                property_identifier: PropertyIdentifier::OBJECT_IDENTIFIER,
+                property_array_index: None,
+                property_value: value.to_vec(),
             }
-            if service == RPM {
-                if quirks.refuse_rpm.load(Ordering::Relaxed) {
-                    let reason = RejectReason::UNRECOGNIZED_SERVICE.to_raw();
-                    self.answer(vec![0x60, invoke, reason]);
-                    return Ok(());
-                }
-                if take(&quirks.abort_rpm) {
-                    let reason = AbortReason::SEGMENTATION_NOT_SUPPORTED.to_raw();
-                    self.answer(vec![0x71, invoke, reason]);
-                    return Ok(());
-                }
-                if quirks.fail_rpm.load(Ordering::Relaxed) {
+            .encode(&mut ack)
+            .unwrap();
+            return answer(handle, ack.to_vec());
+        }
+        Err(code) => code,
+    };
+    let class = match code == ErrorCode::UNKNOWN_OBJECT {
+        true => ErrorClass::OBJECT,
+        false => ErrorClass::PROPERTY,
+    };
+    let (class, code) = (class.to_raw() as u8, code.to_raw() as u8);
+    answer(handle, vec![0x50, invoke, read, 0x91, class, 0x91, code]);
+}
+
+/// Answer a request to [`ELSEWHERE`] as [`Quirks::elsewhere`] says.
+fn answer_elsewhere(handle: &TestTransportHandle, quirks: &Quirks, apdu: &[u8]) {
+    let wildcard = apdu.windows(5).any(|bytes| bytes == WILDCARD_DEVICE);
+    let Some(named) = *quirks.elsewhere.lock().unwrap() else {
+        return;
+    };
+    if apdu[3] != READ_PROPERTY || !wildcard {
+        return;
+    }
+    let device = oid(ObjectType::DEVICE, named);
+    let mut value = BytesMut::new();
+    bacnet_encoding::primitives::encode_app_object_id(&mut value, &device);
+    let mut ack = BytesMut::from(&[1, 0, 0x30, apdu[2], READ_PROPERTY][..]);
+    ReadPropertyACK {
+        object_identifier: device,
+        property_identifier: PropertyIdentifier::OBJECT_IDENTIFIER,
+        property_array_index: None,
+        property_value: value.to_vec(),
+    }
+    .encode(&mut ack)
+    .unwrap();
+    inject_from(handle, ack.to_vec(), ELSEWHERE);
+}
+
+/// The value the quirks answer `request` with in place of the device: its
+/// Time_Of_Device_Restart, or the instance it names itself by the
+/// wildcard.
+fn faked(quirks: &Quirks, request: &ReadPropertyRequest) -> Option<Vec<u8>> {
+    let device = request.object_identifier;
+    match request.property_identifier {
+        PropertyIdentifier::TIME_OF_DEVICE_RESTART => {
+            let time = (*quirks.restart_time.lock().unwrap())?;
+            Some(vec![0x21, time])
+        }
+        PropertyIdentifier::OBJECT_IDENTIFIER
+            if device.object_type() == ObjectType::DEVICE
+                && device.instance_number() != ObjectIdentifier::WILDCARD_INSTANCE
+                && device.instance_number() != LAB
+                && (quirks.any_device.load(Ordering::Relaxed)
+                    || quirks.self_device.load(Ordering::Relaxed)) =>
+        {
+            let answered = match quirks.any_device.load(Ordering::Relaxed) {
+                true => device,
+                false => oid(ObjectType::DEVICE, LAB),
+            };
+            let mut value = BytesMut::new();
+            bacnet_encoding::primitives::encode_app_object_id(&mut value, &answered);
+            Some(value.to_vec())
+        }
+        PropertyIdentifier::OBJECT_IDENTIFIER
+            if device.object_type() == ObjectType::DEVICE
+                && device.instance_number() == ObjectIdentifier::WILDCARD_INSTANCE =>
+        {
+            let named = (*quirks.named.lock().unwrap())?;
+            let mut value = BytesMut::new();
+            bacnet_encoding::primitives::encode_app_object_id(
+                &mut value,
+                &oid(ObjectType::DEVICE, named),
+            );
+            Some(value.to_vec())
+        }
+        _ => None,
+    }
+}
+
+/// Whether a unicast goes on to the device, after the quirks have had their
+/// say: a confirmed request is recorded, and the ones the device would
+/// refuse or abort are answered here instead.
+fn forwards(
+    frame: &bacnet_transport::test_transport::SentFrame,
+    quirks: &Quirks,
+    sent: &Mutex<Vec<(u8, Instant, u8)>>,
+    handle: &TestTransportHandle,
+) -> bool {
+    let Ok(decoded) = decode_npdu(frame.npdu.clone()) else {
+        return true;
+    };
+    let apdu = &decoded.payload;
+    if !decoded.is_network_message() && apdu.len() >= 4 && apdu[0] >> 4 == 0 {
+        let (invoke, service) = (apdu[2], apdu[3]);
+        let station = frame.mac.first().copied().unwrap_or_default();
+        sent.lock()
+            .unwrap()
+            .push((service, Instant::now(), station));
+        if frame.mac.as_slice() == [ELSEWHERE] {
+            answer_elsewhere(handle, quirks, apdu);
+            return false;
+        }
+        if quirks.muted.load(Ordering::Relaxed) {
+            return false;
+        }
+        if decoded.destination.is_some() {
+            // The lab device routes nothing. For the station behind it, an
+            // RPM gets AI 1's Present_Value (10.0) as if from the station,
+            // any other read the station's refusal of the object, and a
+            // subscription no answer.
+            match service {
+                RPM => answer_routed(
+                    handle,
+                    vec![
+                        0x30, invoke, RPM, 0x0C, 0, 0, 0, 1, 0x1E, 0x29, 0x55, 0x4E, 0x44, 0x41,
+                        0x20, 0, 0, 0x4F, 0x1F,
+                    ],
+                ),
+                SUBSCRIBE_COV => {}
+                _ => {
                     let class = ErrorClass::OBJECT.to_raw() as u8;
                     let code = ErrorCode::UNKNOWN_OBJECT.to_raw() as u8;
-                    self.answer(vec![0x50, invoke, RPM, 0x91, class, 0x91, code]);
-                    return Ok(());
+                    answer_routed(handle, vec![0x50, invoke, service, 0x91, class, 0x91, code]);
                 }
             }
-            if service == SUBSCRIBE_COV && take(&quirks.swallow_cov) {
-                return Ok(());
-            }
-        } else if self.quirks.muted.load(Ordering::Relaxed) {
-            return Ok(());
+            return false;
         }
-        self.inner.send_unicast(npdu, mac).await
-    }
-    async fn send_broadcast(&self, npdu: &[u8]) -> Result<(), Error> {
-        self.inner.send_broadcast(npdu).await
-    }
-    fn local_mac(&self) -> &[u8] {
-        self.inner.local_mac()
-    }
-    fn local_receive_apdu_capacity(&self) -> u16 {
-        self.inner.local_receive_apdu_capacity()
+        if service == READ_PROPERTY
+            && let Some(own) = *quirks.own_device.lock().unwrap()
+            && let Ok(request) = ReadPropertyRequest::decode(&apdu[4..])
+            && request.object_identifier == oid(ObjectType::DEVICE, LAB)
+            && request.property_identifier == PropertyIdentifier::OBJECT_IDENTIFIER
+        {
+            answer_own(handle, invoke, own);
+            return false;
+        }
+        if service == READ_PROPERTY
+            && quirks.deny_missing.load(Ordering::Relaxed)
+            && let Ok(request) = ReadPropertyRequest::decode(&apdu[4..])
+            && request.object_identifier.object_type() == ObjectType::DEVICE
+            && ![LAB, ObjectIdentifier::WILDCARD_INSTANCE]
+                .contains(&request.object_identifier.instance_number())
+        {
+            let class = ErrorClass::PROPERTY.to_raw() as u8;
+            let code = ErrorCode::UNKNOWN_PROPERTY.to_raw() as u8;
+            answer(handle, vec![0x50, invoke, service, 0x91, class, 0x91, code]);
+            return false;
+        }
+        if service == READ_PROPERTY
+            && let Ok(request) = ReadPropertyRequest::decode(&apdu[4..])
+            && let Some(value) = faked(quirks, &request)
+        {
+            let mut ack = BytesMut::from(&[0x30, invoke, READ_PROPERTY][..]);
+            // A device read by the wildcard instance answers as itself.
+            let named = *quirks.named.lock().unwrap();
+            let object = match (request.property_identifier, named) {
+                (PropertyIdentifier::OBJECT_IDENTIFIER, Some(named)) => {
+                    oid(ObjectType::DEVICE, named)
+                }
+                _ => request.object_identifier,
+            };
+            ReadPropertyACK {
+                object_identifier: object,
+                property_identifier: request.property_identifier,
+                property_array_index: None,
+                property_value: value,
+            }
+            .encode(&mut ack)
+            .unwrap();
+            answer(handle, ack.to_vec());
+            return false;
+        }
+        let wildcard = apdu.windows(5).any(|bytes| bytes == WILDCARD_DEVICE);
+        if service == READ_PROPERTY && wildcard && quirks.refuse_wildcard.load(Ordering::Relaxed) {
+            let class = ErrorClass::OBJECT.to_raw() as u8;
+            let code = ErrorCode::UNKNOWN_OBJECT.to_raw() as u8;
+            answer(handle, vec![0x50, invoke, service, 0x91, class, 0x91, code]);
+            return false;
+        }
+        if service == RPM && wildcard && quirks.reject_wildcard_rpm.load(Ordering::Relaxed) {
+            let reason = RejectReason::UNRECOGNIZED_SERVICE.to_raw();
+            answer(handle, vec![0x60, invoke, reason]);
+            return false;
+        }
+        if service == RPM {
+            if quirks.refuse_rpm.load(Ordering::Relaxed) {
+                let reason = RejectReason::UNRECOGNIZED_SERVICE.to_raw();
+                answer(handle, vec![0x60, invoke, reason]);
+                return false;
+            }
+            if take(&quirks.abort_rpm) {
+                let reason = AbortReason::SEGMENTATION_NOT_SUPPORTED.to_raw();
+                answer(handle, vec![0x71, invoke, reason]);
+                return false;
+            }
+            if quirks.fail_rpm.load(Ordering::Relaxed) {
+                let class = ErrorClass::OBJECT.to_raw() as u8;
+                let code = ErrorCode::UNKNOWN_OBJECT.to_raw() as u8;
+                answer(handle, vec![0x50, invoke, RPM, 0x91, class, 0x91, code]);
+                return false;
+            }
+        }
+        if service == SUBSCRIBE_COV && take(&quirks.swallow_cov) {
+            return false;
+        }
+        if service == SUBSCRIBE_COV && take(&quirks.full_cov) {
+            let class = ErrorClass::RESOURCES.to_raw() as u8;
+            let code = ErrorCode::NO_SPACE_TO_ADD_LIST_ELEMENT.to_raw() as u8;
+            answer(
+                handle,
+                vec![0x50, invoke, SUBSCRIBE_COV, 0x91, class, 0x91, code],
+            );
+            return false;
+        }
+        if service == SUBSCRIBE_COV && quirks.short_lifetimes.load(Ordering::Relaxed) {
+            let class = ErrorClass::SERVICES.to_raw() as u8;
+            let code = ErrorCode::VALUE_OUT_OF_RANGE.to_raw() as u8;
+            answer(
+                handle,
+                vec![0x50, invoke, SUBSCRIBE_COV, 0x91, class, 0x91, code],
+            );
+            return false;
+        }
+        if [SUBSCRIBE_COV, SUBSCRIBE_COV_PROPERTY].contains(&service)
+            && quirks.refuse_cov.load(Ordering::Relaxed)
+        {
+            let reason = RejectReason::UNRECOGNIZED_SERVICE.to_raw();
+            answer(handle, vec![0x60, invoke, reason]);
+            return false;
+        }
+        true
+    } else {
+        !quirks.muted.load(Ordering::Relaxed)
     }
 }
 
 pub(super) struct Lab {
-    pub(super) hub: Hub<Link>,
-    pub(super) engine: Arc<Engine<Link>>,
+    pub(super) hub: Hub<TestTransport>,
+    pub(super) client: Client<TestTransport>,
     pub(super) server: BACnetServer<LoopbackTransport>,
     pub(super) quirks: Arc<Quirks>,
-    sent: Arc<Mutex<Vec<(u8, Instant)>>>,
+    sent: Arc<Mutex<Vec<(u8, Instant, u8)>>>,
+    /// Frames from the lab device's MAC, as another device there sends.
+    link: TestTransportHandle,
 }
 
 pub(super) fn oid(object_type: ObjectType, instance: u32) -> ObjectIdentifier {
@@ -189,7 +580,7 @@ pub(super) fn nc(instance: u32) -> ObjectIdentifier {
 
 pub(super) fn object(object: ObjectIdentifier) -> Point {
     Point {
-        device: LAB,
+        device: super::Binding::At(lab_at()),
         object,
         watched: Watched::Object,
     }
@@ -233,26 +624,105 @@ impl Lab {
             apdu_retries: 0,
             ..ClientConfig::default()
         };
-        let link = Link {
-            inner: client_port,
-            quirks: Arc::clone(&quirks),
-            sent: Arc::clone(&sent),
-            inject: Arc::new(Mutex::new(None)),
-        };
-        let client = BACnetClient::start(config, link).await.unwrap();
-        client.add_device(LAB, &[2]).await.unwrap();
-        let engine = Arc::new(Engine::new(
-            Arc::new(client),
-            Arc::new(RequestLimits::new(0)),
-        ));
-        let hub = Hub::new(Arc::clone(&engine), options).unwrap();
+        let (port, link) = link(client_port, Arc::clone(&quirks), Arc::clone(&sent));
+        let low = BACnetClient::start(config, port).await.unwrap();
+        low.add_device(LAB, &[2]).await.unwrap();
+        let client = Client::new(Arc::new(low), Arc::new(RequestLimits::new(0)));
+        let hub = Hub::new(client.clone(), options).unwrap();
         Self {
             hub,
-            engine,
+            client,
             server,
             quirks,
             sent,
+            link,
         }
+    }
+
+    /// An I-Am for device `instance` from the lab device's MAC: another
+    /// device announcing itself there when `instance` isn't [`LAB`].
+    pub(super) fn announce(&self, instance: u32) {
+        let mut service = BytesMut::new();
+        IAmRequest {
+            object_identifier: oid(ObjectType::DEVICE, instance),
+            max_apdu_length: 1476,
+            segmentation_supported: Segmentation::NO_SEGMENTATION,
+            vendor_id: 42,
+        }
+        .encode(&mut service);
+        self.unconfirmed(UnconfirmedServiceChoice::I_AM, service);
+    }
+
+    /// An UnconfirmedCOVNotification from the lab device's MAC to
+    /// subscriber `process`, as from device `instance`: `object`'s
+    /// Present_Value is `value`.
+    pub(super) fn notify(&self, process: u32, instance: u32, object: ObjectIdentifier, value: f32) {
+        let real = [&[0x44][..], &value.to_be_bytes()].concat();
+        let values = vec![(PropertyIdentifier::PRESENT_VALUE, real)];
+        self.notify_values(process, instance, object, values);
+    }
+
+    /// An UnconfirmedCOVNotification from the lab device's MAC to
+    /// subscriber `process`, as from device `instance`, about `object`,
+    /// carrying `values` (encoded).
+    pub(super) fn notify_values(
+        &self,
+        process: u32,
+        instance: u32,
+        object: ObjectIdentifier,
+        values: Vec<(PropertyIdentifier, Vec<u8>)>,
+    ) {
+        let mut service = BytesMut::new();
+        CovNotificationRequest {
+            subscriber_process_identifier: process,
+            initiating_device_identifier: oid(ObjectType::DEVICE, instance),
+            monitored_object_identifier: object,
+            time_remaining: 300,
+            list_of_values: values
+                .into_iter()
+                .map(|(property_identifier, value)| BACnetPropertyValue {
+                    property_identifier,
+                    property_array_index: None,
+                    value,
+                    priority: None,
+                })
+                .collect(),
+        }
+        .encode(&mut service)
+        .unwrap();
+        self.unconfirmed(
+            UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION,
+            service,
+        );
+    }
+
+    fn unconfirmed(&self, service_choice: UnconfirmedServiceChoice, service: BytesMut) {
+        let apdu = Apdu::UnconfirmedRequest(UnconfirmedRequest {
+            service_choice,
+            service_request: service.freeze(),
+        });
+        let mut frame = BytesMut::from(&[1u8, 0][..]);
+        encode_apdu(&mut frame, &apdu).unwrap();
+        inject(&self.link, frame.to_vec());
+    }
+
+    /// Give the client's discovery table a router to [`routed_at`]'s
+    /// network: the lab device's MAC.
+    pub(super) async fn route(&self) {
+        let config = bacnet_client::discovery::RoutedDeviceConfig {
+            instance: 2002,
+            router_mac: vec![2],
+            remote_network: 9,
+            remote_mac: vec![7],
+            max_apdu_length: 1476,
+            segmentation_supported: bacnet_types::enums::Segmentation::NO_SEGMENTATION,
+            max_segments_accepted: None,
+        };
+        self.client
+            .low_level()
+            .add_routed_device(config)
+            .await
+            .unwrap();
     }
 
     /// Confirmed requests of `service` sent so far, at or after `from`.
@@ -261,7 +731,18 @@ impl Lab {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(s, at)| *s == service && *at >= from)
+            .filter(|(s, at, _)| *s == service && *at >= from)
+            .count()
+    }
+
+    /// Confirmed requests of `service` sent to the station at MAC
+    /// `station` (the lab device's 2, or [`ELSEWHERE`]), at or after `from`.
+    pub(super) fn sent_to(&self, service: u8, station: u8, from: Instant) -> usize {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(s, at, to)| *s == service && *at >= from && *to == station)
             .count()
     }
 
@@ -271,14 +752,19 @@ impl Lab {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(s, _)| *s == service)
-            .map(|(_, at)| *at)
+            .filter(|(s, _, _)| *s == service)
+            .map(|(_, at, _)| *at)
             .collect()
     }
 
     /// Every confirmed request's service, in order.
     pub(super) fn services(&self) -> Vec<u8> {
-        self.sent.lock().unwrap().iter().map(|(s, _)| *s).collect()
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(s, _, _)| *s)
+            .collect()
     }
 
     /// The device's subscription table.
@@ -308,13 +794,13 @@ impl Lab {
     pub(super) async fn stop(self) {
         assert!(self.hub.shutdown(Duration::from_secs(30)).await);
         drop(self.hub);
-        let Ok(engine) = Arc::try_unwrap(self.engine) else {
-            panic!("the hub let go of the engine");
+        let Some(low) = self.client.into_low_level() else {
+            panic!("the hub let go of the client");
         };
-        let Ok(mut client) = Arc::try_unwrap(engine.client) else {
-            panic!("the engine holds the only client");
+        let Ok(mut low) = Arc::try_unwrap(low) else {
+            panic!("the client holds the only low-level client");
         };
-        client.stop().await.unwrap();
+        low.stop().await.unwrap();
         let mut server = self.server;
         server.stop().await.unwrap();
     }

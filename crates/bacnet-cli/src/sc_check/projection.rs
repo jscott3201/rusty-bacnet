@@ -1,7 +1,10 @@
 //! CLI-owned serialization and observation severity; no TLS policy is applied.
 
 use super::{Diagnostic, Document, ExecutionError, Summary, UNASSESSED};
-use bacnet_transport::sc_tls::{ScCertificateMetadata, inspection::*};
+use bacnet_transport::sc::{REQUIRED_SIGNATURE, ScPeerChainLimit};
+use bacnet_transport::sc_tls::{
+    ScCertificateMetadata, ScPublicKeyAlgorithm, ScSignatureAlgorithm, inspection::*,
+};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -24,6 +27,9 @@ pub(super) struct Certificate<'a> {
     pub(super) role: &'static str,
     pub(super) index: usize,
     pub(super) sha256: String,
+    /// The key pin of the certificate's public key (#2855), as a hub dial
+    /// compares it: take a hub's pin from its certificate file here.
+    pub(super) spki_sha256: Option<String>,
     pub(super) metadata: Option<Metadata<'a>>,
     pub(super) validity: &'static str,
     pub(super) expiry: &'static str,
@@ -40,6 +46,10 @@ pub(super) struct Metadata<'a> {
     pub(super) not_after_unix: i64,
     pub(super) public_key_algorithm_oid: &'a str,
     pub(super) signature_algorithm_oid: &'a str,
+    /// The algorithms by the transport's names (#2871); an object
+    /// identifier only where it has none.
+    pub(super) public_key_algorithm: String,
+    pub(super) signature_algorithm: String,
     pub(super) text_truncated: bool,
 }
 impl<'a> From<&'a ScCertificateMetadata> for Metadata<'a> {
@@ -51,6 +61,8 @@ impl<'a> From<&'a ScCertificateMetadata> for Metadata<'a> {
             not_after_unix: value.not_after_unix(),
             public_key_algorithm_oid: value.public_key_algorithm_oid(),
             signature_algorithm_oid: value.signature_algorithm_oid(),
+            public_key_algorithm: value.public_key_algorithm().to_string(),
+            signature_algorithm: value.signature_algorithm().to_string(),
             text_truncated: value.text_truncated(),
         }
     }
@@ -80,17 +92,14 @@ pub(super) fn completed(report: &ScPemInspection) -> Document<Inspection<'_>> {
     let diagnostics = diagnostics(report);
     let mut summary = Summary::default();
     for diagnostic in &diagnostics {
-        match diagnostic.severity {
-            "error" => summary.errors += 1,
-            "warning" => summary.warnings += 1,
-            _ => summary.notices += 1,
-        }
+        summary.count(diagnostic.severity);
     }
     Document {
         outcome: "completed",
         summary: Some(summary),
         diagnostics,
         error: None,
+        connection: None,
         unassessed: UNASSESSED,
         inspection: Some(Inspection {
             inspected_at_unix: report.inspected_at_unix,
@@ -108,11 +117,8 @@ pub(super) fn completed(report: &ScPemInspection) -> Document<Inspection<'_>> {
                 .map(|value| Certificate {
                     role: value.role.as_str(),
                     index: value.index,
-                    sha256: value
-                        .sha256
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect(),
+                    sha256: bacnet_ops::octets::hex(&value.sha256),
+                    spki_sha256: value.spki_sha256.map(|pin| pin.to_string()),
                     metadata: value.metadata.as_ref().map(Metadata::from),
                     validity: value.validity.as_str(),
                     expiry: value.expiry.as_str(),
@@ -349,24 +355,117 @@ pub(super) fn diagnostics(report: &ScPemInspection) -> Vec<Diagnostic> {
             "Direct issuance by a --sc-ca CA could not be established: the leaf could not be read, or a candidate CA uses a signature algorithm this check does not support.",
         ),
     }
+    if let Some(outside) = beyond_required_profile(report) {
+        result.push(diagnostic(
+            ScInputRole::Identity,
+            Some(0),
+            "algorithm",
+            "beyond_required_profile",
+            "warning",
+            &format!(
+                "Outside the BACnet/SC required profile (Annex AB.7.4, addendum cd), whose one \
+                 signature is {REQUIRED_SIGNATURE}: {outside}. Peers of this stack verify it; a \
+                 peer that implements only that profile cannot, and its TLS handshake with this \
+                 node fails. Keep P-256 unless every peer of the site is known to verify this."
+            ),
+        ));
+    }
+    // This node presents every certificate of its identity file. A peer at
+    // the default peer chain limit refuses a longer chain on its count, and
+    // the refused node reads only certificate_unknown, no count (#2891).
+    let presented = report
+        .certificates
+        .iter()
+        .filter(|cert| cert.role == ScInputRole::Identity)
+        .count();
+    let limit = ScPeerChainLimit::DEFAULT;
+    if presented > limit.get() {
+        result.push(diagnostic(
+            ScInputRole::Identity,
+            None,
+            "chain",
+            "over_default_limit",
+            "warning",
+            &format!(
+                "The certificate file holds {presented} certificates, all of which this node \
+                 presents. A hub or direct peer at the default peer chain limit refuses more \
+                 than {limit} with a certificate_unknown alert that names no count. Leave out \
+                 the root CA and any \
+                 CA the peers do not need, or have each peer's limit raised."
+            ),
+        ));
+    }
     if !report.peer_trust_supplied {
         result.push(diagnostic(ScInputRole::PeerTrust, None, "peer_trust", "not_assessed", "notice",
             "No peer-trust file was supplied. Supply --sc-ca to inventory that file and to check that one of its CAs issued the identity leaf directly."));
     }
+    sort(&mut result);
+    result
+}
+
+/// The documented order of diagnostics: by role (identity, peer trust,
+/// private key, then none), then index, area and code.
+pub(super) fn sort(diagnostics: &mut [Diagnostic]) {
     let role = |value: Option<&str>| match value {
         Some("identity") => 0,
         Some("peer_trust") => 1,
         Some("private_key") => 2,
         _ => 3,
     };
-    result.sort_by(|a, b| {
+    diagnostics.sort_by(|a, b| {
         role(a.role)
             .cmp(&role(b.role))
             .then(a.index.cmp(&b.index))
             .then(a.area.cmp(b.area))
             .then(a.code.cmp(&b.code))
     });
-    result
+}
+
+/// What lies outside the required profile's one signature, ECDSA on P-256
+/// with SHA-256, in words (#2873): the identity leaf's key, which signs this
+/// node's handshakes; the signature on the leaf; and the key of the
+/// trust-file CA that made it, when the direct-issuer check found one. A
+/// peer with that profile alone can verify none of them. `None` when all of
+/// them are P-256 and SHA-256, or the leaf did not decode.
+fn beyond_required_profile(report: &ScPemInspection) -> Option<String> {
+    let metadata = |role, index| {
+        report
+            .certificates
+            .iter()
+            .find(|cert| cert.role == role && cert.index == index)?
+            .metadata
+            .as_ref()
+    };
+    let leaf = metadata(ScInputRole::Identity, 0)?;
+    let p256 = |key: &ScPublicKeyAlgorithm| {
+        matches!(
+            key,
+            ScPublicKeyAlgorithm::EcP256 | ScPublicKeyAlgorithm::Unknown
+        )
+    };
+    let mut outside = Vec::new();
+    if !p256(leaf.public_key_algorithm()) {
+        outside.push(format!("the leaf's key is {}", leaf.public_key_algorithm()));
+    }
+    if !matches!(
+        leaf.signature_algorithm(),
+        ScSignatureAlgorithm::EcdsaSha256 | ScSignatureAlgorithm::Unknown
+    ) {
+        outside.push(format!(
+            "its CA signed it with {}",
+            leaf.signature_algorithm()
+        ));
+    }
+    let ca = report
+        .direct_issuer_index
+        .and_then(|index| metadata(ScInputRole::PeerTrust, index));
+    if let Some(ca) = ca.filter(|ca| !p256(ca.public_key_algorithm())) {
+        outside.push(format!(
+            "the --sc-ca CA that signed it has a key of {}",
+            ca.public_key_algorithm()
+        ));
+    }
+    (!outside.is_empty()).then(|| outside.join(", "))
 }
 
 pub(super) fn input_error(error: ScInspectionError) -> ExecutionError {
@@ -395,6 +494,12 @@ pub(super) fn input_error(error: ScInspectionError) -> ExecutionError {
                 }
                 ScInputErrorKind::MissingPrivateKey => {
                     "No supported unencrypted private key was found. Check the selected key file."
+                }
+                ScInputErrorKind::MultiplePrivateKeys => {
+                    "The key file holds more than one private key. Keep only the key of the operational certificate."
+                }
+                ScInputErrorKind::UnsupportedPrivateKey => {
+                    "The private key is encrypted or in a form TLS can't use, such as OpenSSH. Convert it to unencrypted PKCS#8 PEM."
                 }
                 ScInputErrorKind::ClockOutOfRange => {
                     "The clock cannot be represented in signed Unix seconds. Supply --at-unix explicitly."

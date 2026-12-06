@@ -3,10 +3,13 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Refusal};
+use bacnet_types::sync::MutexExt;
 use tokio::time::Instant;
 
 use super::{HubRelayTarget, ScHub};
+use crate::port::ScPrincipal;
+use crate::rate_table::{RATE_TABLE_SOURCES, RateTable, TokenBucket};
 use crate::sc::diagnostic_throttle::DiagnosticThrottle;
 use crate::sc_frame::Vmac;
 
@@ -33,16 +36,25 @@ const TOKEN: u64 = 1_000_000_000;
 /// bursts. Exhaustion silently drops; there is no disabled/zero setting.
 /// Startup rejects every bound outside `1..=u64::MAX / 1_000_000_000`.
 ///
-/// Per-sender state belongs to the connection handler holding the registered
-/// VMAC lease, not to a peer-supplied origin. Reconnection resets that bucket,
-/// but never the hub aggregate. NPDU, Unknown and Proprietary broadcasts share
-/// both budgets. Unicast (including destination-stripped relays) and control
-/// processing are excluded. Existing activity/heartbeat policy is unchanged.
+/// A sender is a client certificate, the leaf the TLS handshake verified,
+/// never a peer-supplied origin or a connection (#2900). Reconnects and
+/// parallel connections under one certificate spend one sender budget, and
+/// so do clients that share a certificate. A certificate's bucket starts
+/// full and outlives its connections. The hub keeps one for each client it
+/// admits ([`ScHubAdmissionLimits::max_clients`](super::ScHubAdmissionLimits::max_clients)),
+/// and room for at least 256, dropping buckets that have refilled when it
+/// needs room; only when buckets of certificates no longer connected, not
+/// yet refilled, take that room do new certificates share one overflow
+/// bucket. Nothing resets the hub
+/// aggregate. NPDU, Unknown and Proprietary broadcasts share both budgets.
+/// Unicast (including destination-stripped relays) and control processing
+/// are excluded. Existing activity/heartbeat policy is unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScHubBroadcastRatePolicy {
-    /// Maximum immediate burst per registered sender connection.
+    /// Maximum immediate burst per client certificate.
     pub sender_burst: u64,
-    /// Continuous per-sender refill, in broadcast requests per second.
+    /// Continuous refill of each certificate's bucket, in broadcast requests
+    /// per second.
     pub sender_per_second: u64,
     /// Maximum immediate burst across all connections of one hub.
     pub global_burst: u64,
@@ -87,10 +99,10 @@ impl ScHubBroadcastRatePolicy {
             ("global_per_second", self.global_per_second),
         ] {
             if value == 0 || value.checked_mul(TOKEN).is_none() {
-                return Err(Error::Encoding(format!(
+                return Err(Error::InvalidConfig(Refusal::text(format!(
                     "hub broadcast {name} must be in 1..={}",
                     u64::MAX / TOKEN
-                )));
+                ))));
             }
         }
         Ok(())
@@ -121,60 +133,116 @@ impl ScHub {
     }
 }
 
+/// One bucket's bounds in nanotokens: its credit when full, and the credit
+/// it gains each nanosecond (its rate in whole tokens a second).
+#[derive(Debug, Clone, Copy)]
+struct Rate {
+    capacity: u64,
+    per_second: u64,
+}
+
+impl Rate {
+    // Bounds are validated once before construction, so the product fits.
+    fn new(burst: u64, per_second: u64) -> Self {
+        Self {
+            capacity: burst * TOKEN,
+            per_second,
+        }
+    }
+}
+
+/// Credit in nanotokens. Partial refills are kept exactly, so frequent
+/// rejected requests cannot postpone replenishment.
+#[derive(Debug, Clone, Copy)]
 struct Bucket {
     credit: u64,
-    capacity: u64,
-    rate: u64,
     updated: Instant,
 }
 
 impl Bucket {
-    // Bounds are validated once before construction. Nanotokens retain partial
-    // refills exactly: frequent rejected requests cannot postpone replenishment.
-    fn new(burst: u64, rate: u64, now: Instant) -> Self {
-        Self {
-            credit: burst * TOKEN,
-            capacity: burst * TOKEN,
-            rate,
-            updated: now,
-        }
-    }
-
-    fn take(&mut self, now: Instant) -> bool {
+    fn refill(&mut self, rate: Rate, now: Instant) {
+        // An earlier sample taken before the lock never moves the clock back.
         if now > self.updated {
             let refill = now
                 .duration_since(self.updated)
                 .as_nanos()
-                .saturating_mul(u128::from(self.rate))
-                .min(u128::from(self.capacity - self.credit));
+                .saturating_mul(u128::from(rate.per_second))
+                .min(u128::from(rate.capacity - self.credit));
             self.credit += refill as u64;
             self.updated = now;
         }
+    }
+}
+
+impl TokenBucket for Bucket {
+    type Limit = Rate;
+
+    fn full(rate: Rate, now: Instant) -> Self {
+        Self {
+            credit: rate.capacity,
+            updated: now,
+        }
+    }
+
+    fn take(&mut self, rate: Rate, now: Instant) -> bool {
+        self.refill(rate, now);
         if self.credit < TOKEN {
             return false;
         }
         self.credit -= TOKEN;
         true
     }
+
+    fn is_full(&self, rate: Rate, now: Instant) -> bool {
+        let mut probe = *self;
+        probe.refill(rate, now);
+        probe.credit == rate.capacity
+    }
 }
 
+/// Whose sender bucket a broadcast spends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Sender {
+    /// The client certificate the connection's TLS handshake verified.
+    Principal(ScPrincipal),
+    /// A connection without one, by its registered VMAC: test fixtures only.
+    Vmac(Vmac),
+}
+
+/// The sender buckets and the hub bucket, under one lock.
+struct Buckets {
+    /// Each certificate's bucket, in the transports' bounded table (#2900).
+    senders: RateTable<Sender, Bucket>,
+    /// The hub-wide bucket.
+    hub: Bucket,
+}
+
+/// One hub's broadcast budgets and drop counters, shared by its connections.
 pub(super) struct HubBudget {
-    policy: ScHubBroadcastRatePolicy,
-    bucket: Mutex<Bucket>,
+    hub_rate: Rate,
+    /// Taken only around [`Self::charge`]'s arithmetic and table lookup:
+    /// never across an await, with no other lock held or taken while it is.
+    buckets: Mutex<Buckets>,
     sender_drops: AtomicU64,
     global_drops: AtomicU64,
 }
 
 impl HubBudget {
-    pub(super) fn new(policy: ScHubBroadcastRatePolicy) -> Result<Self, Error> {
+    /// Full buckets under `policy`, with sender buckets for at most
+    /// `certificates` certificates.
+    pub(super) fn new(
+        policy: ScHubBroadcastRatePolicy,
+        certificates: usize,
+    ) -> Result<Self, Error> {
         policy.validate()?;
+        let hub_rate = Rate::new(policy.global_burst, policy.global_per_second);
+        let sender_rate = Rate::new(policy.sender_burst, policy.sender_per_second);
         Ok(Self {
-            policy,
-            bucket: Mutex::new(Bucket::new(
-                policy.global_burst,
-                policy.global_per_second,
-                Instant::now(),
-            )),
+            hub_rate,
+            buckets: Mutex::new(Buckets {
+                senders: RateTable::new(sender_rate, certificates),
+                hub: Bucket::full(hub_rate, Instant::now()),
+            }),
             sender_drops: AtomicU64::new(0),
             global_drops: AtomicU64::new(0),
         })
@@ -186,11 +254,38 @@ impl HubBudget {
             global_exhausted: self.global_drops.load(Ordering::Relaxed),
         }
     }
+
+    /// Charge one broadcast request from `sender`: its own bucket first,
+    /// then the hub's. A request the sender bucket refuses never debits the
+    /// hub bucket; one the hub bucket refuses keeps its spent sender token.
+    fn charge(&self, sender: Sender, now: Instant) -> bool {
+        let refused = {
+            let mut buckets = self.buckets.locked();
+            if !buckets.senders.admit(sender, now) {
+                Some(&self.sender_drops)
+            } else if !buckets.hub.take(self.hub_rate, now) {
+                Some(&self.global_drops)
+            } else {
+                None
+            }
+        };
+        let Some(counter) = refused else {
+            return true;
+        };
+        increment(counter);
+        false
+    }
+
+    #[cfg(test)]
+    pub(super) fn sender_capacity(&self) -> usize {
+        self.buckets.locked().senders.capacity()
+    }
 }
 
 impl Default for HubBudget {
     fn default() -> Self {
-        Self::new(ScHubBroadcastRatePolicy::default()).expect("valid default broadcast policy")
+        Self::new(ScHubBroadcastRatePolicy::default(), RATE_TABLE_SOURCES)
+            .expect("valid default broadcast policy")
     }
 }
 
@@ -200,9 +295,11 @@ tokio::task_local! {
     pub(super) static HUB_BUDGET: Arc<HubBudget>;
 }
 
+/// One connection's handle on its certificate's sender budget, with its own
+/// drop warnings.
 pub(super) struct SenderBudget {
     hub: Arc<HubBudget>,
-    bucket: Bucket,
+    principal: Option<ScPrincipal>,
     diagnostic: DiagnosticThrottle,
 }
 
@@ -214,7 +311,8 @@ fn increment(counter: &AtomicU64) {
 }
 
 impl SenderBudget {
-    pub(super) fn for_connection() -> Self {
+    /// The handle for a connection whose TLS handshake verified `principal`.
+    pub(super) fn for_connection(principal: Option<ScPrincipal>) -> Self {
         #[cfg(not(test))]
         let hub = HUB_BUDGET.with(Arc::clone);
         #[cfg(test)]
@@ -223,20 +321,19 @@ impl SenderBudget {
             // Public startup always supplies a hub-owned shared budget.
             Arc::new(HubBudget::default())
         });
-        Self::new(hub, Instant::now())
+        Self::new(hub, principal)
     }
 
-    fn new(hub: Arc<HubBudget>, now: Instant) -> Self {
-        let bucket = Bucket::new(hub.policy.sender_burst, hub.policy.sender_per_second, now);
+    fn new(hub: Arc<HubBudget>, principal: Option<ScPrincipal>) -> Self {
         Self {
             hub,
-            bucket,
+            principal,
             diagnostic: DiagnosticThrottle::new(),
         }
     }
 
     pub(super) fn admit(&mut self, target: HubRelayTarget, registered_vmac: Vmac) -> bool {
-        if self.admit_at(target, Instant::now()) {
+        if self.admit_at(target, registered_vmac, Instant::now()) {
             return true;
         }
         // Same bounded warning idiom as malformed_diag, separate from the
@@ -251,21 +348,19 @@ impl SenderBudget {
         false
     }
 
-    fn admit_at(&mut self, target: HubRelayTarget, now: Instant) -> bool {
+    fn admit_at(&self, target: HubRelayTarget, registered_vmac: Vmac, now: Instant) -> bool {
         if target != HubRelayTarget::Broadcast {
             return true;
         }
-        if !self.bucket.take(now) {
-            increment(&self.hub.sender_drops);
-            return false;
-        }
-        // One fixed-shape synchronous critical section, no I/O/await or other
-        // lock held. The sender quota limits contention from any single task.
-        if !self.hub.bucket.lock().unwrap().take(now) {
-            increment(&self.hub.global_drops);
-            return false;
-        }
-        true
+        let sender = match self.principal {
+            Some(principal) => Sender::Principal(principal),
+            // Test fixtures only: every hub TLS configuration requires a
+            // verified client certificate (sc_tls/material.rs), so a real
+            // connection always has a principal. A client picks its own
+            // VMAC, so a production path must never key its budget by one.
+            None => Sender::Vmac(registered_vmac),
+        };
+        self.hub.charge(sender, now)
     }
 }
 

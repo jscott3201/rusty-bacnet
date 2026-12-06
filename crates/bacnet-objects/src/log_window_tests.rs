@@ -110,7 +110,13 @@ impl Log {
         };
         log.set_clock(at(9, 0));
         let clock = log.clock.clone();
-        log.object_mut().bind_clock_internal(Some(clock));
+        log.object_mut()
+            .timed()
+            .unwrap()
+            .bind_clocks(&crate::traits::Clocks {
+                clock: Some(clock),
+                ..crate::traits::Clocks::default()
+            });
         log
     }
 
@@ -176,7 +182,7 @@ impl Log {
 
     /// The look the poller's pass makes; whether it logged a change.
     fn pass(&mut self) -> bool {
-        self.object_mut().refresh_log_window_internal()
+        self.object_mut().log_buffer_mut().unwrap().refresh_window()
     }
 
     /// Offer an ordinary record taken at `(date, time)`.
@@ -184,29 +190,43 @@ impl Log {
         let kind = self.kind;
         let object = self.object_mut();
         match kind {
-            Kind::Trend => object.add_trend_record(BACnetLogRecord {
-                date,
-                time,
-                log_datum: LogDatum::RealValue(1.5),
-                status_flags: None,
-            }),
-            Kind::Event => object.add_event_log_record(BACnetEventLogRecord {
-                date,
-                time,
-                log_datum: EventLogDatum::TimeChange(1.5),
-            }),
-            Kind::Multiple => object.add_trend_multiple_record(BACnetLogMultipleRecord {
-                date,
-                time,
-                log_data: LogData::Values(vec![LogValue::RealValue(1.5)]),
-            }),
+            Kind::Trend => object
+                .log_buffer_mut()
+                .unwrap()
+                .add_trend_record(BACnetLogRecord {
+                    date,
+                    time,
+                    log_datum: LogDatum::RealValue(1.5),
+                    status_flags: None,
+                }),
+            Kind::Event => {
+                object
+                    .log_buffer_mut()
+                    .unwrap()
+                    .add_event_log_record(BACnetEventLogRecord {
+                        date,
+                        time,
+                        log_datum: EventLogDatum::TimeChange(1.5),
+                    })
+            }
+            Kind::Multiple => object.log_buffer_mut().unwrap().add_trend_multiple_record(
+                BACnetLogMultipleRecord {
+                    date,
+                    time,
+                    log_data: LogData::Values(vec![LogValue::RealValue(1.5)]),
+                },
+            ),
         }
         .unwrap();
     }
 
     /// The resident records, as ReadRange serves them.
     fn seen(&self) -> Vec<Seen> {
-        let records = self.object().log_buffer_internal().unwrap();
+        let records = self
+            .object()
+            .log_buffer()
+            .and_then(|log| log.buffer_records())
+            .unwrap();
         (0..records.record_count())
             .map(|index| {
                 let mut bytes = BytesMut::new();
@@ -246,7 +266,7 @@ fn records_outside_the_window_are_ignored_and_each_change_is_logged() {
         // A record outside the window is ignored, and Enable stays TRUE.
         log.add(at(9, 30));
         assert_eq!(log.seen(), [DISABLED], "{kind:?}");
-        assert_eq!(log.read(P::LOG_ENABLE), PropertyValue::Boolean(true));
+        assert_eq!(log.read(P::ENABLE), PropertyValue::Boolean(true));
 
         // Start_Time reached: the next pass logs the opening, once.
         log.set_clock(at(10, 0));
@@ -279,16 +299,14 @@ fn while_enable_is_false_the_window_moves_without_a_record() {
     for kind in KINDS {
         let mut log = Log::new(kind);
         log.write(P::START_TIME, datetime(at(10, 0))).unwrap();
-        log.write(P::LOG_ENABLE, PropertyValue::Boolean(false))
-            .unwrap();
+        log.write(P::ENABLE, PropertyValue::Boolean(false)).unwrap();
         // While shut, the Enable change keeps logging off: no record.
         assert_eq!(log.seen(), [DISABLED], "{kind:?}");
         log.set_clock(at(10, 0));
         assert!(!log.pass(), "{kind:?}");
         assert_eq!(log.seen(), [DISABLED], "{kind:?}");
         // Enable written TRUE inside the window logs a clear status.
-        log.write(P::LOG_ENABLE, PropertyValue::Boolean(true))
-            .unwrap();
+        log.write(P::ENABLE, PropertyValue::Boolean(true)).unwrap();
         assert_eq!(log.seen(), [DISABLED, ENABLED], "{kind:?}");
         // A purge outside the window carries LOG_DISABLED.
         log.write(P::STOP_TIME, datetime(at(10, 0))).unwrap();

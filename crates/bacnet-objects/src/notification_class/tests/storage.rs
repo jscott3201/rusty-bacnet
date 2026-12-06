@@ -23,16 +23,21 @@ struct Hold {
 
 /// The test's side of a held storage: each save reports on `started` and
 /// then waits for one message on `go`. Dropping `go` lets every save through.
+// std: holds a save open on the writer thread.
+#[cfg(feature = "std")]
 pub(super) struct Held {
     pub(super) started: mpsc::Receiver<NotificationClassSnapshot>,
     pub(super) go: mpsc::Sender<()>,
 }
 
 /// Long enough for any wait on another thread in these tests.
+#[cfg_attr(not(feature = "durable-writes"), allow(dead_code))]
 pub(super) const WAIT: Duration = Duration::from_secs(10);
 
 impl MemoryPersistence {
     /// Make every later save wait for the test.
+    // std: holds a save open on the writer thread.
+    #[cfg(feature = "std")]
     pub(super) fn hold(&self) -> Held {
         let (started, started_rx) = mpsc::channel();
         let (go_tx, go) = mpsc::channel();
@@ -89,7 +94,9 @@ impl NotificationClassPersistence for MemoryPersistence {
             let _ = hold.go.recv();
         }
         if self.fail.load(Ordering::SeqCst) {
-            return Err(Error::Encoding("storage unavailable".into()));
+            return Err(Error::from(crate::snapshot::backend_failed(
+                "storage unavailable",
+            )));
         }
         *self.saved.lock().unwrap() = Some((class, snapshot.clone()));
         self.saves.fetch_add(1, Ordering::SeqCst);
@@ -108,6 +115,7 @@ pub(super) fn persistent(storage: &Arc<MemoryPersistence>) -> NotificationClass 
 }
 
 /// Block until `wait` is over, failing after [`WAIT`].
+#[cfg_attr(not(feature = "durable-writes"), allow(dead_code))]
 pub(super) fn block_on(wait: &SaveWait) {
     let (done, finished) = mpsc::channel();
     let blocking = wait.clone();

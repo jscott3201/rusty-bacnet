@@ -96,7 +96,7 @@ fn python_enable_reaches_the_enable_row() {
     .unwrap();
     assert_eq!(
         disabled
-            .read_property(PropertyIdentifier::LOG_ENABLE, None)
+            .read_property(PropertyIdentifier::ENABLE, None)
             .unwrap(),
         PropertyValue::Boolean(false)
     );
@@ -135,7 +135,7 @@ fn python_storage_path_keeps_written_values_over_the_keywords() {
         .unwrap();
     rights
         .write_property(
-            PropertyIdentifier::LOG_ENABLE,
+            PropertyIdentifier::ENABLE,
             None,
             PropertyValue::Boolean(false),
             None,
@@ -175,11 +175,10 @@ fn python_accompaniment_reaches_the_optional_row() {
     };
     let rights = access_rights(8, "AR-8", None, with(credential.clone())).unwrap();
     assert_eq!(rights.accompaniment(), Some(&credential));
-    assert!(
-        rights
-            .property_list()
-            .contains(&PropertyIdentifier::ACCOMPANIMENT)
-    );
+    assert!(bacnet_objects::property_metadata::has_property(
+        &rights.property_metadata(),
+        PropertyIdentifier::ACCOMPANIMENT
+    ));
     assert_eq!(
         rights
             .read_property(PropertyIdentifier::ACCOMPANIMENT, None)
@@ -192,11 +191,10 @@ fn python_accompaniment_reaches_the_optional_row() {
     // Omitted, the object has no Accompaniment row.
     let bare = access_rights(9, "AR-9", None, RightsSettings::default()).unwrap();
     assert_eq!(bare.accompaniment(), None);
-    assert!(
-        !bare
-            .property_list()
-            .contains(&PropertyIdentifier::ACCOMPANIMENT)
-    );
+    assert!(!bacnet_objects::property_metadata::has_property(
+        &bare.property_metadata(),
+        PropertyIdentifier::ACCOMPANIMENT
+    ));
 
     // An Access Point is the setter's refusal, and registers nothing.
     let refused = access_rights(

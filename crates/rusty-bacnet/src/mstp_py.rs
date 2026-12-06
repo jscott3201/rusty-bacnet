@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use bacnet_transport::any::AnyTransport;
@@ -10,7 +10,7 @@ use bacnet_transport::mstp::{Echo, MstpConfig, MstpTransport};
 use bacnet_transport::mstp_serial::{self, SerialConfig, TokioSerialPort};
 use bacnet_types::error::Error;
 
-const SUPPORTED_MSTP_BAUD_RATES: [u32; 6] = [9_600, 19_200, 38_400, 57_600, 76_800, 115_200];
+const SUPPORTED_MSTP_BAUD_RATES: [u32; 6] = bacnet_transport::mstp::STANDARD_BAUD_RATES;
 const SUPPORTED_MSTP_BAUD_ERROR: &str =
     "mstp_baud must be one of 9600, 19200, 38400, 57600, 76800, or 115200";
 
@@ -102,13 +102,9 @@ impl MstpTiming {
 /// Check a configuration as the transport's start does, before a port
 /// opens: ValueError with the transport's message, which names the field.
 pub(crate) fn check_config(config: &MstpConfig) -> PyResult<()> {
-    config.validate().map_err(|error| {
-        let message = match error {
-            Error::Encoding(message) => message,
-            other => other.to_string(),
-        };
-        PyValueError::new_err(message)
-    })
+    config
+        .validate()
+        .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
 /// What the port's receiver hears while it transmits, as the `mstp_echo`
@@ -156,7 +152,9 @@ pub(crate) fn build_mstp_transport(options: &MstpOptions) -> PyResult<AnyTranspo
 }
 
 /// Check the options, then open the serial port they name, declaring the
-/// echo they ask for.
+/// echo they ask for. A port that doesn't open raises
+/// `BacnetTransportError` (#1833), whose message names the port and the
+/// operating system's reason.
 fn open_port(options: &MstpOptions) -> PyResult<TokioSerialPort> {
     let path = validate_mstp_config(
         options.serial_port.as_deref(),
@@ -171,17 +169,8 @@ fn open_port(options: &MstpOptions) -> PyResult<TokioSerialPort> {
         port_name: path.to_string(),
         baud_rate: options.baud,
     })
-    .map_err(serial_error)?;
+    .map_err(crate::errors::to_py_err)?;
     Ok(serial.with_echo(echo))
-}
-
-/// A serial failure as RuntimeError, with the serial layer's own message.
-fn serial_error(error: Error) -> PyErr {
-    let message = match error {
-        Error::Encoding(message) => message,
-        other => other.to_string(),
-    };
-    PyRuntimeError::new_err(message)
 }
 
 /// List the serial ports the operating system reports, as names to pass as
@@ -195,7 +184,7 @@ pub fn list_serial_ports(py: Python<'_>) -> PyResult<Vec<String>> {
     py.detach(mstp_serial::available_ports)
         .map_err(|error| match error {
             Error::Transport(io) => PyErr::from(io),
-            other => serial_error(other),
+            other => crate::errors::to_py_err(other),
         })
 }
 
@@ -269,6 +258,38 @@ mod tests {
             "mstp_max_info_frames must be in 1..=255",
             true,
         );
+    }
+
+    /// Every Python owner of an MS/TP port starts from the host tools' rate
+    /// (#2560): the `mstp_baud` keyword's default, written as a literal in
+    /// each `#[pyo3(signature)]` so `help()` shows it, is
+    /// `bacnet_transport::mstp::HOST_BAUD_RATE`.
+    #[test]
+    fn the_mstp_baud_defaults_are_the_host_rate() {
+        use pyo3::types::PyAnyMethods;
+        Python::initialize();
+        Python::attach(|py| {
+            let inspect = py.import("inspect").unwrap();
+            let classes = [
+                py.get_type::<crate::client::BACnetClient>(),
+                py.get_type::<crate::server::BACnetServer>(),
+                py.get_type::<crate::endpoint::PyMstpEndpoint>(),
+            ];
+            for class in classes {
+                let default = inspect
+                    .call_method1("signature", (&class,))
+                    .unwrap()
+                    .getattr("parameters")
+                    .unwrap()
+                    .get_item("mstp_baud")
+                    .unwrap()
+                    .getattr("default")
+                    .unwrap()
+                    .extract::<u32>()
+                    .unwrap();
+                assert_eq!(default, bacnet_transport::mstp::HOST_BAUD_RATE, "{class}");
+            }
+        });
     }
 
     #[test]
@@ -368,10 +389,15 @@ mod tests {
         }
     }
 
+    /// A valid configuration gets as far as opening the port, which isn't
+    /// there: `BacnetTransportError`, an `OSError` whose `errno` is
+    /// `ENOENT` and whose `strerror` names the port (#1833).
     #[test]
     fn valid_configuration_reaches_serial_open() {
         Python::initialize();
+        let path = missing_serial_path();
         let result = build_mstp_transport(&MstpOptions {
+            serial_port: Some(path.clone()),
             baud: 115_200,
             max_info_frames: 255,
             extended_frames: true,
@@ -389,9 +415,20 @@ mod tests {
             Err(err) => err,
         };
         Python::attach(|py| {
-            assert!(err.is_instance_of::<PyRuntimeError>(py));
-            let message = err.value(py).to_string();
-            assert!(message.starts_with("Serial open failed"), "{message}");
+            let value = err.value(py);
+            assert_eq!(value.get_type().name().unwrap(), "BacnetTransportError");
+            assert!(err.is_instance_of::<crate::errors::BacnetError>(py));
+            assert!(err.is_instance_of::<pyo3::exceptions::PyOSError>(py));
+            let errno: i32 = value.getattr("errno").unwrap().extract().unwrap();
+            let enoent: i32 = py
+                .import("errno")
+                .and_then(|module| module.getattr("ENOENT"))
+                .and_then(|code| code.extract())
+                .unwrap();
+            assert_eq!(errno, enoent);
+            let message: String = value.getattr("strerror").unwrap().extract().unwrap();
+            let named = format!("Serial open failed for {path}: ");
+            assert!(message.starts_with(&named), "{message}");
             assert_eq!(
                 message.matches("Serial open failed").count(),
                 1,

@@ -15,7 +15,7 @@
 use std::net::{Ipv4Addr, UdpSocket};
 use std::time::{Duration, Instant};
 
-use bacnet_client::client::BACnetClient;
+use bacnet_client::client::{BACnetClient, Station};
 use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort, StartedRouter};
 use bacnet_server::server::BACnetServer;
 use bacnet_services::read_property::ReadPropertyACK;
@@ -65,7 +65,7 @@ impl Path {
 #[derive(Clone)]
 enum Target {
     Direct(Vec<u8>),
-    Routed { router: Vec<u8>, mac: Vec<u8> },
+    Routed(Station),
 }
 
 /// What has to be stopped when the scenario ends.
@@ -140,20 +140,16 @@ async fn start(path: Path, baud: u32) -> (Running, Target) {
                 let (port_1, port_2) = (free_port(), free_port());
                 let ports = [(port_1, CLIENT_NET), (port_2, SERVER_NET)]
                     .into_iter()
-                    .map(|(port, network_number)| RouterPort {
-                        transport: BipTransport::new(
-                            Ipv4Addr::LOCALHOST,
-                            port,
-                            Ipv4Addr::LOCALHOST,
-                        ),
-                        network_number,
+                    .map(|(port, network_number)| {
+                        RouterPort::new(
+                            BipTransport::new(Ipv4Addr::LOCALHOST, port, Ipv4Addr::LOCALHOST),
+                            network_number,
+                        )
                     })
                     .collect();
                 if let Some(router) = start_router(ports).await {
-                    let target = Target::Routed {
-                        router: bip_mac(port_1),
-                        mac,
-                    };
+                    let target =
+                        Target::Routed(Station::routed(&bip_mac(port_1), SERVER_NET, &mac));
                     return (Running::Bip(router, server), target);
                 }
             }
@@ -165,14 +161,11 @@ async fn start(path: Path, baud: u32) -> (Running, Target) {
                 let port_1 = free_port();
                 let bip = BipTransport::new(Ipv4Addr::LOCALHOST, port_1, Ipv4Addr::LOCALHOST);
                 let ports = vec![
-                    RouterPort {
-                        transport: AnyTransport::Bip(Box::new(bip)),
-                        network_number: CLIENT_NET,
-                    },
-                    RouterPort {
-                        transport: MstpTransport::new(router_end, station(0, baud, true)).into(),
-                        network_number: SERVER_NET,
-                    },
+                    RouterPort::new(AnyTransport::Bip(Box::new(bip)), CLIENT_NET),
+                    RouterPort::new(
+                        MstpTransport::new(router_end, station(0, baud, true)).into(),
+                        SERVER_NET,
+                    ),
                 ];
                 let Some(router) = start_router(ports).await else {
                     continue;
@@ -184,10 +177,7 @@ async fn start(path: Path, baud: u32) -> (Running, Target) {
                     .build()
                     .await
                     .unwrap();
-                let target = Target::Routed {
-                    router: bip_mac(port_1),
-                    mac: vec![1],
-                };
+                let target = Target::Routed(Station::routed(&bip_mac(port_1), SERVER_NET, &[1]));
                 return (Running::Mstp(router, server), target);
             }
             panic!("no loopback UDP port the router could bind");
@@ -213,11 +203,7 @@ async fn read(
     let property = PropertyIdentifier::PRESENT_VALUE;
     match target {
         Target::Direct(mac) => client.read_property(mac, oid, property, None).await,
-        Target::Routed { router, mac } => {
-            client
-                .read_property_routed(router, SERVER_NET, mac, oid, property, None)
-                .await
-        }
+        Target::Routed(station) => client.read_property(station, oid, property, None).await,
     }
 }
 

@@ -35,6 +35,8 @@ fn families(access: PresentValueAccess, tracked: bool) -> Vec<Box<dyn BACnetObje
 pub(super) async fn fixture(obj: Box<dyn BACnetObject>, hold: bool) -> Fixture {
     let f = Fixture::new(hold);
     let mut db = clocked_test_database();
+    db.set_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24)
+        .unwrap();
     db.add(obj).unwrap();
     *f.db.write().await = db;
     f
@@ -297,7 +299,7 @@ async fn value_source_cov_noncommandable_flags_and_final_correction() {
 fn value_source_cov_noncommandable_admission_requires_tracking() {
     use bacnet_services::cov::SubscribeCOVPropertyRequest;
     use bacnet_services::cov_multiple::{
-        COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+        CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
     };
     use bacnet_types::constructed::PropertyReference;
     for kind in [CovNotificationKind::Single, CovNotificationKind::Multiple] {
@@ -336,9 +338,9 @@ fn value_source_cov_noncommandable_admission_requires_tracking() {
                                 lifetime: Some(300),
                                 max_notification_delay: Some(0),
                                 list_of_cov_subscription_specifications: vec![
-                                    COVSubscriptionSpecification {
+                                    CovSubscriptionSpecification {
                                         monitored_object_identifier: oid,
-                                        list_of_cov_references: vec![COVReference {
+                                        list_of_cov_references: vec![CovReference {
                                             monitored_property: PropertyReference {
                                                 property_identifier:
                                                     PropertyIdentifier::VALUE_SOURCE,
@@ -381,7 +383,7 @@ fn value_source_cov_noncommandable_admission_requires_tracking() {
 async fn observation(
     f: &Fixture,
     sub: &CovSubscriptionSnapshot,
-) -> Option<crate::cov::CovObservation> {
+) -> Option<bacnet_device_core::cov::CovObservation> {
     f.table
         .read()
         .await

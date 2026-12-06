@@ -2,10 +2,12 @@
 mod support;
 use support::*;
 
-#[tokio::test]
+/// The client takes the number from the answer to its question and then
+/// answers a question sent to it with that number.
+#[tokio::test(start_paused = true)]
 async fn client_number_learns_and_answers_through_network_intake() {
     let (mut client, inbound, mut outbound, _) = harness(false).await;
-    inject(&inbound, &[1, 0x80, 0x13, 0, 77, 1], true).await;
+    teach(&client, &inbound, &mut outbound, 77, 1).await;
     inject(&inbound, QUERY, false).await;
     let sent = bounded(outbound.recv()).await.unwrap();
     assert!(sent.destination.is_empty());
@@ -13,16 +15,26 @@ async fn client_number_learns_and_answers_through_network_intake() {
     client.stop().await.unwrap();
 }
 
+mod answering;
+mod asking;
+mod claims;
+mod folding;
 mod lifecycle;
 mod local_routes;
 mod progress;
+mod router_check;
+mod windows;
 
-#[tokio::test]
+/// Controls are taken in order; an unknown number answers nothing; each
+/// window of answers is applied by Clause 6.4.20's precedence; and nothing
+/// malformed, routed or unicast teaches or is answered.
+#[tokio::test(start_paused = true)]
 async fn client_number_fifo_unknown_precedence_and_invalid_recovery() {
     let (mut client, inbound, mut outbound, _) = harness(false).await;
     for group in [false, true] {
         inject(&inbound, QUERY, group).await;
     }
+    // Unicast: no announcement at all, so no cue either.
     inject(&inbound, &number(999, 1), false).await;
     inject(&inbound, QUERY, true).await;
     for (n, flag, expected) in [
@@ -32,11 +44,11 @@ async fn client_number_fifo_unknown_precedence_and_invalid_recovery() {
         (79, 0, 78),
         (80, 1, 80),
     ] {
-        inject(&inbound, &number(n, flag), true).await;
-        for group in [false, true] {
-            inject(&inbound, QUERY, group).await;
-            reply(&mut outbound, expected).await;
-        }
+        teach(&client, &inbound, &mut outbound, n, flag).await;
+        // Asked of the client alone, so the answer comes at once; one to
+        // a broadcast question waits (#2597, `answering`).
+        inject(&inbound, QUERY, false).await;
+        reply(&mut outbound, expected).await;
     }
     for bytes in [
         number(0, 1),
@@ -60,8 +72,8 @@ async fn client_number_fifo_unknown_precedence_and_invalid_recovery() {
     .enumerate()
     {
         inject(&inbound, &bytes, true).await;
-        inject(&inbound, &number(81 + i as u16, 1), true).await;
-        inject(&inbound, QUERY, true).await;
+        teach(&client, &inbound, &mut outbound, 81 + i as u16, 1).await;
+        inject(&inbound, QUERY, false).await;
         reply(&mut outbound, 81 + i as u16).await;
     }
     client.stop().await.unwrap();

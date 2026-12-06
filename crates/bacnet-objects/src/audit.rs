@@ -14,12 +14,12 @@ use bacnet_types::enums::{
     AuditLevel, BACnetSuccessFilter, ErrorClass, ErrorCode, EventState, ObjectType,
     PropertyIdentifier, Reliability,
 };
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, RangeError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue, StatusFlags};
 
 use crate::clock::ClockReader;
-use crate::common::read_property_list_property;
 use crate::property_metadata::PropertyMetadata;
+use crate::property_metadata::read_property_list;
 use crate::traits::BACnetObject;
 
 mod association;
@@ -34,7 +34,7 @@ mod forwarding;
 mod log_metadata;
 pub use forwarding::AuditLogForwarding;
 mod notification;
-mod persistence;
+pub(crate) mod persistence;
 mod receipt;
 mod reporter_change;
 mod reporter_delay;
@@ -52,6 +52,9 @@ pub use receipt::{
     CompletedAuditReceipt, ConfirmedAuditNotificationOutcome, MAX_AUDIT_RECEIPT_KEY_BYTES,
     MAX_COMPLETED_AUDIT_RECEIPTS,
 };
+// For the crate's table of range refusal texts (#1833).
+#[cfg(test)]
+pub(crate) use receipt::validate_receipts;
 pub use reporter_change::{
     AuditReporterAuthority, AuditReporterChangeSink, AuditReporterConfiguration,
 };
@@ -124,6 +127,10 @@ pub struct AuditLogObject {
     oid: ObjectIdentifier,
     name: String,
     description: String,
+    /// Whether `description` is one a peer wrote and storage holds
+    /// (#2407): it then wins over [`set_description`](Self::set_description)
+    /// until [`clear_written_description`](Self::clear_written_description).
+    description_kept: bool,
     log_enable: bool,
     buffer_size: u32,
     buffer: VecDeque<BACnetAuditLogRecordResult>,
@@ -148,9 +155,15 @@ impl AuditLogObject {
     /// `buffer_size` sizes a log that storage does not hold yet. A log
     /// reopened from storage keeps the Buffer_Size it stored, which a write
     /// may have changed since (#1238), and logs a warning when that differs
-    /// from `buffer_size`. To give a stored log a new size, turn Log_Enable
+    /// from `buffer_size`. To give a stored log a new size, turn Enable
     /// off, write Buffer_Size and turn it on again, or start from empty
     /// storage.
+    ///
+    /// Storage keeps a Description a peer writes too (#2407), at most
+    /// 16 KiB: it is saved before the write is answered, a write whose save
+    /// fails is refused with DEVICE / OPERATIONAL_PROBLEM, and the saved one
+    /// is served from the start and wins over
+    /// [`set_description`](Self::set_description).
     pub fn new(
         instance: u32,
         name: impl Into<String>,
@@ -159,16 +172,18 @@ impl AuditLogObject {
     ) -> Result<Self, Error> {
         let oid = ObjectIdentifier::new(ObjectType::AUDIT_LOG, instance)?;
         if buffer_size > MAX_AUDIT_RECORDS {
-            return Err(Error::OutOfRange(format!(
-                "AuditLog capacity {buffer_size} exceeds {MAX_AUDIT_RECORDS}"
-            )));
+            return Err(RangeError::new("AuditLog capacity {} exceeds {}")
+                .with_values(u64::from(buffer_size), u64::from(MAX_AUDIT_RECORDS))
+                .into());
         }
         let snapshot = match persistence.load(oid)? {
             Some(snapshot) => {
                 if snapshot.object_identifier != oid {
-                    return Err(Error::Encoding(
-                        "AuditLog persisted identity does not match configuration".into(),
-                    ));
+                    return Err(bacnet_types::error::PersistenceError::new(
+                        bacnet_types::error::PersistenceErrorKind::OtherObject,
+                        "AuditLog persisted identity does not match configuration",
+                    )
+                    .into());
                 }
                 validate_snapshot(&snapshot)?;
                 if snapshot.capacity != buffer_size {
@@ -190,6 +205,7 @@ impl AuditLogObject {
                     total_record_count: 0,
                     records: Vec::new(),
                     completed_receipts: Vec::new(),
+                    description: None,
                 };
                 validate_snapshot(&snapshot)?;
                 persistence.commit(&snapshot)?;
@@ -199,7 +215,8 @@ impl AuditLogObject {
         Ok(Self {
             oid,
             name: name.into(),
-            description: String::new(),
+            description_kept: snapshot.description.is_some(),
+            description: snapshot.description.unwrap_or_default(),
             log_enable: snapshot.log_enable,
             buffer_size: snapshot.capacity,
             buffer: snapshot.records.into(),
@@ -253,9 +270,36 @@ impl AuditLogObject {
         self.generation
     }
 
-    /// Set the description string.
+    /// Set the description string. Once storage holds a Description a
+    /// peer wrote, that one wins and this leaves it alone (#2407), until
+    /// [`clear_written_description`](Self::clear_written_description).
     pub fn set_description(&mut self, desc: impl Into<String>) {
-        self.description = desc.into();
+        if !self.description_kept {
+            self.description = desc.into();
+        }
+    }
+
+    /// The Description storage holds, one a peer wrote now or before a
+    /// restart (#2407); `None` while there is none.
+    pub fn written_description(&self) -> Option<&str> {
+        self.description_kept.then_some(self.description.as_str())
+    }
+
+    /// Drop the Description a write saved (#2407): storage keeps none from
+    /// now on, so [`set_description`](Self::set_description) applies
+    /// again. The text served now stays until it, or a write, changes it.
+    /// Commits before it returns, at the next generation; a commit that
+    /// fails keeps the written Description and returns storage's error.
+    /// Does nothing while no saved Description is held. Call it before the
+    /// object joins the database, as the setters are, not under the
+    /// database guard: it waits for its commit.
+    pub fn clear_written_description(&mut self) -> Result<(), Error> {
+        if !self.description_kept {
+            return Ok(());
+        }
+        let mut prospective = self.snapshot_for_next_generation()?;
+        prospective.description = None;
+        self.commit_and_apply(prospective)
     }
 
     fn valid_timestamp(
@@ -286,7 +330,7 @@ impl AuditLogObject {
         let generation = self
             .generation
             .checked_add(1)
-            .ok_or_else(|| Error::OutOfRange("AuditLog persistence generation exhausted".into()))?;
+            .ok_or_else(|| Error::limit_reached("AuditLog persistence generation exhausted"))?;
         let mut snapshot = self.current_snapshot();
         snapshot.generation = generation;
         Ok(snapshot)
@@ -301,11 +345,12 @@ impl AuditLogObject {
             total_record_count: self.total_record_count,
             records: self.buffer.iter().cloned().collect(),
             completed_receipts: self.completed_receipts.clone(),
+            description: self.written_description().map(String::from),
         }
     }
 }
 
-/// The log-status record a Log_Enable change appends.
+/// The log-status record a Enable change appends.
 fn log_enable_record(
     timestamp: (
         bacnet_types::primitives::Date,
@@ -477,6 +522,8 @@ impl AuditLogStorage for AuditLogObject {
 }
 
 impl BACnetObject for AuditLogObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }
@@ -490,6 +537,7 @@ impl BACnetObject for AuditLogObject {
         property: PropertyIdentifier,
         array_index: Option<u32>,
     ) -> Result<PropertyValue, Error> {
+        crate::property_metadata::check_read_array_index(self, property, array_index)?;
         match property {
             p if p == PropertyIdentifier::OBJECT_IDENTIFIER => {
                 Ok(PropertyValue::ObjectIdentifier(self.oid))
@@ -503,7 +551,7 @@ impl BACnetObject for AuditLogObject {
             p if p == PropertyIdentifier::OBJECT_TYPE => {
                 Ok(PropertyValue::Enumerated(ObjectType::AUDIT_LOG.to_raw()))
             }
-            p if p == PropertyIdentifier::LOG_ENABLE => Ok(PropertyValue::Boolean(self.log_enable)),
+            p if p == PropertyIdentifier::ENABLE => Ok(PropertyValue::Boolean(self.log_enable)),
             p if p == PropertyIdentifier::BUFFER_SIZE => {
                 Ok(PropertyValue::Unsigned(self.buffer_size as u64))
             }
@@ -553,7 +601,7 @@ impl BACnetObject for AuditLogObject {
                 Ok(PropertyValue::Enumerated(EventState::NORMAL.to_raw()))
             }
             p if p == PropertyIdentifier::PROPERTY_LIST => {
-                read_property_list_property(&self.property_list(), array_index)
+                read_property_list(&self.property_metadata(), array_index)
             }
             // ReadRange pages the ring through
             // `AuditLogStorage::retained_records`.
@@ -570,11 +618,12 @@ impl BACnetObject for AuditLogObject {
     fn write_property(
         &mut self,
         property: PropertyIdentifier,
-        _array_index: Option<u32>,
+        array_index: Option<u32>,
         value: PropertyValue,
         _priority: Option<u8>,
     ) -> Result<(), Error> {
-        if property == PropertyIdentifier::LOG_ENABLE {
+        crate::property_metadata::check_write_array_index(&*self, property, array_index)?;
+        if property == PropertyIdentifier::ENABLE {
             if let PropertyValue::Boolean(v) = value {
                 if v == self.log_enable {
                     return Ok(());
@@ -598,19 +647,11 @@ impl BACnetObject for AuditLogObject {
             ));
         }
         if property == PropertyIdentifier::DESCRIPTION {
-            if let PropertyValue::CharacterString(s) = value {
-                self.description = s;
-                return Ok(());
-            }
-            return Err(Error::protocol(
-                ErrorClass::PROPERTY,
-                ErrorCode::INVALID_DATA_TYPE,
-            ));
+            return self.write_description(&value);
         }
         Err(crate::common::unhandled_write_error(
             self.property_metadata().as_ref(),
             property,
-            _array_index,
         ))
     }
 
@@ -618,25 +659,34 @@ impl BACnetObject for AuditLogObject {
         log_metadata::for_object(self)
     }
 
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        crate::property_metadata::property_list_from_metadata(
-            log_metadata::for_object(self).as_ref(),
-        )
-    }
-
-    fn bind_clock_internal(&mut self, clock: Option<Arc<dyn ClockReader>>) {
-        self.clock = clock;
-    }
-
-    fn audit_log_storage_internal(&self) -> Option<&dyn AuditLogStorage> {
+    fn audit_log(&self) -> Option<&dyn crate::traits::AuditLog> {
         Some(self)
     }
 
-    fn audit_log_forwarding_internal(&self) -> Option<Arc<AuditLogForwarding>> {
+    fn audit_log_mut(&mut self) -> Option<&mut dyn crate::traits::AuditLog> {
+        Some(self)
+    }
+
+    #[cfg(feature = "durable-writes")]
+    fn durable_writes(&mut self) -> Option<&mut dyn crate::durable::DurableWrites> {
+        Some(self)
+    }
+
+    fn timed(&mut self) -> Option<&mut dyn crate::traits::Timed> {
+        Some(self)
+    }
+}
+
+impl crate::traits::AuditLog for AuditLogObject {
+    fn storage(&self) -> &dyn AuditLogStorage {
+        self
+    }
+
+    fn forwarding(&self) -> Option<Arc<AuditLogForwarding>> {
         self.forwarding.clone()
     }
 
-    fn set_audit_log_parent_internal(
+    fn set_parent(
         &mut self,
         parent: bacnet_types::constructed::BACnetDeviceObjectReference,
     ) -> Result<(), Error> {
@@ -644,17 +694,17 @@ impl BACnetObject for AuditLogObject {
         Ok(())
     }
 
-    fn audit_log_notification_sink_internal(
-        &mut self,
-    ) -> Option<&mut dyn AuditLogNotificationSink> {
+    fn notification_sink(&mut self) -> Option<&mut dyn AuditLogNotificationSink> {
         Some(self)
     }
+}
 
-    fn durable_writes_internal(&mut self) -> Option<&mut dyn crate::durable::DurableWrites> {
-        Some(self)
+impl crate::traits::Timed for AuditLogObject {
+    fn bind_clocks(&mut self, clocks: &crate::traits::Clocks) {
+        self.clock = clocks.clock.clone();
     }
 
-    fn advance_monotonic_time_internal(&mut self, _now: core::time::Duration) -> bool {
+    fn advance_monotonic_time(&mut self, _now: core::time::Duration) -> bool {
         self.settle_finished();
         false
     }
@@ -704,7 +754,7 @@ impl AuditReporterObject {
     }
     /// Change Description through the installed target owner, if any.
     pub fn set_description(&mut self, desc: impl Into<String>) -> Result<(), Error> {
-        AuditReporterAuthority(self).write_description(
+        AuditReporterAuthority::new(self).write_description(
             PropertyValue::CharacterString(desc.into()),
             None,
             None,
@@ -752,7 +802,7 @@ impl AuditReporterObject {
     }
 }
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 #[path = "audit/tests.rs"]
 mod tests;
 
@@ -760,7 +810,7 @@ mod tests;
 #[path = "audit/query_tests.rs"]
 mod query_tests;
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 #[path = "audit/notification_tests.rs"]
 mod notification_tests;
 
@@ -768,10 +818,12 @@ mod notification_tests;
 #[path = "audit/receipt_tests.rs"]
 mod receipt_tests;
 
+// std: these load and save through the file backend.
 #[cfg(all(test, feature = "std"))]
 #[path = "audit/persistence_receipt_tests.rs"]
 mod persistence_receipt_tests;
 
+// std: these load and save through the file backend.
 #[cfg(all(test, feature = "std"))]
 #[path = "audit/persistence_schema_tests.rs"]
 mod persistence_schema_tests;
@@ -783,10 +835,10 @@ mod reporter_configuration;
 #[path = "audit/reporter_delay_tests.rs"]
 mod reporter_delay_tests;
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 #[path = "audit/staging_tests.rs"]
 mod staging_tests;
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 #[path = "audit/buffer_tests.rs"]
 mod buffer_tests;

@@ -62,7 +62,7 @@ fn invalid_file_start_position() -> Error {
 /// Clause 18 uses FILE_ACCESS_DENIED for locked or inaccessible files,
 /// and Clause 14.2.4.1 also uses it for attempted writes to read-only files.
 /// Both handlers report a File-typed object whose
-/// `file_storage_internal` hook returns `None` this way rather than reading
+/// `file_storage` hook returns `None` this way rather than reading
 /// it as empty, and the write handler also reports a `Read_Only` that is
 /// TRUE, unreadable, or not a BOOLEAN: like the access-method gate, it
 /// fails closed instead of assuming the file is writable.
@@ -92,7 +92,8 @@ fn ack_position(actual: u64) -> Result<i32, Error> {
 /// handler, so no AtomicWriteFile can interleave the read (Clause 14
 /// atomicity); concurrent AtomicReadFile handlers are admitted and see the
 /// same unmodified contents.
-pub fn handle_atomic_read_file(
+#[cfg(test)]
+pub(crate) fn handle_atomic_read_file(
     db: &ObjectDatabase,
     service_data: &[u8],
     buf: &mut BytesMut,
@@ -116,9 +117,10 @@ impl From<Error> for AtomicReadFileFailure {
     }
 }
 
-/// Apply local request-count and complete service-ACK budgets, preserving the
-/// legacy handler's validation and storage-error precedence for admitted reads.
-#[cfg(test)]
+/// Apply local request-count and complete service-ACK budgets, keeping the
+/// unbudgeted read's validation and storage-error precedence for admitted
+/// reads.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn handle_atomic_read_file_budgeted(
     db: &ObjectDatabase,
     service_data: &[u8],
@@ -179,7 +181,7 @@ fn execute_read_file(
     // Clause 14.1 Service Procedure, first step: reject an inaccessible
     // File object before its properties are
     // consulted; an object without storage is that case.
-    if object.file_storage_internal().is_none() {
+    if object.file_storage().is_none() {
         return Err(file_access_denied().into());
     }
 
@@ -193,9 +195,7 @@ fn execute_read_file(
     };
     validate_file_access_method(object, expected)?;
 
-    let storage = object
-        .file_storage_internal()
-        .ok_or_else(file_access_denied)?;
+    let storage = object.file_storage().ok_or_else(file_access_denied)?;
 
     match request.access {
         FileAccessMethod::Stream {
@@ -283,7 +283,8 @@ fn encode_read_ack(
 /// [`FileStorage`](bacnet_objects::file::FileStorage) position contract
 /// can leave the object mutated and still draw DEVICE / INTERNAL_ERROR
 /// from the ACK conversion.
-pub fn handle_atomic_write_file(
+#[cfg(test)]
+pub(crate) fn handle_atomic_write_file(
     db: &mut ObjectDatabase,
     service_data: &[u8],
     buf: &mut BytesMut,
@@ -307,7 +308,7 @@ impl From<Error> for AtomicWriteFileFailure {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn handle_atomic_write_file_budgeted(
     db: &mut ObjectDatabase,
     service_data: &[u8],
@@ -385,7 +386,7 @@ fn execute_write_file(
     // Clause 14.2 Service Procedure, first step: reject an inaccessible
     // File object before its properties are
     // consulted; an object without storage is that case.
-    if object.file_storage_internal().is_none() {
+    if object.file_storage().is_none() {
         return Err(file_access_denied().into());
     }
 
@@ -408,9 +409,7 @@ fn execute_write_file(
     };
     validate_file_access_method(object, expected)?;
 
-    let storage = object
-        .file_storage_internal_mut()
-        .ok_or_else(file_access_denied)?;
+    let storage = object.file_storage_mut().ok_or_else(file_access_denied)?;
 
     match request.access {
         FileWriteAccessMethod::Stream {

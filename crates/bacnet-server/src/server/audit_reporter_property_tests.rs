@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::server::test_transport::TestTransport;
+use bacnet_objects::property_metadata::is_writable_property;
 use bacnet_services::{
     read_property::{ReadPropertyACK, ReadPropertyRequest},
     rpm::{ReadPropertyMultipleACK, ReadPropertyMultipleRequest},
@@ -127,7 +128,10 @@ async fn audit_reporter_monitored_objects_rp_rpm_property_list_and_pics_agree() 
                 results[0].property_array_index,
                 if configured { index } else { None }
             );
-            assert_eq!(results[0].property_value, expected.clone().ok());
+            assert_eq!(
+                results[0].property_value.as_deref(),
+                expected.as_deref().ok()
+            );
             assert_eq!(results[0].error, expected.err());
         }
         let required = vec![
@@ -166,11 +170,11 @@ async fn audit_reporter_monitored_objects_rp_rpm_property_list_and_pics_agree() 
             for row in results {
                 assert_eq!(row.error, None);
                 assert_eq!(
-                    row.property_value,
+                    row.property_value.as_deref(),
                     Some(
-                        read_wire(&fixture.server, row.property_identifier, None)
+                        &read_wire(&fixture.server, row.property_identifier, None)
                             .await
-                            .unwrap()
+                            .unwrap()[..]
                     )
                 );
             }
@@ -327,9 +331,10 @@ async fn audit_reporter_monitored_objects_network_writes_are_denied_without_muta
                         before
                     );
                     assert_eq!(
-                        object
-                            .property_list()
-                            .contains(&PropertyIdentifier::MONITORED_OBJECTS),
+                        bacnet_objects::property_metadata::has_property(
+                            &object.property_metadata(),
+                            PropertyIdentifier::MONITORED_OBJECTS
+                        ),
                         selection.is_some()
                     );
                     assert_eq!(
@@ -338,7 +343,10 @@ async fn audit_reporter_monitored_objects_network_writes_are_denied_without_muta
                             .unwrap(),
                         PropertyValue::CharacterString(String::new())
                     );
-                    assert!(!object.is_writable_property(PropertyIdentifier::MONITORED_OBJECTS));
+                    assert!(!is_writable_property(
+                        object,
+                        PropertyIdentifier::MONITORED_OBJECTS
+                    ));
                 }
                 let requests = notifications(&fixture.transport.sent);
                 if selection.is_none() && index.is_some() {
@@ -392,3 +400,56 @@ async fn audit_reporter_monitored_objects_network_writes_are_denied_without_muta
 
 #[path = "audit_delay_property_tests.rs"]
 mod delay;
+
+/// #2465: the reporter's Audit_Priority_Filter is a plain bit string in the
+/// shared table, so a NULL is no value of it, and the property is read-only
+/// on the wire. A write of NULL, or of a bit string, is refused as a denied
+/// write, never turned into the success a NULL to a nullable property gets
+/// (Clause 15.9.2), and the filter keeps its value.
+#[tokio::test]
+async fn audit_reporter_priority_filter_null_write_is_denied_and_changes_nothing() {
+    for value in [vec![0x00], vec![0x82, 0x00, 0x80]] {
+        let mut fixture = server(reporter()).await;
+        let before = read_wire(
+            &fixture.server,
+            PropertyIdentifier::AUDIT_PRIORITY_FILTER,
+            None,
+        )
+        .await
+        .unwrap();
+        let mut bytes = BytesMut::new();
+        WritePropertyRequest {
+            object_identifier: oid(ObjectType::AUDIT_REPORTER, 1),
+            property_identifier: PropertyIdentifier::AUDIT_PRIORITY_FILTER,
+            property_array_index: None,
+            property_value: value,
+            priority: None,
+        }
+        .encode(&mut bytes)
+        .unwrap();
+        let response = dispatch(
+            &fixture.server,
+            ConfirmedServiceChoice::WRITE_PROPERTY,
+            bytes.freeze(),
+        )
+        .await;
+        let Apdu::Error(error) = response else {
+            panic!("expected denial, got {response:?}")
+        };
+        assert_eq!(
+            (error.error_class, error.error_code),
+            (ErrorClass::PROPERTY, ErrorCode::WRITE_ACCESS_DENIED)
+        );
+        assert_eq!(
+            read_wire(
+                &fixture.server,
+                PropertyIdentifier::AUDIT_PRIORITY_FILTER,
+                None
+            )
+            .await
+            .unwrap(),
+            before
+        );
+        fixture.server.stop().await.unwrap();
+    }
+}

@@ -15,7 +15,8 @@
 //! - Event_Detection_Enable.
 //!
 //! It serves and takes the event rows itself, and
-//! [`impl_change_of_state_reporting!`] wires the `BACnetObject` hooks to it,
+//! [`impl_change_of_state_reporting!`] wires the object's
+//! [`EventReporting`](crate::traits::EventReporting) to it,
 //! asking the object for the watched value and its Reliability each time the
 //! server evaluates or ticks. An object adopts it in three steps:
 //!
@@ -24,13 +25,15 @@
 //! 2. offer each read and write to [`ChangeOfStateReporting::read`] and
 //!    [`ChangeOfStateReporting::write`], and take Event_State (and so the
 //!    IN_ALARM flag) from [`ChangeOfStateReporting::event_state`];
-//! 3. invoke the macro with the field and two `&self` methods returning the
-//!    watched value and the Reliability served.
+//! 3. invoke the macro with the object's type, the field and two `&self`
+//!    methods returning the watched value and the Reliability served, and
+//!    lend the capability with `crate::traits::lend_event_reporting!()`.
 //!
 //! The server's notification payload is told separately which property an
 //! object type watches and which BACnetPropertyStates choice carries it.
 
 use crate::prelude::*;
+use bacnet_time::Instant;
 use bacnet_types::bitstring::EventTransitionBits;
 use bacnet_types::enums::{ErrorClass, ErrorCode, EventState, PropertyIdentifier, Reliability};
 use bacnet_types::error::Error;
@@ -48,7 +51,7 @@ use crate::common::{self, read_generic_event_properties, write_generic_event_pro
 /// CHANGE_OF_STATE on a value it derives.
 #[derive(Debug, Clone)]
 pub(crate) struct ChangeOfStateReporting {
-    /// The detector; named as the shared event-row macros expect.
+    /// The CHANGE_OF_STATE detector.
     event_detector: ChangeOfStateDetector,
     /// Event_Time_Stamps, Event_Message_Texts and the latest transition.
     event_history: EventHistory,
@@ -76,15 +79,29 @@ impl ChangeOfStateReporting {
         self.event_detector.event_state
     }
 
+    /// The standing Event_State and Acked_Transitions, as served, give.
+    #[cfg(feature = "event-reporting")]
+    pub(crate) fn event_standing(&self) -> crate::traits::EventStanding {
+        crate::traits::EventStanding::of(
+            self.event_detector.event_state,
+            self.event_detector.acked_transitions,
+        )
+    }
+
     /// Alarm_Values as held, raw.
     pub(crate) fn alarm_values(&self) -> &[u32] {
         &self.event_detector.alarm_values
     }
 
     /// Replace Alarm_Values, checking each value as a network write would;
-    /// a refused list leaves the one held.
-    pub(crate) fn set_alarm_values(&mut self, values: Vec<u32>) -> Result<(), Error> {
-        self.event_detector.alarm_values = checked_raw_list(values, self.states)?;
+    /// a refused list leaves the one held. With `kept`, storage holds a
+    /// list a write saved: the argument is checked and the saved list stays
+    /// (#2331).
+    pub(crate) fn set_alarm_values(&mut self, values: Vec<u32>, kept: bool) -> Result<(), Error> {
+        let values = checked_raw_list(values, self.states)?;
+        if !kept {
+            self.event_detector.alarm_values = values;
+        }
         Ok(())
     }
 
@@ -100,7 +117,7 @@ impl ChangeOfStateReporting {
         if property == PropertyIdentifier::ALARM_VALUES {
             return Some(Ok(enumerated_list_value(&self.event_detector.alarm_values)));
         }
-        if let Some(result) = read_generic_event_properties!(self, property) {
+        if let Some(result) = read_generic_event_properties!(self.event_detector, property) {
             return Some(result);
         }
         self.event_history.read(property, array_index)
@@ -140,11 +157,11 @@ impl ChangeOfStateReporting {
         {
             return Some(result);
         }
-        write_generic_event_properties!(self, property, value.clone())
+        write_generic_event_properties!(self.event_detector, property, value)
     }
 
     /// Back to the starting event state with detection turned off: NORMAL,
-    /// every transition acknowledged, no countdown and an empty history
+    /// every transition acknowledged, nothing pending and an empty history
     /// (Clause 12.32.34 asks for the initial values while it stays off).
     fn reset(&mut self) {
         self.event_detector.event_state = EventState::NORMAL;
@@ -159,30 +176,42 @@ impl ChangeOfStateReporting {
         &mut self,
         watched: u32,
         reliability: Reliability,
-    ) -> Option<TransitionOutcome> {
-        if !self.event_detection_enable {
-            return None;
-        }
-        let inhibited = self.event_history.options.inhibited();
-        self.event_detector.propose(watched, reliability, inhibited)
-    }
-
-    /// The one-second tick, suspended while detection is off.
-    pub(crate) fn tick(
-        &mut self,
-        watched: u32,
-        reliability: Reliability,
+        now: Instant,
     ) -> Option<TransitionOutcome> {
         if !self.event_detection_enable {
             return None;
         }
         let inhibited = self.event_history.options.inhibited();
         self.event_detector
-            .tick_proposal(watched, reliability, inhibited)
+            .propose(watched, reliability, inhibited, now)
+    }
+
+    /// The periodic tick, suspended while detection is off.
+    pub(crate) fn tick(
+        &mut self,
+        watched: u32,
+        reliability: Reliability,
+        now: Instant,
+    ) -> Option<TransitionOutcome> {
+        if !self.event_detection_enable {
+            return None;
+        }
+        let inhibited = self.event_history.options.inhibited();
+        self.event_detector
+            .tick_proposal(watched, reliability, inhibited, now)
+    }
+
+    /// When the pending transition is due, while detection is on.
+    pub(crate) fn next_due(&self) -> Option<Instant> {
+        if !self.event_detection_enable {
+            return None;
+        }
+        self.event_detector.next_due()
     }
 
     /// Commit one transition through the shared kernel, then settle the
-    /// detector's countdown and fault edge.
+    /// detector's pending transition and fault edge. With detection off the
+    /// kernel refuses every commit.
     pub(crate) fn commit(
         &mut self,
         commit: EventTransitionCommit,
@@ -190,6 +219,7 @@ impl ChangeOfStateReporting {
     ) -> Result<(), EventTransitionCommitError> {
         let change = commit.change.clone();
         EventTransitionState::new(
+            self.event_detection_enable,
             &mut self.event_detector.event_state,
             &mut self.event_detector.acked_transitions,
             &mut self.event_history,
@@ -208,12 +238,9 @@ impl ChangeOfStateReporting {
         timestamp: &BACnetTimeStamp,
     ) -> Result<Option<EventStateChange>, Error> {
         if !self.event_detection_enable {
-            return Err(Error::protocol(
-                ErrorClass::OBJECT,
-                ErrorCode::NO_ALARM_CONFIGURED,
-            ));
+            return Err(crate::traits::no_alarm_configured());
         }
-        self.event_history.acknowledge_correlated_detailed(
+        self.event_history.acknowledge_correlated(
             &mut self.event_detector.acked_transitions,
             event_state,
             timestamp,
@@ -239,7 +266,153 @@ impl ChangeOfStateReporting {
     ) -> Option<bacnet_types::constructed::BACnetObjectPropertyReference> {
         self.event_history.options.inhibit_reference().cloned()
     }
+
+    /// The rows an object keeping its reporting settings saves (#2331),
+    /// with the object's `description` (#2364): the detector's two time
+    /// delays and Alarm_Values among them.
+    #[cfg(feature = "event-reporting")]
+    pub(crate) fn reporting_rows(
+        &self,
+        description: &str,
+    ) -> crate::write_config::reporting::ReportingRows {
+        use crate::write_config::reporting::parameters::AlgorithmDetector;
+        crate::write_config::reporting::ReportingRows {
+            notification_class: self.event_detector.notification_class,
+            event_enable: self.event_detector.event_enable,
+            notify_type: self.event_detector.notify_type,
+            event_detection_enable: self.event_detection_enable,
+            options: self.event_history.options.clone(),
+            description: description.into(),
+            algorithm: self.event_detector.parameters(),
+        }
+    }
+
+    /// Serve the saved rows of an object keeping its reporting settings,
+    /// as it is built (#2331), a saved Description into the object's
+    /// `description` (#2364). A saved time delay or Alarm_Values goes into
+    /// the detector as a write of it does: the value is stored and nothing
+    /// is evaluated.
+    #[cfg(feature = "event-reporting")]
+    pub(crate) fn restore_reporting_rows(
+        &mut self,
+        saved: &crate::write_config::ReportingWriteConfig,
+        description: &mut String,
+    ) {
+        use crate::write_config::reporting::parameters::AlgorithmDetector;
+        crate::write_config::reporting::RowFields {
+            notification_class: &mut self.event_detector.notification_class,
+            event_enable: &mut self.event_detector.event_enable,
+            notify_type: &mut self.event_detector.notify_type,
+            event_detection_enable: &mut self.event_detection_enable,
+            options: &mut self.event_history.options,
+            description,
+        }
+        .restore(saved);
+        self.event_detector.restore_parameters(&saved.algorithm);
+    }
+
+    /// What `write`, of a time delay or of Alarm_Values, leaves of `rows`,
+    /// or the refusal [`Self::write`] gives it: the list by the check that
+    /// write runs, against this object's own states, and a delay on a
+    /// detector of this kind (#2331).
+    #[cfg(feature = "event-reporting")]
+    pub(crate) fn parameter_after(
+        &self,
+        rows: &mut crate::write_config::AlgorithmWriteConfig,
+        write: &crate::durable::PendingWrite,
+    ) -> Result<(), Error> {
+        if write.property == PropertyIdentifier::ALARM_VALUES {
+            let values = enumerated_list(write.array_index, &write.value, self.states)?;
+            rows.alarm_values = Some(values);
+            return Ok(());
+        }
+        crate::write_config::reporting::parameters::after(&self.event_detector, rows, write)
+    }
 }
+
+/// Implement `KeepsReporting` (`write_config::reporting`) and reporting
+/// persistence for `$object`, which holds a
+/// [`ChangeOfStateReporting`] in `reporting` and a `ReportingStore` in
+/// `reporting_store` (#2331). The reporting rows have no setters to guard;
+/// the object's list setters ask `kept_over_setter`, which this gives it.
+///
+/// The detector's two time delays and Alarm_Values are kept as algorithm
+/// parameters. With `lists: field, settled_by: method`, the object holds
+/// more lists of states in `field` (an Access Door's Fault_Values and
+/// Masked_Alarm_Values), kept too, and `method` is what a write of any of
+/// its lists runs afterwards; a restore runs it once, after every saved
+/// list is in place.
+macro_rules! keep_change_of_state_reporting {
+    ($object:ty $(, lists: $lists:ident, settled_by: $settle:ident)?) => {
+        $crate::write_config::reporting::impl_reporting_persistence!($object, without_tags);
+
+        impl $object {
+            /// Whether a setter of `property` leaves it alone: the object
+            /// keeps its reporting settings and a write saved the row.
+            fn kept_over_setter(&self, property: bacnet_types::enums::PropertyIdentifier) -> bool {
+                #[cfg(feature = "event-reporting")]
+                let kept = $crate::write_config::reporting::setter_gives_way(
+                    &self.reporting_store,
+                    self.oid,
+                    property,
+                );
+                #[cfg(not(feature = "event-reporting"))]
+                let kept = {
+                    let _ = property;
+                    false
+                };
+                kept
+            }
+        }
+
+        #[cfg(feature = "event-reporting")]
+        impl $crate::write_config::reporting::KeepsReporting for $object {
+            fn reporting_store(&mut self) -> &mut $crate::write_config::reporting::ReportingStore {
+                &mut self.reporting_store
+            }
+
+            fn reporting_store_ref(&self) -> &$crate::write_config::reporting::ReportingStore {
+                &self.reporting_store
+            }
+
+            fn reporting_rows(&self) -> $crate::write_config::reporting::ReportingRows {
+                #[allow(unused_mut)]
+                let mut rows = self.reporting.reporting_rows(&self.description);
+                $(self.$lists.lend_parameters(&mut rows.algorithm);)?
+                rows
+            }
+
+            fn restore_reporting_rows(
+                &mut self,
+                saved: &$crate::write_config::ReportingWriteConfig,
+            ) {
+                self.reporting
+                    .restore_reporting_rows(saved, &mut self.description);
+                $(
+                    self.$lists.restore_parameters(&saved.algorithm);
+                    // What a write of a list does next, once for them all:
+                    // a state the object held that the saved lists, taken
+                    // together, don't admit goes back to NORMAL. With no
+                    // list saved it changes nothing.
+                    self.$settle();
+                )?
+            }
+
+            fn parameter_after(
+                &self,
+                rows: &mut $crate::write_config::AlgorithmWriteConfig,
+                write: &$crate::durable::PendingWrite,
+            ) -> Result<(), bacnet_types::error::Error> {
+                $(if let Some(result) = self.$lists.parameter_after(rows, write) {
+                    return result;
+                })?
+                self.reporting.parameter_after(rows, write)
+            }
+        }
+    };
+}
+
+pub(crate) use keep_change_of_state_reporting;
 
 /// The states a list on a CHANGE_OF_STATE object may hold, such as its
 /// Alarm_Values: members of the watched enumeration, named or proprietary,
@@ -328,62 +501,73 @@ pub(crate) fn enumerated_list_value(values: &[u32]) -> PropertyValue {
     )
 }
 
-/// Implement the `BACnetObject` intrinsic-reporting hooks of an object that
-/// holds a [`ChangeOfStateReporting`] in `$reporting`, with `$watched` and
-/// `$reliability` paths to `&self` methods returning the raw watched value
-/// and the Reliability served.
+/// Implement the [`EventReporting`](crate::traits::EventReporting) of
+/// `$object`, an object that holds a [`ChangeOfStateReporting`] in
+/// `$reporting`, with `$watched` and `$reliability` paths to `&self` methods
+/// returning the raw watched value and the Reliability served. The object
+/// lends it with `crate::traits::lend_event_reporting!()`.
 macro_rules! impl_change_of_state_reporting {
-    ($reporting:ident, $watched:path, $reliability:path) => {
-        fn enrollment_summary_capability_internal(
-            &self,
-        ) -> Option<$crate::event::EnrollmentSummaryCapability> {
-            Some(self.$reporting.enrollment_summary())
+    ($object:ty, $reporting:ident, $watched:path, $reliability:path) => {
+        impl $object {
+            /// From the reporting's Event_State and Acked_Transitions.
+            #[cfg(feature = "event-reporting")]
+            fn built_in_event_standing(&self) -> $crate::traits::EventStanding {
+                self.$reporting.event_standing()
+            }
         }
 
-        fn evaluate_intrinsic_reporting(&mut self) -> Option<$crate::event::TransitionOutcome> {
-            let (watched, reliability) = ($watched(self), $reliability(self));
-            self.$reporting.propose(watched, reliability)
-        }
+        impl $crate::traits::EventReporting for $object {
+            fn enrollment_summary_capability(
+                &self,
+            ) -> Option<$crate::event::EnrollmentSummaryCapability> {
+                Some(self.$reporting.enrollment_summary())
+            }
 
-        fn tick_intrinsic_reporting(&mut self) -> Option<$crate::event::TransitionOutcome> {
-            let (watched, reliability) = ($watched(self), $reliability(self));
-            self.$reporting.tick(watched, reliability)
-        }
+            fn evaluate_intrinsic_reporting(
+                &mut self,
+                now: bacnet_time::Instant,
+            ) -> Option<$crate::event::TransitionOutcome> {
+                let (watched, reliability) = ($watched(self), $reliability(self));
+                self.$reporting.propose(watched, reliability, now)
+            }
 
-        fn commit_event_transition_internal(
-            &mut self,
-            commit: $crate::event::EventTransitionCommit,
-        ) -> Result<(), $crate::event::EventTransitionCommitError> {
-            let reliability = $reliability(self);
-            self.$reporting.commit(commit, reliability)
-        }
+            fn tick_intrinsic_reporting(
+                &mut self,
+                now: bacnet_time::Instant,
+            ) -> Option<$crate::event::TransitionOutcome> {
+                let (watched, reliability) = ($watched(self), $reliability(self));
+                self.$reporting.tick(watched, reliability, now)
+            }
 
-        fn acknowledge_alarm_correlated_internal(
-            &mut self,
-            event_state: bacnet_types::enums::EventState,
-            timestamp: &bacnet_types::primitives::BACnetTimeStamp,
-        ) -> Result<(), bacnet_types::error::Error> {
-            self.$reporting
-                .acknowledge(event_state, timestamp)
-                .map(|_| ())
-        }
+            fn next_due(&self) -> Option<bacnet_time::Instant> {
+                self.$reporting.next_due()
+            }
 
-        fn acknowledge_alarm_correlated_detailed_internal(
-            &mut self,
-            event_state: bacnet_types::enums::EventState,
-            timestamp: &bacnet_types::primitives::BACnetTimeStamp,
-        ) -> Result<Option<$crate::event::EventStateChange>, bacnet_types::error::Error> {
-            self.$reporting.acknowledge(event_state, timestamp)
-        }
+            fn commit_event_transition(
+                &mut self,
+                commit: $crate::event::EventTransitionCommit,
+            ) -> Result<(), $crate::event::EventTransitionCommitError> {
+                let reliability = $reliability(self);
+                self.$reporting.commit(commit, reliability)
+            }
 
-        fn event_algorithm_inhibit_reference_internal(
-            &self,
-        ) -> Option<bacnet_types::constructed::BACnetObjectPropertyReference> {
-            self.$reporting.inhibit_reference()
-        }
+            fn acknowledge_alarm(
+                &mut self,
+                event_state: bacnet_types::enums::EventState,
+                timestamp: &bacnet_types::primitives::BACnetTimeStamp,
+            ) -> Result<Option<$crate::event::EventStateChange>, bacnet_types::error::Error> {
+                self.$reporting.acknowledge(event_state, timestamp)
+            }
 
-        fn follow_event_algorithm_inhibit_internal(&mut self, inhibit: bool) -> bool {
-            self.$reporting.options().follow(inhibit)
+            fn event_algorithm_inhibit_reference(
+                &self,
+            ) -> Option<bacnet_types::constructed::BACnetObjectPropertyReference> {
+                self.$reporting.inhibit_reference()
+            }
+
+            fn follow_event_algorithm_inhibit(&mut self, inhibit: bool) -> bool {
+                self.$reporting.options().follow(inhibit)
+            }
         }
     };
 }

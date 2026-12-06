@@ -10,21 +10,25 @@
 //! 64 extensions and 16 KiB interpreted extension content per certificate.
 //! Each of SAN/KU/EKU retains at most 16 values of 256 ASCII-escaped bytes;
 //! metadata fields retain at most 1024 bytes each. Truncation is explicit.
-//! Existing connection adapters use [`super::pem`] without these new limits.
+//! The TLS configurations' PEM constructors, such as
+//! [`super::ScNodeTlsConfig::from_pem_files`], take their input without these
+//! limits; both decode a private key by the same rule: exactly one
+//! unencrypted PKCS#8, SEC1 or PKCS#1 key, in PEM that is well formed
+//! throughout.
 
 use rustls::{
-    pki_types::{CertificateDer, PrivateKeyDer},
+    pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
     sign::CertifiedKey,
 };
 use std::{
     fs::File,
-    io::Read,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
 use x509_parser::{nom::Parser, prelude::*};
+use zeroize::Zeroizing;
 
-use super::{peer_info, pem};
+use super::{ScTlsConfigError, material, peer_info};
 #[path = "inspection_types.rs"]
 mod types;
 pub use types::*;
@@ -40,7 +44,8 @@ pub const MAX_CERTIFICATE_BYTES: usize = 128 * 1024;
 
 /// Inspect PEM bytes. Identity is required; supplied empty optional inputs are
 /// errors. `None` time samples the clock once. The first identity certificate is
-/// the key-comparison leaf. Private-key decoding preserves first-key semantics.
+/// the key-comparison leaf. The private key input must hold exactly one key,
+/// decoded as the TLS configurations decode it.
 pub fn inspect_sc_pem(
     identity: &[u8],
     peer_trust: Option<&[u8]>,
@@ -76,15 +81,21 @@ pub fn inspect_sc_pem(
     let key_consistency = match private_key {
         None => ScKeyConsistency::NotAssessed,
         Some(bytes) => {
-            let key = pem::private_key(bytes).map_err(|error| {
-                let kind = if matches!(error, rustls::pki_types::pem::Error::NoItemsFound) {
-                    ScInputErrorKind::MissingPrivateKey
-                } else {
-                    ScInputErrorKind::MalformedPem
+            // The TLS configurations' rule, so a check and a connect agree.
+            let key = material::single_key(bytes).map_err(|error| {
+                let kind = match error {
+                    ScTlsConfigError::NoPrivateKey => ScInputErrorKind::MissingPrivateKey,
+                    ScTlsConfigError::MultiplePrivateKeys { .. } => {
+                        ScInputErrorKind::MultiplePrivateKeys
+                    }
+                    ScTlsConfigError::UnsupportedKey { .. } => {
+                        ScInputErrorKind::UnsupportedPrivateKey
+                    }
+                    _ => ScInputErrorKind::MalformedPem,
                 };
                 input(ScInputRole::PrivateKey, None, kind)
             })?;
-            compare_key(identity, key)
+            compare_key(identity, &key)
         }
     };
     Ok(ScPemInspection {
@@ -122,7 +133,7 @@ pub fn inspect_sc_pem_files(
         .transpose()?;
     let mut report = inspect_sc_pem(
         &identity,
-        trust.as_deref(),
+        trust.as_ref().map(|bytes| bytes.as_slice()),
         key.as_ref().map(|(b, _)| b.as_slice()),
         Some(now),
     )?;
@@ -152,17 +163,17 @@ fn read(
     path: &Path,
     role: ScInputRole,
     remaining: &mut usize,
-) -> Result<(Vec<u8>, Option<ScKeyFilePermissions>), ScInspectionError> {
+) -> Result<(Zeroizing<Vec<u8>>, Option<ScKeyFilePermissions>), ScInspectionError> {
     let io = |source| ScInspectionError::Io { role, source };
     let file = File::open(path).map_err(io)?;
     let metadata = file.metadata().map_err(io)?;
     if metadata.len() > *remaining as u64 {
         return Err(input(role, None, ScInputErrorKind::InputTooLarge));
     }
-    let mut bytes = Vec::new();
-    file.take(*remaining as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(io)?;
+    // Cleared on drop and never regrown in place (the key file's text,
+    // #2621); see `material::read_limited`.
+    let hint = usize::try_from(metadata.len()).unwrap_or(0);
+    let bytes = material::read_limited(file, hint, *remaining).map_err(io)?;
     if bytes.len() > *remaining {
         return Err(input(role, None, ScInputErrorKind::InputTooLarge));
     }
@@ -191,7 +202,7 @@ fn decode_certificates(
     now: i64,
 ) -> Result<Vec<CertificateDer<'static>>, ScInspectionError> {
     let mut certs = Vec::new();
-    for (index, cert) in pem::certificate_iter(bytes).enumerate() {
+    for (index, cert) in CertificateDer::pem_slice_iter(bytes).enumerate() {
         if entries.len() >= MAX_CERTIFICATES {
             return Err(input(
                 role,
@@ -226,6 +237,8 @@ fn inspect_certificate(
         role,
         index,
         sha256: digest.as_ref().try_into().expect("SHA256 size"),
+        // The one function a hub dial's pin check uses, so the two agree.
+        spki_sha256: super::hub_identity::spki_pin(&CertificateDer::from(der)).ok(),
         metadata: None,
         validity: ScValidity::Unavailable,
         expiry: ScExpiry::NotAssessed,
@@ -313,24 +326,32 @@ fn direct_issuer(
     };
     (verdict, None)
 }
+/// The key against the leaf, by rustls's own [`CertifiedKey::from_der`],
+/// the check the TLS configurations make, with the same pinned aws-lc
+/// provider. `from_der` lets a pair it can't compare through (a key that
+/// can't name its public key); every key type this provider loads names
+/// one (rustls 0.23.46; a unit test pins it), so success here is a match.
+/// The CLI's pre-dial lint refuses on Mismatch and Unusable.
 fn compare_key(
     certs: Vec<CertificateDer<'static>>,
-    key: PrivateKeyDer<'static>,
+    key: &PrivateKeyDer<'static>,
 ) -> ScKeyConsistency {
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
-    let Ok(key) = provider.key_provider.load_private_key(key) else {
-        return ScKeyConsistency::Unusable;
-    };
-    classify_match(CertifiedKey::new(certs, key).keys_match())
+    let provider = super::key_exchange::base();
+    // The loader clears the copy it is handed; the caller clears its own.
+    classify_match(CertifiedKey::from_der(certs, key.clone_key(), &provider).map(drop))
 }
+/// `from_der`'s verdict as the report's: a leaf rustls can't parse, or a
+/// pair it can't compare, proves nothing either way; any other refusal is
+/// the key provider's refusal to load the key.
 fn classify_match(result: Result<(), rustls::Error>) -> ScKeyConsistency {
+    use rustls::{Error as E, InconsistentKeys};
     match result {
         Ok(()) => ScKeyConsistency::Match,
-        Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::KeyMismatch)) => {
-            ScKeyConsistency::Mismatch
+        Err(E::InconsistentKeys(InconsistentKeys::KeyMismatch)) => ScKeyConsistency::Mismatch,
+        Err(E::InconsistentKeys(_) | E::InvalidCertificate(_) | E::NoCertificatesPresented) => {
+            ScKeyConsistency::Unknown
         }
-        // Unknown public-key representation and unusable leaf DER cannot prove a match.
-        Err(_) => ScKeyConsistency::Unknown,
+        Err(_) => ScKeyConsistency::Unusable,
     }
 }
 

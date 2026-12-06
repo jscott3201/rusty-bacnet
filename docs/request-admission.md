@@ -13,8 +13,10 @@ Rust exposes `server::RequestAdmissionPolicy` through
 `ServerConfig::request_admission_policy` and the generic, BIP, and SC builders'
 `request_admission_policy(policy)` method. The fields
 `max_confirmed_in_flight`, `max_unconfirmed_in_flight`,
-`max_confirmed_in_flight_per_peer`, `max_unconfirmed_in_flight_per_peer`, and
-`max_recovery_in_flight_per_peer` (default 1), must be positive and
+`max_confirmed_in_flight_per_peer`, `max_unconfirmed_in_flight_per_peer`,
+`max_recovery_in_flight_per_peer` (default 1), and
+`max_segmented_responses_per_peer` (default 8, see
+[Segmented responses](#segmented-responses)), must be positive and
 no greater than `tokio::sync::Semaphore::MAX_PERMITS`. Invalid values return an
 error before server transport startup (and before SC TLS dialing). Validation
 does not undo work already performed by a caller constructing its own transport.
@@ -47,7 +49,8 @@ tiny-global migration above. Total global defaults and the private Abort cap are
 Python appends keyword-only `max_confirmed_in_flight=64` and
 `max_unconfirmed_in_flight=32`, followed by
 `max_confirmed_in_flight_per_peer=16` and `max_unconfirmed_in_flight_per_peer=8`,
-then `confirmed_recovery_reserve=4` and `max_recovery_in_flight_per_peer=1`,
+then `confirmed_recovery_reserve=4`, `max_recovery_in_flight_per_peer=1`
+and `max_segmented_responses_per_peer=8`,
 to `BACnetServer(...)`, preserving old positional arguments. Invalid reserve/global
 relationships, zero positive-only limits, or a representable
 value above the semaphore bound raises `ValueError`; negative or integer values
@@ -55,6 +58,32 @@ outside the native unsigned range raise `OverflowError`. Validation occurs in
 the constructor, before any transport startup, including synchronous MS/TP
 serial opening. Only the reserve accepts zero, disabling protection rather than
 disabling admission or granting unlimited capacity.
+
+## Under load
+
+With one confirmed request outstanding per client, the default policy serves
+up to about 60 clients without refusals; past that, the server answers the
+excess at once with an Abort (OUT_OF_RESOURCES), or drops it silently when all
+eight Abort workers are busy. A dropped request costs its client one request
+timeout, and the retry is then served. Silent drops are a start-up effect:
+they come while many clients still send in step and more than eight refusals
+arrive together.
+
+A handler keeps its slot until its reply has been handed to the transport. A
+client can receive its reply and send its next request before the handler
+that answered has released its slot, so for a moment it holds two, and
+refusals can start a little below the limit. Above the limit, how many
+requests are refused depends on scheduling rather than on the cost of each
+request, so the rate varies widely between runs.
+
+To avoid refusals, set `max_confirmed_in_flight` above the most confirmed
+requests you expect at once, plus `confirmed_recovery_reserve`, with headroom.
+The measured curve of clients against Aborts per 100,000 requests, and the
+commands that reproduce it, are in
+[benchmarks/results/perf-s2](../benchmarks/results/perf-s2/README.md); the
+test `default_policy_answers_60_and_aborts_the_61st_confirmed_request` in
+[`default_admission_tests.rs`](../crates/bacnet-server/src/server/default_admission_tests.rs)
+pins the edge: 60 requests answered and the 61st refused.
 
 ## Recovery eligibility and strict partitioning
 
@@ -87,13 +116,49 @@ password logging, or mutating handler call in classification.
 
 ## Admission and overload
 
-The shared private inbound duplicate/admission identity uses a routed source's
-network and MAC when the network is 1 through 65534 and the MAC is nonempty.
-Otherwise it uses the immediate source MAC. Thus one routed origin through two
-routers shares a quota, while distinct origins have separate quotas. On SC this
-is the supplied VMAC/logical source, **not an authenticated principal**. Spoofed
-or multiplied identities can bypass a single identity's quota and exhaust the
-global pool. COV, reassembly, and endpoint-core identity contracts are not changed.
+The admission identity of a request, its logical peer, is one of three
+(#2936):
+
+- **A routed origin:** the source network and MAC, when the network is 1
+  through 65534 and the MAC is nonempty. One routed origin through two
+  routers shares a quota, while distinct origins have separate quotas. This
+  holds on every data link, a direct BACnet/SC connection included: the
+  direct peer is then the router, and the origin it names keeps this key.
+- **A direct BACnet/SC peer:** the certificate its TLS handshake verified
+  (the SHA-256 of the leaf certificate, the `ScPrincipal`), for a request
+  that carries no valid routed source. The VMAC and device UUID are not part
+  of it.
+- **Any other peer:** the immediate source MAC. This covers B/IP, B/IPv6,
+  MS/TP and Ethernet, and a BACnet/SC peer reached through a hub, whose key
+  is the VMAC the hub relayed.
+
+Only the second is an **authenticated principal**. On a direct BACnet/SC
+connection the peer chooses its VMAC and UUID, so they can't bound it; its
+certificate can. Two consequences are deliberate:
+
+- Two connections with **different certificates and one VMAC** have
+  **separate** quotas. A node allows one direct connection per VMAC at a
+  time, but a certificate holder can use a VMAC another just used: once
+  that peer has left, or once its connection has been replaced, which a
+  connection that claims its device UUID does (binding those claims to the
+  certificate is a follow-up, see #2954). Requests the earlier holder
+  still has in flight no longer count against the later one, nor the
+  reverse.
+- **One certificate under several VMACs** has **one** quota, whether the
+  connections follow each other or run side by side. Reconnecting under a new
+  VMAC gives no fresh quota. Nodes that share one certificate therefore share
+  one quota as well: give each node its own certificate, or raise the per-peer
+  limits to cover the group.
+
+Everywhere else the identity is a claim, **not an authenticated principal**:
+a routed source address (also when a direct BACnet/SC peer forwards it), a
+hub-relayed VMAC, or a link MAC. Spoofed or multiplied identities there can
+bypass a single identity's quota and exhaust the global pool. A direct
+BACnet/SC peer can do the same by presenting itself as a router and naming
+routed sources. The exact-duplicate detection of confirmed requests keeps its
+own identity (the routed source or immediate MAC, with the direct connection
+it arrived on); COV, reassembly, and endpoint-core identity contracts are not
+changed.
 
 - Capacity is acquired synchronously before a handler is spawned. No queue of
   rejected work or capacity-waiting tasks is created. A slot lasts through the
@@ -108,10 +173,14 @@ global pool. COV, reassembly, and endpoint-core identity contracts are not chang
   Last-guard drop removes all its peer registrations before releasing its partition
   permit, including never-polled cancellation. There are no historical peer
   entries, timestamps, eviction rules, or exposed identity maps.
-- Detectable exact pending/completed confirmed duplicates are discarded before
-  capacity admission. They do not count as admitted or overloaded. The existing
-  bounded duplicate retention, source canonicalization, and oversized untracked
-  fallback remain. A denied new request is not marked completed and may retry.
+- Detectable exact duplicates of a pending confirmed request are discarded
+  before capacity admission; nothing is kept once a request is answered. They
+  do not count as admitted or overloaded. The existing bounded duplicate
+  detection and source canonicalization remain. A request over 64 KiB (only a
+  reassembled one can be) is followed by its length and a keyed digest of its
+  data (#2751); a LifeSafetyOperation that large is still served untracked by
+  its own replay cache. A denied new request is not marked completed and may
+  retry.
 - Confirmed overload schedules a server Abort with the original Invoke ID and
   `OUT_OF_RESOURCES`, retaining direct, routed, and MS/TP reply-channel paths.
   A separate private pool permits at most **eight owned Abort send workers**.
@@ -125,8 +194,9 @@ global pool. COV, reassembly, and endpoint-core identity contracts are not chang
 - Inline SimpleAck, Error, Reject, Abort, and SegmentAck handling does not acquire
   these slots. Incoming reassembly retains its existing session/peer/byte bounds
   and acquires one global and logical-peer handler slot only on completed dispatch. Segmented ComplexAck
-  descendants remain owned and governed by their separate existing sender cap;
-  they are not charged another confirmed global or peer slot.
+  descendants remain owned and governed by their own sender caps (see
+  [Segmented responses](#segmented-responses)); they are not charged another
+  confirmed global or peer slot.
 - Explicit stop seals registration and cancels/joins owned handlers and overload
   workers using the existing request-task owner. Shutdown rejection is distinct
   from capacity exhaustion. This does not promise async Drop joining, arbitrary
@@ -137,6 +207,35 @@ The Abort reason follows the resource-exhaustion meaning in ASHRAE 135-2020
 silent-drop fallback is an owner-approved **known extreme-overload limitation**,
 not a claim that §5.4.5.1 permits silently dropping valid confirmed requests or
 that this policy establishes full protocol conformance.
+
+## Segmented responses
+
+A response too long for one APDU is sent in segments by a task of its own,
+which the handler starts and leaves: the handler's slot is free again once
+the transfer starts. Each transfer waits for the requester's SegmentACKs, so
+it can last a segment timeout times the retries for each segment. Two caps
+bound these transfers (#2913):
+
+- at most 128 at once on the server, a fixed limit;
+- at most `max_segmented_responses_per_peer` (default 8) for one logical
+  peer, the same identity [request admission](#admission-and-overload) uses:
+  a valid routed source's network and MAC; otherwise a direct BACnet/SC
+  peer's certificate; otherwise the immediate source MAC. A value of 128 or
+  more puts no per-peer limit inside the server's total.
+
+The peer's share is checked first, so a transfer refused there never holds
+one of the 128. A peer that never acknowledges a segment therefore holds at
+most its share of the senders until their retries run out, and other peers'
+segmented replies still go out. A transfer past either cap is refused with
+an Abort (BUFFER_OVERFLOW), and counted in `segmented_peer_overloaded_total`
+or `segmented_global_overloaded_total`. Its place is given back however the
+transfer ends: its last segment acknowledged, an Abort from either side, its
+retries spent, a newer transfer under the same requester and Invoke ID, or
+the server stopping. That newer transfer needs a place of its own first: a
+peer already at its share has it refused, and the older transfer goes on.
+Like the other quotas, the share partitions capacity by identity; outside a
+direct BACnet/SC peer's certificate, spoofed or multiplied identities can
+still fill the 128.
 
 ## Counter contract
 
@@ -158,6 +257,8 @@ stable fields, described by the shipped `RequestAdmissionCounters` TypedDict:
 | `abort_admitted_total` | Cumulative Abort registrations, **not send completions** |
 | `confirmed_fallback_dropped_total` | Confirmed overloads dropped because all eight Abort workers were busy |
 | `abort_shutdown_rejected_total` | Abort registrations denied by the sealed owner |
+| `segmented_global_overloaded_total` | Segmented responses refused because the server's 128 segmented senders were all live |
+| `segmented_peer_overloaded_total` | Segmented responses refused because the peer already had its share live |
 
 Fields are sampled independently from bounded atomic counters; the aggregate is
 not a transactionally consistent snapshot. Totals cover one server lifetime,
@@ -187,7 +288,7 @@ implementation and tests; they do not imply live-network or performance testing.
 
 | #521 literal request | Accepted delivery and evidence | Qualification |
 | --- | --- | --- |
-| Configurable global and per-peer request admission limits | [PR568](https://github.com/jscott3201/rusty-bacnet/pull/568), [PR569](https://github.com/jscott3201/rusty-bacnet/pull/569), and PR578; [admission source][admission-source], [global tests][admission-tests], [peer tests][peer-tests] | Top-level handler futures; logical identities, not authenticated principals. |
+| Configurable global and per-peer request admission limits | [PR568](https://github.com/jscott3201/rusty-bacnet/pull/568), [PR569](https://github.com/jscott3201/rusty-bacnet/pull/569), and PR578; [admission source][admission-source], [global tests][admission-tests], [peer tests][peer-tests] | Top-level handler futures; logical identities, not authenticated principals, except a direct BACnet/SC peer's certificate (#2936). |
 | Separate confirmed, unconfirmed, and operationally critical budgets | [PR570](https://github.com/jscott3201/rusty-bacnet/pull/570) and PR578; [recovery tests][recovery-tests] | DCC ENABLE is the sole designated critical service. PR578 replaces PR570's inclusive peer ceiling with independent ordinary/recovery quotas. |
 | Deterministic overload: bounded queue, drop, or protocol-appropriate Reject/Abort | PR568/569/570; [admission tests][admission-tests] and [recovery tests][recovery-tests] | No waiting queue. Confirmed overload normally schedules server OUT_OF_RESOURCES via eight owned Abort workers; a full Abort pool causes a counted silent drop, an accepted extreme-overload limitation, **not protocol-conformant reply permission**. Unconfirmed overload is a counted drop. |
 | Track child tasks under cancellation and join during shutdown | [PR563](https://github.com/jscott3201/rusty-bacnet/pull/563)–[PR567](https://github.com/jscott3201/rusty-bacnet/pull/567); [request owner][request-owner], [stop source][stop-source], lifecycle evidence below | Explicit stop covers owned requests, Abort workers, known descendants and producers, not every transport task or arbitrary blocking work. |
@@ -206,7 +307,7 @@ implementation and tests; they do not imply live-network or performance testing.
 
 These defaults apply to configured server dispatch. Each linked service document
 contains configuration, compatibility migrations, failure/paging behavior and
-precise exclusions; legacy unconfigured helpers do not acquire these limits.
+precise exclusions.
 Here **16 KiB means 16,384 bytes**; service-ACK caps exclude APDU/NPDU envelopes.
 Earlier per-slice issue-status statements describe their delivery stage, not a
 remaining requirement beyond this owner-accepted scope.
@@ -223,8 +324,9 @@ remaining requirement beyond this owner-accepted scope.
 
 ## Accepted limits and separate scope
 
-Peer quotas do not provide fair queues, Sybil resistance, authenticated-principal
-isolation or availability when the relevant pool is full. ENABLE classification
+Peer quotas do not provide fair queues, Sybil resistance or availability when
+the relevant pool is full, and they isolate an authenticated principal only
+for a direct BACnet/SC peer making its own requests (#2936). ENABLE classification
 is not authorization: wrong passwords can occupy protected slots, and exhausted
 protected capacity still denies recovery. There is no lending; `R=0` retains
 ordinary fallback. Only DCC ENABLE is designated critical in this accepted scope;

@@ -8,13 +8,14 @@
 //! holder of the workspace's lock settles its `sending` entries as
 //! unknown. A task that panics has them settled at once.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use bacnet_ops::limits::{Account, charged};
-use bacnet_ops::safety::desk::{Desk, STALE, Sent};
-use bacnet_ops::safety::ledger::Origin;
-use bacnet_ops::safety::{Gate, Outcome, Preview, WriteSpec};
+use bacnet_tool::safety::desk::{Desk, STALE, Sent};
+use bacnet_tool::safety::ledger::Origin;
+use bacnet_tool::safety::{Gate, Outcome, Preview, WriteSpec};
 use bacnet_transport::port::TransportPort;
+use bacnet_types::sync::MutexExt;
 use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
@@ -36,11 +37,7 @@ impl Handoff {
     /// The answer for a call that stopped waiting: the write may or may
     /// not have gone, so no retry is suggested; the ledger will say.
     pub(crate) fn pending(&self) -> ToolError {
-        let ids = self
-            .sending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let ids = self.sending.locked().clone();
         if ids.is_empty() {
             // Not in the ledger yet, so not sent yet; it may still go.
             return ToolError::Write(json!({
@@ -93,7 +90,9 @@ where
                 let caller = McpCaller::new(&ctx.writes, &ctx.policy.writes, None, fields);
                 let origin = Origin::mcp(ctx.principal.clone());
                 let mut desk = Desk::open(Some(&workspace.dir), context(&workspace), origin);
+                let before = desk.entries();
                 desk.settle_abandoned(&caller).await;
+                ctx.writes.signals.ledger_settled(&before, &desk, false);
                 Err(ToolError::Failed(format!(
                     "the write task failed: {failed}"
                 )))
@@ -108,30 +107,25 @@ pub(crate) fn sending() -> Sending {
     Arc::new(Mutex::new(Vec::new()))
 }
 
-/// The retry: the client confirmed. Read again under the lock, refuse a
-/// stale preview, arm if asked, send.
+/// The retry: the client confirmed, `via` a form or the server's own
+/// elicitation request. Read again under the lock, refuse a stale
+/// preview, arm if asked, send.
 pub(crate) async fn confirmed<T: TransportPort + 'static>(
     ctx: Arc<Ctx<T>>,
     workspace: Workspace,
-    specs: Vec<WriteSpec>,
-    args: Args,
-    state: State,
+    (specs, args): (Vec<WriteSpec>, Args),
+    (state, via): (State, Via),
     fields: Map<String, Value>,
     sending: Sending,
 ) -> Result<Value, ToolError> {
-    let engine = ctx.engine()?;
-    let mut caller = McpCaller::new(
-        &ctx.writes,
-        &ctx.policy.writes,
-        Some(Via::Elicitation),
-        fields,
-    );
+    let client = ctx.client()?;
+    let mut caller = McpCaller::new(&ctx.writes, &ctx.policy.writes, Some(via), fields);
     caller.sending = Some(sending);
     let mut desk = open(&ctx, &workspace, &caller).await?;
     let fresh = desk
         .prepare(
-            engine.client(),
-            engine.limits(),
+            client.low_level(),
+            client.limits(),
             &caller,
             &specs,
             args.batch,
@@ -141,9 +135,10 @@ pub(crate) async fn confirmed<T: TransportPort + 'static>(
     let fresh = match fresh {
         Ok(fresh) if preview_digest(&fresh) == state.preview => fresh,
         other => {
-            let detail = other
-                .err()
-                .unwrap_or_else(|| "the pre-image changed".into());
+            // The digest covers the address as well as the pre-images.
+            let detail = other.err().unwrap_or_else(|| {
+                "the device's address, a pre-image or a slot holder is not as previewed".into()
+            });
             let fields = json!({ "why": "stale", "detail": detail });
             desk.record(&caller, "declined", fields).await;
             return Err(ToolError::refused("stale", format!("{STALE}: {detail}")));
@@ -154,10 +149,14 @@ pub(crate) async fn confirmed<T: TransportPort + 'static>(
         let fields = json!({ "minutes": minutes, "reason": args.reason });
         desk.record(&caller, "arm", fields).await;
     }
+    let before = desk.entries();
     let sent = desk
-        .commit(engine.client(), engine.limits(), &caller, &fresh)
+        .commit(client.low_level(), client.limits(), &caller, &fresh)
         .await;
-    outcome(fresh.device, Via::Elicitation, sent)
+    ctx.writes
+        .signals
+        .ledger_settled(&before, &desk, caller.announced());
+    outcome(fresh.device, via, &ctx.principal, sent)
 }
 
 /// A write under a plan grant: everything under the workspace's lock,
@@ -170,13 +169,13 @@ pub(crate) async fn planned<T: TransportPort + 'static>(
     fields: Map<String, Value>,
     sending: Sending,
 ) -> Result<Value, ToolError> {
-    let engine = ctx.engine()?;
+    let client = ctx.client()?;
     let refusing = McpCaller::new(&ctx.writes, &ctx.policy.writes, None, fields.clone());
     let mut desk = open(&ctx, &workspace, &refusing).await?;
     let preview = desk
         .prepare(
-            engine.client(),
-            engine.limits(),
+            client.low_level(),
+            client.limits(),
             &refusing,
             &specs,
             args.batch,
@@ -195,9 +194,12 @@ pub(crate) async fn planned<T: TransportPort + 'static>(
     let Some(plan) = ctx.writes.plan(&ctx.policy.writes) else {
         return Err(ToolError::refused("plan-spent", "the plan grant ended"));
     };
+    // Counted under the workspace's lock, which `desk` holds, before
+    // `commit` sends anything.
     let approver = PlanApprover {
         plan,
         writes: &ctx.writes,
+        workspace: &workspace.dir,
     };
     if let Approval::Refused { reason, message } = approver.approve(&ctx.principal, &preview, tier)
     {
@@ -207,10 +209,14 @@ pub(crate) async fn planned<T: TransportPort + 'static>(
     }
     let mut caller = McpCaller::new(&ctx.writes, &ctx.policy.writes, Some(Via::Plan), fields);
     caller.sending = Some(sending);
+    let before = desk.entries();
     let sent = desk
-        .commit(engine.client(), engine.limits(), &caller, &preview)
+        .commit(client.low_level(), client.limits(), &caller, &preview)
         .await;
-    outcome(preview.device, Via::Plan, sent)
+    ctx.writes
+        .signals
+        .ledger_settled(&before, &desk, caller.announced());
+    outcome(preview.device, Via::Plan, &ctx.principal, sent)
 }
 
 async fn desk_refusal(desk: &Desk, caller: &McpCaller<'_>, error: &ToolError, preview: &Preview) {
@@ -238,13 +244,21 @@ pub(crate) async fn open<T: TransportPort + 'static>(
         .await;
         return Err(error);
     }
+    let before = desk.entries();
     desk.settle_abandoned(caller).await;
+    ctx.writes.signals.ledger_settled(&before, &desk, false);
     Ok(desk)
 }
 
 /// The result: each write's outcome and ledger entry, or the error body
-/// when not every write was acknowledged.
-fn outcome(device: u32, via: Via, sent: Vec<Sent>) -> Result<Value, ToolError> {
+/// when not every write was acknowledged; approved `via`, by `principal`
+/// at the TUI.
+pub(crate) fn outcome(
+    device: u32,
+    via: Via,
+    principal: &str,
+    sent: Vec<Sent>,
+) -> Result<Value, ToolError> {
     if !sent.is_empty()
         && sent
             .iter()
@@ -266,7 +280,7 @@ fn outcome(device: u32, via: Via, sent: Vec<Sent>) -> Result<Value, ToolError> {
     let ids: Vec<u64> = sent.iter().filter_map(|s| s.entry).collect();
     let mut body = json!({
         "device": device,
-        "approval": { "confirmed_via": via.name(), "approved_by": via.by() },
+        "approval": { "confirmed_via": via.name(), "approved_by": via.by(principal) },
         "results": results,
     });
     if !ids.is_empty() {

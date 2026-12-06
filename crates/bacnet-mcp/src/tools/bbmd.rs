@@ -11,7 +11,7 @@
 //! local B/IP network (network 0 from here), so the policy must allow it.
 //! A listed address is device data, so one no read may go to (all zeros,
 //! broadcast, multicast, loopback, our own) is reported, not read
-//! ([`bacnet_ops::bbmd::NotFollowed`]).
+//! ([`bacnet_tool::bbmd::NotFollowed`]).
 //!
 //! **Charging.** Each table read is one request under the local network's
 //! rate, the global one and the principal's tokens. The survey reads at
@@ -24,19 +24,19 @@
 //! Read-Foreign-Device-Table go out (Annex J.2.3 and J.2.7).
 
 use std::net::SocketAddrV4;
-use std::sync::PoisonError;
 use std::time::Duration;
 
 use std::net::Ipv4Addr;
 
-use bacnet_ops::bbmd::{
-    FdtRow, Finding, Here, MAX_SURVEY, Matrix, NO_ANSWER, NotFollowed, Outcome, Probe,
+use bacnet_ops::Client;
+use bacnet_ops::label::kebab;
+use bacnet_tool::bbmd::{
+    self, FdtRow, Finding, Here, MAX_SURVEY, Matrix, NO_ANSWER, NotFollowed, Outcome, Probe,
     SURVEY_AT_ONCE, Survey, address_of, survey,
 };
-use bacnet_ops::engine::Engine;
-use bacnet_ops::label::kebab;
 use bacnet_transport::bvll::BvlcResultCode;
 use bacnet_transport::port::TransportPort;
+use bacnet_types::sync::MutexExt;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -72,12 +72,12 @@ pub(super) struct Plan {
 /// Check that a survey may go and claim its minute; nothing is sent.
 pub(super) async fn plan<T: TransportPort + 'static>(
     ctx: &Ctx<T>,
-    engine: &Engine<T>,
+    client: &Client<T>,
     named: &[String],
 ) -> Result<Plan, ToolError> {
     // Every BBMD this server can reach is on its own B/IP network.
     ctx.allow_network(0)?;
-    if engine.bip().is_none() {
+    if bbmd::bip(client).is_none() {
         return Err(ToolError::refused(
             "needs-bip",
             "BBMD tables belong to BACnet/IP: this server's link is not B/IP",
@@ -96,20 +96,20 @@ pub(super) async fn plan<T: TransportPort + 'static>(
             format!("at most {MAX_NAMED} BBMDs"),
         ));
     }
-    let mut seeds: Vec<SocketAddrV4> = engine.registration_bbmd().into_iter().collect();
+    let mut seeds: Vec<SocketAddrV4> = bbmd::registration_bbmd(client).into_iter().collect();
     for text in named {
         let address: SocketAddrV4 = text
             .parse()
             .map_err(|_| ToolError::invalid("bbmds", format!("{text}: not an ip:port")))?;
         // The same rule as for the peers a table lists: no broadcast,
         // multicast, loopback or own address is read.
-        if let Some(why) = NotFollowed::check_address(address, &here(engine)) {
+        if let Some(why) = NotFollowed::check_address(address, &here(client)) {
             return Err(ToolError::invalid(
                 "bbmds",
                 format!("{address} is no BBMD a read may go to ({})", why.as_str()),
             ));
         }
-        if !known(ctx, engine, address).await {
+        if !known(ctx, client, address).await {
             return Err(ToolError::refused(
                 "address-not-known",
                 format!(
@@ -130,10 +130,7 @@ pub(super) async fn plan<T: TransportPort + 'static>(
         ));
     }
     // Checked and claimed under one lock, so parallel calls can't both go.
-    let mut asked = ctx
-        .bbmd_asked
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut asked = ctx.bbmd_asked.locked();
     if let Some(at) = *asked
         && at.elapsed() < BBMD_INTERVAL
     {
@@ -141,6 +138,7 @@ pub(super) async fn plan<T: TransportPort + 'static>(
         return Err(ToolError::Refused {
             reason: "rate-limited",
             message: "one BBMD survey a minute".into(),
+            claims: None,
             retry_after_s: Some(wait.as_secs().max(1)),
         });
     }
@@ -150,9 +148,7 @@ pub(super) async fn plan<T: TransportPort + 'static>(
 
 /// Put the claim back: the call stopped before the survey sent anything.
 pub(super) fn release<T: TransportPort + 'static>(ctx: &Ctx<T>, plan: &Plan) {
-    *ctx.bbmd_asked
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = plan.previous;
+    *ctx.bbmd_asked.locked() = plan.previous;
 }
 
 /// Whether `address` is a B/IP address the server already knows: a device
@@ -160,11 +156,11 @@ pub(super) fn release<T: TransportPort + 'static>(ctx: &Ctx<T>, plan: &Plan) {
 /// a router heard.
 async fn known<T: TransportPort + 'static>(
     ctx: &Ctx<T>,
-    engine: &Engine<T>,
+    client: &Client<T>,
     address: SocketAddrV4,
 ) -> bool {
     let router = {
-        let routers = ctx.routers.lock().unwrap_or_else(PoisonError::into_inner);
+        let routers = ctx.routers.locked();
         routers.heard.as_ref().is_some_and(|(_, found)| {
             found
                 .iter()
@@ -172,7 +168,7 @@ async fn known<T: TransportPort + 'static>(
         })
     };
     router
-        || engine.devices().await.iter().any(|found| {
+        || client.devices().await.iter().any(|found| {
             found.source_network.is_none()
                 && address_of(&found.mac_address) == Some(address)
                 && ctx
@@ -184,8 +180,8 @@ async fn known<T: TransportPort + 'static>(
 /// Where this server is on its B/IP link: its own address, so a table
 /// listing it isn't read back, and its broadcast address. A `bip()` client
 /// always has both.
-fn here<T: TransportPort + 'static>(engine: &Engine<T>) -> Here {
-    let bip = engine.bip();
+fn here<T: TransportPort + 'static>(client: &Client<T>) -> Here {
+    let bip = bbmd::bip(client);
     Here {
         own: bip
             .and_then(|bip| address_of(bip.local_mac()))
@@ -198,11 +194,11 @@ fn here<T: TransportPort + 'static>(engine: &Engine<T>) -> Here {
 /// left unsent gives its minute back.
 pub(super) async fn run<T: TransportPort + 'static>(
     ctx: &Ctx<T>,
-    engine: &Engine<T>,
+    client: &Client<T>,
     call: &Call,
     plan: &Plan,
 ) -> Value {
-    let found = survey(&plan.seeds, here(engine), |bbmd| read(engine, call, bbmd)).await;
+    let found = survey(&plan.seeds, here(client), |bbmd| read(client, call, bbmd)).await;
     if found
         .read
         .iter()
@@ -216,13 +212,13 @@ pub(super) async fn run<T: TransportPort + 'static>(
 /// One BBMD's BDT, then its FDT when the BDT was read; a read the call's
 /// budget has no time for is not sent.
 async fn read<T: TransportPort + 'static>(
-    engine: &Engine<T>,
+    client: &Client<T>,
     call: &Call,
     bbmd: SocketAddrV4,
 ) -> (Probe, Fdt) {
-    let probe = within_budget(call, engine.read_bdt(bbmd)).await;
+    let probe = within_budget(call, bbmd::read_bdt(client, bbmd)).await;
     let fdt = match probe {
-        Outcome::Table(_) => Some(within_budget(call, engine.read_fdt(bbmd)).await),
+        Outcome::Table(_) => Some(within_budget(call, bbmd::read_fdt(client, bbmd)).await),
         _ => None,
     };
     (probe, fdt)

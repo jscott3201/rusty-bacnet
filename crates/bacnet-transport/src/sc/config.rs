@@ -1,9 +1,66 @@
-//! Builder-style settings and the state watch for [`ScTransport`], kept out
-//! of the transport loop file to stay within the file-size cap.
+//! The constructor, builder-style settings and the state watch for
+//! [`ScTransport`], kept out of the transport loop file to stay within the
+//! file-size cap.
+
+use bacnet_types::sync::MutexExt;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use tokio::sync::watch;
 
-use super::{ScActiveHub, ScConnectionState, ScReconnectConfig, ScTransport, WebSocketPort};
+use super::egress_limits::HubLimits;
+use super::observability::ScObserver;
+use super::{
+    ScActiveHub, ScConnectionState, ScNpduAdmissionPolicy, ScReconnectConfig, ScTransport,
+    WebSocketPort, advertisement, direct_membership, heartbeat,
+};
+use crate::sc_frame::Vmac;
+
+impl<W: WebSocketPort> ScTransport<W> {
+    /// Stable local APDU receive capacity, available before opening a connection.
+    /// Negotiated outgoing limits do not change this declaration.
+    pub const LOCAL_RECEIVE_APDU_CAPACITY: u16 = crate::sc_limits::LOCAL_RECEIVE_APDU_CAPACITY;
+
+    /// Create an unstarted transport with an unconfigured, zero UUID placeholder.
+    /// Call [`Self::with_device_uuid`] before
+    /// [`TransportPort::start`](crate::port::TransportPort::start).
+    /// The supplied local VMAC must be neither all-zero nor broadcast.
+    pub fn new(ws: W, local_vmac: Vmac) -> Self {
+        let (state_tx, _) = watch::channel(ScConnectionState::Disconnected);
+        Self {
+            ws: StdMutex::new(Some(ws)),
+            ws_shared: None,
+            local_vmac,
+            device_uuid: [0u8; 16],
+            advertised_uris: Vec::new(),
+            direct_intake: advertisement::DirectIntake::default(),
+            #[cfg(feature = "sc-tls")]
+            direct_listener_shutdown: None,
+            connection: None,
+            hub_limits: Arc::new(HubLimits::new()),
+            state_tx,
+            recv_task: StdMutex::new(None),
+            stop_gate: crate::stopping::StopGate::default(),
+            abort_mark: Arc::default(),
+            connect_timeout_ms: 10_000,
+            heartbeat_interval_ms: heartbeat::DEFAULT_HEARTBEAT_INTERVAL_MS,
+            heartbeat_timeout_ms: heartbeat::DEFAULT_HEARTBEAT_TIMEOUT_MS,
+            failover_ws: StdMutex::new(None),
+            initial_hub: ScActiveHub::Primary,
+            primary_connector: None,
+            failover_connector: None,
+            reconnect_config: None,
+            npdu_admission_policy: ScNpduAdmissionPolicy::default(),
+            npdu_admission: None,
+            restore_disconnect_task: Arc::new(StdMutex::new(None)),
+            observer: Arc::new(ScObserver::new()),
+            direct_membership: Arc::new(direct_membership::DirectMembership::default()),
+            direct: None,
+            frame_tap: crate::tap::FrameTap::new(),
+            #[cfg(test)]
+            allow_test_heartbeat_timing: false,
+        }
+    }
+}
 
 impl<W: WebSocketPort> ScTransport<W> {
     /// Configure the device UUID before start (builder-style).
@@ -66,7 +123,7 @@ impl<W: WebSocketPort> ScTransport<W> {
 
     /// Set a failover WebSocket to try if the primary connection fails (builder-style).
     pub fn with_failover(mut self, ws: W) -> Self {
-        self.failover_ws = Some(ws);
+        *self.failover_ws.get_mut_locked() = Some(ws);
         self
     }
 
@@ -87,10 +144,12 @@ impl<W: WebSocketPort> ScTransport<W> {
     /// When the BACnet/SC connection drops, the transport will attempt to reconnect
     /// using exponential backoff as configured. Configure [`Self::with_connector`]
     /// for true transport-level recovery from a dead WebSocket/TCP/TLS connection;
-    /// otherwise reconnect attempts can only reuse the current WebSocket object,
-    /// except after a rejection NAK exhausts its heartbeat budget. That socket
-    /// cannot be reused: recovery needs a fresh connector or unused failover
-    /// socket under the existing retry policy, or remains disconnected.
+    /// otherwise recovery can only send one Connect-Request on the current
+    /// WebSocket object. If that fails, the socket is closed (Annex AB.6.2.2)
+    /// and not tried again. After a rejection NAK exhausts its heartbeat
+    /// budget, the socket is not reused at all. Either way recovery goes on
+    /// only through a connector or an unused failover socket, and otherwise
+    /// gives up, also with unlimited retries.
     /// The local VMAC is preserved across reconnections.
     ///
     /// [`TransportPort::start`](crate::port::TransportPort::start) validates this configuration before any transport

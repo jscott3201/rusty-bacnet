@@ -10,7 +10,7 @@ use futures_util::SinkExt;
 use tokio::sync::Mutex;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::sc_frame::{BACNET_SC_HUB_SUBPROTOCOL, BROADCAST_VMAC, ScFunction, ScMessage, Vmac};
+use crate::sc_frame::{BACNET_SC_HUB_SUBPROTOCOL, ScFunction, ScMessage, Vmac};
 
 use super::{
     Clients, ConnectRequestVmacDisposition, DeviceUuid, HubClient, HubClientRegistrationDecision,
@@ -61,6 +61,28 @@ pub(super) fn websocket_subprotocol_error_response()
         .expect("static WebSocket error response is valid")
 }
 
+/// Whether a failed WebSocket upgrade is the hub refusing the request it
+/// read (#2888), as opposed to the peer or the link giving out. tungstenite
+/// reports the subprotocol check's refusal above as the 400 answer it sent;
+/// a request it would not take as an upgrade (method, HTTP version, an
+/// absent or malformed `Connection`, `Upgrade`, `Sec-WebSocket-Version` or
+/// `Sec-WebSocket-Key`, bytes after the request) as a protocol error; and
+/// one it cannot parse, or that holds more headers or bytes than it reads,
+/// as a format, capacity or attack error. A connection that ends before the
+/// request is complete, and an I/O failure, are not refusals.
+pub(super) fn upgrade_refused(error: &tokio_tungstenite::tungstenite::Error) -> bool {
+    use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
+    match error {
+        Error::Protocol(ProtocolError::HandshakeIncomplete) => false,
+        Error::Http(_)
+        | Error::Protocol(_)
+        | Error::HttpFormat(_)
+        | Error::Capacity(_)
+        | Error::AttackAttempt => true,
+        _ => false,
+    }
+}
+
 pub(super) fn unexpected_bvlc_function_error_code(function: ScFunction) -> ErrorCode {
     match function {
         ScFunction::Unknown(_) => ErrorCode::BVLC_FUNCTION_UNKNOWN,
@@ -72,9 +94,8 @@ pub(super) fn connect_request_vmac_disposition(
     vmac: Vmac,
     hub_vmac: Vmac,
 ) -> ConnectRequestVmacDisposition {
-    if vmac == crate::sc_frame::UNKNOWN_VMAC || vmac == BROADCAST_VMAC {
-        ConnectRequestVmacDisposition::CloseReserved
-    } else if vmac == hub_vmac {
+    // A reserved VMAC never gets here: the Connect-Request check NAKs it.
+    if vmac == hub_vmac {
         ConnectRequestVmacDisposition::Nak(
             ErrorClass::COMMUNICATION,
             ErrorCode::NODE_DUPLICATE_VMAC,
@@ -181,6 +202,18 @@ pub(super) fn build_bvlc_result_nak(
             error_code[1],
         ]),
     }
+}
+
+/// Send a hub-local NAK, when there is one, on this connection's socket
+/// only. A failed write is ignored: the connection's retirement and its
+/// Connect deadline own what happens to it next.
+pub(super) async fn send_local_nak(sink: &Arc<Mutex<WsSink>>, nak: Option<ScMessage>) {
+    let Some(nak) = nak else {
+        return;
+    };
+    let mut buf = BytesMut::new();
+    encode_sc_message(&mut buf, &nak);
+    let _ = sink.lock().await.send(Message::Binary(buf.freeze())).await;
 }
 
 /// Preserve the selected refusal's wire response outside the registration lock.

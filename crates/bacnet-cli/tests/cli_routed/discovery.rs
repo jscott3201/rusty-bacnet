@@ -35,70 +35,57 @@ async fn observed_site(
     FrameTapReceiver,
     Relay,
 ) {
-    for _ in 0..8 {
-        let port = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let mut bip = BipTransport::new(Ipv4Addr::LOCALHOST, port, Ipv4Addr::LOCALHOST);
-        bip.set_mode(BipMode::Bbmd(BbmdOptions {
-            foreign_device_policy: Some(ForeignDevicePolicy::default()),
-            ..Default::default()
-        }));
-        let tap = bip.frame_tap().subscribe();
-        let (router_end, mut incoming) = LoopbackTransport::pair(vec![1], vec![5]);
-        let (mut outgoing, station) = LoopbackTransport::pair(vec![1], vec![5]);
-        let mut to_station = incoming.start().await.unwrap();
-        let mut to_router = outgoing.start().await.unwrap();
-        let Ok(StartedRouter { router, .. }) = BACnetRouter::start(
+    let mut bip = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST);
+    bip.set_mode(BipMode::Bbmd(BbmdOptions {
+        foreign_device_policy: Some(ForeignDevicePolicy::default()),
+        ..Default::default()
+    }));
+    let tap = bip.frame_tap().subscribe();
+    let (router_end, mut incoming) = LoopbackTransport::pair(vec![1], vec![5]);
+    let (mut outgoing, station) = LoopbackTransport::pair(vec![1], vec![5]);
+    let mut to_station = incoming.start().await.unwrap();
+    let mut to_router = outgoing.start().await.unwrap();
+    // Boxed, as `site_with_config`'s starts are (#2656).
+    let StartedRouter { router, .. } = boxed(|| {
+        BACnetRouter::start(
             vec![
-                RouterPort {
-                    transport: AnyTransport::Bip(Box::new(bip)),
-                    network_number: 1,
-                },
-                RouterPort {
-                    transport: AnyTransport::Loopback(router_end),
-                    network_number: DNET,
-                },
+                RouterPort::new(AnyTransport::Bip(Box::new(bip)), 1),
+                RouterPort::new(AnyTransport::Loopback(router_end), DNET),
             ],
             RouterOptions::new(),
         )
-        .await
-        else {
-            // Another test took the probed port before the router bound it.
-            continue;
-        };
-        let sources = Sources::default();
-        let observed = sources.clone();
-        let relay = Relay(Some(tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    Some(frame) = to_station.recv() => {
-                        let npdu = decode_npdu(frame.npdu.clone()).unwrap();
-                        if let Ok(Apdu::UnconfirmedRequest(request)) = decode_apdu(npdu.payload)
-                            && request.service_choice == UnconfirmedServiceChoice::WHO_IS {
-                            observed.lock().unwrap().push(npdu.source.expect("routed source"));
-                        }
-                        if frame.link_layer_group {
-                            outgoing.send_broadcast(&frame.npdu).await.unwrap();
-                        } else {
-                            outgoing.send_unicast(&frame.npdu, &[5]).await.unwrap();
-                        }
+    })
+    .await
+    .expect("the router binds its ports");
+    let (_, port) = decode_bip_mac(router.ports()[0].local_mac()).unwrap();
+    let sources = Sources::default();
+    let observed = sources.clone();
+    let relay = Relay(Some(tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                Some(frame) = to_station.recv() => {
+                    let npdu = decode_npdu(frame.npdu.clone()).unwrap();
+                    if let Ok(Apdu::UnconfirmedRequest(request)) = decode_apdu(npdu.payload)
+                        && request.service_choice == UnconfirmedServiceChoice::WHO_IS {
+                        observed.lock().unwrap().push(npdu.source.expect("routed source"));
                     }
-                    Some(frame) = to_router.recv() => {
-                        incoming.send_unicast(&frame.npdu, &[1]).await.unwrap();
+                    if frame.link_layer_group {
+                        outgoing.send_broadcast(&frame.npdu).await.unwrap();
+                    } else {
+                        outgoing.send_unicast(&frame.npdu, &[5]).await.unwrap();
                     }
-                    else => break,
                 }
+                Some(frame) = to_router.recv() => {
+                    incoming.send_unicast(&frame.npdu, &[1]).await.unwrap();
+                }
+                else => break,
             }
-        })));
-        let server = BACnetServer::start(config, database, station)
-            .await
-            .unwrap();
-        return (router, server, port, sources, tap, relay);
-    }
-    panic!("no loopback UDP port the router could bind");
+        }
+    })));
+    let server = boxed(|| BACnetServer::start(config, database, station))
+        .await
+        .unwrap();
+    (router, server, port, sources, tap, relay)
 }
 
 async fn query(port: u16, source_port: u16) -> std::process::Output {
@@ -158,9 +145,15 @@ async fn default_policy_coalesces_a_reused_routed_cli_source() {
     let first_source = sources.lock().unwrap()[0].clone();
     let reused_port = source_port(&first_source);
     let second = query(port, reused_port).await;
-    failure(&second, "did not answer a Who-Is on network 2");
-    check(&server, 2, 1, 1);
+    // The station-addressed Who-Is and the one to network 2 that follows it
+    // are both coalesced: the reused source has its answer already.
+    failure(
+        &second,
+        "answered neither a Who-Is addressed to it nor one on network 2",
+    );
+    check(&server, 3, 2, 1);
     assert_eq!(sources.lock().unwrap()[1], first_source);
+    assert_eq!(sources.lock().unwrap()[2], first_source);
     assert_eq!(tokio::time::Instant::now(), start);
 
     // Reserving the old source excludes it from the next port-0 choice. The
@@ -172,8 +165,8 @@ async fn default_policy_coalesces_a_reused_routed_cli_source() {
         "{}",
         String::from_utf8_lossy(&distinct.stderr)
     );
-    check(&server, 3, 1, 2);
-    let distinct_source = sources.lock().unwrap()[2].clone();
+    check(&server, 4, 2, 2);
+    let distinct_source = sources.lock().unwrap()[3].clone();
     assert_ne!(distinct_source, first_source);
     assert_eq!(tokio::time::Instant::now(), start);
     drop(held);
@@ -185,9 +178,9 @@ async fn default_policy_coalesces_a_reused_routed_cli_source() {
         "{}",
         String::from_utf8_lossy(&boundary.stderr)
     );
-    check(&server, 4, 1, 3);
-    assert_eq!(sources.lock().unwrap().len(), 4);
-    assert_eq!(sources.lock().unwrap()[3], first_source);
+    check(&server, 5, 2, 3);
+    assert_eq!(sources.lock().unwrap().len(), 5);
+    assert_eq!(sources.lock().unwrap()[4], first_source);
     assert_eq!(
         tokio::time::Instant::now(),
         start + Duration::from_millis(200)

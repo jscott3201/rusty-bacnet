@@ -7,7 +7,7 @@ use std::io;
 use bacnet_npdu::{Address, Mac, NpduLimits};
 use bacnet_router_core::PortId;
 use bacnet_transport::port::TransportPort;
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Lifecycle};
 
 use super::super::application_replies::{CAPACITY, LIFETIME, Replies};
 use super::super::priority_harness::*;
@@ -152,21 +152,22 @@ async fn refusals_keep_their_reason() {
     let (mut router, apdus, mut peers) = start(2).await;
     let port = router.application_port(apdus);
 
-    // No DNET: a local send, on a link the application lacks.
+    // No DNET: a unicast to a MAC on no one of the router's networks.
     let local = [&[1, 0x04][..], &READ_PROPERTY].concat();
     assert!(matches!(
         port.send_unicast(&local, &[5]).await,
-        Err(Error::Encoding(_))
+        Err(Error::InvalidArgument(refusal)) if refusal.to_string().contains("names no one station")
     ));
-    // A network message, a router query.
+    // A network message, a router query: not what this port carries.
     assert!(matches!(
         port.send_broadcast(&[1, 0x80, 0x00]).await,
-        Err(Error::Encoding(_))
+        Err(Error::Unsupported(refusal)) if refusal.to_string().contains("APDUs only")
     ));
     // Not an NPDU at all.
     assert!(matches!(
         port.send_unicast(&[2, 0], &[5]).await,
-        Err(Error::Encoding(_))
+        Err(Error::InvalidArgument(refusal))
+            if refusal.to_string().starts_with("router application send: ")
     ));
 
     // No route: refused as the router refuses it, and searched for.
@@ -203,19 +204,22 @@ async fn refusals_keep_their_reason() {
         "{error:?}"
     );
     assert_eq!(
-        OriginateFailure::from_error(&Error::Encoding("x".into())),
+        OriginateFailure::from_error(&Error::invalid_argument("x")),
         None
     );
 
+    // Once the router stopped, a send is refused as this side's closed
+    // state, not a link's failure (#1833).
     router.stop().await.unwrap();
     let error = port
         .send_unicast(&routed_request(), &[1])
         .await
         .unwrap_err();
-    assert_eq!(
-        OriginateFailure::from_error(&error),
-        Some(OriginateFailure::Stopped)
+    assert!(
+        matches!(error, Error::State(Lifecycle::Closed, _)),
+        "{error:?}"
     );
+    assert_eq!(OriginateFailure::from_error(&error), None);
 }
 
 #[tokio::test]
@@ -256,6 +260,77 @@ async fn a_tracked_receiver_feeds_the_port() {
     assert_eq!(counters.snapshot().current_depth, 0);
     router.stop().await.unwrap();
     port.stop().await.unwrap();
+}
+
+/// Stop `router`'s senders and wait for each to end, its port queue closed
+/// with it, while the dispatch tasks run on and hold the queues: the moment
+/// of a stop between the two (#2865).
+async fn senders_ended(router: &super::super::BACnetRouter) {
+    let workers = router.lifecycle.workers.as_ref().expect("a running router");
+    workers.stop_senders.send_replace(true);
+    let ended = async {
+        for (_, sender) in &workers.senders {
+            while !sender.is_finished() {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), ended)
+        .await
+        .expect("the senders end");
+}
+
+/// A send while the router stops, its queues closed and its dispatch not
+/// yet ended, is refused as the closed state a send after the stop gets,
+/// not as a full queue to retry (#2865): routed, global and local alike.
+#[tokio::test]
+async fn a_send_while_the_router_stops_is_refused_as_closed() {
+    let (mut router, apdus, _peers) = start(2).await;
+    let now = router.now();
+    assert!(
+        router
+            .table()
+            .add_learned(3000, PortId(1), Mac::from_array([7]), now)
+    );
+    let port = router.application_port(apdus);
+    senders_ended(&router).await;
+    let global_who_is = [1, 0x20, 0xFF, 0xFF, 0, 255, 0x10, 0x08];
+    let local_who_is = [1, 0x00, 0x10, 0x08];
+    for (what, sent) in [
+        ("routed", port.send_unicast(&routed_request(), &[1]).await),
+        ("global", port.send_broadcast(&global_who_is).await),
+        ("local", port.send_broadcast(&local_who_is).await),
+    ] {
+        assert!(
+            matches!(&sent, Err(Error::State(Lifecycle::Closed, _))),
+            "{what}: {sent:?}"
+        );
+    }
+    router.stop().await.unwrap();
+}
+
+/// A stop through a shared reference fails every later send of the port
+/// with the stopped error, before the router sees it, and ends its frames
+/// (#2617). The router still runs.
+#[tokio::test]
+async fn a_stopped_port_sends_nothing() {
+    let (mut router, apdus, _peers) = start(2).await;
+    let mut port = router.application_port(apdus);
+    let mut frames = port.start().await.unwrap();
+    let port = std::sync::Arc::new(port);
+    let other = std::sync::Arc::clone(&port);
+    port.stop().await.unwrap();
+    for sent in [
+        other.send_unicast(&routed_request(), &[]).await,
+        other.send_broadcast(&routed_request()).await,
+    ] {
+        assert!(
+            matches!(&sent, Err(Error::State(Lifecycle::Closed, _))),
+            "{sent:?}"
+        );
+    }
+    assert!(frames.recv().await.is_none(), "the port's frames end");
+    router.stop().await.unwrap();
 }
 
 /// A ConfirmedCOVNotification, invoke ID 9, from station 5 on network 3000,

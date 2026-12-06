@@ -304,7 +304,10 @@ fn value_profiles_read_with_exact_wire_bytes() {
                         object.write_property(property, None, PropertyValue::Null, None),
                         ErrorCode::UNKNOWN_PROPERTY,
                     );
-                    assert!(!object.property_list().contains(&property));
+                    assert!(!bacnet_objects::property_metadata::has_property(
+                        &object.property_metadata(),
+                        property
+                    ));
                 }
                 object.set_profile(profile.clone()).unwrap();
                 Box::new(object) as Box<dyn bacnet_objects::traits::BACnetObject>
@@ -394,7 +397,10 @@ fn input_profiles_read_with_exact_wire_bytes_in_either_oos_state() {
                         object.write_property(property, None, PropertyValue::Null, None),
                         ErrorCode::UNKNOWN_PROPERTY,
                     );
-                    assert!(!object.property_list().contains(&property));
+                    assert!(!bacnet_objects::property_metadata::has_property(
+                        &object.property_metadata(),
+                        property
+                    ));
                 }
                 object.set_profile(profile.clone()).unwrap();
                 object
@@ -487,7 +493,7 @@ fn read_output_at(
     .unwrap();
     let mut reply = BytesMut::new();
     handle_read_property_multiple(db, &request, &mut reply)?;
-    let reply = ReadPropertyMultipleACK::decode(&reply).unwrap();
+    let reply = ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&reply)).unwrap();
     assert_eq!(reply.list_of_read_access_results.len(), 1);
     let result = &reply.list_of_read_access_results[0];
     assert_eq!(result.object_identifier, oid);
@@ -496,7 +502,7 @@ fn read_output_at(
     assert_eq!(row.property_identifier, property);
     assert_eq!(row.property_array_index, index);
     assert_eq!(row.error, None);
-    assert_eq!(row.property_value, Some(value.clone()));
+    assert_eq!(row.property_value.as_deref(), Some(&value[..]));
     Ok(value)
 }
 
@@ -531,7 +537,10 @@ fn output_profiles_read_with_exact_wire_bytes_in_either_oos_state() {
                         object.write_property(property, None, PropertyValue::Null, None),
                         ErrorCode::UNKNOWN_PROPERTY,
                     );
-                    assert!(!object.property_list().contains(&property));
+                    assert!(!bacnet_objects::property_metadata::has_property(
+                        &object.property_metadata(),
+                        property
+                    ));
                 }
                 object.set_profile(profile.clone()).unwrap();
                 object

@@ -10,10 +10,11 @@
 //! both caps leave room: [`Caps::watches`](crate::policy::Caps::watches)
 //! points per principal (the same point on two streams counts once) and
 //! the watch hub's cap for the process. The leases wait for the stream's
-//! `listen` call ([`Subs::claim`]), matched by their URI list: two streams
-//! asking for the same URIs hold the same points, so either may take
-//! either's leases. A reservation no stream claims within
-//! [`UNCLAIMED`] (the acknowledgment couldn't be sent) is dropped.
+//! `listen` call ([`Subs::claim`]), matched by the [`Ticket`] of the request
+//! that made them and their URI list, so a stream refused at its start
+//! frees its own reservation, never another's with the same URIs (#2157).
+//! A reservation no stream claims within [`UNCLAIMED`] (the acknowledgment
+//! couldn't be sent) is dropped.
 //!
 //! A session runs at most [`MAX_STREAMS`] streams at once; one more is
 //! refused when its `listen` call begins. A stream's per-device alarm URIs
@@ -22,27 +23,35 @@
 //! reservation) goes, so the 60-second alarm poll has bounded work.
 //!
 //! The listen loop waits on a [`Follow`]: the leases' signals, the
-//! discovery table's events and an alarm tick. Its arms send notifications
+//! session's and the ledger's (#2160), the discovery table's events and an
+//! alarm tick. Its arms send notifications
 //! and refresh alarms; the futures it leaves pending meanwhile wait on
 //! watch and broadcast channels only, never a lock (#1498). Legacy
 //! subscriptions ([`crate::legacy`]) follow theirs the same way, and their
 //! holds live here too, so every way of watching shares the caps.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use bacnet_ops::watch::{Changes, Lease, Point, WatchError};
+use bacnet_ops::watch::hub::{Changes, Lease};
+use bacnet_ops::watch::{Point, WatchError};
 use bacnet_transport::port::TransportPort;
+use bacnet_types::sync::MutexExt;
 use rmcp::ErrorData;
 use rmcp::service::SubscriptionContext;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use crate::context::{Ctx, Listening};
+use crate::context::{Ctx, Listening, Points};
 use crate::errors::ToolError;
 use crate::follow::{Follow, Wake};
 use crate::resources::uri::{self, Uri};
+use crate::writes::notify::Signal;
+
+/// The legacy subscriptions as [`Follow::set`] and [`Follow::adopt`] take
+/// them.
+pub(crate) type LegacySnapshot = (Vec<(String, Option<Changes>)>, Vec<(String, Signal)>);
 
 /// Why a watch is refused once the session has ended or the hub stopped.
 pub(crate) const SHUTTING_DOWN: &str = "shutting-down";
@@ -86,10 +95,15 @@ pub(crate) struct Subs {
     legacy_changed: watch::Sender<u64>,
 }
 
-impl Default for Subs {
-    fn default() -> Self {
+impl Subs {
+    /// A session's subscriptions, counted in its principal's `points`.
+    pub(crate) fn new(points: Points) -> Self {
+        let state = SubsState {
+            principal: points,
+            ..SubsState::default()
+        };
         Self {
-            state: Mutex::default(),
+            state: Mutex::new(state),
             legacy_changed: watch::Sender::new(0),
         }
     }
@@ -107,6 +121,9 @@ struct SubsState {
     /// The session's legacy `resources/subscribe` URIs, each point URI
     /// with its hold.
     legacy: HashMap<String, Option<Hold>>,
+    /// The session and ledger signals of legacy subscriptions, taken when
+    /// they were made and not yet followed.
+    legacy_signals: Vec<(String, Signal)>,
     /// Per-device alarm URIs held by listen streams and their waiting
     /// reservations, one a stream each: they count with the legacy URIs
     /// against the session's URI bound ([`Subs::uris`]).
@@ -114,6 +131,8 @@ struct SubsState {
     /// Set when the session ends ([`Subs::clear`]): nothing new is
     /// watched after it.
     closed: bool,
+    /// The principal's points, which its cap counts (locked after this).
+    principal: Points,
 }
 
 /// One legacy subscription's watch on a point: counted against the
@@ -128,15 +147,33 @@ pub(crate) struct Hold {
 impl Drop for Hold {
     fn drop(&mut self) {
         if let Some(subs) = self.subs.upgrade() {
-            subs.release(&[self.point]);
+            subs.release(std::slice::from_ref(&self.point));
         }
     }
 }
 
 struct Pending {
     at: Instant,
+    ticket: Ticket,
     uris: Vec<String>,
     claim: Claim,
+}
+
+/// Which `subscriptions/listen` request a reservation is for. The SDK asks
+/// for the accepted filter and then runs the stream within the one task it
+/// spawned for the request, and the filter hook isn't told the request's
+/// id, so the task's id names the request at both ends. Tokio only
+/// promises an id unique among running tasks; a reservation outlives its
+/// task only when its stream never began, and the sweep drops it. Calls
+/// made outside any task (`None`) share one ticket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Ticket(Option<tokio::task::Id>);
+
+impl Ticket {
+    /// The ticket of the request this task handles.
+    pub(crate) fn current() -> Self {
+        Self(tokio::task::try_id())
+    }
 }
 
 /// The points one stream holds, counted against the principal's cap
@@ -148,6 +185,19 @@ pub(crate) struct Claim {
     points: Vec<Point>,
     leases: Vec<(String, Lease)>,
     alarms: usize,
+    /// The session and ledger signals, taken before the acknowledgment.
+    signals: Vec<(String, Signal)>,
+}
+
+impl Claim {
+    /// The lease set aside for `uri`, for a test.
+    #[cfg(test)]
+    pub(crate) fn lease(&self, uri: &str) -> Option<&Lease> {
+        self.leases
+            .iter()
+            .find(|(held, _)| held == uri)
+            .map(|(_, lease)| lease)
+    }
 }
 
 impl Drop for Claim {
@@ -166,6 +216,7 @@ impl SubsState {
                 *count -= 1;
                 if *count == 0 {
                     self.held.remove(point);
+                    crate::context::let_go(&self.principal, point);
                 }
             }
         }
@@ -174,12 +225,14 @@ impl SubsState {
 
 impl Subs {
     fn lock(&self) -> MutexGuard<'_, SubsState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.locked()
     }
 
-    /// Points the principal watches now.
+    /// Points the principal watches now, in all its sessions.
     pub(crate) fn held(&self) -> usize {
-        self.lock().held.len()
+        let state = self.lock();
+        let points = state.principal.locked();
+        points.len()
     }
 
     fn release(&self, points: &[Point]) {
@@ -198,13 +251,19 @@ impl Subs {
         if state.closed {
             return Err(SHUTTING_DOWN);
         }
-        if !state.held.contains_key(&point) && state.held.len() >= ctx.policy.caps.watches {
+        let new = !state.held.contains_key(&point);
+        let principal = Arc::clone(&state.principal);
+        let mut points = principal.locked();
+        if new && !points.contains_key(&point) && points.len() >= ctx.policy.caps.watches {
             return Err("principal-cap");
         }
-        let lease = hub.watch(point).map_err(|e| match e {
-            WatchError::Shut => SHUTTING_DOWN,
+        let lease = hub.watch(point.clone()).map_err(|e| match e {
             WatchError::Full { .. } => "process-cap",
+            _ => SHUTTING_DOWN,
         })?;
+        if new {
+            *points.entry(point.clone()).or_default() += 1;
+        }
         *state.held.entry(point).or_default() += 1;
         Ok(lease)
     }
@@ -215,7 +274,7 @@ impl Subs {
         ctx: &Ctx<T>,
         point: Point,
     ) -> Result<Hold, &'static str> {
-        let lease = self.take(ctx, point)?;
+        let lease = self.take(ctx, point.clone())?;
         Ok(Hold {
             subs: Arc::downgrade(self),
             point,
@@ -234,7 +293,7 @@ impl Subs {
     pub(crate) fn legacy_add(
         &self,
         uri: &str,
-        hold: Option<Hold>,
+        (hold, signal): (Option<Hold>, Option<Signal>),
         max: usize,
     ) -> Result<(), &'static str> {
         let mut state = self.lock();
@@ -246,6 +305,9 @@ impl Subs {
             Err("principal-cap")
         } else {
             state.legacy.insert(uri.to_string(), hold);
+            state
+                .legacy_signals
+                .extend(signal.map(|s| (uri.to_string(), s)));
             Ok(true)
         };
         drop(state);
@@ -259,7 +321,11 @@ impl Subs {
 
     /// Drop the legacy subscription `uri`, if the session has it.
     pub(crate) fn legacy_remove(&self, uri: &str) {
-        let removed = self.lock().legacy.remove(uri);
+        let removed = {
+            let mut state = self.lock();
+            state.legacy_signals.retain(|(held, _)| held != uri);
+            state.legacy.remove(uri)
+        };
         if removed.is_some() {
             // The guard is gone: the hold's release takes the lock.
             drop(removed);
@@ -267,13 +333,24 @@ impl Subs {
         }
     }
 
-    /// The legacy URIs, each point URI with its change signal.
-    pub(crate) fn legacy_snapshot(&self) -> Vec<(String, Option<Changes>)> {
-        self.lock()
+    /// The legacy URIs, each point URI with its change signal, and, taken
+    /// at the same time, the session and ledger signals of those not yet
+    /// followed ([`Follow::adopt`]).
+    pub(crate) fn legacy_snapshot(&self) -> LegacySnapshot {
+        let mut state = self.lock();
+        let uris = state
             .legacy
             .iter()
             .map(|(uri, hold)| (uri.clone(), hold.as_ref().map(|h| h.lease.changes())))
-            .collect()
+            .collect();
+        (uris, std::mem::take(&mut state.legacy_signals))
+    }
+
+    /// Session and ledger signals of legacy subscriptions not yet
+    /// followed, for a test.
+    #[cfg(test)]
+    pub(crate) fn legacy_signal_count(&self) -> usize {
+        self.lock().legacy_signals.len()
     }
 
     /// Legacy URIs the session holds.
@@ -313,13 +390,13 @@ impl Subs {
                 .tool
                 .iter()
                 .filter(|(_, (at, _))| now.saturating_duration_since(*at) >= idle)
-                .map(|(point, _)| *point)
+                .map(|(point, _)| point.clone())
                 .collect();
             old.into_iter()
                 .filter_map(|point| state.tool.remove(&point).map(|(_, l)| (point, l)))
                 .collect()
         };
-        let points: Vec<Point> = expired.iter().map(|(p, _)| *p).collect();
+        let points: Vec<Point> = expired.iter().map(|(p, _)| p.clone()).collect();
         self.release(&points);
     }
 
@@ -334,7 +411,7 @@ impl Subs {
             *at = now;
             return Ok(());
         }
-        let lease = self.take(ctx, point)?;
+        let lease = self.take(ctx, point.clone())?;
         let mut state = self.lock();
         if state.closed {
             // The session ended meanwhile; the lease goes after the lock.
@@ -354,10 +431,12 @@ impl Subs {
     }
 
     /// The URIs of `requested` this server honours, distinct and in order,
-    /// with the leases they need taken and set aside for the stream.
+    /// with the leases they need taken and set aside for the stream of
+    /// `ticket`.
     pub(crate) fn reserve<T: TransportPort + 'static>(
         self: &Arc<Self>,
         ctx: &Ctx<T>,
+        ticket: Ticket,
         requested: &[String],
     ) -> Vec<String> {
         self.prune();
@@ -372,6 +451,7 @@ impl Subs {
             points: Vec::new(),
             leases: Vec::new(),
             alarms: 0,
+            signals: Vec::new(),
         };
         let mut seen = HashSet::new();
         let mut pages = 0;
@@ -384,14 +464,23 @@ impl Subs {
                     pages += 1;
                     pages <= MAX_DEVICE_PAGES
                 }
-                Ok(Uri::Point(point)) if ctx.reach_known(point.device) => {
-                    match self.take(ctx, point) {
-                        Ok(lease) => {
-                            claim.points.push(point);
-                            claim.leases.push((text.clone(), lease));
-                            true
-                        }
-                        Err(_) => false,
+                // At the one address its instance names now, once its
+                // device confirmed it there (#2824): a URI names a device
+                // by its instance.
+                Ok(Uri::Point(uri)) => {
+                    let at = ctx
+                        .confirmed_at(uri.device)
+                        .filter(|_| ctx.reach_known(uri.device));
+                    match at.map(|at| uri.at(at)) {
+                        Some(point) => match self.take(ctx, point.clone()) {
+                            Ok(lease) => {
+                                claim.points.push(point);
+                                claim.leases.push((text.clone(), lease));
+                                true
+                            }
+                            Err(_) => false,
+                        },
+                        None => false,
                     }
                 }
                 Ok(Uri::Alarms) => ctx.hub.is_some(),
@@ -402,12 +491,17 @@ impl Subs {
                     claim.alarms += usize::from(taken);
                     taken
                 }
-                Ok(Uri::Session | Uri::Ledger) => true,
+                Ok(found @ (Uri::Session | Uri::Ledger)) => {
+                    // Taken before the acknowledgment, so no change after
+                    // it is missed.
+                    let signal = ctx.writes.signals.of(found);
+                    claim.signals.extend(signal.map(|s| (text.clone(), s)));
+                    true
+                }
                 // A device summary has no updates; a device-list page past
                 // the cap or on a passive server isn't honoured; anything
                 // else isn't ours.
-                Ok(Uri::Device(_) | Uri::Point(_) | Uri::Devices | Uri::DevicesAfter(_))
-                | Err(_) => false,
+                Ok(Uri::Device(_) | Uri::Devices | Uri::DevicesAfter(_)) | Err(_) => false,
             };
             if honoured {
                 accepted.push(text.clone());
@@ -428,6 +522,7 @@ impl Subs {
             }
             state.pending.push(Pending {
                 at: Instant::now(),
+                ticket,
                 uris: accepted.clone(),
                 claim,
             });
@@ -438,11 +533,21 @@ impl Subs {
         accepted
     }
 
-    /// The leases reserved for a stream acknowledged with `uris`.
-    pub(crate) fn claim(&self, uris: &[String]) -> Option<Claim> {
+    /// The leases reserved for the stream of `ticket`, acknowledged with
+    /// `uris`.
+    pub(crate) fn claim(&self, ticket: Ticket, uris: &[String]) -> Option<Claim> {
         let mut state = self.lock();
-        let at = state.pending.iter().position(|p| p.uris == uris)?;
+        let at = state
+            .pending
+            .iter()
+            .position(|p| p.ticket == ticket && p.uris == uris)?;
         Some(state.pending.remove(at).claim)
+    }
+
+    /// The tickets of the reservations waiting, oldest first, for a test.
+    #[cfg(test)]
+    pub(crate) fn pending_tickets(&self) -> Vec<Ticket> {
+        self.lock().pending.iter().map(|p| p.ticket).collect()
     }
 
     /// Drop reservations no stream claimed in time.
@@ -465,6 +570,7 @@ impl Subs {
         let (pending, legacy, tool) = {
             let mut state = self.lock();
             state.closed = true;
+            state.legacy_signals.clear();
             (
                 std::mem::take(&mut state.pending),
                 std::mem::take(&mut state.legacy),
@@ -476,7 +582,7 @@ impl Subs {
             drop(legacy);
             self.legacy_changed.send_modify(|n| *n = n.wrapping_add(1));
         }
-        let points: Vec<Point> = tool.keys().copied().collect();
+        let points: Vec<Point> = tool.keys().cloned().collect();
         drop(tool);
         self.release(&points);
     }
@@ -496,16 +602,18 @@ fn accepted(context: &SubscriptionContext) -> Vec<String> {
         .collect()
 }
 
-/// A stream acknowledged with `uris` beginning: counted among the session's
-/// streams, with what [`Subs::reserve`] set aside for it. Past
-/// [`MAX_STREAMS`] it is refused, and anything set aside for it goes now,
-/// not at the sweep, so its watches and alarm URIs free their room at once.
+/// The stream of `ticket`, acknowledged with `uris`, beginning: counted
+/// among the session's streams, with what [`Subs::reserve`] set aside for
+/// it. Past [`MAX_STREAMS`] it is refused, and anything set aside for it
+/// goes now, not at the sweep, so its watches and alarm URIs free their
+/// room at once.
 pub(crate) fn open<'a, T: TransportPort + 'static>(
     ctx: &'a Ctx<T>,
+    ticket: Ticket,
     uris: &[String],
 ) -> Result<(Listening<'a>, Option<Claim>), ErrorData> {
     let Some(listening) = ctx.listening(MAX_STREAMS) else {
-        drop(ctx.subs.claim(uris));
+        drop(ctx.subs.claim(ticket, uris));
         let error = ToolError::refused(
             "stream-cap",
             format!(
@@ -518,7 +626,7 @@ pub(crate) fn open<'a, T: TransportPort + 'static>(
             Some(error.json()),
         ));
     };
-    Ok((listening, ctx.subs.claim(uris)))
+    Ok((listening, ctx.subs.claim(ticket, uris)))
 }
 
 /// Serve one stream until the client cancels it or the server closes.
@@ -530,17 +638,21 @@ pub(crate) async fn run<T: TransportPort + 'static>(
     let uris = accepted(&context);
     // Both held to the end: the stream's count, and the claim, whose
     // leases keep the points watched.
-    let (_listening, claim) = open(ctx, &uris)?;
+    let (_listening, mut claim) = open(ctx, Ticket::current(), &uris)?;
     if claim.is_none() && !uris.is_empty() {
         // Only when the reservation was dropped before the stream began.
         tracing::warn!(
             "a listen stream found no watches set aside for it; its points won't update"
         );
     }
-    let leases = claim.as_ref().map_or(&[][..], |c| &c.leases[..]);
     let mut follow = Follow::new();
+    if let Some(claim) = claim.as_mut() {
+        follow.adopt(std::mem::take(&mut claim.signals));
+    }
+    let leases = claim.as_ref().map_or(&[][..], |c| &c.leases[..]);
     follow.set(
-        ctx.engine.as_deref(),
+        ctx.client.as_ref(),
+        &ctx.writes.signals,
         uris.iter()
             .map(|name| {
                 let changes = leases

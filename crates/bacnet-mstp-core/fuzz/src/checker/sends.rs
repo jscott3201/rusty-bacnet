@@ -62,13 +62,24 @@ impl Checker<'_> {
             },
             Role::FindSuccessor | Role::Generate => {
                 let idle = matches!(self.custody, Custody::Free) || self.lapsible(now);
-                let still = match (handover.role, &self.custody) {
-                    (Role::FindSuccessor, Custody::Passed(pass)) => pass.retried,
-                    (Role::Generate, _) if idle => {
-                        self.line.frames == handover.frames
-                            && self.line.events - handover.events <= N_MIN_OCTETS
+                // A generated token's poll goes out unless another station
+                // showed itself after it was handed over as one (SawFrame,
+                // Clause 9.5.6.7).
+                let generated = idle
+                    && handover.generated.is_some_and(|from| {
+                        self.line.frames == from.frames
+                            && self.line.events - from.events <= N_MIN_OCTETS
+                    });
+                let still = match handover.role {
+                    // A poll for a new successor goes out while the successor
+                    // shows no use of the token (SawTokenUser, Clause
+                    // 9.5.6.6), counted since the retry. The same poll may be
+                    // a token the core generated after going back to IDLE
+                    // unseen: that one is judged as a generation.
+                    Role::FindSuccessor => {
+                        matches!(self.custody, Custody::Passed(pass) if pass.retried) || generated
                     }
-                    _ => false,
+                    _ => generated,
                 };
                 if !still {
                     self.fail(&format!(

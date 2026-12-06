@@ -1,5 +1,5 @@
 use super::*;
-use crate::server::event_notifications::CommittedIntrinsicTransition;
+use bacnet_device_core::event::{CommittedIntrinsicTransition, commit_intrinsic_transition};
 use bacnet_objects::analog::{AnalogInputObject, AnalogOutputObject, AnalogValueObject};
 use bacnet_objects::binary::{BinaryInputObject, BinaryOutputObject, BinaryValueObject};
 use bacnet_objects::event::TransitionOutcome;
@@ -59,7 +59,7 @@ fn commit(
     to: EventState,
     distribute: bool,
 ) -> Option<CommittedIntrinsicTransition> {
-    BACnetServer::<TestTransport>::commit_intrinsic_transition(
+    commit_intrinsic_transition(
         db,
         &oid,
         TransitionOutcome {
@@ -68,6 +68,7 @@ fn commit(
             distribute,
         },
     )
+    .ok()
 }
 
 fn message_slots(db: &ObjectDatabase, oid: ObjectIdentifier) -> [String; 3] {
@@ -111,7 +112,17 @@ fn all_eleven_builtin_families_store_each_policy_message_in_only_its_coordinate(
     let objects = builtin_intrinsic_objects();
     assert_eq!(objects.len(), 11);
 
-    for object in objects {
+    for mut object in objects {
+        // Binary and Multi-state Output start with detection off, which
+        // refuses every commit away from NORMAL (#2271).
+        object
+            .write_property(
+                PropertyIdentifier::EVENT_DETECTION_ENABLE,
+                None,
+                PropertyValue::Boolean(true),
+                None,
+            )
+            .unwrap();
         let oid = object.object_identifier();
         let mut db = ObjectDatabase::new();
         db.add(object).unwrap();

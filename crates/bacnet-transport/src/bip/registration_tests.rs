@@ -21,15 +21,15 @@ async fn token_follows_last_socket_worker() -> std::io::Result<()> {
     let weak = Arc::downgrade(&token);
     let mut transport = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
     transport.retain_network_port_lease_internal(token).unwrap();
-    assert!(
-        transport
-            .retain_network_port_lease_internal(Arc::new(()))
-            .is_err()
-    );
+    // A lease is held already: another holder of the one.
+    assert!(matches!(
+        transport.retain_network_port_lease_internal(Arc::new(())),
+        Err(Error::LimitReached(_))
+    ));
     let _received = transport.start().await.unwrap();
     let address = transport.bip_port().unwrap().endpoint;
     assert_ne!(address.port(), 0);
-    let socket = transport.socket.as_ref().unwrap().clone();
+    let socket = transport.socket().unwrap();
     // Transport, receive, fanout and this held worker all share the same owner.
     assert!(Arc::strong_count(&socket) >= 4);
     let (release, held) = oneshot::channel::<()>();
@@ -37,7 +37,8 @@ async fn token_follows_last_socket_worker() -> std::io::Result<()> {
         let _ = held.await;
         drop(socket);
     });
-    let aborted = transport.abort_background_tasks();
+    transport.stop_at_once();
+    let aborted = transport.tasks.take_all();
     drop(transport);
     for task in aborted {
         let _ = task.await;
@@ -63,11 +64,11 @@ async fn normal_capability_and_joined_stop_release_are_explicit() {
     transport.retain_network_port_lease_internal(token).unwrap();
     let _received = transport.start().await.unwrap();
     assert!(transport.supports_local_nonrouter_number_controls());
-    assert!(
-        transport
-            .retain_network_port_lease_internal(Arc::new(()))
-            .is_err()
-    );
+    // Started, which comes before the lease it holds.
+    assert!(matches!(
+        transport.retain_network_port_lease_internal(Arc::new(())),
+        Err(Error::State(Lifecycle::AlreadyStarted, _))
+    ));
     transport.stop().await.unwrap();
     assert!(weak.upgrade().is_none());
     assert!(
@@ -148,8 +149,7 @@ async fn bbmd_reports_its_mode_and_lends_its_live_tables_once_started() {
 async fn foreign_device_reports_its_bbmd_and_lifetime() {
     let mut foreign = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
     foreign.register_as_foreign_device(ForeignDeviceConfig {
-        bbmd_ip: Ipv4Addr::new(10, 0, 0, 1),
-        bbmd_port: 47809,
+        bbmd: (Ipv4Addr::new(10, 0, 0, 1), 47809).into(),
         renewal_interval: None,
         ttl: 60,
     });
@@ -172,29 +172,28 @@ fn a_bbmd_that_also_registers_as_a_foreign_device_has_no_single_mode() {
     let mut both = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
     both.enable_bbmd(vec![]);
     both.register_as_foreign_device(ForeignDeviceConfig {
-        bbmd_ip: Ipv4Addr::new(10, 0, 0, 1),
-        bbmd_port: 47808,
+        bbmd: (Ipv4Addr::new(10, 0, 0, 1), 47808).into(),
         renewal_interval: None,
         ttl: 60,
     });
     assert!(both.bip_port().is_none());
-    assert!(
-        both.retain_network_port_lease_internal(Arc::new(()))
-            .is_err()
-    );
+    // Not started and holding no lease: the refusal is the configuration's.
+    assert!(matches!(
+        both.retain_network_port_lease_internal(Arc::new(())),
+        Err(Error::InvalidConfig(_))
+    ));
 }
 
 fn foreign_config() -> ForeignDeviceConfig {
     ForeignDeviceConfig {
-        bbmd_ip: Ipv4Addr::new(10, 0, 0, 1),
-        bbmd_port: 47808,
+        bbmd: (Ipv4Addr::new(10, 0, 0, 1), 47808).into(),
         renewal_interval: None,
         ttl: 60,
     }
 }
 
 fn assert_refused_as_both(error: Error) {
-    assert!(matches!(error, Error::Encoding(_)), "{error:?}");
+    assert!(matches!(error, Error::InvalidConfig(_)), "{error:?}");
     assert!(
         error
             .to_string()
@@ -219,7 +218,7 @@ async fn a_bbmd_that_also_registers_as_a_foreign_device_fails_to_start() {
             both.enable_bbmd(vec![]);
         }
         assert_refused_as_both(both.start().await.unwrap_err());
-        assert!(both.socket.is_none());
+        assert!(both.socket().is_none());
         assert!(!both.bvlc_client_snapshot().running);
     }
 }
@@ -234,5 +233,5 @@ async fn a_started_bbmd_cant_restart_as_a_foreign_device() {
     bbmd.stop().await.unwrap();
     bbmd.register_as_foreign_device(foreign_config());
     assert_refused_as_both(bbmd.start().await.unwrap_err());
-    assert!(bbmd.socket.is_none());
+    assert!(bbmd.socket().is_none());
 }

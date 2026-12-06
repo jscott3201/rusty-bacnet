@@ -5,7 +5,7 @@ use tokio::time::{Instant, timeout_at};
 pub(super) fn record_drop(
     source: &Arc<SourceAudit>,
     owner: &NotificationTransactions,
-    ticket: Option<AuditFailureTicket<MacAddr>>,
+    ticket: Option<AuditFailureTicket<routers::SourceRoute>>,
     timestamp: BACnetTimeStamp,
 ) {
     let Some(ticket) = ticket else {
@@ -28,13 +28,13 @@ pub(super) fn record_drop(
             // both membership and mutation generation without requiring another READ.
             let current = db
                 .get(&source.selected)
-                .and_then(|object| object.audit_reporter_internal())
+                .and_then(|object| object.audit_reporter())
                 .is_some_and(|reporter| {
                     Arc::ptr_eq(&reporter.status_internal(), &batch.context.status)
                 });
             if !current
                 || db.local_device().identifier() != Some(batch.context.device)
-                || source.operations.is_closed()
+                || source.slots.is_closed()
                 || !source
                     .runtime
                     .upgrade()
@@ -61,12 +61,14 @@ pub(super) fn record_drop(
             };
             // Keep the DB read guard through synchronous egress admission, not
             // through transport or ACK waits. Later changes cannot recall a send.
-            let sent = delivery::admit_encoded(
+            let (sent, hop) = delivery::admit_encoded(
                 &source.egress,
-                batch.context.route.clone(),
+                &source.routers,
+                &batch.context.route,
                 encoded,
                 batch.context.confirmed,
                 deadline,
+                reserved.as_ref(),
             );
             drop(db);
             if matches!(
@@ -89,7 +91,7 @@ pub(super) fn record_drop(
                 continue;
             }
             drop(source);
-            completion.finish(delivery::finish_send(sent, reserved, deadline).await);
+            completion.finish(delivery::finish_send(sent, hop, reserved, deadline).await);
         }
     });
 }

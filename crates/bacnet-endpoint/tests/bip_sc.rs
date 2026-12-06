@@ -24,8 +24,7 @@ fn bdt_entry(ip: [u8; 4], port: u16) -> BdtEntry {
 
 fn foreign() -> BipMode {
     BipMode::Foreign(ForeignDeviceConfig {
-        bbmd_ip: Ipv4Addr::LOCALHOST,
-        bbmd_port: 47808,
+        bbmd: (Ipv4Addr::LOCALHOST, 47808).into(),
         renewal_interval: None,
         ttl: 60,
     })
@@ -96,6 +95,8 @@ fn bip_builder_builds_unstarted_session() {
         .expect("unstarted B/IP session must build");
     // Unstarted session owns no leases and no policy outcomes yet.
     assert_eq!(session.active_leases(), 0);
+    // Only an SC session has an SC link (#1946).
+    assert!(session.sc_link().is_none());
 }
 
 #[test]
@@ -126,7 +127,7 @@ fn sc_builder_validates_heartbeat_and_reconnect() {
         bacnet_transport::sc::ScReconnectConfig {
             initial_delay_ms: 0,
             max_delay_ms: 1,
-            max_retries: 3,
+            max_retries: Some(3),
         },
     );
     assert!(bad_reconnect.validate_only().is_err());
@@ -140,4 +141,10 @@ fn sc_loopback_builder_constructs_typed_session() {
         .build_loopback_session(ws_client)
         .expect("typed SC loopback session must build");
     assert_eq!(session.active_leases(), 0);
+    let status = session.sc_link().expect("an SC link").connection_status();
+    assert_eq!(
+        status.state,
+        bacnet_transport::sc::ScConnectionState::Disconnected
+    );
+    assert_eq!(status.active_hub, None);
 }

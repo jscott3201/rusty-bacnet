@@ -2,7 +2,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use bacnet_encoding::tags::MAX_CONTEXT_NESTING_DEPTH;
-use pyo3::types::PyTuple;
+#[path = "property_value_pickle.rs"]
+mod pickle;
 
 use super::constructed_read::{Element, TypedElement};
 use super::date::{date_from_value, date_value};
@@ -38,21 +39,47 @@ use super::*;
 pub struct PyPropertyValue {
     /// The value as it travels: what a write of this value encodes.
     pub(crate) inner: primitives::PropertyValue,
-    /// Set on a typed read of a constructed collection (#1310), naming its
-    /// elements' production. With `inner` one `ApplicationData`, the value
-    /// is one element; with `inner` a `List` of them, the whole collection.
-    /// `tag` and `value` follow it, while `inner` keeps each element's
-    /// octets as read.
-    pub(crate) element: Option<Element>,
+    /// The object, property and array index the ACK of a network RP or RPM
+    /// named (#2618). Not part of the value: it takes no part in equality,
+    /// hashing, `repr` or what a write encodes, but copies and pickles keep it.
+    pub(super) context: Option<PyPropertyReadContext>,
+    /// How `tag` and `value` read `inner`'s application data.
+    pub(crate) form: Form,
     /// The property a read took the value from (#2080), which names its
     /// enumerated value (`name`) and its bit string's bits (`value`). Not part
-    /// of the value: it doesn't take part in equality, hashing or pickling.
+    /// of the value: it takes no part in equality or hashing, but copies and
+    /// pickles keep it (through `_read_from`).
     pub(crate) property: Option<bacnet_types::enums::PropertyIdentifier>,
+}
+
+/// How a value's application data reads: its `inner` is one
+/// `ApplicationData`, or a `List` whose `ApplicationData` items read that
+/// way. `tag` and `value` follow it, while `inner` keeps the octets as read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Form {
+    /// As its octets: `application_data`, and any value that has none.
+    Plain,
+    /// A typed read of a constructed collection (#1310): one element of
+    /// this production, or the whole collection of them.
+    Typed(Element),
+    /// A value with no typed form read as its tags (#2618; see `tag_tree`).
+    Tagged,
+}
+
+impl Form {
+    /// The Python form of application data `octets` read this way.
+    fn octets_to_py(self, py: Python<'_>, octets: &[u8]) -> PyResult<Py<PyAny>> {
+        match self {
+            Self::Typed(element) => element.to_py(py, octets),
+            Self::Tagged => super::tag_tree::nodes_to_py(py, octets),
+            Self::Plain => Ok(PyBytes::new(py, octets).into_any().unbind()),
+        }
+    }
 }
 
 impl PartialEq for PyPropertyValue {
     fn eq(&self, other: &Self) -> bool {
-        self.inner == other.inner && self.element == other.element
+        self.inner == other.inner && self.form == other.form
     }
 }
 
@@ -64,8 +91,32 @@ impl PyPropertyValue {
     pub fn from_rust(value: primitives::PropertyValue) -> Self {
         Self {
             inner: value,
-            element: None,
+            form: Form::Plain,
             property: None,
+            context: None,
+        }
+    }
+
+    /// The `tag` Python reads, for Rust code.
+    pub(crate) fn tag_name(&self) -> &str {
+        self.tag()
+    }
+
+    /// A read value with no typed form, read as its tags (#2618): `octets`
+    /// must be what [`super::tag_tree::is_tree`] accepts.
+    pub(crate) fn tree(octets: Vec<u8>) -> Self {
+        Self {
+            form: Form::Tagged,
+            ..Self::from_rust(primitives::PropertyValue::ApplicationData(octets))
+        }
+    }
+
+    /// The production of a typed constructed read, if this is one.
+    #[cfg(test)]
+    pub(crate) fn element(&self) -> Option<Element> {
+        match self.form {
+            Form::Typed(element) => Some(element),
+            _ => None,
         }
     }
 
@@ -76,12 +127,11 @@ impl PyPropertyValue {
         self
     }
 
-    /// A typed read of constructed elements; see [`Self::element`].
+    /// A typed read of constructed elements; see [`Form::Typed`].
     pub(crate) fn constructed(value: primitives::PropertyValue, element: Element) -> Self {
         Self {
-            inner: value,
-            element: Some(element),
-            property: None,
+            form: Form::Typed(element),
+            ..Self::from_rust(value)
         }
     }
 }
@@ -253,7 +303,9 @@ impl PyPropertyValue {
 
     /// Create a List (array) property value from a list of PropertyValue items.
     /// Items that are all elements of one typed constructed read (#1310)
-    /// make that typed collection, as a whole read of them would.
+    /// make that typed collection, as a whole read of them would; tagged
+    /// items (#2618) stay tagged unless the list also holds application data
+    /// or typed elements.
     ///
     /// Lists nest at most 32 deep, the decoder's nesting limit
     /// (`MAX_CONTEXT_NESTING_DEPTH`), and a deeper one raises ValueError
@@ -272,19 +324,26 @@ impl PyPropertyValue {
                 "lists nest at most {MAX_CONTEXT_NESTING_DEPTH} deep"
             )));
         }
-        let element = items
-            .first()
-            .and_then(|first| first.element)
-            .filter(|&element| {
-                items.iter().all(|item| {
-                    item.element == Some(element)
-                        && matches!(item.inner, primitives::PropertyValue::ApplicationData(_))
-                })
-            });
+        let data =
+            |item: &Self| matches!(item.inner, primitives::PropertyValue::ApplicationData(_));
+        let all = |form: Form| items.iter().all(|item| !data(item) || item.form == form);
+        let form = match items.first().map(|first| first.form) {
+            Some(Form::Typed(element)) if items.iter().all(data) && all(Form::Typed(element)) => {
+                Form::Typed(element)
+            }
+            _ if items
+                .iter()
+                .any(|item| data(item) && item.form == Form::Tagged)
+                && all(Form::Tagged) =>
+            {
+                Form::Tagged
+            }
+            _ => Form::Plain,
+        };
         let list = primitives::PropertyValue::List(items.into_iter().map(|pv| pv.inner).collect());
-        Ok(match element {
-            Some(element) => Self::constructed(list, element),
-            None => Self::from_rust(list),
+        Ok(Self {
+            form,
+            ..Self::from_rust(list)
         })
     }
 
@@ -300,11 +359,16 @@ impl PyPropertyValue {
 
     /// The BACnet type tag (e.g. "real", "unsigned", "boolean"). One element
     /// of a typed constructed read is named by its production
-    /// ("destination", "port_permission", ...); a whole one is a "list".
+    /// ("destination", "port_permission", ...); a whole one is a "list",
+    /// except a Network Port's tables, "bdt" and "fdt" (#2690), even empty.
     #[getter]
     fn tag(&self) -> &str {
-        match (&self.inner, self.element) {
-            (primitives::PropertyValue::ApplicationData(_), Some(element)) => element.tag(),
+        match (&self.inner, self.form) {
+            (primitives::PropertyValue::ApplicationData(_), Form::Tagged) => TAGGED,
+            (primitives::PropertyValue::ApplicationData(_), Form::Typed(element)) => element.tag(),
+            (primitives::PropertyValue::List(_), Form::Typed(element)) => {
+                element.collection_tag().unwrap_or("list")
+            }
             (inner, _) => tag(inner),
         }
     }
@@ -314,16 +378,17 @@ impl PyPropertyValue {
     /// takes, and a whole typed collection a list of them.
     #[getter]
     fn value(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        match (&self.inner, self.element) {
-            (primitives::PropertyValue::ApplicationData(octets), Some(element)) => {
-                element.to_py(py, octets)
-            }
-            (primitives::PropertyValue::List(items), Some(element)) => {
+        match (&self.inner, self.form) {
+            (
+                primitives::PropertyValue::ApplicationData(octets),
+                form @ (Form::Typed(_) | Form::Tagged),
+            ) => form.octets_to_py(py, octets),
+            (primitives::PropertyValue::List(items), form @ (Form::Typed(_) | Form::Tagged)) => {
                 let list = pyo3::types::PyList::empty(py);
                 for item in items {
                     list.append(match item {
                         primitives::PropertyValue::ApplicationData(octets) => {
-                            element.to_py(py, octets)?
+                            form.octets_to_py(py, octets)?
                         }
                         item => property_value_to_py(py, item, self.property)?,
                     })?;
@@ -348,10 +413,12 @@ impl PyPropertyValue {
     }
 
     /// The value's octets as a WriteProperty of it carries them (#1499): a
-    /// typed constructed element's are the octets it was read from, a whole
-    /// typed collection's its elements' back to back, and a primitive's its
-    /// application-tagged encoding. A value that doesn't encode raises
-    /// ValueError.
+    /// typed constructed element's, a `tagged` value's and an
+    /// `application_data` value's are the octets as read, a whole typed
+    /// collection's its elements' back to back, and a primitive's its
+    /// shortest application-tagged encoding, re-encoded from the decoded
+    /// value (so not always the octets a device sent, #2618). A value that
+    /// doesn't encode raises ValueError.
     #[getter]
     fn octets<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let mut encoded = BytesMut::new();
@@ -361,11 +428,17 @@ impl PyPropertyValue {
     }
 
     fn __repr__(&self) -> String {
-        match (&self.inner, self.element) {
-            (primitives::PropertyValue::ApplicationData(octets), Some(element)) => {
+        match (&self.inner, self.form) {
+            (primitives::PropertyValue::ApplicationData(octets), Form::Tagged) => {
+                format!("PropertyValue.{TAGGED}(<{} bytes>)", octets.len())
+            }
+            (primitives::PropertyValue::ApplicationData(octets), Form::Typed(element)) => {
                 format!("PropertyValue.{}(<{} bytes>)", element.tag(), octets.len())
             }
-            (primitives::PropertyValue::List(items), Some(element)) => format!(
+            // Every typed collection shows as a list of its elements: a
+            // collection with its own tag (`bdt`, `fdt`) has no constructor
+            // of that name to show.
+            (primitives::PropertyValue::List(items), Form::Typed(element)) => format!(
                 "PropertyValue.list(<{} {} elements>)",
                 items.len(),
                 element.tag()
@@ -377,7 +450,8 @@ impl PyPropertyValue {
     /// Equal when both carry the same value and, for a typed constructed
     /// read, the same element production. Numbers compare as numbers, so
     /// `real(0.0) == real(-0.0)` and a NaN equals nothing; a list compares
-    /// item by item, and a typed element by its octets.
+    /// item by item, and a typed element by its octets, so two encodings of
+    /// one entry (a TTL in one octet or two) are unequal.
     fn __eq__(&self, other: &Self) -> bool {
         self == other
     }
@@ -386,81 +460,32 @@ impl PyPropertyValue {
     fn __hash__(&self) -> u64 {
         let mut state = DefaultHasher::new();
         hash_value(&self.inner, &mut state);
-        self.element.hash(&mut state);
+        self.form.hash(&mut state);
         state.finish()
     }
 
-    /// What `copy` and `pickle` call (#1500): the constructor `tag` names
-    /// and its arguments, taken from the value as stored, so the copy is
-    /// equal. A list passes its items as PropertyValues, keeping each one's
-    /// tag, where `.value` would give `real` and `double` alike as a float.
-    /// A typed constructed element (#1310) rebuilds from its octets as read
-    /// through `_typed_element`: `.value` is decoded from those octets and
-    /// needn't encode back to them. A value read from a property (#2080)
-    /// rebuilds through `_read_from` with the value and that property, so the
-    /// copy keeps its names.
-    fn __reduce__<'py>(
-        slf: &Bound<'py, Self>,
-    ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
-        use primitives::PropertyValue as V;
-        let py = slf.py();
-        let this = slf.get();
-        if let Some(property) = this.property {
-            let mut value = this.clone();
-            value.property = None;
-            let arguments = (value, PyPropertyIdentifier { inner: property }).into_pyobject(py)?;
-            return Ok((slf.get_type().getattr("_read_from")?, arguments));
+    /// A value as its tags, from its octets (#2618), as a read of a value
+    /// with no typed form gives it: `value` is a list of `TagNode`, and the
+    /// octets are kept as given, so a write sends them unchanged. Octets
+    /// that don't read as tagged elements, each application value one this
+    /// type holds, raise ValueError.
+    #[staticmethod]
+    fn tagged(octets: Vec<u8>) -> PyResult<Self> {
+        if !super::tag_tree::is_tree(&octets) {
+            return Err(PyValueError::new_err(
+                "octets don't read as tagged elements",
+            ));
         }
-        let constructor = match (&this.inner, this.element) {
-            (V::ApplicationData(_), Some(_)) => "_typed_element",
-            (inner, _) => tag(inner),
-        };
-        let arguments = match (&this.inner, this.element) {
-            (V::ApplicationData(octets), Some(element)) => {
-                (element.tag(), PyBytes::new(py, octets)).into_pyobject(py)?
-            }
-            (V::List(items), element) => {
-                // A typed collection's items are all typed elements.
-                let items: Vec<Self> = items
-                    .iter()
-                    .map(|item| match (item, element) {
-                        (V::ApplicationData(_), Some(element)) => {
-                            Self::constructed(item.clone(), element)
-                        }
-                        _ => Self::from_rust(item.clone()),
-                    })
-                    .collect();
-                (items,).into_pyobject(py)?
-            }
-            (V::Null, _) => PyTuple::empty(py),
-            (V::Boolean(value), _) => (*value,).into_pyobject(py)?,
-            (V::Unsigned(value), _) => (*value,).into_pyobject(py)?,
-            (V::Signed(value), _) => (*value,).into_pyobject(py)?,
-            (V::Real(value), _) => (f64::from(*value),).into_pyobject(py)?,
-            (V::Double(value), _) => (*value,).into_pyobject(py)?,
-            (V::CharacterString(value), _) => (value.as_str(),).into_pyobject(py)?,
-            (V::Enumerated(value), _) => (*value,).into_pyobject(py)?,
-            (V::OctetString(octets) | V::ApplicationData(octets), _) => {
-                (PyBytes::new(py, octets),).into_pyobject(py)?
-            }
-            (V::BitString { unused_bits, data }, _) => {
-                (*unused_bits, PyBytes::new(py, data)).into_pyobject(py)?
-            }
-            (V::Date(date), _) => date_value(date).into_pyobject(py)?,
-            (V::Time(time), _) => time_value(time).into_pyobject(py)?,
-            (V::ObjectIdentifier(oid), _) => {
-                (PyObjectIdentifier::from_rust(*oid),).into_pyobject(py)?
-            }
-        };
-        Ok((slf.get_type().getattr(constructor)?, arguments))
+        Ok(Self::tree(octets))
     }
 
-    /// `value` as read from `property`, so its enumerated value and bit
-    /// string come out named: what `__reduce__` makes `copy` and `pickle`
-    /// call for a value a read gave.
+    /// A Network Port's BBMD_Broadcast_Distribution_Table built from rows
+    /// in the form a whole read of it gives (#2710), each encoded with the
+    /// stack's BDT entry codec: the `bdt` value a write sends. A row the
+    /// entry can't hold raises ValueError naming it (see `bdt_rows`).
     #[staticmethod]
-    fn _read_from(value: Self, property: PyPropertyIdentifier) -> Self {
-        value.read_from(property.to_rust())
+    fn bdt(rows: &Bound<'_, PyAny>) -> PyResult<Self> {
+        super::bdt_rows::bdt(rows)
     }
 
     /// One typed constructed element, tagged `tag`, from the octets a read
@@ -536,6 +561,9 @@ fn hash_value(value: &primitives::PropertyValue, state: &mut impl Hasher) {
         }
     }
 }
+
+/// The `tag` of a value read as its tags (#2618).
+const TAGGED: &str = "tagged";
 
 /// The tag of a value with no typed constructed form.
 fn tag(value: &primitives::PropertyValue) -> &'static str {

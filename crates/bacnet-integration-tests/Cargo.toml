@@ -20,13 +20,22 @@ bacnet-encoding = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-std", "io-util", "time", "signal"] }
 # The website's guide programs (the [[bin]] targets below).
 bacnet-network.workspace = true
-bacnet-objects.workspace = true
+bacnet-objects = { workspace = true, features = ["std"] }
 bacnet-server.workspace = true
 bacnet-services = { workspace = true, features = ["std"] }
 bacnet-transport.workspace = true
 
 [dev-dependencies]
 bacnet-bip-codec.workspace = true
+# The high-level client over an endpoint session's client (endpoint_full_client).
+bacnet-ops.workspace = true
+bacnet-transport = { workspace = true, features = ["test-support"] }
+# Fixed waits before a Network-Number-Is answer (network_number_answers).
+bacnet-network = { workspace = true, features = ["test-support"] }
+# A short What-Is-Network-Number window for the wall-clock wire tests (#2826).
+bacnet-client = { workspace = true, features = ["test-support"] }
+# The source a local write takes (`write::local::LocalCommandSource`).
+bacnet-device-core = { workspace = true, features = ["std"] }
 bacnet-mstp-codec.workspace = true
 bacnet-npdu = { workspace = true }
 bytes = { workspace = true, features = ["std"] }
@@ -56,6 +65,15 @@ path = "../../examples/rust/cov_subscriptions.rs"
 name = "multi_object_server"
 path = "../../examples/rust/multi_object_server.rs"
 
+# Databases built from a point list (#2445): a server, and two endpoints.
+[[example]]
+name = "point_list_server"
+path = "../../examples/rust/point_list_server.rs"
+
+[[example]]
+name = "point_list_endpoint"
+path = "../../examples/rust/point_list_endpoint.rs"
+
 # The root README's Rust blocks (#2105): each file is a short header, then
 # the README block byte for byte, which website/tests/python checks.
 [[example]]
@@ -66,18 +84,20 @@ path = "../../examples/rust/readme_read.rs"
 name = "readme_server"
 path = "../../examples/rust/readme_server.rs"
 
-# The website's PICS task page block (#1496), checked the same way.
-[[example]]
-name = "generate_pics"
-path = "../../examples/rust/generate_pics.rs"
-
 # Rewrites the website's capability tables, website/src/data/support.json,
 # and its sample PICS, website/src/content/docs/project/sample-pics.md
 # (#1496); tests/support_tables.rs fails when either committed file is stale.
+# Run it with `--features sc-tls`: the sample PICS needs the TLS library.
 [[example]]
 name = "support-tables"
 path = "support_tables_write.rs"
 
+# The website's samples (website/examples, #2648): these bins and
+# src/bin/guide-first-read.rs and guide-pics.rs compile them as displayed.
+# A sample still on the release is its files at the release's tag. When a
+# change on dev breaks one of these bins, switch the sample with
+# `python3 scripts/release/website_samples.py --follow-dev <sample>`, then
+# update the sample.
 # Compile the canonical displayed source directly, without a maintained copy.
 [[bin]]
 name = "guide-shared-endpoint"

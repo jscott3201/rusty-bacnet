@@ -17,7 +17,7 @@ use bacnet_objects::{
 };
 use bacnet_services::cov::{SubscribeCOVPropertyRequest, SubscribeCOVRequest};
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_services::file::{AtomicWriteFileRequest, FileWriteAccessMethod};
 use bacnet_services::list_manipulation::ListElementRequest;
@@ -75,7 +75,7 @@ impl Fixture {
         db.add(Box::new(BinaryValueObject::new(2, "two").unwrap()))
             .unwrap();
         let mut msi = MultiStateInputObject::new(1, "msi", 3).unwrap();
-        msi.set_alarm_values(vec![1]);
+        msi.set_alarm_values(vec![1]).unwrap();
         db.add(Box::new(msi)).unwrap();
         let mut file = FileObject::new(1, "file", "binary").unwrap();
         file.set_data(b"sentinel".to_vec());
@@ -184,7 +184,7 @@ impl Fixture {
         let file = db
             .get(&oid(ObjectType::FILE, 1))
             .unwrap()
-            .file_storage_internal()
+            .file_storage()
             .unwrap()
             .read_stream(0, 100)
             .unwrap()
@@ -259,14 +259,17 @@ pub(super) fn cases() -> Vec<(ConfirmedServiceChoice, Bytes, MutationTarget)> {
             priority: Some(8),
         }),
     ));
-    case!(
-        CREATE_OBJECT,
-        CreateObject,
-        CreateObjectRequest {
-            object_specifier: ObjectSpecifier::Identifier(oid(ObjectType::BINARY_VALUE, 3)),
-            list_of_initial_values: vec![],
-        }
-    );
+    let request = CreateObjectRequest {
+        object_specifier: ObjectSpecifier::Identifier(oid(ObjectType::BINARY_VALUE, 3)),
+        list_of_initial_values: vec![],
+    };
+    let mut bytes = BytesMut::new();
+    request.encode(&mut bytes).unwrap();
+    cases.push((
+        ConfirmedServiceChoice::CREATE_OBJECT,
+        bytes.freeze(),
+        MutationTarget::CreateObject(request),
+    ));
     case!(
         DELETE_OBJECT,
         DeleteObject,
@@ -338,14 +341,14 @@ pub(super) fn cases() -> Vec<(ConfirmedServiceChoice, Bytes, MutationTarget)> {
         issue_confirmed_notifications: false,
         lifetime: Some(600),
         max_notification_delay: Some(1),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: object,
             list_of_cov_references: [
                 PropertyIdentifier::PRESENT_VALUE,
                 PropertyIdentifier::STATUS_FLAGS,
             ]
             .into_iter()
-            .map(|property| COVReference {
+            .map(|property| CovReference {
                 monitored_property: PropertyReference {
                     property_identifier: property,
                     property_array_index: None,

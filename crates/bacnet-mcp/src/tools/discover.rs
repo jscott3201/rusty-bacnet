@@ -1,24 +1,24 @@
 //! `bacnet_discover`: Who-Is, then the discovery table, paged.
-
-use std::sync::PoisonError;
 use std::time::Duration;
 
 use bacnet_client::discovery::DiscoveredDevice;
-use bacnet_ops::engine::{Wanted, WhoIsScope};
+use bacnet_ops::client::{Discover, Wanted};
 use bacnet_ops::label::kebab;
-use bacnet_services::who_is::DeviceInstanceRange;
+use bacnet_ops::{DeviceAddress, OpsError};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::sync::MutexExt;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
-use super::{Spec, next, schema, start};
+use super::{Spec, next_after, schema, start_after, unusable};
 use crate::context::{Call, Ctx};
 use crate::errors::ToolError;
+use crate::resources::uri::DeviceCursor;
 use crate::untrusted::envelope;
-use crate::value::row_text;
+use crate::value::reading_text;
 
 pub(super) const NAME: &str = "bacnet_discover";
 
@@ -35,8 +35,14 @@ pub(super) const SPEC: Spec = Spec {
                   a device already discovered (an unknown address may be a subnet broadcast). \
                   When the policy names the devices it may reach, the range must lie inside \
                   them. names: true also reads each listed device's \
-                  name. send: false only lists what is known; pages index a live table. \
-                  Read-only.",
+                  name. send: false only lists what is known. A later page (next_cursor) sends \
+                  nothing and starts after the last device listed, by instance then address, \
+                  so a device heard or lost between pages makes no other repeat or go missing. \
+                  A device first heard behind the cursor (a late answer to the first page's \
+                  Who-Is) isn't on this walk, and one that changes address on the cursor's \
+                  instance may come once per address or not at all. A total that differs \
+                  between pages means the table changed: list again from the first page with \
+                  send false to pick up the rest. Read-only.",
     input,
     output,
     idempotent: true,
@@ -173,11 +179,14 @@ pub(super) async fn run<T: TransportPort + 'static>(
                 .ok_or_else(|| ToolError::invalid("network", "a network is 1 to 65534"))
         })
         .transpose()?;
-    let first = start(ctx, NAME, args.cursor.as_deref(), raw)? as usize;
+    // The row a later page starts after, named by its key (#2606).
+    let after = start_after(ctx, NAME, args.cursor.as_deref(), raw)?
+        .map(|key| DeviceCursor::from_bytes(&key).ok_or_else(|| unusable("malformed")))
+        .transpose()?;
     // A later page lists what the first one found; it sends nothing. A
     // passive server sends nothing either, so it only lists.
-    let send = args.send.unwrap_or(ctx.engine.is_some()) && args.cursor.is_none();
-    if send && ctx.engine.is_none() {
+    let send = args.send.unwrap_or(ctx.client.is_some()) && args.cursor.is_none();
+    if send && ctx.client.is_none() {
         return Err(ToolError::refused(
             "passive",
             "the server is passive: it sends no Who-Is and only lists devices already heard, \
@@ -204,11 +213,10 @@ pub(super) async fn run<T: TransportPort + 'static>(
         }
     };
     if send {
-        who_is(ctx, &args, network, range).await?;
-        tokio::time::sleep(wait).await;
+        who_is(ctx, &args, network, range, wait).await?;
     }
-    let mut devices = match &ctx.engine {
-        Some(engine) => engine.devices().await,
+    let mut devices = match &ctx.client {
+        Some(client) => client.devices().await,
         // Passive: no client, so nothing is known.
         None => Vec::new(),
     };
@@ -225,35 +233,49 @@ pub(super) async fn run<T: TransportPort + 'static>(
             && ctx.policy.allows_network(on)
             && ctx.policy.allows_device(instance)
     });
-    devices.sort_by_key(|found| found.object_identifier.instance_number());
+    // In row order, as bacnet://devices lists them: by instance, then
+    // address. A page starts after the cursor's row, so a row found or
+    // lost in between moves no other row onto or off this page.
+    devices.sort_by_cached_key(DeviceCursor::of);
+    let first = after.map_or(0, |after| {
+        devices.partition_point(|found| DeviceCursor::of(found) <= after)
+    });
     let page = ctx.policy.caps.devices;
     let cap = ctx.policy.caps.text;
     let mut rows = Vec::new();
     let mut resume = None;
-    for (at, found) in devices.iter().enumerate().skip(first) {
-        if at >= first + page || (args.names && at > first && call.out_of_time()) {
-            resume = Some(at);
+    // The row this page last listed: a page lists at least one before it
+    // can end, so it always ends on a row, and the next starts after it.
+    let mut last = None;
+    for found in &devices[first..] {
+        if let Some(shown) = last
+            && (rows.len() >= page || (args.names && call.out_of_time()))
+        {
+            resume = Some(DeviceCursor::of(shown));
             break;
         }
         let instance = found.object_identifier.instance_number();
         let mut row = device_row(ctx, found);
         if args.names
-            && let Some(engine) = &ctx.engine
+            && let Some(client) = &ctx.client
         {
             let object = found.object_identifier;
-            let name = engine
-                .read(
-                    instance,
-                    object,
-                    Wanted::List(&[PropertyIdentifier::OBJECT_NAME]),
-                )
-                .await
-                .ok()
-                .and_then(|read| row_text(&read.rows, PropertyIdentifier::OBJECT_NAME));
+            // By its instance, as before: one claimed twice gets no name.
+            // Pinned to the row the policy let through above.
+            let read = match crate::context::pinned(client, found).await {
+                Ok(device) => device
+                    .read_object(object, Wanted::List(&[PropertyIdentifier::OBJECT_NAME]))
+                    .await
+                    .ok(),
+                Err(_) => None,
+            };
+            let name =
+                read.and_then(|read| reading_text(&read.readings, PropertyIdentifier::OBJECT_NAME));
             let source = format!("device {instance} device:{instance} object-name");
             row["name"] = name.map_or(Value::Null, |name| envelope(&name, source, cap));
         }
         rows.push(row);
+        last = Some(found);
     }
     let mut body = json!({
         "devices": rows,
@@ -261,10 +283,10 @@ pub(super) async fn run<T: TransportPort + 'static>(
         "sent": send,
         "scope": scope_text,
         "truncated": resume.is_some(),
-        "next_cursor": resume.map(|at| next(ctx, NAME, raw, at as u64)),
+        "next_cursor": resume.map(|row| next_after(ctx, NAME, raw, &row.to_bytes())),
         "limits": ctx.limits(Some(page)),
     });
-    if ctx.engine.is_none() {
+    if ctx.client.is_none() {
         body["note"] = json!("passive: nothing is sent, and only devices already heard are listed");
     }
     Ok(body)
@@ -277,8 +299,8 @@ pub(crate) fn device_row<T: TransportPort + 'static>(
     found: &DiscoveredDevice,
 ) -> Value {
     let routed = found.source_network.zip(found.source_address.as_deref());
-    let (address, router) = match &ctx.engine {
-        Some(engine) => engine.address_style().locate(&found.mac_address, routed),
+    let (address, router) = match &ctx.client {
+        Some(client) => client.address_style().locate(&found.mac_address, routed),
         None => (String::new(), None),
     };
     json!({
@@ -293,26 +315,34 @@ pub(crate) fn device_row<T: TransportPort + 'static>(
     })
 }
 
-/// Send the Who-Is the arguments ask for, if the policy allows it.
+/// Send the Who-Is the arguments ask for, if the policy allows it, and
+/// listen `wait` for the answers, which land in the discovery table.
 async fn who_is<T: TransportPort + 'static>(
     ctx: &Ctx<T>,
     args: &Args,
     network: Option<u16>,
     range: Option<(u32, u32)>,
+    wait: Duration,
 ) -> Result<(), ToolError> {
-    let engine = ctx.engine()?;
-    let scope = match (args.scope, network, &args.address) {
+    let client = ctx.client()?;
+    let request = match (args.scope, network, &args.address) {
         (Scope::Local, ..) => {
             ctx.allow_network(0)?;
-            WhoIsScope::Local
+            Discover::local()
         }
         (Scope::Network, Some(network), _) => {
             ctx.allow_network(network)?;
-            WhoIsScope::Network(network)
+            Discover::network(network)
         }
         (Scope::Directed, _, Some(address)) => {
             ctx.allow_network(0)?;
-            WhoIsScope::Directed(address)
+            // The address, checked before anything is charged.
+            let invalid = |message: String| ToolError::invalid("address", message);
+            let mac = client
+                .station_mac(address)
+                .await
+                .map_err(|e| invalid(e.to_string()))?;
+            Discover::directed(DeviceAddress::local(&mac).map_err(invalid)?.into())
         }
         (Scope::Global, ..) => {
             if ctx.policy.networks.is_some() {
@@ -322,39 +352,41 @@ async fn who_is<T: TransportPort + 'static>(
                      limit which it may reach",
                 ));
             }
-            WhoIsScope::Global
+            Discover::global()
         }
         _ => unreachable!("checked by the caller"),
     };
-    // A directed Who-Is's address, checked before anything is charged, and
-    // whether the discovery table knows a device there.
-    let known_station = match scope {
-        WhoIsScope::Directed(address) => {
-            let mac = engine.station_mac(address).await.map_err(|e| match e {
-                bacnet_types::error::Error::Encoding(message) => {
-                    ToolError::invalid("address", message)
-                }
-                other => ToolError::invalid("address", other.to_string()),
-            })?;
-            engine
-                .devices()
-                .await
-                .iter()
-                .any(|found| found.is_local() && found.mac_address.as_slice() == mac.as_slice())
-        }
-        _ => false,
-    };
+    // Whether the discovery table knows a device at a directed Who-Is's
+    // station.
+    let known_station =
+        match request.scope() {
+            bacnet_ops::Scope::Directed(station) => client.devices().await.iter().any(|found| {
+                found.is_local() && found.mac_address.as_slice() == station.address().1
+            }),
+            _ => false,
+        };
     if broad(ctx, args.scope, range, known_station)? {
         broad_allowed(ctx)?;
     }
-    let range = range
-        .map(|(low, high)| DeviceInstanceRange::new(low, high))
-        .transpose()
-        .map_err(|e| ToolError::invalid("range", e.to_string()))?;
-    engine.who_is(scope, range).await.map_err(|e| match e {
-        bacnet_types::error::Error::Encoding(message) => ToolError::invalid("address", message),
-        other => ToolError::Failed(other.to_string()),
-    })
+    let request = match range {
+        Some((low, high)) => request.range(low..=high),
+        None => request,
+    };
+    client
+        .discover(request.wait(wait))
+        .await
+        .map(drop)
+        .map_err(|e| match e {
+            // The argument the refused text came from.
+            OpsError::Parse { what, reason, .. } => {
+                let field = match what {
+                    "range" | "network" => what,
+                    _ => "address",
+                };
+                ToolError::invalid(field, reason)
+            }
+            other => ToolError::Failed(other.to_string()),
+        })
 }
 
 /// Whether a Who-Is is broad, after refusing one that would make devices
@@ -401,7 +433,7 @@ fn broad_allowed<T: TransportPort + 'static>(ctx: &Ctx<T>) -> Result<(), ToolErr
              1000-1999, instead",
         ));
     }
-    let mut last = ctx.broad.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut last = ctx.broad.locked();
     let now = Instant::now();
     if let Some(at) = *last
         && now.duration_since(at) < BROAD_INTERVAL
@@ -410,6 +442,7 @@ fn broad_allowed<T: TransportPort + 'static>(ctx: &Ctx<T>) -> Result<(), ToolErr
         return Err(ToolError::Refused {
             reason: "rate-limited",
             message: "one broad Who-Is a minute".into(),
+            claims: None,
             retry_after_s: Some(wait.as_secs().max(1)),
         });
     }

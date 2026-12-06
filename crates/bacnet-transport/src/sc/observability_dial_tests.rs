@@ -11,7 +11,7 @@ async fn a_stalled_redial_reports_the_step_it_reached() {
     let reconnect = ScReconnectConfig {
         initial_delay_ms: 25,
         max_delay_ms: 25,
-        max_retries: 1,
+        max_retries: Some(1),
     };
     let stalls = || -> Dial {
         Box::pin(async {
@@ -20,7 +20,7 @@ async fn a_stalled_redial_reports_the_step_it_reached() {
             std::future::pending().await
         })
     };
-    let (mut transport, _rx, hub, mut events) = started(reconnect, stalls).await;
+    let (transport, _rx, hub, mut events) = started(reconnect, stalls).await;
     hub_closes(hub, &mut events).await;
     assert!(matches!(
         next(&mut events).await,

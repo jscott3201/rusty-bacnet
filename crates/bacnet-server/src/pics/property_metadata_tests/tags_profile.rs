@@ -38,11 +38,13 @@ fn pics(provisioned: bool) -> Pics {
         Box::new(lighting),
         Box::new(binary),
     ];
-    let mut db = ObjectDatabase::new();
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     for object in objects {
         db.add(object).unwrap();
     }
-    generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
+    generate_pics(&db, &ServerConfig::default(), &PicsConfig::default()).instance_types_only(&db)
 }
 
 #[test]
@@ -84,7 +86,11 @@ impl TagsPersistence for SavedEmpty {
         &self,
         _: ObjectIdentifier,
     ) -> Result<Option<TagsSnapshot>, bacnet_types::error::Error> {
-        Ok(Some(TagsSnapshot { tags: Some(vec![]) }))
+        Ok(Some(TagsSnapshot {
+            tags: Some(vec![]),
+            description: None,
+            zone: Default::default(),
+        }))
     }
 
     fn save(
@@ -115,7 +121,9 @@ fn saved_tags_do_not_provision_rows_and_each_profile_row_remains_independent() {
                 Box::new(object) as Box<dyn BACnetObject>
             }};
         }
-        let mut db = ObjectDatabase::new();
+        let mut db = ObjectDatabase::with_protocol_revision(
+            bacnet_types::protocol_revision::ProtocolRevision::R24,
+        );
         for mut object in [
             build!(ColorObject),
             build!(ColorTemperatureObject),
@@ -123,7 +131,13 @@ fn saved_tags_do_not_provision_rows_and_each_profile_row_remains_independent() {
             build!(BinaryLightingOutputObject),
         ] {
             for (bit, property) in [(1, P::TAGS), (2, P::PROFILE_LOCATION), (4, P::PROFILE_NAME)] {
-                assert_eq!(object.property_list().contains(&property), mask & bit != 0);
+                assert_eq!(
+                    bacnet_objects::property_metadata::has_property(
+                        &object.property_metadata(),
+                        property
+                    ),
+                    mask & bit != 0
+                );
                 let read = object.read_property(property, None);
                 if mask & bit == 0 {
                     assert!(
@@ -145,7 +159,8 @@ fn saved_tags_do_not_provision_rows_and_each_profile_row_remains_independent() {
             }
             db.add(object).unwrap();
         }
-        let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default());
+        let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
+            .instance_types_only(&db);
         for support in &pics.supported_object_types {
             for (bit, property) in [(1, P::TAGS), (2, P::PROFILE_LOCATION), (4, P::PROFILE_NAME)] {
                 let row = support
@@ -186,7 +201,9 @@ fn value_profile_masks_and_saved_empty_are_independent_of_present_value_mode() {
                 }};
             }
             // Separate PICS per mode prevents type-level union from hiding a gap.
-            let mut db = ObjectDatabase::new();
+            let mut db = ObjectDatabase::with_protocol_revision(
+                bacnet_types::protocol_revision::ProtocolRevision::R24,
+            );
             for object in [
                 build!(AnalogValueObject::with_tags_persistence(
                     1,
@@ -212,7 +229,13 @@ fn value_profile_masks_and_saved_empty_are_independent_of_present_value_mode() {
                 for (bit, property) in
                     [(1, P::TAGS), (2, P::PROFILE_LOCATION), (4, P::PROFILE_NAME)]
                 {
-                    assert_eq!(object.property_list().contains(&property), mask & bit != 0);
+                    assert_eq!(
+                        bacnet_objects::property_metadata::has_property(
+                            &object.property_metadata(),
+                            property
+                        ),
+                        mask & bit != 0
+                    );
                     let read = object.read_property(property, None);
                     if mask & bit == 0 {
                         assert!(
@@ -224,7 +247,8 @@ fn value_profile_masks_and_saved_empty_are_independent_of_present_value_mode() {
                 }
                 db.add(object).unwrap();
             }
-            let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default());
+            let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
+                .instance_types_only(&db);
             assert_eq!(pics.supported_object_types.len(), 3);
             for support in &pics.supported_object_types {
                 for (bit, property) in
@@ -276,7 +300,9 @@ fn input_profile_masks_and_saved_empty_are_independent_of_out_of_service() {
                     Box::new(object) as Box<dyn BACnetObject>
                 }};
             }
-            let mut db = ObjectDatabase::new();
+            let mut db = ObjectDatabase::with_protocol_revision(
+                bacnet_types::protocol_revision::ProtocolRevision::R24,
+            );
             for object in [
                 build!(AnalogInputObject::with_tags_persistence(
                     1,
@@ -299,7 +325,13 @@ fn input_profile_masks_and_saved_empty_are_independent_of_out_of_service() {
                 for (bit, property) in
                     [(1, P::TAGS), (2, P::PROFILE_LOCATION), (4, P::PROFILE_NAME)]
                 {
-                    assert_eq!(object.property_list().contains(&property), mask & bit != 0);
+                    assert_eq!(
+                        bacnet_objects::property_metadata::has_property(
+                            &object.property_metadata(),
+                            property
+                        ),
+                        mask & bit != 0
+                    );
                     let read = object.read_property(property, None);
                     if mask & bit == 0 {
                         assert!(
@@ -311,7 +343,8 @@ fn input_profile_masks_and_saved_empty_are_independent_of_out_of_service() {
                 }
                 db.add(object).unwrap();
             }
-            let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default());
+            let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
+                .instance_types_only(&db);
             assert_eq!(pics.supported_object_types.len(), 3);
             for support in &pics.supported_object_types {
                 for (bit, property) in
@@ -363,7 +396,9 @@ fn output_profile_masks_and_saved_empty_are_independent_of_out_of_service() {
                     Box::new(object) as Box<dyn BACnetObject>
                 }};
             }
-            let mut db = ObjectDatabase::new();
+            let mut db = ObjectDatabase::with_protocol_revision(
+                bacnet_types::protocol_revision::ProtocolRevision::R24,
+            );
             for object in [
                 build!(AnalogOutputObject::with_tags_persistence(
                     1,
@@ -386,7 +421,13 @@ fn output_profile_masks_and_saved_empty_are_independent_of_out_of_service() {
                 for (bit, property) in
                     [(1, P::TAGS), (2, P::PROFILE_LOCATION), (4, P::PROFILE_NAME)]
                 {
-                    assert_eq!(object.property_list().contains(&property), mask & bit != 0);
+                    assert_eq!(
+                        bacnet_objects::property_metadata::has_property(
+                            &object.property_metadata(),
+                            property
+                        ),
+                        mask & bit != 0
+                    );
                     let read = object.read_property(property, None);
                     if mask & bit == 0 {
                         assert!(
@@ -398,7 +439,8 @@ fn output_profile_masks_and_saved_empty_are_independent_of_out_of_service() {
                 }
                 db.add(object).unwrap();
             }
-            let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default());
+            let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
+                .instance_types_only(&db);
             assert_eq!(pics.supported_object_types.len(), 3);
             for support in &pics.supported_object_types {
                 for (bit, property) in
@@ -441,9 +483,11 @@ fn device_profile_masks_and_saved_empty_retain_optional_pics_rows() {
                 bacnet_types::primitives::PropertyValue::Unsigned(0)
             );
         }
+        // A Device: the database claims what it was built for (#2846).
         let mut db = ObjectDatabase::new();
         db.add(Box::new(object)).unwrap();
-        let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default());
+        let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
+            .instance_types_only(&db);
         let device = pics
             .supported_object_types
             .iter()

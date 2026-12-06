@@ -94,15 +94,15 @@ async fn read_binary(peer: &mut Peer) -> Vec<u8> {
 
 #[test]
 fn checked_limits_reject_zero_and_overflow() {
-    for (clients, handshakes) in [(0, 1), (1, 0), (0, 0)] {
-        let error = ScHubAdmissionLimits::new(clients, handshakes).unwrap_err();
+    for (clients, handshakes, per_source) in [(0, 1, 1), (1, 0, 1), (0, 0, 1), (1, 1, 0)] {
+        let error = ScHubAdmissionLimits::new(clients, handshakes, per_source).unwrap_err();
         assert!(
-            matches!(error, bacnet_types::error::Error::Encoding(ref message) if message.contains("admission")),
+            matches!(error, bacnet_types::error::Error::InvalidConfig(ref message) if message.to_string().contains("admission")),
             "{error}"
         );
     }
-    assert!(ScHubAdmissionLimits::new(usize::MAX, 1).is_err());
-    assert!(ScHubAdmissionLimits::new(256, 256).is_ok());
+    assert!(ScHubAdmissionLimits::new(usize::MAX, 1, 1).is_err());
+    assert!(ScHubAdmissionLimits::new(256, 256, 8).is_ok());
     assert_eq!(ScHubAdmissionLimits::default().total_active(), 512);
 }
 
@@ -114,15 +114,20 @@ async fn admission_limits_rejected_before_bind_on_every_start_api() {
     let invalid = [
         ScHubAdmissionLimits {
             max_clients: 0,
-            max_handshakes: 256,
+            ..ScHubAdmissionLimits::default()
         },
         ScHubAdmissionLimits {
-            max_clients: 256,
             max_handshakes: 0,
+            ..ScHubAdmissionLimits::default()
+        },
+        ScHubAdmissionLimits {
+            max_handshakes_per_source: 0,
+            ..ScHubAdmissionLimits::default()
         },
         ScHubAdmissionLimits {
             max_clients: usize::MAX,
             max_handshakes: 1,
+            max_handshakes_per_source: 1,
         },
     ];
     for api in 0..4 {
@@ -141,7 +146,7 @@ async fn admission_limits_rejected_before_bind_on_every_start_api() {
             .err()
             .expect("invalid admission limits must fail");
             assert!(
-                matches!(error, bacnet_types::error::Error::Encoding(ref text) if text.contains("admission")),
+                matches!(error, bacnet_types::error::Error::InvalidConfig(ref text) if text.to_string().contains("admission")),
                 "API {api}, limits {limits:?}: expected admission error, got {error}"
             );
         }
@@ -190,6 +195,7 @@ async fn handshake_cap_rejects_before_client_cap_is_reached() {
     let config = typed_config(&f).with_admission_limits(ScHubAdmissionLimits {
         max_clients: 4,
         max_handshakes: 2,
+        ..ScHubAdmissionLimits::default()
     });
     let hub = bounded(ScHub::start("127.0.0.1:0", config, HUB_VMAC, HUB_UUID))
         .await
@@ -229,6 +235,7 @@ async fn client_cap_naks_but_same_uuid_replacement_still_wins() {
     let config = typed_config(&f).with_admission_limits(ScHubAdmissionLimits {
         max_clients: 1,
         max_handshakes: 8,
+        ..ScHubAdmissionLimits::default()
     });
     let hub = bounded(ScHub::start("127.0.0.1:0", config, HUB_VMAC, HUB_UUID))
         .await

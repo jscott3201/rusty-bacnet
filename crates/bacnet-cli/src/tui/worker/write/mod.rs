@@ -1,5 +1,5 @@
 //! The write session's worker side: the TUI's adapter over the shared
-//! write desk (`bacnet_ops::safety::desk`, #2068). The desk reads the
+//! write desk (`bacnet_tool::safety::desk`, #2068). The desk reads the
 //! pre-image, sends the writes, and owns the ledger and the audit log; this
 //! side keeps the session's arming, answers the app's commands, and sends
 //! the device management requests ([`manage`]), which only the TUI offers.
@@ -11,8 +11,11 @@
 //! even if the UI never hears of it. Requests still queued when the session
 //! ends are recorded as not sent.
 //!
-//! While it runs it holds the workspace's lock (`bacnet_ops::safety::lock`),
-//! so a second session on the same profile can't arm.
+//! While it runs it holds the workspace's lock (`bacnet_tool::safety::lock`),
+//! so a second session on the same profile can't arm. An agent attached
+//! to the TUI (#2185) writes through this desk, which it lends: a
+//! [`Lent`] job runs here between the app's commands, at this session's
+//! level and under its refusals, after the person here confirmed it.
 
 mod manage;
 
@@ -20,13 +23,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use bacnet_client::client::BACnetClient;
-use bacnet_ops::class::Class;
 use bacnet_ops::limits::RequestLimits;
-use bacnet_ops::safety::audit::Audit;
-use bacnet_ops::safety::desk::{Caller, Desk, Sent, Waiting};
-use bacnet_ops::safety::ledger::Origin;
-use bacnet_ops::safety::lock::lock;
-use bacnet_ops::safety::{item_json, run_id};
+use bacnet_tool::class::Class;
+use bacnet_tool::safety::audit::Audit;
+use bacnet_tool::safety::desk::{Caller, Desk, Sent, Waiting};
+use bacnet_tool::safety::ledger::Origin;
+use bacnet_tool::safety::lock::lock;
+use bacnet_tool::safety::{item_json, run_id};
 use bacnet_transport::port::TransportPort;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -39,9 +42,45 @@ use crate::tui::safety::audit::Context;
 use crate::tui::safety::ledger::{Entry, Ledger};
 use crate::tui::safety::{Change, Level, MAX_MINUTES, Outcome, SafetyCommand, SafetyEvent};
 
-pub(crate) use bacnet_ops::safety::desk::PASSIVE;
+pub(crate) use bacnet_tool::safety::desk::PASSIVE;
+/// Where the device the command bar named as `instance` (on `network`, for
+/// `dnet:N`) answers as it (#2824), placed as a handle is: one Who-Is for
+/// it to that network (this one for a bare instance) unless a row
+/// registered by hand claims it, then every claim asked which device
+/// answers there. The refusal names each address asked and what answered.
+async fn placed<T: TransportPort + 'static>(
+    client: &BACnetClient<T>,
+    rate: &RequestLimits,
+    instance: u32,
+    network: Option<u16>,
+) -> Result<bacnet_ops::DeviceAddress, String> {
+    let own = client.network_number();
+    let scope = match network {
+        Some(network) if Some(network) != own => bacnet_ops::Scope::Network(network),
+        _ => bacnet_ops::Scope::Local,
+    };
+    let look = bacnet_ops::device::Look {
+        scope,
+        wait: bacnet_ops::client::RESOLVE_WAIT,
+    };
+    // The TUI holds no policy of its own: every claim may be asked.
+    let placement =
+        bacnet_ops::device::place_instance(client, rate, instance, network, Some(look), &|_| None)
+            .await
+            .map_err(|withheld| withheld.why)?;
+    let name = match network {
+        Some(network) => format!("{network}:{instance}"),
+        None => instance.to_string(),
+    };
+    let style = bacnet_ops::target::AddressStyle::of(client.transport());
+    match placement.refusal(&name, &|at| at.styled(style)) {
+        Some(refusal) => Err(refusal),
+        None => placement.placed.map_err(|error| error.to_string()),
+    }
+}
+
 #[cfg(test)]
-pub(crate) use bacnet_ops::safety::desk::{STALE, UNKNOWN_PRE_IMAGE};
+pub(crate) use bacnet_tool::safety::desk::{STALE, UNKNOWN_PRE_IMAGE};
 
 /// What the write session needs from the session's settings.
 #[derive(Debug, Clone)]
@@ -207,6 +246,13 @@ impl Caller for Session<'_> {
         // The exit guard counts a write in flight.
         Box::pin(tell(self.sink, SafetyEvent::Ledger(entries.to_vec())))
     }
+
+    /// The TUI may: an operator's revert after a restart asks a routed
+    /// device's network, or the whole internetwork for an entry kept
+    /// without an address, before giving up on it.
+    fn may_look(&self) -> bool {
+        true
+    }
 }
 
 /// The locked desk, and the session's arming.
@@ -216,11 +262,50 @@ struct Runner<'a> {
     armed: Armed,
 }
 
-/// Serve write session requests until `commands` closes.
-pub(crate) async fn run<T: TransportPort + 'static>(
+/// A lent job's run: each target's label and outcome, when it ends.
+pub(crate) type Running<'a> =
+    std::pin::Pin<Box<dyn Future<Output = Vec<(String, Outcome)>> + Send + 'a>>;
+
+/// A job another front end runs on this session's desk: an attached
+/// agent's write or revert (#2185). It reports each target's outcome.
+pub(crate) trait Lent: Send {
+    /// Run it on `desk` for `host`, this session.
+    fn run<'a>(self, desk: &'a mut Desk, host: &'a dyn Caller) -> Running<'a>;
+}
+
+/// No jobs without the `mcp` feature.
+impl Lent for std::convert::Infallible {
+    fn run<'a>(self, _: &'a mut Desk, _: &'a dyn Caller) -> Running<'a> {
+        match self {}
+    }
+}
+
+#[cfg(feature = "mcp")]
+impl<T: TransportPort + 'static> Lent for bacnet_mcp::attach::DeskJob<T> {
+    fn run<'a>(self, desk: &'a mut Desk, host: &'a dyn Caller) -> Running<'a> {
+        Box::pin(bacnet_mcp::attach::DeskJob::run(self, desk, host))
+    }
+}
+
+/// The request id an agent's outcome is reported under: never one of the
+/// app's, which start at 1.
+pub(crate) const AGENT_REQ: u64 = 0;
+
+/// The next lent job, or never once there are none to come.
+async fn lent<J>(jobs: &mut Option<mpsc::Receiver<J>>) -> Option<J> {
+    match jobs {
+        Some(jobs) => jobs.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Serve write session requests until `commands` closes, and the jobs
+/// lent this desk meanwhile. Each runs to its end before the next: both
+/// receivers are cancel-safe, and neither holds a lock while unpolled.
+pub(crate) async fn run<T: TransportPort + 'static, J: Lent>(
     client: &BACnetClient<T>,
     sink: &EventSink,
-    mut commands: mpsc::Receiver<SafetyCommand>,
+    (mut commands, mut jobs): (mpsc::Receiver<SafetyCommand>, Option<mpsc::Receiver<J>>),
     rate: &RequestLimits,
     options: &SafetyOptions,
     local: &str,
@@ -259,9 +344,20 @@ pub(crate) async fn run<T: TransportPort + 'static>(
         },
     )
     .await;
-    while let Some(command) = commands.recv().await {
-        runner.handle(client, sink, rate, command).await;
+    loop {
+        tokio::select! {
+            biased;
+            command = commands.recv() => match command {
+                Some(command) => runner.handle(client, sink, rate, command).await,
+                None => break,
+            },
+            job = lent(&mut jobs) => match job {
+                Some(job) => runner.lend(sink, job).await,
+                None => jobs = None,
+            },
+        }
     }
+    // A job still queued is dropped unrun: its agent hears nothing was sent.
 }
 
 /// The outcomes as the app shows them.
@@ -270,6 +366,23 @@ fn outcomes(sent: Vec<Sent>) -> Vec<(String, Outcome)> {
 }
 
 impl<'a> Runner<'a> {
+    /// Run `job` on this desk for an attached agent, then show the ledger
+    /// and how it went.
+    async fn lend<J: Lent>(&mut self, sink: &EventSink, job: J) {
+        let host = Session {
+            options: self.options,
+            armed: &self.armed,
+            sink,
+            missing: None,
+        };
+        let outcomes = job.run(&mut self.desk, &host).await;
+        tell(sink, SafetyEvent::Ledger(self.desk.entries())).await;
+        if !outcomes.is_empty() {
+            let req = AGENT_REQ;
+            tell(sink, SafetyEvent::Done { req, outcomes }).await;
+        }
+    }
+
     fn caller<'s>(&'s self, sink: &'s EventSink) -> Session<'s> {
         Session {
             options: self.options,
@@ -357,12 +470,32 @@ impl<'a> Runner<'a> {
             SafetyCommand::Manage { req, request } => {
                 self.manage(client, sink, rate, req, *request).await;
             }
-            SafetyCommand::Prepare { req, specs, batch } => {
+            SafetyCommand::Prepare {
+                req,
+                mut specs,
+                batch,
+                named,
+            } => {
                 let caller = self.caller(sink);
                 if let Some(why) = caller.refusal() {
                     return self
                         .refuse(sink, Some(req), "prepare", why, json!({}))
                         .await;
+                }
+                // A device named by its instance goes where its device
+                // answers as it, asked after one Who-Is for it (#2824).
+                if let Some((instance, network)) = named {
+                    match placed(client, rate, instance, network).await {
+                        Ok(address) => {
+                            for spec in &mut specs {
+                                spec.address = address.clone();
+                            }
+                        }
+                        Err(why) => {
+                            let fields = json!({ "device": instance });
+                            return self.refuse(sink, Some(req), "prepare", why, fields).await;
+                        }
+                    }
                 }
                 let dangerous = self.options.policy.dangerous;
                 let prepared = self

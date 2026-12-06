@@ -3,7 +3,9 @@
 use super::{ScFunction, ScMessage};
 use bacnet_types::enums::ErrorCode;
 
-pub(crate) fn connect_message_error(msg: &ScMessage) -> Option<ErrorCode> {
+/// The error a received Connect-Request or Connect-Accept draws, or `None`
+/// when its envelope and 26-octet payload pass. Any other function passes.
+pub fn connect_message_error(msg: &ScMessage) -> Option<ErrorCode> {
     if !matches!(
         msg.function,
         ScFunction::ConnectRequest | ScFunction::ConnectAccept
@@ -12,6 +14,9 @@ pub(crate) fn connect_message_error(msg: &ScMessage) -> Option<ErrorCode> {
     }
     // AB.2.10–11 omit VMACs and Data Options and define exactly 26 payload
     // octets. Error selection and multi-fault precedence interpret AB.3.1.5.
+    // The checks past the length see exactly 26, so `fields` is then all of
+    // the payload.
+    let fields = msg.payload.first_chunk::<26>();
     if msg.originating_vmac.is_some()
         || msg.destination_vmac.is_some()
         || !msg.data_options.is_empty()
@@ -23,14 +28,14 @@ pub(crate) fn connect_message_error(msg: &ScMessage) -> Option<ErrorCode> {
         Some(ErrorCode::MESSAGE_INCOMPLETE)
     } else if msg.payload.len() > 26 {
         Some(ErrorCode::INCONSISTENT_PARAMETERS)
-    } else if msg.payload[..6] == [0; 6] || msg.payload[..6] == [0xff; 6] {
+    } else if fields.is_some_and(|fields| fields[..6] == [0; 6] || fields[..6] == [0xff; 6]) {
         Some(ErrorCode::PARAMETER_OUT_OF_RANGE)
-    } else if msg.payload[6..22] == [0; 16] {
+    } else if fields.is_some_and(|fields| fields[6..22] == [0; 16]) {
         // Local peer-admission policy, not UUID version/variant validation.
         // For Connect-Accept this is only a local diagnostic: AB.2 forbids
         // responding to response messages, so the handshake discards silently.
         Some(ErrorCode::PARAMETER_OUT_OF_RANGE)
-    } else if msg.payload[22..24] == [0; 2] || msg.payload[24..26] == [0; 2] {
+    } else if fields.is_some_and(|fields| fields[22..24] == [0; 2] || fields[24..26] == [0; 2]) {
         // Local zero-only receive-admission policy, not a universal positive
         // capacity floor or a relationship between Max-BVLC and Max-NPDU.
         // As with identity errors, Connect-Accept is discarded without reply.

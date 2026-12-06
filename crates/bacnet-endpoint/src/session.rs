@@ -1,6 +1,7 @@
 //! Single-owner endpoint session: one ingress + shared coordinator.
 //!
-//! Lifecycle lives here ONLY. Role handles expose no lifecycle methods.
+//! Lifecycle lives here ONLY: the session's client and server stop with it,
+//! and neither can stop the link.
 //!
 //! # Lifecycle
 //!
@@ -13,22 +14,25 @@
 //!
 //! # Cancellation and drop
 //!
-//! Outbound leases use RAII guards. Ordinary `read_property*` calls release their
-//! exact lease when cancelled. Source-audited calls transfer to bounded session
-//! ownership before egress admission, so dropping their caller does not cancel
-//! admitted work. `stop()` seals admission, closes roles, joins dispatch and owned
-//! workers, then stops ingress. Undelivered audit records may be lost on shutdown.
-//! Before reporting termination, it settles forgotten durable writes and awaits
-//! queued save attempts with the database guard released. Canceling this wait
-//! preserves one settlement task for the next `stop()` call to join.
-//! Cloned role handles keep working until shutdown, then fail closed; after
-//! the session drops, [`Weak`](std::sync::Weak) upgrade fails and every role
-//! call reports shutdown.
+//! The session's client ([`client`](EndpointSession::client)) is a
+//! [`BACnetClient`](bacnet_client::client::BACnetClient): a request whose
+//! caller goes away is cancelled and its invoke ID released, as on any
+//! client. A source-audited request is the session's once it is admitted,
+//! before anything is sent, so dropping its caller does not cancel it.
+//! `stop()` stops the server first, whose own stop settles its
+//! objects' saves, or hands that to a task while the database is held (see
+//! [`stop`](EndpointSession::stop)), then seals admission, joins dispatch
+//! and owned workers, and stops ingress. Undelivered audit records may be
+//! lost on shutdown. A client kept past the stop, or past the session's
+//! drop, fails each call. A drop ends the link too, the client still alive
+//! or not (#2617): it aborts the transport, which lets go of its sockets
+//! without a goodbye and without waiting.
 //!
 //! The session keeps its object database through `stop()` and lets go of it
-//! when it drops. Every endpoint holder of the database (the session, the
-//! server role's responder, a cloned server role handle, the source Audit
-//! runtime and the session's tasks) lets go through
+//! when it drops; a start refused once the link has started hands it back
+//! instead ([`start`](EndpointSession::start), #2766). Every holder of the
+//! database (the session, its server, the source Audit runtime and the
+//! session's tasks) lets go through
 //! [`drop_database_off_runtime`], so whichever goes last, in async code the
 //! objects and any durable saves they wait for drop on Tokio's blocking pool,
 //! not on a runtime worker (#1561).
@@ -48,54 +52,59 @@
 //! [`EndpointSession`] is `Send` when its transport is `Send`: the dispatch
 //! task, channels, and shared counters are all `Send`-owned. Shared `&self`
 //! borrows (`client`, `server`, counters, `broadcast_i_am`) are safe because
-//! lifecycle mutation is owner-exclusive (`&mut`) or via atomics/async
-//! mutexes; role handles synchronize through the shared session token.
+//! lifecycle mutation is owner-exclusive (`&mut`) or via atomics and short
+//! synchronous locks.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use bacnet_client::EndpointRequester;
 use bacnet_client::client::ClientConfig;
 use bacnet_encoding::apdu::Apdu;
 use bacnet_endpoint_core::coordinator::{
-    AdmissionOutcome, CoordinatorError, OutboundTransactionCoordinator,
+    AdmissionOutcome, CoordinatorError, LeaseOwner, OutboundTransactionCoordinator,
 };
-use bacnet_endpoint_core::endpoint_ingress::{
-    ClassifierExit, EndpointIngress, PolicyOutcome, PolicyReason,
-};
+use bacnet_endpoint_core::endpoint_ingress::{EndpointIngress, PolicyOutcome, PolicyReason};
 use bacnet_network::layer::ReceivedApdu;
 use bacnet_network::network_number::LocalNetworkNumber;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
-use bacnet_types::error::Error;
+use bacnet_types::error::{self, Error, Refusal};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
-use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
+use bacnet_types::sync::MutexExt;
+use tokio::sync::{RwLock, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 #[path = "source_profile.rs"]
 mod source_profile;
+pub(crate) use source_profile::{RoutedBindings, check_link_bindings};
+#[path = "session_seat.rs"]
+mod seat;
+#[path = "session_server_seat.rs"]
+mod server_seat;
+pub use server_seat::read_only_server;
 #[path = "source_reporter.rs"]
 pub(crate) mod source_reporter;
 #[path = "session_start.rs"]
 mod startup;
 
-#[path = "device_writes.rs"]
-mod device_writes;
-pub use device_writes::{RESPONDER_OPT_IN_SERVICES, RESPONDER_SERVICES, ResponderOptIn};
+mod frame_observation;
 #[path = "registered_port.rs"]
 mod registered_port;
 
-use crate::roles::{
-    ClientRoleHandle, ServerRoleHandle, SessionToken, admit_once, decode_terminal,
-    inbound_canonical_peer, is_requester_lease,
-};
+/// The refusal the link builders and [`EndpointSession::start`] return,
+/// which hands back the object database (#2766). It is the server
+/// builders' type, re-exported so a caller need not name `bacnet_server`.
+pub use bacnet_server::server::StartError;
 use bacnet_server::server::{
-    __endpoint_EndpointResponder as EndpointResponder,
     __endpoint_NotificationTransactions as NotificationTransactions,
-    __endpoint_settle_durable_writes as settle_durable_writes, drop_database_off_runtime,
+    __endpoint_start_refused as start_refused, drop_database_off_runtime,
 };
+
+/// How many runtime turns a refused start waits, after its cleanup, for
+/// work it began to let go of the database (#2766).
+const HAND_BACK_TURNS: usize = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lifecycle {
@@ -108,54 +117,127 @@ enum Lifecycle {
 /// Which roles the session composes.
 ///
 /// Chosen at [`EndpointSession::new`] time (or via the endpoint builders'
-/// `role()` setter) and fixed for the session lifetime. Determines which
-/// role handles exist after [`start`](EndpointSession::start):
+/// `role()` setter) and fixed for the session lifetime. It says what the
+/// node serves and declares:
 ///
-/// - [`ClientOnly`](SessionRole::ClientOnly): `client()` is `Some`, `server()`
-///   is `None`. Inbound requests are counted (`no_server_role`) and their
-///   one-use reply sender released without sending.
-/// - [`ServerOnly`](SessionRole::ServerOnly): `server()` is `Some`,
-///   `client()` is `None`. Terminal responses with no consumer release their
-///   exact lease and count `no_client_role`.
-/// - [`Both`](SessionRole::Both): both handles are present above the one
-///   shared coordinator.
+/// - [`ClientOnly`](SessionRole::ClientOnly): no server, and the server
+///   role's accessors are `None`. A request that reaches the session's own
+///   queue is counted (`no_server_role`) and its one-use reply sender
+///   released without sending; while a [`client`](EndpointSession::client)
+///   is attached, a confirmed request is that client's to answer.
+/// - [`ServerOnly`](SessionRole::ServerOnly): the server role is the full
+///   `server()` the session builds at start, the read-only one
+///   ([`read_only_server`]) unless
+///   [`with_server`](EndpointSession::with_server) gave it a builder
+///   (#2617). Its Device lists no client services, and a source Audit
+///   Reporter is refused.
+/// - [`Both`](SessionRole::Both): that server, whose Device also lists the
+///   services the node's client executes.
+///
+/// [`client`](EndpointSession::client) gives a client on a running session
+/// of any role, above the one shared coordinator.
+///
+/// The role also decides how the client and the server share the session's
+/// 256 invoke IDs (#2617). Each role the session runs keeps a reserve the
+/// other can't take: [`REQUESTER_RESERVE`] (128) for the client on a
+/// `ClientOnly` or `Both` session, [`NOTIFICATION_RESERVE`] (64) for the
+/// server's confirmed notifications and its runs' requests on a
+/// `ServerOnly` or `Both` session. Beyond its reserve either borrows what
+/// the other's doesn't keep, so on a one-role session that role may take
+/// the whole pool, and with both the client holds at most 192 and the
+/// server 128. A client request refused an ID fails at once; the server's
+/// work waits for one.
+///
+/// [`REQUESTER_RESERVE`]: bacnet_endpoint_core::coordinator::REQUESTER_RESERVE
+/// [`NOTIFICATION_RESERVE`]: bacnet_endpoint_core::coordinator::NOTIFICATION_RESERVE
+///
+/// A session with a server role needs a Device identity
+/// ([`device`](EndpointSession::device)): its start refuses one without,
+/// before the link starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionRole {
-    /// Client requester only.
+    /// No server: the session gives a client and serves nothing.
     ClientOnly,
-    /// Server responder + notification pool only.
+    /// Server role only: a full server ([`EndpointSession::with_server`],
+    /// or [`read_only_server`] without one).
     ServerOnly,
     /// Both sibling roles above one ingress/coordinator.
     Both,
 }
 
-/// Session tuning (bounded queues, client timers, the responder's read work
-/// limit).
+impl SessionRole {
+    /// The invoke IDs the session's pool keeps for the client and for the
+    /// server: each role the session runs keeps its reserve.
+    fn invoke_id_reserves(self) -> (usize, usize) {
+        use bacnet_endpoint_core::coordinator::{NOTIFICATION_RESERVE, REQUESTER_RESERVE};
+        match self {
+            Self::ClientOnly => (REQUESTER_RESERVE, 0),
+            Self::ServerOnly => (0, NOTIFICATION_RESERVE),
+            Self::Both => (REQUESTER_RESERVE, NOTIFICATION_RESERVE),
+        }
+    }
+}
+
+/// Session tuning (bounded queues, client timers).
 ///
 /// Typed at the public boundary: every field is validated where it matters
-/// (`queue_capacity == 0`, `read_work_limit == 0` or a
-/// `min_request_interval_ms` past an hour fails [`EndpointSession::new`];
-/// APDU/timer values flow into the client role config unchanged).
+/// (`queue_capacity == 0` or a `min_request_interval_ms` past an hour fails
+/// [`EndpointSession::new`]; APDU/timer values flow into the client role
+/// config unchanged).
 ///
 /// ```
 /// use bacnet_endpoint::session::SessionConfig;
 ///
 /// let config = SessionConfig::default();
-/// assert!(config.queue_capacity > 0);
+/// assert_eq!(config.queue_capacity, 256);
 /// assert_eq!(config.max_apdu_length, 480);
-/// assert_eq!(config.read_work_limit, 256);
 /// assert_eq!(config.min_request_interval_ms, 0);
 /// ```
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
-    /// Bounded capacity for each ingress queue + egress channel.
+    /// Bounded capacity for each ingress queue (requests, answers, policy
+    /// outcomes) and the egress channel (default 256, as deep as the
+    /// network layer's own receive queue in front of them).
+    ///
+    /// What finds a queue full is dropped and counted by class in
+    /// [`policy_counters`](EndpointSession::policy_counters); a full queue
+    /// never ends the session (#2635). Each queue keeps a reserve, a quarter
+    /// of it and at least one slot from a capacity of two up: unconfirmed
+    /// requests may not take the request queue's, which stays for confirmed
+    /// requests, and answers no lease holds may not take the answer
+    /// queue's, which stays for answers to the session's own requests. A
+    /// capacity of 1 keeps no reserve, so there one Who-Is can shut out a
+    /// confirmed request. Under a flood of stray answers, then, the
+    /// session's own answers keep 64 slots at the default capacity, and 4
+    /// at 16. A [`client`](EndpointSession::client)'s answers don't use
+    /// this queue but its seat's, which has tiers of its own.
+    ///
+    /// A queued item takes a slot of at most 192 octets (176 to 184 on a
+    /// 64-bit target today) plus its NPDU or APDU (B/IP copies each NPDU to
+    /// its own size; at most about 1.5 KB). At the default the four queues
+    /// hold at most about 1.7 MB together, and a request queue full of I-Ams
+    /// about 50 KB. Tokio allocates slots in blocks of 32 as a queue first
+    /// fills, so an idle session holds next to none of it.
+    ///
+    /// A request that finds no room gets no answer, and an answer that finds
+    /// none ends its request by timeout: peers and clients with long APDU
+    /// timeouts or no retries pay one timeout for each. Raise this capacity,
+    /// and [`apdu_retries`](Self::apdu_retries), where bursts are expected.
     ///
     /// Must be greater than zero; [`EndpointSession::new`] returns
-    /// [`Error::Encoding`] otherwise.
+    /// [`Error::InvalidConfig`] otherwise.
     pub queue_capacity: usize,
-    /// Client APDU timeout (ms).
+    /// The node's APDU timeout in milliseconds (default 6000): how long the
+    /// client waits for an answer before it sends a request again,
+    /// and, with a full server ([`with_server`](EndpointSession::with_server)), how long
+    /// its confirmed notifications wait, and the Device's APDU_Timeout
+    /// (Clause 12.11.28).
     pub apdu_timeout_ms: u64,
-    /// Client APDU retries.
+    /// The node's APDU retries (default 3): how many times the client
+    /// sends a request again, and, with a full server
+    /// ([`with_server`](EndpointSession::with_server)), its confirmed
+    /// notifications, and the Device's Number_Of_APDU_Retries
+    /// (Clause 12.11.29).
     pub apdu_retries: u8,
     /// Client max APDU length.
     ///
@@ -165,19 +247,6 @@ pub struct SessionConfig {
     /// identity's ceiling resolved against the transport's stable local
     /// receive capacity (480 for standard MS/TP, 1476 for extended MS/TP).
     pub max_apdu_length: u16,
-    /// Result rows one ReadProperty served by the server role may expand
-    /// (default 256).
-    ///
-    /// The endpoint's counterpart of the server's
-    /// [`ReadPropertyMultipleBudget::max_result_elements`](bacnet_server::server::ReadPropertyMultipleBudget::max_result_elements),
-    /// with the same default. A read counts its own row, and a Group's
-    /// Present_Value adds one row per member property after ALL, REQUIRED
-    /// and OPTIONAL expand. A read past the limit is answered with an Abort
-    /// carrying OUT_OF_RESOURCES before any member is read.
-    ///
-    /// Must be greater than zero; [`EndpointSession::new`] returns
-    /// [`Error::Encoding`] otherwise.
-    pub read_work_limit: usize,
     /// Least time, in milliseconds, between the client role's confirmed
     /// requests to one destination (default 0: no pacing), measured as
     /// [`ClientConfig::min_request_interval_ms`] says for `BACnetClient`
@@ -188,20 +257,45 @@ pub struct SessionConfig {
     /// Stopping or dropping the session ends a wait at once with the
     /// shutdown error. At
     /// most [`MAX_MIN_REQUEST_INTERVAL_MS`](bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS),
-    /// an hour; [`EndpointSession::new`] returns [`Error::Encoding`] past it.
+    /// an hour; [`EndpointSession::new`] returns [`Error::InvalidConfig`]
+    /// past it.
     pub min_request_interval_ms: u64,
+    /// Whether the client role takes a Complex-ACK for a service
+    /// acknowledged with a Simple-ACK as a success (default `false`), as
+    /// [`ClientConfig::accept_complex_ack_for_simple_services`] says for
+    /// `BACnetClient` (#2721).
+    pub accept_complex_ack_for_simple_services: bool,
+}
+
+impl SessionConfig {
+    /// The checks [`EndpointSession::new`] makes, without a transport, so a
+    /// builder that dials can make them before it does (#1946).
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        if self.queue_capacity == 0 {
+            return Err(Error::invalid_config(
+                "endpoint session queue capacity must be greater than zero",
+            ));
+        }
+        let interval = self.min_request_interval_ms;
+        if interval > bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS {
+            return Err(Error::InvalidConfig(
+                Refusal::new("endpoint session min-request-interval {} ms is more than {} ms")
+                    .with_values(interval, bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS),
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
-            queue_capacity: 16,
-            apdu_timeout_ms: 1_000,
-            apdu_retries: 0,
+            queue_capacity: 256,
+            apdu_timeout_ms: 6_000,
+            apdu_retries: 3,
             max_apdu_length: 480,
-            read_work_limit: bacnet_server::server::ReadPropertyMultipleBudget::default()
-                .max_result_elements,
             min_request_interval_ms: 0,
+            accept_complex_ack_for_simple_services: false,
         }
     }
 }
@@ -209,19 +303,37 @@ impl Default for SessionConfig {
 /// Snapshot of policy-outcome ownership (session-owned, bounded).
 ///
 /// The session counts every classifier/policy outcome instead of dropping it
-/// silently. Sampled via [`policy_counters`](EndpointSession::policy_counters).
+/// silently, and ingress counts by class what a full queue had no room for
+/// (#2635). Sampled via [`policy_counters`](EndpointSession::policy_counters).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PolicyCountersSnapshot {
     /// Ingress classifier outcomes owned by the session.
     pub ingress_policy: u64,
     /// Inbound requests with no server role (client-only).
     pub no_server_role: u64,
-    /// Terminal responses with no client/notification role.
+    /// Answers that matched a lease whose role was not there to take them,
+    /// such as one for a client that has just gone; the lease is released.
+    /// The session's own queue sees an answer only when no seat takes it.
     pub no_client_role: u64,
     /// Terminal responses no lease claimed (unknown/peer/service/policy).
     pub unclaimed_terminal: u64,
-    /// Responder declined (group/unsupported/closed).
-    pub responder_declined: u64,
+    /// Unconfirmed requests past their share of the full request queue
+    /// (see [`SessionConfig::queue_capacity`]).
+    pub unconfirmed_full_drops: u64,
+    /// Confirmed requests for the session's own roles that its full request
+    /// queue had no room for; none was answered, and the requester's retry
+    /// is its recovery. One for the client (its COV notification, or any
+    /// on a session with no server role) that the client's seat refuses is
+    /// counted in [`client_seat_counters`](EndpointSession::client_seat_counters)
+    /// instead.
+    pub confirmed_full_drops: u64,
+    /// Answers and segments the full answer queue had no room for; an
+    /// answer to the session's own request then ends by its timeout.
+    pub answer_full_drops: u64,
+    /// Refused APDUs (malformed, unknown PDU type, a confirmed request from
+    /// a group address) the full policy queue had no room for.
+    pub policy_full_drops: u64,
 }
 
 struct PolicyCounters {
@@ -229,34 +341,46 @@ struct PolicyCounters {
     no_server_role: u64,
     no_client_role: u64,
     unclaimed_terminal: u64,
-    responder_declined: u64,
 }
 
 struct SessionShared {
-    token: Arc<SessionToken>,
-    counters: Mutex<PolicyCounters>,
+    /// A short synchronous lock, never held across an await, so sampling
+    /// never waits on the dispatch task. A Tokio mutex here went to a
+    /// sampler that was not polled again, and the dispatch task then waited
+    /// for it for good (#2759).
+    counters: std::sync::Mutex<PolicyCounters>,
+}
+
+impl SessionShared {
+    fn counters(&self) -> std::sync::MutexGuard<'_, PolicyCounters> {
+        self.counters.locked()
+    }
 }
 
 /// One owned single-device endpoint session.
 ///
 /// Owns ONE [`EndpointIngress`], the shared [`OutboundTransactionCoordinator`],
-/// role registration, policy-outcome ownership, timers, egress and
-/// termination. Start-once/stop-once; `Drop` aborts without orphaning.
+/// its server and its client's seat, policy-outcome ownership, timers,
+/// egress and termination. Start-once/stop-once; `Drop` aborts without
+/// orphaning.
 ///
-/// An optional [`DeviceIdentity`](crate::identity::DeviceIdentity) is the
-/// single source for I-Am + Device readback + role limits when composed via
-/// [`device`](Self::device). Standalone sessions without an
-/// identity keep the `SessionConfig` 480 default untouched.
+/// A [`DeviceIdentity`](crate::identity::DeviceIdentity) is the single
+/// source for I-Am + Device readback + role limits when composed via
+/// [`device`](Self::device); a session with a server role needs one. A
+/// client-only session without an identity keeps the `SessionConfig` 480
+/// default untouched.
 ///
 /// ```no_run
 /// use bacnet_endpoint::session::{EndpointSession, SessionConfig, SessionRole};
+/// use bacnet_endpoint::DeviceIdentity;
 /// use bacnet_transport::loopback::LoopbackTransport;
 ///
 /// # #[tokio::main]
 /// # async fn main() -> Result<(), bacnet_types::error::Error> {
 /// let (transport, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
 /// let mut session =
-///     EndpointSession::new(transport, SessionRole::Both, SessionConfig::default())?;
+///     EndpointSession::new(transport, SessionRole::Both, SessionConfig::default())?
+///         .device(DeviceIdentity::new(1001, 42)?);
 /// session.start().await?;
 /// assert!(session.is_running());
 /// session.stop().await?;
@@ -272,13 +396,21 @@ pub struct EndpointSession<T: TransportPort + 'static = bacnet_transport::any::A
     shared: Arc<SessionShared>,
     coordinator: Arc<OutboundTransactionCoordinator>,
     ingress: Option<EndpointIngress<T>>,
-    requester: Option<EndpointRequester>,
-    responder: Option<Arc<EndpointResponder>>,
+    /// The source Audit's pool of notifications on a session with no
+    /// server; beside a server, its pool is the server's.
     notifications: Option<Arc<NotificationTransactions>>,
-    client_handle: Option<ClientRoleHandle>,
-    server_handle: Option<ServerRoleHandle>,
+    /// The full server's builder until start ([`Self::with_server`]), then
+    /// the server until stop (#2617), and the error its stop gave.
+    server_builder: Option<bacnet_server::server::ServerBuilder<T>>,
+    server: Option<bacnet_server::server::BACnetServer<T>>,
+    server_stop_error: Option<Error>,
+    /// Held while a start that built the server is unfinished: the server
+    /// takes no request until it goes, at the start's end or at stop.
+    server_gate: Option<oneshot::Sender<()>>,
     dispatch_task: Option<JoinHandle<SessionExit>>,
     network_number_task: Option<JoinHandle<()>>,
+    /// The checks of the routed source Audit bindings' routers (#2831).
+    router_task: Option<JoinHandle<()>>,
     cancel_tx: Option<oneshot::Sender<()>>,
     lifecycle: AtomicU8,
     role: SessionRole,
@@ -286,38 +418,50 @@ pub struct EndpointSession<T: TransportPort + 'static = bacnet_transport::any::A
     config: SessionConfig,
     client_config: ClientConfig,
     database: Option<Arc<RwLock<ObjectDatabase>>>,
+    /// Marks the database as served while the session runs, which fixes
+    /// its claimed Protocol_Revision (#2846); a server role holds its own.
+    serving: Option<bacnet_objects::database::ServingInternal>,
+    /// Where the Device the session builds keeps what peers write to it
+    /// ([`Self::with_device_storage_path`], #2730).
+    device_storage_path: Option<std::path::PathBuf>,
     source_audit_reporter: Option<ObjectIdentifier>,
     source_audit: Option<Arc<crate::source_audit::SourceAudit>>,
     pub(crate) source_audit_bindings: Vec<(ObjectIdentifier, std::net::SocketAddrV4)>,
+    pub(crate) source_audit_link_bindings: Vec<(ObjectIdentifier, bacnet_types::MacAddr)>,
+    pub(crate) source_audit_routed_bindings: RoutedBindings,
     source_recipient: Option<Arc<crate::source_audit::recipient::SourceRecipient>>,
     stop_exit: Option<Result<SessionExit, Error>>,
-    durable_settlement: Option<JoinHandle<()>>,
     ingress_stopped: bool,
     identity: Option<crate::identity::DeviceIdentity>,
     local_receive_capacity: u16,
+    /// The link's kind, or each link of the router ports a router's
+    /// application port stands on, which limit the Protocol_Revision a
+    /// device on them may claim (#2846).
+    data_links: Vec<bacnet_types::data_link::DataLink>,
     bip_local_address: Option<std::net::SocketAddrV4>,
     registered_network_port: Option<ObjectIdentifier>,
     registered_port_lease: std::sync::Weak<()>,
-    device_write_authorizer: Option<bacnet_server::mutation::DeviceWriteAuthorizer>,
-    pub(crate) reinitialize: Option<bacnet_server::server::ReinitializeHandler>,
-    pub(crate) reinit_password: Option<String>,
     egress: Option<bacnet_endpoint_core::endpoint_ingress::EndpointEgress>,
     /// The B/IP transport's own exchanges, when the B/IP builder built it.
     pub(crate) bip_status: Option<bacnet_transport::bip::BvlcClientStatus>,
+    /// The B/IP transport's BBMD table reads, when the B/IP builder built it.
+    pub(crate) bip_tables: Option<bacnet_transport::bip::BvlcTableReader>,
+    pub(crate) frame_tap: Option<bacnet_transport::tap::FrameTap>,
     /// The MS/TP transport's counters, when the MS/TP builder built it.
     pub(crate) mstp_diagnostics: Option<bacnet_transport::mstp::MstpDiagnostics>,
+    /// The SC transport's events and link status, when the SC builder built it.
+    pub(crate) sc_link: Option<bacnet_transport::sc::ScLinkMonitor>,
 }
 
 /// Terminal state of the session dispatch task.
 ///
 /// Returned by [`stop`](EndpointSession::stop): either an explicit stop won
-/// the race, the ingress classifier exited, or all dispatch receivers closed.
+/// the race, or all dispatch receivers closed, as they do when the ingress
+/// classifier ends (its input closed).
 #[derive(Debug)]
 pub enum SessionExit {
     /// Explicit `stop()` won the race.
     Cancelled,
-    /// Ingress classifier exited (input closed / policy route full/closed).
-    Ingress(ClassifierExit),
     /// Dispatch receivers all closed.
     ReceiversClosed,
 }
@@ -325,9 +469,9 @@ pub enum SessionExit {
 impl<T: TransportPort + 'static> EndpointSession<T> {
     /// Creates a session owning `transport` (not yet started).
     ///
-    /// Returns [`Error::Encoding`] when `config.queue_capacity` or
-    /// `config.read_work_limit` is zero, or `config.min_request_interval_ms`
-    /// is more than an hour. Normally built via
+    /// Returns [`Error::InvalidConfig`] when `config.queue_capacity` is zero or
+    /// `config.min_request_interval_ms` is more than an hour. Normally built
+    /// via
     /// [`BipEndpointBuilder`](crate::bip::BipEndpointBuilder),
     /// [`ScEndpointBuilder`](crate::sc::ScEndpointBuilder), or
     /// [`MstpEndpointBuilder`](crate::mstp::MstpEndpointBuilder) instead of
@@ -345,91 +489,90 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// assert!(EndpointSession::new(transport, SessionRole::Both, bad).is_err());
     /// ```
     pub fn new(transport: T, role: SessionRole, config: SessionConfig) -> Result<Self, Error> {
-        if config.queue_capacity == 0 {
-            return Err(Error::Encoding(
-                "endpoint session queue capacity must be greater than zero".into(),
-            ));
-        }
-        if config.read_work_limit == 0 {
-            return Err(Error::Encoding(
-                "endpoint session read work limit must be greater than zero".into(),
-            ));
-        }
-        let interval = config.min_request_interval_ms;
-        if interval > bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS {
-            return Err(Error::Encoding(format!(
-                "endpoint session min-request-interval {interval} ms is more than {} ms",
-                bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS
-            )));
-        }
-        let coordinator = Arc::new(OutboundTransactionCoordinator::new());
-        let token = SessionToken::new(Arc::clone(&coordinator));
+        config.validate()?;
+        let (requester, notification) = role.invoke_id_reserves();
+        let coordinator = Arc::new(OutboundTransactionCoordinator::with_reserves(
+            requester,
+            notification,
+        ));
         let client_config = ClientConfig {
             apdu_timeout_ms: config.apdu_timeout_ms,
             apdu_retries: config.apdu_retries,
             max_apdu_length: config.max_apdu_length,
-            min_request_interval_ms: interval,
+            min_request_interval_ms: config.min_request_interval_ms,
+            accept_complex_ack_for_simple_services: config.accept_complex_ack_for_simple_services,
             ..ClientConfig::default()
         };
         let local_receive_capacity = transport.local_receive_apdu_capacity();
+        let data_links = transport
+            .data_link()
+            .into_iter()
+            .chain(transport.attached_data_links().iter().copied())
+            .collect();
+        // Answers to the session's own leases come before answers no lease
+        // holds when the answer queue runs short (#2635).
+        let ingress = EndpointIngress::new(transport, config.queue_capacity)
+            .with_coordinator(Arc::clone(&coordinator));
         Ok(Self {
             local_receive_capacity,
+            data_links,
             shared: Arc::new(SessionShared {
-                token,
-                counters: Mutex::new(PolicyCounters {
+                counters: std::sync::Mutex::new(PolicyCounters {
                     ingress_policy: 0,
                     no_server_role: 0,
                     no_client_role: 0,
                     unclaimed_terminal: 0,
-                    responder_declined: 0,
                 }),
             }),
             coordinator,
-            ingress: Some(EndpointIngress::new(transport, config.queue_capacity)),
-            requester: None,
-            responder: None,
+            ingress: Some(ingress),
             notifications: None,
-            client_handle: None,
-            server_handle: None,
+            server_builder: None,
+            server: None,
+            server_stop_error: None,
+            server_gate: None,
             dispatch_task: None,
             network_number_task: None,
+            router_task: None,
             cancel_tx: None,
             lifecycle: AtomicU8::new(Lifecycle::Ready as u8),
             role,
             config,
             client_config,
             database: None,
+            serving: None,
+            device_storage_path: None,
             source_audit_reporter: None,
             source_audit: None,
             source_audit_bindings: Vec::new(),
+            source_audit_link_bindings: Vec::new(),
+            source_audit_routed_bindings: Vec::new(),
             source_recipient: None,
             stop_exit: None,
-            durable_settlement: None,
             ingress_stopped: false,
             identity: None,
             bip_local_address: None,
             registered_network_port: None,
             registered_port_lease: std::sync::Weak::new(),
-            device_write_authorizer: None,
-            reinitialize: None,
-            reinit_password: None,
             egress: None,
             bip_status: None,
+            bip_tables: None,
+            frame_tap: None,
             mstp_diagnostics: None,
+            sc_link: None,
         })
     }
 
     /// Attaches the local object database (before start).
     ///
-    /// Must be called before [`start`](Self::start); when the server role is
-    /// composed without an identity or database, an empty one is used. With a
+    /// Must be called before [`start`](Self::start). With a
     /// [`DeviceIdentity`](crate::identity::DeviceIdentity), omitting the database
     /// requests stock generation after receive-capacity resolution. Explicitly
     /// supplied databases, including empty ones, are preserved. Their selected
-    /// Device must match the resolved identity and declare
-    /// segmentation NONE, matching the narrow endpoint roles.
-    /// The session retains ownership even in `ClientOnly` mode and shares this
-    /// same database with the responder in `Both` mode.
+    /// Device must match the resolved identity, its segmentation included.
+    /// The session retains ownership even in `ClientOnly` mode; with a
+    /// server role it hands the database to its server at start, and shares
+    /// it from then on.
     ///
     /// # Panics
     /// Panics if startup has already consumed the session configuration.
@@ -441,17 +584,21 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
 
     /// Select the sole source Audit Reporter in the attached local database.
     ///
-    /// Activates bounded source READ reporting on direct IPv4 B/IP. The built-in
+    /// Activates source Audit reporting of what the session's
+    /// [`client`](Self::client) asks, which lists the audited services. The built-in
     /// Device must have a typed Audit recipient provision, even at Audit_Level
     /// NONE. Device choices use immutable builder route bindings; direct Address
-    /// choices need no binding. Monitored_Objects must be absent. `Both` requires
-    /// an explicit [`with_device_writes`](Self::with_device_writes) authorizer;
-    /// `ClientOnly` permits trusted local changes and `ServerOnly` is rejected.
+    /// choices need no binding. Monitored_Objects must be absent. `Both`
+    /// requires a server whose policy decides mutations, so that no peer
+    /// rewrites the audited Device's recipient unasked: the read-only server
+    /// a session runs without a builder does; see
+    /// [`with_server`](Self::with_server). `ClientOnly` permits trusted local
+    /// changes and `ServerOnly` is rejected.
     /// Standalone BACnetClient source reporting remains unsupported.
     ///
     /// [`start`](Self::start) requires a concrete built-in local Device
     /// ([`ObjectDatabase::local_device`]: the lowest instance when the database
-    /// holds several) matching the optional identity, and one selected Reporter capability with
+    /// holds several, which preflight requires to be the identity's) matching the optional identity, and one selected Reporter capability with
     /// no conflicting source Reporter. Preflight validation changes no source flags
     /// and leaves configuration retryable; post-ingress failure joins terminal cleanup.
     /// Successful startup installs the Device
@@ -499,8 +646,10 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// Composes the single Device identity (before start).
     ///
     /// Truth direction: identity overrides the standalone `SessionConfig`
-    /// 480 default for the client role max-APDU; timers/retries stay from
-    /// `SessionConfig`. Startup resolves the ceiling against the owned link.
+    /// 480 default for the client role max-APDU, and the client follows the
+    /// identity's segmentation (see [`client`](Self::client)); timers and
+    /// retries stay from `SessionConfig`. Startup resolves the ceiling
+    /// against the owned link.
     /// An absent database requests stock generation; an explicitly supplied
     /// database is preserved and its selected Device must match the resolved
     /// identity. Sessions without an identity keep the 480 default.
@@ -511,6 +660,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         self.assert_configurable();
         self.client_config.max_apdu_length = identity.max_apdu_length();
         self.config.max_apdu_length = identity.max_apdu_length();
+        crate::identity::apply_segmentation(&identity, &mut self.client_config);
         self.identity = Some(identity);
         self
     }
@@ -525,21 +675,67 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
 
     /// Starts ingress, roles and the single dispatch consumer once.
     ///
-    /// Start-once: a second call returns
-    /// [`Error::Encoding`] without
-    /// binding again. Takes `&mut self` so only the owner can start.
+    /// Start-once: a second call returns [`Error::State`] with
+    /// [`AlreadyStarted`](bacnet_types::error::Lifecycle::AlreadyStarted)
+    /// without binding again. Takes `&mut self` so only the owner can start.
     /// Source-profile validation runs before lifecycle consumption or ingress
     /// startup; its errors leave the session ready for correction and retry.
     /// Profile initialization errors after ingress starts cancel and join ingress
     /// before returning, leaving the session terminal. Canceling that cleanup
     /// leaves a stopping session whose teardown can resume with [`stop`](Self::stop).
-    pub async fn start(&mut self) -> Result<(), Error> {
+    ///
+    /// A refusal is a [`StartError`], which `?` turns into [`Error`]. One
+    /// that ends the session, once the link has started (a link that won't
+    /// start, a registered Network Port it can't publish, a server build or
+    /// a source Audit installation the started link refuses), hands back
+    /// the database (#2766): the one [`with_database`](Self::with_database)
+    /// gave, or the stock one the start built from the identity. The
+    /// session's cleanup has let go of every other handle on it by then, a
+    /// server the start built included. It comes back with what a start
+    /// sets and the next start sets again:
+    ///
+    /// - the identity's Device bound as the local Device;
+    /// - a registered Network Port the start published put back as it was
+    ///   configured, so the next start reserves it again;
+    /// - a source Audit Reporter the start installed taken out again;
+    /// - once the start gave it to its server, what [`StartError`] lists for
+    ///   a server's start on a seat, with the outputs that start drove
+    ///   released: a Load Control's application is told to stop, and the
+    ///   object keeps its request.
+    ///
+    /// A refusal after the server was built (a source Audit installation
+    /// the started link refuses) comes once that server has run, until the
+    /// cleanup stopped it, with its requests held for the start's end. Its
+    /// periodic work may have had its first pass by then, and the database
+    /// keeps what that pass did, as a server's start and stop leave it: a
+    /// Schedule's value written to its Present_Value and the properties it
+    /// references, a Trend Log's records, the event transitions a first
+    /// sweep confirmed, whose notifications went out on the link.
+    ///
+    /// [`can_start`](Self::can_start) tells what a refusal without a
+    /// database means. `true`: it came before the link started, and the
+    /// session keeps the database, ready to correct and start again.
+    /// `false`: the session had already started, or this start ended it
+    /// while something it began still held the database a few runtime
+    /// turns after its cleanup; the session keeps the database then too,
+    /// and lets go of it off the runtime as it drops. A start cancelled
+    /// after the link started also leaves the database with the session.
+    pub async fn start(&mut self) -> Result<(), StartError> {
+        let kept = |error| start_refused(error, None);
+        let again = || {
+            kept(Error::state(
+                error::Lifecycle::AlreadyStarted,
+                "endpoint session cannot be started more than once",
+            ))
+        };
         if self.lifecycle.load(Ordering::Acquire) != Lifecycle::Ready as u8 {
-            return Err(Error::Encoding(
-                "endpoint session cannot be started more than once".into(),
-            ));
+            return Err(again());
         }
-        let (device_target, source_routes) = self.prepare_start().await?;
+        let source_routes = self.prepare_start().await.map_err(kept)?;
+        // The preflight marked the database served, under the guard that
+        // bound its Device (#2846): a start cancelled at any later point
+        // leaves a running session that holds the mark. A refusal below
+        // lets go of it.
         if self.lifecycle.compare_exchange(
             Lifecycle::Ready as u8,
             Lifecycle::Running as u8,
@@ -547,78 +743,124 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             Ordering::Acquire,
         ) != Ok(Lifecycle::Ready as u8)
         {
-            return Err(Error::Encoding(
-                "endpoint session cannot be started more than once".into(),
-            ));
+            self.serving = None;
+            return Err(again());
         }
-        let ingress = self
-            .ingress
-            .as_mut()
-            .ok_or_else(|| Error::Encoding("endpoint session ingress owner is missing".into()))?;
-        let receivers = match ingress.start().await {
-            Ok(receivers) => receivers,
-            Err(error) => {
-                let _ = self.stop().await;
-                return Err(error);
-            }
-        };
-        if let Err(error) = self
-            .publish_registered_port(
-                (receivers.bip_port.clone(), receivers.bip6_port.clone()),
-                receivers.egress.local_network_number(),
-            )
-            .await
-        {
-            let _ = self.stop().await;
-            return Err(error);
-        }
-        let bip_local_address = receivers.bip_local_address;
-        if let Err(error) = self.start_roles(receivers, source_routes, device_target) {
+        if let Err(error) = self.start_link(source_routes).await {
             // Keep cleanup ownership in self before awaiting. Cancellation leaves
             // Stopping plus intact joins; stop/Drop can still finish teardown.
             let _ = self.stop().await;
-            return Err(error);
+            self.serving = None;
+            return Err(start_refused(error, self.hand_back_database().await));
         }
-        self.bip_local_address = bip_local_address;
         Ok(())
+    }
+
+    /// Whether [`start`](Self::start) may run: before the first start, and
+    /// after a start refused before its link started, which leaves the
+    /// session ready to correct and start again. `false` once a start has
+    /// begun the link, through stop and after it, so after a refused start
+    /// it tells a refusal the session can retry from one that ended it
+    /// (#2766).
+    pub fn can_start(&self) -> bool {
+        self.lifecycle.load(Ordering::Acquire) == Lifecycle::Ready as u8
+    }
+
+    /// The database of a start the session's stop has just ended (#2766):
+    /// once every other handle has gone, it comes out of its lock with what
+    /// the start began undone. The stop has joined the session's own work,
+    /// so it waits at most [`HAND_BACK_TURNS`] runtime turns for anything
+    /// that still holds a handle; a handle shared past them stays with the
+    /// session, which lets go of it off the runtime as it drops. The
+    /// database stays in the session until it is taken, so a start
+    /// cancelled here leaves it there too.
+    async fn hand_back_database(&mut self) -> Option<ObjectDatabase> {
+        for _ in 0..HAND_BACK_TURNS {
+            if self
+                .database
+                .as_ref()
+                .is_none_or(|db| Arc::strong_count(db) == 1)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let db = self.database.take()?;
+        match Arc::try_unwrap(db) {
+            Ok(db) => {
+                let mut db = db.into_inner();
+                db.undo_refused_start_internal();
+                Some(db)
+            }
+            Err(shared) => {
+                self.database = Some(shared);
+                None
+            }
+        }
     }
 
     /// Stops dispatch, roles and ingress once; joins termination.
     ///
     /// Returns the dispatch [`SessionExit`]. A canceled stop retains its joins
     /// and sealed membership protection; a later call finishes teardown. Calling before
-    /// `start()` or twice returns
-    /// [`Error::Encoding`]. Takes
-    /// `&mut self` so only the owner can stop; cloned role handles observe
-    /// shutdown and fail closed.
+    /// `start()` returns [`Error::State`] with
+    /// [`NotRunning`](bacnet_types::error::Lifecycle::NotRunning), and once
+    /// stopped with [`Closed`](bacnet_types::error::Lifecycle::Closed). Takes
+    /// `&mut self` so only the owner can stop.
     ///
-    /// With an attached database, waits for its lock and for queued durable save
-    /// attempts, including corrections for abandoned staged writes. Release any
-    /// application-held database guard so shutdown can progress. A stalled backend
-    /// keeps this call pending; completion does not certify backend success or
-    /// power-loss durability. The database remains attached after termination.
+    /// The session's server ([`with_server`](Self::with_server), or the
+    /// read-only one) is stopped first, while the link is still up, as
+    /// [`BACnetServer::stop`](bacnet_server::server::BACnetServer::stop)
+    /// describes, and its stop error, if any, is this call's. Only the
+    /// server stages saves on the session's database. Its stop joins its
+    /// work, waits up to 5 s for local writes dropped with their stage still
+    /// held to let go of it, then settles the objects' forgotten staged
+    /// writes and waits for their saves: storage that stalls keeps this call
+    /// pending, and completion does not certify backend success or
+    /// power-loss durability.
+    ///
+    /// Settling needs the database's guard. If any guard is held at that
+    /// moment, the application's or even a background reader's brief one,
+    /// the server hands the settling to a task that runs once the guard is
+    /// free, and nothing waits for that task's saves, so this call can return
+    /// before storage holds what the objects serve. It still waits for the
+    /// guard where an Audit Reporter is taken out under it (the session's
+    /// source Reporter, or the server's own Audit Reporters), but the
+    /// settling has been handed off by then. A runtime that shuts down
+    /// before that task runs drops it, and storage is then put back only as
+    /// the objects are dropped: a process that exits without running
+    /// destructors can lose it. Let go of every guard first where storage
+    /// must be settled when this returns.
+    ///
+    /// The stopped server has let go of its database handle when this call
+    /// returns (#2766), but for settling handed to a task as above, which
+    /// holds one until it has run.
+    ///
+    /// A [`client`](Self::client) still alive doesn't hold the
+    /// stop up (#2617): its tasks end, the link stops, and its requests
+    /// after that fail with the transport's stopped error; dropping it later
+    /// changes nothing. The database remains attached after termination.
     pub async fn stop(&mut self) -> Result<SessionExit, Error> {
         let state = self.lifecycle.load(Ordering::Acquire);
         if state != Lifecycle::Running as u8 && state != Lifecycle::Stopping as u8 {
-            return Err(Error::Encoding("endpoint session is not running".into()));
+            return Err(self.not_running());
         }
         self.lifecycle
             .store(Lifecycle::Stopping as u8, Ordering::Release);
-        self.shared.token.shutdown();
-        if let Some(task) = self.network_number_task.as_mut() {
-            task.abort();
-            let _ = task.await;
+        for slot in [&mut self.network_number_task, &mut self.router_task] {
+            if let Some(task) = slot.as_mut() {
+                task.abort();
+                let _ = task.await;
+            }
+            *slot = None;
         }
-        self.network_number_task = None;
         if let Some(source) = &self.source_audit {
             source.close();
         }
-        if let Some(requester) = &self.requester {
-            requester.close();
-        }
-        if let Some(responder) = &self.responder {
-            responder.close();
-        }
+        self.stop_server().await;
+        // Closing the pool aborts its workers, an audited request's runner
+        // among them; the join below waits for each. Beside a server the
+        // pool is the server's, which its stop above closed and joined.
         if let Some(notifications) = &self.notifications {
             notifications.close();
         }
@@ -627,8 +869,13 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         }
         if self.stop_exit.is_none() {
             self.stop_exit = Some(match self.dispatch_task.as_mut() {
-                Some(task) => task.await.map_err(|error| {
-                    Error::Encoding(format!("endpoint session dispatch failed: {error}"))
+                // A dispatch task that panicked or was aborted: the session
+                // is shut for good, as every stopped one is.
+                Some(task) => task.await.map_err(|join| {
+                    Error::State(
+                        error::Lifecycle::Closed,
+                        Refusal::text(format!("endpoint session dispatch failed: {join}")),
+                    )
                 }),
                 None => Ok(SessionExit::ReceiversClosed),
             });
@@ -664,73 +911,38 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         self.source_recipient.take();
         self.source_audit.take();
         self.notifications.take();
-        self.requester.take();
-        self.responder.take();
-        self.client_handle = None;
-        self.server_handle = None;
-        if self.durable_settlement.is_none()
-            && let Some(db) = &self.database
-        {
-            self.durable_settlement = Some(tokio::spawn(settle_durable_writes(Arc::clone(db))));
-        }
-        if let Some(task) = self.durable_settlement.as_mut() {
-            // Keep the one settlement owner across canceled stop waiters.
-            let result = task.await;
-            self.durable_settlement = None;
-            result.map_err(|error| {
-                Error::Encoding(format!("endpoint durable settlement failed: {error}"))
-            })?;
-        }
+        self.serving = None;
         self.lifecycle
             .store(Lifecycle::Stopped as u8, Ordering::Release);
-        self.stop_exit.take().expect("joined dispatch")
-    }
-
-    /// Borrows the client role (`None` when not composed).
-    ///
-    /// Returns `None` for [`ServerOnly`](SessionRole::ServerOnly) sessions,
-    /// and after [`stop`](Self::stop) (handles are released at termination).
-    pub fn client(&self) -> Option<&ClientRoleHandle> {
-        self.client_handle.as_ref()
-    }
-
-    /// Borrows the server role (`None` when not composed).
-    ///
-    /// Returns `None` for [`ClientOnly`](SessionRole::ClientOnly) sessions,
-    /// and after [`stop`](Self::stop).
-    pub fn server(&self) -> Option<&ServerRoleHandle> {
-        self.server_handle.as_ref()
-    }
-
-    /// Clones the client role handle with its session binding.
-    ///
-    /// The clone holds only a [`Weak`](std::sync::Weak) session token: it
-    /// works while the session runs and fails closed after `stop()`/drop.
-    /// Used to hand the client role to tasks that outlive the borrow.
-    pub fn cloned_client_handle(&self) -> Option<ClientRoleHandle> {
-        self.client_handle.clone()
-    }
-
-    /// Clones the server role handle with its session binding.
-    ///
-    /// Same [`Weak`](std::sync::Weak)-token semantics as
-    /// [`cloned_client_handle`](Self::cloned_client_handle); see
-    /// [`is_session_alive`](crate::roles::ServerRoleHandle::is_session_alive).
-    pub fn cloned_server_handle(&self) -> Option<ServerRoleHandle> {
-        self.server_handle.clone()
+        let exit = self.stop_exit.take().expect("joined dispatch");
+        match self.server_stop_error.take() {
+            Some(error) if exit.is_ok() => Err(error),
+            _ => exit,
+        }
     }
 
     /// Samples policy-outcome ownership counters.
     ///
-    /// Every classifier/policy outcome is counted, never silently dropped.
-    pub async fn policy_counters(&self) -> PolicyCountersSnapshot {
-        let counters = self.shared.counters.lock().await;
+    /// Every classifier/policy outcome is counted, never silently dropped,
+    /// and so is every APDU a full queue had no room for. A sample takes a
+    /// short synchronous lock the dispatch task also takes, never held
+    /// across an await, so it never waits on that task (#2759).
+    pub fn policy_counters(&self) -> PolicyCountersSnapshot {
+        let drops = self
+            .ingress
+            .as_ref()
+            .map(EndpointIngress::full_drop_counters)
+            .unwrap_or_default();
+        let counters = self.shared.counters();
         PolicyCountersSnapshot {
             ingress_policy: counters.ingress_policy,
             no_server_role: counters.no_server_role,
             no_client_role: counters.no_client_role,
             unclaimed_terminal: counters.unclaimed_terminal,
-            responder_declined: counters.responder_declined,
+            unconfirmed_full_drops: drops.unconfirmed_full_drops,
+            confirmed_full_drops: drops.confirmed_full_drops,
+            answer_full_drops: drops.answer_full_drops,
+            policy_full_drops: drops.policy_full_drops,
         }
     }
 
@@ -748,12 +960,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         Arc::clone(&self.coordinator)
     }
 
-    /// Borrows the composed identity (narrow admin; no lifecycle).
-    ///
-    /// RB-15 narrow admin borrow: roles hold no transport/session lifecycle;
-    /// only the session owner exposes identity + counters + coordinator.
-    /// A role handle attempting `stop`/transport access fails at compile
-    /// time (no such method) and at runtime its post-stop calls fail closed.
+    /// Borrows the composed identity.
     pub fn identity(&self) -> Option<&crate::identity::DeviceIdentity> {
         self.identity.as_ref()
     }
@@ -780,6 +987,21 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         Some(status.snapshot().foreign_registration)
     }
 
+    /// Reads a BBMD's two tables, its BDT and its FDT, through this
+    /// session's own B/IP socket (#2612), as
+    /// [`BipTransport::read_bdt`](bacnet_transport::bip::BipTransport::read_bdt)
+    /// and [`read_fdt`](bacnet_transport::bip::BipTransport::read_fdt) do,
+    /// beside the roles' traffic. A read fails as one before start does
+    /// while the session is stopped. It is there for a session
+    /// [`BipEndpointBuilder`](crate::bip::BipEndpointBuilder) built, and
+    /// `None` for any other: take a
+    /// [`BipTransport::bvlc_table_reader`](bacnet_transport::bip::BipTransport::bvlc_table_reader)
+    /// before handing a transport to [`Self::new`]. It only reads; the
+    /// table writes stay on the transport.
+    pub fn bvlc_tables(&self) -> Option<bacnet_transport::bip::BvlcTableReader> {
+        self.bip_tables.clone()
+    }
+
     /// The MS/TP transport's counters (#958): a handle to the same
     /// [`MstpDiagnostics`](bacnet_transport::mstp::MstpDiagnostics) the
     /// transport updates, readable in any state, after stop included. It is
@@ -791,14 +1013,44 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         self.mstp_diagnostics.clone()
     }
 
-    /// Returns the composed session role (narrow admin).
+    /// The BACnet/SC hub link's events and status (#1946): a handle on the
+    /// transport's own event stream and status snapshot, readable in any
+    /// state, after stop included. Subscribe to its events before
+    /// [`start`](Self::start) to see the first connection, and through every
+    /// reconnect and failover the transport makes after. It is there for a
+    /// session [`ScEndpointBuilder`](crate::sc::ScEndpointBuilder) built, and
+    /// `None` for any other: take
+    /// [`ScTransport::link_monitor`](bacnet_transport::sc::ScTransport::link_monitor)
+    /// before handing a transport to [`Self::new`].
+    pub fn sc_link(&self) -> Option<bacnet_transport::sc::ScLinkMonitor> {
+        self.sc_link.clone()
+    }
+
+    /// Returns the composed session role.
     pub fn session_role(&self) -> SessionRole {
         self.role
     }
 
-    /// Returns true while the session dispatch is running (narrow admin).
+    /// Returns true while the session dispatch is running.
     pub fn is_running(&self) -> bool {
         self.lifecycle.load(Ordering::Acquire) == Lifecycle::Running as u8
+    }
+
+    /// The state a call that needs the session running finds it in instead,
+    /// from its own lifecycle (#1833): not started yet, which it can be, a
+    /// stop under way, or stopped for good, as a session starts once.
+    pub(crate) fn not_running_state(&self) -> error::Lifecycle {
+        match self.lifecycle.load(Ordering::Acquire) {
+            state if state == Lifecycle::Ready as u8 => error::Lifecycle::NotRunning,
+            state if state == Lifecycle::Stopping as u8 => error::Lifecycle::Stopping,
+            _ => error::Lifecycle::Closed,
+        }
+    }
+
+    /// The refusal of a call that needs the session running, in
+    /// [`not_running_state`](Self::not_running_state).
+    pub(crate) fn not_running(&self) -> Error {
+        Error::state(self.not_running_state(), "endpoint session is not running")
     }
 
     /// Broadcasts an I-Am consistent with the composed identity.
@@ -809,30 +1061,71 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// egress. Field-for-field identical to the server discovery I-Am built
     /// from [`server_config`](crate::identity::server_config).
     /// Transport-dependent: B/IP reaches the local subnet broadcast; SC
-    /// relays via the hub as a broadcast NPDU. Fails when the session is not
-    /// running.
+    /// relays via the hub as a broadcast NPDU. Fails with [`Error::State`]
+    /// when the session is not running, with [`Error::InvalidConfig`] for a
+    /// session with no identity or database, and with
+    /// [`Error::InitiationDisabled`] while the session's
+    /// server ([`with_server`](Self::with_server)) holds a DeviceCommunicationControl
+    /// DISABLE_INITIATION: this I-Am answers no Who-Is (Clause 16.1).
     pub async fn broadcast_i_am(&self) -> Result<(), Error> {
-        let identity = self
-            .identity
+        let identity = self.identity.as_ref().ok_or(Error::invalid_config(
+            "endpoint I-Am requires a composed identity",
+        ))?;
+        if self
+            .ingress
             .as_ref()
-            .ok_or_else(|| Error::Encoding("endpoint I-Am requires a composed identity".into()))?;
-        let egress = self
-            .egress
-            .as_ref()
-            .ok_or_else(|| Error::Encoding("endpoint session is not running".into()))?;
-        if !self.is_running() {
-            return Err(Error::Encoding("endpoint session is not running".into()));
-        }
-        let database = self
-            .database
-            .as_ref()
-            .ok_or_else(|| Error::Encoding("endpoint I-Am has no Device database".into()))?;
-        let database = database.read().await;
-        if !database
-            .get(&identity.device_oid())
-            .is_some_and(|object| object.object_identifier() == identity.device_oid())
+            .and_then(EndpointIngress::node_dcc)
+            .is_some_and(|dcc| dcc.is_restricted())
         {
-            return Err(Error::Encoding("endpoint I-Am Device is absent".into()));
+            return Err(Error::InitiationDisabled { sent: false });
+        }
+        let egress = self.egress.as_ref().ok_or_else(|| self.not_running())?;
+        if !self.is_running() {
+            return Err(self.not_running());
+        }
+        let database = self.database.as_ref().ok_or(Error::invalid_config(
+            "endpoint I-Am has no Device database",
+        ))?;
+        // The guard covers only this check, never the send below (#2199),
+        // and is never waited for in the caller's task (#2772): with the
+        // database busy, a task of the session's waits and checks.
+        let held = bacnet_server::caller_waits::HeldDatabase::new(Arc::clone(database));
+        let device = identity.device_oid();
+        let is_present = move |db: &ObjectDatabase| {
+            db.get(&device)
+                .is_some_and(|object| object.object_identifier() == device)
+        };
+        let check = async move { is_present(&*held.read().await) };
+        let pool = match &self.server {
+            Some(server) => Some(Arc::clone(server.notification_pool())),
+            None => self.notifications.clone(),
+        };
+        // The session's pool, or the server's beside one, which the stop
+        // closes; without either, the runtime, as the task ends once its
+        // caller has its answer or has gone.
+        let host = move |task: bacnet_server::caller_waits::CallerTask| {
+            let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+                return Err(task);
+            };
+            // A pool the stop closed drops the task, and its caller hears
+            // of that from the task's end.
+            match pool {
+                Some(pool) => {
+                    let _ = pool.spawn(task);
+                }
+                None => drop(runtime.spawn(task)),
+            }
+            Ok(())
+        };
+        let checked = bacnet_server::caller_waits::for_caller(host, check, |present| present).await;
+        let present = match checked {
+            Some(present) => present,
+            // Its runtime, or the pool a stop closed, dropped the task
+            // before it checked: check here.
+            None => is_present(&*database.read().await),
+        };
+        if !present {
+            return Err(Error::invalid_config("endpoint I-Am Device is absent"));
         }
         let apdu = crate::identity::encode_iam_apdu(identity)?;
         egress
@@ -851,26 +1144,20 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
 #[path = "source_reporter_tests.rs"]
 mod source_reporter_tests;
 
-#[cfg(test)]
-#[path = "device_write_tests.rs"]
-mod device_write_tests;
-
 impl<T: TransportPort + 'static> Drop for EndpointSession<T> {
     fn drop(&mut self) {
         // Synchronous abort path: never orphan dispatch/ingress/role work.
-        // `stop()` remains the graceful path; Drop only seals + aborts.
-        self.shared.token.shutdown();
-        if let Some(task) = &self.network_number_task {
+        // `stop()` remains the graceful path; Drop only seals + aborts. The
+        // ingress, dropped after this, aborts the link through the layer the
+        // client may still share (#2617), so no live client keeps it up.
+        for task in [&self.network_number_task, &self.router_task]
+            .into_iter()
+            .flatten()
+        {
             task.abort();
         }
         if let Some(source) = self.source_audit.take() {
             source.close();
-        }
-        if let Some(requester) = self.requester.take() {
-            requester.close();
-        }
-        if let Some(responder) = self.responder.take() {
-            responder.close();
         }
         if let Some(notifications) = self.notifications.take() {
             notifications.close();
@@ -881,12 +1168,12 @@ impl<T: TransportPort + 'static> Drop for EndpointSession<T> {
         if let Some(task) = self.dispatch_task.take() {
             task.abort();
         }
-        if let Some(task) = self.durable_settlement.take() {
-            task.abort();
-        }
+        // The server's own drop aborts its work and lets go of the node's
+        // DeviceCommunicationControl hold.
+        drop(self.server.take());
         // The session's own handle, kept through stop(), goes off the
         // runtime if it is the last (#1561). Every other endpoint holder
-        // (responder, source Audit, the aborted tasks' handles) lets go the
+        // (the server, source Audit, the aborted tasks' handles) lets go the
         // same way when it drops, whichever goes last.
         if let Some(db) = self.database.take() {
             drop(drop_database_off_runtime(db));
@@ -898,8 +1185,6 @@ struct DispatchParts {
     inbound: mpsc::Receiver<ReceivedApdu>,
     terminal: mpsc::Receiver<ReceivedApdu>,
     policy: mpsc::Receiver<PolicyOutcome>,
-    requester: Option<EndpointRequester>,
-    responder: Option<Arc<EndpointResponder>>,
     notifications: Option<Arc<NotificationTransactions>>,
     coordinator: Arc<OutboundTransactionCoordinator>,
     shared: Arc<SessionShared>,
@@ -910,7 +1195,7 @@ struct DispatchParts {
 
 #[path = "session_dispatch.rs"]
 mod dispatch;
-use dispatch::{DispatchEvent, next_event};
+use dispatch::{DispatchEvent, handle_ingress_policy, handle_terminal, next_event};
 
 async fn dispatch_loop(mut parts: DispatchParts, mut cancel: oneshot::Receiver<()>) -> SessionExit {
     // One consumer retains all receivers and joins; cancellation stays first.
@@ -923,163 +1208,21 @@ async fn dispatch_loop(mut parts: DispatchParts, mut cancel: oneshot::Receiver<(
         };
         match event {
             DispatchEvent::Worker(joined) => NotificationTransactions::observe(Some(joined)),
-            DispatchEvent::Inbound(received) => handle_inbound(&mut parts, received).await,
-            DispatchEvent::Terminal(received) => handle_terminal(&mut parts, received).await,
-            DispatchEvent::Policy(outcome) => handle_ingress_policy(&parts.shared, outcome).await,
+            DispatchEvent::Inbound(received) => handle_inbound(&parts.shared, received),
+            DispatchEvent::Terminal(received) => handle_terminal(&mut parts, received),
+            DispatchEvent::Policy(outcome) => handle_ingress_policy(&parts.shared, outcome),
             DispatchEvent::Closed => return SessionExit::ReceiversClosed,
         }
     }
 }
 
-async fn handle_inbound(parts: &mut DispatchParts, received: ReceivedApdu) {
-    // Preserve the full envelope structurally (raw + effective group,
-    // attributes, ingress identity, provenance) — no new decisions here
-    // beyond role presence + responder scope.
-    let _peer = inbound_canonical_peer(&received, parts.local_network.get());
-    let _link_group = received.link_layer_group;
-    let _is_group = received.is_group;
-    let _attributes = received.data_attributes.clone();
-    let _provenance = &received.provenance;
-    let _ingress = received.ingress_network;
-    let Some(responder) = parts.responder.as_ref() else {
-        let mut counters = parts.shared.counters.lock().await;
-        counters.no_server_role += 1;
-        // One-use reply ownership: release a lone reply sender without
-        // sending bytes, mirroring queue-admission drop semantics.
-        if let Some(reply_tx) = received.reply_tx {
-            drop(reply_tx);
-        }
-        return;
-    };
-    // RB-17 deferred-reply wiring (minimal correlation, session-side): when
-    // the one-shot suspension arm is set and this request carries the MS/TP
-    // one-use prompt reply sender, drop the sender BEFORE the responder sees
-    // it. Dropping releases the MAC to send ReplyPostponed; the responder
-    // then observes `reply_tx: None` and answers through the single
-    // EndpointEgress → queue_npdu path, which the MAC transmits as
-    // DataNotExpectingReply at the next token opportunity with the identical
-    // wire invoke ID + destination. Prompt (sender present, unarmed) and
-    // token-owned (sender absent) stay distinct by construction: the
-    // responder never sees both for one request. No second serial owner, no
-    // MAC state duplication, no transport change.
-    let mut received = received;
-    if !received.provenance.is_direct_peer()
-        && received.direct_response.is_none()
-        && received.reply_tx.is_some()
-        && parts.shared.token.take_suspend()
-    {
-        let _ = received.reply_tx.take();
-    }
-    match responder.handle(received).await {
-        Ok(true) | Ok(false) => {}
-        Err(_) => {
-            let mut counters = parts.shared.counters.lock().await;
-            counters.responder_declined += 1;
-        }
-    }
-}
-
-async fn handle_terminal(parts: &mut DispatchParts, received: ReceivedApdu) {
-    let Some(apdu) = decode_terminal(&received) else {
-        let mut counters = parts.shared.counters.lock().await;
-        counters.unclaimed_terminal += 1;
-        if let Some(reply_tx) = received.reply_tx {
-            drop(reply_tx);
-        }
-        return;
-    };
-    // Inbound server transactions never allocate here: requests are not
-    // terminal traffic. A Confirmed/Unconfirmed request in this queue is a
-    // classifier violation → policy-owned, no coordinator interaction.
-    if matches!(
-        apdu,
-        Apdu::ConfirmedRequest(_) | Apdu::UnconfirmedRequest(_)
-    ) {
-        let mut counters = parts.shared.counters.lock().await;
-        counters.unclaimed_terminal += 1;
-        if let Some(reply_tx) = received.reply_tx {
-            drop(reply_tx);
-        }
-        return;
-    }
-    // Exactly one shared-coordinator admit per terminal APDU (exact-once
-    // terminal claim). Equal numeric IDs are unambiguous: the admitted
-    // lease owner selects requester vs notification.
-    let outcome = admit_once(
-        &parts.coordinator,
-        &received,
-        parts.local_network.get(),
-        &apdu,
-    );
-    let admission = match outcome {
-        Ok(AdmissionOutcome::Admitted(admission)) => admission,
-        Ok(_) => {
-            let mut counters = parts.shared.counters.lock().await;
-            counters.unclaimed_terminal += 1;
-            if let Some(reply_tx) = received.reply_tx {
-                drop(reply_tx);
-            }
-            return;
-        }
-        Err(CoordinatorError::StatePoisoned) => {
-            let mut counters = parts.shared.counters.lock().await;
-            counters.unclaimed_terminal += 1;
-            if let Some(reply_tx) = received.reply_tx {
-                drop(reply_tx);
-            }
-            return;
-        }
-    };
-    if is_requester_lease(&admission) {
-        let Some(requester) = parts.requester.as_ref() else {
-            // Lease was admitted but has no consumer: release the exact
-            // lease so exhaustion → release → reuse still holds.
-            let _ = parts.coordinator.release(admission.token());
-            let mut counters = parts.shared.counters.lock().await;
-            counters.no_client_role += 1;
-            if let Some(reply_tx) = received.reply_tx {
-                drop(reply_tx);
-            }
-            return;
-        };
-        // `complete_pre_admitted` delivers via the exact token without
-        // re-admitting; a `false` means the TSM no longer owns it (lost
-        // consumer / stale), the coordinator lease was already completed
-        // inside the TSM path on success.
-        let _ = requester
-            .complete_pre_admitted(admission, apdu, received)
-            .await;
-    } else {
-        let Some(notifications) = parts.notifications.as_ref() else {
-            let _ = parts.coordinator.release(admission.token());
-            let mut counters = parts.shared.counters.lock().await;
-            counters.no_client_role += 1;
-            if let Some(reply_tx) = received.reply_tx {
-                drop(reply_tx);
-            }
-            return;
-        };
-        let _ = notifications.complete_pre_admitted(admission, &apdu);
-        // Notification replies carry no reply sender; drop one if present.
-        if let Some(reply_tx) = received.reply_tx {
-            drop(reply_tx);
-        }
-    }
-}
-
-async fn handle_ingress_policy(shared: &Arc<SessionShared>, outcome: PolicyOutcome) {
-    // Policy-outcome ownership: the session counts every classifier outcome
-    // (malformed/unsupported/route-full/route-closed) instead of dropping it.
-    let mut counters = shared.counters.lock().await;
-    counters.ingress_policy += 1;
-    let _ = outcome.reason;
-    // Policy outcomes own the full envelope including a possible one-use
-    // reply sender; releasing here preserves single-consumer + one-use
-    // ownership without sending bytes.
-    if let Some(reply_tx) = outcome.received.reply_tx {
-        drop(reply_tx);
-    }
-    let _ = PolicyReason::MalformedApdu;
+/// A request in the session's own request queue, which no server takes: the
+/// session has no server role, or its server's seat is gone (#2617). It is
+/// counted (`no_server_role`), and its one-use reply sender is released
+/// without sending, as a full queue's drop releases one.
+fn handle_inbound(shared: &SessionShared, received: ReceivedApdu) {
+    shared.counters().no_server_role += 1;
+    drop(received.reply_tx);
 }
 
 #[cfg(test)]
@@ -1100,6 +1243,16 @@ mod registered_port_wire_tests;
 #[path = "network_number_tests.rs"]
 mod network_number_tests;
 
+/// The in-memory link the tests run on under paused time (#2293, #2298).
+#[cfg(test)]
+#[path = "../tests/support/bus_port.rs"]
+mod bus_port;
+
+/// Waits on paused time that fail at their limit instead of hanging (#2293).
+#[cfg(test)]
+#[path = "../tests/support/eventually.rs"]
+mod eventually;
+
 /// Reruns a test whose closing rebind loses the freed port to another
 /// process (#1419).
 #[cfg(test)]
@@ -1111,12 +1264,12 @@ mod port_retry;
 mod local_network_tests;
 
 #[cfg(test)]
-#[path = "read_work_limit_tests.rs"]
-mod read_work_limit_tests;
-
-#[cfg(test)]
 #[path = "client_pacing_tests.rs"]
 mod client_pacing_tests;
+
+#[cfg(test)]
+#[path = "claim_on_link_tests.rs"]
+mod claim_on_link_tests;
 
 #[path = "device_identity.rs"]
 mod device_identity;

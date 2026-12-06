@@ -102,14 +102,14 @@ fn ack_success_round_trip() {
             list_of_results: vec![ReadResultElement {
                 property_identifier: PropertyIdentifier::PRESENT_VALUE,
                 property_array_index: None,
-                property_value: Some(vec![0x44, 0x42, 0x90, 0x00, 0x00]),
+                property_value: Some(Bytes::from(vec![0x44, 0x42, 0x90, 0x00, 0x00])),
                 error: None,
             }],
         }],
     };
     let mut buf = BytesMut::new();
-    ack.encode(&mut buf);
-    let decoded = ReadPropertyMultipleACK::decode(&buf).unwrap();
+    ack.encode(&mut buf).unwrap();
+    let decoded = ReadPropertyMultipleACK::decode(&Bytes::copy_from_slice(&buf)).unwrap();
     assert_eq!(ack, decoded);
 }
 
@@ -122,7 +122,7 @@ fn ack_mixed_success_error_round_trip() {
                 ReadResultElement {
                     property_identifier: PropertyIdentifier::PRESENT_VALUE,
                     property_array_index: None,
-                    property_value: Some(vec![0x44, 0x42, 0x90, 0x00, 0x00]),
+                    property_value: Some(Bytes::from(vec![0x44, 0x42, 0x90, 0x00, 0x00])),
                     error: None,
                 },
                 ReadResultElement {
@@ -135,8 +135,8 @@ fn ack_mixed_success_error_round_trip() {
         }],
     };
     let mut buf = BytesMut::new();
-    ack.encode(&mut buf);
-    let decoded = ReadPropertyMultipleACK::decode(&buf).unwrap();
+    ack.encode(&mut buf).unwrap();
+    let decoded = ReadPropertyMultipleACK::decode(&Bytes::copy_from_slice(&buf)).unwrap();
     assert_eq!(ack, decoded);
 }
 
@@ -149,44 +149,52 @@ fn legacy_event_parameters_do_not_consume_the_next_result() {
                 ReadResultElement {
                     property_identifier: PropertyIdentifier::EVENT_PARAMETERS,
                     property_array_index: None,
-                    property_value: Some(vec![0xfe, 0xff, 1, 0xff, 0xff, 0x4f, 2, 0xff, 0xff]),
+                    property_value: Some(Bytes::from(vec![0xfe, 0xff, 1, 0xff, 0xff, 0x4f, 2, 0xff, 0xff])),
                     error: None,
                 },
                 ReadResultElement {
                     property_identifier: PropertyIdentifier::NOTIFICATION_CLASS,
                     property_array_index: None,
-                    property_value: Some(vec![0x21, 8]),
+                    property_value: Some(Bytes::from(vec![0x21, 8])),
                     error: None,
                 },
             ],
         }],
     };
-    let mut buf = BytesMut::new();
-    ack.encode(&mut buf);
+    // The inner `ff ff 4f` could end the value, so the encoder refuses it
+    // (#2376) and leaves the buffer as it was.
+    let mut buf = BytesMut::from(&[0xaa][..]);
+    assert!(ack.encode(&mut buf).is_err());
+    assert_eq!(buf.as_ref(), [0xaa]);
 
-    assert_eq!(ReadPropertyMultipleACK::decode(&buf).unwrap(), ack);
+    // From an older peer it still decodes: `02` after that pair is no valid
+    // next field.
+    let wire = [
+        0x0c, 0x02, 0x40, 0x00, 0x01, 0x1e, 0x29, 0x53, 0x4e, 0xfe, 0xff, 1, 0xff, 0xff, 0x4f, 2,
+        0xff, 0xff, 0x4f, 0x29, 0x11, 0x4e, 0x21, 8, 0x4f, 0x1f,
+    ];
+    assert_eq!(ReadPropertyMultipleACK::decode(&Bytes::copy_from_slice(&wire)).unwrap(), ack);
 }
 
 #[test]
-fn ambiguous_legacy_event_parameters_result_is_rejected() {
-    let ack = ReadPropertyMultipleACK {
-        list_of_read_access_results: vec![ReadAccessResult {
-            object_identifier: ObjectIdentifier::new(ObjectType::EVENT_ENROLLMENT, 1).unwrap(),
-            list_of_results: vec![ReadResultElement {
-                property_identifier: PropertyIdentifier::EVENT_PARAMETERS,
-                property_array_index: None,
-                property_value: Some(vec![
-                    0xfe, 0xff, 0xaa, 0xff, 0xff, 0x4f, 0x29, 0x53, 0x4e, 0xfe, 0xff, 0xbb, 0xff,
-                    0xff,
-                ]),
-                error: None,
-            }],
-        }],
+fn an_older_peers_legacy_result_with_two_possible_ends_is_read_to_the_first() {
+    // An older peer's value holding `ff ff 4f` and then what looks like a
+    // next result: either pair could end it, and the first does.
+    let wire = [
+        0x0c, 0x02, 0x40, 0x00, 0x01, 0x1e, 0x29, 0x53, 0x4e, 0xfe, 0xff, 0xaa, 0xff, 0xff, 0x4f,
+        0x29, 0x53, 0x4e, 0xfe, 0xff, 0xbb, 0xff, 0xff, 0x4f, 0x1f,
+    ];
+    let legacy = |marker| ReadResultElement {
+        property_identifier: PropertyIdentifier::EVENT_PARAMETERS,
+        property_array_index: None,
+        property_value: Some(Bytes::from(vec![0xfe, 0xff, marker, 0xff, 0xff])),
+        error: None,
     };
-    let mut buf = BytesMut::new();
-    ack.encode(&mut buf);
-
-    assert!(ReadPropertyMultipleACK::decode(&buf).is_err());
+    let ack = ReadPropertyMultipleACK::decode(&Bytes::copy_from_slice(&wire)).unwrap();
+    assert_eq!(
+        ack.list_of_read_access_results[0].list_of_results,
+        [legacy(0xaa), legacy(0xbb)]
+    );
 }
 
 #[test]
@@ -241,7 +249,7 @@ fn error_pair_values_must_be_enumerated_and_fit_u16() {
 fn ack_property_values_must_fit_u32() {
     let max_with_leading_zero = [0, 0xFF, 0xFF, 0xFF, 0xFF];
     let encoded = ack_with_property_fields(&max_with_leading_zero, Some(&max_with_leading_zero));
-    let decoded = ReadPropertyMultipleACK::decode(&encoded).unwrap();
+    let decoded = ReadPropertyMultipleACK::decode(&Bytes::copy_from_slice(&encoded)).unwrap();
     let result = &decoded.list_of_read_access_results[0].list_of_results[0];
     assert_eq!(result.property_identifier.to_raw(), u32::MAX);
     assert_eq!(result.property_array_index, Some(u32::MAX));
@@ -249,10 +257,10 @@ fn ack_property_values_must_fit_u32() {
     for overflow in [u32::MAX as u64 + 1, u64::MAX] {
         let overflow = overflow.to_be_bytes();
         let property = ack_with_property_fields(&overflow, None);
-        assert!(ReadPropertyMultipleACK::decode(&property).is_err());
+        assert!(ReadPropertyMultipleACK::decode(&Bytes::copy_from_slice(&property)).is_err());
 
         let index = ack_with_property_fields(&[1], Some(&overflow));
-        assert!(ReadPropertyMultipleACK::decode(&index).is_err());
+        assert!(ReadPropertyMultipleACK::decode(&Bytes::copy_from_slice(&index)).is_err());
     }
 }
 
@@ -260,7 +268,7 @@ fn ack_property_values_must_fit_u32() {
 fn rpm_requires_object_context_tag_zero() {
     let mut encoded = ack_with_property_fields(&[85], None);
     encoded[0] = 0x1C;
-    assert!(ReadPropertyMultipleACK::decode(&encoded).is_err());
+    assert!(ReadPropertyMultipleACK::decode(&Bytes::copy_from_slice(&encoded)).is_err());
 
     let mut request = BytesMut::new();
     let object = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap();
@@ -336,14 +344,14 @@ fn test_decode_rpm_ack_truncated_1_byte() {
             list_of_results: vec![ReadResultElement {
                 property_identifier: PropertyIdentifier::PRESENT_VALUE,
                 property_array_index: None,
-                property_value: Some(vec![0x44, 0x42, 0x90, 0x00, 0x00]),
+                property_value: Some(Bytes::from(vec![0x44, 0x42, 0x90, 0x00, 0x00])),
                 error: None,
             }],
         }],
     };
     let mut buf = BytesMut::new();
-    ack.encode(&mut buf);
-    assert!(ReadPropertyMultipleACK::decode(&buf[..1]).is_err());
+    ack.encode(&mut buf).unwrap();
+    assert!(ReadPropertyMultipleACK::decode(&Bytes::copy_from_slice(&buf[..1])).is_err());
 }
 
 #[test]
@@ -354,14 +362,14 @@ fn test_decode_rpm_ack_truncated_3_bytes() {
             list_of_results: vec![ReadResultElement {
                 property_identifier: PropertyIdentifier::PRESENT_VALUE,
                 property_array_index: None,
-                property_value: Some(vec![0x44, 0x42, 0x90, 0x00, 0x00]),
+                property_value: Some(Bytes::from(vec![0x44, 0x42, 0x90, 0x00, 0x00])),
                 error: None,
             }],
         }],
     };
     let mut buf = BytesMut::new();
-    ack.encode(&mut buf);
-    assert!(ReadPropertyMultipleACK::decode(&buf[..3]).is_err());
+    ack.encode(&mut buf).unwrap();
+    assert!(ReadPropertyMultipleACK::decode(&Bytes::copy_from_slice(&buf[..3])).is_err());
 }
 
 #[test]
@@ -372,20 +380,20 @@ fn test_decode_rpm_ack_truncated_half() {
             list_of_results: vec![ReadResultElement {
                 property_identifier: PropertyIdentifier::PRESENT_VALUE,
                 property_array_index: None,
-                property_value: Some(vec![0x44, 0x42, 0x90, 0x00, 0x00]),
+                property_value: Some(Bytes::from(vec![0x44, 0x42, 0x90, 0x00, 0x00])),
                 error: None,
             }],
         }],
     };
     let mut buf = BytesMut::new();
-    ack.encode(&mut buf);
+    ack.encode(&mut buf).unwrap();
     let half = buf.len() / 2;
-    assert!(ReadPropertyMultipleACK::decode(&buf[..half]).is_err());
+    assert!(ReadPropertyMultipleACK::decode(&Bytes::copy_from_slice(&buf[..half])).is_err());
 }
 
 #[test]
 fn test_decode_rpm_ack_invalid_tag() {
-    assert!(ReadPropertyMultipleACK::decode(&[0xFF, 0xFF, 0xFF]).is_err());
+    assert!(ReadPropertyMultipleACK::decode(&Bytes::copy_from_slice(&[0xFF, 0xFF, 0xFF])).is_err());
 }
 
 #[test]
@@ -461,7 +469,7 @@ fn read_access_result_encodes_alone_as_in_the_ack() {
         }],
     };
     let mut alone = BytesMut::new();
-    result.encode(&mut alone);
+    result.encode(&mut alone).unwrap();
     assert_eq!(
         &alone[..],
         &[0x0C, 0, 0, 0, 9, 0x1E, 0x29, 85, 0x5E, 0x91, 1, 0x91, 31, 0x5F, 0x1F]
@@ -470,6 +478,51 @@ fn read_access_result_encodes_alone_as_in_the_ack() {
     ReadPropertyMultipleACK {
         list_of_read_access_results: vec![result],
     }
-    .encode(&mut ack);
+    .encode(&mut ack).unwrap();
     assert_eq!(ack, alone);
+}
+
+/// Each decoded value is a slice of the decoded octets, at the value's own
+/// place in them, not a copy (#2918); an empty value is empty.
+#[test]
+fn ack_values_are_slices_of_the_decoded_octets() {
+    let element = |property, value: &'static [u8]| ReadResultElement {
+        property_identifier: property,
+        property_array_index: None,
+        property_value: Some(Bytes::from_static(value)),
+        error: None,
+    };
+    let ack = ReadPropertyMultipleACK {
+        list_of_read_access_results: vec![ReadAccessResult {
+            object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap(),
+            list_of_results: vec![
+                element(
+                    PropertyIdentifier::PRESENT_VALUE,
+                    &[0x44, 0x42, 0x90, 0x00, 0x00],
+                ),
+                element(
+                    PropertyIdentifier::OBJECT_NAME,
+                    &[0x73, 0x00, b'A', b'I'],
+                ),
+                element(PropertyIdentifier::EVENT_TIME_STAMPS, &[]),
+            ],
+        }],
+    };
+    let mut buf = BytesMut::new();
+    ack.encode(&mut buf).unwrap();
+    let data = buf.freeze();
+    let decoded = ReadPropertyMultipleACK::decode(&data).unwrap();
+    assert_eq!(decoded, ack);
+    let octets = data.as_ptr_range();
+    for row in &decoded.list_of_read_access_results[0].list_of_results[..2] {
+        let value = row.property_value.as_ref().unwrap();
+        let at = data
+            .windows(value.len())
+            .position(|window| window == &value[..])
+            .unwrap();
+        assert!(octets.contains(&value.as_ptr()), "{row:?}");
+        assert_eq!(value.as_ptr(), data[at..].as_ptr(), "{row:?}");
+    }
+    let empty = &decoded.list_of_read_access_results[0].list_of_results[2];
+    assert_eq!(empty.property_value.as_deref(), Some(&[][..]));
 }

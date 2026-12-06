@@ -5,16 +5,18 @@
 
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddrV4};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use bacnet_bip_codec::{self as codec, BdtEntries, BvlcFunction, BvlcResultCode, Bvll};
 use bacnet_bip_core::Duration as CoreDuration;
 use bacnet_bip_core::node::{ExchangeId, ExchangeRefusal, LocalFailure};
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Lifecycle};
+use bacnet_types::sync::MutexExt;
 use bytes::BytesMut;
 use tokio::sync::oneshot;
 
+use super::datagram::OutgoingDatagram;
 use super::node::{NodeHandle, Outcome, Waiter};
 use super::{BipTransport, BvlcClientSnapshot, BvlcClientStatus};
 use crate::bbmd::{self, BdtEntry, FdtEntryWire};
@@ -51,8 +53,12 @@ pub enum BvlcExchangeError {
     /// was sent; a busy refusal may pass on a later try.
     Refused(ExchangeRefusal),
     /// The request failed on this side or the answer could not be read: the
-    /// transport is not started, the send failed, the request could not be
-    /// encoded or the response was malformed.
+    /// transport is not started or had stopped, with nothing sent (an
+    /// [`Error::State`] of [`Lifecycle::NotRunning`], #1833); it stopped
+    /// while the request waited for its answer, which may have been
+    /// carried out ([`Error::RequestCutOff`] with `sent: true`); the send
+    /// failed, the request could not be encoded or the response was
+    /// malformed.
     Transport(Error),
 }
 
@@ -115,28 +121,45 @@ pub(super) struct Exchange {
 impl NodeHandle {
     /// Send `request` to the B/IP address `target` and wait up to `timeout`
     /// after the send for the response that answers it.
+    /// With `give_up`, the exchange is admitted through it, so that it can
+    /// be given up from elsewhere.
     pub(super) async fn request(
         self: &Arc<Self>,
         target: &[u8],
         request: Bvll<'_>,
         timeout: Duration,
+        give_up: Option<&BvlcGiveUp>,
     ) -> Result<BvllMessage, BvlcExchangeError> {
         let (ip, port) = decode_bip_mac(target)?;
         let peer = SocketAddrV4::new(Ipv4Addr::from(ip), port);
-        let (exchange, response) = self.begin(peer, request, timeout)?;
+        let (exchange, response) = match give_up {
+            Some(give_up) => give_up.begin(self, peer, request, timeout)?,
+            None => self.begin(peer, request, timeout)?,
+        };
         let mut buf = BytesMut::new();
         if let Err(error) = encode_bvll(&mut buf, &request) {
             exchange.failed();
             return Err(error.into());
         }
-        if let Err(error) = self.socket().send_to(&buf, peer).await {
+        // As every send goes (#2617): it fails once the node has stopped,
+        // and one the socket makes wait holds no socket.
+        let sent = self
+            .send_now(|_| Ok((OutgoingDatagram::whole(&buf), peer)))
+            .await;
+        if let Err(error) = sent {
             exchange.failed();
-            return Err(Error::Transport(error).into());
+            return Err(error.into());
         }
         exchange.sent();
         match response.await {
             Ok(outcome) => Ok(outcome?),
-            Err(_) => Err(Error::Encoding("BVLC response channel dropped".into()).into()),
+            // Its waiter went without an answer: it was given up, or the
+            // node dropped it as the transport stopped (#2612, #2617). The
+            // request had gone out, and a change it asked for (a new BDT,
+            // an FDT entry deleted) may have been made, so it is cut off as
+            // sent, not refused as one after the stop is (#1833).
+            Err(_) if give_up.is_some_and(BvlcGiveUp::is_given_up) => Err(given_up()),
+            Err(_) => Err(BvlcExchangeError::Transport(cut_off_as_sent())),
         }
     }
 
@@ -150,9 +173,7 @@ impl NodeHandle {
         let (tx, rx) = oneshot::channel();
         let id = self.with(|state, now| {
             if state.stopped {
-                return Err(BvlcExchangeError::Transport(Error::Encoding(
-                    "B/IP management client is stopped".into(),
-                )));
+                return Err(BvlcExchangeError::Transport(crate::port::stopped()));
             }
             let (id, _) = state
                 .node
@@ -175,44 +196,6 @@ impl NodeHandle {
     }
 }
 
-impl NodeHandle {
-    /// Ask `bbmd`, a BBMD this foreign device has just moved away from, to
-    /// delete the entry it keeps for it with Delete-Foreign-Device-Table-
-    /// Entry (Annex J.2.9), so the entry goes now rather than once its
-    /// time-to-live and grace period run out (J.5.2.3, #1852). Best effort,
-    /// on a task of its own: it never holds up or fails the move, and what
-    /// came of it is only counted and logged, a NAK or silence included.
-    /// The entry named is this node's own local address (`link().address`,
-    /// on a wildcard bind the default-route address); see
-    /// [`BipTransport::set_release_previous_bbmd`] for when that isn't the
-    /// address the old BBMD knows it by.
-    pub(super) fn release_previous_bbmd(self: &Arc<Self>, bbmd: SocketAddrV4) {
-        self.record().release_started();
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            let unsent = Err(Error::Encoding("no Tokio runtime to send it from".into()).into());
-            return self.record().release_ended(bbmd, &unsent);
-        };
-        let node = Arc::clone(self);
-        runtime.spawn(async move {
-            let own = node.link().address;
-            let target = crate::bvll::encode_bip_mac(bbmd.ip().octets(), bbmd.port());
-            let request = Bvll::DeleteForeignDeviceTableEntry(own);
-            let result = match node
-                .request(&target, request, BipTransport::BVLC_RESPONSE_TIMEOUT)
-                .await
-            {
-                Ok(msg) => acknowledged(&msg),
-                Err(error) => Err(error),
-            };
-            // A stopped node counts nothing more (`NodeHandle::stop`): the
-            // request it failed is left as started.
-            if !node.is_stopped() {
-                node.record().release_ended(bbmd, &result);
-            }
-        });
-    }
-}
-
 impl Exchange {
     /// The request went out: its timeout starts, and a response that beat
     /// the send is handed over now.
@@ -225,8 +208,9 @@ impl Exchange {
                 .waiters
                 .get_mut(&self.id)
                 .and_then(|waiter| waiter.early.take());
-            let outcome =
-                early.unwrap_or_else(|| Err(Error::Encoding("BVLC response lost".into())));
+            // The request went out and its early answer was lost: what it
+            // did is unknown, so it is cut off as sent (#1833).
+            let outcome = early.unwrap_or_else(|| Err(cut_off_as_sent()));
             state.complete(self.id, outcome);
         });
     }
@@ -237,10 +221,99 @@ impl Exchange {
     }
 
     fn end(&self, why: LocalFailure) {
-        self.node.with(|state, now| {
-            state.waiters.remove(&self.id);
-            state.node.exchange_failed(self.id, why, now);
+        self.node.end_exchange(self.id, why);
+    }
+}
+
+impl NodeHandle {
+    /// End `id` on this side: its waiter goes, and the node frees its slot.
+    /// An exchange that already ended is left as it is.
+    fn end_exchange(&self, id: ExchangeId, why: LocalFailure) {
+        self.with(|state, now| {
+            state.waiters.remove(&id);
+            state.node.exchange_failed(id, why, now);
         });
+    }
+}
+
+/// Gives up one [`BvlcTableReader`] read from outside the task that runs it
+/// (#2612). Dropping the read's future gives it up too, but a bridge whose
+/// caller cancels before the task is dropped, as an asyncio cancellation
+/// does, needs the request's slot free at once: a read sent right after it
+/// would find the same request still in flight and be refused. Give one
+/// read to [`BvlcTableReader::with_give_up`]; [`give_up`](Self::give_up)
+/// ends it then, or keeps it from starting.
+///
+/// A read given up, waiting for its answer or not yet started, fails with
+/// [`BvlcExchangeError::Transport`] carrying an [`Error::State`] with
+/// [`Lifecycle::Closed`] that says it was given up; one that had already
+/// ended keeps its own outcome.
+#[derive(Clone, Debug, Default)]
+pub struct BvlcGiveUp(Arc<Mutex<GiveUp>>);
+
+/// What an exchange whose request went out gets when the transport's stop
+/// drops its waiter, or its answer is lost (#1833): the request may have
+/// been carried out.
+#[cold]
+#[inline(never)]
+fn cut_off_as_sent() -> Error {
+    Error::RequestCutOff { sent: true }
+}
+
+/// The error of a read given up through its [`BvlcGiveUp`].
+fn given_up() -> BvlcExchangeError {
+    BvlcExchangeError::Transport(Error::state(Lifecycle::Closed, "BVLC table read given up"))
+}
+
+/// Where a [`BvlcGiveUp`]'s read is.
+#[derive(Debug, Default)]
+enum GiveUp {
+    /// Not admitted yet.
+    #[default]
+    Waiting,
+    /// Admitted as this exchange of this node.
+    Admitted(Weak<NodeHandle>, ExchangeId),
+    /// Given up: a read not admitted yet is refused.
+    GivenUp,
+}
+
+impl BvlcGiveUp {
+    /// Give the read up: end its exchange now, or refuse it if it hasn't
+    /// started. One that already ended is left as it is.
+    pub fn give_up(&self) {
+        let state = std::mem::replace(&mut *self.lock(), GiveUp::GivenUp);
+        if let GiveUp::Admitted(node, id) = state
+            && let Some(node) = node.upgrade()
+        {
+            node.end_exchange(id, LocalFailure::Cancelled);
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, GiveUp> {
+        self.0.locked()
+    }
+
+    /// Whether the read was given up.
+    fn is_given_up(&self) -> bool {
+        matches!(*self.lock(), GiveUp::GivenUp)
+    }
+
+    /// Admit the read through `node`, unless it was given up. The slot's
+    /// lock is held across the admission, so a give-up can't fall between.
+    fn begin(
+        &self,
+        node: &Arc<NodeHandle>,
+        peer: SocketAddrV4,
+        request: Bvll<'_>,
+        timeout: Duration,
+    ) -> Result<(Exchange, oneshot::Receiver<Outcome>), BvlcExchangeError> {
+        let mut state = self.lock();
+        if matches!(*state, GiveUp::GivenUp) {
+            return Err(given_up());
+        }
+        let (exchange, response) = node.begin(peer, request, timeout)?;
+        *state = GiveUp::Admitted(Arc::downgrade(node), exchange.id);
+        Ok((exchange, response))
     }
 }
 
@@ -259,7 +332,7 @@ impl BipTransport {
         request: Bvll<'_>,
     ) -> Result<BvllMessage, BvlcExchangeError> {
         let node = Arc::clone(self.require_node()?);
-        node.request(target, request, Self::BVLC_RESPONSE_TIMEOUT)
+        node.request(target, request, Self::BVLC_RESPONSE_TIMEOUT, None)
             .await
     }
 
@@ -280,26 +353,23 @@ impl BipTransport {
         BvlcClientStatus(Arc::clone(&self.client_record))
     }
 
+    /// A handle that sends [`Self::read_bdt`] and [`Self::read_fdt`] through
+    /// this transport after it is handed to an owner that keeps it out of
+    /// reach, as an endpoint session does (#2612).
+    pub fn bvlc_table_reader(&self) -> BvlcTableReader {
+        BvlcTableReader {
+            record: Arc::clone(&self.client_record),
+            give_up: None,
+        }
+    }
+
     /// Send Read-Broadcast-Distribution-Table and return the response entries.
     ///
     /// A peer that refuses the read, as one that is no BBMD does, fails it
     /// with [`BvlcExchangeError::Nak`]; one that stays silent, with
     /// [`BvlcExchangeError::NoReply`].
     pub async fn read_bdt(&self, target: &[u8]) -> Result<Vec<BdtEntry>, BvlcExchangeError> {
-        let msg = self
-            .bvlc_request(target, Bvll::ReadBroadcastDistributionTable)
-            .await?;
-        match msg.message()? {
-            Bvll::ReadBroadcastDistributionTableAck(table) => Ok(bbmd::bdt_from_wire(table)?),
-            Bvll::BvlcResult(code) => Err(result_error(
-                code,
-                BvlcFunction::READ_BROADCAST_DISTRIBUTION_TABLE_ACK,
-            )),
-            other => Err(unexpected_response(
-                BvlcFunction::READ_BROADCAST_DISTRIBUTION_TABLE_ACK,
-                other.function(),
-            )),
-        }
+        read_bdt(self.require_node()?, target, None).await
     }
 
     /// Send Write-Broadcast-Distribution-Table; `Ok` when the peer answers
@@ -327,20 +397,7 @@ impl BipTransport {
     ///
     /// It fails as [`read_bdt`](Self::read_bdt) does.
     pub async fn read_fdt(&self, target: &[u8]) -> Result<Vec<FdtEntryWire>, BvlcExchangeError> {
-        let msg = self
-            .bvlc_request(target, Bvll::ReadForeignDeviceTable)
-            .await?;
-        match msg.message()? {
-            Bvll::ReadForeignDeviceTableAck(table) => Ok(bbmd::fdt_from_wire(table)?),
-            Bvll::BvlcResult(code) => Err(result_error(
-                code,
-                BvlcFunction::READ_FOREIGN_DEVICE_TABLE_ACK,
-            )),
-            other => Err(unexpected_response(
-                BvlcFunction::READ_FOREIGN_DEVICE_TABLE_ACK,
-                other.function(),
-            )),
-        }
+        read_fdt(self.require_node()?, target, None).await
     }
 
     /// Send Delete-Foreign-Device-Table-Entry for `ip`:`port` to `target`;
@@ -376,6 +433,104 @@ impl BipTransport {
             .bvlc_request(target, Bvll::RegisterForeignDevice { ttl })
             .await?;
         acknowledged(&msg)
+    }
+}
+
+/// Reads a BBMD's two tables, its BDT and its FDT, through one B/IP
+/// transport wherever the transport went, for an owner that takes it over,
+/// as an endpoint session does (#2612).
+///
+/// It sends what [`BipTransport::read_bdt`] and [`BipTransport::read_fdt`]
+/// send, through the transport's own socket and node, beside the transport's
+/// other traffic, and each read fails as theirs does, counted in the same
+/// [`BvlcClientSnapshot`]. While the transport is stopped, a read fails as
+/// one before start does. It only reads: the table writes and the
+/// registration stay on the transport. Cloning it is cheap.
+#[derive(Clone, Debug)]
+pub struct BvlcTableReader {
+    record: Arc<super::ClientRecord>,
+    give_up: Option<BvlcGiveUp>,
+}
+
+impl BvlcTableReader {
+    /// This reader, whose reads `give_up` can give up: one read for each.
+    #[must_use]
+    pub fn with_give_up(&self, give_up: &BvlcGiveUp) -> Self {
+        Self {
+            record: Arc::clone(&self.record),
+            give_up: Some(give_up.clone()),
+        }
+    }
+
+    /// Send Read-Broadcast-Distribution-Table to the B/IP MAC `target`, as
+    /// [`BipTransport::read_bdt`] does.
+    pub async fn read_bdt(&self, target: &[u8]) -> Result<Vec<BdtEntry>, BvlcExchangeError> {
+        read_bdt(&self.node()?, target, self.give_up.as_ref()).await
+    }
+
+    /// Send Read-Foreign-Device-Table to the B/IP MAC `target`, as
+    /// [`BipTransport::read_fdt`] does.
+    pub async fn read_fdt(&self, target: &[u8]) -> Result<Vec<FdtEntryWire>, BvlcExchangeError> {
+        read_fdt(&self.node()?, target, self.give_up.as_ref()).await
+    }
+
+    /// The transport's running node.
+    fn node(&self) -> Result<Arc<NodeHandle>, Error> {
+        self.record.node().ok_or_else(super::not_started)
+    }
+}
+
+/// One Read-Broadcast-Distribution-Table exchange through `node`.
+async fn read_bdt(
+    node: &Arc<NodeHandle>,
+    target: &[u8],
+    give_up: Option<&BvlcGiveUp>,
+) -> Result<Vec<BdtEntry>, BvlcExchangeError> {
+    let msg = node
+        .request(
+            target,
+            Bvll::ReadBroadcastDistributionTable,
+            BipTransport::BVLC_RESPONSE_TIMEOUT,
+            give_up,
+        )
+        .await?;
+    match msg.message()? {
+        Bvll::ReadBroadcastDistributionTableAck(table) => Ok(bbmd::bdt_from_wire(table)?),
+        Bvll::BvlcResult(code) => Err(result_error(
+            code,
+            BvlcFunction::READ_BROADCAST_DISTRIBUTION_TABLE_ACK,
+        )),
+        other => Err(unexpected_response(
+            BvlcFunction::READ_BROADCAST_DISTRIBUTION_TABLE_ACK,
+            other.function(),
+        )),
+    }
+}
+
+/// One Read-Foreign-Device-Table exchange through `node`.
+async fn read_fdt(
+    node: &Arc<NodeHandle>,
+    target: &[u8],
+    give_up: Option<&BvlcGiveUp>,
+) -> Result<Vec<FdtEntryWire>, BvlcExchangeError> {
+    let msg = node
+        .request(
+            target,
+            Bvll::ReadForeignDeviceTable,
+            BipTransport::BVLC_RESPONSE_TIMEOUT,
+            give_up,
+        )
+        .await?;
+    match msg.message()? {
+        Bvll::ReadForeignDeviceTableAck(table) => Ok(bbmd::fdt_from_wire(table)?),
+        Bvll::BvlcResult(code) => Err(result_error(
+            code,
+            BvlcFunction::READ_FOREIGN_DEVICE_TABLE_ACK,
+        )),
+        other => Err(unexpected_response(
+            BvlcFunction::READ_FOREIGN_DEVICE_TABLE_ACK,
+            other.function(),
+        )),
     }
 }
 

@@ -1,15 +1,33 @@
 use super::cov_notify_context::CovNotifyContext;
 use super::*;
 use crate::command_lists::TakenRuns;
-use crate::handlers::{WriteCommitObserver, WriteTarget};
-use bacnet_objects::staging::StagingWritePlan;
+use bacnet_device_core::write::local::LocalCommandSource;
+use bacnet_device_core::write::{Applied, WriteCommitObserver, WriteTarget};
+use bacnet_objects::access_control::AccessControlInput;
+use bacnet_objects::command::CommandRun;
+use bacnet_objects::load_control::LoadControlSetting;
+use bacnet_objects::traits::not_supported;
 use bacnet_types::constructed::BACnetRecipient;
+use bacnet_types::enums::Reliability;
+use tokio::sync::OwnedRwLockWriteGuard;
 
 #[path = "local_write_finish.rs"]
 mod finish;
 
+#[path = "local_write_commit.rs"]
+mod commit;
+
 #[path = "local_access_inputs.rs"]
 mod access_inputs;
+
+#[path = "local_staging_plans.rs"]
+mod staging_plans;
+
+#[path = "local_load_control.rs"]
+mod load_control;
+
+#[path = "local_binary_io.rs"]
+mod binary_io;
 pub(super) use finish::Committed;
 pub(super) use finish::local_runtime;
 
@@ -18,12 +36,20 @@ pub(super) use finish::local_runtime;
 mod input_present_value_tests;
 
 #[cfg(test)]
+#[path = "binary_io_local_tests.rs"]
+mod binary_io_local_tests;
+
+#[cfg(test)]
 #[path = "staging_local_writes_tests.rs"]
 mod staging_local_writes_tests;
 
 #[cfg(test)]
 #[path = "local_array_index_tests.rs"]
 mod local_array_index_tests;
+
+#[cfg(test)]
+#[path = "local_write_drop_tests.rs"]
+mod local_write_drop_tests;
 
 #[cfg(test)]
 #[path = "local_index_staged_release_tests.rs"]
@@ -35,11 +61,13 @@ mod local_index_staged_release_tests;
 /// network-equivalent writes, including their Out_Of_Service ownership checks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum LocalWrite<'s> {
-    /// A trusted local program performing a network-equivalent property write.
+    /// A trusted local program performing a network-equivalent property
+    /// write, as `source`.
     Property {
         property: PropertyIdentifier,
         array_index: Option<u32>,
         priority: Option<u8>,
+        source: LocalCommandSource,
     },
     /// The application supplying a supported object's logical `Present_Value`.
     ApplicationPresentValue,
@@ -52,9 +80,25 @@ pub(super) enum LocalWrite<'s> {
     ApplicationAveragingMiss,
     /// The application supplying a Life Safety object's `Tracking_Value`.
     ApplicationTrackingValue,
+    /// The application reporting a Program object's `Program_State`.
+    ApplicationProgramState,
     /// The application reporting an access-control object's input: an
     /// access event, a credential read or a door's hardware state (#1132).
     ApplicationAccessInput(&'s bacnet_objects::access_control::AccessControlInput),
+    /// The application feeding an Accumulator the input pulses it counted
+    /// (#2259).
+    ApplicationPulses(u64),
+    /// The application setting the Reliability it worked out (#2446).
+    ApplicationReliability(Reliability),
+    /// The application setting a Load Control's Shed_Levels,
+    /// Full_Duty_Baseline or State_Description (#2497).
+    ApplicationLoadControl(&'s bacnet_objects::load_control::LoadControlSetting),
+    /// The application reporting a Binary Input's physical input state, ON
+    /// as `true` (#2580).
+    ApplicationPhysicalInput(bool),
+    /// The application setting a Binary Input's or Output's Polarity
+    /// (#2580).
+    ApplicationPolarity(bacnet_types::enums::Polarity),
     /// One value of an inbound WriteGroup for a Channel's `Present_Value`, at
     /// the priority the request gave it (Clause 15.11). Under the write guard
     /// the Channel takes it only while its Control_Groups still holds `group`
@@ -73,6 +117,55 @@ pub(super) enum LocalWrite<'s> {
     },
 }
 
+/// What an application's local write writes: a [`LocalWrite`] that borrows
+/// nothing, or an input owned here, so a task of the server's can make the
+/// write when the database is busy (#2772).
+pub(super) enum LocalInput {
+    Write(LocalWrite<'static>),
+    AccessControl(AccessControlInput),
+    LoadControl(LoadControlSetting),
+}
+
+impl LocalInput {
+    fn write(&self) -> LocalWrite<'_> {
+        match self {
+            Self::Write(write) => *write,
+            Self::AccessControl(input) => LocalWrite::ApplicationAccessInput(input),
+            Self::LoadControl(setting) => LocalWrite::ApplicationLoadControl(setting),
+        }
+    }
+}
+
+impl From<LocalWrite<'static>> for LocalInput {
+    fn from(write: LocalWrite<'static>) -> Self {
+        Self::Write(write)
+    }
+}
+
+/// What a write saves before the object takes it: the targets of a durable
+/// property write, none for any other.
+fn durable_targets(
+    oid: ObjectIdentifier,
+    write: LocalWrite<'_>,
+    value: &PropertyValue,
+) -> Vec<super::durable_writes::DurableTarget> {
+    match write {
+        LocalWrite::Property {
+            property,
+            array_index,
+            ..
+        } => super::durable_writes::DurableTarget::local(oid, property, array_index, value),
+        _ => Vec::new(),
+    }
+}
+
+/// The commit's guard, with what the write staged before it. The guard goes
+/// first when this is dropped, so the stage lets go at once.
+pub(super) type Held = (
+    OwnedRwLockWriteGuard<ObjectDatabase>,
+    super::durable_writes::HeldStage,
+);
+
 impl<T: TransportPort + 'static> BACnetServer<T> {
     /// Arm or rearm a Life Safety object from trusted local application logic.
     ///
@@ -88,7 +181,8 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// fanout the change owes run as a task of their own in the server's
     /// request task set, which this future only waits for, so a caller
     /// dropped then skips none of it (#1520). `stop()` aborts that task with
-    /// the other request tasks.
+    /// the other request tasks. A call dropped part way is as
+    /// [`write_local`](Self::write_local)'s Cancellation section describes (#2772).
     pub async fn set_life_safety_operation_expected_local(
         &self,
         oid: &ObjectIdentifier,
@@ -96,30 +190,66 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     ) -> Result<(), Error> {
         let runtime = local_runtime()?;
         self.active_network()?;
+        let oid = *oid;
+        let fanout = super::cov_fanout::CovFanout::new(
+            &self.local_cov_context(),
+            &self.event_suppressions,
+            &self.learned_routers,
+            &self.device_bindings,
+        );
+        let tasks = Arc::clone(&self.request_tasks);
         // Owned, so the fanout can take it to a task of its own with no wait
         // between the change and the hand-off.
-        let mut db = Arc::clone(&self.db).write_owned().await;
-        let mut commit = crate::committed_cov::BackgroundCommit::new();
-        commit.before_change(&db, *oid);
-        let object = db.get_mut(oid).ok_or(Error::protocol(
-            ErrorClass::OBJECT,
-            ErrorCode::UNKNOWN_OBJECT,
-        ))?;
-        object.set_life_safety_operation_expected_internal(operation)?;
-        // Only a Life Safety Point or Zone reports the change. Another object
-        // whose setter takes the operation owes no COV, as before (#1520).
-        if crate::life_safety_cov::is_life_safety_object(*oid) {
-            commit.changed(*oid);
-        }
-        let fanout =
-            super::cov_fanout::CovFanout::new(&self.local_cov_context(), &self.event_suppressions);
-        self.finish_in_task(&runtime, async move {
-            // Under the change's guard: the database, then the COV table.
-            let committed = commit.finish(&fanout.db, &mut db, &fanout.cov_table).await;
-            drop(db);
-            fanout.fire(&committed).await;
-        })
-        .await
+        let guard = Arc::clone(&self.db).write_owned();
+        let change = move |mut db: OwnedRwLockWriteGuard<ObjectDatabase>| -> Result<_, Error> {
+            let mut commit = crate::committed_cov::BackgroundCommit::new();
+            commit.before_change(&db, oid);
+            let object = db.get_mut(&oid).ok_or(Error::protocol(
+                ErrorClass::OBJECT,
+                ErrorCode::UNKNOWN_OBJECT,
+            ))?;
+            object
+                .life_safety()
+                .ok_or_else(not_supported)?
+                .set_life_safety_operation_expected(operation)?;
+            // Only a Life Safety Point or Zone reports the change. Another
+            // object whose setter takes the operation owes no COV, as before
+            // (#1520).
+            if bacnet_device_core::cov::life_safety::is_life_safety_object(oid) {
+                commit.changed(oid);
+            }
+            Ok(tasks.finish_in_task(&runtime, async move {
+                // Under the change's guard: the transition it causes (#2535;
+                // the built-in Life Safety objects report none), the
+                // database, then the COV table. The fanout waits for its
+                // notifications, capped.
+                let mut settle = super::event_send::Settle::default();
+                let committed = {
+                    let delivery = || fanout.event_delivery();
+                    let mut transition =
+                        super::event_notifications::committing(delivery, &mut settle);
+                    let (database, table) = (&fanout.db, &fanout.cov_table);
+                    commit
+                        .finish(database, &mut db, table, &mut transition)
+                        .await
+                };
+                drop(db);
+                let delivery = fanout.event_delivery();
+                let (timeout_ms, transactions) = (
+                    delivery.retry_timeout_ms,
+                    delivery.notification_transactions,
+                );
+                super::event_send::settled(settle.into_wait(), timeout_ms, transactions).await;
+                fanout.fire(&committed).await;
+            }))
+        };
+        let finish = self
+            .request_tasks
+            .for_caller(guard, change)
+            .await
+            // `None`: no change; its runtime dropped the task before it took its locks.
+            .unwrap_or_else(|| Err(crate::server::broadcaster::stopped()))?;
+        finish.await
     }
 
     /// Write a property on a local object and fire the same post-write COV
@@ -136,8 +266,9 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// then releases the lock and runs the COV/event trigger path so a
     /// subscription observes a local mutation just as it would a network one.
     /// `source` explicitly selects the Device or an existing initiating object.
-    /// Tracked commands require a concrete selected Device; the selected Device
-    /// retains correction ownership regardless of the local initiator. Unrelated
+    /// Tracked commands require the identity's Device object to be present;
+    /// that Device, not a lower-instance one added later (#2227), retains
+    /// correction ownership regardless of the local initiator. Unrelated
     /// properties preserve their behavior without a usable command origin.
     /// Low-level object setters deliberately bypass this notification owner.
     ///
@@ -153,10 +284,45 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     ///
     /// # Cancellation
     ///
-    /// Dropped before the write commits, the future makes no change. Once it
-    /// has committed, the work the write owes (the event pass, the COV
-    /// fanout, a re-evaluated Schedule's target fanout, a Staging plan, and
-    /// the Command or Channel runs it started) runs as a task of its own in
+    /// A local call never waits for a lock in its caller's task (#2772).
+    /// This holds for every `*_local` call, [`set_clock_zone`](Self::set_clock_zone),
+    /// [`purge_audit_log`](Self::purge_audit_log),
+    /// [`generate_pics`](Self::generate_pics) and
+    /// [`remove_peer_subscriptions`](Self::remove_peer_subscriptions), and
+    /// for the ticks an application makes without a server,
+    /// [`tick_schedules`](crate::schedule::tick_schedules) and
+    /// [`poll_trend_logs`](crate::trend_log::poll_trend_logs), whose task
+    /// runs on the runtime they are polled on (#2781). When
+    /// what it needs is busy, the database, the COV table or a save, a task in
+    /// the server's request task set waits for it, keeping the call's place
+    /// in each queue, makes the call's change and hands back the result,
+    /// and the future waits for that task. A caller that polls the future
+    /// once and then leaves it unpolled holds up no request. A call dropped
+    /// before its task holds its locks makes no change: the task looks for
+    /// its caller with them held, and otherwise ends. A call dropped after
+    /// that may still make its change, as it is dropped or before it would
+    /// have polled the answer, and the drop does not say which: read back
+    /// what it changes to know.
+    ///
+    /// A property the object saves before it serves (a Device's Description,
+    /// say) is staged first, with the guard dropped while the save runs.
+    /// Dropped then, or while waiting for the guard to commit, the write
+    /// lets go of the stage when its task next runs and sees the call gone,
+    /// not inside the drop, so a `try_read` or `try_write` on the
+    /// [`database`](Self::database) at once after the drop can find the
+    /// guard still queued for. The task lets go at once if the guard is
+    /// free, and otherwise from a task of its own on the runtime it ran on
+    /// as soon as the guard is free: the object keeps serving its old value
+    /// and queues the save of that value, so storage agrees with it, and
+    /// the next write on the object is not held up. Nothing waits for the
+    /// stage's lifetime to run out, as long as the runtime keeps running.
+    /// The writes a
+    /// Command, Channel or Timer run makes hold their stage the same way, so
+    /// a run task that panics or that `stop()` aborts mid-save lets go of it
+    /// at once too. Once the write has committed, the work it owes (the
+    /// event pass, the COV fanout, a re-evaluated Schedule's target fanout,
+    /// a Staging plan, and the Command or Channel runs it started) runs as a
+    /// task of its own in
     /// the server's request task set, which this future only waits for, so
     /// dropping the future skips none of it (#1367): subscribers hear of the
     /// change, and a run ends as it would have, reported to its property
@@ -169,7 +335,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// would be were the work done in place.
     ///
     /// The future must be awaited inside a Tokio runtime, which the task is
-    /// spawned onto: outside one it fails with [`Error::Encoding`] before
+    /// spawned onto: outside one it fails with [`Error::Unsupported`] before
     /// anything is written.
     ///
     /// [`WriteProperty`]: bacnet_services::write_property::WritePropertyRequest
@@ -180,7 +346,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         array_index: Option<u32>,
         value: PropertyValue,
         priority: Option<u8>,
-        source: crate::LocalCommandSource,
+        source: LocalCommandSource,
     ) -> Result<(), Error> {
         self.write_local_as(
             oid,
@@ -188,9 +354,9 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 property,
                 array_index,
                 priority,
+                source,
             },
             value,
-            Some(source),
         )
         .await
     }
@@ -200,7 +366,8 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// Analog, Binary and Multi-state Inputs, noncommandable Values, Loop
     /// (the control algorithm's output) and Life Safety Point and Zone opt in.
     /// Binary Input values are logical INACTIVE/ACTIVE states after Polarity,
-    /// not raw physical states. The update runs the existing post-write
+    /// not raw physical states: a raw state goes through
+    /// [`BACnetServer::set_physical_input_local`]. The update runs the existing post-write
     /// intrinsic-event and COV processing after the database lock is released;
     /// configured delays and distribution policy still control delivery, and a
     /// COV_Increment still filters Present_Value reports.
@@ -230,14 +397,14 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// Tokio runtime, failing before anything is written outside one, and a
     /// caller dropped once the write has committed skips none of the work
     /// the write owes (#1367).
-    ///
-    /// [`BACnetObject::set_present_value_internal`]: bacnet_objects::traits::BACnetObject::set_present_value_internal
+    /// A call dropped part way is as [`write_local`](Self::write_local)'s Cancellation section
+    /// describes (#2772).
     pub async fn set_present_value_local(
         &self,
         oid: &ObjectIdentifier,
         value: PropertyValue,
     ) -> Result<(), Error> {
-        self.write_local_as(oid, LocalWrite::ApplicationPresentValue, value, None)
+        self.write_local_as(oid, LocalWrite::ApplicationPresentValue, value)
             .await
     }
 
@@ -264,18 +431,15 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// Tokio runtime, failing before anything is written outside one, and a
     /// caller dropped once the write has committed skips none of the work
     /// the write owes (#1367).
+    /// A call dropped part way is as [`write_local`](Self::write_local)'s Cancellation section
+    /// describes (#2772).
     pub async fn set_controlled_variable_value_local(
         &self,
         oid: &ObjectIdentifier,
         value: PropertyValue,
     ) -> Result<(), Error> {
-        self.write_local_as(
-            oid,
-            LocalWrite::ApplicationControlledVariableValue,
-            value,
-            None,
-        )
-        .await
+        self.write_local_as(oid, LocalWrite::ApplicationControlledVariableValue, value)
+            .await
     }
 
     /// Record one sample for an Averaging object, taken by the application.
@@ -316,6 +480,8 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// Tokio runtime, failing before anything is written outside one, and a
     /// caller dropped once the write has committed skips none of the work
     /// the write owes (#1367).
+    /// A call dropped part way is as [`write_local`](Self::write_local)'s Cancellation section
+    /// describes (#2772).
     pub async fn add_averaging_sample_local(
         &self,
         oid: &ObjectIdentifier,
@@ -323,7 +489,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     ) -> Result<(), Error> {
         match sample {
             Some(value) => {
-                self.write_local_as(oid, LocalWrite::ApplicationAveragingSample, value, None)
+                self.write_local_as(oid, LocalWrite::ApplicationAveragingSample, value)
                     .await
             }
             None => {
@@ -331,7 +497,6 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                     oid,
                     LocalWrite::ApplicationAveragingMiss,
                     PropertyValue::Null,
-                    None,
                 )
                 .await
             }
@@ -365,12 +530,124 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// Tokio runtime, failing before anything is written outside one, and a
     /// caller dropped once the write has committed skips none of the work
     /// the write owes (#1367).
+    /// A call dropped part way is as [`write_local`](Self::write_local)'s Cancellation section
+    /// describes (#2772).
     pub async fn set_tracking_value_local(
         &self,
         oid: &ObjectIdentifier,
         value: PropertyValue,
     ) -> Result<(), Error> {
-        self.write_local_as(oid, LocalWrite::ApplicationTrackingValue, value, None)
+        self.write_local_as(oid, LocalWrite::ApplicationTrackingValue, value)
+            .await
+    }
+
+    /// Feed an Accumulator the input pulses its meter produced since the
+    /// last call, counted by the application (#2259).
+    ///
+    /// In service the pulses step Present_Value, through Prescale's ratio
+    /// when the object has one, rolling over modulo Max_Pres_Value + 1. They
+    /// also count toward Pulse_Rate: once Limit_Monitoring_Interval is set,
+    /// the server's monotonic task closes a window at the end of each
+    /// interval and Pulse_Rate becomes that window's count. While
+    /// `Out_Of_Service` is TRUE, Present_Value holds and Pulse_Rate keeps
+    /// the value a client wrote: the pulses still fill the rate window, but
+    /// Present_Value drops them rather than catching up later. An unknown
+    /// object fails with OBJECT / UNKNOWN_OBJECT and any object other than
+    /// an Accumulator with OBJECT / OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED,
+    /// as with [`BACnetServer::set_present_value_local`].
+    ///
+    /// A change to Present_Value goes through the same post-write COV and
+    /// event processing as `set_present_value_local` once the database
+    /// lock is released, and a window that changes Pulse_Rate reports it to
+    /// its property subscribers from the monotonic task. The Python binding
+    /// exposes this as `BACnetServer.add_pulses_local`.
+    ///
+    /// Like [`write_local`](Self::write_local), it must be awaited inside a
+    /// Tokio runtime, failing before anything is written outside one, and a
+    /// caller dropped once the write has committed skips none of the work
+    /// the write owes (#1367).
+    /// A call dropped part way is as [`write_local`](Self::write_local)'s Cancellation section
+    /// describes (#2772).
+    pub async fn add_pulses_local(&self, oid: &ObjectIdentifier, pulses: u64) -> Result<(), Error> {
+        self.write_local_as(
+            oid,
+            LocalWrite::ApplicationPulses(pulses),
+            PropertyValue::Null,
+        )
+        .await
+    }
+
+    /// Set the Reliability the application works out for an object, such
+    /// as NO_SENSOR when its hardware reports a missing sensor (#2446).
+    ///
+    /// The object's `ReliabilityEval` takes it: the analog, binary and
+    /// multi-state Inputs, Outputs and Values, the Integer Value, Loop,
+    /// Schedule, Life Safety Point and Zone, Access Zone, Credential Data
+    /// Input and Accumulator among the built-in objects. They refuse it with
+    /// PROPERTY / WRITE_ACCESS_DENIED while `Out_Of_Service` is TRUE, when a
+    /// client's simulated Reliability is in force, and while
+    /// Reliability_Evaluation_Inhibit is TRUE where they have it, and a
+    /// value outside BACnetReliability with PROPERTY / VALUE_OUT_OF_RANGE.
+    /// An unknown object fails with OBJECT / UNKNOWN_OBJECT and one that
+    /// takes no Reliability with OBJECT / OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED,
+    /// as with [`BACnetServer::set_present_value_local`]. The value stays
+    /// until the application sets another: the object's own evaluation
+    /// doesn't clear it.
+    ///
+    /// Status_Flags' FAULT follows Reliability, so a change goes through
+    /// the same post-write event and COV processing as
+    /// `set_present_value_local` once the database lock is released, and a
+    /// subscriber hears of it. Like the other `*_local` inputs it is not
+    /// audited.
+    ///
+    /// Like [`write_local`](Self::write_local), it must be awaited inside a
+    /// Tokio runtime, failing before anything is written outside one, and a
+    /// caller dropped once the write has committed skips none of the work
+    /// the write owes (#1367).
+    /// A call dropped part way is as [`write_local`](Self::write_local)'s Cancellation section
+    /// describes (#2772).
+    pub async fn set_reliability_local(
+        &self,
+        oid: &ObjectIdentifier,
+        reliability: Reliability,
+    ) -> Result<(), Error> {
+        self.write_local_as(
+            oid,
+            LocalWrite::ApplicationReliability(reliability),
+            PropertyValue::Null,
+        )
+        .await
+    }
+
+    /// Report a Program object's `Program_State`, the state of the process
+    /// the application runs, while the server holds the object.
+    ///
+    /// Program_State is read-only on the network (Clause 12.22.4), so
+    /// [`write_local`](Self::write_local) refuses it too, with PROPERTY /
+    /// WRITE_ACCESS_DENIED; this is the application's route. A client asks
+    /// for a change through Program_Change, which the application reads and
+    /// carries out. The value is an Enumerated BACnetProgramState from IDLE
+    /// (0) to UNLOADING (5): a larger number fails with PROPERTY /
+    /// VALUE_OUT_OF_RANGE and another datatype with PROPERTY /
+    /// INVALID_DATA_TYPE. An unknown object fails with OBJECT /
+    /// UNKNOWN_OBJECT and any object other than a Program with OBJECT /
+    /// OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED, as with
+    /// [`BACnetServer::set_present_value_local`]. It is taken in or out of
+    /// service (#2258). The Python binding exposes this as
+    /// `BACnetServer.set_program_state_local`.
+    ///
+    /// Like [`write_local`](Self::write_local), it must be awaited inside a
+    /// Tokio runtime, failing before anything is written outside one, and a
+    /// caller dropped once the write has committed skips none of the work
+    /// the write owes (#1367).
+    /// A call dropped part way is as [`write_local`](Self::write_local)'s Cancellation section
+    /// describes (#2772).
+    pub async fn set_program_state_local(
+        &self,
+        oid: &ObjectIdentifier,
+        value: PropertyValue,
+    ) -> Result<(), Error> {
+        self.write_local_as(oid, LocalWrite::ApplicationProgramState, value)
             .await
     }
 
@@ -381,32 +658,54 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// event pass, COV fanout, Schedule fanout, Staging plan and runs all go
     /// ahead. `stop()` aborts the task with the other request tasks. With
     /// no Tokio runtime to run that task on, nothing is written.
+    ///
+    /// The stage and the commit's guard are waited for in the caller's task
+    /// only while nothing is in the way; otherwise a task of the server's
+    /// waits for them and commits (#2772), so a caller that stops polling
+    /// holds up no request.
     async fn write_local_as(
         &self,
         oid: &ObjectIdentifier,
-        write: LocalWrite<'_>,
+        write: impl Into<LocalInput>,
         value: PropertyValue,
-        source: Option<crate::LocalCommandSource>,
     ) -> Result<(), Error> {
         let runtime = local_runtime()?;
         self.active_network()?;
-        let Some(committed) = self
-            .local_writer()
-            .commit(oid, write, value, source)
-            .await?
-        else {
-            return Ok(());
-        };
+        let (oid, write) = (*oid, write.into());
+        let durable = durable_targets(oid, write.write(), &value);
         let runner = super::command_runs::CommandRunner::for_server(self);
-        // A closed set (the server is stopping) drops the task, and with it
-        // the guard and the runs, which then end unsuccessful (#1324).
-        self.finish_in_task(&runtime, async move {
-            let runs = runner.writer().finish(committed).await;
-            if !runs.is_empty() {
-                runner.start(runs);
-            }
-        })
-        .await
+        let tasks = Arc::clone(&self.request_tasks);
+        let take = async move {
+            let held = runner.writer().take(durable).await;
+            (held, runner)
+        };
+        let commit =
+            move |((db, staged), runner): (Held, super::command_runs::CommandRunner<T>)| {
+                let writer = runner.writer();
+                let Some(committed) =
+                    writer.commit_held(db, staged, &oid, write.write(), value, None)?
+                else {
+                    return Ok(None);
+                };
+                // A closed set (the server is stopping) drops the task, and with
+                // it the guard and the runs, which then end unsuccessful (#1324).
+                Ok(Some(tasks.finish_in_task(&runtime, async move {
+                    let runs = runner.writer().finish(committed).await;
+                    if !runs.is_empty() {
+                        runner.start(runs);
+                    }
+                })))
+            };
+        let finish = self
+            .request_tasks
+            .for_caller(take, commit)
+            .await
+            // `None`: no change; its runtime dropped the task before it committed.
+            .unwrap_or_else(|| Err(crate::server::broadcaster::stopped()))?;
+        match finish {
+            Some(finish) => finish.await,
+            None => Ok(()),
+        }
     }
 
     /// Borrow the handles a local write uses, once the caller has checked
@@ -426,140 +725,19 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             device_bindings: &self.device_bindings,
             event_suppressions: &self.event_suppressions,
             config: &self.config,
+            stage_releases: self.request_tasks.stage_releases(),
         }
     }
 
     /// Borrow the COV notification handles for a local mutation.
-    fn local_cov_context(&self) -> CovNotifyContext<'_, T> {
+    pub(in crate::server) fn local_cov_context(&self) -> CovNotifyContext<'_, T> {
         self.local_writer().cov_context()
     }
 
     /// Borrow the EventNotification handles for a local mutation.
-    fn local_event_delivery(&self) -> EventDelivery<'_, T> {
+    #[cfg(test)]
+    pub(in crate::server) fn local_event_delivery(&self) -> EventDelivery<'_, T> {
         self.local_writer().event_delivery()
-    }
-
-    pub(super) async fn execute_initial_staging_plans(&self) {
-        let staging_oids = {
-            let database = self.db.read().await;
-            database.find_by_type(ObjectType::STAGING)
-        };
-        let staging_plans = {
-            let mut database = self.db.write().await;
-            Self::take_staging_plans(&mut database, &staging_oids)
-        };
-        Self::execute_staging_plans(
-            &self.local_event_delivery(),
-            &self.local_cov_context(),
-            staging_plans,
-        )
-        .await;
-    }
-
-    pub(super) fn take_staging_plans(
-        db: &mut ObjectDatabase,
-        oids: &[ObjectIdentifier],
-    ) -> Vec<StagingWritePlan> {
-        oids.iter()
-            .filter_map(|oid| {
-                db.get_mut(oid)
-                    .and_then(|object| object.take_staging_write_plan_internal())
-            })
-            .collect()
-    }
-
-    /// Execute local Staging targets one mutation guard at a time.
-    ///
-    /// Every target mutation is generation-checked in the same database guard
-    /// that applies it. Event/COV work runs only after that guard is released.
-    pub(super) async fn execute_staging_plans(
-        delivery: &EventDelivery<'_, T>,
-        cov: &CovNotifyContext<'_, T>,
-        plans: Vec<StagingWritePlan>,
-    ) {
-        let db = delivery.db;
-        for plan in plans {
-            let mut all_succeeded = true;
-            for target in &plan.writes {
-                enum TargetResult {
-                    Applied,
-                    Failed,
-                    Stale,
-                }
-
-                let result = {
-                    let mut database = db.write().await;
-                    let current = database
-                        .get(&plan.source)
-                        .and_then(|source| source.staging_generation_internal())
-                        == Some(plan.generation);
-                    if !current {
-                        TargetResult::Stale
-                    } else {
-                        let origin = crate::command_source::resolve_local(
-                            &database,
-                            crate::LocalCommandSource::Object(plan.source),
-                        )
-                        .ok();
-                        match database.get_mut(&target.object_identifier) {
-                            Some(object) => match crate::command_source::write_target(
-                                object,
-                                PropertyIdentifier::PRESENT_VALUE,
-                                None,
-                                PropertyValue::Enumerated(u32::from(target.active)),
-                                Some(plan.priority),
-                                origin.as_ref(),
-                            ) {
-                                Ok(()) => {
-                                    // Timestamped references capture the
-                                    // target change under this guard (#856).
-                                    let capture = cov
-                                        .cov_table
-                                        .read()
-                                        .await
-                                        .timed_capture(target.object_identifier);
-                                    capture.run(&database);
-                                    TargetResult::Applied
-                                }
-                                Err(_) => TargetResult::Failed,
-                            },
-                            None => TargetResult::Failed,
-                        }
-                    }
-                };
-
-                match result {
-                    TargetResult::Stale => break,
-                    TargetResult::Failed => all_succeeded = false,
-                    TargetResult::Applied => {
-                        Self::fire_event_notifications_with_bindings(
-                            delivery,
-                            cov.cov_table,
-                            &target.object_identifier,
-                        )
-                        .await;
-                        Self::fire_cov_notifications(cov, &target.object_identifier).await;
-                    }
-                }
-            }
-
-            let reliability_changed = {
-                let mut database = db.write().await;
-                let changed = database.get_mut(&plan.source).is_some_and(|source| {
-                    source.complete_staging_write_plan_internal(plan.generation, all_succeeded)
-                });
-                if changed {
-                    let capture = cov.cov_table.read().await.timed_capture(plan.source);
-                    capture.run(&database);
-                }
-                changed
-            };
-            if reliability_changed {
-                Self::fire_event_notifications_with_bindings(delivery, cov.cov_table, &plan.source)
-                    .await;
-                Self::fire_cov_notifications(cov, &plan.source).await;
-            }
-        }
     }
 }
 
@@ -574,12 +752,15 @@ pub(super) struct LocalWriter<'a, T: TransportPort + 'static> {
     pub(super) cov_in_flight: &'a Arc<Semaphore>,
     pub(super) notification_transactions: &'a Arc<NotificationTransactions>,
     pub(super) comm_state: &'a Arc<CommState>,
-    pub(super) learned_routers: &'a Arc<Mutex<LearnedRouterCache>>,
+    pub(super) learned_routers: &'a Arc<RouterLearning>,
     pub(super) device_bindings: &'a Arc<RwLock<DeviceBindingTable>>,
     pub(super) event_suppressions: &'a Arc<super::event_suppression::EventSuppressions>,
     /// The server's config, which a run's task shares rather than copies
     /// (#1521).
     pub(super) config: &'a Arc<ServerConfig>,
+    /// The count `stop()` waits on of tasks releasing a dropped write's
+    /// stage (#2495).
+    pub(super) stage_releases: &'a Arc<super::durable_writes::StageReleases>,
 }
 
 impl<'a, T: TransportPort + 'static> LocalWriter<'a, T> {
@@ -608,6 +789,7 @@ impl<'a, T: TransportPort + 'static> LocalWriter<'a, T> {
             suppressions: self.event_suppressions,
             retry_timeout_ms: self.config.cov_retry_timeout_ms,
             local_apdu_capacity: u32::from(self.config.device.max_apdu_length()),
+            device: crate::local_device::initiating_device(&self.config.device),
         }
     }
 
@@ -623,9 +805,27 @@ impl<'a, T: TransportPort + 'static> LocalWriter<'a, T> {
         oid: &ObjectIdentifier,
         write: LocalWrite<'_>,
         value: PropertyValue,
-        source: Option<crate::LocalCommandSource>,
     ) -> Result<TakenRuns, Error> {
-        match self.commit(oid, write, value, source).await? {
+        match self.commit(oid, write, value).await? {
+            Some(committed) => Ok(self.finish(committed).await),
+            None => Ok(TakenRuns::default()),
+        }
+    }
+
+    /// [`Self::write`] on behalf of a Command, Channel or Timer run; the
+    /// caller names the run's object as the write's source. Made only while `run` is still
+    /// its object's current run, checked under the guard that commits the
+    /// write (#2265). A run whose object was deleted, replaced or written
+    /// again since gets [`stale_run`](crate::command_lists::stale_run) and
+    /// writes nothing.
+    pub(super) async fn write_for_run(
+        &self,
+        oid: &ObjectIdentifier,
+        write: LocalWrite<'_>,
+        value: PropertyValue,
+        run: &CommandRun,
+    ) -> Result<TakenRuns, Error> {
+        match self.commit_checked(oid, write, value, Some(run)).await? {
             Some(committed) => Ok(self.finish(committed).await),
             None => Ok(TakenRuns::default()),
         }
@@ -641,316 +841,144 @@ impl<'a, T: TransportPort + 'static> LocalWriter<'a, T> {
         oid: &ObjectIdentifier,
         write: LocalWrite<'_>,
         value: PropertyValue,
-        source: Option<crate::LocalCommandSource>,
     ) -> Result<Option<Committed>, Error> {
-        // Only a property write can carry OBJECT_NAME, so only it needs the name
-        // index kept in step.
-        let renaming = matches!(
-            write,
-            LocalWrite::Property { property, .. } if property == PropertyIdentifier::OBJECT_NAME
-        );
-        // A Pulse Converter's Input_Reference is judged as it commits (#1341).
-        let input_reference = matches!(
-            write,
-            LocalWrite::Property { property, .. } if property == PropertyIdentifier::INPUT_REFERENCE
-        );
-        let life_safety = crate::life_safety_cov::is_life_safety_object(*oid);
-        // A write the object saves first saves here, without the guard.
-        let durable = match write {
-            LocalWrite::Property {
-                property,
-                array_index,
-                ..
-            } => super::durable_writes::DurableTarget::local(*oid, property, array_index, &value),
-            _ => Vec::new(),
-        };
-        let staged = super::durable_writes::stage(self.db, durable).await;
+        self.commit_checked(oid, write, value, None).await
+    }
+
+    /// [`Self::commit`], refused with
+    /// [`stale_run`](crate::command_lists::stale_run) under its guard when
+    /// `run` is given and no longer current.
+    async fn commit_checked(
+        &self,
+        oid: &ObjectIdentifier,
+        write: LocalWrite<'_>,
+        value: PropertyValue,
+        run: Option<&CommandRun>,
+    ) -> Result<Option<Committed>, Error> {
+        let (db, staged) = self.take(durable_targets(*oid, write, &value)).await;
+        self.commit_held(db, staged, oid, write, value, run)
+    }
+
+    /// The waits a write makes before it commits: what the object saves
+    /// first (`durable`), staged and saved without the guard, then the
+    /// commit's guard.
+    pub(super) async fn take(&self, durable: Vec<super::durable_writes::DurableTarget>) -> Held {
+        // Held: a caller dropped at an await below releases the stage at
+        // once, from a task of its own, instead of leaving it to expire
+        // (#2493).
+        let staged = super::durable_writes::stage_held(self.db, self.stage_releases, durable).await;
+        // Owned, so the rest of the write can take it to a task of its own
+        // with no wait between the commit and the hand-off (#1367).
+        (Arc::clone(self.db).write_owned().await, staged)
+    }
+
+    /// [`Self::commit_checked`]'s commit, under `db`, the guard
+    /// [`Self::take`] waited for, once `staged` has saved. Nothing here
+    /// waits.
+    pub(super) fn commit_held(
+        &self,
+        mut db: OwnedRwLockWriteGuard<ObjectDatabase>,
+        staged: super::durable_writes::HeldStage,
+        oid: &ObjectIdentifier,
+        write: LocalWrite<'_>,
+        value: PropertyValue,
+        run: Option<&CommandRun>,
+    ) -> Result<Option<Committed>, Error> {
+        let life_safety = bacnet_device_core::cov::life_safety::is_life_safety_object(*oid);
+        if run.is_some_and(|run| !crate::command_lists::is_current(&db, run)) {
+            staged.release(&mut db);
+            return Err(crate::command_lists::stale_run());
+        }
+        let snapshots =
+            bacnet_device_core::cov::life_safety::LifeSafetyCovSnapshots::capture_oid(&db, *oid);
+        let group_skips_delays = if let LocalWrite::WriteGroup {
+            group,
+            number,
+            priority,
+            inhibit_delay,
+            requester,
+        } = write
         {
-            // Owned, so the rest of the write can take it to a task of its
-            // own with no wait between the commit and the hand-off (#1367).
-            let mut db = Arc::clone(self.db).write_owned().await;
-            let snapshots = crate::life_safety_cov::LifeSafetyCovSnapshots::capture_oid(&db, *oid);
-            if let Err(error) = precheck(&db, oid, write, &value) {
+            let Some(object) = db.get(oid) else {
                 // Nothing reached the object: what was staged goes back.
                 staged.release(&mut db);
-                return Err(error);
-            }
+                return Err(Error::protocol(
+                    ErrorClass::OBJECT,
+                    ErrorCode::UNKNOWN_OBJECT,
+                ));
+            };
             // A WriteGroup was planned under an earlier guard; the Channel
             // may have left the group or changed number since.
-            let mut group_skips_delays = false;
-            if let LocalWrite::WriteGroup {
-                group,
-                number,
-                inhibit_delay,
-                ..
-            } = write
-            {
-                let object = db.get(oid).expect("existence checked above");
-                if !super::write_group::qualifies(object, group, number) {
-                    debug!(
-                        channel = %oid,
-                        group,
-                        number,
-                        "WriteGroup skips a Channel no longer in the group with that number"
-                    );
-                    return Ok(None);
-                }
-                group_skips_delays =
-                    inhibit_delay && super::write_group::allows_delay_inhibit(object);
+            if !super::write_group::qualifies(object, group, number) {
+                debug!(
+                    channel = %oid,
+                    group,
+                    number,
+                    "WriteGroup skips a Channel no longer in the group with that number"
+                );
+                return Ok(None);
             }
-            let mut audit = match write {
-                LocalWrite::Property {
-                    property,
-                    array_index,
-                    priority,
-                } => {
-                    // Device's recipient sink exclusively owns the old/new pair.
-                    let recipient_sink = property
-                        == PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT
-                        && db
-                            .get_mut(oid)
-                            .and_then(|object| object.device_authority_internal())
-                            .is_some();
-                    if recipient_sink {
-                        None
-                    } else {
-                        let mut audit = audit_reporter::WriteAudit::local(
-                            self.config,
-                            self.network,
-                            self.notification_transactions,
-                            &db,
-                        );
-                        let encoded = audit_reporter::small_value(&value).unwrap_or_default();
-                        if let Some(audit) = &mut audit {
-                            audit.before(
-                                &db,
-                                WriteTarget {
-                                    oid: *oid,
-                                    property,
-                                    array_index,
-                                    priority,
-                                    value: &encoded,
-                                },
-                            );
-                        }
-                        audit
-                    }
-                }
-                // Audited as the WriteProperty of the Channel's Present_Value
-                // it amounts to, from the device that sent the WriteGroup.
-                LocalWrite::WriteGroup {
-                    priority,
-                    requester,
-                    ..
-                } => {
-                    let mut audit = audit_reporter::WriteAudit::requested_by(
-                        self.config,
-                        self.network,
-                        self.notification_transactions,
-                        requester.clone(),
-                        None,
-                    );
-                    let encoded = audit_reporter::small_value(&value).unwrap_or_default();
-                    audit.before(
-                        &db,
-                        WriteTarget {
-                            oid: *oid,
-                            property: PropertyIdentifier::PRESENT_VALUE,
-                            array_index: None,
-                            priority: Some(priority),
-                            value: &encoded,
-                        },
-                    );
-                    Some(audit)
-                }
-                LocalWrite::ApplicationPresentValue
-                | LocalWrite::ApplicationControlledVariableValue
-                | LocalWrite::ApplicationAveragingSample
-                | LocalWrite::ApplicationAveragingMiss
-                | LocalWrite::ApplicationTrackingValue
-                | LocalWrite::ApplicationAccessInput(_) => None,
-            };
-            let value = match write {
-                LocalWrite::Property { property, .. } => {
-                    crate::local_references::localize(&db, *oid, property, value)
-                }
-                _ => value,
-            };
-            let null = crate::handlers::relinquish::is_null_value(&value);
-            let prepared = match write {
-                LocalWrite::Property {
-                    property,
-                    array_index,
-                    priority,
-                } => {
-                    let encoded = audit_reporter::small_value(&value).unwrap_or_default();
-                    audit.as_mut().and_then(|audit| {
-                        audit.commit_policy(
-                            &mut db,
-                            WriteTarget {
-                                oid: *oid,
-                                property,
-                                array_index,
-                                priority,
-                                value: &encoded,
-                            },
-                            &value,
-                        )
-                    })
-                }
-                LocalWrite::ApplicationPresentValue
-                | LocalWrite::ApplicationControlledVariableValue
-                | LocalWrite::ApplicationAveragingSample
-                | LocalWrite::ApplicationAveragingMiss
-                | LocalWrite::ApplicationTrackingValue
-                | LocalWrite::ApplicationAccessInput(_)
-                | LocalWrite::WriteGroup { .. } => None,
-            };
-            // The application's own Present_Value comes from this Device, which
-            // a tracked noncommandable Value publishes as its source (#1552).
-            let source = source.or(matches!(write, LocalWrite::ApplicationPresentValue)
-                .then_some(crate::LocalCommandSource::ServerDevice));
-            let command_origin =
-                source.and_then(|source| crate::command_source::resolve_local(&db, source).ok());
-            let result = prepared.unwrap_or_else(|| {
-                let object = db.get_mut(oid).expect("existence checked above");
-                match write {
-                    LocalWrite::Property {
-                        property,
-                        array_index,
-                        priority,
-                    } => {
-                        crate::device_view::check_executor_owned_write(*oid, property)?;
-                        crate::command_source::write_target(
-                            object,
-                            property,
-                            array_index,
-                            value,
-                            priority,
-                            command_origin.as_ref(),
-                        )
-                    }
-                    LocalWrite::ApplicationPresentValue => match &command_origin {
-                        Some(origin) => object.set_present_value_from_internal(value, origin),
-                        None => object.set_present_value_internal(value),
-                    },
-                    LocalWrite::ApplicationControlledVariableValue => {
-                        object.set_controlled_variable_value_internal(value)
-                    }
-                    LocalWrite::ApplicationAveragingSample => {
-                        object.add_averaging_sample_internal(Some(value))
-                    }
-                    LocalWrite::ApplicationAveragingMiss => {
-                        object.add_averaging_sample_internal(None)
-                    }
-                    LocalWrite::ApplicationTrackingValue => {
-                        object.set_tracking_value_internal(value)
-                    }
-                    LocalWrite::ApplicationAccessInput(input) => {
-                        object.report_access_input_internal(input.clone())
-                    }
-                    LocalWrite::WriteGroup { priority, .. } => object.write_property(
-                        PropertyIdentifier::PRESENT_VALUE,
-                        None,
-                        value,
-                        Some(priority),
-                    ),
-                }
-            });
-            staged.release(&mut db);
-            // A NULL the property left as it was succeeds unchanged
-            // (`handlers::relinquish`): audited as the write it is, with no
-            // post-write work, since nothing changed.
-            if let (
-                Err(error),
-                LocalWrite::Property {
-                    property,
-                    array_index,
-                    ..
+            let skips_delays = inhibit_delay && super::write_group::allows_delay_inhibit(object);
+            // Audited as the WriteProperty of the Channel's Present_Value
+            // it amounts to, from the device that sent the WriteGroup.
+            let mut audit = audit_reporter::WriteAudit::requested_by(
+                self.config,
+                self.network,
+                self.notification_transactions,
+                requester.clone(),
+                None,
+            );
+            let encoded = audit_reporter::small_value(&value).unwrap_or_default();
+            audit.before(
+                &db,
+                WriteTarget {
+                    oid: *oid,
+                    property: PropertyIdentifier::PRESENT_VALUE,
+                    array_index: None,
+                    priority: Some(priority),
+                    value: &encoded,
                 },
-            ) = (&result, write)
-            {
-                let object = db.get(oid).expect("existence checked above");
-                if null
-                    && crate::handlers::relinquish::leaves_unchanged(
-                        object,
-                        property,
-                        array_index,
-                        error,
-                    )
-                {
-                    if let Some(audit) = &mut audit {
-                        audit.committed(&mut db);
-                    }
-                    return Ok(None);
-                }
-            }
+            );
+            let result = db
+                .get_mut(oid)
+                .expect("existence checked above")
+                .write_property(
+                    PropertyIdentifier::PRESENT_VALUE,
+                    None,
+                    value,
+                    Some(priority),
+                );
+            staged.release(&mut db);
             if let Err(error) = result {
-                if let Some(audit) = &mut audit {
-                    audit.failed(&mut db, &error);
-                }
+                audit.failed(&mut db, &error);
                 return Err(error);
             }
-            if let Some(audit) = &mut audit {
-                audit.committed(&mut db);
+            audit.committed(&mut db);
+            skips_delays
+        } else {
+            // Everything else is bacnet-device-core's local write (#2446).
+            // A NULL the property left as it was succeeds unchanged
+            // (`bacnet_device_core::write::relinquish`), with no
+            // post-write work, since nothing changed.
+            match self.commit_local(&mut db, oid, write, value, staged)? {
+                Applied::Written => false,
+                Applied::Unchanged => return Ok(None),
             }
-            if renaming {
-                db.update_name_index(oid);
-            }
-            if input_reference {
-                db.check_input_reference(oid);
-            }
-            let staging_plans =
-                BACnetServer::<T>::take_staging_plans(&mut db, std::slice::from_ref(oid));
-            let mut command_runs = TakenRuns::take(self.db, &mut db, std::slice::from_ref(oid));
-            if group_skips_delays {
-                super::write_group::skip_delays(&mut command_runs, *oid);
-            }
-            let changes = snapshots.changes(&db, std::slice::from_ref(oid));
-            Ok(Some(Committed {
-                db,
-                oid: *oid,
-                life_safety,
-                changes,
-                staging_plans,
-                command_runs,
-            }))
+        };
+        let staging_plans =
+            BACnetServer::<T>::take_staging_plans(&mut db, std::slice::from_ref(oid));
+        let mut command_runs = TakenRuns::take(self.db, &mut db, std::slice::from_ref(oid));
+        if group_skips_delays {
+            super::write_group::skip_delays(&mut command_runs, *oid);
         }
-    }
-}
-
-/// The checks made under the write's guard before the audit hooks or the
-/// object see the value, in WriteProperty's order: the object exists, and
-/// for a property write, the array index fits the property (WriteProperty's
-/// own [`check_write_array_index`](crate::handlers::check_write_array_index))
-/// and a new Object_Name is free. The name check calls
-/// [`ObjectDatabase::check_name_available`] directly, which is what
-/// WriteProperty's `check_and_prepare_name_write` runs for a CharacterString.
-/// A Command's or Channel's write takes this path too; a Schedule's target
-/// writes run the same index gate in `schedule::deliver`.
-fn precheck(
-    db: &ObjectDatabase,
-    oid: &ObjectIdentifier,
-    write: LocalWrite<'_>,
-    value: &PropertyValue,
-) -> Result<(), Error> {
-    let object = db.get(oid).ok_or(Error::protocol(
-        ErrorClass::OBJECT,
-        ErrorCode::UNKNOWN_OBJECT,
-    ))?;
-    let LocalWrite::Property {
-        property,
-        array_index,
-        ..
-    } = write
-    else {
-        return Ok(());
-    };
-    crate::handlers::check_write_array_index(object, property, array_index)?;
-    match value {
-        PropertyValue::CharacterString(new_name) if property == PropertyIdentifier::OBJECT_NAME => {
-            db.check_name_available(oid, new_name)
-        }
-        _ => Ok(()),
+        let changes = snapshots.changes(&db, std::slice::from_ref(oid));
+        Ok(Some(Committed {
+            db,
+            oid: *oid,
+            life_safety,
+            changes,
+            staging_plans,
+            command_runs,
+        }))
     }
 }

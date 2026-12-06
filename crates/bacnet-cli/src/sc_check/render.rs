@@ -82,10 +82,23 @@ pub(super) fn human(
     for cert in &inspection.certificates {
         writeln!(output, "\n{}[{}]", cert.role, cert.index)?;
         writeln!(output, "  SHA-256: {}", cert.sha256)?;
+        if let Some(pin) = &cert.spki_sha256 {
+            writeln!(output, "  Key pin: {pin}")?;
+        }
         match &cert.metadata {
             Some(meta) => {
                 writeln!(output, "  Subject: {}", meta.subject)?;
                 writeln!(output, "  Issuer: {}", meta.issuer)?;
+                writeln!(
+                    output,
+                    "  Public key algorithm: {}",
+                    meta.public_key_algorithm
+                )?;
+                writeln!(
+                    output,
+                    "  Signature algorithm: {}",
+                    meta.signature_algorithm
+                )?;
                 writeln!(
                     output,
                     "  Public key algorithm OID: {}",

@@ -8,12 +8,15 @@ from rusty_bacnet import (
     BACnetClient, BACnetServer, Bbmd, BipEndpoint, ForeignDevice, Multicast,
     ObjectIdentifier, ObjectType, PropertyIdentifier as P, PropertyValue as V,
 )
+from port_retry import rerun_on_lost_port
 
 GROUP = "239.255.97.1"
 
 
 def free_port():
-    """A UDP port no socket holds now, for a group."""
+    """A UDP port no socket holds now, for a group. Another process can take
+    it before the group's listener binds it, so the tests that use one rerun
+    on a lost port (#2216)."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.bind(("0.0.0.0", 0))
         return probe.getsockname()[1]
@@ -86,6 +89,9 @@ class OptionTests(unittest.TestCase):
 @unittest.skipIf(sys.platform == "win32", "Windows multicast is untested")
 class LoopbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_client_discovers_a_server_through_their_group(self):
+        await rerun_on_lost_port(self.client_discovers_server)
+
+    async def client_discovers_server(self):
         group = Multicast(GROUP, port=free_port())
         server = BACnetServer(3201, interface="127.0.0.1", port=0,
                               broadcast_address="127.255.255.255",
@@ -102,7 +108,7 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
                 while device is None:
                     self.assertLess(asyncio.get_running_loop().time(), deadline,
                                     "the server was not discovered")
-                    await client.who_is(3201, 3201)
+                    await client.who_is(low=3201, high=3201)
                     await asyncio.sleep(0.2)
                     device = await client.get_device(3201)
                 self.assertEqual(device.object_identifier,
@@ -115,6 +121,9 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
             await server.stop()
 
     async def test_a_member_discovers_the_bbmd_that_serves_its_group(self):
+        await rerun_on_lost_port(self.member_discovers_bbmd)
+
+    async def member_discovers_bbmd(self):
         group = Multicast(GROUP, port=free_port())
         server = BACnetServer(3202, interface="127.0.0.1", port=0,
                               broadcast_address="127.255.255.255",
@@ -132,7 +141,7 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
                 while device is None:
                     self.assertLess(asyncio.get_running_loop().time(), deadline,
                                     "the BBMD was not discovered")
-                    await client.who_is(3202, 3202)
+                    await client.who_is(low=3202, high=3202)
                     await asyncio.sleep(0.2)
                     device = await client.get_device(3202)
                 oid = ObjectIdentifier(ObjectType.NETWORK_PORT, 1)

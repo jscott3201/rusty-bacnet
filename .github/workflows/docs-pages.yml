@@ -8,6 +8,11 @@ on:
       - '.github/workflows/docs-pages.yml'
       # The embedded page's size test reads the firmware budgets (#1771).
       - 'firmware/link/*-budget.toml'
+      # The generated Python and Rust reference pages are checked against
+      # their sources (#2427).
+      - 'crates/rusty-bacnet/rusty_bacnet.pyi'
+      - 'Cargo.toml'
+      - 'crates/*/Cargo.toml'
   workflow_dispatch:
     inputs:
       publish:
@@ -31,7 +36,9 @@ jobs:
   validate:
     name: Docs validation
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    # On 2026-12-03 one run took 29 minutes, one was cancelled at the old
+    # 35-minute limit in the end-to-end tests, and its re-run passed in 20.
+    timeout-minutes: 50
     permissions:
       contents: read
     defaults:
@@ -57,6 +64,20 @@ jobs:
           test "$GITHUB_REF" = 'refs/heads/dev'
           [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$EXPECTED_SHA" = "$GITHUB_SHA"
+      # A unit test holds each website sample to the release's tag (#2648);
+      # the checkout has no tags. Only a missing tag is no error: in the
+      # release PR, before the tag exists, every sample is on the release.
+      - name: Fetch the site release's tag
+        id: release-tag
+        run: |
+          release=$(sed -n "s/^export const release = '\([0-9.]*\)';$/\1/p" src/lib/site.mjs)
+          status=0
+          git ls-remote --exit-code --tags origin "refs/tags/v$release" > /dev/null || status=$?
+          case "$status" in
+            0) git fetch --no-tags --depth=1 origin "refs/tags/v$release:refs/tags/v$release" ;;
+            2) echo "No tag v$release yet." ;;
+            *) exit "$status" ;;
+          esac
       - name: Set up Node 24
         id: node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6

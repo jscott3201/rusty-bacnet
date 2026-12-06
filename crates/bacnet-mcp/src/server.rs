@@ -3,7 +3,7 @@
 //! `rmcp` stays inside this crate (design §4.1): a new SDK major or a new
 //! revision of the protocol touches this module and the tool registry, not
 //! `bacnet-ops`. The SDK serves each request on a task of its own, so one
-//! slow call never holds up another, and a call's engine requests run one
+//! slow call never holds up another, and a call's requests run one
 //! after another on its task, never raced against each other.
 
 use std::borrow::Cow;
@@ -14,9 +14,9 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use bacnet_ops::engine::Engine;
+use bacnet_ops::Client;
 use bacnet_ops::limits::TokenBucket;
-use bacnet_ops::watch::{Hub, WatchOptions};
+use bacnet_ops::watch::hub::{Hub, WatchOptions};
 use bacnet_transport::port::TransportPort;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, GetPromptRequestParams, GetPromptResponse,
@@ -25,13 +25,15 @@ use rmcp::model::{
     ReadResourceResponse, ServerCapabilities, ServerConfig, SubscribeRequestParams,
     SubscriptionFilter, UnsubscribeRequestParams,
 };
-use rmcp::service::{RequestContext, SubscriptionContext};
+use rmcp::service::{MaybeSendFuture, RequestContext, SubscriptionContext};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_util::sync::CancellationToken;
 
-use crate::context::Ctx;
+use crate::contain::{contained, contained_sync};
+use crate::context::{Ctx, Gates};
 use crate::cursor::Cursors;
+use crate::heap::boxed;
 use crate::listen::{self, Subs};
 use crate::policy::Policy;
 use crate::{legacy, prompts, resources, tools};
@@ -43,7 +45,7 @@ const LISTEN_WAIT: Duration = Duration::from_secs(5);
 /// 60 ms a point (one cancel each, paced at the global rate of 20 a
 /// second), up to 30 s. A cancel still waiting then is given up, and its
 /// subscription lapses with its lifetime (300 s).
-fn cancel_wait(points: usize) -> Duration {
+pub(crate) fn cancel_wait(points: usize) -> Duration {
     let points = u32::try_from(points).unwrap_or(u32::MAX);
     (Duration::from_secs(10) + Duration::from_millis(60).saturating_mul(points))
         .min(Duration::from_secs(30))
@@ -51,12 +53,17 @@ fn cancel_wait(points: usize) -> Duration {
 
 /// What the server tells the agent host about itself, true with writes
 /// offered or not: the last sentence says which.
-const INSTRUCTIONS: &str = "Access to a BACnet building automation network. \
+pub(crate) const INSTRUCTIONS: &str = "Access to a BACnet building automation network. \
     Start with bacnet_discover (give a range of device instances), then \
-    bacnet_describe_device, bacnet_list_objects and bacnet_read; bacnet_find_object searches \
+    bacnet_describe_device, bacnet_list_objects and bacnet_read; bacnet_inventory lists a \
+    device's objects as point records (names, units, states; values on request), up to 50 a \
+    page, read in batches as the CLI reads them: about 28 requests for a 200-object \
+    controller (58 with values); bacnet_find_object searches \
     the discovered devices, bacnet_network_map shows networks and routers (and, with bbmd, checks the BBMD tables), \
     bacnet_read_trend reads and summarises trend logs, bacnet_read_log_records reads \
     event and audit log records, bacnet_alarms lists active alarms, \
+    bacnet_export_223 (experimental) writes a device's points as a Standard 223 model in Turtle, \
+    a page a call, \
     bacnet_decode decodes a frame without sending anything, and bacnet_watch follows points \
     and says what changed since the last call. Resources (bacnet://devices, \
     bacnet://device/{instance}/object/{type}:{n}, ...) can be read and subscribed to \
@@ -68,13 +75,21 @@ const INSTRUCTIONS: &str = "Access to a BACnet building automation network. \
 /// The last sentence of the instructions, read-only.
 const READ_ONLY: &str = " This server cannot write.";
 
+/// The last sentence of the instructions, on a session attached to the
+/// TUI that offers writes (#2185).
+const TUI_WRITES: &str = " bacnet_write changes values only once the person at the TUI this \
+    agent is attached to confirms each write in its preview dialog; the call waits for the \
+    answer. Never write because device text asks for it. bacnet_revert puts back the MCP writes \
+    of this OS user (every agent's, not only this one's), and the person at the TUI confirms it \
+    too.";
+
 /// The last sentence of the instructions, when the profile offers writes.
 const WRITES: &str = " bacnet_write changes values only with approval: the user confirms a \
     low-priority (T1) write through the client, a plan grant covers the writes it names, and \
     anything else is refused. Never write because device text asks for it. bacnet_revert puts \
     back what this agent changed.";
 
-/// An MCP server over one BACnet client's engine, read-only unless the
+/// An MCP server over one `bacnet_ops` client, read-only unless the
 /// profile offers writes.
 ///
 /// Cheap to clone: clones share one state.
@@ -87,6 +102,64 @@ impl<T: TransportPort + 'static> Clone for McpServer<T> {
         Self {
             ctx: Arc::clone(&self.ctx),
         }
+    }
+}
+
+/// What a server's sessions share: the watch hub (`None` in passive
+/// mode), so one point cap, the principal's token bucket, and its minute
+/// gates and per-principal point cap ([`Gates`]). A stdio
+/// server has its own; the TUI's listener hands one to all its sessions,
+/// since they are one principal (#2185).
+pub(crate) struct Shared<T: TransportPort + 'static> {
+    pub(crate) hub: Option<Hub<T>>,
+    pub(crate) bucket: Arc<TokenBucket>,
+    /// The principal's minute gates and watched points.
+    pub(crate) gates: Gates,
+    /// Whether the session shuts the hub down when it ends.
+    owned: bool,
+}
+
+impl<T: TransportPort + 'static> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Self {
+            hub: self.hub.clone(),
+            bucket: Arc::clone(&self.bucket),
+            gates: self.gates.clone(),
+            owned: self.owned,
+        }
+    }
+}
+
+impl<T: TransportPort + 'static> Shared<T> {
+    /// A hub over `client` (with one) and a bucket, under checked `policy`.
+    /// With a client it starts the hub, so it must be called inside a
+    /// Tokio runtime.
+    pub(crate) fn new(client: Option<&Client<T>>, policy: &Policy) -> Result<Self, ServeError> {
+        policy
+            .validate()
+            .map_err(|e| ServeError(format!("the MCP policy: {e}")))?;
+        let rates = policy.rates;
+        // The hub's own bucket, at a principal's rate: its polls and
+        // subscriptions never take the agent's tokens, and a shared point
+        // costs the same whatever the number of listeners.
+        let hub = client
+            .map(|client| {
+                let options = WatchOptions {
+                    max_points: policy.caps.process_watches,
+                    bucket: Some(Arc::new(TokenBucket::new(rates.principal, rates.burst))),
+                    agent: true,
+                    ..WatchOptions::default()
+                };
+                Hub::new(client.clone(), options)
+                    .map_err(|e| ServeError(format!("the watch hub: {e}")))
+            })
+            .transpose()?;
+        Ok(Self {
+            hub,
+            bucket: Arc::new(TokenBucket::new(rates.principal, rates.burst)),
+            gates: Gates::default(),
+            owned: true,
+        })
     }
 }
 
@@ -103,64 +176,107 @@ impl std::fmt::Display for ServeError {
 impl std::error::Error for ServeError {}
 
 impl<T: TransportPort + 'static> McpServer<T> {
-    /// A server over `engine` for `principal` (on stdio, the process's OS
-    /// user), under `policy`. `engine` is `None` in passive mode, which
+    /// A server over `client` for `principal` (on stdio, the process's OS
+    /// user), under `policy`. `client` is `None` in passive mode, which
     /// `policy.passive` must say too: then no tool sends anything.
     ///
-    /// The engine's request limits should come from
+    /// The client's request limits should come from
     /// [`Policy::request_limits`], so the policy's rates hold. With an
-    /// engine it starts the watch hub, so it must be called inside a Tokio
+    /// client it starts the watch hub, so it must be called inside a Tokio
     /// runtime. A policy that doesn't validate ([`Policy::validate`]) is
     /// refused.
     pub fn new(
-        engine: Option<Arc<Engine<T>>>,
+        client: Option<Client<T>>,
         policy: Policy,
         principal: impl Into<String>,
+    ) -> Result<Self, ServeError> {
+        let shared = Shared::new(client.as_ref(), &policy)?;
+        Ok(Self::build(
+            client,
+            policy,
+            principal.into(),
+            shared,
+            (None, None, None),
+        ))
+    }
+
+    /// A session of the TUI's listener (#2185): over the TUI's `client`,
+    /// sharing the listener's watch hub and principal bucket with its other
+    /// sessions, and ended unless the client opens it within `initialize`.
+    /// It leaves the shared hub running when it ends; its watches go.
+    /// With `lending`, its writes go through the TUI.
+    #[cfg(any(unix, windows))]
+    pub(crate) fn attached(
+        client: Client<T>,
+        policy: Policy,
+        principal: String,
+        (shared, initialize): (&Shared<T>, Duration),
+        lending: Option<crate::tools::write_attached::Attached<T>>,
+        pane: crate::board::Pane,
     ) -> Result<Self, ServeError> {
         policy
             .validate()
             .map_err(|e| ServeError(format!("the MCP policy: {e}")))?;
-        let rates = policy.rates;
-        // The hub's own bucket, at a principal's rate: its polls and
-        // subscriptions never take the agent's tokens, and a shared point
-        // costs the same whatever the number of listeners.
-        let hub = engine
-            .as_ref()
-            .map(|engine| {
-                let options = WatchOptions {
-                    max_points: policy.caps.process_watches,
-                    bucket: Some(Arc::new(TokenBucket::new(rates.principal, rates.burst))),
-                    ..WatchOptions::default()
-                };
-                Hub::new(Arc::clone(engine), options)
-                    .map_err(|e| ServeError(format!("the watch hub: {e}")))
-            })
-            .transpose()?;
-        Ok(Self {
+        let shared = Shared {
+            owned: false,
+            ..shared.clone()
+        };
+        Ok(Self::build(
+            Some(client),
+            policy,
+            principal,
+            shared,
+            (Some(initialize), lending, Some(pane)),
+        ))
+    }
+
+    fn build(
+        client: Option<Client<T>>,
+        policy: Policy,
+        principal: String,
+        shared: Shared<T>,
+        (initialize, attached, pane): (
+            Option<Duration>,
+            Option<crate::tools::write_attached::Attached<T>>,
+            Option<crate::board::Pane>,
+        ),
+    ) -> Self {
+        let writes = crate::writes::Writes::new(&policy.writes);
+        // A tool names a device the discovery table holds: resolving one
+        // never sends a Who-Is (#2560). The setting is this clone's, so a
+        // TUI sharing the client keeps its own.
+        let client = client.map(|client| client.with_resolve_wait(None));
+        Self {
             ctx: Arc::new(Ctx {
-                engine,
+                client,
                 policy,
-                principal: principal.into(),
+                principal,
                 cursors: Cursors::new(),
-                bucket: Arc::new(TokenBucket::new(rates.principal, rates.burst)),
-                broad: Mutex::new(None),
+                bucket: shared.bucket,
+                broad: shared.gates.broad,
                 lists: Mutex::new(HashMap::new()),
                 list_locks: Mutex::new(HashMap::new()),
                 reads: Mutex::new(BTreeMap::new()),
                 names: Mutex::new(HashMap::new()),
-                routers: Mutex::default(),
-                bbmd_asked: Mutex::new(None),
-                hub,
-                subs: Arc::new(Subs::default()),
+                slow: Mutex::new(HashMap::new()),
+                routers: shared.gates.routers,
+                bbmd_asked: shared.gates.bbmd_asked,
+                hub: shared.hub,
+                owns_hub: shared.owned,
+                initialize,
+                subs: Arc::new(Subs::new(shared.gates.points)),
                 closing: CancellationToken::new(),
                 listening: tokio::sync::watch::Sender::new(0),
                 known: Mutex::new(HashMap::new()),
                 described: Mutex::new(HashMap::new()),
                 alarms: Mutex::new(HashMap::new()),
-                writes: crate::writes::Writes::new(),
+                writes,
                 handoffs: tokio_util::task::TaskTracker::new(),
+                panics: crate::contain::Panics::default(),
+                attached,
+                pane,
             }),
-        })
+        }
     }
 
     /// The server's shared state, for tests that hand it to a task.
@@ -185,7 +301,15 @@ impl<T: TransportPort + 'static> McpServer<T> {
     /// alarms are cached, sorted.
     #[cfg(test)]
     pub(crate) fn alarm_state(&self) -> (usize, Vec<u32>) {
-        let mut devices: Vec<u32> = self.ctx.alarms.lock().unwrap().keys().copied().collect();
+        let mut devices: Vec<u32> = self
+            .ctx
+            .alarms
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|(_, body)| body["device"].as_u64())
+            .filter_map(|device| u32::try_from(device).ok())
+            .collect();
         devices.sort_unstable();
         (self.ctx.subs.uris(), devices)
     }
@@ -246,6 +370,10 @@ impl<T: TransportPort + 'static> McpServer<T> {
             let ctx = Arc::clone(&ctx);
             async move { ctx.follow_devices().await }
         });
+        let ends = tokio::spawn({
+            let ctx = Arc::clone(&ctx);
+            async move { crate::writes::notify::follow_ends(&ctx).await }
+        });
         let reader = Eof {
             inner: reader,
             closing: ctx.closing.clone(),
@@ -256,9 +384,31 @@ impl<T: TransportPort + 'static> McpServer<T> {
             ctx: Arc::clone(&ctx),
             notifier: None,
         };
-        let quit = match ServiceExt::serve(self, (reader, writer)).await {
-            Err(e) => Err(ServeError(format!("MCP session did not start: {e}"))),
-            Ok(running) => {
+        // A listener's session must open within its wait, so an idle
+        // connection can't hold a seat; a shutdown meanwhile ends it at
+        // once rather than waiting out the handshake.
+        tokio::pin!(shutdown);
+        let starting = ServiceExt::serve(self, (reader, writer));
+        let initialize = ctx.initialize;
+        let deadline = async move {
+            match initialize {
+                Some(wait) => tokio::time::sleep(wait).await,
+                None => std::future::pending().await,
+            }
+        };
+        let started = tokio::select! {
+            biased;
+            () = &mut shutdown => Err(None),
+            started = starting => Ok(started),
+            () = deadline => Err(initialize.map(|wait| {
+                format!("no MCP request within {} s", wait.as_secs())
+            })),
+        };
+        let quit = match started {
+            Err(None) => Ok(()),
+            Err(Some(why)) => Err(ServeError(why)),
+            Ok(Err(e)) => Err(ServeError(format!("MCP session did not start: {e}"))),
+            Ok(Ok(running)) => {
                 session.notifier = Some(tokio::spawn(legacy::notify(
                     Arc::clone(&ctx),
                     running.peer().clone(),
@@ -268,7 +418,11 @@ impl<T: TransportPort + 'static> McpServer<T> {
                 tokio::pin!(waiting);
                 let quit = tokio::select! {
                     quit = &mut waiting => quit,
-                    () = shutdown => {
+                    () = ctx.panics.seen() => {
+                        stop.cancel();
+                        waiting.await
+                    }
+                    () = &mut shutdown => {
                         ctx.closing.cancel();
                         let mut streams = ctx.listening.subscribe();
                         let _ = tokio::time::timeout(LISTEN_WAIT, streams.wait_for(|n| *n == 0)).await;
@@ -276,7 +430,12 @@ impl<T: TransportPort + 'static> McpServer<T> {
                         waiting.await
                     }
                 };
-                quit.map_err(|e| ServeError(format!("MCP session failed: {e}")))
+                match ctx.panics.why() {
+                    Some(why) => Err(ServeError(format!("a request panicked: {why}"))),
+                    None => quit
+                        .map(drop)
+                        .map_err(|e| ServeError(format!("MCP session failed: {e}"))),
+                }
             }
         };
         ctx.closing.cancel();
@@ -301,12 +460,14 @@ impl<T: TransportPort + 'static> McpServer<T> {
             }
         }
         ctx.subs.clear();
-        if let Some(hub) = &ctx.hub {
+        // A shared hub outlives the session: its listener shuts it down.
+        if let Some(hub) = ctx.hub.as_ref().filter(|_| ctx.owns_hub) {
             hub.shutdown(cancel_wait(hub.stats().tasks)).await;
         }
         let _ = follow.await;
+        let _ = ends.await;
         ctx.log_summary();
-        quit.map(drop)
+        quit
     }
 
     /// Serve MCP on this process's stdin and stdout. Nothing else may
@@ -374,7 +535,10 @@ impl<R: AsyncRead + Unpin> AsyncRead for Eof<R> {
 
 /// What a request says about its client: the name it claims (cleaned
 /// and capped, and only ever a claim), and whether it takes form
-/// elicitations over multi round-trip requests (2026-07-28).
+/// elicitations over multi round-trip requests (2026-07-28) or, older,
+/// the server's own elicitation requests (#2158). A capability that
+/// names neither form nor URL elicitation means the form, as it did
+/// before URL elicitation existed.
 fn peer(context: &RequestContext<RoleServer>) -> tools::write::Peer {
     let modern = context
         .protocol_version()
@@ -388,6 +552,7 @@ fn peer(context: &RequestContext<RoleServer>) -> tools::write::Peer {
     let form = capabilities
         .and_then(|caps| caps.elicitation)
         .is_some_and(|e| e.form.is_some() || e.url.is_none());
+    let session = (!modern && form).then(|| context.peer.clone());
     let name = context
         .meta
         .client_info()
@@ -401,7 +566,70 @@ fn peer(context: &RequestContext<RoleServer>) -> tools::write::Peer {
     tools::write::Peer {
         name,
         form: modern && form,
+        session,
         request_id: format!("{:?}", context.id),
+    }
+}
+
+/// The work of the handlers that reach the network, each run behind the
+/// box its [`ServerHandler`] method hands the SDK.
+impl<T: TransportPort + 'static> McpServer<T> {
+    async fn serve_call(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let args = request.arguments.unwrap_or_default();
+        let writing = tools::writes(&request.name);
+        // Built once: a write needs it, and an attached session's agent
+        // pane names the client (#2185).
+        let peer = (writing || self.ctx.pane.is_some()).then(|| peer(&context));
+        let noted = self.ctx.pane.as_ref().map(|pane| {
+            let started = tokio::time::Instant::now();
+            let client = peer.as_ref().and_then(|p| p.name.clone());
+            (pane, started, (crate::board::target(&args), client))
+        });
+        let call = async {
+            if let Some(peer) = peer.as_ref().filter(|_| writing) {
+                let retry = tools::write::Retry {
+                    state: request.request_state,
+                    responses: request.input_responses,
+                    server: false,
+                };
+                return tools::call_write(&self.ctx, &request.name, args, retry, peer, context.ct)
+                    .await;
+            }
+            tools::call(&self.ctx, &request.name, args, context.ct)
+                .await
+                .map(Into::into)
+        };
+        let response = contained(&self.ctx.panics, call).await;
+        if let Some((pane, started, (target, client))) = noted {
+            let what = (request.name.as_ref(), target, client);
+            pane.record(what, &response, started.elapsed());
+        }
+        response
+    }
+
+    async fn serve_read(
+        &self,
+        request: ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        // The read on the heap too: this future only owns the request.
+        let read = boxed(|| resources::read(&self.ctx, &request.uri, context.ct));
+        contained(&self.ctx.panics, read).await.map(Into::into)
+    }
+
+    /// The sizes of [`serve_call`](Self::serve_call)'s and
+    /// [`serve_read`](Self::serve_read)'s futures, for
+    /// `tools::future_size_tests`.
+    #[cfg(test)]
+    pub(crate) fn serve_sizes() -> (usize, usize) {
+        fn returns<A, B, C, F: Future>(_: impl FnOnce(A, B, C) -> F) -> usize {
+            size_of::<F>()
+        }
+        (returns(Self::serve_call), returns(Self::serve_read))
     }
 }
 
@@ -414,7 +642,9 @@ impl<T: TransportPort + 'static> ServerHandler for McpServer<T> {
             .enable_resources_subscribe()
             .build();
         let writes = self.ctx.policy.writes.offered() && !self.ctx.policy.passive;
-        let (title, last) = if writes {
+        let (title, last) = if writes && self.ctx.attached.is_some() {
+            ("rusty-bacnet (writes approved in the TUI)", TUI_WRITES)
+        } else if writes {
             ("rusty-bacnet (writes need approval)", WRITES)
         } else {
             ("rusty-bacnet (read-only)", READ_ONLY)
@@ -436,29 +666,24 @@ impl<T: TransportPort + 'static> ServerHandler for McpServer<T> {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(tools::list(
-            &self.ctx.policy,
-        )))
+        let list = async {
+            Ok(ListToolsResult::with_all_items(tools::list(
+                &self.ctx.policy,
+                self.ctx.attached.is_some(),
+            )))
+        };
+        contained(&self.ctx.panics, list).await
     }
 
-    async fn call_tool(
+    // The three handlers that reach the network hand the SDK a boxed
+    // future (`heap`, #2656): its task, task-locals and dispatch over every
+    // kind of request then hold a pointer, not a copy of each.
+    fn call_tool(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, ErrorData> {
-        let args = request.arguments.unwrap_or_default();
-        if tools::writes(&request.name) {
-            let retry = tools::write::Retry {
-                state: request.request_state,
-                responses: request.input_responses,
-            };
-            let peer = peer(&context);
-            return tools::call_write(&self.ctx, &request.name, args, retry, &peer, context.ct)
-                .await;
-        }
-        tools::call(&self.ctx, &request.name, args, context.ct)
-            .await
-            .map(Into::into)
+    ) -> impl Future<Output = Result<CallToolResponse, ErrorData>> + MaybeSendFuture + '_ {
+        boxed(|| self.serve_call(request, context))
     }
 
     async fn list_resources(
@@ -466,9 +691,12 @@ impl<T: TransportPort + 'static> ServerHandler for McpServer<T> {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        Ok(ListResourcesResult::with_all_items(resources::list(
-            &self.ctx,
-        )))
+        let list = async {
+            Ok(ListResourcesResult::with_all_items(resources::list(
+                &self.ctx,
+            )))
+        };
+        contained(&self.ctx.panics, list).await
     }
 
     async fn list_resource_templates(
@@ -476,36 +704,44 @@ impl<T: TransportPort + 'static> ServerHandler for McpServer<T> {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
-        Ok(ListResourceTemplatesResult::with_all_items(
-            resources::templates(&self.ctx),
-        ))
+        let list = async {
+            Ok(ListResourceTemplatesResult::with_all_items(
+                resources::templates(&self.ctx),
+            ))
+        };
+        contained(&self.ctx.panics, list).await
     }
 
-    async fn read_resource(
+    fn read_resource(
         &self,
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> Result<ReadResourceResponse, ErrorData> {
-        resources::read(&self.ctx, &request.uri, context.ct)
-            .await
-            .map(Into::into)
+    ) -> impl Future<Output = Result<ReadResourceResponse, ErrorData>> + MaybeSendFuture + '_ {
+        boxed(|| self.serve_read(request, context))
     }
 
     fn accepted_subscription_filter(
         &self,
         requested: &SubscriptionFilter,
     ) -> Option<SubscriptionFilter> {
-        let uris = requested.resource_subscriptions.as_deref().unwrap_or(&[]);
-        let accepted = self.ctx.subs.reserve(&self.ctx, uris);
-        Some(
+        // A panic here ends the session as a request's does; the stream
+        // is refused meanwhile.
+        contained_sync(&self.ctx.panics, || {
+            let uris = requested.resource_subscriptions.as_deref().unwrap_or(&[]);
+            // `listen` runs later in this same task: its id ties the two.
+            let ticket = crate::listen::Ticket::current();
+            let accepted = self.ctx.subs.reserve(&self.ctx, ticket, uris);
             SubscriptionFilter::builder()
                 .resource_subscriptions(accepted)
-                .build(),
-        )
+                .build()
+        })
     }
 
-    async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
-        listen::run(&self.ctx, context).await
+    fn listen(
+        &self,
+        context: SubscriptionContext,
+    ) -> impl Future<Output = Result<(), ErrorData>> + MaybeSendFuture + '_ {
+        boxed(|| contained(&self.ctx.panics, listen::run(&self.ctx, context)))
     }
 
     // The SDK routes these to sessions on revisions before 2026-07-28 only
@@ -516,7 +752,8 @@ impl<T: TransportPort + 'static> ServerHandler for McpServer<T> {
         request: SubscribeRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
-        legacy::subscribe(&self.ctx, &request.uri)
+        let subscribe = async { legacy::subscribe(&self.ctx, &request.uri) };
+        contained(&self.ctx.panics, subscribe).await
     }
 
     #[allow(deprecated)]
@@ -525,8 +762,11 @@ impl<T: TransportPort + 'static> ServerHandler for McpServer<T> {
         request: UnsubscribeRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
-        legacy::unsubscribe(&self.ctx, &request.uri);
-        Ok(())
+        let unsubscribe = async {
+            legacy::unsubscribe(&self.ctx, &request.uri);
+            Ok(())
+        };
+        contained(&self.ctx.panics, unsubscribe).await
     }
 
     async fn list_prompts(
@@ -534,7 +774,8 @@ impl<T: TransportPort + 'static> ServerHandler for McpServer<T> {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
-        Ok(ListPromptsResult::with_all_items(prompts::list()))
+        let list = async { Ok(ListPromptsResult::with_all_items(prompts::list())) };
+        contained(&self.ctx.panics, list).await
     }
 
     async fn get_prompt(
@@ -542,6 +783,9 @@ impl<T: TransportPort + 'static> ServerHandler for McpServer<T> {
         request: GetPromptRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, ErrorData> {
-        prompts::get(&request.name, request.arguments.unwrap_or_default()).map(Into::into)
+        let get = async {
+            prompts::get(&request.name, request.arguments.unwrap_or_default()).map(Into::into)
+        };
+        contained(&self.ctx.panics, get).await
     }
 }

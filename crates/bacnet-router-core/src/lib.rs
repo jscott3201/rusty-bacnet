@@ -206,7 +206,8 @@
 //! come back round a loop, and is dropped (`tests/loops.rs`, #2021).
 //!
 //! Rules of this stack beyond the clause, each tested in the same files:
-//! the 18-octet address bound (#1141, #1198); a DADR beside DNET 0xFFFF
+//! the 18-octet address bound (#1141, #1198), and a link source of at
+//! least one octet (#2851); a DADR beside DNET 0xFFFF
 //! (#1379); group DADRs, where only an Unconfirmed-Request for a group of
 //! the delivery port's own goes on, as that port's broadcast (#1504,
 //! #1677); the relay back out the arrival port of a
@@ -237,6 +238,25 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_debug_implementations)]
 #![warn(clippy::must_use_candidate)]
+// The router reads frames off the wire, so nothing it reads may make it
+// panic (#2916): no unchecked index or slice, and no unwrap, expect or
+// panic!. A site that can't panic says why in an allow. Tests may do all of
+// these.
+#![deny(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic
+)]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic
+    )
+)]
 
 #[cfg(test)]
 extern crate std;

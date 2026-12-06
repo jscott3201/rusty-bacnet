@@ -61,6 +61,7 @@ macro_rules! without_interface_list {
 
 pub mod any;
 pub mod bbmd;
+pub mod bbmd_lookup;
 pub mod bip;
 #[cfg(feature = "ipv6")]
 #[cfg_attr(docsrs, doc(cfg(feature = "ipv6")))]
@@ -70,6 +71,7 @@ mod direct_response;
 #[cfg(feature = "ethernet")]
 #[cfg_attr(docsrs, doc(cfg(feature = "ethernet")))]
 pub mod ethernet;
+mod io_context;
 mod local_addresses;
 pub mod loopback;
 pub mod mstp;
@@ -79,7 +81,17 @@ pub mod mstp_serial;
 mod npdu_channel;
 pub mod port;
 mod port_ownership;
+/// Reruns a test whose reserved port another process takes (#2225).
+#[cfg(test)]
+// Only the loopback multicast tests rerun, and they run on Linux and macOS.
+#[cfg_attr(
+    not(any(target_os = "linux", target_vendor = "apple")),
+    allow(dead_code)
+)]
+#[path = "../../bacnet-endpoint/tests/support/port_retry.rs"]
+mod port_retry;
 mod principal;
+mod rate_table;
 mod runtime_clock;
 pub mod sc;
 pub mod sc_frame;
@@ -90,10 +102,14 @@ mod sc_limits;
 #[cfg(feature = "sc-tls")]
 #[cfg_attr(docsrs, doc(cfg(feature = "sc-tls")))]
 pub mod sc_tls;
+pub(crate) mod stopping;
 mod sys;
 pub mod tap;
 #[cfg(feature = "sc-tls")]
 mod tcp_connect;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_transport;
 #[cfg(feature = "sc-tls")]
 mod tls_reject;
 mod udp_metadata;

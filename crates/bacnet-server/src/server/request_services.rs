@@ -14,7 +14,7 @@ pub(super) struct RequestServices<T: TransportPort + 'static> {
     pub(super) seg_ack_senders: Arc<segmented_send::SegmentedSendRegistry>,
     pub(super) seg_send_permits: Arc<Semaphore>,
     pub(super) cov_in_flight: Arc<Semaphore>,
-    pub(super) learned_routers: Arc<Mutex<LearnedRouterCache>>,
+    pub(super) learned_routers: Arc<RouterLearning>,
     pub(super) notification_transactions: Arc<NotificationTransactions>,
     pub(super) device_bindings: Arc<RwLock<DeviceBindingTable>>,
     pub(super) comm_state: Arc<CommState>,
@@ -27,6 +27,12 @@ pub(super) struct RequestServices<T: TransportPort + 'static> {
     /// The server's throttles on warnings a peer can set off.
     pub(super) warnings: Arc<InboundWarnings>,
     pub(super) config: Arc<ServerConfig>,
+    /// What the Device's Protocol_Services_Supported lists: the server's
+    /// services, or on a node with a client role the node's (#2617).
+    pub(super) execution: crate::device_view::DeviceExecution,
+    /// On a node's seat, where a segmented request the server reassembled
+    /// goes when the node's client hears a copy of it (#2743).
+    pub(super) client_copies: Option<bacnet_endpoint_core::seat::ClientCopies>,
 }
 
 /// The server's throttles on warnings a peer can set off once per packet
@@ -64,6 +70,8 @@ impl<T: TransportPort + 'static> Clone for RequestServices<T> {
             mutation_decisions: Arc::clone(&self.mutation_decisions),
             warnings: Arc::clone(&self.warnings),
             config: Arc::clone(&self.config),
+            execution: self.execution,
+            client_copies: self.client_copies.clone(),
         }
     }
 }
@@ -81,7 +89,7 @@ pub(super) struct UnconfirmedServices<T: TransportPort + 'static> {
     pub(super) discovery_limiter: Arc<DiscoveryLimiter>,
     pub(super) time_sync_limiter: Arc<TimeSyncLimiter>,
     pub(super) notification_transactions: Arc<NotificationTransactions>,
-    pub(super) learned_routers: Arc<Mutex<LearnedRouterCache>>,
+    pub(super) learned_routers: Arc<RouterLearning>,
     pub(super) event_suppressions: Arc<super::event_suppression::EventSuppressions>,
     pub(super) received_event_log: Arc<super::received_event_log::ReceivedEventLog>,
     pub(super) cov_table: Arc<RwLock<CovSubscriptionTable>>,
@@ -146,6 +154,7 @@ impl<T: TransportPort + 'static> UnconfirmedServices<T> {
             suppressions: &self.event_suppressions,
             retry_timeout_ms: self.config.cov_retry_timeout_ms,
             local_apdu_capacity: u32::from(self.config.device.max_apdu_length()),
+            device: crate::local_device::initiating_device(&self.config.device),
         }
     }
 }
@@ -172,6 +181,21 @@ impl<T: TransportPort + 'static> RequestServices<T> {
             suppressions: &self.event_suppressions,
             retry_timeout_ms: self.config.cov_retry_timeout_ms,
             local_apdu_capacity: u32::from(self.config.device.max_apdu_length()),
+            device: crate::local_device::initiating_device(&self.config.device),
+        }
+    }
+
+    /// The COV notification view of these handles, made where a request
+    /// needs it rather than held across its response.
+    pub(super) fn cov_context(&self) -> super::cov_notify_context::CovNotifyContext<'_, T> {
+        super::cov_notify_context::CovNotifyContext {
+            db: &self.db,
+            network: &self.network,
+            cov_table: &self.cov_table,
+            cov_in_flight: &self.cov_in_flight,
+            notification_transactions: &self.notification_transactions,
+            comm_state: &self.comm_state,
+            config: &self.config,
         }
     }
 
@@ -192,14 +216,17 @@ impl<T: TransportPort + 'static> RequestServices<T> {
         network: Arc<NetworkLayer<T>>,
         config: impl Into<Arc<ServerConfig>>,
     ) -> Self {
+        let config = config.into();
         Self {
             db: Arc::new(RwLock::new(ObjectDatabase::new())),
             network,
-            cov_table: Arc::new(RwLock::new(CovSubscriptionTable::new())),
+            cov_table: Arc::new(RwLock::new(
+                CovSubscriptionTable::new().with_flight_timing(config.cov_flight_timing()),
+            )),
             seg_ack_senders: Arc::new(segmented_send::SegmentedSendRegistry::default()),
             seg_send_permits: Arc::new(Semaphore::new(MAX_SEG_SENDERS)),
             cov_in_flight: Arc::new(Semaphore::new(1)),
-            learned_routers: Arc::new(Mutex::new(LearnedRouterCache::new())),
+            learned_routers: Arc::new(RouterLearning::new()),
             notification_transactions: NotificationTransactions::new(),
             device_bindings: Arc::new(RwLock::new(DeviceBindingTable::new())),
             comm_state: Arc::default(),
@@ -210,7 +237,9 @@ impl<T: TransportPort + 'static> RequestServices<T> {
             received_event_log: Arc::default(),
             mutation_decisions: Arc::new(crate::mutation::MutationDecisions::default()),
             warnings: Arc::default(),
-            config: config.into(),
+            execution: crate::device_view::DeviceExecution::server(false, &config.time_sync_policy),
+            client_copies: None,
+            config,
         }
     }
 }
@@ -241,10 +270,11 @@ impl<T: TransportPort + 'static> UnconfirmedServices<T> {
         network: Arc<NetworkLayer<T>>,
         config: impl Into<Arc<ServerConfig>>,
     ) -> Self {
+        let config: Arc<ServerConfig> = config.into();
         Self {
             db: Arc::new(RwLock::new(ObjectDatabase::new())),
             network,
-            config: config.into(),
+            config: Arc::clone(&config),
             clock: None,
             comm_state: Arc::default(),
             device_bindings: Arc::new(RwLock::new(DeviceBindingTable::new())),
@@ -252,10 +282,12 @@ impl<T: TransportPort + 'static> UnconfirmedServices<T> {
             time_sync_limiter: Arc::new(TimeSyncLimiter::new(TimeSyncPolicy::default())),
             mutation_decisions: Arc::default(),
             notification_transactions: NotificationTransactions::new(),
-            learned_routers: Arc::new(Mutex::new(LearnedRouterCache::new())),
+            learned_routers: Arc::new(RouterLearning::new()),
             event_suppressions: Arc::default(),
             received_event_log: Arc::default(),
-            cov_table: Arc::new(RwLock::new(CovSubscriptionTable::new())),
+            cov_table: Arc::new(RwLock::new(
+                CovSubscriptionTable::new().with_flight_timing(config.cov_flight_timing()),
+            )),
             cov_in_flight: Arc::new(Semaphore::new(1)),
             tasks: Arc::new(request_tasks::RequestTasks::default()).spawner(),
             warnings: Arc::default(),
@@ -297,6 +329,8 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             mutation_decisions: Arc::clone(&self.mutation_decisions),
             warnings: Arc::default(),
             config: Arc::clone(&self.config),
+            execution: self.execution,
+            client_copies: None,
         }
     }
 
@@ -306,7 +340,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             db: Arc::clone(&self.db),
             network: Arc::clone(self.test_network()),
             config: Arc::clone(&self.config),
-            clock: self._clock.clone(),
+            clock: self.clock.clone(),
             comm_state: Arc::clone(&self.comm_state),
             device_bindings: Arc::clone(&self.device_bindings),
             discovery_limiter: Arc::clone(&self.discovery_limiter),
@@ -328,7 +362,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         DispatchContext {
             services: Arc::new(self.test_services()),
             confirmed_request_tracker: Arc::clone(&self.confirmed_request_tracker),
-            clock: self._clock.clone(),
+            clock: self.clock.clone(),
             discovery_limiter: Arc::clone(&self.discovery_limiter),
             time_sync_limiter: Arc::clone(&self.time_sync_limiter),
             request_tasks: Arc::clone(&self.request_tasks),

@@ -273,7 +273,7 @@ fn group_members_and_results() {
             ReadResultElement {
                 property_identifier: P::EVENT_STATE,
                 property_array_index: None,
-                property_value: Some(value),
+                property_value: Some(bytes::Bytes::from(value)),
                 error: None,
             },
             ReadResultElement {
@@ -284,7 +284,7 @@ fn group_members_and_results() {
             },
         ],
     };
-    let present = bytes(|buf| result.encode(buf));
+    let present = bytes(|buf| result.encode(buf).unwrap());
     assert_eq!(
         text(O::GROUP, P::PRESENT_VALUE, &present),
         "[analog-input 1: event-state = offnormal, units = error property:unknown-property]"

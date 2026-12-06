@@ -1,23 +1,53 @@
+use super::super::start_claim::{StartCells, StartClaim};
 use super::super::*;
+use bacnet_objects::object_profile::TagsPersistence;
 use bacnet_transport::port::TransportPort;
+use bacnet_types::sync::MutexExt;
+
+/// The ValueError for an object the database refuses: a duplicate name, or
+/// another refusal such as the reserved instance 4194303 (#2171).
+fn refused_object(error: bacnet_types::error::Error) -> PyErr {
+    use bacnet_types::enums::{ErrorClass, ErrorCode};
+    use bacnet_types::error::{Error, RemoteError};
+    let duplicate = matches!(
+        &error,
+        Error::Remote(RemoteError::Error { class, code })
+            if *class == ErrorClass::PROPERTY && *code == ErrorCode::DUPLICATE_NAME
+    );
+    let what = if duplicate {
+        "duplicate object name"
+    } else {
+        "object refused"
+    };
+    PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("{what}: {error}"))
+}
 
 #[pymethods]
 impl BACnetServer {
-    /// Start the server. It will begin responding to BACnet requests.
+    /// Start the server. It will begin responding to BACnet requests. A
+    /// running server, or one whose start is in progress, raises
+    /// RuntimeError. An endpoint's server (#2617) raises RuntimeError: it
+    /// started with its endpoint.
     fn start<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let inner = self.inner.owned("start()")?;
         crate::logging_bridge::refresh_at_start(py);
         // Validate the selected sink before TLS/serial/network preparation or
         // ownership transfer. Keep registration stable until it is drained.
-        let mut pending = self.lock_pending()?;
+        let mut pending = self.lock_pending();
+        if self.start_in_flight.load(Ordering::Acquire) {
+            return Err(already_started("start() is already in progress"));
+        }
+        if self.started.load(Ordering::Acquire) {
+            return Err(already_started(
+                "cannot start() — server is already running",
+            ));
+        }
         let audit_notification_sink = self.audit_notification_sink;
         if let Some(sink) = audit_notification_sink {
             sink.validate(&pending)?;
         }
         let audit_reporter = self.audit_reporters.clone();
-        let mut recipient_input = self
-            .audit_recipient
-            .lock()
-            .map_err(|_| PyRuntimeError::new_err("recipient lock poisoned"))?;
+        let mut recipient_input = self.audit_recipient.locked();
         if let Some(profile) = &audit_reporter {
             for reporter in &profile.reporters {
                 audit_configuration::pending_audit_reporter_index(&pending, *reporter)?;
@@ -30,16 +60,38 @@ impl BACnetServer {
             self.validate_audit_recipient_input(recipient)?;
         }
         for object in pending.iter() {
-            if object.audit_log_forwarding_internal().is_some() {
+            if object
+                .audit_log()
+                .and_then(|log| log.forwarding())
+                .is_some()
+            {
                 audit_configuration::pending_audit_log_index(&pending, object.object_identifier())?;
             }
         }
+        // What the Rust server's builder would refuse about the registered
+        // port, checked while the registrations are still here to keep.
+        self.check_registered_port(&pending)?;
         let identity = bacnet_objects::DeviceIdentity::new(self.device_instance, 555)
             .map_err(to_py_err)?
             .with_name(self.device_name.clone())
+            .with_protocol_revision(self.protocol_revision)
             .with_segmentation(self.segmentation_supported)
             .with_apdu_segment_timeout_ms(self.apdu_segment_timeout_ms);
         identity.validate().map_err(to_py_err)?;
+        // Load the Device's file once before anything is drained, so one
+        // that can't be loaded raises and leaves the registrations for the
+        // next start (#2730). The Device loads it again as it is built,
+        // after the transport is prepared: its identity needs the link's
+        // receive capacity first, and a file of at most 1 MiB is cheap to
+        // read twice.
+        let device_storage = match &self.device_storage {
+            Some(storage) => {
+                storage.load(identity.device_oid()).map_err(to_py_err)?;
+                let storage: Arc<dyn TagsPersistence> = Arc::new(storage.clone());
+                Some(storage)
+            }
+            None => None,
+        };
         let mut builder = server::BACnetServer::generic_builder().device(identity.clone());
         if let Some(instance) = self.registered_network_port {
             let oid = bacnet_types::primitives::ObjectIdentifier::new(
@@ -65,6 +117,7 @@ impl BACnetServer {
                     self.sc_ca_cert.as_deref(),
                     self.sc_client_cert.as_deref(),
                     self.sc_client_key.as_deref(),
+                    &self.sc_tls,
                 )
                 .map_err(|e| PyRuntimeError::new_err(format!("TLS config error: {e}")))?,
             )
@@ -79,15 +132,14 @@ impl BACnetServer {
             None
         };
 
-        let inner = self.inner.clone();
         let started = self.started.clone();
         let device_instance = self.device_instance;
-        let audit_recipient = recipient_input.take();
         let transport_type = self.transport_type.clone();
-        let interface_str = self.interface.clone();
+        let interface = self.interface;
         let port = self.port;
         let broadcast_str = self.broadcast_address.clone();
         let share_port_by_address = self.share_port_by_address;
+        let share_wildcard_port = self.share_wildcard_port;
         let bip_mode = self.bip_mode.clone();
         let bip6_foreign = self.bip6_foreign.clone();
         let multicast = self.multicast;
@@ -105,6 +157,7 @@ impl BACnetServer {
         let dcc_source_restriction = self.dcc_source_restriction.clone();
         let dcc_disable_rate_limit = self.dcc_disable_rate_limit;
         let reinit_password = self.reinit_password.clone();
+        let password_throttle = self.password_throttle;
         let reinitialize = self.reinitialize.clone();
         if let Some(reinitialize) = &reinitialize {
             reinitialize.bind_event_loop(py)?;
@@ -120,34 +173,43 @@ impl BACnetServer {
         let cov_policy = self.cov_policy.clone();
         let router = self.router.clone();
         let time_sync_policy = self.time_sync_policy.clone();
+        let clock_zone = self.clock_zone;
+        let clock_zone_writable = self.clock_zone_writable;
 
-        let objects: Vec<Box<dyn BACnetObject + Send>> = pending.drain(..).collect();
         // Taken under the pending lock, with the forwarders they belong to.
-        let forwarder_save_counters = std::mem::take(
-            &mut *self
-                .pending_forwarder_save_counters
-                .lock()
-                .map_err(|_| PyRuntimeError::new_err("internal lock poisoned"))?,
-        );
+        // The last fallible step: nothing is taken until it has passed.
+        let forwarder_save_counters =
+            std::mem::take(&mut *self.pending_forwarder_save_counters.locked());
         let live_forwarder_save_counters = Arc::clone(&self.forwarder_save_counters);
-        self.forwarding_configuration_started
-            .store(true, Ordering::Release);
+        // What the start takes goes back if the start is refused before the
+        // objects reach the database (#2748).
+        let mut claim = StartClaim::take(
+            StartCells {
+                pending_objects: Arc::clone(&self.pending_objects),
+                pending_forwarder_save_counters: Arc::clone(&self.pending_forwarder_save_counters),
+                audit_recipient: Arc::clone(&self.audit_recipient),
+                forwarding_configuration_started: Arc::clone(
+                    &self.forwarding_configuration_started,
+                ),
+                start_in_flight: Arc::clone(&self.start_in_flight),
+            },
+            &mut pending,
+            forwarder_save_counters,
+            recipient_input.take(),
+        );
+        drop(recipient_input);
         drop(pending);
 
         let future = async move {
-            let mut db = ObjectDatabase::new();
-
             // Prepare non-SC transports locally before constructing our Device.
             let prepared_transport: Option<AppTransport> = match transport_type.as_str() {
                 "bip" => {
-                    let interface: Ipv4Addr = interface_str
-                        .parse()
-                        .map_err(|e| PyRuntimeError::new_err(format!("invalid interface: {e}")))?;
                     let broadcast: Ipv4Addr = broadcast_str
                         .parse()
                         .map_err(|e| PyRuntimeError::new_err(format!("invalid broadcast: {e}")))?;
                     let mut bip = BipTransport::new(interface, port, broadcast);
                     bip.set_share_port_by_address(share_port_by_address);
+                    bip.set_share_wildcard_port(share_wildcard_port);
                     bip.set_mode(bip_mode);
                     bip.set_multicast(multicast)
                         .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
@@ -163,6 +225,7 @@ impl BACnetServer {
                     // instance; startup fails if another node on the
                     // link already uses it.
                     let mut bip6 = Bip6Transport::new(interface, port, Some(device_instance));
+                    bip6.set_share_wildcard_port(share_wildcard_port);
                     if let Some(foreign) = bip6_foreign {
                         bip6.register_as_foreign_device(foreign);
                     }
@@ -176,8 +239,9 @@ impl BACnetServer {
                         .ok_or_else(|| PyRuntimeError::new_err("MS/TP transport was not prepared"))?
                         .into(),
                 ),
-                // The router's server port is taken only once the database
-                // is valid, so a refused start leaves it for the next one.
+                // The router's server port is taken below, after the Device
+                // is built, so a refusal before that leaves it for the next
+                // start.
                 "router" => {
                     if router.is_none() {
                         return Err(PyRuntimeError::new_err("transport='router' needs router="));
@@ -203,43 +267,32 @@ impl BACnetServer {
                 >::LOCAL_RECEIVE_APDU_CAPACITY,
             };
 
-            // Validate the generated Device and entire pending DB before SC I/O.
+            // Validate the generated Device before SC I/O.
             let identity = identity.resolve(local_capacity).map_err(to_py_err)?;
-            let mut device = DeviceObject::new(DeviceConfig {
+            let device_oid = identity.device_oid();
+            let claimed = identity.protocol_revision();
+            let config = DeviceConfig {
                 identity,
                 ..DeviceConfig::default()
-            })
+            };
+            // With `device_storage_path`, the Device keeps what peers write
+            // to it there (#2730).
+            let mut device = match device_storage {
+                Some(storage) => DeviceObject::with_tags_persistence(config, storage),
+                None => DeviceObject::new(config),
+            }
             .map_err(to_py_err)?;
-            if let Some(recipient) = audit_recipient {
+            if let Some(recipient) = claim.recipient() {
                 device
-                    .provision_audit_recipient(recipient)
+                    .provision_audit_recipient(recipient.clone())
                     .map_err(to_py_err)?;
             }
 
-            // Collect object identifiers for device object-list
-            let dev_oid = device.object_identifier();
-            let mut object_list = vec![dev_oid];
-
-            // Move pending objects into the database
-            for obj in objects {
-                object_list.push(obj.object_identifier());
-                db.add(obj).map_err(|e| {
-                    PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
-                        "duplicate object name: {e}"
-                    ))
-                })?;
-            }
-
-            device.set_object_list(object_list);
-            db.add(Box::new(device)).map_err(|e| {
-                PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
-                    "duplicate object name: {e}"
-                ))
-            })?;
-
             let transport = match (prepared_transport, router) {
                 (Some(transport), _) => transport,
-                // The database is valid: now spend the router's port.
+                // Spend the router's port. A refusal after this one, in the
+                // Rust server's own startup, spends it: the registrations
+                // come back, the port only with the router's next start.
                 (None, Some(router)) => AppTransport::Router(router.take().await?),
                 (None, None) => {
                     let hub_url = sc_hub.ok_or_else(|| {
@@ -275,6 +328,17 @@ impl BACnetServer {
                 }
             };
 
+            // Move pending objects into the database. Each was checked
+            // against the Device and the others when it was added, so the
+            // database takes them all. The Device's Object_List is the
+            // database's own: the Device, then the objects in the order they
+            // were added (#2669). Should it refuse one anyway, the claim
+            // keeps them all; a refusal from the Rust server's start hands
+            // the database back, and the registrations go back with it.
+            let db = claim
+                .fill_database(Box::new(device), claimed)
+                .map_err(refused_object)?;
+
             let mut builder = builder
                 .database(db)
                 .mutation_policy(mutation_policy)
@@ -288,29 +352,17 @@ impl BACnetServer {
                 .get_event_information_budget(get_event_information_budget)
                 .cov_policy(cov_policy)
                 .time_sync_policy(time_sync_policy)
+                .clock_zone(clock_zone)
+                .clock_zone_writable(clock_zone_writable)
                 .transport(transport);
-            // One policy holds every decision Python configures: installing
-            // a second would replace the first.
-            let mut policy = None;
             if let Some(sink) = audit_notification_sink {
                 builder = builder.audit_notification_sink(sink.object_id);
-                if sink.allow_all {
-                    policy = Some(
-                        bacnet_server::FnPolicy::new()
-                            .audit_notification(|_| true)
-                            .unconfirmed_audit_notification(|_| true),
-                    );
-                }
-                // deny_all deliberately retains the Rust fail-closed defaults.
             }
-            if let Some(callback) = mutation_callback {
-                policy = Some(
-                    policy
-                        .unwrap_or_default()
-                        .mutation(move |context| callback.decide(context)),
-                );
-            }
-            if let Some(policy) = policy {
+            // deny_all deliberately retains the Rust fail-closed defaults.
+            let audit_allow_all = audit_notification_sink.is_some_and(|sink| sink.allow_all);
+            if let Some(policy) =
+                crate::mutation_policy::server_policy(audit_allow_all, mutation_callback)
+            {
                 builder = builder.policy(policy);
             }
             if let Some(pw) = dcc_password {
@@ -319,7 +371,8 @@ impl BACnetServer {
             builder = builder
                 .dcc_policy(dcc_policy)
                 .dcc_source_restriction(dcc_source_restriction)
-                .dcc_disable_rate_limit(dcc_disable_rate_limit);
+                .dcc_disable_rate_limit(dcc_disable_rate_limit)
+                .password_throttle(password_throttle);
             if let Some(pw) = reinit_password {
                 builder = builder.reinit_password(pw);
             }
@@ -328,13 +381,22 @@ impl BACnetServer {
             if let Some(reinitialize) = reinitialize {
                 builder = builder.on_reinitialize(reinitialize.handler());
             }
-            let srv = builder.build().await.map_err(to_py_err)?;
+            let srv = match builder.build().await {
+                Ok(srv) => srv,
+                Err(refused) => {
+                    // A port in use, or start-up validation: the next start
+                    // has every registration again (#2752).
+                    let (error, db) = refused.into_parts();
+                    if let Some(db) = db {
+                        claim.take_back(db, device_oid);
+                    }
+                    return Err(to_py_err(error));
+                }
+            };
 
             // No fallible step once the server runs: it must reach `inner`.
-            let mut published = inner.lock().await;
-            *live_forwarder_save_counters
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = forwarder_save_counters;
+            let mut published = inner.write().await;
+            *live_forwarder_save_counters.locked() = claim.take_forwarder_save_counters();
             *published = Some(srv);
             drop(published);
             started.store(true, Ordering::Release);
@@ -343,15 +405,18 @@ impl BACnetServer {
         crate::py_async::future_into_py(py, crate::unit_result(future))
     }
 
-    /// Stop admitted work and release the owned transport.
+    /// Stop admitted work and release the owned transport, once the calls in
+    /// flight have returned: a local write waiting for its event
+    /// notifications returns within the COV retry timeout.
     /// Cancellation keeps shutdown available for a later stop to join.
     /// Waits, with no limit, for the saves durable objects have queued, and
-    /// warns while storage holds it up (#1363).
+    /// warns while storage holds it up (#1363). An endpoint's server
+    /// (#2617) raises RuntimeError: the endpoint's close stops it.
     fn stop<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let inner = self.inner.clone();
+        let inner = self.inner.owned("stop()")?;
         let started = self.started.clone();
         let future = async move {
-            let mut guard = inner.lock().await;
+            let mut guard = inner.write().await;
             if let Some(srv) = guard.as_mut() {
                 srv.stop().await.map_err(to_py_err)?;
             }
@@ -372,10 +437,8 @@ impl BACnetServer {
         let inner = self.inner.clone();
         let transport_type = self.transport_type.clone();
         crate::py_async::future_into_py(py, async move {
-            let guard = inner.lock().await;
-            let srv = guard
-                .as_ref()
-                .ok_or_else(|| PyRuntimeError::new_err("server not started"))?;
+            let guard = inner.read().await;
+            let srv = guard.server()?;
             let mac = srv.local_mac();
             match transport_type.as_str() {
                 "bip" => {
@@ -411,11 +474,7 @@ impl BACnetServer {
                 }
                 _ => {
                     // SC, Ethernet, or other: hex-encode
-                    Ok(mac
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<Vec<_>>()
-                        .join(":"))
+                    Ok(bacnet_ops::octets::hex_sep(mac, ":"))
                 }
             }
         })
@@ -436,8 +495,9 @@ impl BACnetServer {
     ///
     /// The value is encoded as the server sends it and decoded by the
     /// client's rules, so it has the shape a network `read_property` of the
-    /// same property returns. The server lock is held for the read, as for
-    /// [`write_property_local`](Self::write_property_local).
+    /// same property returns. It holds a read guard of the server, as
+    /// [`write_property_local`](Self::write_property_local) does, so it runs
+    /// beside a local write still waiting for its notifications.
     #[pyo3(signature = (object_id, property_id, array_index=None))]
     fn read_property<'py>(
         &self,
@@ -452,10 +512,8 @@ impl BACnetServer {
 
         crate::py_async::future_into_py(py, async move {
             let value = {
-                let guard = inner.lock().await;
-                let srv = guard
-                    .as_ref()
-                    .ok_or_else(|| PyRuntimeError::new_err("server not started"))?;
+                let guard = inner.read().await;
+                let srv = guard.server()?;
                 srv.read_local(&oid, pid, array_index)
                     .await
                     .map_err(to_py_err)?
@@ -494,12 +552,12 @@ impl BACnetServer {
     /// array index on a property that isn't an array yields
     /// `PROPERTY_IS_NOT_AN_ARRAY`.
     ///
-    /// The server lock is held for the whole call (including the post-write
-    /// COV/event sends), so concurrent Python calls on the same `BACnetServer`
-    /// serialize behind a local write. This is deliberate: it prevents a
-    /// `stop()` racing the notification sends mid-flight. A confirmed-COV send
-    /// to an unresponsive subscriber can therefore stall other Python calls
-    /// for up to the COV retry timeout.
+    /// A read guard of the server is held for the whole call, the post-write
+    /// COV and event sends included, so `stop()`, which takes the write
+    /// guard, never races those sends mid-flight; it waits for the call. Other
+    /// calls on the same `BACnetServer` take read guards too and go on beside
+    /// it, however long it waits for its event notifications (an unbound
+    /// Device recipient's I-Am, up to the COV retry timeout, #2537).
     #[pyo3(signature = (object_id, property_id, value, priority=None, array_index=None, *, source_object))]
     fn write_property_local<'py>(
         &self,
@@ -515,10 +573,10 @@ impl BACnetServer {
         let oid = object_id.to_rust();
         let pid = property_id.to_rust();
         let prop_value = value.inner;
-        let source = source_object
-            .map_or(bacnet_server::LocalCommandSource::ServerDevice, |object| {
-                bacnet_server::LocalCommandSource::Object(object.to_rust())
-            });
+        let source = source_object.map_or(
+            bacnet_device_core::write::local::LocalCommandSource::ServerDevice,
+            |object| bacnet_device_core::write::local::LocalCommandSource::Object(object.to_rust()),
+        );
 
         let future = async move {
             let mut encoded = bytes::BytesMut::new();
@@ -527,10 +585,8 @@ impl BACnetServer {
             // Hold the server guard for the duration of the call: the write
             // borrows `srv` and runs the post-write COV/event trigger path,
             // so the server must stay alive across the await.
-            let guard = inner.lock().await;
-            let srv = guard
-                .as_ref()
-                .ok_or_else(|| PyRuntimeError::new_err("server not started"))?;
+            let guard = inner.read().await;
+            let srv = guard.server()?;
             srv.write_local_encoded(&oid, pid, array_index, &encoded, priority, source)
                 .await
                 .map_err(to_py_err)
@@ -559,10 +615,8 @@ impl BACnetServer {
         let prop_value = value.inner;
 
         let future = async move {
-            let guard = inner.lock().await;
-            let srv = guard
-                .as_ref()
-                .ok_or_else(|| PyRuntimeError::new_err("server not started"))?;
+            let guard = inner.read().await;
+            let srv = guard.server()?;
             srv.set_present_value_local(&oid, prop_value)
                 .await
                 .map_err(to_py_err)
@@ -578,10 +632,8 @@ impl BACnetServer {
         let inner = self.inner.clone();
 
         crate::py_async::future_into_py(py, async move {
-            let guard = inner.lock().await;
-            let srv = guard
-                .as_ref()
-                .ok_or_else(|| PyRuntimeError::new_err("server not started"))?;
+            let guard = inner.read().await;
+            let srv = guard.server()?;
             Ok(crate::types::PyEnableDisable {
                 inner: bacnet_types::enums::EnableDisable::from(srv.comm_state()),
             })

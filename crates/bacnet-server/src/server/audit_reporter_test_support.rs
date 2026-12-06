@@ -3,6 +3,7 @@
 use super::super::*;
 use crate::server::test_transport::{SendMode, SentFrame, StartMode, TestTransport};
 use bacnet_encoding::{apdu::decode_apdu, npdu::decode_npdu};
+use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_objects::{
     analog::AnalogInputObject,
     audit::AuditReporterObject,
@@ -106,7 +107,9 @@ impl AuditCapture {
         if mac.as_slice() == SOURCE {
             self.responses.lock().unwrap().push(bytes);
             if self.fail_response.load(Ordering::Acquire) {
-                return Err(Error::Encoding("injected response send failure".into()));
+                return Err(Error::Transport(std::io::Error::other(
+                    "injected response send failure",
+                )));
             }
             return Ok(());
         }
@@ -121,7 +124,9 @@ impl AuditCapture {
             self.unblock.notified().await;
         }
         if self.fail.load(Ordering::Acquire) {
-            return Err(Error::Encoding("injected send failure".into()));
+            return Err(Error::Transport(std::io::Error::other(
+                "injected send failure",
+            )));
         }
         Ok(())
     }
@@ -243,8 +248,8 @@ impl<O: BACnetObject> BACnetObject for CountingValue<O> {
         self.writes.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        self.value.property_list()
+    fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+        self.value.property_metadata()
     }
 }
 
@@ -342,7 +347,63 @@ pub(super) async fn try_servers_config(
     max_apdu_length: u32,
     transport: AuditCapture,
 ) -> Result<Fixture, Error> {
-    let mut db = ObjectDatabase::new();
+    let options = (enabled, max_apdu_length, transport);
+    try_servers_with(reporters, devices, recipient, bindings, options, Vec::new()).await
+}
+
+/// [`try_servers_config`], with `extra` objects in the database from the
+/// start.
+pub(super) async fn try_servers_with(
+    reporters: Vec<AuditReporterObject>,
+    devices: &[u32],
+    recipient: Option<bacnet_types::constructed::BACnetRecipient>,
+    bindings: Vec<DeviceBinding>,
+    options: (bool, u32, AuditCapture),
+    extra: Vec<Box<dyn BACnetObject>>,
+) -> Result<Fixture, Error> {
+    let claimed = bacnet_types::protocol_revision::ProtocolRevision::DEFAULT;
+    try_servers_claiming(
+        reporters, devices, recipient, bindings, options, extra, claimed,
+    )
+    .await
+}
+
+/// [`server`], its device claiming Protocol_Revision `claimed` (#2846).
+pub(super) async fn server_claiming(
+    reporter: AuditReporterObject,
+    claimed: bacnet_types::protocol_revision::ProtocolRevision,
+) -> Fixture {
+    try_servers_claiming(
+        vec![reporter],
+        &[10],
+        Some(bacnet_types::constructed::BACnetRecipient::Device(oid(
+            ObjectType::DEVICE,
+            20,
+        ))),
+        vec![DeviceBinding::local(oid(ObjectType::DEVICE, 20), LOGGER).unwrap()],
+        (true, 1476, AuditCapture::default()),
+        Vec::new(),
+        claimed,
+    )
+    .await
+    .unwrap()
+}
+
+/// [`try_servers_with`], every Device claiming Protocol_Revision `claimed`.
+#[allow(clippy::too_many_arguments)]
+async fn try_servers_claiming(
+    reporters: Vec<AuditReporterObject>,
+    devices: &[u32],
+    recipient: Option<bacnet_types::constructed::BACnetRecipient>,
+    bindings: Vec<DeviceBinding>,
+    (enabled, max_apdu_length, transport): (bool, u32, AuditCapture),
+    extra: Vec<Box<dyn BACnetObject>>,
+    claimed: bacnet_types::protocol_revision::ProtocolRevision,
+) -> Result<Fixture, Error> {
+    let mut db = ObjectDatabase::with_protocol_revision(claimed);
+    for object in extra {
+        db.add(object).unwrap();
+    }
     let writes = Arc::new(AtomicUsize::new(0));
     let attempts = Arc::new(AtomicUsize::new(0));
     let execution_error = Arc::new(StdMutex::new(None));
@@ -352,6 +413,7 @@ pub(super) async fn try_servers_config(
                 identity: bacnet_objects::DeviceIdentity::new(instance, 0)
                     .expect("valid Device identity")
                     .with_name(format!("Device {instance}"))
+                    .with_protocol_revision(claimed)
                     .with_max_apdu(
                         u16::try_from(max_apdu_length.min(1476)).expect("Device APDU fits u16"),
                     )
@@ -398,6 +460,7 @@ pub(super) async fn try_servers_config(
                 0,
             )
             .unwrap()
+            .with_protocol_revision(claimed)
             .with_max_apdu(u16::try_from(max_apdu_length).expect("Device APDU fits u16"))
             .expect("valid Device APDU"),
             audit_reporters: enabled.then_some(AuditReportersConfig {

@@ -8,6 +8,8 @@
 use std::time::Duration;
 
 use bacnet_types::enums::{ErrorClass, ErrorCode};
+#[cfg(feature = "sc-tls")]
+use bacnet_types::sync::MutexExt;
 use bytes::BytesMut;
 use tokio::sync::mpsc;
 use tracing::warn;
@@ -119,14 +121,16 @@ impl<W: WebSocketPort> super::ScTransport<W> {
         mut self,
         config: crate::sc_tls::DirectAcceptConfig,
     ) -> Result<(Self, crate::sc_tls::DirectListener), bacnet_types::error::Error> {
-        if self.ws.is_none() || self.direct_intake.npdus.is_some() {
-            return Err(bacnet_types::error::Error::Encoding(
-                "SC direct listener requires an unstarted, unregistered transport".into(),
+        let unstarted = self.ws.get_mut_locked().is_some();
+        if !unstarted || self.direct_intake.npdus.is_some() {
+            return Err(bacnet_types::error::Error::state(
+                bacnet_types::error::Lifecycle::AlreadyStarted,
+                "SC direct listener requires an unstarted, unregistered transport",
             ));
         }
         if !config.matches_identity(self.local_vmac, self.device_uuid) {
-            return Err(bacnet_types::error::Error::Encoding(
-                "SC direct listener identity does not match transport".into(),
+            return Err(bacnet_types::error::Error::invalid_config(
+                "SC direct listener identity does not match transport",
             ));
         }
         let (listener, rx) =

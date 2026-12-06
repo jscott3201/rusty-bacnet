@@ -22,7 +22,8 @@ fn segmented_read() -> Apdu {
 async fn segmented_child_keeps_pending_after_parent_returns_through_final_ack() {
     let mut f = Fixture::configured(
         ServerConfig {
-            device: bacnet_objects::DeviceIdentity::default().with_segmentation(Segmentation::BOTH),
+            device: bacnet_objects::DeviceIdentity::default()
+                .with_segmentation(Segmentation::SEGMENTED_BOTH),
             ..Default::default()
         },
         100,
@@ -171,7 +172,9 @@ async fn segmented_owner_releases_on_send_error_abort_cancel_and_task_abort() {
             event
                 .release
                 .send(if terminal == 0 {
-                    Err(Error::Encoding("segment send failure".into()))
+                    Err(Error::Transport(std::io::Error::other(
+                        "segment send failure",
+                    )))
                 } else {
                     Ok(())
                 })

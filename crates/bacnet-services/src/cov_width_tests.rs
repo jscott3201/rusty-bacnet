@@ -63,7 +63,7 @@ fn cov_notification(process_id: &[u8], time_remaining: &[u8]) -> BytesMut {
             priority: None,
         },
         &mut buf,
-    );
+    ).unwrap();
     tags::encode_closing_tag(&mut buf, 4);
     buf
 }
@@ -93,7 +93,7 @@ fn subscribe_cov_unsigned_fields_accept_u32_max_with_leading_zero() {
 
 #[test]
 fn confirmed_cov_rejects_nonminimal_unsigned_encoding() {
-    let error = COVNotificationRequest::decode_detailed(&cov_notification(
+    let error = CovNotificationRequest::decode_detailed(&cov_notification(
         MAX_WITH_LEADING_ZERO,
         MAX_WITH_LEADING_ZERO,
     ))
@@ -130,8 +130,8 @@ fn cov_unsigned_fields_reject_u32_overflow() {
         ))
         .is_err());
 
-        assert!(COVNotificationRequest::decode(&cov_notification(value, ONE)).is_err());
-        assert!(COVNotificationRequest::decode(&cov_notification(ONE, value)).is_err());
+        assert!(CovNotificationRequest::decode(&cov_notification(value, ONE)).is_err());
+        assert!(CovNotificationRequest::decode(&cov_notification(ONE, value)).is_err());
     }
 }
 
@@ -158,5 +158,5 @@ fn cov_decoders_reject_wrong_tags_malformed_booleans_and_trailing_data() {
 
     let mut notification = cov_notification(ONE, ONE);
     notification.extend_from_slice(&[0]);
-    assert!(COVNotificationRequest::decode(&notification).is_err());
+    assert!(CovNotificationRequest::decode(&notification).is_err());
 }

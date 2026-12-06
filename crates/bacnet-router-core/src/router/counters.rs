@@ -16,7 +16,8 @@ use crate::node::Count;
 #[non_exhaustive]
 pub struct Counters {
     /// Frames refused because the link source, the DLEN or the SLEN was
-    /// past [`MAX_MAC_LEN`](crate::MAX_MAC_LEN) (#1141, #1198).
+    /// past [`MAX_MAC_LEN`](crate::MAX_MAC_LEN) (#1141, #1198), or the link
+    /// source was empty (#2851).
     pub address_length_drops: u32,
     /// Frames dropped for a DADR beside DNET 0xFFFF (#1379).
     pub global_broadcast_dadr_drops: u32,
@@ -39,7 +40,10 @@ pub struct Counters {
     /// Relays not sent because the hop count had run out.
     pub hop_count_drops: u32,
     /// Protected network messages [`Host::authorize`](super::Host::authorize)
-    /// refused.
+    /// refused, and Initialize-Routing-Table updates from another network
+    /// dropped because
+    /// [`Options::remote_table_updates`](super::Options::remote_table_updates)
+    /// is off.
     pub denied: u32,
     /// Received rejects that were neither for this router nor routable.
     pub unroutable_rejects: u32,
@@ -48,7 +52,8 @@ pub struct Counters {
     /// Who-Is-Router searches for unknown networks queued.
     pub solicitations: u32,
     /// Outputs that couldn't be written: longer than the scratch, or with
-    /// a field no NPDU may carry, such as an SNET of 0.
+    /// a field no NPDU may carry, such as an SNET of 0. Local deliveries
+    /// whose reply can't be addressed count here too.
     pub write_failures: u32,
     /// Sends left out because their egress port can't carry them: by the
     /// router's own check (R1), or refused by the port as too long, at once
@@ -84,6 +89,24 @@ pub struct Counters {
     /// Requests the router's own application sent through the engine
     /// ([`Router::originate`](super::Router::originate), #1699).
     pub originated: u32,
+    /// Frames dropped because their way on lies between two isolated ports
+    /// ([`PortConfig::isolated`](super::PortConfig::isolated), #2684): a
+    /// message for a network behind the other port, a reject on its way to
+    /// one, or a Who-Is-Router for one. A fan-out that merely leaves an
+    /// isolated port out isn't counted.
+    pub isolated_drops: u32,
+    /// Route changes refused because they came from an isolated port
+    /// (#2684): each network of an I-Am-Router or of a routing table update
+    /// or Ack whose route goes through another port, each update entry
+    /// that names another isolated port, and a reject's mark on a route
+    /// through another isolated port (one on a route through an ordinary
+    /// port is applied). A reject that is also on its way to a node behind
+    /// the other isolated port counts here and in `isolated_drops`: one
+    /// for the mark refused, one for the frame not passed on. The count is
+    /// per list entry, so a network a message lists twice counts twice. An
+    /// I-Am-Router is counted to its end; a routing table Ack only up to
+    /// the entry where the route cap ends its learning.
+    pub isolated_refusals: u32,
 }
 
 impl Counters {
@@ -121,6 +144,8 @@ impl Counters {
         own_source_drops: 0,
         not_next_hop: 0,
         originated: 0,
+        isolated_drops: 0,
+        isolated_refusals: 0,
     };
 }
 

@@ -1,7 +1,9 @@
 //! What a B/IP transport's frame tap sees on the receive side (#957): a
 //! broadcast listener's datagram only when the node keeps it, by the same
-//! verdict as the node's own listener check; and a transport's receiver
-//! ends once the transport is dropped.
+//! verdict as the node's own listener check; a unicast sent as its header
+//! and the NPDU is tapped whole; a datagram is tapped before the socket
+//! tries it (#2519); and a transport's receiver ends once the transport is
+//! dropped.
 
 use super::*;
 use crate::tap::{FrameTap, TapDirection, TapPeer};
@@ -122,6 +124,101 @@ async fn a_broadcast_listener_taps_only_what_the_node_keeps() {
             .count();
         assert_eq!(primary, 0, "case {index}");
     }
+}
+
+/// A unicast goes out as its BVLL header and the NPDU, uncopied (#1978
+/// item 5); the tap still sees the whole datagram, as the peer receives it.
+#[tokio::test]
+async fn a_unicast_sent_in_parts_is_tapped_whole() {
+    let peer = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let SocketAddr::V4(peer_address) = peer.local_addr().unwrap() else {
+        unreachable!("bound to an IPv4 address")
+    };
+    let mut transport = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST);
+    let mut frames = transport.frame_tap().subscribe();
+    let _npdus = transport.start().await.unwrap();
+    let npdu: Vec<u8> = (0..=200).collect();
+    transport
+        .send_unicast(
+            &npdu,
+            &encode_bip_mac(peer_address.ip().octets(), peer_address.port()),
+        )
+        .await
+        .unwrap();
+
+    let mut received = [0; 512];
+    let (len, _) = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        peer.recv_from(&mut received),
+    )
+    .await
+    .expect("the peer receives the unicast")
+    .unwrap();
+    let wire = &received[..len];
+    assert_eq!(
+        wire,
+        &raw_frame(BvlcFunction::ORIGINAL_UNICAST_NPDU, &npdu)[..]
+    );
+
+    let tapped: Vec<_> = std::iter::from_fn(|| frames.try_recv())
+        .filter(|frame| frame.direction == TapDirection::Outbound)
+        .collect();
+    assert_eq!(tapped.len(), 1, "{tapped:?}");
+    assert_eq!(&tapped[0].bytes[..], wire);
+    assert_eq!(tapped[0].peer, TapPeer::Udp(SocketAddr::V4(peer_address)));
+    transport.stop().await.unwrap();
+}
+
+/// A datagram reaches the tap before the socket tries it (#2519), so an
+/// answer the receive loop taps while the send has yet to return comes
+/// after it: at each try the tap already holds the datagram, once. A
+/// socket without SO_BROADCAST refuses a broadcast on every OS (as in
+/// `send_observer`), and the refused datagram has been tapped all the same.
+#[tokio::test]
+async fn a_datagram_is_tapped_before_the_socket_tries_it() {
+    let tap = FrameTap::new();
+    let frames = Arc::new(std::sync::Mutex::new(tap.subscribe()));
+    let peer = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let SocketAddr::V4(peer_address) = peer.local_addr().unwrap() else {
+        unreachable!("bound to an IPv4 address")
+    };
+    let socket = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let socket = BipSocket::new(socket, None).tapped(tap.clone());
+    let at_try = Arc::new(std::sync::Mutex::new(Vec::new()));
+    *socket.on_try.lock().unwrap() = Some(Box::new({
+        let (frames, at_try) = (Arc::clone(&frames), Arc::clone(&at_try));
+        move || {
+            at_try
+                .lock()
+                .unwrap()
+                .push(frames.lock().unwrap().try_recv())
+        }
+    }));
+
+    let unicast = raw_frame(BvlcFunction::ORIGINAL_UNICAST_NPDU, NPDU);
+    socket.send_to(&unicast, peer_address).await.unwrap();
+    let broadcast = raw_frame(BvlcFunction::ORIGINAL_BROADCAST_NPDU, NPDU);
+    let everyone = SocketAddrV4::new(Ipv4Addr::BROADCAST, 0xBAC0);
+    assert!(socket.send_to(&broadcast, everyone).await.is_err());
+
+    let at_try = std::mem::take(&mut *at_try.lock().unwrap());
+    assert_eq!(at_try.len(), 2, "one try per send");
+    for (frame, (bytes, to)) in at_try
+        .into_iter()
+        .zip([(&unicast, peer_address), (&broadcast, everyone)])
+    {
+        let frame = frame.expect("tapped before the try");
+        assert_eq!(frame.direction, TapDirection::Outbound);
+        assert_eq!(frame.peer, TapPeer::Udp(SocketAddr::V4(to)));
+        assert_eq!(&frame.bytes[..], &bytes[..]);
+    }
+    assert!(frames.lock().unwrap().try_recv().is_none());
 }
 
 /// Stopped, a transport's receiver waits on; dropped, it ends.

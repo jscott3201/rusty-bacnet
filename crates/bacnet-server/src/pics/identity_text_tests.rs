@@ -124,15 +124,6 @@ impl BACnetObject for LabelledDevice {
     fn property_metadata(&self) -> Cow<'_, [bacnet_objects::property_metadata::PropertyMetadata]> {
         self.inner.property_metadata()
     }
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        self.inner.property_list()
-    }
-    fn is_createable(&self) -> bool {
-        false
-    }
-    fn is_deleteable(&self) -> bool {
-        false
-    }
 }
 
 fn database(device: Box<dyn BACnetObject>) -> ObjectDatabase {
@@ -225,7 +216,8 @@ fn the_server_pics_follows_the_identity_device() {
         ..ServerConfig::default()
     };
     let pics_config = PicsConfig::default();
-    let server = PicsGenerator::new(&db, &config, &pics_config).for_server();
+    let server = PicsGenerator::new(&db, &config, &pics_config)
+        .for_server(crate::device_view::DeviceExecution::FullServer { time_sync: true });
     assert_eq!(strings(&server.generate()), ["Served", "S", "1", "1"]);
     let raw = generate_pics(&db, &config, &pics_config);
     assert_eq!(strings(&raw), ["Lower", "L", "2", "2"]);
@@ -233,7 +225,8 @@ fn the_server_pics_follows_the_identity_device() {
         device: identity(7),
         ..ServerConfig::default()
     };
-    let server = PicsGenerator::new(&db, &elsewhere, &pics_config).for_server();
+    let server = PicsGenerator::new(&db, &elsewhere, &pics_config)
+        .for_server(crate::device_view::DeviceExecution::FullServer { time_sync: true });
     assert_eq!(strings(&server.generate()), ["Lower", "L", "2", "2"]);
 }
 
@@ -375,7 +368,7 @@ fn the_server_vendor_id_follows_the_described_device() {
     let pics_config = PicsConfig::default();
     let vendor_block = |config: &ServerConfig| {
         let pics = PicsGenerator::new(&db, config, &pics_config)
-            .for_server()
+            .for_server(crate::device_view::DeviceExecution::FullServer { time_sync: true })
             .generate();
         (pics.vendor_info.vendor_id, pics.vendor_info.vendor_name)
     };
@@ -410,7 +403,7 @@ async fn the_server_pics_matches_the_served_device() {
         ["Before", "M1", "1.0", "1.1"],
         ["After", "M2", "2.0", "2.1"],
     ] {
-        let pics = server.generate_pics(&PicsConfig::default()).await;
+        let pics = server.generate_pics(&PicsConfig::default()).await.unwrap();
         assert_eq!(strings(&pics), expected);
         for (property, value) in TEXT.into_iter().zip(expected) {
             let served = server.read_local(&oid, property, None).await.unwrap();

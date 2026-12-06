@@ -3,44 +3,19 @@
 use bacnet_objects::database::AuditOwnership;
 use std::borrow::Cow;
 use std::sync::{Arc, Weak};
-use std::time::Duration;
 
-use bacnet_objects::access_control::{AccessControlInput, AccessEventReport, CommittedAccessEvent};
-use bacnet_objects::audit::{
-    AuditLogForwarding, AuditLogNotificationSink, AuditLogStorage, AuditReporterObject,
-};
-use bacnet_objects::clock::ClockReader;
-use bacnet_objects::command::{CommandRun, WriteFailure};
+use bacnet_objects::audit::{AuditReporterAuthority, AuditReporterObject};
 use bacnet_objects::durable::DurableWrites;
-use bacnet_objects::event::{
-    EnrollmentSummaryCapability, EventStateChange, EventTransitionCommit,
-    EventTransitionCommitError, TransitionOutcome,
-};
-use bacnet_objects::event_enrollment::{
-    EventEnrollmentEvalState, EventEnrollmentMonitoredSource, EventEnrollmentReliabilityCommit,
-};
 use bacnet_objects::file::{FileConfiguration, FileStorage};
-use bacnet_objects::log_buffer::{LogBufferRecords, LogRecordIdentity};
-use bacnet_objects::log_reporting::BufferReadyReport;
-use bacnet_objects::property_metadata::PropertyMetadata;
-use bacnet_objects::schedule::{ScheduleTargetOutcome, ScheduleWrite};
-use bacnet_objects::staging::StagingWritePlan;
+use bacnet_objects::property_metadata::{PropertyMetadata, PropertyWriteCapability};
 use bacnet_objects::traits::{
-    BACnetObject, CovReportedProperty, DeadlineWaker, LifeSafetyOperationOutcome, MonotonicClock,
-    ReliabilityEvaluation,
+    AccessEvents, AuditLog, AuditPolicy, BACnetObject, CalendarState, CommandRunner, CovReporting,
+    EnrollmentEval, EventReporting, LifeSafety, LocalInput, LogBuffer, ReliabilityEval,
+    ScheduleRunner, StagingSource, Timed,
 };
-use bacnet_types::bitstring::{AuditOperationFlags, BACnetPriorityFilter, EventTransitionBits};
-use bacnet_types::calendar::SpecificDate;
-use bacnet_types::constructed::{
-    BACnetDeviceObjectReference, BACnetEventLogRecord, BACnetLogMultipleRecord, BACnetLogRecord,
-    BACnetObjectPropertyReference, BACnetObjectSelector,
-};
-use bacnet_types::enums::{
-    AuditLevel, ErrorClass, ErrorCode, EventState, LifeSafetyOperation, PropertyIdentifier,
-    Reliability,
-};
+use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier};
 use bacnet_types::error::Error;
-use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, PropertyValue, Time};
+use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
 struct SourceReporter {
     owner: Weak<AuditOwnership>,
@@ -52,7 +27,17 @@ struct SourceReporter {
 pub(crate) fn install(
     slot: &mut Box<dyn BACnetObject>,
     owner: &Arc<AuditOwnership>,
+    claimed: bacnet_types::protocol_revision::ProtocolRevision,
 ) -> Result<(), Error> {
+    // The adapter against the claimed Protocol_Revision, before the swap:
+    // the database takes out an adapter it refuses (#2846). The adapter
+    // serves the rows of the Reporter it wraps and no other, so the
+    // Reporter's rows are judged, while it is still in its slot.
+    bacnet_objects::property_metadata::check_revision(
+        claimed,
+        slot.object_identifier().object_type(),
+        &slot.property_metadata(),
+    )?;
     // Allocate everything before touching the live entry. An inert built-in
     // Reporter is just a temporary move placeholder, never queried or published.
     // After the swap there is no allocation, fallible operation, await, or user
@@ -74,7 +59,8 @@ impl SourceReporter {
 
 // Delegate every BACnetObject method, including defaulted/hidden hooks: inheriting
 // a default here would silently discard a downstream object's override. Only the
-// source property and its write gate, plus deletion, belong to this adapter.
+// source property and its write gate belong to this adapter; the database keeps
+// the active Reporter from being removed (`ObjectDatabase::check_removable`).
 // `trait_tests` runs each method the trait declares and fails on one that does
 // not reach the wrapped object unchanged.
 impl BACnetObject for SourceReporter {
@@ -82,48 +68,25 @@ impl BACnetObject for SourceReporter {
         self.wrapped.device_authority_internal()
     }
 
-    fn audit_reporter_authority_internal(
-        &mut self,
-    ) -> Option<bacnet_objects::audit::AuditReporterAuthority<'_>> {
-        self.wrapped.audit_reporter_authority_internal()
+    fn audit_policy(&self) -> Option<&dyn AuditPolicy> {
+        self.wrapped.audit_policy()
     }
 
-    fn audit_policy_authority_internal(
-        &mut self,
-    ) -> Option<bacnet_objects::audit::AuditPolicyAuthority<'_>> {
-        self.wrapped.audit_policy_authority_internal()
+    fn audit_policy_mut(&mut self) -> Option<&mut dyn AuditPolicy> {
+        self.wrapped.audit_policy_mut()
     }
 
-    fn audit_object_policy_internal(&self) -> bacnet_objects::audit::ObjectAuditPolicy {
-        self.wrapped.audit_object_policy_internal()
+    fn audit_reporter(&self) -> Option<&AuditReporterObject> {
+        self.wrapped.audit_reporter()
     }
 
-    fn audit_reporter_internal(&self) -> Option<&AuditReporterObject> {
-        self.wrapped.audit_reporter_internal()
-    }
-
-    fn configure_audit_reporter_internal(
-        &mut self,
-        level: AuditLevel,
-        operations: AuditOperationFlags,
-        confirmed: bool,
-        selectors: Option<Vec<BACnetObjectSelector>>,
-        priorities: BACnetPriorityFilter,
-        maximum_send_delay: Option<bacnet_objects::audit::AuditSendDelay>,
-    ) -> Result<(), Error> {
-        if self.active() && (selectors.is_some() || maximum_send_delay.is_some()) {
-            return Err(Error::Encoding(
-                "source Audit does not support Monitored_Objects or delayed notifications".into(),
-            ));
-        }
-        self.wrapped.configure_audit_reporter_internal(
-            level,
-            operations,
-            confirmed,
-            selectors,
-            priorities,
-            maximum_send_delay,
-        )
+    // The Reporter's configuration answers to this source owner: while it is
+    // active, Monitored_Objects and a send delay are refused.
+    fn audit_reporter_mut(&mut self) -> Option<AuditReporterAuthority<'_>> {
+        let owner = &self.owner;
+        self.wrapped
+            .audit_reporter_mut()
+            .map(|reporter| reporter.with_source_owner(owner))
     }
 
     fn object_identifier(&self) -> ObjectIdentifier {
@@ -181,455 +144,124 @@ impl BACnetObject for SourceReporter {
             .write_property_from(property, array_index, value, priority, origin)
     }
 
+    // While active, Audit_Source_Reporter is this adapter's and takes no
+    // write, so its row says ReadOnly whatever the wrapped object's says.
     fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
-        self.wrapped.property_metadata()
+        let rows = self.wrapped.property_metadata();
+        let source = |row: &PropertyMetadata| {
+            row.property_identifier == PropertyIdentifier::AUDIT_SOURCE_REPORTER
+                && row.write_capability.is_writable()
+        };
+        if !rows.iter().any(source) || !self.active() {
+            return rows;
+        }
+        let mut rows = rows.into_owned();
+        for row in rows.iter_mut().filter(|row| source(row)) {
+            row.write_capability = PropertyWriteCapability::ReadOnly;
+        }
+        Cow::Owned(rows)
     }
 
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        self.wrapped.property_list()
+    fn timed(&mut self) -> Option<&mut dyn Timed> {
+        self.wrapped.timed()
     }
 
-    fn bind_clock_internal(&mut self, clock: Option<Arc<dyn ClockReader>>) {
-        self.wrapped.bind_clock_internal(clock)
+    fn staging_source(&mut self) -> Option<&mut dyn StagingSource> {
+        self.wrapped.staging_source()
     }
 
-    fn advance_time_internal(&mut self, elapsed: Duration) -> bool {
-        self.wrapped.advance_time_internal(elapsed)
+    fn command_runner(&self) -> Option<&dyn CommandRunner> {
+        self.wrapped.command_runner()
     }
 
-    fn bind_monotonic_clock_internal(&mut self, clock: Option<Arc<MonotonicClock>>) {
-        self.wrapped.bind_monotonic_clock_internal(clock)
+    fn command_runner_mut(&mut self) -> Option<&mut dyn CommandRunner> {
+        self.wrapped.command_runner_mut()
     }
 
-    fn bind_deadline_waker_internal(&mut self, waker: Option<Arc<DeadlineWaker>>) {
-        self.wrapped.bind_deadline_waker_internal(waker)
+    fn local_input(&mut self) -> Option<&mut dyn LocalInput> {
+        self.wrapped.local_input()
     }
 
-    fn start_output_internal(&mut self) {
-        self.wrapped.start_output_internal()
+    fn access_events(&mut self) -> Option<&mut dyn AccessEvents> {
+        self.wrapped.access_events()
     }
 
-    fn advance_monotonic_time_internal(&mut self, now: Duration) -> bool {
-        self.wrapped.advance_monotonic_time_internal(now)
+    fn life_safety(&mut self) -> Option<&mut dyn LifeSafety> {
+        self.wrapped.life_safety()
     }
 
-    fn next_monotonic_deadline_internal(&self) -> Option<Duration> {
-        self.wrapped.next_monotonic_deadline_internal()
+    fn event_reporting(&self) -> Option<&dyn EventReporting> {
+        self.wrapped.event_reporting()
     }
 
-    fn set_tracking_cov_increment_internal(&mut self, finest: Option<f64>) {
-        self.wrapped.set_tracking_cov_increment_internal(finest)
+    fn event_reporting_mut(&mut self) -> Option<&mut dyn EventReporting> {
+        self.wrapped.event_reporting_mut()
     }
 
-    fn cov_snapshot_internal(&self) -> Option<Box<dyn BACnetObject>> {
-        self.wrapped.cov_snapshot_internal()
+    // The wrapper serves the wrapped Reporter's event properties as they
+    // are, so where it stands is where the Reporter does.
+    fn event_standing(&self) -> bacnet_objects::traits::EventStanding {
+        self.wrapped.event_standing()
     }
 
-    fn lighting_blink_count_internal(&self) -> u64 {
-        self.wrapped.lighting_blink_count_internal()
+    fn enrollment_eval(&self) -> Option<&dyn EnrollmentEval> {
+        self.wrapped.enrollment_eval()
     }
 
-    fn is_writable_property(&self, property: PropertyIdentifier) -> bool {
-        (!self.active() || property != PropertyIdentifier::AUDIT_SOURCE_REPORTER)
-            && self.wrapped.is_writable_property(property)
+    fn enrollment_eval_mut(&mut self) -> Option<&mut dyn EnrollmentEval> {
+        self.wrapped.enrollment_eval_mut()
     }
 
-    fn is_array_property(&self, property: PropertyIdentifier) -> bool {
-        self.wrapped.is_array_property(property)
+    fn reliability_eval(&mut self) -> Option<&mut dyn ReliabilityEval> {
+        self.wrapped.reliability_eval()
     }
 
-    fn is_list_property(&self, property: PropertyIdentifier) -> bool {
-        self.wrapped.is_list_property(property)
+    fn schedule_runner(&mut self) -> Option<&mut dyn ScheduleRunner> {
+        self.wrapped.schedule_runner()
     }
 
-    fn is_createable(&self) -> bool {
-        self.wrapped.is_createable()
+    fn calendar_state(&self) -> Option<&dyn CalendarState> {
+        self.wrapped.calendar_state()
     }
 
-    fn creation_only_properties(&self) -> &'static [PropertyIdentifier] {
-        self.wrapped.creation_only_properties()
+    fn cov(&self) -> Option<&dyn CovReporting> {
+        self.wrapped.cov()
     }
 
-    fn initialize_property(
-        &mut self,
-        property: PropertyIdentifier,
-        value: PropertyValue,
-    ) -> Result<(), Error> {
-        self.wrapped.initialize_property(property, value)
+    fn audit_log(&self) -> Option<&dyn AuditLog> {
+        self.wrapped.audit_log()
     }
 
-    fn is_deleteable(&self) -> bool {
-        !self.active() && self.wrapped.is_deleteable()
+    fn audit_log_mut(&mut self) -> Option<&mut dyn AuditLog> {
+        self.wrapped.audit_log_mut()
     }
 
-    fn required_properties(&self) -> Cow<'static, [PropertyIdentifier]> {
-        self.wrapped.required_properties()
+    fn durable_writes(&mut self) -> Option<&mut dyn DurableWrites> {
+        self.wrapped.durable_writes()
     }
 
-    fn supports_cov(&self) -> bool {
-        self.wrapped.supports_cov()
+    fn file_configuration(&self) -> Option<&dyn FileConfiguration> {
+        self.wrapped.file_configuration()
     }
 
-    fn supports_subscribe_cov_property(&self) -> bool {
-        self.wrapped.supports_subscribe_cov_property()
+    fn file_configuration_mut(&mut self) -> Option<&mut dyn FileConfiguration> {
+        self.wrapped.file_configuration_mut()
     }
 
-    fn take_staging_write_plan_internal(&mut self) -> Option<StagingWritePlan> {
-        self.wrapped.take_staging_write_plan_internal()
+    fn file_storage(&self) -> Option<&dyn FileStorage> {
+        self.wrapped.file_storage()
     }
 
-    fn staging_generation_internal(&self) -> Option<u64> {
-        self.wrapped.staging_generation_internal()
+    fn file_storage_mut(&mut self) -> Option<&mut dyn FileStorage> {
+        self.wrapped.file_storage_mut()
     }
 
-    fn complete_staging_write_plan_internal(&mut self, generation: u64, success: bool) -> bool {
-        self.wrapped
-            .complete_staging_write_plan_internal(generation, success)
+    fn log_buffer(&self) -> Option<&dyn LogBuffer> {
+        self.wrapped.log_buffer()
     }
 
-    fn take_command_run_internal(&mut self) -> Option<CommandRun> {
-        self.wrapped.take_command_run_internal()
-    }
-
-    fn command_generation_internal(&self) -> Option<u64> {
-        self.wrapped.command_generation_internal()
-    }
-
-    fn record_command_write_internal(
-        &mut self,
-        generation: u64,
-        command: usize,
-        success: bool,
-    ) -> bool {
-        self.wrapped
-            .record_command_write_internal(generation, command, success)
-    }
-
-    fn remember_member_datatype_internal(
-        &mut self,
-        slot: usize,
-        reference: &bacnet_types::constructed::BACnetDeviceObjectPropertyReference,
-        datatype: Option<bacnet_objects::channel::MemberDatatype>,
-    ) {
-        self.wrapped
-            .remember_member_datatype_internal(slot, reference, datatype);
-    }
-
-    fn complete_command_run_internal(
-        &mut self,
-        generation: u64,
-        outcome: Result<(), WriteFailure>,
-    ) -> bool {
-        self.wrapped
-            .complete_command_run_internal(generation, outcome)
-    }
-
-    fn enrollment_summary_capability_internal(&self) -> Option<EnrollmentSummaryCapability> {
-        self.wrapped.enrollment_summary_capability_internal()
-    }
-
-    fn supports_cov_property(&self, property: PropertyIdentifier) -> bool {
-        self.wrapped.supports_cov_property(property)
-    }
-
-    fn cov_increment(&self) -> Option<f64> {
-        self.wrapped.cov_increment()
-    }
-
-    fn cov_reported_properties(&self) -> &'static [CovReportedProperty] {
-        self.wrapped.cov_reported_properties()
-    }
-
-    fn set_overridden(&mut self, overridden: bool) {
-        self.wrapped.set_overridden(overridden)
-    }
-
-    fn evaluate_intrinsic_reporting(&mut self) -> Option<TransitionOutcome> {
-        self.wrapped.evaluate_intrinsic_reporting()
-    }
-
-    fn tick_intrinsic_reporting(&mut self) -> Option<TransitionOutcome> {
-        self.wrapped.tick_intrinsic_reporting()
-    }
-
-    fn commit_event_transition_internal(
-        &mut self,
-        commit: EventTransitionCommit,
-    ) -> Result<(), EventTransitionCommitError> {
-        self.wrapped.commit_event_transition_internal(commit)
-    }
-
-    fn commit_event_enrollment_reliability_internal(
-        &mut self,
-        commit: EventEnrollmentReliabilityCommit,
-    ) -> Result<(), EventTransitionCommitError> {
-        self.wrapped
-            .commit_event_enrollment_reliability_internal(commit)
-    }
-
-    fn tick_schedule(
-        &mut self,
-        today: SpecificDate,
-        time: Time,
-        calendar_active: &dyn Fn(ObjectIdentifier) -> bool,
-    ) -> Option<ScheduleWrite> {
-        self.wrapped.tick_schedule(today, time, calendar_active)
-    }
-
-    fn take_owed_schedule_writes(&mut self) -> Vec<ScheduleWrite> {
-        self.wrapped.take_owed_schedule_writes()
-    }
-
-    fn complete_schedule_write(
-        &mut self,
-        write: &ScheduleWrite,
-        outcomes: &[ScheduleTargetOutcome],
-    ) -> bool {
-        self.wrapped.complete_schedule_write(write, outcomes)
-    }
-
-    fn retry_refusals_naming(&self, target: ObjectIdentifier) -> Option<ScheduleWrite> {
-        self.wrapped.retry_refusals_naming(target)
-    }
-
-    fn calendar_state_internal(&self, day: SpecificDate) -> Option<bool> {
-        self.wrapped.calendar_state_internal(day)
-    }
-
-    fn acknowledge_alarm(&mut self, transition_bit: EventTransitionBits) -> Result<(), Error> {
-        self.wrapped.acknowledge_alarm(transition_bit)
-    }
-
-    fn acknowledge_alarm_correlated_internal(
-        &mut self,
-        event_state: EventState,
-        timestamp: &BACnetTimeStamp,
-    ) -> Result<(), Error> {
-        self.wrapped
-            .acknowledge_alarm_correlated_internal(event_state, timestamp)
-    }
-
-    fn acknowledge_alarm_correlated_detailed_internal(
-        &mut self,
-        event_state: EventState,
-        timestamp: &BACnetTimeStamp,
-    ) -> Result<Option<EventStateChange>, Error> {
-        self.wrapped
-            .acknowledge_alarm_correlated_detailed_internal(event_state, timestamp)
-    }
-
-    fn apply_life_safety_operation(
-        &mut self,
-        operation: LifeSafetyOperation,
-    ) -> Result<LifeSafetyOperationOutcome, Error> {
-        self.wrapped.apply_life_safety_operation(operation)
-    }
-
-    fn set_life_safety_operation_expected_internal(
-        &mut self,
-        operation: LifeSafetyOperation,
-    ) -> Result<(), Error> {
-        self.wrapped
-            .set_life_safety_operation_expected_internal(operation)
-    }
-
-    fn set_event_state_internal(&mut self, state: EventState) -> Result<(), Error> {
-        self.wrapped.set_event_state_internal(state)
-    }
-
-    fn enrollment_eval_state_internal(&self) -> Option<EventEnrollmentEvalState> {
-        self.wrapped.enrollment_eval_state_internal()
-    }
-
-    fn set_enrollment_eval_state_internal(
-        &mut self,
-        state: EventEnrollmentEvalState,
-    ) -> Result<(), Error> {
-        self.wrapped.set_enrollment_eval_state_internal(state)
-    }
-
-    fn enrollment_eval_source_internal(&self) -> Option<Option<EventEnrollmentMonitoredSource>> {
-        self.wrapped.enrollment_eval_source_internal()
-    }
-
-    fn set_enrollment_eval_source_internal(
-        &mut self,
-        source: Option<EventEnrollmentMonitoredSource>,
-    ) -> Result<(), Error> {
-        self.wrapped.set_enrollment_eval_source_internal(source)
-    }
-
-    fn set_acked_transitions_internal(
-        &mut self,
-        transition_bit: EventTransitionBits,
-        acknowledged: bool,
-    ) -> Result<(), Error> {
-        self.wrapped
-            .set_acked_transitions_internal(transition_bit, acknowledged)
-    }
-
-    fn evaluate_reliability_internal(&mut self) -> Result<ReliabilityEvaluation, Error> {
-        self.wrapped.evaluate_reliability_internal()
-    }
-
-    fn reliability_evaluation_inhibited_internal(&self) -> bool {
-        self.wrapped.reliability_evaluation_inhibited_internal()
-    }
-
-    fn set_reliability_internal(&mut self, reliability: Reliability) -> Result<(), Error> {
-        self.wrapped.set_reliability_internal(reliability)
-    }
-
-    fn set_present_value_internal(&mut self, value: PropertyValue) -> Result<(), Error> {
-        self.wrapped.set_present_value_internal(value)
-    }
-
-    fn set_present_value_from_internal(
-        &mut self,
-        value: PropertyValue,
-        origin: &bacnet_objects::command_source::CommandOrigin,
-    ) -> Result<(), Error> {
-        self.wrapped.set_present_value_from_internal(value, origin)
-    }
-
-    fn set_tracking_value_internal(&mut self, value: PropertyValue) -> Result<(), Error> {
-        self.wrapped.set_tracking_value_internal(value)
-    }
-
-    fn supports_access_event_batch_internal(&self) -> bool {
-        self.wrapped.supports_access_event_batch_internal()
-    }
-    fn record_access_event_batch_internal(
-        &mut self,
-        reports: &[AccessEventReport],
-    ) -> Result<Vec<CommittedAccessEvent>, Error> {
-        self.wrapped.record_access_event_batch_internal(reports)
-    }
-
-    fn report_access_input_internal(&mut self, input: AccessControlInput) -> Result<(), Error> {
-        self.wrapped.report_access_input_internal(input)
-    }
-
-    fn set_controlled_variable_value_internal(
-        &mut self,
-        value: PropertyValue,
-    ) -> Result<(), Error> {
-        self.wrapped.set_controlled_variable_value_internal(value)
-    }
-
-    fn add_averaging_sample_internal(
-        &mut self,
-        sample: Option<PropertyValue>,
-    ) -> Result<(), Error> {
-        self.wrapped.add_averaging_sample_internal(sample)
-    }
-
-    fn take_due_averaging_sample_internal(
-        &mut self,
-        now: Duration,
-    ) -> Option<BACnetObjectPropertyReference> {
-        self.wrapped.take_due_averaging_sample_internal(now)
-    }
-
-    fn input_reference_internal(&self) -> Option<Option<&BACnetObjectPropertyReference>> {
-        self.wrapped.input_reference_internal()
-    }
-
-    fn set_input_usable_internal(&mut self, usable: bool) -> bool {
-        self.wrapped.set_input_usable_internal(usable)
-    }
-
-    fn take_input_reading_internal(
-        &mut self,
-        reading: Option<bacnet_objects::accumulator::InputReading>,
-    ) -> bool {
-        self.wrapped.take_input_reading_internal(reading)
-    }
-
-    fn audit_log_storage_internal(&self) -> Option<&dyn AuditLogStorage> {
-        self.wrapped.audit_log_storage_internal()
-    }
-
-    fn audit_log_forwarding_internal(&self) -> Option<Arc<AuditLogForwarding>> {
-        self.wrapped.audit_log_forwarding_internal()
-    }
-
-    fn set_audit_log_parent_internal(
-        &mut self,
-        parent: BACnetDeviceObjectReference,
-    ) -> Result<(), Error> {
-        self.wrapped.set_audit_log_parent_internal(parent)
-    }
-
-    fn audit_log_notification_sink_internal(
-        &mut self,
-    ) -> Option<&mut dyn AuditLogNotificationSink> {
-        self.wrapped.audit_log_notification_sink_internal()
-    }
-
-    fn durable_writes_internal(&mut self) -> Option<&mut dyn DurableWrites> {
-        self.wrapped.durable_writes_internal()
-    }
-
-    fn file_configuration_internal(&self) -> Option<&dyn FileConfiguration> {
-        self.wrapped.file_configuration_internal()
-    }
-
-    fn file_configuration_internal_mut(&mut self) -> Option<&mut dyn FileConfiguration> {
-        self.wrapped.file_configuration_internal_mut()
-    }
-
-    fn file_storage_internal(&self) -> Option<&dyn FileStorage> {
-        self.wrapped.file_storage_internal()
-    }
-
-    fn file_storage_internal_mut(&mut self) -> Option<&mut dyn FileStorage> {
-        self.wrapped.file_storage_internal_mut()
-    }
-
-    fn log_record_identities_internal(&self) -> Option<Vec<LogRecordIdentity>> {
-        self.wrapped.log_record_identities_internal()
-    }
-
-    fn log_buffer_internal(&self) -> Option<&dyn LogBufferRecords> {
-        self.wrapped.log_buffer_internal()
-    }
-
-    fn add_trend_record(&mut self, record: BACnetLogRecord) -> Result<(), Error> {
-        self.wrapped.add_trend_record(record)
-    }
-
-    fn add_trend_multiple_record(&mut self, record: BACnetLogMultipleRecord) -> Result<(), Error> {
-        self.wrapped.add_trend_multiple_record(record)
-    }
-
-    fn add_event_log_record(&mut self, record: BACnetEventLogRecord) -> Result<(), Error> {
-        self.wrapped.add_event_log_record(record)
-    }
-
-    fn refresh_log_window_internal(&mut self) -> bool {
-        self.wrapped.refresh_log_window_internal()
-    }
-
-    fn log_collecting_internal(&self) -> bool {
-        self.wrapped.log_collecting_internal()
-    }
-
-    fn logs_received_event_notifications_internal(&self) -> bool {
-        self.wrapped.logs_received_event_notifications_internal()
-    }
-
-    fn buffer_ready_report_internal(&self) -> Option<BufferReadyReport> {
-        self.wrapped.buffer_ready_report_internal()
-    }
-
-    fn event_algorithm_inhibit_reference_internal(&self) -> Option<BACnetObjectPropertyReference> {
-        self.wrapped.event_algorithm_inhibit_reference_internal()
-    }
-
-    fn follow_event_algorithm_inhibit_internal(&mut self, inhibit: bool) -> bool {
-        self.wrapped
-            .follow_event_algorithm_inhibit_internal(inhibit)
+    fn log_buffer_mut(&mut self) -> Option<&mut dyn LogBuffer> {
+        self.wrapped.log_buffer_mut()
     }
 }
 

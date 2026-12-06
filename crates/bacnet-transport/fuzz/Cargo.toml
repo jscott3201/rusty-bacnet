@@ -1,0 +1,39 @@
+[package]
+name = "transport-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+rust-version = "1.95"
+
+[package.metadata]
+cargo-fuzz = true
+
+# A workspace of its own, outside the root one: it builds only with cargo-fuzz
+# on the pinned nightly, from its own Cargo.lock (docs/ci.md, "Fuzzing").
+[workspace]
+members = []
+
+# The transport crate without `sc-tls`, so none of the TLS stack builds: the
+# BACnet/SC frame codec and its admission checks need none of it. `ethernet`
+# compiles the LLC codec on every system (only its AF_PACKET port is Linux
+# only), and `test-support` reaches the admission checks (#2851), which are
+# not a stable API.
+[dependencies]
+bacnet-transport = { path = "..", features = ["ethernet", "test-support"] }
+bacnet-types = { path = "../../bacnet-types" }
+bytes = "1"
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "sc_bvlc_decode"
+path = "fuzz_targets/sc_bvlc_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ethernet_llc_decode"
+path = "fuzz_targets/ethernet_llc_decode.rs"
+test = false
+doc = false
+bench = false

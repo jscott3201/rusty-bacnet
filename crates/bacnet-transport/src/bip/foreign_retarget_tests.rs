@@ -18,8 +18,7 @@ async fn bbmd() -> UdpSocket {
 
 fn foreign_to(peer: &UdpSocket, ttl: u16) -> ForeignDeviceConfig {
     ForeignDeviceConfig {
-        bbmd_ip: Ipv4Addr::LOCALHOST,
-        bbmd_port: peer.local_addr().unwrap().port(),
+        bbmd: (Ipv4Addr::LOCALHOST, peer.local_addr().unwrap().port()).into(),
         ttl,
         renewal_interval: None,
     }
@@ -163,8 +162,14 @@ async fn a_refused_value_leaves_the_registration_untouched() {
     let host = |host, port| BACnetHostNPort { host, port };
     let refused = [
         changes(Some(own), None),
+        // A host name is looked up once activated (#1852), but one that
+        // isn't in the RFC 1123 form, or has no port, is refused here.
         changes(
-            Some(host(BACnetHostAddress::Name("bbmd.example".into()), 47808)),
+            Some(host(BACnetHostAddress::Name("bbmd example".into()), 47808)),
+            None,
+        ),
+        changes(
+            Some(host(BACnetHostAddress::Name("bbmd.example".into()), 0)),
             None,
         ),
         changes(Some(host(BACnetHostAddress::None, 47808)), None),
@@ -303,8 +308,7 @@ async fn a_broadcast_racing_a_move_goes_to_the_new_bbmd() {
     // No hold, so the broadcast is sent at once after the move too.
     let foreign = |port| {
         let config = ForeignDeviceConfig {
-            bbmd_ip: Ipv4Addr::LOCALHOST,
-            bbmd_port: port,
+            bbmd: (Ipv4Addr::LOCALHOST, port).into(),
             ttl: 60,
             renewal_interval: None,
         };
@@ -317,8 +321,9 @@ async fn a_broadcast_racing_a_move_goes_to_the_new_bbmd() {
         own,
         bacnet_bip_core::node::Mode::Foreign(foreign(47901)),
     );
-    let node =
-        Arc::new(node::NodeHandle::new(link, socket, Arc::default(), Arc::default()).unwrap());
+    let node = Arc::new(
+        node::NodeHandle::new(link, socket, false, Arc::default(), Arc::default()).unwrap(),
+    );
     let mover = Arc::clone(&node);
     *node.before_admit.lock().unwrap() = Some(Box::new(move || {
         mover.retarget(foreign(47902)).unwrap();
@@ -355,8 +360,7 @@ async fn a_move_releases_the_old_bbmds_entry_when_asked() {
     let second = bbmd().await;
     let mut transport = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
     transport.register_as_foreign_device(ForeignDeviceConfig {
-        bbmd_ip: Ipv4Addr::LOCALHOST,
-        bbmd_port: old_port,
+        bbmd: (Ipv4Addr::LOCALHOST, old_port).into(),
         ttl: 60,
         renewal_interval: None,
     });
@@ -460,5 +464,58 @@ async fn a_refused_or_unanswered_release_is_counted_and_the_move_stands() {
     let snapshot = transport.bvlc_client_snapshot();
     assert_eq!(snapshot.foreign_registration.previous_releases, 0);
     assert_eq!(snapshot.delete_fdt_entry.sent, 0);
+    transport.stop().await.unwrap();
+}
+
+/// A BBMD named by host name, through the system's resolver, the default:
+/// `localhost` resolves on every host without a name server, so a real
+/// transport registers with the second BBMD on loopback once the name is
+/// activated, and the row reads back the name (#1852). The table-driven
+/// cases are in `foreign_target/name_tests.rs`.
+#[tokio::test]
+async fn a_host_name_resolves_through_the_system_resolver() {
+    let (first, second) = (bbmd().await, bbmd().await);
+    let mut transport = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
+    transport.register_as_foreign_device(foreign_to(&first, 60));
+    let _rx = transport.start().await.unwrap();
+    registration(&first).await;
+    let named = BACnetHostNPort {
+        host: BACnetHostAddress::Name("localhost".into()),
+        port: second.local_addr().unwrap().port(),
+    };
+    let view = lent(&transport);
+    view.activate(&changes(Some(named.clone()), None)).unwrap();
+    assert_eq!(registration(&second).await.0, 60);
+    assert_eq!(view.bbmd(), named);
+    let config = transport.foreign_device_config().unwrap();
+    assert_eq!(config.bbmd, (Ipv4Addr::LOCALHOST, named.port).into());
+    let snapshot = observed(&transport, |s| s.bbmd_lookups >= 1).await;
+    assert_eq!(snapshot.bbmd_lookup_failures, 0);
+    transport.stop().await.unwrap();
+}
+
+/// A BBMD configured by host name (#2308) is looked up as the transport
+/// starts, through the system's resolver: `localhost` stands for 127.0.0.1
+/// on every host, so the device registers with the BBMD on loopback, and
+/// the registration in use reads back its address.
+#[tokio::test]
+async fn a_configured_host_name_registers_at_start() {
+    let first = bbmd().await;
+    let port = first.local_addr().unwrap().port();
+    let mut transport = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
+    transport.register_as_foreign_device(ForeignDeviceConfig {
+        bbmd: ForeignBbmd::Name {
+            host: "localhost".into(),
+            port,
+        },
+        ttl: 60,
+        renewal_interval: None,
+    });
+    let _rx = transport.start().await.unwrap();
+    assert_eq!(registration(&first).await.0, 60);
+    let config = transport.foreign_device_config().unwrap();
+    assert_eq!(config.bbmd, (Ipv4Addr::LOCALHOST, port).into());
+    let snapshot = observed(&transport, |s| s.bbmd_lookups >= 1).await;
+    assert_eq!(snapshot.bbmd_lookup_failures, 0);
     transport.stop().await.unwrap();
 }

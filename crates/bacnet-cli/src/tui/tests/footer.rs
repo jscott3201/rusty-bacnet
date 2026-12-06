@@ -47,9 +47,11 @@ fn foreign_app() -> App {
     worker(
         &mut app,
         WorkerEvent::ForeignDevice(Foreign {
-            bbmd: bbmd(),
+            configured: bbmd().into(),
+            bbmd: Some(bbmd()),
             ttl: 60,
             renewal: Duration::from_secs(30),
+            nat_global: None,
         }),
     );
     press(&mut app, KeyCode::Char('4'));
@@ -363,6 +365,7 @@ fn a_declined_preview_says_so_in_the_footer() {
     app.overlay = Overlay::Safety(Box::new(Modal::Confirm {
         req: 1,
         change: Change::Write(Box::new(Preview {
+            address: bacnet_ops::DeviceAddress::local(&[10, 0, 0, 100, 0xBA, 0xC0]).unwrap(),
             device: 100,
             items: Vec::new(),
             batch: false,
@@ -487,7 +490,7 @@ fn empty_sc_and_mstp_screens_list_only_working_keys() {
     );
     press(&mut app, KeyCode::Char('5'));
     let (_, sc) = chrome(&mut app, 120, 40);
-    assert!(sc.contains("Tab certificates/doctor/credentials"), "{sc}");
+    assert!(sc.contains("Tab connection/doctor/credentials"), "{sc}");
     out.push_str(&format!("SC session\n{sc}\n"));
     assert_snapshot!("footer_empty_screens", out);
 }

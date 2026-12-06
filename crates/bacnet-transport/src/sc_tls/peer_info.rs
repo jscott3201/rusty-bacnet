@@ -4,23 +4,17 @@ use std::fmt::{self, Write};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rustls::ClientConnection;
+use std::sync::Arc;
+
 use x509_parser::nom::Parser;
 use x509_parser::prelude::*;
 
 use super::ScSubjectAltName;
+use crate::sc::{
+    ScCertificateAlgorithms, ScPublicKeyAlgorithm, ScSignatureAlgorithm, ScTlsSession,
+};
 
-/// How TLS authenticated this physical connection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScHandshakeKind {
-    /// A full handshake (including one with a HelloRetryRequest).
-    Full,
-    /// Authentication was inherited from a resumed session. Certificates need
-    /// not have been sent or validated again on this connection.
-    Resumed,
-    /// The TLS implementation did not supply the handshake kind.
-    Unknown,
-}
+pub use crate::sc::ScHandshakeKind;
 
 /// Bounded display metadata. Parsing is informational, never verification.
 ///
@@ -40,6 +34,7 @@ pub struct ScCertificateMetadata {
     not_after_unix: i64,
     public_key_algorithm_oid: String,
     signature_algorithm_oid: String,
+    algorithms: ScCertificateAlgorithms,
     text_truncated: bool,
 }
 
@@ -76,6 +71,14 @@ impl ScCertificateMetadata {
     pub fn signature_algorithm_oid(&self) -> &str {
         &self.signature_algorithm_oid
     }
+    /// The public-key algorithm decoded, with its curve or modulus size.
+    pub fn public_key_algorithm(&self) -> &ScPublicKeyAlgorithm {
+        &self.algorithms.public_key
+    }
+    /// The certificate signature algorithm decoded.
+    pub fn signature_algorithm(&self) -> &ScSignatureAlgorithm {
+        &self.algorithms.signature
+    }
     /// At least one display field exceeded its 1024-byte bound.
     pub fn text_truncated(&self) -> bool {
         self.text_truncated
@@ -105,6 +108,15 @@ impl ScPeerCertificate {
     pub(super) fn from_owned_der(der: Vec<u8>) -> Self {
         let metadata = inspect(&der);
         Self { der, metadata }
+    }
+    /// The algorithms read when the certificate was parsed; `Unknown` for
+    /// both when it was not exactly one certificate.
+    fn algorithms(&self) -> ScCertificateAlgorithms {
+        self.metadata
+            .as_ref()
+            .map_or(ScCertificateAlgorithms::UNKNOWN, |metadata| {
+                metadata.algorithms.clone()
+            })
     }
     /// Explicit export of the original certificate bytes, without re-encoding.
     pub fn der(&self) -> &[u8] {
@@ -138,45 +150,42 @@ pub struct ScTlsPeerInfo {
     connection_id: u64,
     peer_address: SocketAddr,
     server_name: String,
-    handshake_kind: ScHandshakeKind,
-    protocol_version: Option<String>,
-    cipher_suite: Option<String>,
+    session: Arc<ScTlsSession>,
     leaf_sha256: [u8; 32],
     certificates: Vec<ScPeerCertificate>,
 }
 
 impl ScTlsPeerInfo {
+    /// What a dialled connection's handshake left: the peer's certificates,
+    /// each parsed once, and the session report built from those same
+    /// results (#2871).
     pub(super) fn capture(
-        tls: &ClientConnection,
+        tls: &rustls::CommonState,
+        local: super::session::Local,
         peer_address: SocketAddr,
         server_name: String,
         leaf_sha256: [u8; 32],
+        identity: super::session::Identity,
     ) -> Self {
         // Process-local physical connection identity; independent of SC retry,
         // endpoint, certificate identity, and TLS session resumption.
         static NEXT: AtomicU64 = AtomicU64::new(1);
+        let certificates: Vec<ScPeerCertificate> = tls
+            .peer_certificates()
+            .unwrap_or_default()
+            .iter()
+            .map(|der| ScPeerCertificate::new(der.as_ref()))
+            .collect();
+        let summary = super::session::summarize(&certificates, ScPeerCertificate::algorithms);
+        let side = crate::sc::ScTlsSide::Dialled;
+        let session = super::session::capture_with(tls, side, local, summary, identity);
         Self {
             connection_id: NEXT.fetch_add(1, Ordering::Relaxed),
             peer_address,
             server_name,
-            handshake_kind: match tls.handshake_kind() {
-                Some(
-                    rustls::HandshakeKind::Full | rustls::HandshakeKind::FullWithHelloRetryRequest,
-                ) => ScHandshakeKind::Full,
-                Some(rustls::HandshakeKind::Resumed) => ScHandshakeKind::Resumed,
-                _ => ScHandshakeKind::Unknown,
-            },
-            protocol_version: tls.protocol_version().map(|v| format!("{v:?}")),
-            cipher_suite: tls
-                .negotiated_cipher_suite()
-                .map(|v| format!("{:?}", v.suite())),
+            session: Arc::new(session),
             leaf_sha256,
-            certificates: tls
-                .peer_certificates()
-                .unwrap_or_default()
-                .iter()
-                .map(|der| ScPeerCertificate::new(der.as_ref()))
-                .collect(),
+            certificates,
         }
     }
     /// Opaque process-local physical connection identifier. Fresh dials,
@@ -194,15 +203,12 @@ impl ScTlsPeerInfo {
     }
     /// Full/resumed authentication provenance.
     pub fn handshake_kind(&self) -> ScHandshakeKind {
-        self.handshake_kind
+        self.session.handshake()
     }
-    /// Negotiated TLS version as named by rustls, if available.
-    pub fn protocol_version(&self) -> Option<&str> {
-        self.protocol_version.as_deref()
-    }
-    /// Negotiated cipher suite as named by rustls, if available.
-    pub fn cipher_suite(&self) -> Option<&str> {
-        self.cipher_suite.as_deref()
+    /// What the connection negotiated: version, suite, key-exchange group
+    /// and the certificate algorithms (#2871).
+    pub fn session(&self) -> &Arc<ScTlsSession> {
+        &self.session
     }
     /// SHA-256 of the exact leaf DER, the same digest used for leaf bindings.
     pub fn leaf_sha256(&self) -> &[u8; 32] {
@@ -218,7 +224,7 @@ impl fmt::Debug for ScTlsPeerInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScTlsPeerInfo")
             .field("connection_id", &self.connection_id)
-            .field("handshake_kind", &self.handshake_kind)
+            .field("handshake_kind", &self.session.handshake())
             .field("certificate_count", &self.certificates.len())
             .finish_non_exhaustive()
     }
@@ -245,6 +251,7 @@ pub(super) fn metadata(cert: &X509Certificate<'_>) -> ScCertificateMetadata {
         not_after_unix: cert.validity().not_after.timestamp(),
         public_key_algorithm_oid: escaped(&cert.public_key().algorithm.algorithm, &mut truncated),
         signature_algorithm_oid: escaped(&cert.signature_algorithm.algorithm, &mut truncated),
+        algorithms: super::session::of_certificate(cert),
         text_truncated: truncated,
     }
 }

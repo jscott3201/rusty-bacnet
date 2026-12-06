@@ -22,7 +22,7 @@ Keys are case-sensitive: `w` writes and `W` arms a write session. Text fields (f
 | `p` | The profile dialog |
 | `c` | Connect again, or retry a failed connection |
 
-The number keys switch screens: `1` the devices, `2` Browse (the browser of the device you opened, as you left it; with none open it stays on the devices and says so), `3` the watch list, `4` Network, `5` BACnet/SC, `6` MS/TP, `7` Capture. The status bar's strip numbers the screens that apply to the session, with the one shown in brackets: `1 Devices 2 Browse [3 Watch] 4 Network 7 Capture`, or `1 2 [3 Watch] 4 7` in a narrow terminal. Network appears once a session is connected, BACnet/SC for SC, and MS/TP with a serial port; the keys work on every session. `1` hides an open browser without closing it; `Esc` in the browser closes it.
+The number keys switch screens: `1` the devices, `2` Browse (the browser of the device you opened, as you left it; with none open it stays on the devices and says so), `3` the watch list, `4` Network, `5` BACnet/SC, `6` MS/TP, `7` Capture, `8` Agents. The status bar's strip numbers the screens that apply to the session, with the one shown in brackets: `1 Devices 2 Browse [3 Watch] 4 Network 7 Capture`, or `1 2 [3 Watch] 4 7` in a narrow terminal. Network appears once a session is connected, BACnet/SC for SC, MS/TP with a serial port, and Agents while agents can attach to the profile ([AI agents](/rusty-bacnet/guides/ai-agents/)); the keys work on every session, but `8` only with agents' listener running. `1` hides an open browser without closing it; `Esc` in the browser closes it.
 
 The help overlay (`?`) lists these keys, then the screen's own and the command bar's commands.
 
@@ -48,7 +48,7 @@ The help overlay (`?`) lists these keys, then the screen's own and the command b
 | `Up`, `Down`, `k`, `j` | Move |
 | `PgUp`, `PgDn` | Move a page |
 | `Home`, `End`, `g`, `G` | First or last row |
-| `1`, `2`, `3`, `4`, `5`, `6`, `7` | Switch screens |
+| `1`, `2`, `3`, `4`, `5`, `6`, `7`, `8` | Switch screens |
 | `W`, `u`, `:`, `?`, `L`, `q` | As everywhere |
 
 ## Watch list
@@ -79,7 +79,7 @@ The help overlay (`?`) lists these keys, then the screen's own and the command b
 
 | Key | Action |
 |---|---|
-| `Tab`, `Shift-Tab` | Next or previous view: hub certificates, doctor, my credentials; from 160 columns the credentials view shows the hub's chain on its left |
+| `Tab`, `Shift-Tab` | Next or previous view: hub connection, doctor, my credentials; from 160 columns the credentials view shows the hub's chain on its left |
 | `p` | The profile dialog |
 | `c` | Reconnect |
 | `x` | Disconnect |
@@ -126,6 +126,17 @@ The help overlay (`?`) lists these keys, then the screen's own and the command b
 | `Esc` | Clear the filter, then back to the devices |
 | `1`, `2`, `3`, `4`, `5`, `6` | Devices, Browse, watch list, Network, BACnet/SC, MS/TP |
 | `W`, `u`, `:`, `?`, `L`, `q` | As everywhere |
+
+## Agent pane
+
+Screen `8`, while agents can attach to the profile ([AI agents](/rusty-bacnet/guides/ai-agents/)): the attached agents' MCP calls, newest first, with each one's outcome and cost, and the write requests waiting for you, with their ages.
+
+| Key | Action |
+|---|---|
+| `Up`, `Down`, `k`, `j`, `PgUp`, `PgDn`, `Home`, `End`, `g`, `G` | Scroll the calls |
+| `Esc`, `1` | Back to the devices |
+| `2`, `3`, `4`, `5`, `6`, `7` | Browse, watch list, Network, BACnet/SC, MS/TP, Capture |
+| `W`, `u`, `:`, `?`, `L`, `q`, `p`, `c` | As everywhere |
 
 ## MS/TP join confirmation
 
@@ -231,11 +242,19 @@ The arm dialog, the write and relinquish forms, the previews, the ledger and the
 | `csv off` | Stop logging |
 | `writem DEVICE OBJECT PROPERTY VALUE[@P] ...` | Several writes to one device in one WritePropertyMultiple, previewed and confirmed at T2 or above; needs an armed session |
 | `bbmd [ADDRESS]` | Show and read that BBMD's tables on the Network screen (`ip` or `ip:port`); with no address, go back to the tables of the BBMD you register with |
-| `find NAME` | Broadcast a Who-Has for the object named NAME and list the answers |
+| `find NAME` | Broadcast a Who-Has on this network for the object named NAME and list the answers |
+| `find --dnet N NAME` | The same Who-Has on remote network N, through its router |
+| `find --global NAME` | The same Who-Has on every network |
 | `find` | Close the Who-Has panel |
 | `mstp rotation MS` | Monitor: flag token rotations longer than this |
 | `mstp hold MS` | Monitor: flag token holds longer than this |
 | `mstp listen SECS` | Monitor: how long the safe join listens before it proposes |
+| `path-limit DEVICE SIZE` | Size requests on the routed path to DEVICE to at most SIZE octets of NPDU, for this session. DEVICE is a device from the device table as `watch` takes it, or `.` for the device open in Browse or selected on the Devices screen; its path is the router and network the client reaches it through, so a device on this network is refused. Sends nothing, so it works at every level |
+| `path-limit DEVICE clear` | Put the path to DEVICE back on the default of 228 octets |
+| `path-limit ROUTER/NETWORK=SIZE` | Size requests to network NETWORK through the router at ROUTER (its address on this network, as the routers list shows it; a B/IPv6 router by its `bip6:0x...` VMAC) to at most SIZE octets of NPDU, for this session. Sends nothing, so it works at every level |
+| `path-limit ROUTER/NETWORK clear` | Put that path back on the default of 228 octets |
+
+A `path-limit` path named by its router always has a `/` between the router and the network, and a device never has one, so the first word says which form it is.
 
 Single or double quotes group words, and a backslash makes a following quote, whitespace character or backslash plain text. A quote left open shows an error instead of running the line. In `writem`, a quoted or escaped value is a character string; a quoted number, such as `'72.5'`, is a string too, so a numeric property refuses it. `find` takes the rest of the line as typed, and unwraps a name that is one quoted word, such as `find "Zone  Temp"`.
 

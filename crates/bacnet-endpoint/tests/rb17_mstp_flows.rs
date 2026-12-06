@@ -3,21 +3,24 @@
 //! Split from `rb17_mstp_proof.rs` (file-size gate). Same harness
 //! (`support/rb17_harness.rs`: session-under-test + raw-frame peer over
 //! [`LoopbackSerial::pair`](bacnet_transport::mstp::LoopbackSerial), both
-//! execution modes, standard and extended frames, deterministic, no
-//! sleeps), proving: dropped reply sender releases without late bytes;
+//! execution modes, standard and extended frames; no fixed sleeps, only
+//! `Harness::peer_deliver`'s 1 ms counter poll; Tokio variants on paused
+//! time, #2269), proving: dropped reply sender releases without late bytes;
 //! token/PFM traffic during application work preserves postponed
 //! ownership; queue/admission bounds release (MAC `WouldBlock`,
 //! egress-full, layer full-drop); cancellation and stop with an outstanding
-//! request; responder denial releases the one-use sender; non-routing
-//! discard.
+//! request; non-routing discard.
 //!
 //! Evidence level: simulator (LoopbackSerial), NOT physical bench or
 //! on-wire conformance; timing qualification is RB-26, routing is RB-25.
 
+#[path = "support/eventually.rs"]
+mod eventually;
 #[path = "support/mstp_wire.rs"]
 mod mstp_wire;
 #[path = "support/rb17_harness.rs"]
 mod rb17_harness;
+use eventually::eventually;
 
 use std::sync::Arc;
 
@@ -25,35 +28,33 @@ use bacnet_encoding::apdu::{Apdu, decode_apdu};
 use bacnet_encoding::npdu::{Npdu, NpduAddress, decode_npdu, encode_npdu};
 use bacnet_endpoint::session::SessionRole;
 use bacnet_endpoint_core::endpoint_ingress::{EndpointApduDestination, EndpointIngress};
-use bacnet_network::layer::{NetworkLayer, ReceivedApdu};
+use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
-use bacnet_objects::database::ObjectDatabase;
-use bacnet_server::server::__endpoint_EndpointResponder as EndpointResponder;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_transport::mstp::{
     LoopbackSerial, MstpConfig, MstpExecutionMode, MstpTransport, SerialPort,
 };
-use bacnet_transport::port::{DataAttribute, ReceivedNpdu, TransportPort, TransportProvenance};
+use bacnet_transport::port::{DataAttribute, TransportPort};
+use bacnet_transport::test_transport::{StartMode, TestTransport};
+use bacnet_types::MacAddr;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
-use bacnet_types::{MacAddr, error::Error};
 use bytes::{Bytes, BytesMut};
 use mstp_wire::{FrameType, MstpFrame, pfm_frame, token_frame};
 use rb17_harness::*;
-use tokio::sync::{RwLock, mpsc, oneshot};
 
 async fn dropped_sender_impl(mode: MstpExecutionMode, frames: Frames) {
     // Client-only session has no server role: the lone reply sender is
     // released without bytes, yet the MAC still answers ReplyPostponed.
     let mut h = Harness::new(mode, SessionRole::ClientOnly, frames).await;
     assert!(h.session.server().is_none());
-    h.peer_send(&data_expecting(1, 44)).await;
+    h.peer_deliver(&data_expecting(1, 44)).await;
     let postponed = h
         .wait_for("ReplyPostponed", |f| {
             f.frame_type == FrameType::REPLY_POSTPONED && f.destination == PEER_MAC
         })
         .await;
     assert_eq!(postponed.destination, PEER_MAC);
-    let counters = h.session.policy_counters().await;
+    let counters = h.session.policy_counters();
     assert!(
         counters.no_server_role >= 1,
         "lost inbound must be policy-owned: {counters:?}"
@@ -81,34 +82,33 @@ async fn dropped_sender_impl(mode: MstpExecutionMode, frames: Frames) {
     h.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_dropped_sender_releases_tokio() {
     dropped_sender_impl(MstpExecutionMode::Tokio, Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_dropped_sender_releases_dedicated() {
-    dropped_sender_impl(MstpExecutionMode::dedicated_thread(), Frames::Standard).await;
+    dropped_sender_impl(dedicated(), Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_dropped_sender_releases_extended_tokio() {
     dropped_sender_impl(MstpExecutionMode::Tokio, Frames::Extended).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_dropped_sender_releases_extended_dedicated() {
-    dropped_sender_impl(MstpExecutionMode::dedicated_thread(), Frames::Extended).await;
+    dropped_sender_impl(dedicated(), Frames::Extended).await;
 }
 
 async fn token_during_work_impl(mode: MstpExecutionMode, frames: Frames) {
     let mut h = Harness::new(mode, SessionRole::Both, frames).await;
-    h.session
-        .server()
-        .expect("server role")
-        .suspend_next_reply()
-        .expect("arm suspension");
-    h.peer_send(&data_expecting(1, 55)).await;
+    // The server's read waits for the database the test holds: the
+    // application at work.
+    let database = std::sync::Arc::clone(h.session.server().expect("server role").database());
+    let held = database.write().await;
+    h.peer_deliver(&data_expecting(1, 55)).await;
     // Token + PFM arrive while the application works (order vs dispatch is
     // deliberately uncontrolled). Neither may break the pending reply
     // ownership: ReplyPostponed still goes to the requester. The core keeps
@@ -133,8 +133,10 @@ async fn token_during_work_impl(mode: MstpExecutionMode, frames: Frames) {
     }
     assert!(
         postponed,
-        "MAC must release ReplyPostponed during application work"
+        "MAC must release ReplyPostponed during application work; {}",
+        h.link_report()
     );
+    drop(held);
     // Ownership preserved: the token opportunity delivers the postponed
     // response to the original requester (possibly already observed above).
     match early_data {
@@ -152,24 +154,24 @@ async fn token_during_work_impl(mode: MstpExecutionMode, frames: Frames) {
     h.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_token_pfm_during_work_tokio() {
     token_during_work_impl(MstpExecutionMode::Tokio, Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_token_pfm_during_work_dedicated() {
-    token_during_work_impl(MstpExecutionMode::dedicated_thread(), Frames::Standard).await;
+    token_during_work_impl(dedicated(), Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_token_pfm_during_work_extended_tokio() {
     token_during_work_impl(MstpExecutionMode::Tokio, Frames::Extended).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_token_pfm_during_work_extended_dedicated() {
-    token_during_work_impl(MstpExecutionMode::dedicated_thread(), Frames::Extended).await;
+    token_during_work_impl(dedicated(), Frames::Extended).await;
 }
 
 /// Serializes direction-blind sends: every send blocks forever, so the
@@ -178,56 +180,24 @@ async fn mstp_token_pfm_during_work_extended_dedicated() {
 /// `send_started` fires on send entry so the test can prove the session
 /// task consumed the first command (and is stalled) before filling the
 /// single free slot — no scheduling assumption.
-struct StallTransport {
-    tx: Option<mpsc::Sender<ReceivedNpdu>>,
-    send_started: Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl StallTransport {
-    fn new() -> (Self, Arc<std::sync::atomic::AtomicBool>) {
-        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        (
-            Self {
-                tx: None,
-                send_started: Arc::clone(&flag),
-            },
-            flag,
-        )
-    }
-}
-
-impl TransportPort for StallTransport {
-    async fn start(&mut self) -> Result<mpsc::Receiver<ReceivedNpdu>, Error> {
-        let (tx, rx) = mpsc::channel(8);
-        self.tx = Some(tx);
-        Ok(rx)
-    }
-
-    async fn stop(&mut self) -> Result<(), Error> {
-        Ok(())
-    }
-
-    async fn send_unicast(&self, _npdu: &[u8], _mac: &[u8]) -> Result<(), Error> {
-        self.send_started
-            .store(true, std::sync::atomic::Ordering::Release);
-        std::future::pending::<()>().await;
-        #[allow(unreachable_code)]
-        Ok(())
-    }
-
-    async fn send_broadcast(&self, _npdu: &[u8]) -> Result<(), Error> {
-        std::future::pending::<()>().await;
-        #[allow(unreachable_code)]
-        Ok(())
-    }
-
-    fn local_receive_apdu_capacity(&self) -> u16 {
-        1476
-    }
-
-    fn local_mac(&self) -> &[u8] {
-        &[0x09]
-    }
+///
+/// The returned flag is set when the first unicast starts; that send, and
+/// every broadcast, never finishes. The link stays open (the handle keeps
+/// the inbound sender) until the stack stops it.
+fn stall_transport() -> (TestTransport, Arc<std::sync::atomic::AtomicBool>) {
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let started = Arc::clone(&flag);
+    let transport = TestTransport::builder()
+        .local_mac(&[0x09])
+        .start(StartMode::Fresh(8))
+        .on_send(move |frame| {
+            if !frame.broadcast {
+                started.store(true, std::sync::atomic::Ordering::Release);
+            }
+            std::future::pending()
+        })
+        .build();
+    (transport, flag)
 }
 
 #[tokio::test]
@@ -267,8 +237,14 @@ async fn mstp_queue_and_admission_bounds_release() {
         .await
         .unwrap_err();
     assert!(
-        big.to_string().contains("exceeds standard-frame maximum"),
-        "oversized NPDU must be rejected: {big}"
+        matches!(
+            big,
+            bacnet_types::error::Error::SendTooLong {
+                length: 502,
+                limit: 501
+            }
+        ),
+        "oversized NPDU must be refused as too long: {big}"
     );
     transport.stop().await.expect("transport must stop");
 
@@ -276,7 +252,7 @@ async fn mstp_queue_and_admission_bounds_release() {
     // the first send occupies the task (proven via `send_started`, not
     // scheduling); the second fills the single slot; the third is rejected
     // as full instead of hanging, and stop releases the stalled waiters.
-    let (stall, send_started) = StallTransport::new();
+    let (stall, send_started) = stall_transport();
     let mut ingress = EndpointIngress::new(stall, 1);
     let receivers = ingress.start().await.expect("ingress must start");
     let egress = receivers.egress;
@@ -297,14 +273,12 @@ async fn mstp_queue_and_admission_bounds_release() {
     // Prove the session task consumed the first command and stalled inside
     // the network send (event-driven, no sleep): only then is the race below
     // independent of task scheduling.
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while !send_started.load(std::sync::atomic::Ordering::Acquire) {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "session task never consumed the first egress command"
-        );
-        tokio::task::yield_now().await;
-    }
+    eventually(
+        WAIT,
+        "session task never consumed the first egress command",
+        async || send_started.load(std::sync::atomic::Ordering::Acquire),
+    )
+    .await;
     // Two more sends race for the single free slot while the task is proven
     // stalled: exactly one buffers, the other is Full immediately (no
     // consumer progress is possible until stop). The Full one resolves
@@ -312,14 +286,10 @@ async fn mstp_queue_and_admission_bounds_release() {
     // first finished handle is the Full proof, deterministically.
     let s2 = tokio::spawn(send_one(egress.clone()));
     let s3 = tokio::spawn(send_one(egress));
-    let race_deadline = tokio::time::Instant::now() + WAIT;
-    while !(s2.is_finished() || s3.is_finished()) {
-        assert!(
-            tokio::time::Instant::now() < race_deadline,
-            "egress race never settled"
-        );
-        tokio::task::yield_now().await;
-    }
+    eventually(WAIT, "egress race never settled", async || {
+        s2.is_finished() || s3.is_finished()
+    })
+    .await;
     ingress.stop().await.expect("ingress must stop");
     let mut full = 0;
     let mut shutdown = 0;
@@ -382,7 +352,7 @@ async fn mstp_queue_and_admission_bounds_release() {
 
 async fn cancel_impl(mode: MstpExecutionMode, frames: Frames) {
     let h = Harness::new(mode, SessionRole::Both, frames).await;
-    let client = h.session.cloned_client_handle().expect("client role");
+    let client = h.session.client().expect("the session's client");
     let pending = tokio::spawn(async move {
         client
             .read_property(
@@ -395,49 +365,42 @@ async fn cancel_impl(mode: MstpExecutionMode, frames: Frames) {
     });
     // The lease is held from reserve (before any token): poll to 1, cancel,
     // then prove the exact lease is released.
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while h.session.active_leases() != 1 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "outbound lease never held"
-        );
-        tokio::task::yield_now().await;
-    }
+    eventually(WAIT, "outbound lease never held", async || {
+        h.session.active_leases() == 1
+    })
+    .await;
     pending.abort();
     let _ = pending.await;
-    while h.session.active_leases() != 0 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "cancelled request stranded its lease"
-        );
-        tokio::task::yield_now().await;
-    }
+    eventually(WAIT, "cancelled request stranded its lease", async || {
+        h.session.active_leases() == 0
+    })
+    .await;
     h.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_cancel_releases_lease_tokio() {
     cancel_impl(MstpExecutionMode::Tokio, Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_cancel_releases_lease_dedicated() {
-    cancel_impl(MstpExecutionMode::dedicated_thread(), Frames::Standard).await;
+    cancel_impl(dedicated(), Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_cancel_releases_lease_extended_tokio() {
     cancel_impl(MstpExecutionMode::Tokio, Frames::Extended).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_cancel_releases_lease_extended_dedicated() {
-    cancel_impl(MstpExecutionMode::dedicated_thread(), Frames::Extended).await;
+    cancel_impl(dedicated(), Frames::Extended).await;
 }
 
 async fn stop_outstanding_impl(mode: MstpExecutionMode, frames: Frames) {
     let mut h = Harness::new(mode, SessionRole::Both, frames).await;
-    let client = h.session.cloned_client_handle().expect("client role");
+    let client = h.session.client().expect("the session's client");
     let pending = tokio::spawn(async move {
         client
             .read_property(
@@ -448,14 +411,10 @@ async fn stop_outstanding_impl(mode: MstpExecutionMode, frames: Frames) {
             )
             .await
     });
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while h.session.active_leases() != 1 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "outbound lease never held"
-        );
-        tokio::task::yield_now().await;
-    }
+    eventually(WAIT, "outbound lease never held", async || {
+        h.session.active_leases() == 1
+    })
+    .await;
     // Stop seals admission and releases the exact lease; the waiter observes
     // shutdown, never a hang or a success.
     h.session
@@ -474,62 +433,24 @@ async fn stop_outstanding_impl(mode: MstpExecutionMode, frames: Frames) {
     h.drain.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_stop_with_outstanding_tokio() {
     stop_outstanding_impl(MstpExecutionMode::Tokio, Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_stop_with_outstanding_dedicated() {
-    stop_outstanding_impl(MstpExecutionMode::dedicated_thread(), Frames::Standard).await;
+    stop_outstanding_impl(dedicated(), Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_stop_with_outstanding_extended_tokio() {
     stop_outstanding_impl(MstpExecutionMode::Tokio, Frames::Extended).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_stop_with_outstanding_extended_dedicated() {
-    stop_outstanding_impl(MstpExecutionMode::dedicated_thread(), Frames::Extended).await;
-}
-
-#[tokio::test]
-async fn mstp_responder_denial_releases_reply() {
-    // Denial (closed responder) releases the one-use reply sender without
-    // bytes: the receiver observes closure and the peer sees no traffic.
-    let (endpoint_side, mut peer_side) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut peer_rx = peer_side.start().await.unwrap();
-    let mut ingress = EndpointIngress::new(endpoint_side, 2);
-    let receivers = ingress.start().await.unwrap();
-    let responder = EndpointResponder::new(
-        Arc::new(RwLock::new(ObjectDatabase::new())),
-        receivers.egress,
-    );
-    responder.close();
-    let (reply_tx, reply_rx) = oneshot::channel();
-    let err = responder
-        .handle(ReceivedApdu {
-            router_response: None,
-            direct_response: None,
-            apdu: read_request_apdu(7, 1),
-            source_mac: MacAddr::from_slice(&[0x02]),
-            ingress_network: None,
-            source_network: None,
-            link_layer_group: false,
-            is_group: false,
-            global_broadcast: false,
-            data_attributes: Vec::new(),
-            provenance: TransportProvenance::unverified(),
-            reply_tx: Some(reply_tx),
-        })
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("endpoint shutdown"));
-    assert!(reply_rx.await.is_err(), "denial must release the sender");
-    assert!(peer_rx.try_recv().is_err(), "denial must send no bytes");
-    ingress.stop().await.unwrap();
-    peer_side.stop().await.unwrap();
+    stop_outstanding_impl(dedicated(), Frames::Extended).await;
 }
 
 async fn nonrouting_impl(mode: MstpExecutionMode, frames: Frames) {
@@ -557,7 +478,7 @@ async fn nonrouting_impl(mode: MstpExecutionMode, frames: Frames) {
         },
     )
     .unwrap();
-    h.peer_send(&MstpFrame {
+    h.peer_deliver(&MstpFrame {
         frame_type: FrameType::BACNET_DATA_EXPECTING_REPLY,
         destination: SESSION_MAC,
         source: PEER_MAC,
@@ -570,7 +491,7 @@ async fn nonrouting_impl(mode: MstpExecutionMode, frames: Frames) {
     .await;
     // A valid local request on the same link is still served; the routed
     // invoke ID must never draw an application reply.
-    h.peer_send(&data_expecting(1, 66)).await;
+    h.peer_deliver(&data_expecting(1, 66)).await;
     let mut routed_answered = false;
     let reply = h
         .wait_for("local ComplexAck", |f| {
@@ -593,22 +514,22 @@ async fn nonrouting_impl(mode: MstpExecutionMode, frames: Frames) {
     h.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_nonrouting_standard_only_tokio() {
     nonrouting_impl(MstpExecutionMode::Tokio, Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_nonrouting_standard_only_dedicated() {
-    nonrouting_impl(MstpExecutionMode::dedicated_thread(), Frames::Standard).await;
+    nonrouting_impl(dedicated(), Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_nonrouting_extended_tokio() {
     nonrouting_impl(MstpExecutionMode::Tokio, Frames::Extended).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_nonrouting_extended_dedicated() {
-    nonrouting_impl(MstpExecutionMode::dedicated_thread(), Frames::Extended).await;
+    nonrouting_impl(dedicated(), Frames::Extended).await;
 }

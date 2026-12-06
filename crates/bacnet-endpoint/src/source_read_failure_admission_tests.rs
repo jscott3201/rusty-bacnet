@@ -3,7 +3,7 @@
 use super::*;
 use bacnet_encoding::apdu::{Apdu, SimpleAck, decode_apdu};
 use bacnet_endpoint_core::coordinator::{
-    LeaseMetadata, OutboundTransactionCoordinator, TerminalPolicy,
+    CanonicalPeer, LeaseMetadata, OutboundTransactionCoordinator, TerminalPolicy,
 };
 use bacnet_endpoint_core::endpoint_ingress::EndpointIngress;
 use bacnet_network::layer::NetworkLayer;
@@ -48,7 +48,9 @@ impl Fixture {
         flags.insert(AuditOperation::READ);
         flags.insert(AuditOperation::AUDITING_FAILURE);
         reporter
-            .configure_audit_reporter_internal(
+            .audit_reporter_mut()
+            .expect("an Audit Reporter")
+            .configure(
                 AuditLevel::AUDIT_ALL,
                 flags,
                 confirmed,
@@ -67,8 +69,10 @@ impl Fixture {
             .unwrap()
             .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 999)))
             .unwrap();
+        let db = Arc::new(RwLock::new(db));
         let (source, runtime) = SourceAudit::new(
-            Arc::new(RwLock::new(db)),
+            Arc::clone(&db),
+            &mut db.try_write().unwrap(),
             oid(ObjectType::AUDIT_REPORTER, 1),
             SourceRoutes::new(
                 &[(
@@ -95,8 +99,8 @@ impl Fixture {
             status,
         }
     }
-    fn ticket(&self, confirmed: bool) -> AuditFailureTicket<MacAddr> {
-        let route = MacAddr::from_slice(self.peer.local_mac());
+    fn ticket(&self, confirmed: bool) -> AuditFailureTicket<SourceRoute> {
+        let route = SourceRoute::Direct(MacAddr::from_slice(self.peer.local_mac()));
         self.source
             .failures
             .observe(AuditFailureContext {
@@ -104,7 +108,7 @@ impl Fixture {
                 epoch: self.status.auditing_failure_epoch().unwrap(),
                 device: oid(ObjectType::DEVICE, 123),
                 confirmed,
-                peer: CanonicalPeer::direct(&route),
+                peer: route.peer(),
                 route,
                 max_apdu: 1476,
             })
@@ -146,7 +150,7 @@ impl Fixture {
             &self.source,
             &self.owner,
             confirmed,
-            MacAddr::from_slice(self.peer.local_mac()),
+            SourceRoute::Direct(MacAddr::from_slice(self.peer.local_mac())),
             notification,
             delivery::Completion::new(self.status.clone(), self.status.begin_delivery()),
             Some(self.ticket(confirmed)),

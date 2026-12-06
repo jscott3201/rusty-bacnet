@@ -116,7 +116,8 @@ async fn a_policy_allows_by_subject_alt_name_across_renewal() {
             !debug.contains("operator") && !debug.contains("intruder"),
             "{debug}"
         );
-        assert!(!debug.contains("rcgen"), "{debug}");
+        // Nor the subject: the test PKI's default subject name.
+        assert!(!debug.contains("bacnet-test-pki"), "{debug}");
     }
     f.stop().await;
 }

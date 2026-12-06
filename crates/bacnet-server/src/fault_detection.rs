@@ -3,62 +3,34 @@
 //! The [`FaultDetector`] periodically invokes each object's opt-in,
 //! object-owned reliability evaluation hook.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
+use bacnet_device_core::event::{ReliabilityChange, fault_pass};
 use bacnet_objects::database::ObjectDatabase;
-use bacnet_objects::traits::ReliabilityEvaluation;
-use bacnet_types::enums::Reliability;
 use bacnet_types::primitives::ObjectIdentifier;
-
-/// A reliability change detected by the fault detector.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ReliabilityChange {
-    /// The object whose reliability changed.
-    pub object_id: ObjectIdentifier,
-    /// Previous reliability value.
-    pub old_reliability: Reliability,
-    /// New reliability value.
-    pub new_reliability: Reliability,
-}
+use bacnet_types::sync::MutexExt;
 
 /// Fault detection engine.
 ///
 /// Call [`FaultDetector::evaluate`] periodically (the bundled server uses a
 /// 10-second interval) against the object database. Every object is visited;
-/// objects opt in by overriding
-/// [`BACnetObject::evaluate_reliability_internal`](bacnet_objects::traits::BACnetObject::evaluate_reliability_internal).
-/// The default object hook is a no-op.
+/// objects opt in by lending
+/// [`BACnetObject::reliability_eval`](bacnet_objects::traits::BACnetObject::reliability_eval).
+/// An object that lends none is left alone.
+#[derive(Default)]
 pub struct FaultDetector {
-    /// Timeout after which an object is considered to have a communication
-    /// failure. Set to `None` to disable communication-failure detection.
-    pub comm_timeout: Option<std::time::Duration>,
     warned_internal_failures: Mutex<HashMap<ObjectIdentifier, String>>,
 }
 
-impl Default for FaultDetector {
-    fn default() -> Self {
-        Self {
-            comm_timeout: Some(std::time::Duration::from_secs(60)),
-            warned_internal_failures: Mutex::new(HashMap::new()),
-        }
-    }
-}
-
 impl FaultDetector {
-    /// Create a new fault detector with the given communication timeout.
-    pub fn new(comm_timeout: Option<std::time::Duration>) -> Self {
-        Self {
-            comm_timeout,
-            warned_internal_failures: Mutex::new(HashMap::new()),
-        }
+    /// Create a new fault detector.
+    pub fn new() -> Self {
+        Self::default()
     }
 
     fn should_warn_internal_failure(&self, oid: ObjectIdentifier, error: &str) -> bool {
-        let mut warned = self
-            .warned_internal_failures
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut warned = self.warned_internal_failures.locked();
         if warned.get(&oid).is_some_and(|previous| previous == error) {
             false
         } else {
@@ -68,17 +40,15 @@ impl FaultDetector {
     }
 
     fn clear_internal_failure(&self, oid: &ObjectIdentifier) {
-        self.warned_internal_failures
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(oid);
+        self.warned_internal_failures.locked().remove(oid);
     }
 
-    fn prune_internal_failures(&self, db: &ObjectDatabase) {
+    fn noted_internal_failures(&self) -> Vec<ObjectIdentifier> {
         self.warned_internal_failures
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .retain(|oid, _| db.get(oid).is_some());
+            .locked()
+            .keys()
+            .copied()
+            .collect()
     }
 
     /// Evaluate reliability for all objects in the database.
@@ -86,58 +56,45 @@ impl FaultDetector {
     /// Each object owns both the decision and any mutation. Engineering
     /// `Min_Pres_Value` / `Max_Pres_Value` metadata is not a reliability fault
     /// algorithm. Only a successful hook result of
-    /// [`ReliabilityEvaluation::Changed`] produces a [`ReliabilityChange`].
+    /// [`ReliabilityEvaluation::Changed`](bacnet_objects::traits::ReliabilityEvaluation::Changed)
+    /// produces a [`ReliabilityChange`].
     /// Hook errors are rate-limited per object and produce no change record.
     ///
     /// Returns a list of changes that object hooks successfully applied.
     pub fn evaluate(&self, db: &mut ObjectDatabase) -> Vec<ReliabilityChange> {
-        let mut changes = Vec::new();
-        db.for_each_object_mut(|oid, object| {
-            if object.reliability_evaluation_inhibited_internal() {
+        let pass = fault_pass(db);
+        // The pass visited every object, so a failure noted before that
+        // didn't recur has recovered, lends no evaluation, is inhibited or
+        // is gone: forget it, so it warns again if it fails again.
+        let failed: HashSet<ObjectIdentifier> = pass.failures.iter().map(|(oid, _)| *oid).collect();
+        for oid in self.noted_internal_failures() {
+            if !failed.contains(&oid) {
                 self.clear_internal_failure(&oid);
-                return;
             }
-            match object.evaluate_reliability_internal() {
-                Ok(ReliabilityEvaluation::Unchanged) => {
-                    self.clear_internal_failure(&oid);
-                }
-                Ok(ReliabilityEvaluation::Changed {
-                    old_reliability,
-                    new_reliability,
-                }) => {
-                    self.clear_internal_failure(&oid);
-                    changes.push(ReliabilityChange {
-                        object_id: oid,
-                        old_reliability,
-                        new_reliability,
-                    });
-                }
-                Err(error) => {
-                    let error_text = error.to_string();
-                    if self.should_warn_internal_failure(oid, &error_text) {
-                        tracing::warn!(
-                            object = %oid,
-                            error = %error,
-                            "Fault detection object-owned reliability evaluation failed"
-                        );
-                    }
-                }
+        }
+        for (oid, error) in &pass.failures {
+            if self.should_warn_internal_failure(*oid, &error.to_string()) {
+                tracing::warn!(
+                    object = %oid,
+                    error = %error,
+                    "Fault detection object-owned reliability evaluation failed"
+                );
             }
-        });
-        self.prune_internal_failures(db);
-        changes
+        }
+        pass.changes
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use bacnet_objects::property_metadata::PropertyMetadata;
     use std::borrow::Cow;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use bacnet_objects::analog::{AnalogInputObject, AnalogOutputObject, AnalogValueObject};
-    use bacnet_objects::traits::BACnetObject;
-    use bacnet_types::enums::{EventState, ObjectType, PropertyIdentifier};
+    use bacnet_objects::traits::{BACnetObject, ReliabilityEval, ReliabilityEvaluation};
+    use bacnet_types::enums::{EventState, ObjectType, PropertyIdentifier, Reliability};
     use bacnet_types::error::Error;
     use bacnet_types::primitives::PropertyValue;
     use tracing::span::{Attributes, Id, Record};
@@ -146,6 +103,8 @@ mod tests {
     use super::*;
     use bacnet_types::enums::EngineeringUnits;
 
+    /// What a failing hook returns: an I/O failure, as reading its sensor
+    /// would be (#1833). The detector only logs it, rate-limited by text.
     const HOOK_ERROR: &str = "test reliability hook failed";
 
     struct WarningCounter {
@@ -238,7 +197,7 @@ mod tests {
             if property == PropertyIdentifier::RELIABILITY {
                 Ok(PropertyValue::Enumerated(self.reliability.to_raw()))
             } else {
-                Err(Error::Encoding("test property is unsupported".into()))
+                Err(Error::unsupported("test property is unsupported"))
             }
         }
 
@@ -249,16 +208,22 @@ mod tests {
             _value: PropertyValue,
             _priority: Option<u8>,
         ) -> Result<(), Error> {
-            Err(Error::Encoding("test object is read-only".into()))
+            Err(Error::unsupported("test object is read-only"))
         }
 
-        fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-            Cow::Borrowed(&[PropertyIdentifier::RELIABILITY])
+        fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+            crate::test_rows::read_only(&[PropertyIdentifier::RELIABILITY])
         }
 
-        fn evaluate_reliability_internal(&mut self) -> Result<ReliabilityEvaluation, Error> {
+        fn reliability_eval(&mut self) -> Option<&mut dyn ReliabilityEval> {
+            Some(self)
+        }
+    }
+
+    impl ReliabilityEval for OptInReliabilityObject {
+        fn evaluate_reliability(&mut self) -> Result<ReliabilityEvaluation, Error> {
             if self.fail.load(Ordering::SeqCst) {
-                return Err(Error::Encoding(HOOK_ERROR.into()));
+                return Err(Error::Transport(std::io::Error::other(HOOK_ERROR)));
             }
             if self.reliability == self.target_reliability {
                 return Ok(ReliabilityEvaluation::Unchanged);
@@ -292,7 +257,7 @@ mod tests {
             _property: PropertyIdentifier,
             _array_index: Option<u32>,
         ) -> Result<PropertyValue, Error> {
-            Err(Error::Encoding("test property is unsupported".into()))
+            Err(Error::unsupported("test property is unsupported"))
         }
 
         fn write_property(
@@ -302,20 +267,26 @@ mod tests {
             _value: PropertyValue,
             _priority: Option<u8>,
         ) -> Result<(), Error> {
-            Err(Error::Encoding("test object is read-only".into()))
+            Err(Error::unsupported("test object is read-only"))
         }
 
-        fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-            Cow::Borrowed(&[])
+        fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+            crate::test_rows::read_only(&[])
         }
 
-        fn reliability_evaluation_inhibited_internal(&self) -> bool {
+        fn reliability_eval(&mut self) -> Option<&mut dyn ReliabilityEval> {
+            Some(self)
+        }
+    }
+
+    impl ReliabilityEval for InhibitedProbeObject {
+        fn reliability_evaluation_inhibited(&self) -> bool {
             true
         }
 
-        fn evaluate_reliability_internal(&mut self) -> Result<ReliabilityEvaluation, Error> {
+        fn evaluate_reliability(&mut self) -> Result<ReliabilityEvaluation, Error> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            Err(Error::Encoding(HOOK_ERROR.into()))
+            Err(Error::Transport(std::io::Error::other(HOOK_ERROR)))
         }
     }
 
@@ -450,7 +421,9 @@ mod tests {
             let proposal = db
                 .get_mut(&oid)
                 .unwrap()
-                .evaluate_intrinsic_reporting()
+                .event_reporting_mut()
+                .expect("lends event reporting")
+                .evaluate_intrinsic_reporting(crate::runtime_clock::core_now())
                 .expect("range Reliability must be observed as an intrinsic fault");
             assert_eq!(proposal.change.from, EventState::NORMAL);
             assert_eq!(proposal.change.to, EventState::FAULT);
@@ -466,7 +439,10 @@ mod tests {
         let mut ai = AnalogInputObject::new(1, "AI-1", EngineeringUnits::DEGREES_CELSIUS).unwrap();
         ai.configure_fault_out_of_range(10.0, 20.0).unwrap();
         ai.set_present_value(21.0);
-        ai.evaluate_reliability_internal().unwrap();
+        ai.reliability_eval()
+            .unwrap()
+            .evaluate_reliability()
+            .unwrap();
         ai.set_present_value(f32::NAN);
         let ai_oid = ai.object_identifier();
 
@@ -519,7 +495,10 @@ mod tests {
         ai.set_min_pres_value(0.0);
         ai.set_max_pres_value(100.0);
         ai.set_present_value(50.0);
-        ai.set_reliability_internal(Reliability::NO_SENSOR).unwrap();
+        ai.reliability_eval()
+            .unwrap()
+            .set_reliability(Reliability::NO_SENSOR)
+            .unwrap();
         let oid = ai.object_identifier();
         let mut db = ObjectDatabase::new();
         db.add(Box::new(ai)).unwrap();
@@ -531,7 +510,9 @@ mod tests {
     #[test]
     fn out_of_service_client_write_and_restore_remain_object_owned() {
         let mut ai = AnalogInputObject::new(1, "AI-1", EngineeringUnits::DEGREES_CELSIUS).unwrap();
-        ai.set_reliability_internal(Reliability::OVER_RANGE)
+        ai.reliability_eval()
+            .unwrap()
+            .set_reliability(Reliability::OVER_RANGE)
             .unwrap();
         let oid = ai.object_identifier();
         let mut db = ObjectDatabase::new();

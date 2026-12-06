@@ -35,10 +35,15 @@ futures-util = { workspace = true }
 [features]
 ipv6 = ["bacnet-transport/ipv6"]
 sc-tls = ["bacnet-transport/sc-tls", "dep:tokio-rustls"]
+# Hooks for other crates' tests, not an application API:
+# `ClientOptions::with_number_window` (#2826).
+test-support = []
 
 [dev-dependencies]
-rcgen.workspace = true
-bacnet-objects.workspace = true
+# The tests' certificates (#2917).
+bacnet-test-pki.workspace = true
+bacnet-transport = { workspace = true, features = ["test-support"] }
+bacnet-objects = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync", "macros", "time", "test-util"] }
 
 [lints]

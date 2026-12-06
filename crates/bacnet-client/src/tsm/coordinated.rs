@@ -1,12 +1,13 @@
-use bacnet_types::error::RemoteError;
+use bacnet_types::map_hash::BuildMapHasher;
+use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fmt;
 use std::sync::Arc;
 
 use bacnet_encoding::apdu::Apdu;
 use bacnet_endpoint_core::coordinator::{
-    Admission, AdmissionKind, AdmissionOutcome, CanonicalPeer, LeaseMetadata, LeaseOwner,
-    LeaseToken, OutboundTransactionCoordinator, ReserveError, TerminalPolicy,
+    AdmissionKind, AdmissionOutcome, CanonicalPeer, LeaseMetadata, LeaseToken,
+    OutboundTransactionCoordinator, ReserveError, TerminalPolicy,
 };
 use bacnet_types::MacAddr;
 use bacnet_types::enums::ConfirmedServiceChoice;
@@ -31,21 +32,31 @@ pub(crate) struct SegmentedAckArrival<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PendingLease {
-    Legacy,
-    Coordinated(LeaseToken),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PendingRelease {
     Complete,
     Cancel,
     Release,
 }
 
+/// What one registration asks for.
+struct Registration {
+    destination_mac: MacAddr,
+    peer: CanonicalPeer,
+    service_choice: ConfirmedServiceChoice,
+    segmented: bool,
+    terminal_policy: TerminalPolicy,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CoordinatedRegistrationError {
     CoordinatorUnavailable,
+    /// The node this client is seated on restricts initiation
+    /// (DeviceCommunicationControl, #2617).
+    InitiationRestricted,
+    /// The client's requests go to its node's source Audit (#2617), which
+    /// runs each through a copy that registers with
+    /// `Tsm::register_diverted`.
+    Diverted,
     Reserve(ReserveError),
     DuplicateInvokeId,
 }
@@ -56,9 +67,17 @@ impl fmt::Display for CoordinatedRegistrationError {
             Self::CoordinatorUnavailable => {
                 formatter.write_str("coordinator is unavailable for client transaction")
             }
-            Self::Reserve(ReserveError::Exhausted) => {
-                formatter.write_str("all invoke IDs exhausted for destination")
+            Self::InitiationRestricted => {
+                let error = bacnet_types::error::Error::InitiationDisabled { sent: false };
+                fmt::Display::fmt(&error, formatter)
             }
+            Self::Diverted => {
+                formatter.write_str("the node's source Audit carries out this request")
+            }
+            // A standalone client's share is the whole pool; a node with a
+            // server role keeps that role's reserve out of it (#2617).
+            Self::Reserve(ReserveError::Exhausted) => formatter
+                .write_str("invoke IDs exhausted: none free in the client's share of the pool"),
             Self::Reserve(error) => write!(formatter, "invoke ID coordinator failed: {error}"),
             Self::DuplicateInvokeId => {
                 formatter.write_str("coordinator reserved an invoke ID already pending in the TSM")
@@ -88,6 +107,49 @@ pub(crate) enum CoordinatedTerminalPhase {
     NoTransaction,
 }
 
+impl From<CoordinatedRegistrationError> for bacnet_types::error::Error {
+    /// The typed [`Error::InitiationDisabled`](bacnet_types::error::Error::InitiationDisabled)
+    /// for a refusal DeviceCommunicationControl caused, and a local refusal
+    /// with the text of each other (#1833): a coordinator gone or broken
+    /// by a panic is closed for good, invoke IDs or lease generations run
+    /// out, or one still pending, a limit reached, and a request the node's
+    /// source Audit carries out isn't one this client sends itself.
+    fn from(error: CoordinatedRegistrationError) -> Self {
+        use bacnet_types::error::{Lifecycle, Refusal};
+        let refusal = Refusal::new(match error {
+            CoordinatedRegistrationError::InitiationRestricted => {
+                return Self::InitiationDisabled { sent: false };
+            }
+            CoordinatedRegistrationError::CoordinatorUnavailable => {
+                "coordinator is unavailable for client transaction"
+            }
+            CoordinatedRegistrationError::Diverted => {
+                "the node's source Audit carries out this request"
+            }
+            CoordinatedRegistrationError::Reserve(ReserveError::Exhausted) => {
+                "invoke IDs exhausted: none free in the client's share of the pool"
+            }
+            CoordinatedRegistrationError::Reserve(ReserveError::GenerationExhausted) => {
+                "invoke ID coordinator failed: lease generation exhausted"
+            }
+            CoordinatedRegistrationError::Reserve(ReserveError::StatePoisoned) => {
+                "invoke ID coordinator failed: coordinator state is poisoned"
+            }
+            CoordinatedRegistrationError::DuplicateInvokeId => {
+                "coordinator reserved an invoke ID already pending in the TSM"
+            }
+        });
+        match error {
+            CoordinatedRegistrationError::CoordinatorUnavailable
+            | CoordinatedRegistrationError::Reserve(ReserveError::StatePoisoned) => {
+                Self::State(Lifecycle::Closed, refusal)
+            }
+            CoordinatedRegistrationError::Diverted => Self::Unsupported(refusal),
+            _ => Self::LimitReached(refusal),
+        }
+    }
+}
+
 impl Tsm {
     pub(crate) fn current_owner(
         &self,
@@ -104,10 +166,85 @@ impl Tsm {
     ) -> Self {
         Self {
             config,
-            allocators: Default::default(),
             pending: Default::default(),
+            leasing: Some(Arc::clone(&coordinator)),
+            restricted: false,
+            diverted: false,
+            request_reassembly: None,
             coordinator: Some(coordinator),
         }
+    }
+
+    /// Follow the node's DeviceCommunicationControl state (#2617): while
+    /// `restricted`, new transactions are refused and a retry falling due
+    /// ends its transaction instead. A closed TSM stays closed.
+    pub(crate) fn restrict_initiation(&mut self, restricted: bool) {
+        self.restricted = restricted;
+        self.leasing = self.leasable();
+    }
+
+    /// Whether the node this client is seated on restricts initiation now.
+    pub(crate) fn initiation_restricted(&self) -> bool {
+        self.restricted && self.coordinator.is_some()
+    }
+
+    /// Send every later registration to the client's cold path, which
+    /// hands the request to the node's source Audit (#2617). Transactions
+    /// already open, and the answers to every one, keep the coordinator.
+    pub(crate) fn divert_registrations(&mut self) {
+        self.diverted = true;
+        self.leasing = self.leasable();
+    }
+
+    /// The coordinator to lease from, or `None` while anything stops
+    /// leasing.
+    fn leasable(&self) -> Option<Arc<OutboundTransactionCoordinator>> {
+        if self.restricted || self.diverted {
+            None
+        } else {
+            self.coordinator.clone()
+        }
+    }
+
+    /// Why a registration found `leasing` empty: a closed seat, the node's
+    /// DeviceCommunicationControl, or the client's diversion to its node's
+    /// source Audit, in that order.
+    #[cold]
+    fn refusal(&self) -> CoordinatedRegistrationError {
+        match (&self.coordinator, self.restricted) {
+            (None, _) => CoordinatedRegistrationError::CoordinatorUnavailable,
+            (Some(_), true) => CoordinatedRegistrationError::InitiationRestricted,
+            (Some(_), false) => CoordinatedRegistrationError::Diverted,
+        }
+    }
+
+    /// [`Self::register_coordinated_transaction_with_progress`] through the
+    /// coordinator itself, while registrations are diverted: the request a
+    /// node runs for its audited client (#2617). Refused, as every other
+    /// registration is, while the node restricts initiation and once the
+    /// seat has closed.
+    pub(crate) fn register_diverted(
+        &mut self,
+        destination_mac: MacAddr,
+        peer: CanonicalPeer,
+        service_choice: ConfirmedServiceChoice,
+        segmented: bool,
+    ) -> Result<(u8, TransactionRegistration), CoordinatedRegistrationError> {
+        let coordinator = match (&self.coordinator, self.restricted) {
+            (Some(coordinator), false) => coordinator,
+            _ => return Err(self.refusal()),
+        };
+        Self::register_through(
+            coordinator,
+            &mut self.pending,
+            Registration {
+                destination_mac,
+                peer,
+                service_choice,
+                segmented,
+                terminal_policy: TerminalPolicy::EitherAck,
+            },
+        )
     }
 
     pub(crate) fn register_coordinated_transaction_with_progress(
@@ -134,10 +271,37 @@ impl Tsm {
         segmented: bool,
         terminal_policy: TerminalPolicy,
     ) -> Result<(u8, TransactionRegistration), CoordinatedRegistrationError> {
-        let coordinator = self
-            .coordinator
-            .as_ref()
-            .ok_or(CoordinatedRegistrationError::CoordinatorUnavailable)?;
+        let coordinator = self.leasing.as_ref().ok_or_else(|| self.refusal())?;
+        Self::register_through(
+            coordinator,
+            &mut self.pending,
+            Registration {
+                destination_mac,
+                peer,
+                service_choice,
+                segmented,
+                terminal_policy,
+            },
+        )
+    }
+
+    /// Reserve an invoke ID from `coordinator` and enter the transaction
+    /// in `pending`: every registration, through whichever slot gave the
+    /// coordinator. Inlined, so the registration the request path makes is
+    /// the code it was.
+    #[inline(always)]
+    fn register_through(
+        coordinator: &OutboundTransactionCoordinator,
+        pending: &mut HashMap<(MacAddr, u8), PendingTransaction, BuildMapHasher>,
+        registration: Registration,
+    ) -> Result<(u8, TransactionRegistration), CoordinatedRegistrationError> {
+        let Registration {
+            destination_mac,
+            peer,
+            service_choice,
+            segmented,
+            terminal_policy,
+        } = registration;
         let metadata = if segmented {
             LeaseMetadata::segmented_requester(peer, service_choice, terminal_policy)
         } else {
@@ -154,12 +318,12 @@ impl Tsm {
         } else {
             TransactionPhase::AwaitingResponse
         };
-        let (pending, registration) =
-            Self::new_pending_transaction(service_choice, phase, PendingLease::Coordinated(token));
+        let (entry_value, registration) =
+            Self::new_pending_transaction(service_choice, phase, token);
 
-        match self.pending.entry((destination_mac, invoke_id)) {
+        match pending.entry((destination_mac, invoke_id)) {
             Entry::Vacant(entry) => {
-                entry.insert(pending);
+                entry.insert(entry_value);
                 Ok((invoke_id, registration))
             }
             Entry::Occupied(_) => {
@@ -167,143 +331,6 @@ impl Tsm {
                 Err(CoordinatedRegistrationError::DuplicateInvokeId)
             }
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn complete_pre_admitted_terminal_response(
-        &mut self,
-        source_mac: &[u8],
-        admission: &Admission,
-        apdu: &Apdu,
-        response: TsmResponse,
-    ) -> CoordinatedCompletion {
-        self.complete_pre_admitted_terminal_response_for_peer(
-            &MacAddr::from_slice(source_mac),
-            &CanonicalPeer::direct(source_mac),
-            admission,
-            apdu,
-            response,
-        )
-    }
-
-    pub(crate) fn complete_pre_admitted_terminal_response_for_peer(
-        &mut self,
-        tsm_mac: &MacAddr,
-        peer: &CanonicalPeer,
-        admission: &Admission,
-        apdu: &Apdu,
-        response: TsmResponse,
-    ) -> CoordinatedCompletion {
-        if admission.kind() != AdmissionKind::Terminal
-            || admission.metadata().owner() != LeaseOwner::Requester
-            || admission.metadata().peer() != peer
-        {
-            return CoordinatedCompletion::Rejected;
-        }
-
-        let invoke_id = admission.token().invoke_id();
-        let key = (tsm_mac.clone(), invoke_id);
-        let Some(pending) = self.pending.get(&key) else {
-            return CoordinatedCompletion::Rejected;
-        };
-        if pending.lease != PendingLease::Coordinated(admission.token())
-            || pending.expected_service_choice != admission.metadata().service_choice()
-            || !matches!(pending.phase, TransactionPhase::AwaitingResponse)
-        {
-            return CoordinatedCompletion::Rejected;
-        }
-        let owner = pending.owner.clone();
-
-        let observed_service_choice = match (apdu, &response) {
-            (Apdu::SimpleAck(pdu), TsmResponse::SimpleAck) if pdu.invoke_id == invoke_id => {
-                Some(pdu.service_choice)
-            }
-            (Apdu::ComplexAck(pdu), TsmResponse::ComplexAck { .. })
-                if !pdu.segmented && pdu.invoke_id == invoke_id =>
-            {
-                Some(pdu.service_choice)
-            }
-            (
-                Apdu::Error(pdu),
-                TsmResponse::Remote {
-                    error: RemoteError::Error { .. },
-                    ..
-                },
-            ) if pdu.invoke_id == invoke_id => Some(pdu.service_choice),
-            (
-                Apdu::Reject(pdu),
-                TsmResponse::Remote {
-                    error: RemoteError::Reject { .. },
-                    ..
-                },
-            ) if pdu.invoke_id == invoke_id => None,
-            (
-                Apdu::Abort(pdu),
-                TsmResponse::Remote {
-                    error: RemoteError::Abort { .. },
-                    ..
-                },
-            ) if pdu.invoke_id == invoke_id => None,
-            _ => return CoordinatedCompletion::Rejected,
-        };
-        if observed_service_choice
-            .is_some_and(|observed| observed != admission.metadata().service_choice())
-        {
-            return CoordinatedCompletion::ServiceChoiceMismatch {
-                expected: admission.metadata().service_choice(),
-                observed: observed_service_choice.expect("observed service exists"),
-            };
-        }
-
-        CoordinatedCompletion::Completed(self.complete_transaction_inner(
-            tsm_mac.as_slice(),
-            invoke_id,
-            Some(&owner),
-            observed_service_choice,
-            response,
-            PendingRelease::Complete,
-        ))
-    }
-
-    pub(crate) fn reject_pre_admitted_segmented_response_for_peer(
-        &mut self,
-        tsm_mac: &MacAddr,
-        peer: &CanonicalPeer,
-        admission: &Admission,
-        apdu: &Apdu,
-    ) -> bool {
-        if admission.kind() != AdmissionKind::NonTerminal
-            || admission.metadata().owner() != LeaseOwner::Requester
-            || admission.metadata().peer() != peer
-        {
-            return false;
-        }
-
-        let Apdu::ComplexAck(ack) = apdu else {
-            return false;
-        };
-        let invoke_id = admission.token().invoke_id();
-        if !ack.segmented
-            || ack.invoke_id != invoke_id
-            || ack.sequence_number != Some(0)
-            || ack.service_choice != admission.metadata().service_choice()
-        {
-            return false;
-        }
-
-        let key = (tsm_mac.clone(), invoke_id);
-        let Some(pending) = self.pending.get(&key) else {
-            return false;
-        };
-        if pending.lease != PendingLease::Coordinated(admission.token())
-            || pending.expected_service_choice != admission.metadata().service_choice()
-            || !matches!(pending.phase, TransactionPhase::AwaitingResponse)
-        {
-            return false;
-        }
-        let owner = pending.owner.clone();
-        self.abort_invalid_apdu_in_current_state(tsm_mac.as_slice(), invoke_id, &owner);
-        true
     }
 
     pub(crate) fn complete_coordinated_terminal_response(
@@ -409,9 +436,7 @@ impl Tsm {
         else {
             return Err(AdmissionOutcome::UnknownInvokeId);
         };
-        let PendingLease::Coordinated(token) = pending.lease else {
-            return Ok(());
-        };
+        let token = pending.lease;
         let Some(coordinator) = self.coordinator.as_ref() else {
             return Err(AdmissionOutcome::UnknownInvokeId);
         };
@@ -519,9 +544,7 @@ impl Tsm {
         else {
             return false;
         };
-        let PendingLease::Coordinated(token) = pending.lease else {
-            return true;
-        };
+        let token = pending.lease;
         let Some(coordinator) = self.coordinator.as_ref() else {
             return false;
         };
@@ -532,48 +555,30 @@ impl Tsm {
         )
     }
 
-    pub(super) fn release_pending(
-        &mut self,
-        mac: &[u8],
-        invoke_id: u8,
-        pending: PendingTransaction,
-        release: PendingRelease,
-    ) {
-        self.release_pending_lease(mac, invoke_id, pending.lease, release);
+    /// End `pending`'s lease, then drop the transaction.
+    pub(super) fn release_pending(&self, pending: PendingTransaction, release: PendingRelease) {
+        self.release_lease(pending.lease, release);
     }
 
-    pub(super) fn release_pending_lease(
-        &mut self,
-        mac: &[u8],
-        invoke_id: u8,
-        lease: PendingLease,
-        release: PendingRelease,
-    ) {
-        match lease {
-            PendingLease::Legacy => self.release_invoke_id(mac, invoke_id),
-            PendingLease::Coordinated(token) => {
-                let Some(coordinator) = self.coordinator.as_ref() else {
-                    return;
-                };
-                let _ = match release {
-                    PendingRelease::Complete => coordinator.complete(token),
-                    PendingRelease::Cancel => coordinator.cancel(token),
-                    PendingRelease::Release => coordinator.release(token),
-                };
-            }
-        }
+    /// Give `lease` back to the coordinator as `release` says; nothing
+    /// once the seat has closed, which ended every lease.
+    pub(super) fn release_lease(&self, lease: LeaseToken, release: PendingRelease) {
+        let Some(coordinator) = self.coordinator.as_ref() else {
+            return;
+        };
+        let _ = match release {
+            PendingRelease::Complete => coordinator.complete(lease),
+            PendingRelease::Cancel => coordinator.cancel(lease),
+            PendingRelease::Release => coordinator.release(lease),
+        };
     }
 
     pub(crate) fn cancel_all_transactions(&mut self) {
         let coordinated: Vec<_> = self
             .pending
             .drain()
-            .filter_map(|(_, pending)| match pending.lease {
-                PendingLease::Legacy => None,
-                PendingLease::Coordinated(token) => Some(token),
-            })
+            .map(|(_, pending)| pending.lease)
             .collect();
-        self.allocators.clear();
         if let Some(coordinator) = self.coordinator.as_ref() {
             for token in coordinated {
                 let _ = coordinator.cancel(token);
@@ -581,21 +586,35 @@ impl Tsm {
         }
     }
 
+    /// End every open transaction and let go of the coordinator, so each
+    /// later registration is refused at once: the seat this TSM's client
+    /// ran on has closed (#2617).
+    pub(crate) fn close_coordinated(&mut self) {
+        self.cancel_all_transactions();
+        self.coordinator = None;
+        self.leasing = None;
+        // The node has stopped: so does the reassembly task (#2646).
+        self.request_reassembly = None;
+    }
+
+    /// The coordinator's count of active leases. It panics once the seat has
+    /// closed or if the coordinator's lock is poisoned, so a test's check
+    /// that every invoke ID is free can't pass on a TSM that no longer
+    /// counts (#2924).
     #[cfg(test)]
     pub(crate) fn coordinated_active_count(&self) -> usize {
         self.coordinator
             .as_ref()
-            .and_then(|coordinator| coordinator.active_count().ok())
-            .unwrap_or(0)
+            .expect("the seat is open, so the TSM holds its coordinator")
+            .active_count()
+            .expect("the coordinator's lock is not poisoned")
     }
 
     #[cfg(test)]
     pub(crate) fn coordinated_token(&self, mac: &[u8], invoke_id: u8) -> Option<LeaseToken> {
-        let pending = self.pending.get(&(MacAddr::from_slice(mac), invoke_id))?;
-        match pending.lease {
-            PendingLease::Legacy => None,
-            PendingLease::Coordinated(token) => Some(token),
-        }
+        self.pending
+            .get(&(MacAddr::from_slice(mac), invoke_id))
+            .map(|pending| pending.lease)
     }
 }
 
@@ -605,9 +624,7 @@ impl Drop for Tsm {
             return;
         };
         for (_, pending) in self.pending.drain() {
-            if let PendingLease::Coordinated(token) = pending.lease {
-                let _ = coordinator.release(token);
-            }
+            let _ = coordinator.release(pending.lease);
         }
     }
 }

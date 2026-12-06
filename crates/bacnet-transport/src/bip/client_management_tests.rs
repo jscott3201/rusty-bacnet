@@ -51,8 +51,7 @@ async fn foreign_ttl_one_renews_before_the_advertised_ttl() {
     let (_, port) = decode_bip_mac(&target).unwrap();
     let mut transport = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
     transport.register_as_foreign_device(ForeignDeviceConfig {
-        bbmd_ip: Ipv4Addr::LOCALHOST,
-        bbmd_port: port,
+        bbmd: (Ipv4Addr::LOCALHOST, port).into(),
         renewal_interval: None,
         ttl: 1,
     });
@@ -427,16 +426,11 @@ async fn bvlc_encode_and_send_errors_release_slot_without_fabricated_timeouts() 
     ];
     assert!(matches!(
         transport.write_bdt(&target, &entries).await,
-        Err(BvlcExchangeError::Transport(Error::Encoding(_)))
+        Err(BvlcExchangeError::Transport(Error::Encode(_)))
     ));
     // A broadcast without socket permission fails locally; UDP port zero
     // does not provide the same send-error behavior on every platform.
-    transport
-        .socket
-        .as_ref()
-        .unwrap()
-        .set_broadcast(false)
-        .unwrap();
+    transport.socket().unwrap().set_broadcast(false).unwrap();
     let denied_broadcast = encode_bip_mac(
         Ipv4Addr::BROADCAST.octets(),
         peer.local_addr().unwrap().port(),
@@ -627,7 +621,7 @@ async fn a_request_given_up_after_stop_leaves_the_status_clear() {
     let mut transport = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
     let _rx = transport.start().await.unwrap();
     let node = Arc::clone(transport.node.as_ref().unwrap());
-    let request = node.request(&target, register(60), THREE_SECONDS);
+    let request = node.request(&target, register(60), THREE_SECONDS, None);
     tokio::pin!(request);
     let mut packet = [0; 64];
     tokio::select! {
@@ -635,8 +629,23 @@ async fn a_request_given_up_after_stop_leaves_the_status_clear() {
         received = peer.recv_from(&mut packet) => { received.unwrap(); }
     }
     transport.stop().await.unwrap();
-    let error = request.await.unwrap_err();
-    assert!(error.to_string().contains("channel dropped"), "{error}");
+    // It had gone out, so it is cut off as sent, not refused as a request
+    // after the stop is (#2612, #1833): the BBMD may have carried it out.
+    match request.await.unwrap_err() {
+        BvlcExchangeError::Transport(Error::RequestCutOff { sent: true }) => {}
+        other => panic!("not the cut-off error: {other}"),
+    }
+    let after = node
+        .request(&target, register(60), THREE_SECONDS, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            after,
+            BvlcExchangeError::Transport(Error::State(Lifecycle::NotRunning, _))
+        ),
+        "{after}"
+    );
     let snapshot = transport.bvlc_client_snapshot();
     assert_eq!(snapshot.foreign_registration.last_outcome, None);
     assert_eq!(snapshot.foreign_registration.attempts, 1);
@@ -669,7 +678,7 @@ async fn a_call_racing_stop_leaves_the_status_clear() {
             pending.last_outcome,
             Some(ForeignRegistrationOutcome::Pending)
         );
-        transport.between_stops = Some(Box::new(move || match race {
+        *transport.between_stops.get_mut().unwrap() = Some(Box::new(move || match race {
             Race::GiveUp => drop(exchange),
             Race::Answer => {
                 use bacnet_bip_core::node::{Addressed, Datagram, Permissive, Received};
@@ -681,9 +690,7 @@ async fn a_call_racing_stop_leaves_the_status_clear() {
                     broadcast: false,
                 };
                 let datagram = Datagram::new(&frame, peer, Some(to));
-                let received =
-                    node.link()
-                        .receive(&datagram, bacnet_bip_core::Instant::ZERO, &mut Permissive);
+                let received = node.link().receive(&datagram, &mut Permissive);
                 let Received::Response(response) = received else {
                     panic!("{received:?}");
                 };

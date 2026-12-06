@@ -96,8 +96,10 @@ async fn transport_error_after_issuance_does_not_resurrect_pending() {
     let mut f = Fixture::new().await;
     f.inject(&write(1), false).await;
     assert!(matches!(
-        f.finish_next(Err(Error::Encoding("injected send failure".into())))
-            .await,
+        f.finish_next(Err(Error::Transport(std::io::Error::other(
+            "injected send failure"
+        ))))
+        .await,
         Apdu::SimpleAck(_)
     ));
     assert!(!f.pending(&write(1), false));
@@ -253,7 +255,8 @@ async fn reassemble(f: &mut Fixture, request: &Apdu) {
 async fn reassembled_exact_request_is_suppressed_only_before_original_issuance() {
     let mut f = Fixture::configured(
         ServerConfig {
-            device: bacnet_objects::DeviceIdentity::default().with_segmentation(Segmentation::BOTH),
+            device: bacnet_objects::DeviceIdentity::default()
+                .with_segmentation(Segmentation::SEGMENTED_BOTH),
             ..Default::default()
         },
         16,

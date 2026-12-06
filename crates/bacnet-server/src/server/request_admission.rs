@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex};
 
 use super::request_peer::CanonicalRequester;
 
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Refusal};
 use bacnet_types::map_hash::BuildMapHasher;
+use bacnet_types::sync::MutexExt;
 use tokio::sync::Semaphore;
 
 #[path = "recovery_classifier.rs"]
@@ -18,9 +19,85 @@ pub(super) use recovery_classifier::confirmed_class;
 
 /// Global and logical-peer top-level handler limits with a strict recovery reserve.
 /// Defaults are provisional owner policy, not benchmark-derived values.
+///
+/// # Confirmed requests under load
+///
+/// By default the server runs at most 64 confirmed handlers at once and keeps
+/// 4 of them for DeviceCommunicationControl requests that re-enable
+/// communication, so 60 ordinary confirmed requests run at a time, at most 16
+/// of them from one peer. Nothing waits for a slot: a confirmed request that
+/// finds no room is refused at once with an Abort (OUT_OF_RESOURCES), sent by
+/// one of 8 Abort workers. When all 8 are busy the request is dropped
+/// silently and counted in
+/// [`confirmed_fallback_dropped_total`](RequestAdmissionCounters::confirmed_fallback_dropped_total);
+/// that client waits out one request timeout and its retry is then served.
+///
+/// A handler keeps its slot until its reply has been handed to the transport.
+/// A client can get its reply and send its next request before the handler
+/// that answered it lets go, so refusals can start a little below the limit.
+/// Above the limit, how many requests are refused depends on scheduling, not
+/// on how costly each request is, and varies widely between runs. Silent
+/// drops are a start-up effect: they come while many clients still send in
+/// step and more than 8 refusals arrive together.
+///
+/// To avoid refusals, set [`max_confirmed_in_flight`](Self::max_confirmed_in_flight)
+/// above the most confirmed requests you expect at once, plus the
+/// [`confirmed_recovery_reserve`](Self::confirmed_recovery_reserve), with
+/// headroom. The measured curve of clients against Aborts is in
+/// [`benchmarks/results/perf-s2`](https://github.com/jscott3201/rusty-bacnet/tree/dev/benchmarks/results/perf-s2).
+///
+/// # What one peer is
+///
+/// The per-peer limits count a request under one of three keys (#2936):
+///
+/// - a valid routed source's network and address, on any link;
+/// - otherwise, on a direct BACnet/SC connection, the certificate the
+///   peer's TLS handshake verified, whatever VMAC it claims: another
+///   certificate on that VMAC has a share of its own, and one certificate
+///   under several VMACs has one share;
+/// - otherwise the immediate source MAC, which for a BACnet/SC peer behind
+///   a hub is the VMAC the hub relayed.
+///
+/// Only the certificate is an authenticated principal. The other keys are
+/// claims: a peer that multiplies them is bounded by the global limits
+/// alone.
+///
+/// # Segmented responses
+///
+/// A response too long for one APDU is sent in segments by a task of its
+/// own, after its handler has given back its slot. The server runs at most
+/// 128 such transfers at once, and at most
+/// [`max_segmented_responses_per_peer`](Self::max_segmented_responses_per_peer)
+/// (8) for one peer, so a peer that never acknowledges a segment can't hold
+/// them all. A response past either limit is refused with an Abort
+/// (BUFFER_OVERFLOW) and counted in
+/// [`segmented_global_overloaded_total`](RequestAdmissionCounters::segmented_global_overloaded_total)
+/// or
+/// [`segmented_peer_overloaded_total`](RequestAdmissionCounters::segmented_peer_overloaded_total).
+///
+/// ```
+/// use bacnet_server::server::RequestAdmissionPolicy;
+///
+/// let policy = RequestAdmissionPolicy::default();
+/// assert_eq!(policy.max_confirmed_in_flight, 64);
+/// assert_eq!(policy.confirmed_recovery_reserve, 4);
+/// assert_eq!(policy.max_confirmed_in_flight_per_peer, 16);
+/// assert_eq!(policy.max_unconfirmed_in_flight, 32);
+/// assert_eq!(policy.max_unconfirmed_in_flight_per_peer, 8);
+/// assert_eq!(policy.max_recovery_in_flight_per_peer, 1);
+/// assert_eq!(policy.max_segmented_responses_per_peer, 8);
+///
+/// // 100 concurrent confirmed requests, the reserve of 4, and headroom.
+/// let roomy = RequestAdmissionPolicy {
+///     max_confirmed_in_flight: 100 + 4 + 16,
+///     ..RequestAdmissionPolicy::default()
+/// };
+/// assert!(roomy.validate().is_ok());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RequestAdmissionPolicy {
-    /// Maximum concurrent confirmed handlers (default 64).
+    /// Maximum concurrent confirmed handlers, the recovery reserve included
+    /// (default 64). Requests past it are refused with an Abort.
     pub max_confirmed_in_flight: usize,
     /// Maximum concurrent unconfirmed handlers (default 32).
     pub max_unconfirmed_in_flight: usize,
@@ -36,6 +113,11 @@ pub struct RequestAdmissionPolicy {
     /// Independent protected per-peer limit (default 1), always positive.
     /// Clamped only to the reserve; zero reserve uses ordinary accounting instead.
     pub max_recovery_in_flight_per_peer: usize,
+    /// Maximum live segmented responses to one logical peer (default 8),
+    /// within the server's fixed total of 128 (#2913). Each holds its place
+    /// until its last segment is acknowledged or the transfer ends. A value
+    /// of 128 or more puts no per-peer limit inside that total.
+    pub max_segmented_responses_per_peer: usize,
 }
 
 impl Default for RequestAdmissionPolicy {
@@ -47,6 +129,7 @@ impl Default for RequestAdmissionPolicy {
             max_unconfirmed_in_flight_per_peer: 8,
             confirmed_recovery_reserve: 4,
             max_recovery_in_flight_per_peer: 1,
+            max_segmented_responses_per_peer: 8,
         }
     }
 }
@@ -55,32 +138,41 @@ impl RequestAdmissionPolicy {
     /// Reject zero and limits above tokio's `Semaphore::MAX_PERMITS`, the
     /// bound these limits have always had.
     pub fn validate(&self) -> Result<(), Error> {
-        for (name, value) in [
-            ("max_confirmed_in_flight", self.max_confirmed_in_flight),
-            ("max_unconfirmed_in_flight", self.max_unconfirmed_in_flight),
+        for (label, value) in [
             (
-                "max_recovery_in_flight_per_peer",
+                "max_confirmed_in_flight must be in 1..={}",
+                self.max_confirmed_in_flight,
+            ),
+            (
+                "max_unconfirmed_in_flight must be in 1..={}",
+                self.max_unconfirmed_in_flight,
+            ),
+            (
+                "max_recovery_in_flight_per_peer must be in 1..={}",
                 self.max_recovery_in_flight_per_peer,
             ),
             (
-                "max_confirmed_in_flight_per_peer",
+                "max_confirmed_in_flight_per_peer must be in 1..={}",
                 self.max_confirmed_in_flight_per_peer,
             ),
             (
-                "max_unconfirmed_in_flight_per_peer",
+                "max_unconfirmed_in_flight_per_peer must be in 1..={}",
                 self.max_unconfirmed_in_flight_per_peer,
+            ),
+            (
+                "max_segmented_responses_per_peer must be in 1..={}",
+                self.max_segmented_responses_per_peer,
             ),
         ] {
             if value == 0 || value > Semaphore::MAX_PERMITS {
-                return Err(Error::Encoding(format!(
-                    "{name} must be in 1..={}",
-                    Semaphore::MAX_PERMITS
-                )));
+                return Err(Error::InvalidConfig(
+                    Refusal::new(label).with_value(Semaphore::MAX_PERMITS as u64),
+                ));
             }
         }
         if self.confirmed_recovery_reserve >= self.max_confirmed_in_flight {
-            return Err(Error::Encoding(
-                "confirmed_recovery_reserve must be smaller than max_confirmed_in_flight".into(),
+            return Err(Error::invalid_config(
+                "confirmed_recovery_reserve must be smaller than max_confirmed_in_flight",
             ));
         }
         Ok(())
@@ -130,6 +222,13 @@ pub struct RequestAdmissionCounters {
     pub confirmed_fallback_dropped_total: u64,
     /// Abort registrations rejected after shutdown sealed the owner.
     pub abort_shutdown_rejected_total: u64,
+    /// Segmented responses refused because all 128 of the server's
+    /// segmented senders were live.
+    pub segmented_global_overloaded_total: u64,
+    /// Segmented responses refused because the peer already had
+    /// [`max_segmented_responses_per_peer`](RequestAdmissionPolicy::max_segmented_responses_per_peer)
+    /// live (#2913).
+    pub segmented_peer_overloaded_total: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +263,11 @@ struct Pool {
     // the cheap hasher is safe (#1713; see bacnet_types::map_hash).
     peers: Mutex<HashMap<CanonicalRequester, usize, BuildMapHasher>>,
     active: AtomicUsize,
+    // The most handlers `active` has counted at once: a measurement for the
+    // admission experiments (#1979), not part of the policy. Every pool keeps
+    // one; only the confirmed pool's is read, and like `confirmed_active` it
+    // includes the protected recovery handlers counted into it.
+    peak_active: AtomicUsize,
     admitted: AtomicU64,
     overloaded: AtomicU64,
     global_overloaded: AtomicU64,
@@ -179,6 +283,7 @@ impl Pool {
             peer_limit,
             peers: Mutex::new(HashMap::default()),
             active: AtomicUsize::new(0),
+            peak_active: AtomicUsize::new(0),
             admitted: AtomicU64::new(0),
             overloaded: AtomicU64::new(0),
             global_overloaded: AtomicU64::new(0),
@@ -204,6 +309,12 @@ impl Pool {
         false
     }
 
+    /// Count one more live handler, and keep the peak.
+    fn enter_active(&self) {
+        let live = self.active.fetch_add(1, Ordering::Relaxed) + 1;
+        self.peak_active.fetch_max(live, Ordering::Relaxed);
+    }
+
     #[cfg(test)]
     fn free_slots(&self) -> usize {
         self.limit - self.held.load(Ordering::Relaxed)
@@ -223,7 +334,7 @@ impl Drop for Guard {
         // `held.fetch_sub` at the end then releases the pool slot. This lock
         // never acquires the task owner's lock.
         if let Some(peer) = &self.peer {
-            let mut peers = self.pool.peers.lock().unwrap_or_else(|e| e.into_inner());
+            let mut peers = self.pool.peers.locked();
             let count = peers.get_mut(peer).expect("live peer registration");
             *count -= 1;
             if *count == 0 {
@@ -313,9 +424,10 @@ impl Admission {
         let peer = if matches!(class, Class::Abort) {
             None
         } else {
-            let mut peers = pool.peers.lock().unwrap_or_else(|e| e.into_inner());
-            // One lookup for the check and the registration.
-            let count = peers.entry(peer.clone()).or_insert(0);
+            let mut peers = pool.peers.locked();
+            // One lookup for the check and the registration. Admission's
+            // own copy: see `CanonicalRequester::copy_for_admission`.
+            let count = peers.entry(peer.copy_for_admission()).or_insert(0);
             if *count >= pool.peer_limit {
                 // Only a zero limit refuses a new entry; leave none behind.
                 if *count == 0 {
@@ -333,10 +445,10 @@ impl Admission {
             *count += 1;
             Some(peer)
         };
-        pool.active.fetch_add(1, Ordering::Relaxed);
+        pool.enter_active();
         pool.admitted.fetch_add(1, Ordering::Relaxed);
         if let Some(total) = aggregate {
-            total.active.fetch_add(1, Ordering::Relaxed);
+            total.enter_active();
             total.admitted.fetch_add(1, Ordering::Relaxed);
         }
         Ok(Guard {
@@ -344,6 +456,12 @@ impl Admission {
             aggregate: aggregate.map(Arc::clone),
             peer,
         })
+    }
+
+    /// The highest `confirmed_active` since startup: the most confirmed
+    /// handlers live at once, protected recovery handlers included.
+    pub(super) fn confirmed_peak_active(&self) -> usize {
+        self.pools[0].peak_active.load(Ordering::Relaxed)
     }
 
     pub(super) fn snapshot(&self) -> RequestAdmissionCounters {
@@ -368,12 +486,18 @@ impl Admission {
             abort_admitted_total: a.admitted.load(Ordering::Relaxed),
             confirmed_fallback_dropped_total: a.overloaded.load(Ordering::Relaxed),
             abort_shutdown_rejected_total: a.closed.load(Ordering::Relaxed),
+            // The segmented senders' registry keeps these; the server's
+            // accessor adds them.
+            segmented_global_overloaded_total: 0,
+            segmented_peer_overloaded_total: 0,
         }
     }
 }
 
 impl<T: super::TransportPort + 'static> super::ServerBuilder<T> {
     /// Set positive global and peer handler limits, validated before startup.
+    /// See [`RequestAdmissionPolicy`] for what happens past them and how to
+    /// size `max_confirmed_in_flight`.
     pub fn request_admission_policy(mut self, policy: RequestAdmissionPolicy) -> Self {
         self.config.request_admission_policy = policy;
         self
@@ -382,6 +506,8 @@ impl<T: super::TransportPort + 'static> super::ServerBuilder<T> {
 
 impl super::BipServerBuilder {
     /// Set positive global and peer handler limits, validated before startup.
+    /// See [`RequestAdmissionPolicy`] for what happens past them and how to
+    /// size `max_confirmed_in_flight`.
     pub fn request_admission_policy(mut self, policy: RequestAdmissionPolicy) -> Self {
         self.config.request_admission_policy = policy;
         self
@@ -391,6 +517,8 @@ impl super::BipServerBuilder {
 #[cfg(feature = "sc-tls")]
 impl super::ScServerBuilder {
     /// Set positive global and peer handler limits, validated before TLS dialing.
+    /// See [`RequestAdmissionPolicy`] for what happens past them and how to
+    /// size `max_confirmed_in_flight`.
     pub fn request_admission_policy(mut self, policy: RequestAdmissionPolicy) -> Self {
         self.config.request_admission_policy = policy;
         self
@@ -400,6 +528,20 @@ impl super::ScServerBuilder {
 impl<T: super::TransportPort + 'static> super::BACnetServer<T> {
     /// Sample admission counters. Available after stop; active counts then are zero.
     pub fn request_admission_counters(&self) -> RequestAdmissionCounters {
-        self.request_tasks.counters()
+        let (segmented_global, segmented_peer) = self.seg_ack_senders.refusals();
+        RequestAdmissionCounters {
+            segmented_global_overloaded_total: segmented_global,
+            segmented_peer_overloaded_total: segmented_peer,
+            ..self.request_tasks.counters()
+        }
+    }
+
+    /// The highest [`RequestAdmissionCounters::confirmed_active`] since
+    /// startup: the most confirmed handlers live at once, protected recovery
+    /// handlers included. A measurement hook for the admission experiments
+    /// (#1979): the stress benchmark reads it, and it is not a supported API.
+    #[doc(hidden)]
+    pub fn request_admission_confirmed_peak(&self) -> usize {
+        self.request_tasks.confirmed_peak_active()
     }
 }

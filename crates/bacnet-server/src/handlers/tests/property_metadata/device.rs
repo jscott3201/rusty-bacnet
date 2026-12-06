@@ -20,7 +20,7 @@ impl ClockReader for TestClock {
 #[test]
 fn rpm_device_property_metadata_pics_and_database_are_exact() {
     // Independent effective-set fixtures; no expected set comes from metadata.
-    let required = [
+    let always_required = [
         P::APDU_TIMEOUT,
         P::APPLICATION_SOFTWARE_VERSION,
         P::DEVICE_ADDRESS_BINDING,
@@ -60,11 +60,19 @@ fn rpm_device_property_metadata_pics_and_database_are_exact() {
         daylight_savings_status: true,
     };
     for segmentation_supported in [
-        Segmentation::NONE,
-        Segmentation::TRANSMIT,
-        Segmentation::RECEIVE,
-        Segmentation::BOTH,
+        Segmentation::NO_SEGMENTATION,
+        Segmentation::SEGMENTED_TRANSMIT,
+        Segmentation::SEGMENTED_RECEIVE,
+        Segmentation::SEGMENTED_BOTH,
     ] {
+        // A Device that segments must have Max_Segments_Accepted and
+        // APDU_Segment_Timeout (Table 12-13 footnote 1), so they count as
+        // required there (#2617).
+        let mut required = always_required.to_vec();
+        if segmentation_supported != Segmentation::NO_SEGMENTATION {
+            required.extend([P::APDU_SEGMENT_TIMEOUT, P::MAX_SEGMENTS_ACCEPTED]);
+            required.sort_by_key(|p| p.to_raw());
+        }
         let mut db = ObjectDatabase::new();
         let mut object = DeviceObject::new(DeviceConfig {
             identity: bacnet_objects::DeviceIdentity::new(77, 0)
@@ -76,8 +84,6 @@ fn rpm_device_property_metadata_pics_and_database_are_exact() {
         .unwrap();
         object.set_description("configured description".repeat(40));
         let oid = object.object_identifier();
-        let other = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 3).unwrap();
-        object.set_object_list(vec![oid, other]);
         db.add(Box::new(object)).unwrap();
         let clock = Arc::new(TestClock(Mutex::new(None)));
         for state in [0, 1, 2, 1, 0] {
@@ -90,9 +96,6 @@ fn rpm_device_property_metadata_pics_and_database_are_exact() {
                 P::ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS,
                 P::DEVICE_UUID,
             ];
-            if segmentation_supported != Segmentation::NONE {
-                optional.extend([P::APDU_SEGMENT_TIMEOUT, P::MAX_SEGMENTS_ACCEPTED]);
-            }
             if state == 1 {
                 optional.extend([
                     P::LOCAL_DATE,
@@ -102,14 +105,28 @@ fn rpm_device_property_metadata_pics_and_database_are_exact() {
                 ]);
             }
             optional.sort_by_key(|p| p.to_raw());
-            let mut all = required.to_vec();
+            let mut all = required.clone();
             all.extend(&optional);
             all.sort_by_key(|p| p.to_raw());
             assert_eq!(db.find_by_type(ObjectType::DEVICE), vec![oid]);
             assert_eq!(db.list_objects(), vec![oid]);
             let object = db.get(&oid).unwrap();
-            assert_eq!(object.property_list().as_ref(), all);
-            assert_eq!(object.required_properties().as_ref(), required);
+            // Property_List leaves out the identity properties and itself
+            // (Clause 12.1.1.4.1).
+            let rows = object.property_metadata();
+            let listed: Vec<_> = all
+                .iter()
+                .copied()
+                .filter(|&p| bacnet_objects::property_metadata::in_property_list(p))
+                .collect();
+            assert_eq!(
+                bacnet_objects::property_metadata::property_list(&rows).collect::<Vec<_>>(),
+                listed
+            );
+            assert_eq!(
+                bacnet_objects::property_metadata::required_properties(&rows).collect::<Vec<_>>(),
+                required
+            );
             for property in [
                 P::LOCAL_DATE,
                 P::LOCAL_TIME,
@@ -160,7 +177,7 @@ fn rpm_device_property_metadata_pics_and_database_are_exact() {
             );
             for row in metadata.iter() {
                 assert_eq!(
-                    row.conformance.is_required(),
+                    row.is_required(),
                     required.contains(&row.property_identifier)
                 );
                 assert_eq!(
@@ -172,7 +189,8 @@ fn rpm_device_property_metadata_pics_and_database_are_exact() {
                 &db,
                 &crate::server::ServerConfig::default(),
                 &crate::pics::PicsConfig::default(),
-            );
+            )
+            .instance_types_only(&db);
             assert_eq!(pics.supported_object_types.len(), 1);
             let support = &pics.supported_object_types[0];
             assert_eq!(support.object_type, ObjectType::DEVICE);
@@ -206,17 +224,17 @@ fn rpm_device_property_metadata_pics_and_database_are_exact() {
             ] {
                 assert_rpm_selector_bytes(&db, oid, selector, expected);
             }
+            // On its own the Device lists only itself; the database keeps
+            // the list the read services serve (#2669), here the same.
             assert_eq!(
                 object.read_property(P::OBJECT_LIST, None).unwrap(),
-                PropertyValue::List(vec![
-                    PropertyValue::ObjectIdentifier(oid),
-                    PropertyValue::ObjectIdentifier(other)
-                ])
+                PropertyValue::List(vec![PropertyValue::ObjectIdentifier(oid)])
             );
             assert_eq!(
                 object.read_property(P::OBJECT_LIST, Some(0)).unwrap(),
-                PropertyValue::Unsigned(2)
+                PropertyValue::Unsigned(1)
             );
+            assert_eq!(db.object_list().collect::<Vec<_>>(), [oid]);
             for list in [
                 P::ACTIVE_COV_SUBSCRIPTIONS,
                 P::ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS,

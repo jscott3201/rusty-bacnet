@@ -15,6 +15,9 @@ use bacnet_encoding::apdu::{Apdu, decode_apdu};
 use bacnet_encoding::npdu::decode_npdu;
 use bacnet_objects::binary::BinaryValueObject;
 use bacnet_objects::multistate::MultiStateValueObject;
+use bacnet_objects::property_metadata::{
+    PropertyConformance, PropertyMetadata, PropertyWriteCapability,
+};
 use bacnet_objects::traits::BACnetObject;
 use bacnet_server::server::BACnetServer;
 use bacnet_services::read_property::ReadPropertyRequest;
@@ -82,13 +85,24 @@ impl BACnetObject for Textless {
         ))
     }
 
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        Cow::Borrowed(&[
-            PropertyIdentifier::OBJECT_IDENTIFIER,
-            PropertyIdentifier::OBJECT_NAME,
-            PropertyIdentifier::OBJECT_TYPE,
-            PropertyIdentifier::PRESENT_VALUE,
-        ])
+    fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+        // Every row required and read-only: this object takes no write.
+        const fn row(property: PropertyIdentifier) -> PropertyMetadata {
+            PropertyMetadata::new(
+                property,
+                PropertyConformance::RequiredRead,
+                None,
+                PropertyWriteCapability::ReadOnly,
+            )
+        }
+        const ROWS: &[PropertyMetadata] = &[
+            row(PropertyIdentifier::OBJECT_IDENTIFIER),
+            row(PropertyIdentifier::OBJECT_NAME),
+            row(PropertyIdentifier::OBJECT_TYPE),
+            row(PropertyIdentifier::PRESENT_VALUE),
+            row(PropertyIdentifier::PROPERTY_LIST),
+        ];
+        Cow::Borrowed(ROWS)
     }
 }
 
@@ -383,5 +397,25 @@ async fn a_silent_device_costs_one_text_timeout() {
         )
     );
     task.abort();
+    server.stop().await.unwrap();
+}
+
+/// A one-shot unicast command on loopback with the default broadcast
+/// address prints no start warning about it without `-v`, and does with it
+/// (#2691): only a broadcast would be refused, and its error says so.
+#[tokio::test]
+async fn the_loopback_broadcast_warning_waits_for_verbose() {
+    const WARNING: &str = "loopback interface has broadcast address 255.255.255.255";
+    let (mut server, device) = server().await;
+    let target = device.to_string();
+    for (verbose, shown) in [(None, false), (Some("-v"), true)] {
+        let mut args = vec!["--interface", "127.0.0.1", "--port", "0"];
+        args.extend(verbose);
+        args.extend(["--format", "json", "read", &target, "av:1", "pv"]);
+        let output = support::run(args).await;
+        assert!(output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr.contains(WARNING), shown, "{verbose:?}: {stderr}");
+    }
     server.stop().await.unwrap();
 }

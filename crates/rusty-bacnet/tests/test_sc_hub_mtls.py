@@ -1,6 +1,7 @@
 """Installed-native Python hub/node authentication; no system trust or persistent keys.
 
-OpenSSL CLI creates a temporary site CA and distinct operational certificates.
+OpenSSL CLI creates a site CA and distinct operational certificates once per
+session (openssl_fixture.py); each class gets copies in its own temporary root.
 TLS negatives use independent stdlib TLS peers, not SC reconnect timeouts.
 """
 import asyncio
@@ -11,17 +12,17 @@ import itertools
 import os
 import socket
 import ssl
-import subprocess
 import tempfile
 import threading
 import unittest
 from pathlib import Path
 
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, BacnetError, ObjectIdentifier, ObjectType,
+    BACnetClient, BACnetServer, BacnetError, BacnetStateError, ObjectIdentifier, ObjectType,
     PropertyIdentifier, ScHub,
 )
 
+from openssl_fixture import site_authority
 from port_retry import rerun_on_lost_port
 
 # Deterministic test provisioning only, not defaults for deployed devices.
@@ -48,43 +49,9 @@ class MtlsFixture(unittest.IsolatedAsyncioTestCase):
         cls.addClassCleanup(cls.temp.cleanup)
         cls.root = Path(cls.temp.name)
 
-        def run(*args):
-            subprocess.run(["openssl", *args], cwd=cls.root, check=True,
-                           capture_output=True, timeout=10)
-
-        # Explicit CA constraints; leaves are never substituted for trust anchors.
-        for ca in ("site", "foreign"):
-            run("req", "-x509", "-newkey", "ec", "-pkeyopt",
-                "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
-                "-subj", f"/CN={ca}", "-keyout", f"{ca}.key", "-out", f"{ca}.pem",
-                "-addext", "basicConstraints=critical,CA:TRUE",
-                "-addext", "keyUsage=critical,keyCertSign,cRLSign")
-        (cls.root / "index").write_text("")
-        (cls.root / "serial").write_text("1000\n")
-        (cls.root / "ca.cnf").write_text(
-            "[ca]\ndefault_ca=issuer\n[issuer]\ndatabase=index\n"
-            "serial=serial\nnew_certs_dir=.\ncertificate=site.pem\n"
-            "private_key=site.key\ndefault_md=sha256\npolicy=policy\n"
-            "unique_subject=no\n[policy]\ncommonName=supplied\n"
-            "[leaf]\nbasicConstraints=critical,CA:FALSE\n"
-            "keyUsage=critical,digitalSignature\n"
-            "extendedKeyUsage=serverAuth,clientAuth\n"
-            "subjectAltName=DNS:localhost,IP:127.0.0.1\n")
-        for name in ("hub", "server", "client", "wrong", "expired", "future"):
-            run("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-                "-nodes", "-subj", f"/CN={name}", "-keyout", f"{name}.key",
-                "-out", f"{name}.csr")
-            if name in ("expired", "future"):
-                start, end = (("20000101000000Z", "20010101000000Z") if name == "expired"
-                              else ("20990101000000Z", "21000101000000Z"))
-                run("ca", "-batch", "-config", "ca.cnf", "-extensions", "leaf",
-                    "-in", f"{name}.csr", "-out", f"{name}.pem", "-notext",
-                    "-startdate", start, "-enddate", end)
-            else:
-                ca = "foreign" if name == "wrong" else "site"
-                run("x509", "-req", "-in", f"{name}.csr", "-CA", f"{ca}.pem",
-                    "-CAkey", f"{ca}.key", "-CAcreateserial", "-days", "1",
-                    "-extfile", "ca.cnf", "-extensions", "leaf", "-out", f"{name}.pem")
+        # Made once per session and copied, so each class still has its own root.
+        site_authority().provide(cls.root, "foreign", "hub", "server", "client",
+                                 "wrong", "expired", "future")
 
     def path(self, name):
         return str(self.root / name)
@@ -223,24 +190,26 @@ class HubMtlsTests(MtlsFixture):
     async def test_constructor_signature_and_required_ca(self):
         parameters = inspect.signature(ScHub).parameters
         self.assertEqual(list(parameters), ["listen", "cert", "key", "vmac", "ca_cert", "device_uuid",
-                                            "max_clients", "max_handshakes", "admission_policy",
+                                            "max_clients", "max_handshakes", "max_handshakes_per_source",
+                                            "admission_policy",
                                             "graceful_disconnect_ack_ms", "graceful_ws_close_ms",
                                             "graceful_overall_ms", "handshake_tls_ms",
                                             "handshake_websocket_upgrade_ms",
                                             "handshake_connect_request_ms",
-                  'probe_scan_interval_ms', 'probe_idle_age_ms', 'probe_ack_age_ms', 'probe_send_budget_ms', 'probe_liveness_bound_ms', 'broadcast_sender_burst', 'broadcast_sender_per_second', 'broadcast_global_burst', 'broadcast_global_per_second', 'relay_send_budget_ms', 'certificate_bindings'])
+                  'probe_scan_interval_ms', 'probe_idle_age_ms', 'probe_ack_age_ms', 'probe_send_budget_ms', 'probe_liveness_bound_ms', 'broadcast_sender_burst', 'broadcast_sender_per_second', 'broadcast_global_burst', 'broadcast_global_per_second', 'control_rate_limit', 'relay_send_budget_ms', 'certificate_bindings', 'key_exchange', 'peer_chain_limit', 'authentication'])
         self.assertIsNone(parameters["ca_cert"].default)
         self.assertEqual(parameters["ca_cert"].kind, inspect.Parameter.POSITIONAL_OR_KEYWORD)
         self.assertIsNone(parameters["device_uuid"].default)
         self.assertEqual(parameters["device_uuid"].kind, inspect.Parameter.KEYWORD_ONLY)
         for name, default in [("max_clients", 256), ("max_handshakes", 256),
+                              ("max_handshakes_per_source", 8),
                               ("admission_policy", "allow_all"),
                               ("graceful_disconnect_ack_ms", 5000),
                               ("graceful_ws_close_ms", 5000), ("graceful_overall_ms", 15000),
                               ("handshake_tls_ms", 10000),
                               ("handshake_websocket_upgrade_ms", 10000),
                               ("handshake_connect_request_ms", 10000),
-                              ('probe_scan_interval_ms', 30000), ('probe_idle_age_ms', 60000), ('probe_ack_age_ms', 5000), ('probe_send_budget_ms', 5000), ('probe_liveness_bound_ms', 360000), ('broadcast_sender_burst', 1024), ('broadcast_sender_per_second', 128), ('broadcast_global_burst', 4096), ('broadcast_global_per_second', 512), ('relay_send_budget_ms', 5000), ('certificate_bindings', None)]:
+                              ('probe_scan_interval_ms', 30000), ('probe_idle_age_ms', 60000), ('probe_ack_age_ms', 5000), ('probe_send_budget_ms', 5000), ('probe_liveness_bound_ms', 360000), ('broadcast_sender_burst', 1024), ('broadcast_sender_per_second', 128), ('broadcast_global_burst', 4096), ('broadcast_global_per_second', 512), ('control_rate_limit', None), ('relay_send_budget_ms', 5000), ('certificate_bindings', None)]:
             with self.subTest(name=name):
                 self.assertEqual(parameters[name].default, default)
                 self.assertEqual(parameters[name].kind, inspect.Parameter.KEYWORD_ONLY)
@@ -262,14 +231,17 @@ class HubMtlsTests(MtlsFixture):
                               ("invalid.pem", "-----BEGIN CERTIFICATE-----\nYQ==\n-----END CERTIFICATE-----\n")]:
             (self.root / name).write_text(content)
         cases = [({"ca_cert": self.path(name)}, message) for name, message in [
-            ("empty.pem", "no CA certificates"), ("garbage.pem", "no CA certificates"),
-            ("invalid.pem", "failed to add CA cert"), ("missing.pem", "failed to read CA cert")]]
-        cases += [({"ca_cert": str(self.root)}, "failed to read CA cert"),
-                  ({"cert": self.path("empty.pem")}, "no server certificates"),
-                  ({"cert": self.path("missing.pem")}, "failed to read server cert"),
-                  ({"key": self.path("garbage.pem")}, "failed to parse server key"),
-                  ({"key": self.path("missing.pem")}, "failed to read server key"),
-                  ({"key": self.path("client.key")}, "TLS server config error")]
+            ("empty.pem", "the CA bundle holds no certificate"),
+            ("garbage.pem", "the CA bundle holds no certificate"),
+            ("invalid.pem", "certificate 0 of the CA bundle can't be used"),
+            ("missing.pem", "can't read the CA bundle file")]]
+        cases += [({"ca_cert": str(self.root)}, "can't read the CA bundle file"),
+                  ({"cert": self.path("empty.pem")}, "the certificate chain holds no certificate"),
+                  ({"cert": self.path("missing.pem")}, "can't read the certificate chain file"),
+                  ({"key": self.path("garbage.pem")}, "no PKCS#8, SEC1 or PKCS#1 private key found"),
+                  ({"key": self.path("missing.pem")}, "can't read the private key file"),
+                  ({"key": self.path("client.key")},
+                   "the private key doesn't belong to the chain's leaf certificate")]
         for overrides, message in cases:
             with self.subTest(overrides=overrides):
                 # Holding an already-bound port proves TLS validation precedes
@@ -378,9 +350,9 @@ class NodeMtlsTests(MtlsFixture):
     async def test_invalid_local_files_do_not_dial_or_drain(self):
         cases = []
         for field, label, read_error in [
-            ("sc_ca_cert", "CERTIFICATE", "CA cert"),
-            ("sc_client_cert", "CERTIFICATE", "client cert"),
-            ("sc_client_key", "PRIVATE KEY", "client key"),
+            ("sc_ca_cert", "CERTIFICATE", "the CA bundle"),
+            ("sc_client_cert", "CERTIFICATE", "the certificate chain"),
+            ("sc_client_key", "PRIVATE KEY", "the private key"),
         ]:
             for kind, contents in [("empty", ""), ("garbage", "not PEM"),
                                    ("bad-base64", f"-----BEGIN {label}-----\n%%%\n-----END {label}-----\n"),
@@ -388,9 +360,10 @@ class NodeMtlsTests(MtlsFixture):
                 name = f"{field}-{kind}.pem"
                 (self.root / name).write_text(contents)
                 cases.append(({field: self.path(name)}, "TLS config error:"))
-            cases.extend([({field: self.path("does-not-exist.pem")}, f"failed to read {read_error}"),
-                          ({field: str(self.root)}, f"failed to read {read_error}")])
-        cases.append(({"sc_client_key": self.path("client.key")}, "TLS client auth error"))
+            cases.extend([({field: self.path("does-not-exist.pem")}, f"can't read {read_error} file"),
+                          ({field: str(self.root)}, f"can't read {read_error} file")])
+        cases.append(({"sc_client_key": self.path("client.key")},
+                      "the private key doesn't belong to the chain's leaf certificate"))
         for api in (BACnetClient, BACnetServer):
             for overrides, message in cases:
                 with self.subTest(api=api.__name__, overrides=overrides), socket.socket() as listener:
@@ -437,7 +410,7 @@ class NodeMtlsTests(MtlsFixture):
                 await self.start_node(node)
             self.assertEqual(pending_count(), 1)
             Path(paths[field]).write_bytes((self.root / source).read_bytes())
-        with self.assertRaisesRegex(RuntimeError, "TLS client auth error"):
+        with self.assertRaisesRegex(RuntimeError, "private key doesn't belong"):
             await self.start_node(node)
         self.assertEqual(pending_count(), 1)
         node.add_binary_input(1, "Added after failure")
@@ -446,6 +419,123 @@ class NodeMtlsTests(MtlsFixture):
         self.assertEqual(pending_count(), 0)
         self.assertEqual(await asyncio.to_thread(self.websocket, await hub.address(), "client",
                                                 read_property=True), "TLSv1.3")
+
+    REPORTER = {"instance": 0, "audit_level": "audit_all", "auditable_operations": 2,
+                "issue_confirmed_notifications": False}
+
+    def kept_node(self, port):
+        """A server aimed at 127.0.0.1:`port` with two registrations, a
+        Reporter and an Audit recipient, all of which a refused start must
+        leave for the next one (#2748)."""
+        node = self.node(BACnetServer, f"wss://127.0.0.1:{port}")
+        self.addAsyncCleanup(self.stop_server, node)
+        node.add_analog_input(0, "Kept AI", 64, 72.5)
+        node.add_file(7, "Kept file")
+        node.add_audit_reporter(1, "Kept reporter")
+        node.configure_audit_recipient({
+            "kind": "device", "object_identifier": ObjectIdentifier(ObjectType.DEVICE, 9)})
+        node.configure_audit_reporters([{**self.REPORTER, "instance": 1}])
+        return node
+
+    async def serves_after_the_hub_arrives(self, node, port):
+        """Bring a hub up where the node dials, start it, read it."""
+        hub = self.hub(listen=f"127.0.0.1:{port}")
+        self.addAsyncCleanup(self.stop_hub, hub)
+        await asyncio.wait_for(hub.start(), 3)
+        await self.start_node(node)
+        self.assertEqual(getattr(node, "_pending_registration_count")(), 0)
+        self.assertEqual(await asyncio.to_thread(self.websocket, await hub.address(), "client",
+                                                read_property=True), "TLSv1.3")
+
+    def free_port(self):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            return probe.getsockname()[1]
+
+    async def test_a_refused_dial_keeps_the_registrations_for_the_next_start(self):
+        # The hub is not there yet: the dial is refused after the Device is
+        # built, and every registration, the Audit recipient and the
+        # forwarding configuration are still there for the start that follows.
+        async def run():
+            port = self.free_port()
+            node = self.kept_node(port)
+            pending_count = getattr(node, "_pending_registration_count")
+            self.assertEqual(pending_count(), 3)
+            for _ in range(2):
+                with self.assertRaises(Exception) as refused:
+                    await self.start_node(node)
+                self.assertNotIsInstance(refused.exception, asyncio.TimeoutError)
+                self.assertEqual(pending_count(), 3)
+                # Not frozen: a Reporter is selected again without error.
+                node.configure_audit_reporters([{**self.REPORTER, "instance": 1}])
+            # The registrations came back whole, so their names are taken.
+            with self.assertRaisesRegex(ValueError, "duplicate object name: Kept AI"):
+                node.add_binary_input(5, "Kept AI")
+            node.add_binary_input(1, "Added after failure")
+            await self.serves_after_the_hub_arrives(node, port)
+        await rerun_on_lost_port(run)
+
+    async def test_a_cancelled_start_in_flight_gives_back_what_it_took(self):
+        async def hold(_reader, writer):
+            held.append(writer)  # Accepted and never answered.
+
+        async def settled(count, node):
+            for _ in range(200):
+                if getattr(node, "_pending_registration_count")() == count:
+                    return
+                await asyncio.sleep(0.05)
+            self.fail("the registrations did not come back")
+
+        async def run():
+            held.clear()
+            listener = await asyncio.start_server(hold, "127.0.0.1", 0)
+            self.addAsyncCleanup(self.close_listener, listener, held)
+            port = listener.sockets[0].getsockname()[1]
+            node = self.kept_node(port)
+            starting = asyncio.ensure_future(node.start())
+            try:
+                for call, text in (
+                    (lambda: node.add_file(2, "Late"), "in progress"),
+                    (node.start, "already in progress"),
+                    (lambda: node.set_file_data(7, b"x"), "in progress"),
+                    (lambda: node.configure_audit_notification_sink(1, policy="deny_all"),
+                     "in progress"),
+                    (lambda: node.configure_audit_reporters([{**self.REPORTER, "instance": 1}]),
+                     "cannot configure"),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, text) as caught:
+                        call()
+                    # A start under way refuses what only an unstarted
+                    # server takes (#2819).
+                    self.assertIsInstance(caught.exception, BacnetStateError)
+                    self.assertEqual(caught.exception.state, "already_started")
+            finally:
+                starting.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await starting
+            await settled(3, node)
+            # Given back whole: the forwarding freeze is lifted and the
+            # Audit recipient is there, so a start passes its own checks.
+            node.configure_audit_reporters([{**self.REPORTER, "instance": 1}])
+            again = asyncio.ensure_future(node.start())
+            again.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await again
+            await settled(3, node)
+            # The fault is corrected (the hub is there): the same server
+            # starts and serves.
+            listener.close()
+            for writer in held:
+                writer.close()
+            await self.serves_after_the_hub_arrives(node, port)
+        held = []
+        await rerun_on_lost_port(run)
+
+    @staticmethod
+    async def close_listener(listener, writers):
+        listener.close()
+        for writer in writers:
+            writer.close()
 
     async def test_client_repairs_files_and_reads_through_trusted_hub(self):
         hub = self.hub()
@@ -718,7 +808,8 @@ class NodeIdentityMtlsTests(MtlsFixture):
                         for _ in range(8):
                             opcode, data = await self.frame(reader, False)
                             if opcode == 8:
-                                self.assertEqual(data, b"")  # Hub's replacement Close(None).
+                                # The replacement close says 1000 (#2463).
+                                self.assertEqual(data, b"\x03\xe8")
                                 break
                             self.assertEqual(opcode, 2)
                             self.assertEqual(data[0], 1)

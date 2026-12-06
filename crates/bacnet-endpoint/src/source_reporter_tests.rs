@@ -2,9 +2,10 @@
 
 use super::*;
 use bacnet_objects::audit::AuditReporterObject;
+use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_transport::loopback::LoopbackTransport;
-use bacnet_transport::port::ReceivedNpdu;
+use bacnet_transport::test_transport::{SendMode, TestTransport};
 use bacnet_types::enums::{AuditLevel, PropertyIdentifier};
 use bacnet_types::primitives::PropertyValue;
 use std::borrow::Cow;
@@ -19,50 +20,41 @@ struct Observations {
     bip_reads: AtomicUsize,
 }
 
-struct ObservedTransport {
-    inner: LoopbackTransport,
-    observed: Arc<Observations>,
-}
-
-impl TransportPort for ObservedTransport {
-    fn bip_broadcast_endpoint(&self) -> Option<std::net::SocketAddrV4> {
-        self.observed.bip_reads.fetch_add(1, Ordering::SeqCst);
-        Some(std::net::SocketAddrV4::new(
-            [192, 168, 1, 255].into(),
-            if self.observed.starts.load(Ordering::SeqCst) == 0 {
-                0
+/// `inner` behind a transport that counts starts, stops, sends and reads of
+/// its B/IP broadcast endpoint in `observed`. That endpoint is an unrelated
+/// placeholder before start; the started link's is a fact learned
+/// post-start, which the source routes then recheck.
+fn observed_transport(inner: LoopbackTransport, observed: Arc<Observations>) -> TestTransport {
+    let (on_start, on_stop, on_send, on_read) = (
+        Arc::clone(&observed),
+        Arc::clone(&observed),
+        Arc::clone(&observed),
+        observed,
+    );
+    TestTransport::builder()
+        .inner(inner)
+        .unicast(SendMode::Forward)
+        .broadcast(SendMode::Forward)
+        .on_start(move || {
+            on_start.starts.fetch_add(1, Ordering::SeqCst);
+        })
+        .before_stop(move || {
+            on_stop.stops.fetch_add(1, Ordering::SeqCst);
+            async { Ok(()) }
+        })
+        .on_send(move |_| {
+            on_send.sends.fetch_add(1, Ordering::SeqCst);
+            async { Ok(()) }
+        })
+        .on_bip_broadcast_endpoint(move || {
+            on_read.bip_reads.fetch_add(1, Ordering::SeqCst);
+            Some(if on_read.starts.load(Ordering::SeqCst) == 0 {
+                std::net::SocketAddrV4::new([198, 51, 100, 255].into(), 0)
             } else {
-                47808
-            },
-        ))
-    }
-    async fn start(&mut self) -> Result<mpsc::Receiver<ReceivedNpdu>, Error> {
-        self.observed.starts.fetch_add(1, Ordering::SeqCst);
-        self.inner.start().await
-    }
-    async fn stop(&mut self) -> Result<(), Error> {
-        self.observed.stops.fetch_add(1, Ordering::SeqCst);
-        self.inner.stop().await
-    }
-    async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {
-        self.observed.sends.fetch_add(1, Ordering::SeqCst);
-        self.inner.send_unicast(npdu, mac).await
-    }
-    async fn send_broadcast(&self, npdu: &[u8]) -> Result<(), Error> {
-        self.observed.sends.fetch_add(1, Ordering::SeqCst);
-        self.inner.send_broadcast(npdu).await
-    }
-    fn local_receive_apdu_capacity(&self) -> u16 {
-        self.inner.local_receive_apdu_capacity()
-    }
-
-    fn egress_apdu_limit(&self) -> u16 {
-        self.inner.egress_apdu_limit()
-    }
-
-    fn local_mac(&self) -> &[u8] {
-        self.inner.local_mac()
-    }
+                std::net::SocketAddrV4::new([192, 168, 1, 255].into(), 47808)
+            })
+        })
+        .build()
 }
 
 fn oid(kind: ObjectType, instance: u32) -> ObjectIdentifier {
@@ -109,23 +101,21 @@ fn database() -> ObjectDatabase {
 fn session(
     role: SessionRole,
 ) -> (
-    EndpointSession<ObservedTransport>,
+    EndpointSession<TestTransport>,
     LoopbackTransport,
     Arc<Observations>,
 ) {
     let (inner, peer) = LoopbackTransport::pair(vec![1], vec![2]);
     let observed = Arc::new(Observations::default());
     let session = EndpointSession::new(
-        ObservedTransport {
-            inner,
-            observed: observed.clone(),
-        },
+        observed_transport(inner, observed.clone()),
         role,
         SessionConfig::default(),
     )
     .unwrap();
-    let session = if role == SessionRole::Both {
-        session.with_device_writes(Arc::new(|_| true))
+    // A server role runs the read-only full server on the node's identity.
+    let session = if role != SessionRole::ClientOnly {
+        session.device(crate::identity::DeviceIdentity::new(123, 42).unwrap())
     } else {
         session
     };
@@ -170,30 +160,34 @@ async fn success(role: SessionRole) {
     assert_eq!(observed.sends.load(Ordering::SeqCst), 0);
     session.start().await.unwrap();
     assert!(session.is_running());
-    assert!(session.client().is_some());
     assert_eq!(session.server().is_some(), role == SessionRole::Both);
     let db = session.database.as_ref().unwrap();
     let weak = Arc::downgrade(db);
-    assert_eq!(
-        Arc::strong_count(db),
-        if role == SessionRole::Both { 3 } else { 2 }
-    );
+    if role == SessionRole::ClientOnly {
+        assert_eq!(Arc::strong_count(db), 2);
+    }
     {
         let db = db.read().await;
         assert!(source(&db, selected()));
-        assert!(!db.get(&selected()).unwrap().is_deleteable());
-        assert!(!db.get(&selected()).unwrap().is_createable());
+        assert!(db.check_removable(&selected()).is_err());
         assert!(!source(&db, target()));
-        assert!(db.get(&target()).unwrap().is_deleteable());
+        assert!(db.check_removable(&target()).is_ok());
     }
     tokio::time::advance(Duration::from_secs(60)).await;
     tokio::task::yield_now().await;
     assert_eq!(observed.sends.load(Ordering::SeqCst), 0);
     assert_eq!(session.active_leases(), 0);
-    assert!(session.start().await.is_err());
+    // A session starts once (#1833).
+    assert!(matches!(
+        session.start().await.map_err(Error::from),
+        Err(Error::State(
+            bacnet_types::error::Lifecycle::AlreadyStarted,
+            _
+        ))
+    ));
     assert_eq!(observed.starts.load(Ordering::SeqCst), 1);
     if role == SessionRole::Both {
-        // The responder sees the same promoted object, not a second database.
+        // The server sees the same promoted object, not a second database.
         let mut peer =
             EndpointSession::new(peer, SessionRole::ClientOnly, SessionConfig::default()).unwrap();
         peer.start().await.unwrap();
@@ -214,12 +208,24 @@ async fn success(role: SessionRole) {
     session.stop().await.unwrap();
     assert_eq!(observed.stops.load(Ordering::SeqCst), 1);
     assert!(!session.is_running());
+    // Stopped, it is closed for good: what needs it running says so.
+    assert!(matches!(
+        session.stop().await,
+        Err(Error::State(bacnet_types::error::Lifecycle::Closed, ref text))
+            if text.to_string() == "endpoint session is not running"
+    ));
     assert!(!source(
         &*session.database.as_ref().unwrap().read().await,
         selected()
     ));
     drop(session);
-    assert!(weak.upgrade().is_none());
+    // The server's drop hands its handle to a task, which lets go of it on
+    // the runtime's next turn, as a standalone server's drop does (#2617).
+    let wait = Duration::from_secs(1);
+    crate::session::eventually::eventually(wait, "the database let go", async || {
+        weak.upgrade().is_none()
+    })
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -228,12 +234,12 @@ async fn client_only_retains_source_database_and_startup_is_silent() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn both_shares_source_database_with_responder_and_startup_is_silent() {
+async fn both_shares_source_database_with_its_server_and_startup_is_silent() {
     success(SessionRole::Both).await;
 }
 
 async fn rejected(
-    session: &mut EndpointSession<ObservedTransport>,
+    session: &mut EndpointSession<TestTransport>,
     observed: &Observations,
     expected: &str,
 ) {
@@ -248,7 +254,7 @@ async fn rejected(
                         object
                             .read_property(PropertyIdentifier::AUDIT_SOURCE_REPORTER, None)
                             .ok(),
-                        object.is_deleteable(),
+                        db.check_removable(&oid).is_ok(),
                         std::ptr::from_ref(object).cast::<()>(),
                     )
                 })
@@ -257,18 +263,27 @@ async fn rejected(
     } else {
         None
     };
+    // The session's refusals of its configuration, and bacnet-objects'
+    // identity check ("must match identity"), are each a configuration
+    // refusal (#1833).
     for _ in 0..2 {
-        let result = session.start().await;
-        assert!(
-            matches!(&result, Err(Error::Encoding(message)) if message.contains(expected)),
-            "expected {expected}: {result:?}"
-        );
+        let result = session.start().await.map_err(Error::from);
+        let refused = match &result {
+            Err(Error::InvalidConfig(refusal)) => refusal.to_string(),
+            other => panic!("expected {expected}: {other:?}"),
+        };
+        assert!(refused.contains(expected), "expected {expected}: {refused}");
         assert_eq!(
             session.lifecycle.load(Ordering::Acquire),
             Lifecycle::Ready as u8
         );
         assert!(!session.is_running());
-        assert!(session.requester.is_none() && session.responder.is_none());
+        // Refused before its link started, it can start again.
+        assert!(matches!(
+            session.client(),
+            Err(Error::State(bacnet_types::error::Lifecycle::NotRunning, _))
+        ));
+        assert!(session.server.is_none());
         assert!(session.dispatch_task.is_none() && session.egress.is_none());
         assert_eq!(observed.starts.load(Ordering::SeqCst), 0);
         assert_eq!(observed.sends.load(Ordering::SeqCst), 0);
@@ -287,13 +302,13 @@ async fn rejected(
                         .ok(),
                     value
                 );
-                assert_eq!(object.is_deleteable(), *deleteable);
+                assert_eq!(db.check_removable(oid).is_ok(), *deleteable);
             }
         }
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn server_only_rejects_source_without_consuming_start() {
     let (session, _peer, observed) = session(SessionRole::ServerOnly);
     let mut session = session
@@ -302,7 +317,7 @@ async fn server_only_rejects_source_without_consuming_start() {
     rejected(&mut session, &observed, "requires a client role").await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn missing_database_can_be_attached_after_validation_failure() {
     let (session, _peer, observed) = session(SessionRole::ClientOnly);
     let mut session = session.with_source_audit_reporter(selected());
@@ -319,7 +334,7 @@ async fn missing_database_can_be_attached_after_validation_failure() {
     assert_eq!(observed.starts.load(Ordering::SeqCst), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn device_validation_is_atomic_and_correctable() {
     for case in ["missing", "lower", "mismatch"] {
         let (session, _peer, observed) = session(SessionRole::Both);
@@ -371,7 +386,7 @@ struct ForeignReporter {
 }
 
 impl BACnetObject for ForeignReporter {
-    fn audit_reporter_internal(&self) -> Option<&AuditReporterObject> {
+    fn audit_reporter(&self) -> Option<&AuditReporterObject> {
         self.capability.as_ref()
     }
     fn object_identifier(&self) -> ObjectIdentifier {
@@ -388,7 +403,7 @@ impl BACnetObject for ForeignReporter {
         {
             return Ok(PropertyValue::Boolean(source));
         }
-        Err(Error::Encoding("unsupported property".into()))
+        Err(Error::unsupported("unsupported property"))
     }
     fn write_property(
         &mut self,
@@ -397,14 +412,14 @@ impl BACnetObject for ForeignReporter {
         _: PropertyValue,
         _: Option<u8>,
     ) -> Result<(), Error> {
-        Err(Error::Encoding("not writable".into()))
+        Err(Error::unsupported("not writable"))
     }
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        Cow::Borrowed(&[])
+    fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+        crate::test_rows::read_only(&[])
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn selection_validation_is_atomic_and_correctable() {
     for case in [
         "absent",
@@ -445,7 +460,7 @@ async fn selection_validation_is_atomic_and_correctable() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn conflicting_or_unknown_foreign_source_is_rejected_before_mutation() {
     for state in [Some(true), None] {
         let (session, _peer, observed) = session(SessionRole::ClientOnly);
@@ -472,7 +487,7 @@ async fn conflicting_or_unknown_foreign_source_is_rejected_before_mutation() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn existing_source_is_idempotent_but_conflicting_selection_is_not() {
     let (session, _peer, observed) = session(SessionRole::Both);
     let mut db = database();
@@ -491,12 +506,12 @@ async fn existing_source_is_idempotent_but_conflicting_selection_is_not() {
     {
         let db = session.database.as_ref().unwrap().read().await;
         assert!(source(&db, target()));
-        assert!(!db.get(&target()).unwrap().is_deleteable());
+        assert!(db.check_removable(&target()).is_err());
     }
     session.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn source_database_is_released_on_drop_without_stop() {
     for role in [SessionRole::ClientOnly, SessionRole::Both] {
         let (session, _peer, _) = session(role);
@@ -506,13 +521,18 @@ async fn source_database_is_released_on_drop_without_stop() {
         session.start().await.unwrap();
         let weak = Arc::downgrade(session.database.as_ref().unwrap());
         drop(session);
-        // Dispatch owns a responder clone until its abort is observed.
-        tokio::task::yield_now().await;
-        assert!(weak.upgrade().is_none());
+        // The session's aborted tasks, and on Both its server's, let go of
+        // their handles once the runtime drops them.
+        crate::session::eventually::eventually(
+            Duration::from_secs(2),
+            "the dropped session lets go of the database",
+            async || weak.upgrade().is_none(),
+        )
+        .await;
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn duplicate_sources_assembled_locally_are_rejected_atomically() {
     let (session, _peer, observed) = session(SessionRole::Both);
     let mut first = database();
@@ -535,7 +555,7 @@ async fn duplicate_sources_assembled_locally_are_rejected_atomically() {
     rejected(&mut session, &observed, "conflicting source").await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 #[should_panic(expected = "endpoint configuration must precede startup")]
 async fn source_selection_cannot_change_after_start() {
     let (session, _peer, _) = session(SessionRole::ClientOnly);
@@ -546,7 +566,7 @@ async fn source_selection_cannot_change_after_start() {
     let _ = session.with_source_audit_reporter(target());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn repeated_pre_start_selection_only_wraps_the_final_choice() {
     let (session, _peer, _) = session(SessionRole::ClientOnly);
     let mut session = session
@@ -557,14 +577,14 @@ async fn repeated_pre_start_selection_only_wraps_the_final_choice() {
     {
         let db = session.database.as_ref().unwrap().read().await;
         assert!(!source(&db, selected()));
-        assert!(db.get(&selected()).unwrap().is_deleteable());
+        assert!(db.check_removable(&selected()).is_ok());
         assert!(source(&db, target()));
-        assert!(!db.get(&target()).unwrap().is_deleteable());
+        assert!(db.check_removable(&target()).is_err());
     }
     session.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn selected_source_requires_typed_recipient_before_start() {
     let (session, _peer, observed) = session(SessionRole::ClientOnly);
     let mut db = database();
@@ -579,7 +599,9 @@ async fn selected_source_requires_typed_recipient_before_start() {
     .unwrap();
     db.get_mut(&selected())
         .unwrap()
-        .configure_audit_reporter_internal(
+        .audit_reporter_mut()
+        .expect("an Audit Reporter")
+        .configure(
             AuditLevel::NONE,
             bacnet_types::bitstring::AuditOperationFlags::empty(),
             false,
@@ -606,17 +628,21 @@ async fn selected_source_requires_typed_recipient_before_start() {
     session.stop().await.unwrap();
 }
 
-#[tokio::test]
-async fn source_both_requires_explicit_authorizer_before_owner_installation() {
-    let (mut session, _peer, observed) = session(SessionRole::Both);
-    session.device_write_authorizer = None;
+#[tokio::test(start_paused = true)]
+async fn source_both_needs_a_server_that_decides_mutations() {
+    // The read-only server a session runs by default decides every
+    // mutation, so source Audit starts beside it (#2617); a builder whose
+    // policy decides none is refused, before anything changes.
+    let (session, _peer, observed) = session(SessionRole::Both);
     let mut session = session
         .with_database(database())
-        .with_source_audit_reporter(selected());
-    rejected(&mut session, &observed, "explicit Device write authorizer").await;
-    session = session.with_device_writes(Arc::new(|_| false));
+        .with_source_audit_reporter(selected())
+        .with_server(bacnet_server::server::BACnetServer::generic_builder());
+    rejected(&mut session, &observed, "decides mutations").await;
+    session = session.with_server(super::read_only_server());
     session.start().await.unwrap();
     session.stop().await.unwrap();
+    assert_eq!(observed.starts.load(Ordering::SeqCst), 1);
 }
 
 #[path = "source_start_cleanup_tests.rs"]

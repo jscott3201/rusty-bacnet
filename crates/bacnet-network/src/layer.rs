@@ -35,7 +35,7 @@
 //! | Raw APDU, NetworkLayer | [`NetworkLayer::start`] ([`ApduReceiver`]) | The transport's queue | None | Drops counted by the transport; no admission snapshot |
 //! | Raw APDU, router | [`BACnetRouter::start`](crate::router::BACnetRouter::start) with [`RouterOptions::new`](crate::router::RouterOptions::new) | 256 | None | Full/Closed counted internally; no admission snapshot or depth/high-water tracking |
 //! | Tracked APDU | [`NetworkLayer::start_with_admission`], [`RouterOptions::track_admission`](crate::router::RouterOptions::track_admission) | 256 | 16 queued APDUs per key, defined below | Exact depth/high-water and Full/fairness/Closed totals via [`AdmissionReceiver::counters`] |
-//! | Raw control | [`NetworkLayer::enable_network_control_receiver`], [`RouterOptions::network_control_receiver`](crate::router::RouterOptions::network_control_receiver) | 256, separate from APDUs | None | Full/Closed counted internally; no admission snapshot or depth/high-water tracking |
+//! | Raw control | [`NetworkLayer::enable_network_control_receiver`], [`NetworkLayer::enable_network_control_receiver_counting_drops`], [`RouterOptions::network_control_receiver`](crate::router::RouterOptions::network_control_receiver) | 256, separate from APDUs | None | Full/Closed counted internally, readable through the second's handle (its snapshot shows only those two); no depth/high-water tracking |
 //! | Tracked control | [`NetworkLayer::enable_network_control_receiver_with_admission`], [`RouterOptions::network_control_receiver_with_admission`](crate::router::RouterOptions::network_control_receiver_with_admission) | 256, separate from APDUs | None | Exact depth/high-water and Full/Closed totals; fairness always zero |
 //!
 //! The router's raw receivers and the raw control receiver are
@@ -110,12 +110,11 @@ use bacnet_transport::port::{
 };
 use bacnet_types::MacAddr;
 use bacnet_types::enums::PduType;
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Refusal};
 use bytes::{Bytes, BytesMut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
 
 #[path = "layer_issuance.rs"]
 mod issuance;
@@ -123,7 +122,9 @@ pub use issuance::IssuedApdu;
 
 #[path = "layer_network_message.rs"]
 mod network_message;
-pub use network_message::{NetworkReport, ReceivedNetworkReport, SENDABLE_NETWORK_MESSAGES};
+pub use network_message::{
+    NetworkReport, ReceivedNetworkReport, RoutingTableEntry, SENDABLE_NETWORK_MESSAGES,
+};
 
 #[path = "layer_receive.rs"]
 pub(crate) mod receive;
@@ -284,35 +285,33 @@ impl std::fmt::Debug for ReceivedApdu {
     }
 }
 
-/// Refuse a caller-supplied DNET that a send naming one network cannot take.
-/// Network numbers start at 1 (Clause 6.2.2.1); the local network is reached
-/// with no DNET at all, and `local_form` tells the caller how to do that.
-/// DNET 0xFFFF selects every device on every network (Clauses 6.1 and
-/// 6.3.2), and its sender puts it on its own network with the broadcast MAC
-/// so that each router there can pass it on. Only
-/// [`NetworkLayer::broadcast_global_apdu`] sends it that way, so every send
-/// that checks here refuses DNET 0xFFFF, with or without a DADR (#1340,
-/// #1380), and points to that method.
-pub(crate) fn check_destination(network: u16, local_form: &str) -> Result<(), Error> {
+/// Refuse, as [`Error::InvalidArgument`], a caller-supplied DNET that a send
+/// naming one network cannot take. Network numbers start at 1 (Clause
+/// 6.2.2.1); the local network is reached with no DNET at all, and `zero`,
+/// the refusal of DNET 0, tells the caller how to do that. DNET 0xFFFF
+/// selects every device on every network (Clauses 6.1 and 6.3.2), and its
+/// sender puts it on its own network with the broadcast MAC so that each
+/// router there can pass it on. Only [`NetworkLayer::broadcast_global_apdu`]
+/// sends it that way, so every send that checks here refuses DNET 0xFFFF,
+/// with or without a DADR (#1340, #1380), and points to that method.
+pub(crate) fn check_destination(network: u16, zero: &'static str) -> Result<(), Error> {
     match network {
-        0 => Err(Error::Encoding(format!(
-            "dest_network 0 is not a network number; {local_form}"
-        ))),
-        0xFFFF => Err(Error::Encoding(
+        0 => Err(Error::invalid_argument(zero)),
+        0xFFFF => Err(Error::invalid_argument(
             "dest_network 0xFFFF is the global broadcast; \
-             use broadcast_global_apdu for a global broadcast"
-                .into(),
+             use broadcast_global_apdu for a global broadcast",
         )),
         _ => Ok(()),
     }
 }
 
-/// Refuse an APDU that a broadcast may not carry, before anything is encoded
-/// or sent. Clause 6.3 lets only an Unconfirmed-Request PDU go to a broadcast
-/// network address, whether local, remote or global: any other PDU names one
-/// peer's transaction, and every device reached would have to answer it or
-/// act on it (#1479). `what` names the broadcast for the error, which also
-/// names the PDU type the APDU's first octet gives (Clause 20.1).
+/// Refuse, as [`Error::InvalidArgument`], an APDU that a broadcast may not
+/// carry, before anything is encoded or sent. Clause 6.3 lets only an
+/// Unconfirmed-Request PDU go to a broadcast network address, whether local,
+/// remote or global: any other PDU names one peer's transaction, and every
+/// device reached would have to answer it or act on it (#1479). `what` names
+/// the broadcast for the error, which also names the PDU type the APDU's
+/// first octet gives (Clause 20.1).
 pub(crate) fn check_broadcast_apdu(apdu: &[u8], what: &str) -> Result<(), Error> {
     let pdu_type = match apdu.first() {
         Some(&first) if PduType::from_raw(first >> 4) == PduType::UNCONFIRMED_REQUEST => {
@@ -321,10 +320,10 @@ pub(crate) fn check_broadcast_apdu(apdu: &[u8], what: &str) -> Result<(), Error>
         Some(&first) => format!("PDU type {}", PduType::from_raw(first >> 4)),
         None => "an empty APDU".to_string(),
     };
-    Err(Error::Encoding(format!(
+    Err(Error::InvalidArgument(Refusal::text(format!(
         "{what} carries only an UNCONFIRMED_REQUEST APDU (Clause 6.3), not {pdu_type}; \
          send anything else to one device"
-    )))
+    ))))
 }
 
 /// A remote device reached through a local router.
@@ -346,7 +345,7 @@ pub struct RoutedTarget<'a> {
 /// local routers using NPDU destination addressing.
 /// See the [receive-queue contract](self#receive-queue-admission) for raw/tracked
 /// receiver choices, admission limits, drop attribution and lifecycle.
-/// An inbound frame from a link-layer source MAC longer than
+/// An inbound frame from a link-layer source MAC that is empty or longer than
 /// [`MAX_MAC_LEN`](bacnet_npdu::MAX_MAC_LEN), or whose DLEN or SLEN is past it, is dropped
 /// before admission and counted by [`Self::address_length_drops`]; one whose
 /// DNET 0xFFFF carries a DADR is dropped and counted by
@@ -359,7 +358,9 @@ pub struct RoutedTarget<'a> {
 pub struct NetworkLayer<T: TransportPort> {
     transport: T,
     response_scope: bacnet_transport::port::DirectResponseScope,
-    dispatch_task: Option<JoinHandle<()>>,
+    /// The dispatch task, from a start on: a stop through `&self` aborts it
+    /// and waits for it to end (#2617). No send or receive touches it.
+    dispatch: Option<Dispatch>,
     /// Whether [`Self::start`] or [`Self::start_with_admission`] has run.
     started: bool,
     /// The [`ApduReceiver`]'s transport queue, which [`Self::stop`] and
@@ -379,6 +380,13 @@ pub struct NetworkLayer<T: TransportPort> {
     local_broadcasts: GroupDestinations,
 }
 
+/// A started layer's dispatch task: how to end it, and how to see it end.
+pub(crate) struct Dispatch {
+    pub(crate) abort: tokio::task::AbortHandle,
+    /// Its sender lives in the task's future, so every clone ends with it.
+    pub(crate) ended: tokio::sync::watch::Receiver<()>,
+}
+
 impl<T: TransportPort + 'static> NetworkLayer<T> {
     /// Create a new network layer wrapping the given transport.
     pub fn new(transport: T) -> Self {
@@ -386,7 +394,7 @@ impl<T: TransportPort + 'static> NetworkLayer<T> {
             local_broadcasts: transport.local_broadcast_destinations(),
             transport,
             response_scope: Default::default(),
-            dispatch_task: None,
+            dispatch: None,
             started: false,
             receiver_queue: std::sync::Weak::new(),
             network_control_tx: None,
@@ -589,7 +597,10 @@ impl<T: TransportPort + 'static> NetworkLayer<T> {
         priority: NetworkPriority,
         data_attributes: &[DataAttribute],
     ) -> Result<(), Error> {
-        check_destination(dest_network, "use broadcast_apdu for the local network")?;
+        check_destination(
+            dest_network,
+            "dest_network 0 is not a network number; use broadcast_apdu for the local network",
+        )?;
         check_broadcast_apdu(apdu, "a broadcast to one network")?;
         let npdu = Npdu {
             expecting_reply,
@@ -657,7 +668,10 @@ impl<T: TransportPort + 'static> NetworkLayer<T> {
         priority: NetworkPriority,
         data_attributes: &[DataAttribute],
     ) -> Result<(), Error> {
-        check_destination(target.network, "use send_apdu for a local device")?;
+        check_destination(
+            target.network,
+            "dest_network 0 is not a network number; use send_apdu for a local device",
+        )?;
         if target.mac.is_empty() {
             check_broadcast_apdu(
                 apdu,
@@ -721,12 +735,18 @@ impl<T: TransportPort + 'static> NetworkLayer<T> {
         priority: NetworkPriority,
         data_attributes: &[DataAttribute],
     ) -> Result<(), Error> {
-        check_destination(dest_network, "use send_apdu for a local device")?;
+        check_destination(
+            dest_network,
+            "dest_network 0 is not a network number; use send_apdu for a local device",
+        )?;
         if dest_mac.is_empty() {
-            return Err(Error::Encoding(format!(
-                "an empty dest_mac addresses the broadcast on network {dest_network}, \
-                 not one device; use broadcast_to_network for a remote broadcast"
-            )));
+            return Err(Error::InvalidArgument(
+                Refusal::new(
+                    "an empty dest_mac addresses the broadcast on network {}, \
+                     not one device; use broadcast_to_network for a remote broadcast",
+                )
+                .with_value(dest_network.into()),
+            ));
         }
         let buf =
             Self::encode_routed_npdu_buf(apdu, dest_network, dest_mac, expecting_reply, priority)?;
@@ -776,8 +796,8 @@ impl<T: TransportPort + 'static> NetworkLayer<T> {
 
     /// Inbound NPDUs dropped since this layer was created because an address
     /// in them was past [`MAX_MAC_LEN`](bacnet_npdu::MAX_MAC_LEN): their DLEN or SLEN
-    /// (#1141), or the link-layer source MAC the transport reported (#1198).
-    /// Saturates at `u64::MAX`.
+    /// (#1141), or the link-layer source MAC the transport reported (#1198);
+    /// also those from an empty source MAC (#2851). Saturates at `u64::MAX`.
     ///
     /// Only routers answer an NPDU with Reject-Message-To-Network (Clause
     /// 6.6.3.5), so this non-router layer discards the NPDU and counts it.
@@ -855,7 +875,9 @@ impl<T: TransportPort + 'static> NetworkLayer<T> {
         Ok(buf)
     }
 
-    /// Stop the network layer and underlying transport.
+    /// Stop the network layer and underlying transport, through a shared
+    /// reference, so the owner of an `Arc<NetworkLayer>` can stop it while a
+    /// client or another holder still has it (#2617).
     ///
     /// After start, aborts and awaits dispatch before stopping the transport;
     /// it does not wait for consumers, even with full APDU/control queues.
@@ -864,12 +886,19 @@ impl<T: TransportPort + 'static> NetworkLayer<T> {
     /// consumed or the receiver is dropped. Stop does not count as an admission
     /// drop or clear depth/high-water/drop totals. See the
     /// [receive-queue contract](self#receive-queue-admission).
-    pub async fn stop(&mut self) -> Result<(), Error> {
+    ///
+    /// Once it returns, every send through the layer fails with the
+    /// transport's stopped error ([`TransportPort::stop`]). A second stop
+    /// waits, as the first does, for the dispatch task to end and for the
+    /// transport to stop.
+    pub async fn stop(&self) -> Result<(), Error> {
         self.seal_responses();
         // The raw receiver drains what the transport queued, then ends.
         ingress::close_queue(&self.receiver_queue);
-        if let Some(task) = self.abort_dispatch_task() {
-            let _ = task.await;
+        if let Some(dispatch) = &self.dispatch {
+            dispatch.abort.abort();
+            // Ends, with an error, once the task's future has gone.
+            let _ = dispatch.ended.clone().changed().await;
         }
         self.transport.stop().await
     }
@@ -887,19 +916,30 @@ pub(crate) fn next_ingress_sequence(sequence: &AtomicU64) -> u64 {
 }
 
 impl<T: TransportPort> NetworkLayer<T> {
-    fn abort_dispatch_task(&mut self) -> Option<JoinHandle<()>> {
-        let task = self.dispatch_task.take()?;
-        task.abort();
-        Some(task)
+    /// End the layer at once, without waiting, through a shared reference,
+    /// so the owner of an `Arc<NetworkLayer>` can end it from a `Drop`
+    /// while a client or another holder still has it (#2617).
+    ///
+    /// Responses are sealed, the [`ApduReceiver`] yields what was queued
+    /// and then `None`, the dispatch task is aborted, not joined, and the
+    /// transport is aborted ([`TransportPort::abort`]): every later send
+    /// through the layer fails with the transport's stopped error, and
+    /// nothing graceful goes out. It needs no runtime and is idempotent.
+    /// Dropping the layer does the same; [`Self::stop`] is the graceful
+    /// path.
+    pub fn abort(&self) {
+        self.response_scope.seal();
+        ingress::close_queue(&self.receiver_queue);
+        if let Some(dispatch) = &self.dispatch {
+            dispatch.abort.abort();
+        }
+        self.transport.abort();
     }
 }
 
 impl<T: TransportPort> Drop for NetworkLayer<T> {
     fn drop(&mut self) {
-        self.response_scope.seal();
-        ingress::close_queue(&self.receiver_queue);
-        let _ = self.abort_dispatch_task();
-        self.transport.abort();
+        self.abort();
     }
 }
 
@@ -1113,6 +1153,10 @@ mod delivery_tests;
 #[cfg(test)]
 #[path = "layer_admission_tests.rs"]
 mod admission_tests;
+
+#[cfg(test)]
+#[path = "layer_stop_tests.rs"]
+mod stop_tests;
 
 #[cfg(test)]
 #[path = "layer_sc_data_options_tests.rs"]

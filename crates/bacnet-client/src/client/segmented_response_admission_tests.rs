@@ -16,7 +16,11 @@ fn config(segmented_response_accepted: bool) -> ClientConfig {
     ClientConfig {
         apdu_timeout_ms: 50,
         apdu_retries: 2,
-        segmented_response_accepted,
+        segmentation: if segmented_response_accepted {
+            bacnet_types::enums::Segmentation::SEGMENTED_BOTH
+        } else {
+            bacnet_types::enums::Segmentation::SEGMENTED_TRANSMIT
+        },
         ..ClientConfig::default()
     }
 }
@@ -58,7 +62,7 @@ async fn assert_active_initial_abort(
     segmented_response_accepted: bool,
     expected_wire_reason: AbortReason,
 ) {
-    let (request, mut server, mut rx, invoke_id) =
+    let (request, server, mut rx, invoke_id) =
         start_reassembly(config(segmented_response_accepted)).await;
 
     send_to_client(
@@ -78,10 +82,13 @@ async fn assert_active_initial_abort(
             if reason == AbortReason::INVALID_APDU_IN_THIS_STATE
     ));
     {
-        let mut tsm = client.tsm.lock().await;
+        let tsm = client.tsm.lock();
         assert_eq!(tsm.pending_count(), 0);
-        assert_eq!(tsm.allocate_invoke_id(SERVER_MAC), Some(invoke_id));
-        tsm.release_invoke_id(SERVER_MAC, invoke_id);
+        assert_eq!(
+            tsm.coordinated_active_count(),
+            0,
+            "invoke ID {invoke_id} is free again"
+        );
     }
     expect_silence(&mut rx).await;
     client.stop().await.unwrap();
@@ -114,7 +121,7 @@ async fn idle_precedes_unsupported_capability() {
 
     send_to_client(&server, &response_segment(42, 0, true, &[0xAA])).await;
     expect_abort(&mut rx, 42, AbortReason::INVALID_APDU_IN_THIS_STATE).await;
-    assert_eq!(client.tsm.lock().await.pending_count(), 0);
+    assert_eq!(client.tsm.lock().pending_count(), 0);
     expect_silence(&mut rx).await;
 
     client.stop().await.unwrap();
@@ -123,7 +130,7 @@ async fn idle_precedes_unsupported_capability() {
 
 #[tokio::test]
 async fn supported_sequence_zero_enters_segmented_response_and_completes() {
-    let (request, mut server, mut rx, invoke_id) = start_reassembly(config(true)).await;
+    let (request, server, mut rx, invoke_id) = start_reassembly(config(true)).await;
 
     send_to_client(&server, &response_segment(invoke_id, 0, true, b"first-")).await;
     expect_segment_ack(&mut rx, invoke_id, 0).await;
@@ -135,7 +142,7 @@ async fn supported_sequence_zero_enters_segmented_response_and_completes() {
         .expect("valid segmented response did not complete")
         .unwrap();
     assert_eq!(result.unwrap().as_ref(), b"first-response");
-    assert_eq!(client.tsm.lock().await.pending_count(), 0);
+    assert_eq!(client.tsm.lock().pending_count(), 0);
     client.stop().await.unwrap();
     server.stop().await.unwrap();
 }

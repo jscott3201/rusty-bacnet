@@ -14,6 +14,7 @@ use pyo3::{
     types::{PyBool, PyByteArray, PyBytes, PyInt, PyString, PyTuple},
 };
 use std::{borrow::Cow, path::PathBuf};
+use zeroize::Zeroize;
 
 #[pyclass(name = "ScPemInspection", module = "rusty_bacnet", frozen)]
 struct PyScPemInspection(ScPemInspection);
@@ -84,6 +85,13 @@ impl PyScInspectedCertificate {
     #[getter]
     fn sha256<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
         PyBytes::new(py, &self.0.sha256)
+    }
+    /// The key pin of the certificate's public key (#2855), as
+    /// `sc_hub_key_pins` takes it: `"spki-sha256:"` and 64 lowercase hex
+    /// digits; `None` when the certificate does not parse.
+    #[getter]
+    fn spki_sha256(&self) -> Option<String> {
+        self.0.spki_sha256.map(|pin| pin.to_string())
     }
     #[getter]
     fn metadata(&self) -> Option<PyScCertificateMetadata> {
@@ -210,6 +218,18 @@ fn time(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<i64>> {
         })
         .transpose()
 }
+/// A PEM input's snapshot: when it is our copy of a `bytearray`'s contents
+/// it is cleared on drop (#2621). Every input gets one, since any may hold
+/// a key (an identity file with the key appended, say). A `bytes` input is
+/// borrowed, owned by the interpreter, and not ours to clear.
+struct Wiped<'a>(Cow<'a, [u8]>);
+impl Drop for Wiped<'_> {
+    fn drop(&mut self) {
+        if let Cow::Owned(copy) = &mut self.0 {
+            copy.zeroize();
+        }
+    }
+}
 enum PemInput<'a, 'py> {
     Bytes(&'a [u8]),
     Mutable {
@@ -318,7 +338,11 @@ fn inspect_sc_pem(
 ) -> PyResult<PyScPemInspection> {
     let now = time(inspected_at_unix)?;
     let mut remaining = MAX_INPUT_BYTES;
-    let mut snapshot = |value, role| PemInput::pin(value)?.snapshot(&mut remaining, role);
+    let mut snapshot = |value, role| {
+        PemInput::pin(value)?
+            .snapshot(&mut remaining, role)
+            .map(Wiped)
+    };
     let identity = snapshot(identity_pem, ScInputRole::Identity)?;
     let trust = peer_trust_pem
         .map(|value| snapshot(value, ScInputRole::PeerTrust))
@@ -326,9 +350,14 @@ fn inspect_sc_pem(
     let key = private_key_pem
         .map(|value| snapshot(value, ScInputRole::PrivateKey))
         .transpose()?;
-    inspection::inspect_sc_pem(&identity, trust.as_deref(), key.as_deref(), now)
-        .map(PyScPemInspection)
-        .map_err(error)
+    inspection::inspect_sc_pem(
+        &identity.0,
+        trust.as_ref().map(|trust| &*trust.0),
+        key.as_ref().map(|key| &*key.0),
+        now,
+    )
+    .map(PyScPemInspection)
+    .map_err(error)
 }
 
 /// Read explicitly selected files once, returning an advisory immutable report.

@@ -7,13 +7,14 @@
 //! it too.
 //!
 //! Each write goes out as one unsegmented confirmed WriteProperty. The address
-//! comes from the server's device bindings: a configured binding, or an I-Am
-//! heard in the last ten minutes. A device with neither is looked for first
-//! (#1322): one Who-Is limited to its instance, then a wait of the APDU
-//! timeout, a minute at most, from the send, for its I-Am. The Who-Is goes to
-//! every network for a device never heard from, or to the network the
-//! device's stale observation names, which a Who-Is that draws nothing
-//! drops. A write that misses while that Who-Is is out waits on it instead
+//! comes from the server's device bindings: a configured binding, or the
+//! answer to the server's own Who-Is in the last ten minutes (#2825, see
+//! `device_bindings`). A device with neither is looked for first (#1322):
+//! one Who-Is limited to its instance, then a wait of the APDU timeout, a
+//! minute at most, from the send, after which the one station that answered
+//! is bound, and none when two or more did. The Who-Is goes to every network
+//! for a device never heard from, or to the network the device's stale
+//! observation names, which a Who-Is that draws nothing drops. A write that misses while that Who-Is is out waits on it instead
 //! of sending another, and a device gets at most one Who-Is a minute
 //! (`binding_probes`), so a write that misses within a minute of a Who-Is
 //! that drew nothing fails at once. A write that ends with no binding sends no WriteProperty. A binding
@@ -94,6 +95,10 @@ pub(crate) enum RemoteRequestError {
     /// A read's answer doesn't decode, or names another property than the
     /// one asked for.
     Malformed,
+    /// The run that asked for the write is no longer current: its object was
+    /// deleted, replaced or started another run before an attempt went out
+    /// (#2265). Nothing more was sent.
+    Withdrawn,
 }
 
 impl fmt::Display for RemoteRequestError {
@@ -113,6 +118,7 @@ impl fmt::Display for RemoteRequestError {
             Self::Unanswered => "the device didn't answer",
             Self::NoNetwork => "no network to send the request on",
             Self::Malformed => "the device's answer doesn't fit the read",
+            Self::Withdrawn => "the run that asked for it is no longer current",
         };
         formatter.write_str(reason)
     }
@@ -163,9 +169,35 @@ pub(super) struct RemoteWriter<'a, T: TransportPort + 'static> {
     pub(super) max_apdu: u32,
 }
 
+/// A run a write is made for, checked once the route is known, before its
+/// invoke ID is leased, and again before each retry (#2265): a run that went
+/// stale while the write waited for a binding, or between retries, sends
+/// nothing more. The database's read guard is taken for the check alone,
+/// never across a send or a wait, so an attempt that passed its check is
+/// still sent if the run goes stale before the send.
+#[derive(Clone, Copy)]
+pub(super) struct RunCheck<'a> {
+    pub(super) db: &'a Arc<RwLock<ObjectDatabase>>,
+    pub(super) run: &'a bacnet_objects::command::CommandRun,
+}
+
+impl RunCheck<'_> {
+    async fn withdrawn(check: Option<Self>) -> bool {
+        match check {
+            Some(check) => !crate::command_lists::is_current(&*check.db.read().await, check.run),
+            None => false,
+        }
+    }
+}
+
 impl<T: TransportPort + 'static> RemoteWriter<'_, T> {
-    /// Send `write` and wait for the device's answer.
-    pub(super) async fn write(&self, write: &RemoteWrite) -> Result<(), RemoteRequestError> {
+    /// Send `write` and wait for the device's answer, on behalf of `run`
+    /// when one is given.
+    pub(super) async fn write(
+        &self,
+        write: &RemoteWrite,
+        run: Option<RunCheck<'_>>,
+    ) -> Result<(), RemoteRequestError> {
         let mut service = BytesMut::new();
         write
             .request
@@ -173,7 +205,7 @@ impl<T: TransportPort + 'static> RemoteWriter<'_, T> {
             .map_err(|_| RemoteRequestError::Unencodable)?;
         // A write's lease admits no ComplexAck, so any answer taken is a
         // SimpleAck.
-        self.request(write.device, WRITE_PROPERTY, service)
+        self.request(write.device, WRITE_PROPERTY, service, run)
             .await
             .map(drop)
     }
@@ -188,7 +220,7 @@ impl<T: TransportPort + 'static> RemoteWriter<'_, T> {
     ) -> Result<PropertyValue, RemoteRequestError> {
         let mut service = BytesMut::new();
         request.encode(&mut service);
-        let Some(data) = self.request(device, READ_PROPERTY, service).await? else {
+        let Some(data) = self.request(device, READ_PROPERTY, service, None).await? else {
             return Err(RemoteRequestError::Malformed);
         };
         let ack = ReadPropertyACK::decode(&data).map_err(|_| RemoteRequestError::Malformed)?;
@@ -214,11 +246,15 @@ impl<T: TransportPort + 'static> RemoteWriter<'_, T> {
         device: ObjectIdentifier,
         service_choice: ConfirmedServiceChoice,
         parameters: BytesMut,
+        run: Option<RunCheck<'_>>,
     ) -> Result<Option<Bytes>, RemoteRequestError> {
         if self.initiation_restricted() {
             return Err(RemoteRequestError::Disabled);
         }
         let route = self.route(device).await?;
+        if RunCheck::withdrawn(run).await {
+            return Err(RemoteRequestError::Withdrawn);
+        }
         // Checked before an invoke ID is leased.
         let capacity = usize::try_from(self.max_apdu).unwrap_or(usize::MAX);
         if CONFIRMED_HEADER_LEN + parameters.len() > capacity {
@@ -236,24 +272,8 @@ impl<T: TransportPort + 'static> RemoteWriter<'_, T> {
             Err(_) => return Err(RemoteRequestError::NoInvokeId),
         };
         let invoke_id = operation.invoke_id();
-        let mut apdu = BytesMut::new();
-        encode_apdu(
-            &mut apdu,
-            &Apdu::ConfirmedRequest(ConfirmedRequestPdu {
-                segmented: false,
-                more_follows: false,
-                segmented_response_accepted: false,
-                max_segments: None,
-                max_apdu_length: apdu::max_apdu_header_at_or_below(self.max_apdu)
-                    .expect("validated local APDU capacity"),
-                invoke_id,
-                sequence_number: None,
-                proposed_window_size: None,
-                service_choice,
-                service_request: parameters.freeze(),
-            }),
-        )
-        .expect("valid APDU encoding");
+        let apdu = confirmed_request(service_choice, invoke_id, self.max_apdu, parameters);
+        route.record_next_hop(&operation);
         let (apdu, route, network) = (&apdu, &route, self.network);
         let outcome = run_attempts(operation, answer, self.timeout, self.retries, |attempt| {
             // A retry is a send too: DCC and the binding's lifetime are
@@ -271,6 +291,11 @@ impl<T: TransportPort + 'static> RemoteWriter<'_, T> {
             async move {
                 if let Some(reason) = withdrawn {
                     return Attempt::Withdrawn(reason);
+                }
+                // The first attempt was checked before the lease; each retry
+                // is checked again, with no guard held over the send.
+                if attempt > 0 && RunCheck::withdrawn(run).await {
+                    return Attempt::Withdrawn(RemoteRequestError::Withdrawn);
                 }
                 match send(network, apdu, route, invoke_id, attempt).await {
                     Ok(()) => Attempt::Sent,
@@ -334,7 +359,11 @@ impl<T: TransportPort + 'static> RemoteWriter<'_, T> {
     /// is the local device it is (#1358): the write goes straight to its MAC
     /// with no DNET and is answered from there, and one at a group address,
     /// the link's broadcast MAC or another, names no device, so it gives no
-    /// route (#1493).
+    /// route (#1493). Nor does one whose MAC on another network is a
+    /// broadcast or group form there (#2732), as its one-station mark has
+    /// it (#2738): that binding is unusable, not
+    /// missing, so it is [`RemoteRequestError::Unbound`] even when a Who-Is
+    /// found it, and its warning names the address and the form.
     fn confirmed(
         &self,
         resolution: DeviceResolution,
@@ -348,11 +377,21 @@ impl<T: TransportPort + 'static> RemoteWriter<'_, T> {
                 is_group,
             )
             .into_confirmed(is_group)
-            .map_err(|refusal| {
-                if refusal == ConfirmedRouteRefusal::GroupNextHop {
+            .map_err(|refusal| match refusal {
+                ConfirmedRouteRefusal::GroupNextHop => {
                     warn!("No request sent to another device at a group address");
+                    missing
                 }
-                missing
+                ConfirmedRouteRefusal::RemoteBroadcast(station) => {
+                    warn_throttled!(
+                        self.transactions.remote_request_warning,
+                        device = %station,
+                        "No request sent to another device bound at a broadcast or group \
+                         address on its network; a confirmed request goes to one device"
+                    );
+                    RemoteRequestError::Unbound
+                }
+                ConfirmedRouteRefusal::NotOneDevice => missing,
             })
     }
 
@@ -361,9 +400,39 @@ impl<T: TransportPort + 'static> RemoteWriter<'_, T> {
     }
 }
 
+/// One unsegmented Confirmed-Request APDU for `service_choice`, whose
+/// encoded parameters are `parameters`, under `invoke_id`, taking answers up
+/// to `max_apdu`, the longest this device takes, and no segments.
+pub(super) fn confirmed_request(
+    service_choice: ConfirmedServiceChoice,
+    invoke_id: u8,
+    max_apdu: u32,
+    parameters: BytesMut,
+) -> BytesMut {
+    let mut apdu = BytesMut::new();
+    encode_apdu(
+        &mut apdu,
+        &Apdu::ConfirmedRequest(ConfirmedRequestPdu {
+            segmented: false,
+            more_follows: false,
+            segmented_response_accepted: false,
+            max_segments: None,
+            max_apdu_length: apdu::max_apdu_header_at_or_below(max_apdu)
+                .expect("validated local APDU capacity"),
+            invoke_id,
+            sequence_number: None,
+            proposed_window_size: None,
+            service_choice,
+            service_request: parameters.freeze(),
+        }),
+    )
+    .expect("valid APDU encoding");
+    apdu
+}
+
 /// One attempt: the request to the bound peer, a device on this network
 /// included, or through the binding's router to a device on another network.
-async fn send<T: TransportPort + 'static>(
+pub(super) async fn send<T: TransportPort + 'static>(
     network: &NetworkLayer<T>,
     apdu: &[u8],
     route: &ConfirmedRecipientRoute,

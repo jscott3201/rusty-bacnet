@@ -19,7 +19,7 @@ use crate::mutation::MutationPolicy;
 use bacnet_encoding::npdu::decode_npdu;
 use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_services::object_mgmt::{CreateObjectRequest, ObjectSpecifier};
 use bacnet_types::constructed::PropertyReference;
@@ -50,7 +50,8 @@ fn create(specifier: ObjectSpecifier, values: Vec<(PropertyIdentifier, Vec<u8>)>
             })
             .collect(),
     }
-    .encode(&mut bytes);
+    .encode(&mut bytes)
+    .unwrap();
     bytes.freeze()
 }
 
@@ -97,8 +98,39 @@ async fn create_object_refusals_go_out_as_create_object_errors() {
             ),
         ),
         (
-            "an object type the server cannot create",
-            create(ObjectSpecifier::Type(ObjectType::ANALOG_VALUE), vec![]),
+            "an object type the server lists but cannot create",
+            create(ObjectSpecifier::Type(ObjectType::ACCESS_POINT), vec![]),
+            create_object_error(
+                ErrorClass::OBJECT,
+                ErrorCode::DYNAMIC_CREATION_NOT_SUPPORTED,
+                0,
+            ),
+        ),
+        (
+            // The type refusal comes before any initial value (#2171).
+            "a listed type the server cannot create, with initial values",
+            create(
+                ObjectSpecifier::Type(ObjectType::ACCESS_POINT),
+                vec![
+                    description(),
+                    (PropertyIdentifier::PRESENT_VALUE, vec![0x91, 0x00]),
+                ],
+            ),
+            create_object_error(
+                ErrorClass::OBJECT,
+                ErrorCode::DYNAMIC_CREATION_NOT_SUPPORTED,
+                0,
+            ),
+        ),
+        (
+            "an unlisted type, even at the reserved instance",
+            create(
+                ObjectSpecifier::Identifier(oid(
+                    ObjectType::from_raw(600),
+                    ObjectIdentifier::WILDCARD_INSTANCE,
+                )),
+                vec![description()],
+            ),
             create_object_error(ErrorClass::OBJECT, ErrorCode::UNSUPPORTED_OBJECT_TYPE, 0),
         ),
         (
@@ -184,11 +216,11 @@ fn subscribe(lifetime: u32, specs: Vec<(ObjectIdentifier, Vec<PropertyReference>
         max_notification_delay: Some(0),
         list_of_cov_subscription_specifications: specs
             .into_iter()
-            .map(|(object, references)| COVSubscriptionSpecification {
+            .map(|(object, references)| CovSubscriptionSpecification {
                 monitored_object_identifier: object,
                 list_of_cov_references: references
                     .into_iter()
-                    .map(|monitored_property| COVReference {
+                    .map(|monitored_property| CovReference {
                         monitored_property,
                         cov_increment: None,
                         timestamped: false,

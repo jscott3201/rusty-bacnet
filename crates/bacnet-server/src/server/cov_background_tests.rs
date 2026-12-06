@@ -9,8 +9,8 @@ use super::*;
 use bacnet_objects::analog::AnalogValueObject;
 use bacnet_objects::schedule::ScheduleObject;
 use bacnet_objects::traits::BACnetObject;
-use bacnet_services::cov::COVNotificationRequest;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_types::constructed::BACnetObjectPropertyReference;
 use bacnet_types::enums::{EngineeringUnits, ObjectType};
 use bacnet_types::primitives::Time;
@@ -24,7 +24,7 @@ fn flags(value: &[u8]) -> u8 {
     value[2]
 }
 
-fn cov_flags(notification: &COVNotificationRequest) -> u8 {
+fn cov_flags(notification: &CovNotificationRequest) -> u8 {
     let value = notification
         .list_of_values
         .iter()
@@ -33,7 +33,7 @@ fn cov_flags(notification: &COVNotificationRequest) -> u8 {
     flags(&value.value)
 }
 
-fn cov_value(notification: &COVNotificationRequest) -> Vec<u8> {
+fn cov_value(notification: &CovNotificationRequest) -> Vec<u8> {
     notification
         .list_of_values
         .iter()
@@ -44,7 +44,7 @@ fn cov_value(notification: &COVNotificationRequest) -> Vec<u8> {
 }
 
 /// Timestamped Status_Flags rows reporting `bit`.
-fn flag_rows(notification: &COVNotificationMultipleRequest, bit: u8) -> Vec<Option<Time>> {
+fn flag_rows(notification: &CovNotificationMultipleRequest, bit: u8) -> Vec<Option<Time>> {
     rows(notification)
         .into_iter()
         .filter(|(property, value, _)| *property == SF && flags(value) & bit != 0)
@@ -172,6 +172,58 @@ async fn fault_detection_reaches_property_and_timestamped_subscribers_without_an
         flag_rows(&h.notification().await, FAULT),
         vec![Some(time(40))]
     );
+    h.server.stop().await.unwrap();
+}
+
+/// With event detection on, the fault-detection pass commits the FAULT its
+/// Reliability causes with it (#2535): a timestamped Status_Flags reference
+/// records the two as one row, FAULT with IN_ALARM, not FAULT alone and the
+/// transition a sweep later. The row is captured at the commit: the FAULT's
+/// notification moves the Device clock on before the pass's COV fanout.
+#[tokio::test(start_paused = true)]
+async fn fault_detection_and_its_transition_are_one_timestamped_row() {
+    let config = ServerConfig {
+        enable_fault_detection: true,
+        ..ServerConfig::default()
+    };
+    let mut h = Harness::start_with(config, |db| {
+        db.remove(&av1()).unwrap();
+        let mut nc = bacnet_objects::notification_class::NotificationClass::new(0, "NC-0").unwrap();
+        let broadcast = super::event_notifications_tests::local_broadcast_destination();
+        nc.add_destination(broadcast).unwrap();
+        db.add(Box::new(nc)).unwrap();
+        let mut object =
+            AnalogValueObject::new(1, "AV-1", EngineeringUnits::DEGREES_CELSIUS).unwrap();
+        object.configure_fault_out_of_range(0.0, 100.0).unwrap();
+        let enable = PropertyValue::BitString {
+            unused_bits: 5,
+            data: vec![0xE0],
+        };
+        object
+            .write_property(PropertyIdentifier::EVENT_ENABLE, None, enable, None)
+            .unwrap();
+        db.add(Box::new(object)).unwrap();
+    })
+    .await;
+    // The 1 s sweep runs late, at 1.5 s, and keeps that phase, half a second
+    // off the fault-detection passes: a transition left to a sweep would
+    // show as a row of its own.
+    tokio::time::advance(Duration::from_millis(1_500)).await;
+    h.subscribe_specs(false, vec![(av1(), vec![(SF, true)])])
+        .await;
+    h.notification().await;
+    h.write_local(150.0).await;
+    h.set_clock(40);
+    *h.after_broadcast.lock().unwrap() = Some(at(50));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let timed = h.notification().await;
+    assert_eq!(*h.clock.0.lock().unwrap(), at(50), "FAULT notified");
+    let flags: Vec<_> = rows(&timed)
+        .into_iter()
+        .filter(|(property, _, _)| *property == SF)
+        .map(|(_, value, time)| (flags(&value), time))
+        .collect();
+    assert_eq!(flags, [(IN_ALARM | FAULT, Some(time(40)))]);
     h.server.stop().await.unwrap();
 }
 

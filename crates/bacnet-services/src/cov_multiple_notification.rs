@@ -22,12 +22,12 @@ use bacnet_encoding::constructed::tagged::{
 };
 
 // ---------------------------------------------------------------------------
-// COVNotificationMultipleRequest
+// CovNotificationMultipleRequest
 // ---------------------------------------------------------------------------
 
 /// A single value entry in a COV notification list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct COVNotificationValue {
+pub struct CovNotificationValue {
     /// Property that changed.
     pub property_identifier: PropertyIdentifier,
     /// Array element that changed; `None` means the whole property.
@@ -40,16 +40,16 @@ pub struct COVNotificationValue {
 
 /// A single object notification within a COVNotificationMultiple.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct COVNotificationItem {
+pub struct CovNotificationItem {
     /// Object whose values are reported.
     pub monitored_object_identifier: ObjectIdentifier,
     /// Changed properties of that object with their new values.
-    pub list_of_values: Vec<COVNotificationValue>,
+    pub list_of_values: Vec<CovNotificationValue>,
 }
 
 /// COVNotificationMultiple-Request service parameters.
 #[derive(Debug, Clone, PartialEq)]
-pub struct COVNotificationMultipleRequest {
+pub struct CovNotificationMultipleRequest {
     /// Subscriber-chosen handle from the subscription, used to route the notification.
     pub subscriber_process_identifier: u32,
     /// Device that sent the notification.
@@ -59,10 +59,10 @@ pub struct COVNotificationMultipleRequest {
     /// Date and time of the last conveyed timestamped change.
     pub timestamp: Option<(Date, Time)>,
     /// Per-object groups of changed values carried by this notification.
-    pub list_of_cov_notifications: Vec<COVNotificationItem>,
+    pub list_of_cov_notifications: Vec<CovNotificationItem>,
 }
 
-impl COVNotificationMultipleRequest {
+impl CovNotificationMultipleRequest {
     /// Validate and append the ASN.1 encoding to `buf`; `buf` is unchanged on failure.
     pub fn encode(&self, buf: &mut BytesMut) -> Result<(), Error> {
         self.validate()?;
@@ -155,6 +155,12 @@ impl COVNotificationMultipleRequest {
     }
 
     /// Decode the notification from `data`; errors on missing, malformed or truncated fields.
+    ///
+    /// The decoder is lenient about timestamps (Clause 13.17.1.1.4 asks for a
+    /// top-level timestamp and per-value times of change together or not at
+    /// all): a notification with one but not the other decodes, carrying the
+    /// times it had. [`encode`](Self::encode) stays strict and refuses to
+    /// write such a mismatch.
     pub fn decode(data: &[u8]) -> Result<Self, Error> {
         let mut offset = 0;
 
@@ -199,7 +205,6 @@ impl COVNotificationMultipleRequest {
 
         let mut items = Vec::new();
         let mut total_values = 0usize;
-        let mut has_time_of_change = false;
         loop {
             if offset >= data.len() {
                 return Err(Error::missing(
@@ -348,11 +353,10 @@ impl COVNotificationMultipleRequest {
                         ));
                     }
                     time_of_change = Some(decoded_time);
-                    has_time_of_change = true;
                     offset = end;
                 }
 
-                values.push(COVNotificationValue {
+                values.push(CovNotificationValue {
                     property_identifier,
                     property_array_index: array_index,
                     value,
@@ -361,18 +365,12 @@ impl COVNotificationMultipleRequest {
                 total_values += 1;
             }
 
-            items.push(COVNotificationItem {
+            items.push(CovNotificationItem {
                 monitored_object_identifier: oid,
                 list_of_values: values,
             });
         }
         expect_end(data, offset, offset, "COVNotificationMultiple")?;
-        if timestamp.is_some() != has_time_of_change {
-            return Err(reject(
-                RejectReason::PARAMETER_OUT_OF_RANGE,
-                "COVNotificationMultiple timestamp/time-of-change mismatch",
-            ));
-        }
 
         Ok(Self {
             subscriber_process_identifier,

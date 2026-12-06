@@ -17,12 +17,17 @@ members = [
     "crates/bacnet-endpoint-core",
     "crates/bacnet-client",
     "crates/bacnet-objects",
+    "crates/bacnet-device-core",
     "crates/bacnet-server",
     "crates/bacnet-endpoint",
     "crates/bacnet-ops",
+    "crates/bacnet-tool",
     # The MCP server (#2066): out of default-members, with the CLI.
     "crates/bacnet-mcp",
     "crates/bacnet-integration-tests",
+    # The tests' one PKI (publish = false, #2917): a dev-dependency of the
+    # published crates, and a dependency of the unpublished benchmarks only.
+    "crates/bacnet-test-pki",
     "crates/rusty-bacnet",
     "crates/bacnet-cli",
     "benchmarks",
@@ -66,15 +71,18 @@ default-members = [
     "crates/bacnet-endpoint-core",
     "crates/bacnet-client",
     "crates/bacnet-objects",
+    "crates/bacnet-device-core",
     "crates/bacnet-server",
     "crates/bacnet-endpoint",
     "crates/bacnet-ops",
+    "crates/bacnet-tool",
     "crates/bacnet-integration-tests",
+    "crates/bacnet-test-pki",
     "benchmarks",
 ]
 
 [workspace.package]
-version = "0.15.0"
+version = "0.16.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -94,27 +102,33 @@ categories = ["network-programming", "embedded"]
 # bacnet-time versions on its own (#1768): this is its version, which moves
 # only when its API changes, not the workspace version below it.
 bacnet-time = { version = "0.13.1", path = "crates/bacnet-time" }
-bacnet-npdu = { version = "0.15.0", path = "crates/bacnet-npdu" }
-bacnet-types = { version = "0.15.0", path = "crates/bacnet-types", default-features = false }
-bacnet-encoding = { version = "0.15.0", path = "crates/bacnet-encoding", default-features = false }
-bacnet-services = { version = "0.15.0", path = "crates/bacnet-services", default-features = false }
-bacnet-mstp-codec = { version = "0.15.0", path = "crates/bacnet-mstp-codec", default-features = false }
-bacnet-mstp-core = { version = "0.15.0", path = "crates/bacnet-mstp-core", default-features = false }
-bacnet-bip-codec = { version = "0.15.0", path = "crates/bacnet-bip-codec", default-features = false }
-bacnet-bip-core = { version = "0.15.0", path = "crates/bacnet-bip-core" }
-bacnet-router-core = { version = "0.15.0", path = "crates/bacnet-router-core" }
-bacnet-transport = { version = "0.15.0", path = "crates/bacnet-transport" }
-bacnet-network = { version = "0.15.0", path = "crates/bacnet-network" }
-bacnet-endpoint-core = { version = "0.15.0", path = "crates/bacnet-endpoint-core" }
-bacnet-client = { version = "0.15.0", path = "crates/bacnet-client" }
-bacnet-objects = { version = "0.15.0", path = "crates/bacnet-objects" }
-bacnet-server = { version = "0.15.0", path = "crates/bacnet-server" }
-bacnet-endpoint = { version = "0.15.0", path = "crates/bacnet-endpoint" }
-bacnet-ops = { version = "0.15.0", path = "crates/bacnet-ops" }
-bacnet-mcp = { version = "0.15.0", path = "crates/bacnet-mcp", default-features = false }
+bacnet-npdu = { version = "0.16.0", path = "crates/bacnet-npdu" }
+bacnet-types = { version = "0.16.0", path = "crates/bacnet-types", default-features = false }
+bacnet-encoding = { version = "0.16.0", path = "crates/bacnet-encoding", default-features = false }
+bacnet-services = { version = "0.16.0", path = "crates/bacnet-services", default-features = false }
+bacnet-mstp-codec = { version = "0.16.0", path = "crates/bacnet-mstp-codec", default-features = false }
+bacnet-mstp-core = { version = "0.16.0", path = "crates/bacnet-mstp-core", default-features = false }
+bacnet-bip-codec = { version = "0.16.0", path = "crates/bacnet-bip-codec", default-features = false }
+bacnet-bip-core = { version = "0.16.0", path = "crates/bacnet-bip-core" }
+bacnet-router-core = { version = "0.16.0", path = "crates/bacnet-router-core" }
+bacnet-transport = { version = "0.16.0", path = "crates/bacnet-transport" }
+bacnet-network = { version = "0.16.0", path = "crates/bacnet-network" }
+bacnet-endpoint-core = { version = "0.16.0", path = "crates/bacnet-endpoint-core" }
+bacnet-client = { version = "0.16.0", path = "crates/bacnet-client" }
+bacnet-objects = { version = "0.16.0", path = "crates/bacnet-objects", default-features = false }
+bacnet-device-core = { version = "0.16.0", path = "crates/bacnet-device-core", default-features = false }
+bacnet-server = { version = "0.16.0", path = "crates/bacnet-server" }
+bacnet-endpoint = { version = "0.16.0", path = "crates/bacnet-endpoint" }
+bacnet-ops = { version = "0.16.0", path = "crates/bacnet-ops" }
+bacnet-tool = { version = "0.16.0", path = "crates/bacnet-tool" }
+bacnet-mcp = { version = "0.16.0", path = "crates/bacnet-mcp", default-features = false }
+# The tests' certificates (#2917). Never published, so no version: `cargo
+# publish` leaves a dev-dependency without one out of the published manifest.
+bacnet-test-pki = { path = "crates/bacnet-test-pki" }
 thiserror = { version = "2", default-features = false }
 bitflags = "2"
-bytes = { version = "1", default-features = false }
+# 1.10.1: Bytes::from_owner (1.9) without its to_vec owner leak (#2743).
+bytes = { version = "1.10.1", default-features = false }
 tracing = "0.1"
 tokio = "1.53.3"
 socket2 = "0.6"
@@ -125,11 +139,27 @@ pyo3 = { version = "0.29", features = ["multiple-pymethods"] }
 # configured trust anchors and hands tungstenite the TLS stream. A tungstenite
 # TLS feature would add native root loading, which links Apple's Security
 # framework on macOS and so stops the zig cross-build of the release (#944).
-tokio-tungstenite = "0.29"
-tokio-rustls = "0.26"
-rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "logging", "std"] }
+tokio-tungstenite = "0.30"
+# 0.26.6: 0.26.5 batches reads and loses some of their errors (#2871).
+# No default features: they include `tls12`, which compiles TLS 1.2 into
+# library builds. BACnet/SC here is TLS 1.3 only, and its configurations list
+# their cipher suites themselves, so the feature could only add dead code
+# (another crate in a build can still turn it on; nothing depends on it).
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "logging"] }
+rustls = { version = "0.23.47", default-features = false, features = ["aws_lc_rs", "logging", "std"] }
+# rustls's own certificate types and path checker, for the tests (#2917):
+# the test PKI hands out the types, and tests read the checker's errors by
+# type. rustls already builds both with these features.
+rustls-pki-types = { version = "1.12", default-features = false, features = ["std"] }
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["std"] }
+# Clears private-key buffers on drop (#2621); already in the lock file via rustls.
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
+# Constant-time password comparison (#2915); already in the lock file via
+# rustls. No default features: the server needs neither `std` nor `i128`.
+subtle = { version = "2.6.1", default-features = false }
+futures-core = "0.3"
 futures-util = "0.3"
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 smallvec = "1"
 serde = { version = "1", default-features = false }
 serde_json = "1"
@@ -142,7 +172,7 @@ libc = "0.2"
 nix = { version = "0.31", default-features = false }
 getrandom = "0.3"
 # 0.9.0 was yanked.
-heapless = "0.9.1"
+heapless = "0.9.4"
 proptest = "1"
 # Startup code for the firmware link test's images (#1626): Cortex-M and RISC-V.
 cortex-m-rt = "0.7.7"
@@ -183,7 +213,9 @@ semihosting = { version = "0.1.25", features = ["stdio"] }
 # the rest keeps `deny`. bacnet-transport fences all its OS FFI into one
 # module, `bacnet_transport::sys`, whose inner `#![allow(unsafe_code)]` is the
 # only module-wide allow; its test `unsafe_stays_in_sys` fails on unsafe code
-# or an unsafe-code allow anywhere else in the crate. The firmware runtime
+# or an unsafe-code allow anywhere else in the crate. bacnet-mcp does the same
+# for its Windows named pipe: `bacnet_mcp::attach::win32` holds its only allow,
+# and `unsafe_stays_in_win32` fences the rest. The firmware runtime
 # hooks, and under tests/ the global allocators, keep a narrow
 # `#[allow(unsafe_code)]` on each item that needs it.
 # Clippy's `undocumented_unsafe_blocks` requires a `// SAFETY:` comment on

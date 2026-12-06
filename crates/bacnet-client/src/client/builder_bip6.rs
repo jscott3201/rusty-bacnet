@@ -13,6 +13,8 @@ impl BACnetClient<Bip6Transport> {
             interface: Ipv6Addr::UNSPECIFIED,
             device_instance: None,
             foreign_device: None,
+            release_previous_bbmd: false,
+            bbmd_resolver: None,
         }
     }
 }
@@ -26,6 +28,10 @@ pub struct Bip6ClientBuilder {
     pub(super) interface: Ipv6Addr,
     pub(super) device_instance: Option<u32>,
     pub(super) foreign_device: Option<Bip6ForeignDeviceConfig>,
+    /// See [`Self::release_previous_bbmd`].
+    pub(super) release_previous_bbmd: bool,
+    /// See [`Self::bbmd_resolver`].
+    pub(super) bbmd_resolver: Option<Arc<dyn BbmdResolver>>,
 }
 
 #[cfg(feature = "ipv6")]
@@ -39,6 +45,16 @@ impl Bip6ClientBuilder {
     /// Set the UDP port (0 for ephemeral).
     pub fn port(mut self, port: u16) -> Self {
         self.config.port = port;
+        self
+    }
+
+    /// Share an explicitly requested port with other sockets on this host
+    /// that bind it the same way (#2385). Off by default: the transport
+    /// claims the port, and `build` fails when another socket holds it. With
+    /// sharing on, unicast to the port reaches only one of the sockets on
+    /// it. See [`Bip6Transport::set_share_wildcard_port`].
+    pub fn share_wildcard_port(mut self, enabled: bool) -> Self {
+        self.config.share_wildcard_port = enabled;
         self
     }
 

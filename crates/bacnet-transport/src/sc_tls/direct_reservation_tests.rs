@@ -27,7 +27,7 @@ impl DirectWs for Write {
             std::future::pending().await
         }
     }
-    async fn send_close(&mut self) -> Result<(), ()> {
+    async fn send_close(&mut self, _status: Option<u16>) -> Result<(), ()> {
         Ok(())
     }
 }
@@ -60,7 +60,7 @@ async fn failed_cancelled_timed_out_accept_preserves_real_tls_incumbent() {
                 &mut write,
                 &mut read,
                 &config,
-                loopback_addr(),
+                crate::sc::direct_membership::DirectSession::for_tests(loopback_addr()),
                 &listener.membership,
                 &warnings,
             );
@@ -114,7 +114,7 @@ async fn repeated_bad_handshakes_warn_once_per_interval() {
             &mut write,
             &mut read,
             &config,
-            loopback_addr(),
+            crate::sc::direct_membership::DirectSession::for_tests(loopback_addr()),
             &membership,
             &warnings,
         );

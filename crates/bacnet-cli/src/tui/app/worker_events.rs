@@ -148,6 +148,7 @@ impl App {
                     connection.reply(result);
                 }
             }
+            WorkerEvent::PathLimit(text) => self.flash(text, FLASH_FOR),
             WorkerEvent::Rejected { error } if self.monitor_join_refused(&error) => {}
             WorkerEvent::Rejected { error } => {
                 if self.link == Link::Connecting {
@@ -174,15 +175,25 @@ impl App {
                     op.replies += usize::from(op.spec.wants(row.instance));
                 }
                 self.names.answered(row.instance, &row.address);
-                self.devices.upsert(row);
+                let instance = row.instance;
+                let before = self.devices.upsert(row);
+                // The duplicate record follows the rows: the instance this
+                // address claims now, and the one it claimed before.
+                for instance in std::iter::once(instance).chain(before) {
+                    self.duplicates
+                        .set(instance, &self.devices.claims(instance));
+                }
                 self.resolve_capture_devices();
             }
-            WorkerEvent::Lost(row) => self.devices.remove(row.instance),
-            WorkerEvent::Collision { retained, incoming } => {
-                self.duplicates.record(&retained, &incoming);
+            WorkerEvent::Lost(row) => {
+                if self.devices.remove(&row) {
+                    let claims = self.devices.claims(row.instance);
+                    self.duplicates.set(row.instance, &claims);
+                }
             }
             WorkerEvent::Snapshot(rows) => {
                 self.devices.replace_all(rows);
+                self.duplicates.rebuild(self.devices.rows());
                 self.resolve_capture_devices();
             }
             WorkerEvent::WhoIsSent { op } => {
@@ -249,6 +260,15 @@ impl App {
                 }
             }
             WorkerEvent::ForeignDevice(foreign) => self.network.foreign_device(foreign),
+            #[cfg(feature = "mcp")]
+            WorkerEvent::Mcp(crate::tui::message::McpListener::Request(request)) => {
+                self.agent_request(request)
+            }
+            #[cfg(feature = "mcp")]
+            WorkerEvent::Mcp(crate::tui::message::McpListener::Board(board)) => {
+                self.agents_board(board)
+            }
+            WorkerEvent::Mcp(listener) => self.mcp = Some(listener),
             WorkerEvent::Network(event) => self.network_event(event),
             WorkerEvent::Discovery(event) => self.discovery_event(event),
             WorkerEvent::Sc(report) => self.sc_report(report),

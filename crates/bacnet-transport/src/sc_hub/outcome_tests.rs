@@ -15,7 +15,7 @@ async fn ordered_accept_capacity_counts_only_selected_total_limit() {
     let mut hub = CountedHub::start_with_limits(
         &tls,
         ScHubHandshakeTimeouts::default(),
-        ScHubAdmissionLimits::new(1, 1).unwrap(),
+        ScHubAdmissionLimits::new(1, 1, 8).unwrap(),
     )
     .await;
     let mut established = tls.websocket(hub.address).await;

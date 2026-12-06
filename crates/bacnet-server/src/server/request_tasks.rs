@@ -1,7 +1,10 @@
+use super::durable_writes::StageReleases;
 use super::request_admission::{Admission, Class, Rejection};
 use super::{RequestAdmissionCounters, RequestAdmissionPolicy};
-use crate::command_lists::Unfinished;
+use crate::caller_waits::{CallerTask, for_caller};
+use bacnet_device_core::write::Unfinished;
 use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::sync::MutexExt;
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
@@ -19,6 +22,9 @@ const REAP_IDLE: Duration = Duration::from_millis(100);
 /// it makes the loop the set's waker, so every finished request woke the loop
 /// once more, a thread hand-off per request. This timer turns an idle loop
 /// within [`REAP_IDLE`], so a finished handler is still joined without one.
+/// The loop isn't the set's only joiner: [`RequestTasks::spawn`],
+/// [`RequestTasks::spawn_on`] and a hosted call also join finished tasks
+/// with `reap_finished` before they add one (#2867).
 pub(super) struct IdleReap(Pin<Box<Sleep>>);
 
 impl IdleReap {
@@ -39,14 +45,17 @@ impl IdleReap {
 /// workers started by services. The optional DCC bucket shares this
 /// native-server lifetime, independent of task registrations.
 ///
-/// The last field holds the runs let go of while the database was busy
+/// The fourth field holds the runs let go of while the database was busy
 /// (#1252), for `stop()` to end once every task here is joined. It has its
 /// own lock: a task the runtime refuses can be dropped while `State` is held.
+/// The last counts the tasks that let go of a dropped local write's stage,
+/// which `stop()` waits for before it settles staged writes (#2495).
 pub(super) struct RequestTasks(
     Mutex<State>,
     Admission,
     Option<super::dcc_disable_rate::Bucket>,
     Mutex<Vec<Unfinished>>,
+    Arc<StageReleases>,
 );
 
 impl Default for RequestTasks {
@@ -87,7 +96,7 @@ impl RequestTaskSpawner {
     pub(super) fn strand(&self, left: Unfinished) -> Result<(), Unfinished> {
         match self.0.upgrade() {
             Some(owner) => {
-                owner.3.lock().unwrap().push(left);
+                owner.3.locked().push(left);
                 Ok(())
             }
             None => Err(left),
@@ -97,11 +106,19 @@ impl RequestTaskSpawner {
     /// Take back `source`'s run of `generation` if it was stranded.
     pub(super) fn unstrand(&self, source: ObjectIdentifier, generation: u64) -> Option<Unfinished> {
         let owner = self.0.upgrade()?;
-        let mut stranded = owner.3.lock().unwrap();
+        let mut stranded = owner.3.locked();
         let at = stranded
             .iter()
             .position(|left| left.is(source, generation))?;
         Some(stranded.swap_remove(at))
+    }
+
+    /// The owner's count of stage release tasks, or a fresh one nothing
+    /// waits for once the owner is gone.
+    pub(super) fn stage_releases(&self) -> Arc<StageReleases> {
+        self.0
+            .upgrade()
+            .map_or_else(Arc::default, |owner| Arc::clone(&owner.4))
     }
 }
 
@@ -127,6 +144,7 @@ impl RequestTasks {
         config.read_range_budget.validate()?;
         config.get_event_information_budget.validate()?;
         config.cov_policy.validate()?;
+        config.validate_cov_retry_timeout()?;
         tasks.2 = config
             .dcc_disable_rate_limit
             .map(super::dcc_disable_rate::Bucket::new)
@@ -140,16 +158,26 @@ impl RequestTasks {
             Admission::new(policy)?,
             None,
             Mutex::default(),
+            Arc::default(),
         ))
     }
 
     /// The runs stranded so far, for `stop()` to end.
     pub(super) fn take_stranded(&self) -> Vec<Unfinished> {
-        std::mem::take(&mut *self.3.lock().unwrap())
+        std::mem::take(&mut *self.3.locked())
+    }
+
+    /// The tasks releasing what dropped local writes staged (#2495).
+    pub(super) fn stage_releases(&self) -> &Arc<StageReleases> {
+        &self.4
     }
 
     pub(super) fn counters(&self) -> RequestAdmissionCounters {
         self.1.snapshot()
+    }
+
+    pub(super) fn confirmed_peak_active(&self) -> usize {
+        self.1.confirmed_peak_active()
     }
 
     /// Acquire and register synchronously with close; construct the future only
@@ -164,7 +192,7 @@ impl RequestTasks {
         peer: super::request_peer::CanonicalRequester,
         make: impl FnOnce() -> F,
     ) -> Result<(), Rejection> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.0.locked();
         let guard = self.1.try_enter(class, peer, state.closed)?;
         let task = Box::pin(make());
         let owner = state.audit_owner.as_ref().and_then(Weak::upgrade);
@@ -181,11 +209,17 @@ impl RequestTasks {
     }
 
     pub(super) fn set_audit_owner(&self, owner: &Arc<bacnet_objects::database::AuditOwnership>) {
-        self.0.lock().unwrap().audit_owner = Some(Arc::downgrade(owner));
+        self.0.locked().audit_owner = Some(Arc::downgrade(owner));
     }
 
+    /// Spawn a task that dispatch didn't start, such as a local change's
+    /// post-commit work or a run. Finished tasks are joined first: dispatch
+    /// joins between datagrams, and an idle server's dispatch loop may never
+    /// turn, so without this each local write left its finished task in the
+    /// set for good, about 184 bytes a write (#2867).
     pub(super) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
-        let mut state = self.0.lock().unwrap();
+        self.reap_finished();
+        let mut state = self.0.locked();
         // Admission and registration are one synchronous critical section.
         if !state.closed {
             let owner = state.audit_owner.as_ref().and_then(Weak::upgrade);
@@ -197,13 +231,15 @@ impl RequestTasks {
     }
 
     /// [`Self::spawn`] onto the runtime `handle` names, for a caller that
-    /// checked for one before it changed anything.
+    /// checked for one before it changed anything. Finished tasks are joined
+    /// first, as [`Self::spawn`] does.
     pub(super) fn spawn_on(
         &self,
         task: impl Future<Output = ()> + Send + 'static,
         handle: &tokio::runtime::Handle,
     ) {
-        let mut state = self.0.lock().unwrap();
+        self.reap_finished();
+        let mut state = self.0.locked();
         if !state.closed {
             let owner = state.audit_owner.as_ref().and_then(Weak::upgrade);
             state.tasks.spawn_on(
@@ -216,43 +252,96 @@ impl RequestTasks {
         }
     }
 
+    /// Run an application's call as [`for_caller`] does, with this set as
+    /// the host of the task that waits for it (#2772): the server's
+    /// `*_local` reads and writes and the like never wait for a lock in
+    /// their caller's task, so a caller that stops polling holds up none of
+    /// the requests the server serves. Outside a runtime, or once `stop()`
+    /// has closed the set, the call waits in its own task, as before.
+    pub(super) async fn for_caller<G, R>(
+        &self,
+        take: impl Future<Output = G> + Send + Sync + 'static,
+        make: impl FnOnce(G) -> R + Send + Sync + 'static,
+    ) -> Option<R>
+    where
+        G: Send + 'static,
+        R: Send + 'static,
+    {
+        for_caller(|task| self.host(task), take, make).await
+    }
+
+    /// Run a call's waiting task in this set, or hand it back outside a
+    /// runtime or once the set is closed. Finished tasks are joined first,
+    /// as [`Self::spawn`] does.
+    fn host(&self, task: CallerTask) -> Result<(), CallerTask> {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(task);
+        }
+        self.reap_finished();
+        let mut state = self.0.locked();
+        if state.closed {
+            return Err(task);
+        }
+        let owner = state.audit_owner.as_ref().and_then(Weak::upgrade);
+        state.tasks.spawn(async move {
+            let _owner = owner;
+            task.await;
+        });
+        Ok(())
+    }
+
+    /// How many tasks the set holds, finished ones not yet joined included.
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.0.lock().unwrap().tasks.len()
+    }
+
     pub(super) fn close(&self) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.0.locked();
         state.closed = true;
         state.tasks.abort_all();
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.0.lock().unwrap().tasks.is_empty()
+        self.0.locked().tasks.is_empty()
     }
 
-    /// Join every handler that has finished, without waiting and without
+    /// Join every task that has finished, without waiting and without
     /// registering a waker, so a completion doesn't wake the dispatch loop
-    /// (see [`IdleReap`]).
+    /// (see [`IdleReap`]). Dispatch calls it at the top of each turn, and
+    /// [`Self::spawn`], [`Self::spawn_on`] and [`Self::host`] before they add
+    /// a task; it may run on any thread alongside [`Self::join_next`].
     pub(super) fn reap_finished(&self) {
         loop {
-            let Some(result) = self.0.lock().unwrap().tasks.try_join_next() else {
+            let Some(result) = self.0.locked().tasks.try_join_next() else {
                 return;
             };
             Self::observe(Some(result));
         }
     }
 
-    /// One join consumer at a time: dispatch while running, stop after dispatch
-    /// is joined. No handle or mutex guard is held across an await, so cancelling
-    /// stop leaves the remaining joins in this server-owned set.
+    /// One awaiting join consumer at a time: dispatch once ingress has closed,
+    /// stop after dispatch is joined. [`Self::reap_finished`] never awaits and
+    /// registers no waker, so the callers that join finished tasks through it
+    /// (dispatch's turns, a spawn, a hosted call) may run alongside this one.
+    /// No handle or mutex guard is held across an await, so cancelling stop
+    /// leaves the remaining joins in this server-owned set.
     pub(super) async fn join_next(&self) -> Option<Result<(), JoinError>> {
-        poll_fn(|cx| self.0.lock().unwrap().tasks.poll_join_next(cx)).await
+        poll_fn(|cx| self.0.locked().tasks.poll_join_next(cx)).await
     }
 
     pub(super) fn observe(result: Option<Result<(), JoinError>>) {
         if let Some(Err(error)) = result
             && !error.is_cancelled()
         {
-            tracing::warn!(%error, "Inbound request handler failed");
+            tracing::warn!(%error, "Request task failed");
         }
     }
 }
+
+#[cfg(test)]
+#[path = "local_write_reap_tests.rs"]
+mod local_write_reap_tests;
 
 #[cfg(test)]
 mod audit_lifetime_tests {

@@ -22,8 +22,8 @@ use crate::property_metadata::{
 
 // Capability describes the implemented write route, not whether a particular
 // value, clock, or buffer state passes that route's existing validation.
-pub(crate) const LOG_ENABLE_METADATA: PropertyMetadata =
-    PropertyMetadata::new(P::LOG_ENABLE, RequiredWrite, None, Always);
+pub(crate) const ENABLE_METADATA: PropertyMetadata =
+    PropertyMetadata::new(P::ENABLE, RequiredWrite, None, Always);
 pub(crate) const STOP_WHEN_FULL_METADATA: PropertyMetadata =
     PropertyMetadata::new(P::STOP_WHEN_FULL, RequiredRead, None, Always);
 pub(crate) const RECORD_COUNT_METADATA: PropertyMetadata =
@@ -281,8 +281,8 @@ impl<'a, R: ResidentLogRecord> LogLifecycle<'a, R> {
             daylight_savings_status: false,
         };
         if !frame.is_valid_actual_datetime() {
-            return Err(Error::OutOfRange(
-                "a LOG_INTERRUPTED record needs an actual date and time".into(),
+            return Err(Error::range(
+                "a LOG_INTERRUPTED record needs an actual date and time",
             ));
         }
         self.refresh_window_at(Some(at));

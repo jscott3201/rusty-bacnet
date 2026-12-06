@@ -4,13 +4,19 @@
 //! the Door_Alarm_State they admit, CHANGE_OF_STATE on Door_Alarm_State and
 //! the FAULT_STATE check behind Reliability.
 
+#[cfg(feature = "event-reporting")]
+use crate::event::test_clock::{test_now, test_tick};
+use crate::traits::EventReporting as _;
 use bacnet_types::bitstring::EventTransitionBits;
 use bacnet_types::enums::PropertyIdentifier as P;
 use bacnet_types::enums::{DoorAlarmState as S, ErrorClass, ErrorCode, EventType};
 use bacnet_types::error::RemoteError;
 
 use super::*;
-use crate::event::{EventStateChange, TransitionOutcome, commit_test_proposal};
+#[cfg(feature = "event-reporting")]
+use crate::event::EventStateChange;
+#[cfg(feature = "event-reporting")]
+use crate::event::{TransitionOutcome, commit_test_proposal};
 
 const LISTS: [P; 3] = [P::ALARM_VALUES, P::FAULT_VALUES, P::MASKED_ALARM_VALUES];
 
@@ -48,6 +54,7 @@ fn set_out_of_service(door: &mut AccessDoorObject, out_of_service: bool) {
     .unwrap();
 }
 
+#[cfg(feature = "event-reporting")]
 fn status_flags(bits: StatusFlags) -> PropertyValue {
     PropertyValue::BitString {
         unused_bits: 4,
@@ -55,6 +62,7 @@ fn status_flags(bits: StatusFlags) -> PropertyValue {
     }
 }
 
+#[cfg(feature = "event-reporting")]
 fn change(from: EventState, to: EventState) -> EventStateChange {
     EventStateChange { from, to }
 }
@@ -137,10 +145,13 @@ fn access_door_serves_the_event_rows_and_alarm_lists() {
         ),
     ] {
         assert_eq!(read(&door, property), value, "{property:?}");
-        assert!(door.property_list().contains(&property), "{property:?}");
+        assert!(
+            crate::property_metadata::has_property(&door.property_metadata(), property),
+            "{property:?}"
+        );
     }
     assert_eq!(
-        door.enrollment_summary_capability_internal()
+        door.enrollment_summary_capability()
             .map(|capability| capability.event_type),
         Some(EventType::CHANGE_OF_STATE)
     );
@@ -319,14 +330,15 @@ fn access_door_masking_the_current_state_returns_it_to_normal() {
     assert_eq!(alarm_state(&door), enumerated(S::NORMAL.to_raw()));
 }
 
+#[cfg(feature = "event-reporting")]
 #[test]
 fn access_door_goes_offnormal_after_time_delay_and_back_to_normal() {
     let mut door = alarming_door(2);
     // The application's door logic finds the door held open too long.
     door.set_door_alarm_state(S::DOOR_OPEN_TOO_LONG).unwrap();
-    assert_eq!(door.evaluate_intrinsic_reporting(), None);
-    assert_eq!(door.tick_intrinsic_reporting(), None);
-    let offnormal = door.tick_intrinsic_reporting().unwrap();
+    assert_eq!(door.evaluate_intrinsic_reporting(test_now()), None);
+    assert_eq!(door.tick_intrinsic_reporting(test_tick()), None);
+    let offnormal = door.tick_intrinsic_reporting(test_tick()).unwrap();
     assert_eq!(
         offnormal,
         TransitionOutcome {
@@ -346,13 +358,13 @@ fn access_door_goes_offnormal_after_time_delay_and_back_to_normal() {
     );
     // Another alarm value keeps OFFNORMAL without a new transition.
     door.set_door_alarm_state(S::FORCED_OPEN).unwrap();
-    assert_eq!(door.evaluate_intrinsic_reporting(), None);
-    assert_eq!(door.tick_intrinsic_reporting(), None);
+    assert_eq!(door.evaluate_intrinsic_reporting(test_now()), None);
+    assert_eq!(door.tick_intrinsic_reporting(test_tick()), None);
 
     door.set_door_alarm_state(S::NORMAL).unwrap();
-    assert_eq!(door.evaluate_intrinsic_reporting(), None);
-    assert_eq!(door.tick_intrinsic_reporting(), None);
-    let normal = door.tick_intrinsic_reporting().unwrap();
+    assert_eq!(door.evaluate_intrinsic_reporting(test_now()), None);
+    assert_eq!(door.tick_intrinsic_reporting(test_tick()), None);
+    let normal = door.tick_intrinsic_reporting(test_tick()).unwrap();
     assert_eq!(
         normal.change,
         change(EventState::OFFNORMAL, EventState::NORMAL)
@@ -364,6 +376,7 @@ fn access_door_goes_offnormal_after_time_delay_and_back_to_normal() {
     );
 }
 
+#[cfg(feature = "event-reporting")]
 #[test]
 fn access_door_fault_values_report_multi_state_fault() {
     let mut door = alarming_door(5);
@@ -377,7 +390,7 @@ fn access_door_fault_values_report_multi_state_fault() {
         status_flags(StatusFlags::FAULT)
     );
     // A fault waits for no Time_Delay.
-    let fault = door.evaluate_intrinsic_reporting().unwrap();
+    let fault = door.evaluate_intrinsic_reporting(test_now()).unwrap();
     assert_eq!(fault.change, change(EventState::NORMAL, EventState::FAULT));
     assert_eq!(fault.event_type, EventType::CHANGE_OF_RELIABILITY);
     commit_test_proposal(&mut door, fault);
@@ -391,7 +404,7 @@ fn access_door_fault_values_report_multi_state_fault() {
         read(&door, P::RELIABILITY),
         enumerated(Reliability::NO_FAULT_DETECTED.to_raw())
     );
-    let recovered = door.evaluate_intrinsic_reporting().unwrap();
+    let recovered = door.evaluate_intrinsic_reporting(test_now()).unwrap();
     assert_eq!(
         recovered.change,
         change(EventState::FAULT, EventState::NORMAL)
@@ -408,6 +421,7 @@ fn access_door_fault_values_report_multi_state_fault() {
     );
 }
 
+#[cfg(feature = "event-reporting")]
 #[test]
 fn access_door_simulated_reliability_holds_until_the_return_to_service() {
     let mut door = alarming_door(0);
@@ -429,7 +443,7 @@ fn access_door_simulated_reliability_holds_until_the_return_to_service() {
     )
     .unwrap();
     assert_eq!(read(&door, P::RELIABILITY), unreliable);
-    let fault = door.evaluate_intrinsic_reporting().unwrap();
+    let fault = door.evaluate_intrinsic_reporting(test_now()).unwrap();
     assert_eq!(fault.change, change(EventState::NORMAL, EventState::FAULT));
     commit_test_proposal(&mut door, fault);
     for (value, code) in [
@@ -450,7 +464,7 @@ fn access_door_simulated_reliability_holds_until_the_return_to_service() {
         enumerated(Reliability::NO_FAULT_DETECTED.to_raw())
     );
     assert_eq!(
-        door.evaluate_intrinsic_reporting()
+        door.evaluate_intrinsic_reporting(test_now())
             .map(|outcome| outcome.change),
         Some(change(EventState::FAULT, EventState::NORMAL))
     );

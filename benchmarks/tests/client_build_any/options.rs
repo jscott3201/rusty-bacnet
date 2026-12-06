@@ -1,11 +1,11 @@
 //! Wire-driven COV and event channel checks shared by all three builders.
 use super::*;
-use bacnet_client::client::{COVNotificationDelivery, ConfirmedCOVNotificationResponse};
+use bacnet_client::client::{ConfirmedCOVNotificationResponse, CovNotificationDelivery};
 use bacnet_encoding::{
     apdu::{Apdu, ConfirmedRequest, decode_apdu, encode_apdu},
     npdu::{Npdu, decode_npdu, encode_npdu},
 };
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_transport::{
     port::ReceivedNpdu,
     sc::{ScConnectionState, ScTransport},
@@ -13,7 +13,7 @@ use bacnet_transport::{
     sc_tls::TlsWebSocket,
 };
 use bacnet_types::{
-    enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier, RejectReason},
+    enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier, RejectReason, Segmentation},
     primitives::ObjectIdentifier,
 };
 use bytes::{Bytes, BytesMut};
@@ -25,13 +25,13 @@ macro_rules! configured {
             .apdu_timeout_ms(2_000)
             .apdu_retries(0)
             .max_segments(Some(8))
-            .segmented_response_accepted(false)
+            .segmentation(Segmentation::SEGMENTED_TRANSMIT)
             .proposed_window_size(4)
             .min_request_interval_ms(5)
             .cov_channel_capacity(1)
             .event_channel_capacity(2)
             .confirmed_cov_notification_ack_policy(|received| {
-                assert_eq!(received.delivery, COVNotificationDelivery::Confirmed);
+                assert_eq!(received.delivery(), CovNotificationDelivery::Confirmed);
                 ConfirmedCOVNotificationResponse::Reject(RejectReason::OTHER)
             })
     };
@@ -87,7 +87,7 @@ async fn options<T: TransportPort + 'static, P: TransportPort>(
     let mut event = client.event_notifications();
     for invoke in 1..=3 {
         let mut payload = BytesMut::new();
-        COVNotificationRequest {
+        CovNotificationRequest {
             subscriber_process_identifier: u32::from(invoke),
             initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 100).unwrap(),
             monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 7)
@@ -100,7 +100,8 @@ async fn options<T: TransportPort + 'static, P: TransportPort>(
                 priority: None,
             }],
         }
-        .encode(&mut payload);
+        .encode(&mut payload)
+        .unwrap();
         send(
             peer,
             client.local_mac(),
@@ -118,14 +119,7 @@ async fn options<T: TransportPort + 'static, P: TransportPort>(
         );
     }
     assert_eq!(cov.recv().await.unwrap_err(), RecvError::Lagged(2));
-    assert_eq!(
-        cov.recv()
-            .await
-            .unwrap()
-            .notification
-            .subscriber_process_identifier,
-        3
-    );
+    assert_eq!(cov.recv().await.unwrap().subscriber_process_identifier(), 3);
     // Existing event-notification fixture: process 42, device 100, AI 7,
     // sequence 5, out-of-range alarm. Every response synchronizes dispatch.
     let event_payload = Bytes::from_static(&[
@@ -168,7 +162,8 @@ async fn options<T: TransportPort + 'static, P: TransportPort>(
         let Apdu::ConfirmedRequest(sent) = sent else {
             panic!("expected ReadProperty request");
         };
-        assert_eq!(sent.max_segments, Some(8));
+        // A client that takes no segments states no segment count.
+        assert_eq!(sent.max_segments, None);
         assert!(!sent.segmented_response_accepted);
         assert_eq!(sent.max_apdu_length, 1476);
         // Dropping the outstanding request also exercises the erased client's

@@ -44,6 +44,7 @@ fn bound_routed(network: u16, octets: &[u8]) -> RecipientRoute {
         mac: mac(octets),
         router: mac(&ROUTER),
         freshness: BindingFreshness::Configured,
+        one_station: false,
     }
 }
 
@@ -138,7 +139,7 @@ fn localize_takes_only_routes_naming_this_network_as_local() {
 #[test]
 fn into_confirmed_refuses_a_group_next_hop() {
     let refusal = |route: RecipientRoute| route.into_confirmed(is_group).err();
-    let group = Some(ConfirmedRouteRefusal::GroupNextHop);
+    let group = || Some(ConfirmedRouteRefusal::GroupNextHop);
     let bound_local = |octets: &[u8]| RecipientRoute::BoundLocalUnicast {
         mac: mac(octets),
         freshness: BindingFreshness::Configured,
@@ -148,6 +149,7 @@ fn into_confirmed_refuses_a_group_next_hop() {
         mac: mac(&PEER_C),
         router: mac(router),
         freshness: BindingFreshness::Configured,
+        one_station: false,
     };
     for (case, route, expected) in [
         (
@@ -158,20 +160,20 @@ fn into_confirmed_refuses_a_group_next_hop() {
         (
             "local multicast",
             RecipientRoute::LocalUnicast(mac(&MULTICAST)),
-            group,
+            group(),
         ),
         (
             "local broadcast MAC",
             RecipientRoute::LocalUnicast(mac(LITERAL_BROADCAST_MAC)),
-            group,
+            group(),
         ),
         ("bound local station", bound_local(&PEER_C), None),
-        ("bound local multicast", bound_local(&MULTICAST), group),
+        ("bound local multicast", bound_local(&MULTICAST), group()),
         ("routed via a station", routed_via(&ROUTER), None),
         (
             "routed via a multicast router",
             routed_via(&MULTICAST),
-            group,
+            group(),
         ),
         (
             "remote with no router",
@@ -232,6 +234,7 @@ async fn a_confirmed_notification_to_this_network_is_completed_by_the_direct_ack
             suppressions: &server.event_suppressions,
             retry_timeout_ms: 1000,
             local_apdu_capacity: 1476,
+            device: crate::server::event_delivery::fixture_device(&server.db).await,
         },
         &input_oid(),
         (

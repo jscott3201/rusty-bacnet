@@ -17,6 +17,7 @@ use super::cov_wire_test_support::*;
 use super::*;
 use bacnet_encoding::constructed::decode_action_list;
 use bacnet_objects::command::CommandObject;
+use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_types::constructed::{BACnetActionCommand, BACnetActionList};
 use bacnet_types::enums::WriteStatus;
@@ -320,8 +321,8 @@ impl BACnetObject for Panicking {
         panic!("BOOM-7 refuses every write by panicking");
     }
 
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        Cow::Borrowed(&[])
+    fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+        crate::test_rows::read_only(&[])
     }
 }
 
@@ -373,7 +374,7 @@ async fn run_whose_write_panics_ends_with_its_unmade_commands_unsuccessful() {
     h.request(ConfirmedServiceChoice::SUBSCRIBE_COV_PROPERTY, body)
         .await;
     response(&h).await.unwrap();
-    let in_process = |notification: bacnet_services::cov::COVNotificationRequest| {
+    let in_process = |notification: bacnet_services::cov::CovNotificationRequest| {
         notification.list_of_values[0].value.clone()
     };
     assert_eq!(in_process(h.cov_notification().await), [0x10]);

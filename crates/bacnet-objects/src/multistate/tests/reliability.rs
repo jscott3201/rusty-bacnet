@@ -1,8 +1,15 @@
 //! Multi-state Number_Of_States configuration and object-owned Reliability.
 
 use super::super::*;
+#[cfg(feature = "event-reporting")]
+use crate::event::test_clock::test_now;
+use crate::property_metadata::is_writable_property;
+#[cfg(feature = "event-reporting")]
+use crate::traits::EventReporting as _;
 use crate::traits::ReliabilityEvaluation;
-use bacnet_types::enums::{ErrorClass, ErrorCode, EventState, Reliability};
+#[cfg(feature = "event-reporting")]
+use bacnet_types::enums::EventState;
+use bacnet_types::enums::{ErrorClass, ErrorCode, Reliability};
 use bacnet_types::error::RemoteError;
 
 fn read_reliability(object: &dyn BACnetObject) -> u32 {
@@ -157,7 +164,10 @@ macro_rules! assert_number_of_states_policy {
         );
         // A whole State_Text write changes it (#1443), but no write naming it
         // is taken, so it doesn't count as writable.
-        assert!(!object.is_writable_property(PropertyIdentifier::NUMBER_OF_STATES));
+        assert!(!is_writable_property(
+            &object,
+            PropertyIdentifier::NUMBER_OF_STATES
+        ));
         assert_eq!(
             read_unsigned(&object, PropertyIdentifier::NUMBER_OF_STATES),
             4,
@@ -183,7 +193,10 @@ fn msi_recomputes_range_reliability_synchronously_and_recovers() {
         Reliability::MULTI_STATE_OUT_OF_RANGE.to_raw()
     );
     assert_eq!(
-        msi.evaluate_reliability_internal().unwrap(),
+        msi.reliability_eval()
+            .unwrap()
+            .evaluate_reliability()
+            .unwrap(),
         ReliabilityEvaluation::Unchanged,
         "the periodic safety-net hook must normally have nothing left to do"
     );
@@ -363,7 +376,7 @@ fn msv_configuration_sources_recompute_immediately_and_fault_values_stays_absent
     );
 
     let mut alarms = MultiStateValueObject::new(3, "MSV-alarms", 3).unwrap();
-    alarms.set_alarm_values(vec![3]);
+    alarms.set_alarm_values(vec![3]).unwrap();
     assert_eq!(
         read_reliability(&alarms),
         Reliability::NO_FAULT_DETECTED.to_raw()
@@ -405,23 +418,29 @@ fn msv_configuration_sources_recompute_immediately_and_fault_values_stays_absent
     );
 
     assert_unknown_property(alarms.read_property(PropertyIdentifier::FAULT_VALUES, None));
-    assert!(
-        !alarms
-            .property_list()
-            .contains(&PropertyIdentifier::FAULT_VALUES)
-    );
-    assert!(!alarms.is_writable_property(PropertyIdentifier::FAULT_VALUES));
+    assert!(!crate::property_metadata::has_property(
+        &alarms.property_metadata(),
+        PropertyIdentifier::FAULT_VALUES
+    ));
+    assert!(!is_writable_property(
+        &alarms,
+        PropertyIdentifier::FAULT_VALUES
+    ));
 }
 
 #[test]
 fn multistate_evaluator_recovers_only_faults_it_owns() {
     let mut msi = MultiStateInputObject::new(1, "MSI-owner", 2).unwrap();
-    msi.set_reliability_internal(Reliability::NO_SENSOR)
+    msi.reliability_eval()
+        .unwrap()
+        .set_reliability(Reliability::NO_SENSOR)
         .unwrap();
     msi.set_present_value(3);
     assert_eq!(read_reliability(&msi), Reliability::NO_SENSOR.to_raw());
 
-    msi.set_reliability_internal(Reliability::MULTI_STATE_OUT_OF_RANGE)
+    msi.reliability_eval()
+        .unwrap()
+        .set_reliability(Reliability::MULTI_STATE_OUT_OF_RANGE)
         .unwrap();
     msi.set_present_value(3);
     msi.set_present_value(1);
@@ -431,7 +450,9 @@ fn multistate_evaluator_recovers_only_faults_it_owns() {
         "an equal numeric Reliability without ownership must not be claimed or cleared"
     );
 
-    msi.set_reliability_internal(Reliability::NO_FAULT_DETECTED)
+    msi.reliability_eval()
+        .unwrap()
+        .set_reliability(Reliability::NO_FAULT_DETECTED)
         .unwrap();
     msi.set_present_value(3);
     assert_eq!(
@@ -444,6 +465,40 @@ fn multistate_evaluator_recovers_only_faults_it_owns() {
         Reliability::NO_FAULT_DETECTED.to_raw(),
         "an evaluator-owned fault must recover"
     );
+}
+
+#[test]
+fn a_reliability_set_over_an_evaluated_fault_takes_it_from_the_evaluator() {
+    // Each type faults by its own evaluation when its states shrink past
+    // what it holds; the Reliability then set over that fault is the
+    // setter's, so the states coming back leave it.
+    let mut msi = MultiStateInputObject::new(1, "MSI-taken", 2).unwrap();
+    msi.set_present_value(2);
+    let mut mso = MultiStateOutputObject::new(1, "MSO-taken", 2).unwrap();
+    mso.set_relinquish_default(2).unwrap();
+    let mut msv = MultiStateValueObject::new(1, "MSV-taken", 2).unwrap();
+    msv.set_relinquish_default(2).unwrap();
+    macro_rules! taken {
+        ($object:ident, $fault:expr) => {{
+            $object.set_number_of_states(1).unwrap();
+            assert_eq!(read_reliability(&$object), $fault.to_raw());
+            $object
+                .reliability_eval()
+                .unwrap()
+                .set_reliability(Reliability::NO_SENSOR)
+                .unwrap();
+            $object.set_number_of_states(2).unwrap();
+            assert_eq!(
+                read_reliability(&$object),
+                Reliability::NO_SENSOR.to_raw(),
+                "{}: the evaluator no longer owns the fault",
+                stringify!($object)
+            );
+        }};
+    }
+    taken!(msi, Reliability::MULTI_STATE_OUT_OF_RANGE);
+    taken!(mso, Reliability::CONFIGURATION_ERROR);
+    taken!(msv, Reliability::CONFIGURATION_ERROR);
 }
 
 #[test]
@@ -526,19 +581,20 @@ fn oos_and_inhibit_suppress_mutations_then_release_current_state_synchronously()
     );
 }
 
+#[cfg(feature = "event-reporting")]
 #[test]
 fn synchronous_reliability_is_observed_by_the_existing_intrinsic_event_kernel() {
     let mut msi = MultiStateInputObject::new(1, "MSI-events", 2).unwrap();
     msi.set_present_value(3);
     let fault = msi
-        .evaluate_intrinsic_reporting()
+        .evaluate_intrinsic_reporting(test_now())
         .expect("synchronous Reliability fault must be observable");
     assert_eq!(fault.change.to, EventState::FAULT);
     crate::event::commit_test_proposal(&mut msi, fault);
 
     msi.set_present_value(1);
     let recovery = msi
-        .evaluate_intrinsic_reporting()
+        .evaluate_intrinsic_reporting(test_now())
         .expect("synchronous Reliability recovery must be observable");
     assert_eq!(recovery.change.from, EventState::FAULT);
     assert_eq!(recovery.change.to, EventState::NORMAL);

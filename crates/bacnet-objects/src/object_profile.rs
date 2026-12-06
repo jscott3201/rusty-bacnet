@@ -12,7 +12,6 @@
 //! source tracking; input profiles are independent of Out_Of_Service, and output
 //! profiles are independent of command priorities, sources and feedback. Device
 //! profiles preserve identity, clock, service declarations and Audit ownership.
-//! Endpoint responders retain their separate, narrow Device write admission.
 //!
 //! - Tags is a BACnetARRAY of BACnetNameValue that peers may write: whole, an
 //!   element by index, or its size at index 0, which truncates or appends
@@ -30,6 +29,11 @@
 //! application-owned storage:
 //! successful writes then override configured Tags across reconstruction.
 //! Saved Tags never provision an absent row. See [`TagsPersistence`].
+//!
+//! A Device, a Lighting Output and a Binary Lighting Output keep a written
+//! Description in the same storage (#2364), provisioned Tags or not. The
+//! other objects keep theirs in storage of another kind, or in none, and
+//! refuse Tags storage that holds one.
 
 use crate::prelude::*;
 use bacnet_encoding::constructed::{decode_name_value, encode_name_value};
@@ -51,7 +55,7 @@ mod persistence;
 mod saving;
 #[cfg(feature = "std")]
 pub use persistence::FileTagsPersistence;
-pub use persistence::{MAX_TAGS_SNAPSHOT_BYTES, TagsPersistence, TagsSnapshot};
+pub use persistence::{MAX_TAGS_SNAPSHOT_BYTES, TagsPersistence, TagsSnapshot, WrittenZone};
 pub(crate) use saving::ProfileState;
 
 /// Resource cap on Tags elements, the bound Exception_Schedule and a
@@ -195,7 +199,7 @@ fn starts_name_value(tag: &Tag) -> bool {
     tag.is_context(0)
 }
 
-fn no_space_error() -> Error {
+pub(crate) fn no_space_error() -> Error {
     common::protocol_error(ErrorClass::RESOURCES, ErrorCode::NO_SPACE_TO_WRITE_PROPERTY)
 }
 
@@ -233,7 +237,7 @@ fn write_tags(
     Ok(())
 }
 
-fn check_tags(tags: &[BACnetNameValue]) -> Result<(), Error> {
+pub(crate) fn check_tags(tags: &[BACnetNameValue]) -> Result<(), Error> {
     if tags.len() > MAX_TAGS {
         return Err(no_space_error());
     }
@@ -278,6 +282,7 @@ fn vendor_prefixed(name: &str) -> bool {
 #[path = "object_profile_tests.rs"]
 mod tests;
 
+// std: these load and save through the file backend.
 #[cfg(all(test, feature = "std"))]
 mod persistence_tests;
 #[cfg(test)]

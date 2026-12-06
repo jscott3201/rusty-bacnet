@@ -70,7 +70,9 @@ fn unstarted_source(
         .unwrap();
     let mut reporter = AuditReporterObject::new(1, "Source").unwrap();
     reporter
-        .configure_audit_reporter_internal(
+        .audit_reporter_mut()
+        .expect("an Audit Reporter")
+        .configure(
             AuditLevel::AUDIT_ALL,
             AuditOperationFlags::from_bits(1).unwrap(),
             false,
@@ -85,9 +87,6 @@ fn unstarted_source(
         .session
         .with_database(db)
         .with_source_audit_reporter(oid(ObjectType::AUDIT_REPORTER, 1));
-    if role == SessionRole::Both {
-        session = session.with_device_writes(Arc::new(|_| true));
-    }
     if port_number.is_some() {
         session = session
             .device(identity)
@@ -122,7 +121,7 @@ fn record(sent: Sent, station: u8) -> BACnetAuditNotification {
 /// peer, and return the record it gave `station`.
 async fn audited_read(
     endpoint: &mut Endpoint,
-    destination: EndpointApduDestination,
+    destination: Station,
     station: u8,
 ) -> BACnetAuditNotification {
     let read = endpoint.read(destination);
@@ -140,7 +139,7 @@ async fn audited_read(
     audit
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn source_records_for_an_address_on_this_network_go_without_a_dnet() {
     for role in [SessionRole::ClientOnly, SessionRole::Both] {
         let mut endpoint = source(role, true).await;
@@ -160,8 +159,8 @@ async fn source_records_for_an_address_on_this_network_go_without_a_dnet() {
     }
 }
 
-#[tokio::test]
-async fn source_routes_refuse_another_network_and_an_unknown_number() {
+#[tokio::test(start_paused = true)]
+async fn source_routes_refuse_an_address_on_another_network_but_audit_a_routed_read() {
     for role in [SessionRole::ClientOnly, SessionRole::Both] {
         for learned in [true, false] {
             let mut endpoint = source(role, learned).await;
@@ -178,19 +177,63 @@ async fn source_routes_refuse_another_network_and_an_unknown_number() {
                 bounded(change).await.is_err(),
                 "{role:?}, learned {learned}"
             );
-            // An audited read routed there is not a direct one, so it is
-            // refused before any send.
+            // An audited read routed there goes through the router (#2371),
+            // and its record names the station by that network.
             let read = endpoint.read(routed_read(network));
-            assert!(bounded(read).await.unwrap().is_err());
-            // Nothing went out: the next frame is a direct read's request,
-            // and its record still goes to the bound Device.
-            let direct = EndpointApduDestination::Direct {
-                destination_mac: mac(PEER),
-            };
-            audited_read(&mut endpoint, direct, SINK).await;
+            let (route, request) = endpoint.request().await;
+            assert_eq!(route, routed(mac(ROUTER), network));
+            endpoint
+                .deliver_apdu(ack(&request, 5), mac(ROUTER), peer_on(network))
+                .await;
+            assert!(bounded(read).await.unwrap().is_ok());
+            let audit = record(endpoint.next().await, SINK);
+            assert_eq!(audit.target_device, address(network, PEER));
+            // The change sent nothing: the next frame is a direct read's
+            // request, and its record still goes to the bound Device.
+            audited_read(&mut endpoint, direct_read(), SINK).await;
             endpoint.stop().await;
         }
     }
+}
+
+/// A source-audited read made with data attributes, which the node runs in
+/// a task of its own, sends its request with them (#2723); its record, the
+/// node's own notification, carries none.
+#[tokio::test(start_paused = true)]
+async fn an_audited_read_takes_its_data_attributes_along() {
+    let mut endpoint = source(SessionRole::ClientOnly, true).await;
+    let attribute = bacnet_transport::port::DataAttribute {
+        option_type: 31,
+        must_understand: false,
+        data: vec![0x01, 0x02, 0x07],
+    };
+    let client = Arc::new(endpoint.session.client().unwrap());
+    let attributes = vec![attribute.clone()];
+    let read = tokio::spawn(async move {
+        client
+            .with_data_attributes(attributes)
+            .read_property(
+                &direct_read(),
+                analog(),
+                PropertyIdentifier::PRESENT_VALUE,
+                None,
+            )
+            .await
+    });
+    let sent = endpoint.next().await;
+    assert_eq!(sent.attributes, std::slice::from_ref(&attribute));
+    let npdu = decode_npdu(sent.npdu).unwrap();
+    let Apdu::ConfirmedRequest(request) = decode_apdu(npdu.payload).unwrap() else {
+        panic!("a confirmed request")
+    };
+    endpoint
+        .deliver_apdu(ack(&request, 5), mac(PEER), None)
+        .await;
+    assert!(bounded(read).await.unwrap().is_ok());
+    let audit = endpoint.next().await;
+    assert!(audit.attributes.is_empty());
+    assert_eq!(record(audit, SINK).invoke_id, Some(request.invoke_id));
+    endpoint.stop().await;
 }
 
 #[path = "local_network_recipient_tests.rs"]
@@ -201,3 +244,9 @@ mod durable_drop;
 
 #[path = "source_pacing_tests.rs"]
 mod pacing;
+
+#[path = "source_audit_share_tests.rs"]
+mod share;
+
+#[path = "source_audit_guard_tests.rs"]
+mod guard;

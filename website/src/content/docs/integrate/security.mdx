@@ -5,6 +5,7 @@ description: "Decide which peers may write to, create and delete objects in, or 
 
 import { Code } from '@astrojs/starlight/components';
 import { release, repository } from '../../../lib/site.mjs';
+import SampleNote from '../../../components/SampleNote.astro';
 import policySource from '../../../../examples/rust/sc-operator-policy/src/main.rs?raw';
 import policyManifest from '../../../../examples/rust/sc-operator-policy/Cargo.toml?raw';
 
@@ -29,16 +30,16 @@ Install one `ServerPolicy` with `policy(..)` on a server builder, or in `ServerC
 
 Returning `false` denies, and so does a panic: the server catches it and treats it as a denial. Each method's rustdoc says exactly when it is asked.
 
-Every decision for a received request runs on Tokio's blocking pool, with no database guard held, so a policy that blocks delays only its own request, and `stop()` doesn't wait for it. A call that never returns still keeps the process from exiting. Keep each method fast, free of side effects and from calling back into the server; it may be called concurrently. WritePropertyMultiple asks about each element, in order up to the first denial, before it takes the write lock; elements before a denied one stay written.
+Every decision for a received request runs on Tokio's blocking pool, with no database guard held, so a policy that blocks delays only its own request, and `stop()` doesn't wait for it. A call that never returns still keeps the process from exiting. A policy that never blocks, locks, calls back into the server or does I/O can skip that trip by returning `true` from `decides_inline()`; the server then calls it on the request task, and `stop()` waits for any such call already running. Keep each method fast, free of side effects and from calling back into the server; it may be called concurrently. WritePropertyMultiple asks about each element, in order up to the first denial, before it takes the write lock; elements before a denied one stay written.
 
 Some decisions are settings rather than policy methods:
 
 - `MutationPolicy::DenyAll` refuses every covered mutation without asking the policy.
-- DeviceCommunicationControl has a password, a static `DccPolicy` that denies every request by default, a restriction to listed source addresses and a disable rate limit. These static checks, with the refusal of the deprecated DISABLE, run before the policy: a request any of them refuses never reaches it, so under the default `DccPolicy::DenyAll` the policy is never asked. The policy is asked before the disable rate limit is charged, so a denied requester spends none of that shared budget. `dcc_outcome_counters` counts a policy denial as `policy_denied_total`, along with the static refusals by `DccPolicy::DenyAll`, the source restriction and the rate limit.
+- DeviceCommunicationControl has a password, a static `DccPolicy` that denies every request by default, a restriction to listed source addresses and a disable rate limit. Wrong DCC and ReinitializeDevice passwords are throttled per source and across the server (`PasswordThrottle`, always on): a source out of guesses is refused even the right password until a guess comes back, and while an attack keeps the server-wide bucket empty, so is everyone else. `DccPolicy::DenyAll` and the source restriction refuse before the password is compared, so a host they refuse learns nothing about it and spends none of the throttle. These static checks, with the refusal of the deprecated DISABLE, run before the policy: a request any of them refuses never reaches it, so under the default `DccPolicy::DenyAll` the policy is never asked. The policy is asked before the disable rate limit is charged, so a denied requester spends none of that shared budget. `dcc_outcome_counters` counts a policy denial as `policy_denied_total`, along with the static refusals by `DccPolicy::DenyAll`, the source restriction and the rate limit.
 - ReinitializeDevice runs only when you install an `on_reinitialize` handler, optionally behind a password. The policy doesn't cover it; the handler's `ReinitializeContext` has the same `principal()` for its own checks.
 - TimeSynchronization is limited by `TimeSyncPolicy`.
 - Routing control belongs to the router's `ControlAuthorizer`, not to the server.
-- A [shared endpoint](/rusty-bacnet/integrate/shared-endpoints/)'s responder has its own mandatory Device-write authorizer.
+- A [shared endpoint](/rusty-bacnet/integrate/shared-endpoints/) runs the full server, read-only unless its server builder (Rust `with_server`) or `mutation_policy` (Python) says who may write.
 
 ### Compose decisions with FnPolicy
 
@@ -80,6 +81,8 @@ These settings act before a request reaches the policy:
 
 - **Hub admission.** A hub can bind each verified leaf certificate to its device UUID and allowed VMACs, and its admission policy can refuse same-UUID replacements. Admission doesn't carry a principal through the hub. See <a href={`${repository}/blob/v${release}/docs/rust-api.md#hub-certificate-bindings`}>hub certificate bindings</a> and <a href={`${repository}/blob/v${release}/docs/rust-api.md#bacnetsc-hub`}>the BACnet/SC hub</a>, which also covers `ScHubBroadcastRatePolicy`.
 - **Network-layer control messages.** Each SC node limits the network-layer messages one source may hand in (`ScControlRateLimit`); application requests are never charged. See <a href={`${repository}/blob/v${release}/docs/rust-api.md#who-may-change-routes-518`}>who may change routes</a> for the defaults and how sources are counted.
+- **Per-peer request shares.** The server's per-peer limits on requests in flight and on segmented responses count a direct BACnet/SC peer by the certificate its handshake verified, not by its VMAC or device UUID: peers that present one certificate count as one peer, and taking over or changing a VMAC neither moves nor renews a peer's share. A request that names a routed source is counted by that source, and a hub-relayed peer by the VMAC the hub relayed. See <a href={`${repository}/blob/v${release}/docs/request-admission.md#admission-and-overload`}>admission and overload</a>.
+- **Handshakes per source.** A hub and a direct-connection listener cap the connections from one source address that are still connecting: from accept through TLS, the WebSocket upgrade and the Connect-Request. So one host without a certificate can't hold every slot and keep reconnecting clients out. A hub's cap, 8 by default, applies only while it holds at least half of its `max_handshakes` such connections, so a burst from one site reaches a quiet hub; a direct listener's, 4 by default, applies always. A source is an IPv4 address, the /64 of an off-link IPv6 address, or the whole address of a link-local peer or one in the listener's own /64. Set it with `max_handshakes_per_source` on `ScHubAdmissionLimits` or Python's `ScHub`, or `with_max_handshakes_per_source` on `DirectAcceptConfig`. Clients behind one NAT address share the cap. A hub counts each refusal in `source_handshake_accept_drops` under its status outcomes.
 
 ## What Python exposes
 
@@ -89,7 +92,7 @@ Python's `BACnetServer` takes:
 - `dcc_policy`, `dcc_password` and `dcc_source_restriction` for DeviceCommunicationControl, and `time_sync_policy` for clock changes.
 - `sc_control_rate_limit=(burst, per_second)` for the BACnet/SC control-message rate limit, which `BACnetClient` takes too.
 
-Python has no direct BACnet/SC listener, so a `MutationContext`'s principal and certificate accessors are always `None`. `ScCertificateMetadata.subject_alt_names` gives a certificate's DNS, URI, email and IP names as written. `BipEndpoint`, `ScEndpoint` and `MstpEndpoint` take `device_write_policy`, a callable that decides writes to the local Device under the same fail-closed rules.
+Python has no direct BACnet/SC listener, so a `MutationContext`'s principal and certificate accessors are always `None`. `ScCertificateMetadata.subject_alt_names` gives a certificate's DNS, URI, email and IP names as written. `BipEndpoint`, `ScEndpoint` and `MstpEndpoint` take `mutation_policy` too, with the same values and rules, for the full server each runs. Without one an endpoint's server is read-only: it denies every write, create and delete. Time synchronization stays off on an endpoint whatever its `mutation_policy`, unlike on `BACnetServer()`, until `time_sync_policy` turns it on.
 
 ## Record local access decisions
 
@@ -110,7 +113,9 @@ Only a server with a direct BACnet/SC listener sees certificates. On a server th
 
 ### Save the program and manifest
 
-Put [Cargo.toml](/rusty-bacnet/examples/rust/sc-operator-policy/Cargo.toml) in a new directory and [main.rs](/rusty-bacnet/examples/rust/sc-operator-policy/src/main.rs) in its `src` subdirectory. The manifest pins **v{release}**, whose minimum Rust version is **1.95**. BACnet/SC's TLS library (aws-lc) needs CMake and a C toolchain to build.
+<SampleNote sample="sc-operator-policy" />
+
+Put [Cargo.toml](/rusty-bacnet/examples/rust/sc-operator-policy/Cargo.toml) in a new directory and [main.rs](/rusty-bacnet/examples/rust/sc-operator-policy/src/main.rs) in its `src` subdirectory. BACnet/SC's TLS library (aws-lc) needs CMake and a C toolchain to build.
 
 <Code code={policyManifest} lang="toml" title="Cargo.toml" />
 

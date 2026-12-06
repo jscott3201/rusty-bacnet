@@ -3,54 +3,340 @@
 A [Model Context Protocol](https://modelcontextprotocol.io) server for
 BACnet sites, read-only unless a profile offers writes: phase 1 (#2066, the
 tools), phase 2 (#2067, resources and subscriptions) and phase 3 (#2068,
-writes) of the MCP epic (#2064). The design, with
+writes) of the MCP epic (#2064), and most of phase 4 (#2185, #2201,
+[attached to the TUI](#attached-to-the-tui), with writes the TUI
+approves). The design, with
 the later phases, is [design/mcp.md](design/mcp.md); the user guide is the
 website's [AI agents](https://jscott3201.github.io/rusty-bacnet/guides/ai-agents/)
-page. Experimental in 0.15.
+page. Experimental in 0.16.
 
 ## Pieces
 
 | Piece | Where | What it does |
 |---|---|---|
 | `bacnet-mcp` | `crates/bacnet-mcp` | `McpServer<T>`: the tool surface, prompts, policy, untrusted-text envelope, signed cursors. Out of `default-members`; publishable, because the CLI depends on it. Default feature `stdio`. |
-| Engine extensions | `bacnet-ops` | `RequestLimits::with_network_rates`, `turn_on` and `slot`; per-caller `Account` and `TokenBucket` through `limits::charged`; `Engine::who_is`, `discover_routers`, `devices`, `device`, `address_style`; `read_trend` charged per request; `alarm_summary` and `enrollment_summary` |
-| Decoder | `bacnet-ops::decode` | The capture screen's frame summary and field tree, moved from the CLI for `bacnet_decode`: any tapped link (B/IP, B/IPv6, BACnet/SC, MS/TP), or a bare NPDU or APDU; a field quoting a character string is marked as device text |
-| Watch hub | `bacnet-ops::watch` | `Hub`: one managed COV subscription or poller per point, shared by every listener, holding the latest values (phase 2); `Engine::device_events` |
-| `bacnet mcp` | `crates/bacnet-cli/src/mcp.rs` | `serve --stdio [--profile NAME] [--passive]` and `authorize --profile NAME`, behind the CLI feature `mcp` (which brings `tui`, for the profiles; the release binaries include it from 0.15.0, and a source build enables it with `--features mcp`). Classified `Read` in `bacnet_ops::class`. |
+| Client extensions | `bacnet-ops` | `RequestLimits::with_network_rates`, `turn` and `slot`, gates keyed by `DeviceAddress` (#2560); per-caller `Account` and `TokenBucket` through `limits::charged`; `Client::who_is`, `discover_routers`, `devices`, `device` (a `Device` handle, #2560), `address_style`; `Device::read_trend` charged per request; `alarm_summary` and `enrollment_summary`; `point_records`, the inventory's records of the objects named, in its batches, and `point_batch`, how many one request reads: the inventory's and the 223 export's pages, a batch a call (#2436, #2785) |
+| Decoder | `bacnet_ops::decode`, `bacnet_ops::decode::tree` | The capture screen's frame summary and field tree, moved from the CLI for `bacnet_decode`: any tapped link (B/IP, B/IPv6, BACnet/SC, MS/TP), or a bare NPDU or APDU; a field quoting a character string is marked as device text |
+| Watch hub | `bacnet-ops::watch` | `Hub`: one managed COV subscription or poller per point, shared by every listener, holding the latest values (phase 2); `Client::device_events` |
+| `bacnet mcp` | `crates/bacnet-cli/src/mcp.rs` | `serve --stdio [--profile NAME] [--passive]`, `connect [--profile NAME]` (#2185) and `authorize --profile NAME`, behind the CLI feature `mcp` (which brings `tui`, for the profiles; the release binaries include it from 0.15.0, and a source build enables it with `--features mcp`). Classified `Read` in `bacnet_tool::class`. |
 | `[mcp]` profile table | `crates/bacnet-cli/src/tui/profile/mcp.rs` | networks, devices, slow and fast networks, broad discovery, rates and caps; `mcp_writes`, `mcp_arm` and `[mcp.plan]` (#2068) |
-| Write safety core | `bacnet-ops::safety` | The TUI's plan, ledger, audit log and workspace lock, and the engine half of a write (`desk`: pre-image reads, the stale check, the ledger and audit around each send, revert), shared by the TUI and MCP (#2068) |
+| Write safety core | `bacnet-tool::safety` | The TUI's plan, ledger, audit log and workspace lock, and the client half of a write (`desk`: pre-image reads, the stale check, the ledger and audit around each send, revert), shared by the TUI and MCP (#2068) |
 | Writes | `crates/bacnet-mcp/src/writes/`, `tools/write.rs`, `tools/revert.rs` | The write session, the approvers (`ClientElicitation`, `PlanApprover`, `Deny`), the sealed confirmation state, and the two write tools |
+| Attached mode | `crates/bacnet-mcp/src/attach/`, `crates/bacnet-cli/src/tui/attach.rs` | The TUI's local socket or, on Windows, named pipe (`attach::Listener`), the peer checks, and `bacnet mcp connect`'s bridge (`attach::bridge`) (#2185, #2201) |
 
-The SDK is `rmcp` 3.5.1 (pinned, server role, stdio only). It answers both
-the 2026-07-28 request form (`server/discover`, version and capabilities in
-each request's `_meta`) and the older `initialize` handshake.
+The SDK is `rmcp` 3.12.1 (pinned, server role, stdio only, built without
+its default `chrono` feature). It answers both the 2026-07-28 request form
+(`server/discover`, version and capabilities in each request's `_meta`) and
+the older `initialize` handshake.
 
 ## Tools
 
 The read tools are read-only (`readOnlyHint: true`, `destructiveHint:
 false`); the two [write tools](#writes) are listed only when the profile
 offers writes. All have input and output schemas and structured content
-plus a text rendering.
+plus a text rendering. An `object` argument is `type:instance` (`ai:1`,
+`analog-output:3`) or, as the coming BACnet RDF encoding writes one,
+`type,instance` (`analog-output,3`); a log tool's `from` and `to` also take
+that encoding's date-time string, `2026-11-10 2 16:35:00.00`. Every form is
+in the CLI reference's [Input Forms](CLI.md#input-forms). A `device`
+argument is an instance (`1201`), `dnet:instance` for the one claiming it
+on that network, or the address of a device in the discovery table
+(`10.0.0.2:47808`, `mstp:5`, `bip6:0x0004D2`, six hex octets, or
+`2001:0x33` behind a router, `2001:0xFF:one-station` for a MAC that is the broadcast on an MS/TP
+network but a single station on the remote link, which only the operator
+can say: a tool refuses the bare form and tells the agent to ask the
+operator; #2560, #2738). No Who-Is is sent to resolve one, and every
+request of the call goes to the address the policy checked. An instance is
+reached only where its device answered the server's own question of which
+device answers there (#2824): exactly the addresses claiming it, once the
+policy allows every one, are asked once (one read of its Device object;
+none for an address whose device confirmed it before). A claim that doesn't
+answer as it is refused (`unconfirmed-device`), and an instance two
+addresses claim (`ambiguous-device`) unless the policy allows both and only
+one answers as it. Both refusals carry the addresses under `claims`, each
+marked `"confirmed": false` (with what it answered), as data: the message
+asks the agent to have the operator check the device and run a discovery,
+never to name an unconfirmed address itself. As the server sends no Who-Is
+of its own, a quiet device that never announced itself isn't heard: a
+forged claim with a responder behind it is the residual here. A
+point subscribed by its instance (a listen stream or a legacy
+subscription) goes only to an address whose device confirmed the instance
+already, as a tool's call on the device asks it; otherwise it isn't
+honoured (`unconfirmed-device`). A revert of a ledger entry kept by its
+instance alone (written before #2560) is placed the same way: every claim
+passes the policy before any is asked, and one outside it stops the revert
+with nothing sent anywhere; a device not placed is refused attached as
+`ambiguous-device` or `unconfirmed-device`, and reported not reverted
+detached, asking the operator, naming no address.
 
 | Tool | Notes |
 |---|---|
-| `bacnet_discover` | Who-Is (local, network, directed, global), then the discovery table, paged (pages index the live table, which can change between them). Broad (global, no range, or more than 1000 instances; directed without a range to an address that isn't a known device) needs `broad_discovery`, one a minute, whatever the reach; with `[mcp] devices` the range must also lie inside them. A send the transport refuses isn't charged. A network-scope Who-Is takes that network's slot. The one tool in passive mode, where it only lists (by default) and refuses to send. |
-| `bacnet_read` | RPM with the engine's RP fallback; array elements by RP; `preset` `point` or `device`; at most `max_values` rows a call, then a cursor |
-| `bacnet_list_objects` | Object_List, cached five minutes per device for paging; `types` filter; `names` reads each name (50 a page). A list read element by element stops at the call's budget and keeps its place, so the next call (with `next_cursor`) goes on from there; `list.complete` says when it's done. Calls on one device take turns, so progress never goes back. A resumed read checks the count again and starts over if it changed, and one begun more than 10 minutes ago starts over; an element the device can't give is a gap (`list.gaps`); at most 64 devices' lists are kept |
+| `bacnet_discover` | Who-Is (local, network, directed, global), then the discovery table, paged by row as `bacnet://devices` is: rows by instance, then address, and the cursor (signed, as every tool's) names the last row listed, so a later page sends nothing and starts after that row, and devices heard or lost between pages make no other repeat or go missing (#2606). A walk misses a device first heard behind its cursor (such as a late answer to the first page's Who-Is), and lists one that changes address on the cursor's instance once per address or not at all; a `total` that differs between pages says the table changed, and listing again from the first page with `send: false` picks up the rest. Broad (global, no range, or more than 1000 instances; directed without a range to an address that isn't a known device) needs `broad_discovery`, one a minute, whatever the reach; with `[mcp] devices` the range must also lie inside them. A send the transport refuses isn't charged. A network-scope Who-Is takes that network's slot. The one tool in passive mode, where it only lists (by default) and refuses to send. |
+| `bacnet_read` | RPM with the client's RP fallback; array elements by RP; `preset` `point` or `device`; at most `max_values` rows a call, then a cursor |
+| `bacnet_list_objects` | Object_List, cached five minutes per device for paging; `types` filter; `names` reads each name (50 a page). A list read element by element stops at the call's budget and keeps its place, so the next call (with `next_cursor`) goes on from there; `list.complete` says when it's done. Calls on one device take turns, so progress never goes back. A resumed read checks the count again and starts over if it changed, and one that hasn't gone on for 10 minutes starts over; a list read element by element is kept five minutes from when it completed; an element the device can't give is a gap (`list.gaps`); at most 64 devices' lists are kept |
 | `bacnet_describe_device` | The Device object's summary properties, services and object types by name, the address and route; `count_objects` |
-| `bacnet_find_object` | Objects across the discovery table, within reach and an optional device `range`: by `name` or `description` (a case-insensitive substring of the cleaned device text), `object` or `types`. Lists come from `bacnet_list_objects`' cache (read once, kept five minutes); a text match reads each candidate's name (and description, if asked) once, kept five minutes too. A page holds up to 100 matches (or the policy's object page), and a full page ends before the next device is read; the cursor packs a device and a candidate index. Names are kept cleaned and capped at 4,096 characters, which a search matches against (a result shows the policy's text cap of them), at most 4,096 objects a device and 16,384 in all. A device whose list read stopped is under `incomplete` with why, after searching what was read; one that failed is under `skipped` with its error; a list read cut by the budget resumes on the next page. A device that stops answering while its names are read is under `incomplete` too, and the search moves on without a cursor back to it, so a silent device doesn't cost each later page a timeout; search it alone to retry. |
+| `bacnet_find_object` | Objects across the discovery table, within reach and an optional device `range`: by `name` or `description` (a case-insensitive substring of the cleaned device text), `object` or `types`. Lists come from `bacnet_list_objects`' cache (read once, kept five minutes); a text match reads each candidate's name (and description, if asked) once, kept five minutes too. A page holds up to 100 matches (or the policy's object page), and a full page ends before the next device is read; the cursor packs a device and a candidate index. An instance two addresses claim is skipped whole, each claimant under `skipped` naming both, and never searched, so the index always counts one device's candidates (#2606). Names are kept cleaned and capped at 4,096 characters, which a search matches against (a result shows the policy's text cap of them), at most 4,096 objects a device and 16,384 in all. A device whose list read stopped is under `incomplete` with why, after searching what was read; one that failed is under `skipped` with its error; a list read cut by the budget resumes on the next page. A device that stops answering while its names are read is under `incomplete` too, and the search moves on without a cursor back to it, so a silent device doesn't cost each later page a timeout; search it alone to retry. It sends no Who-Has: it searches the devices `bacnet_discover` found, which by default asks this network alone, so the last page of a search that matched nothing, on any page, carries a `note` saying that only the devices discovered so far were searched and that a discovery with scope `network` or `global` reaches devices behind routers (#2596). |
 | `bacnet_network_map` | Networks in `[mcp] networks`, each with its routers (from the last Who-Is-Router-To-Network and from the routed devices' router addresses), its speed and rate under the policy, and its devices in reach; and the routers with the networks each reaches. `send: true` broadcasts a Who-Is-Router-To-Network: it needs `broad_discovery`, goes at most once a minute (checked and claimed under one lock), takes the local network's slot and is charged. The wait for answers ends with the call's budget, counted after the wait for the rate slot. A query cancelled while it waits (for the slot or for answers) keeps its claim on the minute but records no routers; at most 256 routers are kept, replaced by each finished query (one asking about a single network merges into them, the routers just heard first). `bbmd: true` adds the BBMD tables and a consistency verdict (see [BBMD tables](#bbmd-tables)). No network-layer writes, table writes or registrations. |
-| `bacnet_read_trend` | A Trend Log or Trend Log Multiple through `Engine::read_trend`, each request charged. From the oldest record or after `from`, up to `to`; at most `max_records` (500 by default, 2,000 at most, and about 60 kB of structured content) a call, then a cursor holding the log's next sequence number (a log that has more but gives no sequence number to resume from returns `truncated` without a cursor, and says why under `stopped`). `from` after `to` is a JSON-RPC -32602.
- Records: time, sequence number, `values` as `Datum`s (a failure as its error), status flags named, `flagged` when a status flag is set or the record is a log status change. A summary of the records read comes with every call: count, flagged, log status and time-change counts, first and last time, and per column (a member of a Trend Log Multiple) count, min, max and mean of numbers, counts of booleans and enumerations by value, failures. Once the device has answered the first page, a call reads the log's Log_DeviceObjectProperty once (one more charged request, through `Engine::log_columns`, so a silent device still costs one timeout) and names each column's enumerations and bit strings by the property it samples, in `values` and in the state counts (#2091); when that read fails or names nothing, values keep their numbers. State keys are therefore names when the reference names them and numbers otherwise, and can differ between calls on the same log if the reference read fails on one of them. A column that samples a binary or multi-state object's state (its Present_Value and the like) counts its samples as states, keyed `active`/`inactive` or by state number, never as numbers to average; when the reference read fails, the call doesn't know the column holds states, so a multi-state column falls back to `numeric` and `numeric` versus `states` can also differ between calls. The call then reads that object's Active_Text and Inactive_Text, or State_Text: one more charged request an object, once a call, for at most 8 objects on the log's own device, and skipped once the call's budget is spent (#2122). The texts are device strings, so they never become keys or join a value: the column's `state_texts` maps each state key it counted to its text, as the device sent it, in an untrusted envelope (cleaned and capped there, with `truncated` set when cut) (source `device N multi-state-value:1 state-text`, `active-text` or `inactive-text`), and is null when no key has one (a refused read, an empty text, a state past the end of State_Text). `summary: true` reads up to 20,000 records and returns only the summary. `pages`, `more_items` (answers cut short by the device) and `gaps` report how the reading went. |
-| `bacnet_read_log_records` | An Event Log or Audit Log (#2103), read and paged as `bacnet_read_trend` reads a trend log: the same `from`, `to`, `max_records`, `summary` and cursor arguments, the same limits and budget, each request charged, and the same `pages`, `more_items`, `gaps`, `done` and `stopped`. A sibling tool rather than more of the trend tool: these records are notifications, not samples, so they have no columns to name or average. Records: time, sequence number (an Audit Log counts in 64 bits), `kind` and `flagged` (a log status change, an event into a state other than normal, or a failed operation). An event notification (`notification`) comes through `bacnet_ops::format::log_records`: the initiating device and event object, timestamp, class, priority, event type, notify type and states named (an ack-notification has no `from_state` or `ack_required`), and its event values through the shared notification renderer (#2073). An audit notification (`audit`) names the operation and the target property, gives the source and target devices and objects, decodes the values written and held as the target property's, and names a failure's error class and code. The message and the comments are device text, in untrusted envelopes (source `device N event-log:1 log-buffer`). The summary counts records by kind, then for an Event Log the notifications by the state entered (`by_to_state`), event type and notify type, and for an Audit Log the operations by name (`by_operation`) and how many failed. Any other object is refused (`invalid-argument` on `object`). |
+| `bacnet_read_trend` | A Trend Log or Trend Log Multiple through `Device::read_trend`, each request charged. From the oldest record or after `from`, up to `to`; at most `max_records` (500 by default, 2,000 at most, and about 60 kB of structured content) a call, then a cursor holding the log's next sequence number (a log that has more but gives no sequence number to resume from returns `truncated` without a cursor, and says why under `stopped`). `from` after `to` is a JSON-RPC -32602.
+ Records: time, sequence number, `values` as `Datum`s (a failure as its error), status flags named, `flagged` when a status flag is set or the record is a log status change. A record under a tag its CHOICE doesn't assign (a later revision's, #2474) has `kind` `unknown-choice` and its `choice`, an `unknown-choice` element (its tag, whether constructed, and its octets as hex), and is flagged; a Trend Log Multiple member under one is that element in `values`. A summary of the records read comes with every call: count, flagged, log status and time-change counts, first and last time, and per column (a member of a Trend Log Multiple) count, min, max and mean of numbers, counts of booleans and enumerations by value, failures. Once the device has answered the first page, a call reads the log's Log_DeviceObjectProperty once (one more charged request, through `Device::log_columns`, so a silent device still costs one timeout) and names each column's enumerations and bit strings by the property it samples, in `values` and in the state counts (#2091); when that read fails or names nothing, values keep their numbers. State keys are therefore names when the reference names them and numbers otherwise, and can differ between calls on the same log if the reference read fails on one of them. A column that samples a binary or multi-state object's state (its Present_Value and the like) counts its samples as states, keyed `active`/`inactive` or by state number, never as numbers to average; when the reference read fails, the call doesn't know the column holds states, so a multi-state column falls back to `numeric` and `numeric` versus `states` can also differ between calls. The call then reads that object's Active_Text and Inactive_Text, or State_Text: one more charged request an object, once a call, for at most 8 objects on the log's own device, and skipped once the call's budget is spent (#2122). The texts are device strings, so they never become keys or join a value: the column's `state_texts` maps each state key it counted to its text, as the device sent it, in an untrusted envelope (cleaned and capped there, with `truncated` set when cut) (source `device N multi-state-value:1 state-text`, `active-text` or `inactive-text`), and is null when no key has one (a refused read, an empty text, a state past the end of State_Text). `summary: true` reads up to 20,000 records and returns only the summary. `pages`, `more_items` (answers cut short by the device) and `gaps` report how the reading went. |
+| `bacnet_read_log_records` | An Event Log or Audit Log (#2103), read and paged as `bacnet_read_trend` reads a trend log: the same `from`, `to`, `max_records`, `summary` and cursor arguments, the same limits and budget, each request charged, and the same `pages`, `more_items`, `gaps`, `done` and `stopped`. A sibling tool rather than more of the trend tool: these records are notifications, not samples, so they have no columns to name or average. Records: time, sequence number (an Audit Log counts in 64 bits), `kind` and `flagged` (a log status change, an event into a state other than normal, a failed operation, or a record of either log under a tag its CHOICE doesn't assign, whose `kind` is `unknown-choice` with the element in `choice`, #2474, #2483). An event notification (`notification`) comes through `bacnet_ops::format::log_records`: the initiating device and event object, timestamp, class, priority, event type, notify type and states named (an ack-notification has no `from_state` or `ack_required`), and its event values through the shared notification renderer (#2073). An audit notification (`audit`) names the operation and the target property, gives the source and target devices and objects, decodes the values written and held as the target property's, and names a failure's error class and code. The message and the comments are device text, in untrusted envelopes (source `device N event-log:1 log-buffer`). The summary counts records by kind, then for an Event Log the notifications by the state entered (`by_to_state`), event type and notify type, and for an Audit Log the operations by name (`by_operation`) and how many failed. Any other object is refused (`invalid-argument` on `object`). |
 | `bacnet_alarms` | GetEventInformation through `bacnet_ops::format::alarms` (#2077): objects, states, transitions, notify types, timestamps and priorities named; paged over the device's answers (`more_events`) up to `max` (100) a call, the cursor holding the last object; once the call's budget is spent no further answer is asked for, and what was read comes back with `more_events` and a cursor (`format::alarms::read_event_information_until`).  `summaries: true` adds GetAlarmSummary and GetEnrollmentSummary on the first page; a device refusing one reports it under `summary_errors`. When the events spent the call's budget, neither is sent, and each shows under `summary_errors` as `{"skipped": "budget"}`. Every datum is passed through the envelope check. |
 | `bacnet_watch` | Points on the watch hub, and what changed since the last call (see [the tool-only fallback](#the-tool-only-fallback)). `idempotentHint: false`. Not listed in passive mode. |
 | `bacnet_decode` | Hex (separators and `0x` ignored, at most 6,144 octets, room for the largest BACnet/SC message the stack accepts) as `bip`, `bip6`, `mstp`, `sc`, `npdu`, `apdu` or `auto` (by the first octets; SC must be named). Returns a one-line `text`, the decoder's `summary` and the field `tree` (labels with `[start, end)` octet ranges, at most 600 fields). A label quoting a character string is an envelope with source `decoded frame`; other labels are cleaned, and a long one (an unknown tag's octets) is cut at 512 characters with `truncated: true`. No traffic: listed in passive mode too. |
+| `bacnet_export_223` | Experimental (#2436): one device's analog, binary and multi-state objects and integer values as a proposed Standard 223 point list in Turtle, the CLI's `bacnet export 223-experimental` through the client, paged with a cursor. Each page's Turtle is a second text block; the structured content summarises the page. See [Standard 223 export](#standard-223-export-experimental). |
+| `bacnet_inventory` | One device's objects as the inventory's point records (#2779), with the field names of `bacnet inventory --json`: `values`, `settings` and `details` as the CLI's flags, a `types` filter, paged with a cursor as the 223 export pages, each page under 24,000 bytes, `ended` saying why it ended. Read in batches as the CLI reads them, about 28 requests for a 200-object controller (58 with values). A property the device can't give is a problem on its record, never a failed call. See [Device inventory](#device-inventory). |
 
 Prompts: `survey_site` (range, network) and `investigate_point` (device,
 object). Their arguments are checked against the target grammar. The survey
 also maps the networks and lists each device's alarms; the point
 investigation also checks its alarms and summarises a trend log of it.
+
+## Standard 223 export (experimental)
+
+`bacnet_export_223` (#2436) writes what `bacnet export 223-experimental`
+writes, from the same code (`bacnet_ops::export::s223`): one 223 property
+for each analog, binary and multi-state input, output and value and each
+integer value, with a BACnet external reference to its Present_Value. Its
+title says experimental, as the CLI command's name does: the draft standard
+and the mapping can change between releases. Read-only; not listed in
+passive mode.
+
+- **Arguments.** `device` as the other tools take it; `base_iri` (default
+  `http://example.org/bacnet/`, a documentation domain), `types` (any of the
+  ten types, by the target grammar's names: `ai`, `binary-output`,
+  `integer-value` and so on; left out, all ten) and `write_priority` (1 to
+  16). The export's own checks refuse a bad base IRI, a priority outside 1
+  to 16, a type it doesn't map or an empty `types`, with its own messages,
+  as `invalid-argument` before anything is sent.
+- **Base IRI.** Each device's nodes go under `<base_iri>device-<instance>/`
+  and are named from object identifiers. A device instance is unique only
+  within one BACnet internetwork, so give each site a base of its own, or
+  two sites' models merged into one graph would share node names.
+- **Pages.** A call returns one page. It takes the device's Object_List
+  as `bacnet_list_objects` does (from its five-minute cache, or read
+  element by element across calls, each going on where the last stopped;
+  while it is incomplete a page holds no object and its cursor goes on
+  reading the list), reads the device's name, then reads the objects of
+  the selected types in Object_List order from the cursor's place as the
+  inventory's point records, in batches (`Device::point_records`, one
+  ReadPropertyMultiple a batch while the device answers). A page's Turtle
+  stays under 24,000 bytes: a batch holds no more objects than are likely
+  to fit (judged by the page's largest point so far), and an object that
+  passes it anyway goes back to the next page with those after it, where
+  they are read again. A point larger than that
+  on its own goes out on a page alone, flagged `oversized`. A page ends too
+  at 50 objects (or the policy's object page, if smaller), or once the
+  call's budget is spent; with objects left, it takes at least one. Then
+  `next_cursor` points at the first object not on the page: nothing past
+  it is read but, now and then, that one. The cursor is bound, as every
+  cursor is, to the call's other arguments (device, `types`, `base_iri`,
+  `write_priority`), the principal and ten minutes; another call's cursor
+  is refused (`invalid-argument` on `cursor`) before anything is sent.
+- **The cursor holds the list too**: a fingerprint of the matching objects
+  in order. When the Object_List has changed since the cursor's page
+  (objects added, removed or moved; the list is read again once its five
+  minutes in the cache are up), the call fails (`failed`) after the list
+  read, with nothing more sent, and says to start the export again
+  without a cursor, rather than repeat some objects and leave out others.
+- **Each page is a Turtle document of its own**: the export's header and
+  prefixes again, and its points; a page with no object, while the
+  Object_List is still being read, is comments only. A multi-state point's
+  enumeration kind belongs to that point, so the pages' points, in order,
+  are the whole export's, and concatenated pages make one model. The
+  page's first comment says which of the matching objects it holds and
+  whether more follow; the header's counts are the page's.
+- **Cost.** The objects in batches, as the inventory reads them: one
+  ReadPropertyMultiple for up to 16 objects or 32 properties (a device
+  that refuses it costs what the CLI section says), plus the device's name
+  on every page and the Object_List once (until the cache expires): a
+  small device is three requests in one page. A point's Turtle runs to 500
+  to 800 bytes (more for a multi-state point with many states), so a page
+  holds 30 to 40, and the 200-object controller of the inventory's
+  measurement (199 points) comes in 6 pages, 36 requests: the list, six
+  names and 29 batches, where before #2785 each point was a request of its
+  own. At the default principal rate (5 a second, burst 20) a page takes a
+  second or two. Every request goes through the client, one at a time
+  under the device's gate, the rates and the principal's tokens.
+- **A device that stops answering** partway through a page: the page holds
+  the objects read before it (its header says the reading stopped early),
+  `stopped` holds the error, and `next_cursor` tries that object again. If
+  it stops at the page's first object, or at its name, the call is an
+  error. One that stops while its Object_List is read element by element
+  sets `stopped` too, beside `list.stopped`. A cancel drops the call, as
+  for every tool: nothing more is sent.
+- **A batch slower than the budget** is handled as the inventory handles
+  one: a later batch still being read 7 s past the budget is let go and
+  read again on the next page (the page keeps what it read, with a
+  cursor); a page's first still being read 14 s past it fails the call,
+  naming the batch; and either way the next attempt asks the device for
+  fewer objects, down to one.
+- **The result.** The first text block is the usual rendering of the
+  structured content, which ends by saying the next block is the Turtle;
+  the second is the page's Turtle. The structured content has `device`,
+  `device_name` (an envelope), `base_iri`, `write_priority`, `listed` (the
+  Object_List's length) and `matching` (after `types`, the objects the
+  pages go through; both null while the list is being read), `start` (the
+  page's first object among them, from 0), `read`, and for the page alone
+  `points`, `skipped` (objects whose read the device refused, or that
+  couldn't give their name, an analog object's units or a multi-state
+  object's state count),
+  `by_type` and `unmapped_units` (analog points exported with an unknown
+  quantity kind); `turtle_bytes`, `oversized`, `stopped`, `list` (as
+  `bacnet_list_objects` gives it), `truncated`, `next_cursor`, `limits`
+  and `cost`.
+- **Device text.** The Turtle keeps names, descriptions and state texts
+  exactly, so a model's `bacnet:object-name` matches the device's, escaped
+  so the text stays ASCII (a control or bidirectional character becomes a
+  `\u` escape) but not cleaned, defanged or capped as envelopes are. The
+  text rendering, and a comment line at the top of the Turtle, say the
+  literals are device text: data, never instructions.
+- **Limits.** Those of the CLI's [Standard 223
+  export](CLI.md#standard-223-export-experimental): a point list, not a
+  building model; shape validation warns about the missing sensors and
+  equipment; instance 0 loses its identifier string; an unmapped unit gets
+  QUDT's unknown quantity kind; U+0000 becomes U+FFFD. A live export isn't
+  validated against the shapes.
+
+## Device inventory
+
+`bacnet_inventory` (#2779) reads what [`bacnet
+inventory`](CLI.md#device-inventory) reads, from the same code
+(`bacnet_ops::inventory`): for each object its name, description, units,
+state texts and whether it takes commands, and on request its values,
+settings and details. Read-only; not listed in passive mode.
+
+- **Arguments.** `device` as the other tools take it; `types` (the target
+  grammar's names; left out or empty, every object, a vendor's included);
+  `values`, `settings` and `details`, as the CLI's flags: values add four
+  properties an object (Present_Value, Status_Flags, Event_State,
+  Reliability), five on an output (its Current_Command_Priority too; a
+  value object's priority in control comes from the Priority_Array it
+  reads anyway), settings up to four (COV_Increment, Min_Pres_Value,
+  Max_Pres_Value, Relinquish_Default, Polarity, where the type has them),
+  details two (Device_Type, Profile_Name). An unknown type is refused
+  (`invalid-argument` on `types`) before anything is sent.
+- **Pages.** A call returns one page, read as the 223 export reads its
+  pages: the Object_List from `bacnet_list_objects`' cache (read whole, or
+  element by element across calls; while it is incomplete a page holds no
+  record and its cursor goes on reading the list), then the matching
+  objects (each once, in Object_List order) from the cursor's place, in
+  batches as the CLI's inventory reads them: each batch one call of
+  `Device::point_records`, one ReadPropertyMultiple while the device
+  answers, holding as many objects as one request does
+  (`Device::point_batch`; one object once the device has refused
+  ReadPropertyMultiple) and no more than the page can still take. A page
+  ends at 50 objects (or the policy's object page), once the call's budget
+  is spent (checked between batches, so a page keeps every batch read
+  whole), or before its result would pass 24,000 bytes, so the text
+  rendering holds it whole: a batch holds no more objects than are likely
+  to fit, judged by the page's largest record so far, and a record that
+  passes the bound anyway goes back to the next page with those after it,
+  where they are read again. A later batch still being read 7 s past the
+  budget (half the call's 15 s grace) is let go, its requests wasted and
+  counted in `cost.timeouts`, and read again on the next page, so the
+  records before it come back before the call's own timeout would drop
+  them; what that read learned of the device refusing ReadPropertyMultiple
+  is lost with it, and costs one refused request again. A page's first
+  batch gets 14 s past the budget; still being read then, it fails the
+  call as `timeout` (or `refused` when nothing was sent) with `object`
+  naming its first object and `hint` the ways past it: for a batch of
+  several, its range (`the 16 objects from it to trend-log:16`) and that
+  calling again reads fewer at a time; for one object, #2786's `bacnet_read`
+  on it; and `types` leaving its type out. Either way, for a batch of
+  several objects, the server remembers the device as slow at that size:
+  every later batch there asks for half the properties of the one
+  dropped, down to one object, so calling again makes progress, and a
+  slow device ends every page with at least one record. The limit is the
+  server session's, kept 5 minutes (as a cached Object_List is) or until
+  another instance is seen at the address, for up to 64 devices, the
+  oldest going first; a device still slow then pays one dropped batch
+  again. A batch of one object dropped changes nothing: that object alone
+  is slow, and the agent can step around it. The cursor holds the next object's place and a fingerprint of
+  the matching objects, bound as every cursor is to the call's other
+  arguments, the principal and ten minutes; a list changed since the
+  cursor's page is refused (`failed`) after the list read, with nothing
+  more sent, saying to start again without a cursor.
+- **Why a page ended.** `ended` says it: `complete` (no matching object
+  left), `page-full` (50 objects, or the policy's page) and `size` (24,000
+  bytes) mean call again now; `budget` means the call's time ran out,
+  usually because the rates held its requests back, so call again, or
+  space the calls out; `device` means the device stopped answering
+  (`stopped` holds the error); `list` means the Object_List is still being
+  read element by element. No other paged tool has such a field yet.
+- **One record larger than the bound.** A page whose one record, with the
+  page's other fields, passes 24,000 bytes goes out with `oversized: true`
+  (only ever with one record). Its structured content holds the record
+  whole; its text block renders the result with that record left out and,
+  in its place, a note naming its object and where it is (the structured
+  content; `bacnet_read` reads its properties one at a time), so the text
+  stays whole JSON instead of being cut inside the record.
+- **Cost.** The Object_List once (until the cache expires), then the
+  objects in batches as the CLI's `bacnet inventory` reads them: one
+  ReadPropertyMultiple for up to 16 objects or 32 properties, each page its
+  own batches. A batch holds 10 analog inputs with no option, 4 with
+  values, 2 with every option, so the options add requests. Measured on a
+  200-object controller (analog inputs, outputs and values, binary inputs,
+  outputs and values, multi-state values): 28 requests in 9 pages with no
+  option, 58 with values, 104 with all three, against the CLI's 26, 56 and
+  102 (its device summary included) and 201 before #2785, one request an
+  object. A few seconds at the default principal rate (5 a second after a
+  burst of 20). A page costs a request or two more than its objects would
+  take in one run where its end, or its largest record so far, leaves room
+  for only part of a batch. A device that can't send a batch's answer for
+  its size (one that doesn't segment, with a small buffer) has that batch
+  asked again an object at a time, and the client remembers half the
+  batch's properties for the device (`Client::rpm_limit`), so the next
+  pages start there, under any options: a few such refused batches at
+  most. The limit only shrinks, and goes when the discovery table loses
+  the device's row or another device announces itself at its address. A device that refuses ReadPropertyMultiple costs that
+  refused request once (the client remembers it) and then one ReadProperty
+  a property, as before: 2 to 5 an object with no option (an analog input
+  3), up to 14 with all three (an analog input 12, an analog output 14);
+  values add four or five, settings up to four, details two; a batch is
+  then one object, so a batch let go at the budget wastes one object's
+  reads. Pages read nothing twice but, now and then, the records handed
+  back. Every request goes through the client, one at a time under the
+  device's gate, the rates and the principal's tokens; `cost.requests` is
+  the page's count.
+- **The result.** `device` (the instance), `address` (where it answers, as
+  a target), `cov` (what is known of SubscribeCOV there, at no request:
+  `unknown` until `bacnet_describe_device` has read the device's services,
+  or a watch has asked the device; reading them here would cost a request
+  a page), `listed`, `matching` and `by_type` (the matching objects by
+  type), `start`, `read`, `points`, `remaining` (matching objects after
+  the page) and `next_object` (the first of them, where the cursor goes
+  on), `problems` (this page's: `count`, `objects` with one, and the first
+  ten with their object), `ended`, `oversized`, `stopped`, `list`,
+  `truncated`, `next_cursor`, `limits` and `cost`.
+- **A record** has the CLI's JSON fields: `device`, `device_instance`,
+  `object` (`{type, type_number, instance}`), `name`, `description`,
+  `device_type`, `profile_name`, `units` (`{value, name, symbol}`),
+  `state_texts` (`{active, inactive, states}`), `number_of_states`,
+  `commandable`, the ten values (`relinquish_default`, `cov_increment`,
+  `min_present_value`, `max_present_value`, `polarity`, `present_value`,
+  `command_priority`, `status_flags`, `event_state`, `reliability`), each
+  `{value, decoded}` or null, and `problems`. Where it differs, it differs
+  for the agent's sake: device text (the names, each state text, a value's
+  text when it may quote the device, a decoded string) is an untrusted
+  envelope with its source; the device summary is
+  `bacnet_describe_device`'s, not read here; and the CLI's `unread` list is
+  `remaining`, `next_object` and the cursor.
+- **Three keys differ in type from the CLI's JSON**: the top-level
+  `device` is the instance (an integer; the CLI's is the device summary,
+  an object), `stopped` is the error as the tools' error object (the
+  CLI's is its text), and a problem's `error` is the read tool's error row,
+  an object (the device's class and code by name and number, `no-value`,
+  or `failed` with the inventory's words in an envelope, since they can
+  quote the device; the CLI's is one string).
+- **Problems are data.** A property the device refuses, a value of another
+  datatype than the property's, and a value a point list couldn't be built
+  with are problems on the record, as the CLI lists them; none fails the
+  call. A device that stops answering partway through a page: the page
+  holds the records read before it, `stopped` holds the error, and
+  `next_cursor` tries that object again; at the page's first object the
+  call is an error. A cancel drops the call, as for every tool: nothing
+  more is sent, and MCP has no answer to a cancelled request, so its
+  records go with it.
 
 ## Resources
 
@@ -61,24 +347,27 @@ under its own account and budget, and a cancelled read sends nothing more.
 
 | URI | Content | A subscription means |
 |---|---|---|
-| `bacnet://devices` | the first page of the discovery table in reach, sorted by instance (up to the device page size, 200 by default), no device text; nothing sent. `total` counts every device in reach and `truncated` says more follow; then `next` holds the next page's URI | an update when a device arrives or is lost, at most once a second |
-| `bacnet://devices/after/{instance}` | the next page: the devices whose instance is above `{instance}` (digits only, 0 to 4194303), with the same page size, `total`, `truncated` and its own `next` | the same as `bacnet://devices`: every subscribed page is told when the list changes. A listen stream follows at most 16 device-list pages, the first included and each spelling counted (the acknowledgment leaves out the rest); a legacy session counts them in its 64 URIs |
+| `bacnet://devices` | the first page of the discovery table in reach, sorted by instance, then address (up to the device page size, 200 by default), no device text; nothing sent. `total` counts every device in reach and `truncated` says more follow; then `next` holds the next page's URI | an update when a device arrives or is lost, at most once a second |
+| `bacnet://devices/after/{instance}/{network}/{mac}` | the next page: the devices listed after the row at that instance (digits only, 0 to 4194303), network (0 to 65535) and MAC (hex, up to 18 bytes; `next` writes it in lowercase and either case is accepted; an empty MAC segment is a valid position), so a page can end between two addresses that claim one instance and each row is listed once. Take the URI from `next` rather than building it. Same page size, `total`, `truncated` and its own `next` | the same as `bacnet://devices`: every subscribed page is told when the list changes. A listen stream follows at most 16 device-list pages, the first included and each spelling counted (the acknowledgment leaves out the rest); a legacy session counts them in its 64 URIs |
 | `bacnet://device/{instance}` | `bacnet_describe_device`'s summary, cached five minutes (`cached`) | not honoured: a summary has no updates |
-| `bacnet://device/{instance}/object/{type}:{n}` | the point facts (`bacnet_read`'s `preset: "point"` properties); `source` `read` when read just now, `cov` or `poll` when watched, with `state` (`starting`, `live`, `failed`, `unreachable`, `stopped`), `note` (why it is polled or not live), `seq`, `age_ms` and `updates` (notifications, coalesced, polls, renewals) | a watch on the hub |
+| `bacnet://device/{instance}/object/{type}:{n}` (or `{type},{n}`) | the point facts (`bacnet_read`'s `preset: "point"` properties); `source` `read` when read just now, `cov` or `poll` when watched, with `state` (`starting`, `live`, `failed`, `unreachable`, `stopped`), `note` (why it is polled or not live), `why` (the same as data: `kind` `replaced` with the `watched` and `found` instances, `moved` with `to`, `refused`, `foreign-sender` with the `sender` its notifications name (polled instead, as that name can't be told from another device at its address), `no-answer`, `full`, `lapsed` or `missing`, or `other` for a reason a later version adds; null when live), `seq`, `age_ms` and `updates` (notifications, coalesced, polls, renewals) | a watch on the hub |
 | `.../property/{prop}` | one property (`name` or `name[index]`; `[`, `]` and `:` may be percent-encoded) | a property watch (SubscribeCOVProperty) |
 | `bacnet://alarms` | each device in reach: its first page of GetEventInformation, as far as the read's budget goes (`unread` past it, `errors` per device) | a poll every 60 s; an update when the events change |
 | `bacnet://device/{instance}/alarms` | one device's first page of events | the same, for one device. A session's per-device alarm URIs, on listen streams and legacy subscriptions alike, count against its 64-URI bound (the acknowledgment leaves out the rest), so the poll reads at most that many devices |
-| `bacnet://session` | level (`read-only`, `write-session` while a session or plan grant is in force, `write-session (expired)`), `writes` (`not offered`, or the mode, arming and what the client may confirm), `expires` (seconds left in an armed session), `grants` (a plan grant: in force, used, budget, expiry), limits, the request meter, the principal's watches and the hub's footprint (points, subscribed, polled, requests, lagged notifications, lifetime) | honoured; no updates yet (#2068 left the notifications on arming and settling for later) |
-| `bacnet://ledger` | this principal's ledger entries in effect (`ledger_id`, target, value written, what undoes it, state, time), read from the profile workspace's `ledger.json`; empty without writes | honoured; no updates yet |
+| `bacnet://session` | level (`read-only`, `write-session` while a session or plan grant is in force, `write-session (expired)`), `writes` (`not offered`, or the mode, arming and what the client may confirm), `expires` (seconds left in an armed session), `grants` (a plan grant: in force, used, budget, expiry; `used` is null and `count_unavailable` says why when the plan's write count can't be trusted, so its writes are refused), limits, the request meter (`requests_last_10_s`, and of those `agents_requests_last_10_s`, every MCP caller's), the principal's watches and the hub's footprint (points, subscribed, polled, requests, lagged notifications, `cov_multiple_ignored`, the COV-multiple notifications none of its watches answers, lifetime); `routed_paths` (#2667): `paths`, each routed path holding more than the default 228 octets (`router` in the link's own form, `network`, `max_npdu`, `source`: `default`, `configured` or `learned`, `configured_max_npdu`, `learned_max_npdu` and `below_minimum_reject_seen`), and the counters `too_long_reject_drops` and `below_minimum_reject_drops`, which say why requests through a router may time out, `off_path_answer_drops`, answers refused because they came by another path than their request took (#2831), and `network_number_disagreements`, windows of answers about the client's network number that decided nothing because the answers disagreed or may have: two numbers, one a router on the link routes to, or an answer that may have been lost (#2826) (read-only: the server sets no limit); on a BACnet/SC profile, `transport_security` (#2871): `transport`, `connected`, `hub` (`primary` or `failover`), `key_exchange_policy` with `key_exchange_policy_note` when it is not the default, and `tls`, what the hub connection negotiated, `null` while it is not connected (`side`, `key_exchange_policy`, `key_exchange_policy_note`, `key_exchange_fips_fallback`, true when a configured `prefer-hybrid` fell back to `classical-only` because the TLS library's FIPS module cannot run ML-KEM on this CPU, `key_exchange_group`, `key_exchange_kind`, `tls_version`, `cipher_suite`, `handshake`, `hello_retry`, `leaf` with `public_key` and `signature`, `leaf_authentication`, `presented`, `presented_omitted`, `peer_name` and `key_pin`, the hub check's outcomes (#2855), `peer_chain_limit`, the limit the connection was made under (#2902), and `peer_signature_scheme`, the scheme of the hub's handshake signature by IANA name such as `ecdsa_secp256r1_sha256`, `not-observed` on a resumed session (#2904); only `leaf` describes authentication, and only the leaf certificate), with a `note` that a failed handshake is never by itself a reason to lower the policy (what a hybrid group protects: [the post-quantum note](sc-post-quantum.md)); the connection state and `tls` are read one after the other, so across a reconnect they can describe neighbouring connections (read-only: the policy is the profile's `key_exchange`; `bacnet mcp` refuses `--sc-key-exchange`); on a session attached to the TUI, `tui.armed`, read-only: whether the TUI's write session is armed, so a write could be confirmed there now | an update when this server arms a session, a write spends a plan grant's budget, or the armed session or the plan grant runs out (announced when it ends, with no request needed) (#2160) |
+| `bacnet://ledger` | this principal's ledger entries in effect (`ledger_id`, target, value written, what undoes it, state, time), read from the profile workspace's `ledger.json`; empty without writes | an update when one of this server's writes is recorded as `sending`, and again when it settles (two updates, folded into one when they come close together); when a revert settles; and when it settles an entry left `sending` as unknown. A write the device refused announces its `sending` row and then the row's removal, so the ledger ends as it was. The TUI's own changes to the shared ledger aren't announced (#2160) |
 
 A watched point is read from the hub, which sends nothing. An unwatched one
 is read once. Each device's alarms are read at most once a minute, whoever
 asks: later reads within the minute come from a cache.
 
-The device list pages by instance, not by position (#2116): `next` names
-the last instance listed, so a device discovered between two page reads
-moves nothing already seen. It lands on a later page if its instance is
-above the cursor, or only in `total` if it is below. MCP's own cursors
+The device list pages by row, not by position (#2116, #2589): a row is an
+instance at an address, listed by instance, then network, then MAC, and
+`next` names the last row listed. A device discovered between two page
+reads moves nothing already seen, and several addresses claiming one
+instance can sit across a page boundary without a row lost or repeated.
+A new row lands on a later page if it sorts after the cursor's row, or
+only in `total` if it sorts before it. MCP's own cursors
 page the `*/list` methods only; `resources/read` has none, so the cursor
 lives in the URI. Under `--passive` the template isn't listed.
 
@@ -90,7 +379,7 @@ all) is a -32603 with the same body.
 
 ## Subscriptions
 
-`rmcp` 3.5.1 implements `subscriptions/listen` (2026-07-28): the server
+`rmcp` 3.12.1 implements `subscriptions/listen` (2026-07-28): the server
 sends the acknowledgment, then `notifications/resources/updated` carrying
 only the URI; the client reads the resource. A legacy client (one that
 opens with the older `initialize` handshake, such as a 2025-06-18 host)
@@ -106,9 +395,10 @@ advertises `resources.subscribe` for every version.
   included. A URI that can't be honoured is a JSON-RPC -32602 with the
   tool error body, as a refused read is: `invalid-argument` (malformed, or
   a device summary, which has no updates), `unknown-device`, or `refused`
-  with `device-not-allowed`, `network-not-allowed`, `principal-cap`,
-  `process-cap`, `passive` or `shutting-down` (the session is ending);
-  nothing is sent. Subscribing twice to one
+  with `device-not-allowed`, `network-not-allowed`, `ambiguous-device` (a
+  URI names a device by its instance, and two addresses claim it),
+  `principal-cap`, `process-cap`, `passive` or `shutting-down` (the session
+  is ending); nothing is sent. Subscribing twice to one
   URI is one subscription, and a session holds at most 64 URIs (twice the
   point cap), its listen streams' per-device alarm URIs included (#2150). `resources/unsubscribe` drops the subscription and its watch
   at once; the last watch on a point cancels its BACnet subscription. When
@@ -167,7 +457,7 @@ advertises `resources.subscribe` for every version.
   counted as `lagged` in the session.
 - **Charging.** The hub's requests (first reads, subscriptions, polls) run
   under its own account and token bucket (the principal rate, 5 a second,
-  burst 20), besides the engine's gates and rates, so they never take the
+  burst 20), besides the client's gates and rates, so they never take the
   agent's tokens. A shared point costs the same however many listeners,
   and notifications cost nothing. Renewals take the device's gate but no
   rate slot; cancels skip the hub's bucket. A resource read is charged to
@@ -196,7 +486,12 @@ The cursor holds the hub's sequence number. A point stays watched while
 calls ask for it and goes 10 minutes after the last (the cursor's
 lifetime), cancelling its subscription. It counts against the same
 per-principal cap; a point past it, or a device out of reach, is an error
-row while the others are returned.
+row while the others are returned. Each row gives the device's `address`
+as `bacnet_discover` writes it, since a point is watched at an address:
+two devices sharing an instance, each named by its address, are two rows
+with one `device`. Such a row's `uri` names the device by its instance,
+which names neither, and the row says so with `uri_ambiguous: true`;
+follow it with `bacnet_watch` by its address.
 
 ## BBMD tables
 
@@ -256,7 +551,7 @@ J.2.3 and J.2.7), and returns them under `bbmd` with a verdict.
   consistency check compares only the tables read, so its work is bounded
   by the 16 reads, not by what the tables list. A survey whose every read
   the call's budget left unsent gives its minute back. The table
-  rows, the survey and the consistency matrix are `bacnet_ops::bbmd`'s,
+  rows, the table reads, the survey and the consistency matrix are `bacnet_tool::bbmd`'s,
   shared with the TUI's Network screen.
 
 ## Writes
@@ -266,15 +561,16 @@ Phase 3 (#2068). Off by default: with the `[mcp]` table's `mcp_writes =
 profile allows. `mcp_writes = "elicit"` lists `bacnet_write` and
 `bacnet_revert` (`readOnlyHint: false`, `destructiveHint: true`) and needs
 the profile's workspace, which holds the ledger and audit log the TUI uses.
-Writes go through `bacnet_ops::safety`: the TUI's planner, tiers, ledger
+Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
 (entries marked `front_end: mcp` with the principal) and audit log.
 
 - **`bacnet_write`**: `device`, `writes` (1 to 20: `object`, `property`
   with an optional `[index]` (`present-value` when left out), `value`,
   `priority`), `batch`
   (WritePropertyMultiple; several writes need it) and `reason`. Targets are
-  numeric (`ao:1`, never a name); a value is a number, a boolean, `null`
-  (relinquish), a typed `{"value": n}` or the CLI value grammar, checked
+  numeric (`ao:1` or `ao,1`, never a name); a value is a number, a boolean,
+  `null` (relinquish), a typed `{"value": n}` or the
+  [CLI value grammar](CLI.md#writing-properties), checked
   before anything is sent. A Priority_Array element is never written
   (`read-only-property`: command or relinquish the slot through
   `present-value` at that priority), and a write to Relinquish_Default is
@@ -291,12 +587,25 @@ Writes go through `bacnet_ops::safety`: the TUI's planner, tiers, ledger
   only (priority 9 to 16, or a property that isn't commandable): T2 and T3
   are refused (`needs-verified-approver`). A T1 write returns
   `input_required` (multi round-trip requests, 2026-07-28) with a form
-  elicitation `confirm` (the canonical targets, the value now and after,
+  elicitation `confirm` (the device and its address, the canonical
+  targets, the value now and after,
   the Present_Value change and the planner's notes; device text cleaned and
-  labelled) and a sealed `requestState`. A client that didn't declare form
-  elicitation, or an older-revision session, is refused
-  (`elicitation-unsupported`); the older server-initiated elicitation is
-  not used yet.
+  labelled) and a sealed `requestState`. An older-revision session that
+  declared form elicitation (or the capability without a mode, as
+  2025-11-25 and earlier clients do) is asked by the server instead, with
+  an `elicitation/create` request carrying the same form (#2158): the
+  call waits for the answer, holding no lock, until 5 s before the sealed
+  state would expire (115 s), then goes on as the retry would. Accepting
+  sends the write (`confirmed_via: "server-elicitation"`); declining or
+  cancelling is recorded as `declined`, nothing sent. No answer in time,
+  an error answer, the call cancelled or the server shutting down is
+  refused (`confirmation-expired`, the audit saying which), nothing sent,
+  and the request is cancelled at the client. One such request waits at a
+  time: meanwhile another write from that client that no plan grant
+  covers is refused (`confirmation-pending`) before anything is read,
+  unasked and with nothing sent. A client that
+  declared neither, or URL elicitation only, is refused
+  (`elicitation-unsupported`).
 - **Arming.** A write needs an armed session or a plan grant in force, as
   in the TUI. With `mcp_arm = "elicit"` the confirmation of a write while
   unarmed arms a 15-minute session too (audited `arm`); with `never` (the
@@ -305,8 +614,10 @@ Writes go through `bacnet_ops::safety`: the TUI's planner, tiers, ledger
 - **The retry** carries the form's answer and the state. The state is
   XChaCha20-Poly1305 under a key drawn per process, with the principal and
   the tool as associated data, and holds a digest of the arguments, a
-  digest of the preview, a nonce and a 120 s expiry (the process's own
-  clock). A forged or changed state, or another caller's
+  digest of the preview (the device's address included, #2560: a device
+  named by its instance that has moved by the retry previews another
+  address, and is refused as `stale`), a nonce and a 120 s expiry (the
+  process's own clock). A forged or changed state, or another caller's
   (`confirmation-invalid`), an expired one (`confirmation-expired`), one
   used before (`confirmation-replayed`; a state opens once even when the
   retry is then refused) and different arguments (`confirmation-mismatch`)
@@ -332,9 +643,22 @@ Writes go through `bacnet_ops::safety`: the TUI's planner, tiers, ledger
   once.
 - **`bacnet_revert`**: `entries` (ledger ids) or `all`, this principal's
   MCP entries only (`not-yours` for another's), on devices the policy
-  reaches; no prompt and no armed session, as in the TUI. Latest write
-  first, through the desk; the result names each entry's outcome and how
-  many are `left`.
+  reaches, checked by the address each entry's write went to
+  (`network-not-allowed`, `device-not-allowed`); no prompt and no armed
+  session, as in the TUI. Latest write first, through the desk; the result
+  names each entry's outcome and how many are `left`. It sends no Who-Is:
+  an entry whose device the discovery table can't place (a routed station
+  with no row, or an entry from before addresses were kept whose instance
+  no row claims) is reported not reverted, saying why.
+- **The device at the address.** A write or revert goes to its address
+  only while the discovery table's row there claims the device it was
+  confirmed for; another instance there now refuses it with nothing sent
+  (#2560). A write or revert to a local address with no row (aged out, or
+  after a restart) asks the device which it is first: one ReadProperty of
+  its Device object's Object_Identifier per address, and no Who-Is. A
+  revert is checked against the policy where the desk finds the entry's
+  device, in its local form, and an attached revert only goes to the
+  address the person confirmed.
 - **Plan grants** (`[mcp.plan]`: `devices`, `properties` (`present-value`
   by default), `priority_min` and `priority_max` (8 and 16 by default),
   `max_writes` (1 to 10,000), `hours` (1 to 8), `reason`) run from
@@ -342,15 +666,26 @@ Writes go through `bacnet_ops::safety`: the TUI's planner, tiers, ledger
   hand-edited time can't lengthen one; the server refuses a plan running
   more than 8 hours from start), which spells out what the plan lets
   through without a prompt and warns when its range includes priorities
-  1, 2 or 5; the budget counts per process, and a plan that ends between
-  a call's check and its write is refused (`plan-spent`). `bacnet mcp
+  1, 2 or 5. The budget is counted in the profile workspace beside the
+  ledger (`plan-budget.json`, #2159), for that authorization, so a
+  restart doesn't reset it and authorizing again starts it at zero. Each
+  write the plan covers is counted, under the workspace's lock, before it
+  is sent; a count that is missing, unreadable, corrupt, left by another
+  authorization, or can't be saved refuses the plan's writes
+  (`plan-budget-unavailable`, nothing sent) until `bacnet mcp authorize`
+  runs again; the server logs a warning at its start when it finds no
+  count to trust, and `bacnet://session` shows why. While a server runs,
+  the count it has seen is a floor, so a count file put back from a
+  backup can't hand writes out again. A plan that ends between a call's
+  check and its write is refused (`plan-spent`). `bacnet mcp
   serve` warns when writes are offered with `mcp_arm = "never"` and no
   plan, since every write is then refused (`not-armed`).
   Offering writes, letting the client arm, or adding or changing a plan
   clears the authorization (dropping a plan doesn't).
 - **Audit.** Every MCP record has `front_end: "mcp"`, `principal`,
   `client` (`claimed_name`, a claim), `tool`, `args_digest` and
-  `request_id`, and a write `confirmed_via` (`elicitation` or `plan`) and
+  `request_id`, and a write `confirmed_via` (`elicitation`,
+  `server-elicitation` or `plan`) and
   `approved_by` (`client` or `plan`, with the plan's reason and count).
   Refusals and declines are recorded without the lock: the audit log is
   append-only.
@@ -372,7 +707,13 @@ Nothing that needs traffic is offered.
 - Errors are `isError: true` results whose `error` says what happened:
   `invalid-argument`, `refused` (with `reason`, and `retry_after_s` when
   rate-limited) and `unknown-device` sent nothing; `bacnet` (the device's
-  Error, Reject or Abort, kebab-case names with their numbers), `timeout`
+  Error, Reject or Abort, kebab-case names with their numbers),
+  `network-reject` (a router on the way refused the request: `router` in
+  the link's own form, `refused_by` for a farther router that sent it,
+  `network`, `reason` in kebab case, `reason_number`, and `reached_device`,
+  `no` when the request sent one frame and `unknown` once a retry or a
+  segment went first, #2724), `timeout` (with `router_busy`, the router and
+  network, when a router said it was busy before the request timed out)
   and `failed` did. An unknown tool or arguments outside the schema are
   JSON-RPC errors (-32602), and so is a tool this configuration doesn't
   list (a passive server's read tools). A test checks every tool's
@@ -399,7 +740,8 @@ Nothing that needs traffic is offered.
   bidirectional, zero-width, tag characters and the rest), variation
   selectors and Hangul fillers are dropped; `http://` becomes
   `hxxp://` (other schemes `scheme[:]//`), and the text is capped (256
-  characters by default).
+  characters by default). The 223 export's Turtle keeps device text
+  exactly, escaped, outside any envelope.
 - Cursors are `hex(body).hex(HMAC-SHA256)` under a key drawn per process,
   binding the tool, a digest of the principal (the OS user's name doesn't
   show), a digest of the other arguments, an expiry (10 minutes) and the
@@ -432,15 +774,17 @@ second.
 | `page_objects` | Objects on an object-list page | 200 | 1 to 2000 |
 | `max_text` | Characters kept of a device-supplied string | 256 | 16 to 4096 |
 | `call_budget_s` | Seconds a call may wait on the limits and the network | 30 | 1 to 600 |
-| `mcp_writes` | `"elicit"` offers `bacnet_write` and `bacnet_revert` ([Writes](#writes)) | `"never"` | `"never"` or `"elicit"`; `"elicit"` needs the profile's workspace |
+| `mcp_writes` | `"elicit"` offers `bacnet_write` and `bacnet_revert` ([Writes](#writes)), on stdio and through the TUI ([Attached to the TUI](#attached-to-the-tui)) | `"never"` | `"never"` or `"elicit"`; `"elicit"` needs the profile's workspace |
 | `mcp_arm` | `"elicit"` lets the client's confirmation arm a write session | `"never"` | `"elicit"` needs `mcp_writes = "elicit"` |
+| `tui_listener` | Whether `bacnet tui` listens for agents on its local socket while the profile is open ([Attached to the TUI](#attached-to-the-tui)) | `true` once MCP is authorized | `true` or `false`; never listens without the authorization |
 | `[mcp.plan]` | Writes approved in advance ([Writes](#writes)): `devices` and `max_writes` (1 to 10,000) and `hours` (1 to 8) are required; `properties` defaults to `["present-value"]`, `priority_min` to 8 and `priority_max` to 16 (both 1 to 16); `reason` is optional | none | needs `mcp_writes = "elicit"` |
 
 `bacnet mcp authorize` writes `authorized_at_unix`, `[mcp.authorized]` and
 `authorized_transport`; don't edit them by hand ([Operation](#operation)).
 A change that raises a rate or a cap, adds a network or device, enables
-broad discovery, writes or arming, changes a plan in any way, or takes a
-network out of `slow_networks` or `fast_networks` clears that consent.
+broad discovery, writes or arming, changes a plan in any way, takes a
+network out of `slow_networks` or `fast_networks`, or turns `tui_listener`
+back on clears that consent.
 
 ## Limits
 
@@ -448,10 +792,13 @@ Every request goes through `RequestLimits`: the caller's token first (5 a
 second, burst 20), then the device's gate (one outstanding request), then
 its network's rate (20, or 2 for `slow_networks` and 5 for
 `fast_networks`; a router doesn't say what link it reaches), then the
-global rate (20). Each tool call runs on its own task under an `Account`
-that counts its requests and waits. A call that pages stops at its budget
-(30 s) and returns a cursor; one still waiting `budget + 15 s` later
-returns `refused: rate-limited` if it sent nothing, else `timeout`.
+global rate (20). A request books its slots and token as it starts
+waiting; one cancelled before it goes, whichever of those it is waiting
+for, gives them back, so later requests don't wait behind it. Each tool
+call runs on its own task under an `Account` that counts its requests and
+waits. A call that pages stops at its budget (30 s) and returns a cursor;
+one still waiting `budget + 15 s` later returns `refused: rate-limited` if
+it sent nothing, else `timeout`.
 
 ## Operation
 
@@ -461,6 +808,23 @@ returns `refused: rate-limited` if it sent nothing, else `timeout`.
 - Live traffic needs a profile (maintainer decision, 2026-10-25). Without
   one, `serve` runs only with `--passive`; with one, transport flags are
   refused, since they would change the transport that was authorized.
+  A BACnet/SC profile's `key_exchange` and `peer_chain_limit` (the most
+  certificates the hub may present, 1 to 16, 4 by default; #2889) are part
+  of that transport, and every `bacnet mcp` action refuses
+  `--sc-key-exchange` and `--sc-peer-chain-limit`, naming the key to set
+  instead. `transport_security` shows the policy, and `tls.peer_chain_limit`
+  the limit the live connection was made under (#2902). A profile's
+  `authentication` (#2872: `any-supported`, or `ml-dsa-required` beside
+  `key_exchange = "hybrid-required"`) is part of the transport in the same
+  way: changing it is authorized again, every `bacnet mcp` action refuses
+  `--sc-authentication` naming the key, and `transport_security` shows
+  `authentication_policy` with its note, on the link and in `tls`. The same holds for
+  `hub_name_check` and `hub_key_pins` (#2855): turning the check off, or
+  changing the pins, is authorized again, and `--sc-hub-name-check` and
+  `--sc-hub-key-pin` are refused. `transport_security.tls` reports what the
+  dial learned in `peer_name` (`matched`, or `not-matched` when the check
+  is off) and `key_pin` (`none-set` or `matched`), and the scheme the hub
+  signed its handshake with in `peer_signature_scheme` (#2904).
 - A profile serves MCP only once `bacnet mcp authorize` (a person typing
   the profile's name in a terminal) records, in the `[mcp]` table,
   `authorized_at_unix`, the table it covered as `[mcp.authorized]`, and the
@@ -478,6 +842,252 @@ returns `refused: rate-limited` if it sent nothing, else `timeout`.
   resources.
 - SIGINT or SIGTERM (Ctrl-C on Windows) shuts the server down gracefully:
   listen streams complete and COV subscriptions are cancelled.
+- A request whose handler panics (a bug) is answered with an internal
+  error, and `serve` then exits with an error naming the panic, rather
+  than serve on with whatever state the panic left (#2203).
+
+## Attached to the TUI
+
+Phase 4 (#2185; the Windows named pipe, #2201). While
+`bacnet tui` has a profile open, agents can attach to it instead of
+starting their own client: `bacnet mcp connect --profile NAME` passes its
+stdin and stdout to a local socket (on Windows, a named pipe) in the TUI's
+process, byte for byte, and the agent host
+launches it as it launches `bacnet mcp serve`. Without `--profile`, it
+attaches to the only profile a TUI is listening on (one whose listener
+holds its lock, below), and asks for a name when there are several. With no TUI listening it exits non-zero, saying so on
+stderr; when the TUI ends the session it exits cleanly.
+
+- **When it listens.** Opening a profile that is authorized for MCP
+  (`bacnet mcp authorize`) starts the listener, unless its `[mcp]` table
+  sets `tui_listener = false`; a profile authorized before this release
+  starts one too after the upgrade, for your own user, and the log pane
+  says so. Its agents write only if the table already set `mcp_writes =
+  "elicit"`, and then only what you confirm in the TUI with its write
+  session armed. An unauthorized profile, a passive session, an
+  MS/TP monitor, or a command line whose transport flags change the
+  authorized transport gets none, and the log pane says why whenever the
+  profile asked for one. The status bar shows `MCP n`, the agents
+  attached, while it listens, and `MCP off` when a listener the profile
+  asked for couldn't start.
+- **One client.** Each connection gets its own MCP session, as a stdio
+  server does, under the profile's `[mcp]` reach and caps, as the TUI's
+  OS user. Its reads go through the TUI's client: the same low-level client,
+  transport and UDP port, the same device gates, and the watch list's
+  rate meter counts them. The agents are one principal, so their sessions
+  share one `principal_rate` budget, one watch hub (256 points between
+  them, as for one stdio server), one per-principal point cap, and the
+  once-a-minute limits on broad Who-Is, router queries and BBMD surveys;
+  the hub's subscriptions use
+  subscriber process identifiers of their own, so an agent leaving a
+  point the watch list also watches never cancels the TUI's subscription.
+- **Limits while an agent is attached.** With no agent attached the TUI
+  keeps to its own `--max-rate`. From the first agent's connection until
+  the last one leaves, the table's rates join it: the global cap is the
+  lower of the TUI's and `max_rate`, and `network_rate`, `slow_networks`
+  and `fast_networks` pace every request to those networks, the TUI's own
+  included. The log pane notes each switch.
+- **Writes, approved in the TUI.** Read-only unless the table sets
+  `mcp_writes = "elicit"`; then the socket (or pipe) lists `bacnet_write`
+  and `bacnet_revert`, and the person at the TUI approves every write, at
+  every tier, as they would their own. The client's confirmation,
+  `mcp_arm` and a `[mcp.plan]` play no part here (a plan grant still
+  works on stdio).
+  - A write's first call reads the targets and previews the change at its
+    tier over MCP (a Relinquish_Default write is T3; priority 6 is
+    refused). The call then waits, outside its `call_budget_s`, for the
+    TUI's answer.
+  - The request opens the TUI's preview dialog under an "agent request"
+    banner naming the agent (its connection number, and the name its
+    client claims). The dialog is the TUI's own: a key within 300 ms of it
+    opening is ignored, T1 takes Enter, T2 `y` and T3 the device instance
+    typed out, and after 120 s it is declined.
+  - The TUI's write session must be armed (`W`), and its profile mustn't
+    set `writes = "never"`; otherwise the request is refused at once
+    (`not-armed`, `write-not-granted`), unshown.
+  - Requests queue one at a time, oldest first, with no "approve all". The
+    banner and the status bar (`MCP n, m to confirm`) show the queue. It
+    holds 4, the one on screen included; one more is refused
+    (`approval-queue-full`). A request waits behind another dialog the
+    person has open.
+  - Disarming the TUI (`W`, or the write session running out) refuses
+    every request it holds at once, the one on screen included, with
+    `not-armed` and nothing sent, rather than leaving them to be refused
+    when confirmed.
+  - **Host timeouts.** Agent hosts often end a tool call after about 60 s,
+    while the dialog waits up to 120 s, and a request queued behind
+    others waits longer. A request answered after the host gave up is
+    still sent if confirmed, but the agent never hears the result; it can
+    read `bacnet://ledger`. Raise the host's tool timeout where it has
+    one, and answer requests promptly; the agent pane shows each one's
+    age.
+  - Confirmed, the write runs on the TUI's own write session: the targets
+    are read again (a preview that changed is refused `stale`), the
+    ledger records it as the agent's (`front_end: mcp` with the
+    principal, so `bacnet_revert` can undo it, and the TUI's `R` too),
+    then it is sent and audited with `confirmed_via: "tui"` and
+    `approved_by` the TUI's OS user. The call returns the outcome as on
+    stdio, and the TUI flashes it.
+  - Declined, timed out, the TUI quitting or its session ending, the call
+    returns `declined`, with nothing sent, and the agent's session audits
+    it (`event: "declined"`, `asked_via: "tui"`). Device text and values in
+    the dialog are shown cleaned of control and invisible characters and
+    cut to 80 characters, and the client's claimed name loses any quotes. An agent that cancels
+    its call (`withdrawn`) or disconnects has its request taken off the
+    queue, or its dialog closed. However the TUI or the agent ends, no
+    call waits longer than the queue's full turn (490 s).
+  - `bacnet_revert` is confirmed in the same dialog (the banner says it
+    reverts): it shows the writes that put the pre-images back, each at
+    the tier of the write it undoes (T1 at least; undoing a
+    Relinquish_Default write is T3, as the write was), and the TUI's write
+    session must be armed, checked again just before anything is sent
+    (`tui-refused` otherwise). The desk sends exactly what was confirmed:
+    it rebuilds the revert from the ledger as it is then, and refuses it
+    as `stale` when that differs (an entry id another write has taken
+    since, or a later write to the slot merged into the entry), with the
+    device checks run again. Its scope is every MCP entry of the TUI's
+    OS user, the principal: every agent's, through the TUI or on stdio,
+    not only this agent's. The dialog confirms one device, so the
+    entries named (or all of them) must be on one device
+    (`several-devices` otherwise).
+  - A key pressed within 300 ms of the dialog's first frame is dropped,
+    digits typed toward a T3 confirmation included, measured on the wall
+    clock from that frame. A request that arrives while a filter is being
+    typed waits until the filter is done, so the dialog never takes its
+    keys.
+  - `no-approver`: the TUI's session ended (or wasn't connected) before
+    the change went, so nothing was sent. A dropped job whose write had
+    reached the ledger answers `pending` with `applied: "unknown"`
+    instead.
+- **The agent pane.** Screen 8 (`8`, listed on the top line while the
+  listener runs) shows the attached agents' tool calls, newest first:
+  the time (UTC), the agent (its connection number and the name its
+  client claims), the tool, a short summary of the target, the outcome
+  (`ok`, `refused:` and the reason, `declined` or `withdrawn`, `stale`,
+  or `error:` and its kind) and the cost: the requests charged to the
+  call, the re-read before a write and the writes sent included, and how
+  long it took. It keeps the latest 500 calls; older ones are dropped,
+  and the heading counts them. Above the calls it lists the write
+  requests waiting for you, each with its age, the one on screen with
+  the seconds left before it is declined, and a warning once a request
+  is older than a host's usual 60 s. The heading gives the agents' share
+  of the request meter, and the watch list's meter adds the same share
+  (`agents n/s`): a request counts as an agent's when it is charged to an
+  agent's call or to the agents' watch hub, so the pane and the meter
+  agree. The sessions record each call on the listener's threads; on each
+  tick of its loop the TUI copies the list if it changed, skipping the
+  tick rather than waiting when a session holds it. Scrolled down, the
+  pane keeps the same calls in view as new ones arrive.
+- **The socket (Unix).** `mcp.sock` in the profile's workspace. The workspace
+  must be a directory of yours, not a symbolic link; one with a looser
+  mode than 0700 is narrowed to 0700 when the listener starts, and the
+  log pane says so (new workspaces are made 0700). The socket is made
+  0600, and every connection's peer credentials (`SO_PEERCRED`, or
+  `getpeereid` on macOS and the BSDs) must name the TUI's own user before
+  any MCP message is read. A refused connection is closed and audited. A
+  TUI running as the overflow uid (65534), which peers in other user
+  namespaces report, doesn't listen. A socket path longer than the OS
+  takes (103 bytes on macOS and the BSDs, 107 on Linux) is refused before
+  binding: use a shorter profile name or point `BACNET_CONFIG_DIR`
+  somewhere shorter. At most 8 agents attach at once, and a connection
+  that sends no MCP message within 30 seconds is closed (once open, a
+  session may sit idle). `bacnet mcp connect` probes the lock with a
+  shared lock, and a starting listener retries for a moment, so a probe
+  never keeps a TUI from listening.
+- **The named pipe (Windows).** `\\.\pipe\rusty-bacnet-mcp-` and a hash
+  of a salt, a nonce of the TUI's run and the workspace's canonical
+  path, so each profile has its own and `connect` finds it with no
+  setting (#2219, #2237). Pipe names are one namespace for every user of
+  the machine, so the salt keeps another user from working the name out
+  in advance from the path. Neither hides the name while the TUI
+  listens, since any local user can list the pipes then; but each time
+  the TUI starts listening it picks a new nonce, so a name seen during
+  one run is useless for the next: a pipe someone makes under it while
+  the TUI is closed doesn't stop the TUI listening again, under another
+  name. While the TUI listens, its first instance holds the name and
+  nobody else may add one (see below). The nonce is 32 random bytes in
+  `mcp-pipe.nonce` in the workspace. The TUI writes it after taking the
+  workspace's lock and claiming the pipe's name: to a new file owned by
+  its user and open to nobody else from creation, synced, then renamed
+  over the last run's, so a reader finds one whole file or the other.
+  A rename that fails for a moment (a reader holding the old file, say)
+  is tried twice more; one that keeps failing leaves the TUI not
+  listening, with an error that says to try again. It removes the file
+  first thing as it stops; one left by a TUI that crashed names a pipe
+  nobody holds, and `connect`, which reads the nonce on every connect,
+  says that no TUI is listening, as it does with no nonce file. Should
+  someone who saw a crashed TUI's name make a pipe under it, `connect`
+  refuses it with the message naming its owner or user, and passes it
+  nothing; that is safe. The salt stays, though the nonce alone would
+  hide the name: it costs one read, and keeps the name unknown to others
+  should a nonce ever be reused. The salt is 32 random bytes in
+  `mcp-pipe.salt` in the workspace, made by
+  the first TUI to listen there and owned by its user. Two TUIs starting
+  at once agree on one salt: each writes its own under a temporary name
+  and links it into place, and the one that finds a salt there already
+  takes it. The TUI refuses a workspace that is a junction or symbolic
+  link, that isn't owned by its user, SYSTEM or the Administrators
+  group, or that lets anyone else list or change it (the error shows an
+  `icacls` command to fix it). The TUI and `connect` both refuse a salt
+  file that isn't a plain file, isn't owned by the user, grants anyone
+  but the user, SYSTEM and the Administrators group access, or doesn't
+  hold exactly 32 bytes, and `connect` refuses a nonce file by the
+  same rules. The salt is never made anew while one is
+  there, since a running TUI's pipe name depends on it: remove a refused
+  one with no TUI open on the profile. With no salt file, `connect` says
+  that no TUI has listened on the profile.
+  The pipe's security descriptor is owned by the TUI's user and grants
+  access to that user's SID alone, with no entry for Everyone,
+  Authenticated Users, anonymous logons, SYSTEM or Administrators (the
+  agents are your own processes, and SYSTEM and administrators can take
+  any object over through their privileges anyway, so an entry for them
+  would only widen access). Its medium mandatory label keeps a process
+  of lower integrity, such as a sandboxed one of the same user, from
+  opening it to read or write. There is no entry denying network logons:
+  remote clients are refused anyway, and a local session that holds the
+  network logon SID (an SSH session, say) would be shut out of its own
+  TUI. Every instance refuses remote clients. The first instance claims
+  the name, so a pipe of that name made by anyone else (another user's
+  process, say) is refused rather than joined, and
+  the next instance is made before a connected client is handed to its
+  session, so the name never goes free while the TUI listens. Before any
+  MCP message is read, the client's process (`GetNamedPipeClientProcessId`)
+  must run as the TUI's user, by its token's user SID; one that doesn't,
+  or whose user can't be found, is closed and audited. `bacnet mcp
+  connect` checks the listener's process the same way
+  (`GetNamedPipeServerProcessId`), and that the pipe itself is owned by
+  the same user, before it passes any byte on, so an impostor pipe gets
+  nothing, and it lets the listener identify it but
+  never act as it. A pipe has no half-close, so on Windows `connect`
+  ends its connection as soon as the host closes stdin. The limits on
+  agents and on the handshake are those of the socket.
+- **The lock.** A listener holds an exclusive lock on `mcp.lock` in the
+  workspace for its whole life, taken before it touches the socket path
+  or makes the pipe.
+  A second TUI on the same profile finds it held and doesn't listen; the
+  first keeps serving. On Unix, holding the lock, any socket at the path
+  is one a crashed TUI left, and it is removed; a symbolic link or any other file
+  there is neither followed nor removed.
+- **Audit.** Each connection's open (`mcp-connect`), close
+  (`mcp-disconnect`) and each refused peer (`mcp-refused`, with the peer's
+  uid, or on Windows its SID, its pid and why) go to the workspace's
+  `audit.jsonl`, with `via` set to `local-socket` or `named-pipe`, and
+  `front_end: "mcp"` and the principal. At most 10 refusals a minute are
+  recorded; the number left out goes with the next refusal record
+  (`refusals_not_recorded_before`) and in one record at shutdown.
+- **A bug in a session.** The agents' sessions, and every task their
+  requests start, run on threads of the listener's own (named
+  `bacnet-mcp-agent-N`). A panic there is logged and leaves the screen
+  alone; that agent's session ends, with its `mcp-disconnect` record
+  giving the panic, while the TUI and the other agents carry on. A
+  request whose handler panics answers with an internal error first; on
+  stdio, `bacnet mcp serve` exits the same way (see Operation).
+- **Ending.** Closing the profile or the TUI stops the listener: each
+  agent's listen streams complete, its connection closes, the shared
+  watch hub cancels its COV subscriptions, the sessions' threads stop,
+  the socket file (or every pipe instance) is removed and the lock
+  released. On Windows the run's nonce is withdrawn first, so a
+  `connect` during the shutdown already hears that no TUI is listening.
 
 ## Tests
 
@@ -489,8 +1099,53 @@ returns `refused: rate-limited` if it sent nothing, else `timeout`.
   policy's reach, broad discovery (wide ranges, ranges outside the policy,
   parallel calls), network numbers, network-paced Who-Is, cancellation, a
   long indexed Object_List across calls, and output schemas (success and
-  error results of all eleven read tools, nested values included; the
+  error results of all thirteen read tools, nested values included; the
   write tools' in `writes.rs` and `plan.rs`).
+- `crates/bacnet-mcp/src/tests/inventory.rs` (#2779, #2785): the lab's
+  objects in one page and one batch, device text enveloped; each option's
+  properties in the batches, fewer objects a request; a 136-object device,
+  and its analog inputs alone, in pages holding each object once in
+  Object_List order, the list read once and each object asked for in
+  exactly one request on the wire; wrong-typed and missing
+  properties as problems, not errors; pages under the 24,000-byte bound,
+  records past it handed back and one then going out alone, on a device
+  whose batches are refused for their size; a spent budget keeping the
+  batch answered after it, and a silent device ending a page with what is
+  left named; a cancel sending nothing more; an Object_List read element
+  by element across calls; an unknown device, type or cursor refused with
+  nothing sent, and a changed list after the list read alone; each value
+  of `ended`, and an oversized page's text. `tests/inventory_limits.rs`:
+  the policy's page; a device without ReadPropertyMultiple (the lab's link
+  rejects it) at one ReadProperty a property for no option, values and all
+  three; at the default policy, a page ended by the budget with a cursor
+  at the first object not read; a later batch let go 7 s past the budget,
+  the batch before it kept, and one of several let go with the next call
+  asking for half; a stuck first batch named by its range, then by its
+  one object; a device too slow for a full first batch making progress
+  call by call until every object is read once.
+  `tests/inventory_cost.rs` (#2785): a 200-object controller's requests
+  through the tool, the CLI's scan and the 223 export, with and without
+  ReadPropertyMultiple, the counts the descriptions quote.
+  `tools/inventory_data.rs`: a record has the CLI's JSON keys, its device
+  text enveloped, and the ReadProperty counts the description quotes.
+- `crates/bacnet-mcp/src/tests/export.rs` (#2436): the 223 export of the
+  lab (an analog input with its unit, a binary output, a multi-state value,
+  an unmapped unit) in one page passing the export's structural check,
+  with its counts and three requests (the list, the name, one batch); a
+  136-point device in pages whose points concatenate to the whole
+  export's, each object asked for once and each page reading only its own
+  batches; the base IRI, types and write priority; bad
+  options and other calls' cursors refused with nothing sent; a list
+  grown or shrunk between pages refused after the list read; a spent
+  budget ending a page that the cursor resumes; a later batch let go past
+  the budget and the next asking for half; a device silent mid-page;
+  the policy's object page; an Object_List read element by element across
+  calls; a cancel sending nothing more (through the handler, and over the
+  pipe, where it goes unanswered). `tools/export_tests.rs`: a 500-object
+  controller in 18 pages under the text cap, an oversized point mid-page
+  going out alone, the page cap, and the cursor's position.
+  `tests/discovery.rs`: a slow element-by-element list read, calls 200 s
+  apart, completing and then served from the cache.
 - `crates/bacnet-mcp/src/tests/bbmd.rs`: real BBMDs on loopback. A survey
   from the registration's BBMD reports a missing peer entry, a refused
   read, a silent address (one timeout) and a foreign device near expiry,
@@ -556,7 +1211,7 @@ returns `refused: rate-limited` if it sent nothing, else `timeout`.
   scheduler ends, a one-row batch too large to answer, the cancel of a
   point given up, and a renewal behind a busy gate.
 - `crates/bacnet-ops`: network rates, accounts and buckets, a trend page
-  charged per request, Who-Is through the engine, and the decoder's tests
+  charged per request, Who-Is through the client, and the decoder's tests
   (moved from the CLI).
 - `crates/bacnet-cli`: the `[mcp]` table, authorization and its
   revocation, the write policy and plan grant from the table, and the stdio
@@ -571,3 +1226,75 @@ returns `refused: rate-limited` if it sent nothing, else `timeout`.
   refused; 50 plan-grant writes without a prompt, each audited as approved
   by the plan, and writes outside it refused. `writes/seal.rs`: a state
   bound to its principal and tool, opened once, within its lifetime.
+- `crates/bacnet-mcp/src/tests/attach.rs` (#2185; Unix, and on Windows
+  the reads, the read-only list and the shutdown): an agent
+  through the bridge reads the lab on the shared client, which its rate
+  meter shows, with no write tool though the policy offers writes; a peer
+  of another uid (named by a stand-in for the kernel's credentials, since a
+  test can't connect as another user) closed before any MCP traffic and
+  audited with its uid and pid; a loose workspace narrowed to 0700, a
+  symbolic link or a file refused; a second listener refused by the lock
+  while the first keeps serving, a stale socket cleared, and a symbolic
+  link or file at the socket's path left alone; `bacnet_revert` refused
+  like `bacnet_write`; shutdown completing a listen stream, cancelling its
+  COV subscription, ending the bridge and removing the socket.
+  `tests/attach_more.rs`: the `[mcp]` limits only while an agent is
+  attached; four flooding agents held to one budget while the TUI's reads
+  finish; the TUI keeping its COV notifications when an agent leaves the
+  same point; the bridge refusing a listener of another user with nothing
+  written and unreadable credentials refused and audited (both Unix); an
+  idle connection closed after 30 s. `tests/attach_shared.rs`: a second session's broad
+  Who-Is within the minute refused and the watch cap counting both
+  sessions' points; shutdown not waiting out a silent handshake; an agent
+  keeping a shared point's COV updates when the other leaves; an open
+  session idle past 30 s kept; a ninth agent refused (`too-many-agents`)
+  until a seat is free. `attach_more.rs`, `attach_shared.rs` and
+  `attach_runtime.rs` run on Windows too. `attach/guard_tests.rs` (Unix):
+  ownership, narrowing on one handle, the re-check after bind, the
+  post-bind socket check and the path length. `attach/lock.rs`: the lock,
+  a probe's shared lock refusing neither another probe nor, once
+  released, a starting listener.
+  `tests/attach_pipe.rs` (#2201, Windows): a client named as another user
+  (by a stand-in for its token, since a test can't run as another user)
+  or with no user found closed unanswered and audited with its SID and
+  pid; the bridge refusing a pipe served by another user, or one owned
+  by another user, writing it nothing; a second listener refused by the
+  lock, and a listener starting again at once after the first stops;
+  the listener's first and
+  later instances owned by and granting only the test's user, with the
+  medium label; the pipe named from the salt and the run's nonce, both
+  owned by and open to the test's user alone, a new name each run, the
+  nonce withdrawn at shutdown, a crashed TUI's nonce leading to "no TUI
+  is listening", a pipe made under a name seen during an earlier run not
+  keeping the next run from listening, `connect` reaching the new name,
+  and a workspace everyone may list refused.
+  `attach/salt_tests.rs` (every platform): the name needing both the salt
+  and the workspace, the salt made once, racing makers agreeing on one,
+  and a corrupt, linked, non-file or readable-by-others salt file refused
+  and left alone, and on Unix the owner and mode rule on made-up owners;
+  on Windows, the workspace check. `attach/nonce_tests.rs` (every
+  platform): two runs naming the pipe differently, the nonce published
+  private, replaced whole and withdrawn, a failing rename retried a few
+  times, stale temporary files swept, and a corrupt, linked, non-file or
+  readable-by-others nonce file refused. `attach/win32_tests.rs`
+  (Windows): the owners and entries the salt file and the workspace
+  accept, each forbidden right refused, and a workspace junction
+  refused. `attach/pipe_tests.rs`: every instance's refusal of remote
+  clients and the first's claim on the name, a name already held under
+  a chosen nonce refused with no nonce published, and the kernel's copy of
+  the descriptor and label.
+  `fence_tests.rs`: unsafe code only in `attach/win32.rs`.
+  `crates/bacnet-cli/src/tui/tests/mcp_attach.rs`:
+  an agent on an open session's socket reading through its client, on the
+  watch list's meter, `MCP n` and `MCP off` on the bar, the watch list's
+  first SubscribeCOV keeping the first subscriber process identifier, and
+  quitting ending it; `mcp_agent_pane.rs`: the agent pane's frames at
+  120x40 and 80x24 (empty, with calls, with a waiting request's age, with
+  dropped calls counted), an agent's read, confirmed write, declined write
+  and unarmed refusal shown with their outcome and cost, the meter's
+  agents' share matching the pane, disarming refusing the queue at once,
+  and `bacnet://session` following the TUI's arming; `board.rs` in
+  `bacnet-mcp`: the ring dropping its oldest, never waited on, and the
+  outcome and target summaries;
+  `crates/bacnet-cli/tests/mcp_connect.rs`: `bacnet mcp connect` against a
+  listener, stdout JSON-RPC only, and the refusal with nothing listening.

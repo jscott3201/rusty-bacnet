@@ -1,395 +1,49 @@
-//! Outstanding confirmed reports, their acknowledgment and the pause after a
-//! failure (#896).
-//!
-//! A confirmed COV notification completes its references' baselines only when
-//! the subscriber acknowledges it
-//! ([`CovSubscriptionTable::complete_observation`]). Until then its coordinate
-//! has one outstanding report, marked with that report's ticket. The coordinate
-//! is an ordinary or Single subscription, or a whole COV-multiple context: every
-//! notification to a context has to carry all the timestamped changes queued for
-//! it (Clauses 13.1, 13.16.3.1.2.3 and 13.17.1.1.5), so one reference's report
-//! cannot be outstanding while a sibling's goes out.
-//!
-//! Fanouts skip a marked coordinate, so its later changes wait. The Ack clears
-//! the mark and hands the coordinate's references to [`CovRevisits`], and the
-//! server then reports, in one notification, whatever changed meanwhile.
-//!
-//! A report that runs out of retries or is answered with an Error clears its mark
-//! and holds its coordinate off for one full retry cycle. Fanouts inside the
-//! hold-off skip the coordinate and schedule nothing. The first fanout after it
-//! reports the change again; for a context it hands every reference to one
-//! follow-up, since the failed report's changes may sit on other objects. A
-//! subscriber that stopped answering, or keeps refusing, therefore costs at most
-//! one delivery attempt per hold-off however often its objects change, and
-//! cannot keep the in-flight slots to itself. Shutdown and cancellation clear
-//! the mark without a hold-off, and so does a report DeviceCommunicationControl
-//! ends at a retry (Clause 16.1): the subscriber did not fail, so its coordinate
-//! is free to report again as soon as initiation is enabled.
-//!
-//! The standard delivers a confirmed notification with the usual APDU timeout and
-//! retries (Clause 5.4.4) and asks nothing further once they end. Reporting again
-//! after a hold-off is local policy.
-//!
-//! A replaced ordinary or Single subscription starts with a fresh marker. A
-//! context gets one when its route changes, and when a re-subscription that
-//! lists references arrives while it is busy, so the initial report is not held
-//! behind the old one (Clauses 13.14.2 and 13.16.2). The old marker is fenced:
-//! its outstanding report stops retrying, and can neither complete nor unmark
-//! the coordinate.
-//!
-//! A fenced report's outcome no longer counts, yet it may have reached the
-//! subscriber. So when the old marker owed a follow-up (its report was
-//! outstanding, or had failed and was holding off or owed), every reference of
-//! the context is evaluated again, and the untimestamped references that report
-//! carried and the re-subscription kept first forget their baselines (#923).
-//! The follow-up then reports their current value even if it went back to the
-//! baseline, which the subscriber would otherwise keep showing. References the
-//! report did not carry keep their acknowledged baselines, so the follow-up does
-//! not grow to the whole context. Timestamped references need no reset: the
-//! fenced report's history returns to their queue, and a change back is captured
-//! as one more change, so the subscriber ends at the current value.
-//!
-//! Without a fence the same gap remains, and is accepted: a failed report keeps
-//! its baselines, so if it did arrive (only its Acks were lost) and the value
-//! goes back before the follow-up, nothing is sent again. A fence after the owed
-//! follow-up has been taken clears nothing either.
+//! The server's side of a confirmed COV report (#896): the worker's wake-up
+//! for a fence, and the queues of references owed a fresh evaluation, now
+//! or once there is room for their report: an invoke ID (#2661), a slot of
+//! the in-flight pool and one of their peer's in-flight slots (#2671). The
+//! flight itself is plain state in the table; `flight.rs` has the policy.
 
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
+use bacnet_device_core::cov::{CovSubscriptionKey, MultipleContextKey};
+use bacnet_types::sync::MutexExt;
 use tokio::sync::Notify;
-use tokio::time::Instant;
+use tokio::sync::futures::Notified;
 
-use super::observation_order::{ObservationTicket, PreparedCovCompletion};
-use super::{
-    CovSubscriptionKey, CovSubscriptionSnapshot, CovSubscriptionTable, MultipleContextKey,
-};
+use super::{AtomicCovCounters, Token};
 
-#[derive(Debug, Default)]
-struct FlightState {
-    /// Ticket of the outstanding report, or zero for none.
-    ticket: u64,
-    /// End of the hold-off after a failed report. Once it has passed, a
-    /// context still owes one follow-up of all its references.
-    hold_until: Option<Instant>,
-    /// Replaced by a fresh marker: an outstanding report stops retrying.
-    fenced: bool,
-    /// References the outstanding report carried, kept while a failed one is
-    /// holding off or owed, and cleared once it is acknowledged or its owed
-    /// follow-up is taken.
-    carried: HashSet<CovSubscriptionKey>,
-}
-
-#[derive(Debug, Default)]
-struct FlightShared {
-    state: Mutex<FlightState>,
-    fenced: Notify,
-}
-
-/// Outstanding confirmed report and hold-off of one coordinate, shared by every
-/// snapshot of it. For a Multiple context it also identifies the current route
-/// incarnation: replacing it fences snapshots taken before.
-#[derive(Debug, Clone, Default)]
-pub(super) struct FlightMarker(Arc<FlightShared>);
-
-impl FlightMarker {
-    fn state(&self) -> MutexGuard<'_, FlightState> {
-        // A panic while holding this lock leaves only plain values.
-        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Whether both handles name the same coordinate incarnation.
-    pub(super) fn same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-
-    /// If a report is outstanding, or a failed one is still holding off or
-    /// owed, the references it carried.
-    fn owed_carried(&self) -> Option<HashSet<CovSubscriptionKey>> {
-        let state = self.state();
-        (state.ticket != 0 || state.hold_until.is_some()).then(|| state.carried.clone())
-    }
-
-    /// No outstanding report and no hold-off in force at `now`.
-    fn idle(&self, now: Instant) -> bool {
-        let state = self.state();
-        state.ticket == 0 && state.hold_until.is_none_or(|until| now >= until)
-    }
-
-    /// End of a hold-off still in force at `now`, with no report outstanding.
-    fn holding_until(&self, now: Instant) -> Option<Instant> {
-        let state = self.state();
-        state
-            .hold_until
-            .filter(|until| state.ticket == 0 && now < *until)
-    }
-
-    /// Clear a hold-off that has passed, reporting whether there was one.
-    fn take_owed(&self, now: Instant) -> bool {
-        let mut state = self.state();
-        let owed = state.ticket == 0 && state.hold_until.is_some_and(|until| now >= until);
-        if owed {
-            state.hold_until = None;
-            state.carried.clear();
-        }
-        owed
-    }
-
-    /// Whether `ticket` is the outstanding report.
-    pub(super) fn holds(&self, ticket: ObservationTicket) -> bool {
-        self.state().ticket == ticket.get()
-    }
-
-    /// A fresh marker replaced this one: stop its outstanding report.
-    pub(super) fn fence(&self) {
-        self.state().fenced = true;
-        self.0.fenced.notify_waiters();
-    }
-
-    /// End the report `ticket` if it is still outstanding.
-    fn settle(&self, ticket: ObservationTicket, hold_until: Option<Instant>) {
-        let mut state = self.state();
-        if state.ticket == ticket.get() {
-            state.ticket = 0;
-            state.hold_until = hold_until;
-            if hold_until.is_none() {
-                state.carried.clear();
-            }
-        }
-    }
-}
-
-/// Why [`CovSubscriptionTable::begin_confirmed`] refused a report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BeginRefusal {
-    /// A reference was removed, replaced, moved to another route or expired
-    /// since it was captured. Its live state deserves a fresh look.
-    NotCurrent,
-    /// The coordinate already has an outstanding report, is holding off after
-    /// a failure, or was acknowledged since it was captured. That outcome owns
-    /// the follow-up.
-    Busy,
-}
-
-/// The outstanding confirmed report of one notification, on its one
-/// coordinate: a subscription or a whole context.
+/// The outstanding confirmed report of one notification, as its worker
+/// holds it: the token its outcome goes back with
+/// ([`CovSubscriptionTable::delivered`](super::CovSubscriptionTable::delivered))
+/// and the wake-up a fence fires.
 ///
-/// Dropping it ends the report without a hold-off: after the Ack has completed
-/// the baselines, on shutdown and cancellation, once it is fenced, or when DCC
-/// withdraws it.
+/// Dropping it ends nothing: a worker reports every outcome, and a report
+/// whose worker was aborted ends itself at its deadline.
 #[derive(Debug)]
-#[must_use = "dropping a flight ends the outstanding report"]
 pub(crate) struct ConfirmedFlight {
-    marker: FlightMarker,
-    ticket: ObservationTicket,
+    token: Token,
+    wake: Arc<Notify>,
 }
 
 impl ConfirmedFlight {
-    /// Retries exhausted or refused: end the report and hold its coordinate off
-    /// for `hold_off`, leaving the baselines where they were.
-    pub(crate) fn failed(self, hold_off: Duration) {
-        self.marker
-            .settle(self.ticket, Some(Instant::now() + hold_off));
+    pub(super) fn new(token: Token, wake: Arc<Notify>) -> Self {
+        Self { token, wake }
     }
 
-    /// Complete once a fresh marker has replaced this report's, after a route
-    /// change or a renewal: retrying it on the old incarnation would only land
-    /// after the replacement's own report.
+    /// The report's token.
+    pub(crate) fn token(&self) -> Token {
+        self.token
+    }
+
+    /// Complete once a fresh flight has replaced this report's, after a route
+    /// change or a renewal, or once its deadline passed: retrying it would
+    /// only land after the replacement's own report. Cancel-safe: a fence
+    /// that came first leaves its permit for the next call.
     pub(crate) async fn fenced(&self) {
-        loop {
-            let notified = self.marker.0.fenced.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.marker.state().fenced {
-                return;
-            }
-            notified.await;
-        }
-    }
-}
-
-impl Drop for ConfirmedFlight {
-    fn drop(&mut self) {
-        self.marker.settle(self.ticket, None);
-    }
-}
-
-impl CovSubscriptionTable {
-    /// The live entry `snapshot` was taken from, whatever its expiry.
-    fn live_entry(&self, snapshot: &CovSubscriptionSnapshot) -> Option<&CovSubscriptionSnapshot> {
-        if !Arc::ptr_eq(&self.owner, &snapshot.owner) {
-            return None;
-        }
-        self.subs.get(snapshot.key()).filter(|entry| {
-            entry.generation == snapshot.generation && entry.flight.same(&snapshot.flight)
-        })
-    }
-
-    fn confirmed_idle_at(&self, snapshot: &CovSubscriptionSnapshot, now: Instant) -> bool {
-        if !snapshot.issue_confirmed_notifications {
-            return true;
-        }
-        // A snapshot that is no longer live is dropped by the liveness checks.
-        self.live_entry(snapshot).is_none_or(|entry| {
-            entry.flight.idle(now)
-                && entry.last_successful_ticket == snapshot.last_successful_ticket
-        })
-    }
-
-    /// Whether a fanout may report this ordinary or Single subscription now: no
-    /// confirmed report of it is outstanding or holding it off, and none was
-    /// acknowledged after `snapshot` was taken, so the snapshot's baseline is
-    /// still the live one. Always true for unconfirmed subscriptions.
-    pub(crate) fn confirmed_idle(&self, snapshot: &CovSubscriptionSnapshot) -> bool {
-        self.confirmed_idle_at(snapshot, Instant::now())
-    }
-
-    /// The same for a whole COV-multiple context: its marker is idle and no live
-    /// snapshot among `snapshots` predates an acknowledgment. Always true for an
-    /// unconfirmed context.
-    pub(crate) fn context_idle(
-        &self,
-        context: &MultipleContextKey,
-        snapshots: &[CovSubscriptionSnapshot],
-    ) -> bool {
-        if !context.confirmed {
-            return true;
-        }
-        let now = Instant::now();
-        self.multiple_context_references(context)
-            .next()
-            .is_none_or(|entry| entry.flight.idle(now))
-            && snapshots
-                .iter()
-                .all(|snapshot| self.confirmed_idle_at(snapshot, now))
-    }
-
-    /// End of the hold-off a failed report put on a confirmed context, while
-    /// it is in force. The timestamped backstop retries the context then.
-    pub(crate) fn context_hold_until(&self, context: &MultipleContextKey) -> Option<Instant> {
-        if !context.confirmed {
-            return None;
-        }
-        self.multiple_context_references(context)
-            .next()
-            .and_then(|entry| entry.flight.holding_until(Instant::now()))
-    }
-
-    /// Whether an idle context still owes the follow-up of a failed report,
-    /// whose hold-off has passed. Taking it clears it: the caller fans every
-    /// reference of the context out, since the failed report's changes may sit
-    /// on objects other than the one that fanned out now.
-    pub(crate) fn take_owed_context(&self, context: &MultipleContextKey) -> bool {
-        context.confirmed
-            && self
-                .multiple_context_references(context)
-                .next()
-                .is_some_and(|entry| entry.flight.take_owed(Instant::now()))
-    }
-
-    /// Mark the coordinate of one confirmed notification's references
-    /// outstanding, under the report's single ticket.
-    pub(crate) fn begin_confirmed<'a>(
-        &mut self,
-        completion: PreparedCovCompletion,
-        snapshots: impl IntoIterator<Item = &'a CovSubscriptionSnapshot>,
-    ) -> Result<ConfirmedFlight, BeginRefusal> {
-        let PreparedCovCompletion::Confirmed(ticket) = completion else {
-            debug_assert!(false, "a confirmed report prepares a confirmed completion");
-            return Err(BeginRefusal::Busy);
-        };
-        let now = Instant::now();
-        let mut marker: Option<FlightMarker> = None;
-        let mut carried = HashSet::new();
-        for snapshot in snapshots {
-            if !self.is_current(snapshot) {
-                return Err(BeginRefusal::NotCurrent);
-            }
-            if !self.confirmed_idle_at(snapshot, now) {
-                return Err(BeginRefusal::Busy);
-            }
-            let current = &self.subs[snapshot.key()].flight;
-            // Live references of one report share their subscription's or
-            // context's marker.
-            debug_assert!(marker.as_ref().is_none_or(|known| known.same(current)));
-            marker.get_or_insert_with(|| current.clone());
-            carried.insert(snapshot.key().clone());
-        }
-        let Some(marker) = marker else {
-            return Err(BeginRefusal::NotCurrent);
-        };
-        let mut state = marker.state();
-        state.ticket = ticket.get();
-        state.carried = carried;
-        drop(state);
-        Ok(ConfirmedFlight { marker, ticket })
-    }
-
-    /// Choose the marker a Multiple context keeps after this admission. A route
-    /// change always starts a new one, as does a re-subscription listing
-    /// references while the context is busy. Returns it, with the marker it
-    /// replaces, if any.
-    pub(super) fn context_flight(
-        &self,
-        context: &MultipleContextKey,
-        route: &super::SubscriberEndpoint,
-        lists_references: bool,
-    ) -> (FlightMarker, Option<FlightMarker>) {
-        let current = self
-            .subs
-            .values()
-            .find(|entry| entry.key.multiple_context() == Some(context))
-            .map(|entry| (entry.endpoint() == *route, entry.flight.clone()));
-        match current {
-            Some((true, flight)) if !lists_references || flight.idle(Instant::now()) => {
-                (flight, None)
-            }
-            Some((_, replaced)) => (FlightMarker::default(), Some(replaced)),
-            None => (FlightMarker::default(), None),
-        }
-    }
-
-    /// Fence a marker a fresh one replaced, once the references `listed` by the
-    /// replacing request are published. If its report was outstanding, or
-    /// failed and still owed a follow-up, nothing on the old marker can finish
-    /// the job, yet the report may have reached the subscriber: every
-    /// reference, kept or relisted, is evaluated again, and each kept
-    /// untimestamped one the report carried forgets its baseline first, so the
-    /// follow-up reports its current value (#923). Listed references have no
-    /// baseline either, so
-    /// whichever of this follow-up and the initial report goes first carries
-    /// them as first reports, and the other finds the context busy.
-    pub(super) fn fence_context_flight(
-        &mut self,
-        context: &MultipleContextKey,
-        replaced: &FlightMarker,
-        listed: &HashSet<CovSubscriptionKey>,
-    ) {
-        if let Some(carried) = replaced.owed_carried() {
-            debug_assert!(context.confirmed, "only confirmed contexts owe follow-ups");
-            // Measured against a baseline the subscriber may have left behind,
-            // a carried value that went back to it would never be reported again.
-            for entry in self.subs.values_mut() {
-                if entry.key.multiple_context() == Some(context)
-                    && !entry.timestamped
-                    && carried.contains(&entry.key)
-                    && !listed.contains(&entry.key)
-                {
-                    entry.subscription.last_notified_observation = None;
-                }
-            }
-            self.revisits.request(
-                self.multiple_context_references(context)
-                    .map(|entry| entry.key().clone()),
-            );
-        }
-        replaced.fence();
-    }
-
-    /// References owed a fresh evaluation after an acknowledgment.
-    pub(crate) fn revisits(&self) -> &Arc<CovRevisits> {
-        &self.revisits
+        self.wake.notified().await;
     }
 }
 
@@ -397,24 +51,158 @@ impl CovSubscriptionTable {
 /// evaluating again. The server drains them in a background task and fans them
 /// out through the usual path, which reports only what differs from each
 /// baseline.
+///
+/// Beside them wait the references whose confirmed report found no room:
+/// no invoke ID free (#2661), or its peer at its in-flight limit or the
+/// pool of in-flight slots full (#2671). Each is looked at again once room
+/// comes back, oldest first, and only as many at a time as the room free
+/// lets go, so a wait at a limit never spins.
 #[derive(Debug, Default)]
 pub(crate) struct CovRevisits {
-    pending: Mutex<HashSet<CovSubscriptionKey>>,
+    pending: Mutex<Pending>,
     wake: Notify,
+    /// Wakes the wait for room when a reference is owed a look.
+    owed_wake: Notify,
+    /// How many references hold a place, waiting or being looked at,
+    /// stored under the lock after each change. A caller holding the
+    /// table's guard reads it to skip the lock while none does: every place
+    /// is made under a table guard, so a zero read there is never stale.
+    holding: AtomicUsize,
+    counters: Arc<AtomicCovCounters>,
+}
+
+/// What [`CovRevisits`] holds under its one lock.
+#[derive(Debug, Default)]
+struct Pending {
+    /// References owed a look now.
+    now: HashSet<CovSubscriptionKey>,
+    /// References owed a look once there is room.
+    owed: Owed,
+}
+
+/// References whose confirmed report found no room, in the order each was
+/// first owed a look. A reference holds one place however often it is
+/// refused, whichever limit refused it, so they are at most as many as the
+/// subscriptions; and it keeps its place through a look that is refused
+/// again, as when other work takes the freed room first.
+#[derive(Debug, Default)]
+struct Owed {
+    /// The references waiting, by place.
+    queue: BTreeMap<u64, CovSubscriptionKey>,
+    /// The place of each reference waiting or being looked at.
+    places: HashMap<CovSubscriptionKey, u64>,
+    next: u64,
+}
+
+impl Owed {
+    /// Queue `key` in its place: its old one while it waits or is being
+    /// looked at, else a new one at the back. Whether it wasn't waiting
+    /// already.
+    fn owe(&mut self, key: CovSubscriptionKey) -> bool {
+        let place = match self.places.get(&key) {
+            Some(&place) => place,
+            None => {
+                let place = self.next;
+                self.next += 1;
+                self.places.insert(key.clone(), place);
+                place
+            }
+        };
+        match self.queue.entry(place) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(key);
+                true
+            }
+            std::collections::btree_map::Entry::Occupied(_) => false,
+        }
+    }
+
+    /// Take the references `admit` lets go, oldest first, for a look; each
+    /// keeps its place until [`Self::looked`], and those it holds back
+    /// keep theirs in the queue.
+    fn take(
+        &mut self,
+        mut admit: impl FnMut(&CovSubscriptionKey) -> bool,
+    ) -> Vec<CovSubscriptionKey> {
+        let places: Vec<u64> = self
+            .queue
+            .iter()
+            .filter(|(_, key)| admit(key))
+            .map(|(place, _)| *place)
+            .collect();
+        places
+            .iter()
+            .filter_map(|place| self.queue.remove(place))
+            .collect()
+    }
+
+    /// The look at `keys` is over: those it didn't queue again give up
+    /// their places. Whether it queued any again.
+    fn looked(&mut self, keys: &[CovSubscriptionKey]) -> bool {
+        let mut again = false;
+        for key in keys {
+            if let Some(place) = self.places.get(key) {
+                if self.queue.contains_key(place) {
+                    again = true;
+                } else {
+                    self.places.remove(key);
+                }
+            }
+        }
+        again
+    }
+
+    /// Drop `key`'s wait or look; whether it was waiting.
+    fn forget(&mut self, key: &CovSubscriptionKey) -> bool {
+        self.places
+            .remove(key)
+            .is_some_and(|place| self.queue.remove(&place).is_some())
+    }
+}
+
+/// Add `count` to `counter`, when there is anything to add.
+fn count(counter: &AtomicU64, count: usize) {
+    if count != 0 {
+        counter.fetch_add(count as u64, Ordering::Relaxed);
+    }
 }
 
 impl CovRevisits {
-    fn pending(&self) -> MutexGuard<'_, HashSet<CovSubscriptionKey>> {
-        // A panic while holding this lock leaves only a set of keys.
-        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Revisits counted in `counters`.
+    pub(super) fn new(counters: Arc<AtomicCovCounters>) -> Self {
+        Self {
+            counters,
+            ..Self::default()
+        }
+    }
+
+    fn pending(&self) -> MutexGuard<'_, Pending> {
+        // A panic while holding this lock leaves only keys and places.
+        self.pending.locked()
+    }
+
+    /// Store how many references hold a place, under the lock.
+    fn publish(&self, pending: &Pending) {
+        self.holding
+            .store(pending.owed.places.len(), Ordering::Release);
+    }
+
+    /// Whether any reference may hold a place; see [`Self::holding`].
+    fn any_holding(&self) -> bool {
+        self.holding.load(Ordering::Acquire) != 0
     }
 
     /// Queue references for evaluation and wake the drain.
     pub(crate) fn request(&self, keys: impl IntoIterator<Item = CovSubscriptionKey>) {
+        let mut keys = keys.into_iter().peekable();
+        // Nothing to queue: neither the lock nor the drain's wake-up.
+        if keys.peek().is_none() {
+            return;
+        }
         let mut pending = self.pending();
-        let before = pending.len();
-        pending.extend(keys);
-        let added = pending.len() > before;
+        let before = pending.now.len();
+        pending.now.extend(keys);
+        let added = pending.now.len() > before;
         drop(pending);
         if added {
             self.wake.notify_one();
@@ -424,7 +212,7 @@ impl CovRevisits {
     /// Wait for queued references and take them all.
     pub(crate) async fn next(&self) -> Vec<CovSubscriptionKey> {
         loop {
-            let keys: Vec<_> = self.pending().drain().collect();
+            let keys: Vec<_> = self.pending().now.drain().collect();
             if !keys.is_empty() {
                 return keys;
             }
@@ -432,15 +220,154 @@ impl CovRevisits {
         }
     }
 
+    /// Owe `keys`, whose confirmed report found no room (an invoke ID, a
+    /// slot of the pool or one of its peer's), a look once there is some,
+    /// and wake the wait for room. A reference already waiting, or being
+    /// looked at, keeps its place. Whether any wasn't waiting already.
+    pub(crate) fn owe(&self, keys: impl IntoIterator<Item = CovSubscriptionKey>) -> bool {
+        let mut pending = self.pending();
+        let mut added = 0;
+        for key in keys {
+            added += usize::from(pending.owed.owe(key));
+        }
+        self.publish(&pending);
+        drop(pending);
+        count(&self.counters.owed_revisits_queued, added);
+        if added != 0 {
+            self.owed_wake.notify_one();
+        }
+        added != 0
+    }
+
+    /// Completes once a reference is owed a look after this is made, or at
+    /// once if one was since the last wait.
+    pub(crate) fn owed_notified(&self) -> Notified<'_> {
+        self.owed_wake.notified()
+    }
+
+    /// Whether any reference waits for room.
+    pub(crate) fn owes_any(&self) -> bool {
+        !self.pending().owed.queue.is_empty()
+    }
+
+    /// Take the references waiting for room that `admit` lets go, oldest
+    /// first, for a look; [`Self::looked`] ends it. Those held back keep
+    /// their places.
+    pub(crate) fn take_owed(
+        &self,
+        admit: impl FnMut(&CovSubscriptionKey) -> bool,
+    ) -> Vec<CovSubscriptionKey> {
+        let keys = self.pending().owed.take(admit);
+        count(&self.counters.owed_revisits_delivered, keys.len());
+        keys
+    }
+
+    /// The look at `keys`, which [`Self::take_owed`] gave, is over: those
+    /// it owed again, refused for want of room, wait in their old places;
+    /// the rest leave. Whether any was owed again.
+    pub(crate) fn looked(&self, keys: &[CovSubscriptionKey]) -> bool {
+        let mut pending = self.pending();
+        let again = pending.owed.looked(keys);
+        self.publish(&pending);
+        again
+    }
+
+    /// Confirmed reports began for `keys` without their looks, a fresh
+    /// fanout or a follow-up having found room first: their waits end, and
+    /// each report's Ack owes its coordinate the next look (#2671). Without
+    /// this a stale place would spend a pass's room and could jump a later
+    /// waiter. Neither work nor the lock while no reference holds a place.
+    pub(crate) fn sent<'a>(&self, keys: impl IntoIterator<Item = &'a CovSubscriptionKey>) {
+        if !self.any_holding() {
+            return;
+        }
+        let mut pending = self.pending();
+        let left = keys
+            .into_iter()
+            .filter(|key| pending.owed.forget(key))
+            .count();
+        self.publish(&pending);
+        drop(pending);
+        count(&self.counters.owed_revisits_delivered, left);
+    }
+
+    /// [`Self::sent`] for every reference of `context`, whose report
+    /// began: one coordinate, so its Ack owes them all the next look. The
+    /// places are scanned, not the context's references listed, and only
+    /// while some reference holds one.
+    pub(crate) fn context_sent(&self, context: &MultipleContextKey) {
+        if !self.any_holding() {
+            return;
+        }
+        let mut pending = self.pending();
+        let keys: Vec<_> = pending
+            .owed
+            .places
+            .keys()
+            .filter(|key| key.multiple_context() == Some(context))
+            .cloned()
+            .collect();
+        let left = keys.iter().filter(|key| pending.owed.forget(key)).count();
+        self.publish(&pending);
+        drop(pending);
+        count(&self.counters.owed_revisits_delivered, left);
+    }
+
+    /// The references waiting for room, oldest first.
+    #[cfg(test)]
+    pub(crate) fn owed(&self) -> Vec<CovSubscriptionKey> {
+        self.pending().owed.queue.values().cloned().collect()
+    }
+
+    /// How many references hold a place, waiting or being looked at.
+    #[cfg(test)]
+    pub(crate) fn owed_places(&self) -> usize {
+        self.pending().owed.places.len()
+    }
+
     /// Queued references, without taking them.
     #[cfg(test)]
     pub(crate) fn queued(&self) -> HashSet<CovSubscriptionKey> {
-        self.pending().clone()
+        self.pending().now.clone()
     }
 
-    /// Drop a removed reference's pending evaluation.
+    /// Drop a removed reference's pending evaluation, now or for room.
     pub(super) fn forget(&self, key: &CovSubscriptionKey) {
-        self.pending().remove(key);
+        let mut pending = self.pending();
+        pending.now.remove(key);
+        let dropped = pending.owed.forget(key);
+        self.publish(&pending);
+        drop(pending);
+        count(&self.counters.owed_revisits_dropped, usize::from(dropped));
+    }
+
+    /// Drop the waits for room of references a subscription just replaced:
+    /// each reports for itself.
+    pub(super) fn forget_owed<'a>(&self, keys: impl IntoIterator<Item = &'a CovSubscriptionKey>) {
+        // Every subscription comes here: no lock while none waits.
+        if !self.any_holding() {
+            return;
+        }
+        let mut pending = self.pending();
+        let dropped = keys
+            .into_iter()
+            .filter(|key| pending.owed.forget(key))
+            .count();
+        self.publish(&pending);
+        drop(pending);
+        count(&self.counters.owed_revisits_dropped, dropped);
+    }
+
+    /// The server stopped and nothing will look again: drop every pending
+    /// evaluation, now or for room, and count the waits dropped.
+    pub(crate) fn clear(&self) {
+        let mut pending = self.pending();
+        pending.now.clear();
+        let dropped = pending.owed.queue.len();
+        pending.owed = Owed::default();
+        self.publish(&pending);
+        drop(pending);
+        count(&self.counters.owed_revisits_dropped, dropped);
     }
 }
 

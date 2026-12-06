@@ -64,8 +64,30 @@ async fn passive_ui_event_receiver_close_releases_unscoped_listener() {
     assert!(std::net::UdpSocket::bind(address).is_ok());
     drop(net.commands);
 }
+/// Feed a session's three startup events to `app`. A failed start on the
+/// port the test chose is judged by the listener's own bind error: a port
+/// another socket held goes back to `rerun_on_lost_port`, and any other
+/// failure panics (`lost_port`).
+async fn started(app: &mut App, events: &mut mpsc::Receiver<WorkerEvent>) -> std::io::Result<()> {
+    for _ in 0..3 {
+        let event = events.recv().await.unwrap();
+        if let Some(failure) = super::connect_failure(&event) {
+            return Err(super::lost_port(failure));
+        }
+        worker(app, event);
+    }
+    Ok(())
+}
+/// The listener must come back on the same address, so the test picks the
+/// port and frees it before the first bind; the session also frees it on
+/// disconnect and the UI close. Another process can take it in any of those
+/// gaps, so a lost port reruns the test on a fresh one (#2216): for the
+/// listener's binds, as its own bind error says (#2776).
 #[tokio::test]
 async fn passive_coordinator_disconnect_reconnect_and_ui_close_retire_generations() {
+    super::port_retry::rerun_on_lost_port(retire_generations).await;
+}
+async fn retire_generations() -> std::io::Result<()> {
     let reserved = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let address = reserved.local_addr().unwrap();
     let mut plan = super::network::plan(None);
@@ -78,9 +100,7 @@ async fn passive_coordinator_disconnect_reconnect_and_ui_close_retire_generation
     let task = coordinator::spawn(Some(plan), None, sink, rx, options());
     let mut app = new_app(None);
     app.safety.passive = true;
-    for _ in 0..3 {
-        worker(&mut app, events.recv().await.unwrap());
-    }
+    started(&mut app, &mut events).await?;
     assert_eq!(
         app.passive_listener.as_deref(),
         Some(address.to_string().as_str())
@@ -115,12 +135,10 @@ async fn passive_coordinator_disconnect_reconnect_and_ui_close_retire_generation
         }
     }
     assert_eq!(app.link, Link::Down);
-    let rebound = std::net::UdpSocket::bind(address).expect("disconnect completed socket cleanup");
-    drop(rebound);
+    // Disconnect completed socket cleanup.
+    drop(std::net::UdpSocket::bind(address)?);
     commands.send(Command::Reconnect).await.unwrap();
-    for _ in 0..3 {
-        worker(&mut app, events.recv().await.unwrap());
-    }
+    started(&mut app, &mut events).await?;
     assert_eq!(app.generation, generation + 1);
     assert_eq!(
         app.passive_listener.as_deref(),
@@ -145,10 +163,59 @@ async fn passive_coordinator_disconnect_reconnect_and_ui_close_retire_generation
     drop(events);
     drop(commands);
     task.await.unwrap();
-    assert!(
-        std::net::UdpSocket::bind(address).is_ok(),
-        "UI closure joins the listener"
-    );
+    // UI closure joins the listener.
+    std::net::UdpSocket::bind(address).map(drop)
+}
+/// A socket held the port when the listener bound it and let it go before
+/// the test looked. The port was still lost, and the test reruns, as the
+/// listener's own bind error says; a bind of the port afterwards would find
+/// it free (#2776).
+#[tokio::test]
+async fn a_port_held_at_the_bind_and_freed_before_the_check_is_lost() {
+    let holder = bacnet_transport::bip::PassiveBip::bind(Ipv4Addr::UNSPECIFIED, 0)
+        .await
+        .unwrap();
+    let mut plan = super::network::plan(None);
+    plan.args.port = holder.local_addr().unwrap().port();
+    let (sink, mut events) = EventSink::channel(4);
+    let (_commands, rx) = mpsc::channel(2);
+    // The session reports its failed bind and ends before the holder lets go.
+    let session = session::spawn(plan, sink, rx, options());
+    tokio::time::timeout(std::time::Duration::from_secs(5), session)
+        .await
+        .expect("the held port refuses the listener's bind, which ends the session")
+        .unwrap()
+        .unwrap();
+    drop(holder);
+    let mut app = new_app(None);
+    app.safety.passive = true;
+    let lost = started(&mut app, &mut events)
+        .await
+        .expect_err("a lost port");
+    assert!(super::port_retry::lost_to_another_socket(&lost), "{lost}");
+}
+/// Only a port another socket held reruns a test: a failure with no OS error
+/// under it, with only an OS error's kind, or with an OS error of another
+/// kind fails it (#2776).
+#[test]
+fn a_failure_on_a_port_no_socket_held_fails_the_test() {
+    use crate::tui::message::Failure;
+    let kind_only = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+    // ENOENT on Unix, ERROR_FILE_NOT_FOUND on Windows.
+    let other = std::io::Error::from_raw_os_error(2);
+    for failure in [
+        Failure::text("x"),
+        Failure::io("c", &kind_only),
+        Failure::io("c", &other),
+    ] {
+        let panic = std::panic::catch_unwind(|| super::lost_port(&failure))
+            .expect_err("no rerun for this failure");
+        let message = panic.downcast_ref::<String>().map_or("", String::as_str);
+        assert!(
+            message.contains("not on a port another socket held"),
+            "{message}"
+        );
+    }
 }
 #[tokio::test]
 async fn passive_bind_failure_and_unsupported_modes_never_claim_readiness() {

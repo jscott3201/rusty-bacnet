@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use bytes::BytesMut;
 
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Lifecycle, Refusal};
 
 use crate::port::DataAttribute;
 use crate::sc_frame::{BROADCAST_VMAC, Vmac, encode_sc_message};
@@ -15,13 +17,17 @@ impl<W: WebSocketPort> ScTransport<W> {
         data_attributes: &[DataAttribute],
     ) -> Result<(), Error> {
         if self.ws_shared.is_none() {
-            return Err(crate::direct_response::unavailable());
+            return Err(not_started(&self.stop_gate));
+        }
+        // Aborted (#2617): nothing more goes out, whether or not the hub
+        // socket has left its slot yet.
+        if self.abort_mark.is_set() {
+            return Err(crate::port::stopped_for_good());
         }
         if mac.len() != 6 {
-            return Err(Error::Encoding(format!(
-                "BACnet/SC VMAC must be 6 bytes, got {}",
-                mac.len()
-            )));
+            return Err(Error::InvalidArgument(
+                Refusal::new("BACnet/SC VMAC must be 6 bytes, got {}").with_value(mac.len() as u64),
+            ));
         }
         let mut dest_vmac = [0u8; 6];
         dest_vmac.copy_from_slice(mac);
@@ -45,7 +51,12 @@ impl<W: WebSocketPort> ScTransport<W> {
         let uris = match direct.cached_uris(&dest_vmac).await {
             Some(uris) => Some(uris),
             None => {
-                let hub = ws_shared.lock().await.clone();
+                // Stopped: the hub socket is gone, and so is discovery.
+                let hub = ws_shared
+                    .lock()
+                    .await
+                    .clone()
+                    .ok_or_else(crate::port::stopped_for_good)?;
                 direct
                     .discover_via_hub(dest_vmac, &hub, conn, self.connect_timeout_ms)
                     .await
@@ -89,27 +100,29 @@ impl<W: WebSocketPort> ScTransport<W> {
         npdu: &[u8],
         data_attributes: &[DataAttribute],
     ) -> Result<(), Error> {
-        let ws_shared = self.ws_shared.as_ref().ok_or_else(|| {
-            Error::Transport(std::io::Error::new(
-                std::io::ErrorKind::NotConnected,
-                "BACnet/SC transport not started",
-            ))
-        })?;
-        let conn = self.connection.as_ref().ok_or_else(|| {
-            Error::Transport(std::io::Error::new(
-                std::io::ErrorKind::NotConnected,
-                "BACnet/SC transport not started",
-            ))
-        })?;
+        let ws_shared = self
+            .ws_shared
+            .as_ref()
+            .ok_or_else(|| not_started(&self.stop_gate))?;
+        let conn = self
+            .connection
+            .as_ref()
+            .ok_or_else(|| not_started(&self.stop_gate))?;
 
         // Admission is atomic with socket publication. An admitted send owns
         // its Arc and may complete after retirement; it is not rolled back.
+        // A stop takes the socket out of the slot, so a send after it fails
+        // here, under the lock every send takes anyway (#2617).
         let (ws, hub_max_bvlc_length, msg) = {
             let ws = ws_shared.lock().await;
+            let Some(ws) = ws.as_ref() else {
+                return Err(crate::port::stopped_for_good());
+            };
             let mut c = conn.lock().await;
             if c.state != ScConnectionState::Connected {
-                return Err(Error::Encoding(
-                    "BACnet/SC transport not in Connected state".into(),
+                return Err(Error::state(
+                    Lifecycle::NotConnected,
+                    "BACnet/SC transport not in Connected state",
                 ));
             }
             if npdu.len() > c.hub_max_npdu_length as usize {
@@ -121,7 +134,7 @@ impl<W: WebSocketPort> ScTransport<W> {
             let hub_max_bvlc_length = c.hub_max_bvlc_length;
             let msg =
                 c.build_encapsulated_npdu_with_data_attributes(dest_vmac, npdu, data_attributes)?;
-            (ws.clone(), hub_max_bvlc_length, msg)
+            (Arc::clone(ws), hub_max_bvlc_length, msg)
         };
 
         let mut buf = BytesMut::new();
@@ -134,4 +147,17 @@ impl<W: WebSocketPort> ScTransport<W> {
         }
         ws.send(&buf).await
     }
+}
+
+/// What a send before the transport started gets (#1833): it can start,
+/// so [`Lifecycle::NotRunning`]; but once a stop came first it can't, so
+/// the stopped transport's [`Lifecycle::Closed`], as its start says.
+/// Nothing was sent.
+#[cold]
+#[inline(never)]
+fn not_started(gate: &crate::stopping::StopGate) -> Error {
+    if gate.is_stopped() {
+        return crate::port::stopped_for_good();
+    }
+    Error::state(Lifecycle::NotRunning, "BACnet/SC transport not started")
 }

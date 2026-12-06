@@ -1,18 +1,9 @@
-//! BACnet frames decoded for people: what the TUI's capture screen and the
-//! MCP server's `bacnet_decode` tool show, with no network traffic.
+//! Offline frame summaries shared by Python, the CLI and the MCP server.
 //!
-//! - [`frame`] reads a frame of any link the stack taps (B/IP, B/IPv6,
-//!   BACnet/SC, MS/TP), or a bare NPDU, as far as a one-line summary needs.
-//! - [`tree`] decodes a frame, an NPDU or an APDU into a tree of fields,
-//!   each with the octets it came from; service parameters are walked tag
-//!   by tag.
-//! - [`decode_npdu_layer`] reads the network and application layers that
-//!   every link carries the same way.
-//!
-//! Every decoder takes untrusted octets: a malformed frame becomes a
-//! problem in the result, never a panic. A character string in a frame is
-//! whatever its sender wrote, so a tree field quoting one says so
-//! ([`tree::Field::device_text`]).
+//! [`frame`] reads B/IP, B/IPv6, BACnet/SC and MS/TP frame headers;
+//! [`decode_npdu_layer`] reads their common network and application headers.
+//! Malformed octets produce diagnostic data rather than sending any traffic.
+//! [`tree`] decodes detailed fields and their source ranges.
 
 pub mod frame;
 mod layers;

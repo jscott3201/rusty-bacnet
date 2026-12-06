@@ -139,8 +139,51 @@ async fn device_session_and_ledger_resources() {
     assert_eq!(session["level"], json!("read-only"));
     assert_eq!(session["cov"]["max"], json!(256));
     assert_eq!(session["cov"]["lifetime_s"], json!(300));
+    assert_eq!(session["cov"]["cov_multiple_ignored"], json!(0));
+    assert_eq!(
+        session["routed_paths"],
+        json!({
+            "paths": [],
+            "too_long_reject_drops": 0,
+            "below_minimum_reject_drops": 0,
+            "off_path_answer_drops": 0,
+            "network_number_disagreements": 0,
+        })
+    );
     let ledger = lab.agent.read("bacnet://ledger").await.unwrap();
     assert_eq!(ledger["entries"], json!([]));
+    assert_eq!(lab.sends().len(), before);
+    lab.stop().await;
+}
+
+/// The session lists the routed paths' limits decoded: the router in the
+/// link's own form, the limit and where it comes from (#2667).
+#[tokio::test(start_paused = true)]
+async fn the_session_lists_routed_path_limits() {
+    let mut lab = Lab::start(Policy::default()).await;
+    lab.low
+        .configure_routed_path_max_npdu(&[10, 0, 0, 254, 0xBA, 0xC0], 2001, 480)
+        .unwrap();
+    let before = lab.sends().len();
+    let session = lab.agent.read("bacnet://session").await.unwrap();
+    assert_eq!(
+        session["routed_paths"],
+        json!({
+            "paths": [{
+                "router": "10.0.0.254:47808",
+                "network": 2001,
+                "max_npdu": 480,
+                "source": "configured",
+                "configured_max_npdu": 480,
+                "learned_max_npdu": null,
+                "below_minimum_reject_seen": false,
+            }],
+            "too_long_reject_drops": 0,
+            "below_minimum_reject_drops": 0,
+            "off_path_answer_drops": 0,
+            "network_number_disagreements": 0,
+        })
+    );
     assert_eq!(lab.sends().len(), before);
     lab.stop().await;
 }
@@ -348,4 +391,94 @@ async fn unchanged_alarms_send_no_update() {
         .await;
     assert!(updates.is_empty(), "{updates:?}");
     lab.stop().await;
+}
+
+/// `transport_security` (#2871): the session of a client that is not a
+/// BACnet/SC client has none; an SC link's report goes in under its own
+/// field names, with the note that a failed handshake is no reason to
+/// lower the policy.
+#[tokio::test(start_paused = true)]
+async fn the_session_reports_an_sc_links_tls_and_nothing_on_other_transports() {
+    use bacnet_ops::sc_report::{ScCertificateReport, ScLinkReport, ScTlsReport};
+    let mut lab = Lab::start(Policy::default()).await;
+    let session = lab.agent.read("bacnet://session").await.unwrap();
+    assert!(session.get("transport_security").is_none(), "{session}");
+    assert!(session.get("level").is_some(), "{session}");
+    lab.stop().await;
+
+    let content = crate::resources::transport_security;
+    assert_eq!(content(None), None);
+    let link = ScLinkReport {
+        connected: true,
+        hub: Some("primary"),
+        key_exchange_policy: Some("hybrid-required"),
+        key_exchange_policy_note: Some("not the default"),
+        authentication_policy: Some("ml-dsa-required"),
+        authentication_policy_note: Some("outside the required profile"),
+        tls: Some(ScTlsReport {
+            side: "dialled",
+            key_exchange_policy: "hybrid-required",
+            key_exchange_policy_note: Some("not the default"),
+            key_exchange_fips_fallback: false,
+            authentication_policy: "ml-dsa-required",
+            authentication_policy_note: Some("outside the required profile"),
+            key_exchange_group: Some("X25519MLKEM768".into()),
+            key_exchange_kind: "hybrid",
+            tls_version: Some("TLS 1.3".into()),
+            cipher_suite: Some("TLS_AES_256_GCM_SHA384".into()),
+            handshake: "resumed",
+            hello_retry: None,
+            leaf: ScCertificateReport {
+                public_key: "ECDSA P-256".into(),
+                signature: "ecdsa-with-SHA256".into(),
+            },
+            leaf_authentication: "leaf-classical",
+            presented: Vec::new(),
+            presented_omitted: 0,
+            peer_name: "not-observed",
+            key_pin: "none-set",
+            peer_chain_limit: 6,
+            peer_signature_scheme: bacnet_ops::sc_report::NOT_OBSERVED.into(),
+        }),
+    };
+    let body = content(Some(link)).unwrap();
+    assert_eq!(body["transport"], json!("BACnet/SC"));
+    assert_eq!(body["connected"], json!(true));
+    assert_eq!(body["hub"], json!("primary"));
+    assert_eq!(body["key_exchange_policy"], json!("hybrid-required"));
+    assert_eq!(body["key_exchange_policy_note"], json!("not the default"));
+    // The authentication policy (#2872), on the link and in the session.
+    assert_eq!(body["authentication_policy"], json!("ml-dsa-required"));
+    assert_eq!(
+        body["authentication_policy_note"],
+        json!("outside the required profile")
+    );
+    assert_eq!(
+        body["tls"]["authentication_policy"],
+        json!("ml-dsa-required")
+    );
+    assert_eq!(
+        body["tls"]["authentication_policy_note"],
+        json!("outside the required profile")
+    );
+    let tls = &body["tls"];
+    assert_eq!(tls["key_exchange_group"], json!("X25519MLKEM768"));
+    assert_eq!(tls["key_exchange_kind"], json!("hybrid"));
+    assert_eq!(tls["tls_version"], json!("TLS 1.3"));
+    assert_eq!(tls["cipher_suite"], json!("TLS_AES_256_GCM_SHA384"));
+    assert_eq!(tls["handshake"], json!("resumed"));
+    assert_eq!(tls["hello_retry"], Value::Null);
+    assert_eq!(tls["leaf"]["public_key"], json!("ECDSA P-256"));
+    assert_eq!(tls["leaf_authentication"], json!("leaf-classical"));
+    assert_eq!(tls["peer_name"], json!("not-observed"));
+    assert_eq!(tls["key_pin"], json!("none-set"));
+    // The limit the link was made under, and no handshake signature on a
+    // resumed session (#2902, #2904).
+    assert_eq!(tls["peer_chain_limit"], json!(6));
+    assert_eq!(tls["peer_signature_scheme"], json!("not-observed"));
+    let note = body["note"].as_str().unwrap();
+    assert!(
+        note.contains("never by itself a reason to lower it"),
+        "{note}"
+    );
 }

@@ -33,8 +33,8 @@ async fn segment_timer_timeout_ends_the_reassembly_session() {
         result,
         Err(Error::Remote(RemoteError::Abort { reason })) if reason == AbortReason::TSM_TIMEOUT
     ));
-    assert_eq!(client.tsm.lock().await.pending_count(), 0);
-    assert_eq!(client.tsm.lock().await.coordinated_active_count(), 0);
+    assert_eq!(client.tsm.lock().pending_count(), 0);
+    assert_eq!(client.tsm.lock().coordinated_active_count(), 0);
     assert!(
         timeout(
             Duration::from_secs(2),
@@ -139,13 +139,12 @@ async fn segmented_request_without_segment_ack_returns_local_tsm_timeout() {
         result,
         Err(Error::Remote(RemoteError::Abort { reason })) if reason == AbortReason::TSM_TIMEOUT
     ));
-    assert_eq!(client.tsm.lock().await.pending_count(), 0);
-    assert_eq!(client.tsm.lock().await.coordinated_active_count(), 0);
+    assert_eq!(client.tsm.lock().pending_count(), 0);
+    assert_eq!(client.tsm.lock().coordinated_active_count(), 0);
     assert!(
         !client
             .seg_ack_senders
             .lock()
-            .await
             .contains_key(&(bacnet_types::MacAddr::from_slice(SERVER_MAC), invoke_id)),
         "SegmentTimer expiry left the SegmentAck sender registered"
     );
@@ -227,8 +226,8 @@ async fn delayed_timeout_cleanup_preserves_newer_segmented_response() {
         .expect("dispatch did not process delayed cleanup"),
         "owner A cleanup did not reclaim its stale reassembly state"
     );
-    assert_eq!(client.tsm.lock().await.pending_count(), 1);
-    assert_eq!(client.tsm.lock().await.coordinated_active_count(), 1);
+    assert_eq!(client.tsm.lock().pending_count(), 1);
+    assert_eq!(client.tsm.lock().coordinated_active_count(), 1);
 
     send_to_client(
         &server,
@@ -255,6 +254,15 @@ async fn delayed_timeout_cleanup_preserves_newer_segmented_response() {
     server.stop().await.unwrap();
 }
 
+// The test polls the request itself rather than spawning it, so the request
+// is never part-way through a poll when the test takes the TSM lock (#2894).
+// A spawned one could be: the SegmentACK shows only that the dispatch task
+// took segment zero, not that the request had gone on to wait, and on its
+// way there the request takes the lock to read its timeouts. Blocked on the
+// lock in a poll, it can't be cancelled until the lock is free. Nothing is
+// awaited while the test holds the lock, so the dispatch task, which takes
+// it to clean up, runs once the test lets it go, and no worker has to stay
+// free meanwhile.
 #[tokio::test]
 async fn caller_cancellation_reclaims_reassembly_after_tsm_lock_contention() {
     let (client_transport, mut server) =
@@ -267,21 +275,47 @@ async fn caller_cancellation_reclaims_reassembly_after_tsm_lock_contention() {
     );
 
     let request_client = Arc::clone(&client);
-    let request = tokio::spawn(async move {
+    let mut request = Box::pin(async move {
         request_client
             .confirmed_request(SERVER_MAC, ConfirmedServiceChoice::READ_PROPERTY, &[0x01])
             .await
     });
-    let invoke_id = match recv_apdu(&mut rx, "the request before cancellation").await {
-        Apdu::ConfirmedRequest(request) => request.invoke_id,
-        other => panic!("expected ConfirmedRequest, got {other:?}"),
+    // `biased` polls the request first, so it has taken in what the
+    // dispatch task told it before the test reads the PDU that followed.
+    let invoke_id = tokio::select! {
+        biased;
+        result = &mut request => panic!("the request ended before cancellation: {result:?}"),
+        apdu = recv_apdu(&mut rx, "the request before cancellation") => match apdu {
+            Apdu::ConfirmedRequest(sent) => sent.invoke_id,
+            other => panic!("expected ConfirmedRequest, got {other:?}"),
+        },
     };
     send_to_client(&server, &response_segment(invoke_id, 0, true, b"partial")).await;
-    expect_segment_ack(&mut rx, invoke_id, 0).await;
+    tokio::select! {
+        biased;
+        result = &mut request => panic!("the request ended before cancellation: {result:?}"),
+        () = expect_segment_ack(&mut rx, invoke_id, 0) => {}
+    }
 
-    let tsm_lock = client.tsm.lock().await;
-    request.abort();
-    assert!(request.await.unwrap_err().is_cancelled());
+    // Cancellation itself must not need the TSM lock: the dropped request
+    // hands its cleanup to the dispatch task, which takes the lock later.
+    // The request is dropped on a thread of its own, so a drop that took the
+    // lock would wait there and miss the deadline instead of hanging this one.
+    let tsm_lock = client.tsm.lock();
+    let (dropped_tx, dropped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(request);
+        let _ = dropped_tx.send(());
+    });
+    match dropped.recv_timeout(Duration::from_secs(2)) {
+        Ok(()) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("cancelling the request waited for the TSM lock")
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("dropping the request panicked on its thread")
+        }
+    }
     drop(tsm_lock);
 
     assert!(
@@ -293,8 +327,8 @@ async fn caller_cancellation_reclaims_reassembly_after_tsm_lock_contention() {
         .expect("dispatch did not process cancellation cleanup"),
         "cancellation cleanup did not remove the matching reassembly"
     );
-    assert_eq!(client.tsm.lock().await.pending_count(), 0);
-    assert_eq!(client.tsm.lock().await.coordinated_active_count(), 0);
+    assert_eq!(client.tsm.lock().pending_count(), 0);
+    assert_eq!(client.tsm.lock().coordinated_active_count(), 0);
     assert!(
         timeout(Duration::from_millis(50), rx.recv()).await.is_err(),
         "cancellation cleanup sent an unexpected peer PDU"
@@ -302,7 +336,8 @@ async fn caller_cancellation_reclaims_reassembly_after_tsm_lock_contention() {
 
     send_to_client(&server, &response_segment(invoke_id, 1, true, b"late")).await;
     expect_client_abort(&mut rx, invoke_id, "a segment after caller cancellation").await;
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("task retained client"));
+    let mut client =
+        Arc::try_unwrap(client).unwrap_or_else(|_| panic!("the dropped request retained client"));
     client.stop().await.unwrap();
     server.stop().await.unwrap();
 }
@@ -348,13 +383,12 @@ async fn caller_cancellation_reclaims_segmented_request_sender() {
         .expect("dispatch did not process segmented-request cancellation"),
         "outgoing request unexpectedly owned receive reassembly state"
     );
-    assert_eq!(client.tsm.lock().await.pending_count(), 0);
-    assert_eq!(client.tsm.lock().await.coordinated_active_count(), 0);
+    assert_eq!(client.tsm.lock().pending_count(), 0);
+    assert_eq!(client.tsm.lock().coordinated_active_count(), 0);
     assert!(
         !client
             .seg_ack_senders
             .lock()
-            .await
             .contains_key(&(bacnet_types::MacAddr::from_slice(SERVER_MAC), invoke_id)),
         "cancellation left the SegmentAck sender registered"
     );
@@ -366,4 +400,105 @@ async fn caller_cancellation_reclaims_segmented_request_sender() {
     let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("task retained client"));
     client.stop().await.unwrap();
     server.stop().await.unwrap();
+}
+
+/// A set segment timeout, not the APDU timeout, paces a segmented request:
+/// the unacknowledged first segment goes again one segment timeout after it
+/// was sent (#2617).
+#[tokio::test(start_paused = true)]
+async fn a_set_segment_timeout_paces_a_segmented_request() {
+    let config = ClientConfig {
+        apdu_timeout_ms: 6_000,
+        apdu_segment_timeout_ms: Some(250),
+        apdu_retries: 1,
+        max_apdu_length: 50,
+        proposed_window_size: 1,
+        ..ClientConfig::default()
+    };
+    let (client_transport, mut server) =
+        LoopbackTransport::pair(CLIENT_MAC.to_vec(), SERVER_MAC.to_vec());
+    let mut rx = server.start().await.unwrap();
+    let client = Arc::new(BACnetClient::start(config, client_transport).await.unwrap());
+    let request_client = Arc::clone(&client);
+    let request = tokio::spawn(async move {
+        request_client
+            .confirmed_request(
+                SERVER_MAC,
+                ConfirmedServiceChoice::READ_PROPERTY,
+                &[0x0C; 100],
+            )
+            .await
+    });
+    let mut sent = Vec::new();
+    for _ in 0..2 {
+        match recv_apdu(&mut rx, "a request segment").await {
+            Apdu::ConfirmedRequest(segment) => {
+                assert_eq!(segment.sequence_number, Some(0));
+                sent.push(tokio::time::Instant::now());
+            }
+            other => panic!("expected ConfirmedRequest segment, got {other:?}"),
+        }
+    }
+    let gap = sent[1] - sent[0];
+    assert!(
+        gap >= Duration::from_millis(250) && gap < Duration::from_millis(300),
+        "segment sent again after {gap:?}, expected the 250 ms segment timeout"
+    );
+    let result = request.await.unwrap();
+    assert!(matches!(
+        result,
+        Err(Error::Remote(RemoteError::Abort { reason })) if reason == AbortReason::TSM_TIMEOUT
+    ));
+    let mut client =
+        Arc::try_unwrap(client).unwrap_or_else(|_| panic!("request task retained client"));
+    client.stop().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// A set segment timeout also bounds the pause between an answer's
+/// segments: four of them, whatever the APDU timeout (#2617).
+#[tokio::test(start_paused = true)]
+async fn a_set_segment_timeout_bounds_an_answers_pause() {
+    let config = ClientConfig {
+        apdu_timeout_ms: 6_000,
+        apdu_segment_timeout_ms: Some(50),
+        apdu_retries: 3,
+        ..ClientConfig::default()
+    };
+    let (task, server, mut rx, invoke_id) = start_reassembly(config).await;
+    send_to_client(&server, &response_segment(invoke_id, 0, true, &[0x01; 8])).await;
+    expect_segment_ack(&mut rx, invoke_id, 0).await;
+    let acked = tokio::time::Instant::now();
+    let (mut client, result) = task.await.unwrap();
+    let waited = acked.elapsed();
+    assert!(matches!(
+        result,
+        Err(Error::Remote(RemoteError::Abort { reason })) if reason == AbortReason::TSM_TIMEOUT
+    ));
+    assert!(
+        waited >= Duration::from_millis(200) && waited < Duration::from_millis(250),
+        "the answer was given up {waited:?} after its last segment, expected 4 x 50 ms"
+    );
+    client.stop().await.unwrap();
+}
+
+/// A segment timeout of zero is refused at start; none takes the APDU
+/// timeout.
+#[tokio::test]
+async fn a_zero_segment_timeout_is_refused() {
+    let config = ClientConfig {
+        apdu_segment_timeout_ms: Some(0),
+        ..ClientConfig::default()
+    };
+    let (client_transport, _server) =
+        LoopbackTransport::pair(CLIENT_MAC.to_vec(), SERVER_MAC.to_vec());
+    let error = BACnetClient::start(config, client_transport)
+        .await
+        .err()
+        .expect("a zero segment timeout is refused");
+    assert!(
+        error.to_string().contains("apdu-segment-timeout"),
+        "{error}"
+    );
+    assert_eq!(ClientConfig::default().segment_timeout_ms(), 6_000);
 }

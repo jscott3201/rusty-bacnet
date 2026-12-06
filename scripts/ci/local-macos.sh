@@ -41,8 +41,9 @@ step "no-secret scan";   bash scripts/ci/test-check-no-secrets.sh && bash script
 step "MSRV script regressions"; python3 scripts/ci/test-check-msrv.py
 step "firmware size script regressions"; python3 scripts/ci/test-firmware-size.py
 step "named_codes! copies match"; python3 scripts/ci/check-named-codes.py
+step "lock-poison policy"; python3 scripts/ci/check-lock-poison.py --self-test && python3 scripts/ci/check-lock-poison.py
 step "changelog fragments"; python3 -m unittest discover -s scripts -p 'test_changelog.py' && python3 scripts/changelog.py check
-features=bacnet-types/serde,bacnet-encoding/heapless,bacnet-mstp-codec/bytes,bacnet-mstp-codec/heapless,bacnet-mstp-core/alloc,bacnet-bip-codec/bytes,bacnet-bip-codec/heapless,bacnet-router-core/bip,bacnet-router-core/mstp,bacnet-transport/ipv6,bacnet-transport/sc-tls,bacnet-transport/serial,bacnet-client/ipv6,bacnet-client/sc-tls,bacnet-server/sc-tls,bacnet-endpoint/sc-tls,bacnet-integration-tests/ipv6,bacnet-integration-tests/sc-tls,bacnet-cli/sc-tls,bacnet-cli/pcap,bacnet-cli/serial,bacnet-cli/mcp
+features=bacnet-types/serde,bacnet-encoding/heapless,bacnet-mstp-codec/bytes,bacnet-mstp-codec/heapless,bacnet-mstp-core/alloc,bacnet-bip-codec/bytes,bacnet-bip-codec/heapless,bacnet-router-core/bip,bacnet-router-core/mstp,bacnet-transport/ipv6,bacnet-transport/sc-tls,bacnet-transport/serial,bacnet-client/ipv6,bacnet-client/sc-tls,bacnet-server/sc-tls,bacnet-endpoint/sc-tls,bacnet-integration-tests/ipv6,bacnet-integration-tests/sc-tls,bacnet-ops/serial,bacnet-cli/sc-tls,bacnet-cli/pcap,bacnet-cli/serial,bacnet-cli/mcp,firmware-link/reporting-multiple
 step "clippy (every macOS feature)"
 cargo clippy --workspace --exclude rusty-bacnet --all-targets --locked --features "$features" -- -D warnings
 step "clippy (PyO3 bindings)"; cargo clippy -p rusty-bacnet --all-targets --locked -- -D warnings
@@ -52,7 +53,7 @@ step "clippy and rustdoc (each published crate, default features; no_std types, 
 bash scripts/ci/check-default-features.sh
 step "clippy (no_std crates, bare-metal targets)"; bash scripts/ci/check-no-std.sh
 step "clippy (no_std types, encoding and services with alloc, all targets)"
-cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects --no-default-features --features alloc --all-targets --locked -- -D warnings
+cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple,bacnet-device-core/event-reporting,bacnet-device-core/event-enrollment --all-targets --locked -- -D warnings
 step "clippy (no_std types, encoding and services without alloc, all targets)"
 cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --all-targets --locked -- -D warnings
 step "firmware link test (bare-metal images, size budgets)"; bash scripts/ci/check-firmware-link.sh
@@ -76,9 +77,14 @@ if ! "$quick"; then
   cargo nextest run -p bacnet-cli --locked
   step "bacnet-cli tests (no default features: without the TUI)"
   cargo nextest run -p bacnet-cli --no-default-features --locked
-  step "no_std crates' tests and doctests (alloc, without std)"
-  cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects --no-default-features --features alloc --locked
-  cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects --no-default-features --features alloc --locked
+  step "no_std crates' tests (alloc, without std)"
+  cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple,bacnet-device-core/event-reporting,bacnet-device-core/event-enrollment --locked
+  step "bacnet-objects and bacnet-device-core tests (alloc, capability features and structured-writes off)"
+  cargo nextest run -p bacnet-objects -p bacnet-device-core -p firmware-link --no-default-features --features alloc,firmware-link/reporting,firmware-link/points --locked
+  step "firmware-link enrollment scenario (as its image builds it)"
+  cargo nextest run -p firmware-link --no-default-features --features alloc,firmware-link/enrollment --locked
+  step "no_std crates' doctests (alloc, without std)"
+  cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple,bacnet-device-core/event-reporting,bacnet-device-core/event-enrollment --locked
   step "no_std crates' tests (without alloc)"
   cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --locked
   step "PyO3 crate Rust tests"

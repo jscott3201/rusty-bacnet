@@ -1,6 +1,6 @@
 use super::*;
-use bacnet_services::cov::COVNotificationRequest;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 
 pub(super) const FIELDS: [PropertyIdentifier; 5] = [
     PropertyIdentifier::PRESENT_VALUE,
@@ -20,7 +20,7 @@ pub(super) fn decoded(
         panic!("unconfirmed notification")
     };
     match kind {
-        CovNotificationKind::Single => COVNotificationRequest::decode(&request.service_request)
+        CovNotificationKind::Single => CovNotificationRequest::decode(&request.service_request)
             .unwrap()
             .list_of_values
             .into_iter()
@@ -30,7 +30,7 @@ pub(super) fn decoded(
             })
             .collect(),
         CovNotificationKind::Multiple => {
-            let n = COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+            let n = CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
             assert_eq!(n.list_of_cov_notifications.len(), 1);
             n.list_of_cov_notifications
                 .into_iter()

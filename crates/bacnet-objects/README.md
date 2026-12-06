@@ -14,7 +14,25 @@ transport, a server executor or event/COV delivery.
 | Profile | Features | What it has |
 | --- | --- | --- |
 | Hosted | `std` (default) | Everything, including the file persistence backends (`FileAuditLogPersistence`, `FileLogPersistence` and the others), a writer thread per saving object, and tracing. |
-| `no_std` with a heap | `alloc` (without `std`) | Every object type, the database and the persistence traits, for a target with a global allocator and atomic compare-and-swap (#1615). A save runs on the caller's thread, and the application supplies the storage. |
+| `no_std` with a heap | `alloc` (without `std`) | Every object type, the database and the persistence traits, for a target with a global allocator and atomic compare-and-swap (#1615). A save runs on the caller's thread, and the application supplies the storage; `snapshot` gives it the octets the file backends write (#2047). |
+
+Two capability features (#2215) let a firmware image drop code it never
+uses. `std` turns both on, so a hosted build has them; a `no_std` build with
+`alloc` alone has neither until it names them.
+
+| Feature | Off, the built-in objects lend nothing through | What drops out | Objects image, flash saved (thumbv7m / thumbv7em / riscv32imac) |
+| --- | --- | --- | --- |
+| `event-reporting` | `event_reporting()`, `event_reporting_mut()`, `enrollment_eval()`, `enrollment_eval_mut()` | Intrinsic reporting's evaluation and commits, alarm acknowledgment, the Event and Alert Enrollments' transitions and the logs' buffer-ready reports. The event properties still read and write. | 13,472 / 13,328 / 16,836 octets |
+| `durable-writes` | `durable_writes()` | Staged saves, which a host runs off the database lock. A write to an object with storage still saves, on the writer's own path, and with the feature off the built-in objects do not implement `DurableWrites`, so a caller that stages needs it on. | 3,400 / 3,708 / 4,544 octets |
+
+Measured on the objects image in `firmware/link` (a Device, two Analog
+Inputs and two Binary Values behind `bacnet-device-core`'s responder): each
+figure is that feature on alone, with the other off, against both off. With
+both on the image is 38,384 / 38,032 / 48,476 octets of flash larger than
+with both off, more than the two figures add up to, because with both on
+the reporting store's staged-save check links the parameter encoders. The object types, their
+properties and the capability traits are the same with either feature on or
+off, so turning one on never breaks another crate's build.
 
 There is no build with neither feature: the database boxes every object, so a
 heap-free device answers from a static table instead. ARMv6-M
@@ -79,9 +97,12 @@ mutating a database object directly.
 ## Device identity and executor ownership
 
 Use [`DeviceIdentity`] and [`device_identity::build_database_with_extra`] when
-assembling a server database. The helper installs the Device and configured
-Network Ports, and seeds the Device's Object_List with the extra application
-objects. Adding a standalone analog object alone does not create a Device.
+assembling a server database. The helper installs the Device, configured
+Network Ports and the extra application objects. The database keeps the
+Device's Object_List and Database_Revision, which follow every later add and
+remove. Adding a standalone analog object alone does not create a Device.
+[`points::build_database`] builds the same database from a plain-data point
+list (`bacnet_types::points`), checking every identifier and name first.
 
 Objects read through a raw database return standalone state. A running
 `BACnetServer` supplies live executor-owned Device properties and lists through

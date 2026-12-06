@@ -1,19 +1,23 @@
 //! Frozen Python copies of SC hub-connector events and link status, and the
 //! async iterator over the events (#1829).
 
+use std::sync::{Mutex as StdMutex, MutexGuard};
 use std::time::Duration;
 
 use bacnet_transport::sc::{
     ScActiveHub, ScConnectionState, ScDialStage, ScDisconnectCause, ScEvent, ScLinkStatus,
 };
 use bacnet_types::enums::{ErrorClass, ErrorCode};
+use bacnet_types::sync::MutexExt;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
+use tokio::sync::broadcast;
 
 use crate::event_stream::LossyReceiver;
 use crate::types::IntEnumValue;
 
-fn hub_name(hub: ScActiveHub) -> &'static str {
+/// `"primary"` or `"failover"`, as the SC events and frames name a hub.
+pub(crate) fn hub_name(hub: ScActiveHub) -> &'static str {
     match hub {
         ScActiveHub::Primary => "primary",
         ScActiveHub::Failover => "failover",
@@ -91,10 +95,12 @@ impl PyScEvent {
 
     /// Why a `"disconnected"` connection ended, or a `"connect_failed"`
     /// attempt or `"primary_restore_failed"` probe failed: `"local_close"`,
-    /// `"peer_close"`, `"heartbeat_timeout"`, `"websocket"`, `"tls"`,
-    /// `"nak"`, `"dial_timeout"`, `"connect_accept_timeout"`,
-    /// `"upgrade_refused"`, `"malformed_result"`,
-    /// `"unexpected_connect_reply"`, `"rejection_expired"` or `"other"`.
+    /// `"peer_close"` (a Disconnect-Request from the hub),
+    /// `"heartbeat_timeout"`, `"websocket"`, `"websocket_closed"` (the hub
+    /// closed the WebSocket with `close_status`), `"tls"`, `"nak"`,
+    /// `"dial_timeout"`, `"connect_accept_timeout"`, `"upgrade_refused"`,
+    /// `"malformed_result"`, `"unexpected_connect_reply"`,
+    /// `"rejection_expired"` or `"other"`.
     #[getter]
     fn cause(&self) -> Option<&'static str> {
         self.cause_of().map(|cause| match cause {
@@ -102,6 +108,7 @@ impl PyScEvent {
             ScDisconnectCause::PeerClose => "peer_close",
             ScDisconnectCause::HeartbeatTimeout => "heartbeat_timeout",
             ScDisconnectCause::WebSocket(_) => "websocket",
+            ScDisconnectCause::WebSocketClosed { .. } => "websocket_closed",
             ScDisconnectCause::Tls(_) => "tls",
             ScDisconnectCause::Nak { .. } => "nak",
             ScDisconnectCause::DialTimeout { .. } => "dial_timeout",
@@ -112,6 +119,34 @@ impl PyScEvent {
             ScDisconnectCause::RejectionExpired => "rejection_expired",
             _ => "other",
         })
+    }
+
+    /// For a `"tls"` cause that is a refusal by this end's key-exchange
+    /// policy (#2871): a dict with `kind`, `policy`, `negotiated`, `detail`
+    /// and `hint`. None for every other cause. The hint says what to check;
+    /// a failed handshake is never by itself a reason to lower the policy.
+    #[getter]
+    fn key_exchange_failure(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        match self.cause_of() {
+            Some(ScDisconnectCause::Tls(bacnet_transport::sc::ScTlsFailure::KeyExchange(
+                failure,
+            ))) => crate::sc_peer::key_exchange_failure_dict(py, *failure).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// For a `"tls"` cause that is this end refusing the hub's certificate
+    /// chain for its length (#2889): a dict with `presented`, the leaf
+    /// included, and `limit`, this end's `sc_peer_chain_limit`. None for
+    /// every other cause.
+    #[getter]
+    fn peer_chain_refusal(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        match self.cause_of() {
+            Some(ScDisconnectCause::Tls(failure)) => {
+                crate::sc_peer::peer_chain_refusal_dict(py, *failure)
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Diagnostic text for a `"websocket"`, `"tls"` or `"other"` cause. Not
@@ -155,6 +190,26 @@ impl PyScEvent {
         }
     }
 
+    /// For a `"websocket_closed"` cause, the status code of the hub's
+    /// WebSocket close frame, such as 1001 for a hub going away.
+    #[getter]
+    fn close_status(&self) -> Option<u16> {
+        match self.cause_of()? {
+            ScDisconnectCause::WebSocketClosed { close_status, .. } => Some(*close_status),
+            _ => None,
+        }
+    }
+
+    /// The BACnet error code that names the cause, for display and
+    /// management (Annex AB.7.5): a NAK's own code, or the BACnet/SC
+    /// connection code for a DNS, TCP, TLS, HTTP or WebSocket failure, such
+    /// as `TCP_CONNECTION_REFUSED` or `WEBSOCKET_ENDPOINT_LEAVES`. `None` when
+    /// no code applies, as for a local close or a heartbeat timeout (#2438).
+    #[getter]
+    fn cause_code(&self) -> Option<IntEnumValue<ErrorCode>> {
+        self.cause_of()?.error_code().map(IntEnumValue)
+    }
+
     /// The NAK's error class, for a `"nak"` cause.
     #[getter]
     fn error_class(&self) -> Option<IntEnumValue<ErrorClass>> {
@@ -173,8 +228,8 @@ impl PyScEvent {
         }
     }
 
-    /// The attempt number, from 1, of a `"reconnect_attempt"`; for
-    /// `"reconnect_gave_up"`, the attempts made.
+    /// The reconnect round, from 1 and saturating at u32::MAX. On giving up,
+    /// the last round dialled, or zero.
     #[getter]
     fn attempt(&self) -> Option<u32> {
         match &self.0 {
@@ -184,7 +239,7 @@ impl PyScEvent {
         }
     }
 
-    /// The jittered delay, in seconds, a `"reconnect_attempt"` waited.
+    /// The jittered delay in seconds waited at the start of this round.
     #[getter]
     fn backoff(&self) -> Option<f64> {
         match &self.0 {
@@ -271,6 +326,29 @@ impl PyScLinkStatus {
     /// [`crate::types::not_picklable`].
     fn __reduce__(slf: &Bound<'_, Self>) -> PyResult<()> {
         Err(crate::types::not_picklable(slf.as_any()))
+    }
+}
+
+/// The event receiver an SC owner subscribed before its transport started,
+/// so it holds the first `connected` (#1908), kept for the first
+/// `connection_events()` call. `BACnetClient` and `ScEndpoint` share it
+/// (#1946). A leaf lock: never held across an await.
+#[derive(Default)]
+pub(crate) struct FirstScEvents(StdMutex<Option<broadcast::Receiver<ScEvent>>>);
+
+impl FirstScEvents {
+    /// Keep the receiver a build subscribed, replacing any earlier one.
+    pub(crate) fn keep(&self, events: broadcast::Receiver<ScEvent>) {
+        *self.slot() = Some(events);
+    }
+
+    /// The kept receiver, once; `None` after the first call.
+    pub(crate) fn take(&self) -> Option<broadcast::Receiver<ScEvent>> {
+        self.slot().take()
+    }
+
+    fn slot(&self) -> MutexGuard<'_, Option<broadcast::Receiver<ScEvent>>> {
+        self.0.locked()
     }
 }
 

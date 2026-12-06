@@ -19,6 +19,7 @@ use bacnet_encoding::constructed::{
 };
 use bacnet_objects::elevator::EscalatorObject;
 use bacnet_objects::notification_class::{MAX_RECIPIENT_LIST_DESTINATIONS, NotificationClass};
+use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_objects::schedule::CalendarObject;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_services::write_property::WritePropertyRequest;
@@ -92,7 +93,7 @@ async fn add_list_element_names_the_value_that_does_not_fit() {
     let fixture = Fixture::new(None);
     let msi = oid(ObjectType::MULTI_STATE_INPUT, 1);
     let alarm_values = PropertyIdentifier::ALARM_VALUES;
-    fill_msi_alarm_values(&fixture, 100..1123).await;
+    fill_msi_alarm_values(&fixture, 1023).await;
     let stored = fixture.read(msi, alarm_values).await;
     for (what, elements, element) in [
         ("two new values", &[0x21, 7, 0x21, 8][..], 2),
@@ -308,13 +309,11 @@ impl BACnetObject for Recipients {
         self.list = list;
         Ok(())
     }
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        Cow::Borrowed(&[
-            PropertyIdentifier::OBJECT_IDENTIFIER,
-            PropertyIdentifier::OBJECT_NAME,
-            PropertyIdentifier::OBJECT_TYPE,
-            PropertyIdentifier::RECIPIENT_LIST,
-        ])
+    fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+        crate::test_rows::rows(
+            &[PropertyIdentifier::RECIPIENT_LIST],
+            &[PropertyIdentifier::RECIPIENT_LIST],
+        )
     }
 }
 

@@ -1,11 +1,14 @@
 use super::*;
+use crate::session::bus_port::bus_port;
+use crate::source_audit::slots::SLOTS;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn source_read_filters_priority_independence_and_unsupported_destinations() {
-    let (mut peer, mut requests) = network().await;
-    let (mut sink, mut records) = network().await;
+    let (peer, mut requests) = network().await;
+    let (sink, mut records) = network().await;
     let mut session = session(database(false), SessionRole::Both, &sink);
     session.start().await.unwrap();
+    let client = client_of(&session);
     for (level, bits, property, reports) in [
         (AuditLevel::NONE, 1, PropertyIdentifier::OBJECT_NAME, false),
         (
@@ -41,7 +44,9 @@ async fn source_read_filters_priority_independence_and_unsupported_destinations(
             .await
             .get_mut(&selected())
             .unwrap()
-            .configure_audit_reporter_internal(
+            .audit_reporter_mut()
+            .expect("an Audit Reporter")
+            .configure(
                 level,
                 AuditOperationFlags::from_bits(bits).unwrap(),
                 false,
@@ -50,7 +55,7 @@ async fn source_read_filters_priority_independence_and_unsupported_destinations(
                 None,
             )
             .unwrap();
-        let read = start_read(&session, peer.local_mac(), property, None);
+        let read = start_read(&client, peer.local_mac(), property, None);
         let request = receive(&mut requests).await;
         let (invoke, rp) = read_request(&request);
         send(&peer, &request.source_mac, ack(invoke, &rp)).await;
@@ -65,7 +70,6 @@ async fn source_read_filters_priority_independence_and_unsupported_destinations(
             );
         }
     }
-    let client = session.cloned_client_handle().unwrap();
     // Unpolled futures do not reserve leases or produce traffic.
     drop(client.read_property(
         peer.local_mac(),
@@ -73,30 +77,19 @@ async fn source_read_filters_priority_independence_and_unsupported_destinations(
         PropertyIdentifier::PRESENT_VALUE,
         None,
     ));
-    for destination in [
-        bacnet_endpoint_core::endpoint_ingress::EndpointApduDestination::Direct {
-            destination_mac: MacAddr::from_slice(&[1]),
-        },
-        bacnet_endpoint_core::endpoint_ingress::EndpointApduDestination::Direct {
-            destination_mac: MacAddr::from_slice(&encode_bip_mac([255; 4], 47808)),
-        },
-        bacnet_endpoint_core::endpoint_ingress::EndpointApduDestination::Routed {
-            router_mac: MacAddr::from_slice(peer.local_mac()),
-            destination_network: 7,
-            destination_mac: MacAddr::from_slice(&[2]),
-        },
+    use bacnet_client::client::Station;
+    for station in [
+        Station::local(&[1]),
+        Station::local(&encode_bip_mac([255; 4], 47808)),
+        // A routed station is audited (#2371), but not the global network.
+        Station::routed(peer.local_mac(), 0xFFFF, &[2]),
     ] {
         assert!(
             client
-                .read_property_with_destination(
-                    destination,
-                    Vec::new(),
-                    target(),
-                    PropertyIdentifier::PRESENT_VALUE,
-                    None
-                )
+                .read_property(&station, target(), PropertyIdentifier::PRESENT_VALUE, None)
                 .await
-                .is_err()
+                .is_err(),
+            "{station:?}"
         );
     }
     assert!(requests.try_recv().is_err());
@@ -107,74 +100,75 @@ async fn source_read_filters_priority_independence_and_unsupported_destinations(
     sink.stop().await.unwrap();
 }
 
-#[tokio::test]
+/// 64 audited reads, a lane's share to each of 16 stations, the first the
+/// peer (#2652), admitted while the database is held: each holds a slot and
+/// waits for the database, with no invoke ID and nothing sent, and a 65th
+/// waits for a slot. A stop then seals admission at once, waits for the
+/// database itself, and ends every one of them unsent: the peer is sent
+/// nothing.
+#[tokio::test(start_paused = true)]
 async fn source_read_whole_operation_capacity_bounds_prelease_waiters_and_stop() {
-    let (mut peer, mut requests) = network().await;
-    let (mut sink, _records) = network().await;
+    let (peer, mut requests) = network().await;
+    let (sink, _records) = network().await;
     let mut session = session(database(false), SessionRole::ClientOnly, &sink);
     session.start().await.unwrap();
+    let client = client_of(&session);
+    let source = Arc::clone(session.source_audit.as_ref().unwrap());
     let database = Arc::clone(session.database.as_ref().unwrap());
     let guard = database.write().await;
     let mut tasks = Vec::new();
-    for _ in 0..64 {
+    for n in 0..SLOTS {
         tasks.push(start_read(
-            &session,
-            peer.local_mac(),
+            &client,
+            &filling(&peer, n),
             PropertyIdentifier::PRESENT_VALUE,
             None,
         ));
     }
-    timeout(WAIT, async {
-        while session
-            .source_audit
-            .as_ref()
-            .unwrap()
-            .available_operations()
-            != 0
-        {
-            tokio::task::yield_now().await;
-        }
+    eventually(WAIT, "every source operation is in use", async || {
+        source.available_operations() == 0
     })
-    .await
-    .unwrap();
+    .await;
     assert_eq!(session.coordinator.active_count().unwrap(), 0);
-    assert!(
-        start_read(
-            &session,
-            peer.local_mac(),
-            PropertyIdentifier::PRESENT_VALUE,
-            None
-        )
-        .await
-        .unwrap()
-        .is_err()
+    // One more waits for a slot, in its caller's task (#2617).
+    let waiter = start_read(
+        &client,
+        peer.local_mac(),
+        PropertyIdentifier::PRESENT_VALUE,
+        None,
     );
-    // Seal while admitted caller futures wait on the DB: no task/lease/egress yet.
-    let token = session.shared.token.clone();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(!waiter.is_finished());
+    tasks.push(waiter);
+    // Seal while the admitted ones wait for the DB in the session's tasks
+    // (#2755): no lease or egress yet.
+    let coordinator = Arc::clone(&session.coordinator);
     let stop = session.stop();
     tokio::pin!(stop);
     assert!(timeout(Duration::from_millis(10), &mut stop).await.is_err());
-    assert!(!token.is_open());
+    assert!(source.sealed());
     drop(guard);
     stop.await.unwrap();
     for task in tasks {
         assert!(timeout(WAIT, task).await.unwrap().unwrap().is_err());
     }
     assert!(requests.try_recv().is_err());
+    assert_eq!(coordinator.active_count().unwrap(), 0);
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn source_read_audit_capacity_deadline_health_and_later_recovery() {
-    let (mut peer, mut requests) = network().await;
-    let (mut sink, mut records) = network().await;
+    let (peer, mut requests) = network().await;
+    let (sink, mut records) = network().await;
     let mut session = session(database(true), SessionRole::ClientOnly, &sink);
     session.start().await.unwrap();
+    let client = client_of(&session);
     let mut first_notification = None;
     for _ in 0..64 {
         let read = start_read(
-            &session,
+            &client,
             peer.local_mac(),
             PropertyIdentifier::PRESENT_VALUE,
             None,
@@ -191,7 +185,7 @@ async fn source_read_audit_capacity_deadline_health_and_later_recovery() {
     }
     assert_eq!(session.coordinator.active_count().unwrap(), 64);
     let read = start_read(
-        &session,
+        &client,
         peer.local_mac(),
         PropertyIdentifier::PRESENT_VALUE,
         None,
@@ -223,13 +217,10 @@ async fn source_read_audit_capacity_deadline_health_and_later_recovery() {
         }),
     )
     .await;
-    timeout(WAIT, async {
-        while session.coordinator.active_count().unwrap() != 63 {
-            tokio::task::yield_now().await;
-        }
+    eventually(WAIT, "63 invoke IDs are active", async || {
+        session.coordinator.active_count().unwrap() == 63
     })
-    .await
-    .unwrap();
+    .await;
     assert_eq!(
         reliability(&session).await,
         Reliability::COMMUNICATION_FAILURE.to_raw(),
@@ -245,7 +236,7 @@ async fn source_read_audit_capacity_deadline_health_and_later_recovery() {
     .unwrap();
     assert!(records.try_recv().is_err());
     let read = start_read(
-        &session,
+        &client,
         peer.local_mac(),
         PropertyIdentifier::PRESENT_VALUE,
         None,
@@ -265,31 +256,28 @@ async fn source_read_audit_capacity_deadline_health_and_later_recovery() {
         }),
     )
     .await;
-    timeout(WAIT, async {
-        while reliability(&session).await != Reliability::NO_FAULT_DETECTED.to_raw() {
-            tokio::task::yield_now().await;
-        }
+    eventually(WAIT, "Reliability is NO_FAULT_DETECTED", async || {
+        reliability(&session).await == Reliability::NO_FAULT_DETECTED.to_raw()
     })
-    .await
-    .unwrap();
+    .await;
     session.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn source_read_stop_and_drop_cancel_owned_work_with_held_client_clones() {
-    let (mut peer, mut requests) = network().await;
-    let (mut sink, mut records) = network().await;
+    let (peer, mut requests) = network().await;
+    let (sink, mut records) = network().await;
     for stop in [true, false] {
         let mut session = session(database(true), SessionRole::Both, &sink);
         session.client_config.apdu_timeout_ms = 60_000;
         session.start().await.unwrap();
-        let client = session.cloned_client_handle().unwrap();
+        let client = client_of(&session);
         let weak_db = Arc::downgrade(session.database.as_ref().unwrap());
         let coordinator = Arc::clone(&session.coordinator);
         let pending = start_read(
-            &session,
+            &client,
             peer.local_mac(),
             PropertyIdentifier::PRESENT_VALUE,
             None,
@@ -313,24 +301,23 @@ async fn source_read_stop_and_drop_cancel_owned_work_with_held_client_clones() {
                 .await
                 .is_err()
         );
-        timeout(WAIT, async {
-            while coordinator.active_count().unwrap() != 0 || weak_db.upgrade().is_some() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        eventually(
+            WAIT,
+            "invoke IDs are free and the database is dropped",
+            async || coordinator.active_count().unwrap() == 0 && weak_db.upgrade().is_none(),
+        )
+        .await;
         assert!(records.try_recv().is_err());
     }
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
 
-#[tokio::test]
-async fn source_read_and_target_reporting_remain_independent_over_bip() {
+#[tokio::test(start_paused = true)]
+async fn source_read_and_target_reporting_remain_independent() {
     use bacnet_server::server::{AuditReportersConfig, BACnetServer, DeviceBinding};
     use bacnet_types::enums::EngineeringUnits;
-    let (mut sink, mut records) = network().await;
+    let (sink, mut records) = network().await;
     let mut db = crate::DeviceIdentity::new(456, 42)
         .unwrap()
         .build_database()
@@ -346,7 +333,9 @@ async fn source_read_and_target_reporting_remain_independent_over_bip() {
     .unwrap();
     let mut reporter = AuditReporterObject::new(1, "Target Reporter").unwrap();
     reporter
-        .configure_audit_reporter_internal(
+        .audit_reporter_mut()
+        .expect("an Audit Reporter")
+        .configure(
             AuditLevel::AUDIT_ALL,
             AuditOperationFlags::from_bits(1).unwrap(),
             false,
@@ -365,10 +354,9 @@ async fn source_read_and_target_reporting_remain_independent_over_bip() {
             999,
         )))
         .unwrap();
-    let mut target_server = BACnetServer::bip_builder()
+    let mut target_server = BACnetServer::generic_builder()
         .device(bacnet_objects::DeviceIdentity::new(456, 42).unwrap())
-        .interface(Ipv4Addr::LOCALHOST)
-        .port(0)
+        .transport(bus_port())
         .database(db)
         .audit_reporters(AuditReportersConfig {
             reporters: vec![selected()],
@@ -382,10 +370,9 @@ async fn source_read_and_target_reporting_remain_independent_over_bip() {
         .unwrap();
     let mut session = session(database(false), SessionRole::Both, &sink);
     session.start().await.unwrap();
+    let client = client_of(&session);
     assert!(
-        session
-            .client()
-            .unwrap()
+        client
             .read_property(
                 target_server.local_mac(),
                 target(),

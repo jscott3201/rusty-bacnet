@@ -23,7 +23,12 @@ fn channel_run_hooks_survive_wrapping() {
         oid(ObjectType::DEVICE, 123),
         selected(),
     );
-    source_reporter::install(&mut object, &owner).unwrap();
+    source_reporter::install(
+        &mut object,
+        &owner,
+        bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
+    )
+    .unwrap();
 
     object
         .write_property(
@@ -33,11 +38,17 @@ fn channel_run_hooks_survive_wrapping() {
             Some(8),
         )
         .unwrap();
-    let run = object.take_command_run_internal().unwrap();
-    assert_eq!(object.command_generation_internal(), Some(run.generation));
+    let run = object
+        .command_runner_mut()
+        .unwrap()
+        .take_command_run()
+        .unwrap();
+    let generation = object.command_runner().map(|r| r.command_generation());
+    assert_eq!(generation, Some(run.generation));
     // The failure's kind reaches the Channel too (#1264).
     let failure = Err(WriteFailure::Communication);
-    assert!(object.complete_command_run_internal(run.generation, failure));
+    let runner = object.command_runner_mut().unwrap();
+    assert!(runner.complete_command_run(run.generation, failure));
     assert_eq!(
         object
             .read_property(PropertyIdentifier::WRITE_STATUS, None)
@@ -75,8 +86,13 @@ fn command_run_hooks_and_property_cov_admission_survive_wrapping() {
         oid(ObjectType::DEVICE, 123),
         selected(),
     );
-    source_reporter::install(&mut object, &owner).unwrap();
-    assert!(object.supports_subscribe_cov_property());
+    source_reporter::install(
+        &mut object,
+        &owner,
+        bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
+    )
+    .unwrap();
+    assert!(object.cov().is_some());
 
     object
         .write_property(
@@ -86,10 +102,16 @@ fn command_run_hooks_and_property_cov_admission_survive_wrapping() {
             None,
         )
         .unwrap();
-    let run = object.take_command_run_internal().unwrap();
-    assert_eq!(object.command_generation_internal(), Some(run.generation));
-    assert!(object.record_command_write_internal(run.generation, 0, true));
-    assert!(object.complete_command_run_internal(run.generation, Ok(())));
+    let run = object
+        .command_runner_mut()
+        .unwrap()
+        .take_command_run()
+        .unwrap();
+    let generation = object.command_runner().map(|r| r.command_generation());
+    assert_eq!(generation, Some(run.generation));
+    let runner = object.command_runner_mut().unwrap();
+    assert!(runner.record_command_write(run.generation, 0, true));
+    assert!(runner.complete_command_run(run.generation, Ok(())));
     for (property, expected) in [
         (PropertyIdentifier::IN_PROCESS, false),
         (PropertyIdentifier::ALL_WRITES_SUCCESSFUL, true),

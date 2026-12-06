@@ -9,16 +9,17 @@
 use std::future::Future;
 use std::io;
 use std::net::SocketAddrV6;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Lifecycle};
+use bacnet_types::sync::MutexExt;
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 use tracing::debug;
 
 use super::frame::encoded;
 use super::resolve::{
-    Failure, Neighbours, RESOLUTION_INTERVAL, RESOLUTION_TIMEOUT, Route, VirtualRoute,
+    Closed, Failure, Neighbours, RESOLUTION_INTERVAL, RESOLUTION_TIMEOUT, Route, VirtualRoute,
 };
 use super::resolve_counters::{Bip6ResolutionCounters, ResolutionCounts};
 use super::socket::Bip6Socket;
@@ -99,29 +100,25 @@ pub(super) fn vmac_of(mac: &[u8]) -> Result<Bip6Vmac, Error> {
     })
 }
 
-/// Send `npdu` to `destination` at `addr` in an Original-Unicast-NPDU.
-async fn send_original_unicast(
-    socket: &impl DatagramSender,
+/// The Original-Unicast-NPDU that carries `npdu` from `source` to
+/// `destination`. Each send awaits the socket itself: one async layer
+/// fewer under every request future (the Python crate's deepest one sits
+/// at the compiler's default recursion limit).
+fn original_unicast(
     source: Bip6Vmac,
     destination: Bip6Vmac,
     npdu: &[u8],
-    addr: SocketAddrV6,
-) -> Result<(), Error> {
-    let frame = encoded(&Bvll6::OriginalUnicastNpdu {
+) -> Result<bytes::BytesMut, Error> {
+    encoded(&Bvll6::OriginalUnicastNpdu {
         source,
         destination,
         npdu,
-    })?;
-    socket
-        .send_to(&frame, addr)
-        .await
-        .map_err(Error::Transport)?;
-    Ok(())
+    })
 }
 
 impl Resolver {
     fn lock(&self) -> MutexGuard<'_, Neighbours> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.locked()
     }
 
     /// Set this node's own VMAC, which the table never learns.
@@ -130,9 +127,21 @@ impl Resolver {
     }
 
     /// Forget every peer and fail every waiting send and lookup, counting
-    /// the queued NPDUs dropped.
+    /// the queued NPDUs dropped, and take no send or lookup until
+    /// [`Self::open`] (#2617).
     pub(super) fn clear(&self) {
         self.lock().clear(&self.counts);
+    }
+
+    /// Take sends and lookups: the transport started.
+    pub(super) fn open(&self) {
+        self.lock().closed = None;
+    }
+
+    /// Take no send or lookup until [`Self::open`]: a transport not
+    /// started yet.
+    pub(super) fn close_until_started(&self) {
+        self.lock().closed = Some(Closed::NotStarted);
     }
 
     /// Learn that `vmac` is at `addr`, completing any resolution of it.
@@ -227,8 +236,14 @@ impl Resolver {
                     ),
                 ));
             }
+            Route::Closed(closed) => return Err(not_running(closed)),
         };
-        send_original_unicast(socket, source, destination, npdu, addr).await
+        let frame = original_unicast(source, destination, npdu)?;
+        socket
+            .send_to(&frame, addr)
+            .await
+            .map(drop)
+            .map_err(Error::Transport)
     }
 
     /// Find the VMAC of the node at `peer` with a Virtual-Address-Resolution,
@@ -243,6 +258,7 @@ impl Resolver {
         }
         let route = self.lock().resolve_virtual(peer, Instant::now());
         let rx = match route {
+            VirtualRoute::Closed(closed) => return Err(not_running(closed)),
             VirtualRoute::Known(vmac) => return Ok(vmac),
             VirtualRoute::Full(limit) => {
                 return Err(failed(
@@ -275,11 +291,32 @@ impl Resolver {
     }
 }
 
+/// A send or lookup a stop ended while it waited for a resolution: the
+/// NPDU was not sent. The transport starts again, so
+/// [`Lifecycle::NotRunning`] (#1833).
+#[cold]
+#[inline(never)]
 fn stopped() -> Error {
-    failed(
-        io::ErrorKind::NotConnected,
-        "the B/IPv6 transport stopped while resolving".to_string(),
+    Error::state(
+        Lifecycle::NotRunning,
+        "the B/IPv6 transport stopped while resolving",
     )
+}
+
+/// The error for a send before start (#1833): it can start, so
+/// [`Lifecycle::NotRunning`].
+#[cold]
+#[inline(never)]
+pub(super) fn not_started() -> Error {
+    Error::state(Lifecycle::NotRunning, "Transport not started")
+}
+
+/// The error for a send or lookup while the transport isn't running.
+fn not_running(closed: Closed) -> Error {
+    match closed {
+        Closed::NotStarted => not_started(),
+        Closed::Stopped => crate::port::stopped(),
+    }
 }
 
 /// Wait for the resolution of `vmac` that `rx` follows. The driver ends it
@@ -340,10 +377,13 @@ impl<S: DatagramSender> Driver<S> {
                     source: self.source,
                     target,
                 };
-                let to = self
-                    .foreign
-                    .as_ref()
-                    .map_or(self.resolution_to, |target| target.bbmd_addr());
+                // A foreign device waiting for its BBMD's name has nowhere
+                // to send it; the resolution times out (#2365).
+                let to = match &self.foreign {
+                    Some(target) => target.bbmd_addr(),
+                    None => Some(self.resolution_to),
+                };
+                let Some(to) = to else { continue };
                 self.send(&request, to).await;
                 self.resolver.counts.address_resolution_sent();
             }
@@ -361,9 +401,15 @@ impl<S: DatagramSender> Driver<S> {
                 self.resolver.counts.revalidation_sent();
             }
             for (addr, destination, npdu) in due.flush {
-                let sent =
-                    send_original_unicast(&*self.socket, self.source, destination, &npdu, addr)
-                        .await;
+                let sent = match original_unicast(self.source, destination, &npdu) {
+                    Ok(frame) => self
+                        .socket
+                        .send_to(&frame, addr)
+                        .await
+                        .map(drop)
+                        .map_err(Error::Transport),
+                    Err(error) => Err(error),
+                };
                 if let Err(error) = sent {
                     debug!(%error, to = %addr, "BIP6: failed to send a queued NPDU");
                 }

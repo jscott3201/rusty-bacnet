@@ -1,20 +1,24 @@
 //! Connection acceptance and WebSocket upgrade loop for the BACnet/SC hub.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::time::Instant;
 
 use futures_util::StreamExt;
 use tokio::sync::Mutex;
-use tokio_rustls::TlsAcceptor;
 use tracing::{debug, warn};
 
 use crate::sc_frame::{BACNET_SC_HUB_SUBPROTOCOL, Vmac};
 use crate::sc_tls::boxed;
+use crate::sc_tls::pending_handshakes::{PendingRefusal, PendingSlot};
 
+use super::admission::AdmissionRuntime;
 use super::context::{HubConnectionContext, HubListener, PeerConnection};
 use super::heartbeat;
-use super::helpers::{offers_websocket_subprotocol, websocket_subprotocol_error_response};
+use super::helpers::{
+    offers_websocket_subprotocol, upgrade_refused, websocket_subprotocol_error_response,
+};
 use super::{Clients, DeviceUuid, handle_client};
 
 // ---------------------------------------------------------------------------
@@ -92,33 +96,29 @@ pub(super) async fn accept_loop_with_counter(
             }
         };
 
-        // Reject when the total active accepted-connection cap is reached
-        let current = active_connections.load(std::sync::atomic::Ordering::Relaxed);
-        if current >= total_active {
-            super::outcomes::increment(&clients.outcomes.total_active_accept_drops);
-            crate::warn_throttled!(
-                admission.connection_warning,
-                "Hub: rejecting connection from {peer_addr} — max active connections ({total_active}) reached"
-            );
-            drop(tcp_stream);
-            continue;
-        }
-        // Reject when the unregistered-handshake cap is reached. Established
-        // clients keep their slots, so only handshake pressure is counted
-        // here. Both caps are approximate local resource policy under
-        // concurrent accepts, not transactional guarantees.
-        let registered = clients.lock().await.len();
-        if current.saturating_sub(registered) >= limits.max_handshakes {
-            super::outcomes::increment(&clients.outcomes.handshake_accept_drops);
-            crate::warn_throttled!(
-                admission.connection_warning,
-                "Hub: rejecting connection from {peer_addr} — max handshakes ({}) reached",
-                limits.max_handshakes
-            );
-            drop(tcp_stream);
-            continue;
-        }
-        let admission_permit = Admission::new(active_connections.clone(), timeouts.tls());
+        // Three caps, in order: unregistered connections from this source
+        // (#2914), once half the handshake slots are held, so a refused
+        // source holds nothing; all active accepted connections; and all
+        // unregistered connections. Established clients keep their slots,
+        // so only handshakes count against the first and last. No check
+        // reads the client registry: this loop never waits on its lock.
+        // Only this loop takes slots, so the counts it reads can only fall
+        // before it acts on them. The local address tells an on-link IPv6
+        // peer from an off-link one.
+        let local = tcp_stream.local_addr().ok().map(|local| local.ip());
+        let admitted = admission.pending.admit((peer_addr, local), || {
+            (active_connections.load(Ordering::Relaxed) < total_active).then_some(())
+        });
+        let pending = match admitted {
+            Ok((pending, ())) => pending,
+            Err(refusal) => {
+                refuse(&clients, &admission, refusal, peer_addr);
+                drop(tcp_stream);
+                continue;
+            }
+        };
+        let admission_permit =
+            Admission::new(active_connections.clone(), timeouts.tls()).holding(pending);
         crate::sc_tls::disable_nagle(&tcp_stream);
 
         debug!("Hub: new TCP connection from {peer_addr}");
@@ -167,10 +167,45 @@ pub(super) async fn accept_loop_with_counter(
     clients.lock().await.clear();
 }
 
+/// Count and warn about one connection refused at accept.
+fn refuse(
+    clients: &Clients,
+    admission: &AdmissionRuntime,
+    refusal: PendingRefusal,
+    peer: SocketAddr,
+) {
+    let limits = admission.limits;
+    let (counter, cap, limit) = match refusal {
+        PendingRefusal::Source => (
+            &clients.outcomes.source_handshake_accept_drops,
+            "max handshakes from one source while busy",
+            limits.max_handshakes_per_source,
+        ),
+        PendingRefusal::Total => (
+            &clients.outcomes.total_active_accept_drops,
+            "max active connections",
+            limits.total_active(),
+        ),
+        PendingRefusal::Pending => (
+            &clients.outcomes.handshake_accept_drops,
+            "max handshakes",
+            limits.max_handshakes,
+        ),
+    };
+    super::outcomes::increment(counter);
+    crate::warn_throttled!(
+        admission.connection_warning,
+        "Hub: rejecting connection from {peer} — {cap} ({limit}) reached"
+    );
+}
+
 /// Owned from admission through the entire accepted task, even before first poll.
 pub(super) struct Admission {
     counter: Arc<AtomicUsize>,
     tls_deadline: Instant,
+    /// The connection's place among unregistered ones (#2914), moved to its
+    /// Connect-Request deadline, which gives it back at registration.
+    pending: Option<PendingSlot>,
 }
 
 impl Admission {
@@ -180,13 +215,23 @@ impl Admission {
         Self {
             counter,
             tls_deadline,
+            pending: None,
         }
+    }
+
+    /// The same admission, holding `pending` until the connection registers
+    /// or ends.
+    pub(super) fn holding(mut self, pending: PendingSlot) -> Self {
+        self.pending = Some(pending);
+        self
     }
 }
 
 impl Drop for Admission {
     fn drop(&mut self) {
-        self.counter.fetch_sub(1, Ordering::Relaxed);
+        // Release: whatever the connection counted before its slot is freed
+        // is visible to a `status()` that sees the slot free (Acquire there).
+        self.counter.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -199,37 +244,99 @@ impl Drop for Admission {
 pub(super) async fn serve_connection(
     tcp_stream: tokio::net::TcpStream,
     peer_addr: std::net::SocketAddr,
-    acceptor: TlsAcceptor,
+    acceptor: crate::sc_tls::server_accept::ServerAcceptor,
     ctx: HubConnectionContext,
     timeouts: super::ScHubHandshakeTimeouts,
-    admission: Admission,
+    mut admission: Admission,
 ) {
     let clients = &ctx.clients;
     let tls_deadline = admission.tls_deadline;
-    // TLS handshake
-    let tls_stream = match boxed(|| {
-        super::deadlines::before(tls_deadline, acceptor.accept(tcp_stream).into_fallible())
-    })
-    .await
-    {
-        Ok(Ok(s)) => s,
-        Ok(Err((e, tcp_stream))) => {
-            crate::warn_throttled!(
-                ctx.admission.connection_warning,
-                "Hub TLS handshake failed for {peer_addr}: {e}"
-            );
-            crate::tls_reject::close_after_alert(tcp_stream, tls_deadline).await;
-            return;
-        }
-        Err(()) => {
-            super::outcomes::increment(&clients.outcomes.tls_timeouts);
-            debug!("Hub TLS handshake deadline expired for {peer_addr}");
-            return;
-        }
-    };
+    let policy = acceptor.local().key_exchange.policy;
+    let authentication = acceptor.local().authentication;
+    // TLS handshake. Under prefer-hybrid the acceptor reads the ClientHello
+    // before it chooses a configuration; the deadline covers all of it.
+    let (tls_stream, signature_scheme) =
+        match boxed(|| super::deadlines::before(tls_deadline, acceptor.accept(tcp_stream))).await {
+            Ok(Ok(accepted)) => accepted,
+            Ok(Err((e, tcp_stream))) => {
+                if crate::sc_tls::tls_failure::no_common_group(&e) {
+                    // The ClientHello received offered no group the policy allows.
+                    // Named by the policy, since the library's text names none.
+                    super::outcomes::increment(&clients.outcomes.key_exchange_refusals);
+                    let failure = crate::sc::ScKeyExchangeFailure::NoCommonGroup { policy };
+                    crate::warn_throttled!(
+                        ctx.admission.connection_warning,
+                        "Hub refused the TLS handshake from {peer_addr}: {failure}"
+                    );
+                } else if let Some(failure) = crate::sc_tls::authentication::refusal_of(
+                    &e,
+                    authentication,
+                    crate::sc::ScTlsSide::Accepted,
+                ) {
+                    // A refusal the authentication policy made (#2872), or a
+                    // client that offered no scheme the hub's key signs with.
+                    super::outcomes::increment(&clients.outcomes.authentication_refusals);
+                    crate::warn_throttled!(
+                        ctx.admission.connection_warning,
+                        "Hub refused the TLS handshake from {peer_addr}: {failure}"
+                    );
+                } else if let Some(refusal) = crate::sc_tls::chain_limit::refusal(&e) {
+                    // Over the peer chain limit (#2891): refused on the count,
+                    // before the chain was verified.
+                    super::outcomes::increment(&clients.outcomes.peer_chain_refusals);
+                    crate::warn_throttled!(
+                        ctx.admission.connection_warning,
+                        "Hub refused the TLS handshake from {peer_addr}: {refusal}"
+                    );
+                } else {
+                    crate::warn_throttled!(
+                        ctx.admission.connection_warning,
+                        "Hub TLS handshake failed for {peer_addr}: {e}"
+                    );
+                }
+                if let Some(tcp_stream) = tcp_stream {
+                    crate::tls_reject::close_after_alert(tcp_stream, tls_deadline).await;
+                }
+                return;
+            }
+            Err(()) => {
+                super::outcomes::increment(&clients.outcomes.tls_timeouts);
+                debug!("Hub TLS handshake deadline expired for {peer_addr}");
+                return;
+            }
+        };
+    // The check behind the library's negotiation: no connection goes on
+    // under a group outside the policy.
+    let negotiated = crate::sc_tls::key_exchange::negotiated(tls_stream.get_ref().1);
+    if let Err(failure) = crate::sc_tls::key_exchange::enforce(policy, negotiated) {
+        super::outcomes::increment(&clients.outcomes.key_exchange_refusals);
+        crate::warn_throttled!(
+            ctx.admission.connection_warning,
+            "Hub closed the connection from {peer_addr}: {failure}"
+        );
+        return;
+    }
+    // The same for the authentication policy (#2872), resumed sessions
+    // included.
+    let peer_chain = tls_stream.get_ref().1.peer_certificates();
+    if let Err(failure) = crate::sc_tls::authentication::enforce(authentication, peer_chain) {
+        super::outcomes::increment(&clients.outcomes.authentication_refusals);
+        crate::warn_throttled!(
+            ctx.admission.connection_warning,
+            "Hub closed the connection from {peer_addr}: {failure}"
+        );
+        return;
+    }
     let verified_leaf = super::certificate_bindings::VerifiedLeaf::from_verified_chain(
         tls_stream.get_ref().1.peer_certificates(),
     );
+    // The report of this session: decoded and bounded, no certificate kept.
+    let tls = Some(Arc::new(crate::sc_tls::session::capture(
+        tls_stream.get_ref().1,
+        crate::sc::ScTlsSide::Accepted,
+        acceptor.local(),
+        signature_scheme,
+    )));
 
     // WebSocket upgrade — require and echo the BACnet/SC hub subprotocol.
     let upgrade_deadline = tokio::time::Instant::now() + timeouts.websocket_upgrade();
@@ -267,6 +374,9 @@ pub(super) async fn serve_connection(
     {
         Ok(Ok(ws)) => ws,
         Ok(Err(e)) => {
+            if upgrade_refused(&e) {
+                super::outcomes::increment(&clients.outcomes.websocket_upgrade_refusals);
+            }
             crate::warn_throttled!(
                 ctx.admission.connection_warning,
                 "Hub WebSocket upgrade failed for {peer_addr}: {e}"
@@ -284,6 +394,9 @@ pub(super) async fn serve_connection(
     let (write, read) = ws_stream.split();
     let write = Arc::new(Mutex::new(write));
 
+    // The deadline holds the pending slot from here: its commit gives it
+    // back as the connection registers.
+    let pending = admission.pending.take();
     boxed(|| {
         handle_client(
             PeerConnection {
@@ -291,9 +404,11 @@ pub(super) async fn serve_connection(
                 read,
                 write,
                 verified_leaf,
+                tls,
             },
             ctx,
             connect_deadline,
+            pending,
         )
     })
     .await;

@@ -7,6 +7,8 @@ mod peer_admission_tests;
 
 #[path = "dcc_outcome_admission_tests.rs"]
 mod dcc_outcome_admission_tests;
+#[path = "default_admission_tests.rs"]
+mod default_admission_tests;
 #[path = "recovery_admission_tests.rs"]
 mod recovery_admission_tests;
 
@@ -31,7 +33,8 @@ async fn small_fixture() -> (
     fixture_with_config(
         "admission",
         ServerConfig {
-            device: bacnet_objects::DeviceIdentity::default().with_segmentation(Segmentation::BOTH),
+            device: bacnet_objects::DeviceIdentity::default()
+                .with_segmentation(Segmentation::SEGMENTED_BOTH),
             request_admission_policy: RequestAdmissionPolicy {
                 max_confirmed_in_flight: 1,
                 confirmed_recovery_reserve: 0,
@@ -95,6 +98,34 @@ fn request(id: u8) -> Apdu {
     };
     req.invoke_id = id;
     Apdu::ConfirmedRequest(req)
+}
+
+/// A ReadProperty of an Analog Input the fixtures don't have, with invoke ID
+/// `id`. It decodes, so its handler waits for a database write lock a test
+/// holds, then answers UNKNOWN_OBJECT: the gate that keeps a confirmed
+/// request in flight. [`request`]'s doesn't decode and is rejected before the
+/// handler takes the database guard, so it can't be held (#2943).
+fn held_read(id: u8) -> Apdu {
+    let mut body = BytesMut::new();
+    bacnet_services::read_property::ReadPropertyRequest {
+        object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap(),
+        property_identifier: PropertyIdentifier::PRESENT_VALUE,
+        property_array_index: None,
+    }
+    .encode(&mut body);
+    let Apdu::ConfirmedRequest(mut req) = request(id) else {
+        unreachable!()
+    };
+    req.service_request = body.freeze();
+    Apdu::ConfirmedRequest(req)
+}
+
+/// Let every spawned handler run until it waits, so a held request that
+/// could finish would have sent its answer by the time this returns.
+async fn let_handlers_run() {
+    for _ in 0..32 {
+        tokio::task::yield_now().await;
+    }
 }
 
 #[tokio::test]
@@ -239,9 +270,11 @@ async fn admission_independent_handlers_and_eight_owned_abort_workers_never_queu
 async fn admission_pending_duplicate_precedes_capacity_but_issued_reuse_overloads() {
     let (mut server, _tx, mut started) = small_fixture().await;
     let db = server.db.clone();
+    // The first request waits for this lock (see `held_read`), so the second
+    // finds it pending.
     let held = db.write().await;
-    dispatch(&server, request(1), None, None).await;
-    dispatch(&server, request(1), None, None).await;
+    dispatch(&server, held_read(1), None, None).await;
+    dispatch(&server, held_read(1), None, None).await;
     assert_eq!(
         server.request_admission_counters().confirmed_admitted_total,
         1
@@ -252,10 +285,11 @@ async fn admission_pending_duplicate_precedes_capacity_but_issued_reuse_overload
             .confirmed_overloaded_total,
         0
     );
+    let_handlers_run().await;
     assert!(started.try_recv().is_err());
     drop(held);
     let original = observed(&mut started).await;
-    dispatch(&server, request(1), None, None).await;
+    dispatch(&server, held_read(1), None, None).await;
     let overloaded = observed(&mut started).await;
     assert_eq!(
         server.request_admission_counters().confirmed_admitted_total,
@@ -272,7 +306,7 @@ async fn admission_pending_duplicate_precedes_capacity_but_issued_reuse_overload
     original.await.unwrap();
     overloaded.await.unwrap();
     wait_reaped(&server).await;
-    dispatch(&server, request(1), None, None).await;
+    dispatch(&server, held_read(1), None, None).await;
     observed(&mut started).await;
     assert_eq!(
         server.request_admission_counters().confirmed_admitted_total,
@@ -455,8 +489,9 @@ fn admission_policy_validates_zero_upper_bound_and_defaults() {
 async fn admission_direct_and_routed_abort_send_release_on_error_and_panic() {
     let (mut server, _tx, mut started) = small_fixture().await;
     let db = Arc::clone(&server.db);
+    // The one confirmed slot's request waits for this lock (see `held_read`).
     let held_db = db.write().await;
-    dispatch(&server, request(1), None, None).await;
+    dispatch(&server, held_read(1), None, None).await;
     let source = NpduAddress {
         network: 42,
         mac_address: MacAddr::from_slice(&[7]),
@@ -522,17 +557,23 @@ async fn admission_invalid_direct_generic_bip_before_transport_start() {
             never_start(&started),
         )
         .await
+        .map_err(Error::from)
         .err()
         .unwrap();
-        assert!(matches!(error, Error::Encoding(m) if m.contains("max_confirmed_in_flight")));
+        assert!(
+            matches!(error, Error::InvalidConfig(m) if m.to_string().contains("max_confirmed_in_flight"))
+        );
         let error = BACnetServer::generic_builder()
             .transport(never_start(&started))
             .request_admission_policy(policy)
             .build()
             .await
+            .map_err(Error::from)
             .err()
             .unwrap();
-        assert!(matches!(error, Error::Encoding(m) if m.contains("max_confirmed_in_flight")));
+        assert!(
+            matches!(error, Error::InvalidConfig(m) if m.to_string().contains("max_confirmed_in_flight"))
+        );
         assert!(!started.load(Ordering::Acquire));
         let error = BACnetServer::bip_builder()
             .interface(Ipv4Addr::LOCALHOST)
@@ -540,9 +581,12 @@ async fn admission_invalid_direct_generic_bip_before_transport_start() {
             .request_admission_policy(policy)
             .build()
             .await
+            .map_err(Error::from)
             .err()
             .unwrap();
-        assert!(matches!(error, Error::Encoding(m) if m.contains("max_confirmed_in_flight")));
+        assert!(
+            matches!(error, Error::InvalidConfig(m) if m.to_string().contains("max_confirmed_in_flight"))
+        );
     }
 }
 

@@ -3,18 +3,19 @@
 //!
 //! Configuration goes through `write_property`, the route a client takes.
 
+use crate::event::test_clock::{test_now, test_tick};
+use crate::traits::EventReporting as _;
 use bacnet_types::bitstring::EventTransitionBits;
 use bacnet_types::enums::PropertyIdentifier as P;
-use bacnet_types::enums::{
-    AccessZoneOccupancyState as S, ErrorClass, ErrorCode, EventType, Reliability,
-};
+#[cfg(feature = "event-reporting")]
+use bacnet_types::enums::Reliability;
+use bacnet_types::enums::{AccessZoneOccupancyState as S, ErrorClass, ErrorCode, EventType};
 use bacnet_types::error::RemoteError;
 
 use super::*;
-use crate::event::{
-    EventStateChange, EventTransition, EventTransitionCommit, TransitionOutcome,
-    commit_test_proposal,
-};
+use crate::event::{EventStateChange, EventTransition, EventTransitionCommit};
+#[cfg(feature = "event-reporting")]
+use crate::event::{TransitionOutcome, commit_test_proposal};
 
 fn read(zone: &AccessZoneObject, property: P) -> PropertyValue {
     zone.read_property(property, None).unwrap()
@@ -115,10 +116,13 @@ fn access_zone_serves_the_event_rows() {
         (P::EVENT_STATE, enumerated(EventState::NORMAL)),
     ] {
         assert_eq!(read(&zone, property), value, "{property:?}");
-        assert!(zone.property_list().contains(&property), "{property:?}");
+        assert!(
+            crate::property_metadata::has_property(&zone.property_metadata(), property),
+            "{property:?}"
+        );
     }
     assert_eq!(
-        zone.enrollment_summary_capability_internal()
+        zone.enrollment_summary_capability()
             .map(|capability| capability.event_type),
         Some(EventType::CHANGE_OF_STATE)
     );
@@ -236,16 +240,17 @@ fn access_zone_alarm_values_refuse_normal() {
     assert_eq!(read(&zone, P::ALARM_VALUES), states(&others));
 }
 
+#[cfg(feature = "event-reporting")]
 #[test]
 fn access_zone_goes_offnormal_after_time_delay_and_back_to_normal() {
     let mut zone = alarming_zone(2);
     adjust(&mut zone, 6);
     assert_eq!(zone.occupancy_state(), S::ABOVE_UPPER_LIMIT);
     // The write seeds the countdown; nothing fires until it runs out.
-    assert_eq!(zone.evaluate_intrinsic_reporting(), None);
-    assert_eq!(zone.tick_intrinsic_reporting(), None);
+    assert_eq!(zone.evaluate_intrinsic_reporting(test_now()), None);
+    assert_eq!(zone.tick_intrinsic_reporting(test_tick()), None);
     assert_eq!(event_state(&zone), enumerated(EventState::NORMAL));
-    let offnormal = zone.tick_intrinsic_reporting().unwrap();
+    let offnormal = zone.tick_intrinsic_reporting(test_tick()).unwrap();
     assert_eq!(
         offnormal,
         TransitionOutcome {
@@ -264,16 +269,16 @@ fn access_zone_goes_offnormal_after_time_delay_and_back_to_normal() {
         }
     );
     // Staying in alarm proposes nothing more.
-    assert_eq!(zone.evaluate_intrinsic_reporting(), None);
-    assert_eq!(zone.tick_intrinsic_reporting(), None);
+    assert_eq!(zone.evaluate_intrinsic_reporting(test_now()), None);
+    assert_eq!(zone.tick_intrinsic_reporting(test_tick()), None);
 
     // Back below the limit: Time_Delay_Normal, unset, falls back to
     // Time_Delay.
     adjust(&mut zone, -3);
     assert_eq!(zone.occupancy_state(), S::NORMAL);
-    assert_eq!(zone.evaluate_intrinsic_reporting(), None);
-    assert_eq!(zone.tick_intrinsic_reporting(), None);
-    let normal = zone.tick_intrinsic_reporting().unwrap();
+    assert_eq!(zone.evaluate_intrinsic_reporting(test_now()), None);
+    assert_eq!(zone.tick_intrinsic_reporting(test_tick()), None);
+    let normal = zone.tick_intrinsic_reporting(test_tick()).unwrap();
     assert_eq!(
         normal.change,
         change(EventState::OFFNORMAL, EventState::NORMAL)
@@ -289,6 +294,7 @@ fn access_zone_goes_offnormal_after_time_delay_and_back_to_normal() {
     );
 }
 
+#[cfg(feature = "event-reporting")]
 #[test]
 fn access_zone_time_delay_normal_governs_only_the_return_to_normal() {
     let mut zone = alarming_zone(1);
@@ -301,8 +307,8 @@ fn access_zone_time_delay_normal_governs_only_the_return_to_normal() {
 
     // Into alarm on Time_Delay's single second.
     adjust(&mut zone, 6);
-    assert_eq!(zone.evaluate_intrinsic_reporting(), None);
-    let offnormal = zone.tick_intrinsic_reporting().unwrap();
+    assert_eq!(zone.evaluate_intrinsic_reporting(test_now()), None);
+    let offnormal = zone.tick_intrinsic_reporting(test_tick()).unwrap();
     assert_eq!(
         offnormal.change,
         change(EventState::NORMAL, EventState::OFFNORMAL)
@@ -311,11 +317,11 @@ fn access_zone_time_delay_normal_governs_only_the_return_to_normal() {
 
     // Out of it only after Time_Delay_Normal's three.
     adjust(&mut zone, -3);
-    assert_eq!(zone.evaluate_intrinsic_reporting(), None);
-    assert_eq!(zone.tick_intrinsic_reporting(), None);
-    assert_eq!(zone.tick_intrinsic_reporting(), None);
+    assert_eq!(zone.evaluate_intrinsic_reporting(test_now()), None);
+    assert_eq!(zone.tick_intrinsic_reporting(test_tick()), None);
+    assert_eq!(zone.tick_intrinsic_reporting(test_tick()), None);
     assert_eq!(
-        zone.tick_intrinsic_reporting()
+        zone.tick_intrinsic_reporting(test_tick())
             .map(|outcome| outcome.change),
         Some(change(EventState::OFFNORMAL, EventState::NORMAL))
     );
@@ -345,17 +351,18 @@ fn access_zone_alarm_values_past_the_cap_are_no_space() {
 fn access_zone_condition_cleared_within_time_delay_reports_nothing() {
     let mut zone = alarming_zone(3);
     adjust(&mut zone, 6);
-    assert_eq!(zone.evaluate_intrinsic_reporting(), None);
-    assert_eq!(zone.tick_intrinsic_reporting(), None);
+    assert_eq!(zone.evaluate_intrinsic_reporting(test_now()), None);
+    assert_eq!(zone.tick_intrinsic_reporting(test_tick()), None);
     adjust(&mut zone, -1);
     assert_eq!(zone.occupancy_state(), S::AT_UPPER_LIMIT);
-    assert_eq!(zone.evaluate_intrinsic_reporting(), None);
+    assert_eq!(zone.evaluate_intrinsic_reporting(test_now()), None);
     for _ in 0..5 {
-        assert_eq!(zone.tick_intrinsic_reporting(), None);
+        assert_eq!(zone.tick_intrinsic_reporting(test_tick()), None);
     }
     assert_eq!(event_state(&zone), enumerated(EventState::NORMAL));
 }
 
+#[cfg(feature = "event-reporting")]
 #[test]
 fn access_zone_event_enable_gates_distribution_not_the_transition() {
     let mut zone = alarming_zone(0);
@@ -366,12 +373,12 @@ fn access_zone_event_enable_gates_distribution_not_the_transition() {
     )
     .unwrap();
     adjust(&mut zone, 6);
-    let offnormal = zone.evaluate_intrinsic_reporting().unwrap();
+    let offnormal = zone.evaluate_intrinsic_reporting(test_now()).unwrap();
     assert!(!offnormal.distribute);
     commit_test_proposal(&mut zone, offnormal);
     assert_eq!(event_state(&zone), enumerated(EventState::OFFNORMAL));
     adjust(&mut zone, 0);
-    let normal = zone.evaluate_intrinsic_reporting().unwrap();
+    let normal = zone.evaluate_intrinsic_reporting(test_now()).unwrap();
     assert_eq!(
         normal.change,
         change(EventState::OFFNORMAL, EventState::NORMAL)
@@ -383,9 +390,9 @@ fn access_zone_event_enable_gates_distribution_not_the_transition() {
 fn access_zone_event_detection_enable_suspends_and_resets_reporting() {
     let mut zone = alarming_zone(0);
     adjust(&mut zone, 6);
-    let offnormal = zone.evaluate_intrinsic_reporting().unwrap();
+    let offnormal = zone.evaluate_intrinsic_reporting(test_now()).unwrap();
     let stamp = BACnetTimeStamp::SequenceNumber(9);
-    zone.commit_event_transition_internal(EventTransitionCommit {
+    zone.commit_event_transition(EventTransitionCommit {
         change: offnormal.change.clone(),
         coordinate: EventTransition::ToOffnormal,
         ack_required: true,
@@ -419,10 +426,11 @@ fn access_zone_event_detection_enable_suspends_and_resets_reporting() {
         );
     }
     // Still above the limit, but detection is off.
-    assert_eq!(zone.evaluate_intrinsic_reporting(), None);
-    assert_eq!(zone.tick_intrinsic_reporting(), None);
+    assert_eq!(zone.evaluate_intrinsic_reporting(test_now()), None);
+    assert_eq!(zone.tick_intrinsic_reporting(test_tick()), None);
     assert_protocol_error(
-        zone.acknowledge_alarm_correlated_internal(EventState::OFFNORMAL, &stamp),
+        zone.acknowledge_alarm(EventState::OFFNORMAL, &stamp)
+            .map(|_| ()),
         ErrorClass::OBJECT,
         ErrorCode::NO_ALARM_CONFIGURED,
     );
@@ -444,7 +452,7 @@ fn access_zone_event_detection_enable_suspends_and_resets_reporting() {
     )
     .unwrap();
     assert_eq!(
-        zone.evaluate_intrinsic_reporting()
+        zone.evaluate_intrinsic_reporting(test_now())
             .map(|outcome| outcome.change),
         Some(change(EventState::NORMAL, EventState::OFFNORMAL))
     );
@@ -454,9 +462,9 @@ fn access_zone_event_detection_enable_suspends_and_resets_reporting() {
 fn access_zone_acknowledges_its_latest_offnormal_transition() {
     let mut zone = alarming_zone(0);
     adjust(&mut zone, 6);
-    let offnormal = zone.evaluate_intrinsic_reporting().unwrap();
+    let offnormal = zone.evaluate_intrinsic_reporting(test_now()).unwrap();
     let stamp = BACnetTimeStamp::SequenceNumber(41);
-    zone.commit_event_transition_internal(EventTransitionCommit {
+    zone.commit_event_transition(EventTransitionCommit {
         change: offnormal.change,
         coordinate: EventTransition::ToOffnormal,
         ack_required: true,
@@ -466,14 +474,11 @@ fn access_zone_acknowledges_its_latest_offnormal_transition() {
     .unwrap();
     // A stale time stamp is refused and changes nothing.
     assert!(
-        zone.acknowledge_alarm_correlated_detailed_internal(
-            EventState::OFFNORMAL,
-            &BACnetTimeStamp::SequenceNumber(40),
-        )
-        .is_err()
+        zone.acknowledge_alarm(EventState::OFFNORMAL, &BACnetTimeStamp::SequenceNumber(40),)
+            .is_err()
     );
     assert_eq!(
-        zone.acknowledge_alarm_correlated_detailed_internal(EventState::OFFNORMAL, &stamp)
+        zone.acknowledge_alarm(EventState::OFFNORMAL, &stamp)
             .unwrap(),
         Some(change(EventState::NORMAL, EventState::OFFNORMAL))
     );
@@ -491,6 +496,7 @@ fn access_zone_acknowledges_its_latest_offnormal_transition() {
     );
 }
 
+#[cfg(feature = "event-reporting")]
 #[test]
 fn access_zone_simulated_fault_and_count_drive_the_event_state() {
     let mut zone = alarming_zone(0);
@@ -501,7 +507,7 @@ fn access_zone_simulated_fault_and_count_drive_the_event_state() {
         PropertyValue::Enumerated(Reliability::UNRELIABLE_OTHER.to_raw()),
     )
     .unwrap();
-    let fault = zone.evaluate_intrinsic_reporting().unwrap();
+    let fault = zone.evaluate_intrinsic_reporting(test_now()).unwrap();
     assert_eq!(fault.change, change(EventState::NORMAL, EventState::FAULT));
     assert_eq!(fault.event_type, EventType::CHANGE_OF_RELIABILITY);
     commit_test_proposal(&mut zone, fault);
@@ -513,7 +519,7 @@ fn access_zone_simulated_fault_and_count_drive_the_event_state() {
         PropertyValue::Enumerated(Reliability::NO_FAULT_DETECTED.to_raw()),
     )
     .unwrap();
-    let recovered = zone.evaluate_intrinsic_reporting().unwrap();
+    let recovered = zone.evaluate_intrinsic_reporting(test_now()).unwrap();
     assert_eq!(
         recovered.change,
         change(EventState::FAULT, EventState::NORMAL)
@@ -524,7 +530,7 @@ fn access_zone_simulated_fault_and_count_drive_the_event_state() {
     // (Clause 12.32.10).
     write(&mut zone, P::OCCUPANCY_COUNT, PropertyValue::Unsigned(9)).unwrap();
     assert_eq!(
-        zone.evaluate_intrinsic_reporting()
+        zone.evaluate_intrinsic_reporting(test_now())
             .map(|outcome| outcome.change),
         Some(change(EventState::NORMAL, EventState::OFFNORMAL))
     );

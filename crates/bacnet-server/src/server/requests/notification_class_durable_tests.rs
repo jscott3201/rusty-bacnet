@@ -29,7 +29,7 @@ use bacnet_types::error::RemoteError;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-type ClassStorage = HeldStorage<NotificationClassSnapshot>;
+pub(super) type ClassStorage = HeldStorage<NotificationClassSnapshot>;
 
 impl NotificationClassPersistence for ClassStorage {
     fn load(&self, _class: ObjectIdentifier) -> Result<Option<NotificationClassSnapshot>, Error> {
@@ -361,14 +361,14 @@ async fn configured_destinations_are_never_saved_and_a_written_list_wins_on_rest
     let (fixture, nc) = served_by(&storage, &configured).await;
     // A write to another property saves nothing, so a restart applies the
     // configuration again.
-    let mut description = BytesMut::new();
-    bacnet_encoding::primitives::encode_app_character_string(&mut description, "alarms").unwrap();
+    let mut number = BytesMut::new();
+    bacnet_encoding::primitives::encode_app_unsigned(&mut number, 9);
     let mut request = BytesMut::new();
     WritePropertyRequest {
         object_identifier: nc,
-        property_identifier: PropertyIdentifier::DESCRIPTION,
+        property_identifier: PropertyIdentifier::NOTIFICATION_CLASS,
         property_array_index: None,
-        property_value: description.to_vec(),
+        property_value: number.to_vec(),
         priority: None,
     }
     .encode(&mut request)
@@ -412,18 +412,19 @@ async fn configured_destinations_are_never_saved_and_a_written_list_wins_on_rest
 async fn a_write_property_multiple_stopped_before_its_list_write_saves_no_list() {
     let storage = Arc::new(ClassStorage::default());
     let (fixture, nc) = served_by(&storage, &[destination(1)]).await;
-    // The first attempt fails, since Description takes a character string,
+    // The first attempt fails, since Notification_Class takes an unsigned,
     // so the list write after it, staged and already saved, never reaches
-    // the class.
-    let mut unsigned = BytesMut::new();
-    bacnet_encoding::primitives::encode_app_unsigned(&mut unsigned, 1);
+    // the class. (The class keeps Description, so a refused one would end
+    // the staging, #2364.)
+    let mut text = BytesMut::new();
+    bacnet_encoding::primitives::encode_app_character_string(&mut text, "x").unwrap();
     let request = write_property_multiple(
         nc,
         vec![
             BACnetPropertyValue {
-                property_identifier: PropertyIdentifier::DESCRIPTION,
+                property_identifier: PropertyIdentifier::NOTIFICATION_CLASS,
                 property_array_index: None,
-                value: unsigned.to_vec(),
+                value: text.to_vec(),
                 priority: None,
             },
             list_attempt(&[destination(9)]),
@@ -549,6 +550,7 @@ const TICK: Duration = Duration::from_secs(1);
 fn snapshot(list: &[BACnetDestination]) -> NotificationClassSnapshot {
     NotificationClassSnapshot {
         recipient_list: Some(list.to_vec()),
+        description: None,
     }
 }
 
@@ -577,16 +579,28 @@ async fn a_staged_write_whose_request_vanished_is_put_back_within_its_lifetime_a
     let served = [destination(1)];
     write_local(&server, nc, &served).await.unwrap();
     let (started, go) = storage.hold();
+    // A network request's stage, forgotten. A dropped `write_local` lets go
+    // of its stage at once (#2493) and `stop()` settles every stage, so the
+    // pass is left a handler that panics between its stage and its release.
+    // Aborting the staging task stands in for that panic.
     let writing = tokio::spawn({
-        let server = Arc::clone(&server);
-        async move { write_local(&server, nc, &[destination(2)]).await }
+        let db = Arc::clone(server.database());
+        async move {
+            let targets = crate::server::durable_writes::DurableTarget::local(
+                nc,
+                RECIPIENT_LIST,
+                None,
+                &framed(&[destination(2)]),
+            );
+            drop(crate::server::durable_writes::stage(&db, targets).await);
+        }
     });
     tokio::task::spawn_blocking(move || started.recv_timeout(WAIT))
         .await
         .unwrap()
         .expect("the save started");
-    // The request goes while its save is held, as when stop() aborts it or
-    // an application drops the future. Its staged write stays behind.
+    // The request goes while its save is held, as when a handler panics. Its
+    // staged write stays behind.
     writing.abort();
     assert!(writing.await.unwrap_err().is_cancelled());
     // The save lands, so storage holds a list the class never served. The

@@ -34,10 +34,9 @@ async fn answer(handler: &ReinitializeHandler) -> (Apdu, AfterReply) {
     response(
         &db,
         &request(),
-        &None,
+        |_, _| Ok(()),
         Some(handler),
         requester,
-        || Ok(()),
         |_, _| {},
     )
     .await

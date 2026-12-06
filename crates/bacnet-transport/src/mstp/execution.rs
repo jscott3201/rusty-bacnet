@@ -2,7 +2,7 @@
 //! its own, which on Linux can run under `SCHED_FIFO` and be pinned to CPUs
 //! (#501).
 
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Lifecycle, Refusal};
 use tokio::sync::oneshot;
 
 /// Execution placement for an MS/TP transport, independent of master-node settings.
@@ -103,6 +103,9 @@ pub struct MstpThreadConfig {
     /// fail: refused outright when none is allowed, and when the kernel
     /// applies only part of the set, found by the read-back.
     pub cpu_affinity: Vec<usize>,
+    /// See [`Self::with_test_time`].
+    #[cfg(any(test, feature = "test-support"))]
+    test_time: Option<super::test_time::TestTime>,
 }
 
 impl MstpThreadConfig {
@@ -111,7 +114,32 @@ impl MstpThreadConfig {
         Self {
             realtime_priority: None,
             cpu_affinity: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            test_time: None,
         }
+    }
+
+    /// Test support (`test-support` feature, #2284): run the node's clock
+    /// and timers on `runtime`'s Tokio time instead of the thread's own
+    /// runtime's, which is the wall clock. The node still runs on its own
+    /// thread and runtime.
+    ///
+    /// Meant for a paused `current_thread` test runtime
+    /// (`#[tokio::test(start_paused = true)]`, passing
+    /// `Handle::current()`). That runtime's clock then advances only when
+    /// both it and the node have nothing to run, as if the node ran on it,
+    /// so a starved test thread cannot let a node deadline pass. On an
+    /// unpaused runtime, time is the wall clock as before.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_test_time(mut self, runtime: tokio::runtime::Handle) -> Self {
+        self.test_time = Some(super::test_time::TestTime::new(runtime));
+        self
+    }
+
+    /// Whether [`Self::with_test_time`] set a runtime.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn has_test_time(&self) -> bool {
+        self.test_time.is_some()
     }
 
     /// Ask for `SCHED_FIFO` at `priority`; see [`Self::realtime_priority`].
@@ -131,7 +159,7 @@ impl MstpThreadConfig {
     ///
     /// # Errors
     ///
-    /// [`Error::Encoding`] for a priority outside
+    /// [`Error::InvalidConfig`] for a priority outside
     /// [`MIN_REALTIME_PRIORITY`]..=[`MAX_REALTIME_PRIORITY`] or a CPU
     /// number of [`MAX_CPUS`] or more. On any OS but Linux, either setting
     /// at all is [`Error::Transport`] with
@@ -140,16 +168,16 @@ impl MstpThreadConfig {
         if let Some(priority) = self.realtime_priority
             && !(MIN_REALTIME_PRIORITY..=MAX_REALTIME_PRIORITY).contains(&priority)
         {
-            return Err(Error::Encoding(format!(
+            return Err(Error::InvalidConfig(Refusal::text(format!(
                 "MS/TP thread realtime_priority {priority} is outside \
                      {MIN_REALTIME_PRIORITY}..={MAX_REALTIME_PRIORITY}"
-            )));
+            ))));
         }
         if let Some(cpu) = self.cpu_affinity.iter().find(|cpu| **cpu >= MAX_CPUS) {
-            return Err(Error::Encoding(format!(
-                "MS/TP thread cpu_affinity names CPU {cpu}; CPUs are numbered 0 to {}",
-                MAX_CPUS - 1
-            )));
+            return Err(Error::InvalidConfig(
+                Refusal::new("MS/TP thread cpu_affinity names CPU {}; CPUs are numbered 0 to {}")
+                    .with_values(*cpu as u64, (MAX_CPUS - 1) as u64),
+            ));
         }
         if !cfg!(target_os = "linux") && !self.is_default() {
             return Err(Error::Transport(std::io::Error::new(
@@ -162,6 +190,18 @@ impl MstpThreadConfig {
             )));
         }
         Ok(())
+    }
+
+    /// Hold the test's clock, if `with_test_time` named one, while
+    /// the guard lives.
+    pub(super) fn hold_time(&self) -> TimeHold {
+        TimeHold {
+            #[cfg(any(test, feature = "test-support"))]
+            _hold: self
+                .test_time
+                .as_ref()
+                .map(super::test_time::TestTime::hold),
+        }
     }
 
     fn is_default(&self) -> bool {
@@ -313,12 +353,27 @@ fn mismatch(message: String) -> Error {
     Error::Transport(std::io::Error::other(format!("MS/TP thread: {message}")))
 }
 
+/// Holds the test's clock while the transport waits on the dedicated thread
+/// (`MstpThreadConfig::with_test_time`); without test time, nothing.
+pub(super) struct TimeHold {
+    #[cfg(any(test, feature = "test-support"))]
+    _hold: Option<super::test_time::Hold>,
+}
+
 /// Owns the isolated reactor. Dropping the shutdown sender also handles cancelled
 /// startup and abort; only `stop` waits for runtime and blocking-I/O completion.
 pub(super) struct DedicatedRuntime {
-    pub(super) handle: tokio::runtime::Handle,
-    shutdown: oneshot::Sender<()>,
-    finished: oneshot::Receiver<()>,
+    handle: tokio::runtime::Handle,
+    /// [`MstpThreadConfig::with_test_time`].
+    #[cfg(any(test, feature = "test-support"))]
+    test_time: Option<super::test_time::TestTime>,
+    /// The spawned node's gate, on test time.
+    #[cfg(any(test, feature = "test-support"))]
+    node: Option<super::test_time::Node>,
+    shutdown: Option<oneshot::Sender<()>>,
+    /// Changes, or closes, as the thread ends; a stop that was cancelled
+    /// leaves it here for the next to watch (#2617).
+    finished: tokio::sync::watch::Receiver<()>,
 }
 
 impl DedicatedRuntime {
@@ -327,9 +382,12 @@ impl DedicatedRuntime {
     pub(super) async fn new(
         config: MstpThreadConfig,
     ) -> Result<(Self, MstpExecutionStatus), Error> {
+        #[cfg(any(test, feature = "test-support"))]
+        let test_time = config.test_time.clone();
+        let _held = config.hold_time();
         let (started_tx, started_rx) = oneshot::channel();
         let (shutdown, shutdown_rx) = oneshot::channel();
-        let (finished_tx, finished) = oneshot::channel();
+        let (finished_tx, finished) = tokio::sync::watch::channel(());
         std::thread::Builder::new()
             .name("bacnet-mstp".into())
             .spawn(move || {
@@ -361,21 +419,63 @@ impl DedicatedRuntime {
                 let _ = finished_tx.send(());
             })
             .map_err(Error::Transport)?;
-        let (handle, status) = started_rx
-            .await
-            .map_err(|_| Error::Encoding("MS/TP execution thread failed to start".into()))??;
+        let (handle, status) = started_rx.await.map_err(|_| {
+            Error::state(Lifecycle::Closed, "MS/TP execution thread failed to start")
+        })??;
         Ok((
             Self {
                 handle,
-                shutdown,
+                #[cfg(any(test, feature = "test-support"))]
+                test_time,
+                #[cfg(any(test, feature = "test-support"))]
+                node: None,
+                shutdown: Some(shutdown),
                 finished,
             },
             status,
         ))
     }
 
-    pub(super) async fn stop(self) {
-        drop(self.shutdown);
-        let _ = self.finished.await;
+    /// Spawn the MAC loop on the thread's runtime, on test time if the
+    /// config asked for it.
+    pub(super) fn spawn<F>(&mut self, future: F) -> tokio::task::JoinHandle<()>
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(time) = &self.test_time {
+            let driven = time.drive(future);
+            self.node = Some(driven.node());
+            return self.handle.spawn(driven);
+        }
+        self.handle.spawn(future)
+    }
+
+    /// Before the node's task is aborted: on test time, hold the test's
+    /// clock until the node has dropped (see the `test_time` module).
+    pub(super) fn hold_until_node_dropped(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(node) = &self.node {
+            node.hold_until_dropped();
+        }
+    }
+
+    /// Hold the test's clock, as [`MstpThreadConfig::hold_time`] does.
+    pub(super) fn hold_time(&self) -> TimeHold {
+        TimeHold {
+            #[cfg(any(test, feature = "test-support"))]
+            _hold: self
+                .test_time
+                .as_ref()
+                .map(super::test_time::TestTime::hold),
+        }
+    }
+
+    /// Tell the thread to end, if not told yet, and return what changes
+    /// or closes once it has: a stop waits on it, holding no lock, and a
+    /// stop after a cancelled one tells nothing more and waits the same.
+    pub(super) fn stopping(&mut self) -> tokio::sync::watch::Receiver<()> {
+        self.shutdown.take();
+        self.finished.clone()
     }
 }

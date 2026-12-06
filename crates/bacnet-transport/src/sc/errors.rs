@@ -3,8 +3,10 @@
 use std::fmt;
 use std::io;
 
+use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::Error;
 
+use super::{ScAuthenticationFailure, ScKeyExchangeFailure};
 use crate::sc_frame::ScFunction;
 
 /// Specific WebSocket failure kind observed by the BACnet/SC connect path.
@@ -19,25 +21,57 @@ pub enum ScWebSocketErrorKind {
     MissingHubHost,
     /// The host name in the URL did not resolve to any address.
     HostLookup,
-    /// The TCP dial failed before TLS or WebSocket negotiation began.
+    /// The TCP dial failed before TLS or WebSocket negotiation began, for a
+    /// reason other than a refusal ([`Self::TcpRefused`]) or no route
+    /// ([`Self::AddressUnreachable`]).
     TcpDial,
+    /// The peer refused the TCP connection: nothing listens on that port, or
+    /// a firewall rejects the connection.
+    TcpRefused,
+    /// The TCP dial found no route to the hub's address: the operating
+    /// system reported the host or its network unreachable (#2463).
+    AddressUnreachable,
     /// TLS negotiation failed after the TCP dial succeeded.
     TlsHandshake,
-    /// The WebSocket HTTP upgrade failed after the TCP dial succeeded.
+    /// The WebSocket HTTP upgrade failed after the TCP dial succeeded, in a
+    /// way no more specific kind names.
     WebSocketHandshake,
-    /// The hub did not accept the BACnet/SC hub subprotocol.
+    /// The server answered the upgrade with 101 Switching Protocols, but its
+    /// `Upgrade`, `Connection` or `Sec-WebSocket-Accept` header was missing
+    /// or wrong. The WebSocket library names the header (the message keeps
+    /// it) but not whether it was absent or held a wrong value (#2463).
+    WebSocketHeader,
+    /// The answer to the upgrade was not a well-formed HTTP response: it did
+    /// not parse, or a header held bytes HTTP does not allow (#2463).
+    UpgradeResponseSyntax,
+    /// The answer to the upgrade parsed, but its status line held a value
+    /// the upgrade cannot use: an HTTP version below 1.1, or a status code
+    /// outside 100 to 999 (#2463).
+    UpgradeResponseValue,
+    /// The hub's answer to the upgrade named a subprotocol other than the
+    /// BACnet/SC hub subprotocol.
     HubSubprotocol,
-    /// The direct peer did not accept the BACnet/SC direct subprotocol.
+    /// The direct peer's answer to the upgrade named a subprotocol other than
+    /// the BACnet/SC direct subprotocol.
     DirectSubprotocol,
+    /// The hub answered the upgrade without a `Sec-WebSocket-Protocol`
+    /// header, so it chose no subprotocol.
+    HubSubprotocolMissing,
+    /// The direct peer answered the upgrade without a
+    /// `Sec-WebSocket-Protocol` header, so it chose no subprotocol.
+    DirectSubprotocolMissing,
     /// Sending a WebSocket frame failed.
     Send,
     /// Receiving a WebSocket frame failed.
     Receive,
-    /// The WebSocket closed.
+    /// The peer closed the WebSocket with a close frame. The frame's status
+    /// code, when it carried one, is the `close_status` of
+    /// [`ScConnectError::WebSocket`].
     Closed,
     /// A non-binary WebSocket frame was received.
     NonBinaryFrame,
-    /// The WebSocket stream ended without a frame.
+    /// The connection ended without a close frame: the stream ended, or the
+    /// TCP or TLS connection under it was lost.
     StreamEnded,
 }
 
@@ -48,11 +82,17 @@ impl ScWebSocketErrorKind {
                 io::ErrorKind::InvalidInput
             }
             Self::HostLookup => io::ErrorKind::NotFound,
-            Self::TcpDial => io::ErrorKind::ConnectionRefused,
+            Self::TcpDial | Self::TcpRefused => io::ErrorKind::ConnectionRefused,
+            Self::AddressUnreachable => io::ErrorKind::HostUnreachable,
             Self::TlsHandshake
             | Self::WebSocketHandshake
+            | Self::WebSocketHeader
+            | Self::UpgradeResponseSyntax
+            | Self::UpgradeResponseValue
             | Self::HubSubprotocol
-            | Self::DirectSubprotocol => io::ErrorKind::InvalidData,
+            | Self::DirectSubprotocol
+            | Self::HubSubprotocolMissing
+            | Self::DirectSubprotocolMissing => io::ErrorKind::InvalidData,
             Self::Send
             | Self::Receive
             | Self::Closed
@@ -70,10 +110,17 @@ impl fmt::Display for ScWebSocketErrorKind {
             Self::MissingHubHost => "missing-hub-host",
             Self::HostLookup => "host-lookup",
             Self::TcpDial => "tcp-dial",
+            Self::TcpRefused => "tcp-refused",
+            Self::AddressUnreachable => "address-unreachable",
             Self::TlsHandshake => "tls-handshake",
             Self::WebSocketHandshake => "websocket-handshake",
+            Self::WebSocketHeader => "websocket-header",
+            Self::UpgradeResponseSyntax => "upgrade-response-syntax",
+            Self::UpgradeResponseValue => "upgrade-response-value",
             Self::HubSubprotocol => "hub-subprotocol",
             Self::DirectSubprotocol => "direct-subprotocol",
+            Self::HubSubprotocolMissing => "hub-subprotocol-missing",
+            Self::DirectSubprotocolMissing => "direct-subprotocol-missing",
             Self::Send => "send",
             Self::Receive => "receive",
             Self::Closed => "closed",
@@ -149,6 +196,21 @@ pub enum ScTlsFailure {
     /// The peer offered no TLS version or cipher suite in common, such as a
     /// hub that speaks only TLS 1.2 (BACnet/SC needs TLS 1.3).
     PeerIncompatible,
+    /// This end's key-exchange policy decided the outcome (#2871): the peer
+    /// has no group the policy allows, or appears not to. It is never a
+    /// reason to lower the policy; see [`ScKeyExchangeFailure`].
+    KeyExchange(ScKeyExchangeFailure),
+    /// This end's authentication policy decided the outcome (#2872): the
+    /// peer's certificates or handshake signature are outside the policy,
+    /// or appear to be. It is never a reason to lower the policy; see
+    /// [`ScAuthenticationFailure`].
+    Authentication(ScAuthenticationFailure),
+    /// The peer sent a handshake message larger than the TLS library takes
+    /// (64 KiB less one byte in rustls 0.23, with no setting). In practice
+    /// it is the Certificate message: a long chain of large certificates,
+    /// such as nine at ML-DSA-87 (#2872). The remedy is a shorter chain at
+    /// the peer, not a setting here.
+    HandshakeMessageTooLarge,
     /// Any other TLS failure.
     Other,
 }
@@ -175,12 +237,34 @@ pub enum ScCertificateRejection {
     /// Signed with an algorithm this node does not support, so the
     /// signature could not be checked at all.
     UnsupportedSignatureAlgorithm,
-    /// The certificate does not name the host the URL dials.
+    /// The certificate does not name the host the URL dials. Every check
+    /// the TLS library makes before the name passed: the chain is trusted
+    /// and in date. A hub dial with its
+    /// [`ScHubNameCheck`](super::ScHubNameCheck) off never gives this.
     NameMismatch,
+    /// The hub's certificate passed every other check, but its key matches
+    /// none of this node's [`ScHubKeyPins`](super::ScHubKeyPins) (#2855).
+    /// Only a hub dial checks pins.
+    KeyNotPinned {
+        /// The pin of the key the hub presented. It says what the hub
+        /// holds, not what to pin: take a pin from the hub's certificate
+        /// file, confirmed out of band.
+        presented: super::ScKeyPin,
+    },
     /// The certificate's extended key usage does not allow its role.
     WrongPurpose,
     /// Revoked.
     Revoked,
+    /// The peer presented more certificates than this node's
+    /// [`ScPeerChainLimit`](super::ScPeerChainLimit) allows (#2891). Refused
+    /// on the count alone, before any certificate was checked: this says
+    /// nothing about whether the chain is trusted.
+    TooManyCertificates {
+        /// How many the peer presented, the leaf included.
+        presented: usize,
+        /// This node's limit.
+        limit: super::ScPeerChainLimit,
+    },
     /// Any other certificate problem, such as a malformed one.
     Other,
 }
@@ -285,6 +369,9 @@ pub enum ScConnectError {
         /// instead of switching protocols, such as a proxy's 403 or 502.
         /// `None` when no HTTP response came back.
         http_status: Option<u16>,
+        /// The status code in the peer's WebSocket close frame, for a
+        /// [`ScWebSocketErrorKind::Closed`] failure whose frame carried one.
+        close_status: Option<u16>,
     },
     /// The hub dial (host lookup, TCP, TLS and WebSocket upgrade) did not
     /// finish within the connect timeout.
@@ -319,6 +406,21 @@ impl ScConnectError {
         match self {
             Self::WebSocket { tls, .. } => *tls,
             _ => None,
+        }
+    }
+
+    /// A [`Self::WebSocket`] failure of `kind` with none of the optional
+    /// details: no TLS reason, peer certificate, HTTP or close status. The
+    /// `sc-tls` WebSocket driver is its only user.
+    #[cfg(feature = "sc-tls")]
+    pub(crate) fn websocket(kind: ScWebSocketErrorKind, message: impl Into<String>) -> Self {
+        Self::WebSocket {
+            kind,
+            message: message.into(),
+            tls: None,
+            untrusted_peer: None,
+            http_status: None,
+            close_status: None,
         }
     }
 
@@ -367,13 +469,15 @@ impl fmt::Display for ScConnectError {
                 duplicate_vmac_reseeded,
                 ..
             } => {
+                // Class and code by name, the number when the table has
+                // none, as the other surfaces show them (#2463).
                 write!(
                     f,
                     "BACnet/SC BVLC-Result NAK during connect: function={:#x} \
                      error_class={} error_code={} details={}",
                     result_for.to_raw(),
-                    error_class,
-                    error_code,
+                    ErrorClass::from_raw(*error_class),
+                    ErrorCode::from_raw(*error_code),
                     error_details
                 )?;
                 if *duplicate_vmac_reseeded {

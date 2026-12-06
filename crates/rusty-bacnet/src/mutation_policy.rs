@@ -1,8 +1,8 @@
 //! A Python mutation policy (#1966): `BACnetServer(mutation_policy=...)`
 //! takes `"permissive"`, `"deny_all"` or a callable that receives a frozen,
-//! redacted `MutationContext` and returns a bool. The endpoints'
-//! `device_write_policy` keyword (#2033) takes a callable under the same
-//! rules, deciding writes to the endpoint's local Device.
+//! redacted `MutationContext` and returns a bool. The endpoints take the same
+//! keyword with the same values (#2617), and with no value their server
+//! is read-only.
 //!
 //! The callable stands in for the Rust `ServerPolicy::authorize_mutation`,
 //! so it is asked wherever that is: each covered confirmed service, each
@@ -27,9 +27,7 @@
 
 use std::sync::Arc;
 
-use bacnet_server::mutation::{
-    DeviceWriteAuthorizer, MutationAuthorizationContext, MutationPolicy, MutationTarget,
-};
+use bacnet_server::mutation::{MutationAuthorizationContext, MutationPolicy, MutationTarget};
 use bacnet_services::object_mgmt::ObjectSpecifier;
 use bacnet_transport::port::TransportProvenance;
 use bacnet_types::MacAddr;
@@ -82,7 +80,37 @@ pub(crate) fn parse(value: &Bound<'_, PyAny>) -> PyResult<MutationSetting> {
     ))
 }
 
-/// A server's Python mutation callable, or an endpoint's Device-write one.
+/// The one `ServerPolicy` a Python server installs, if it needs one: every
+/// decision Python configures, since installing a second policy would
+/// replace the first. With `audit_allow_all` it stores both Audit
+/// notification services; with `callback`, that callable decides mutations.
+///
+/// It never [decides inline](bacnet_server::ServerPolicy::decides_inline),
+/// and Python can't ask it to (#2049): a callable may block, so the server
+/// asks it on Tokio's blocking pool, where `stop()` doesn't wait for it.
+pub(crate) fn server_policy(
+    audit_allow_all: bool,
+    callback: Option<Arc<PyMutationPolicy>>,
+) -> Option<bacnet_server::FnPolicy> {
+    // Without a callback this policy runs no Python code, only these two
+    // closures, so it could safely be declared inline; it isn't, which costs
+    // each Audit notification one pool trip and keeps one rule for Python.
+    let audit = audit_allow_all.then(|| {
+        bacnet_server::FnPolicy::new()
+            .audit_notification(|_| true)
+            .unconfirmed_audit_notification(|_| true)
+    });
+    match callback {
+        Some(callback) => Some(
+            audit
+                .unwrap_or_default()
+                .mutation(move |context| callback.decide(context)),
+        ),
+        None => audit,
+    }
+}
+
+/// A server's Python mutation callable, an endpoint's server's among them.
 pub(crate) struct PyMutationPolicy {
     callable: Py<PyAny>,
     /// The keyword it came from, which its errors name.
@@ -95,17 +123,20 @@ impl PyMutationPolicy {
     pub(crate) fn decide(&self, context: &MutationAuthorizationContext) -> bool {
         let context = PyMutationContext::new(context);
         crate::py_async::attach(|py| {
-            let callable = self.callable.bind(py);
-            let returned =
-                crate::py_async::under_native_lock(|| callable.call1((context,)));
-            Ok(match returned.and_then(|value| verdict(&value, self.keyword)) {
-                Ok(allow) => allow,
-                Err(error) => {
-                    // Shown through sys.unraisablehook, as asyncio shows a
-                    // callback's exception.
-                    error.write_unraisable(py, Some(callable));
-                    false
-                }
+            // The verdict is read under the same refusal as the call: reading
+            // it can run Python code too.
+            crate::py_async::under_native_lock(|| {
+                let callable = self.callable.bind(py);
+                let returned = callable.call1((context,));
+                Ok(match returned.and_then(|value| verdict(&value, self.keyword)) {
+                    Ok(allow) => allow,
+                    Err(error) => {
+                        // Shown through sys.unraisablehook, as asyncio shows
+                        // a callback's exception.
+                        error.write_unraisable(py, Some(callable));
+                        false
+                    }
+                })
             })
         })
         // The interpreter is exiting: nobody can decide, so deny.
@@ -136,53 +167,6 @@ fn verdict(value: &Bound<'_, PyAny>, keyword: &str) -> PyResult<bool> {
     Err(PyTypeError::new_err(format!(
         "the {keyword} callable must return a bool"
     )))
-}
-
-/// An endpoint's `device_write_policy` keyword (#2033): a callable that
-/// decides each WriteProperty to the endpoint's local Device (its
-/// Description or installed Audit recipient), as the native session's
-/// [`DeviceWriteAuthorizer`] does. It gets the same `MutationContext` and
-/// follows the same fail-closed rules as a server's `mutation_policy`
-/// callable. Without it, the endpoint executes no WriteProperty.
-#[derive(Clone, Default)]
-pub(crate) struct DeviceWritePolicy(Option<Arc<PyMutationPolicy>>);
-
-impl DeviceWritePolicy {
-    /// Parse the keyword: None, or a callable.
-    pub(crate) fn parse(value: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
-        let Some(value) = value.filter(|value| !value.is_none()) else {
-            return Ok(Self::default());
-        };
-        if !value.is_callable() {
-            return Err(PyTypeError::new_err(
-                "device_write_policy must be a callable or None",
-            ));
-        }
-        Ok(Self(Some(Arc::new(PyMutationPolicy {
-            callable: value.clone().unbind(),
-            keyword: "device_write_policy",
-        }))))
-    }
-
-    /// Whether the server role executes WriteProperty to the local Device.
-    pub(crate) fn enabled(&self) -> bool {
-        self.0.is_some()
-    }
-
-    /// Install the callable as the session's Device-write authorizer.
-    pub(crate) fn install<T>(
-        &self,
-        session: bacnet_endpoint::session::EndpointSession<T>,
-    ) -> bacnet_endpoint::session::EndpointSession<T>
-    where
-        T: bacnet_transport::port::TransportPort + 'static,
-    {
-        let Some(policy) = self.0.clone() else {
-            return session;
-        };
-        let authorizer: DeviceWriteAuthorizer = Arc::new(move |context| policy.decide(context));
-        session.with_device_writes(authorizer)
-    }
 }
 
 /// What a mutation decision is about, as `MutationContext` shows it: the
@@ -462,3 +446,7 @@ impl PyMutationContext {
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyMutationContext>()
 }
+
+#[cfg(test)]
+#[path = "mutation_policy_tests.rs"]
+mod tests;

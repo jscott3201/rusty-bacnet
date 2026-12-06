@@ -73,35 +73,6 @@ fn days(seconds: i128) -> i128 {
     seconds / 86_400
 }
 
-/// A public key algorithm's usual name, or its OID.
-fn key_algorithm(oid: &str) -> String {
-    match oid {
-        "1.2.840.113549.1.1.1" => "RSA".into(),
-        "1.2.840.113549.1.1.10" => "RSASSA-PSS".into(),
-        "1.2.840.10045.2.1" => "EC".into(),
-        "1.3.101.112" => "Ed25519".into(),
-        "1.3.101.113" => "Ed448".into(),
-        other => format!("OID {other}"),
-    }
-}
-
-/// A certificate signature algorithm's usual name, or its dotted OID.
-pub(crate) fn signature_algorithm(oid: &str) -> &str {
-    match oid {
-        "1.2.840.10045.4.3.2" => "ecdsa-with-SHA256",
-        "1.2.840.10045.4.3.3" => "ecdsa-with-SHA384",
-        "1.2.840.10045.4.3.4" => "ecdsa-with-SHA512",
-        "1.2.840.113549.1.1.5" => "sha1WithRSAEncryption",
-        "1.2.840.113549.1.1.11" => "sha256WithRSAEncryption",
-        "1.2.840.113549.1.1.12" => "sha384WithRSAEncryption",
-        "1.2.840.113549.1.1.13" => "sha512WithRSAEncryption",
-        "1.2.840.113549.1.1.10" => "RSASSA-PSS",
-        "1.3.101.112" => "Ed25519",
-        "1.3.101.113" => "Ed448",
-        other => other,
-    }
-}
-
 #[cfg(feature = "sc-tls")]
 mod build {
     use super::*;
@@ -175,7 +146,8 @@ mod build {
             subject: meta.subject().into(),
             issuer: meta.issuer().into(),
             san: values(&entry.san, "none"),
-            key_algorithm: key_algorithm(meta.public_key_algorithm_oid()),
+            // The transport's name table, as every surface prints it.
+            key_algorithm: meta.public_key_algorithm().to_string(),
             // Kebab-case, as the TUI writes enumerations (`client-auth`).
             eku: values(&entry.extended_key_usage, "none (any purpose)").replace('_', "-"),
             not_after: crate::sc_check::date(meta.not_after_unix()),
@@ -246,20 +218,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn days_round_toward_zero_and_algorithms_have_names() {
+    fn days_round_toward_zero() {
         assert_eq!(days(5 * 86_400 + 86_399), 5);
         assert_eq!(days(86_399), 0);
-        assert_eq!(key_algorithm("1.2.840.10045.2.1"), "EC");
-        assert_eq!(key_algorithm("1.2.3"), "OID 1.2.3");
-        assert_eq!(
-            signature_algorithm("1.2.840.10045.4.3.2"),
-            "ecdsa-with-SHA256"
-        );
-        assert_eq!(
-            signature_algorithm("1.2.840.113549.1.1.11"),
-            "sha256WithRSAEncryption"
-        );
-        assert_eq!(signature_algorithm("1.2.3.4"), "1.2.3.4");
     }
 
     #[cfg(feature = "sc-tls")]
@@ -268,15 +229,16 @@ mod tests {
         use crate::sc_check::lint::Lint;
         const NOW: i64 = 1_704_067_200; // 2024-01-01T00:00:00Z
         let dir = tempfile::tempdir().unwrap();
-        let pair = rcgen::KeyPair::generate().unwrap();
-        let mut params = rcgen::CertificateParams::new(vec!["node.site".into()]).unwrap();
-        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
-        params.not_before = rcgen::date_time_ymd(2024, 1, 1);
-        params.not_after = params.not_before + std::time::Duration::from_secs(25 * 86_400);
+        use bacnet_test_pki::{Leaf, Spec, Usage};
+        let node = Leaf::self_signed(
+            Spec::names(["node.site"])
+                .usage(Usage::ClientAuth)
+                .valid_for((2024, 1, 1), std::time::Duration::from_secs(25 * 86_400)),
+        );
         let cert = dir.path().join("node.pem");
         let key = dir.path().join("node.key");
-        std::fs::write(&cert, params.self_signed(&pair).unwrap().pem()).unwrap();
-        std::fs::write(&key, pair.serialize_pem()).unwrap();
+        std::fs::write(&cert, node.pem()).unwrap();
+        std::fs::write(&key, node.key().pem()).unwrap();
         let lint = Lint::run(&cert, Some(&cert), Some(&key), Some(NOW)).unwrap();
         let view = Credentials::from_lint(&lint);
         let leaf = &view.certificates[0];
@@ -286,6 +248,8 @@ mod tests {
             ("25 days left", Level::Warning)
         );
         assert_eq!(leaf.san, "DNS:node.site");
+        // The key by the transport's name for it, curve included.
+        assert_eq!(leaf.key_algorithm, "ECDSA P-256");
         assert_eq!(leaf.eku, "client-auth");
         assert_eq!(view.certificates[1].label, "CA 0");
         assert_eq!(view.key.0, Level::Ok);

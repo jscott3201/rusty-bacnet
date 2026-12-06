@@ -57,8 +57,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .device(identity.clone())
         .build_session()?;
     endpoint.start().await?;
-    assert!(endpoint.server().is_some());
-    assert!(endpoint.client().is_none());
+    assert!(endpoint.server().is_some(), "the read-only server");
     assert!(endpoint.is_running());
 
     // Endpoint MAC is the bound IP + port (single socket, known here).

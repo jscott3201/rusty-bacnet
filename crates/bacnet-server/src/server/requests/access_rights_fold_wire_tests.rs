@@ -11,14 +11,19 @@ async fn a_write_property_multiple_refused_at_its_second_write_puts_storage_back
     let (fixture, rights) = served_by(&storage).await;
     let first = [zone_rule(1), zone_rule(2)];
     // The first and third attempts stage one save together. The second is
-    // refused, since Description takes a character string, so the request
-    // makes its first write and never its third.
+    // refused, since Global_Identifier takes an unsigned, so the request
+    // makes its first write and never its third. (A refused Description
+    // would end the staging there, as the object keeps it, #2364.)
     let request = write_property_multiple(
         rights,
         vec![
             attempt(P::POSITIVE_ACCESS_RULES, None, encoded(&first)),
-            attempt(P::DESCRIPTION, None, value(PropertyValue::Unsigned(1))),
-            attempt(P::LOG_ENABLE, None, value(PropertyValue::Boolean(false))),
+            attempt(
+                P::GLOBAL_IDENTIFIER,
+                None,
+                value(PropertyValue::CharacterString("x".into())),
+            ),
+            attempt(P::ENABLE, None, value(PropertyValue::Boolean(false))),
         ],
     );
     let service = ConfirmedServiceChoice::WRITE_PROPERTY_MULTIPLE;
@@ -63,7 +68,7 @@ async fn a_write_another_path_cannot_make_leaves_a_staged_save_to_its_request() 
         );
         assert!(
             object
-                .write_property(P::LOG_ENABLE, None, PropertyValue::Null, None)
+                .write_property(P::ENABLE, None, PropertyValue::Null, None)
                 .is_err()
         );
     }
@@ -105,7 +110,7 @@ async fn an_undecodable_rights_attempt_ends_what_is_decided_and_staged() {
         rights,
         vec![
             attempt(P::POSITIVE_ACCESS_RULES, Some(0), Vec::new()),
-            attempt(P::LOG_ENABLE, None, value(PropertyValue::Boolean(true))),
+            attempt(P::ENABLE, None, value(PropertyValue::Boolean(true))),
         ],
     );
     let service = ConfirmedServiceChoice::WRITE_PROPERTY_MULTIPLE;

@@ -8,23 +8,21 @@ use bacnet_objects::analog::AnalogOutputObject;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::life_safety::LifeSafetyPointObject;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_types::constructed::PropertyReference;
 use bacnet_types::enums::{EngineeringUnits, ObjectType};
 
 fn test_db_with_ao() -> (Arc<RwLock<ObjectDatabase>>, ObjectIdentifier) {
-    let device_oid = ObjectIdentifier::new(ObjectType::DEVICE, 1234).unwrap();
     let ao_oid = ObjectIdentifier::new(ObjectType::ANALOG_OUTPUT, 1).unwrap();
     let mut db = ObjectDatabase::new();
-    let mut device = DeviceObject::new(DeviceConfig {
+    let device = DeviceObject::new(DeviceConfig {
         identity: bacnet_objects::DeviceIdentity::new(1234, 0)
             .expect("valid Device identity")
             .with_name("COV-Test"),
         ..DeviceConfig::default()
     })
     .unwrap();
-    device.set_object_list(vec![device_oid, ao_oid]);
     db.add(Box::new(device)).unwrap();
     db.add(Box::new(
         AnalogOutputObject::new(1, "AO-1", EngineeringUnits::DEGREES_CELSIUS).unwrap(),
@@ -153,7 +151,10 @@ async fn fair_distribution_between_single_and_multiple_notifications() {
                         subscriber_process_identifier: i as u32,
                         monitored_object_identifier: ao_oid,
                         issue_confirmed_notifications: false,
-                        expires_at: Some(Instant::now() + Duration::from_secs(3600)),
+                        expires_at: Some(
+                            crate::runtime_clock::core_now()
+                                + bacnet_time::Duration::from_secs(3600),
+                        ),
                         last_notified_observation: None,
                         monitored_property: Some(PropertyIdentifier::PRESENT_VALUE),
                         monitored_property_array_index: None,
@@ -206,17 +207,15 @@ async fn fair_distribution_between_single_and_multiple_notifications() {
 #[tokio::test]
 async fn expired_subscription_releases_quota_on_handle_subscribe_cov() {
     let (transport, _sent) = recording_transport();
-    let device_oid = ObjectIdentifier::new(ObjectType::DEVICE, 1234).unwrap();
     let ao_oid = ObjectIdentifier::new(ObjectType::ANALOG_OUTPUT, 1).unwrap();
     let mut db = ObjectDatabase::new();
-    let mut device = DeviceObject::new(DeviceConfig {
+    let device = DeviceObject::new(DeviceConfig {
         identity: bacnet_objects::DeviceIdentity::new(1234, 0)
             .expect("valid Device identity")
             .with_name("COV-Test"),
         ..DeviceConfig::default()
     })
     .unwrap();
-    device.set_object_list(vec![device_oid, ao_oid]);
     db.add(Box::new(device)).unwrap();
     db.add(Box::new(
         AnalogOutputObject::new(1, "AO-1", EngineeringUnits::DEGREES_CELSIUS).unwrap(),
@@ -248,7 +247,9 @@ async fn expired_subscription_releases_quota_on_handle_subscribe_cov() {
                 subscriber_process_identifier: 1,
                 monitored_object_identifier: ao_oid,
                 issue_confirmed_notifications: false,
-                expires_at: Some(Instant::now() - Duration::from_secs(1)),
+                expires_at: Some(
+                    crate::runtime_clock::core_now() - bacnet_time::Duration::from_secs(1),
+                ),
                 last_notified_observation: None,
                 monitored_property: None,
                 monitored_property_array_index: None,
@@ -281,17 +282,15 @@ async fn expired_subscription_releases_quota_on_handle_subscribe_cov() {
 #[tokio::test]
 async fn expired_subscription_purged_before_cov_property_multiple_admission() {
     let (transport, _sent) = recording_transport();
-    let device_oid = ObjectIdentifier::new(ObjectType::DEVICE, 1234).unwrap();
     let ao_oid = ObjectIdentifier::new(ObjectType::ANALOG_OUTPUT, 1).unwrap();
     let mut db = ObjectDatabase::new();
-    let mut device = DeviceObject::new(DeviceConfig {
+    let device = DeviceObject::new(DeviceConfig {
         identity: bacnet_objects::DeviceIdentity::new(1234, 0)
             .expect("valid Device identity")
             .with_name("COV-Test"),
         ..DeviceConfig::default()
     })
     .unwrap();
-    device.set_object_list(vec![device_oid, ao_oid]);
     db.add(Box::new(device)).unwrap();
     db.add(Box::new(
         AnalogOutputObject::new(1, "AO-1", EngineeringUnits::DEGREES_CELSIUS).unwrap(),
@@ -324,7 +323,9 @@ async fn expired_subscription_purged_before_cov_property_multiple_admission() {
                     subscriber_process_identifier: 1,
                     monitored_object_identifier: ao_oid,
                     issue_confirmed_notifications: false,
-                    expires_at: Some(Instant::now() - Duration::from_secs(1)),
+                    expires_at: Some(
+                        crate::runtime_clock::core_now() - bacnet_time::Duration::from_secs(1),
+                    ),
                     last_notified_observation: None,
                     monitored_property: Some(PropertyIdentifier::PRESENT_VALUE),
                     monitored_property_array_index: None,
@@ -347,10 +348,10 @@ async fn expired_subscription_purged_before_cov_property_multiple_admission() {
         issue_confirmed_notifications: false,
         lifetime: Some(300),
         max_notification_delay: Some(10),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: ao_oid,
             list_of_cov_references: vec![
-                COVReference {
+                CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PropertyIdentifier::PRESENT_VALUE,
                         property_array_index: None,
@@ -358,7 +359,7 @@ async fn expired_subscription_purged_before_cov_property_multiple_admission() {
                     cov_increment: None,
                     timestamped: false,
                 },
-                COVReference {
+                CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PropertyIdentifier::STATUS_FLAGS,
                         property_array_index: None,
@@ -431,7 +432,9 @@ async fn unlimited_policy_half_cap_computation_does_not_overflow() {
                     subscriber_process_identifier: 2,
                     monitored_object_identifier: ao_oid,
                     issue_confirmed_notifications: false,
-                    expires_at: Some(Instant::now() + Duration::from_secs(3600)),
+                    expires_at: Some(
+                        crate::runtime_clock::core_now() + bacnet_time::Duration::from_secs(3600),
+                    ),
                     last_notified_observation: None,
                     monitored_property: Some(PropertyIdentifier::PRESENT_VALUE),
                     monitored_property_array_index: None,
@@ -544,7 +547,10 @@ async fn life_safety_fair_budget_partitioning_between_single_and_multiple() {
                         subscriber_process_identifier: i as u32,
                         monitored_object_identifier: point_oid,
                         issue_confirmed_notifications: false,
-                        expires_at: Some(Instant::now() + Duration::from_secs(3600)),
+                        expires_at: Some(
+                            crate::runtime_clock::core_now()
+                                + bacnet_time::Duration::from_secs(3600),
+                        ),
                         last_notified_observation: None,
                         monitored_property: Some(PropertyIdentifier::PRESENT_VALUE),
                         monitored_property_array_index: None,

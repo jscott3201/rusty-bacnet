@@ -9,21 +9,29 @@
 //! AB.2 for BVLC-SC, Clause 6.2 for the NPCI and Clause 20.1 for the APDU
 //! headers. The common services' parameters are named field by field
 //! (`service`); any other's, and any a decoder refuses, are walked tag by
-//! tag (Clause 20.2).
+//! tag (Clause 20.2) with the shared tag reader (`tag_walk`), which marks
+//! where malformed tags stop it.
 
 use std::ops::Range;
 
 use bacnet_encoding::apdu::{Apdu, decode_apdu};
-use bacnet_encoding::primitives::decode_application_value;
-use bacnet_encoding::tags::{MAX_CONTEXT_NESTING_DEPTH, TagClass, decode_tag};
 use bacnet_npdu::{NetworkPriority, Npdu as NpduView};
 use bacnet_types::primitives::PropertyValue;
 use bytes::Bytes;
 
-use super::frame::{Framing, Link, Npdu, kebab, link};
+use crate::format::{Floats, float_text};
+use crate::octets::hex_upper;
+
+use crate::decode::frame::{Framing, Link, MstpExtent, Npdu, kebab, link_details};
+use bacnet_transport::bip6::Bvlc6Function;
+use bacnet_transport::bvll::BvlcFunction;
+use bacnet_transport::sc_frame::ScFunction;
 
 #[path = "service.rs"]
 mod service;
+
+#[path = "tag_walk.rs"]
+mod tag_walk;
 
 use service::Params;
 
@@ -71,13 +79,9 @@ impl Field {
     }
 }
 
-fn hex(octets: &[u8]) -> String {
-    octets.iter().map(|b| format!("{b:02X}")).collect()
-}
-
 /// Decode `frame` into its fields, link layer first.
 pub fn decode_tree(framing: Framing, frame: &[u8]) -> Vec<Field> {
-    let link = link(framing, frame);
+    let (link, extent) = link_details(framing, frame);
     let npdu_start = match &link.npdu {
         Some(Npdu::At(range)) => range.start,
         Some(Npdu::Encoded { wire, .. }) => wire.start,
@@ -87,7 +91,7 @@ pub fn decode_tree(framing: Framing, frame: &[u8]) -> Vec<Field> {
         Framing::Bip => bvll(frame, npdu_start, &link),
         Framing::Bip6 => bvll6(frame, npdu_start, &link),
         Framing::Sc => sc(frame, npdu_start, &link),
-        Framing::Mstp => mstp(frame, &link),
+        Framing::Mstp => mstp(frame, &link, extent),
     }];
     match link.npdu {
         Some(Npdu::At(range)) => fields.extend(npdu(&frame[range.clone()], range.start)),
@@ -116,6 +120,23 @@ pub fn decode_apdu_tree(apdu_octets: &[u8]) -> Field {
     apdu(apdu_octets, 0)
 }
 
+/// What a function octet is called: the link's name for an assigned code;
+/// otherwise `unassigned`, or `withdrawn` for a code the 2020 standard once
+/// gave a function and has since removed. The summary's `parse_error` keeps
+/// the number either way.
+///
+/// The withdrawn ones: B/IPv6 0x0B, which Table U-1 lists as removed, and
+/// B/IP 0x0C, the code of Annex J.2.13, now a deleted clause (J.2.1 to
+/// J.2.12 define 0x00 to 0x0B in order; the 2020 text doesn't print the
+/// deleted clause's code). BACnet/SC's Table AB-1 has none.
+fn function(link: &Link, assigned: bool, withdrawn: bool) -> &str {
+    match (assigned, withdrawn) {
+        (true, _) => &link.name,
+        (false, true) => "withdrawn",
+        (false, false) => "unassigned",
+    }
+}
+
 /// The link header's node, with the problem the link reported last.
 fn header(name: String, range: Range<usize>, mut kids: Vec<Field>, link: &Link) -> Field {
     if let Some(problem) = &link.problem {
@@ -132,7 +153,15 @@ fn bvll(frame: &[u8], npdu_start: usize, link: &Link) -> Field {
             0..1,
         ));
         kids.push(Field::leaf(
-            format!("Function: {} (0x{:02X})", link.name, frame[1]),
+            format!(
+                "Function: {} (0x{:02X})",
+                function(
+                    link,
+                    BvlcFunction::from_raw(frame[1]).is_defined(),
+                    frame[1] == 0x0C
+                ),
+                frame[1]
+            ),
             1..2,
         ));
         let length = u16::from_be_bytes([frame[2], frame[3]]);
@@ -178,7 +207,15 @@ fn bvll6(frame: &[u8], npdu_start: usize, link: &Link) -> Field {
             0..1,
         ));
         kids.push(Field::leaf(
-            format!("Function: {} (0x{:02X})", link.name, frame[1]),
+            format!(
+                "Function: {} (0x{:02X})",
+                function(
+                    link,
+                    Bvlc6Function::from_raw(frame[1]).is_defined(),
+                    frame[1] == 0x0B
+                ),
+                frame[1]
+            ),
             1..2,
         ));
         let length = u16::from_be_bytes([frame[2], frame[3]]);
@@ -207,7 +244,15 @@ fn sc(frame: &[u8], npdu_start: usize, link: &Link) -> Field {
     let mut kids = Vec::new();
     if frame.len() >= 4 {
         kids.push(Field::leaf(
-            format!("Function: {} (0x{:02X})", link.name, frame[0]),
+            format!(
+                "Function: {} (0x{:02X})",
+                function(
+                    link,
+                    !matches!(ScFunction::from_raw(frame[0]), ScFunction::Unknown(_)),
+                    false
+                ),
+                frame[0]
+            ),
             0..1,
         ));
         let control = frame[1];
@@ -254,7 +299,7 @@ fn sc(frame: &[u8], npdu_start: usize, link: &Link) -> Field {
     header(format!("BVLC-SC: {}", link.name), 0..npdu_start, kids, link)
 }
 
-fn mstp(frame: &[u8], link: &Link) -> Field {
+fn mstp(frame: &[u8], link: &Link, extent: Option<MstpExtent>) -> Field {
     let mut kids = Vec::new();
     if frame.len() >= 8 {
         let length = usize::from(u16::from_be_bytes([frame[5], frame[6]]));
@@ -267,26 +312,28 @@ fn mstp(frame: &[u8], link: &Link) -> Field {
         kids.push(Field::leaf(format!("Source: {}", frame[4]), 4..5));
         kids.push(Field::leaf(format!("Length: {length}"), 5..7));
         kids.push(Field::leaf(format!("Header CRC: {:02X}", frame[7]), 7..8));
-        let tail = if frame[2] >= 32 && frame[2] < 128 {
-            5
-        } else {
-            2
-        };
-        if length > 0 && frame.len() >= 8 + tail {
-            let end = frame.len() - tail;
-            kids.push(Field::leaf(format!("Data: {} octets", end - 8), 8..end));
-            let crc = if tail == 5 {
-                "Encoded CRC-32K"
+        // The data check's value depends on the data, a hidden password
+        // included, so the field says only whether the check passed; its
+        // span leads to the received octets. A frame whose data failed keeps
+        // its Data and CRC fields, with nothing decoded beneath them.
+        if let Some(extent) = extent.filter(|_| length > 0) {
+            let (crc, width) = if (32..128).contains(&frame[2]) {
+                ("Encoded CRC-32K", 5)
             } else {
-                "Data CRC"
+                ("Data CRC", 2)
             };
-            kids.push(Field::leaf(
-                format!("{crc}: {}", hex(&frame[end..])),
-                end..frame.len(),
-            ));
+            let status = if extent.data_valid {
+                "valid"
+            } else {
+                "mismatch"
+            };
+            let end = extent.end - width;
+            kids.push(Field::leaf(format!("Data: {} octets", end - 8), 8..end));
+            kids.push(Field::leaf(format!("{crc}: {status}"), end..extent.end));
         }
     }
-    header(format!("MS/TP: {}", link.name), 0..frame.len(), kids, link)
+    let end = extent.map_or(frame.len(), |extent| extent.end);
+    header(format!("MS/TP: {}", link.name), 0..end, kids, link)
 }
 
 /// The NPCI and what follows it: a network message, or the APDU.
@@ -341,7 +388,7 @@ fn npdu(npdu: &[u8], base: usize) -> Vec<Field> {
             ));
             if len > 0 {
                 kids.push(Field::leaf(
-                    format!("{name}ADR: {}", hex(address.mac)),
+                    format!("{name}ADR: {}", hex_upper(address.mac)),
                     at(pos + 3..pos + 3 + len),
                 ));
             }
@@ -534,7 +581,8 @@ const APPLICATION_TAGS: [&str; 13] = [
 ];
 
 /// An application value as the screen writes it: enumerations and object
-/// types in kebab-case, an object as `analog-input 1`.
+/// types in kebab-case, an object as `analog-input 1`, and floats rounded
+/// for display as the tree's named values are (`Floats::Display`).
 fn value_text(value: &PropertyValue) -> String {
     match value {
         PropertyValue::Enumerated(n) => n.to_string(),
@@ -545,101 +593,10 @@ fn value_text(value: &PropertyValue) -> String {
                 object.instance_number()
             )
         }
-        // TODO(#1888): the TUI's float cap applies here once it lands.
+        PropertyValue::Real(v) => float_text(f64::from(*v), v.to_string(), Floats::Display),
+        PropertyValue::Double(v) => float_text(*v, v.to_string(), Floats::Display),
         value => crate::format::format_property_value(value),
     }
-}
-
-/// The tagged values in `data[start..end]`, opening and closing tags as
-/// nodes. Stops at the first tag it can't read, with a leaf saying so.
-/// A closing tag with no opening one ends the walk early; the octets from
-/// it on are one leaf, so every octet still has a field.
-fn tags(data: &[u8], base: usize, start: usize, end: usize, depth: usize) -> Vec<Field> {
-    let mut fields = walk(data, base, start, end, depth).0;
-    let covered = fields
-        .last()
-        .map_or(start, |field| field.range.end.saturating_sub(base));
-    if covered < end {
-        fields.push(Field::leaf(
-            format!("Trailing octets: {}", end - covered),
-            base + covered..base + end,
-        ));
-    }
-    fields
-}
-
-/// [`tags`], and where the walk stopped: just past the closing tag that
-/// ended this level, or `end`. Every tag header's length comes from
-/// `decode_tag`, since tag numbers from 15 up take a second octet.
-fn walk(data: &[u8], base: usize, start: usize, end: usize, depth: usize) -> (Vec<Field>, usize) {
-    let mut fields = Vec::new();
-    let mut pos = start;
-    while pos < end {
-        let (tag, content) = match decode_tag(&data[..end], pos) {
-            Ok(read) if depth < MAX_CONTEXT_NESTING_DEPTH => read,
-            Ok(_) => {
-                fields.push(Field::leaf("Nested too deeply", base + pos..base + end));
-                return (fields, end);
-            }
-            Err(error) => {
-                fields.push(Field::leaf(
-                    format!("Malformed tag: {error}"),
-                    base + pos..base + end,
-                ));
-                return (fields, end);
-            }
-        };
-        if tag.is_closing {
-            return (fields, content);
-        }
-        if tag.is_opening {
-            let (inner, after) = walk(data, base, content, end, depth + 1);
-            fields.push(Field::node(
-                format!("[{}] opening", tag.number),
-                base + pos..base + after,
-                inner,
-            ));
-            pos = after;
-            continue;
-        }
-        // An application Boolean holds its value in the header and has no
-        // content octets; the value decoder knows where each one ends.
-        let decoded = (tag.class == TagClass::Application)
-            .then(|| decode_application_value(&data[..end], pos));
-        let after = match &decoded {
-            Some(Ok((_, after))) => *after,
-            _ => content.saturating_add(tag.length as usize),
-        }
-        .min(end)
-        .max(content);
-        let device_text = matches!(&decoded, Some(Ok((PropertyValue::CharacterString(_), _))));
-        let label = match decoded {
-            Some(Ok((value, _))) => format!(
-                "{}: {}",
-                APPLICATION_TAGS
-                    .get(usize::from(tag.number))
-                    .unwrap_or(&"Application"),
-                value_text(&value)
-            ),
-            Some(Err(error)) => format!("Application tag {}: {error}", tag.number),
-            None => {
-                let octets = &data[content..after];
-                let number = (octets.len() <= 4)
-                    .then(|| octets.iter().fold(0u32, |n, b| (n << 8) | u32::from(*b)));
-                match number {
-                    Some(n) if !octets.is_empty() => {
-                        format!("[{}] {} ({n})", tag.number, hex(octets))
-                    }
-                    _ => format!("[{}] {}", tag.number, hex(octets)),
-                }
-            }
-        };
-        let mut field = Field::leaf(label, base + pos..base + after);
-        field.device_text = device_text;
-        fields.push(field);
-        pos = after;
-    }
-    (fields, end)
 }
 
 #[cfg(test)]

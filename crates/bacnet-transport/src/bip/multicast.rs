@@ -44,7 +44,18 @@
 //! receive loop reads it beside the primary socket, in arrival order
 //! (#1546). Another program holding the group's port without those options
 //! (bound to `0.0.0.0` on it, say) makes the listener's bind fail, and the
-//! start or activation fails with it. Windows can't bind a group address,
+//! start or activation fails with it. A node's own primary socket claims
+//! its port (socket.rs, #2366). Where a node starts with its group on its
+//! own port, on Linux the primary binds the interface address instead of
+//! `0.0.0.0` (socket.rs), so the listener binds beside it; macOS and the
+//! BSDs need nothing more, since the listener binds after the primary. On
+//! Linux a group activated later on the port of a node whose primary
+//! claims `0.0.0.0` switches the primary to `SO_REUSEPORT` and binds the
+//! listener with it too (`switch_roles`); until the node restarts, a
+//! socket of the same user that sets `SO_REUSEPORT` can then share the
+//! port's unicast, even after a switch that failed and was undone. Two
+//! members on one host at one unicast port need `set_share_wildcard_port`.
+//! Windows can't bind a group address,
 //! so there the primary socket joins the group itself and the group's port
 //! must be the transport's own, which also means two members can't share
 //! one Windows host; it reports the group delivery in the receive flags.
@@ -76,12 +87,13 @@
 use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use bacnet_bip_core::LocalSubnet;
 use bacnet_types::bip_port::IpMulticast;
 use bacnet_types::enums::{ErrorClass, ErrorCode};
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Refusal};
+use bacnet_types::sync::MutexExt;
 use tokio::sync::Notify;
 use tracing::{info, warn};
 
@@ -148,8 +160,8 @@ impl BipMulticast {
     /// a group whose members are more IP routers apart than that.
     pub fn with_ttl(self, ttl: u8) -> Result<Self, Error> {
         if ttl == 0 {
-            return Err(config(
-                "a B/IP multicast TTL must be 1 to 255; 0 would keep it on this host".into(),
+            return Err(Error::invalid_config(
+                "a B/IP multicast TTL must be 1 to 255; 0 would keep it on this host",
             ));
         }
         Ok(Self { ttl, ..self })
@@ -162,8 +174,8 @@ impl BipMulticast {
     /// `set_multicast` refuses it.
     pub fn with_port(self, port: u16) -> Result<Self, Error> {
         if port == 0 {
-            return Err(config(
-                "a B/IP multicast group's port must be nonzero".into(),
+            return Err(Error::invalid_config(
+                "a B/IP multicast group's port must be nonzero",
             ));
         }
         Ok(Self {
@@ -215,29 +227,32 @@ pub(super) fn subnet(multicast: Option<BipMulticast>, subnet: SocketAddrV4) -> L
     }
 }
 
+/// A group refused for an address it names, which the text quotes.
 fn config(message: String) -> Error {
-    Error::Encoding(message)
+    Error::InvalidConfig(Refusal::text(message))
 }
 
 /// Why a node bound to `interface` at `transport_port` (0 for a port the
 /// OS picks) can't use `multicast`: checked when it is configured, at
 /// start and for a group written to the Network Port.
-fn refusal(interface: Ipv4Addr, transport_port: u16, multicast: &BipMulticast) -> Option<String> {
+fn refusal(
+    interface: Ipv4Addr,
+    transport_port: u16,
+    multicast: &BipMulticast,
+) -> Option<&'static str> {
     if interface.is_unspecified() {
         return Some(
             "B/IP multicast needs an explicit interface address to join the group on; \
-             0.0.0.0 is refused"
-                .into(),
+             0.0.0.0 is refused",
         );
     }
     if cfg!(windows) && multicast.port.is_some_and(|port| port != transport_port) {
-        return Some("on Windows a B/IP multicast group's port must be the transport's own".into());
+        return Some("on Windows a B/IP multicast group's port must be the transport's own");
     }
     if multicast.port.is_none() && transport_port == 0 {
         return Some(
             "a B/IP multicast group needs a port: give the transport a nonzero port or the \
-             group its own (BipMulticast::with_port)"
-                .into(),
+             group its own (BipMulticast::with_port)",
         );
     }
     None
@@ -257,7 +272,7 @@ impl GroupSwap {
     /// the one it reads; `None` closes it.
     #[cfg_attr(windows, allow(dead_code))]
     fn offer(&self, listener: Option<Listener>) {
-        *self.next.lock().unwrap_or_else(PoisonError::into_inner) = Some(listener);
+        *self.next.locked() = Some(listener);
         self.ready.notify_one();
     }
 
@@ -266,12 +281,7 @@ impl GroupSwap {
     pub(super) async fn next(&self) -> Option<Listener> {
         loop {
             self.ready.notified().await;
-            if let Some(listener) = self
-                .next
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take()
-            {
+            if let Some(listener) = self.next.locked().take() {
                 return listener;
             }
         }
@@ -294,33 +304,95 @@ pub(super) fn configure_sender(
 }
 
 /// A receive-only socket on `group`'s address and port, joined to it on
-/// `interface`.
+/// `interface`, with `SO_REUSEPORT` too when `reuse_port` (Linux, beside a
+/// primary `switch_roles` switched).
 #[cfg(not(windows))]
 pub(super) fn group_listener(
     group: SocketAddrV4,
     interface: Ipv4Addr,
+    reuse_port: bool,
 ) -> io::Result<socket2::Socket> {
     let socket = super::socket::udp_socket(super::socket::SocketRole::GroupListener)?;
+    if reuse_port {
+        socket.set_reuse_port(true)?;
+    }
     socket.bind(&group.into()).map_err(|e| {
-        io::Error::new(
-            e.kind(),
-            format!("could not bind the B/IP multicast listener to {group} ({e})"),
-        )
+        let context = format!("could not bind the B/IP multicast listener to {group}");
+        super::listener_error::listener_error(context, e)
     })?;
     socket
         .join_multicast_v4(group.ip(), &interface)
         .map_err(|e| {
-            io::Error::new(
-                e.kind(),
-                format!(
-                    "could not join B/IP multicast group {} on {interface} ({e})",
-                    group.ip()
-                ),
-            )
+            let group = group.ip();
+            let context = format!("could not join B/IP multicast group {group} on {interface}");
+            super::listener_error::listener_error(context, e)
         })?;
     #[cfg(target_os = "linux")]
     socket.set_multicast_all_v4(false)?;
     Ok(socket)
+}
+
+impl MulticastControl {
+    /// Bind a group's listener on the node's own port beside a primary that
+    /// claims `0.0.0.0` there (socket.rs, #2366), which refused it with
+    /// `refused`: on Linux both then set `SO_REUSEPORT`. From then until the node
+    /// restarts, a socket of the same user that sets `SO_REUSEPORT` can bind the
+    /// port and share its unicast; a restart binds the interface address
+    /// instead. A primary bound otherwise fails with `refused`. A listener that
+    /// still can't bind fails the switch, and the primary's `SO_REUSEPORT` goes
+    /// back to what it was before (a switch for an earlier group may have set
+    /// it). A same-user socket that bound with `SO_REUSEPORT` in between keeps
+    /// its share of the unicast after that undo, until it closes or the node
+    /// restarts.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn switch_roles(
+        &self,
+        node: &NodeHandle,
+        group: SocketAddrV4,
+        refused: io::Error,
+    ) -> io::Result<socket2::Socket> {
+        let socket = primary_socket(node)?;
+        let primary = socket2::SockRef::from(&**socket);
+        let claimed_wildcard = primary
+            .local_addr()
+            .ok()
+            .and_then(|address| address.as_socket_ipv4())
+            .is_some_and(|address| address.ip().is_unspecified())
+            && !primary.reuse_address()?;
+        if !claimed_wildcard {
+            return Err(refused);
+        }
+        let had_reuse_port = primary.reuse_port()?;
+        primary.set_reuse_port(true)?;
+        let listener = group_listener(group, self.interface, true);
+        #[cfg(test)]
+        let listener = listener.and_then(|socket| {
+            if self
+                .fail_next_switch
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                drop(socket);
+                return Err(io::Error::other("injected switch failure"));
+            }
+            Ok(socket)
+        });
+        match listener {
+            Ok(listener) => {
+                warn!(
+                    port = group.port(),
+                    "B/IP primary socket now shares its port with SO_REUSEPORT for its multicast \
+                 group until restart; a same-user socket that sets it can share its unicast"
+                );
+                Ok(listener)
+            }
+            Err(error) => {
+                if !had_reuse_port {
+                    primary.set_reuse_port(false)?;
+                }
+                Err(error)
+            }
+        }
+    }
 }
 
 /// What the control's lock guards.
@@ -380,6 +452,10 @@ pub(crate) struct MulticastControl {
     /// Windows, which opens no listener.
     #[cfg(all(test, not(windows)))]
     pub(super) fail_next_listener: std::sync::atomic::AtomicBool,
+    /// Makes the next role switch's listener fail once bound, for tests of
+    /// its undo (Linux only, where roles switch).
+    #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+    pub(super) fail_next_switch: std::sync::atomic::AtomicBool,
     /// Makes the next link move a BBMD's group change makes fail, after
     /// its tables went in, for tests of the undo.
     #[cfg(test)]
@@ -402,18 +478,20 @@ impl MulticastControl {
             bbmd_serves_group: Default::default(),
             #[cfg(all(test, not(windows)))]
             fail_next_listener: Default::default(),
+            #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+            fail_next_switch: Default::default(),
             #[cfg(test)]
             fail_next_subnet: Default::default(),
         }
     }
 
     /// Why this transport can't use `multicast`, if it can't.
-    pub(super) fn refusal(&self, multicast: &BipMulticast) -> Option<String> {
+    pub(super) fn refusal(&self, multicast: &BipMulticast) -> Option<&'static str> {
         refusal(self.interface, self.configured_port, multicast)
     }
 
     fn lock(&self) -> MutexGuard<'_, ControlState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.locked()
     }
 
     /// The group in effect.
@@ -580,11 +658,18 @@ impl MulticastControl {
         // activation outside one couldn't do.
         tokio::runtime::Handle::try_current().map_err(io::Error::other)?;
         configure_sender(
-            socket2::SockRef::from(&***node.socket()),
+            socket2::SockRef::from(&**primary_socket(node)?),
             self.interface,
             next.ttl,
         )?;
-        let socket = group_listener(next.endpoint(running.port), self.interface)?;
+        let endpoint = next.endpoint(running.port);
+        let socket = match group_listener(endpoint, self.interface, false) {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Err(e) if endpoint.port() == running.port && e.kind() == io::ErrorKind::AddrInUse => {
+                self.switch_roles(node, endpoint, e)?
+            }
+            listener => listener?,
+        };
         Listener::open_group(socket, running.lease.clone(), &running.tap).map(Some)
     }
 
@@ -601,12 +686,9 @@ impl MulticastControl {
         let Some(next) = next else {
             return Ok(None);
         };
-        let primary = socket2::SockRef::from(&***node.socket());
-        configure_sender(
-            socket2::SockRef::from(&***node.socket()),
-            self.interface,
-            next.ttl,
-        )?;
+        let socket = primary_socket(node)?;
+        let primary = socket2::SockRef::from(&**socket);
+        configure_sender(socket2::SockRef::from(&**socket), self.interface, next.ttl)?;
         primary.join_multicast_v4(&next.group, &self.interface)?;
         Ok(Some(next.group))
     }
@@ -634,8 +716,10 @@ impl MulticastControl {
             swap.offer(prepared);
         }
         #[cfg(windows)]
-        if let Some(old) = old.filter(|old| Some(old.group) != prepared) {
-            let primary = socket2::SockRef::from(&***node.socket());
+        if let Some(old) = old.filter(|old| Some(old.group) != prepared)
+            && let Some(socket) = node.socket()
+        {
+            let primary = socket2::SockRef::from(&**socket);
             if let Err(error) = primary.leave_multicast_v4(&old.group, &self.interface) {
                 warn!(%error, group = %old.group, "Could not leave the old B/IP multicast group");
             }
@@ -647,8 +731,10 @@ impl MulticastControl {
     #[cfg_attr(not(windows), allow(unused_variables))]
     fn roll_back(&self, node: &NodeHandle, prepared: Prepared, old: Option<BipMulticast>) {
         #[cfg(windows)]
-        if let Some(group) = prepared.filter(|group| old.map(|old| old.group) != Some(*group)) {
-            let primary = socket2::SockRef::from(&***node.socket());
+        if let Some(group) = prepared.filter(|group| old.map(|old| old.group) != Some(*group))
+            && let Some(socket) = node.socket()
+        {
+            let primary = socket2::SockRef::from(&**socket);
             let _ = primary.leave_multicast_v4(&group, &self.interface);
         }
     }
@@ -656,6 +742,13 @@ impl MulticastControl {
 
 fn protocol(code: ErrorCode) -> Error {
     Error::protocol(ErrorClass::PROPERTY, code)
+}
+
+/// The running node's socket, or the error for a node that stopped since
+/// it was found running (#2617).
+fn primary_socket(node: &NodeHandle) -> io::Result<Arc<super::BipSocket>> {
+    node.socket()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "transport stopped"))
 }
 
 impl IpMulticast for MulticastControl {
@@ -757,7 +850,9 @@ impl GroupChange for MulticastControl {
             .fail_next_subnet
             .swap(false, std::sync::atomic::Ordering::Relaxed)
         {
-            Err(Error::Encoding("injected link failure".into()))
+            Err(Error::Transport(std::io::Error::other(
+                "injected link failure",
+            )))
         } else {
             node.set_subnet(subnet)
         };
@@ -839,7 +934,7 @@ impl super::BipTransport {
     /// keeps that change. A BBMD's row is read-only.
     pub fn set_multicast(&mut self, multicast: Option<BipMulticast>) -> Result<(), Error> {
         if let Some(refused) = multicast.and_then(|group| self.multicast.refusal(&group)) {
-            return Err(config(refused));
+            return Err(Error::invalid_config(refused));
         }
         self.multicast.set(multicast);
         Ok(())
@@ -895,7 +990,7 @@ impl super::BipTransport {
             subnet,
             swap: swap.clone(),
             bbmd,
-            lease: self.network_port_lease.clone(),
+            lease: self.network_port_lease.locked().clone(),
             tap: self.frame_tap.clone(),
         });
         swap
@@ -910,18 +1005,16 @@ impl super::BipTransport {
         let refused = if foreign {
             Some(
                 "a B/IP foreign device broadcasts through its BBMD, so it can't also be a \
-                 multicast group member"
-                    .to_string(),
+                 multicast group member",
             )
         } else if self.share_port_by_address {
             Some(
                 "a B/IP multicast node can't also share its port by address; give each node \
-                 on the host its own port and the group a shared one"
-                    .to_string(),
+                 on the host its own port and the group a shared one",
             )
         } else {
             self.multicast.refusal(multicast)
         };
-        refused.map_or(Ok(()), |refused| Err(config(refused)))
+        refused.map_or(Ok(()), |refused| Err(Error::invalid_config(refused)))
     }
 }

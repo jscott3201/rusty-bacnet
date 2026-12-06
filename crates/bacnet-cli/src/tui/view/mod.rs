@@ -4,6 +4,8 @@
 //! 80x24 is the smallest supported terminal and 120x40 the full layout.
 //! Below the minimum only a notice is drawn.
 
+#[cfg(feature = "mcp")]
+mod agents;
 mod bars;
 mod browser;
 mod capture;
@@ -88,6 +90,8 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
         _ if app.screen == Screen::Sc => sc::draw(frame, body, app, &theme),
         _ if app.screen == Screen::Mstp => mstp::draw(frame, body, app, &theme),
         _ if app.screen == Screen::Capture => capture::draw(frame, body, app, &theme),
+        #[cfg(feature = "mcp")]
+        _ if app.screen == Screen::Agents => agents::draw(frame, body, app, &theme),
         Some(open) if app.screen == Screen::Browse => {
             browser::draw(frame, body, open, Names::of(app), &theme)
         }
@@ -242,17 +246,20 @@ impl<'a> Names<'a> {
         }
     }
 
-    /// `object`'s name on `device` (at the address the device table
-    /// shows) as a cell shows it: the name (already free of control
-    /// characters), `…` while it is being asked for, `-` when the device
-    /// refused it, `?` when it didn't answer (until its next I-Am), and
-    /// nothing when nothing can be asked.
+    /// `object`'s name on `device` at `address` (a row's or the browser's,
+    /// so two devices sharing an instance each show their own) as a cell
+    /// shows it: the name (already free of control characters), `…` while
+    /// it is being asked for, `-` when the device refused it, `?` when it
+    /// didn't answer (until its next I-Am), and nothing when nothing can be
+    /// asked.
     pub(super) fn text(
         &self,
         device: u32,
+        address: &str,
         object: Option<bacnet_types::primitives::ObjectIdentifier>,
     ) -> &'a str {
-        match object.and_then(|object| self.app.name_of(device, object)) {
+        let name = object.and_then(|object| self.app.names.get(device, address, object));
+        match name {
             Some(Name::Known(name)) => name,
             Some(Name::Unavailable) => "-",
             Some(Name::Unreachable) => UNREAD,

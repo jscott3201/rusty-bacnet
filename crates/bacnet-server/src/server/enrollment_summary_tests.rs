@@ -39,22 +39,25 @@ async fn enrollment_summary_defaults_and_all_builders_validate_before_start() {
             TestTransport::never_start(),
         )
         .await
+        .map_err(Error::from)
         .err();
         let generic = BACnetServer::generic_builder()
             .transport(TestTransport::never_start())
             .get_enrollment_summary_budget(budget)
             .build()
             .await
+            .map_err(Error::from)
             .err();
         let bip = BACnetServer::bip_builder()
             .port(0)
             .get_enrollment_summary_budget(budget)
             .build()
             .await
+            .map_err(Error::from)
             .err();
         for error in [direct, generic, bip] {
             assert!(
-                matches!(error, Some(Error::Encoding(m)) if m.contains("enrollment_summary_max_"))
+                matches!(error, Some(Error::InvalidConfig(m)) if m.to_string().contains("enrollment_summary_max_"))
             );
         }
         #[cfg(feature = "sc-tls")]
@@ -66,9 +69,10 @@ async fn enrollment_summary_defaults_and_all_builders_validate_before_start() {
                 .get_enrollment_summary_budget(budget)
                 .build()
                 .await
+                .map_err(Error::from)
                 .err();
             assert!(
-                matches!(result, Some(Error::Encoding(m)) if m.contains("enrollment_summary_max_"))
+                matches!(result, Some(Error::InvalidConfig(m)) if m.to_string().contains("enrollment_summary_max_"))
             );
         }
     }
@@ -79,10 +83,13 @@ async fn enrollment_summary_segmented_complete_ack_or_whole_abort() {
     use bacnet_client::client::BACnetClient;
     use bacnet_objects::{analog::AnalogValueObject, notification_class::NotificationClass};
     use bacnet_types::enums::EngineeringUnits;
+    // The object budget counts the 20 values the request reads, not the
+    // class, which has no event state (#2920). The object last borrowed
+    // mutably is read too, and may be the class: 21 admits either way.
     for (objects, bytes, expected) in [
         (21, 260, None),
         (21, 259, Some(AbortReason::BUFFER_OVERFLOW)),
-        (20, 260, Some(AbortReason::OUT_OF_RESOURCES)),
+        (19, 260, Some(AbortReason::OUT_OF_RESOURCES)),
     ] {
         let mut database = ObjectDatabase::new();
         for instance in 1..=20 {
@@ -104,7 +111,10 @@ async fn enrollment_summary_segmented_complete_ack_or_whole_abort() {
             .interface(Ipv4Addr::LOCALHOST)
             .port(0)
             .database(database)
-            .device(bacnet_objects::DeviceIdentity::default().with_segmentation(Segmentation::BOTH))
+            .device(
+                bacnet_objects::DeviceIdentity::default()
+                    .with_segmentation(Segmentation::SEGMENTED_BOTH),
+            )
             .get_enrollment_summary_budget(GetEnrollmentSummaryBudget {
                 max_objects: objects,
                 max_service_ack_bytes: bytes,
@@ -210,9 +220,15 @@ async fn default_object_budget_wire(candidate: bool) {
         .await;
     client.stop().await.unwrap();
     server.stop().await.unwrap();
-    assert!(
-        matches!(result, Err(Error::Remote(RemoteError::Abort { reason }))
-        if reason == AbortReason::OUT_OF_RESOURCES),
-        "{result:?}"
-    );
+    if candidate {
+        assert!(
+            matches!(result, Err(Error::Remote(RemoteError::Abort { reason }))
+            if reason == AbortReason::OUT_OF_RESOURCES),
+            "{result:?}"
+        );
+    } else {
+        // Notification Classes have no event state, so the request reads
+        // none of the 4,097 and answers with no entries (#2920).
+        assert!(result.unwrap().is_empty());
+    }
 }

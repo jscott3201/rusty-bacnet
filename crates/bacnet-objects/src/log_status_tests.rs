@@ -1,3 +1,4 @@
+use crate::property_metadata::is_writable_property;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -112,7 +113,11 @@ impl Family {
 
     /// The newest record as ReadRange serves it.
     fn served_last(&self) -> Vec<u8> {
-        let records = self.object().log_buffer_internal().unwrap();
+        let records = self
+            .object()
+            .log_buffer()
+            .and_then(|log| log.buffer_records())
+            .unwrap();
         let mut bytes = BytesMut::new();
         records.encode_record(records.record_count() - 1, &mut bytes);
         bytes.to_vec()
@@ -121,8 +126,15 @@ impl Family {
     /// Submit `record` through the trend insertion hook its family serves.
     fn add_trend_record(&mut self, record: BACnetLogRecord) -> Result<(), Error> {
         match self {
-            Self::TrendMultiple(object) => object.add_trend_multiple_record(multiple(record)),
-            _ => self.object_mut().add_trend_record(record),
+            Self::TrendMultiple(object) => object
+                .log_buffer_mut()
+                .unwrap()
+                .add_trend_multiple_record(multiple(record)),
+            _ => self
+                .object_mut()
+                .log_buffer_mut()
+                .unwrap()
+                .add_trend_record(record),
         }
     }
 
@@ -144,7 +156,13 @@ impl Family {
     }
 
     fn bind_clock(&mut self, clock: Arc<dyn ClockReader>) {
-        self.object_mut().bind_clock_internal(Some(clock));
+        self.object_mut()
+            .timed()
+            .unwrap()
+            .bind_clocks(&crate::traits::Clocks {
+                clock: Some(clock),
+                ..crate::traits::Clocks::default()
+            });
     }
 
     fn total(&self) -> u64 {
@@ -156,7 +174,7 @@ impl Family {
     }
 
     fn enabled(&self) -> bool {
-        self.read(PropertyIdentifier::LOG_ENABLE) == PropertyValue::Boolean(true)
+        self.read(PropertyIdentifier::ENABLE) == PropertyValue::Boolean(true)
     }
 
     fn stop_when_full(&self) -> bool {
@@ -165,7 +183,8 @@ impl Family {
 
     fn identities(&self) -> Vec<u64> {
         self.object()
-            .log_record_identities_internal()
+            .log_buffer()
+            .map(|log| log.record_identities())
             .unwrap()
             .iter()
             .map(|identity| identity.sequence_number())
@@ -278,7 +297,7 @@ fn single_event(record: &BACnetEventLogRecord) -> BACnetLogRecord {
 fn single(record: &BACnetLogMultipleRecord) -> BACnetLogRecord {
     let log_datum = match &record.log_data {
         LogData::LogStatus(bits) => LogDatum::LogStatus(*bits),
-        LogData::Values(values) if values.len() == 1 => values[0].clone().into(),
+        LogData::Values(values) if values.len() == 1 => values[0].clone().try_into().unwrap(),
         other => panic!("no single-datum form for {other:?}"),
     };
     BACnetLogRecord {
@@ -369,10 +388,7 @@ fn purge_is_unconditional_initial_status_and_repeats_for_every_log_family() {
         let mut disabled = kind.object(3);
         disabled.bind_clock(TestClock::valid());
         disabled
-            .write(
-                PropertyIdentifier::LOG_ENABLE,
-                PropertyValue::Boolean(false),
-            )
+            .write(PropertyIdentifier::ENABLE, PropertyValue::Boolean(false))
             .unwrap();
         disabled
             .write(PropertyIdentifier::RECORD_COUNT, PropertyValue::Unsigned(0))
@@ -489,32 +505,23 @@ fn enable_and_stop_when_full_transitions_emit_exactly_one_status() {
         let mut transitions = kind.object(3);
         transitions.bind_clock(TestClock::valid());
         transitions
-            .write(
-                PropertyIdentifier::LOG_ENABLE,
-                PropertyValue::Boolean(false),
-            )
+            .write(PropertyIdentifier::ENABLE, PropertyValue::Boolean(false))
             .unwrap();
         assert_eq!(transitions.total(), 1, "{kind:?}");
         assert_status(&transitions, LOG_DISABLED);
         transitions
-            .write(
-                PropertyIdentifier::LOG_ENABLE,
-                PropertyValue::Boolean(false),
-            )
+            .write(PropertyIdentifier::ENABLE, PropertyValue::Boolean(false))
             .unwrap();
         assert_eq!(transitions.total(), 1, "{kind:?}");
         transitions
-            .write(PropertyIdentifier::LOG_ENABLE, PropertyValue::Boolean(true))
+            .write(PropertyIdentifier::ENABLE, PropertyValue::Boolean(true))
             .unwrap();
         assert!(transitions.enabled(), "{kind:?}");
         assert_eq!(transitions.total(), 2, "{kind:?}");
         assert_status(&transitions, LogStatus::empty());
 
         transitions
-            .write(
-                PropertyIdentifier::LOG_ENABLE,
-                PropertyValue::Boolean(false),
-            )
+            .write(PropertyIdentifier::ENABLE, PropertyValue::Boolean(false))
             .unwrap();
         transitions.clear();
         transitions.add_record(ordinary(1, 10)).unwrap();
@@ -524,10 +531,7 @@ fn enable_and_stop_when_full_transitions_emit_exactly_one_status() {
         fills.bind_clock(TestClock::valid());
         fills.add_record(ordinary(1, 10)).unwrap();
         fills
-            .write(
-                PropertyIdentifier::LOG_ENABLE,
-                PropertyValue::Boolean(false),
-            )
+            .write(PropertyIdentifier::ENABLE, PropertyValue::Boolean(false))
             .unwrap();
         fills
             .write(
@@ -536,7 +540,7 @@ fn enable_and_stop_when_full_transitions_emit_exactly_one_status() {
             )
             .unwrap();
         fills
-            .write(PropertyIdentifier::LOG_ENABLE, PropertyValue::Boolean(true))
+            .write(PropertyIdentifier::ENABLE, PropertyValue::Boolean(true))
             .unwrap();
         assert!(!fills.enabled(), "{kind:?}");
         assert_eq!(fills.total(), 3, "{kind:?}");
@@ -560,7 +564,7 @@ fn enable_and_stop_when_full_transitions_emit_exactly_one_status() {
         assert_status(&full, LOG_DISABLED);
         let reads = clock.reads();
         let error = full
-            .write(PropertyIdentifier::LOG_ENABLE, PropertyValue::Boolean(true))
+            .write(PropertyIdentifier::ENABLE, PropertyValue::Boolean(true))
             .unwrap_err();
         assert_protocol(error, ErrorClass::OBJECT, ErrorCode::LOG_BUFFER_FULL);
         assert_eq!(clock.reads(), reads, "{kind:?}");
@@ -597,7 +601,7 @@ fn zero_capacity_counts_without_residents_and_enforces_full_enable_gate() {
         assert_eq!(object.total(), 4, "{kind:?}");
         let reads = clock.reads();
         let error = object
-            .write(PropertyIdentifier::LOG_ENABLE, PropertyValue::Boolean(true))
+            .write(PropertyIdentifier::ENABLE, PropertyValue::Boolean(true))
             .unwrap_err();
         assert_protocol(error, ErrorClass::OBJECT, ErrorCode::LOG_BUFFER_FULL);
         assert_eq!(clock.reads(), reads, "{kind:?}");
@@ -632,10 +636,7 @@ fn status_writes_require_a_valid_clock_before_mutation() {
                 enable.bind_clock(clock);
             }
             let error = enable
-                .write(
-                    PropertyIdentifier::LOG_ENABLE,
-                    PropertyValue::Boolean(false),
-                )
+                .write(PropertyIdentifier::ENABLE, PropertyValue::Boolean(false))
                 .unwrap_err();
             assert_protocol(error, ErrorClass::DEVICE, ErrorCode::OPERATIONAL_PROBLEM);
             assert!(enable.enabled(), "{kind:?}");
@@ -669,7 +670,7 @@ fn log_family_writability_matches_runtime_routes() {
         (
             FamilyKind::Event,
             vec![
-                PropertyIdentifier::LOG_ENABLE,
+                PropertyIdentifier::ENABLE,
                 PropertyIdentifier::STOP_WHEN_FULL,
                 PropertyIdentifier::RECORD_COUNT,
                 PropertyIdentifier::DESCRIPTION,
@@ -678,7 +679,7 @@ fn log_family_writability_matches_runtime_routes() {
         (
             FamilyKind::Trend,
             vec![
-                PropertyIdentifier::LOG_ENABLE,
+                PropertyIdentifier::ENABLE,
                 PropertyIdentifier::LOG_INTERVAL,
                 PropertyIdentifier::STOP_WHEN_FULL,
                 PropertyIdentifier::RECORD_COUNT,
@@ -688,7 +689,7 @@ fn log_family_writability_matches_runtime_routes() {
         (
             FamilyKind::TrendMultiple,
             vec![
-                PropertyIdentifier::LOG_ENABLE,
+                PropertyIdentifier::ENABLE,
                 PropertyIdentifier::LOG_INTERVAL,
                 PropertyIdentifier::STOP_WHEN_FULL,
                 PropertyIdentifier::RECORD_COUNT,
@@ -700,7 +701,7 @@ fn log_family_writability_matches_runtime_routes() {
         let object = kind.object(3);
         for property in writable {
             assert!(
-                object.object().is_writable_property(property),
+                is_writable_property(object.object(), property),
                 "{kind:?} {property:?}"
             );
         }
@@ -712,23 +713,21 @@ fn log_family_writability_matches_runtime_routes() {
             PropertyIdentifier::RELIABILITY,
         ] {
             assert!(
-                !object.object().is_writable_property(property),
+                !is_writable_property(object.object(), property),
                 "{kind:?} {property:?}"
             );
         }
         // Tables 12-29, 12-35 and 12-31 define no Out_Of_Service (#985,
         // #1064), and Table 12-31 has no Log_Interval either.
-        assert!(
-            !object
-                .object()
-                .is_writable_property(PropertyIdentifier::OUT_OF_SERVICE)
-        );
+        assert!(!is_writable_property(
+            object.object(),
+            PropertyIdentifier::OUT_OF_SERVICE
+        ));
         if matches!(kind, FamilyKind::Event) {
-            assert!(
-                !object
-                    .object()
-                    .is_writable_property(PropertyIdentifier::LOG_INTERVAL)
-            );
+            assert!(!is_writable_property(
+                object.object(),
+                PropertyIdentifier::LOG_INTERVAL
+            ));
         }
     }
 }

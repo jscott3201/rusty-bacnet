@@ -13,16 +13,19 @@ async fn endpoint_number_bbmd_both_roles_progress_stop_and_drop() {
         rerun_on_lost_port(async || {
             let (observer, port) = observer();
             let bbmd = BipMode::Bbmd(bacnet_transport::bip::BbmdOptions::default());
-            let (mut endpoint, local) =
-                start(builder_on(port).role(SessionRole::Both).mode(bbmd)).await;
+            let builder = builder_on(port).share_wildcard_port(true);
+            let (mut endpoint, local) = start(builder.role(SessionRole::Both).mode(bbmd)).await?;
             let query_peer = udp().await;
             let responder_peer = udp().await;
             let requester_peer = udp().await;
             assert!(endpoint.server().is_some());
-            let client = endpoint.cloned_client_handle().unwrap();
-            let server = endpoint.cloned_server_handle().unwrap();
+            let client = endpoint.client().unwrap();
             let group = SocketAddrV4::new(BROADCAST, local.port());
-            send(&query_peer, group, &frame(0x0b, &number(77, 1))).await;
+            // Taught as a router teaches it (#2839).
+            teach(&observer, local, 0x0b, 77, async || {
+                send(&query_peer, group, &frame(0x0b, &number(77, 1))).await
+            })
+            .await;
             send(&query_peer, local, &frame(0x0a, QUERY)).await;
             expect_number(&observer, local, 0x0b, 77).await;
             let mut peer_mac = address(&responder_peer).ip().octets().to_vec();
@@ -46,7 +49,9 @@ async fn endpoint_number_bbmd_both_roles_progress_stop_and_drop() {
             assert_eq!(wire.1, local);
             assert_eq!(wire.0[1], 0x0a);
             let npdu = &wire.0[4..];
-            assert_eq!(&npdu[..3], &[1, 4, 0]);
+            // The session's client is the full client, which accepts a
+            // segmented answer: the request's first octet carries that flag.
+            assert_eq!(&npdu[..3], &[1, 4, 2]);
             assert_eq!(npdu[5], 12);
             assert_eq!(&npdu[6..], &[0x0c, 0, 0, 0, 1, 0x19, 85]);
             let outbound_id = npdu[4];
@@ -71,7 +76,6 @@ async fn endpoint_number_bbmd_both_roles_progress_stop_and_drop() {
                 bounded(endpoint.stop()).await.unwrap();
             }
             drop(endpoint);
-            assert!(!server.is_session_alive());
             // Remove the independent shared bind before the exclusive proof.
             drop(observer);
             // A bare drop closes the socket in the background, so the probe

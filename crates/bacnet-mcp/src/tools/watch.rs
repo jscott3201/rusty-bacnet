@@ -9,7 +9,8 @@
 use std::time::Duration;
 
 use bacnet_ops::parse::{parse_object_specifier, parse_property};
-use bacnet_ops::watch::{Point, State, Watched};
+use bacnet_ops::watch::hub::Phase;
+use bacnet_ops::watch::{Point, Watched};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::primitives::ObjectIdentifier;
 use serde::Deserialize;
@@ -21,7 +22,7 @@ use crate::context::{Call, Ctx, DeviceArg};
 use crate::errors::ToolError;
 use crate::listen::{SHUTTING_DOWN, TOOL_IDLE};
 use crate::resources::point_body;
-use crate::resources::uri::of_point;
+use crate::resources::uri::{PointUri, of_point};
 
 pub(super) const NAME: &str = "bacnet_watch";
 
@@ -86,7 +87,19 @@ fn output() -> Value {
                 "type": "object",
                 "properties": {
                     "uri": { "type": "string" },
+                    "uri_ambiguous": {
+                        "type": "boolean",
+                        "description": "Set when another address claims the device's \
+                                        instance too: the uri names the device by its \
+                                        instance, so it names neither; follow this point \
+                                        with bacnet_watch by its address",
+                    },
                     "device": { "type": "integer" },
+                    "address": {
+                        "type": "string",
+                        "description": "Where the device answers: two devices sharing an \
+                                        instance have two",
+                    },
                     "object": { "type": "string" },
                     "property": { "type": "string" },
                     "changed": { "type": "boolean" },
@@ -94,6 +107,15 @@ fn output() -> Value {
                     "source": { "enum": ["cov", "poll", "starting"] },
                     "state": { "enum": ["starting", "live", "failed", "unreachable", "stopped"] },
                     "note": { "type": ["string", "null"] },
+                    "why": {
+                        "type": ["object", "null"],
+                        "description": "Why the point isn't live, as data: kind (replaced, \
+                                        moved, refused, foreign-sender, no-answer, full, \
+                                        lapsed, missing, other); a replaced point names the \
+                                        instances watched and found at its address, a moved \
+                                        one where it answers now (to), a foreign-sender one \
+                                        the sender its notifications name",
+                    },
                     "seq": { "type": "integer" },
                     "age_ms": { "type": ["integer", "null"] },
                     "updates": { "type": "object" },
@@ -135,6 +157,11 @@ struct PointArg {
     property: Option<String>,
 }
 
+/// A point the call watches: as its resource names it, as the hub keys it,
+/// its device's address as the discovery results write it, and whether
+/// its URI names neither of two devices claiming its instance.
+type Watching = (PointUri, Point, String, bool);
+
 /// What a point argument asks for, parsed: nothing is sent for a bad one.
 fn watched(arg: &PointArg) -> Result<(ObjectIdentifier, Watched), ToolError> {
     let (object_type, instance) =
@@ -158,7 +185,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
     args: Args,
     raw: &Map<String, Value>,
 ) -> Result<Value, ToolError> {
-    ctx.engine()?;
+    let client = ctx.client()?;
     let Some(hub) = ctx.hub.as_ref() else {
         return Err(ToolError::refused("passive", "the server is passive"));
     };
@@ -178,28 +205,43 @@ pub(super) async fn run<T: TransportPort + 'static>(
     // plus one, so a hub with no change yet still reads as "since".
     let since = start(ctx, NAME, args.cursor.as_deref(), raw)?.checked_sub(1);
     ctx.subs.expire_tool(TOOL_IDLE);
-    let mut rows: Vec<Result<Point, (String, Value)>> = Vec::new();
+    // Each point at the address the call's device names: two devices
+    // sharing an instance, named by their addresses, are two points.
+    let mut rows: Vec<Result<Watching, (String, Value)>> = Vec::new();
     for (arg, (object, watched)) in args.points.iter().zip(parsed) {
         let row = match ctx.device(call, &arg.device).await {
             Ok(device) => {
-                let point = Point {
+                let uri = PointUri {
                     device: device.instance,
                     object,
                     watched,
                 };
-                match ctx.subs.tool_watch(ctx, point) {
-                    Ok(()) => Ok(point),
+                // The resource read's own check: the URI can't be read back
+                // while two addresses claim the instance.
+                let contested = matches!(
+                    ctx.reach_check(device.instance),
+                    Err(ToolError::Refused {
+                        reason: "ambiguous-device",
+                        ..
+                    })
+                );
+                let entry = &device.entry;
+                let routed = entry.source_network.zip(entry.source_address.as_deref());
+                let (address, _) = client.address_style().locate(&entry.mac_address, routed);
+                let point = uri.at(device.address);
+                match ctx.subs.tool_watch(ctx, point.clone()) {
+                    Ok(()) => Ok((uri, point, address, contested)),
                     Err(SHUTTING_DOWN) => {
                         let error =
                             ToolError::refused(SHUTTING_DOWN, "the server is shutting down");
-                        Err((of_point(&point), error.json()))
+                        Err((of_point(&uri), error.json()))
                     }
                     Err(cap) => {
                         let error = ToolError::refused(
                             "watch-cap",
                             format!("no room for another watched point ({cap}); max {max}"),
                         );
-                        Err((of_point(&point), error.json()))
+                        Err((of_point(&uri), error.json()))
                     }
                 }
             }
@@ -216,9 +258,9 @@ pub(super) async fn run<T: TransportPort + 'static>(
     // them, within the budget.
     let deadline = (Instant::now() + FIRST_READ).min(call.deadline);
     while Instant::now() < deadline
-        && rows.iter().flatten().any(|point| {
+        && rows.iter().flatten().any(|(_, point, ..)| {
             hub.peek(point).is_some_and(|snapshot| {
-                snapshot.source.is_none() && matches!(snapshot.state, State::Starting | State::Live)
+                snapshot.source.is_none() && matches!(snapshot.state, Phase::Starting | Phase::Live)
             })
         })
     {
@@ -230,15 +272,19 @@ pub(super) async fn run<T: TransportPort + 'static>(
     let points: Vec<Value> = rows
         .into_iter()
         .map(|row| match row {
-            Ok(point) => {
+            Ok((uri, point, address, contested)) => {
                 let Some(snapshot) = hub.peek(&point) else {
-                    return json!({ "uri": of_point(&point), "error": { "error": "failed",
-                        "message": "the watch ended" } });
+                    return json!({ "uri": of_point(&uri), "address": address,
+                        "error": { "error": "failed", "message": "the watch ended" } });
                 };
                 let changed = since.is_none_or(|since| snapshot.seq > since);
                 let rows = if changed { &snapshot.rows[..] } else { &[] };
-                let mut body = point_body(ctx, &point, rows, Some(&snapshot));
-                body["uri"] = json!(of_point(&point));
+                let mut body = point_body(ctx, &uri, rows, Some(&snapshot));
+                body["uri"] = json!(of_point(&uri));
+                body["address"] = json!(address);
+                if contested {
+                    body["uri_ambiguous"] = json!(true);
+                }
                 body["changed"] = json!(changed);
                 if !changed && let Some(map) = body.as_object_mut() {
                     map.remove("values");

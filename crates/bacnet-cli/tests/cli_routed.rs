@@ -9,27 +9,28 @@
 #[allow(dead_code)]
 mod support;
 
+use std::future::Future;
 use std::net::Ipv4Addr;
+use std::pin::Pin;
 
 use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort, StartedRouter};
 use bacnet_server::server::BACnetServer;
 use bacnet_transport::any::AnyTransport;
 use bacnet_transport::bbmd::ForeignDevicePolicy;
 use bacnet_transport::bip::{BbmdOptions, BipMode, BipTransport};
+use bacnet_transport::bvll::decode_bip_mac;
 use bacnet_transport::loopback::LoopbackTransport;
 use serde_json::{Value, json};
 use support::lab::{lab_database, lab_identity};
-use support::{Process, command, failure, run};
+use support::unsent::Unsent;
+use support::{Process, boxed, command, failure, run};
 
 /// The lab device's network and instance.
 const DNET: u16 = 2;
 const INSTANCE: u32 = 1234;
 
-/// The router, the lab device behind it, and the router's B/IP port.
-///
-/// The transport binds its own socket, so the pick lets go of the port
-/// before the router takes it, and another process can take it in
-/// between: a start that fails is tried again on a fresh port.
+/// The router, the lab device behind it, and the router's B/IP port, which
+/// the OS picks and the started router reports.
 async fn site() -> (BACnetRouter, BACnetServer<LoopbackTransport>, u16) {
     site_with_database(read_services::database()).await
 }
@@ -47,43 +48,38 @@ async fn site_with_database(
     .await
 }
 
-async fn site_with_config(
+/// Boxed, as the starts in it are: every test awaits it in its own poll
+/// frame, and the router's start runs under it (#2656).
+fn site_with_config(
+    database: bacnet_objects::database::ObjectDatabase,
+    config: bacnet_server::server::ServerConfig,
+) -> Pin<Box<impl Future<Output = (BACnetRouter, BACnetServer<LoopbackTransport>, u16)>>> {
+    boxed(move || start_site(database, config))
+}
+
+async fn start_site(
     database: bacnet_objects::database::ObjectDatabase,
     config: bacnet_server::server::ServerConfig,
 ) -> (BACnetRouter, BACnetServer<LoopbackTransport>, u16) {
     let config = service_config(config);
-    for _ in 0..8 {
-        let port = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let mut bip = BipTransport::new(Ipv4Addr::LOCALHOST, port, Ipv4Addr::LOCALHOST);
-        bip.set_mode(BipMode::Bbmd(BbmdOptions {
-            foreign_device_policy: Some(ForeignDevicePolicy::default()),
-            ..BbmdOptions::default()
-        }));
-        let (router_end, station) = LoopbackTransport::pair(vec![0x01], vec![0x05]);
-        let ports = vec![
-            RouterPort {
-                transport: AnyTransport::Bip(Box::new(bip)),
-                network_number: 1,
-            },
-            RouterPort {
-                transport: AnyTransport::Loopback(router_end),
-                network_number: DNET,
-            },
-        ];
-        if let Ok(StartedRouter { router, .. }) =
-            BACnetRouter::start(ports, RouterOptions::new()).await
-        {
-            let server = BACnetServer::start(config, database, station)
-                .await
-                .unwrap();
-            return (router, server, port);
-        }
-    }
-    panic!("no loopback UDP port the router could bind");
+    let mut bip = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST);
+    bip.set_mode(BipMode::Bbmd(BbmdOptions {
+        foreign_device_policy: Some(ForeignDevicePolicy::default()),
+        ..BbmdOptions::default()
+    }));
+    let (router_end, station) = LoopbackTransport::pair(vec![0x01], vec![0x05]);
+    let ports = vec![
+        RouterPort::new(AnyTransport::Bip(Box::new(bip)), 1),
+        RouterPort::new(AnyTransport::Loopback(router_end), DNET),
+    ];
+    let StartedRouter { router, .. } = boxed(|| BACnetRouter::start(ports, RouterOptions::new()))
+        .await
+        .expect("the router binds its ports");
+    let (_, port) = decode_bip_mac(router.ports()[0].local_mac()).unwrap();
+    let server = boxed(|| BACnetServer::start(config, database, station))
+        .await
+        .unwrap();
+    (router, server, port)
 }
 
 fn service_config(
@@ -149,7 +145,7 @@ async fn a_routed_read_reaches_the_device_behind_the_router() {
 #[tokio::test]
 async fn whois_router_lists_the_router_and_its_network() {
     let (mut router, mut server, port) = site().await;
-    let whois_router = |extra: &'static [&'static str]| async move {
+    let whois_router = |directed: bool, extra: &'static [&'static str]| async move {
         let bbmd = format!("127.0.0.1:{port}");
         let mut args = vec![
             "--interface",
@@ -163,6 +159,9 @@ async fn whois_router_lists_the_router_and_its_network() {
             "--wait",
             "2",
         ];
+        if directed {
+            args.extend_from_slice(&["--router", &bbmd]);
+        }
         args.extend_from_slice(extra);
         let output = run(args).await;
         assert!(
@@ -173,9 +172,82 @@ async fn whois_router_lists_the_router_and_its_network() {
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
     let expected = json!([{ "router": format!("127.0.0.1:{port}"), "networks": [DNET] }]);
-    assert_eq!(whois_router(&[]).await, expected);
-    assert_eq!(whois_router(&["--dnet", "2"]).await, expected);
-    assert_eq!(whois_router(&["--dnet", "77"]).await, json!([]));
+    assert_eq!(whois_router(false, &[]).await, expected);
+    assert_eq!(whois_router(true, &[]).await, expected);
+    assert_eq!(whois_router(false, &["--dnet", "2"]).await, expected);
+    assert_eq!(whois_router(true, &["--dnet", "2"]).await, expected);
+    assert_eq!(whois_router(false, &["--dnet", "77"]).await, json!([]));
+    server.stop().await.unwrap();
+    router.stop().await.unwrap();
+}
+
+/// `routing-table` (#2612) lists both of the router's networks, each with
+/// its port and no port information, and a station that never answers is an
+/// error that says so rather than an empty table.
+#[tokio::test]
+async fn routing_table_lists_the_routers_networks_and_silence_is_an_error() {
+    let (mut router, mut server, port) = site().await;
+    let routing_table_as = |format: &'static str, target: String, wait: &'static str| async move {
+        let bbmd = format!("127.0.0.1:{port}");
+        run([
+            "--interface",
+            "127.0.0.1",
+            "--port",
+            "0",
+            "--foreign-bbmd",
+            &bbmd,
+            "--format",
+            format,
+            "routing-table",
+            &target,
+            "--wait",
+            wait,
+        ])
+        .await
+    };
+    let routing_table = |target, wait| routing_table_as("json", target, wait);
+    // The table form: a row a network, not JSON (#2778).
+    let output = routing_table_as("table", format!("127.0.0.1:{port}"), "2").await;
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(
+        serde_json::from_slice::<Value>(&output.stdout).is_err(),
+        "{text}"
+    );
+    assert!(
+        text.contains("Network") && text.contains(&DNET.to_string()),
+        "{text}"
+    );
+    let output = routing_table(format!("127.0.0.1:{port}"), "2").await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let table: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(table["router"], json!(format!("127.0.0.1:{port}")));
+    assert_eq!(table["truncated"], json!(false));
+    let mut networks: Vec<u64> = table["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            assert_eq!(entry["port_info"], Value::Null, "{entry}");
+            assert!(entry["port_id"].is_u64(), "{entry}");
+            entry["network"].as_u64().unwrap()
+        })
+        .collect();
+    networks.sort_unstable();
+    assert_eq!(networks, [1, u64::from(DNET)]);
+
+    // Nothing listens on the discard port: no table, and the error says
+    // the router did not answer.
+    let output = routing_table("127.0.0.1:9".into(), "1").await;
+    failure(&output, "sent no routing table within 1s");
+
+    // A wait the clock can't hold is refused by the argument parser.
+    let output = routing_table("127.0.0.1:9".into(), "99999999999").await;
+    failure(&output, "99999999999");
     server.stop().await.unwrap();
     router.stop().await.unwrap();
 }
@@ -218,3 +290,6 @@ mod object_alarm;
 
 #[path = "cli_routed/discovery.rs"]
 mod discovery;
+
+#[path = "cli_routed/unsent.rs"]
+mod unsent;

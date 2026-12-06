@@ -1,6 +1,8 @@
 use super::*;
 use bacnet_encoding::primitives::encode_timestamp_choice;
 use bacnet_objects::notification_class::NotificationClass;
+use bacnet_objects::property_metadata::PropertyMetadata;
+use bacnet_objects::traits::EventReporting as _;
 use bacnet_types::bitstring::EventTransitionBits;
 use bacnet_types::enums::NotifyType;
 use bacnet_types::error::RemoteError;
@@ -66,8 +68,8 @@ impl BACnetObject for EventSummaryFixture {
         ))
     }
 
-    fn property_list(&self) -> std::borrow::Cow<'static, [PropertyIdentifier]> {
-        static PROPERTIES: &[PropertyIdentifier] = &[
+    fn property_metadata(&self) -> std::borrow::Cow<'_, [PropertyMetadata]> {
+        crate::test_rows::read_only(&[
             PropertyIdentifier::EVENT_DETECTION_ENABLE,
             PropertyIdentifier::EVENT_STATE,
             PropertyIdentifier::NOTIFICATION_CLASS,
@@ -75,8 +77,7 @@ impl BACnetObject for EventSummaryFixture {
             PropertyIdentifier::NOTIFY_TYPE,
             PropertyIdentifier::ACKED_TRANSITIONS,
             PropertyIdentifier::EVENT_TIME_STAMPS,
-        ];
-        std::borrow::Cow::Borrowed(PROPERTIES)
+        ])
     }
 }
 
@@ -127,7 +128,9 @@ fn commit_test_proposal(
     outcome: bacnet_objects::event::TransitionOutcome,
 ) {
     object
-        .commit_event_transition_internal(bacnet_objects::event::EventTransitionCommit {
+        .event_reporting_mut()
+        .unwrap()
+        .commit_event_transition(bacnet_objects::event::EventTransitionCommit {
             coordinate: outcome.change.transition(),
             change: outcome.change,
             ack_required: false,
@@ -228,7 +231,7 @@ fn get_event_information_reports_non_normal_objects() {
     // Push value above high limit and evaluate
     ai.set_present_value(85.0);
     let proposal = ai
-        .evaluate_intrinsic_reporting()
+        .evaluate_intrinsic_reporting(crate::runtime_clock::core_now())
         .expect("out-of-range value must propose HIGH_LIMIT");
     commit_test_proposal(&mut ai, proposal);
     db.add(Box::new(ai)).unwrap();
@@ -313,7 +316,7 @@ fn get_event_information_reads_event_enable_notify_type_and_priorities() {
     // Push above high limit and evaluate to trigger alarm
     ai.set_present_value(85.0);
     let proposal = ai
-        .evaluate_intrinsic_reporting()
+        .evaluate_intrinsic_reporting(crate::runtime_clock::core_now())
         .expect("out-of-range value must propose HIGH_LIMIT");
     commit_test_proposal(&mut ai, proposal);
     db.add(Box::new(ai)).unwrap();

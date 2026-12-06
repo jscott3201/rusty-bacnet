@@ -116,10 +116,68 @@ async fn audit_forwarding_to_a_parent_bound_at_a_group_address_never_sends() {
     }
 }
 
+/// #2732: a parent bound through its router at a broadcast or group form on
+/// its network names no one device for the confirmed copy, which that
+/// router would hand to every station there. Forwarding finds no route, so
+/// no copy goes out and the log reports a configuration error.
+#[tokio::test(start_paused = true)]
+async fn audit_forwarding_to_a_parent_bound_at_a_remote_broadcast_form_never_sends() {
+    for form in crate::server::event_recipient_route::broadcast_station_tests::FORMS {
+        let mut f = fixture(
+            Some(parent()),
+            Some(DeviceBinding::routed(oid(ObjectType::DEVICE, 20), 200, form, [2]).unwrap()),
+        )
+        .await;
+        f.unconfirmed(payload(false)).await;
+        settle().await;
+        assert!(f.requests().is_empty(), "{form:02X?}");
+        assert!(f.wire.sent.lock().unwrap().is_empty(), "{form:02X?}");
+        assert_eq!(
+            f.reliability().await,
+            PropertyValue::Enumerated(Reliability::CONFIGURATION_ERROR.to_raw()),
+            "{form:02X?}"
+        );
+        f.server.stop().await.unwrap();
+    }
+}
+
+/// #2738: the same parent bound marked one station gets the confirmed copy
+/// through its router at each form the mark lifts, its DNET and DADR naming
+/// the station; at a form the mark doesn't lift nothing goes, as unmarked.
+#[tokio::test(start_paused = true)]
+async fn audit_forwarding_to_a_parent_bound_marked_one_station() {
+    use crate::server::event_recipient_route::broadcast_station_tests::{
+        MARKED_FORMS, MARKED_STATIONS,
+    };
+    let lifted = MARKED_STATIONS.into_iter().map(|mac| (mac, true));
+    for (mac, sent) in lifted.chain(MARKED_FORMS.into_iter().map(|mac| (mac, false))) {
+        let binding = DeviceBinding::routed(oid(ObjectType::DEVICE, 20), 200, mac, [2])
+            .unwrap()
+            .one_station();
+        let mut f = fixture(Some(parent()), Some(binding)).await;
+        f.unconfirmed(payload(false)).await;
+        settle().await;
+        if sent {
+            assert_eq!(f.requests().len(), 1, "{mac:02X?}");
+            let wire = f.wire.sent.lock().unwrap()[0].clone();
+            let to = decode_npdu(wire).unwrap().destination.unwrap();
+            assert_eq!((to.network, to.mac_address.as_slice()), (200, mac));
+        } else {
+            assert!(f.requests().is_empty(), "{mac:02X?}");
+            assert_eq!(
+                f.reliability().await,
+                PropertyValue::Enumerated(Reliability::CONFIGURATION_ERROR.to_raw()),
+                "{mac:02X?}"
+            );
+        }
+        f.server.stop().await.unwrap();
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn audit_forwarding_observed_binding_and_local_alias_do_not_send() {
     let mut f = fixture(Some(parent()), None).await;
-    f.server.device_bindings.write().await.observe_i_am_at(
+    f.server.device_bindings.write().await.bind_found_at(
         oid(ObjectType::DEVICE, 20),
         &[2],
         None,
@@ -183,7 +241,7 @@ async fn audit_forwarding_denial_disabled_and_malformed_batches_are_silent() {
         .get_mut(&oid(ObjectType::AUDIT_LOG, 7))
         .unwrap()
         .write_property(
-            PropertyIdentifier::LOG_ENABLE,
+            PropertyIdentifier::ENABLE,
             None,
             PropertyValue::Boolean(false),
             None,
@@ -445,19 +503,17 @@ async fn audit_forwarding_isolated_cycle_is_content_bounded_not_global_deduplica
     b.server.stop().await.unwrap();
 }
 
-/// With several Devices the lowest is this device (#1204). Receipt reads its
-/// APDU_Timeout, and a parent naming any other Device is forwarded, even one
-/// this database also holds; a parent naming the lowest is this device and
-/// isn't. A database whose only Device is the wildcard has no identity to tell
+/// With several Devices at start the lowest is the identity's, so this device
+/// (#1204, #2227). Receipt reads its APDU_Timeout, and a parent naming any
+/// other Device is forwarded, even one this database also holds; a parent
+/// naming the identity's is this device and isn't. A database whose only Device is the wildcard has no identity to tell
 /// a parent from itself, so it forwards nothing.
 #[tokio::test(start_paused = true)]
 async fn audit_forwarding_follows_the_lowest_of_several_devices() {
-    let wildcard = ObjectIdentifier::WILDCARD_INSTANCE;
     for (devices, parent_device, forwards) in [
         (&[30, 10][..], 20, true),
         (&[10, 20][..], 20, true),
         (&[30, 10][..], 10, false),
-        (&[wildcard][..], 20, false),
     ] {
         let store = Arc::new(MemoryPersistence::default());
         let mut log = AuditLogObject::new(7, "forwarder", 16, store.clone()).unwrap();
@@ -499,4 +555,34 @@ async fn audit_forwarding_follows_the_lowest_of_several_devices() {
         );
         f.server.stop().await.unwrap();
     }
+}
+
+/// A forwarded record to a parent behind router `[2]` is acknowledged only
+/// through that router: another station's answer for the parent completes
+/// nothing and is counted (#2831).
+#[tokio::test(start_paused = true)]
+async fn audit_forwarding_takes_a_routed_ack_only_through_its_router() {
+    let mut f = fixture(
+        Some(parent()),
+        Some(DeviceBinding::routed(oid(ObjectType::DEVICE, 20), 200, [9], [2]).unwrap()),
+    )
+    .await;
+    f.unconfirmed(payload(false)).await;
+    settle().await;
+    let req = f.requests().remove(0);
+    let parent = NpduAddress {
+        network: 200,
+        mac_address: MacAddr::from_slice(&[9]),
+    };
+    let ack = Apdu::SimpleAck(SimpleAck {
+        invoke_id: req.invoke_id,
+        service_choice: req.service_choice,
+    });
+    let transactions = &f.server.notification_transactions;
+    assert!(!transactions.admit_terminal(&[3], Some(&parent), None, &ack));
+    assert_eq!(f.server.off_path_answer_drops(), 1);
+    assert!(transactions.admit_terminal(&[2], Some(&parent), None, &ack));
+    settle().await;
+    assert_eq!(f.server.notification_transactions.active_count(), 0);
+    f.server.stop().await.unwrap();
 }

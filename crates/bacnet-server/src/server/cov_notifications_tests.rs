@@ -1,12 +1,12 @@
-use super::cov_clock::cov_multiple_datetime;
 use super::*;
 use crate::server::test_transport::{BIP_LOCAL_MAC, SendLog, SendMode, TestTransport};
+use bacnet_device_core::cov::multiple_report::cov_multiple_datetime;
 use bacnet_encoding::apdu::decode_apdu;
 use bacnet_encoding::npdu::decode_npdu;
 use bacnet_objects::analog::AnalogOutputObject;
 use bacnet_objects::clock::{ClockFrame, ClockReader};
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
-use bacnet_services::cov_multiple::{COVNotificationItem, COVNotificationValue};
+use bacnet_services::cov_multiple::{CovNotificationItem, CovNotificationValue};
 use bacnet_types::enums::{EngineeringUnits, ObjectType};
 use bacnet_types::primitives::{Date, Time};
 use bytes::Bytes;
@@ -22,8 +22,8 @@ pub(super) fn recording_transport() -> (TestTransport, SendLog) {
     (transport, sent)
 }
 
-fn sample_cov_multiple_notification() -> COVNotificationMultipleRequest {
-    COVNotificationMultipleRequest {
+fn sample_cov_multiple_notification() -> CovNotificationMultipleRequest {
+    CovNotificationMultipleRequest {
         subscriber_process_identifier: 7,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 123).unwrap(),
         time_remaining: 0,
@@ -41,10 +41,10 @@ fn sample_cov_multiple_notification() -> COVNotificationMultipleRequest {
                 hundredths: 13,
             },
         )),
-        list_of_cov_notifications: vec![COVNotificationItem {
+        list_of_cov_notifications: vec![CovNotificationItem {
             monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1)
                 .unwrap(),
-            list_of_values: vec![COVNotificationValue {
+            list_of_values: vec![CovNotificationValue {
                 property_identifier: PropertyIdentifier::PRESENT_VALUE,
                 property_array_index: None,
                 value: vec![0x44, 0x42, 0x91, 0x00, 0x00],
@@ -71,7 +71,7 @@ fn unconfirmed_cov_multiple_apdu_uses_multiple_service_choice() {
                 req.service_choice,
                 UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION_MULTIPLE
             );
-            let decoded = COVNotificationMultipleRequest::decode(&req.service_request).unwrap();
+            let decoded = CovNotificationMultipleRequest::decode(&req.service_request).unwrap();
             assert_eq!(decoded, notification);
         }
         other => panic!("expected unconfirmed COVNotificationMultiple, got {other:?}"),
@@ -92,7 +92,7 @@ fn confirmed_cov_multiple_apdu_uses_multiple_service_choice() {
                 req.service_choice,
                 ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION_MULTIPLE
             );
-            let decoded = COVNotificationMultipleRequest::decode(&req.service_request).unwrap();
+            let decoded = CovNotificationMultipleRequest::decode(&req.service_request).unwrap();
             assert_eq!(decoded, notification);
         }
         other => panic!("expected confirmed COVNotificationMultiple, got {other:?}"),
@@ -246,17 +246,15 @@ async fn cov_property_multiple_subscription_uses_multiple_notification_on_change
     let network = Arc::new(NetworkLayer::new(transport));
 
     let ao_oid = ObjectIdentifier::new(ObjectType::ANALOG_OUTPUT, 1).unwrap();
-    let device_oid = ObjectIdentifier::new(ObjectType::DEVICE, 1234).unwrap();
 
     let mut db = ObjectDatabase::new();
-    let mut device = DeviceObject::new(DeviceConfig {
+    let device = DeviceObject::new(DeviceConfig {
         identity: bacnet_objects::DeviceIdentity::new(1234, 0)
             .expect("valid Device identity")
             .with_name("COV-Multiple-Test"),
         ..DeviceConfig::default()
     })
     .unwrap();
-    device.set_object_list(vec![device_oid, ao_oid]);
     db.add(Box::new(device)).unwrap();
     db.add(Box::new(
         AnalogOutputObject::new(1, "AO-1", EngineeringUnits::DEGREES_CELSIUS).unwrap(),
@@ -276,7 +274,9 @@ async fn cov_property_multiple_subscription_uses_multiple_notification_on_change
                     subscriber_process_identifier: 7,
                     monitored_object_identifier: ao_oid,
                     issue_confirmed_notifications: false,
-                    expires_at: Some(runtime_clock::now() + Duration::from_secs(300)),
+                    expires_at: Some(
+                        crate::runtime_clock::core_now() + bacnet_time::Duration::from_secs(300),
+                    ),
                     last_notified_observation: None,
                     monitored_property: Some(PropertyIdentifier::PRESENT_VALUE),
                     monitored_property_array_index: None,
@@ -313,7 +313,7 @@ async fn cov_property_multiple_subscription_uses_multiple_notification_on_change
                 UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION_MULTIPLE
             );
             let notification =
-                COVNotificationMultipleRequest::decode(&req.service_request).unwrap();
+                CovNotificationMultipleRequest::decode(&req.service_request).unwrap();
             assert_eq!(notification.time_remaining, 300);
             assert_eq!(notification.timestamp, None);
             assert_eq!(
@@ -355,24 +355,22 @@ fn fixed_clock_frame() -> ClockFrame {
 async fn capture_timestamped_cov_multiple(
     clock_frame: Option<ClockFrame>,
     include_untimestamped: bool,
-) -> Vec<COVNotificationMultipleRequest> {
+) -> Vec<CovNotificationMultipleRequest> {
     let (transport, sent) = recording_transport();
     let network = Arc::new(NetworkLayer::new(transport));
 
     let ao_oid = ObjectIdentifier::new(ObjectType::ANALOG_OUTPUT, 1).unwrap();
-    let device_oid = ObjectIdentifier::new(ObjectType::DEVICE, 1234).unwrap();
     let mut db = ObjectDatabase::new();
     if let Some(frame) = clock_frame {
         db.set_clock_reader(Some(StdArc::new(FixedClock(frame))));
     }
-    let mut device = DeviceObject::new(DeviceConfig {
+    let device = DeviceObject::new(DeviceConfig {
         identity: bacnet_objects::DeviceIdentity::new(1234, 0)
             .expect("valid Device identity")
             .with_name("Timestamped-COV-Multiple-Test"),
         ..DeviceConfig::default()
     })
     .unwrap();
-    device.set_object_list(vec![device_oid, ao_oid]);
     db.add(Box::new(device)).unwrap();
     db.add(Box::new(
         AnalogOutputObject::new(1, "AO-1", EngineeringUnits::DEGREES_CELSIUS).unwrap(),
@@ -391,7 +389,9 @@ async fn capture_timestamped_cov_multiple(
                     subscriber_process_identifier: 7,
                     monitored_object_identifier: ao_oid,
                     issue_confirmed_notifications: false,
-                    expires_at: Some(runtime_clock::now() + Duration::from_secs(300)),
+                    expires_at: Some(
+                        crate::runtime_clock::core_now() + bacnet_time::Duration::from_secs(300),
+                    ),
                     last_notified_observation: None,
                     monitored_property: Some(PropertyIdentifier::PRESENT_VALUE),
                     monitored_property_array_index: None,
@@ -411,7 +411,10 @@ async fn capture_timestamped_cov_multiple(
                         subscriber_process_identifier: 7,
                         monitored_object_identifier: ao_oid,
                         issue_confirmed_notifications: false,
-                        expires_at: Some(runtime_clock::now() + Duration::from_secs(300)),
+                        expires_at: Some(
+                            crate::runtime_clock::core_now()
+                                + bacnet_time::Duration::from_secs(300),
+                        ),
                         last_notified_observation: None,
                         monitored_property: Some(PropertyIdentifier::STATUS_FLAGS),
                         monitored_property_array_index: None,
@@ -446,7 +449,7 @@ async fn capture_timestamped_cov_multiple(
             let Apdu::UnconfirmedRequest(request) = decode_apdu(npdu.payload).unwrap() else {
                 panic!("expected unconfirmed COVNotificationMultiple");
             };
-            COVNotificationMultipleRequest::decode(&request.service_request).unwrap()
+            CovNotificationMultipleRequest::decode(&request.service_request).unwrap()
         })
         .collect()
 }
@@ -492,19 +495,17 @@ async fn confirmed_cov_single_and_multiple_retries_retain_their_leases() {
     let network = Arc::new(NetworkLayer::new(transport));
     let transactions = NotificationTransactions::new();
     let ao_oid = ObjectIdentifier::new(ObjectType::ANALOG_OUTPUT, 1).unwrap();
-    let device_oid = ObjectIdentifier::new(ObjectType::DEVICE, 1234).unwrap();
     let single_mac = MacAddr::from_slice(&[127, 0, 0, 1, 0xBA, 0xC1]);
     let multiple_mac = MacAddr::from_slice(&[127, 0, 0, 1, 0xBA, 0xC2]);
 
     let mut db = clocked_test_database();
-    let mut device = DeviceObject::new(DeviceConfig {
+    let device = DeviceObject::new(DeviceConfig {
         identity: bacnet_objects::DeviceIdentity::new(1234, 0)
             .expect("valid Device identity")
             .with_name("Confirmed-COV-Retry-Test"),
         ..DeviceConfig::default()
     })
     .unwrap();
-    device.set_object_list(vec![device_oid, ao_oid]);
     db.add(Box::new(device)).unwrap();
     db.add(Box::new(
         AnalogOutputObject::new(1, "AO-1", EngineeringUnits::DEGREES_CELSIUS).unwrap(),
@@ -528,8 +529,9 @@ async fn confirmed_cov_single_and_multiple_retries_retain_their_leases() {
                         monitored_object_identifier: ao_oid,
                         issue_confirmed_notifications: true,
                         // A Multiple context always has a finite lifetime.
-                        expires_at: (notification_kind == CovNotificationKind::Multiple)
-                            .then(|| runtime_clock::now() + Duration::from_secs(3600)),
+                        expires_at: (notification_kind == CovNotificationKind::Multiple).then(
+                            || runtime_clock::core_now() + bacnet_time::Duration::from_secs(3600),
+                        ),
                         last_notified_observation: None,
                         monitored_property: Some(PropertyIdentifier::PRESENT_VALUE),
                         monitored_property_array_index: None,

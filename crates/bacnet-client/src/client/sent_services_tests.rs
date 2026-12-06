@@ -19,9 +19,17 @@ use bacnet_services::audit::{
     BACnetAuditNotification,
 };
 use bacnet_services::common::BACnetPropertyValue;
+use bacnet_services::cov_multiple::{
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+};
 use bacnet_services::enrollment_summary::GetEnrollmentSummaryRequest;
 use bacnet_services::file::{FileAccessMethod, FileWriteAccessMethod};
+use bacnet_services::life_safety::LifeSafetyOperationRequest;
 use bacnet_services::object_mgmt::ObjectSpecifier;
+use bacnet_services::private_transfer::PrivateTransferRequest;
+use bacnet_services::text_message::TextMessageRequest;
+use bacnet_services::virtual_terminal::{VTCloseRequest, VTDataRequest, VTOpenRequest};
+use bacnet_services::who_am_i::WhoAmIRequest;
 use bacnet_services::who_has::WhoHasObject;
 use bacnet_services::wpm::WriteAccessSpecification;
 use bacnet_services::write_group::{GroupChannelValue, WriteGroupRequest};
@@ -29,12 +37,12 @@ use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_types::constructed::{BACnetRecipient, PropertyReference, ReadAccessSpecification};
 use bacnet_types::enums::{
     AcknowledgmentFilter, AuditOperation, BACnetSuccessFilter, EnableDisable, ErrorClass,
-    ErrorCode, EventState, ObjectType, PropertyIdentifier, ReinitializedState, ServiceSupported,
+    ErrorCode, EventState, LifeSafetyOperation, MessagePriority, ObjectType, PropertyIdentifier,
+    ReinitializedState, ServiceSupported, VTClass,
 };
 use bacnet_types::primitives::{BACnetTimeStamp, Date, ObjectIdentifier, Time};
 
 use super::cov::CovPropertySubscription;
-use super::write_group::WriteGroupDestination;
 
 const CLIENT_MAC: [u8; 1] = [0x01];
 const PEER: [u8; 1] = [0x02];
@@ -158,14 +166,44 @@ async fn send_everything(client: &BACnetClient<LoopbackTransport>) {
         .utc_time_synchronization(&PEER, date, time)
         .await
         .unwrap();
-    client.who_is(None).await.unwrap();
+    client.who_is(Broadcast::Global, None).await.unwrap();
     client
-        .who_has(WhoHasObject::Identifier(ai), None)
+        .who_has(Broadcast::Global, WhoHasObject::Identifier(ai), None)
         .await
         .unwrap();
     client
-        .write_group(
-            &WriteGroupDestination::Device(MacAddr::from_slice(&PEER)),
+        .who_am_i(
+            Broadcast::Local,
+            &WhoAmIRequest {
+                vendor_id: 555,
+                model_name: "model".into(),
+                serial_number: "1".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let transfer = PrivateTransferRequest {
+        vendor_id: 555,
+        service_number: 1,
+        service_parameters: None,
+    };
+    client
+        .unconfirmed_private_transfer(&PEER, &transfer)
+        .await
+        .unwrap();
+    let message = TextMessageRequest {
+        source_device: oid(ObjectType::DEVICE, 1),
+        message_class: None,
+        message_priority: MessagePriority::NORMAL,
+        message: "hello".into(),
+    };
+    client
+        .unconfirmed_text_message(&PEER, &message)
+        .await
+        .unwrap();
+    client
+        .write_group_directed(
+            &PEER,
             &WriteGroupRequest {
                 group_number: NonZeroU32::new(1).unwrap(),
                 write_priority: 8,
@@ -225,7 +263,7 @@ async fn send_everything(client: &BACnetClient<LoopbackTransport>) {
         )
         .await;
     let _ = client
-        .acknowledge_alarm_request(
+        .acknowledge_alarm(
             &PEER,
             &AcknowledgeAlarmRequest {
                 acknowledging_process_identifier: 1,
@@ -316,6 +354,68 @@ async fn send_everything(client: &BACnetClient<LoopbackTransport>) {
             },
         )
         .await;
+    let _ = client.confirmed_private_transfer(&PEER, &transfer).await;
+    let _ = client.confirmed_text_message(&PEER, &message).await;
+    let _ = client
+        .life_safety_operation(
+            &PEER,
+            &LifeSafetyOperationRequest {
+                requesting_process_identifier: 1,
+                requesting_source: "operator".into(),
+                request: LifeSafetyOperation::RESET,
+                object_identifier: None,
+            },
+        )
+        .await;
+    let _ = client
+        .vt_open(
+            &PEER,
+            &VTOpenRequest {
+                vt_class: VTClass::DEFAULT_TERMINAL,
+                local_vt_session_identifier: 1,
+            },
+        )
+        .await;
+    let _ = client
+        .vt_close(
+            &PEER,
+            &VTCloseRequest {
+                list_of_remote_vt_session_identifiers: vec![1],
+            },
+        )
+        .await;
+    let _ = client
+        .vt_data(
+            &PEER,
+            &VTDataRequest {
+                vt_session_identifier: 1,
+                vt_new_data: vec![b'x'],
+                vt_data_flag: false,
+            },
+        )
+        .await;
+    let _ = client
+        .subscribe_cov_property_multiple(
+            &PEER,
+            &SubscribeCOVPropertyMultipleRequest {
+                subscriber_process_identifier: 1,
+                issue_confirmed_notifications: false,
+                lifetime: Some(60),
+                max_notification_delay: Some(1),
+                list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
+                    monitored_object_identifier: ai,
+                    list_of_cov_references: vec![CovReference {
+                        monitored_property: PropertyReference {
+                            property_identifier: pv,
+                            property_array_index: None,
+                        },
+                        cov_increment: None,
+                        timestamped: false,
+                    }],
+                }],
+            },
+        )
+        .await;
     let _ = client.read_property(&PEER, ai, pv, None).await;
 }
 
@@ -340,8 +440,10 @@ async fn the_methods_send_exactly_the_listed_services() {
     task.abort();
 }
 
-/// Every non-test source file of the crate, except the inbound dispatcher,
-/// which names the services the client receives.
+/// Every non-test source file of the crate, except the inbound dispatcher
+/// and the reassembly of segmented requests (#2646), which name the
+/// services the client receives, and the table of which acknowledgement
+/// each service takes (#2721), which names every one.
 fn sending_sources() -> Vec<(std::path::PathBuf, String)> {
     fn walk(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, String)>) {
         for entry in std::fs::read_dir(dir).unwrap() {
@@ -353,7 +455,10 @@ fn sending_sources() -> Vec<(std::path::PathBuf, String)> {
                 }
             } else if name.ends_with(".rs")
                 && !name.contains("test")
-                && !matches!(name.as_str(), "dispatch.rs" | "fake_device.rs")
+                && !matches!(
+                    name.as_str(),
+                    "dispatch.rs" | "request_reassembly.rs" | "fake_device.rs" | "ack_form.rs"
+                )
             {
                 out.push((path.clone(), std::fs::read_to_string(&path).unwrap()));
             }

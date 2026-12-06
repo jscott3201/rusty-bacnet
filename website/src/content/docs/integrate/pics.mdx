@@ -3,7 +3,11 @@ title: "Generate a PICS for your device"
 description: "Draft a PICS (Annex A) for a device built on BACnetServer: what the generator reads from your configured server, what you fill in yourself, and how to read the result."
 ---
 
+import { Code } from '@astrojs/starlight/components';
 import { release, repository } from '../../../lib/site.mjs';
+import SampleNote from '../../../components/SampleNote.astro';
+import picsSource from '../../../../examples/rust/pics/src/main.rs?raw';
+import picsManifest from '../../../../examples/rust/pics/Cargo.toml?raw';
 
 [Build and integrate](/rusty-bacnet/integrate/overview/) / Generate a PICS
 
@@ -13,69 +17,21 @@ The draft describes the configuration you built and nothing more. It is not a te
 
 ## Choose where to generate it
 
-- **Rust:** `server.generate_pics(&PicsConfig)` on a built `BACnetServer` reads the server's own view of its Device object and the full server's services. Use it for a device you ship. `bacnet_server::pics::generate_pics(&database, &ServerConfig, &PicsConfig)` works on an `ObjectDatabase` without a server: it lists the objects' own property rows and takes the executed services from the Device object's Protocol_Services_Supported. Both return a `Pics`, which `generate_markdown()` and `generate_text()` render.
+- **Rust:** `server.generate_pics(&PicsConfig)` on a built `BACnetServer` reads the server's own view of its Device object and the full server's services. Use it for a device you ship. `bacnet_server::pics::generate_pics(&database, &ServerConfig, &PicsConfig)` works on an `ObjectDatabase` without a server: it lists the objects' own property rows and takes the executed services from the Device object's Protocol_Services_Supported. The second returns a `Pics`; the server's method returns a `Result` with one, because a server over BACnet/SC refuses a TLS declaration that differs from the configuration it runs, so the program below takes it with `?`. `generate_markdown()` and `generate_text()` render a `Pics`.
 - **Python:** the bindings have no PICS generator in v{release}; `BACnetServer` has no method for it. Build the same objects in a small Rust program to draft one.
 - **CLI and terminal UI:** no `bacnet` command generates a PICS.
 
 ## Generate one in Rust
 
-This program builds a server with a Device and two objects on 127.0.0.1, drafts its PICS, stops the server and prints the PICS as Markdown. It uses the crates from the [server guide's Cargo.toml](/rusty-bacnet/examples/rust/server-device/Cargo.toml); put it in `src/main.rs` and run `cargo run`. CI compiles this exact program against v{release}.
+This program builds a server with a Device and two objects on 127.0.0.1, drafts its PICS, stops the server and prints the PICS as Markdown. Put [Cargo.toml](/rusty-bacnet/examples/rust/pics/Cargo.toml) in a new directory and [main.rs](/rusty-bacnet/examples/rust/pics/src/main.rs) in its `src` subdirectory, then run `cargo run` there. CI compiles this exact program in the workspace.
+
+<SampleNote sample="pics" />
 
 The product details go on the Device object, and the PICS reads them there along with the protocol version and revision, so `PicsConfig` holds only what the server can't report about itself.
 
-```rust
-use bacnet_objects::DeviceIdentity;
-use bacnet_objects::analog::AnalogInputObject;
-use bacnet_objects::binary::BinaryOutputObject;
-use bacnet_objects::database::ObjectDatabase;
-use bacnet_objects::device::{DeviceConfig, DeviceObject};
-use bacnet_server::pics::{DataLinkSupport, DeviceProfile, PicsConfig};
-use bacnet_server::server::BACnetServer;
-use bacnet_types::enums::EngineeringUnits;
-use std::net::Ipv4Addr;
+<Code code={picsManifest} lang="toml" title="Cargo.toml" />
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Your product's details, on the Device object; the PICS reads them there.
-    let version = "2.1.0";
-    // Vendor 0 is a placeholder: use the identifier ASHRAE assigned you.
-    let identity = DeviceIdentity::new(1001, 0)?.with_name("Example air handler");
-    let mut database = ObjectDatabase::new();
-    database.add(Box::new(DeviceObject::new(DeviceConfig {
-        identity: identity.clone(),
-        vendor_name: "Example Controls".into(),
-        model_name: "AHU-100".into(),
-        firmware_revision: version.into(),
-        application_software_version: version.into(),
-        ..DeviceConfig::default()
-    })?))?;
-    let celsius = EngineeringUnits::DEGREES_CELSIUS;
-    database.add(Box::new(AnalogInputObject::new(1, "Supply air", celsius)?))?;
-    database.add(Box::new(BinaryOutputObject::new(1, "Supply fan")?))?;
-
-    let mut server = BACnetServer::bip_builder()
-        .device(identity)
-        .interface(Ipv4Addr::LOCALHOST)
-        .port(0)
-        .broadcast_address(Ipv4Addr::LOCALHOST)
-        .database(database)
-        .build()
-        .await?;
-
-    // What the server can't report about itself: the profile you claim,
-    // and the data links and network roles you ship.
-    let pics_config = PicsConfig {
-        // Claim an Annex L profile only if the product meets it.
-        device_profile: DeviceProfile::Custom("None claimed".into()),
-        data_link_layers: vec![DataLinkSupport::BipV4],
-        ..PicsConfig::default()
-    };
-    let pics = server.generate_pics(&pics_config).await;
-    server.stop().await?;
-    println!("{}", pics.generate_markdown());
-    Ok(())
-}
-```
+<Code code={picsSource} lang="rust" title="src/main.rs" />
 
 Generate the PICS from the configuration you ship: the same objects, the same identity and the same transport choices. The program binds a port the operating system picks and stops the server once the PICS is drafted; `generate_pics` also works after `stop()`. If the PICS needs different text from what the Device reports, edit the generated document.
 
@@ -86,21 +42,21 @@ Generate the PICS from the configuration you ship: the same objects, the same id
 | Vendor name, model name, firmware revision, application software version | The Device object's Vendor_Name, Model_Name, Firmware_Revision and Application_Software_Version |
 | Vendor ID | The Device object's Vendor_Identifier, as the server serves it |
 | Protocol version and revision | The Device object's Protocol_Version and Protocol_Revision |
-| Supported object types | One section per object type in the database; a type you don't add isn't listed |
+| Supported object types | One section per object type in the database, and one per type CreateObject can build even before it has an instance; any other type you don't add isn't listed |
 | Createable and Deleteable | Whether CreateObject and DeleteObject reach the type, from the type's own declaration |
 | Whole value set only by CreateObject | Properties a CreateObject initial value may set that WriteProperty can't change later |
 | Property rows | Each instance's property metadata, combined across the instances of the type; the Device's rows come from the server's view of it |
 | Supported services, Executor | The services the full server runs; TimeSynchronization and UTCTimeSynchronization only when the server keeps a clock |
 | Supported services, Initiator | `PicsGenerator::INITIATED_SERVICES`, a fixed list of the requests the server can send in some configuration |
 
-The generator reads the database at the moment you call it. Objects your application adds later, or creates through CreateObject, appear only in a PICS generated after them, and so does a Device value your application changes.
+The generator reads the database at the moment you call it. Objects your application adds later, or creates through CreateObject, appear only in a PICS generated after them, and so does a Device value your application changes. A type CreateObject builds is listed as createable either way: until its first instance, a built-in type is described from an object made for the purpose and never added, and a type with a registered constructor and no instance is listed without property rows, since the generator doesn't call your constructor.
 
 ### Details read from the Device
 
 Both generators read the product details and the protocol fields from the Device object the PICS describes, so the PICS and the Device can't disagree:
 
 - **Product details.** A database without a Device, or a value that isn't a character string, leaves the row empty.
-- **Protocol version and revision.** Only a database without a Device, or a Device whose value doesn't fit, gets the stack's own values instead: `bacnet_types::PROTOCOL_VERSION` and `bacnet_types::PROTOCOL_REVISION`, 1 and 22 for ASHRAE 135-2020, which the bundled Device object also reports.
+- **Protocol version and revision.** Only a database without a Device, or a Device whose value doesn't fit, gets the stack's own values instead: `bacnet_types::PROTOCOL_VERSION`, 1, and the revision the database claims (`ObjectDatabase::protocol_revision`), 22 unless the Device identity was built `with_protocol_revision` for 23 or 24. The bundled Device object reports the same two values.
 - **Vendor ID.** For `server.generate_pics` the Vendor_Identifier is normally the server's `DeviceIdentity`, which the server serves as its Device's Vendor_Identifier; if the identity's Device isn't in the database, the selected Device's own value is used. The standalone `generate_pics` reads the selected Device's own value. Either way, the `ServerConfig` identity's Vendor ID is used only when the Device has no Vendor_Identifier, or one that doesn't fit 16 bits, so the vendor block always describes one Device.
 
 The PICS prints these values as plain text. Control characters and line or paragraph separators become spaces, and bidirectional and zero-width characters are dropped, as the CLI and terminal UI drop them. The Markdown also escapes `|` and the characters that start inline formatting. A Device string can't add rows or sections to the document, or hide or reorder its own text.
@@ -116,6 +72,7 @@ Everything in `PicsConfig` is your declaration; the generator prints it as given
 | `network_layer` | Router, BBMD and foreign device all off | The roles the product fills |
 | `character_sets` | UTF-8 | The character sets the product handles |
 | `special_functionality` | None | Free text, printed as its own section |
+| `sc_tls` | No role declared | For a BACnet/SC product, what each TLS configuration supports, by role: `sc_tls.node` from `ScNodeTlsConfig::algorithms()` and `sc_tls.hub` from `ScHubTlsConfig::algorithms()`, plus `sc_tls.generates_own_keys` if your product makes its own keys and signing requests (the stack doesn't). A running SC server declares its own node role and refuses a different one |
 
 Annex A asks for more than the generator prints. Add these from your product's design:
 
@@ -134,8 +91,9 @@ The Markdown starts with the vendor information and the device profile, then has
 - **Initiator column.** A Yes means the server can build that request, not that your configuration sends it: COV and event notifications need a subscription or a recipient, audit notifications need audit reporting, and ReadProperty, WriteProperty and Who-Is need a Command action or a Channel member that targets another device.
 - **Executor column.** A Yes means the full server runs the service when a request arrives, subject to your server policy; see [restrict who can change a device](/rusty-bacnet/integrate/security/).
 - **Client requests aren't listed.** A `BACnetClient` in the same application initiates its own services, which this PICS doesn't record; the [capability tables](/rusty-bacnet/project/conformance/) list them.
+- **BACnet/SC TLS section.** Printed once for each role `sc_tls` declares, labelled node or hub, because a device that is both can run a different key-exchange policy in each. It lists the cipher suites, signature schemes and key exchanges the configuration supports beyond the TLS profile every BACnet/SC device has, by their IANA names, and they are read back from the TLS configuration itself, not from a list in the generator. Whether the device offers and verifies that required profile is one line and whether its own key signs with the profile's scheme is another: a device with a P-384 or RSA key verifies the profile but signs with a scheme a profile-only peer cannot check, and the PICS says so, in one line when the declaration was read without a key. The key-exchange policy and the authentication policy each have a row, and a node's block adds its hub host-name check and how many hub key pins it holds, never their values. Under the default authentication policy, `any-supported`, when the schemes verified include ML-DSA, a note under the table says that the TLS library can verify ML-DSA certificates and that the configuration accepts a peer with either kind, so the list is not a statement of post-quantum authentication. Under `ml-dsa-required` the note says instead that the device signs with and verifies ML-DSA-65 and ML-DSA-87 alone and is outside the required profile ([Require ML-DSA authentication](/rusty-bacnet/connect/bacnet-sc/#require-ml-dsa-authentication)). A `classical-only` or `hybrid-required` key-exchange policy is named, with a sentence saying what it changes. [Post-quantum key exchange on BACnet/SC](/rusty-bacnet/connect/post-quantum/) explains the hybrid groups and what they protect.
 
-The [sample PICS](/rusty-bacnet/project/sample-pics/) shows every section for a database that holds one object of each constructible type.
+The [sample PICS](/rusty-bacnet/project/sample-pics/) shows every section for a device that claims revision 23, the highest one a BACnet/SC device can claim for now, and holds one object of each constructible type that revision defines.
 
 ## Next steps
 

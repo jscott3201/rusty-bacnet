@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
-description = "A Model Context Protocol server for BACnet sites, over the bacnet-ops engine, read-only unless a profile offers guarded writes"
+description = "A Model Context Protocol server for BACnet sites, over the bacnet-ops client, read-only unless a profile offers guarded writes"
 keywords = ["bacnet", "mcp", "building-automation", "hvac"]
 categories = ["network-programming"]
 
@@ -20,17 +20,24 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 bacnet-ops.workspace = true
+bacnet-tool.workspace = true
 bacnet-client = { workspace = true, features = ["ipv6"] }
 bacnet-transport = { workspace = true, features = ["ipv6"] }
 bacnet-types = { workspace = true, features = ["std"] }
 bacnet-services = { workspace = true, features = ["std"] }
 # The official MCP SDK, pinned (#2066): it has had three majors in 2026, and
-# a release counts here only once it is two weeks old. Server role only; the
-# stdio transport is the `stdio` feature.
-rmcp = { version = "=3.5.1", default-features = false, features = ["server"] }
+# a release counts here only once it is two weeks old. 3.12.1 is an exception
+# by maintainer decision (2026-12-03, as for 3.9.0 in #2440): it was taken one
+# day old to drop chrono (RUSTSEC-2026-0543, unmaintained). Server role only;
+# the stdio transport is the `stdio` feature. Default features stay off, which
+# keeps chrono out of the build.
+rmcp = { version = "=3.12.1", default-features = false, features = ["server"] }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+# `net`: the TUI-attached mode's local socket (#2185) and named pipe
+# (#2201); `rt-multi-thread`:
+# the runtime its sessions run on (#2203).
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
 # A listen stream waits on many points' signals at once.
 futures-util = { workspace = true }
@@ -44,11 +51,36 @@ getrandom = { workspace = true, features = ["std"] }
 # XChaCha20-Poly1305 binds it to its caller and keeps it from the client.
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 
+# The attached mode's socket admits only this process's own user (#2185).
+# O_DIRECTORY and O_NOFOLLOW, for checking and narrowing the workspace on
+# one open handle.
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["user"] }
+libc.workspace = true
+
+# The Windows named pipe (#2201): whose process is at either end of it,
+# which user a process runs as, and its owner-only security descriptor;
+# the salt file in its name, made with that descriptor (#2219).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
+# The 223 export's structural check (`export::s223::testing`).
+bacnet-ops = { workspace = true, features = ["test-support"] }
 bacnet-encoding = { workspace = true, features = ["std"] }
-bacnet-objects.workspace = true
+bacnet-objects = { workspace = true, features = ["std"] }
 bytes = { workspace = true, features = ["std"] }
 bacnet-server.workspace = true
+bacnet-transport = { workspace = true, features = ["test-support"] }
+# GetEventInformationBudget, for the alarm tests' server (#2303).
+bacnet-device-core = { workspace = true, features = ["std"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "test-util"] }
 

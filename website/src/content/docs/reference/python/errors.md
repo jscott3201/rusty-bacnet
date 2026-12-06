@@ -4,7 +4,7 @@ description: "The exceptions rusty_bacnet raises, generated from the type stub."
 ---
 
 :::note[On `dev` after the release]
-This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.15.0 that the released wheel doesn't have. The [v0.15.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.15.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
+This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.16.0 that the released wheel doesn't have. The [v0.16.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.16.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
 :::
 
 The exceptions methods raise. The [Python reference](/rusty-bacnet/reference/python/) lists every group. Each page opens with its main classes, then the other classes, the dictionaries (`TypedDict`) and the type aliases, in stub order.
@@ -16,6 +16,12 @@ The exceptions methods raise. The [Python reference](/rusty-bacnet/reference/pyt
 `class BacnetError(Exception)`
 
 Base exception for all BACnet errors.
+
+Raised as itself for, among others, a device that acknowledged a request
+with the other kind of acknowledgement than its service takes: a
+Complex-ACK to a write or a Simple-ACK to a read (#2721). The request
+failed at once with no retry, and whether the device carried it out is
+unknown.
 
 ## BacnetProtocolError
 
@@ -69,6 +75,18 @@ Attributes:
 
 Raised when a BACnet operation times out.
 
+Attributes:
+busy\_router: When a router on the way said it was busy for the
+device's network (its Reject-Message-To-Network gave reason 2)
+before the request timed out (#2724): that router's address in
+the link's own form. `None` otherwise.
+busy\_network: The network that router was busy for, or `None`.
+
+Attributes:
+
+- `busy_router: str | None`
+- `busy_network: int | None`
+
 ## BacnetRejectError
 
 `class BacnetRejectError(BacnetError)`
@@ -89,13 +107,23 @@ Attributes:
 
 Raised when a BACnet transaction is aborted.
 
+A typed call that runs out of retries raises it with `reason`
+`TSM_TIMEOUT`, the client's own abort.
+
 Attributes:
 reason: The abort reason, an `AbortReason` member (an int equal
 to the wire value, #1816).
+busy\_router: For a `TSM_TIMEOUT` after a router on the way said
+it was busy for the device's network (its
+Reject-Message-To-Network gave reason 2, #2724): that router's
+address in the link's own form. `None` otherwise.
+busy\_network: The network that router was busy for, or `None`.
 
 Attributes:
 
 - `reason: AbortReason`
+- `busy_router: str | None`
+- `busy_network: int | None`
 
 ## BacnetLogNotAdvancingError
 
@@ -168,6 +196,198 @@ Attributes:
 - `expected: int`
 - `got: int`
 
+## BacnetNetworkRejectError
+
+`class BacnetNetworkRejectError(BacnetError)`
+
+Raised when a router refuses a message the client sent, sending back
+a Reject-Message-To-Network: a confirmed request to a `RoutedTarget`
+(#2724) or a `routing_table()` query (#2612). A request fails at once,
+with no retry, for reason 1 (no route to the network), 6 (an address
+length the router found invalid), 0 (other), 5 or a reason the standard
+doesn't define. A busy router (reason 2) leaves the request to its
+retries; if they run out, the timeout's `busy_router` and
+`busy_network` name it. The client takes a reject as a request's own
+only when the router it went through delivered it to this station alone
+(not as a broadcast), naming its network, after it was sent. Silence
+raises `BacnetTimeoutError` instead.
+
+Attributes:
+reason: The reject reason octet the router sent.
+network: The network the router named.
+router: The router's address in the link's own form, such as
+`"10.0.0.1:47808"` or `"mstp:5"`, which a `RoutedTarget`'s
+`router` takes; `None` for `routing_table()`.
+reached\_device: `False` when the request had sent one frame, so
+the device never received it; `None` once a retry or a
+segment went first: an earlier attempt may have reached the
+device, and a write may have taken effect.
+
+Attributes:
+
+- `reason: int`
+- `network: int`
+- `router: str | None`
+- `reached_device: bool | None`
+
+## BacnetLookupError
+
+`class BacnetLookupError(BacnetError, LookupError)`
+
+Raised when no device could be placed for the name a call gave
+(#2561): no address in the discovery table claims the instance and none
+answered a Who-Is for it, or no router is known for a routed address's
+network. Also a `LookupError`. Nothing was sent to the device. The
+typed `_from_device` and `_to_device` calls raise it for an
+instance the table doesn't hold. `client.device(instance)` raises it
+when the one address claiming the instance, asked which device answers
+there, didn't answer as it (#2824); `at` is that address and
+`answer` says what it did. A write or relinquish through a handle
+made from an instance raises it when the device isn't taken for the
+instance at the address the handle holds (#2795): a write never goes to
+another address on its own. Read through the handle to have it look
+for the device, then write again.
+
+Attributes:
+target: The device as it was named: an instance (`"1234"`,
+`"2:1234"`) or an address (`"2:0x05"`).
+instance: The instance named (`1234` for `"1234"` or
+`"2:1234"`); None when the device was named by an address.
+candidates: An empty list here.
+at: The address asked which device answers there, as `(network, mac)` (network 0 the local one): the instance's one claim, or
+the address a following handle holds; else None.
+candidate: As `(network, mac)`, or None. For `device()` while
+handles already follow the instance at `at`: the address
+whose device did confirm it; a new handle never moves the live
+ones, so read through them (a read asks their address and moves
+them) or drop them, then make the handle again. For a write
+through a following handle: the one other address the
+discovery table has the instance at, an unconfirmed hint, as
+the table takes I-Ams nobody asked for.
+answer: What the device at `at` did, asked which device it is:
+`"silent"`, `"another-device"` (`answer_instance` names
+it), `"no-device-object"`, `"refused"` or `"failed"`;
+None when it wasn't asked (no route to it is known), or for
+another lookup error.
+answer\_instance: The instance the device at `at` answered as, for
+`"another-device"`; else None.
+
+Attributes:
+
+- `target: Optional[str]`
+- `instance: Optional[int]`
+- `candidates: list[tuple[int, bytes]]`
+- `at: Optional[tuple[int, bytes]]`
+- `candidate: Optional[tuple[int, bytes]]`
+- `answer: Optional[str]`
+- `answer_instance: Optional[int]`
+
+## BacnetAmbiguousDeviceError
+
+`class BacnetAmbiguousDeviceError(BacnetLookupError)`
+
+Raised when a call names a device by its instance and two or more
+addresses in the discovery table claim that instance, so which device is
+meant is unknown (#2560). A `BacnetLookupError`. Nothing was sent.
+Each claimant keeps its own entry in `discovered_devices()` and stays
+reachable by its address; once only one claims the instance, by the
+purge or a new I-Am, the instance works again.
+
+Attributes:
+target: The instance, as text.
+instance: The device instance the call named.
+candidates: Every claimant as `(network, mac)`, ordered by network
+and then MAC: network 0 is the local network, where `mac` is
+the device's own; on another network it is the device's MAC
+there. Each is a `BACnetClient.device()` target.
+
+Attributes:
+
+- `instance: int`
+- `candidates: list[tuple[int, bytes]]`
+
+## BacnetPagingError
+
+`class BacnetPagingError(BacnetError)`
+
+Raised when a device breaks a rule of a paged read, so reading on
+would repeat what was read or never end (#2561): an answer naming an
+object an earlier answer named, or saying more remain with no new
+object to go on after. No call of this release's Python API pages yet;
+the alarm reads to come raise it.
+
+Attributes:
+service: The paged service, such as `"GetEventInformation"`.
+object\_id: The object named again; None when none was.
+
+Attributes:
+
+- `service: str`
+- `object_id: Optional[ObjectIdentifier]`
+
+## BacnetWriteDeniedError
+
+`class BacnetWriteDeniedError(BacnetError)`
+
+Raised when the client's `write_policy` refuses the priority a
+`write` or `relinquish` names (#2561): 1, 2, 5 or 6 by default.
+Nothing was sent. The message says how to allow it:
+`BACnetClient(write_policy=WritePolicy().allow_priorities([n]))`.
+
+Attributes:
+priority: The priority refused, 1 to 16.
+relinquish: True for a relinquish.
+object\_id: The object named.
+property\_id: The property named (Present\_Value for a relinquish).
+array\_index: The array index named, None for the whole property.
+
+Attributes:
+
+- `priority: int`
+- `relinquish: bool`
+- `object_id: ObjectIdentifier`
+- `property_id: PropertyIdentifier`
+- `array_index: Optional[int]`
+
+## BacnetReadBackError
+
+`class BacnetReadBackError(BacnetError)`
+
+Raised when the device acknowledged a `relinquish`, so it took
+effect, but the read of the object's priorities after it failed
+(#2561). Don't send it again: read them with `priority_array` once the
+device answers. `__cause__` is why the read failed, such as a
+`BacnetTimeoutError`; this class is not one, so a retry on timeouts
+leaves it alone.
+
+Attributes:
+written: The relinquish as the device acknowledged it.
+
+Attributes:
+
+- `written: Written`
+
+## BacnetNoPriorityArrayError
+
+`class BacnetNoPriorityArrayError(BacnetProtocolError)`
+
+Raised when the device says the object has no Priority\_Array, so its
+Present\_Value isn't commandable: a value object built without one
+(#2561). `error_class` and `error_code` are the device's PROPERTY
+and UNKNOWN\_PROPERTY. After a `relinquish`, the device took the NULL
+first as a write to a property that isn't commandable, which changes
+nothing, and `written` holds it.
+
+Attributes:
+object\_id: The object.
+written: The relinquish acknowledged before the read; None for
+`priority_array`, which writes nothing.
+
+Attributes:
+
+- `object_id: ObjectIdentifier`
+- `written: Optional[Written]`
+
 ## BacnetTransportError
 
 `class BacnetTransportError(BacnetError, OSError)`
@@ -175,7 +395,8 @@ Attributes:
 Raised when a transport socket or I/O operation fails.
 
 Covers a failed bind or listen (B/IP, B/IPv6, `ScHub.start`), a refused
-or failed dial, and other socket errors. It is also an `OSError`:
+or failed dial, other socket errors, and an MS/TP serial port that
+doesn't open, whose message names the port. It is also an `OSError`:
 `errno` is the operating system's code when it reported one, else the
 code for the failure's kind (for example `errno.EADDRINUSE`), else
 `None`; `strerror` is the message. `except OSError` and
@@ -188,6 +409,43 @@ Attributes:
 - `errno: int | None`
 - `strerror: str | None`
 - `sc_untrusted_peer: ScUntrustedPeerInfo | None`: Untrusted certificate evidence from the actual failed outbound TLS attempt. None when unavailable at the verification observation point. This is not an authenticated peer or a history of background reconnect failures.
+- `sc_key_exchange_failure: ScKeyExchangeFailure | None`: Set when a BACnet/SC dial was refused by this end's key-exchange policy (#2871); None otherwise. The message ends with its `hint`.
+- `sc_peer_chain_refusal: ScPeerChainRefusal | None`: Set when a BACnet/SC dial was refused because the peer presented more certificates than this end's `sc_peer_chain_limit` (#2891, #2889); None otherwise.
+
+## BacnetStateError
+
+`class BacnetStateError(BacnetError, RuntimeError)`
+
+Raised when a call is refused for the state its component is in
+(#1833): a send on a transport that isn't started or has stopped (a
+router-application client's router closed, say), a second start, a
+channel closed under the call, or a BACnet/SC node whose hub connection
+isn't up. The bindings' own lifecycle checks raise it too (#2819): a
+client, server, endpoint, router or hub called before its start, while
+or after it stops, or started twice, with the message those checks
+have always given. Nothing was done, and the link did not fail:
+`except BacnetTransportError` does not catch it. Also a
+`RuntimeError`, the class those checks raised before, so `except RuntimeError` still catches them; `except BacnetError` now does too,
+so a loop that retries on `BacnetError` should let this class through
+(or retry only `"not_connected"`).
+
+A request that went out before the client or its link stopped under it
+is not one: it raises `BacnetError` whose message says the device may
+have carried it out.
+
+Attributes:
+state: Which state refused the call: `"not_running"` (not started
+yet, or stopped and able to start again), `"closed"` (stopped
+for good, or the channel closed), `"stopping"` (a stop is under
+way, a stop failed and awaits another `stop()`, or an abort
+ended it and a start waits for the stop to finish), `"already_started"` (a second start, or a change only
+a component not started yet takes, such as adding objects) or
+`"not_connected"` (running, but its hub or BBMD isn't
+connected). None on the class.
+
+Attributes:
+
+- `state: Literal["already_started", "not_running", "stopping", "not_connected", "closed"] | None`
 
 ## BacnetRouterCloseError
 

@@ -4,30 +4,67 @@
 //! with `rustls` TLS.  This is the production WebSocket driver used by
 //! [`crate::sc::ScTransport`] when connecting to a real BACnet/SC hub.
 
+mod config_error;
+pub use config_error::{
+    ScAuthenticationMismatch, ScAuthenticationUnavailable, ScCertificateForm, ScKeyForm,
+    ScPemFault, ScTlsConfigError, ScTlsInput,
+};
 pub mod inspection;
+pub(crate) mod key_exchange;
+pub(crate) mod material;
+pub use material::MAX_PEM_FILE_BYTES;
+pub(crate) mod algorithms;
 mod peer_info;
-pub mod pem;
+pub(crate) mod session;
 pub use peer_info::{ScCertificateMetadata, ScHandshakeKind, ScPeerCertificate, ScTlsPeerInfo};
 mod subject_alt_name;
 pub use subject_alt_name::ScSubjectAltName;
 mod attempt_capture;
-mod tls_failure;
+pub(crate) mod authentication;
+pub(crate) mod chain_limit;
+pub(crate) mod hub_identity;
+pub(crate) mod tls_failure;
 mod untrusted_peer;
+mod websocket_failure;
 pub use untrusted_peer::ScUntrustedPeerInfo;
+use websocket_failure::{
+    closed_by_peer, ended_without_close, map_websocket_upgrade_error, tcp_dial_kind,
+    verify_direct_subprotocol, verify_hub_subprotocol,
+};
 mod tls_config;
 pub use tls_config::ScNodeTlsConfig;
+mod acceptance;
+pub use acceptance::{ScChainAcceptance, ScChainRefusal};
+// The policy types live in `sc`, which builds without `sc-tls`.
+pub use crate::sc::{
+    MAX_OID_TEXT, MAX_PRESENTED, ScAuthenticationCertificateFault, ScAuthenticationFailure,
+    ScAuthenticationPolicy, ScAuthenticationPolicyParseError, ScCertificateAlgorithms,
+    ScCipherSuite, ScKeyExchangeFailure, ScKeyExchangeGroup, ScKeyExchangeKind,
+    ScKeyExchangePolicy, ScKeyExchangePolicyParseError, ScLeafAuthenticationKind, ScOid,
+    ScOtherCipherSuite, ScOtherKeyExchangeGroup, ScOtherSignatureScheme, ScOtherTlsVersion,
+    ScPublicKeyAlgorithm, ScSignatureAlgorithm, ScSignatureScheme, ScTlsAlgorithms,
+    ScTlsBeyondProfile, ScTlsSession, ScTlsSide, ScTlsVersion,
+};
+
+pub(crate) mod pending_handshakes;
+pub(crate) mod server_accept;
 
 pub(crate) mod direct_accept;
+mod direct_sessions;
+mod direct_tls_accept;
 pub use direct_accept::{
-    DIRECT_ACCEPT_IDLE_TIMEOUT, DIRECT_ACCEPT_MAX_ESTABLISHED_PEERS, DirectAcceptConfig,
-    DirectListener,
+    DIRECT_ACCEPT_IDLE_TIMEOUT, DIRECT_ACCEPT_MAX_ESTABLISHED_PEERS,
+    DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE, DirectAcceptConfig, DirectListener,
 };
+pub use direct_sessions::DirectListenerSession;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::{net::TcpStream, sync::Mutex};
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::{Error as TungsteniteError, Message};
+#[cfg(test)]
+use tokio_tungstenite::tungstenite::Error as TungsteniteError;
+use tokio_tungstenite::tungstenite::Message;
 
 use bacnet_types::error::Error;
 
@@ -57,6 +94,7 @@ pub struct TlsWebSocket {
     pub(crate) verified_leaf: [u8; 32],
     peer_info: std::sync::Arc<ScTlsPeerInfo>,
     pub(crate) peer_address: std::net::SocketAddr,
+    link_tls: crate::sc::ScLinkTls,
     write: Mutex<futures_util::stream::SplitSink<WsStream, Message>>,
     read: Mutex<futures_util::stream::SplitStream<WsStream>>,
 }
@@ -116,7 +154,9 @@ impl TlsWebSocket {
     /// upgrade offering only the direct subprotocol. Peer validation reuses
     /// the [`ScNodeTlsConfig`] policy — explicit CA trust, operational
     /// certificate checks during TLS, TLS 1.3 only, and URI-host server-name
-    /// binding — exactly as for hub dial. No BACnet identity (VMAC/UUID)
+    /// binding — as a hub dial with the default hub settings does: the hub
+    /// name check's setting and the hub key pins never apply to a direct
+    /// dial, which always checks the name (#2855). No BACnet identity (VMAC/UUID)
     /// binding is performed here; that belongs to the later connection
     /// exchange. Discovery triggering, routing over the connection, inbound
     /// (accept-side) paths, and hub/failover interaction are out of scope.
@@ -144,65 +184,107 @@ impl TlsWebSocket {
         let resolved = boxed(|| crate::tcp_connect::resolve(&addr))
             .await
             .map_err(|e| {
-                ScConnectError::WebSocket {
-                    http_status: None,
-                    untrusted_peer: None,
-                    tls: None,
-                    kind: ScWebSocketErrorKind::HostLookup,
-                    message: format!("WebSocket host lookup for {addr} failed: {e}"),
-                }
+                ScConnectError::websocket(
+                    ScWebSocketErrorKind::HostLookup,
+                    format!("WebSocket host lookup for {addr} failed: {e}"),
+                )
                 .into_bacnet_error_with_io_kind(e.kind())
             })?;
         crate::sc::enter_dial_stage(ScDialStage::TcpConnect);
         let socket = boxed(|| crate::tcp_connect::connect_resolved(&resolved))
             .await
             .map_err(|e| {
-                ScConnectError::WebSocket {
-                    http_status: None,
-                    untrusted_peer: None,
-                    tls: None,
-                    kind: ScWebSocketErrorKind::TcpDial,
-                    message: format!("WebSocket TCP dial to {addr} failed: {e}"),
-                }
+                // A refusal and no route have their own codes (Annex
+                // AB.7.5.1). With several addresses, a refusal on any one
+                // reports the dial refused, even when another address timed
+                // out or had no route.
+                ScConnectError::websocket(
+                    tcp_dial_kind(e.kind()),
+                    format!("WebSocket TCP dial to {addr} failed: {e}"),
+                )
                 .into_bacnet_error_with_io_kind(e.kind())
             })?;
 
         disable_nagle(&socket);
         let peer_address = socket.peer_addr().map_err(Error::Transport)?;
         crate::sc::enter_dial_stage(ScDialStage::Tls);
+        // What the session records of this end (#2902), from this configuration.
+        let local = tls_config.local();
+        let policy = local.key_exchange.policy;
+        // The hub configuration for a hub dial, the direct one otherwise
+        // (#2855): chosen here, once, by the subprotocol.
+        let tls_config::Dial { connector, hub } = tls_config.dial(subprotocol);
+        drop(tls_config);
         // Both constructing and polling Rustls's handshake future happen in
         // this attempt's observation scope. The shared verifier stays stable.
         let (result, observed) = attempt_capture::capture(async move {
-            boxed(|| tls_config.into_connector().connect(server_name, socket)).await
+            boxed(|| connector.connect(server_name, socket)).await
         })
         .await;
         let tls_stream = result.map_err(|e| {
+            let tls = tls_failure::classify_dial(&e, local, observed.chain.is_some());
+            // A refusal one of this end's settings made names the setting.
+            let detail = tls_failure::dial_detail(tls, &e, hub.as_ref().map(|hub| hub.name_check));
             ScConnectError::WebSocket {
                 http_status: None,
-                untrusted_peer: observed.map(|chain| {
+                close_status: None,
+                tls,
+                untrusted_peer: observed.chain.map(|chain| {
                     std::sync::Arc::new(ScUntrustedPeerInfo::new(
                         peer_address,
                         intended_server_name.clone(),
                         chain,
                     ))
                 }),
-                tls: tls_failure::classify(&e),
                 kind: ScWebSocketErrorKind::TlsHandshake,
-                message: format!("WebSocket TLS handshake with {addr} failed: {e}"),
+                message: format!("WebSocket TLS handshake with {addr} failed: {detail}"),
             }
             .into_bacnet_error()
         })?;
+        // The check behind the library's negotiation, on hub and direct
+        // dials alike: nothing is sent over a group outside the policy.
+        let negotiated = key_exchange::negotiated(tls_stream.get_ref().1);
+        key_exchange::enforce(policy, negotiated)
+            .map_err(|failure| tls_failure::outside_policy(&addr, failure))?;
+        key_exchange::log_dialled(policy, negotiated, &addr);
+        // The same for the authentication policy (#2872), resumed sessions
+        // included: nothing is sent to a peer whose key is outside it.
+        let peer_chain = tls_stream.get_ref().1.peer_certificates();
+        authentication::enforce(local.authentication, peer_chain)
+            .map_err(|failure| tls_failure::outside_authentication(&addr, failure))?;
 
         let verified_leaf =
             direct_accept::verified_leaf_sha256(tls_stream.get_ref().1.peer_certificates())
-                .ok_or_else(|| {
-                    Error::Encoding("verified TLS peer has no leaf certificate".into())
-                })?;
+                .ok_or_else(|| tls_failure::no_peer_certificate(&addr))?;
+        // What the hub identity wrapper saw (#2855), or, where the dial ran
+        // the library's verifier alone, what that verifier implies. A dial
+        // through the wrapper that left no record is refused.
+        let handshake = session::handshake_kind(tls_stream.get_ref().1);
+        let (name, pin) = hub_identity::dialled(hub.as_ref(), observed.identity, handshake)
+            .map_err(|missing| tls_failure::identity_unrecorded(&addr, missing))?;
+        let unchecked = hub
+            .as_ref()
+            .is_some_and(|hub| hub.name_check == crate::sc::ScHubNameCheck::Off);
+        if let Some(accepted) = observed.identity.filter(|_| unchecked) {
+            // Once per hub connection made with the check off; reconnect
+            // backoff bounds the rate.
+            tracing::warn!(
+                "{}",
+                hub_identity::unchecked_warning(&addr, &intended_server_name, accepted)
+            );
+        }
+        let identity = session::Identity {
+            peer_name: name,
+            key_pin: pin,
+            signature_scheme: observed.signature_scheme,
+        };
         let peer_info = std::sync::Arc::new(ScTlsPeerInfo::capture(
             tls_stream.get_ref().1,
+            local,
             peer_address,
             intended_server_name,
             verified_leaf,
+            identity,
         ));
         crate::sc::enter_dial_stage(ScDialStage::WebSocketUpgrade);
         let (ws_stream, response) = boxed(|| {
@@ -215,7 +297,7 @@ impl TlsWebSocket {
             )
         })
         .await
-        .map_err(map_websocket_upgrade_error)?;
+        .map_err(|error| map_websocket_upgrade_error(error, subprotocol))?;
         if subprotocol == BACNET_SC_DIRECT_SUBPROTOCOL {
             verify_direct_subprotocol(&response)?;
         } else {
@@ -223,10 +305,12 @@ impl TlsWebSocket {
         }
 
         let (write, read) = ws_stream.split();
+        let link_tls = crate::sc::ScLinkTls::of_session(std::sync::Arc::clone(peer_info.session()));
         Ok(Self {
             verified_leaf,
             peer_info,
             peer_address,
+            link_tls,
             write: Mutex::new(write),
             read: Mutex::new(read),
         })
@@ -251,23 +335,22 @@ where
     match read.next().await {
         Some(Ok(Message::Binary(data))) => Ok(DirectFrame::Binary(data.to_vec())),
         Some(Ok(Message::Ping(_) | Message::Pong(_))) => Ok(DirectFrame::Control),
+        // The caller answers it with a 1003 close (Annex AB.7.5.3, #2520).
+        Some(Ok(Message::Text(_) | Message::Frame(_))) => Ok(DirectFrame::NonBinary),
         Some(Err(error)) => Err(Error::Transport(std::io::Error::other(error.to_string()))),
         _ => Err(Error::Transport(std::io::Error::new(
             std::io::ErrorKind::ConnectionAborted,
-            "direct WebSocket ended or carried non-binary data",
+            "direct WebSocket ended",
         ))),
     }
 }
 
 fn parse_wss_uri(url: &str) -> Result<tokio_tungstenite::tungstenite::http::Uri, Error> {
     let uri: tokio_tungstenite::tungstenite::http::Uri = url.parse().map_err(|e| {
-        ScConnectError::WebSocket {
-            http_status: None,
-            untrusted_peer: None,
-            tls: None,
-            kind: ScWebSocketErrorKind::InvalidUrl,
-            message: format!("Invalid WebSocket URL: {e}"),
-        }
+        ScConnectError::websocket(
+            ScWebSocketErrorKind::InvalidUrl,
+            format!("Invalid WebSocket URL: {e}"),
+        )
         .into_bacnet_error()
     })?;
 
@@ -275,24 +358,18 @@ fn parse_wss_uri(url: &str) -> Result<tokio_tungstenite::tungstenite::http::Uri,
         .scheme_str()
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("wss"))
     {
-        return Err(ScConnectError::WebSocket {
-            http_status: None,
-            untrusted_peer: None,
-            tls: None,
-            kind: ScWebSocketErrorKind::UnsupportedScheme,
-            message: "BACnet/SC WebSocket URI must use wss scheme".into(),
-        }
+        return Err(ScConnectError::websocket(
+            ScWebSocketErrorKind::UnsupportedScheme,
+            "BACnet/SC WebSocket URI must use wss scheme",
+        )
         .into_bacnet_error());
     }
 
     if uri.host().map(str::is_empty).unwrap_or(true) {
-        return Err(ScConnectError::WebSocket {
-            http_status: None,
-            untrusted_peer: None,
-            tls: None,
-            kind: ScWebSocketErrorKind::MissingHubHost,
-            message: "BACnet/SC WebSocket URI must include a hub host".into(),
-        }
+        return Err(ScConnectError::websocket(
+            ScWebSocketErrorKind::MissingHubHost,
+            "BACnet/SC WebSocket URI must include a hub host",
+        )
         .into_bacnet_error());
     }
 
@@ -301,13 +378,10 @@ fn parse_wss_uri(url: &str) -> Result<tokio_tungstenite::tungstenite::http::Uri,
 
 fn tcp_addr_from_uri(uri: &tokio_tungstenite::tungstenite::http::Uri) -> Result<String, Error> {
     let host = uri.host().filter(|host| !host.is_empty()).ok_or_else(|| {
-        ScConnectError::WebSocket {
-            http_status: None,
-            untrusted_peer: None,
-            tls: None,
-            kind: ScWebSocketErrorKind::MissingHubHost,
-            message: "BACnet/SC WebSocket URI must include a hub host".into(),
-        }
+        ScConnectError::websocket(
+            ScWebSocketErrorKind::MissingHubHost,
+            "BACnet/SC WebSocket URI must include a hub host",
+        )
         .into_bacnet_error()
     })?;
     let port = uri.port_u16().unwrap_or(443);
@@ -323,13 +397,10 @@ fn tls_server_name_from_uri(
     uri: &tokio_tungstenite::tungstenite::http::Uri,
 ) -> Result<ServerName<'static>, Error> {
     let host = uri.host().filter(|host| !host.is_empty()).ok_or_else(|| {
-        ScConnectError::WebSocket {
-            http_status: None,
-            untrusted_peer: None,
-            tls: None,
-            kind: ScWebSocketErrorKind::MissingHubHost,
-            message: "BACnet/SC WebSocket URI must include a hub host".into(),
-        }
+        ScConnectError::websocket(
+            ScWebSocketErrorKind::MissingHubHost,
+            "BACnet/SC WebSocket URI must include a hub host",
+        )
         .into_bacnet_error()
     })?;
 
@@ -339,113 +410,12 @@ fn tls_server_name_from_uri(
         .unwrap_or(host);
 
     ServerName::try_from(host.to_owned()).map_err(|e| {
-        ScConnectError::WebSocket {
-            http_status: None,
-            untrusted_peer: None,
-            tls: None,
-            kind: ScWebSocketErrorKind::InvalidUrl,
-            message: format!("Invalid WebSocket TLS server name: {e}"),
-        }
+        ScConnectError::websocket(
+            ScWebSocketErrorKind::InvalidUrl,
+            format!("Invalid WebSocket TLS server name: {e}"),
+        )
         .into_bacnet_error()
     })
-}
-
-fn map_websocket_upgrade_error(error: TungsteniteError) -> Error {
-    let kind = match &error {
-        TungsteniteError::Io(_)
-        | TungsteniteError::Tls(_)
-        | TungsteniteError::Protocol(_)
-        | TungsteniteError::Http(_)
-        | TungsteniteError::HttpFormat(_) => ScWebSocketErrorKind::WebSocketHandshake,
-        TungsteniteError::Url(_) => ScWebSocketErrorKind::InvalidUrl,
-        _ => ScWebSocketErrorKind::WebSocketHandshake,
-    };
-    ScConnectError::WebSocket {
-        // A server that answers the upgrade with another status, such as a
-        // proxy's 502, keeps that status for diagnosis (#1839).
-        http_status: match &error {
-            TungsteniteError::Http(response) => Some(response.status().as_u16()),
-            _ => None,
-        },
-        untrusted_peer: None,
-        // A TLS 1.3 server refuses a client certificate after the client has
-        // finished its side of the handshake, so the alert surfaces here.
-        tls: match &error {
-            TungsteniteError::Io(io) => tls_failure::classify(io),
-            _ => None,
-        },
-        kind,
-        message: format!("WebSocket upgrade failed: {error}"),
-    }
-    .into_bacnet_error()
-}
-
-#[cfg(test)]
-fn map_websocket_handshake_error(error: TungsteniteError) -> Error {
-    let kind = match &error {
-        TungsteniteError::Io(_) => ScWebSocketErrorKind::WebSocketHandshake,
-        TungsteniteError::Tls(_) => ScWebSocketErrorKind::TlsHandshake,
-        TungsteniteError::Protocol(_)
-        | TungsteniteError::Http(_)
-        | TungsteniteError::HttpFormat(_) => ScWebSocketErrorKind::WebSocketHandshake,
-        TungsteniteError::Url(_) => ScWebSocketErrorKind::InvalidUrl,
-        _ => ScWebSocketErrorKind::WebSocketHandshake,
-    };
-    ScConnectError::WebSocket {
-        http_status: None,
-        untrusted_peer: None,
-        tls: None,
-        kind,
-        message: format!("WebSocket connect failed: {error}"),
-    }
-    .into_bacnet_error()
-}
-
-fn verify_hub_subprotocol(
-    response: &tokio_tungstenite::tungstenite::handshake::client::Response,
-) -> Result<(), Error> {
-    verify_selected_subprotocol(
-        response,
-        BACNET_SC_HUB_SUBPROTOCOL,
-        "hub",
-        ScWebSocketErrorKind::HubSubprotocol,
-    )
-}
-
-fn verify_direct_subprotocol(
-    response: &tokio_tungstenite::tungstenite::handshake::client::Response,
-) -> Result<(), Error> {
-    verify_selected_subprotocol(
-        response,
-        BACNET_SC_DIRECT_SUBPROTOCOL,
-        "direct",
-        ScWebSocketErrorKind::DirectSubprotocol,
-    )
-}
-
-fn verify_selected_subprotocol(
-    response: &tokio_tungstenite::tungstenite::handshake::client::Response,
-    expected: &str,
-    role: &str,
-    kind: ScWebSocketErrorKind,
-) -> Result<(), Error> {
-    let selected = response
-        .headers()
-        .get("Sec-WebSocket-Protocol")
-        .and_then(|value| value.to_str().ok());
-
-    if selected == Some(expected) {
-        Ok(())
-    } else {
-        Err(ScConnectError::WebSocket {
-            http_status: None,
-            untrusted_peer: None,
-            tls: None,
-            kind,
-            message: format!("BACnet/SC {role} WebSocket subprotocol {expected} was not accepted"),
-        }
-        .into_bacnet_error())
-    }
 }
 
 impl WebSocketPort for TlsWebSocket {
@@ -455,13 +425,10 @@ impl WebSocketPort for TlsWebSocket {
             .send(Message::Binary(data.to_vec().into()))
             .await
             .map_err(|e| {
-                ScConnectError::WebSocket {
-                    http_status: None,
-                    untrusted_peer: None,
-                    tls: None,
-                    kind: ScWebSocketErrorKind::Send,
-                    message: format!("WebSocket send failed: {e}"),
-                }
+                ScConnectError::websocket(
+                    ScWebSocketErrorKind::Send,
+                    format!("WebSocket send failed: {e}"),
+                )
                 .into_bacnet_error()
             })
     }
@@ -476,61 +443,75 @@ impl WebSocketPort for TlsWebSocket {
             };
             match msg {
                 Some(Ok(Message::Binary(data))) => return Ok(data.to_vec()),
-                Some(Ok(Message::Close(_))) => {
-                    return Err(ScConnectError::WebSocket {
-                        http_status: None,
-                        untrusted_peer: None,
-                        tls: None,
-                        kind: ScWebSocketErrorKind::Closed,
-                        message: "WebSocket closed".into(),
-                    }
-                    .into_bacnet_error());
-                }
+                Some(Ok(Message::Close(frame))) => return Err(closed_by_peer(frame)),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
                     continue;
                 }
                 Some(Ok(_)) => {
-                    // Non-binary data frames: close with 1003
-                    let mut w = self.write.lock().await;
-                    let _ = w
-                        .send(Message::Close(Some(
-                            tokio_tungstenite::tungstenite::protocol::CloseFrame {
-                                code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Unsupported,
-                                reason: "BACnet/SC requires binary frames".into(),
-                            },
-                        )))
-                        .await;
-                    return Err(ScConnectError::WebSocket {
-                        http_status: None,
-                        untrusted_peer: None,
-                        tls: None,
-                        kind: ScWebSocketErrorKind::NonBinaryFrame,
-                        message: "non-binary WebSocket frame received".into(),
-                    }
+                    // Non-binary data frames: close with 1003, within the
+                    // close grace as every close this node sends (#2520).
+                    let close = Message::Close(Some(
+                        tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                            code: crate::sc::CLOSE_DATA_NOT_ACCEPTED.into(),
+                            reason: "BACnet/SC requires binary frames".into(),
+                        },
+                    ));
+                    let send = async { self.write.lock().await.send(close).await };
+                    let _ = tokio::time::timeout(crate::sc::CLOSE_GRACE, send).await;
+                    return Err(ScConnectError::websocket(
+                        ScWebSocketErrorKind::NonBinaryFrame,
+                        "non-binary WebSocket frame received",
+                    )
                     .into_bacnet_error());
                 }
                 Some(Err(e)) => {
-                    return Err(ScConnectError::WebSocket {
-                        http_status: None,
-                        untrusted_peer: None,
-                        tls: None,
-                        kind: ScWebSocketErrorKind::Receive,
-                        message: format!("WebSocket recv error: {e}"),
-                    }
+                    let kind = if ended_without_close(&e) {
+                        ScWebSocketErrorKind::StreamEnded
+                    } else {
+                        ScWebSocketErrorKind::Receive
+                    };
+                    return Err(ScConnectError::websocket(
+                        kind,
+                        format!("WebSocket recv error: {e}"),
+                    )
                     .into_bacnet_error());
                 }
                 None => {
-                    return Err(ScConnectError::WebSocket {
-                        http_status: None,
-                        untrusted_peer: None,
-                        tls: None,
-                        kind: ScWebSocketErrorKind::StreamEnded,
-                        message: "WebSocket stream ended".into(),
-                    }
+                    return Err(ScConnectError::websocket(
+                        ScWebSocketErrorKind::StreamEnded,
+                        "WebSocket stream ended",
+                    )
                     .into_bacnet_error());
                 }
             }
         }
+    }
+
+    fn awaits_disconnect_ack(&self) -> bool {
+        true
+    }
+
+    fn link_tls(&self) -> Option<crate::sc::ScLinkTls> {
+        Some(self.link_tls.clone())
+    }
+
+    /// Write the close frame and return; the transport drops the socket next,
+    /// so the peer's answering close is never awaited (#2520).
+    async fn close(&self, status: Option<u16>) -> Result<(), Error> {
+        let frame = status.map(
+            |code| tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                code: code.into(),
+                reason: "".into(),
+            },
+        );
+        let mut write = self.write.lock().await;
+        write.send(Message::Close(frame)).await.map_err(|e| {
+            ScConnectError::websocket(
+                ScWebSocketErrorKind::Send,
+                format!("WebSocket close failed: {e}"),
+            )
+            .into_bacnet_error()
+        })
     }
 }
 
@@ -543,14 +524,31 @@ mod node_tls_tests;
 mod direct_dial_tests;
 
 #[cfg(test)]
+#[path = "sc_tls/key_exchange_live_tests.rs"]
+mod key_exchange_live_tests;
+
+#[cfg(test)]
+#[path = "sc_tls/chain_limit_live_tests.rs"]
+mod chain_limit_live_tests;
+
+#[cfg(test)]
+#[path = "sc_tls/fips_fallback_live_tests.rs"]
+mod fips_fallback_live_tests;
+
+#[cfg(test)]
+pub(crate) mod upgrade_key_test_support;
+
+#[cfg(test)]
+pub(crate) mod authentication_test_support;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::port_ownership::connect_loopback;
+    use bacnet_test_pki::{Ca, Spec};
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_rustls::TlsAcceptor;
-    use tokio_rustls::rustls::pki_types::pem::PemObject;
-    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
     #[tokio::test]
     async fn disable_nagle_sets_tcp_nodelay_on_both_ends() {
@@ -594,6 +592,7 @@ mod tests {
                 message: "BACnet/SC WebSocket URI must use wss scheme".into(),
                 untrusted_peer: None,
                 tls: None,
+                close_status: None,
             })
         );
     }
@@ -644,7 +643,7 @@ mod tests {
         assert!(matches!(
             ScConnectError::from_error(&err),
             Some(ScConnectError::WebSocket {
-                kind: ScWebSocketErrorKind::HubSubprotocol,
+                kind: ScWebSocketErrorKind::HubSubprotocolMissing,
                 ..
             })
         ));
@@ -665,9 +664,14 @@ mod tests {
 
     #[test]
     fn websocket_handshake_error_maps_to_typed_variant() {
-        let err = map_websocket_handshake_error(TungsteniteError::Protocol(
-            tokio_tungstenite::tungstenite::error::ProtocolError::HandshakeIncomplete,
-        ));
+        // The connection ended before the answer was whole: no more
+        // specific kind applies.
+        let err = map_websocket_upgrade_error(
+            TungsteniteError::Protocol(
+                tokio_tungstenite::tungstenite::error::ProtocolError::HandshakeIncomplete,
+            ),
+            BACNET_SC_HUB_SUBPROTOCOL,
+        );
 
         assert!(matches!(
             ScConnectError::from_error(&err),
@@ -680,10 +684,13 @@ mod tests {
 
     #[test]
     fn websocket_upgrade_io_error_maps_to_websocket_handshake() {
-        let err = map_websocket_upgrade_error(TungsteniteError::Io(std::io::Error::new(
-            std::io::ErrorKind::UnexpectedEof,
-            "closed during upgrade",
-        )));
+        let err = map_websocket_upgrade_error(
+            TungsteniteError::Io(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "closed during upgrade",
+            )),
+            BACNET_SC_HUB_SUBPROTOCOL,
+        );
 
         assert!(matches!(
             ScConnectError::from_error(&err),
@@ -701,68 +708,63 @@ mod tests {
     pub(super) fn test_tls_pair() -> (ScNodeTlsConfig, Arc<tokio_rustls::rustls::ServerConfig>) {
         let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
 
-        let mut ca_params =
-            rcgen::CertificateParams::new(Vec::<String>::new()).expect("empty SANs are valid");
-        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let ca_key = rcgen::KeyPair::generate().unwrap();
-        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
-        let ca_issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
-
-        let server_params =
-            rcgen::CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
-        let server_key = rcgen::KeyPair::generate().unwrap();
-        let server_cert = server_params.signed_by(&server_key, &ca_issuer).unwrap();
-
-        let server_chain: Vec<CertificateDer<'static>> =
-            CertificateDer::pem_slice_iter(server_cert.pem().as_bytes())
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-        let server_key =
-            PrivateKeyDer::from_pem_slice(server_key.serialize_pem().as_bytes()).unwrap();
+        let ca = Ca::new();
+        let server = ca.leaf(Spec::names(["localhost", "127.0.0.1"]));
         let server_config = tokio_rustls::rustls::ServerConfig::builder_with_protocol_versions(&[
             &tokio_rustls::rustls::version::TLS13,
         ])
         .with_no_client_auth()
-        .with_single_cert(server_chain, server_key)
+        .with_single_cert(server.chain(), server.key().der())
         .unwrap();
 
-        let ca_certs: Vec<CertificateDer<'static>> =
-            CertificateDer::pem_slice_iter(ca_cert.pem().as_bytes())
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-        let client_key = rcgen::KeyPair::generate().unwrap();
-        let client_cert = rcgen::CertificateParams::new(vec!["node".into()])
-            .unwrap()
-            .signed_by(&client_key, &ca_issuer)
-            .unwrap();
-        let client_config = ScNodeTlsConfig::from_der(
-            ca_certs,
-            vec![client_cert.der().clone()],
-            rustls::pki_types::PrivatePkcs8KeyDer::from(client_key.serialize_der()).into(),
-        )
-        .unwrap();
+        let client = ca.leaf(Spec::names(["node"]));
+        let client_config =
+            ScNodeTlsConfig::from_der(vec![ca.der()], client.chain(), client.key().der()).unwrap();
 
         (client_config, Arc::new(server_config))
     }
 
+    /// A loopback address nothing listens on, for a refused dial. A port
+    /// only bound refuses nothing on macOS (the SYN goes unanswered), so the
+    /// listener is dropped; until it is dialled another process could take
+    /// the port, and Windows can fail a loopback connect on a local port
+    /// collision. Either way the dial is not refused, so callers try again.
+    pub(crate) fn closed_port() -> std::net::SocketAddr {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn tls_websocket_connect_dial_failure_is_typed() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
-
-        let err = match TlsWebSocket::connect(&format!("wss://{addr}"), test_tls_config()).await {
-            Ok(_) => panic!("expected TCP dial failure"),
-            Err(err) => err,
-        };
-
-        assert!(matches!(
-            ScConnectError::from_error(&err),
-            Some(ScConnectError::WebSocket {
-                kind: ScWebSocketErrorKind::TcpDial,
-                ..
-            })
-        ));
+        let mut last = None;
+        for _ in 0..5 {
+            let url = format!("wss://{}", closed_port());
+            // Bounded: a process that took the port could accept and stay
+            // silent; that attempt doesn't count.
+            let dial = TlsWebSocket::connect(&url, test_tls_config());
+            let err = match tokio::time::timeout(std::time::Duration::from_secs(10), dial).await {
+                Ok(Err(err)) => err,
+                Ok(Ok(_)) | Err(_) => continue,
+            };
+            // Nothing listens: the peer refused it, which has its own code.
+            if matches!(
+                ScConnectError::from_error(&err),
+                Some(ScConnectError::WebSocket {
+                    kind: ScWebSocketErrorKind::TcpRefused,
+                    ..
+                })
+            ) {
+                assert_eq!(
+                    crate::sc::ScDisconnectCause::from_error(&err).error_code(),
+                    Some(bacnet_types::enums::ErrorCode::TCP_CONNECTION_REFUSED)
+                );
+                return;
+            }
+            last = Some(err);
+        }
+        panic!("no dial was refused; the last error: {last:?}");
     }
 
     /// A name that does not resolve is a host lookup failure, not a TCP one.

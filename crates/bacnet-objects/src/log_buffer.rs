@@ -12,7 +12,7 @@ use bacnet_types::constructed::{
     LogDatum,
 };
 use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier as P};
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, RangeError};
 use bacnet_types::primitives::{Date, Time};
 use bytes::BytesMut;
 
@@ -44,7 +44,7 @@ pub(crate) fn log_buffer_read_denied() -> Error {
 /// with the identity ReadRange selects it by.
 ///
 /// The records align element for element with
-/// [`crate::traits::BACnetObject::log_record_identities_internal`]. A page
+/// [`crate::traits::LogBuffer::record_identities`]. A page
 /// encodes only the records it visits, and the built-in logs find them
 /// without walking the whole buffer, so a narrow window over a full log
 /// stays cheap (#1536).
@@ -158,7 +158,7 @@ pub const ANY_VALUE_MAX_OCTETS: usize = 256;
 
 /// Stable object-owned identity for one resident log record.
 ///
-/// Identity views returned by [`crate::traits::BACnetObject::log_record_identities_internal`]
+/// Identity views returned by [`crate::traits::LogBuffer::record_identities`]
 /// are ordered oldest-to-newest and align element-for-element with the owning
 /// object's resident records and `LOG_BUFFER` projection. Sequence numbers are
 /// always nonzero. Event and Trend logs count in Unsigned32 and wrap from
@@ -387,19 +387,20 @@ impl<R: ResidentLogRecord> LogRecordBuffer<R> {
     ) -> Result<(), Error> {
         let held = records.len();
         if held > self.capacity as usize {
-            return Err(Error::OutOfRange(format!(
-                "{held} log records exceed Buffer_Size {}",
-                self.capacity
-            )));
+            return Err(RangeError::new("{} log records exceed Buffer_Size {}")
+                .with_values(held as u64, u64::from(self.capacity))
+                .into());
         }
         if total_record_count == 0 && held > 0 {
-            return Err(Error::OutOfRange(format!(
-                "{held} log records restored with a Total_Record_Count of 0"
-            )));
+            return Err(
+                RangeError::new("{} log records restored with a Total_Record_Count of 0")
+                    .with_value(held as u64)
+                    .into(),
+            );
         }
         if stops_when_full && held > 0 && held >= self.capacity as usize {
-            return Err(Error::OutOfRange(
-                "a log with Stop_When_Full and Enable TRUE can't hold a full buffer".into(),
+            return Err(Error::range(
+                "a log with Stop_When_Full and Enable TRUE can't hold a full buffer",
             ));
         }
         let mut scratch = BytesMut::new();

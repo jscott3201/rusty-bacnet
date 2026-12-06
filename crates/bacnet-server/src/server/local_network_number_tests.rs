@@ -1,6 +1,7 @@
 //! The local network's number in event routing (#1298, #1299). A started
 //! server takes it from a registered Network Port's Network_Number or, with
-//! no port, learns it from Network-Number-Is. The forwarders' loop rules then
+//! no port, learns it from the answers to its own What-Is-Network-Number
+//! (#2839, `learning`). The forwarders' loop rules then
 //! take a recipient on that network as local, and its copy, forwarded or
 //! from a Notification Class, goes with no DNET; a recipient on another
 //! network still gets a routed copy.
@@ -25,6 +26,33 @@ use bacnet_objects::notification_forwarder::NotificationForwarderObject;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
 use bacnet_types::constructed::BACnetRecipient;
 use std::net::SocketAddrV4;
+
+mod answering;
+mod learning;
+
+/// Past the window the server gives the answers to its question: the
+/// longest a node may hold its answer, 10 s, which outlasts the server's
+/// APDU timeout, the 2 s margin, and a little more (#2826).
+const PAST_THE_WINDOW: Duration = Duration::from_millis(12_100);
+/// Past the router check after a window: the server's notification APDU
+/// timeout, 3 s, and a little more.
+const PAST_THE_CHECK: Duration = Duration::from_millis(3_100);
+/// Long enough after a cue's question for the next cue to ask at once: the
+/// longest hold, and the quiet that starts the holds over.
+const PAST_ANY_HOLD: Duration = Duration::from_secs(1_260);
+
+const WHAT_IS: &[u8] = &[1, 0x80, 0x12];
+
+fn number_is(number: u16, flag: u8) -> Vec<u8> {
+    let [high, low] = number.to_be_bytes();
+    vec![1, 0x80, 0x13, high, low, flag]
+}
+
+/// The router query (Who-Is-Router-To-Network) for `network`.
+fn router_query(network: u16) -> Vec<u8> {
+    let [high, low] = network.to_be_bytes();
+    vec![1, 0x80, 0x00, high, low]
+}
 
 /// The number of the network this device is attached to.
 const THIS_NETWORK: u16 = 7;
@@ -79,14 +107,22 @@ struct Started {
 impl Started {
     /// Start a server over `db`, registering a B/IP Network Port configured
     /// with `port_number` when one is given.
-    async fn new(mut db: ObjectDatabase, port_number: Option<u16>) -> Self {
+    async fn new(db: ObjectDatabase, port_number: Option<u16>) -> Self {
+        Self::with(db, port_number, ServerConfig::default()).await
+    }
+
+    /// The same, with `config`'s settings.
+    async fn with(
+        mut db: ObjectDatabase,
+        port_number: Option<u16>,
+        mut config: ServerConfig,
+    ) -> Self {
         let (inbound, rx) = mpsc::channel(8);
         let mut transport = TestTransport::builder()
             .local_mac(&BIP_LOCAL_MAC)
             .broadcast_mac(LITERAL_BROADCAST_MAC)
             .number_controls()
             .inbound(rx);
-        let mut config = ServerConfig::default();
         if let Some(network_number) = port_number {
             let config_port = BipPortConfig {
                 network_number,
@@ -112,11 +148,17 @@ impl Started {
 
     /// Hand the server one NPDU from `PEER_B`, by link broadcast when `group`.
     async fn feed(&self, npdu: &[u8], group: bool) {
+        self.feed_from(npdu, &PEER_B, group).await;
+    }
+
+    /// Hand the server one NPDU from link station `source`, by link
+    /// broadcast when `group`.
+    async fn feed_from(&self, npdu: &[u8], source: &[u8], group: bool) {
         self.inbound
             .send(ReceivedNpdu {
                 direct_response: None,
                 npdu: Bytes::copy_from_slice(npdu),
-                source_mac: MacAddr::from_slice(&PEER_B),
+                source_mac: MacAddr::from_slice(source),
                 link_layer_group: group,
                 data_attributes: Vec::new(),
                 provenance: TransportProvenance::unverified(),
@@ -126,13 +168,34 @@ impl Started {
             .unwrap();
     }
 
-    /// Broadcast Network-Number-Is for `number` with configured flag `flag`,
-    /// then return the number the server gives when asked. Its worker takes
-    /// controls in order, so the answer comes after the announcement applied.
+    /// Teach the server `number`, flagged `flag`, the way a router does
+    /// (#2839), then return the number the server gives when asked: the
+    /// router announces it, which only has the server ask; the router's
+    /// answer comes in the window the question opens; and the server takes
+    /// it once the router check after the window finds no router routing
+    /// there. A server configured with its number asks nothing. Runs on
+    /// paused time.
     async fn announce(&self, number: u16, flag: u8) -> u16 {
-        let [high, low] = number.to_be_bytes();
-        self.feed(&[1, 0x80, 0x13, high, low, flag], true).await;
-        self.feed(&[1, 0x80, 0x12], false).await;
+        let slot = self.server.test_network().local_network_number();
+        if slot.asked() {
+            tokio::time::sleep(PAST_ANY_HOLD).await;
+        }
+        let configured = slot.get().is_some() && !slot.asked();
+        self.feed(&number_is(number, flag), true).await;
+        self.feed(&number_is(number, flag), true).await;
+        tokio::time::sleep(PAST_THE_WINDOW + PAST_THE_CHECK).await;
+        let asked = self.sent.take();
+        if configured {
+            assert!(asked.is_empty(), "a configured server asks nothing");
+        }
+        for frame in &asked {
+            assert!(frame.broadcast, "{frame:?}");
+            assert!(
+                frame.npdu.as_ref() == WHAT_IS || frame.npdu.as_ref() == router_query(number),
+                "the question and the router check alone: {frame:?}"
+            );
+        }
+        self.feed(WHAT_IS, false).await;
         bounded(self.sent.wait_for_len(1)).await;
         let frames = self.sent.take();
         match &frames[..] {

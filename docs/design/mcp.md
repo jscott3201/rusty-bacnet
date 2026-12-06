@@ -6,8 +6,11 @@ the `bacnet-ops` crate and this document. Phase 1 (#2066) is complete: the
 tools. Phase 2 (#2067) is complete: the watch hub, the resources,
 `subscriptions/listen` and the `bacnet_watch` fallback, with the deviations
 noted in §6. Phase 3 (#2068) is complete: the shared safety core in
-`bacnet-ops::safety`, `bacnet_write` and `bacnet_revert`, with the
-deviations noted in §7.4; [`../mcp.md`](../mcp.md) describes what exists. Anything marked
+`bacnet-ops::safety` (`bacnet-tool::safety` since #2560), `bacnet_write` and `bacnet_revert`, with the
+deviations noted in §7.4. Phase 4 (#2185) has begun: the TUI's Unix socket
+and `bacnet mcp connect`, read-only (§8.1, §9); the `TuiApprover`, the
+agent pane and the Windows named pipe follow.
+[`../mcp.md`](../mcp.md) describes what exists. Anything marked
 **planned** does not exist yet. BACnet references are clause numbers in ANSI/ASHRAE 135-2020,
 paraphrased. MCP references are to the 2026-07-28 revision of the
 specification, linked in §14.
@@ -100,10 +103,10 @@ Layer 6.5: bacnet-ops    the operations core: no UI, no MCP dependency
              decode       frames, NPDUs and APDUs as summaries and field trees (phase 1)
              label        object, property and priority names
              limits       RequestLimits: global rate cap, one request per device
-             engine       Reader, and the Engine facade over BACnetClient
+             client       Reader, and the Client facade over BACnetClient
              safety       plan, ledger, audit, lock, desk            (phase 3)
              watch        ref-counted COV and poll hub               (phase 2)
-           bacnet-mcp    the MCP surface over bacnet-ops::engine     (phase 1)
+           bacnet-mcp    the MCP surface over bacnet-ops::client     (phase 1)
              tools/, resources/, prompts/, untrusted text, approvers,
              policy, integrity-protected request state, signed cursors
 Layer 7:   bacnet-cli    `bacnet mcp serve` (feature `mcp`), later `connect`
@@ -143,29 +146,31 @@ From `bacnet-cli` into `bacnet-ops`, without behaviour changes (#2065):
 | `format` | `tui/format/` |
 | `label` | `kebab` and `object_label` from `tui/app/objects.rs`; `PRIORITIES` and `priority_label` from `tui/point.rs` |
 | `limits` | `RequestLimits` from `tui/worker/browse/limits.rs` (the browser's scheduler stays, as `browse/schedule.rs`) |
-| `engine` | the reader from `tui/worker/browse/read.rs`, `ReadVia`, and the device card's property list |
+| `client` | the reader from `tui/worker/browse/read.rs`, `ReadVia`, and the device card's property list |
 
 Phase 1 moved the capture screen's decoder the same way, for
 `bacnet_decode`: `decode/frame.rs`, `decode/tree.rs` and the network and
-application layer reader became `bacnet_ops::decode`, and
+application layer reader became `bacnet_ops::decode`, where the field
+trees stay (`bacnet_ops::decode::tree`; the Python binding reads them too,
+#2633). Also,
 `output::format_property_value` became `bacnet_ops::format::format_property_value`.
 
 Every item the CLI or MCP needs is `pub` and documented; helpers private to
 a module stay private. The TUI's browser, watch list and write previews use
-`engine::Reader` directly with their own stop flags. The new `Engine`
+`raw::Reader` directly with their own stop flags. The new `Client`
 facade is not yet used by the CLI: the one-shot `alarms` prints the raw
 acknowledgment, which the facade decodes, so switching it would change the
 output. MCP is the facade's first caller. (Since phase 2 the TUI's watch
-worker also runs on `Engine`, for the shared watch hub; the one-shot
+worker also runs on `Client`, for the shared watch hub; the one-shot
 commands still don't use it.)
 
-### 4.3 The engine
+### 4.3 The client
 
-`Engine<T>` owns an `Arc<BACnetClient<T>>`, an `Arc<RequestLimits>` shared
-with any other worker on the client, and the set of devices that refused
-ReadPropertyMultiple. Its calls take a device instance, looked up in the
-client's discovery table, so routed devices work through the
-`*_from_device` client calls.
+`Client<T>` owns an `Arc<BACnetClient<T>>`, an `Arc<RequestLimits>` shared
+with any other worker on the client, and the set of addresses whose
+devices refused ReadPropertyMultiple. Its reads are on `Device` handles
+(#2560): a tool's instance is looked up in the client's discovery table
+and read at the address that claims it, a routed one through its router.
 
 | Call | What it does |
 |---|---|
@@ -176,16 +181,16 @@ client's discovery table, so routed devices work through the
 | `read_trend(device, log, cursor, page_size)` | one page of a Trend Log, Trend Log Multiple, Event Log or Audit Log, with where to read next |
 | `alarms(device, after)` | one GetEventInformation answer |
 | `alarm_summary(device)`, `enrollment_summary(device, request)` | one GetAlarmSummary or GetEnrollmentSummary answer (phase 1) |
-| `discover_routers(network, wait)` | one Who-Is-Router-To-Network, under the local network's rate, and the routers that answered (phase 1) |
+| `discover_routers(RouterDiscovery)` | one Who-Is-Router-To-Network, under the local network's rate, and the routers that answered (phase 1) |
 
-A property the device can't give is a typed `RowError`, not text: the
+A property the device can't give is a typed `PropertyError`, not text: the
 device's error (class and code, a structured Error PDU reduced to both),
 reject or abort as data, or no value. MCP returns the structured form
 (§5.2). The TUI writes it in kebab case like the property names beside it
 (`unknown-property`, or `device / operational-problem` when the class adds
 something; `rejected: unrecognized-service`). Before phase 0 the TUI showed
 an RPM error as `PROPERTY:UNKNOWN_PROPERTY` and a ReadProperty-fallback one
-as `BACnet error: property / unknown-property`. `RowError`'s own `Display`
+as `BACnet error: property / unknown-property`. `PropertyError`'s own `Display`
 stays `CLASS:CODE`, the form the one-shot commands print.
 
 Each request waits for its device's gate and a slot under the global cap.
@@ -198,19 +203,19 @@ Phase 1 adds two layers to `RequestLimits`: a rate per network
 network's slot before the global one), and a per-caller `Account`, carried
 in a task-local by `limits::charged`, that counts each request and its wait
 and first takes a token from the caller's `TokenBucket`. The TUI uses
-neither, so its requests are unchanged. The engine also sends Who-Is under
+neither, so its requests are unchanged. The client also sends Who-Is under
 the rate cap (`who_is`) and reads the discovery table (`devices`,
 `device`).
 
-Phase 3 put the write half beside the engine rather than in it: the
-`bacnet_ops::safety::desk::Desk` holds a workspace's ledger, audit log and
+Phase 3 put the write half beside the client rather than in it: the
+`bacnet_tool::safety::desk::Desk` (in `bacnet-ops` until #2560) holds a workspace's ledger, audit log and
 lock, and its `prepare`, `execute`, `commit` and `revert` take the
-engine's client and limits. Phase 2 added the watch hub (§6) beside the
-engine, and `device_events`.
+client's low-level client and limits. Phase 2 added the watch hub (§6) beside the
+client, and `device_events`.
 
 ### 4.4 One client, many sessions
 
-- Each profile has one `BACnetClient`, owned by the engine. MCP handlers
+- Each profile has one `BACnetClient`, owned by its `Client`. MCP handlers
   never touch the transport.
 - The per-device gate means many sessions can't exhaust a device's invoke
   IDs; requests queue at the gate instead.
@@ -235,8 +240,10 @@ engine, and `device_events`.
 Rules:
 
 1. **Few, composable tools**, named `bacnet_*` so they can't collide when a
-   host aggregates servers. Eleven read tools (nine in phase 1, `bacnet_watch`
-   in phase 2, `bacnet_read_log_records` after it, #2103), two write tools (phase 3).
+   host aggregates servers. Thirteen read tools (nine in phase 1, `bacnet_watch`
+   in phase 2, `bacnet_read_log_records` after it, #2103, the experimental
+   `bacnet_export_223`, #2436, and `bacnet_inventory`, #2779), two write tools
+   (phase 3).
 2. **`tools/list` depends on the launch configuration and the caller's
    authorization, never on runtime state.** The 2026-07-28 revision forbids a
    list that varies per connection. Write tools appear only when the profile
@@ -244,10 +251,15 @@ Rules:
    session never changes the list.
 3. **Every tool returns `structuredContent` with an `outputSchema`**, plus a
    short text rendering of the same result.
-4. **Targets are numeric.** A device is an instance, or `dnet:instance` or
-   `dnet:0xMAC` for a routed one, in the shared target grammar. An object is
-   `type:instance` (`ai:1`, `analog-output:3`). Write tools never resolve a
-   target by name, because names are attacker-controlled strings.
+4. **Targets are numeric.** A device is an instance, `dnet:instance` for
+   the one claiming it on that network, or the address of a device in the
+   discovery table (`ip:port`, `mstp:N`, `bip6:0xVMAC`, `dnet:0xMAC` behind
+   a router, `dnet:0xMAC:one-station` for a MAC that looks like a broadcast
+   but is one station), in the shared target grammar (#2560). Devices are known, allowed
+   and cached by address, so two networks holding one instance are two
+   devices, and an instance two addresses claim is refused, naming both. An
+   object is `type:instance` (`ai:1`, `analog-output:3`). Write tools never
+   resolve a target by name, because names are attacker-controlled strings.
 5. **Values cross in two forms:** the display string from `format`, and
    its typed form, `format::Datum`, the CLI's JSON shape (`72.5`, `{ "value":
    62, "name": "degrees-fahrenheit" }`, ...). Writes take only a typed form
@@ -265,7 +277,7 @@ openWorldHint: false`.
 
 | Tool | Phase | Annotations | Inputs (outline) | Result (outline) |
 |---|---|---|---|---|
-| `bacnet_discover` | 1 | RO, idempotent | `send` (default true), `scope` (local, network, directed, global), `network`, `address`, `range`, `wait_s` (1 to 30), `cursor` | devices: instance, address, network, vendor, max APDU, segmentation, last seen; names only on request |
+| `bacnet_discover` | 1 | RO, idempotent | `send` (default true), `scope` (local, network, directed, global), `network`, `address`, `range`, `wait_s` (1 to 30), `cursor` | devices: instance, address, network, vendor, max APDU, segmentation, last seen; names only on request; a cursor naming the last row listed (instance, network, MAC), so the next page starts after it (#2606) |
 | `bacnet_find_object` | 1 | RO | `name`, `description`, `object` or `types`; `range`, `cursor` | matches: device, object, name and description (untrusted); devices incomplete or skipped |
 | `bacnet_network_map` | 1 | RO | `send`, `network`, `wait_s`, `bbmd` and `bbmds` (built in #2102) | routers and the networks they reach; networks with routers, speed, rate and devices; with `bbmd`, the BBMDs' BDT and FDT and a consistency verdict |
 | `bacnet_read` | 1 | RO, idempotent | `device`, `reads` (up to 100: object, properties or `all`/`required`, index), `preset` (`point`, `device`), `format` (display, typed, both) | results per property: value or BACnet error; `via` rpm or rp |
@@ -276,6 +288,8 @@ openWorldHint: false`.
 | `bacnet_alarms` | 1 | RO | `device`, `max`, `summaries`, `cursor` | event summaries: object, event state, acknowledgment, timestamps, notify type, priorities; the alarm and enrollment summaries on request |
 | `bacnet_watch` | 2 | RO, not idempotent | `points` (1 to 32: device, object, property), `cursor` | each point's values and watch state, or `changed: false` without values when unchanged since the cursor's call; a cursor holding the hub's sequence number |
 | `bacnet_decode` | 1 | local, pure | `hex`, `link` (bip, bip6, mstp, sc, npdu, apdu, auto) | decoded layers as a field tree and a one-line summary; no traffic, so it works in passive mode |
+| `bacnet_export_223` | after 4 (#2436), experimental | RO | `device`, `base_iri`, `types`, `write_priority`, `cursor` | a page of the device's points as a proposed Standard 223 model in Turtle (a second text block, a document of its own under 24 kB unless one point alone is larger) and a summary of the page: objects listed and matching, the page's start, points by type and unmapped units; a cursor holding the next object's place among the matching ones and a fingerprint of them, so a list changed between pages is refused |
+| `bacnet_inventory` | after 4 (#2779) | RO, idempotent | `device`, `types`, `values`, `settings`, `details`, `cursor` | a page of the device's point records with the CLI's JSON field names, device text enveloped, under 24 kB unless one record alone is larger; objects listed and matching, by type, the page's start, what remains and the next object, and why the page ended (`ended`); the page's problems (count, objects, the first ten); paged and fingerprinted as the 223 export, read in batches (`Device::point_records`, #2785) |
 | `bacnet_write` | 3 | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false` | `device`, `writes` (1 to 20: object, property, index, typed value or null to relinquish, priority), `batch` (WPM), `reason` | outcome per write (ack, error, timeout, not sent), ledger ids, a revert hint |
 | `bacnet_revert` | 3 | destructive | ledger ids, or all of this principal's | outcome per entry |
 
@@ -353,14 +367,14 @@ the user.
 
 | URI | Content | A subscription means |
 |---|---|---|
-| `bacnet://devices` | the discovery table's first page, sorted by instance; `next` names the next page when truncated | updated on I-Am arrivals and losses, at most once a second |
-| `bacnet://devices/after/{instance}` | the page of devices above `{instance}` (#2116) | as `bacnet://devices`; a listen stream follows at most 16 pages |
+| `bacnet://devices` | the discovery table's first page, listed by instance, then address; `next` names the next page when truncated | updated on I-Am arrivals and losses, at most once a second |
+| `bacnet://devices/after/{instance}/{network}/{mac}` | the page of devices after that row, listed by instance then address (#2116, #2589) | as `bacnet://devices`; a listen stream follows at most 16 pages |
 | `bacnet://device/{instance}` | the device summary (cached) | none |
 | `bacnet://device/{instance}/object/{type}:{n}` | the point preset | one managed SubscribeCOV per object with a finite lifetime (300 s, renewed), or polling at 10 s or slower when the device refuses COV |
 | `.../property/{prop}` | one property | SubscribeCOVProperty, or polling |
 | `bacnet://alarms`, `bacnet://device/{instance}/alarms` | active and unacknowledged alarms | GetEventInformation polled (60 s per device, rate limited) |
-| `bacnet://session` | level, expiry, grants, limits, rate meter, COV footprint | updated on arm, disarm or expiry |
-| `bacnet://ledger` | this principal's ledger entries still in effect | updated on each settle (empty until phase 3) |
+| `bacnet://session` | level, expiry, grants, limits, rate meter, COV footprint, routed path limits and the reject counters (read-only, #2667) | updated on arm, plan-grant spend, or expiry (#2160) |
+| `bacnet://ledger` | this principal's ledger entries still in effect | updated on each settle or revert (#2160) |
 
 Mechanics:
 
@@ -403,14 +417,17 @@ As built (#2067), and where it differs from the plan above:
   `bacnet_watch` stays the fallback for hosts that don't subscribe.
 - The SDK asks for the accepted filter synchronously, before the
   acknowledgment. The watches are taken there and held for the stream,
-  matched by its URI list; a point URI needs its device in the discovery
-  table, which a synchronous copy tracks. The SDK repeats a URI asked for
-  twice in the acknowledgment; it is watched once. A reservation no stream
-  claims is released by a sweep (about 90 s); at most 16 wait at once.
+  matched by the ticket of the request that made them (the SDK runs the
+  filter and the stream in that request's task) and by its URI list, so a
+  stream refused at its start frees only its own (#2157); a point URI
+  needs its device in the discovery table, which a synchronous copy
+  tracks. The SDK repeats a URI asked for twice in the acknowledgment; it
+  is watched once. A reservation no stream claims within 30 s is released
+  by the next reservation or the once-a-minute sweep, so within 90 s; at
+  most 16 wait at once.
 - `bacnet://device/{instance}` has no subscription meaning and is not
-  honoured. The session and ledger resources are honoured but don't send
-  updates: phase 3 (#2068) shows writes, arming and grants in them and
-  left the notifications on arming and settling for later.
+  honoured. The session and ledger resources send updates since #2160
+  (see §7.4).
 - The per-process cap is the hub's, and counts points still cancelling, so
   the device-side footprint stays bounded.
 - Charging: the hub's requests run under its own account and token bucket
@@ -439,7 +456,7 @@ model that device-reported strings are data and that writes need approval.
 1. **Reads by default, writes by grant, dangerous almost never.** This is
    the TUI's model carried over.
 2. **Policy lives in one place, on the server, and is checked twice**: when
-   the plan is made and again by the engine before sending, as the TUI's
+   the plan is made and again by the client before sending, as the TUI's
    write worker does today.
 3. **Annotations and elicitation are UX, not enforcement.**
 4. **Nothing returned from the network may drive a write without a person
@@ -492,15 +509,29 @@ over multi round-trip requests is two calls rather than one await:
 `approve` answers `Approved(via)`, `Ask { arm }` (return the form and a
 sealed state; the retry confirms) or `Refused { reason }`. A decline, an
 expired state or a missing capability is a refusal reason on the retry
-(`declined`, `confirmation-expired`, `elicitation-unsupported`). Phase 4's
-`TuiApprover` will need the waiting form back, and can add it then.
+(`declined`, `confirmation-expired`, `elicitation-unsupported`). For an
+older client (#2158) the tool call itself sends the form and waits for
+the answer after `Ask`, then runs the retry; the approver still doesn't
+wait.
+
+Phase 4 (#2185) adds the waiting form beside it, `WaitingApprover`: its
+`approve` holds the call, with no lock, until a person answers on a
+channel the server controls, and answers `Approved(via)` or `Refused`,
+never `Ask`. `TuiApprover` is its one implementation. The existing
+approvers and their tests are unchanged. Because the TUI holds the
+workspace's lock for its whole session, an attached write can't open the
+desk itself: on confirmation the TUI lends its desk, and the write runs
+there as the agent's (its ledger entries name the agent's principal),
+re-read first, at the TUI session's level. A revert over the socket is
+confirmed the same way, at the tier of the writes it undoes, and the
+lent desk checks the TUI session may still write before it sends.
 
 | Approver | Verified by the server | Phase |
 |---|---|---|
 | `Deny` | n/a (the default) | 3 |
-| `ClientElicitation`: a form through multi round-trip requests | no, so T1 only and opt-in | 3 |
+| `ClientElicitation`: a form through multi round-trip requests, or on an older client the server's own elicitation request (#2158) | no, so T1 only and opt-in | 3 |
 | `PlanGrant` (`PlanApprover` as built): a commissioning plan a person approved once, at T3, through a verified channel (device set, property allowlist, priority range, write budget, expiry of 8 h or less) | yes | 3 |
-| `TuiApprover`: the attached TUI's own preview dialog, with an "agent request" banner, the 300 ms key debounce and the 120 s auto-decline | yes | 4 |
+| `TuiApprover`: the attached TUI's own preview dialog, with an "agent request" banner, the 300 ms key debounce and the 120 s auto-decline. As built (#2185): every tier (T1 Enter, T2 `y`, T3 the device instance typed); the TUI's write session must be armed; requests queue one at a time, oldest first, at most 4 held, the rest refused (`approval-queue-full`); a decline, the timeout, the TUI ending or its session ending is `declined`, audited by the agent's session; a call never waits past 490 s; audited `confirmed_via: "tui"`, `approved_by:` the TUI's OS user | yes | 4 |
 | `UrlApprover`: an approval page behind the same identity provider, same subject or a permitted second person | yes | 5 |
 
 Every approval is audited with `via` and `by`.
@@ -510,7 +541,7 @@ Every approval is audited with `via` and `by`.
 The TUI's prepare, preview and execute steps map onto the 2026-07-28
 multi round-trip requests (MRTR):
 
-1. **First call.** The engine checks the grant, the level and the profile
+1. **First call.** The client checks the grant, the level and the profile
    policy, reads the pre-image, builds the preview and computes the tier. A
    blocked write is refused with nothing sent.
 2. **Approval.** Unless a plan grant covers the write, the server returns an
@@ -563,19 +594,66 @@ As built (#2068), and where it differs from the steps above:
   arms a 15-minute session (audited `arm`, `confirmed_via: elicitation`);
   with `never`, only a plan grant arms MCP writes. There is no separate
   arm tool, so the tool list stays two write tools.
-- On a client older than 2026-07-28, or one that doesn't declare form
-  elicitation, a write needing confirmation is refused
-  (`elicitation-unsupported`): the older server-initiated elicitation
-  isn't used yet. Plan grants work for every client.
+- On a client older than 2026-07-28 that declares form elicitation (or
+  the capability without a mode, which meant the form before URL
+  elicitation), the server sends the same form as its own
+  `elicitation/create` request over the session (#2158), through `rmcp`'s
+  `Peer::send_request_with_option`. The call waits until 5 s before the
+  sealed state's lifetime ends (so an answer it takes is one the retry
+  honours), until the tool call is cancelled, or until the server shuts
+  down; then it cancels the request at the client itself, since the
+  SDK's request handle does that only on its own timeout. One such
+  request waits at a time: the slot is claimed before the preview, so
+  meanwhile another write no plan grant covers is refused
+  (`confirmation-pending`) before anything is read or sealed, unasked. The call waits holding no
+  lock, neither the workspace's nor the write state's, then hands the
+  answer to the retry path as if
+  the client had retried: the sealed state, which never leaves the
+  server, is opened, the targets are read again and a stale preview is
+  refused. Accepting is audited `confirmed_via: "server-elicitation"`
+  (`approved_by: client`, T1 only, as for the form): it is the same
+  client claim, but an audit reader can tell the older flow from multi
+  round-trip requests. Declining or cancelling is `declined`, nothing
+  sent, as for the form; no answer in time, an error answer, the call
+  cancelled or a shutdown is `confirmation-expired` (the audit's `why`
+  says which), nothing sent; with
+  `mcp_arm = "elicit"` a confirmation arms the session as the form does.
+  A client that declares neither, or URL elicitation only, is refused
+  (`elicitation-unsupported`). Plan grants work for every client.
 - A plan grant (`[mcp.plan]`) is approved in a terminal by `bacnet mcp
   authorize`, which names what it lets through without a prompt; it runs
-  for its `hours` (8 at most) from that authorization, and its write budget
-  counts per process. While one is in force, a write it doesn't cover is
+  for its `hours` (8 at most) from that authorization. Its write budget is
+  counted in the workspace beside the ledger, keyed to the authorization
+  (#2159): `bacnet mcp authorize` starts the count at zero, before it
+  saves the authorization, and a write the plan covers is counted, under
+  the workspace's lock, before it goes on the wire; a crash between the
+  two costs at most that write. The count a running server has seen is a
+  floor: a file put back from a backup or a sync can't lower it. A count the server can't read for this
+  authorization (missing, unreadable, corrupt or another
+  authorization's) or can't save refuses the plan's writes
+  (`plan-budget-unavailable`): none of these can give budget back, and
+  authorizing again is the way out. A server that starts without a count
+  to trust logs a warning saying so, and `bacnet://session` shows the
+  count as unavailable, with why, rather than as zero. While one is in force, a write it doesn't cover is
   refused (`outside-plan`) rather than offered to the client.
 - `bacnet_revert` needs no prompt and no armed session, as in the TUI, and
   reverts only this principal's MCP entries.
-- `bacnet://ledger` and `bacnet://session` show the writes, but don't yet
-  notify on arming or settling.
+- `bacnet://ledger` and `bacnet://session` show the writes, and notify
+  their subscribers (#2160): the session on arming, on each plan-grant
+  spend (so its exhaustion too), and when the armed session or the plan
+  grant runs out, which a server task announces with no request
+  arriving (the plan's end, a wall-clock time, is looked at again at
+  least every minute, so a clock step can't hide it); the ledger when
+  one of this server's writes is recorded as `sending` and again when it
+  settles (a refused write's row comes and goes), when a revert settles,
+  or when it settles an entry left `sending`. Streams and legacy
+  subscriptions take the signals when the subscription is made, before
+  it is acknowledged, so no change after that is missed. There is no
+  separate disarm: a session ends by expiring. Each resource has one
+  watch channel, waited on like a point's change signal, so bumps made
+  while a notification is going out are announced once; a stream on
+  both hears one update per arm, settle and revert. The ledger is shared
+  with the TUI, whose changes aren't announced.
 
 A write already sent always completes and is recorded; cancellation never
 interrupts it, as in the TUI's write worker.
@@ -712,22 +790,53 @@ the slow-network default matters.
   user A can't redeem user B's approval or cursor. TLS is required unless the
   bind is loopback.
 
-## 9. Future phases: TUI-attached mode and the daemon
+## 9. TUI-attached mode (done) and the daemon
 
 **TUI-attached mode (phase 4).** While the TUI is open, MCP requests enter
 as another command source through a local socket listener in the TUI
-process. Reads go to the shared engine, so agent load shows on the TUI's rate
+process. Reads go to the shared client, so agent load shows on the TUI's rate
 meter. A write's preview goes to a `TuiApprover`, which opens the existing
 preview dialog with a banner naming the agent request. On confirmation the
-engine executes, settles the ledger and audits, and the MCP call returns the
+client executes, settles the ledger and audits, and the MCP call returns the
 outcome; a decline or the 120 s timeout returns `declined`. This is the
 verifiable approver for T2 and T3: a person on a UI the server controls, one
 transport, one ledger, one rate budget, and no contention for UDP 47808.
-Approvals queue one at a time; there is no "approve all". An agent pane lists
-every MCP call and its cost.
+Approvals queue one at a time; there is no "approve all". An agent pane
+(screen 8) lists every MCP call and its cost, newest first, in a ring of the
+latest 500 that counts what it drops, and the requests waiting with their
+ages. The sessions push each call into a ring under a std mutex held only for
+the push; the TUI copies it on a tick with `try_lock`, so a frame never waits
+on a session (#1498: no lock across an await, none awaited at all).
+
+As built (#2185), three decisions close the phase:
+
+- **Disarming refuses the queue at once.** When the TUI's write session
+  disarms (`W`, or it runs out), every request it holds, the one on screen
+  included, is refused `not-armed` there and then, rather than when the
+  person later confirms it. Nothing could be sent without arming again, and
+  the agent hears at once instead of waiting out the dialog.
+- **The meter counts by account.** A request is an agent's when it is
+  charged to an agent's call account (`Account::agent`) or to the agents'
+  watch hub; the request limits remember that for each slot on the meter.
+  The re-read before an agent's write is charged to its call, so it shows
+  as the agent's on the pane's cost column and on the meter alike, which
+  the watch list's title and `bacnet://session` give as the agents' share.
+- **`bacnet://session` reports the TUI's arming**, read-only (`tui.armed`),
+  so an agent can tell whether a write could be confirmed now.
+
+Agent hosts often end a tool call after about 60 s, while the dialog waits up
+to 120 s; the pane shows each waiting request's age, and the guide advises
+raising the host's tool timeout where it has one.
+
+The agents' sessions run on a Tokio runtime of the listener's own, whose
+threads the TUI's panic hook recognizes by name: a bug an agent's request
+reaches ends that agent's session, audited, without restoring the terminal
+(#2203). The client, its low-level client and transport stay on the TUI's runtime; the
+sessions reach them through Tokio's synchronization primitives, which work
+across runtimes.
 
 **Background daemon (phase 4b, optional).** One background process per
-profile owns the transport, the client, the engine and the MCP endpoints,
+profile owns the transport, the low-level client, the `Client` and the MCP endpoints,
 and the TUI attaches and detaches. It survives the TUI exiting and is
 reattached on the next start. Defaults: no network endpoint (agents connect
 through `bacnet mcp connect`), read-only while unattended (write tools return
@@ -748,8 +857,8 @@ image, and a `.mcpb` bundle for Claude Desktop.
 | 0 | #2065 | `bacnet-ops` read side; this document | CLI and TUI suites pass unchanged (insta snapshots, the in-process lab, the class-table pin test, which moved with the table); `bacnet-ops` passes `check-default-features.sh` and the file-size cap; no snapshot churn |
 | 1 | #2066 | `bacnet-mcp` with `stdio`; `bacnet mcp serve` behind `mcp`; the nine read tools; untrusted envelope; error mapping; signed cursors; per-call caps; per-principal and per-network limits; the `[mcp]` profile table; `survey_site` and `investigate_point`; `mcp` classified `Read` | a stdio integration test drives a site survey against the in-process lab; `tools/list` has no write tool in any configuration; `--passive` builds no client and sends nothing; 500 reads stay within the caps and a slow network is held to 2 a second; an injection fixture comes back sanitised, enveloped and capped; stdout carries only JSON-RPC; trend paging survives three pages and `summary` matches a brute-force computation; a docs page and changelog |
 | 2 (done) | #2067 | the watch hub; resources and templates; `subscriptions/listen` with caps; the alarm, session and ledger resources; `bacnet_watch` | two listeners on one point make one BACnet subscription and the last one leaving cancels it; a device refusing COV falls back to polling with `source: poll`; no lifetime-0 subscription; a notification storm is coalesced and drops counted; shutdown completes each listen stream and cancels every subscription |
-| 3 (done) | #2068 | `tui/safety/*` and the engine half of the write worker move to `bacnet-ops::safety` (the TUI keeps an adapter); `bacnet_write`, `bacnet_revert`; the `Approver` trait with `ClientElicitation`, `PlanGrant` and `Deny`; integrity-protected state; `mcp_writes = "never" \| "elicit"` (default `never`); the new audit fields | with `never` the write tools are absent; with `elicit` a T1 write is previewed, confirmed, sent and ledgered while T2, T3 and priority 6 are refused; tampered, expired, replayed or cross-principal state is refused and nothing sent; a stale pre-image gives `refused: stale`, audited; a timeout leaves an `unknown` entry; revert restores the pre-image; the TUI lists MCP entries marked `front_end: mcp`; plan-grant writes run without prompts and are audited; the TUI's write tests still pass |
-| 4 | after 0.15 | TUI-attached mode | an agent's T2 or T3 write executes only after the TUI confirmation; another uid is refused and audited; agent reads share the rate meter; frame tests cover the banner and queue |
+| 3 (done) | #2068 | `tui/safety/*` and the client half of the write worker move to `bacnet-ops::safety`, since #2560 `bacnet-tool::safety` (the TUI keeps an adapter); `bacnet_write`, `bacnet_revert`; the `Approver` trait with `ClientElicitation`, `PlanGrant` and `Deny`; integrity-protected state; `mcp_writes = "never" \| "elicit"` (default `never`); the new audit fields | with `never` the write tools are absent; with `elicit` a T1 write is previewed, confirmed, sent and ledgered while T2, T3 and priority 6 are refused; tampered, expired, replayed or cross-principal state is refused and nothing sent; a stale pre-image gives `refused: stale`, audited; a timeout leaves an `unknown` entry; revert restores the pre-image; the TUI lists MCP entries marked `front_end: mcp`; plan-grant writes run without prompts and are audited; the TUI's write tests still pass |
+| 4 (done) | #2185, #2201 | TUI-attached mode: the socket (Unix) and named pipe (Windows) listener, `bacnet mcp connect`, `TuiApprover` and the agent pane | an agent's T2 or T3 write executes only after the TUI confirmation; another uid is refused and audited; agent reads share the rate meter, attributed to the agents as the pane counts them; frame tests cover the banner, the queue and the agent pane; disarming refuses the queue at once |
 | 4b | after 0.15, optional | background daemon | survives TUI exit and reattaches with the same ledger; a crash mid-write leaves `sending`, which becomes `unknown` on restart; a protocol mismatch is handled as specified |
 | 5 | after 0.15 | Streamable HTTP and OAuth, multi-user | conformance against an SDK client; wrong audience 401, missing scope 403; cross-user redemption refused; starts only with TLS and OAuth or an explicit loopback bind; interop with a real provider as a manual check |
 | 6 | after 0.15 | standalone binary, packaging | builds without the TUI tree; release smoke test over HTTPS; image runs as non-root on a read-only filesystem |
@@ -767,10 +876,10 @@ that discusses BACnet is checked for overlap with the standard.
 
 So the core value lives in well-annotated tools, and subscriptions,
 elicitation and tasks are enhancements with tool-only fallbacks. On a client
-older than 2026-07-28, a write needing approval was to use the older
-server-initiated elicitation when the client supports it, and be refused
-otherwise. As built (#2068), it is always refused there
-(`elicitation-unsupported`, §7.4); plan grants work for every client.
+older than 2026-07-28, a write needing approval uses the older
+server-initiated elicitation when the client declares it (#2158, §7.4),
+and is refused otherwise (`elicitation-unsupported`); plan grants work
+for every client.
 
 ## 12. Risks
 

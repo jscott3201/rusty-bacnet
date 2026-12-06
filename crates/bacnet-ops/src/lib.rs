@@ -6,39 +6,134 @@
 //! every front end reads targets, values and devices the same way and
 //! obeys the same request limits:
 //!
-//! - [`bbmd`]: B/IP broadcast management tables as plain data, the survey
-//!   that follows them and the consistency check over them;
-//! - [`class`]: what each command does to a device (read, write or device
-//!   management), the table the front ends' safety levels share;
-//! - [`target`] and [`destination`]: the target grammar (`192.168.1.10`,
-//!   `1234`, `2:1234`, `bip6:0x0004D2`, `mstp:5`, ...) and how a target
-//!   becomes a service destination, routed when it must be;
+//! - [`target`]: the target grammar (`192.168.1.10`, `1234`, `2:1234`,
+//!   `bip6:0x0004D2`, `mstp:5`, ...);
 //! - [`parse`]: the object, property and value grammar (`ai:1`,
 //!   `present-value[3]`, `72.5@8`);
-//! - [`format`](mod@format) and [`label`]: values as display text, and how objects,
-//!   properties and priorities are named;
+//! - [`format`](mod@format) and [`label`]: values as display text, and how objects
+//!   and properties are named;
 //! - [`limits`]: the global request-rate cap, the one-request-per-device
 //!   gate, rates per network and per-caller accounts;
-//! - [`decode`]: frames, NPDUs and APDUs decoded into summaries and
-//!   field trees, with no traffic;
-//! - [`engine`]: the read operations (properties, the object list, a device
-//!   summary, trend log pages and alarms), Who-Is and the BBMD table reads
-//!   over those limits;
-//! - [`watch`]: the watch hub, one managed COV subscription or poller per
-//!   point however many listeners share it, holding the latest values;
-//! - [`safety`]: the write-safety core the TUI and the MCP server share:
-//!   levels, tiers, previews, the ledger, the audit log, the workspace lock
-//!   and the engine half of a write (#2068).
+//! - [`client`](mod@client): [`Client`], the high-level client: its connect
+//!   builders ([`Client::bip`] and the others), and discovery over those
+//!   limits: devices ([`Discover`]) and the devices that hold an object
+//!   ([`Find`]), each a local broadcast unless it names another [`Scope`];
+//! - [`device`]: [`DeviceAddress`], where a device answers, and the
+//!   [`Device`] handle, pinned to an address or following an instance, whose
+//!   methods are the read operations (properties, the object list, a device
+//!   summary, trend log pages and alarms);
+//! - [`reading`](mod@reading): what a read names ([`PropertyRef`], from
+//!   text such as `"ai:1 pv"`) and returns: a [`Value`] (typed data, display
+//!   text and the octets sent), a [`Reading`] a property, the
+//!   [`Readings`] of a bulk read, which reports a refused property in its
+//!   row and keeps what was read when the device stops answering, and an
+//!   object's [`ObjectRead`];
+//! - [`write`](mod@write): the write calls' parts: [`Priority`], the
+//!   [`WritePolicy`] that refuses priorities 1, 2, 5 and 6 unless allowed,
+//!   what [`Device::write`] and [`Device::relinquish`] send and return
+//!   ([`Written`], [`PriorityView`]), and what
+//!   [`Device::preview_write`] reads ([`WritePreview`]);
+//! - [`inventory`]: a device's objects as [`PointRecord`]s
+//!   ([`Device::inventory`], or some of them, a page a call:
+//!   [`Device::point_records`]): each one's name, units, state texts and
+//!   whether it takes commands, with its value when asked, read in batches
+//!   and written as JSON or CSV;
+//! - [`error`](mod@error): [`OpsError`], why a call failed as a whole;
+//! - [`raw`]: the reading layer under them, for front ends that run their
+//!   own request jobs, failing with the low-level client's errors;
+//! - [`export`]: an inventory in another model's terms, so far an
+//!   experimental Standard 223 point list in Turtle (#2436);
+//! - [`arrival`]: every I-Am this node receives, one [`IAmArrival`] per
+//!   frame from the transport's frame tap ([`IAmArrivals`]), with its
+//!   arrival time and who put it on the link: the device, a forwarding
+//!   BBMD or a router;
+//! - [`sc_report`]: what a BACnet/SC TLS connection negotiated, decoded
+//!   once for every front end ([`Client::sc_link`]), with the note beside a
+//!   key-exchange policy that is not the default and the hint after a
+//!   refusal;
+//! - [`watch`]: watching points: [`Client::watch`] gives a [`Watch`], a
+//!   stream of each point's [`Update`]s (its latest value, how it came, and
+//!   how its watch goes, [`CovSupport`] included), over the watch hub, one
+//!   managed COV subscription or poller per point however many listeners
+//!   share it.
+//!
+//! The parts only the `bacnet` tool uses (the write-safety core, command
+//! classes and the BBMD survey) are the `bacnet-tool`
+//! crate (#2560).
 
-pub mod bbmd;
-pub mod class;
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
+pub mod arrival;
+pub mod client;
 pub mod decode;
-pub mod destination;
-pub mod engine;
+pub mod device;
+pub mod error;
+pub mod export;
 pub mod format;
+pub mod inventory;
 pub mod label;
 pub mod limits;
+pub mod octets;
 pub mod parse;
-pub mod safety;
+pub mod raw;
+pub mod reading;
+pub mod sc_report;
 pub mod target;
 pub mod watch;
+pub mod write;
+
+pub use arrival::{IAmArrival, IAmArrivals};
+pub use client::{
+    Client, Discover, Find, ResolveScope, RoutedPath, RoutedPathStatus, RoutedPaths,
+    RouterDiscovery, Scope,
+};
+pub use device::{Device, DeviceAddress};
+pub use error::OpsError;
+pub use format::{PropertyError, Value};
+pub use inventory::{Inventory, InventoryOptions, PointRecord, PointRecords};
+pub use reading::{IntoObject, IntoProperty, ObjectRead, PropertyRef, Reading, Readings};
+pub use watch::{CovSupport, Update, Watch, WatchControl, WatchSettings};
+pub use write::{
+    IntoWriteValue, Priority, PriorityView, WriteDenied, WritePolicy, WritePreview, Written,
+};
+
+/// One station, as a [`Scope::Directed`] Who-Is or Who-Has names it: on the
+/// local link ([`Station::local`]), on another network by its address alone
+/// ([`Station::remote`], through the router the client knows for it, or a
+/// local broadcast naming that network while it knows none), or through a
+/// named router ([`Station::routed`]). A [`DeviceAddress`] converts with
+/// `.into()`. The low-level client's type, re-exported so an application
+/// needs no direct `bacnet-client` dependency to name one.
+pub use bacnet_client::client::Station;
+
+/// Where a routed path's size limit comes from ([`RoutedPathStatus::source`]):
+/// the default, a limit set by hand, or one learned from a router's too-long
+/// reject. The low-level client's type, re-exported as [`Station`] is.
+pub use bacnet_client::client::RoutedPathLimitSource;
+
+/// The BACnet/SC key-exchange policy (`ScNodeTlsConfig::with_key_exchange_policy`
+/// takes one; `prefer-hybrid`, `classical-only` and `hybrid-required` parse
+/// with `FromStr`), the group and kind a handshake settled on, the typed
+/// refusal, and the transport's own report of a session; and the peer chain
+/// limit, the most certificates a hub may present
+/// (`ScNodeTlsConfig::with_peer_chain_limit` takes one, 1 to 16, 4 by
+/// default; #2889); and the hub check of a node's hub dials, its name check
+/// (`ScNodeTlsConfig::with_hub_name_check`, required by default) and key
+/// pins (`with_hub_key_pins`, at most 8), with what a session learned of
+/// each (#2855). They build without `sc-tls`. [`sc_report`] turns them into
+/// what a front end shows.
+pub use bacnet_transport::sc::{
+    ScHubKeyPins, ScHubNameCheck, ScHubNameCheckParseError, ScKeyExchangeFailure,
+    ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy, ScKeyExchangePolicyParseError,
+    ScKeyPin, ScKeyPinOutcome, ScKeyPinParseError, ScPeerChainLimit, ScPeerNameOutcome,
+    ScTlsSession,
+};
+
+/// The BACnet/SC TLS configuration [`Client::sc`] takes, and the error its
+/// constructors return with the types its variants name, so an application
+/// needs no direct `bacnet-transport` dependency to load the site's PEM files.
+#[cfg(feature = "sc-tls")]
+#[cfg_attr(docsrs, doc(cfg(feature = "sc-tls")))]
+pub use bacnet_transport::sc_tls::{
+    ScCertificateForm, ScKeyForm, ScNodeTlsConfig, ScPemFault, ScTlsConfigError, ScTlsInput,
+};

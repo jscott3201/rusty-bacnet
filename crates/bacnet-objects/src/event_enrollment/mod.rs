@@ -6,9 +6,10 @@ use bacnet_types::bitstring::EventTransitionBits;
 use bacnet_types::constructed::{
     BACnetDeviceObjectPropertyReference, BACnetEventParameter, FaultParameters,
 };
+#[cfg(test)]
+use bacnet_types::enums::ErrorCode;
 use bacnet_types::enums::{
-    ErrorClass, ErrorCode, EventState, EventType, NotifyType, ObjectType, PropertyIdentifier,
-    Reliability,
+    EventState, EventType, NotifyType, ObjectType, PropertyIdentifier, Reliability,
 };
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, PropertyValue, StatusFlags};
@@ -21,9 +22,86 @@ use crate::event::{
 use crate::property_metadata::PropertyMetadata;
 use crate::traits::BACnetObject;
 
+/// Implement `KeepsReporting` (`write_config::reporting`) for an Event or
+/// Alert Enrollment, which holds the kept rows in its own
+/// fields and a `ReportingStore` in `reporting_store` (#2331).
+///
+/// `parameters: lend, restore, after` names the object's own side of the
+/// event algorithm parameters its type keeps: the method that lends them,
+/// the one that takes saved ones back, and the function a staged write of
+/// one is checked by. An Alert Enrollment keeps none.
+macro_rules! keep_enrollment_reporting {
+    (
+        $object:ty
+        $(, takes_notify_type: $takes:path)?
+        $(, parameters: $lend:ident, $restore:ident, $after:path)?
+    ) => {
+        #[cfg(feature = "event-reporting")]
+        impl $crate::write_config::reporting::KeepsReporting for $object {
+            fn reporting_store(&mut self) -> &mut $crate::write_config::reporting::ReportingStore {
+                &mut self.reporting_store
+            }
+
+            fn reporting_store_ref(&self) -> &$crate::write_config::reporting::ReportingStore {
+                &self.reporting_store
+            }
+
+            fn reporting_rows(&self) -> $crate::write_config::reporting::ReportingRows {
+                #[allow(unused_mut)]
+                let mut rows = $crate::write_config::reporting::ReportingRows {
+                    notification_class: self.notification_class,
+                    event_enable: self.event_enable,
+                    notify_type: self.notify_type,
+                    event_detection_enable: self.event_detection_enable,
+                    options: self.event_history.options.clone(),
+                    description: self.description.clone(),
+                    algorithm: Default::default(),
+                };
+                $(rows.algorithm = self.$lend();)?
+                rows
+            }
+
+            fn restore_reporting_rows(
+                &mut self,
+                saved: &$crate::write_config::ReportingWriteConfig,
+            ) {
+                $crate::write_config::reporting::RowFields {
+                    notification_class: &mut self.notification_class,
+                    event_enable: &mut self.event_enable,
+                    notify_type: &mut self.notify_type,
+                    event_detection_enable: &mut self.event_detection_enable,
+                    options: &mut self.event_history.options,
+                    description: &mut self.description,
+                }
+                .restore(saved);
+                $(self.$restore(&saved.algorithm);)?
+            }
+
+            $(
+                fn parameter_after(
+                    &self,
+                    rows: &mut $crate::write_config::AlgorithmWriteConfig,
+                    write: &$crate::durable::PendingWrite,
+                ) -> Result<(), bacnet_types::error::Error> {
+                    $after(rows, write)
+                }
+            )?
+
+            $(
+                fn takes_notify_type(&self, notify_type: bacnet_types::enums::NotifyType) -> bool {
+                    $takes(notify_type)
+                }
+            )?
+        }
+    };
+}
+
 mod alert;
+mod creation_only;
+#[cfg(feature = "event-reporting")]
+mod kept;
 mod metadata;
-mod parameters;
+pub(crate) mod parameters;
 mod state;
 mod transition;
 pub use alert::AlertEnrollmentObject;
@@ -71,6 +149,9 @@ pub struct EventEnrollmentObject {
     /// Domain-tagged monitored value that caused the last OFFNORMAL transition
     /// (Clause 13.3.2 condition (c)). In-memory only.
     last_offnormal_value: Option<u64>,
+    /// The reporting settings a write set, kept in storage once the
+    /// enrollment opts in (#2331).
+    reporting_store: crate::write_config::reporting::ReportingStore,
 }
 
 impl EventEnrollmentObject {
@@ -117,6 +198,7 @@ impl EventEnrollmentObject {
             monitored_reference: None,
             cov_baseline: None,
             last_offnormal_value: None,
+            reporting_store: Default::default(),
         })
     }
 
@@ -157,9 +239,12 @@ impl EventEnrollmentObject {
         self.last_offnormal_value = None;
     }
 
-    /// Set the description string.
+    /// Set the description string. On an enrollment keeping its reporting
+    /// settings, a Description a write saved wins (#2364).
     pub fn set_description(&mut self, desc: impl Into<String>) {
-        self.description = desc.into();
+        if !self.kept_over_setter(PropertyIdentifier::DESCRIPTION) {
+            self.description = desc.into();
+        }
     }
 
     /// Set Object_Property_Reference, the property the enrollment monitors,
@@ -183,22 +268,50 @@ impl EventEnrollmentObject {
         Ok(())
     }
 
-    /// Set the structured event parameters.
+    /// Set the structured event parameters. On an enrollment keeping its
+    /// reporting settings, Event_Parameters a write saved win until
+    /// `clear_written_reporting` (#2331), as for the next setter and
+    /// [`set_time_delay_normal`](Self::set_time_delay_normal).
     pub fn set_event_parameters(&mut self, params: BACnetEventParameter) {
-        self.event_parameters = params;
-        self.pending = None;
+        if !self.kept_over_setter(PropertyIdentifier::EVENT_PARAMETERS) {
+            self.install_event_parameters(params);
+        }
     }
 
     /// Set the fault parameters for this event enrollment.
     pub fn set_fault_parameters(&mut self, fp: Option<FaultParameters>) {
-        self.fault_parameters = fp;
+        if !self.kept_over_setter(PropertyIdentifier::FAULT_PARAMETERS) {
+            self.fault_parameters = fp;
+        }
+    }
+
+    /// Take `params` as Event_Parameters, as a write, a setter and a
+    /// restore do: a delay counting under the old parameters is dropped.
+    fn install_event_parameters(&mut self, params: BACnetEventParameter) {
+        self.event_parameters = params;
+        self.pending = None;
+    }
+
+    /// Take `parameters` as a write of Fault_Parameters and a restore do.
+    /// The `none` choice is the unset form (#1417).
+    fn install_fault_parameters(&mut self, parameters: FaultParameters) {
+        self.fault_parameters =
+            (!matches!(parameters, FaultParameters::FaultNone)).then_some(parameters);
+    }
+
+    /// Take `delay` as Time_Delay_Normal, as a write, a setter and a
+    /// restore do: a delay counting under the old value is dropped.
+    fn install_time_delay_normal(&mut self, delay: Option<u32>) {
+        self.time_delay_normal = delay;
+        self.pending = None;
     }
 
     /// Set the event state.
     ///
     /// A configuration/seeding helper, not a lifecycle path — the evaluator
-    /// uses [`BACnetObject::set_event_state_internal`]. It honors the same
-    /// Clause 13.2.2.1 rule: while `Event_Detection_Enable` is FALSE the object
+    /// commits through
+    /// [`EventReporting::commit_event_transition`](crate::traits::EventReporting::commit_event_transition).
+    /// It honors the same Clause 13.2.2.1 rule: while `Event_Detection_Enable` is FALSE the object
     /// must read NORMAL, so a non-NORMAL seed is ignored rather than silently
     /// breaking the invariant. Without this the public API would offer a way
     /// around a guard the rest of the object enforces.
@@ -209,24 +322,35 @@ impl EventEnrollmentObject {
         self.event_state = state;
     }
 
-    /// Set the notification class.
+    /// Set the notification class. On an enrollment keeping its reporting
+    /// settings, a value a write saved wins until `clear_written_reporting`
+    /// (#2331), as for `Event_Enable`.
     pub fn set_notification_class(&mut self, nc: u32) {
-        self.notification_class = nc;
+        if !self.kept_over_setter(PropertyIdentifier::NOTIFICATION_CLASS) {
+            self.notification_class = nc;
+        }
     }
 
     /// Set `Event_Enable`: the transitions whose notifications are distributed.
     ///
     /// Flags outside the three named transitions are dropped.
     pub fn set_event_enable(&mut self, enable: EventTransitionBits) {
-        self.event_enable = enable & EventTransitionBits::all();
+        if !self.kept_over_setter(PropertyIdentifier::EVENT_ENABLE) {
+            self.event_enable = enable & EventTransitionBits::all();
+        }
+    }
+
+    fn kept_over_setter(&self, property: PropertyIdentifier) -> bool {
+        crate::write_config::reporting::setter_gives_way(&self.reporting_store, self.oid, property)
     }
 
     /// Set `Time_Delay_Normal` (the pTimeDelayNormal parameter). `None`
     /// restores the not-configured case, which takes on the
     /// `Event_Parameters` `Time_Delay` value (Clause 13.3 fallback).
     pub fn set_time_delay_normal(&mut self, delay: Option<u32>) {
-        self.time_delay_normal = delay;
-        self.pending = None;
+        if !self.kept_over_setter(PropertyIdentifier::TIME_DELAY_NORMAL) {
+            self.install_time_delay_normal(delay);
+        }
     }
 
     /// The pTimeDelay the stored `Event_Parameters` supply: the `time_delay`
@@ -286,26 +410,12 @@ impl BACnetObject for EventEnrollmentObject {
         &self.name
     }
 
-    fn enrollment_summary_capability_internal(&self) -> Option<EnrollmentSummaryCapability> {
-        // Any enrollment with a monitored reference can fault: the monitored
-        // object's fault and the configuration checks run before the
-        // parameters are looked at, so whatever Event_Parameters hold (`none`,
-        // an unmodeled alternative, Extended) its TO_FAULT is listed and
-        // acknowledged (#1868). Event_Detection_Enable FALSE is left to the
-        // summary and acknowledgment paths.
-        self.object_property_reference
-            .is_some()
-            .then(|| EnrollmentSummaryCapability {
-                event_type: self.event_type(),
-                last_transition: self.event_history.last_transition(),
-            })
-    }
-
     fn read_property(
         &self,
         property: PropertyIdentifier,
         array_index: Option<u32>,
     ) -> Result<PropertyValue, Error> {
+        crate::property_metadata::check_read_array_index(self, property, array_index)?;
         if property == PropertyIdentifier::STATUS_FLAGS {
             // Clause 12.12 fixes OVERRIDDEN and OUT_OF_SERVICE at FALSE;
             // IN_ALARM follows Event_State and FAULT follows Reliability.
@@ -406,6 +516,8 @@ impl BACnetObject for EventEnrollmentObject {
         value: PropertyValue,
         _priority: Option<u8>,
     ) -> Result<(), Error> {
+        crate::property_metadata::check_write_array_index(&*self, property, array_index)?;
+        crate::write_config::reporting::admit(self, property, array_index, &value)?;
         if property == PropertyIdentifier::NOTIFY_TYPE {
             // BACnetNotifyType is a closed three-value production {alarm,
             // event, ack-notification} (Clause 21); out-of-production values
@@ -455,19 +567,16 @@ impl BACnetObject for EventEnrollmentObject {
         }
         // EVENT_STATE is algorithmically derived (ASHRAE 135-2020 Clause 12.12)
         // and read-only over the network: a WriteProperty of EVENT_STATE falls
-        // through to WRITE_ACCESS_DENIED below. The evaluator sets it through
-        // the internal `set_event_state_internal` trait method instead, so the
+        // through to WRITE_ACCESS_DENIED below. The evaluator commits it
+        // through `EventReporting::commit_event_transition` instead, so the
         // network route and the internal lifecycle path no longer share an
         // access path (issue #130).
         if property == PropertyIdentifier::EVENT_PARAMETERS {
-            self.set_event_parameters(parameters::decode_event_parameters(value)?);
+            self.install_event_parameters(parameters::decode_event_parameters(value)?);
             return Ok(());
         }
         if property == PropertyIdentifier::FAULT_PARAMETERS {
-            // The context-tagged `none` choice is the unset form (#1417).
-            let parameters = parameters::decode_fault_parameters(value)?;
-            self.fault_parameters =
-                (!matches!(parameters, FaultParameters::FaultNone)).then_some(parameters);
+            self.install_fault_parameters(parameters::decode_fault_parameters(value)?);
             return Ok(());
         }
         if property == PropertyIdentifier::TIME_DELAY_NORMAL {
@@ -475,11 +584,9 @@ impl BACnetObject for EventEnrollmentObject {
             // the Clause 12.1.2 implementor's option the intrinsic types
             // already exercise, and is what makes the Clause 13.3 delay
             // asymmetry commissionable on an enrollment at all.
-            if let PropertyValue::Unsigned(v) = value {
-                self.set_time_delay_normal(Some(common::u64_to_u32(v)?));
-                return Ok(());
-            }
-            return Err(common::invalid_data_type_error());
+            let delay = parameters::written_time_delay_normal(&value)?;
+            self.install_time_delay_normal(Some(delay));
+            return Ok(());
         }
         if let Some(result) =
             self.event_history
@@ -496,38 +603,52 @@ impl BACnetObject for EventEnrollmentObject {
         Err(crate::common::unhandled_write_error(
             self.property_metadata().as_ref(),
             property,
-            array_index,
         ))
     }
 
-    /// Internal lifecycle path for the algorithmically-derived `Event_State`.
-    ///
-    /// The evaluator calls this — not `write_property(EVENT_STATE, …)` — so the
-    /// network route (which rejects `EVENT_STATE`) and the internal lifecycle
-    /// path are distinct (issue #130). Stores the modeled state verbatim; the
-    /// only caller is the trusted server evaluator.
-    ///
-    /// Refuses any non-NORMAL state while `Event_Detection_Enable` is FALSE.
-    /// Clause 13.2.2.1 prohibits transitions in that case,
-    /// and the server evaluator already skips such objects — this guard makes
-    /// the invariant hold by construction rather than by the caller
-    /// remembering, so a future caller cannot reintroduce the violation.
-    fn set_event_state_internal(&mut self, state: EventState) -> Result<(), Error> {
-        if !self.event_detection_enable && state != EventState::NORMAL {
-            return Err(common::write_access_denied_error());
-        }
-        self.event_state = state;
-        Ok(())
+    crate::traits::lend_enrollment_eval!();
+
+    crate::traits::lend_event_reporting!();
+
+    #[cfg(feature = "durable-writes")]
+    fn durable_writes(&mut self) -> Option<&mut dyn crate::durable::DurableWrites> {
+        self.durable_capability()
     }
 
+    fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+        Cow::Borrowed(metadata::EVENT_ENROLLMENT_PROPERTIES)
+    }
+}
+
+crate::write_config::reporting::impl_reporting_persistence!(EventEnrollmentObject, without_tags);
+keep_enrollment_reporting!(
+    EventEnrollmentObject,
+    parameters: lent_parameters, restore_parameters, kept::parameter_after
+);
+
+impl crate::creation::Creatable for EventEnrollmentObject {
+    const CREATION_ONLY_PROPERTIES: &'static [PropertyIdentifier] = creation_only::CREATION_ONLY;
+
+    fn initialize_property(
+        &mut self,
+        property: PropertyIdentifier,
+        value: PropertyValue,
+    ) -> Result<(), Error> {
+        creation_only::initialize(self, property, value)
+    }
+}
+
+/// The evaluator's private state lives on the object, and Reliability
+/// commits with its transition atomically.
+impl crate::traits::EnrollmentEval for EventEnrollmentObject {
     /// Snapshot the pending countdown and algorithm baselines for the server
     /// evaluator.
-    fn enrollment_eval_state_internal(&self) -> Option<EventEnrollmentEvalState> {
-        Some(EventEnrollmentEvalState {
+    fn eval_state(&self) -> EventEnrollmentEvalState {
+        EventEnrollmentEvalState {
             pending: self.pending.clone(),
             cov_baseline: self.cov_baseline.clone(),
             last_offnormal_value: self.last_offnormal_value,
-        })
+        }
     }
 
     /// Store the enrollment evaluation state. Refused while
@@ -535,10 +656,7 @@ impl BACnetObject for EventEnrollmentObject {
     /// machine by suspending evaluation, and the reset in the
     /// write arm has already returned these fields to their initial
     /// condition, so a write arriving while disabled can only be stale.
-    fn set_enrollment_eval_state_internal(
-        &mut self,
-        state: EventEnrollmentEvalState,
-    ) -> Result<(), Error> {
+    fn set_eval_state(&mut self, state: EventEnrollmentEvalState) -> Result<(), Error> {
         if !self.event_detection_enable {
             return Err(common::write_access_denied_error());
         }
@@ -548,11 +666,11 @@ impl BACnetObject for EventEnrollmentObject {
         Ok(())
     }
 
-    fn enrollment_eval_source_internal(&self) -> Option<Option<EventEnrollmentMonitoredSource>> {
+    fn eval_source(&self) -> Option<Option<EventEnrollmentMonitoredSource>> {
         Some(self.monitored_reference)
     }
 
-    fn set_enrollment_eval_source_internal(
+    fn set_eval_source(
         &mut self,
         source: Option<EventEnrollmentMonitoredSource>,
     ) -> Result<(), Error> {
@@ -563,40 +681,63 @@ impl BACnetObject for EventEnrollmentObject {
         Ok(())
     }
 
-    /// Acknowledge an alarm transition (the AcknowledgeAlarm service route,
-    /// Clause 13.9): Clause 13.2.3 sets the bit on the acknowledgment
-    /// indication — unconditional and idempotent, so a repeated ack succeeds
-    /// again. A detection-DISABLED enrollment instead refuses with
-    /// OBJECT/NO_ALARM_CONFIGURED, which Table 13-10 uses for an existing object
-    /// lacking event-generation support or configuration: it can
-    /// generate nothing, and Clause 12.12 keeps its `Acked_Transitions` at
-    /// the initial condition, which an accepted ack would break.
-    /// Out_Of_Service does not gate the ack: no clause bars acknowledging a
-    /// notification already issued while the object is out of service.
-    fn acknowledge_alarm(
-        &mut self,
-        transition_bit: EventTransitionBits,
-    ) -> Result<(), bacnet_types::error::Error> {
-        if !self.event_detection_enable {
-            return Err(bacnet_types::error::Error::protocol(
-                bacnet_types::enums::ErrorClass::OBJECT,
-                bacnet_types::enums::ErrorCode::NO_ALARM_CONFIGURED,
-            ));
-        }
-        self.acked_transitions |= transition_bit & EventTransitionBits::all();
-        Ok(())
+    transition::impl_event_enrollment_reliability_commit!();
+}
+
+#[cfg(feature = "event-reporting")]
+impl EventEnrollmentObject {
+    /// From the fields Event_State and Acked_Transitions are served from.
+    fn built_in_event_standing(&self) -> crate::traits::EventStanding {
+        crate::traits::EventStanding::of(self.event_state, self.acked_transitions)
+    }
+}
+
+impl crate::traits::EventReporting for EventEnrollmentObject {
+    fn enrollment_summary_capability(&self) -> Option<EnrollmentSummaryCapability> {
+        // Any enrollment with a monitored reference can fault: the monitored
+        // object's fault and the configuration checks run before the
+        // parameters are looked at, so whatever Event_Parameters hold (`none`,
+        // an unmodeled alternative, Extended) its TO_FAULT is listed and
+        // acknowledged (#1868). Event_Detection_Enable FALSE is left to the
+        // summary and acknowledgment paths.
+        self.object_property_reference
+            .is_some()
+            .then(|| EnrollmentSummaryCapability {
+                event_type: self.event_type(),
+                last_transition: self.event_history.last_transition(),
+            })
     }
 
-    fn acknowledge_alarm_correlated_internal(
+    /// Refuses every commit while `Event_Detection_Enable` is FALSE
+    /// (Clause 13.2.2.1), whoever calls it.
+    fn commit_event_transition(
+        &mut self,
+        commit: EventTransitionCommit,
+    ) -> Result<(), EventTransitionCommitError> {
+        transition::commit_event_transition(
+            self.event_detection_enable,
+            &mut self.event_state,
+            &mut self.acked_transitions,
+            &mut self.event_history,
+            commit,
+        )
+    }
+
+    /// The AcknowledgeAlarm service route (Clause 13.9). A detection-disabled
+    /// enrollment, or one with no monitored reference, refuses with
+    /// OBJECT/NO_ALARM_CONFIGURED, which Table 13-10 uses for an existing
+    /// object lacking event-generation support or configuration: it can
+    /// generate nothing, and Clause 12.12 keeps its `Acked_Transitions` at
+    /// the initial condition, which an accepted ack would break.
+    /// Out_Of_Service does not gate the ack: no clause forbids acknowledging
+    /// a notification sent during an Out_Of_Service period.
+    fn acknowledge_alarm(
         &mut self,
         event_state: EventState,
         timestamp: &BACnetTimeStamp,
-    ) -> Result<(), Error> {
-        if !self.event_detection_enable || self.enrollment_summary_capability_internal().is_none() {
-            return Err(Error::protocol(
-                ErrorClass::OBJECT,
-                ErrorCode::NO_ALARM_CONFIGURED,
-            ));
+    ) -> Result<Option<crate::event::EventStateChange>, Error> {
+        if !self.event_detection_enable || self.enrollment_summary_capability().is_none() {
+            return Err(crate::traits::no_alarm_configured());
         }
         self.event_history.acknowledge_correlated(
             &mut self.acked_transitions,
@@ -605,98 +746,14 @@ impl BACnetObject for EventEnrollmentObject {
         )
     }
 
-    fn acknowledge_alarm_correlated_detailed_internal(
-        &mut self,
-        event_state: EventState,
-        timestamp: &BACnetTimeStamp,
-    ) -> Result<Option<crate::event::EventStateChange>, Error> {
-        if !self.event_detection_enable || self.enrollment_summary_capability_internal().is_none() {
-            return Err(Error::protocol(
-                ErrorClass::OBJECT,
-                ErrorCode::NO_ALARM_CONFIGURED,
-            ));
-        }
-        self.event_history.acknowledge_correlated_detailed(
-            &mut self.acked_transitions,
-            event_state,
-            timestamp,
-        )
-    }
-
-    /// Clause 13.2.3's transition-received maintenance of `Acked_Transitions`:
-    /// the evaluator resolves `Ack_Required` from the referenced Notification
-    /// Class object and this call applies the outcome — clear the bit when
-    /// ack is required, set it otherwise. Refused while detection is
-    /// disabled, preserving the same invariant as above: Acked_Transitions
-    /// must retain its initial value throughout the disabled period.
-    fn set_acked_transitions_internal(
-        &mut self,
-        transition_bit: EventTransitionBits,
-        acknowledged: bool,
-    ) -> Result<(), Error> {
-        if !self.event_detection_enable {
-            return Err(common::write_access_denied_error());
-        }
-        self.acked_transitions
-            .set(transition_bit & EventTransitionBits::all(), acknowledged);
-        Ok(())
-    }
-
-    transition::impl_event_enrollment_transition_commit!();
-
-    /// Mirrors the `write_property` arms above, so PICS reports what dispatch
-    /// actually accepts.
-    ///
-    /// Enumerated explicitly: the intrinsic-reporting objects accept
-    /// `HIGH_LIMIT`, `LOW_LIMIT`, `DEADBAND`, `LIMIT_ENABLE` and `TIME_DELAY`,
-    /// none of which an Event Enrollment accepts, because it carries those
-    /// inside `Event_Parameters` instead. `TIME_DELAY_NORMAL` is accepted here
-    /// as a real (O-coded) property, per Table 12-14.
-    ///
-    /// `Event_Detection_Enable` is writable even though Table 12-14 codes it R
-    /// rather than W: Clause 12.1.2 lets implementors accept writes to an R
-    /// property unless that object's property description expressly forbids
-    /// them. Clause 12.12 has no such prohibition; it anticipates setting the
-    /// value during configuration without mandating that timing. Annex K's
-    /// AE-AVM-A BIBB (Table K-17) positively requires a conforming workstation
-    /// to be able to *write* this property, so refusing the write would be
-    /// interoperably hostile.
-    fn is_writable_property(&self, property: PropertyIdentifier) -> bool {
-        // Table 12-14 has no Out_Of_Service (#1064), so of the common
-        // writable rows only the name and description apply.
-        matches!(
-            property,
-            PropertyIdentifier::OBJECT_NAME
-                | PropertyIdentifier::DESCRIPTION
-                | PropertyIdentifier::NOTIFY_TYPE
-                | PropertyIdentifier::NOTIFICATION_CLASS
-                | PropertyIdentifier::EVENT_ENABLE
-                | PropertyIdentifier::EVENT_DETECTION_ENABLE
-                | PropertyIdentifier::EVENT_PARAMETERS
-                | PropertyIdentifier::FAULT_PARAMETERS
-                | PropertyIdentifier::TIME_DELAY_NORMAL
-                | PropertyIdentifier::EVENT_MESSAGE_TEXTS_CONFIG
-                | PropertyIdentifier::EVENT_ALGORITHM_INHIBIT_REF
-                | PropertyIdentifier::EVENT_ALGORITHM_INHIBIT
-        )
-    }
-
-    fn event_algorithm_inhibit_reference_internal(
+    fn event_algorithm_inhibit_reference(
         &self,
     ) -> Option<bacnet_types::constructed::BACnetObjectPropertyReference> {
         self.event_history.options.inhibit_reference().cloned()
     }
 
-    fn follow_event_algorithm_inhibit_internal(&mut self, inhibit: bool) -> bool {
+    fn follow_event_algorithm_inhibit(&mut self, inhibit: bool) -> bool {
         self.event_history.options.follow(inhibit)
-    }
-
-    fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
-        Cow::Borrowed(metadata::EVENT_ENROLLMENT_PROPERTIES)
-    }
-
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        crate::property_metadata::property_list_from_metadata(metadata::EVENT_ENROLLMENT_PROPERTIES)
     }
 }
 

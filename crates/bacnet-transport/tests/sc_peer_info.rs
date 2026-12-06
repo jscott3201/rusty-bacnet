@@ -4,60 +4,49 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bacnet_test_pki::{Ca, Leaf, Spec};
 use bacnet_transport::port::TransportPort;
 use bacnet_transport::sc::{ScConnectionState, ScReconnectConfig, ScTransport, WebSocketPort};
 use bacnet_transport::sc_hub::{
     ScHub, ScHubCertificateBinding, ScHubCertificateBindings, ScHubTlsConfig,
 };
-use bacnet_transport::sc_tls::{ScHandshakeKind, ScNodeTlsConfig, TlsWebSocket};
+use bacnet_transport::sc_tls::{
+    ScCertificateAlgorithms, ScHandshakeKind, ScNodeTlsConfig, TlsWebSocket,
+};
 use futures_util::{SinkExt, StreamExt};
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::CertificateDer;
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
+/// Built from PEM (#2600), as a site's files are: the CA, and leaves with
+/// their keys, each also read as DER by the raw peers below.
 struct Fixture {
-    ca: CertificateDer<'static>,
+    ca: String,
     node: ScNodeTlsConfig,
-    leaves: Vec<(CertificateDer<'static>, Vec<u8>)>,
+    leaves: Vec<Leaf>,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let mut ca = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-        ca.distinguished_name = rcgen::DistinguishedName::new();
-        ca.distinguished_name
-            .push(rcgen::DnType::CommonName, "snapshot CA");
-        ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = rcgen::KeyPair::generate().unwrap();
-        let issuer = rcgen::Issuer::from_params(&ca, &key);
-        let ca = ca.self_signed(&key).unwrap().der().clone();
-        let leaves: Vec<_> = (0..4)
-            .map(|index| {
-                let mut params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
-                params.distinguished_name = rcgen::DistinguishedName::new();
-                params
-                    .distinguished_name
-                    .push(rcgen::DnType::CommonName, format!("peer {index}"));
-                let key = rcgen::KeyPair::generate().unwrap();
-                (
-                    params.signed_by(&key, &issuer).unwrap().der().clone(),
-                    key.serialize_der(),
-                )
-            })
+        let ca = Ca::root(Spec::new().common_name("snapshot CA"));
+        let leaves: Vec<Leaf> = (0..4)
+            .map(|index| ca.leaf(Spec::names(["localhost"]).common_name(format!("peer {index}"))))
             .collect();
-        let node = ScNodeTlsConfig::from_der(
-            vec![ca.clone()],
-            vec![leaves[0].0.clone()],
-            PrivatePkcs8KeyDer::from(leaves[0].1.clone()).into(),
+        let ca = ca.pem();
+        let node = ScNodeTlsConfig::from_pem(
+            ca.as_bytes(),
+            leaves[0].pem().as_bytes(),
+            leaves[0].key().pem().as_bytes(),
         )
         .unwrap();
         Self { ca, node, leaves }
     }
     fn hub_config(&self, index: usize) -> ScHubTlsConfig {
-        ScHubTlsConfig::from_der(
-            vec![self.ca.clone()],
-            vec![self.leaves[index].0.clone()],
-            PrivatePkcs8KeyDer::from(self.leaves[index].1.clone()).into(),
+        let leaf = &self.leaves[index];
+        ScHubTlsConfig::from_pem(
+            self.ca.as_bytes(),
+            leaf.pem().as_bytes(),
+            leaf.key().pem().as_bytes(),
         )
         .unwrap()
     }
@@ -78,16 +67,13 @@ async fn exact_order_omitted_anchor_and_unparseable_extra_do_not_change_tls_acce
     // The root is omitted. The unrelated extra and malformed extra are not
     // needed for the direct trusted-issuer path; retain their original bytes.
     let chain = vec![
-        fixture.leaves[1].0.clone(),
-        fixture.leaves[2].0.clone(),
+        fixture.leaves[1].der(),
+        fixture.leaves[2].der(),
         CertificateDer::from(vec![0xff, 0x00, 0x01]),
     ];
     let config = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_no_client_auth()
-        .with_single_cert(
-            chain.clone(),
-            PrivatePkcs8KeyDer::from(fixture.leaves[1].1.clone()).into(),
-        )
+        .with_single_cert(chain.clone(), fixture.leaves[1].key().der())
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -137,6 +123,17 @@ async fn exact_order_omitted_anchor_and_unparseable_extra_do_not_change_tls_acce
     assert_eq!(meta.subject(), "CN=peer 1");
     assert_eq!(meta.issuer(), "CN=snapshot CA");
     assert!(info.certificates()[2].metadata().is_none());
+    // The report reads the same list: the leaf, then the rest as presented,
+    // with the entry that is no certificate as unknown.
+    let session = info.session();
+    assert_eq!(session.handshake(), ScHandshakeKind::Full);
+    assert_eq!(
+        (&session.leaf().public_key, &session.leaf().signature),
+        (meta.public_key_algorithm(), meta.signature_algorithm())
+    );
+    assert_eq!(session.presented().len(), 2);
+    assert_ne!(session.presented()[0], ScCertificateAlgorithms::UNKNOWN);
+    assert_eq!(session.presented()[1], ScCertificateAlgorithms::UNKNOWN);
     assert_eq!(
         info.leaf_sha256().as_slice(),
         aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &chain[0]).as_ref()
@@ -170,10 +167,7 @@ async fn same_socket_sc_retry_retains_the_physical_connection_id() {
     let fixture = Fixture::new();
     let config = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_no_client_auth()
-        .with_single_cert(
-            vec![fixture.leaves[1].0.clone()],
-            PrivatePkcs8KeyDer::from(fixture.leaves[1].1.clone()).into(),
-        )
+        .with_single_cert(vec![fixture.leaves[1].der()], fixture.leaves[1].key().der())
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -249,7 +243,7 @@ async fn same_socket_sc_retry_retains_the_physical_connection_id() {
         .with_reconnect(ScReconnectConfig {
             initial_delay_ms: 100,
             max_delay_ms: 100,
-            max_retries: 1,
+            max_retries: Some(1),
         });
     let _rx = transport.start().await.unwrap();
     let old = transport.hub_peer_info().await.unwrap();
@@ -315,7 +309,7 @@ async fn active_snapshot_follows_failover_failed_candidate_and_primary_restorati
         .with_reconnect(ScReconnectConfig {
             initial_delay_ms: 80,
             max_delay_ms: 80,
-            max_retries: 1,
+            max_retries: Some(1),
         })
         .with_connector(move || {
             let url = dial_target.lock().unwrap().clone();
@@ -337,7 +331,7 @@ async fn active_snapshot_follows_failover_failed_candidate_and_primary_restorati
     assert_eq!(original.tls().connection_id(), id);
     assert_eq!(
         original.tls().certificates()[0].der(),
-        fixture.leaves[1].0.as_ref()
+        fixture.leaves[1].der().as_ref()
     );
     let mut state = transport.connection_state_changes();
     primary.stop().await;
@@ -356,7 +350,7 @@ async fn active_snapshot_follows_failover_failed_candidate_and_primary_restorati
     assert_ne!(fallback.tls().leaf_sha256(), original.tls().leaf_sha256());
     assert_eq!(
         fallback.tls().certificates()[0].der(),
-        fixture.leaves[2].0.as_ref()
+        fixture.leaves[2].der().as_ref()
     );
 
     // A real, trusted TLS/WebSocket candidate is denied by SC leaf binding.
@@ -382,7 +376,7 @@ async fn active_snapshot_follows_failover_failed_candidate_and_primary_restorati
     let restored = transport.hub_peer_info().await.unwrap();
     assert_eq!(
         restored.tls().certificates()[0].der(),
-        fixture.leaves[3].0.as_ref()
+        fixture.leaves[3].der().as_ref()
     );
     assert_ne!(
         restored.tls().connection_id(),
@@ -390,14 +384,14 @@ async fn active_snapshot_follows_failover_failed_candidate_and_primary_restorati
     );
     assert_eq!(
         original.tls().certificates()[0].der(),
-        fixture.leaves[1].0.as_ref()
+        fixture.leaves[1].der().as_ref()
     );
     transport.stop().await.unwrap();
     assert!(transport.hub_peer_info().await.is_none());
     drop(transport);
     assert_eq!(
         restored.tls().certificates()[0].der(),
-        fixture.leaves[3].0.as_ref()
+        fixture.leaves[3].der().as_ref()
     );
     failover.stop().await;
     rejected.stop().await;

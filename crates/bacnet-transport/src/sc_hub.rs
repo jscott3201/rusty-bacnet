@@ -38,6 +38,7 @@ mod certificate_bindings;
 mod client;
 mod connection;
 mod context;
+mod control_rate;
 mod deadlines;
 mod graceful;
 mod handler;
@@ -53,6 +54,7 @@ mod relay;
 mod relay_send;
 mod resolution_transit;
 mod retirement;
+mod sessions;
 mod tasks;
 mod timeouts;
 mod timing;
@@ -60,13 +62,15 @@ mod tls_config;
 mod unknown_transit;
 
 pub use admission::{
-    DEFAULT_MAX_CLIENTS, DEFAULT_MAX_HANDSHAKES, ScHubAdmissionDecision, ScHubAdmissionInput,
-    ScHubAdmissionLimits, ScHubAdmissionPolicy, ScHubRegistrationKind, ScHubStatus,
+    DEFAULT_MAX_CLIENTS, DEFAULT_MAX_HANDSHAKES, DEFAULT_MAX_HANDSHAKES_PER_SOURCE,
+    ScHubAdmissionDecision, ScHubAdmissionInput, ScHubAdmissionLimits, ScHubAdmissionPolicy,
+    ScHubRegistrationKind, ScHubStatus,
 };
 pub use broadcast_rate::{ScHubBroadcastDropCounts, ScHubBroadcastRatePolicy};
 pub use certificate_bindings::{ScHubCertificateBinding, ScHubCertificateBindings};
 pub use graceful::{ScHubGracefulTimeouts, ScHubShutdownOutcome};
 pub use outcomes::ScHubOutcomeCounts;
+pub use sessions::ScHubSession;
 pub use timeouts::ScHubHandshakeTimeouts;
 pub use timing::{SC_HUB_PROBE_LIVENESS_BOUND, SC_HUB_PROBE_MAX_LIVENESS_BOUND, ScHubProbePolicy};
 pub use tls_config::ScHubTlsConfig;
@@ -94,7 +98,6 @@ const HUB_MAX_NPDU_LENGTH: u16 = bacnet_npdu::MAX_NPDU as u16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConnectRequestVmacDisposition {
     Accept,
-    CloseReserved,
     Nak(ErrorClass, ErrorCode),
 }
 
@@ -148,7 +151,12 @@ pub struct ScHub {
     local_addr: Option<SocketAddr>,
     admission: Arc<admission::AdmissionRuntime>,
     clients: Clients,
+    /// Accepted connections still served, for tests that wait on them; the
+    /// status reads pending handshakes from the admission table (#2914).
+    #[cfg(test)]
     active: Arc<AtomicUsize>,
+    key_exchange: crate::sc_tls::key_exchange::KeyExchange,
+    authentication: crate::sc::ScAuthenticationPolicy,
 }
 
 impl ScHub {
@@ -261,14 +269,14 @@ impl ScHub {
         // One local-identity enforcement point for all four public startup APIs.
         // This deliberately does not change remote peer admission or UUID shape.
         if hub_uuid == [0; 16] {
-            return Err(bacnet_types::error::Error::Encoding(
-                "hub device UUID must not be all zero".into(),
+            return Err(bacnet_types::error::Error::invalid_config(
+                "hub device UUID must not be all zero",
             ));
         }
         if hub_vmac == crate::sc_frame::UNKNOWN_VMAC || hub_vmac == crate::sc_frame::BROADCAST_VMAC
         {
-            return Err(bacnet_types::error::Error::Encoding(
-                "hub VMAC must not be UNKNOWN or BROADCAST".into(),
+            return Err(bacnet_types::error::Error::invalid_config(
+                "hub VMAC must not be UNKNOWN or BROADCAST",
             ));
         }
         // Admission bounds are validated before binding, like the broadcast
@@ -289,9 +297,22 @@ impl ScHub {
             admission::AdmissionRuntime::new(admission_limits, tls_config.admission_policy());
         admission.bindings = bindings;
         let admission = Arc::new(admission);
+        // The per-certificate tables have room for every client the hub
+        // admits, and never fewer than the transports' 256 (#2900).
+        let certificates = admission_limits
+            .max_clients
+            .max(crate::rate_table::RATE_TABLE_SOURCES);
         let broadcast = Arc::new(broadcast_rate::HubBudget::new(
             tls_config.broadcast_rate_policy(),
+            certificates,
         )?);
+        let control_rate = tls_config.control_rate_limit();
+        control_rate.validate()?;
+        // A policy other than the default is said once, where an owner reads.
+        let key_exchange = tls_config.key_exchange();
+        crate::sc_tls::key_exchange::warn_at_start("hub", key_exchange);
+        let authentication = tls_config.authentication_policy();
+        crate::sc_tls::authentication::warn_at_start("hub", authentication);
         let tls_acceptor = tls_config.into_acceptor();
         // The OS error stays intact, as on the B/IP transports, so a caller can
         // tell a port held by another socket from other failures by its kind.
@@ -305,7 +326,7 @@ impl ScHub {
 
         debug!("BACnet/SC hub listening on {local_addr}");
 
-        let clients: Clients = Arc::new(client::ClientRegistry::default());
+        let clients: Clients = Arc::new(client::ClientRegistry::new(control_rate, certificates));
         let active = Arc::new(AtomicUsize::new(0));
 
         let tasks = tasks::Tasks::new();
@@ -334,7 +355,10 @@ impl ScHub {
             local_addr: Some(local_addr),
             admission,
             clients,
+            #[cfg(test)]
             active,
+            key_exchange,
+            authentication,
         })
     }
 
@@ -352,9 +376,8 @@ impl ScHub {
     /// deny/drop counters (see [`ScHubStatus`]).
     ///
     /// Counts and kind labels only — no certificates, keys, VMAC maps, or
-    /// payloads. Each counter is atomic; the snapshot is not transactional
-    /// while workers are active, and the handshake count is approximate
-    /// under replacement churn. Usable after [`Self::stop`].
+    /// payloads. Each count is read on its own; the snapshot is not
+    /// transactional while workers are active. Usable after [`Self::stop`].
     ///
     /// ```
     /// use bacnet_transport::sc_hub::{ScHub, ScHubHandshakeTimeouts, ScHubTlsConfig};
@@ -391,10 +414,7 @@ impl ScHub {
     /// ```
     pub async fn status(&self) -> ScHubStatus {
         let client_count = self.clients.lock().await.len();
-        let handshake_count = self
-            .active
-            .load(Ordering::Relaxed)
-            .saturating_sub(client_count);
+        let handshake_count = self.admission.pending.total();
         ScHubStatus {
             listening: self
                 .listener_task
@@ -406,6 +426,11 @@ impl ScHub {
             admin_denied: self.admission.denied(),
             broadcast_drops: self.tasks.broadcast.drop_counts(),
             outcomes: self.clients.outcomes.snapshot(),
+            key_exchange_policy: self.key_exchange.policy,
+            authentication_policy: self.authentication,
+            key_exchange_fips_fallback: self.key_exchange.fips_fallback,
+            hybrid_sessions: self.clients.sessions.hybrid(),
+            classical_sessions: self.clients.sessions.classical(),
         }
     }
 
@@ -477,8 +502,9 @@ async fn handle_client(
     peer: PeerConnection,
     ctx: HubConnectionContext,
     expires: tokio::time::Instant,
+    pending: Option<crate::sc_tls::pending_handshakes::PendingSlot>,
 ) {
-    let deadline = Arc::new(deadlines::ConnectDeadline::new(expires));
+    let deadline = Arc::new(deadlines::ConnectDeadline::new(expires).holding(pending));
     deadlines::serve(peer, ctx, deadline, || {}).await;
 }
 
@@ -508,6 +534,7 @@ async fn handle_client_observed(
             read,
             write,
             verified_leaf: None,
+            tls: None,
         },
         HubConnectionContext {
             hub: (hub_vmac, hub_uuid),
@@ -533,6 +560,8 @@ mod connect_validation_tests;
 #[cfg(test)]
 mod connection_warning_tests;
 #[cfg(test)]
+mod control_rate_live_tests;
+#[cfg(test)]
 mod deadline_capacity_tests;
 #[cfg(test)]
 mod deadline_commit_tests;
@@ -556,6 +585,14 @@ mod peer_uuid_tests;
 mod response_silence_lifecycle_tests;
 #[cfg(test)]
 mod response_silence_tests;
+#[cfg(test)]
+mod site_test_support;
+#[cfg(test)]
+mod source_cap_tests;
+#[cfg(test)]
+mod upgrade_key_tests;
+#[cfg(test)]
+mod upgrade_refusal_tests;
 
 #[cfg(test)]
 mod empty_npdu_tests;
@@ -625,3 +662,9 @@ mod relay_budget_tests;
 
 #[cfg(test)]
 mod peer_close_tests;
+
+#[cfg(test)]
+mod close_status_tests;
+
+#[cfg(test)]
+mod node_report_tests;

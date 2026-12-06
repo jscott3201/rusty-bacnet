@@ -4,21 +4,16 @@
 #[allow(dead_code)]
 mod support;
 
-use rcgen::ExtendedKeyUsagePurpose;
-use rcgen::{CertificateParams, KeyPair};
+use bacnet_test_pki::{Key, KeyAlg, Leaf, Spec, Usage};
 use support::sc::{Site, cli, read};
 use support::{Files, Process, bounded, command, failure};
 
 #[tokio::test]
 async fn missing_ca_rejected_before_dial() {
     let files = Files::new();
-    let key = KeyPair::generate().unwrap();
-    let cert = CertificateParams::new(vec!["client".into()])
-        .unwrap()
-        .self_signed(&key)
-        .unwrap();
-    let cert = files.write("operational.pem", cert.pem());
-    let key = files.write("operational.key", key.serialize_pem());
+    let leaf = Leaf::self_signed(Spec::names(["client"]));
+    let cert = files.write("operational.pem", leaf.pem());
+    let key = files.write("operational.key", leaf.key().pem());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("wss://{}", listener.local_addr().unwrap());
     let mut cmd = command();
@@ -55,7 +50,7 @@ async fn missing_ca_rejected_before_dial() {
 #[tokio::test]
 async fn invalid_local_files_never_reach_live_listener() {
     let site = Site::new();
-    let leaf = site.leaf("cli", ExtendedKeyUsagePurpose::ClientAuth, None);
+    let leaf = site.leaf("cli", Usage::ClientAuth, None);
     let files = Files::new();
     let ca = files.write("site CA é.pem", site.ca.pem());
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -72,7 +67,7 @@ async fn invalid_local_files_never_reach_live_listener() {
         files.write("malformed.pem", malformed),
         files.write("truncated.pem", "-----BEGIN CERTIFICATE-----\nAQID\n"),
         files.write("invalid-der.pem", invalid_der),
-        files.write("key-only.pem", leaf.key.serialize_pem()),
+        files.write("key-only.pem", leaf.key().pem()),
         files.write("mixed.pem", format!("{}{invalid_der}", site.ca.pem())),
     ];
     for path in invalid_ca_paths {
@@ -87,25 +82,44 @@ async fn invalid_local_files_never_reach_live_listener() {
             path.display()
         );
     }
-    // The pre-dial credential lint (#968) explains what the TLS
-    // configuration would otherwise refuse with a terser error.
+    // A file that can't be decoded is refused by the TLS configuration,
+    // led by its flag (#2600); a certificate or key that decodes but can't
+    // be used is left to the pre-dial credential lint (#968), which explains
+    // it better.
     for (name, contents, diagnostic) in [
         (
             "operational é.pem",
             "".to_owned(),
-            "SC credential check could not complete: input identity (empty_certificates)",
+            "--sc-cert: the certificate chain holds no certificate",
         ),
-        ("operational é.pem", malformed.to_owned(), "cert PEM"),
+        (
+            "operational é.pem",
+            malformed.to_owned(),
+            "--sc-cert: the certificate chain is not valid PEM",
+        ),
         (
             "operational é.pem",
             invalid_der.to_owned(),
             "SC credential check refused the dial before connecting: Operational certificate [0]",
         ),
-        ("operational é.key", "".to_owned(), "key PEM"),
-        ("operational é.key", "not a key".to_owned(), "key PEM"),
         (
             "operational é.key",
-            KeyPair::generate().unwrap().serialize_pem(),
+            "".to_owned(),
+            "--sc-key: no PKCS#8, SEC1 or PKCS#1 private key found",
+        ),
+        (
+            "operational é.key",
+            "not a key".to_owned(),
+            "--sc-key: no PKCS#8, SEC1 or PKCS#1 private key found",
+        ),
+        (
+            "operational é.key",
+            format!("{}{}", leaf.key().pem(), leaf.key().pem()),
+            "--sc-key: the private key input holds 2 keys",
+        ),
+        (
+            "operational é.key",
+            Key::generate(KeyAlg::P256).pem(),
             "Key file: The private key does not match the identity leaf",
         ),
     ] {
@@ -146,7 +160,7 @@ async fn expired_and_future_leaves_are_refused_before_any_dial() {
     listener.set_nonblocking(true).unwrap();
     let url = format!("wss://{}", listener.local_addr().unwrap());
     for dates in [(2000, 2001), (4090, 4091)] {
-        let leaf = site.leaf("cli", ExtendedKeyUsagePurpose::ClientAuth, Some(dates));
+        let leaf = site.leaf("cli", Usage::ClientAuth, Some(dates));
         let mut cmd = cli(&files, &url, &leaf);
         cmd.arg("--sc-ca").arg(&ca);
         let output = Process::spawn(read(&mut cmd)).output().await;
@@ -169,7 +183,7 @@ async fn expired_and_future_leaves_are_refused_before_any_dial() {
 #[tokio::test]
 async fn a_ca_file_past_the_lint_limits_still_dials() {
     let site = Site::new();
-    let leaf = site.leaf("cli", ExtendedKeyUsagePurpose::ClientAuth, None);
+    let leaf = site.leaf("cli", Usage::ClientAuth, None);
     let files = Files::new();
     let mut bundle = site.ca.pem();
     for _ in 0..64 {

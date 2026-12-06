@@ -7,9 +7,12 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bacnet_types::primitives::PropertyValue;
 use tokio::time::Instant;
 
-use super::test_lab::{LAB, Lab, RP, RPM, SUBSCRIBE_COV, ai, nc, object, settle};
+use super::hub::Phase;
+use super::hub::*;
+use super::test_lab::{Lab, RP, RPM, SUBSCRIBE_COV, ai, lab_at, nc, object, routed_at, settle};
 use super::*;
 
 /// The device notifies as soon as it takes a subscription, which can be
@@ -67,7 +70,7 @@ async fn an_arrival_as_the_scheduler_ends_is_served() {
     let late = late.lock().unwrap().take().expect("the hook ran");
     let snapshot = late.snapshot();
     assert_eq!(snapshot.source, Some(Source::Cov), "{snapshot:?}");
-    assert_eq!(snapshot.state, State::Live);
+    assert_eq!(snapshot.state, Phase::Live);
     assert_eq!(lab.table().await.len(), 1);
     drop(late);
     lab.stop().await;
@@ -84,16 +87,18 @@ async fn a_row_too_large_alone_is_read_property_by_property() {
     let from = Instant::now();
     tokio::time::sleep(Duration::from_secs(11)).await;
     assert_eq!(lab.sent(RPM, from), 1);
-    assert_eq!(lab.sent(RP, from), POINT_PROPERTIES.len());
+    // And, once, the device's name by the wildcard instance: the poll's
+    // question of which device answers had no answer.
+    assert_eq!(lab.sent(RP, from), POINT_PROPERTIES.len() + 1);
     let snapshot = lease.snapshot();
-    assert_eq!((snapshot.polls, snapshot.state), (1, State::Live));
+    assert_eq!((snapshot.polls, snapshot.state), (1, Phase::Live));
     lab.stop().await;
 }
 
-/// Under [`MissingDevice::Fail`], a point whose device leaves the table
-/// between attempts is given up, and the subscription an earlier attempt
-/// may have made is cancelled. A shutdown inside that cancel's window
-/// waits for it: the cancel is still sent.
+/// Under [`MissingDevice::Fail`], a remote point whose route leaves the
+/// discovery table between attempts is given up, and the subscription an
+/// earlier attempt may have made is cancelled, the way it went. A shutdown
+/// inside that cancel's window waits for it: the cancel is still sent.
 #[tokio::test(start_paused = true)]
 async fn shutdown_waits_for_the_cancel_of_a_point_given_up() {
     let options = WatchOptions {
@@ -103,15 +108,20 @@ async fn shutdown_waits_for_the_cancel_of_a_point_given_up() {
         ..WatchOptions::default()
     };
     let lab = Lab::start(options).await;
+    lab.route().await;
     lab.quirks.swallow_cov.store(1, Ordering::Relaxed);
-    let lease = lab.hub.watch(object(ai(1))).unwrap();
+    let point = Point {
+        device: Binding::At(routed_at()),
+        ..object(ai(1))
+    };
+    let lease = lab.hub.watch(point).unwrap();
     tokio::time::sleep(Duration::from_millis(1_100)).await;
     assert_eq!(lab.services(), [RPM, SUBSCRIBE_COV], "unanswered");
-    lab.engine.client().clear_devices().await;
+    lab.client.low_level().clear_devices().await;
     // Another request holds the device's gate, so the cancel waits.
-    let held = lab.engine.limits().turn(LAB).await;
+    let held = lab.client.limits().turn(&routed_at()).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(lease.snapshot().state, State::Gone);
+    assert_eq!(lease.snapshot().state, Phase::Gone);
     assert_eq!(lease.snapshot().why, Some(Why::Missing));
     assert_eq!(lab.hub.stats().cancelling, 1);
     let hub = lab.hub.clone();
@@ -119,11 +129,13 @@ async fn shutdown_waits_for_the_cancel_of_a_point_given_up() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     drop(held);
     assert!(shutdown.await.unwrap());
+    let services = lab.services();
     assert_eq!(
-        lab.services(),
-        [RPM, SUBSCRIBE_COV, SUBSCRIBE_COV],
-        "the cancel went"
+        services.iter().filter(|s| **s == SUBSCRIBE_COV).count(),
+        2,
+        "the cancel went: {services:?}"
     );
+    assert_eq!(services.last(), Some(&SUBSCRIBE_COV));
     assert_eq!(lab.hub.stats().cancelling, 0);
     drop(lease);
     lab.stop().await;
@@ -148,7 +160,7 @@ async fn a_renewal_behind_a_full_budget_request_lands_before_expiry() {
     let start = lab.sent_at(SUBSCRIBE_COV)[0];
     let due = start + lifetime - margin;
     tokio::time::sleep_until(due - Duration::from_secs(1)).await;
-    let held = lab.engine.limits().turn(LAB).await;
+    let held = lab.client.limits().turn(&lab_at()).await;
     tokio::time::sleep(budget).await;
     drop(held);
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -160,4 +172,76 @@ async fn a_renewal_behind_a_full_budget_request_lands_before_expiry() {
     );
     assert_eq!(lease.snapshot().renewals, 1);
     lab.stop().await;
+}
+
+/// A notification that reaches the hub before the start's first read is
+/// folded keeps its value: the read is older (#2169). The device's
+/// acknowledgement comes late, after the notification of a change made
+/// once it took the subscription.
+#[tokio::test(start_paused = true)]
+async fn a_first_read_folded_late_keeps_the_newer_notification() {
+    let lab = Lab::start(WatchOptions::default()).await;
+    lab.quirks.late_cov_ack.store(true, Ordering::Relaxed);
+    let lease = lab.hub.watch(object(ai(1))).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    lab.server
+        .set_present_value_local(&ai(1), PropertyValue::Real(99.0))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let early = lease.snapshot();
+    assert!(early.notifications > 0, "the notification overtook the ack");
+    assert_eq!(early.state, Phase::Starting, "the first read waits");
+    assert_eq!(super::tests::present_value(&early), Some(99.0));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let snapshot = lease.snapshot();
+    assert_eq!(super::tests::present_value(&snapshot), Some(99.0));
+    assert_eq!(snapshot.state, Phase::Live);
+    drop(lease);
+    lab.stop().await;
+}
+
+/// A first read fills the rows no notification set, a read that ended at
+/// the instant of a notification counts as older, one that ended after it
+/// is newer, and each first read's fold drops the notes (#2169).
+#[tokio::test(start_paused = true)]
+async fn a_first_read_skips_only_what_a_notification_set() {
+    use bacnet_types::enums::PropertyIdentifier;
+    let shared = super::shared::Shared::new(object(ai(1)), 1, 4, lab_at());
+    let seq = std::sync::atomic::AtomicU64::new(0);
+    let pv = PropertyIdentifier::PRESENT_VALUE;
+    let units = PropertyIdentifier::UNITS;
+    let real = |v: f32| {
+        let mut buf = bytes::BytesMut::new();
+        bacnet_encoding::primitives::encode_app_real(&mut buf, v);
+        buf.freeze()
+    };
+    let notify = |value: f32, at: Instant| {
+        let mut state = shared.lock();
+        super::shared::fold(&mut state.snapshot.rows, &[(pv, Ok(real(value)))]);
+        state.mark_notified(pv, at);
+    };
+    let read = vec![
+        (pv, Ok(real(10.0))),
+        (units, Ok(bytes::Bytes::from_static(&[0x91, 98]))),
+    ];
+
+    // A notification before the read ended is older.
+    notify(50.0, Instant::now());
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    shared.read(&seq, read.clone(), false, Some(Instant::now()));
+    assert_eq!(shared.snapshot().rows[0].1, Ok(real(10.0)));
+
+    // One at the instant the read ended is newer.
+    let tied = Instant::now();
+    notify(99.0, tied);
+    shared.read(&seq, read.clone(), false, Some(tied));
+    let rows = shared.snapshot().rows;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].1, Ok(real(99.0)), "a tie keeps the notification");
+    assert_eq!(rows[1].0, units, "the other rows still fold");
+
+    // That fold dropped the note: the next start's read folds.
+    shared.read(&seq, read, false, Some(tied));
+    assert_eq!(shared.snapshot().rows[0].1, Ok(real(10.0)));
 }

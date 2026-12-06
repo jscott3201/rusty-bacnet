@@ -7,7 +7,7 @@ use super::*;
 #[test]
 fn subscribe_cov_property_multiple_invalid_property_keeps_the_earlier_reference() {
     use bacnet_services::cov_multiple::{
-        COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+        CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
     };
     use bacnet_types::constructed::PropertyReference;
 
@@ -21,10 +21,10 @@ fn subscribe_cov_property_multiple_invalid_property_keeps_the_earlier_reference(
         issue_confirmed_notifications: false,
         lifetime: Some(300),
         max_notification_delay: Some(10),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: oid,
             list_of_cov_references: vec![
-                COVReference {
+                CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PropertyIdentifier::PRESENT_VALUE,
                         property_array_index: None,
@@ -32,7 +32,7 @@ fn subscribe_cov_property_multiple_invalid_property_keeps_the_earlier_reference(
                     cov_increment: Some(0.5),
                     timestamped: false,
                 },
-                COVReference {
+                CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PropertyIdentifier::PRIORITY_ARRAY,
                         property_array_index: None,
@@ -85,13 +85,13 @@ fn subscribe_cov_property_multiple_invalid_property_keeps_the_earlier_reference(
 #[test]
 fn subscribe_cov_property_multiple_capacity_names_the_overflowing_reference() {
     use bacnet_services::cov_multiple::{
-        COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+        CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
     };
     use bacnet_types::constructed::PropertyReference;
 
     let db = make_db_with_ai();
     let mut table = CovSubscriptionTable::with_policy(
-        crate::cov::CovPolicy {
+        bacnet_device_core::cov::CovPolicy {
             max_subscriptions_per_peer: 1024,
             max_indefinite_per_peer: 1024,
             reserved_capacity: 0,
@@ -132,10 +132,10 @@ fn subscribe_cov_property_multiple_capacity_names_the_overflowing_reference() {
         issue_confirmed_notifications: false,
         lifetime: Some(300),
         max_notification_delay: Some(10),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: oid,
             list_of_cov_references: vec![
-                COVReference {
+                CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PropertyIdentifier::PRESENT_VALUE,
                         property_array_index: None,
@@ -143,7 +143,7 @@ fn subscribe_cov_property_multiple_capacity_names_the_overflowing_reference() {
                     cov_increment: Some(0.5),
                     timestamped: false,
                 },
-                COVReference {
+                CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PropertyIdentifier::STATUS_FLAGS,
                         property_array_index: None,

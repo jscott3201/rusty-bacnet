@@ -16,18 +16,20 @@ use bacnet_types::enums::{
 };
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, PropertyValue};
+use bacnet_types::protocol_revision::{ProtocolRevision, SupportedBits};
 use bytes::BytesMut;
 
 use crate::clock::{ClockFrame, ClockReader, UNSPECIFIED_DATETIME};
 use crate::common::{
-    invalid_data_type_error, property_is_not_an_array_error, read_array,
-    read_property_list_property, value_out_of_range_error,
+    invalid_data_type_error, property_is_not_an_array_error, read_array, value_out_of_range_error,
 };
 use crate::object_profile::{ObjectProfile, ProfileState, TagsPersistence};
+use crate::property_metadata::read_property_list;
 use crate::traits::BACnetObject;
 
 mod audit_recipient;
 mod metadata;
+mod zone;
 pub use audit_recipient::{AuditRecipientChangeSink, AuditWriteSource, DeviceAuthority};
 
 /// Every service the bundled `bacnet-server` dispatch executes, as
@@ -80,38 +82,95 @@ pub const EXECUTED_SERVICES: &[ServiceSupported] = &[
     ServiceSupported::AUDIT_LOG_QUERY,
 ];
 
-/// Number of bits in the `BACnetServicesSupported` production: bits 0..=48
-/// (you-Are is the highest defined bit, Clause 21).
-const SERVICES_SUPPORTED_BITS: usize = 49;
-
-/// Build the `Protocol_Services_Supported` bit string from a service set,
-/// sized for the full production (7 octets, 7 unused bits) and packed
-/// MSB-first per Clause 20.2.10: bit N at byte N/8, position 7-(N%8).
-fn compute_services_supported(services: &[ServiceSupported]) -> Vec<u8> {
-    let mut bits = vec![0u8; SERVICES_SUPPORTED_BITS.div_ceil(8)];
-    for service in services {
-        let n = service.to_raw() as usize;
-        if n < SERVICES_SUPPORTED_BITS {
-            bits[n / 8] |= 0x80 >> (n % 8);
-        }
+/// A "supported" bit string as the property value a read returns.
+pub fn supported_bits_value(bits: SupportedBits) -> PropertyValue {
+    PropertyValue::BitString {
+        unused_bits: bits.unused_bits(),
+        data: bits.octets().to_vec(),
     }
-    bits
 }
 
-/// Build a BACnet bitstring representing supported object types.
-/// Each type N sets bit at byte N/8, position 7-(N%8) (MSB-first within each byte).
-fn compute_object_types_supported(types: &[u32]) -> Vec<u8> {
-    let max_type = types.iter().copied().max().unwrap_or(0) as usize;
-    let num_bytes = (max_type / 8) + 1;
-    let mut bitstring = vec![0u8; num_bytes];
-    for &t in types {
-        let byte_idx = (t as usize) / 8;
-        let bit_pos = 7 - ((t as usize) % 8);
-        if byte_idx < bitstring.len() {
-            bitstring[byte_idx] |= 1 << bit_pos;
-        }
-    }
-    bitstring
+/// Every object type with a concrete implementation in this crate, in type
+/// order. What a Device lists in `Protocol_Object_Types_Supported` is the
+/// part of it its claimed revision defines:
+/// [`supported_object_types`].
+pub const IMPLEMENTED_OBJECT_TYPES: &[ObjectType] = &[
+    ObjectType::ANALOG_INPUT,
+    ObjectType::ANALOG_OUTPUT,
+    ObjectType::ANALOG_VALUE,
+    ObjectType::BINARY_INPUT,
+    ObjectType::BINARY_OUTPUT,
+    ObjectType::BINARY_VALUE,
+    ObjectType::CALENDAR,
+    ObjectType::COMMAND,
+    ObjectType::DEVICE,
+    ObjectType::EVENT_ENROLLMENT,
+    ObjectType::FILE,
+    ObjectType::GROUP,
+    ObjectType::LOOP,
+    ObjectType::MULTI_STATE_INPUT,
+    ObjectType::MULTI_STATE_OUTPUT,
+    ObjectType::NOTIFICATION_CLASS,
+    ObjectType::PROGRAM,
+    ObjectType::SCHEDULE,
+    ObjectType::AVERAGING,
+    ObjectType::MULTI_STATE_VALUE,
+    ObjectType::TREND_LOG,
+    ObjectType::LIFE_SAFETY_POINT,
+    ObjectType::LIFE_SAFETY_ZONE,
+    ObjectType::ACCUMULATOR,
+    ObjectType::PULSE_CONVERTER,
+    ObjectType::EVENT_LOG,
+    ObjectType::GLOBAL_GROUP,
+    ObjectType::TREND_LOG_MULTIPLE,
+    ObjectType::LOAD_CONTROL,
+    ObjectType::STRUCTURED_VIEW,
+    ObjectType::ACCESS_DOOR,
+    ObjectType::TIMER,
+    ObjectType::ACCESS_CREDENTIAL,
+    ObjectType::ACCESS_POINT,
+    ObjectType::ACCESS_RIGHTS,
+    ObjectType::ACCESS_USER,
+    ObjectType::ACCESS_ZONE,
+    ObjectType::CREDENTIAL_DATA_INPUT,
+    ObjectType::BITSTRING_VALUE,
+    ObjectType::CHARACTERSTRING_VALUE,
+    ObjectType::DATEPATTERN_VALUE,
+    ObjectType::DATE_VALUE,
+    ObjectType::DATETIMEPATTERN_VALUE,
+    ObjectType::DATETIME_VALUE,
+    ObjectType::INTEGER_VALUE,
+    ObjectType::LARGE_ANALOG_VALUE,
+    ObjectType::OCTETSTRING_VALUE,
+    ObjectType::POSITIVE_INTEGER_VALUE,
+    ObjectType::TIMEPATTERN_VALUE,
+    ObjectType::TIME_VALUE,
+    ObjectType::NOTIFICATION_FORWARDER,
+    ObjectType::ALERT_ENROLLMENT,
+    ObjectType::CHANNEL,
+    ObjectType::LIGHTING_OUTPUT,
+    ObjectType::BINARY_LIGHTING_OUTPUT,
+    ObjectType::NETWORK_PORT,
+    ObjectType::ELEVATOR_GROUP,
+    ObjectType::ESCALATOR,
+    ObjectType::LIFT,
+    ObjectType::STAGING,
+    ObjectType::AUDIT_LOG,
+    ObjectType::AUDIT_REPORTER,
+    ObjectType::COLOR,
+    ObjectType::COLOR_TEMPERATURE,
+];
+
+/// The object types a Device claiming `revision` lists in
+/// `Protocol_Object_Types_Supported`: each of [`IMPLEMENTED_OBJECT_TYPES`]
+/// that revision defines (#2846). The server's CreateObject handler reads
+/// the same list to tell a type it supports but does not create from one it
+/// does not support (Clause 15.3.1.3).
+pub fn supported_object_types(revision: ProtocolRevision) -> impl Iterator<Item = ObjectType> {
+    IMPLEMENTED_OBJECT_TYPES
+        .iter()
+        .copied()
+        .filter(move |object_type| revision.defines_object_type(*object_type))
 }
 
 /// Configuration for creating a Device object.
@@ -167,11 +226,9 @@ pub struct DeviceObject {
     recipient: audit_recipient::RecipientState,
     properties: HashMap<PropertyIdentifier, PropertyValue>,
     profile: ProfileState,
-    /// Cached object list for array-indexed reads.
-    object_list: Vec<ObjectIdentifier>,
-    /// Protocol_Object_Types_Supported — bitstring indicating which object
-    /// types this device supports (one bit per type, MSB-first within each byte).
-    protocol_object_types_supported: Vec<u8>,
+    /// The claimed Protocol_Revision, from the identity (#2846): it sizes
+    /// both "supported" bit strings and picks the object types listed.
+    protocol_revision: ProtocolRevision,
     /// Configured executed services before clock-availability filtering.
     configured_services_supported: Vec<ServiceSupported>,
     /// Shared dynamic clock sample source. `None` is explicitly clockless.
@@ -227,7 +284,7 @@ impl DeviceObject {
         );
         properties.insert(
             PropertyIdentifier::PROTOCOL_REVISION,
-            PropertyValue::Unsigned(u64::from(bacnet_types::PROTOCOL_REVISION)),
+            PropertyValue::Unsigned(u64::from(config.identity.protocol_revision().get())),
         );
         properties.insert(
             PropertyIdentifier::MAX_APDU_LENGTH_ACCEPTED,
@@ -245,6 +302,8 @@ impl DeviceObject {
             PropertyIdentifier::NUMBER_OF_APDU_RETRIES,
             PropertyValue::Unsigned(config.apdu_retries as u64),
         );
+        // Database_Revision: 0 on its own. The database keeps the revision
+        // and the read services serve it for the local Device (#2669).
         properties.insert(
             PropertyIdentifier::DATABASE_REVISION,
             PropertyValue::Unsigned(0),
@@ -278,8 +337,8 @@ impl DeviceObject {
         // names, so the list starts empty.
         if config.backup_and_restore {
             if config.backup_failure_timeout == 0 {
-                return Err(Error::Encoding(
-                    "Backup_Failure_Timeout must be positive when backup and restore is on".into(),
+                return Err(Error::invalid_config(
+                    "Backup_Failure_Timeout must be positive when backup and restore is on",
                 ));
             }
             properties.insert(
@@ -303,105 +362,34 @@ impl DeviceObject {
         }
 
         // Max_Segments_Accepted — only included when segmentation is supported.
-        if config.identity.segmentation() != Segmentation::NONE {
+        if config.identity.segmentation() != Segmentation::NO_SEGMENTATION {
             if config.identity.apdu_segment_timeout_ms() == 0 {
-                return Err(Error::Encoding(
-                    "APDU_Segment_Timeout must be positive when segmentation is supported".into(),
+                return Err(Error::invalid_config(
+                    "APDU_Segment_Timeout must be positive when segmentation is supported",
                 ));
             }
             properties.insert(
                 PropertyIdentifier::APDU_SEGMENT_TIMEOUT,
                 PropertyValue::Unsigned(config.identity.apdu_segment_timeout_ms()),
             );
-            let max_segments_accepted = if config.identity.segmentation() == Segmentation::TRANSMIT
-            {
-                1
-            } else {
-                65
-            };
+            let max_segments_accepted =
+                if config.identity.segmentation() == Segmentation::SEGMENTED_TRANSMIT {
+                    1
+                } else {
+                    65
+                };
             properties.insert(
                 PropertyIdentifier::MAX_SEGMENTS_ACCEPTED,
                 PropertyValue::Unsigned(max_segments_accepted),
             );
         }
 
-        // Protocol_Object_Types_Supported: bitstring with one bit per
-        // implemented object type.  Computed from the full set of types
-        // that have concrete struct implementations in this crate.
-        let protocol_object_types_supported = compute_object_types_supported(&[
-            ObjectType::ANALOG_INPUT.to_raw(),
-            ObjectType::ANALOG_OUTPUT.to_raw(),
-            ObjectType::ANALOG_VALUE.to_raw(),
-            ObjectType::BINARY_INPUT.to_raw(),
-            ObjectType::BINARY_OUTPUT.to_raw(),
-            ObjectType::BINARY_VALUE.to_raw(),
-            ObjectType::CALENDAR.to_raw(),
-            ObjectType::COMMAND.to_raw(),
-            ObjectType::DEVICE.to_raw(),
-            ObjectType::EVENT_ENROLLMENT.to_raw(),
-            ObjectType::FILE.to_raw(),
-            ObjectType::GROUP.to_raw(),
-            ObjectType::LOOP.to_raw(),
-            ObjectType::MULTI_STATE_INPUT.to_raw(),
-            ObjectType::MULTI_STATE_OUTPUT.to_raw(),
-            ObjectType::NOTIFICATION_CLASS.to_raw(),
-            ObjectType::PROGRAM.to_raw(),
-            ObjectType::SCHEDULE.to_raw(),
-            ObjectType::AVERAGING.to_raw(),
-            ObjectType::MULTI_STATE_VALUE.to_raw(),
-            ObjectType::TREND_LOG.to_raw(),
-            ObjectType::LIFE_SAFETY_POINT.to_raw(),
-            ObjectType::LIFE_SAFETY_ZONE.to_raw(),
-            ObjectType::ACCUMULATOR.to_raw(),
-            ObjectType::PULSE_CONVERTER.to_raw(),
-            ObjectType::EVENT_LOG.to_raw(),
-            ObjectType::GLOBAL_GROUP.to_raw(),
-            ObjectType::TREND_LOG_MULTIPLE.to_raw(),
-            ObjectType::LOAD_CONTROL.to_raw(),
-            ObjectType::STRUCTURED_VIEW.to_raw(),
-            ObjectType::ACCESS_DOOR.to_raw(),
-            ObjectType::TIMER.to_raw(),
-            ObjectType::ACCESS_CREDENTIAL.to_raw(),
-            ObjectType::ACCESS_POINT.to_raw(),
-            ObjectType::ACCESS_RIGHTS.to_raw(),
-            ObjectType::ACCESS_USER.to_raw(),
-            ObjectType::ACCESS_ZONE.to_raw(),
-            ObjectType::CREDENTIAL_DATA_INPUT.to_raw(),
-            ObjectType::BITSTRING_VALUE.to_raw(),
-            ObjectType::CHARACTERSTRING_VALUE.to_raw(),
-            ObjectType::DATEPATTERN_VALUE.to_raw(),
-            ObjectType::DATE_VALUE.to_raw(),
-            ObjectType::DATETIMEPATTERN_VALUE.to_raw(),
-            ObjectType::DATETIME_VALUE.to_raw(),
-            ObjectType::INTEGER_VALUE.to_raw(),
-            ObjectType::LARGE_ANALOG_VALUE.to_raw(),
-            ObjectType::OCTETSTRING_VALUE.to_raw(),
-            ObjectType::POSITIVE_INTEGER_VALUE.to_raw(),
-            ObjectType::TIMEPATTERN_VALUE.to_raw(),
-            ObjectType::TIME_VALUE.to_raw(),
-            ObjectType::NOTIFICATION_FORWARDER.to_raw(),
-            ObjectType::ALERT_ENROLLMENT.to_raw(),
-            ObjectType::CHANNEL.to_raw(),
-            ObjectType::LIGHTING_OUTPUT.to_raw(),
-            ObjectType::BINARY_LIGHTING_OUTPUT.to_raw(),
-            ObjectType::NETWORK_PORT.to_raw(),
-            ObjectType::ELEVATOR_GROUP.to_raw(),
-            ObjectType::ESCALATOR.to_raw(),
-            ObjectType::LIFT.to_raw(),
-            ObjectType::STAGING.to_raw(),
-            ObjectType::AUDIT_LOG.to_raw(),
-            ObjectType::AUDIT_REPORTER.to_raw(),
-            ObjectType::COLOR.to_raw(),
-            ObjectType::COLOR_TEMPERATURE.to_raw(),
-        ]);
-
         Ok(Self {
             oid,
             recipient: Default::default(),
             profile: ProfileState::default(),
             properties,
-            object_list: vec![oid], // Device itself is always in the list
-            protocol_object_types_supported,
+            protocol_revision: config.identity.protocol_revision(),
             configured_services_supported: EXECUTED_SERVICES.to_vec(),
             clock: None,
         })
@@ -410,19 +398,46 @@ impl DeviceObject {
     /// Build with application-owned Tags storage. Saved Tags override configured
     /// Tags only while [`Self::set_profile`] provisions the row. Loaded data must
     /// satisfy the shared Tags rules and opt-in 1 MiB snapshot limit.
+    ///
+    /// The storage keeps a written Description too (#2364), at most 16 KiB:
+    /// it is saved before the write is answered, a write whose save fails
+    /// is refused with DEVICE / OPERATIONAL_PROBLEM, and the saved one is
+    /// served from the start and wins over
+    /// [`set_description`](Self::set_description). It keeps the halves of
+    /// the clock's zone a peer writes the same way (#2395; see
+    /// [`written_zone`](Self::written_zone)), in a build with the
+    /// `zone-writes` feature.
     pub fn with_tags_persistence(
         config: DeviceConfig,
         persistence: Arc<dyn TagsPersistence>,
     ) -> Result<Self, Error> {
         let mut object = Self::new(config)?;
-        object.profile = ProfileState::persistent(object.oid, persistence)?;
+        object.profile = ProfileState::persistent_device(object.oid, persistence)?;
+        if let Some(text) = object.profile.saved_description() {
+            let saved = PropertyValue::CharacterString(text.to_owned());
+            object
+                .properties
+                .insert(PropertyIdentifier::DESCRIPTION, saved);
+        }
         Ok(object)
     }
 
+    /// Drop the Description a write saved (#2364): storage keeps none from
+    /// now on, so [`set_description`](Self::set_description) applies again.
+    /// The text served now stays until it, or a write, changes it. Saves
+    /// before it returns; a save that fails keeps the written Description
+    /// and returns storage's error. Does nothing without storage or a
+    /// saved Description.
+    /// Call it before the object joins the database, as the setters are,
+    /// not under the database guard: it waits for its save.
+    pub fn clear_written_description(&mut self) -> Result<(), Error> {
+        self.profile.clear_written_description()
+    }
+
     /// Provision independent optional Tags, Profile_Location and Profile_Name
-    /// rows before registration. Ordinary servers permit Tags writes; an endpoint
-    /// still applies its narrower Device write allowlist. The profile text is
-    /// network read-only. Invalid configuration leaves the old profile unchanged.
+    /// rows before registration. A server permits Tags writes as its mutation
+    /// policy allows. The profile text is network read-only. Invalid
+    /// configuration leaves the old profile unchanged.
     pub fn set_profile(&mut self, profile: ObjectProfile) -> Result<(), Error> {
         self.profile.provision(profile)
     }
@@ -433,25 +448,11 @@ impl DeviceObject {
         self.profile.wait_for_saves();
     }
 
-    /// Update the object-list with the current database contents.
-    pub fn set_object_list(&mut self, oids: Vec<ObjectIdentifier>) {
-        self.object_list = oids;
-    }
-
     /// Set `System_Status`, the device's reported operating state.
     pub fn set_system_status(&mut self, status: DeviceStatus) {
         self.properties.insert(
             PropertyIdentifier::SYSTEM_STATUS,
             PropertyValue::Enumerated(status.to_raw()),
-        );
-    }
-
-    /// Set `Database_Revision`, which a client compares against its cached copy to see whether
-    /// objects were created, deleted, renamed or re-identified, or a restore happened.
-    pub fn set_database_revision(&mut self, revision: u32) {
-        self.properties.insert(
-            PropertyIdentifier::DATABASE_REVISION,
-            PropertyValue::Unsigned(u64::from(revision)),
         );
     }
 
@@ -523,10 +524,16 @@ impl DeviceObject {
     /// not a runtime dispatch switch. Raw COV presence follows these services;
     /// a running server overrides served Device data with its own execution view.
     ///
-    /// The production is closed at you-Are (bit 48); values past it are not
-    /// representable and are dropped.
+    /// A service the claimed revision's production has no bit for (past
+    /// you-Are, bit 48, on today's ladder) is not representable and is
+    /// dropped.
     pub fn set_services_supported(&mut self, services: &[ServiceSupported]) {
         self.configured_services_supported = services.to_vec();
+    }
+
+    /// The Protocol_Revision this Device claims, from its identity.
+    pub fn protocol_revision(&self) -> ProtocolRevision {
+        self.protocol_revision
     }
 
     /// Get the device instance number.
@@ -534,8 +541,14 @@ impl DeviceObject {
         self.oid.instance_number()
     }
 
-    /// Set the description string.
+    /// Set the description string. Once storage holds a Description a
+    /// write set ([`with_tags_persistence`](Self::with_tags_persistence)),
+    /// that one wins and this leaves it alone (#2364), until
+    /// [`clear_written_description`](Self::clear_written_description).
     pub fn set_description(&mut self, desc: impl Into<String>) {
+        if self.profile.saved_description().is_some() {
+            return;
+        }
         self.properties.insert(
             PropertyIdentifier::DESCRIPTION,
             PropertyValue::CharacterString(desc.into()),
@@ -577,7 +590,7 @@ impl DeviceObject {
         }
     }
 
-    fn services_supported(&self) -> Vec<u8> {
+    fn services_supported(&self) -> SupportedBits {
         let clock_available = self.clock_frame().is_some();
         let services = self
             .configured_services_supported
@@ -587,13 +600,14 @@ impl DeviceObject {
                 clock_available
                     || (*service != ServiceSupported::TIME_SYNCHRONIZATION
                         && *service != ServiceSupported::UTC_TIME_SYNCHRONIZATION)
-            })
-            .collect::<Vec<_>>();
-        compute_services_supported(&services)
+            });
+        self.protocol_revision.services_supported(services)
     }
 }
 
 impl BACnetObject for DeviceObject {
+    crate::traits::no_event_standing!();
+
     fn device_authority_internal(&mut self) -> Option<DeviceAuthority<'_>> {
         Some(DeviceAuthority(self))
     }
@@ -614,39 +628,19 @@ impl BACnetObject for DeviceObject {
         property: PropertyIdentifier,
         array_index: Option<u32>,
     ) -> Result<PropertyValue, Error> {
+        crate::property_metadata::check_read_array_index(self, property, array_index)?;
         if property == PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT {
             return self.read_audit_recipient(array_index);
         }
         if property == PropertyIdentifier::OBJECT_LIST {
-            return match array_index {
-                None => {
-                    let elements = self
-                        .object_list
-                        .iter()
-                        .map(|oid| PropertyValue::ObjectIdentifier(*oid))
-                        .collect();
-                    Ok(PropertyValue::List(elements))
-                }
-                Some(0) => {
-                    // Index 0 = array length per BACnet convention
-                    Ok(PropertyValue::Unsigned(self.object_list.len() as u64))
-                }
-                Some(idx) => {
-                    let i = (idx - 1) as usize; // BACnet arrays are 1-based
-                    if i < self.object_list.len() {
-                        Ok(PropertyValue::ObjectIdentifier(self.object_list[i]))
-                    } else {
-                        Err(Error::protocol(
-                            ErrorClass::PROPERTY,
-                            ErrorCode::INVALID_ARRAY_INDEX,
-                        ))
-                    }
-                }
-            };
+            // On its own the Device knows only itself. The database keeps
+            // the list of every object, and the read services serve that
+            // for the local Device (`ObjectDatabase::object_list`, #2669).
+            return read_array(vec![PropertyValue::ObjectIdentifier(self.oid)], array_index);
         }
 
         if property == PropertyIdentifier::PROPERTY_LIST {
-            return read_property_list_property(&self.property_list(), array_index);
+            return read_property_list(&self.property_metadata(), array_index);
         }
 
         if property == PropertyIdentifier::CONFIGURATION_FILES
@@ -680,32 +674,14 @@ impl BACnetObject for DeviceObject {
         }
 
         if property == PropertyIdentifier::PROTOCOL_OBJECT_TYPES_SUPPORTED {
-            let num_bytes = self.protocol_object_types_supported.len();
-            let total_bits = num_bytes * 8;
-            // Find highest set bit to determine actual used bits
-            let mut max_type = 0u32;
-            for (byte_idx, &byte) in self.protocol_object_types_supported.iter().enumerate() {
-                for bit in 0..8 {
-                    if byte & (1 << (7 - bit)) != 0 {
-                        max_type = (byte_idx * 8 + bit) as u32;
-                    }
-                }
-            }
-            let used_bits = max_type as usize + 1;
-            let unused = (total_bits - used_bits) as u8;
-            return Ok(PropertyValue::BitString {
-                unused_bits: unused,
-                data: self.protocol_object_types_supported.clone(),
-            });
+            let revision = self.protocol_revision;
+            return Ok(supported_bits_value(
+                revision.object_types_supported(supported_object_types(revision)),
+            ));
         }
 
         if property == PropertyIdentifier::PROTOCOL_SERVICES_SUPPORTED {
-            let services_supported = self.services_supported();
-            let unused = (services_supported.len() * 8 - SERVICES_SUPPORTED_BITS) as u8;
-            return Ok(PropertyValue::BitString {
-                unused_bits: unused,
-                data: services_supported,
-            });
+            return Ok(supported_bits_value(self.services_supported()));
         }
 
         if matches!(
@@ -746,10 +722,15 @@ impl BACnetObject for DeviceObject {
         value: PropertyValue,
         _priority: Option<u8>,
     ) -> Result<(), Error> {
+        crate::property_metadata::check_write_array_index(&*self, property, array_index)?;
         if property == PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT {
             return self.write_audit_recipient(array_index, value, _priority, None);
         }
         if let Some(result) = self.profile.write(property, array_index, &value) {
+            return result;
+        }
+        #[cfg(feature = "zone-writes")]
+        if let Some(result) = self.write_zone(property, &value) {
             return result;
         }
         if property == PropertyIdentifier::DESCRIPTION {
@@ -762,6 +743,14 @@ impl BACnetObject for DeviceObject {
             // Clause 15.9: relinquishing a non-commandable writable property
             // succeeds without changing its value when no other error exists.
             if value == PropertyValue::Null {
+                return Ok(());
+            }
+            // With storage the text is saved before it is served (#2364).
+            let mut kept = String::new();
+            if let Some(result) = self.profile.write_description(&mut kept, &value) {
+                result?;
+                self.properties
+                    .insert(property, PropertyValue::CharacterString(kept));
                 return Ok(());
             }
             if let PropertyValue::CharacterString(_) = &value {
@@ -781,44 +770,28 @@ impl BACnetObject for DeviceObject {
         Err(crate::common::unhandled_write_error(
             self.property_metadata().as_ref(),
             property,
-            array_index,
         ))
     }
 
-    fn durable_writes_internal(&mut self) -> Option<&mut dyn crate::durable::DurableWrites> {
+    #[cfg(feature = "durable-writes")]
+    fn durable_writes(&mut self) -> Option<&mut dyn crate::durable::DurableWrites> {
         self.profile.capability()
-    }
-
-    fn advance_monotonic_time_internal(&mut self, now: core::time::Duration) -> bool {
-        self.profile.expire(now);
-        false
     }
 
     fn property_metadata(&self) -> Cow<'_, [crate::property_metadata::PropertyMetadata]> {
         metadata::for_object(self)
     }
 
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        // Preserve Device's legacy inclusion of PROPERTY_LIST. The wire reader
-        // still removes it and the identity rows as before.
-        Cow::Owned(
-            self.property_metadata()
-                .iter()
-                .map(|row| row.property_identifier)
-                .collect(),
-        )
+    fn timed(&mut self) -> Option<&mut dyn crate::traits::Timed> {
+        Some(self)
     }
+}
 
-    /// Device is not createable or deleteable at runtime.
-    fn is_createable(&self) -> bool {
-        false
-    }
-    fn is_deleteable(&self) -> bool {
-        false
-    }
-
-    fn bind_clock_internal(&mut self, clock: Option<Arc<dyn ClockReader>>) {
-        self.clock = clock;
+impl crate::traits::Timed for DeviceObject {
+    fn bind_clocks(&mut self, clocks: &crate::traits::Clocks) {
+        self.clock = clocks.clock.clone();
+        #[cfg(feature = "zone-writes")]
+        self.profile.take_zone_writes(self.zone_writable());
     }
 }
 

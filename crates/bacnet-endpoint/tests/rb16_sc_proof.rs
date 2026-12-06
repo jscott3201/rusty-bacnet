@@ -1,7 +1,7 @@
 //! RB-16 SC proof: one device over constrained-TLS hub, durable identity.
 //!
 //! Local constrained-TLS hub (`ScHub::start_with_uuid(127.0.0.1:0)` +
-//! rcgen-CA) + controlled peers through the NEW real-hub endpoint session
+//! test-PKI CA) + controlled peers through the NEW real-hub endpoint session
 //! constructor (`ScEndpointBuilder::build_hub_session`; loopback-only before
 //! RB-16). One SC node connection; kill/reconnect with VMAC+UUID preserved
 //! (vs transient); route/context preservation (VMAC source + verified
@@ -57,39 +57,16 @@ struct TestCa {
 }
 
 fn test_ca() -> TestCa {
-    use rcgen::{CertificateParams, Issuer, KeyPair};
-    use rustls::pki_types::PrivatePkcs8KeyDer;
+    use bacnet_test_pki::{Ca, Spec};
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
-    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let ca_key = KeyPair::generate().unwrap();
-    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
-    let issuer = Issuer::from_params(&ca_params, &ca_key);
+    let ca = Ca::new();
+    let hub = ca.leaf(Spec::names(["localhost", "127.0.0.1"]));
+    let hub_tls = ScHubTlsConfig::from_der(vec![ca.der()], hub.chain(), hub.key().der()).unwrap();
 
-    let hub_key = KeyPair::generate().unwrap();
-    let hub_cert = CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into()])
-        .unwrap()
-        .signed_by(&hub_key, &issuer)
-        .unwrap();
-    let hub_tls = ScHubTlsConfig::from_der(
-        vec![ca_cert.der().clone()],
-        vec![hub_cert.der().clone()],
-        PrivatePkcs8KeyDer::from(hub_key.serialize_der()).into(),
-    )
-    .unwrap();
-
-    let node_key = KeyPair::generate().unwrap();
-    let node_cert = CertificateParams::new(vec!["node".into()])
-        .unwrap()
-        .signed_by(&node_key, &issuer)
-        .unwrap();
-    let node_tls = ScNodeTlsConfig::from_der(
-        vec![ca_cert.der().clone()],
-        vec![node_cert.der().clone()],
-        PrivatePkcs8KeyDer::from(node_key.serialize_der()).into(),
-    )
-    .unwrap();
+    let node = ca.leaf(Spec::names(["node"]));
+    let node_tls =
+        ScNodeTlsConfig::from_der(vec![ca.der()], node.chain(), node.key().der()).unwrap();
 
     TestCa { hub_tls, node_tls }
 }
@@ -99,7 +76,7 @@ fn identity_with_sc(instance: u32, vmac: [u8; 6], uuid: [u8; 16]) -> DeviceIdent
         .unwrap()
         .with_max_apdu(1476)
         .unwrap()
-        .with_segmentation(Segmentation::NONE)
+        .with_segmentation(Segmentation::NO_SEGMENTATION)
         .with_services(&[ServiceSupported::READ_PROPERTY])
         .with_device_uuid(uuid)
         .with_sc_port(2, 77, vmac)
@@ -182,7 +159,7 @@ impl ControlledPeer {
             property_value: val.to_vec(),
         };
         let mut svc = BytesMut::new();
-        ack.encode(&mut svc);
+        ack.encode(&mut svc).unwrap();
         let resp = Apdu::ComplexAck(bacnet_encoding::apdu::ComplexAck {
             segmented: false,
             more_follows: false,
@@ -235,7 +212,7 @@ async fn sc_one_node_bidirectional_with_provenance_and_admin() {
     let mut peer = ControlledPeer::dial(hub_port, ca.node_tls.clone(), peer_vmac, peer_uuid).await;
 
     // Outbound (endpoint→peer): peer asserts VMAC source + verified provenance.
-    let client = endpoint.cloned_client_handle().unwrap();
+    let client = endpoint.client().unwrap();
     let peer_mac = peer.mac();
     let out = tokio::spawn(async move {
         client
@@ -337,13 +314,13 @@ async fn sc_one_node_bidirectional_with_provenance_and_admin() {
     assert!(status.listening);
     assert!(status.client_count >= 2, "hub sees endpoint + peer");
     assert!(endpoint.is_running());
-    let _ = endpoint.policy_counters().await;
+    let _ = endpoint.policy_counters();
     assert_eq!(endpoint.active_leases(), 0);
     assert!(endpoint.identity().is_some());
 
     // Role-attempt-to-stop-transport fails: roles expose no stop/transport;
     // session stop-once holds; post-stop role calls fail closed.
-    let detached = endpoint.cloned_client_handle().unwrap();
+    let detached = endpoint.client().unwrap();
     endpoint.stop().await.unwrap();
     assert!(endpoint.stop().await.is_err());
     assert!(
@@ -384,7 +361,7 @@ async fn sc_kill_reconnect_preserves_vmac_uuid_vs_transient() {
         .unwrap();
     s1.start().await.unwrap();
     let mut peer = ControlledPeer::dial(hub_port, ca.node_tls.clone(), [0x05; 6], [0x44; 16]).await;
-    let c1 = s1.cloned_client_handle().unwrap();
+    let c1 = s1.client().unwrap();
     let pm = peer.mac();
     let t = tokio::spawn(async move {
         c1.read_property(
@@ -415,12 +392,12 @@ async fn sc_kill_reconnect_preserves_vmac_uuid_vs_transient() {
         .reconnect(ScReconnectConfig {
             initial_delay_ms: 100,
             max_delay_ms: 1_000,
-            max_retries: 3,
+            max_retries: Some(3),
         })
         .build_hub_session(ws2)
         .unwrap();
     s2.start().await.unwrap();
-    let c2 = s2.cloned_client_handle().unwrap();
+    let c2 = s2.client().unwrap();
     let pm2 = peer.mac();
     let t2 = tokio::spawn(async move {
         c2.read_property(
@@ -455,7 +432,7 @@ async fn sc_kill_reconnect_preserves_vmac_uuid_vs_transient() {
         .build_hub_session(ws3)
         .unwrap();
     s3.start().await.unwrap();
-    let c3 = s3.cloned_client_handle().unwrap();
+    let c3 = s3.client().unwrap();
     let pm3 = peer.mac();
     let t3 = tokio::spawn(async move {
         c3.read_property(

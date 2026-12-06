@@ -17,10 +17,11 @@ use bacnet_types::error::Error;
 use crate::output::OutputFormat;
 
 /// The baud rates an MS/TP port may run at (Clause 9.2.3).
-pub(crate) const BAUD_RATES: [u32; 6] = [9_600, 19_200, 38_400, 57_600, 76_800, 115_200];
+pub(crate) const BAUD_RATES: [u32; 6] = bacnet_transport::mstp::STANDARD_BAUD_RATES;
 
-/// `--mstp-baud`'s default, the Python bindings' too.
-pub(crate) const DEFAULT_BAUD: u32 = 38_400;
+/// `--mstp-baud`'s default: the host tools' rate, the Python bindings' and
+/// `bacnet_ops::Client::mstp`'s too.
+pub(crate) const DEFAULT_BAUD: u32 = bacnet_transport::mstp::HOST_BAUD_RATE;
 
 /// The highest MAC a master station may have, and Max_Master's limit.
 pub(crate) const MAX_MASTER_MAC: u8 = 127;
@@ -63,7 +64,7 @@ pub(crate) fn parse_max_info_frames(text: &str) -> Result<u8, String> {
 /// The global flags of the other transports, which MS/TP has no use for:
 /// B/IP's interface, port, broadcast and foreign-device settings, B/IPv6's
 /// and BACnet/SC's.
-const OTHER_TRANSPORT_FLAGS: [&str; 22] = [
+const OTHER_TRANSPORT_FLAGS: [&str; 28] = [
     "interface",
     "port",
     "broadcast",
@@ -73,6 +74,7 @@ const OTHER_TRANSPORT_FLAGS: [&str; 22] = [
     "bip_multicast_port",
     "ttl",
     "renewal",
+    "nat_global_address",
     "ipv6",
     "ipv6_interface",
     "device_instance",
@@ -81,6 +83,11 @@ const OTHER_TRANSPORT_FLAGS: [&str; 22] = [
     "sc_failover_url",
     "sc_reconnect",
     "sc_connect_timeout",
+    "sc_key_exchange",
+    "sc_authentication",
+    "sc_peer_chain_limit",
+    "sc_hub_name_check",
+    "sc_hub_key_pin",
     "sc_ca",
     "sc_cert",
     "sc_key",
@@ -330,19 +337,17 @@ pub(crate) async fn build_client_on<S: SerialPort>(
 #[cfg(feature = "serial")]
 pub(crate) type Serial = bacnet_transport::mstp_serial::TokioSerialPort;
 
-/// Check `mstp`'s settings, then open its serial port.
+/// Check `mstp`'s settings, then open its serial port. A port that
+/// doesn't open is the transport's error, which names the port (#1833).
 #[cfg(feature = "serial")]
 pub(crate) fn open_serial(mstp: &MstpArgs) -> Result<Serial, Error> {
     use bacnet_transport::mstp_serial::SerialConfig;
-    mstp.validate().map_err(Error::Encoding)?;
+    mstp.validate()
+        .map_err(|why| Error::InvalidConfig(bacnet_types::error::Refusal::text(why)))?;
     mstp.config().validate()?;
     Serial::open(&SerialConfig {
         port_name: mstp.port.clone(),
         baud_rate: mstp.baud,
-    })
-    .map_err(|error| match error {
-        Error::Encoding(message) => Error::Encoding(format!("{}: {message}", mstp.port)),
-        other => other,
     })
 }
 
@@ -356,7 +361,7 @@ pub(crate) async fn build_client(
     let mstp = args
         .mstp
         .as_ref()
-        .ok_or_else(|| Error::Encoding("--mstp is required for MS/TP".into()))?;
+        .ok_or_else(|| Error::invalid_config("--mstp is required for MS/TP"))?;
     let serial = open_serial(mstp)?;
     let mode = crate::mstp_thread::mode(thread);
     build_client_on(serial, mstp, args.timeout_ms, args.min_interval_ms, mode).await

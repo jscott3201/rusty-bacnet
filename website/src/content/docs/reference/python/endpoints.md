@@ -1,10 +1,10 @@
 ---
 title: "Python shared endpoints"
-description: "The B/IP, SC and MS/TP endpoints and their client and server roles, generated from the type stub."
+description: "The B/IP, SC and MS/TP endpoints and what their status reports, generated from the type stub."
 ---
 
 :::note[On `dev` after the release]
-This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.15.0 that the released wheel doesn't have. The [v0.15.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.15.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
+This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.16.0 that the released wheel doesn't have. The [v0.16.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.16.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
 :::
 
 One transport that runs both the client and server roles. The [Python reference](/rusty-bacnet/reference/python/) lists every group. Each page opens with its main classes, then the other classes, the dictionaries (`TypedDict`) and the type aliases, in stub order.
@@ -28,10 +28,49 @@ cancellation can race publication, so always await close for cleanup.
 Setup errors are delivered by awaiting start/context entry. BIPv6/Ethernet
 have no endpoint owner.
 
+The server role is a full `BACnetServer` (#2617), from
+`await endpoint.server()`: it executes the services a standalone server
+does, answers Who-Is and Who-Has, and lists those services in the
+Device's Protocol\_Services\_Supported. Without `mutation_policy` it is
+read-only: a peer's write, create or delete is denied with SERVICES /
+SERVICE\_REQUEST\_DENIED, and reads, discovery, COV subscriptions and alarm
+acknowledgments are answered. Time synchronization is off on every
+endpoint until `time_sync_policy` turns it on, whatever the
+`mutation_policy`: a default that differs from `BACnetServer()`'s.
+
+`segmentation` (default `Segmentation.SEGMENTED_BOTH`, #2617) is the
+Device's Segmentation\_Supported, and both roles do what it says: the
+server reassembles segmented requests and sends long answers in segments,
+and `client()` takes segmented answers and sends a long request in
+segments, each only where the value allows it. A request that would
+need segments the endpoint doesn't send fails before anything goes out.
+`Segmentation.NO_SEGMENTATION` keeps every request and answer to one
+APDU, for a constrained link or a peer that can't segment.
+`BACnetServer()` has the same default. The keyword-only
+`apdu_segment_timeout_ms` (default 5000, positive when
+segmenting) is the Device's APDU\_Segment\_Timeout, which both roles use
+while they segment. `client()` reassembles a segmented COV
+notification while the Device takes segments (#2646).
+
+The keyword-only `protocol_revision` (default 22) is the
+Protocol\_Revision the Device claims, 22, 23 or 24, as
+`BACnetServer`'s is (#2846); any other value raises ValueError naming
+the three. The `protocol_revision` property reads it.
+
+`device_instance` takes 0 to 4194302. Instance 4194303 is reserved, as
+no object may have it, so it, or anything larger, raises ValueError at
+construction (#2171).
+
+For B/IP, `interface` accepts an IPv4 literal or the exact OS interface
+name (the adapter friendly name on Windows), resolved once, at
+construction, to one usable IPv4 address; `broadcast_address` is not
+derived from it. See "Selecting an interface" in docs/python-api.md.
+
 Properties:
 
 - `device_instance: int`
 - `vendor_id: int`
+- `protocol_revision: int`: The Protocol\_Revision the Device claims: the constructor's `protocol_revision` (#2846).
 
 ### BipEndpoint.__init__
 
@@ -48,15 +87,17 @@ def __init__(
     network_port_instance: int = 1,
     max_apdu: int = 1476,
     segmentation: Optional[Segmentation] = None,
-    services: Optional[list[int]] = None,
     device_uuid: Optional[Union[bytes, bytearray]] = None,
-    queue_capacity: int = 16,
+    queue_capacity: int = 256,
     apdu_timeout_ms: int = 6000,
-    apdu_retries: int = 0,
+    apdu_retries: int = 3,
     registered_network_port: Optional[int] = None,
     *,
+    apdu_segment_timeout_ms: int = 5000,
+    protocol_revision: int = 22,
     read_work_limit: int = 256,
     share_port_by_address: bool = False,
+    share_wildcard_port: bool = False,
     min_request_interval_ms: int = 0,
     bbmd: Optional[Bbmd] = None,
     foreign_device: Optional[ForeignDevice] = None,
@@ -64,34 +105,95 @@ def __init__(
     on_reinitialize: Optional[ReinitializeHandler] = None,
     after_reinitialize: Optional[AfterReinitialize] = None,
     reinit_password: Optional[str] = None,
-    device_write_policy: Optional[MutationHandler] = None,
+    mutation_policy: Literal["permissive", "deny_all"] | MutationHandler | None = None,
+    cov_policy: CovPolicy | None = None,
+    time_sync_policy: TimeSyncPolicy | None = None,
+    device_storage_path: Optional[str] = None,
+    source_audit_reporter: Optional[ObjectIdentifier] = None,
+    audit_recipient: Optional[AuditRecipientInput] = None,
+    audit_device_bindings: Optional[list[tuple[ObjectIdentifier, str | RoutedTarget]]] = None,
 ) -> None
 ```
 
+`mutation_policy` (#2617): who may change the endpoint's
+objects, as `BACnetServer`'s keyword of the same name takes it:
+`"permissive"` (any peer), `"deny_all"` (no peer, COV
+subscriptions included) or a callable that gets a `MutationContext`
+for each mutation and returns a bool, with that keyword's fail-closed
+rules. Without it (None, the default) the server is read-only: every
+write, create and delete is denied, and reads, discovery, COV
+subscriptions and alarm acknowledgments are answered. Given one, the
+server is the one `BACnetServer` with that policy is, but for time
+synchronization. `cov_policy`: the server's `CovPolicy`, read as
+`BACnetServer`'s is. `time_sync_policy`: None, the default, leaves
+TimeSynchronization and UTCTimeSynchronization off whatever the
+`mutation_policy`, a default that differs from `BACnetServer()`'s,
+which takes every valid request; a `TimeSyncPolicy` dict, read as
+`BACnetServer`'s is, turns them on (`{}` takes every valid
+request). The application changes its objects through
+`await endpoint.server()`, whose COV and event notifications follow
+as on a standalone server, and records its own resets through that
+server's `report_device_reset_local()`. `ScEndpoint` and
+`MstpEndpoint` take all three too.
+
+`device_storage_path` (#2730): the file in which the endpoint's
+Device keeps what peers write to it, as `BACnetServer`'s keyword
+of the same name: with a `mutation_policy` that lets peers write,
+a written Description survives a restart. Without it, such a write
+lasts until `close()`. A relative path is resolved here; an empty
+one raises BacnetError; a file that can't be read or loaded raises
+BacnetError at `start()`, naming the path.
+`ScEndpoint` and `MstpEndpoint` take it too.
+
+`source_audit_reporter` / `audit_recipient` /
+`audit_device_bindings` (#2348): the Audit Reporter, added with
+`add_audit_reporter`, through which the session reports the
+ReinitializeDevice resets, backups and restores the server carries
+out, its server's `report_device_reset_local()` calls and the reads
+and writes of its `client()` (#2617), each filtered by the
+Reporter's level and
+operations. It needs `audit_recipient` (the Device's Audit
+recipient) and a `mutation_policy` that decides writes, so that no
+peer redirects the audit trail unasked: none (read-only),
+`"deny_all"` or a callable, never `"permissive"` (ValueError).
+The bindings are `(Device identifier, "ipv4:port")`
+routes to recipient Devices, or `"network:0xMAC[:one-station]"` for one behind a
+router on that network (#2371; network 1 to 65534, MAC 1 to 18
+octets), or a `RoutedTarget` with no `router` for one there, the
+form that can mark the address `one_station=True`, as the text
+`"5:0xFF:one-station"` does (#2738; the
+session learns the router, so one with a `router` raises
+ValueError). A confirmed Reporter has no route to a Device bound at a
+broadcast or group form on its network (`b"\xff"`, two octets
+beginning `0x00` or `0xFF`, and the rest `RoutedTarget` lists)
+and reads a configuration error; marked one station, it reaches
+those `RoutedTarget` lifts. A Reporter identifier of another type and
+the other shapes construction can check raise ValueError; a Reporter
+that wasn't added raises BacnetError at start. `ScEndpoint` and
+`MstpEndpoint` take them too, each binding address in its link's
+format (#2357) or the routed form.
 `on_reinitialize` / `after_reinitialize`: execute
 ReinitializeDevice, as `BACnetServer`'s keywords do (#1566);
 `reinit_password` (needs `on_reinitialize`, else ValueError; 1 to
 20 characters, else ValueError) is the password a request must
-carry. The callable runs on the session's
-one dispatch task, so a slow one stalls every request.
-`device_write_policy`: a callable that decides each WriteProperty
-to the local Device's Description or installed Audit recipient
-(#2033). It gets a `MutationContext` and returns a bool, with the
-fail-closed rules of `BACnetServer`'s `mutation_policy` callable:
-an exception, a non-bool or interpreter shutdown denies with SERVICES
-/ SERVICE\_REQUEST\_DENIED. Without it the endpoint executes no
-WriteProperty. It runs with no lock held, but on the session's one
-dispatch task, so it too should decide quickly: while it runs, other
-requests and `close()` wait for it.
+carry. Without `on_reinitialize` the server denies every
+ReinitializeDevice.
 `bbmd` / `foreign_device` (at most one, else ValueError): run
 the endpoint as a BBMD, or register it as a foreign device (#938).
-`read_work_limit`: result rows one ReadProperty served by the
-server role may expand, a Group's member rows included; a read past it
-is aborted with OUT\_OF\_RESOURCES. Zero raises ValueError.
+`read_work_limit`: the server's ReadPropertyMultiple budget of
+result rows, `BACnetServer`'s `rpm_max_result_elements`: a
+ReadProperty counts its own row and a Group's member rows, a
+ReadPropertyMultiple every result, and one past it is aborted with
+OUT\_OF\_RESOURCES. Zero raises ValueError.
 `share_port_by_address` (default False): bind the interface address
 itself, so endpoints on other addresses of this host can share the
 port. Needs an explicit interface and a nonzero port; broadcasts and
 unicast are still handled in the order they arrived.
+`share_wildcard_port` (default False): share an explicitly
+requested port with other sockets on this host that bind it the
+same way. By default the endpoint claims its port, and `start()`
+raises when another socket holds it; with sharing, each unicast
+reaches only one of the sockets on the port.
 `min_request_interval_ms` (default 0, no pacing; at most 3,600,000,
 else ValueError) paces the client role's confirmed requests to each
 destination exactly as `BACnetClient`'s keyword does (#1542). A
@@ -107,8 +209,160 @@ def add_analog_input(
     name: str,
     units: EngineeringUnits | int = 62,
     present_value: float = 0.0,
+    *,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    high_limit: float | None = None,
+    low_limit: float | None = None,
+    deadband: float | None = None,
+    limit_enable: BitString | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
 ) -> None
 ```
+
+Register an Analog Input before start.
+
+`present_value` (a finite number, default 0.0) sets Present\_Value
+directly; NaN or an infinity raises BacnetProtocolError
+VALUE\_OUT\_OF\_RANGE. Every point builder checks its registration as
+`BACnetServer.add_analog_input` says, with the same code (#2711).
+
+Profile keywords as on `BACnetServer.add_analog_input`: each
+provisions its optional row, served only when given. The parameter
+keywords set those parameters as there, with the same checks.
+
+### BipEndpoint.add_analog_output
+
+```python
+def add_analog_output(
+    self,
+    instance: int,
+    name: str,
+    units: EngineeringUnits | int = 62,
+    *,
+    present_value: float | None = None,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    high_limit: float | None = None,
+    low_limit: float | None = None,
+    deadband: float | None = None,
+    limit_enable: BitString | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
+```
+
+Register an Analog Output before start.
+
+`present_value` sets Relinquish\_Default. The priority array starts
+empty, so Present\_Value reads as that value until something is
+commanded. `None` keeps the object type's default.
+
+### BipEndpoint.add_binary_output
+
+```python
+def add_binary_output(
+    self,
+    instance: int,
+    name: str,
+    *,
+    present_value: int | None = None,
+    polarity: Polarity | int = 0,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
+```
+
+Register a Binary Output before start.
+
+`present_value` sets Relinquish\_Default. The priority array starts
+empty, so Present\_Value reads as that value until something is
+commanded. `None` keeps the object type's default.
+
+### BipEndpoint.add_multistate_input
+
+```python
+def add_multistate_input(
+    self,
+    instance: int,
+    name: str,
+    number_of_states: int,
+    *,
+    present_value: int | None = None,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    alarm_values: list[int] | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
+```
+
+Register a Multi-state Input before start.
+
+`present_value` sets Present\_Value directly. `None` keeps the
+object type's default. The three multi-state builders take 1 to
+1024 states; another count raises BacnetError.
+
+### BipEndpoint.add_multistate_output
+
+```python
+def add_multistate_output(
+    self,
+    instance: int,
+    name: str,
+    number_of_states: int,
+    *,
+    present_value: int | None = None,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
+```
+
+Register a Multi-state Output before start.
+
+`present_value` sets Relinquish\_Default. The priority array starts
+empty, so Present\_Value reads as that value until something is
+commanded. `None` keeps the object type's default.
+
+### BipEndpoint.add_multistate_value
+
+```python
+def add_multistate_value(
+    self,
+    instance: int,
+    name: str,
+    number_of_states: int,
+    *,
+    present_value: int | None = None,
+    present_value_access: Literal["commandable", "writable", "read_only"] = "commandable",
+    value_source_tracking: bool = False,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    alarm_values: list[int] | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
+```
+
+Register a Multi-state Value before start.
+
+`present_value` is the initial value. With
+`present_value_access="commandable"` (the default) it sets
+Relinquish\_Default and the priority array starts empty, so
+Present\_Value reads as that value until something is commanded; with
+"writable" or "read\_only" it sets Present\_Value directly. `None`
+keeps the object type's default.
 
 ### BipEndpoint.add_analog_value
 
@@ -119,19 +373,65 @@ def add_analog_value(
     name: str,
     units: EngineeringUnits | int = 62,
     *,
+    present_value: float | None = None,
+    present_value_access: Literal["commandable", "writable", "read_only"] = "commandable",
+    value_source_tracking: bool = False,
     audit_level: Literal["default", "none", "audit_config", "audit_all"] | None = None,
     auditable_operations: int | None = None,
     audit_priority_filter: int | Literal["inherit"] | None = None,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    high_limit: float | None = None,
+    low_limit: float | None = None,
+    deadband: float | None = None,
+    limit_enable: BitString | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
 ) -> None
 ```
 
 Optional AV Audit rows: None is absent; priority 'inherit' is present NULL.
 
+`present_value` is the initial value. With
+`present_value_access="commandable"` (the default) it sets
+Relinquish\_Default and the priority array starts empty, so
+Present\_Value reads as that value until something is commanded; with
+"writable" or "read\_only" it sets Present\_Value directly. `None`
+keeps the object type's default.
+
+Access, Value\_Source, profile and parameter keywords as on
+`BACnetServer.add_analog_value`; tracking on a commandable object
+raises ValueError.
+
 ### BipEndpoint.add_binary_input
 
 ```python
-def add_binary_input(self, instance: int, name: str) -> None
+def add_binary_input(
+    self,
+    instance: int,
+    name: str,
+    *,
+    present_value: int | None = None,
+    polarity: Polarity | int = 0,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    alarm_value: int | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
 ```
+
+Register a Binary Input before start.
+
+`present_value` is the logical value (already after Polarity): it
+sets Present\_Value, and the object derives its physical input state
+from it. Left as `None`, the object keeps its unset physical-input
+state.
+
+Profile keywords as on `add_analog_input`, `polarity`,
+`alarm_value` and the delays as on `BACnetServer.add_binary_input`.
 
 ### BipEndpoint.add_binary_value
 
@@ -141,13 +441,54 @@ def add_binary_value(
     instance: int,
     name: str,
     *,
+    present_value: int | None = None,
+    present_value_access: Literal["commandable", "writable", "read_only"] = "commandable",
+    value_source_tracking: bool = False,
     audit_level: Literal["default", "none", "audit_config", "audit_all"] | None = None,
     auditable_operations: int | None = None,
     audit_priority_filter: int | Literal["inherit"] | None = None,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    alarm_value: int | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
 ) -> None
 ```
 
 Optional BV Audit rows: None is absent; priority 'inherit' is present NULL.
+
+`present_value` is the initial value. With
+`present_value_access="commandable"` (the default) it sets
+Relinquish\_Default and the priority array starts empty, so
+Present\_Value reads as that value until something is commanded; with
+"writable" or "read\_only" it sets Present\_Value directly. `None`
+keeps the object type's default.
+
+Access, Value\_Source and profile keywords as on `add_analog_value`,
+`alarm_value` and the delays as on `BACnetServer.add_binary_value`.
+
+### BipEndpoint.add_audit_reporter
+
+```python
+def add_audit_reporter(
+    self,
+    instance: int,
+    name: str,
+    *,
+    audit_level: Literal["none", "audit_config", "audit_all"],
+    auditable_operations: int,
+    issue_confirmed_notifications: bool = False,
+) -> None
+```
+
+Add an Audit Reporter for `source_audit_reporter` to select
+(#2348). `audit_level` and `auditable_operations` (bit n for
+AuditOperation n) are required, as on
+`BACnetServer.configure_audit_reporters`, and filter what the
+session reports. Peers can't change them through an endpoint. A
+Reporter that `source_audit_reporter` doesn't select records
+nothing.
 
 ### BipEndpoint.add_group
 
@@ -204,18 +545,33 @@ def __aexit__(
 ### BipEndpoint.client
 
 ```python
-def client(self) -> Awaitable[EndpointClient]
+def client(self) -> Awaitable[BACnetClient]
 ```
 
-Clone the client role (RuntimeError before start/after close).
+The `BACnetClient` on this endpoint's socket (#2617): the
+standalone class, with all its calls, on the endpoint's one address.
+While it runs, each call returns the same object; once its `stop()`
+has finished, a fresh one. Its `stop()` and `async with` exit end
+the client role alone; the endpoint's close stops it too, and calls
+in flight end as a stopping client's do. RuntimeError before start,
+after close, and while the last client is still stopping or its stop
+failed (the error names the cause). On an endpoint built with
+`source_audit_reporter`, the endpoint audits the client's reads
+and writes (#2617).
 
 ### BipEndpoint.server
 
 ```python
-def server(self) -> Awaitable[EndpointServer]
+def server(self) -> Awaitable[BACnetServer]
 ```
 
-Clone the server role (RuntimeError before start/after close).
+The `BACnetServer` the endpoint's session runs on its socket
+(#2617): the standalone class, with its runtime calls, on the
+endpoint's one address and its objects. Each call returns a new
+handle on the one server. Its `start()` and `stop()` raise
+RuntimeError: the endpoint starts it, and the endpoint's
+`close()` stops it, after which its calls raise RuntimeError
+rather than wait. RuntimeError before start and after close.
 
 ### BipEndpoint.local_address
 
@@ -242,6 +598,59 @@ def foreign_registration(self) -> Awaitable[ForeignRegistrationStatus]
 How the foreign-device registration is going (#938), as for
 `BACnetClient`. RuntimeError before start and after close.
 
+### BipEndpoint.frames
+
+```python
+def frames(self, capacity: int = 1024) -> Awaitable[FrameIterator]
+```
+
+Observe the raw frames on the endpoint's own socket from now on,
+beside both roles' traffic, `capacity` frames queued at most (1 to
+65536, else ValueError). RuntimeError before start and after close.
+Close ends the iterator; a restart needs a new one.
+
+### BipEndpoint.i_am_arrivals
+
+```python
+def i_am_arrivals(self, capacity: int = 1024) -> Awaitable[IAmArrivalIterator]
+```
+
+Follow every I-Am the endpoint's socket receives from now on, as
+`BACnetClient.i_am_arrivals` does (#2612). The endpoint's own I-Am
+come back to it, from its own address and naming its own device
+instance, is left out and counted in `own_echoes`; another
+instance from that address is a record. RuntimeError before start
+and after close. Close ends the iterator.
+
+### BipEndpoint.read_bdt
+
+```python
+def read_bdt(self, address: str) -> Awaitable[list[tuple[str, str]]]
+```
+
+Read the Broadcast Distribution Table of the BBMD at `address`
+(`"ip"` or `"ip:port"`) through this endpoint's own socket, beside
+the roles' traffic (#2612), as `BACnetClient.read_bdt` does: the
+same `("ip:port", "mask")` rows, and the same errors: a NAK raises
+BacnetBvlcNakError with its `result_code` (0x0020 from a node that
+is no BBMD), no answer within 3 seconds BacnetTimeoutError. A bad
+address raises ValueError before I/O; RuntimeError before start and
+after close, and for a read that `close()` cuts off (`close()`
+doesn't wait for one). A cancelled read gives its request up, so the
+same read can start again at once; the same read beside one still
+running is refused, as `BACnetClient`'s is.
+
+### BipEndpoint.read_fdt
+
+```python
+def read_fdt(self, address: str) -> Awaitable[list[FdtEntry]]
+```
+
+Read the Foreign Device Table of the BBMD at `address` through
+this endpoint's own socket (#2612), as `BACnetClient.read_fdt`
+does, with the errors of `read_bdt`. The BVLC writes stay on
+`BACnetClient`.
+
 ### BipEndpoint.broadcast_i_am
 
 ```python
@@ -255,12 +664,18 @@ Broadcast one I-Am consistent with the composed identity.
 SC endpoint: one hub connection that both initiates and executes.
 
 `sc_device_uuid` is the single durable lifetime identity for both the
-hub dial and DEVICE\_UUID. Lifecycle mirrors `BipEndpoint`.
+hub dial and DEVICE\_UUID. Lifecycle, `segmentation` (default
+`SEGMENTED_BOTH`), `apdu_segment_timeout_ms` and
+`protocol_revision` mirror `BipEndpoint`, but a BACnetSC device
+can claim 22 or 23 only for now: 24 raises ValueError (#2852).
+`device_instance` takes 0 to 4194302, as there: 4194303 or more raises
+ValueError at construction (#2171).
 
 Properties:
 
 - `device_instance: int`
 - `vendor_id: int`
+- `protocol_revision: int`: The Protocol\_Revision the Device claims: the constructor's `protocol_revision` (#2846).
 
 ### ScEndpoint.__init__
 
@@ -283,20 +698,71 @@ def __init__(
     network_port_instance: int = 2,
     max_apdu: int = 1476,
     segmentation: Optional[Segmentation] = None,
-    services: Optional[list[int]] = None,
-    queue_capacity: int = 16,
+    apdu_segment_timeout_ms: int = 5000,
+    protocol_revision: int = 22,
+    queue_capacity: int = 256,
     read_work_limit: int = 256,
     min_request_interval_ms: int = 0,
     on_reinitialize: Optional[ReinitializeHandler] = None,
     after_reinitialize: Optional[AfterReinitialize] = None,
     reinit_password: Optional[str] = None,
-    device_write_policy: Optional[MutationHandler] = None,
+    mutation_policy: Literal["permissive", "deny_all"] | MutationHandler | None = None,
+    cov_policy: CovPolicy | None = None,
+    time_sync_policy: TimeSyncPolicy | None = None,
+    device_storage_path: Optional[str] = None,
+    source_audit_reporter: Optional[ObjectIdentifier] = None,
+    audit_recipient: Optional[AuditRecipientInput] = None,
+    audit_device_bindings: Optional[list[tuple[ObjectIdentifier, str | RoutedTarget]]] = None,
+    reconnect: Optional[ScReconnect] = None,
+    sc_failover_hub: str | None = None,
+    sc_connect_timeout_ms: int | None = None,
+    sc_key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
+    sc_peer_chain_limit: int = 4,
+    sc_hub_name_check: ScHubNameCheck = "required",
+    sc_hub_key_pins: Sequence[str] | None = None,
+    sc_authentication: ScAuthenticationPolicy = "any-supported",
 ) -> None
 ```
 
 `read_work_limit`, `min_request_interval_ms`,
-`on_reinitialize`, `after_reinitialize`, `reinit_password` and
-`device_write_policy` are as for `BipEndpoint`.
+`on_reinitialize`, `after_reinitialize`, `reinit_password`,
+`mutation_policy`, `cov_policy`, `time_sync_policy` and
+`device_storage_path` are as for `BipEndpoint`.
+
+`source_audit_reporter` / `audit_recipient` /
+`audit_device_bindings`: as on `BipEndpoint` (#2357), each
+binding address a VMAC as `local_address()` gives it
+(`"xx:xx:xx:xx:xx:xx"`) or as twelve hex digits, or a routed
+`"network:0xMAC[:one-station]"` or `RoutedTarget`. An address
+`audit_recipient` takes another node's VMAC: never the broadcast
+or all-zero VMAC or this endpoint's own.
+
+`reconnect`, `sc_failover_hub` and `sc_connect_timeout_ms`: as
+on `BACnetClient` (#1946). `reconnect` (an `ScReconnect`)
+redials a lost hub; `sc_failover_hub` (needs `reconnect`, else
+ValueError) is a second hub's `wss://` URL, dialled with the same
+TLS settings when the primary can't be reached, and the endpoint
+keeps trying the primary and returns to it. `sc_connect_timeout_ms`
+(at least 1, default 10000) bounds each hub dial and Connect-Request.
+Follow the link with `connection_events()` and
+`connection_status()`.
+
+`sc_key_exchange` (#2871): the TLS key-exchange policy of every
+hub dial, an `ScKeyExchangePolicy` name; any other value raises
+ValueError.
+
+`sc_peer_chain_limit` (#2891): how many certificates the hub may
+present, its own included (default 4, 1 to 16; ValueError outside
+that, OverflowError when negative). A longer chain is refused
+before any of it is checked. It counts certificates, not bytes.
+
+`sc_hub_name_check` and `sc_hub_key_pins` (#2855): as on
+`BACnetClient`, on dials to either hub URL.
+
+`sc_authentication` (#2872): the TLS authentication policy of
+every hub dial, an `ScAuthenticationPolicy` name; any other value
+raises ValueError, and so does `"ml-dsa-required"` without
+`sc_key_exchange="hybrid-required"`.
 
 ### ScEndpoint.add_analog_input
 
@@ -307,8 +773,160 @@ def add_analog_input(
     name: str,
     units: EngineeringUnits | int = 62,
     present_value: float = 0.0,
+    *,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    high_limit: float | None = None,
+    low_limit: float | None = None,
+    deadband: float | None = None,
+    limit_enable: BitString | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
 ) -> None
 ```
+
+Register an Analog Input before start.
+
+`present_value` (a finite number, default 0.0) sets Present\_Value
+directly; NaN or an infinity raises BacnetProtocolError
+VALUE\_OUT\_OF\_RANGE. Every point builder checks its registration as
+`BACnetServer.add_analog_input` says, with the same code (#2711).
+
+Profile keywords as on `BACnetServer.add_analog_input`: each
+provisions its optional row, served only when given. The parameter
+keywords set those parameters as there, with the same checks.
+
+### ScEndpoint.add_analog_output
+
+```python
+def add_analog_output(
+    self,
+    instance: int,
+    name: str,
+    units: EngineeringUnits | int = 62,
+    *,
+    present_value: float | None = None,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    high_limit: float | None = None,
+    low_limit: float | None = None,
+    deadband: float | None = None,
+    limit_enable: BitString | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
+```
+
+Register an Analog Output before start.
+
+`present_value` sets Relinquish\_Default. The priority array starts
+empty, so Present\_Value reads as that value until something is
+commanded. `None` keeps the object type's default.
+
+### ScEndpoint.add_binary_output
+
+```python
+def add_binary_output(
+    self,
+    instance: int,
+    name: str,
+    *,
+    present_value: int | None = None,
+    polarity: Polarity | int = 0,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
+```
+
+Register a Binary Output before start.
+
+`present_value` sets Relinquish\_Default. The priority array starts
+empty, so Present\_Value reads as that value until something is
+commanded. `None` keeps the object type's default.
+
+### ScEndpoint.add_multistate_input
+
+```python
+def add_multistate_input(
+    self,
+    instance: int,
+    name: str,
+    number_of_states: int,
+    *,
+    present_value: int | None = None,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    alarm_values: list[int] | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
+```
+
+Register a Multi-state Input before start.
+
+`present_value` sets Present\_Value directly. `None` keeps the
+object type's default. The three multi-state builders take 1 to
+1024 states; another count raises BacnetError.
+
+### ScEndpoint.add_multistate_output
+
+```python
+def add_multistate_output(
+    self,
+    instance: int,
+    name: str,
+    number_of_states: int,
+    *,
+    present_value: int | None = None,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
+```
+
+Register a Multi-state Output before start.
+
+`present_value` sets Relinquish\_Default. The priority array starts
+empty, so Present\_Value reads as that value until something is
+commanded. `None` keeps the object type's default.
+
+### ScEndpoint.add_multistate_value
+
+```python
+def add_multistate_value(
+    self,
+    instance: int,
+    name: str,
+    number_of_states: int,
+    *,
+    present_value: int | None = None,
+    present_value_access: Literal["commandable", "writable", "read_only"] = "commandable",
+    value_source_tracking: bool = False,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    alarm_values: list[int] | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
+```
+
+Register a Multi-state Value before start.
+
+`present_value` is the initial value. With
+`present_value_access="commandable"` (the default) it sets
+Relinquish\_Default and the priority array starts empty, so
+Present\_Value reads as that value until something is commanded; with
+"writable" or "read\_only" it sets Present\_Value directly. `None`
+keeps the object type's default.
 
 ### ScEndpoint.add_analog_value
 
@@ -319,19 +937,65 @@ def add_analog_value(
     name: str,
     units: EngineeringUnits | int = 62,
     *,
+    present_value: float | None = None,
+    present_value_access: Literal["commandable", "writable", "read_only"] = "commandable",
+    value_source_tracking: bool = False,
     audit_level: Literal["default", "none", "audit_config", "audit_all"] | None = None,
     auditable_operations: int | None = None,
     audit_priority_filter: int | Literal["inherit"] | None = None,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    high_limit: float | None = None,
+    low_limit: float | None = None,
+    deadband: float | None = None,
+    limit_enable: BitString | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
 ) -> None
 ```
 
 Optional AV Audit rows: None is absent; priority 'inherit' is present NULL.
 
+`present_value` is the initial value. With
+`present_value_access="commandable"` (the default) it sets
+Relinquish\_Default and the priority array starts empty, so
+Present\_Value reads as that value until something is commanded; with
+"writable" or "read\_only" it sets Present\_Value directly. `None`
+keeps the object type's default.
+
+Access, Value\_Source, profile and parameter keywords as on
+`BACnetServer.add_analog_value`; tracking on a commandable object
+raises ValueError.
+
 ### ScEndpoint.add_binary_input
 
 ```python
-def add_binary_input(self, instance: int, name: str) -> None
+def add_binary_input(
+    self,
+    instance: int,
+    name: str,
+    *,
+    present_value: int | None = None,
+    polarity: Polarity | int = 0,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    alarm_value: int | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
 ```
+
+Register a Binary Input before start.
+
+`present_value` is the logical value (already after Polarity): it
+sets Present\_Value, and the object derives its physical input state
+from it. Left as `None`, the object keeps its unset physical-input
+state.
+
+Profile keywords as on `add_analog_input`, `polarity`,
+`alarm_value` and the delays as on `BACnetServer.add_binary_input`.
 
 ### ScEndpoint.add_binary_value
 
@@ -341,13 +1005,54 @@ def add_binary_value(
     instance: int,
     name: str,
     *,
+    present_value: int | None = None,
+    present_value_access: Literal["commandable", "writable", "read_only"] = "commandable",
+    value_source_tracking: bool = False,
     audit_level: Literal["default", "none", "audit_config", "audit_all"] | None = None,
     auditable_operations: int | None = None,
     audit_priority_filter: int | Literal["inherit"] | None = None,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    alarm_value: int | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
 ) -> None
 ```
 
 Optional BV Audit rows: None is absent; priority 'inherit' is present NULL.
+
+`present_value` is the initial value. With
+`present_value_access="commandable"` (the default) it sets
+Relinquish\_Default and the priority array starts empty, so
+Present\_Value reads as that value until something is commanded; with
+"writable" or "read\_only" it sets Present\_Value directly. `None`
+keeps the object type's default.
+
+Access, Value\_Source and profile keywords as on `add_analog_value`,
+`alarm_value` and the delays as on `BACnetServer.add_binary_value`.
+
+### ScEndpoint.add_audit_reporter
+
+```python
+def add_audit_reporter(
+    self,
+    instance: int,
+    name: str,
+    *,
+    audit_level: Literal["none", "audit_config", "audit_all"],
+    auditable_operations: int,
+    issue_confirmed_notifications: bool = False,
+) -> None
+```
+
+Add an Audit Reporter for `source_audit_reporter` to select
+(#2348). `audit_level` and `auditable_operations` (bit n for
+AuditOperation n) are required, as on
+`BACnetServer.configure_audit_reporters`, and filter what the
+session reports. Peers can't change them through an endpoint. A
+Reporter that `source_audit_reporter` doesn't select records
+nothing.
 
 ### ScEndpoint.add_group
 
@@ -404,18 +1109,34 @@ def __aexit__(
 ### ScEndpoint.client
 
 ```python
-def client(self) -> Awaitable[EndpointClient]
+def client(self) -> Awaitable[BACnetClient]
 ```
 
-Clone the client role.
+The `BACnetClient` on this endpoint's hub connection (#2617): the
+standalone class, with all its calls, on the endpoint's one address.
+While it runs, each call returns the same object; once its `stop()`
+has finished, a fresh one. Its `stop()` and `async with` exit end
+the client role alone; the endpoint's close stops it too, and calls
+in flight end as a stopping client's do. RuntimeError before start,
+after close, and while the last client is still stopping or its stop
+failed (the error names the cause). On an endpoint built with
+`source_audit_reporter`, the endpoint audits the client's reads
+and writes (#2617).
+
+It starts after the hub link is up, so its `connection_events()`
+begins at that call, after the first `connected`: read the link's
+state at once with its `connection_status()`, or use this
+endpoint's `connection_events()`, whose first call holds the
+events from the start.
 
 ### ScEndpoint.server
 
 ```python
-def server(self) -> Awaitable[EndpointServer]
+def server(self) -> Awaitable[BACnetServer]
 ```
 
-Clone the server role.
+The `BACnetServer` the endpoint's session runs on its hub
+connection (#2617), as `BipEndpoint.server()` gives one.
 
 ### ScEndpoint.local_address
 
@@ -441,17 +1162,57 @@ def broadcast_i_am(self) -> Awaitable[None]
 
 Broadcast one I-Am via the hub relay.
 
+### ScEndpoint.connection_events
+
+```python
+def connection_events(self) -> Awaitable[ScEventIterator]
+```
+
+Subscribe to the SC hub-connector events (#1946), as
+`BACnetClient.connection_events()` does. The first call after a
+start gets the events since the session was built, starting with
+the first `connected` (#1908); a later call gets the events from
+that call on. A slow reader never holds up the connector: see
+`ScEventIterator.missed`. Iteration ends when the endpoint closes.
+RuntimeError before start or after close.
+
+### ScEndpoint.connection_status
+
+```python
+def connection_status(self) -> Awaitable[ScLinkStatus]
+```
+
+Snapshot the SC hub link without I/O (#1946), as
+`BACnetClient.connection_status()` does. RuntimeError before start
+or after close.
+
+### ScEndpoint.sc_peer_info
+
+```python
+def sc_peer_info(self) -> Awaitable[ScPeerInfo | None]
+```
+
+Observe the accepted active SC Hub without I/O, as
+`BACnetClient.sc_peer_info()` does (#2889); None while the hub link
+is down. RuntimeError before start or after close. Historical results
+own data only. Observation time is not certificate validation time.
+
 ## MstpEndpoint
 
 MS/TP endpoint: one serial owner that both initiates and executes.
 
 Opens a real serial device via `TokioSerialPort` like the current
-wrappers. Lifecycle mirrors `BipEndpoint`.
+wrappers. Lifecycle, `segmentation` (default `SEGMENTED_BOTH`),
+`apdu_segment_timeout_ms` and `protocol_revision` mirror
+`BipEndpoint`.
+`device_instance` takes 0 to 4194302, as there: 4194303 or more raises
+ValueError at construction (#2171).
 
 Properties:
 
 - `device_instance: int`
 - `vendor_id: int`
+- `protocol_revision: int`: The Protocol\_Revision the Device claims: the constructor's `protocol_revision` (#2846).
 
 ### MstpEndpoint.__init__
 
@@ -468,12 +1229,13 @@ def __init__(
     mstp_max_info_frames: int = 1,
     max_apdu: int = 480,
     segmentation: Optional[Segmentation] = None,
-    services: Optional[list[int]] = None,
     device_uuid: Optional[Union[bytes, bytearray]] = None,
-    queue_capacity: int = 16,
+    queue_capacity: int = 256,
     apdu_timeout_ms: int = 6000,
-    apdu_retries: int = 0,
+    apdu_retries: int = 3,
     *,
+    apdu_segment_timeout_ms: int = 5000,
+    protocol_revision: int = 22,
     read_work_limit: int = 256,
     min_request_interval_ms: int = 0,
     mstp_extended_frames: bool = False,
@@ -485,13 +1247,20 @@ def __init__(
     on_reinitialize: Optional[ReinitializeHandler] = None,
     after_reinitialize: Optional[AfterReinitialize] = None,
     reinit_password: Optional[str] = None,
-    device_write_policy: Optional[MutationHandler] = None,
+    mutation_policy: Literal["permissive", "deny_all"] | MutationHandler | None = None,
+    cov_policy: CovPolicy | None = None,
+    time_sync_policy: TimeSyncPolicy | None = None,
+    device_storage_path: Optional[str] = None,
+    source_audit_reporter: Optional[ObjectIdentifier] = None,
+    audit_recipient: Optional[AuditRecipientInput] = None,
+    audit_device_bindings: Optional[list[tuple[ObjectIdentifier, str | RoutedTarget]]] = None,
 ) -> None
 ```
 
 `read_work_limit`, `min_request_interval_ms`,
-`on_reinitialize`, `after_reinitialize`, `reinit_password` and
-`device_write_policy` are as for `BipEndpoint`. Here
+`on_reinitialize`, `after_reinitialize`, `reinit_password`,
+`mutation_policy`, `cov_policy`, `time_sync_policy` and
+`device_storage_path` are as for `BipEndpoint`. Here
 `after_reinitialize` runs once the SimpleACK is queued, before the
 token sends it: stopping the endpoint at once can drop the reply, so
 wait a short while first.
@@ -512,6 +1281,14 @@ a negative grace, or one above 4294967295, raises OverflowError.
 `mstp_reply_timeout_ms` are as for `BACnetClient`, but a value
 out of range raises ValueError here.
 
+`source_audit_reporter` / `audit_recipient` /
+`audit_device_bindings`: as on `BipEndpoint` (#2357), each
+binding address a station in decimal digits, as `local_address()`
+gives it (`"2"`), or a routed `"network:0xMAC[:one-station]"` or
+`RoutedTarget`. An address
+`audit_recipient` takes another station: never 255 or this
+endpoint's own.
+
 ### MstpEndpoint.add_analog_input
 
 ```python
@@ -521,8 +1298,160 @@ def add_analog_input(
     name: str,
     units: EngineeringUnits | int = 62,
     present_value: float = 0.0,
+    *,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    high_limit: float | None = None,
+    low_limit: float | None = None,
+    deadband: float | None = None,
+    limit_enable: BitString | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
 ) -> None
 ```
+
+Register an Analog Input before start.
+
+`present_value` (a finite number, default 0.0) sets Present\_Value
+directly; NaN or an infinity raises BacnetProtocolError
+VALUE\_OUT\_OF\_RANGE. Every point builder checks its registration as
+`BACnetServer.add_analog_input` says, with the same code (#2711).
+
+Profile keywords as on `BACnetServer.add_analog_input`: each
+provisions its optional row, served only when given. The parameter
+keywords set those parameters as there, with the same checks.
+
+### MstpEndpoint.add_analog_output
+
+```python
+def add_analog_output(
+    self,
+    instance: int,
+    name: str,
+    units: EngineeringUnits | int = 62,
+    *,
+    present_value: float | None = None,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    high_limit: float | None = None,
+    low_limit: float | None = None,
+    deadband: float | None = None,
+    limit_enable: BitString | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
+```
+
+Register an Analog Output before start.
+
+`present_value` sets Relinquish\_Default. The priority array starts
+empty, so Present\_Value reads as that value until something is
+commanded. `None` keeps the object type's default.
+
+### MstpEndpoint.add_binary_output
+
+```python
+def add_binary_output(
+    self,
+    instance: int,
+    name: str,
+    *,
+    present_value: int | None = None,
+    polarity: Polarity | int = 0,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
+```
+
+Register a Binary Output before start.
+
+`present_value` sets Relinquish\_Default. The priority array starts
+empty, so Present\_Value reads as that value until something is
+commanded. `None` keeps the object type's default.
+
+### MstpEndpoint.add_multistate_input
+
+```python
+def add_multistate_input(
+    self,
+    instance: int,
+    name: str,
+    number_of_states: int,
+    *,
+    present_value: int | None = None,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    alarm_values: list[int] | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
+```
+
+Register a Multi-state Input before start.
+
+`present_value` sets Present\_Value directly. `None` keeps the
+object type's default. The three multi-state builders take 1 to
+1024 states; another count raises BacnetError.
+
+### MstpEndpoint.add_multistate_output
+
+```python
+def add_multistate_output(
+    self,
+    instance: int,
+    name: str,
+    number_of_states: int,
+    *,
+    present_value: int | None = None,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
+```
+
+Register a Multi-state Output before start.
+
+`present_value` sets Relinquish\_Default. The priority array starts
+empty, so Present\_Value reads as that value until something is
+commanded. `None` keeps the object type's default.
+
+### MstpEndpoint.add_multistate_value
+
+```python
+def add_multistate_value(
+    self,
+    instance: int,
+    name: str,
+    number_of_states: int,
+    *,
+    present_value: int | None = None,
+    present_value_access: Literal["commandable", "writable", "read_only"] = "commandable",
+    value_source_tracking: bool = False,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    alarm_values: list[int] | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
+```
+
+Register a Multi-state Value before start.
+
+`present_value` is the initial value. With
+`present_value_access="commandable"` (the default) it sets
+Relinquish\_Default and the priority array starts empty, so
+Present\_Value reads as that value until something is commanded; with
+"writable" or "read\_only" it sets Present\_Value directly. `None`
+keeps the object type's default.
 
 ### MstpEndpoint.add_analog_value
 
@@ -533,19 +1462,65 @@ def add_analog_value(
     name: str,
     units: EngineeringUnits | int = 62,
     *,
+    present_value: float | None = None,
+    present_value_access: Literal["commandable", "writable", "read_only"] = "commandable",
+    value_source_tracking: bool = False,
     audit_level: Literal["default", "none", "audit_config", "audit_all"] | None = None,
     auditable_operations: int | None = None,
     audit_priority_filter: int | Literal["inherit"] | None = None,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    high_limit: float | None = None,
+    low_limit: float | None = None,
+    deadband: float | None = None,
+    limit_enable: BitString | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
 ) -> None
 ```
 
 Optional AV Audit rows: None is absent; priority 'inherit' is present NULL.
 
+`present_value` is the initial value. With
+`present_value_access="commandable"` (the default) it sets
+Relinquish\_Default and the priority array starts empty, so
+Present\_Value reads as that value until something is commanded; with
+"writable" or "read\_only" it sets Present\_Value directly. `None`
+keeps the object type's default.
+
+Access, Value\_Source, profile and parameter keywords as on
+`BACnetServer.add_analog_value`; tracking on a commandable object
+raises ValueError.
+
 ### MstpEndpoint.add_binary_input
 
 ```python
-def add_binary_input(self, instance: int, name: str) -> None
+def add_binary_input(
+    self,
+    instance: int,
+    name: str,
+    *,
+    present_value: int | None = None,
+    polarity: Polarity | int = 0,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    alarm_value: int | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
+) -> None
 ```
+
+Register a Binary Input before start.
+
+`present_value` is the logical value (already after Polarity): it
+sets Present\_Value, and the object derives its physical input state
+from it. Left as `None`, the object keeps its unset physical-input
+state.
+
+Profile keywords as on `add_analog_input`, `polarity`,
+`alarm_value` and the delays as on `BACnetServer.add_binary_input`.
 
 ### MstpEndpoint.add_binary_value
 
@@ -555,13 +1530,54 @@ def add_binary_value(
     instance: int,
     name: str,
     *,
+    present_value: int | None = None,
+    present_value_access: Literal["commandable", "writable", "read_only"] = "commandable",
+    value_source_tracking: bool = False,
     audit_level: Literal["default", "none", "audit_config", "audit_all"] | None = None,
     auditable_operations: int | None = None,
     audit_priority_filter: int | Literal["inherit"] | None = None,
+    tags: Optional[list[NameValue]] = None,
+    profile_location: Optional[str] = None,
+    profile_name: Optional[str] = None,
+    alarm_value: int | None = None,
+    time_delay: int | None = None,
+    time_delay_normal: int | None = None,
 ) -> None
 ```
 
 Optional BV Audit rows: None is absent; priority 'inherit' is present NULL.
+
+`present_value` is the initial value. With
+`present_value_access="commandable"` (the default) it sets
+Relinquish\_Default and the priority array starts empty, so
+Present\_Value reads as that value until something is commanded; with
+"writable" or "read\_only" it sets Present\_Value directly. `None`
+keeps the object type's default.
+
+Access, Value\_Source and profile keywords as on `add_analog_value`,
+`alarm_value` and the delays as on `BACnetServer.add_binary_value`.
+
+### MstpEndpoint.add_audit_reporter
+
+```python
+def add_audit_reporter(
+    self,
+    instance: int,
+    name: str,
+    *,
+    audit_level: Literal["none", "audit_config", "audit_all"],
+    auditable_operations: int,
+    issue_confirmed_notifications: bool = False,
+) -> None
+```
+
+Add an Audit Reporter for `source_audit_reporter` to select
+(#2348). `audit_level` and `auditable_operations` (bit n for
+AuditOperation n) are required, as on
+`BACnetServer.configure_audit_reporters`, and filter what the
+session reports. Peers can't change them through an endpoint. A
+Reporter that `source_audit_reporter` doesn't select records
+nothing.
 
 ### MstpEndpoint.add_group
 
@@ -618,18 +1634,32 @@ def __aexit__(
 ### MstpEndpoint.client
 
 ```python
-def client(self) -> Awaitable[EndpointClient]
+def client(self) -> Awaitable[BACnetClient]
 ```
 
-Clone the client role.
+The `BACnetClient` on this endpoint's serial link (#2617): the
+standalone class, with all its calls, on the endpoint's one address.
+While it runs, each call returns the same object; once its `stop()`
+has finished, a fresh one. Its `stop()` and `async with` exit end
+the client role alone; the endpoint's close stops it too, and calls
+in flight end as a stopping client's do. RuntimeError before start,
+after close, and while the last client is still stopping or its stop
+failed (the error names the cause). On an endpoint built with
+`source_audit_reporter`, the endpoint audits the client's reads
+and writes (#2617).
+
+Its requests wait for this node's token, as the server role's
+answers do.
 
 ### MstpEndpoint.server
 
 ```python
-def server(self) -> Awaitable[EndpointServer]
+def server(self) -> Awaitable[BACnetServer]
 ```
 
-Clone the server role.
+The `BACnetServer` the endpoint's session runs on its serial
+link (#2617), as `BipEndpoint.server()` gives one. Its answers
+wait for this node's token, as the client's requests do.
 
 ### MstpEndpoint.local_address
 
@@ -655,195 +1685,25 @@ def broadcast_i_am(self) -> Awaitable[None]
 
 Broadcast one I-Am (MS/TP local broadcast).
 
-## EndpointClient
-
-Client role cloned from a running endpoint (no lifecycle).
-
-Initiates `read_property`, `read_range`, `read_property_multiple` and direct B/IP `write_property` through the owner's single transport.
-After the owner closes, calls fail closed with `BacnetError`.
-
-### EndpointClient.read_property
-
-```python
-def read_property(
-    self,
-    address: str,
-    object_id: ObjectIdentifier,
-    property_id: PropertyIdentifier,
-    array_index: Optional[int] = None,
-) -> Awaitable[PropertyValue]
-```
-
-Read a property through the shared transport.
-
-ACK object/property/index must match. Device/Network Port instance 4194303
-requests accept a same-type concrete ACK. Malformed/mismatched ACKs raise
-BacnetError; this method returns the property value, not ACK metadata,
-shaped as `PropertyValue` describes for read results.
-
-### EndpointClient.write_property
-
-```python
-def write_property(
-    self,
-    address: str,
-    object_id: ObjectIdentifier,
-    property_id: PropertyIdentifier,
-    value: PropertyValue,
-    priority: Optional[int] = None,
-    array_index: Optional[int] = None,
-    *,
-    commandability: Literal["commandable", "noncommandable"],
-) -> Awaitable[None]
-```
-
-Write to a direct IPv4 B/IP peer through the shared requester.
-
-Commandability is required even without a source Reporter. It controls
-Audit filtering, never the wire priority. Omitted commandable priority
-means effective 16, including NULL. Invalid literals, priority, raw TLV
-framing and APDU size raise ValueError synchronously (out-of-u8 priorities
-raise OverflowError). Empty encoded lists are valid. Eligible source
-records preserve complete 0–32-byte values and omit longer values.
-After source admission, caller cancellation does not cancel the attempt.
-
-### EndpointClient.read_property_multiple
-
-```python
-def read_property_multiple(
-    self,
-    address: str,
-    specs: list[tuple[ObjectIdentifier, list[tuple[PropertyIdentifier, Optional[int]]]]],
-) -> Awaitable[list[ReadAccessResult]]
-```
-
-Read 1–64 explicit property occurrences on concrete objects.
-
-Empty lists, ALL/REQUIRED/OPTIONAL and wildcard instances raise ValueError
-before address parsing or I/O. Index zero is valid. Complete ordered ACK
-correlation permits an inline error to omit its requested index; successful
-values must echo it. Byte limits and malformed/mismatched ACKs raise
-BacnetError. Returned dictionaries share standalone RPM conversion.
-
-### EndpointClient.read_range
-
-```python
-def read_range(
-    self,
-    address: str,
-    object_id: ObjectIdentifier,
-    property_id: PropertyIdentifier,
-    array_index: Optional[int] = None,
-    range_type: Optional[Literal["position", "sequence", "time"]] = None,
-    reference_index: Optional[int] = None,
-    reference_seq: Optional[int] = None,
-    count: Optional[int] = None,
-    *,
-    reference_time: ReferenceTime | None = None,
-    validation: Literal["strict", "lenient"] = "strict",
-) -> Awaitable[ReadRangeResult]
-```
-
-Read a range of items from a list or log object.
-
-`range_type` is `"position"`, `"sequence"`, `"time"` or
-`None` (all-items). `"time"` reads the `count` items newer than
-`reference_time` (older, for a negative count): a naive
-`datetime.datetime` in the device's local time, or a
-`((year, month, day, day_of_week), (hour, minute, second, hundredths))` pair; an aware datetime raises ValueError, since the
-device's zone isn't known here (#1533). Invalid selectors, array index
-zero, missing or zero counts and a time that isn't specific raise
-ValueError before I/O; a count outside INTEGER16 (-32768..=32767)
-raises OverflowError before address parsing or I/O (#1360).
-Position/sequence reference zero is valid; omitted references default
-to zero.
-
-`validation="strict"` refuses an answer that breaks a ReadRange rule
-with BacnetReadRangeViolationError, whose `rule` names it;
-`"lenient"` keeps it and lists the rules in `violations` (#1531).
-Decode a log's records with `decode_log_records`.
-
-### EndpointClient.read_log_page
-
-```python
-def read_log_page(
-    self,
-    address: str,
-    object_id: ObjectIdentifier,
-    cursor: LogCursor = None,
-    page_size: int = 100,
-) -> Awaitable[LogPage]
-```
-
-Read one page of a log's Log\_Buffer from `cursor` (#1530).
-
-`cursor` is `None` or `"oldest"` (the oldest record, found from
-Record\_Count and Total\_Record\_Count), `("sequence", n)`,
-`("position", n)` or `("time", reference_time)`; lists work
-too, so a checkpoint survives JSON. Loop on `page["next"]` until
-`page["done"]`, then keep `next` as the checkpoint. One request
-is outstanding at a time. A first record past the one asked for sets
-`gap`; when the log drops the record asked for, the read starts
-over from the oldest. A page answered from before the one asked for,
-or none where the counts say records are, raises
-BacnetLogNotAdvancingError: such a device's sequence numbers are
-inconsistent, so read it from `("position", 1)`. `wrapped` marks
-a page that reached the top of the sequence range. A page whose
-records don't decode raises BacnetError, dropping the records before
-the failing one; an answer that breaks a rule the reader can't
-tolerate, such as an echo that doesn't match, raises
-BacnetReadRangeViolationError. A non-log object or a `page_size`
-outside 1..=32767 raises ValueError before I/O.
-
-### EndpointClient.service_scope
-
-```python
-def service_scope(self) -> dict[str, Any]
-```
-
-Narrow scope: initiates reads and direct B/IP `write_property`.
-
-## EndpointServer
-
-Server role cloned from a running endpoint (no lifecycle).
-
-The responder executes `read_property` automatically, WriteProperty to
-the local Device through the owner's `device_write_policy`, and
-ReinitializeDevice through the owner's `on_reinitialize`, the one
-Python callback that runs under a native lock; this handle exposes
-liveness plus the MS/TP deferred-reply seam.
-
-### EndpointServer.is_session_alive
-
-```python
-def is_session_alive(self) -> bool
-```
-
-True while the owning endpoint is alive and open.
-
-### EndpointServer.suspend_next_reply
-
-```python
-def suspend_next_reply(self) -> None
-```
-
-Arm one-shot deferred-reply suspension (MS/TP wiring).
-
-### EndpointServer.service_scope
-
-```python
-def service_scope(self) -> dict[str, Any]
-```
-
-Narrow scope: executes `read_property`, plus `write_property`
-when the owner has `device_write_policy` and
-`reinitialize_device` when it has `on_reinitialize`.
-
 ## EndpointStatus
 
 `class EndpointStatus(TypedDict)`
 
 Bounded endpoint snapshot: liveness, identity, transport, leases, policy counts.
+
+The `*_full_drops` keys count what a full queue had no room for, by
+class; a full queue never ends the session (#2635).
+`unconfirmed_full_drops` counts unconfirmed requests (I-Am, Who-Is,
+notifications) past their share of the request queue, which keeps a
+quarter for confirmed requests; `confirmed_full_drops` confirmed
+requests for the endpoint's own roles dropped unanswered, which their
+requesters send again (one the client's seat refuses counts in
+`client_seat_full_drops`);
+`answer_full_drops` answers and segments (one no lease holds may not
+take the last quarter of the answer queue); `policy_full_drops`
+refused APDUs (malformed, an unknown PDU type). Each queue of
+`queue_capacity` 2 or more keeps at least one slot in reserve; a
+capacity of 1 keeps none.
 
 Keys:
 
@@ -858,7 +1718,15 @@ Keys:
 - `no_server_role: int`
 - `no_client_role: int`
 - `unclaimed_terminal: int`
-- `responder_declined: int`
+- `unconfirmed_full_drops: int`
+- `confirmed_full_drops: int`
+- `answer_full_drops: int`
+- `policy_full_drops: int`
+- `client_seat_apdus: int`: APDUs handed to the client on the link (#2617), over the session's run.
+- `client_seat_full_drops: int`: APDUs the client's queue refused, never waited for: those it had no room for, and those its tiers held back (copies of unconfirmed requests use at most half of it, confirmed requests to the client all but the quarter kept for its answers). On an endpoint with no server role, a confirmed request refused here is counted here, not in `confirmed_full_drops`.
+- `client_seat_control_full_drops: int`: Network controls dropped the same way.
+- `server_seat_apdus: int`: APDUs handed to the endpoint's server (#2617), over the session's run.
+- `server_seat_full_drops: int`: APDUs the server's queue refused, never waited for, as the client's are counted: a confirmed request counted here went unanswered, and its requester's retry is its recovery.
 
 ## ReadRangeResult
 

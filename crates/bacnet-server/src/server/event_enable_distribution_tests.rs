@@ -75,7 +75,7 @@ struct Fixture {
     db: Arc<RwLock<ObjectDatabase>>,
     network: Arc<NetworkLayer<TestTransport>>,
     comm_state: Arc<CommState>,
-    learned_routers: Arc<Mutex<LearnedRouterCache>>,
+    learned_routers: Arc<RouterLearning>,
     notification_transactions: Arc<NotificationTransactions>,
     sent: SendLog,
     oid: ObjectIdentifier,
@@ -150,53 +150,64 @@ impl Fixture {
             db: Arc::new(RwLock::new(db)),
             network: Arc::new(NetworkLayer::new(transport)),
             comm_state: Arc::new(CommState::default()), // DCC not blocking
-            learned_routers: Arc::new(Mutex::new(LearnedRouterCache::new())),
+            learned_routers: Arc::new(RouterLearning::new()),
             notification_transactions: NotificationTransactions::new(),
             sent,
             oid,
         }
     }
 
-    /// Write `Present_Value` and run the per-write notification path once, the
-    /// same two steps a WriteProperty request performs.
+    /// Write `Present_Value` and run the per-write notification path once, as
+    /// a WriteProperty request does: the write and its transition under one
+    /// guard, then the send.
     async fn write_present_value(&self, value: u64) {
         self.write_present_value_as(PropertyValue::Unsigned(value))
             .await;
     }
 
     async fn write_present_value_as(&self, value: PropertyValue) {
-        self.db
-            .write()
-            .await
-            .get_mut(&self.oid)
-            .expect("the MSI is in the database")
-            .write_property_from(
-                PropertyIdentifier::PRESENT_VALUE,
-                None,
-                value,
-                None,
-                &crate::command_source::test_origin(),
-            )
-            .expect("Out_Of_Service is TRUE, so Present_Value must be writable");
-
-        BACnetServer::<TestTransport>::fire_event_notifications_with_bindings(
-            &crate::server::event_delivery::EventDelivery {
-                db: &self.db,
-                network: &self.network,
-                comm_state: &self.comm_state,
-                learned_routers: &self.learned_routers,
-                notification_transactions: &self.notification_transactions,
-                device_bindings: &Arc::new(RwLock::new(
-                    crate::server::device_bindings::DeviceBindingTable::new(),
-                )),
-                suppressions: &Default::default(),
-                retry_timeout_ms: 1000,
-                local_apdu_capacity: 1476,
-            },
-            &Arc::new(RwLock::new(crate::cov::CovSubscriptionTable::new())),
-            &self.oid,
-        )
-        .await;
+        let bindings = Arc::new(RwLock::new(
+            crate::server::device_bindings::DeviceBindingTable::new(),
+        ));
+        let suppressions = Default::default();
+        let delivery = crate::server::event_delivery::EventDelivery {
+            db: &self.db,
+            network: &self.network,
+            comm_state: &self.comm_state,
+            learned_routers: &self.learned_routers,
+            notification_transactions: &self.notification_transactions,
+            device_bindings: &bindings,
+            suppressions: &suppressions,
+            retry_timeout_ms: 1000,
+            local_apdu_capacity: 1476,
+            device: crate::server::event_delivery::fixture_device(&self.db).await,
+        };
+        let mut settle = super::event_send::Settle::default();
+        {
+            let mut db = self.db.write().await;
+            db.get_mut(&self.oid)
+                .expect("the MSI is in the database")
+                .write_property_from(
+                    PropertyIdentifier::PRESENT_VALUE,
+                    None,
+                    value,
+                    None,
+                    &crate::command_source::test_origin(),
+                )
+                .expect("Out_Of_Service is TRUE, so Present_Value must be writable");
+            let oid = self.oid;
+            let settle = &mut settle;
+            super::event_notifications::commit_written_transition(
+                || delivery,
+                &mut db,
+                oid,
+                settle,
+            );
+        }
+        // The lanes send it; wait until they have (#2537).
+        if let Some(settled) = settle.into_wait() {
+            let _ = settled.await;
+        }
     }
 
     /// Commission one Alarm_Values element through the AddListElement handler.

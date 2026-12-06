@@ -127,7 +127,7 @@ fn expected_lists(kind: ObjectType) -> (Vec<P>, Vec<P>, Vec<P>) {
     }
     // So does Table 12-39's Enable row, property 133 (#1332).
     if kind == ObjectType::ACCESS_RIGHTS {
-        all.push(P::LOG_ENABLE);
+        all.push(P::ENABLE);
     }
     // And Table 12-38's optional Members and Member_Of (#1394), then its
     // Global_Identifier (#1463).
@@ -201,13 +201,14 @@ fn rpm_access_identity_metadata_does_not_enable_create_object() {
                 object_specifier,
                 list_of_initial_values: vec![],
             }
-            .encode(&mut request);
+            .encode(&mut request)
+            .unwrap();
             let mut response = BytesMut::new();
             let result = handle_create_object(&mut db, &request, &mut response);
             assert!(
                 matches!(result, Err(Error::Remote(RemoteError::Error { class, code }))
                 if class == ErrorClass::OBJECT
-                    && code == ErrorCode::UNSUPPORTED_OBJECT_TYPE)
+                    && code == ErrorCode::DYNAMIC_CREATION_NOT_SUPPORTED)
             );
             assert!(response.is_empty());
             assert!(db.is_empty());

@@ -36,12 +36,12 @@ pub fn decode_sc_bvlc_result(msg: &ScMessage) -> Result<ScBvlcResult, Error> {
             "data options are not allowed on a BVLC-Result",
         ));
     }
-    if msg.payload.len() < 2 {
+    let Some(&[result_for, code]) = msg.payload.first_chunk::<2>() else {
         return Err(Error::decoding(0, "BVLC-Result payload too short"));
-    }
+    };
 
-    let result_for = ScFunction::from_raw(msg.payload[0]);
-    match msg.payload[1] {
+    let result_for = ScFunction::from_raw(result_for);
+    match code {
         0x00 => {
             if msg.payload.len() != 2 {
                 return Err(Error::decoding(
@@ -52,17 +52,19 @@ pub fn decode_sc_bvlc_result(msg: &ScMessage) -> Result<ScBvlcResult, Error> {
             Ok(ScBvlcResult::Ack { result_for })
         }
         0x01 => {
-            if msg.payload.len() < 7 {
+            let Some((&[_, _, marker, class_high, class_low, code_high, code_low], details)) =
+                msg.payload.split_first_chunk::<7>()
+            else {
                 return Err(Error::decoding(2, "BVLC-Result NAK payload too short"));
-            }
-            let details = core::str::from_utf8(&msg.payload[7..])
+            };
+            let details = core::str::from_utf8(details)
                 .map_err(|_| Error::decoding(7, "BVLC-Result error details are not UTF-8"))?
                 .to_owned();
             Ok(ScBvlcResult::Nak {
                 result_for,
-                error_header_marker: msg.payload[2],
-                error_class: u16::from_be_bytes([msg.payload[3], msg.payload[4]]),
-                error_code: u16::from_be_bytes([msg.payload[5], msg.payload[6]]),
+                error_header_marker: marker,
+                error_class: u16::from_be_bytes([class_high, class_low]),
+                error_code: u16::from_be_bytes([code_high, code_low]),
                 error_details: details,
             })
         }

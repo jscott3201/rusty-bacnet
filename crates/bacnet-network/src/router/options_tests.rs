@@ -33,22 +33,13 @@ async fn ports() -> (
     let (port_b, mut peer_b) = LoopbackTransport::pair(vec![0x02], vec![0x0B]);
     let from_router_a = peer_a.start().await.unwrap();
     let from_router_b = peer_b.start().await.unwrap();
-    let ports = vec![
-        RouterPort {
-            transport: port_a,
-            network_number: 1000,
-        },
-        RouterPort {
-            transport: port_b,
-            network_number: 2000,
-        },
-    ];
+    let ports = vec![RouterPort::new(port_a, 1000), RouterPort::new(port_b, 2000)];
     (ports, [(peer_a, from_router_a), (peer_b, from_router_b)])
 }
 
 #[tokio::test]
 async fn one_start_combines_admission_tracking_a_control_policy_and_the_control_receiver() {
-    let (ports, [(mut peer_a, _), (mut peer_b, _)]) = ports().await;
+    let (ports, [(peer_a, _), (peer_b, _)]) = ports().await;
     // Hardened, with an authorizer that admits rejects and nothing else.
     let reject = NetworkMessageType::REJECT_MESSAGE_TO_NETWORK;
     let options = RouterOptions::new()
@@ -102,7 +93,7 @@ async fn one_start_combines_admission_tracking_a_control_policy_and_the_control_
 
 #[tokio::test]
 async fn plain_options_start_a_permissive_router_without_a_control_receiver() {
-    let (ports, [(mut peer_a, mut from_router_a), (mut peer_b, _)]) = ports().await;
+    let (ports, [(peer_a, mut from_router_a), (peer_b, _)]) = ports().await;
     let StartedRouter {
         mut router,
         apdus: _apdus,
@@ -152,13 +143,7 @@ async fn rejects_to_the_router(
 
 #[tokio::test]
 async fn tracked_network_control_receiver_counts_its_high_water_mark_and_drops() {
-    let (
-        ports,
-        [
-            (mut peer_a, _from_router_a),
-            (mut peer_b, mut from_router_b),
-        ],
-    ) = ports().await;
+    let (ports, [(peer_a, _from_router_a), (peer_b, mut from_router_b)]) = ports().await;
     let options = RouterOptions::new().network_control_receiver_with_admission();
     let StartedRouter {
         mut router,
@@ -210,6 +195,53 @@ async fn tracked_network_control_receiver_counts_its_high_water_mark_and_drops()
         }
     );
 
+    router.stop().await.unwrap();
+    peer_a.stop().await.unwrap();
+    peer_b.stop().await.unwrap();
+}
+
+/// The engine's counts and the gate's decisions read together are of one
+/// moment (#2843): a read while a frame's decision is being made waits for
+/// the frame, then shows the denial in both, never in one alone.
+#[tokio::test]
+async fn counts_and_decisions_read_together_wait_for_the_frame() {
+    let (ports, [(peer_a, _), (peer_b, _)]) = ports().await;
+    // Denies every control, the first only once the watcher lets it go,
+    // holding the runtime's one thread meanwhile.
+    let (entered, asked) = std::sync::mpsc::channel::<()>();
+    let (go, held) = std::sync::mpsc::channel::<()>();
+    let (entered, held) = (std::sync::Mutex::new(entered), std::sync::Mutex::new(held));
+    let options = RouterOptions::new().control_authorizer(Arc::new(move |_| {
+        let _ = entered.lock().unwrap().send(());
+        let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(10));
+        false
+    }));
+    let StartedRouter {
+        router,
+        apdus: _apdus,
+        ..
+    } = BACnetRouter::start(ports, options).await.unwrap();
+    let router = Arc::new(router);
+    // Off the runtime: once the decision is being made, read on a thread of
+    // its own, and let the decision go 50 ms later.
+    let (done, read) = tokio::sync::oneshot::channel();
+    let reader = Arc::clone(&router);
+    let watcher = std::thread::spawn(move || {
+        asked
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the authorizer is asked");
+        let reading = std::thread::spawn(move || reader.counters_and_decisions());
+        std::thread::sleep(Duration::from_millis(50));
+        let waited = !reading.is_finished();
+        go.send(()).unwrap();
+        let _ = done.send((waited, reading.join().unwrap()));
+    });
+    peer_b.send_broadcast(&I_AM_3000).await.unwrap();
+    let (waited, (counters, decisions)) = read.await.expect("the read ends");
+    watcher.join().unwrap();
+    assert!(waited, "the read waits for the frame in progress");
+    assert_eq!((decisions.i_am.deny_total, counters.denied), (1, 1));
+    let mut router = Arc::into_inner(router).expect("the reader let go");
     router.stop().await.unwrap();
     peer_a.stop().await.unwrap();
     peer_b.stop().await.unwrap();

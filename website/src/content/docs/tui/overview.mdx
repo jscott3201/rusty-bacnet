@@ -10,7 +10,7 @@ import { release, repository } from '../../../lib/site.mjs';
 
 The `bacnet` command has a full-screen terminal UI (TUI). It discovers devices, browses their objects, watches values, and shows the B/IP, BACnet/SC and MS/TP diagnostics the one-shot commands can't. It is read-only until you arm a write session.
 
-**These pages describe v{release}.** The TUI is built by default and plain `bacnet` on a terminal opens it. It replaced the old interactive shell a release ago, and [that release's upgrade guide](/rusty-bacnet/project/upgrading/v0-14/#cli-and-tui) lists what the change meant for scripts; [this release's](/rusty-bacnet/project/upgrading/v0-15/#cli-and-tui) lists what has changed since. The screenshots come from a loopback lab, not a real site.
+**These pages describe v{release}.** The TUI is built by default and plain `bacnet` on a terminal opens it. It replaced the old interactive shell two releases ago, and [that release's upgrade guide](/rusty-bacnet/project/upgrading/v0-14/#cli-and-tui) lists what the change meant for scripts; [this release's](/rusty-bacnet/project/upgrading/v0-16/#cli-and-tui) lists what this one changes. The screenshots come from a loopback lab, not a real site.
 
 ## Install it
 
@@ -42,14 +42,14 @@ Every screen has the same three parts:
 - **The status bar**, on the top line: the screen strip, the transport and local address, the link state, the session level, the footprint, and `? help` on the right. For example, `bacnet | 1 Devices 2 Browse [3 Watch] 4 Network 7 Capture | BIP 127.0.0.1:50263 | up | READ-ONLY | COV 0 | FD held | drop 0`.
   - The strip numbers the screens that apply to the session, with the one shown in brackets. In a narrow terminal only the one shown keeps its name: `1 2 [3 Watch] 4 7`.
   - The level is `READ-ONLY`, `PASSIVE`, or a red `WRITE mm:ss` while a write session is armed.
-  - `COV n` and `FD` are the state this session holds on other devices: COV subscriptions, and this session's entry in a BBMD's foreign-device table. `FD` shows only with a registration, and says where it stands: `held`, `pending`, `refused`, `no answer` or `lapsed`, as the Network screen's banner does.
+  - `COV n` and `FD` are the state this session holds on other devices: COV subscriptions, and this session's entry in a BBMD's foreign-device table. `FD` shows only with a registration, and says where it stands: `held`, `pending`, `refused`, `no answer`, `lapsed` or `waiting for name` (the BBMD's host name hasn't resolved yet), as the Network screen's banner does, on B/IP and B/IPv6 alike.
   - `ledger n` appears once a write is still in effect. `drop n` counts events the UI couldn't keep up with.
   - On BACnet/SC it also names the hub in use, such as `hub primary`.
   - Before a profile connects it reads `no profile`. In a narrow terminal the least useful fields go first; the link state, the level and `? help` always stay.
 - **The screen** in the middle.
 - **The footer**, on the bottom line: the keys that work right now. In a narrow terminal the less used keys go first; `? help` and `q quit` always stay. A message, such as a refusal or an error, sits at the left beside the keys for a few seconds, and goes as soon as you change screens or open a dialog. From 160 columns the keys give way so a long message shows in full, all but `? help`, `q quit` and the recovery key of a failed connection. A failed connection shows its cause there with the keys that recover (`p settings`, `c retry`); the device screen and the log pane have the whole error.
 
-Number keys switch screens. The strip shows Network once a session is connected (its Networks tab works on every transport), BACnet/SC only for SC and MS/TP only with a serial port, but every key works on every session:
+Number keys switch screens. The strip shows Network once a session is connected (its Networks tab works on every transport), BACnet/SC only for SC, MS/TP only with a serial port and Agents only while agents can attach; every key but `8` works on every session:
 
 | Key | Screen | What it shows |
 |---|---|---|
@@ -60,6 +60,7 @@ Number keys switch screens. The strip shows Network once a session is connected 
 | `5` | BACnet/SC | The hub connector, certificates and the connection doctor |
 | `6` | MS/TP | This station's token state, or the receive-only monitor |
 | `7` | Capture | Frames from the session, the MS/TP monitor or libpcap, decoded, with pcap export |
+| `8` | Agents | While agents can attach to the profile: their MCP calls, newest first, with outcome and cost, and the write requests waiting for you, with their ages |
 
 `Esc` goes back a step: out of a dialog, out of the browser, or from a screen to the devices.
 

@@ -5,6 +5,28 @@
 //!
 //! Platform: Linux only (AF_PACKET raw sockets). Feature-gated behind `ethernet`.
 
+// The module reads frames off the wire, so nothing it reads may make it
+// panic (#2916): no unchecked index or slice, no unwrap, expect or panic!,
+// and no arithmetic that can overflow. A site that can't panic says why in
+// an allow. Tests may do all of these.
+#![deny(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::arithmetic_side_effects
+    )
+)]
+
 #[cfg(target_os = "linux")]
 use bacnet_types::MacAddr;
 use bacnet_types::error::{DecodeError, DecodingKind, Error};
@@ -49,7 +71,7 @@ pub const ETHERNET_BROADCAST: [u8; 6] = [0xFF; 6];
 /// listens for it, so it is a local broadcast, which carries no confirmed
 /// request (Clause 6.3, #1493), and no station sends from one.
 pub fn is_group_mac(mac: &[u8]) -> bool {
-    mac.len() == 6 && mac[0] & 0x01 != 0
+    mac.len() == 6 && mac.first().is_some_and(|&first| first & 0x01 != 0)
 }
 
 /// Whether an admitted frame arrived as a group delivery. Ingress admits only
@@ -64,6 +86,13 @@ fn is_ethernet_group(destination: &[u8; 6]) -> bool {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod egress;
 mod ingress;
+
+/// The receive loop's decision on one raw frame, which XID and TEST
+/// commands it answers and what a TEST echoes, reachable from outside the
+/// crate for the transport's fuzz crate (feature `test-support`).
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use ingress::{FrameIngress, classify_frame};
 
 // Local single-link policy: only our unicast or BACnet all-FF broadcast.
 // Keep this before all LLC handling; kernel/BPF delivery is not admission.
@@ -99,9 +128,9 @@ pub fn encode_ethernet_frame(
     source: &[u8; 6],
     npdu: &[u8],
 ) {
-    let llc_plus_payload = LLC_HEADER_LEN + npdu.len();
+    let llc_plus_payload = npdu.len().saturating_add(LLC_HEADER_LEN);
     // Reserve at least enough for minimum Ethernet frame (14 header + 46 payload)
-    let content_len = 6 + 6 + 2 + LLC_HEADER_LEN + npdu.len();
+    let content_len = npdu.len().saturating_add(MIN_FRAME_LEN);
     let total = content_len.max(14 + MIN_ETHERNET_PAYLOAD);
     buf.reserve(total);
     buf.put_slice(destination);
@@ -113,26 +142,36 @@ pub fn encode_ethernet_frame(
     buf.put_slice(npdu);
     let min_frame_size = 14 + MIN_ETHERNET_PAYLOAD;
     if buf.len() < min_frame_size {
-        let pad = min_frame_size - buf.len();
-        buf.put_bytes(0x00, pad);
+        buf.resize(min_frame_size, 0x00);
     }
 }
 
 /// Check if a raw frame has BACnet LLC headers (DSAP=0x82, SSAP=0x82).
 /// Returns the LLC control byte if the frame is valid, or `None` otherwise.
+///
+/// Valid means a length field of [`LLC_HEADER_LEN`] to [`MAX_LLC_LENGTH`]
+/// that the frame's octets cover (#2851), as [`decode_ethernet_frame`]
+/// requires, so the two agree: a frame decodes exactly when this gives
+/// [`LLC_CONTROL_UI`].
 pub fn check_llc_control(data: &[u8]) -> Option<u8> {
-    if data.len() < MIN_FRAME_LEN {
-        return None;
-    }
-    let length = u16::from_be_bytes([data[12], data[13]]) as usize;
+    llc_fields(data).map(|(control, _)| control)
+}
+
+/// The LLC control byte and the information field of a frame with the
+/// BACnet LLC headers: the octets after the LLC header that the length
+/// field covers, without the padding a short frame carries behind them.
+/// `None` when [`check_llc_control`] refuses the frame.
+fn llc_fields(data: &[u8]) -> Option<(u8, &[u8])> {
+    let header = data.first_chunk::<MIN_FRAME_LEN>()?;
+    let length = u16::from_be_bytes([header[12], header[13]]) as usize;
     if !(LLC_HEADER_LEN..=MAX_LLC_LENGTH).contains(&length) {
         return None;
     }
-    if data[14] == BACNET_LLC_DSAP && data[15] == BACNET_LLC_SSAP {
-        Some(data[16])
-    } else {
-        None
-    }
+    // 14 = dst(6) + src(6) + length(2); a frame shorter than its length
+    // field says is refused, not answered.
+    let information = data.get(MIN_FRAME_LEN..14 + length)?;
+    (header[14] == BACNET_LLC_DSAP && header[15] == BACNET_LLC_SSAP)
+        .then_some((header[16], information))
 }
 
 /// Build an XID response frame (Clause 7.1).
@@ -142,7 +181,7 @@ pub fn build_xid_response(local_mac: &[u8; 6], remote_mac: &[u8; 6]) -> Vec<u8> 
     // XID format: dest(6) + src(6) + length(2) + DSAP(1) + SSAP(1) + control(1) + XID info(3)
     // XID info: format identifier (0x81), types (0x01), window size (0x01)
     let llc_payload = [0x81u8, 0x01, 0x01]; // IEEE 802.2 XID format
-    let length = LLC_HEADER_LEN + llc_payload.len();
+    let length = llc_payload.len().saturating_add(LLC_HEADER_LEN);
     let mut buf = Vec::with_capacity(60);
     buf.extend_from_slice(remote_mac);
     buf.extend_from_slice(local_mac);
@@ -163,8 +202,8 @@ pub fn build_xid_response(local_mac: &[u8; 6], remote_mac: &[u8; 6]) -> Vec<u8> 
 ///
 /// Swaps src/dest, echoes the test data back with control set to TEST response (0xF3).
 pub fn build_test_response(local_mac: &[u8; 6], remote_mac: &[u8; 6], test_data: &[u8]) -> Vec<u8> {
-    let length = LLC_HEADER_LEN + test_data.len();
-    let mut buf = Vec::with_capacity(14 + length + MIN_ETHERNET_PAYLOAD);
+    let length = test_data.len().saturating_add(LLC_HEADER_LEN);
+    let mut buf = Vec::with_capacity(length.saturating_add(14 + MIN_ETHERNET_PAYLOAD));
     buf.extend_from_slice(remote_mac);
     buf.extend_from_slice(local_mac);
     buf.extend_from_slice(&(length as u16).to_be_bytes());
@@ -193,17 +232,17 @@ fn llc_refusal(offset: usize, label: &'static str, first: u64, second: u64) -> E
 /// Validates minimum length, LLC header fields (DSAP, SSAP, control),
 /// and that the length field does not exceed the available data.
 pub fn decode_ethernet_frame(data: &[u8]) -> Result<EthernetFrame, Error> {
-    if data.len() < MIN_FRAME_LEN {
+    let Some(header) = data.first_chunk::<MIN_FRAME_LEN>() else {
         return Err(Error::buffer_too_short(MIN_FRAME_LEN, data.len()));
-    }
+    };
 
     let mut destination = [0u8; 6];
-    destination.copy_from_slice(&data[0..6]);
+    destination.copy_from_slice(&header[0..6]);
 
     let mut source = [0u8; 6];
-    source.copy_from_slice(&data[6..12]);
+    source.copy_from_slice(&header[6..12]);
 
-    let length = u16::from_be_bytes([data[12], data[13]]) as usize;
+    let length = u16::from_be_bytes([header[12], header[13]]) as usize;
 
     if length > MAX_LLC_LENGTH {
         return Err(llc_refusal(
@@ -226,14 +265,14 @@ pub fn decode_ethernet_frame(data: &[u8]) -> Result<EthernetFrame, Error> {
 
     // Check that the frame contains enough bytes for the declared length.
     let end = 14 + length; // 14 = dst(6) + src(6) + length(2)
-    if end > data.len() {
+    let Some(payload) = data.get(MIN_FRAME_LEN..end) else {
         return Err(Error::buffer_too_short(end, data.len()));
-    }
+    };
 
     // Validate LLC header.
-    let dsap = data[14];
-    let ssap = data[15];
-    let control = data[16];
+    let dsap = header[14];
+    let ssap = header[15];
+    let control = header[16];
 
     if dsap != BACNET_LLC_DSAP {
         return Err(llc_refusal(
@@ -260,7 +299,7 @@ pub fn decode_ethernet_frame(data: &[u8]) -> Result<EthernetFrame, Error> {
         ));
     }
 
-    let payload = Bytes::copy_from_slice(&data[17..end]);
+    let payload = Bytes::copy_from_slice(payload);
 
     Ok(EthernetFrame {
         destination,
@@ -276,22 +315,26 @@ pub fn decode_ethernet_frame(data: &[u8]) -> Result<EthernetFrame, Error> {
 #[cfg(target_os = "linux")]
 mod transport {
     use super::*;
+    use bacnet_types::data_link::DataLink;
+    use bacnet_types::error::{Lifecycle, Refusal};
+    use bacnet_types::sync::RwLockExt;
     use nix::ifaddrs::getifaddrs;
     use nix::net::if_::if_nametoindex;
     use nix::sys::socket::LinkAddr;
     use socket2::{Domain, Protocol, SockFilter, Socket, Type};
     use std::io::Read;
     use std::os::fd::AsRawFd;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, RwLock};
     use tokio::sync::mpsc;
-    use tokio::task::JoinHandle;
     use tracing::{debug, warn};
 
-    use super::egress::{LlcReply, ReplyFailures, send_whole_frame};
-    use super::ingress::{FrameIngress, classify_frame, npdu_channel_full};
+    use super::egress::{ReplyFailures, send_tapped};
+    use super::ingress::{npdu_channel_full, receive_frame};
     use crate::port::{ReceivedNpdu, TransportPort, TransportProvenance};
+    use crate::stopping::{StopGate, Tasks};
     use crate::sys::packet_socket::AsyncSocket;
+    use crate::tap::FrameTap;
     use crate::warn_throttle::WarnThrottle;
 
     /// Max NPDU size for Ethernet: 1518 (max frame) - 14 (eth header) - 3 (LLC) - 4 (FCS by NIC) = 1497.
@@ -301,6 +344,19 @@ mod transport {
         MAX_ETHERNET_NPDU == bacnet_npdu::MAX_NPDU,
         "an Ethernet frame carries the longest NPDU any data link carries"
     );
+
+    /// Refuse an NPDU longer than an Ethernet frame carries as
+    /// [`Error::SendTooLong`], as MS/TP and B/IP do (#1833): a router answers
+    /// it with reject reason 4, and a client can try a smaller request.
+    pub(super) fn fits(npdu: &[u8]) -> Result<(), Error> {
+        if npdu.len() > MAX_ETHERNET_NPDU {
+            return Err(Error::SendTooLong {
+                length: npdu.len(),
+                limit: MAX_ETHERNET_NPDU,
+            });
+        }
+        Ok(())
+    }
 
     /// `ETH_P_ALL` in network byte order: the socket's protocol, so it sees
     /// every frame on the interface, whatever its length or EtherType field.
@@ -312,13 +368,21 @@ mod transport {
     pub struct EthernetTransport {
         interface_name: String,
         local_mac: [u8; 6],
-        /// The raw socket, bound to the interface once started.
-        socket: Option<Arc<Socket>>,
-        recv_task: Option<JoinHandle<()>>,
+        /// The raw socket, bound to the interface once started. A send holds
+        /// the read lock only over its synchronous write, and a stop takes
+        /// the socket out under the write lock, so no send holds the socket
+        /// once a stop returns (#2617).
+        socket: RwLock<Option<Arc<Socket>>>,
+        /// The receive task, which a stop through `&self` aborts and joins.
+        tasks: Tasks,
+        /// One stop at a time (#2617).
+        stop_gate: StopGate,
         /// See [`Self::group_source_drops`].
         group_source_drops: Arc<AtomicU64>,
         /// See [`Self::reply_send_failures`].
         reply_failures: Arc<ReplyFailures>,
+        /// See [`Self::frame_tap`].
+        frame_tap: FrameTap,
     }
 
     impl EthernetTransport {
@@ -328,11 +392,22 @@ mod transport {
             Self {
                 interface_name: interface_name.to_string(),
                 local_mac: [0; 6],
-                socket: None,
-                recv_task: None,
+                socket: RwLock::new(None),
+                tasks: Tasks::default(),
+                stop_gate: StopGate::default(),
                 group_source_drops: Arc::default(),
                 reply_failures: Arc::default(),
+                frame_tap: FrameTap::new(),
             }
+        }
+
+        /// This transport's frame tap (#1856): every 802.3 frame it sends
+        /// and every one it takes, XID and TEST commands and responses
+        /// included, for whoever subscribes. The tap outlives a stop and a
+        /// restart; clone it, or subscribe, before handing the transport
+        /// over. See [`crate::tap`].
+        pub fn frame_tap(&self) -> &FrameTap {
+            &self.frame_tap
         }
 
         /// Frames dropped since this transport was created because their
@@ -353,6 +428,19 @@ mod transport {
         pub fn reply_send_failures(&self) -> u64 {
             self.reply_failures.count()
         }
+    }
+
+    /// What a send gets while the transport isn't running (#1833): the
+    /// error for a stopped transport once `stopped`, else the one before
+    /// start. The transport starts again after a stop, so both are
+    /// [`Lifecycle::NotRunning`].
+    #[cold]
+    #[inline(never)]
+    fn not_running(stopped: bool) -> Error {
+        if stopped {
+            return crate::port::stopped();
+        }
+        Error::state(Lifecycle::NotRunning, "Transport not started")
     }
 
     /// An error about the interface `name`, of `kind`.
@@ -479,15 +567,15 @@ mod transport {
     /// the receive buffer could have held, so a steady stream on the bound
     /// interface can't keep the drain going.
     pub(super) fn drain_queued_frames(socket: &Socket) -> usize {
-        let most = socket
-            .recv_buffer_size()
-            .map_or(4096, |bytes| bytes / MIN_QUEUED_FRAME_COST + 1);
+        let most = socket.recv_buffer_size().map_or(4096, |bytes| {
+            (bytes / MIN_QUEUED_FRAME_COST).saturating_add(1)
+        });
         let mut reader = socket;
         let mut scratch = [0u8; 64];
         let mut dropped = 0;
         while dropped < most {
             match reader.read(&mut scratch) {
-                Ok(_) => dropped += 1,
+                Ok(_) => dropped = dropped.saturating_add(1),
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 // WouldBlock: the queue is empty. Any other error is the
                 // receive loop's to report.
@@ -504,23 +592,32 @@ mod transport {
     }
 
     impl TransportPort for EthernetTransport {
+        fn data_link(&self) -> Option<DataLink> {
+            Some(DataLink::Ethernet)
+        }
+
         fn supports_local_nonrouter_number_controls(&self) -> bool {
             true
         }
 
-        fn abort(&mut self) {
-            if let Some(task) = &self.recv_task {
-                task.abort();
-            }
-            self.socket = None;
+        /// Abort through `&self` (#2617): the socket comes out, so every
+        /// later send fails with [`crate::port::stopped`]'s error, and the
+        /// task is aborted. The handle stays, as before: a start after an
+        /// abort alone refuses, and a stop still joins the task.
+        fn abort(&self) {
+            self.stop_gate.abort();
+            self.tasks.abort();
+            let socket = self.socket.write_locked().take();
+            drop(socket);
         }
 
         async fn start(&mut self) -> Result<mpsc::Receiver<ReceivedNpdu>, Error> {
-            if self.recv_task.is_some() {
-                return Err(Error::Transport(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
+            if self.tasks.is_running() {
+                return Err(crate::stopping::start_refused(
+                    &self.stop_gate,
                     "Ethernet transport already started",
-                )));
+                    "Ethernet transport aborted: stop it before starting again",
+                ));
             }
 
             let link = interface_link(&self.interface_name)?;
@@ -560,7 +657,7 @@ mod transport {
             }
 
             let socket = Arc::new(socket);
-            self.socket = Some(Arc::clone(&socket));
+            *self.socket.get_mut_locked() = Some(Arc::clone(&socket));
 
             /// NPDU receive channel capacity for high-throughput raw socket transports.
             const NPDU_CHANNEL_CAPACITY: usize = 256;
@@ -577,6 +674,7 @@ mod transport {
             let send_socket = Arc::clone(&socket);
             let group_source_drops = Arc::clone(&self.group_source_drops);
             let reply_failures = Arc::clone(&self.reply_failures);
+            let tap = self.frame_tap.clone();
             let recv_task = tokio::spawn(async move {
                 let mut recv_buf = vec![0u8; 2048];
                 let channel_full = WarnThrottle::default();
@@ -591,75 +689,43 @@ mod transport {
 
                     match readable.try_io(|socket| (&**socket.get_ref()).read(&mut recv_buf)) {
                         Ok(Ok(len)) => {
-                            let data = &recv_buf[..len];
+                            // A read never returns more than the buffer holds.
+                            let Some(received) = recv_buf.get(..len) else {
+                                continue;
+                            };
                             // Destination admission, then the group-source
                             // drop (#1492), then the XID and TEST commands
-                            // (Clause 7.1), all before a UI frame is decoded.
-                            match classify_frame(data, &local_mac) {
-                                FrameIngress::Ignore => continue,
-                                FrameIngress::GroupSource { source } => {
-                                    group_source_drops.fetch_add(1, Ordering::Relaxed);
-                                    debug!(
-                                        src = ?source,
-                                        "Dropping frame whose source MAC is a group address"
-                                    );
-                                    continue;
-                                }
-                                FrameIngress::Xid { source } => {
-                                    debug!(src = ?source, "XID command, sending response");
-                                    let resp = build_xid_response(&local_mac, &source);
-                                    reply_failures.send_reply(
-                                        LlcReply::Xid,
-                                        &source,
-                                        &resp,
-                                        |frame| send_socket.send(frame),
-                                    );
-                                    continue;
-                                }
-                                FrameIngress::Test { source, data } => {
-                                    debug!(
-                                        src = ?source,
-                                        len = data.len(),
-                                        "TEST command, sending response"
-                                    );
-                                    let resp = build_test_response(&local_mac, &source, data);
-                                    reply_failures.send_reply(
-                                        LlcReply::Test,
-                                        &source,
-                                        &resp,
-                                        |frame| send_socket.send(frame),
-                                    );
-                                    continue;
-                                }
-                                FrameIngress::Decode => {}
-                            }
-
-                            match decode_ethernet_frame(data) {
-                                Ok(frame) => {
-                                    debug!(
-                                        src = ?frame.source,
-                                        dst = ?frame.destination,
-                                        payload_len = frame.payload.len(),
-                                        "Ethernet frame received"
-                                    );
-                                    if tx
-                                        .try_send(ReceivedNpdu {
-                                            direct_response: None,
-                                            npdu: frame.payload.clone(),
-                                            source_mac: MacAddr::from(frame.source),
-                                            link_layer_group: is_ethernet_group(&frame.destination),
-                                            data_attributes: Vec::new(),
-                                            provenance: TransportProvenance::unverified(),
-                                            reply_tx: None,
-                                        })
-                                        .is_err()
-                                    {
-                                        npdu_channel_full(&channel_full);
-                                    }
-                                }
-                                Err(_) => {
-                                    continue;
-                                }
+                            // (Clause 7.1), all before a UI frame is decoded;
+                            // the tap sees a frame the transport takes first.
+                            let Some(frame) = receive_frame(
+                                received,
+                                &local_mac,
+                                &tap,
+                                &group_source_drops,
+                                &reply_failures,
+                                |frame| send_socket.send(frame),
+                            ) else {
+                                continue;
+                            };
+                            debug!(
+                                src = ?frame.source,
+                                dst = ?frame.destination,
+                                payload_len = frame.payload.len(),
+                                "Ethernet frame received"
+                            );
+                            if tx
+                                .try_send(ReceivedNpdu {
+                                    direct_response: None,
+                                    npdu: frame.payload,
+                                    source_mac: MacAddr::from(frame.source),
+                                    link_layer_group: is_ethernet_group(&frame.destination),
+                                    data_attributes: Vec::new(),
+                                    provenance: TransportProvenance::unverified(),
+                                    reply_tx: None,
+                                })
+                                .is_err()
+                            {
+                                npdu_channel_full(&channel_full);
                             }
                         }
                         Ok(Err(e)) => {
@@ -680,55 +746,57 @@ mod transport {
                 }
             });
 
-            self.recv_task = Some(recv_task);
+            self.tasks.push(recv_task);
+            self.stop_gate.open();
             Ok(rx)
         }
 
-        async fn stop(&mut self) -> Result<(), Error> {
-            self.abort();
-            // Retain the join across cancellation so a resumed stop waits for
-            // every receive-task raw-fd reference before reporting completion.
-            if let Some(task) = self.recv_task.as_mut() {
-                let _ = task.await;
-            }
-            self.recv_task = None;
+        /// Stop through a shared reference (#2617): the socket comes out of
+        /// the send slot, after which every send fails with
+        /// [`crate::port::stopped`]'s error, and the receive task is aborted
+        /// and joined. The join survives cancellation, so a resumed stop
+        /// waits for every receive-task raw-fd reference before reporting
+        /// completion. The transport can start again.
+        async fn stop(&self) -> Result<(), Error> {
+            let Some(stopping) = self.stop_gate.enter().await else {
+                return Ok(());
+            };
+            let socket = self.socket.write_locked().take();
+            drop(socket);
+            self.tasks.stop().await;
             debug!("Ethernet transport stopped");
+            stopping.finish();
             Ok(())
         }
 
         async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {
-            let socket = self.socket.as_ref().ok_or_else(|| {
-                Error::Transport(std::io::Error::new(
-                    std::io::ErrorKind::NotConnected,
-                    "Transport not started",
-                ))
-            })?;
+            // Held over the synchronous send only: there is no await here.
+            let socket = self.socket.read_locked();
+            let socket = socket
+                .as_ref()
+                .ok_or_else(|| not_running(self.stop_gate.is_stopped()))?;
 
             if mac.len() != 6 {
-                return Err(Error::Encoding(format!(
-                    "Ethernet MAC must be 6 bytes, got {}",
-                    mac.len()
-                )));
+                return Err(Error::InvalidArgument(
+                    Refusal::new("Ethernet MAC must be 6 bytes, got {}")
+                        .with_value(mac.len() as u64),
+                ));
             }
 
-            if npdu.len() > MAX_ETHERNET_NPDU {
-                return Err(Error::Encoding(format!(
-                    "NPDU too large for Ethernet: {} bytes (max {})",
-                    npdu.len(),
-                    MAX_ETHERNET_NPDU
-                )));
-            }
+            fits(npdu)?;
 
             let mut dst = [0u8; 6];
             dst.copy_from_slice(mac);
 
-            let mut buf = BytesMut::with_capacity(MIN_FRAME_LEN + npdu.len());
+            let mut buf = BytesMut::with_capacity(npdu.len().saturating_add(MIN_FRAME_LEN));
             encode_ethernet_frame(&mut buf, &dst, &self.local_mac, npdu);
 
             // The frame carries its own 802.3 header, destination first, and
             // the bound socket sends on its interface: no address needed.
-            // A short send is an error (#1918).
-            send_whole_frame(&buf, |frame| socket.send(frame)).map_err(Error::Transport)
+            // A short send is an error (#1918); the frame is tapped just
+            // before the send, whether or not it goes (#2519).
+            send_tapped(&self.frame_tap, &dst, &buf, |frame| socket.send(frame))
+                .map_err(Error::Transport)
         }
 
         async fn send_broadcast(&self, npdu: &[u8]) -> Result<(), Error> {
@@ -764,5 +832,7 @@ mod transport {
 #[cfg(target_os = "linux")]
 pub use transport::EthernetTransport;
 
+#[cfg(test)]
+mod tap_tests;
 #[cfg(test)]
 mod tests;

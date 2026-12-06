@@ -12,7 +12,7 @@ use crate::server::test_transport::{SendLog, TestTransport};
 use bacnet_objects::color::{ColorObject, ColorTemperatureObject};
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::traits::BACnetObject;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_types::constructed::BACnetXyColor;
 
 const PV: PropertyIdentifier = PropertyIdentifier::PRESENT_VALUE;
@@ -29,12 +29,16 @@ async fn start(
 ) -> (BACnetServer<TestTransport>, ObjectIdentifier, SendLog) {
     let (transport, sent) = recording_transport();
     let oid = object.object_identifier();
-    let mut db = ObjectDatabase::new();
+    // The database is made with the claim its Device states (#2846).
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     db.add(Box::new(
         DeviceObject::new(DeviceConfig {
             identity: bacnet_objects::DeviceIdentity::new(1474, 0)
                 .expect("valid Device identity")
-                .with_name("Color-engine-device"),
+                .with_name("Color-engine-device")
+                .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
             ..DeviceConfig::default()
         })
         .unwrap(),
@@ -42,7 +46,9 @@ async fn start(
     .unwrap();
     db.add(object).unwrap();
     let config = ServerConfig {
-        device: bacnet_objects::DeviceIdentity::new(1474, 0).unwrap(),
+        device: bacnet_objects::DeviceIdentity::new(1474, 0)
+            .unwrap()
+            .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
         enable_event_enrollment: false,
         ..ServerConfig::default()
     };
@@ -116,7 +122,7 @@ fn reports(sent: &SendLog) -> Vec<Report> {
                 if request.service_choice
                     == UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION =>
             {
-                let report = COVNotificationRequest::decode(&request.service_request).unwrap();
+                let report = CovNotificationRequest::decode(&request.service_request).unwrap();
                 let values = report
                     .list_of_values
                     .iter()
@@ -185,11 +191,13 @@ async fn a_temperature_fade_is_sampled_on_the_grid_and_ended_on_time() {
     assert_eq!(in_progress, PropertyValue::Enumerated(0));
     let deadline = server
         .database()
-        .read()
+        .write()
         .await
-        .get(&oid)
+        .get_mut(&oid)
         .unwrap()
-        .next_monotonic_deadline_internal();
+        .timed()
+        .unwrap()
+        .next_monotonic_deadline();
     assert_eq!(deadline, None);
     advance(5_000).await;
     assert_eq!(reports(&sent), []);

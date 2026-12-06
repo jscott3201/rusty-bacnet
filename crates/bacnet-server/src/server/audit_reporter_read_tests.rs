@@ -1,4 +1,5 @@
 use super::*;
+use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_objects::{audit::AuditReporterObject, traits::BACnetObject};
 use bacnet_services::{
     read_property::{ReadPropertyACK, ReadPropertyRequest},
@@ -215,11 +216,27 @@ impl BACnetObject for ReadProbe {
     fn object_name(&self) -> &str {
         "read probe"
     }
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        Cow::Borrowed(&[
-            PropertyIdentifier::PRESENT_VALUE,
-            PropertyIdentifier::DESCRIPTION,
-        ])
+    fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+        // The probe serves these two rows only, Description with its
+        // injected failure, so RPM ALL reads exactly them.
+        use bacnet_objects::property_metadata::{
+            PropertyConformance as C, PropertyWriteCapability as W,
+        };
+        const ROWS: &[PropertyMetadata] = &[
+            PropertyMetadata::new(
+                PropertyIdentifier::PRESENT_VALUE,
+                C::RequiredRead,
+                None,
+                W::ReadOnly,
+            ),
+            PropertyMetadata::new(
+                PropertyIdentifier::DESCRIPTION,
+                C::Optional,
+                None,
+                W::ReadOnly,
+            ),
+        ];
+        Cow::Borrowed(ROWS)
     }
     fn read_property(
         &self,
@@ -268,7 +285,12 @@ async fn audit_reporter_rp_execution_errors_map_result_but_unknown_outcomes_are_
             Some((ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY)),
         ),
         (
-            || Error::Encoding("executed service failure".into()),
+            || {
+                Error::from(bacnet_types::error::PersistenceError::new(
+                    bacnet_types::error::PersistenceErrorKind::BackendFailed,
+                    "executed service failure",
+                ))
+            },
             Some((ErrorClass::SERVICES, ErrorCode::OTHER)),
         ),
         (|| Error::Timeout(Duration::from_secs(1)), None),
@@ -314,8 +336,20 @@ async fn audit_reporter_rp_execution_errors_map_result_but_unknown_outcomes_are_
 async fn audit_reporter_rpm_expanded_order_inline_errors_and_response_parity() {
     let mut fixture = server(read_reporter()).await;
     let mut plain = plain_server(read_reporter()).await;
-    let reads = add_probe(&fixture, || Error::Encoding("mapped inline".into())).await;
-    add_probe(&plain, || Error::Encoding("mapped inline".into())).await;
+    let reads = add_probe(&fixture, || {
+        Error::from(bacnet_types::error::PersistenceError::new(
+            bacnet_types::error::PersistenceErrorKind::BackendFailed,
+            "mapped inline",
+        ))
+    })
+    .await;
+    add_probe(&plain, || {
+        Error::from(bacnet_types::error::PersistenceError::new(
+            bacnet_types::error::PersistenceErrorKind::BackendFailed,
+            "mapped inline",
+        ))
+    })
+    .await;
     let missing = oid(ObjectType::BINARY_VALUE, 99);
     let input = oid(ObjectType::ANALOG_INPUT, 1);
     let requested_scalar_index = Some(3);

@@ -11,7 +11,8 @@ fn name_payload(name: &str) -> Bytes {
         property_array_index: None,
         property_value: value.to_vec(),
     }
-    .encode(&mut service);
+    .encode(&mut service)
+    .unwrap();
     service.freeze()
 }
 fn request(accepts_segments: bool) -> Apdu {
@@ -31,7 +32,8 @@ async fn fixture(npdu_limit: u16, bvlc_limit: u16, name: &str) -> (Fixture, Peer
     let mut f = Fixture::new(
         &ca,
         ServerConfig {
-            device: bacnet_objects::DeviceIdentity::default().with_segmentation(Segmentation::BOTH),
+            device: bacnet_objects::DeviceIdentity::default()
+                .with_segmentation(Segmentation::SEGMENTED_BOTH),
             ..Default::default()
         },
         db,
@@ -262,13 +264,14 @@ async fn direct_response_budget_too_small_for_abort_finishes_without_fallback() 
             MAX_SEG_SENDERS
         );
     }
-    f.listener.stop().await; // EOF makes absence of buffered application data observable
+    // The goodbye makes absence of buffered application data observable.
+    f.listener.stop().await;
     assert_eq!(
         saved_route.unwrap().max_apdu_length(480, None).unwrap(),
         2,
         "sizing snapshot remains readable after retirement; it grants no send authority"
     );
-    assert!(bounded(peer.ws.recv()).await.is_err());
+    assert_listener_goodbye(&peer.ws).await;
     assert!(f.responses.try_recv().is_err());
     f.stop().await;
 }

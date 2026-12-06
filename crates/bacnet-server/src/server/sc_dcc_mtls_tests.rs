@@ -9,6 +9,8 @@ const ENABLE: EnableDisable = EnableDisable::ENABLE;
 mod support;
 use support::{Certificates, Outcome, PASSWORD, PEERS, bounded, run};
 
+#[path = "sc_pics_tests.rs"]
+mod pics;
 #[path = "sc_policy_principal_tests.rs"]
 mod policy_principal;
 #[path = "sc_router_hub_tests.rs"]
@@ -21,8 +23,12 @@ async fn sc_dcc_mtls_requires_client_and_server_trust() {
         f.hub(&certs).await;
         for (tls, expected) in [
             (&certs.missing, "CertificateRequired"),
-            // Same default subject but a different signing key: BadSignature.
-            (&certs.untrusted, "DecryptError"),
+            // The hub finds its CA by the issuer's name, and the signature
+            // fails under the CA's key: the hub's alert for a bad signature.
+            (&certs.namesake, "DecryptError"),
+            // No trusted CA has the issuer's name.
+            (&certs.stranger, "UnknownCA"),
+            // The client refuses the hub's certificate itself.
             (&certs.wrong_server_trust, "UnknownIssuer"),
         ] {
             let tcp = bounded(tokio::net::TcpStream::connect(
@@ -65,21 +71,18 @@ async fn sc_dcc_mtls_default_denies_even_correct_password() {
         run(async |f| {
             let certs = Certificates::new();
             f.hub(&certs).await;
-            let mut builder = BACnetServer::sc_builder(); // Intentionally no policy opt-in.
+            // Intentionally no policy opt-in. DenyAll refuses before the
+            // password is compared (#2938), so peer 0's six wrong passwords
+            // spend nothing from the password throttle's default five.
+            let mut builder = BACnetServer::sc_builder();
             if configured {
                 builder = builder.dcc_password(PASSWORD);
             }
             f.start(&certs, builder).await;
             for mode in [ENABLE, DISABLE_INITIATION, DISABLE] {
                 for password in [None, Some("wrong"), Some(PASSWORD)] {
-                    let expected = if configured && password != Some(PASSWORD) {
-                        Outcome::Password
-                    } else if mode == DISABLE {
-                        Outcome::Deprecated
-                    } else {
-                        Outcome::Policy
-                    };
-                    f.dcc(0, mode, Some(1), password, None, expected).await;
+                    f.dcc(0, mode, Some(1), password, None, Outcome::Policy)
+                        .await;
                     assert_eq!(f.server().comm_state(), DccState::Enable);
                     assert!(f.server().dcc_timer.lock().await.is_none());
                 }
@@ -141,9 +144,15 @@ async fn sc_dcc_mtls_exact_vmac_restriction_and_live_timer() {
                 assert!(!task.is_finished());
             }
         }
-        f.dcc(1, ENABLE, None, Some("wrong"), None, Outcome::Password)
+        // The excluded peer is refused before its password and the
+        // deprecated DISABLE (#2938); the allowed one gets both answers.
+        f.dcc(1, ENABLE, None, Some("wrong"), None, Outcome::Policy)
             .await;
-        f.dcc(1, DISABLE, None, Some(PASSWORD), None, Outcome::Deprecated)
+        f.dcc(1, DISABLE, None, Some(PASSWORD), None, Outcome::Policy)
+            .await;
+        f.dcc(0, ENABLE, None, Some("wrong"), None, Outcome::Password)
+            .await;
+        f.dcc(0, DISABLE, None, Some(PASSWORD), None, Outcome::Deprecated)
             .await;
         // Routed origin must not be silently treated as this allowed direct VMAC.
         let routed = NpduAddress {

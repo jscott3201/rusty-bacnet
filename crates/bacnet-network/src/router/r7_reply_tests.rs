@@ -1,59 +1,35 @@
 //! R7 responses retain the endpoint a strict requester addressed.
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bacnet_encoding::npdu::{Npdu, NpduAddress, decode_npdu, encode_npdu};
 use bacnet_npdu::NetworkPriority;
-use bacnet_transport::port::{ReceivedNpdu, TransportPort};
-use bacnet_types::{MacAddr, error::Error};
+use bacnet_transport::port::ReceivedNpdu;
+use bacnet_transport::test_transport::{SendMode, TestTransport};
+use bacnet_types::MacAddr;
 use bytes::{Bytes, BytesMut};
 use tokio::sync::mpsc;
 
 use super::{BACnetRouter, RouterOptions, RouterPort};
 use crate::layer::{IssuedApdu, NetworkLayer};
 
-#[derive(Clone)]
-struct Port {
-    incoming: Arc<Mutex<Option<mpsc::Receiver<ReceivedNpdu>>>>,
-    wire: mpsc::UnboundedSender<(Bytes, Vec<u8>)>,
-    mac: [u8; 1],
-}
-
-impl TransportPort for Port {
-    async fn start(&mut self) -> Result<mpsc::Receiver<ReceivedNpdu>, Error> {
-        Ok(self.incoming.lock().unwrap().take().unwrap())
-    }
-    async fn stop(&mut self) -> Result<(), Error> {
-        Ok(())
-    }
-    async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {
-        self.wire
-            .send((Bytes::copy_from_slice(npdu), mac.to_vec()))
-            .unwrap();
-        Ok(())
-    }
-    async fn send_broadcast(&self, _: &[u8]) -> Result<(), Error> {
-        Ok(())
-    }
-    fn local_mac(&self) -> &[u8] {
-        &self.mac
-    }
-    fn local_receive_apdu_capacity(&self) -> u16 {
-        1476
-    }
-}
-
 type WireReceiver = mpsc::UnboundedReceiver<(Bytes, Vec<u8>)>;
 
-fn port(mac: u8) -> (Port, mpsc::Sender<ReceivedNpdu>, WireReceiver) {
+/// A port at `mac` that hands the test each unicast it sends, and takes a
+/// broadcast without a trace.
+fn port(mac: u8) -> (TestTransport, mpsc::Sender<ReceivedNpdu>, WireReceiver) {
     let (frames, incoming) = mpsc::channel(8);
     let (wire, sent) = mpsc::unbounded_channel();
     (
-        Port {
-            incoming: Arc::new(Mutex::new(Some(incoming))),
-            wire,
-            mac: [mac],
-        },
+        TestTransport::builder()
+            .local_mac(&[mac])
+            .inbound(incoming)
+            .broadcast(SendMode::Ignore)
+            .on_send(move |frame| {
+                wire.send((frame.npdu, frame.mac.to_vec())).unwrap();
+                async { Ok(()) }
+            })
+            .build(),
         frames,
         sent,
     )
@@ -70,18 +46,9 @@ fn address(network: u16, mac: &[u8]) -> NpduAddress {
 async fn r7_response_matches_addressed_endpoint_and_invoke_id() {
     let (a, frames, mut wire_a) = port(1);
     let (b, _, mut wire_b) = port(2);
-    let network = NetworkLayer::new(a.clone());
+    let network = NetworkLayer::new(TestTransport::new());
     let mut started = BACnetRouter::start(
-        vec![
-            RouterPort {
-                transport: a,
-                network_number: 1000,
-            },
-            RouterPort {
-                transport: b,
-                network_number: 2000,
-            },
-        ],
+        vec![RouterPort::new(a, 1000), RouterPort::new(b, 2000)],
         RouterOptions::new(),
     )
     .await
@@ -182,16 +149,7 @@ async fn r7_clone_retains_owned_route_and_slice_without_repeating_der_authority(
     let (fallback, _, mut unrelated) = port(99);
     let network = NetworkLayer::new(fallback);
     let mut started = BACnetRouter::start(
-        vec![
-            RouterPort {
-                transport: a,
-                network_number: 1000,
-            },
-            RouterPort {
-                transport: b,
-                network_number: 2000,
-            },
-        ],
+        vec![RouterPort::new(a, 1000), RouterPort::new(b, 2000)],
         RouterOptions::new(),
     )
     .await
@@ -321,12 +279,12 @@ async fn r7_queued_reply_cancellation_and_both_owner_retirements_prevent_issuanc
             1 => {
                 network.seal_responses();
                 assert!(response.start().is_none());
-                assert!(send.await.is_err());
+                assert!(closed(send.await));
             }
             _ => {
                 drop(h);
                 assert!(response.start().is_none());
-                assert!(send.await.is_err());
+                assert!(closed(send.await));
             }
         }
         assert_eq!(issued_count.load(Ordering::SeqCst), 0);
@@ -355,11 +313,15 @@ async fn r7_full_queue_is_bounded_and_issuance_callback_runs_only_when_selected(
         assert!(poll_once(send.as_mut()).is_pending());
         sends.push(send);
     }
+    // A full queue refuses the reply as a full MS/TP queue does; it is not
+    // the route closing (#1833).
+    let refused = network
+        .send_response_apdu_on_issuance(issued(), &route, || panic!("full queue cannot issue"))
+        .await;
     assert!(
-        network
-            .send_response_apdu_on_issuance(issued(), &route, || panic!("full queue cannot issue"))
-            .await
-            .is_err()
+        matches!(&refused, Err(bacnet_types::error::Error::Transport(io))
+            if io.kind() == std::io::ErrorKind::WouldBlock),
+        "{refused:?}"
     );
     assert_eq!(count.load(Ordering::SeqCst), 0);
     for queued in h.drain(0) {
@@ -397,10 +359,24 @@ async fn r7_prompt_handoff_checks_both_network_and_router_lifetime() {
         } else {
             drop(h);
         }
+        let refused = network.encode_response_for_handoff(issued(), &route);
+        assert!(!seal_network || closed(refused.map(drop)), "sealed");
         assert!(
             network
                 .encode_response_for_handoff(issued(), &route)
                 .is_err()
         );
     }
+}
+
+/// Whether `sent` failed as a reply whose route or owner closed for good
+/// (#1833): a state of this side, with nothing sent.
+fn closed(sent: Result<(), bacnet_types::error::Error>) -> bool {
+    matches!(
+        sent,
+        Err(bacnet_types::error::Error::State(
+            bacnet_types::error::Lifecycle::Closed,
+            _
+        ))
+    )
 }

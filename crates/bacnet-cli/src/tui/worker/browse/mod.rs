@@ -21,13 +21,16 @@ pub(crate) mod view;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use bacnet_client::client::BACnetClient;
-use bacnet_ops::engine::{DEVICE_PROPERTIES, Halt, Reader, Wanted};
+use bacnet_ops::DeviceAddress;
+use bacnet_ops::client::{DEVICE_PROPERTIES, Wanted};
 use bacnet_ops::limits::RequestLimits;
+use bacnet_ops::raw::{Halt, Reader};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::sync::MutexExt;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::mpsc;
 
@@ -58,7 +61,7 @@ type Queues = HashMap<u32, Arc<Mutex<NameQueue>>>;
 /// Run `f` on `device`'s name queue, if it has one.
 fn with_queue<R>(queues: &Queues, device: u32, f: impl FnOnce(&mut NameQueue) -> R) -> Option<R> {
     let queue = queues.get(&device)?;
-    Some(f(&mut queue.lock().unwrap_or_else(PoisonError::into_inner)))
+    Some(f(&mut queue.locked()))
 }
 
 /// Name queues kept before idle ones are dropped (#1931). An idle queue
@@ -68,10 +71,7 @@ const MAX_QUEUES: usize = 256;
 /// Past [`MAX_QUEUES`], drop the queues no job holds and nothing waits in.
 fn prune(queues: &mut Queues) {
     if queues.len() > MAX_QUEUES {
-        queues.retain(|_, queue| {
-            Arc::strong_count(queue) > 1
-                || !queue.lock().unwrap_or_else(PoisonError::into_inner).idle()
-        });
+        queues.retain(|_, queue| Arc::strong_count(queue) > 1 || !queue.locked().idle());
     }
 }
 
@@ -113,13 +113,13 @@ pub(crate) async fn run<T: TransportPort + 'static>(
                     }
                     prune(&mut queues);
                 }
-                Some(Command::Browse { req, device, read }) => {
+                Some(Command::Browse { req, device, at, read }) => {
                     // A fresh read of the device may ask again for names
                     // it couldn't give before.
                     if read == BrowseRead::Device {
                         with_queue(&queues, device, NameQueue::forget);
                     }
-                    if let Some(started) = scheduler.submit(device, Job { req, read }) {
+                    if let Some(started) = scheduler.submit(device, Job { req, at, read }) {
                         jobs.push(start(started, &no_rpm, &queues));
                     }
                 }
@@ -153,27 +153,52 @@ async fn job<T: TransportPort + 'static>(
         task,
         cancel,
     } = started;
+    let report = |req, address, names| {
+        deliver(
+            sink,
+            req,
+            BrowseResult::Names {
+                device,
+                address,
+                names,
+            },
+        )
+    };
+    // A read goes to the address of the row it was asked for (#2560);
+    // name reads, asked for by instance, to the one address claiming it.
+    let named = match &task {
+        Task::Read(job) => Ok(job.at.clone()),
+        Task::Names => DeviceAddress::claiming(client, device).await,
+    };
+    let at = match named {
+        Ok(at) => at,
+        Err(error) => {
+            match task {
+                Task::Read(Job { req, .. }) => {
+                    deliver(sink, req, BrowseResult::Failed(error.to_string())).await;
+                }
+                Task::Names => {
+                    let max_apdu = client.max_apdu_length();
+                    names::abandon_names(&queue, (device, max_apdu, &error), report).await;
+                }
+            }
+            return Done {
+                device,
+                refused_rpm: false,
+            };
+        }
+    };
     let mut reader = Reader {
         client,
-        device,
+        device: at,
+        instance: Some(device),
         rate,
         cancel: &cancel,
         rpm,
     };
     let (req, read) = match task {
-        Task::Read(Job { req, read }) => (req, read),
+        Task::Read(Job { req, read, .. }) => (req, read),
         Task::Names => {
-            let report = |req, address, names| {
-                deliver(
-                    sink,
-                    req,
-                    BrowseResult::Names {
-                        device,
-                        address,
-                        names,
-                    },
-                )
-            };
             names::read_names(&mut reader, &queue, report).await;
             return Done {
                 device,
@@ -188,6 +213,10 @@ async fn job<T: TransportPort + 'static>(
     match outcome {
         Ok(()) | Err(Halt::Cancelled) => {}
         Err(Halt::Device(error)) => {
+            let hint = crate::tui::routed_paths::hint(client, device, &reader.device, &error);
+            if let Some(hint) = hint.await {
+                deliver(sink, req, BrowseResult::PathHint(hint)).await;
+            }
             deliver(sink, req, BrowseResult::Failed(error.to_string())).await;
         }
     }

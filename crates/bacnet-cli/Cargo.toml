@@ -25,6 +25,7 @@ bacnet-transport = { workspace = true, features = ["ipv6"] }
 bacnet-network.workspace = true
 bacnet-client = { workspace = true, features = ["ipv6"] }
 bacnet-ops.workspace = true
+bacnet-tool.workspace = true
 # `bacnet mcp serve` (the `mcp` feature, #2066).
 bacnet-mcp = { workspace = true, optional = true, features = ["stdio"] }
 bytes = { workspace = true, features = ["std"] }
@@ -39,7 +40,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # SC-TLS optional deps
 tokio-rustls = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
-rustls-pki-types = { version = "1", optional = true }
 time = { version = "0.3.54", features = ["formatting"], optional = true }
 
 # Only for the TUI: the platform config directory that holds its profiles,
@@ -52,7 +52,8 @@ if-addrs = { version = "0.15", optional = true }
 
 # Pcap optional deps
 pcap = { version = "2", optional = true }
-ctrlc = { version = "3", optional = true }
+# `termination`: `capture` stops on SIGTERM and SIGHUP as on Ctrl-C (#2783).
+ctrlc = { version = "3", optional = true, features = ["termination"] }
 libc = { version = "0.2", optional = true }
 owo-colors = "4.3.0"
 
@@ -73,14 +74,27 @@ unicode-segmentation = { version = "1.13", optional = true }
 tempfile = "3"
 # The decode tests' frame builders (`bacnet_ops::decode::testing`).
 bacnet-ops = { workspace = true, features = ["test-support"] }
-bacnet-objects.workspace = true
-bacnet-server.workspace = true
+# Existing filesystem fault-injection hooks used by safety tests.
+bacnet-tool = { workspace = true, features = ["test-support"] }
+bacnet-objects = { workspace = true, features = ["std"] }
+# The server's own AtomicReadFile and AtomicWriteFile, for the file
+# command's round-trip test (#2924).
+bacnet-server = { workspace = true, features = ["test-support"] }
+# The source a local write takes (`write::local::LocalCommandSource`).
+bacnet-device-core = { workspace = true, features = ["std"] }
+# The tests' certificates (#2917); rcgen itself only for the sc-check
+# report tests, whose certificates carry hand-made contents.
+bacnet-test-pki.workspace = true
 rcgen.workspace = true
 futures-util.workspace = true
 insta = "1.48"
+proptest.workspace = true
 # The scripted MS/TP ring the monitor screen's tests play (#970).
 bacnet-transport = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
+# The TLS 1.2 acceptor of the handshake-refusal test: library builds leave
+# TLS 1.2 out since #2880, so a run of this crate alone needs it here.
+rustls = { workspace = true, features = ["tls12"] }
 
 # The MS/TP one-shot test's pseudo-terminal pair (#969).
 [target.'cfg(target_os = "linux")'.dev-dependencies]
@@ -113,7 +127,6 @@ sc-tls = [
     "bacnet-ops/sc-tls",
     "dep:tokio-rustls",
     "dep:rustls",
-    "dep:rustls-pki-types",
     "dep:time",
 ]
 pcap = ["dep:pcap", "dep:ctrlc", "dep:libc"]

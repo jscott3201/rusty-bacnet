@@ -27,7 +27,7 @@ Each surface is a different part of the stack, and a service in one column says 
 - **Full server executes**: what `bacnet-server` runs when a request arrives (`bacnet_objects::device::EXECUTED_SERVICES`, which a test ties to its dispatch). Its Device object advertises the same list.
 - **Full server initiates**: the requests the server can build and send itself, its PICS initiator column (`PicsGenerator::INITIATED_SERVICES`, which a test ties to the server's outbound requests). Some go out only when configured: COV and event notifications need a subscription or a recipient, audit notifications need audit reporting, and WriteProperty, ReadProperty and Who-Is need a Command action or a Channel member in another device.
 - **Client sends**: the services a `bacnet-client` method sends (`bacnet_client::client::SENT_SERVICES`, which a test ties to the methods). `confirmed_request` and `unconfirmed_request` send any other service from octets the application encodes. An application that runs a client beside a server initiates both columns.
-- **Endpoint responder executes**: the bounded responder a shared endpoint runs instead of the full server (`bacnet_endpoint::RESPONDER_SERVICES`). An opt-in row names the `EndpointSession` method that turns it on. The column lists only what the responder executes; the endpoint also sends some services itself, such as I-Am and audit notifications.
+- A shared endpoint's server role is the full server, so the full server's columns are its.
 - **Python client sends**: the methods of the Python `BACnetClient`, matched to services by name in the type stub. Some of them, such as the VT, text message and private transfer methods, send through the Rust client's generic `confirmed_request` and `unconfirmed_request`, so Python shows Yes where the Rust client shows No. The Python `BACnetServer` wraps the full server.
 
 <SupportTable table="services-confirmed" />
@@ -46,7 +46,7 @@ A missing object type, service or data-link behaviour is tracked as an issue wit
 
 ## How the tables are made
 
-<a href={`${repository}/blob/dev/crates/bacnet-integration-tests/support_tables.rs`}>A generator in the integration tests</a> builds the page's data file, and the [sample PICS](/rusty-bacnet/project/sample-pics/), from the object catalogue and the PICS generator, the service lists named above, the Python type stub, and the Cargo manifests and release scripts. A workspace test regenerates both and fails when a committed copy differs, so a change that adds a service, an object type or a data link has to regenerate them: run `cargo run -p bacnet-integration-tests --example support-tables`.
+<a href={`${repository}/blob/dev/crates/bacnet-integration-tests/support_tables.rs`}>A generator in the integration tests</a> builds the page's data file, and the [sample PICS](/rusty-bacnet/project/sample-pics/), from the object catalogue and the PICS generator, the service lists named above, the Python type stub, and the Cargo manifests and release scripts. A workspace test regenerates both and fails when a committed copy differs, so a change that adds a service, an object type or a data link has to regenerate them: run `cargo run -p bacnet-integration-tests --features sc-tls --example support-tables` (the sample PICS reads its BACnet/SC TLS section from the TLS library).
 
 ## Next steps
 

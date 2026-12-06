@@ -2,7 +2,7 @@
 
 use std::net::Ipv4Addr;
 
-use bacnet_client::client::{BACnetClient, DiscoveredRouter};
+use bacnet_client::client::{BACnetClient, DiscoveredRouter, RoutingTable, RoutingTableWait};
 use bacnet_ops::target::AddressStyle;
 use bacnet_transport::bip::BipTransport;
 use bacnet_transport::port::TransportPort;
@@ -29,19 +29,34 @@ impl RouterInfo {
     }
 }
 
-/// Broadcast a Who-Is-Router-To-Network, for `dnet` or every network, and
+/// Send a Who-Is-Router-To-Network, to `router` or by local broadcast, and
 /// print the routers that answer within `wait_secs`: a JSON array of
 /// `{router, networks}`, empty when none answered.
 pub async fn whois_router_cmd<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     dnet: Option<u16>,
+    router: Option<&str>,
     wait_secs: u64,
     format: OutputFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let router = match router {
+        Some(address) => Some(
+            bacnet_ops::target::address_mac(
+                client.transport(),
+                address,
+                "--router needs a router's address on the local network",
+            )
+            .await
+            .map_err(crate::destination::with_link_flag)?,
+        ),
+        None => None,
+    };
     output::print_waiting(wait_secs);
-    let routers = client
-        .discover_routers(dnet, std::time::Duration::from_secs(wait_secs))
-        .await?;
+    let wait = std::time::Duration::from_secs(wait_secs);
+    let routers = match &router {
+        Some(router) => client.discover_routers_directed(router, dnet, wait).await?,
+        None => client.discover_routers(dnet, wait).await?,
+    };
     let style = AddressStyle::of(client.transport());
     let routers: Vec<RouterInfo> = routers.iter().map(|r| RouterInfo::of(r, style)).collect();
     match format {
@@ -58,6 +73,101 @@ pub async fn whois_router_cmd<T: TransportPort + 'static>(
         OutputFormat::Json => println!(
             "{}",
             serde_json::to_string_pretty(&routers).expect("serialize routers")
+        ),
+    }
+    Ok(())
+}
+
+/// A router's table as `routing-table` prints it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoutingTableInfo {
+    /// The router's address on the local network, in the form a target
+    /// takes.
+    pub router: String,
+    /// What it listed, in its order.
+    pub entries: Vec<RoutingEntryInfo>,
+    /// Whether a bound cut the answer short, so the list may be incomplete.
+    pub truncated: bool,
+}
+
+/// One entry of a router's table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoutingEntryInfo {
+    /// The network.
+    pub network: u16,
+    /// The router's identifier for the port that reaches it.
+    pub port_id: u8,
+    /// The port information octets (the standard defines only an octet
+    /// string, typically dial-up details) as hex, the one form they have
+    /// here; `None` when the entry has none.
+    pub port_info: Option<String>,
+}
+
+impl RoutingTableInfo {
+    fn of(router: String, table: &RoutingTable) -> Self {
+        Self {
+            router,
+            entries: table
+                .entries
+                .iter()
+                .map(|entry| RoutingEntryInfo {
+                    network: entry.network,
+                    port_id: entry.port_id,
+                    port_info: (!entry.port_info.is_empty())
+                        .then(|| bacnet_ops::octets::hex(&entry.port_info)),
+                })
+                .collect(),
+            truncated: table.truncated,
+        }
+    }
+}
+
+/// Read the routing table of the router at `mac` on the local network
+/// without changing it, waiting `wait_secs` for its first answer, and
+/// print it: a JSON object with the router, its `entries` and `truncated`.
+/// A router that does not answer, or rejects the query, is an error.
+pub async fn routing_table_cmd<T: TransportPort + 'static>(
+    client: &BACnetClient<T>,
+    mac: &[u8],
+    wait_secs: u64,
+    format: OutputFormat,
+) -> Result<(), Box<dyn std::error::Error>> {
+    output::print_waiting(wait_secs);
+    let first_answer = std::time::Duration::from_secs(wait_secs);
+    let default = RoutingTableWait::default();
+    // `--wait` is the first answer's wait, so the total grows to cover it
+    // plus the default total's room for the rest of a long table.
+    let wait = RoutingTableWait {
+        first_answer,
+        total: first_answer + default.total,
+        ..default
+    };
+    let table = client.routing_table(mac, wait).await?;
+    let style = AddressStyle::of(client.transport());
+    let info = RoutingTableInfo::of(style.format(mac), &table);
+    match format {
+        OutputFormat::Table => {
+            if info.entries.is_empty() {
+                println!("The routing table is empty.");
+            } else {
+                let mut table = comfy_table::Table::new();
+                table.set_header(vec!["Network", "Port", "Port info"]);
+                for entry in &info.entries {
+                    table.add_row(vec![
+                        entry.network.to_string(),
+                        entry.port_id.to_string(),
+                        entry.port_info.clone().unwrap_or_default(),
+                    ]);
+                }
+                println!("{table}");
+            }
+            if info.truncated {
+                println!("The answer was cut short: the table may be incomplete.");
+            }
+        }
+        OutputFormat::Json => println!(
+            "{}",
+            serde_json::to_string_pretty(&info).expect("serialize routing table")
         ),
     }
     Ok(())

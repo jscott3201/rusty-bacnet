@@ -1,5 +1,6 @@
 use super::{BipServerBuilder, ServerBuilder, TransportPort, runtime_clock};
 use bacnet_types::error::Error;
+use bacnet_types::sync::MutexExt;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -28,56 +29,94 @@ impl DccDisableRateLimit {
         if !(1..=65535).contains(&self.capacity)
             || !(1..=86_400_000).contains(&self.refill_interval_ms)
         {
-            return Err(Error::Encoding(
-                "DCC disable rate requires capacity 1..=65535 and refill_interval_ms 1..=86400000"
-                    .into(),
+            return Err(Error::invalid_config(
+                "DCC disable rate requires capacity 1..=65535 and refill_interval_ms 1..=86400000",
             ));
         }
         Ok(())
     }
 }
 
-pub(super) struct Bucket {
+/// A token bucket's fixed part: what one token costs, in nanoseconds of
+/// refill time, and the most credit it holds. Shared by the DISABLE_INITIATION
+/// budget and the password throttle (#2915).
+#[derive(Clone, Copy)]
+pub(super) struct Rate {
     interval_ns: u128,
     maximum: u128,
-    state: Mutex<State>,
 }
 
-struct State {
+impl Rate {
+    /// `capacity` tokens, one earned back every `refill_interval_ms`. Both
+    /// are validated settings, so neither is zero.
+    pub(super) fn new(capacity: u32, refill_interval_ms: u64) -> Self {
+        let interval_ns = u128::from(refill_interval_ms) * 1_000_000;
+        Self {
+            interval_ns,
+            maximum: interval_ns * u128::from(capacity),
+        }
+    }
+
+    /// A full bucket as of `now`.
+    pub(super) fn full(self, now: Instant) -> Credit {
+        Credit {
+            credit: self.maximum,
+            last: now,
+        }
+    }
+}
+
+/// A token bucket's changing part. Its owner keeps it under a lock and
+/// reads `now` under that lock, so concurrent callers cannot move `last`
+/// backwards.
+pub(super) struct Credit {
     // Credit is measured in nanoseconds: one token costs interval_ns. This
     // retains fractional progress even across denied checks, without floats.
     credit: u128,
     last: Instant,
 }
 
+impl Credit {
+    /// Whether a whole token is there at `now`, after adding what the time
+    /// since the last look earned. Spends nothing.
+    pub(super) fn has_token(&mut self, rate: Rate, now: Instant) -> bool {
+        self.credit = self
+            .credit
+            .saturating_add(now.saturating_duration_since(self.last).as_nanos())
+            .min(rate.maximum);
+        self.last = now;
+        self.credit >= rate.interval_ns
+    }
+
+    /// Spend one token, which [`Self::has_token`] found.
+    pub(super) fn spend(&mut self, rate: Rate) {
+        self.credit = self.credit.saturating_sub(rate.interval_ns);
+    }
+}
+
+pub(super) struct Bucket {
+    rate: Rate,
+    state: Mutex<Credit>,
+}
+
 impl Bucket {
     pub(super) fn new(config: DccDisableRateLimit) -> Result<Self, Error> {
         config.validate()?;
-        let interval_ns = u128::from(config.refill_interval_ms) * 1_000_000;
-        let maximum = interval_ns * u128::from(config.capacity);
+        let rate = Rate::new(config.capacity, config.refill_interval_ms);
         Ok(Self {
-            interval_ns,
-            maximum,
-            state: Mutex::new(State {
-                credit: maximum,
-                last: runtime_clock::now(),
-            }),
+            rate,
+            state: Mutex::new(rate.full(runtime_clock::now())),
         })
     }
 
     pub(super) fn admit(&self) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         // Read time under the lock: concurrent callers cannot move last backwards.
         let now = runtime_clock::now();
-        state.credit = state
-            .credit
-            .saturating_add(now.saturating_duration_since(state.last).as_nanos())
-            .min(self.maximum);
-        state.last = now;
-        if state.credit < self.interval_ns {
+        if !state.has_token(self.rate, now) {
             return false;
         }
-        state.credit -= self.interval_ns;
+        state.spend(self.rate);
         // Admission is charged now, with no rollback on later cancellation.
         true
     }

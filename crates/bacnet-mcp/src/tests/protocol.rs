@@ -32,7 +32,9 @@ async fn an_agent_surveys_the_lab_over_the_pipe() {
     let instructions = info["instructions"].as_str().unwrap();
     assert!(instructions.contains("cannot write"), "{instructions}");
     assert!(
-        instructions.contains("bacnet_read_log_records") && !instructions.contains("bacnet_revert"),
+        instructions.contains("bacnet_read_log_records")
+            && instructions.contains("bacnet_inventory")
+            && !instructions.contains("bacnet_revert"),
         "{instructions}"
     );
 
@@ -53,6 +55,8 @@ async fn an_agent_surveys_the_lab_over_the_pipe() {
             "bacnet_alarms",
             "bacnet_decode",
             "bacnet_watch",
+            "bacnet_export_223",
+            "bacnet_inventory",
         ]
     );
     for tool in &tools {
@@ -180,6 +184,18 @@ async fn errors_are_structured_and_say_what_was_sent() {
         )
         .await;
     assert_eq!(error(&unknown)["error"], json!("unknown-device"));
+    // A station the table doesn't hold is named as the call wrote it.
+    let station = lab
+        .agent
+        .call(
+            "bacnet_read",
+            json!({ "device": "2001:0x99", "reads": [{ "object": "ai:1" }] }),
+        )
+        .await;
+    let station = error(&station);
+    assert_eq!(station["error"], json!("unknown-device"));
+    assert_eq!(station["target"], json!("2001:0x99"), "{station}");
+    assert_eq!(station["cost"]["requests"], json!(0));
     let bad = lab
         .agent
         .call(
@@ -191,11 +207,24 @@ async fn errors_are_structured_and_say_what_was_sent() {
     assert_eq!(bad["error"], json!("invalid-argument"));
     assert_eq!(bad["field"], json!("object"));
     assert_eq!(bad["cost"]["requests"], json!(0));
+    // An address is a target too (#2560): one the table doesn't hold is
+    // unknown, named as written, and nothing is sent to find it.
     let address = lab
         .agent
-        .call("bacnet_read", json!({ "device": "10.0.0.1", "reads": [] }))
+        .call(
+            "bacnet_read",
+            json!({ "device": "10.0.0.1", "reads": [{ "object": "ai:1" }] }),
+        )
         .await;
-    assert_eq!(error(&address)["field"], json!("device"));
+    let address = error(&address);
+    assert_eq!(address["error"], json!("unknown-device"));
+    assert_eq!(address["target"], json!("10.0.0.1"), "{address}");
+    assert_eq!(address["cost"]["requests"], json!(0));
+    let vmac = lab
+        .agent
+        .call("bacnet_read", json!({ "device": "[fe80::1]", "reads": [] }))
+        .await;
+    assert_eq!(error(&vmac)["field"], json!("device"));
     let timeout = lab
         .agent
         .call(
@@ -310,7 +339,7 @@ async fn a_2026_07_28_client_needs_no_handshake() {
         .await;
     assert_eq!(
         tools["result"]["tools"].as_array().unwrap().len(),
-        11,
+        13,
         "{tools}"
     );
     let read = lab

@@ -6,15 +6,21 @@
 //! layers are the same everywhere and go through [`super::decode_npdu_layer`].
 //! [`summarize_npdu`] reads an NPDU given without its link.
 
+use std::net::{SocketAddr, SocketAddrV6};
 use std::ops::Range;
 
-use crate::target::{hex, routed_station};
+use crate::octets::hex_sep;
+use crate::target::routed_station;
 use bacnet_transport::bip6::{Bvll6, decode_bvll6, format_vmac_text};
 use bacnet_transport::bvll::{self, BvlcFunction, BvlcResultCode, Bvll};
-use bacnet_transport::mstp::codec::{FrameType, decode_frame, decode_frame_in_place};
+use bacnet_transport::mstp::codec::{
+    FrameError, FrameType, MAX_COBS_FRAME_LENGTH, decode_frame, decode_frame_in_place,
+};
 use bacnet_transport::sc_frame::{
     ScBvlcResult, ScFunction, decode_sc_bvlc_result, decode_sc_message, is_broadcast_vmac,
 };
+use bacnet_types::MacAddr;
+use bacnet_types::enums::ErrorCode;
 use bytes::Bytes;
 
 use super::decode_npdu_layer;
@@ -27,7 +33,12 @@ fn routed(network: u16, mac: &[u8]) -> String {
 }
 
 /// The link a frame was captured on, which decides how its octets are read.
+///
+/// Non-exhaustive: more links can join (BACnet Ethernet, Clause 7, is the
+/// next one the stack taps), so a `match` outside this crate needs a
+/// wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Framing {
     /// A B/IP BVLL message, the UDP payload (Annex J).
     Bip,
@@ -50,13 +61,31 @@ impl Framing {
             Self::Mstp => "MSTP",
         }
     }
+
+    /// The most octets one frame of this link can hold, so a caller can
+    /// refuse longer input before decoding it.
+    ///
+    /// B/IP and B/IPv6: the largest message the BVLL's 16-bit Length field
+    /// can state. BACnet/SC: the stack has no fixed message limit (each
+    /// node advertises its own in the Advertisement's two-octet Maximum
+    /// BVLC Length, Annex AB), so the same 16-bit bound. MS/TP: the longest frame whose header passes, a COBS-encoded
+    /// one of the largest Length.
+    #[must_use]
+    pub const fn max_frame_length(self) -> usize {
+        match self {
+            Self::Bip | Self::Bip6 | Self::Sc => bvll::MAX_BVLL_LENGTH,
+            Self::Mstp => MAX_COBS_FRAME_LENGTH,
+        }
+    }
 }
 
 /// What the capture list shows of a frame, read from its headers.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct FrameSummary {
-    /// The link message: a BVLC function, an MS/TP frame type.
-    pub link: String,
+    /// The link message: a BVLC function or an MS/TP frame type, in kebab
+    /// case (`original-unicast-npdu`, `token`), or `malformed`. Not the data
+    /// link itself, which the caller names with [`Framing`].
+    pub link_message: String,
     /// A link or network broadcast.
     pub broadcast: bool,
     /// The link's own source and destination, where the frame names them
@@ -64,6 +93,11 @@ pub struct FrameSummary {
     pub link_source: Option<String>,
     /// See [`link_source`](Self::link_source).
     pub link_destination: Option<String>,
+    /// The originating node's IP address and UDP port, as a BBMD wrote them
+    /// into a message it forwarded: a B/IP Forwarded-NPDU (Annex J.2.5), or
+    /// a B/IPv6 Forwarded-NPDU or Forwarded-Address-Resolution (Annex U.2.9,
+    /// U.2.5). The forwarding peer itself is not in the octets.
+    pub original_source: Option<String>,
     /// SNET, when a router added one.
     pub snet: Option<u16>,
     /// DNET, for a routed or globally broadcast NPDU.
@@ -79,6 +113,10 @@ pub struct FrameSummary {
     /// What went wrong: an Error, Reject or Abort, a NAK, a frame that
     /// doesn't decode.
     pub problem: Option<String>,
+    /// A link, NPDU or APDU header decode failure. Unlike [`Self::problem`],
+    /// this is absent for a successfully decoded protocol refusal.
+    /// Service payloads are not exhaustively validated by this summary.
+    pub parse_error: Option<String>,
     /// The device instance an I-Am announces.
     pub device: Option<u32>,
     /// SNET and SADR as a routed target, `2:0x7F000001C335`.
@@ -116,6 +154,17 @@ pub struct Link {
     pub source: Option<String>,
     /// The link's destination, where the frame names one.
     pub destination: Option<String>,
+    /// The originating node's address a forwarded message carries; see
+    /// [`FrameSummary::original_source`].
+    pub original_source: Option<String>,
+    /// [`Self::original_source`] as an address.
+    pub origin: Option<SocketAddr>,
+    /// The source MAC the frame itself names, as the stack writes a MAC on
+    /// the link: a B/IPv6 source VMAC (the original source's, in a message
+    /// a BBMD relays), a BACnet/SC originating VMAC, an MS/TP source
+    /// station, and on B/IP a Forwarded-NPDU's origin as six octets. `None`
+    /// where the frame names none: then the source is whoever sent it.
+    pub source_mac: Option<MacAddr>,
     /// A NAK, or why the header doesn't decode.
     pub problem: Option<String>,
     /// Whether the link header refused to decode, so `npdu` is unknown
@@ -146,11 +195,31 @@ fn offset_in(frame: &[u8], part: &[u8]) -> usize {
 
 /// Read the link layer of `frame`.
 pub fn link(framing: Framing, frame: &[u8]) -> Link {
+    link_details(framing, frame).0
+}
+
+/// Where an MS/TP frame ends in its input, and whether its data passed
+/// the data CRC (or, on a COBS-encoded frame, the encoded CRC-32K) check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct MstpExtent {
+    /// The offset just past the frame's last octet.
+    pub(super) end: usize,
+    /// The data's check passed.
+    pub(super) data_valid: bool,
+}
+
+/// The link and, for an MS/TP frame whose header is good and whose octets
+/// are all there by its Length, the frame's extent in the input.
+pub(super) fn link_details(framing: Framing, frame: &[u8]) -> (Link, Option<MstpExtent>) {
+    let mut extent = None;
     let mut link = Link {
         name: String::new(),
         broadcast: false,
         source: None,
         destination: None,
+        original_source: None,
+        origin: None,
+        source_mac: None,
         problem: None,
         malformed: false,
         npdu: None,
@@ -159,7 +228,7 @@ pub fn link(framing: Framing, frame: &[u8]) -> Link {
         Framing::Bip => bip(frame, &mut link),
         Framing::Bip6 => bip6(frame, &mut link),
         Framing::Sc => sc(frame, &mut link),
-        Framing::Mstp => mstp(frame, &mut link),
+        Framing::Mstp => mstp(frame, &mut link, &mut extent),
     };
     if let Err(error) = refused {
         if link.name.is_empty() {
@@ -168,12 +237,16 @@ pub fn link(framing: Framing, frame: &[u8]) -> Link {
         link.problem = Some(format!("malformed: {error}"));
         link.malformed = true;
     }
-    link
+    (link, extent)
 }
 
 fn bip(frame: &[u8], link: &mut Link) -> Result<(), String> {
     let message = bvll::decode_bvll(frame).map_err(|e| e.to_string())?;
-    link.name = kebab(message.function);
+    // A function Annex J.2 doesn't assign (0x0C and up) fails to read below
+    // and stays unnamed, `malformed`, as on the other two BVLC links.
+    if message.function.is_defined() {
+        link.name = kebab(message.function);
+    }
     link.broadcast = matches!(
         message.function,
         BvlcFunction::ORIGINAL_BROADCAST_NPDU
@@ -185,6 +258,12 @@ fn bip(frame: &[u8], link: &mut Link) -> Result<(), String> {
             link.problem = Some(format!("NAK {}", kebab(code)));
         }
         parsed => {
+            if let Some(origin) = parsed.origin() {
+                link.original_source = Some(origin.to_string());
+                link.origin = Some(origin.into());
+                let mac = bvll::encode_bip_mac(origin.ip().octets(), origin.port());
+                link.source_mac = Some(MacAddr::from_slice(&mac));
+            }
             if let Some(npdu) = parsed.npdu() {
                 let start = 4 + offset_in(&message.payload, npdu);
                 link.npdu = Some(Npdu::At(start..start + npdu.len()));
@@ -198,7 +277,12 @@ fn bip6(frame: &[u8], link: &mut Link) -> Result<(), String> {
     let message = decode_bvll6(frame).map_err(|e| e.to_string())?;
     link.name = kebab(message.function());
     link.source = Some(format_vmac_text(message.source_vmac()));
+    link.source_mac = Some(MacAddr::from_slice(&message.source_vmac().octets()));
     link.destination = message.destination_vmac().map(format_vmac_text);
+    link.original_source = message.origin().map(|address| address.to_string());
+    link.origin = message
+        .origin()
+        .map(|address| SocketAddrV6::new(address.ip, address.port, 0, 0).into());
     link.broadcast = matches!(
         message,
         Bvll6::OriginalBroadcastNpdu { .. }
@@ -219,9 +303,16 @@ fn bip6(frame: &[u8], link: &mut Link) -> Result<(), String> {
 
 fn sc(frame: &[u8], link: &mut Link) -> Result<(), String> {
     let message = decode_sc_message(frame).map_err(|e| e.to_string())?;
+    // Table AB-1 assigns 0x00 to 0x0C. The codec passes any other function
+    // through, so it is refused here, as the B/IP and B/IPv6 codecs refuse
+    // theirs: octets of another link read as BACnet/SC land here too.
+    if let ScFunction::Unknown(function) = message.function {
+        return Err(format!("unknown BVLC-SC function {function:#04X}"));
+    }
     link.name = kebab(format!("{:?}", message.function));
-    link.source = message.originating_vmac.map(|v| hex(&v));
-    link.destination = message.destination_vmac.map(|v| hex(&v));
+    link.source = message.originating_vmac.map(|v| hex_sep(&v, ":"));
+    link.source_mac = message.originating_vmac.map(|v| MacAddr::from_slice(&v));
+    link.destination = message.destination_vmac.map(|v| hex_sep(&v, ":"));
     link.broadcast = message
         .destination_vmac
         .is_some_and(|vmac| is_broadcast_vmac(&vmac));
@@ -231,8 +322,13 @@ fn sc(frame: &[u8], link: &mut Link) -> Result<(), String> {
             link.npdu = Some(Npdu::At(start..frame.len()));
         }
         ScFunction::Result => {
-            if let Ok(ScBvlcResult::Nak { error_code, .. }) = decode_sc_bvlc_result(&message) {
-                link.problem = Some(format!("NAK {error_code}"));
+            if let ScBvlcResult::Nak { error_code, .. } =
+                decode_sc_bvlc_result(&message).map_err(|error| error.to_string())?
+            {
+                // Named in kebab case like the B/IP NAKs; an unnamed code
+                // stays a number.
+                let code = ErrorCode::from_raw(error_code);
+                link.problem = Some(format!("NAK {}", kebab(code)));
             }
         }
         _ => {}
@@ -240,7 +336,7 @@ fn sc(frame: &[u8], link: &mut Link) -> Result<(), String> {
     Ok(())
 }
 
-fn mstp(frame: &[u8], link: &mut Link) -> Result<(), String> {
+fn mstp(frame: &[u8], link: &mut Link, extent: &mut Option<MstpExtent>) -> Result<(), String> {
     if frame.len() >= 5 {
         let frame_type = FrameType::from_raw(frame[2]);
         link.name = frame_type
@@ -248,6 +344,7 @@ fn mstp(frame: &[u8], link: &mut Link) -> Result<(), String> {
             .map_or_else(|| format!("type {}", frame_type.to_raw()), kebab);
         link.destination = Some(format!("mstp:{}", frame[3]));
         link.source = Some(format!("mstp:{}", frame[4]));
+        link.source_mac = Some(MacAddr::from_slice(&frame[4..5]));
         link.broadcast = frame[3] == 255;
     }
     let frame_type = FrameType::from_raw(*frame.get(2).ok_or("shorter than a header")?);
@@ -258,18 +355,40 @@ fn mstp(frame: &[u8], link: &mut Link) -> Result<(), String> {
             | FrameType::BACNET_EXTENDED_DATA_EXPECTING_REPLY
             | FrameType::BACNET_EXTENDED_DATA_NOT_EXPECTING_REPLY
     );
+    // The codec reports a bad data check only once the header has passed
+    // and every octet its Length counts is there, so the frame's extent is
+    // known then too: Clause 9.3 gives both kinds 8 header octets, then
+    // Length plus 2 (the data CRC, or the 2 a COBS Length leaves out).
+    let bad_data = |error: FrameError, extent: &mut Option<MstpExtent>| {
+        if let FrameError::DataCrcMismatch { length } = error {
+            *extent = Some(MstpExtent {
+                end: 8 + length + 2,
+                data_valid: false,
+            });
+        }
+        error.to_string()
+    };
     if frame_type.is_cobs() {
         let mut copy = frame.to_vec();
-        let (decoded, _) = decode_frame_in_place(&mut copy).map_err(|e| e.to_string())?;
+        let (decoded, consumed) =
+            decode_frame_in_place(&mut copy).map_err(|e| bad_data(e, extent))?;
+        *extent = Some(MstpExtent {
+            end: consumed,
+            data_valid: true,
+        });
         if carries_npdu {
             link.npdu = Some(Npdu::Encoded {
-                wire: 8..frame.len().saturating_sub(5).max(8),
+                wire: 8..consumed - 5,
                 data: decoded.data.to_vec(),
             });
         }
         return Ok(());
     }
-    let (decoded, _) = decode_frame(frame).map_err(|e| e.to_string())?;
+    let (decoded, consumed) = decode_frame(frame).map_err(|e| bad_data(e, extent))?;
+    *extent = Some(MstpExtent {
+        end: consumed,
+        data_valid: true,
+    });
     if carries_npdu && !decoded.data.is_empty() {
         let start = offset_in(frame, decoded.data);
         link.npdu = Some(Npdu::At(start..start + decoded.data.len()));
@@ -278,15 +397,18 @@ fn mstp(frame: &[u8], link: &mut Link) -> Result<(), String> {
 }
 
 /// Summarise a frame for the capture list. Decodes the headers only; the
-/// service's own parameters are left for [`super::tree`].
+/// service's own parameters are not decoded here.
 pub fn summarize_frame(framing: Framing, frame: &[u8]) -> FrameSummary {
     let link = link(framing, frame);
+    let parse_error = link.malformed.then(|| link.problem.clone()).flatten();
     let mut summary = FrameSummary {
-        link: link.name,
+        link_message: link.name,
         broadcast: link.broadcast,
         link_source: link.source,
         link_destination: link.destination,
+        original_source: link.original_source,
         problem: link.problem,
+        parse_error,
         ..FrameSummary::default()
     };
     let npdu = match link.npdu {
@@ -308,15 +430,19 @@ pub fn summarize_npdu(npdu: &[u8]) -> FrameSummary {
 
 /// What the network layer and the APDU's header add to a summary.
 fn network_layer(summary: &mut FrameSummary, npdu: Bytes) {
+    // The routing comes from the borrowed view, read once: it holds even
+    // when the APDU behind it fails to decode below.
     if let Ok(view) = bacnet_npdu::Npdu::decode(&npdu) {
+        summary.snet = view.source.map(|address| address.network);
+        summary.dnet = view.destination.map(|address| address.network);
+        summary.broadcast |= view
+            .destination
+            .is_some_and(|address| address.mac.is_empty());
         summary.routed_source = view.source.map(|a| routed(a.network, a.mac));
         summary.routed_destination = view.destination.map(|a| routed(a.network, a.mac));
     }
     match decode_npdu_layer(npdu) {
         Ok(npdu) => {
-            summary.broadcast |= npdu.broadcast;
-            summary.snet = npdu.source_network;
-            summary.dnet = npdu.dest_network;
             summary.network_message = npdu
                 .network_message_type
                 .map(|kind| kebab(bacnet_npdu::NetworkMessageType::from_raw(kind)));
@@ -325,13 +451,24 @@ fn network_layer(summary: &mut FrameSummary, npdu: Bytes) {
                 summary.invoke_id = apdu.invoke_id;
                 summary.service = apdu.service.map(kebab);
                 summary.problem = apdu.problem.map(kebab);
-                summary.device = apdu.device;
+                summary.device = apdu
+                    .i_am
+                    .and_then(Result::ok)
+                    .map(|i_am| i_am.object_identifier.instance_number());
             }
         }
-        Err(error) => summary.problem = Some(format!("malformed: {error}")),
+        Err(error) => {
+            let error = format!("malformed: {error}");
+            summary.parse_error = Some(error.clone());
+            summary.problem = Some(error);
+        }
     }
 }
 
 #[cfg(test)]
 #[path = "frame_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "provenance_tests.rs"]
+mod provenance_tests;

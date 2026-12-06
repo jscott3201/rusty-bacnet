@@ -1,5 +1,7 @@
 //! Restoring or seeding a log's buffer and Total_Record_Count (#1537).
 use super::*;
+#[cfg(feature = "event-reporting")]
+use crate::event::test_clock::test_now;
 
 const MAX: u64 = u32::MAX as u64;
 
@@ -72,7 +74,7 @@ fn inconsistent_restores_are_refused_and_change_nothing() {
             (3, samples(1..4)),
         ] {
             let error = log.restore(total, records).unwrap_err();
-            assert!(matches!(error, Error::OutOfRange(_)), "{kind:?} {error:?}");
+            assert!(matches!(error, Error::Range(_)), "{kind:?} {error:?}");
             assert_eq!(state(&log), before, "{kind:?} {total}");
         }
 
@@ -80,11 +82,8 @@ fn inconsistent_restores_are_refused_and_change_nothing() {
         log.restore(2, samples(1..3)).unwrap();
         assert_eq!(log.identities(), vec![1, 2], "{kind:?}");
         // With Enable FALSE, a stopped log may be full.
-        log.write(
-            PropertyIdentifier::LOG_ENABLE,
-            PropertyValue::Boolean(false),
-        )
-        .unwrap();
+        log.write(PropertyIdentifier::ENABLE, PropertyValue::Boolean(false))
+            .unwrap();
         log.restore(3, samples(1..4)).unwrap();
         assert_eq!(log.identities(), vec![1, 2, 3], "{kind:?}");
     }
@@ -98,7 +97,7 @@ fn a_zero_capacity_log_restores_only_its_count() {
         assert_eq!(log.total(), 5, "{kind:?}");
         assert!(matches!(
             log.restore(6, samples(1..2)).unwrap_err(),
-            Error::OutOfRange(_)
+            Error::Range(_)
         ));
         assert_eq!(log.total(), 5, "{kind:?}");
         log.restore(0, Vec::new()).unwrap();
@@ -148,7 +147,7 @@ fn only_a_record_fills_a_stop_when_full_buffer() {
     let mut one = crate::log_buffer::LogRecordBuffer::<BACnetLogRecord>::new(1);
     assert!(matches!(
         one.restore(5, VecDeque::from(samples(1..2)), true),
-        Err(Error::OutOfRange(_))
+        Err(Error::Range(_))
     ));
     one.restore(5, VecDeque::new(), true).unwrap();
 }
@@ -191,11 +190,8 @@ fn an_interruption_carries_log_disabled_while_collection_is_off() {
         // Enable FALSE.
         let mut off = kind.object(5);
         off.bind_clock(TestClock::valid());
-        off.write(
-            PropertyIdentifier::LOG_ENABLE,
-            PropertyValue::Boolean(false),
-        )
-        .unwrap();
+        off.write(PropertyIdentifier::ENABLE, PropertyValue::Boolean(false))
+            .unwrap();
         off.interrupt(date, time).unwrap();
         assert_eq!(
             status_of(&off),
@@ -256,7 +252,7 @@ fn an_interruption_needs_an_actual_moment() {
         let before = state(&log);
         for (date, time) in [(wrong_weekday, time), (date, unspecified)] {
             assert!(
-                matches!(log.interrupt(date, time), Err(Error::OutOfRange(_))),
+                matches!(log.interrupt(date, time), Err(Error::Range(_))),
                 "{kind:?}"
             );
             assert_eq!(state(&log), before, "{kind:?}");
@@ -264,6 +260,7 @@ fn an_interruption_needs_an_actual_moment() {
     }
 }
 
+#[cfg(feature = "event-reporting")]
 #[test]
 fn buffer_ready_counts_from_the_restored_count() {
     for kind in FamilyKind::ALL {
@@ -276,7 +273,11 @@ fn buffer_ready_counts_from_the_restored_count() {
         log.restore(1_000, samples(1..4)).unwrap();
         // The jump from 0 to 1,000 is no collection: nothing is due.
         assert!(
-            log.object_mut().evaluate_intrinsic_reporting().is_none(),
+            log.object_mut()
+                .event_reporting_mut()
+                .expect("lends event reporting")
+                .evaluate_intrinsic_reporting(test_now())
+                .is_none(),
             "{kind:?}"
         );
         assert_eq!(
@@ -290,10 +291,20 @@ fn buffer_ready_counts_from_the_restored_count() {
             "{kind:?}"
         );
         log.add_record(ordinary(5, 5)).unwrap();
-        assert!(log.object_mut().evaluate_intrinsic_reporting().is_none());
+        assert!(
+            log.object_mut()
+                .event_reporting_mut()
+                .expect("lends event reporting")
+                .evaluate_intrinsic_reporting(test_now())
+                .is_none()
+        );
         log.add_record(ordinary(6, 6)).unwrap();
         assert!(
-            log.object_mut().evaluate_intrinsic_reporting().is_some(),
+            log.object_mut()
+                .event_reporting_mut()
+                .expect("lends event reporting")
+                .evaluate_intrinsic_reporting(test_now())
+                .is_some(),
             "{kind:?}"
         );
     }

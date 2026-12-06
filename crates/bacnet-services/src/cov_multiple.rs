@@ -34,7 +34,7 @@ use helpers::{
 
 /// A single COV reference within a subscription specification.
 #[derive(Debug, Clone, PartialEq)]
-pub struct COVReference {
+pub struct CovReference {
     /// Property (and optional array element) to monitor.
     pub monitored_property: PropertyReference,
     /// Minimum change that triggers a notification; `None` uses the object's own COV increment.
@@ -45,11 +45,11 @@ pub struct COVReference {
 
 /// A single subscription specification (object + list of property references).
 #[derive(Debug, Clone, PartialEq)]
-pub struct COVSubscriptionSpecification {
+pub struct CovSubscriptionSpecification {
     /// Object being monitored.
     pub monitored_object_identifier: ObjectIdentifier,
     /// Properties of that object to monitor; must not be empty.
-    pub list_of_cov_references: Vec<COVReference>,
+    pub list_of_cov_references: Vec<CovReference>,
 }
 
 /// SubscribeCOVPropertyMultiple-Request service parameters.
@@ -66,7 +66,7 @@ pub struct SubscribeCOVPropertyMultipleRequest {
     /// batching; present exactly when `lifetime` is. Checked on encode only.
     pub max_notification_delay: Option<u32>,
     /// Objects and properties to subscribe to.
-    pub list_of_cov_subscription_specifications: Vec<COVSubscriptionSpecification>,
+    pub list_of_cov_subscription_specifications: Vec<CovSubscriptionSpecification>,
 }
 
 impl SubscribeCOVPropertyMultipleRequest {
@@ -80,7 +80,10 @@ impl SubscribeCOVPropertyMultipleRequest {
         Ok(())
     }
 
-    fn validate(&self) -> Result<(), Error> {
+    /// Check the whole request as [`Self::encode`] does, encoding nothing:
+    /// the timing pair, a non-empty reference list for each object, the
+    /// reference count, and each reference.
+    pub fn validate(&self) -> Result<(), Error> {
         match (self.lifetime, self.max_notification_delay) {
             (None, None) => {}
             (Some(lifetime), Some(max_delay))
@@ -324,7 +327,7 @@ impl SubscribeCOVPropertyMultipleRequest {
                 )?;
                 offset = end;
 
-                refs.push(COVReference {
+                refs.push(CovReference {
                     monitored_property: prop_ref,
                     cov_increment,
                     timestamped,
@@ -332,7 +335,7 @@ impl SubscribeCOVPropertyMultipleRequest {
                 total_references += 1;
             }
 
-            specs.push(COVSubscriptionSpecification {
+            specs.push(CovSubscriptionSpecification {
                 monitored_object_identifier: oid,
                 list_of_cov_references: refs,
             });

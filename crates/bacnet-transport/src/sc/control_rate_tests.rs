@@ -1,4 +1,5 @@
 use super::*;
+use crate::rate_table::RATE_TABLE_SOURCES;
 use std::time::Duration;
 
 const HUB: ScIngressPath = ScIngressPath::Hub;
@@ -9,7 +10,7 @@ fn vmac(id: u16) -> MacAddr {
 }
 
 fn small() -> ControlRate {
-    ControlRate::new(ScControlRateLimit::new(4, 2))
+    ControlRate::new(ScControlRateLimit::new(4, 2), RATE_TABLE_SOURCES)
 }
 
 /// `ControlRate::admit` for a hub-path VMAC.
@@ -76,22 +77,43 @@ fn the_table_stays_bounded_and_tracked_sources_keep_their_budgets() {
     let mut rate = small();
     let now = Instant::now();
     // Fill the table with sources that have each spent their burst.
-    for id in 0..CONTROL_RATE_SOURCES as u16 {
+    for id in 0..RATE_TABLE_SOURCES as u16 {
         while rate.admit_vmac(HUB, &vmac(id), now) {}
     }
-    assert_eq!(rate.tracked(), CONTROL_RATE_SOURCES);
+    assert_eq!(rate.tracked(), RATE_TABLE_SOURCES);
     // New VMACs share one overflow bucket rather than growing the table.
     let newcomers = (1000..1100)
         .filter(|id| rate.admit_vmac(HUB, &vmac(*id), now))
         .count();
     assert_eq!(newcomers, 4);
-    assert_eq!(rate.tracked(), CONTROL_RATE_SOURCES);
+    assert_eq!(rate.tracked(), RATE_TABLE_SOURCES);
     // A tracked source is still limited by its own bucket, not the overflow.
     assert!(!rate.admit_vmac(HUB, &vmac(0), now));
     // Once buckets refill, they are dropped to make room for new sources.
     let later = now + Duration::from_secs(10);
     assert!(rate.admit_vmac(HUB, &vmac(2000), later));
     assert_eq!(rate.tracked(), 1);
+}
+
+#[test]
+fn a_larger_table_gives_source_257_its_own_bucket() {
+    let mut rate = ControlRate::new(ScControlRateLimit::new(4, 2), 300);
+    let now = Instant::now();
+    // Every one of 300 flooding sources, the 257th included, gets a whole
+    // burst of its own rather than a share of the overflow bucket.
+    for id in 0..300 {
+        let admitted = (0..10)
+            .filter(|_| rate.admit_vmac(HUB, &vmac(id), now))
+            .count();
+        assert_eq!(admitted, 4, "source {id}");
+    }
+    assert_eq!(rate.tracked(), 300);
+    // The 301st shares the overflow bucket.
+    let newcomers = (1000..1100)
+        .filter(|id| rate.admit_vmac(HUB, &vmac(*id), now))
+        .count();
+    assert_eq!(newcomers, 4);
+    assert_eq!(rate.tracked(), 300);
 }
 
 #[test]

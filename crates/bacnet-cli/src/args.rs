@@ -9,13 +9,18 @@ use std::{
     path::PathBuf,
 };
 
+use crate::foreign::ForeignBbmdArg;
 use bacnet_types::primitives::BACnetTimeStamp;
 use clap::builder::{OsStringValueParser, TypedValueParser};
 use clap::{Parser, Subcommand, ValueEnum};
 
+mod export;
 mod mcp;
+pub(crate) mod password;
 
+pub(crate) use export::ExportFormat;
 pub(crate) use mcp::McpAction;
+use password::PasswordArgs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum FileReadAccess {
@@ -31,7 +36,7 @@ pub(crate) struct Cli {
     pub(crate) explicit_args: Vec<String>,
 
     /// The subcommand's canonical name, captured before extraction, for the
-    /// write guard's classification (`bacnet_ops::class`).
+    /// write guard's classification (`bacnet_tool::class`).
     #[arg(skip)]
     pub(crate) command_name: Option<String>,
 
@@ -56,6 +61,14 @@ pub(crate) struct Cli {
     #[arg(short, long, default_value_t = 0xBAC0, global = true)]
     pub(crate) port: u16,
 
+    /// Share --port with other programs on this host that bind it the same
+    /// way. Without it the CLI claims the port and fails at once when
+    /// another program holds it. With it, each unicast to the port reaches
+    /// only one of the programs on it, so replies can go astray. BACnet/IP
+    /// and BACnet/IPv6 (--ipv6) only.
+    #[arg(long, global = true)]
+    pub(crate) share_port: bool,
+
     /// Broadcast address for WhoIs.
     #[arg(short, long, default_value = "255.255.255.255", global = true)]
     pub(crate) broadcast: Ipv4Addr,
@@ -77,12 +90,33 @@ pub(crate) struct Cli {
     )]
     pub(crate) min_interval_ms: u64,
 
-    /// Run as a foreign device registered with this BBMD (IP or IP:port), so
-    /// broadcasts such as discover reach its network. A one-shot command
-    /// waits for the registration first; it is renewed while the CLI runs.
-    /// BACnet/IP only.
-    #[arg(long, global = true, value_name = "ADDR", value_parser = crate::foreign::parse_bbmd_arg)]
-    pub(crate) foreign_bbmd: Option<SocketAddrV4>,
+    /// Size requests to NETWORK through the router at ROUTER (its address
+    /// on this network, as whois-router prints it) to at most MAX_NPDU
+    /// octets of NPDU, for this run. Repeat it for more paths. Without it a
+    /// path uses 228 octets, the least every router must carry; set it below
+    /// that for an older router that carries less, whose requests otherwise
+    /// time out, or above it for a wider path. Goes before the command.
+    // Not `global`: clap keeps a repeated global flag's values from one side
+    // of the subcommand only, so some would be lost without a word.
+    #[arg(
+        long,
+        value_name = "ROUTER/NETWORK=MAX_NPDU",
+        value_parser = crate::routed_paths::parse_limit_arg
+    )]
+    pub(crate) routed_path_limit: Vec<crate::routed_paths::LimitArg>,
+
+    /// Run as a foreign device registered with this BBMD (IP, host name, or
+    /// either with :port), so broadcasts such as discover reach its network.
+    /// A host name is looked up at start: until it first resolves, again 30
+    /// s after each failure, and from then on alongside the registrations,
+    /// at most every 30 s. A one-shot command waits for the registration
+    /// first, and fails when the name doesn't resolve; it is renewed while
+    /// the CLI runs.
+    /// With --ipv6: an IPv6 address (ip, or ip in brackets with :port) or a host name,
+    /// and --device-instance; a host name with --ipv6 and no
+    /// --ipv6-interface must resolve at start.
+    #[arg(long, global = true, value_name = "ADDR", value_parser = crate::foreign::parse_foreign_bbmd_cli_arg)]
+    pub(crate) foreign_bbmd: Option<ForeignBbmdArg>,
 
     /// Time-to-live in seconds of a foreign-device registration: with
     /// --foreign-bbmd, register and discover --bbmd.
@@ -94,6 +128,13 @@ pub(crate) struct Cli {
     /// BBMD's replies use stays open.
     #[arg(long, global = true, value_name = "SECS")]
     pub(crate) renewal: Option<u64>,
+
+    /// Our address and port as the --foreign-bbmd BBMD sees them, when a
+    /// NAT router translates the registration (IPv4 ip:port). The TUI's
+    /// Network screen uses it to find our FDT entry; it changes nothing
+    /// sent.
+    #[arg(long, global = true, value_name = "IP:PORT", value_parser = crate::foreign::parse_nat_global_arg)]
+    pub(crate) nat_global_address: Option<SocketAddrV4>,
 
     /// Join this IPv4 multicast group (class D) as a B/IP-M node (Annex
     /// J.8): broadcasts such as discover go to the group, and only the
@@ -161,17 +202,70 @@ pub(crate) struct Cli {
           value_parser = crate::transport::parse_sc_connect_timeout_arg)]
     pub(crate) sc_connect_timeout: Option<u64>,
 
-    /// SC trusted site CA PEM file (required for SC; no system-root fallback).
+    /// SC TLS key-exchange policy: prefer-hybrid offers the hybrid
+    /// post-quantum groups first and still accepts classical ones;
+    /// classical-only is for a hub or middlebox known to mishandle the
+    /// larger hybrid offer, never an answer to one failed handshake;
+    /// hybrid-required refuses a hub without a hybrid group and is outside
+    /// the standard's required profile (default prefer-hybrid). Refused off
+    /// BACnet/SC: it needs --sc or a profile named with tui --profile, and
+    /// mcp, offline sc-check, capture and mstp-ports refuse it; sc-check
+    /// --connect takes it.
+    #[arg(long, global = true, value_name = "POLICY",
+          value_parser = crate::transport::parse_sc_key_exchange_arg)]
+    pub(crate) sc_key_exchange: Option<bacnet_transport::sc::ScKeyExchangePolicy>,
+
+    /// SC TLS authentication policy: any-supported (the default) verifies
+    /// every signature algorithm the TLS library supports; ml-dsa-required
+    /// verifies ML-DSA-65 and ML-DSA-87 alone, so it needs an ML-DSA CA
+    /// file, certificate and key and --sc-key-exchange hybrid-required, and
+    /// it refuses a hub that has only the standard's required profile: for
+    /// a site whose every SC device verifies ML-DSA. Refused off BACnet/SC
+    /// as --sc-key-exchange is, except that sc-check takes it offline too,
+    /// to check a set of files against the policy.
+    #[arg(long, global = true, value_name = "POLICY",
+          value_parser = crate::transport::parse_sc_authentication_arg)]
+    pub(crate) sc_authentication: Option<bacnet_transport::sc::ScAuthenticationPolicy>,
+
+    /// SC peer chain limit: the most certificates the hub may present in
+    /// the TLS handshake, its own included, 1 to 16 (default 4). A longer
+    /// chain is refused before any of it is checked. Refused off BACnet/SC,
+    /// and taken by sc-check --connect, as --sc-key-exchange is.
+    #[arg(long, global = true, value_name = "COUNT",
+          value_parser = crate::transport::parse_sc_peer_chain_limit_arg)]
+    pub(crate) sc_peer_chain_limit: Option<bacnet_transport::sc::ScPeerChainLimit>,
+
+    /// SC hub name check: required (the default) refuses a hub whose
+    /// certificate does not name the --sc-url host; off accepts it once the
+    /// chain, dates and key usage have passed, and warns for each
+    /// connection. With no --sc-hub-key-pin, any holder of a certificate
+    /// from a trusted CA who can take the hub's address can then pose as
+    /// the hub. Hub dials only. Refused off BACnet/SC, and taken by sc-check
+    /// --connect, as --sc-key-exchange is.
+    #[arg(long, global = true, value_name = "CHECK",
+          value_parser = crate::transport::parse_sc_hub_name_check_arg)]
+    pub(crate) sc_hub_name_check: Option<bacnet_transport::sc::ScHubNameCheck>,
+
+    /// SC hub key pin, repeatable up to 8: spki-sha256: and 64 hex digits
+    /// (sc-check prints a certificate file's as spki_sha256). The hub's key
+    /// must match one, in addition to every other check. Hub dials only.
+    /// Refused off BACnet/SC, and taken by sc-check --connect, as
+    /// --sc-key-exchange is.
+    #[arg(long, global = true, value_name = "PIN",
+          value_parser = crate::transport::parse_sc_key_pin_arg)]
+    pub(crate) sc_hub_key_pin: Vec<bacnet_transport::sc::ScKeyPin>,
+
+    /// SC trusted site CA PEM file (required for SC; no system-root fallback; read up to 1 MiB).
     // Validate emptiness only when constructing an SC client, not for discovery
     // or a feature-disabled build. Preserve native OS path bytes.
     #[arg(long, global = true, value_name = "FILE", value_parser = OsStringValueParser::new().map(PathBuf::from))]
     pub(crate) sc_ca: Option<PathBuf>,
 
-    /// SC TLS certificate PEM file.
+    /// SC TLS certificate PEM file (read up to 1 MiB).
     #[arg(long, global = true)]
     pub(crate) sc_cert: Option<PathBuf>,
 
-    /// SC TLS private key PEM file.
+    /// SC TLS private key PEM file: one unencrypted key (read up to 1 MiB).
     #[arg(long, global = true)]
     pub(crate) sc_key: Option<PathBuf>,
 
@@ -223,11 +317,13 @@ pub(crate) struct Cli {
           value_parser = crate::mstp_thread::parse_cpu)]
     pub(crate) mstp_cpus: Vec<usize>,
 
-    /// Output format (table, json).
-    #[arg(long, global = true)]
-    pub(crate) format: Option<String>,
+    /// Output format: table or json, and csv for inventory alone; without
+    /// it, a table at a terminal and JSON otherwise. A format the command
+    /// doesn't print is refused.
+    #[arg(long, global = true, value_enum)]
+    pub(crate) format: Option<crate::formats::Format>,
 
-    /// JSON output shorthand.
+    /// JSON output shorthand; it outranks --format.
     #[arg(long, global = true)]
     pub(crate) json: bool,
 
@@ -256,14 +352,23 @@ impl Cli {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// Inspect local SC credential files offline; no hub or transport identity is needed.
+    /// Inspect local SC credential files offline; with --connect, then dial the hub once.
     ///
     /// Requires --sc-cert; --sc-ca and --sc-key are optional. This advisory
     /// inventory does not establish TLS acceptance or change connection policy.
+    /// --connect also needs --sc-ca, --sc-key, --sc-url, --sc-vmac and
+    /// --sc-device-uuid.
     ScCheck {
         /// Inspect at this signed Unix second instead of sampling the clock.
         #[arg(long, value_name = "SECONDS", allow_hyphen_values = true)]
         at_unix: Option<i64>,
+        /// After an inventory without errors, dial the hub at --sc-url once,
+        /// report what TLS negotiated or which phase of the dial failed
+        /// (exit 5), and disconnect. Takes --sc-connect-timeout,
+        /// --sc-key-exchange, --sc-authentication, --sc-peer-chain-limit,
+        /// --sc-hub-name-check and --sc-hub-key-pin.
+        #[arg(long, conflicts_with = "at_unix")]
+        connect: bool,
     },
 
     /// Open the full-screen terminal UI (read-only until W arms writes).
@@ -336,7 +441,9 @@ pub(crate) enum Command {
         action: McpAction,
     },
 
-    /// Discover BACnet devices (WhoIs).
+    /// Discover BACnet devices (WhoIs): a broadcast on this network alone,
+    /// which no router passes on, unless --dnet, --global or --target says
+    /// where else.
     #[command(alias = "whois")]
     Discover {
         /// Device instance range (e.g., "1000-2000").
@@ -345,19 +452,27 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 3)]
         wait: u64,
         /// Send directed WhoIs to a specific address instead of broadcasting.
-        #[arg(long, conflicts_with = "dnet")]
+        #[arg(long, conflicts_with_all = ["dnet", "global"])]
         target: Option<String>,
         /// Register as foreign device with a BBMD before discovering, once
         /// (for --ttl seconds). --foreign-bbmd also renews and sends the
         /// Who-Is through the BBMD.
         #[arg(long)]
         bbmd: Option<String>,
-        /// Target a specific remote network number.
-        #[arg(long)]
+        /// Broadcast on one remote network (1 to 65534) instead, through
+        /// its router.
+        #[arg(long, conflicts_with = "global", value_parser = crate::core::range::parse_dnet)]
         dnet: Option<u16>,
+        /// Broadcast on every network instead: a global broadcast, which
+        /// every router passes on. On a large routed site every device
+        /// answers it.
+        #[arg(long)]
+        global: bool,
     },
 
-    /// Find objects by name (WhoHas).
+    /// Find objects by name (WhoHas): a broadcast on this network alone,
+    /// which no router passes on, unless --dnet, --global or --target says
+    /// where else.
     #[command(alias = "whohas")]
     Find {
         /// Object name to find (quote a name with spaces). `--name NAME`
@@ -374,6 +489,19 @@ pub(crate) enum Command {
         /// Seconds to wait for responses.
         #[arg(long, default_value_t = 3)]
         wait: u64,
+        /// Send a directed WhoHas to one station on this network instead
+        /// of broadcasting.
+        #[arg(long, conflicts_with_all = ["dnet", "global"])]
+        target: Option<String>,
+        /// Broadcast on one remote network (1 to 65534) instead, through
+        /// its router.
+        #[arg(long, conflicts_with = "global", value_parser = crate::core::range::parse_dnet)]
+        dnet: Option<u16>,
+        /// Broadcast on every network instead: a global broadcast, which
+        /// every router passes on, and every device that hears it
+        /// searches its objects.
+        #[arg(long)]
+        global: bool,
     },
 
     /// Read a property.
@@ -381,10 +509,57 @@ pub(crate) enum Command {
     Read {
         /// Target device (IP address or instance number).
         target: String,
-        /// Object specifier (e.g., analog-input:1, ai:1).
+        /// Object specifier, type:instance or type,instance (e.g.,
+        /// analog-input:1, ai:1, analog-input,1).
         object: String,
         /// Property (e.g., present-value, pv).
         property: String,
+    },
+
+    /// Export a device's objects in another model's terms (experimental).
+    Export {
+        #[command(subcommand)]
+        format: ExportFormat,
+    },
+
+    /// List a device's objects as point records: each one's name, units,
+    /// state texts and whether it takes commands.
+    ///
+    /// Reads the device summary, its object list, then the objects in
+    /// batches by ReadPropertyMultiple, a few objects a request. --format
+    /// csv prints one row an object, --format json (or --json) the whole
+    /// inventory with typed values; stdout carries only that, and a
+    /// summary goes to stderr. If the device stops answering partway, what
+    /// was read is still printed and the exit status is 1.
+    Inventory {
+        /// Target device (address, instance, or routed dnet:instance).
+        target: String,
+        /// Object types to read, comma-separated (ai,ao,msv, ...);
+        /// default: every object, of any type.
+        #[arg(long, value_name = "TYPES", value_delimiter = ',')]
+        types: Vec<String>,
+        /// Also read each object's Present_Value, Status_Flags, Event_State
+        /// and Reliability, and the priority in control of a commandable
+        /// one: four more properties an object (five on an output), so a
+        /// request holds 3 to 5 objects.
+        #[arg(long)]
+        values: bool,
+        /// Also read each object's COV_Increment, Min_Pres_Value,
+        /// Max_Pres_Value, Relinquish_Default and Polarity, where it has
+        /// them.
+        #[arg(long)]
+        settings: bool,
+        /// Also read each object's Device_Type and Profile_Name, where it
+        /// has them: two more properties an object.
+        #[arg(long)]
+        details: bool,
+        /// Write device text exactly in the CSV; needs --format csv.
+        /// Without it, a name, description, device type, profile name,
+        /// state text or string value that starts with =, +, -, @, a tab or
+        /// a carriage return gets an apostrophe before it, so a spreadsheet
+        /// doesn't run it as a formula.
+        #[arg(long)]
+        csv_exact: bool,
     },
 
     /// Read multiple properties.
@@ -409,7 +584,7 @@ pub(crate) enum Command {
         value: String,
         /// Priority (1-16).
         #[arg(long)]
-        priority: Option<u8>,
+        priority: Option<bacnet_ops::Priority>,
     },
 
     /// Write multiple properties (WritePropertyMultiple).
@@ -418,7 +593,9 @@ pub(crate) enum Command {
         /// Target device.
         target: String,
         /// Each object, then its comma-separated writes, each with an
-        /// optional @priority: "av:1 pv=72.5@8,on=Zone ao:1 pv=10".
+        /// optional @priority: "av:1 pv=72.5@8,on=Zone ao:1 pv=10". A comma
+        /// ends a write only before a property and `=`, so a value may hold
+        /// commas (`pv=object:ai,1`); quote one that holds `, mode=`.
         #[arg(required = true, num_args = 2..)]
         specs: Vec<String>,
     },
@@ -451,9 +628,8 @@ pub(crate) enum Command {
         /// Duration in minutes.
         #[arg(long)]
         duration: Option<u16>,
-        /// Password, at most 20 characters.
-        #[arg(long, value_parser = DevicePassword)]
-        password: Option<String>,
+        #[command(flatten)]
+        password: PasswordArgs,
     },
 
     /// Reinitialize device.
@@ -462,9 +638,8 @@ pub(crate) enum Command {
         target: String,
         /// State: coldstart, warmstart.
         state: String,
-        /// Password, at most 20 characters.
-        #[arg(long, value_parser = DevicePassword)]
-        password: Option<String>,
+        #[command(flatten)]
+        password: PasswordArgs,
     },
 
     /// List the objects with an active event or an unacknowledged
@@ -557,11 +732,28 @@ pub(crate) enum Command {
     /// List the routers on the local network and the networks they reach
     /// (Who-Is-Router-To-Network).
     WhoisRouter {
-        /// Ask only for the router to this network number.
-        #[arg(long)]
+        /// Ask only the router at this address on the local network and list
+        /// its own answers. It answers with a local broadcast, so a B/IP
+        /// router on another IP subnet is heard only through a BBMD (see
+        /// --foreign-bbmd); without one, no routers is the expected result.
+        #[arg(long, value_name = "ADDRESS")]
+        router: Option<String>,
+        /// Ask only for the router to this network number (1 to 65534).
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=65534))]
         dnet: Option<u16>,
         /// Seconds to wait for responses.
         #[arg(long, default_value_t = 3)]
+        wait: u64,
+    },
+
+    /// Read the routing table of the router at TARGET, on the local
+    /// network, without changing it (an Initialize-Routing-Table query).
+    RoutingTable {
+        /// The router's address on the local network, as `whois-router`
+        /// prints it.
+        target: String,
+        /// Seconds to wait for the router's first answer (0 to 3600).
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u64).range(0..=3600))]
         wait: u64,
     },
 
@@ -570,7 +762,7 @@ pub(crate) enum Command {
     AckAlarm {
         /// Target device.
         target: String,
-        /// Object specifier (e.g., ai:1).
+        /// Object specifier (e.g., ai:1 or ai,1).
         object: String,
         /// Event state to acknowledge (0=normal, 1=fault, etc.).
         #[arg(long)]
@@ -591,7 +783,7 @@ pub(crate) enum Command {
     ReadRange {
         /// Target device.
         target: String,
-        /// Object specifier (e.g., trend-log:1).
+        /// Object specifier (e.g., trend-log:1 or trend-log,1).
         object: String,
         /// Property (default: log-buffer).
         #[arg(default_value = "log-buffer")]
@@ -604,7 +796,7 @@ pub(crate) enum Command {
     CreateObject {
         /// Target device.
         target: String,
-        /// Object specifier (type:instance, e.g., av:100).
+        /// Object specifier (type:instance or type,instance, e.g., av:100).
         object: String,
     },
 
@@ -612,7 +804,7 @@ pub(crate) enum Command {
     DeleteObject {
         /// Target device.
         target: String,
-        /// Object specifier (type:instance).
+        /// Object specifier (type:instance or type,instance).
         object: String,
     },
 
@@ -656,35 +848,141 @@ pub(crate) enum Command {
     },
 }
 
-/// The `--password` of `control` and `reinit`: refused at parse time when
-/// longer than the requests carry (#2085) or empty (#2094), so nothing is
-/// resolved or sent.
-/// Its error names the limit but never echoes the password, which clap's
-/// mapped parsers would.
-#[derive(Clone, Copy)]
-struct DevicePassword;
+/// The hardening settings of a BACnet/SC TLS configuration, as flags: the
+/// argument id, the flag, what it sets and the profile key that sets it
+/// otherwise (#2871, #2889, #2855, #2872). The hub name check can weaken a
+/// configuration, which needs the refusal as much: an ignored opt-out would
+/// let an operator believe the stack follows its default when it does not.
+const SC_HARDENING_FLAGS: [(&str, &str, &str, &str); 5] = [
+    (
+        "sc_authentication",
+        "--sc-authentication",
+        "authentication policy",
+        "authentication",
+    ),
+    (
+        "sc_key_exchange",
+        "--sc-key-exchange",
+        "policy",
+        "key_exchange",
+    ),
+    (
+        "sc_peer_chain_limit",
+        "--sc-peer-chain-limit",
+        "limit",
+        "peer_chain_limit",
+    ),
+    (
+        "sc_hub_name_check",
+        "--sc-hub-name-check",
+        "hub name check",
+        "hub_name_check",
+    ),
+    (
+        "sc_hub_key_pin",
+        "--sc-hub-key-pin",
+        "hub key pins",
+        "hub_key_pins",
+    ),
+];
 
-impl TypedValueParser for DevicePassword {
-    type Value = String;
-
-    fn parse_ref(
-        &self,
-        cmd: &clap::Command,
-        arg: Option<&clap::Arg>,
-        value: &std::ffi::OsStr,
-    ) -> Result<String, clap::Error> {
-        use bacnet_services::device_mgmt::{MAX_PASSWORD_CHARS, password_valid};
-        let password = clap::builder::StringValueParser::new().parse_ref(cmd, arg, value)?;
-        if password_valid(&password) {
-            return Ok(password);
+/// Accept each of [`SC_HARDENING_FLAGS`] exactly where it reaches a
+/// BACnet/SC TLS configuration, and refuse it everywhere else (#2871,
+/// #2889): a hardening setting must not be accepted and then do nothing.
+///
+/// It reaches one with `--sc`, and through a profile named with
+/// `tui --profile NAME` (resolving a profile that is not an SC one refuses
+/// it). A terminal session without a name, plain `bacnet` included, runs on
+/// the flags alone once a transport flag is given, and the flag is one.
+/// `sc-check --connect` dials with both and takes them without `--sc`.
+/// Four commands make no BACnet/SC connection from the command line at all,
+/// `--sc` or not: `sc-check` without `--connect` is offline, `capture` and
+/// `mstp-ports` open no BACnet link, and `mcp` takes its transport from a
+/// profile only (`serve --profile` refuses transport flags, `serve
+/// --passive`, `connect` and `authorize` build no link).
+///
+/// `--sc-authentication` is the one flag offline `sc-check` takes (#2872):
+/// there it is the policy the files are checked against, so it does
+/// something without a connection.
+fn check_sc_hardening(matches: &clap::ArgMatches, named_profile: bool) -> Result<(), clap::Error> {
+    use clap::error::ErrorKind::ArgumentConflict;
+    for (id, flag, what, key) in SC_HARDENING_FLAGS {
+        if matches.value_source(id) != Some(clap::parser::ValueSource::CommandLine) {
+            continue;
         }
-        let name = arg.map_or_else(|| "--password".to_owned(), ToString::to_string);
-        let why = if password.is_empty() {
-            format!("{name} is empty; leave it out to send no password\n")
-        } else {
-            format!("{name} exceeds the {MAX_PASSWORD_CHARS}-character limit\n")
-        };
-        Err(clap::Error::raw(clap::error::ErrorKind::ValueValidation, why).with_cmd(cmd))
+        if let Some(("sc-check", command)) = matches.subcommand()
+            && command.get_flag("connect")
+        {
+            // `sc-check --connect` dials with it (#2889).
+            continue;
+        }
+        if id == "sc_authentication" && matches.subcommand_name() == Some("sc-check") {
+            // Offline, the files are checked against it.
+            continue;
+        }
+        if let Some((name @ ("mcp" | "sc-check" | "capture" | "mstp-ports"), _)) =
+            matches.subcommand()
+        {
+            let profile = if name == "mcp" {
+                format!("; an MCP server takes the {what} from its profile's `{key}`")
+            } else {
+                String::new()
+            };
+            return Err(clap::Error::raw(
+                ArgumentConflict,
+                format!(
+                    "{flag} does nothing with `bacnet {name}`, which makes no BACnet/SC \
+                     connection from the command line{profile}\n"
+                ),
+            ));
+        }
+        if !(matches.get_flag("sc") || named_profile) {
+            return Err(clap::Error::raw(
+                ArgumentConflict,
+                format!(
+                    "{flag} applies only to BACnet/SC: give --sc, or name a BACnet/SC profile \
+                     with `tui --profile NAME`\n"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse `--sc-authentication` with a key-exchange policy it cannot run
+/// under (#2872), by the transport's own rule and before anything is read
+/// or dialled. Two cases are left to a later check of the same rule: a
+/// profile named with `tui --profile` may set the key exchange itself, so
+/// the resolved profile is checked; and offline `sc-check` makes no
+/// connection, so no key exchange is in play.
+fn check_sc_authentication_pairing(
+    matches: &clap::ArgMatches,
+    named_profile: bool,
+) -> Result<(), clap::Error> {
+    use bacnet_transport::sc::{ScAuthenticationPolicy, ScKeyExchangePolicy};
+    let given = |id| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+    let offline_check = matches
+        .subcommand_matches("sc-check")
+        .is_some_and(|command| !command.get_flag("connect"));
+    if !given("sc_authentication") || named_profile || offline_check {
+        return Ok(());
+    }
+    let Some(policy) = matches.get_one::<ScAuthenticationPolicy>("sc_authentication") else {
+        return Ok(());
+    };
+    let key_exchange = matches
+        .get_one::<ScKeyExchangePolicy>("sc_key_exchange")
+        .copied()
+        .unwrap_or_default();
+    match bacnet_ops::sc_report::authentication_needs(*policy, key_exchange) {
+        Some(needed) => Err(clap::Error::raw(
+            clap::error::ErrorKind::ArgumentConflict,
+            format!(
+                "--sc-authentication {policy} needs --sc-key-exchange {needed}, and the \
+                 key-exchange policy here is {key_exchange}\n"
+            ),
+        )),
+        None => Ok(()),
     }
 }
 
@@ -702,7 +1000,7 @@ pub(crate) fn capture_sources(matches: &clap::ArgMatches) -> Result<Vec<String>,
         .is_some_and(|tui| tui.get_one::<String>("profile").is_some());
     if matches.get_one::<u64>("renewal").is_some()
         && matches
-            .get_one::<std::net::SocketAddrV4>("foreign_bbmd")
+            .get_one::<crate::foreign::ForeignBbmdArg>("foreign_bbmd")
             .is_none()
         && !named_profile
     {
@@ -712,6 +1010,30 @@ pub(crate) fn capture_sources(matches: &clap::ArgMatches) -> Result<Vec<String>,
         ));
     }
     crate::mstp::check_matches(matches)?;
+    crate::routed_paths::check_matches(matches)?;
+    check_sc_hardening(matches, named_profile)?;
+    check_sc_authentication_pairing(matches, named_profile)?;
+    // The pins as one set, by the transport's rules (#2855): each flag's
+    // value parsed alone, so a ninth or a repeated pin is refused here.
+    if let Some(pins) = matches.get_many::<bacnet_transport::sc::ScKeyPin>("sc_hub_key_pin") {
+        let pins: Vec<_> = pins.copied().collect();
+        crate::transport::sc_hub_key_pins(&pins).map_err(|why| {
+            clap::Error::raw(clap::error::ErrorKind::ValueValidation, format!("{why}\n"))
+        })?;
+    }
+    if matches
+        .get_one::<std::net::SocketAddrV4>("nat_global_address")
+        .is_some()
+        && matches
+            .get_one::<crate::foreign::ForeignBbmdArg>("foreign_bbmd")
+            .is_none()
+        && !named_profile
+    {
+        return Err(clap::Error::raw(
+            clap::error::ErrorKind::MissingRequiredArgument,
+            "--nat-global-address requires --foreign-bbmd (or a named TUI profile containing a BBMD)",
+        ));
+    }
     Ok(explicit)
 }
 
@@ -720,3 +1042,9 @@ mod reference;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hub_check_tests;
+
+#[cfg(test)]
+mod authentication_tests;

@@ -31,31 +31,61 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// - The stopped-server error once [`stop`](Self::stop) has run.
     ///
     /// On any error the log is left as it was. A purge whose future is
-    /// dropped before it finishes is handled as an abandoned write request
-    /// is: the log keeps serving its state, drops the staged purge once it
-    /// has waited long enough, and sets storage back to that state.
+    /// dropped before its task holds the database guard to commit changes
+    /// nothing the log serves: the staged purge is let go as soon as the
+    /// guard is free, and storage is set back to the state the log serves
+    /// (#2493). One dropped after that may still purge the log, and the drop
+    /// does not say which: a call dropped part way is as
+    /// [`write_local`](Self::write_local)'s Cancellation section describes (#2772).
+    ///
+    /// The future must be awaited inside a Tokio runtime, which the release
+    /// task needs: outside one it fails with [`Error::Unsupported`] before
+    /// anything is staged or looked up, so an unknown object gets that error
+    /// too, not UNKNOWN_OBJECT.
     ///
     /// [`AuditLogObject::purge`]: bacnet_objects::audit::AuditLogObject::purge
     pub async fn purge_audit_log(&self, oid: &ObjectIdentifier) -> Result<(), Error> {
+        super::local_writes::local_runtime()?;
         self.active_network()?;
-        let staged =
-            durable_writes::stage(&self.db, durable_writes::DurableTarget::purge(*oid)).await;
-        let mut db = self.db.write().await;
-        let result = match db.get_mut(oid) {
-            None => Err(protocol_error(
-                ErrorClass::OBJECT,
-                ErrorCode::UNKNOWN_OBJECT,
-            )),
-            Some(object) => match object.durable_writes_internal() {
-                Some(writes) => writes.commit_purge(),
+        let oid = *oid;
+        let (db, releases) = (
+            Arc::clone(&self.db),
+            Arc::clone(self.request_tasks.stage_releases()),
+        );
+        let take = async move {
+            let staged = durable_writes::stage_held(
+                &db,
+                &releases,
+                durable_writes::DurableTarget::purge(oid),
+            )
+            .await;
+            // The guard first, so a caller gone by now lets the stage go at once.
+            (db.write_owned().await, staged)
+        };
+        let purge = move |(mut db, staged): super::local_writes::Held| {
+            let result = match db.get_mut(&oid) {
                 None => Err(protocol_error(
                     ErrorClass::OBJECT,
-                    ErrorCode::OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED,
+                    ErrorCode::UNKNOWN_OBJECT,
                 )),
-            },
+                Some(object) => match object.durable_writes() {
+                    Some(writes) => writes.commit_purge(),
+                    None => Err(protocol_error(
+                        ErrorClass::OBJECT,
+                        ErrorCode::OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED,
+                    )),
+                },
+            };
+            staged.release(&mut db);
+            result
         };
-        staged.release(&mut db);
-        result
+        // Neither the stage nor the guard is waited for in the caller's
+        // task (#2772).
+        self.request_tasks
+            .for_caller(take, purge)
+            .await
+            // `None`: no change; its runtime dropped the task before it committed.
+            .unwrap_or_else(|| Err(broadcaster::stopped()))
     }
 }
 

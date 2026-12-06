@@ -21,7 +21,9 @@ TAGS = [{"name": "zone", "value": PropertyValue.unsigned(3)},
 
 
 def new_server():
-    return BACnetServer(DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+    # Colour objects, trims and colour links came with revision 24 (#2846).
+    return BACnetServer(DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                        protocol_revision=24)
 
 
 @asynccontextmanager

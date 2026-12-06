@@ -2,21 +2,28 @@
 //! round trip and the files it refuses, a failed save tried again, and the
 //! settle and drop that wait for the saves.
 
+#[cfg(feature = "std")]
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+#[cfg(feature = "std")]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::traits::BACnetObject;
-use bacnet_types::enums::ObjectType;
-use bacnet_types::enums::PropertyIdentifier;
+#[cfg(feature = "std")]
+use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 
+// std: the file backend.
+#[cfg(feature = "std")]
 struct FileCase {
     directory: PathBuf,
     path: PathBuf,
 }
 
+// std: the file backend.
+#[cfg(feature = "std")]
 impl FileCase {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -35,20 +42,28 @@ impl FileCase {
     }
 }
 
+// std: the file backend.
+#[cfg(feature = "std")]
 impl Drop for FileCase {
     fn drop(&mut self) {
         std::fs::remove_dir_all(&self.directory).unwrap();
     }
 }
 
+// std: the file backend.
+#[cfg(feature = "std")]
 fn color_oid() -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::COLOR, 1).unwrap()
 }
 
+// std: the file backend.
+#[cfg(feature = "std")]
 fn ct_oid() -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::COLOR_TEMPERATURE, 1).unwrap()
 }
 
+// std: the file backend.
+#[cfg(feature = "std")]
 #[test]
 fn color_round_trip_through_a_file() {
     let case = FileCase::new();
@@ -75,6 +90,8 @@ fn color_round_trip_through_a_file() {
     );
 }
 
+// std: the file backend.
+#[cfg(feature = "std")]
 #[test]
 fn temperature_round_trip_through_a_file() {
     let case = FileCase::new();
@@ -95,7 +112,9 @@ fn temperature_round_trip_through_a_file() {
     assert_eq!(
         case.store().load(ct_oid()).unwrap(),
         Some(ColorOutputSnapshot {
-            present_value: ColorOutputValue::Kelvin(2700)
+            present_value: Some(ColorOutputValue::Kelvin(2700)),
+            default: None,
+            description: None
         })
     );
     let ct = ColorTemperatureObject::new(1, "ct")
@@ -110,6 +129,8 @@ fn temperature_round_trip_through_a_file() {
 }
 
 /// Write `body` after a valid header for `oid`.
+// std: the file backend.
+#[cfg(feature = "std")]
 fn write_body(case: &FileCase, oid: ObjectIdentifier, body: &[u8]) {
     let mut bytes = b"RBNCLR01".to_vec();
     bytes.extend_from_slice(&oid.encode());
@@ -117,6 +138,8 @@ fn write_body(case: &FileCase, oid: ObjectIdentifier, body: &[u8]) {
     std::fs::write(&case.path, bytes).unwrap();
 }
 
+// std: the file backend.
+#[cfg(feature = "std")]
 #[test]
 fn corrupt_files_do_not_load() {
     let half = 0.5f32.to_be_bytes();
@@ -165,6 +188,84 @@ fn corrupt_files_do_not_load() {
     assert!(case.store().load(color_oid()).is_err());
 }
 
+/// Version 2 keeps a written default behind its own presence octet
+/// (#1956); every cut of a saved file is refused, and a version 1 file
+/// still loads, with no default.
+// std: the file backend.
+#[cfg(feature = "std")]
+#[test]
+fn version_2_files_are_strict_and_version_1_still_loads() {
+    let case = FileCase::new();
+    let saved = ColorOutputSnapshot {
+        present_value: Some(ColorOutputValue::Kelvin(3000)),
+        default: Some(ColorOutputValue::Kelvin(0)),
+        description: None,
+    };
+    case.store().save(ct_oid(), &saved).unwrap();
+    let whole = std::fs::read(&case.path).unwrap();
+    assert_eq!(&whole[..8], b"RBNCLR02");
+    assert_eq!(case.store().load(ct_oid()).unwrap(), Some(saved));
+    for length in 0..whole.len() {
+        std::fs::write(&case.path, &whole[..length]).unwrap();
+        assert!(case.store().load(ct_oid()).is_err(), "cut to {length}");
+    }
+    let refused = |at: usize, octets: &[u8]| {
+        let mut damaged = whole.clone();
+        damaged.splice(at..at + octets.len(), octets.iter().copied());
+        std::fs::write(&case.path, &damaged).unwrap();
+        case.store().load(ct_oid()).is_err()
+    };
+    // Body at 12: kind, then each value's presence octet and four octets.
+    assert!(refused(13, &[2]), "a presence octet of 2 loaded");
+    assert!(
+        refused(14, &0u32.to_be_bytes()),
+        "a Present_Value of 0 K loaded"
+    );
+    assert!(
+        refused(19, &999u32.to_be_bytes()),
+        "a default of 999 K loaded"
+    );
+    let mut longer = whole.clone();
+    longer.push(0);
+    std::fs::write(&case.path, &longer).unwrap();
+    assert!(case.store().load(ct_oid()).is_err());
+
+    write_body(&case, ct_oid(), &[2, 0, 0, 0x0B, 0xB8]);
+    assert_eq!(
+        case.store().load(ct_oid()).unwrap(),
+        Some(ColorOutputSnapshot {
+            present_value: Some(ColorOutputValue::Kelvin(3000)),
+            default: None,
+            description: None
+        })
+    );
+}
+
+/// A version 1 file loads, and saving what it held writes version 2, which
+/// loads back the same.
+// std: the file backend.
+#[cfg(feature = "std")]
+#[test]
+fn a_version_1_file_saves_back_as_version_2() {
+    let case = FileCase::new();
+    let half = 0.5f32.to_be_bytes();
+    write_body(&case, color_oid(), &[&[1u8][..], &half, &half].concat());
+    let loaded = case.store().load(color_oid()).unwrap().unwrap();
+    assert_eq!(
+        loaded,
+        ColorOutputSnapshot {
+            present_value: Some(ColorOutputValue::Xy(BACnetXyColor::new(0.5, 0.5))),
+            default: None,
+            description: None
+        }
+    );
+    case.store().save(color_oid(), &loaded).unwrap();
+    assert_eq!(&std::fs::read(&case.path).unwrap()[..8], b"RBNCLR02");
+    assert_eq!(case.store().load(color_oid()).unwrap(), Some(loaded));
+}
+
+// std: the file backend.
+#[cfg(feature = "std")]
 #[test]
 fn the_wrong_kind_of_value_does_not_build() {
     let kelvin = Memory::holding(ColorOutputValue::Kelvin(3000));
@@ -193,22 +294,30 @@ struct Memory {
 }
 
 impl Memory {
+    // std: the file backend.
+    #[cfg(feature = "std")]
     fn holding(value: ColorOutputValue) -> Arc<Self> {
         let memory = Self::default();
         *memory.held.lock().unwrap() = Some(ColorOutputSnapshot {
-            present_value: value,
+            present_value: Some(value),
+            default: None,
+            description: None,
         });
         Arc::new(memory)
     }
 
     fn held(&self) -> Option<ColorOutputValue> {
-        self.held.lock().unwrap().map(|saved| saved.present_value)
+        self.held
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|saved| saved.present_value)
     }
 }
 
 impl ColorOutputPersistence for Memory {
     fn load(&self, _object: ObjectIdentifier) -> Result<Option<ColorOutputSnapshot>, Error> {
-        Ok(*self.held.lock().unwrap())
+        Ok(self.held.lock().unwrap().clone())
     }
 
     fn save(&self, _object: ObjectIdentifier, snapshot: &ColorOutputSnapshot) -> Result<(), Error> {
@@ -217,14 +326,15 @@ impl ColorOutputPersistence for Memory {
             let mut refusals = self.refusals.lock().unwrap();
             if *refusals > 0 {
                 *refusals -= 1;
-                return Err(Error::Encoding("refused".into()));
+                return Err(Error::from(crate::snapshot::backend_failed("refused")));
             }
         }
-        *self.held.lock().unwrap() = Some(*snapshot);
+        *self.held.lock().unwrap() = Some(snapshot.clone());
         Ok(())
     }
 }
 
+#[cfg(feature = "durable-writes")]
 #[test]
 fn a_failed_save_is_tried_again_at_settle() {
     let storage = Arc::new(Memory::default());
@@ -241,7 +351,7 @@ fn a_failed_save_is_tried_again_at_settle() {
     assert_eq!(counters.failed_saves(), 1);
     // The same value again is not saved again, as long as the last save
     // landed; here it failed, so it is.
-    ct.durable_writes_internal()
+    ct.durable_writes()
         .expect("the object keeps its output")
         .settle_forgotten_writes()
         .expect("a wait for the saves")
@@ -251,7 +361,7 @@ fn a_failed_save_is_tried_again_at_settle() {
     // The retry landed: the count keeps the one failure and adds nothing.
     assert_eq!(counters.failed_saves(), 1);
     // Nothing changed and nothing failed: settling saves nothing more.
-    ct.durable_writes_internal()
+    ct.durable_writes()
         .unwrap()
         .settle_forgotten_writes()
         .unwrap()
@@ -292,7 +402,7 @@ fn clones_keep_no_storage() {
         .with_output_persistence(storage.clone())
         .unwrap();
     let mut copy = color.clone();
-    assert!(copy.durable_writes_internal().is_none());
+    assert!(copy.durable_writes().is_none());
     copy.set_present_value(BACnetXyColor::new(0.2, 0.2))
         .unwrap();
     drop(copy);
@@ -301,6 +411,8 @@ fn clones_keep_no_storage() {
 }
 
 /// With Tags storage too, settling waits for both writers.
+// std: the file backend.
+#[cfg(feature = "std")]
 #[test]
 fn settle_joins_the_tags_wait() {
     let case = FileCase::new();
@@ -314,7 +426,7 @@ fn settle_joins_the_tags_wait() {
         .set_present_value(BACnetXyColor::new(0.2, 0.2))
         .unwrap();
     let wait = color
-        .durable_writes_internal()
+        .durable_writes()
         .unwrap()
         .settle_forgotten_writes()
         .unwrap();

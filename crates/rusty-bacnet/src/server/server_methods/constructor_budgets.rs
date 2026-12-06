@@ -95,6 +95,7 @@ pub(super) struct BudgetKeywords {
     pub max_unconfirmed_in_flight_per_peer: usize,
     pub confirmed_recovery_reserve: usize,
     pub max_recovery_in_flight_per_peer: usize,
+    pub max_segmented_responses_per_peer: usize,
     pub rpm_max_result_elements: usize,
     pub rpm_max_service_ack_bytes: usize,
     pub alarm_summary_max_objects: usize,
@@ -117,13 +118,13 @@ pub(super) struct BudgetKeywords {
 /// The validated policy and budgets the server starts with.
 pub(super) struct Budgets {
     pub request_admission_policy: server::RequestAdmissionPolicy,
-    pub read_property_multiple_budget: server::ReadPropertyMultipleBudget,
+    pub read_property_multiple_budget: bacnet_device_core::read::ReadPropertyMultipleBudget,
     pub get_alarm_summary_budget: server::GetAlarmSummaryBudget,
     pub get_enrollment_summary_budget: server::GetEnrollmentSummaryBudget,
     pub atomic_read_file_budget: server::AtomicReadFileBudget,
     pub atomic_write_file_budget: server::AtomicWriteFileBudget,
     pub read_range_budget: server::ReadRangeBudget,
-    pub get_event_information_budget: server::GetEventInformationBudget,
+    pub get_event_information_budget: bacnet_device_core::event::GetEventInformationBudget,
 }
 
 /// Build and validate the budgets. The first one the Rust validation refuses
@@ -137,9 +138,10 @@ pub(super) fn budgets(keywords: BudgetKeywords) -> PyResult<Budgets> {
         max_unconfirmed_in_flight_per_peer: keywords.max_unconfirmed_in_flight_per_peer,
         confirmed_recovery_reserve: keywords.confirmed_recovery_reserve,
         max_recovery_in_flight_per_peer: keywords.max_recovery_in_flight_per_peer,
+        max_segmented_responses_per_peer: keywords.max_segmented_responses_per_peer,
     };
     request_admission_policy.validate().map_err(invalid)?;
-    let read_property_multiple_budget = server::ReadPropertyMultipleBudget {
+    let read_property_multiple_budget = bacnet_device_core::read::ReadPropertyMultipleBudget {
         max_result_elements: keywords.rpm_max_result_elements,
         max_service_ack_bytes: keywords.rpm_max_service_ack_bytes,
     };
@@ -171,7 +173,7 @@ pub(super) fn budgets(keywords: BudgetKeywords) -> PyResult<Budgets> {
     };
     atomic_write_file_budget.validate().map_err(invalid)?;
     read_range_budget.validate().map_err(invalid)?;
-    let get_event_information_budget = server::GetEventInformationBudget {
+    let get_event_information_budget = bacnet_device_core::event::GetEventInformationBudget {
         max_objects: keywords.event_information_max_objects,
         max_returned_summaries: keywords.event_information_max_returned_summaries,
         max_service_ack_bytes: keywords.event_information_max_service_ack_bytes,
@@ -199,13 +201,14 @@ pub(super) fn segmentation(
     apdu_segment_timeout_ms: u64,
 ) -> PyResult<bacnet_types::enums::Segmentation> {
     let segmentation_supported = segmentation_supported.inner;
-    if segmentation_supported.to_raw() > bacnet_types::enums::Segmentation::NONE.to_raw() {
+    if segmentation_supported.to_raw() > bacnet_types::enums::Segmentation::NO_SEGMENTATION.to_raw()
+    {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "invalid segmentation_supported",
         ));
     }
     if apdu_segment_timeout_ms == 0
-        && segmentation_supported != bacnet_types::enums::Segmentation::NONE
+        && segmentation_supported != bacnet_types::enums::Segmentation::NO_SEGMENTATION
     {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "apdu_segment_timeout_ms must be positive when segmentation is supported",

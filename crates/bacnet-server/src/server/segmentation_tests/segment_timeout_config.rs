@@ -17,16 +17,74 @@ fn database(mode: Segmentation, timeout: u64) -> ObjectDatabase {
     db
 }
 
+/// Who refuses a contract: the server's own check of four segment
+/// timeouts, or bacnet-objects' checks of the identity and of the Device it
+/// is declared against. Both are configuration refusals (#1833), so only
+/// the text tells them apart.
+const SERVER: &str = "server";
+const OBJECTS: &str = "bacnet-objects";
+const SEGMENTATION_MISMATCH: &str =
+    "selected Device PropertyIdentifier::SEGMENTATION_SUPPORTED must match identity";
+
 #[tokio::test]
 async fn segment_timeout_invalid_configuration_and_declaration_fail_before_io() {
-    for (mode, timeout, device_mode, device_timeout) in [
-        (Segmentation::BOTH, 0, Segmentation::BOTH, 5000),
-        (Segmentation::BOTH, u64::MAX, Segmentation::BOTH, 5000),
-        (Segmentation::from_raw(64), 5000, Segmentation::NONE, 5000),
-        (Segmentation::BOTH, 5000, Segmentation::NONE, 5000),
-        (Segmentation::NONE, 5000, Segmentation::BOTH, 5000),
-        (Segmentation::RECEIVE, 5000, Segmentation::TRANSMIT, 5000),
-        (Segmentation::BOTH, 5000, Segmentation::BOTH, 6000),
+    for (mode, timeout, device_mode, device_timeout, whose, refusal) in [
+        (
+            Segmentation::SEGMENTED_BOTH,
+            0,
+            Segmentation::SEGMENTED_BOTH,
+            5000,
+            OBJECTS,
+            "APDU_Segment_Timeout must be positive when segmentation is supported",
+        ),
+        (
+            Segmentation::SEGMENTED_BOTH,
+            u64::MAX,
+            Segmentation::SEGMENTED_BOTH,
+            5000,
+            SERVER,
+            "receive segment timeout overflows milliseconds",
+        ),
+        (
+            Segmentation::from_raw(64),
+            5000,
+            Segmentation::NO_SEGMENTATION,
+            5000,
+            OBJECTS,
+            "invalid Device segmentation support",
+        ),
+        (
+            Segmentation::SEGMENTED_BOTH,
+            5000,
+            Segmentation::NO_SEGMENTATION,
+            5000,
+            OBJECTS,
+            SEGMENTATION_MISMATCH,
+        ),
+        (
+            Segmentation::NO_SEGMENTATION,
+            5000,
+            Segmentation::SEGMENTED_BOTH,
+            5000,
+            OBJECTS,
+            SEGMENTATION_MISMATCH,
+        ),
+        (
+            Segmentation::SEGMENTED_RECEIVE,
+            5000,
+            Segmentation::SEGMENTED_TRANSMIT,
+            5000,
+            OBJECTS,
+            SEGMENTATION_MISMATCH,
+        ),
+        (
+            Segmentation::SEGMENTED_BOTH,
+            5000,
+            Segmentation::SEGMENTED_BOTH,
+            6000,
+            OBJECTS,
+            "selected Device APDU_Segment_Timeout must match identity",
+        ),
     ] {
         let config = ServerConfig {
             device: bacnet_objects::DeviceIdentity::default()
@@ -40,9 +98,14 @@ async fn segment_timeout_invalid_configuration_and_declaration_fail_before_io() 
             TestTransport::never_start(),
         )
         .await
+        .map_err(Error::from)
         .err()
         .expect("invalid contract must fail");
-        assert!(matches!(error, Error::Encoding(_)), "{error:?}");
+        // A configuration refusal either way; the text says whose.
+        assert!(
+            matches!(&error, Error::InvalidConfig(why) if why.to_string() == refusal),
+            "{whose}: {error:?}"
+        );
     }
     // Checked multiplication and platform deadline representation are distinct.
     let timeout_ms = u64::MAX / 4;
@@ -66,24 +129,26 @@ async fn segment_timeout_builder_validation_precedes_transport_start_or_sc_dial(
             .transport(TestTransport::never_start())
             .device(
                 bacnet_objects::DeviceIdentity::default()
-                    .with_segmentation(Segmentation::BOTH)
+                    .with_segmentation(Segmentation::SEGMENTED_BOTH)
                     .with_apdu_segment_timeout_ms(timeout),
             )
             .build()
             .await
+            .map_err(Error::from)
             .err();
         let bip = BACnetServer::bip_builder()
             .port(0)
             .device(
                 bacnet_objects::DeviceIdentity::default()
-                    .with_segmentation(Segmentation::BOTH)
+                    .with_segmentation(Segmentation::SEGMENTED_BOTH)
                     .with_apdu_segment_timeout_ms(timeout),
             )
             .build()
             .await
+            .map_err(Error::from)
             .err();
         for error in [generic, bip] {
-            assert!(matches!(error, Some(Error::Encoding(m)) if m.contains("segment")));
+            assert!(refused_for_segments(timeout, error));
         }
         #[cfg(feature = "sc-tls")]
         {
@@ -93,13 +158,14 @@ async fn segment_timeout_builder_validation_precedes_transport_start_or_sc_dial(
                 .device_uuid(crate::server::sc_builder::TEST_DEVICE_UUID)
                 .device(
                     bacnet_objects::DeviceIdentity::default()
-                        .with_segmentation(Segmentation::BOTH)
+                        .with_segmentation(Segmentation::SEGMENTED_BOTH)
                         .with_apdu_segment_timeout_ms(timeout),
                 )
                 .build()
                 .await
+                .map_err(Error::from)
                 .err();
-            assert!(matches!(error, Some(Error::Encoding(m)) if m.contains("segment")));
+            assert!(refused_for_segments(timeout, error));
         }
     }
 }
@@ -107,10 +173,10 @@ async fn segment_timeout_builder_validation_precedes_transport_start_or_sc_dial(
 #[tokio::test]
 async fn segment_timeout_all_known_modes_start_with_coherent_device() {
     for mode in [
-        Segmentation::NONE,
-        Segmentation::TRANSMIT,
-        Segmentation::RECEIVE,
-        Segmentation::BOTH,
+        Segmentation::NO_SEGMENTATION,
+        Segmentation::SEGMENTED_TRANSMIT,
+        Segmentation::SEGMENTED_RECEIVE,
+        Segmentation::SEGMENTED_BOTH,
     ] {
         let (transport, _) = recording_transport();
         let mut server = BACnetServer::generic_builder()
@@ -138,7 +204,7 @@ async fn configured_segment_timeout_drives_real_server_response_ack_wait() {
         DeviceObject::new(DeviceConfig {
             identity: bacnet_objects::DeviceIdentity::default()
                 .with_name("large-response-".repeat(20))
-                .with_segmentation(Segmentation::TRANSMIT)
+                .with_segmentation(Segmentation::SEGMENTED_TRANSMIT)
                 .with_apdu_segment_timeout_ms(250),
             ..Default::default()
         })
@@ -150,7 +216,7 @@ async fn configured_segment_timeout_drives_real_server_response_ack_wait() {
         .database(db)
         .device(
             bacnet_objects::DeviceIdentity::default()
-                .with_segmentation(Segmentation::TRANSMIT)
+                .with_segmentation(Segmentation::SEGMENTED_TRANSMIT)
                 .with_apdu_segment_timeout_ms(250),
         )
         .build()
@@ -204,4 +270,20 @@ async fn configured_segment_timeout_drives_real_server_response_ack_wait() {
     )
     .await;
     server.stop().await.unwrap();
+}
+
+/// Whether a build with segment timeout `timeout` failed for it, as a
+/// configuration refusal (#1833) whose text says whose: zero is
+/// bacnet-objects' refusal of the identity; four of the largest overflow
+/// the server's own clock check.
+fn refused_for_segments(timeout: u64, error: Option<Error>) -> bool {
+    let Some(Error::InvalidConfig(why)) = error else {
+        return false;
+    };
+    let text = why.to_string();
+    match timeout {
+        0 => text == "APDU_Segment_Timeout must be positive when segmentation is supported",
+        u64::MAX => text.contains("segment timeout overflow"),
+        _ => false,
+    }
 }

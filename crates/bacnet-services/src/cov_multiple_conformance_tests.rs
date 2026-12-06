@@ -7,8 +7,8 @@ fn oid(object_type: ObjectType, instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(object_type, instance).unwrap()
 }
 
-fn property_ref(property_identifier: PropertyIdentifier) -> COVReference {
-    COVReference {
+fn property_ref(property_identifier: PropertyIdentifier) -> CovReference {
+    CovReference {
         monitored_property: PropertyReference {
             property_identifier,
             property_array_index: None,
@@ -26,22 +26,22 @@ fn subscription_with(
         issue_confirmed_notifications: false,
         lifetime: Some(60),
         max_notification_delay: Some(5),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: oid(ObjectType::ANALOG_INPUT, 1),
             list_of_cov_references: vec![property_ref(property_identifier)],
         }],
     }
 }
 
-fn notification_with(property_identifier: PropertyIdentifier) -> COVNotificationMultipleRequest {
-    COVNotificationMultipleRequest {
+fn notification_with(property_identifier: PropertyIdentifier) -> CovNotificationMultipleRequest {
+    CovNotificationMultipleRequest {
         subscriber_process_identifier: 1,
         initiating_device_identifier: oid(ObjectType::DEVICE, 1),
         time_remaining: 1,
         timestamp: None,
-        list_of_cov_notifications: vec![COVNotificationItem {
+        list_of_cov_notifications: vec![CovNotificationItem {
             monitored_object_identifier: oid(ObjectType::ANALOG_INPUT, 1),
-            list_of_values: vec![COVNotificationValue {
+            list_of_values: vec![CovNotificationValue {
                 property_identifier,
                 property_array_index: None,
                 value: vec![0],
@@ -151,7 +151,7 @@ fn subscribe_rejects_empty_reference_lists_and_special_property_identifiers() {
         issue_confirmed_notifications: false,
         lifetime: None,
         max_notification_delay: None,
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: oid(ObjectType::ANALOG_INPUT, 1),
             list_of_cov_references: Vec::new(),
         }],
@@ -226,7 +226,7 @@ fn notification_decodes_standard_datetime_and_primitive_time_of_change() {
     tags::encode_closing_tag(&mut encoded, 1);
     tags::encode_closing_tag(&mut encoded, 4);
 
-    let decoded = COVNotificationMultipleRequest::decode(&encoded).unwrap();
+    let decoded = CovNotificationMultipleRequest::decode(&encoded).unwrap();
     assert_eq!(decoded.timestamp, Some((date, time)));
     assert_eq!(
         decoded.list_of_cov_notifications[0].list_of_values[0].time_of_change,
@@ -339,7 +339,7 @@ fn notification_requires_specific_actual_date_and_time_values() {
     let date_tag = encoded.iter().position(|byte| *byte == 0xa4).unwrap();
     encoded[date_tag + 2] = 0;
     assert!(matches!(
-        COVNotificationMultipleRequest::decode(&encoded),
+        CovNotificationMultipleRequest::decode(&encoded),
         Err(Error::Remote(RemoteError::Reject { reason }))
             if reason == RejectReason::INVALID_DATA_ENCODING
     ));
@@ -350,7 +350,7 @@ fn notification_requires_specific_actual_date_and_time_values() {
     encoded[date_tag + 2] = 2;
     encoded[date_tag + 3] = 30;
     assert!(matches!(
-        COVNotificationMultipleRequest::decode(&encoded),
+        CovNotificationMultipleRequest::decode(&encoded),
         Err(Error::Remote(RemoteError::Reject { reason }))
             if reason == RejectReason::INVALID_DATA_ENCODING
     ));
@@ -360,7 +360,7 @@ fn notification_requires_specific_actual_date_and_time_values() {
     let time_of_change = encoded.iter().position(|byte| *byte == 0x3c).unwrap();
     encoded[time_of_change + 1] = 24;
     assert!(matches!(
-        COVNotificationMultipleRequest::decode(&encoded),
+        CovNotificationMultipleRequest::decode(&encoded),
         Err(Error::Remote(RemoteError::Reject { reason }))
             if reason == RejectReason::INVALID_DATA_ENCODING
     ));
@@ -437,13 +437,13 @@ fn encoder_validation_is_atomic_and_caps_total_nested_items() {
         vec![value.clone(); MAX_DECODED_ITEMS / 2];
     notification
         .list_of_cov_notifications
-        .push(COVNotificationItem {
+        .push(CovNotificationItem {
             monitored_object_identifier: oid(ObjectType::ANALOG_INPUT, 2),
             list_of_values: vec![value.clone(); MAX_DECODED_ITEMS / 2],
         });
     encoded.clear();
     notification.encode(&mut encoded).unwrap();
-    let decoded = COVNotificationMultipleRequest::decode(&encoded).unwrap();
+    let decoded = CovNotificationMultipleRequest::decode(&encoded).unwrap();
     assert_eq!(
         decoded
             .list_of_cov_notifications
@@ -465,7 +465,7 @@ fn encoder_validation_is_atomic_and_caps_total_nested_items() {
     let insert_at = over_cap.len() - 2;
     over_cap.splice(insert_at..insert_at, extra_value);
     assert!(matches!(
-        COVNotificationMultipleRequest::decode(&over_cap),
+        CovNotificationMultipleRequest::decode(&over_cap),
         Err(Error::Remote(RemoteError::Reject { reason })) if reason == RejectReason::BUFFER_OVERFLOW
     ));
     notification.list_of_cov_notifications[1]
@@ -485,7 +485,7 @@ fn notification_rejects_legacy_timestamp_and_time_shapes() {
     primitives::encode_ctx_unsigned(&mut primitive_timestamp, 3, 1);
     tags::encode_opening_tag(&mut primitive_timestamp, 4);
     tags::encode_closing_tag(&mut primitive_timestamp, 4);
-    assert!(COVNotificationMultipleRequest::decode(&primitive_timestamp).is_err());
+    assert!(CovNotificationMultipleRequest::decode(&primitive_timestamp).is_err());
 
     let mut constructed_time = BytesMut::new();
     primitives::encode_ctx_unsigned(&mut constructed_time, 0, 1);
@@ -507,7 +507,7 @@ fn notification_rejects_legacy_timestamp_and_time_shapes() {
     tags::encode_closing_tag(&mut constructed_time, 3);
     tags::encode_closing_tag(&mut constructed_time, 1);
     tags::encode_closing_tag(&mut constructed_time, 4);
-    assert!(COVNotificationMultipleRequest::decode(&constructed_time).is_err());
+    assert!(CovNotificationMultipleRequest::decode(&constructed_time).is_err());
 
     let mut malformed_value = notification_with(PropertyIdentifier::PRESENT_VALUE);
     malformed_value.list_of_cov_notifications[0].list_of_values[0].value = vec![0x2e];
@@ -516,8 +516,9 @@ fn notification_rejects_legacy_timestamp_and_time_shapes() {
     assert_eq!(output.as_ref(), b"prefix");
 }
 
-#[test]
-fn notification_decoder_rejects_timestamp_presence_mismatch_and_accepts_proprietary_id() {
+/// A notification carrying both the top-level timestamp and one value's time
+/// of change, the encoding of it, and the two times.
+fn timestamped_encoding() -> (BytesMut, bacnet_types::primitives::Time) {
     let date = bacnet_types::primitives::Date {
         year: 126,
         month: 8,
@@ -535,23 +536,54 @@ fn notification_decoder_rejects_timestamp_presence_mismatch_and_accepts_propriet
     request.list_of_cov_notifications[0].list_of_values[0].time_of_change = Some(time);
     let mut encoded = BytesMut::new();
     request.encode(&mut encoded).unwrap();
+    (encoded, time)
+}
+
+#[test]
+fn the_decoder_accepts_a_timestamp_without_a_time_of_change() {
+    let (encoded, time) = timestamped_encoding();
     let time_of_change = encoded
         .windows(5)
         .rposition(|window| window == [0x3c, 12, 34, 56, 78])
         .unwrap();
     let mut mismatched = encoded.to_vec();
     mismatched.drain(time_of_change..time_of_change + 5);
-    assert!(matches!(
-        COVNotificationMultipleRequest::decode(&mismatched),
-        Err(Error::Remote(RemoteError::Reject { reason })) if reason == RejectReason::PARAMETER_OUT_OF_RANGE
-    ));
+    let decoded = CovNotificationMultipleRequest::decode(&mismatched).unwrap();
+    assert_eq!(decoded.timestamp.map(|(_, t)| t), Some(time));
+    assert_eq!(
+        decoded.list_of_cov_notifications[0].list_of_values[0].time_of_change,
+        None
+    );
+    // The encoder still refuses to write the mismatch it reads.
+    assert!(decoded.encode(&mut BytesMut::new()).is_err());
+}
 
+#[test]
+fn the_decoder_accepts_a_time_of_change_without_a_timestamp() {
+    let (encoded, time) = timestamped_encoding();
+    // The timestamp is an opening tag, an application date and time, and a
+    // closing tag: 1 + 5 + 5 + 1 octets.
+    let start = encoded.iter().position(|&octet| octet == 0x3e).unwrap();
+    assert_eq!(encoded[start + 11], 0x3f);
+    let mut mismatched = encoded.to_vec();
+    mismatched.drain(start..start + 12);
+    let decoded = CovNotificationMultipleRequest::decode(&mismatched).unwrap();
+    assert_eq!(decoded.timestamp, None);
+    assert_eq!(
+        decoded.list_of_cov_notifications[0].list_of_values[0].time_of_change,
+        Some(time)
+    );
+    assert!(decoded.encode(&mut BytesMut::new()).is_err());
+}
+
+#[test]
+fn notification_decoder_accepts_proprietary_id() {
+    let mut encoded = BytesMut::new();
     let proprietary = PropertyIdentifier::from_raw(512);
     let request = notification_with(proprietary);
-    encoded.clear();
     request.encode(&mut encoded).unwrap();
     assert_eq!(
-        COVNotificationMultipleRequest::decode(&encoded)
+        CovNotificationMultipleRequest::decode(&encoded)
             .unwrap()
             .list_of_cov_notifications[0]
             .list_of_values[0]
@@ -562,7 +594,7 @@ fn notification_decoder_rejects_timestamp_presence_mismatch_and_accepts_propriet
 
 #[test]
 fn notification_rejects_empty_lists_and_special_property_identifiers() {
-    let empty_outer = COVNotificationMultipleRequest {
+    let empty_outer = CovNotificationMultipleRequest {
         subscriber_process_identifier: 1,
         initiating_device_identifier: oid(ObjectType::DEVICE, 1),
         time_remaining: 1,
@@ -577,7 +609,7 @@ fn notification_rejects_empty_lists_and_special_property_identifiers() {
     primitives::encode_ctx_unsigned(&mut encoded, 2, 1);
     tags::encode_opening_tag(&mut encoded, 4);
     tags::encode_closing_tag(&mut encoded, 4);
-    assert!(COVNotificationMultipleRequest::decode(&encoded).is_err());
+    assert!(CovNotificationMultipleRequest::decode(&encoded).is_err());
 
     let mut empty_values = notification_with(PropertyIdentifier::PRESENT_VALUE);
     empty_values.list_of_cov_notifications[0]
@@ -602,7 +634,7 @@ fn notification_rejects_empty_lists_and_special_property_identifiers() {
             .rposition(|window| window == [0x09, 0x55])
             .unwrap();
         encoded[property_tag + 1] = property_identifier.to_raw() as u8;
-        assert!(COVNotificationMultipleRequest::decode(&encoded).is_err());
+        assert!(CovNotificationMultipleRequest::decode(&encoded).is_err());
     }
 }
 
@@ -620,7 +652,7 @@ fn cov_multiple_public_encode_late_invalid_never_panics_or_appends() {
         let mut request = subscription_with(PropertyIdentifier::PRESENT_VALUE);
         request
             .list_of_cov_subscription_specifications
-            .push(COVSubscriptionSpecification {
+            .push(CovSubscriptionSpecification {
                 monitored_object_identifier: oid(ObjectType::ANALOG_INPUT, 2),
                 list_of_cov_references: late,
             });

@@ -6,8 +6,11 @@
 //! Every logical scenario runs in BOTH `Tokio` and `DedicatedThread`
 //! execution modes with the same assertions, with standard frames and with
 //! extended frames on (`MstpEndpointBuilder::extended_frames`, #1663).
-//! Deterministic and event-driven (timeout-guarded channel receives, no
-//! sleeps).
+//! Event-driven (timeout-guarded channel receives; no fixed sleeps, only
+//! `Harness::peer_deliver`'s 1 ms counter poll). Both variants run on
+//! paused time: the dedicated-thread MAC runs on the test's time
+//! (`MstpThreadConfig::with_test_time`, #2284). One dedicated smoke test,
+//! `mstp_prompt_reply_dedicated_wall_clock`, keeps the wall clock.
 //!
 //! Evidence level (simulator, NOT physical bench or on-wire conformance):
 //! this file proves single serial ownership + start-once, prompt replies via
@@ -59,6 +62,13 @@ async fn one_owner_impl(mode: MstpExecutionMode, frames: Frames) {
     assert_eq!(transport.egress_apdu_limit(), frames.max_apdu());
     assert_eq!(transport.local_receive_apdu_capacity(), frames.max_apdu());
     let _rx = transport.start().await.expect("transport must start");
+    // The dedicated variants on test time still run on a thread of their own.
+    assert_eq!(
+        transport
+            .execution_status()
+            .map(|status| status.dedicated_thread),
+        Some(mode != MstpExecutionMode::Tokio)
+    );
     assert!(
         transport.start().await.is_err(),
         "start-once: no second MAC loop"
@@ -95,29 +105,29 @@ async fn one_owner_impl(mode: MstpExecutionMode, frames: Frames) {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_one_serial_owner_tokio() {
     one_owner_impl(MstpExecutionMode::Tokio, Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_one_serial_owner_dedicated() {
-    one_owner_impl(MstpExecutionMode::dedicated_thread(), Frames::Standard).await;
+    one_owner_impl(dedicated(), Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_one_serial_owner_extended_tokio() {
     one_owner_impl(MstpExecutionMode::Tokio, Frames::Extended).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_one_serial_owner_extended_dedicated() {
-    one_owner_impl(MstpExecutionMode::dedicated_thread(), Frames::Extended).await;
+    one_owner_impl(dedicated(), Frames::Extended).await;
 }
 
 async fn prompt_reply_impl(mode: MstpExecutionMode, frames: Frames) {
     let mut h = Harness::new(mode, SessionRole::Both, frames).await;
-    h.peer_send(&data_expecting(1, 9)).await;
+    h.peer_deliver(&data_expecting(1, 9)).await;
     // Prompt path: DataNotExpectingReply with NO ReplyPostponed before it.
     let mut saw_postponed = false;
     let reply = h
@@ -135,37 +145,45 @@ async fn prompt_reply_impl(mode: MstpExecutionMode, frames: Frames) {
     expect_present_value(&reply, 9, 11.0);
     assert_eq!(h.session.active_leases(), 0);
     assert_eq!(
-        h.session.policy_counters().await,
+        h.session.policy_counters(),
         PolicyCountersSnapshot::default(),
         "clean prompt path owns no policy outcomes"
     );
     h.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_prompt_reply_tokio() {
     prompt_reply_impl(MstpExecutionMode::Tokio, Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_prompt_reply_dedicated() {
-    prompt_reply_impl(MstpExecutionMode::dedicated_thread(), Frames::Standard).await;
+    prompt_reply_impl(dedicated(), Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_prompt_reply_extended_tokio() {
     prompt_reply_impl(MstpExecutionMode::Tokio, Frames::Extended).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_prompt_reply_extended_dedicated() {
-    prompt_reply_impl(MstpExecutionMode::dedicated_thread(), Frames::Extended).await;
+    prompt_reply_impl(dedicated(), Frames::Extended).await;
+}
+
+/// The one dedicated variant on the wall clock, the node's own runtime's
+/// (#2284): a smoke test of production timing. Under extreme host load it
+/// can still fail as `rb17_harness::WAIT` describes.
+#[tokio::test]
+async fn mstp_prompt_reply_dedicated_wall_clock() {
+    prompt_reply_impl(MstpExecutionMode::dedicated_thread(), Frames::Standard).await;
 }
 
 async fn bidirectional_impl(mode: MstpExecutionMode, frames: Frames) {
     let mut h = Harness::new(mode, SessionRole::Both, frames).await;
     // Inbound: peer request-in answered promptly by the server role.
-    h.peer_send(&data_expecting(1, 21)).await;
+    h.peer_deliver(&data_expecting(1, 21)).await;
     let inbound_reply = h
         .wait_for("inbound ComplexAck", |f| {
             f.frame_type == FrameType::BACNET_DATA_NOT_EXPECTING_REPLY && f.destination == PEER_MAC
@@ -175,7 +193,7 @@ async fn bidirectional_impl(mode: MstpExecutionMode, frames: Frames) {
 
     // Outbound: the session client initiates a confirmed request; the token
     // drive carries it (MAC self-organization is the backstop).
-    let client = h.session.cloned_client_handle().expect("client role");
+    let client = h.session.client().expect("the session's client");
     let outbound = tokio::spawn(async move {
         client
             .read_property(
@@ -208,7 +226,7 @@ async fn bidirectional_impl(mode: MstpExecutionMode, frames: Frames) {
         other => panic!("expected ConfirmedRequest, got {other:?}"),
     };
     // Peer answers with the echoed invoke ID; the client future completes.
-    h.peer_send(&MstpFrame {
+    h.peer_deliver(&MstpFrame {
         frame_type: FrameType::BACNET_DATA_NOT_EXPECTING_REPLY,
         destination: SESSION_MAC,
         source: PEER_MAC,
@@ -224,42 +242,41 @@ async fn bidirectional_impl(mode: MstpExecutionMode, frames: Frames) {
     h.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_bidirectional_tokio() {
     bidirectional_impl(MstpExecutionMode::Tokio, Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_bidirectional_dedicated() {
-    bidirectional_impl(MstpExecutionMode::dedicated_thread(), Frames::Standard).await;
+    bidirectional_impl(dedicated(), Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_bidirectional_extended_tokio() {
     bidirectional_impl(MstpExecutionMode::Tokio, Frames::Extended).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_bidirectional_extended_dedicated() {
-    bidirectional_impl(MstpExecutionMode::dedicated_thread(), Frames::Extended).await;
+    bidirectional_impl(dedicated(), Frames::Extended).await;
 }
 
 async fn deferred_impl(mode: MstpExecutionMode, frames: Frames) {
     let mut h = Harness::new(mode, SessionRole::Both, frames).await;
-    // Arm suspension: the next prompt-capable request answers token-owned.
-    h.session
-        .server()
-        .expect("server role")
-        .suspend_next_reply()
-        .expect("arm suspension");
-    h.peer_send(&data_expecting(1, 33)).await;
-    // The MAC releases ReplyPostponed once dispatch drops the prompt sender.
+    // The server's read waits for the database the test holds, so its
+    // answer can't be prompt.
+    let database = std::sync::Arc::clone(h.session.server().expect("server role").database());
+    let held = database.write().await;
+    h.peer_deliver(&data_expecting(1, 33)).await;
+    // The MAC releases ReplyPostponed once its reply window passes.
     let postponed = h
         .wait_for("ReplyPostponed", |f| {
             f.frame_type == FrameType::REPLY_POSTPONED && f.destination == PEER_MAC
         })
         .await;
     assert_eq!(postponed.destination, PEER_MAC);
+    drop(held);
     // The deferred response follows at a token opportunity with the
     // postponed identity (same destination + invoke ID + value).
     let late = h
@@ -271,24 +288,24 @@ async fn deferred_impl(mode: MstpExecutionMode, frames: Frames) {
     h.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_deferred_after_postponed_tokio() {
     deferred_impl(MstpExecutionMode::Tokio, Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_deferred_after_postponed_dedicated() {
-    deferred_impl(MstpExecutionMode::dedicated_thread(), Frames::Standard).await;
+    deferred_impl(dedicated(), Frames::Standard).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_deferred_after_postponed_extended_tokio() {
     deferred_impl(MstpExecutionMode::Tokio, Frames::Extended).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mstp_deferred_after_postponed_extended_dedicated() {
-    deferred_impl(MstpExecutionMode::dedicated_thread(), Frames::Extended).await;
+    deferred_impl(dedicated(), Frames::Extended).await;
 }
 
 /// The builder's timing setters reach the transport's `MstpConfig`; left
@@ -382,4 +399,38 @@ async fn mstp_builder_bounds_reject() {
             .build_session()
             .is_ok()
     );
+}
+
+/// A refused MS/TP build hands back the database it was given (#2766), and
+/// the same database serves from a session the MS/TP builder builds again:
+/// the peer reads AI-1, its one object beside the Device, over the link.
+#[tokio::test(start_paused = true)]
+async fn mstp_a_refused_build_hands_back_a_database_the_builder_serves() {
+    let id = identity(Frames::Standard);
+    let db = db_with_analog(&id, 1, 11.0);
+    let refused = MstpEndpointBuilder::new(LoopbackSerial::pair().0, SESSION_MAC)
+        .max_master(2)
+        .database(db)
+        .device(id.clone())
+        .build_session()
+        .err()
+        .expect("a station past max_master is refused");
+    let (error, db) = refused.into_parts();
+    let db = db.unwrap_or_else(|| panic!("no database came back with: {error}"));
+    let mut h = Harness::with_database(
+        MstpExecutionMode::Tokio,
+        SessionRole::ServerOnly,
+        Frames::Standard,
+        id,
+        db,
+    )
+    .await;
+    h.peer_deliver(&data_expecting(1, 9)).await;
+    let reply = h
+        .wait_for("the read's ComplexAck", |f| {
+            f.frame_type == FrameType::BACNET_DATA_NOT_EXPECTING_REPLY && f.destination == PEER_MAC
+        })
+        .await;
+    expect_present_value(&reply, 9, 11.0);
+    h.shutdown().await;
 }

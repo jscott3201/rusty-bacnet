@@ -2,15 +2,21 @@
 //! (#1423), and a write the object won't make leaves a write staged for
 //! another request alone (#1424).
 
+#[cfg(feature = "std")]
+use super::test_storage::WAIT;
+#[cfg_attr(not(feature = "durable-writes"), allow(unused_imports))]
 use super::test_storage::{
-    MemoryPersistence, WAIT, assert_refused, block_on, octets, persistent, positive_only, write,
+    MemoryPersistence, assert_refused, block_on, octets, persistent, positive_only, write,
     write_positive, zone_rule,
 };
 use super::*;
+#[cfg_attr(not(feature = "durable-writes"), allow(unused_imports))]
 use crate::durable::{DurableWrites, PendingWrite, SaveWait, StageStep};
 use bacnet_types::enums::PropertyIdentifier as P;
+#[cfg_attr(not(feature = "durable-writes"), allow(unused_imports))]
 use std::sync::Arc;
 
+#[cfg_attr(not(feature = "durable-writes"), allow(dead_code))]
 fn staged(step: StageStep) -> SaveWait {
     match step {
         StageStep::Staged(wait) => wait,
@@ -18,6 +24,7 @@ fn staged(step: StageStep) -> SaveWait {
     }
 }
 
+#[cfg_attr(not(feature = "durable-writes"), allow(dead_code))]
 fn pending(property: P, array_index: Option<u32>, value: PropertyValue) -> PendingWrite {
     PendingWrite {
         property,
@@ -27,6 +34,7 @@ fn pending(property: P, array_index: Option<u32>, value: PropertyValue) -> Pendi
 }
 
 /// Make `write` as the handler would.
+#[cfg_attr(not(feature = "durable-writes"), allow(dead_code))]
 fn make(rights: &mut AccessRightsObject, write: &PendingWrite) -> Result<(), Error> {
     super::test_storage::write(
         rights,
@@ -38,6 +46,7 @@ fn make(rights: &mut AccessRightsObject, write: &PendingWrite) -> Result<(), Err
 
 /// A head end provisioning the object: both rule arrays and Enable, then an
 /// element write that edits the array the first write left.
+#[cfg_attr(not(feature = "durable-writes"), allow(dead_code))]
 fn provisioning() -> Vec<PendingWrite> {
     vec![
         pending(
@@ -46,21 +55,25 @@ fn provisioning() -> Vec<PendingWrite> {
             octets(&[zone_rule(1), zone_rule(2)]),
         ),
         pending(P::NEGATIVE_ACCESS_RULES, None, octets(&[zone_rule(3)])),
-        pending(P::LOG_ENABLE, None, PropertyValue::Boolean(false)),
+        pending(P::ENABLE, None, PropertyValue::Boolean(false)),
         pending(P::POSITIVE_ACCESS_RULES, Some(2), octets(&[zone_rule(4)])),
     ]
 }
 
 /// What storage holds once every write of [`provisioning`] is made.
+#[cfg_attr(not(feature = "durable-writes"), allow(dead_code))]
 fn provisioned() -> AccessRightsSnapshot {
     AccessRightsSnapshot {
         positive_access_rules: Some(vec![zone_rule(1), zone_rule(4)]),
         negative_access_rules: Some(vec![zone_rule(3)]),
         enable: Some(false),
         accompaniment: None,
+        description: None,
     }
 }
 
+// std: holds a save open on the writer thread.
+#[cfg(feature = "std")]
 #[test]
 fn a_requests_writes_stage_one_save_and_each_takes_its_step() {
     let storage = Arc::new(MemoryPersistence::default());
@@ -102,6 +115,7 @@ fn a_requests_writes_stage_one_save_and_each_takes_its_step() {
     assert!(!rebuilt.enable());
 }
 
+#[cfg(feature = "durable-writes")]
 #[test]
 fn a_request_that_stops_part_way_puts_storage_back_to_the_steps_it_took() {
     let storage = Arc::new(MemoryPersistence::default());
@@ -122,14 +136,15 @@ fn a_request_that_stops_part_way_puts_storage_back_to_the_steps_it_took() {
     assert_eq!(storage.saves(), 2);
     // The object is free: the next write stages at once.
     let enable = PropertyValue::Boolean(false);
-    let wait = staged(rights.stage_write(P::LOG_ENABLE, None, &enable));
+    let wait = staged(rights.stage_write(P::ENABLE, None, &enable));
     block_on(&wait);
-    write(&mut rights, P::LOG_ENABLE, None, enable).unwrap();
+    write(&mut rights, P::ENABLE, None, enable).unwrap();
     rights.release_staged_write(&wait);
     rights.wait_for_saves();
     assert_eq!(storage.saves(), 3);
 }
 
+#[cfg(feature = "durable-writes")]
 #[test]
 fn staging_ends_at_a_write_the_object_will_refuse_and_passes_a_null_by() {
     let storage = Arc::new(MemoryPersistence::default());
@@ -138,7 +153,7 @@ fn staging_ends_at_a_write_the_object_will_refuse_and_passes_a_null_by() {
     let writes = vec![
         // A NULL the object refuses as the wrong datatype, which the server
         // answers as a success that changes nothing (#1396).
-        pending(P::LOG_ENABLE, None, PropertyValue::Null),
+        pending(P::ENABLE, None, PropertyValue::Null),
         pending(
             P::DESCRIPTION,
             None,
@@ -147,11 +162,16 @@ fn staging_ends_at_a_write_the_object_will_refuse_and_passes_a_null_by() {
         pending(P::POSITIVE_ACCESS_RULES, None, octets(&rules)),
         // Past the end, so refused: the request makes nothing after it.
         pending(P::NEGATIVE_ACCESS_RULES, Some(1), octets(&rules)),
-        pending(P::LOG_ENABLE, None, PropertyValue::Boolean(false)),
+        pending(P::ENABLE, None, PropertyValue::Boolean(false)),
     ];
+    // The Description is kept with the rules (#2364).
+    let saved = AccessRightsSnapshot {
+        description: Some("door".into()),
+        ..positive_only(&rules)
+    };
     let wait = staged(rights.stage_writes(&writes));
     block_on(&wait);
-    assert_eq!(storage.snapshot(), Some(positive_only(&rules)));
+    assert_eq!(storage.snapshot(), Some(saved.clone()));
     assert_refused(
         make(&mut rights, &writes[0]),
         ErrorClass::PROPERTY,
@@ -167,10 +187,12 @@ fn staging_ends_at_a_write_the_object_will_refuse_and_passes_a_null_by() {
     rights.release_staged_write(&wait);
     rights.wait_for_saves();
     assert_eq!(storage.saves(), 1);
-    assert_eq!(storage.snapshot(), Some(positive_only(&rules)));
+    assert_eq!(storage.snapshot(), Some(saved));
     assert!(rights.enable());
 }
 
+// std: holds a save open on the writer thread.
+#[cfg(feature = "std")]
 #[test]
 fn a_write_the_object_wont_make_leaves_another_requests_staged_write_alone() {
     let storage = Arc::new(MemoryPersistence::default());
@@ -196,7 +218,7 @@ fn a_write_the_object_wont_make_leaves_another_requests_staged_write_alone() {
             ErrorCode::INVALID_DATA_TYPE,
         ),
         (
-            P::LOG_ENABLE,
+            P::ENABLE,
             None,
             PropertyValue::Null,
             ErrorCode::INVALID_DATA_TYPE,
@@ -217,7 +239,7 @@ fn a_write_the_object_wont_make_leaves_another_requests_staged_write_alone() {
     // The staged write still holds the object.
     let enable = PropertyValue::Boolean(false);
     assert!(matches!(
-        rights.stage_write(P::LOG_ENABLE, None, &enable),
+        rights.stage_write(P::ENABLE, None, &enable),
         StageStep::Busy(_)
     ));
     drop(held.go);
@@ -230,6 +252,7 @@ fn a_write_the_object_wont_make_leaves_another_requests_staged_write_alone() {
     assert_eq!(storage.snapshot(), Some(positive_only(&new)));
 }
 
+#[cfg(feature = "durable-writes")]
 #[test]
 fn a_failed_save_of_several_steps_drops_them_all_and_storage_keeps_the_served_state() {
     let storage = Arc::new(MemoryPersistence::default());

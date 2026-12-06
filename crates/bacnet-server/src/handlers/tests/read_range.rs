@@ -1,3 +1,5 @@
+use bacnet_objects::property_metadata::PropertyMetadata;
+use bacnet_objects::traits::{LogBuffer, Timed};
 use bacnet_types::error::RemoteError;
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -95,12 +97,20 @@ impl BACnetObject for ListObject {
         ))
     }
 
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        Cow::Owned(vec![self.property])
+    fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+        crate::test_rows::read_only(&[self.property])
     }
 
-    fn log_record_identities_internal(&self) -> Option<Vec<LogRecordIdentity>> {
-        self.identities.clone()
+    fn log_buffer(&self) -> Option<&dyn LogBuffer> {
+        self.identities.is_some().then_some(self as _)
+    }
+}
+
+/// Identities without a paged buffer: ReadRange reads Log_Buffer through
+/// `read_property` and selects by these.
+impl LogBuffer for ListObject {
+    fn record_identities(&self) -> Vec<LogRecordIdentity> {
+        self.identities.clone().unwrap_or_default()
     }
 }
 
@@ -533,7 +543,9 @@ impl ClockReader for FixedClock {
 #[test]
 fn purge_status_record_replaces_old_sequence_continuation() {
     let mut object = EventLogObject::new(7, "EL-7", 3).unwrap();
-    object.bind_clock_internal(Some(Arc::new(FixedClock)));
+    object.bind_clocks(
+        &bacnet_objects::traits::Clocks::default().with_clock(Some(Arc::new(FixedClock))),
+    );
     object.add_record(event_record(1)).unwrap();
     object.add_record(event_record(2)).unwrap();
     object
@@ -544,7 +556,11 @@ fn purge_status_record_replaces_old_sequence_continuation() {
             None,
         )
         .unwrap();
-    let status_sequence = object.log_record_identities_internal().unwrap()[0].sequence_number();
+    let status_sequence = object
+        .log_buffer()
+        .map(|log| log.record_identities())
+        .unwrap()[0]
+        .sequence_number();
     assert_eq!(status_sequence, 3);
     let oid = object.object_identifier();
     let mut db = ObjectDatabase::new();
@@ -617,7 +633,7 @@ fn item_encoding_error_keeps_response_byte_for_byte_unchanged() {
         |buf, item| {
             encoded += 1;
             if encoded == 2 {
-                Err(Error::Encoding("synthetic item encoding failure".into()))
+                Err(Error::encode("synthetic item encoding failure"))
             } else {
                 encode_property_value(buf, item)
             }
@@ -627,7 +643,7 @@ fn item_encoding_error_keeps_response_byte_for_byte_unchanged() {
 
     assert!(matches!(
         error,
-        Error::Encoding(message) if message == "synthetic item encoding failure"
+        Error::Encode(refused) if refused.label == "synthetic item encoding failure"
     ));
     assert_eq!(response, before);
 }

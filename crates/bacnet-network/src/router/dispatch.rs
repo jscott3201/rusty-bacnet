@@ -38,6 +38,9 @@ pub(super) struct Shared {
     pub(super) gate: Arc<ControlGate>,
     /// Each port's network number, by port index.
     pub(super) networks: Vec<u16>,
+    /// The data link of each port whose transport names one, in port order:
+    /// what a device hosted on the application port is checked against.
+    pub(super) data_links: Vec<bacnet_types::data_link::DataLink>,
     /// The throttles for the engine's per-frame warnings.
     pub(super) warnings: EngineWarnings,
     /// The smallest NPDU limits among the ports, as they change: what the
@@ -54,9 +57,19 @@ impl Shared {
             engine,
             gate,
             networks,
+            data_links: Vec::new(),
             warnings: EngineWarnings::default(),
             application_limits: watch::Sender::new(limits),
         }
+    }
+
+    /// With the ports' data links, for the application port to report.
+    pub(super) fn with_data_links(
+        mut self,
+        data_links: Vec<bacnet_types::data_link::DataLink>,
+    ) -> Self {
+        self.data_links = data_links;
+        self
     }
 
     /// Queue the startup announcements and send them on `send_txs`.
@@ -202,10 +215,10 @@ impl PortDispatch {
 /// messages and unroutable rejects drop without a word, as they did.
 fn log_discard(reason: Discard, port: u8, source_len: usize) {
     match reason {
-        Discard::SourceTooLong { .. } => warn!(
+        Discard::LinkSourceLength { .. } => warn!(
             octets = source_len,
             limit = MAX_MAC_LEN,
-            "Dropping a frame whose link-layer source MAC is over the limit"
+            "Dropping a frame whose link-layer source MAC is empty or over the limit"
         ),
         Discard::AddressTooLong { field, length } => {
             warn!(
@@ -235,6 +248,7 @@ fn log_discard(reason: Discard, port: u8, source_len: usize) {
         | Discard::Denied
         | Discard::BadMessage
         | Discard::Unroutable => {}
+        Discard::Isolated => debug!(port, "Router dropped a frame between two isolated ports"),
         // A reason a later engine adds.
         _ => debug!(port, ?reason, "Router dropped a frame"),
     }

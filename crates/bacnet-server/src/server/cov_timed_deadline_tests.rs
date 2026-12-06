@@ -10,6 +10,8 @@ use super::cov_wire_test_support::*;
 use super::*;
 use tokio::time::Instant as TokioInstant;
 
+mod hold_off;
+
 const DELAY: u32 = 10;
 
 /// Wait until just before `DELAY` seconds after `since`; nothing goes out yet.
@@ -25,7 +27,7 @@ async fn nothing_before_the_deadline(h: &Harness, since: TokioInstant) {
 async fn notification_at_the_deadline(
     h: &Harness,
     since: TokioInstant,
-) -> bacnet_services::cov_multiple::COVNotificationMultipleRequest {
+) -> bacnet_services::cov_multiple::CovNotificationMultipleRequest {
     let report = h.notification().await;
     let elapsed = since.elapsed();
     let delay = Duration::from_secs(u64::from(DELAY));

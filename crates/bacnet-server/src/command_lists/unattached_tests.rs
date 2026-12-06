@@ -67,7 +67,11 @@ async fn refused_run_dropped_while_waiting_for_the_database_still_ends() {
     let db = Arc::new(RwLock::new(objects));
     let runs = take(&db, ch1).await;
     let (started, _queued) = mpsc::unbounded_channel();
-    let host = Unattached { db: &db, started };
+    let host = Unattached {
+        db: &db,
+        started,
+        gone: &AtomicBool::new(false),
+    };
     // CH-1's run is queued by CH-1's own write, so it's refused; the wait
     // for the database to end it is cut short.
     let reader = db.read().await;
@@ -115,7 +119,11 @@ async fn refused_command_run_marks_every_command_unsuccessful() {
     let db = Arc::new(RwLock::new(objects));
     let runs = take(&db, cmd1).await;
     let (started, _queued) = mpsc::unbounded_channel();
-    let host = Unattached { db: &db, started };
+    let host = Unattached {
+        db: &db,
+        started,
+        gone: &AtomicBool::new(false),
+    };
     assert!(admit(&host, &parent(cmd1), runs, |_| {}).await.is_err());
     let objects = db.read().await;
     for property in [
@@ -183,7 +191,7 @@ async fn unattached_channel_member_in_another_device_fails_unsent() {
     write_pv(&mut objects, ch1, PropertyValue::Real(4.0));
     let db = Arc::new(RwLock::new(objects));
     let runs = take(&db, ch1).await;
-    run_unattached(&db, runs).await;
+    run_unattached(&db, runs, &AtomicBool::new(false)).await;
     let objects = db.read().await;
     assert_eq!(
         read(&objects, ch1, PropertyIdentifier::WRITE_STATUS),
@@ -197,4 +205,83 @@ async fn unattached_channel_member_in_another_device_fails_unsent() {
         read(&objects, ao1, PropertyIdentifier::PRESENT_VALUE),
         PropertyValue::Real(4.0)
     );
+}
+
+/// A write for a run that is no longer its object's current one is refused
+/// under the write's own guard and changes nothing (#2265); the same write
+/// for the current run is made.
+#[tokio::test]
+async fn a_write_for_a_stale_run_is_refused_under_its_guard() {
+    let cmd1 = oid(ObjectType::COMMAND, 1);
+    let ao1 = oid(ObjectType::ANALOG_OUTPUT, 1);
+    let mut objects = ObjectDatabase::new();
+    objects
+        .add(Box::new(
+            bacnet_objects::device::DeviceObject::new(
+                bacnet_objects::device::DeviceConfig::default(),
+            )
+            .unwrap(),
+        ))
+        .unwrap();
+    objects
+        .add(Box::new(
+            bacnet_objects::analog::AnalogOutputObject::new(1, "AO-1", EngineeringUnits::PERCENT)
+                .unwrap(),
+        ))
+        .unwrap();
+    objects
+        .add(Box::new(CommandObject::new(1, "CMD-1").unwrap()))
+        .unwrap();
+    let current = objects
+        .get(&cmd1)
+        .and_then(|object| object.command_runner())
+        .unwrap()
+        .command_generation();
+    let db = Arc::new(RwLock::new(objects));
+    let (started, _queued) = mpsc::unbounded_channel();
+    let host = Unattached {
+        db: &db,
+        started,
+        gone: &AtomicBool::new(false),
+    };
+    let command = BACnetActionCommand {
+        device_identifier: None,
+        object_identifier: ao1,
+        property_identifier: PropertyIdentifier::PRESENT_VALUE,
+        property_array_index: None,
+        property_value: PropertyValue::Real(40.0),
+        priority: Some(8),
+        post_delay: None,
+        quit_on_failure: false,
+        write_successful: false,
+    };
+    let slot8 = |db: &ObjectDatabase| {
+        db.get(&ao1)
+            .unwrap()
+            .read_property(PropertyIdentifier::PRIORITY_ARRAY, Some(8))
+            .unwrap()
+    };
+    // Generation 0 is never handed out.
+    let stale = CommandRun {
+        generation: 0,
+        ..parent(cmd1)
+    };
+    let refused = host.write(&stale, &command).await.unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            bacnet_types::error::Error::Remote(bacnet_types::error::RemoteError::Error {
+                class: bacnet_types::enums::ErrorClass::OBJECT,
+                code: bacnet_types::enums::ErrorCode::UNKNOWN_OBJECT,
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(slot8(&*db.read().await), PropertyValue::Null);
+    let run = CommandRun {
+        generation: current,
+        ..parent(cmd1)
+    };
+    host.write(&run, &command).await.unwrap();
+    assert_eq!(slot8(&*db.read().await), PropertyValue::Real(40.0));
 }

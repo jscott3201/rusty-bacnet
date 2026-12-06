@@ -273,13 +273,21 @@ impl Forwarding {
     /// I-Am handler does, and let what waited for it go out.
     pub(super) async fn hear_i_am(&self, instance: u32, mac: &[u8]) {
         let device = ObjectIdentifier::new(ObjectType::DEVICE, instance).unwrap();
-        self.services.device_bindings.write().await.observe_i_am_at(
+        let mut table = self.services.device_bindings.write().await;
+        table.hear_i_am_at(
             device,
-            mac,
-            None,
+            super::device_bindings::IAmFrom {
+                mac,
+                routed: None,
+                local_network: None,
+            },
             Instant::now(),
             |_| false,
+            None,
         );
+        // The Who-Is's wait ends with this its one answer (#2825).
+        table.decide_for_test(device);
+        drop(table);
         for _ in 0..16 {
             tokio::task::yield_now().await;
         }
@@ -304,11 +312,16 @@ impl Forwarding {
     /// Configure Device `instance` as the local node at `mac`.
     pub(super) async fn bind_device(&self, instance: u32, mac: &[u8]) {
         let device = ObjectIdentifier::new(ObjectType::DEVICE, instance).unwrap();
+        self.bind(DeviceBinding::local(device, mac).unwrap()).await;
+    }
+
+    /// Configure `binding`.
+    pub(super) async fn bind(&self, binding: DeviceBinding) {
         self.services
             .device_bindings
             .write()
             .await
-            .insert_configured(DeviceBinding::local(device, mac).unwrap(), |_| false)
+            .insert_configured(binding, |_| false)
             .unwrap();
     }
 }
@@ -568,7 +581,7 @@ async fn a_lapsed_subscription_is_not_forwarded_to() {
     let read = Arc::clone(&nanos);
     let clock: Arc<MonotonicClock> =
         Arc::new(move || Duration::from_nanos(read.load(Ordering::SeqCst)));
-    db.set_monotonic_clock_internal(Some(clock));
+    db.set_monotonic_clock(Some(clock));
     let forwarding = Forwarding::new(db);
     assert_eq!(
         forwarding

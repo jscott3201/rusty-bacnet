@@ -139,7 +139,8 @@ async fn held(db: &Arc<RwLock<ObjectDatabase>>) -> Vec<u64> {
         .await
         .get(&audit_log())
         .unwrap()
-        .audit_log_storage_internal()
+        .audit_log()
+        .map(|log| log.storage())
         .unwrap()
         .retained_records()
         .iter()
@@ -153,7 +154,8 @@ async fn first_status(db: &Arc<RwLock<ObjectDatabase>>) -> LogStatus {
     let records = db
         .get(&audit_log())
         .unwrap()
-        .audit_log_storage_internal()
+        .audit_log()
+        .map(|log| log.storage())
         .unwrap()
         .retained_records();
     match &records.front().expect("a record is held").record.datum {
@@ -212,6 +214,27 @@ async fn queried(db: &Arc<RwLock<ObjectDatabase>>) -> Vec<u64> {
         .iter()
         .map(|record| record.sequence_number)
         .collect()
+}
+
+/// Return once the log holds nothing staged: a dropped purge's task lets
+/// go of its stage when it next runs and sees its caller gone (#2772).
+async fn stage_released(db: &Arc<RwLock<ObjectDatabase>>) {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let staged = db
+                .write()
+                .await
+                .get_mut(&audit_log())
+                .and_then(|log| log.durable_writes())
+                .is_some_and(|writes| writes.has_staged_write());
+            if !staged {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("a dropped purge's task never let go of its stage");
 }
 
 async fn started(started: mpsc::Receiver<()>) -> mpsc::Receiver<()> {
@@ -429,5 +452,97 @@ async fn a_paused_clock_stands_still_while_a_purge_commits() {
     assert!(!timer.is_finished());
     timer.abort();
     assert_eq!(held(server.database()).await, [1]);
+    stop(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_purge_dropped_during_its_commit_leaves_the_log_served_and_storage_put_back() {
+    let storage = Arc::new(HeldStorage::default());
+    let server = server(&storage).await;
+    let db = Arc::clone(server.database());
+    assert!(matches!(notify(&db, 1).await, Apdu::SimpleAck(_)));
+    let before = storage.committed();
+    let busy = super::super::durable_writes::busy_waits(&db);
+    let log = audit_log();
+
+    // The purge's commit starts, and the caller drops the purge there.
+    let (started_rx, go) = storage.hold();
+    tokio::select! {
+        _ = server.purge_audit_log(&log) => panic!("the held commit finished"),
+        _started = started(started_rx) => {}
+    }
+    // The purge waits in a task of the server's, which lets go of what it
+    // staged once it next runs and sees its caller gone (#2772): on this
+    // runtime that can come after the test's next step, so wait for it.
+    stage_released(&db).await;
+    // The log never served the purge, and what the purge staged is gone: the
+    // log queued a commit of what it serves behind the held one.
+    assert_eq!(held(&db).await, [1]);
+    drop(go);
+    let wanted = before.clone();
+    let probe = Arc::clone(&storage);
+    let put_back = tokio::task::spawn_blocking(move || {
+        let deadline = std::time::Instant::now() + WAIT;
+        while std::time::Instant::now() < deadline {
+            let saved = probe.committed();
+            if saved.records == wanted.records
+                && saved.total_record_count == wanted.total_record_count
+            {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    })
+    .await
+    .unwrap();
+    assert!(put_back, "storage kept a purge the log never served");
+
+    // The next purge finds the log free and goes through.
+    tokio::time::timeout(WAIT, server.purge_audit_log(&audit_log()))
+        .await
+        .expect("the next purge ends")
+        .unwrap();
+    assert_eq!(
+        super::super::durable_writes::busy_waits(&db),
+        busy,
+        "the next purge found the log busy with a forgotten stage"
+    );
+    assert_eq!(held(&db).await, [2]);
+    stop(server).await;
+}
+
+/// The interleaving the test above waits out, made on purpose: a purge
+/// dropped during its commit and made again at once, with no yield
+/// between, finds the first purge's stage still held, as that purge's task
+/// has not run yet (#2772). The second purge waits on the busy path until
+/// that task lets go, then lands.
+#[tokio::test]
+async fn a_purge_made_again_at_once_after_a_drop_waits_out_the_stage() {
+    let storage = Arc::new(HeldStorage::default());
+    let server = server(&storage).await;
+    let db = Arc::clone(server.database());
+    assert!(matches!(notify(&db, 1).await, Apdu::SimpleAck(_)));
+    let busy = super::super::durable_writes::busy_waits(&db);
+    let log = audit_log();
+    let (started_rx, go) = storage.hold();
+    tokio::select! {
+        _ = server.purge_audit_log(&log) => panic!("the held commit finished"),
+        _started = started(started_rx) => {}
+    }
+    let mut again = Box::pin(server.purge_audit_log(&log));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(again.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(
+        super::super::durable_writes::busy_waits(&db),
+        busy + 1,
+        "the second purge found the first's stage"
+    );
+    drop(go);
+    tokio::time::timeout(WAIT, again)
+        .await
+        .expect("the second purge never landed")
+        .unwrap();
+    assert_eq!(held(&db).await, [2]);
     stop(server).await;
 }

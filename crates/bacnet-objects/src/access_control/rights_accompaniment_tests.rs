@@ -3,10 +3,13 @@
 //! refusals; and, with persistence, a written Accompaniment kept across a
 //! restart and saved off the database lock like the rule arrays (#1392).
 
+#[cfg_attr(not(feature = "durable-writes"), allow(unused_imports))]
 use super::test_storage::{MemoryPersistence, assert_refused, block_on, persistent, write};
 use super::*;
+#[cfg_attr(not(feature = "durable-writes"), allow(unused_imports))]
 use crate::durable::{DurableWrites, StageStep};
 use crate::property_metadata::{PropertyConformance, PropertyWriteCapability};
+use crate::property_metadata::{is_array_property, is_writable_property};
 use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier as P};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -54,16 +57,22 @@ fn assert_property_error<T>(result: Result<T, Error>, code: ErrorCode) {
 /// Whether Accompaniment is in Property_List and the metadata, and how the
 /// metadata describes it.
 fn assert_listed(rights: &AccessRightsObject, listed: bool) {
-    assert_eq!(rights.property_list().contains(&P::ACCOMPANIMENT), listed);
+    assert_eq!(
+        crate::property_metadata::has_property(&rights.property_metadata(), P::ACCOMPANIMENT),
+        listed
+    );
     let metadata = rights.property_metadata();
     let row = metadata
         .iter()
         .find(|row| row.property_identifier == P::ACCOMPANIMENT);
     assert_eq!(row.is_some(), listed);
-    assert_eq!(rights.is_writable_property(P::ACCOMPANIMENT), listed);
+    assert_eq!(is_writable_property(rights, P::ACCOMPANIMENT), listed);
     // Never required, and never an array.
-    assert!(!rights.required_properties().contains(&P::ACCOMPANIMENT));
-    assert!(!rights.is_array_property(P::ACCOMPANIMENT));
+    assert!(
+        !crate::property_metadata::required_properties(&rights.property_metadata())
+            .any(|required| required == P::ACCOMPANIMENT)
+    );
+    assert!(!is_array_property(rights, P::ACCOMPANIMENT));
     if let Some(row) = row {
         assert_eq!(row.conformance, PropertyConformance::Optional);
         assert_eq!(row.write_capability, PropertyWriteCapability::Always);
@@ -72,7 +81,7 @@ fn assert_listed(rights: &AccessRightsObject, listed: bool) {
         let order: Vec<_> = metadata.iter().map(|row| row.property_identifier).collect();
         assert_eq!(
             &order[order.len() - 3..],
-            [P::LOG_ENABLE, P::ACCOMPANIMENT, P::PROPERTY_LIST]
+            [P::ENABLE, P::ACCOMPANIMENT, P::PROPERTY_LIST]
         );
     }
 }
@@ -367,7 +376,7 @@ fn a_written_accompaniment_survives_a_rebuild_and_wins_over_the_setter() {
     for property in [
         P::POSITIVE_ACCESS_RULES,
         P::NEGATIVE_ACCESS_RULES,
-        P::LOG_ENABLE,
+        P::ENABLE,
     ] {
         assert!(!rebuilt.property_saved(property), "{property:?}");
     }
@@ -418,6 +427,7 @@ fn a_saved_accompaniment_the_setter_refuses_refuses_the_object() {
     }
 }
 
+#[cfg(feature = "durable-writes")]
 #[test]
 fn an_accompaniment_write_stages_only_while_the_row_is_served() {
     let storage = Arc::new(MemoryPersistence::default());

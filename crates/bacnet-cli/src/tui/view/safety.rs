@@ -3,6 +3,7 @@
 //! the ledger and the exit guard.
 
 use bacnet_ops::label::object_label;
+use bacnet_ops::target::AddressStyle;
 use bacnet_types::enums::EnableDisable;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -22,13 +23,15 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, modal: &Modal, them
     let (title, lines) = match modal {
         Modal::Arm(form) => (" Arm a write session ".to_string(), arm(app, form, theme)),
         Modal::Write {
+            at,
             device,
             object,
             relinquish,
             form,
         } => {
             let what = if *relinquish { "Relinquish" } else { "Write" };
-            let title = format!(" {what}: device {device} {} ", object_label(*object));
+            let at = at.styled(app.style);
+            let title = format!(" {what}: device {device} ({at}) {} ", object_label(*object));
             (title, write_form(*relinquish, form, theme))
         }
         Modal::Waiting { what, .. } => (
@@ -43,14 +46,30 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, modal: &Modal, them
             password(request, typed, theme),
         ),
         Modal::Confirm {
+            req,
             change,
             typed,
             error,
             ..
-        } => (
-            format!(" Confirm ({}) ", tier_name(&change.gate())),
-            confirm(change, typed, error.as_deref(), theme),
-        ),
+        } => {
+            // The key guard runs from the first frame that shows it.
+            app.drawing_confirm(*req);
+            let tier = tier_name(&change.gate());
+            let lines = confirm(change, app.style, typed, error.as_deref(), theme);
+            // An attached agent's request (#2185): who asks, and the queue.
+            match app.safety.agents.banner(*req) {
+                Some((who, queue)) => {
+                    let mut banner = vec![
+                        Line::styled(who, theme.danger()),
+                        Line::styled(queue, theme.dim()),
+                        Line::raw(""),
+                    ];
+                    banner.extend(lines);
+                    (format!(" Agent request: confirm ({tier}) "), banner)
+                }
+                None => (format!(" Confirm ({tier}) "), lines),
+            }
+        }
         Modal::Result(outcomes) => (" Result ".to_string(), result(outcomes, theme)),
         Modal::Ledger { notice, confirm } => (
             format!(" Session ledger ({}) ", app.safety.ledger.len()),
@@ -147,9 +166,20 @@ fn tier_name(gate: &Gate) -> &'static str {
     }
 }
 
+/// A value as a device (or an agent) gave it, for the dialog: control and
+/// invisible format characters out, cut to 80 characters.
+fn value_text(text: &str) -> String {
+    let clean = super::sanitize(text);
+    match clean.char_indices().nth(80) {
+        Some((cut, _)) => format!("{}…", &clean[..cut]),
+        None => clean,
+    }
+}
+
 fn item_lines(item: &Planned, theme: &Theme) -> Vec<Line<'static>> {
     let mut lines = vec![Line::styled(item.label(), theme.accent())];
-    let before = item.before.as_ref().map(|b| b.text.clone());
+    let before = item.before.as_ref().map(|b| value_text(&b.text));
+    let after = value_text(&item.value.text);
     if let Some(priority) = item.priority {
         let slot = match (item.occupancy, &before) {
             (Occupancy::Empty, _) => "empty".to_string(),
@@ -157,20 +187,20 @@ fn item_lines(item: &Planned, theme: &Theme) -> Vec<Line<'static>> {
             (_, Some(text)) => format!("{text} (another commander's)"),
             (_, None) => "?".into(),
         };
-        lines.push(Line::raw(format!(
-            "  slot {priority}: {slot} -> {}",
-            item.value.text
-        )));
+        lines.push(Line::raw(format!("  slot {priority}: {slot} -> {after}")));
     } else {
         lines.push(Line::raw(format!(
-            "  value: {} -> {}",
+            "  value: {} -> {after}",
             before.as_deref().unwrap_or("?"),
-            item.value.text
         )));
     }
     match &item.effect {
         Effect::Changes { from, to } => lines.push(Line::styled(
-            format!("  Present_Value will change: {from} -> {to}"),
+            format!(
+                "  Present_Value will change: {} -> {}",
+                value_text(from),
+                value_text(to)
+            ),
             theme.warn(),
         )),
         Effect::Unchanged {
@@ -181,7 +211,9 @@ fn item_lines(item: &Planned, theme: &Theme) -> Vec<Line<'static>> {
         Effect::Unchanged { held_by: None } => {
             lines.push(Line::raw("  Present_Value will not change"))
         }
-        Effect::NotPresentValue => {}
+        // The tool's planner treats unread slots as no Priority_Array, so
+        // it never makes Unknown.
+        Effect::NotPresentValue | Effect::Unknown => {}
     }
     if let Some(oos) = item.out_of_service {
         lines.push(Line::styled(
@@ -217,8 +249,9 @@ fn password(request: &Request, typed: &Secret, theme: &Theme) -> Vec<Line<'stati
     ]
 }
 
-/// What a device management request will do, for its confirmation.
-fn request_lines(request: &Request, theme: &Theme) -> Vec<Line<'static>> {
+/// What a device management request will do, for its confirmation, and
+/// the address it goes to, written as the link writes it.
+fn request_lines(request: &Request, style: AddressStyle, theme: &Theme) -> Vec<Line<'static>> {
     let warning = match request.action {
         Action::Dcc { .. } => {
             "The device may stop answering or initiating BACnet traffic until enabled again."
@@ -232,6 +265,7 @@ fn request_lines(request: &Request, theme: &Theme) -> Vec<Line<'static>> {
     };
     let mut lines = vec![
         Line::styled(request.label(), theme.accent()),
+        Line::raw(format!("  address: {}", request.at.styled(style))),
         Line::raw(format!("  password: {password}")),
         Line::styled(format!("  ! {warning}"), theme.warn()),
     ];
@@ -256,27 +290,45 @@ fn request_lines(request: &Request, theme: &Theme) -> Vec<Line<'static>> {
     lines
 }
 
-fn confirm(change: &Change, typed: &str, error: Option<&str>, theme: &Theme) -> Vec<Line<'static>> {
+/// The confirmation: what goes where (the device and its address, the one
+/// the change is bound to, #2560), and the tier's keys.
+fn confirm(
+    change: &Change,
+    style: AddressStyle,
+    typed: &str,
+    error: Option<&str>,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let (gate, why_t3) = match change {
         Change::Write(preview) => {
-            if preview.batch {
-                lines.push(Line::raw(format!(
-                    "One WritePropertyMultiple of {} write(s) to device {}:",
+            let at = preview.address.styled(style);
+            lines.push(Line::raw(if preview.batch {
+                format!(
+                    "One WritePropertyMultiple of {} write(s) to device {} at {at}:",
                     preview.items.len(),
                     preview.device
-                )));
-            }
+                )
+            } else {
+                format!("One WriteProperty to device {} at {at}:", preview.device)
+            }));
             for item in &preview.items {
                 lines.extend(item_lines(item, theme));
             }
-            (
-                preview.gate.clone(),
-                "T3: this commands a life-safety, critical or reserved priority.",
-            )
+            // Over MCP a Relinquish_Default write is T3 at any priority.
+            let fallback = preview.items.iter().any(|item| {
+                item.spec.property == bacnet_types::enums::PropertyIdentifier::RELINQUISH_DEFAULT
+                    && !matches!(item.priority, Some(1 | 2 | 5 | 6))
+            });
+            let why = if fallback {
+                "T3: Relinquish_Default is the value the point falls back to with every slot empty."
+            } else {
+                "T3: this commands a life-safety, critical or reserved priority."
+            };
+            (preview.gate.clone(), why)
         }
         Change::Device(request) => {
-            lines.extend(request_lines(request, theme));
+            lines.extend(request_lines(request, style, theme));
             (
                 request.gate(),
                 "T3: device management reaches the whole device.",

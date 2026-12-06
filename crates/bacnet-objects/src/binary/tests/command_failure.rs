@@ -1,4 +1,7 @@
 use super::super::*;
+use crate::event::test_clock::{test_now, test_tick};
+use crate::property_metadata::is_writable_property;
+use crate::traits::EventReporting as _;
 use bacnet_types::enums::{EventState, EventType};
 
 fn write_enumerated(object: &mut BinaryOutputObject, property: PropertyIdentifier, value: u32) {
@@ -49,11 +52,14 @@ fn bo_feedback_value_round_trips_and_is_advertised_writable() {
             .unwrap(),
         PropertyValue::Enumerated(1)
     );
-    assert!(
-        bo.property_list()
-            .contains(&PropertyIdentifier::FEEDBACK_VALUE)
-    );
-    assert!(bo.is_writable_property(PropertyIdentifier::FEEDBACK_VALUE));
+    assert!(crate::property_metadata::has_property(
+        &bo.property_metadata(),
+        PropertyIdentifier::FEEDBACK_VALUE
+    ));
+    assert!(is_writable_property(
+        &bo,
+        PropertyIdentifier::FEEDBACK_VALUE
+    ));
     assert!(
         bo.write_property(
             PropertyIdentifier::FEEDBACK_VALUE,
@@ -100,7 +106,7 @@ fn bo_fresh_object_reports_nothing_when_detection_is_enabled() {
     let mut bo = BinaryOutputObject::new(1, "BO-1").unwrap();
     set_detection_enabled(&mut bo, true);
 
-    assert_eq!(bo.evaluate_intrinsic_reporting(), None);
+    assert_eq!(bo.evaluate_intrinsic_reporting(test_now()), None);
     assert_eq!(
         bo.read_property(PropertyIdentifier::EVENT_STATE, None)
             .unwrap(),
@@ -120,7 +126,7 @@ fn bo_disabling_detection_discards_an_in_flight_time_delay_countdown() {
     /// seeded by the probe or by the first tick.
     fn ticks_until_offnormal(bo: &mut BinaryOutputObject) -> usize {
         for n in 1..20 {
-            if let Some(outcome) = bo.tick_intrinsic_reporting() {
+            if let Some(outcome) = bo.tick_intrinsic_reporting(test_tick()) {
                 assert_eq!(outcome.change.to, EventState::OFFNORMAL);
                 return n;
             }
@@ -140,8 +146,8 @@ fn bo_disabling_detection_discards_an_in_flight_time_delay_countdown() {
     write_enumerated(&mut cycled, PropertyIdentifier::PRESENT_VALUE, 1);
 
     // Spend part of the countdown, then disable and re-enable.
-    assert_eq!(cycled.evaluate_intrinsic_reporting(), None);
-    assert_eq!(cycled.tick_intrinsic_reporting(), None);
+    assert_eq!(cycled.evaluate_intrinsic_reporting(test_now()), None);
+    assert_eq!(cycled.tick_intrinsic_reporting(test_tick()), None);
     set_detection_enabled(&mut cycled, false);
     set_detection_enabled(&mut cycled, true);
 
@@ -161,7 +167,9 @@ fn bo_command_failure_uses_present_and_feedback_values() {
     set_detection_enabled(&mut disagreeing, true);
     write_enumerated(&mut disagreeing, PropertyIdentifier::PRESENT_VALUE, 1);
 
-    let outcome = disagreeing.evaluate_intrinsic_reporting().unwrap();
+    let outcome = disagreeing
+        .evaluate_intrinsic_reporting(test_now())
+        .unwrap();
     assert_eq!(outcome.change.to, EventState::OFFNORMAL);
     assert_eq!(outcome.event_type, EventType::COMMAND_FAILURE);
 
@@ -170,7 +178,7 @@ fn bo_command_failure_uses_present_and_feedback_values() {
     write_enumerated(&mut agreeing, PropertyIdentifier::FEEDBACK_VALUE, 1);
     write_enumerated(&mut agreeing, PropertyIdentifier::PRESENT_VALUE, 1);
 
-    assert_eq!(agreeing.evaluate_intrinsic_reporting(), None);
+    assert_eq!(agreeing.evaluate_intrinsic_reporting(test_now()), None);
     assert_eq!(
         agreeing
             .read_property(PropertyIdentifier::EVENT_STATE, None)
@@ -179,6 +187,7 @@ fn bo_command_failure_uses_present_and_feedback_values() {
     );
 }
 
+#[cfg(feature = "event-reporting")]
 #[test]
 fn bo_time_delay_gates_command_failure() {
     let mut bo = BinaryOutputObject::new(1, "BO-1").unwrap();
@@ -192,9 +201,9 @@ fn bo_time_delay_gates_command_failure() {
     .unwrap();
     write_enumerated(&mut bo, PropertyIdentifier::PRESENT_VALUE, 1);
 
-    assert_eq!(bo.evaluate_intrinsic_reporting(), None);
-    assert_eq!(bo.tick_intrinsic_reporting(), None);
-    let proposal = bo.tick_intrinsic_reporting().unwrap();
+    assert_eq!(bo.evaluate_intrinsic_reporting(test_now()), None);
+    assert_eq!(bo.tick_intrinsic_reporting(test_tick()), None);
+    let proposal = bo.tick_intrinsic_reporting(test_tick()).unwrap();
     let outcome = crate::event::commit_test_proposal(&mut bo, proposal);
     assert_eq!(outcome.change.to, EventState::OFFNORMAL);
     assert_eq!(outcome.event_type, EventType::COMMAND_FAILURE);
@@ -205,6 +214,7 @@ fn bo_time_delay_gates_command_failure() {
 /// pTimeDelayNormal (condition (b)). Both are commissioned as properties here
 /// — no direct field access — so the wiring from Time_Delay_Normal through
 /// the detector is exercised end to end at object level.
+#[cfg(feature = "event-reporting")]
 #[test]
 fn bo_time_delay_normal_selects_the_return_to_normal_delay() {
     let mut bo = BinaryOutputObject::new(1, "BO-1").unwrap();
@@ -225,9 +235,9 @@ fn bo_time_delay_normal_selects_the_return_to_normal_delay() {
     .unwrap();
     write_enumerated(&mut bo, PropertyIdentifier::PRESENT_VALUE, 1);
 
-    assert_eq!(bo.evaluate_intrinsic_reporting(), None);
-    assert_eq!(bo.tick_intrinsic_reporting(), None);
-    let proposal = bo.tick_intrinsic_reporting().unwrap();
+    assert_eq!(bo.evaluate_intrinsic_reporting(test_now()), None);
+    assert_eq!(bo.tick_intrinsic_reporting(test_tick()), None);
+    let proposal = bo.tick_intrinsic_reporting(test_tick()).unwrap();
     let outcome = crate::event::commit_test_proposal(&mut bo, proposal);
     assert_eq!(
         outcome.change.to,
@@ -238,18 +248,18 @@ fn bo_time_delay_normal_selects_the_return_to_normal_delay() {
 
     write_enumerated(&mut bo, PropertyIdentifier::FEEDBACK_VALUE, 1);
     assert_eq!(
-        bo.evaluate_intrinsic_reporting(),
+        bo.evaluate_intrinsic_reporting(test_now()),
         None,
         "condition (b): agreement only seeds the NORMAL countdown"
     );
     for _ in 0..3 {
         assert_eq!(
-            bo.tick_intrinsic_reporting(),
+            bo.tick_intrinsic_reporting(test_tick()),
             None,
             "Time_Delay_Normal = 4 must hold the NORMAL state off"
         );
     }
-    let outcome = bo.tick_intrinsic_reporting().unwrap();
+    let outcome = bo.tick_intrinsic_reporting(test_tick()).unwrap();
     assert_eq!(outcome.change.from, EventState::OFFNORMAL);
     assert_eq!(outcome.change.to, EventState::NORMAL);
     assert_eq!(outcome.event_type, EventType::COMMAND_FAILURE);
@@ -263,7 +273,9 @@ fn bo_event_enable_to_offnormal_bit_controls_distribution() {
         write_event_enable(&mut bo, encoded);
         write_enumerated(&mut bo, PropertyIdentifier::PRESENT_VALUE, 1);
         assert_eq!(
-            bo.evaluate_intrinsic_reporting().unwrap().distribute,
+            bo.evaluate_intrinsic_reporting(test_now())
+                .unwrap()
+                .distribute,
             expected
         );
     }
@@ -274,8 +286,8 @@ fn bo_detection_enable_is_a_disabled_by_default_invariant() {
     let mut bo = BinaryOutputObject::new(1, "BO-1").unwrap();
     write_enumerated(&mut bo, PropertyIdentifier::PRESENT_VALUE, 1);
 
-    assert_eq!(bo.evaluate_intrinsic_reporting(), None);
-    assert_eq!(bo.tick_intrinsic_reporting(), None);
+    assert_eq!(bo.evaluate_intrinsic_reporting(test_now()), None);
+    assert_eq!(bo.tick_intrinsic_reporting(test_tick()), None);
     assert_eq!(
         bo.read_property(PropertyIdentifier::EVENT_STATE, None)
             .unwrap(),
@@ -292,16 +304,19 @@ fn bo_detection_enable_is_a_disabled_by_default_invariant() {
 
     bo.event_detector.time_delay = 2;
     set_detection_enabled(&mut bo, true);
-    assert_eq!(bo.evaluate_intrinsic_reporting(), None);
-    bo.event_detection_enable = false;
+    assert_eq!(bo.evaluate_intrinsic_reporting(test_now()), None);
+    bo.core.event_detection_enable = false;
     let pending = bo.event_detector.pending.clone();
-    assert_eq!(bo.tick_intrinsic_reporting(), None);
+    assert_eq!(bo.tick_intrinsic_reporting(test_tick()), None);
     assert_eq!(bo.event_detector.pending, pending);
 
     set_detection_enabled(&mut bo, true);
     bo.event_detector.time_delay = 0;
     assert_eq!(
-        bo.evaluate_intrinsic_reporting().unwrap().change.to,
+        bo.evaluate_intrinsic_reporting(test_now())
+            .unwrap()
+            .change
+            .to,
         EventState::OFFNORMAL
     );
     bo.event_detector.acked_transitions = bacnet_types::bitstring::EventTransitionBits::empty();
@@ -320,10 +335,10 @@ fn bo_detection_enable_is_a_disabled_by_default_invariant() {
             data: vec![0xe0],
         }
     );
-    assert_eq!(bo.evaluate_intrinsic_reporting(), None);
-    assert_eq!(bo.tick_intrinsic_reporting(), None);
+    assert_eq!(bo.evaluate_intrinsic_reporting(test_now()), None);
+    assert_eq!(bo.tick_intrinsic_reporting(test_tick()), None);
 
-    bo.reliability = Reliability::NO_SENSOR;
+    bo.core.reliability = Reliability::NO_SENSOR;
     assert_eq!(
         bo.read_property(PropertyIdentifier::STATUS_FLAGS, None)
             .unwrap(),
@@ -337,11 +352,14 @@ fn bo_detection_enable_is_a_disabled_by_default_invariant() {
             .unwrap(),
         PropertyValue::Boolean(false)
     );
-    assert!(
-        bo.property_list()
-            .contains(&PropertyIdentifier::EVENT_DETECTION_ENABLE)
-    );
-    assert!(bo.is_writable_property(PropertyIdentifier::EVENT_DETECTION_ENABLE));
+    assert!(crate::property_metadata::has_property(
+        &bo.property_metadata(),
+        PropertyIdentifier::EVENT_DETECTION_ENABLE
+    ));
+    assert!(is_writable_property(
+        &bo,
+        PropertyIdentifier::EVENT_DETECTION_ENABLE
+    ));
 }
 
 #[test]
@@ -385,7 +403,10 @@ fn bo_generic_event_properties_round_trip_and_match_pics() {
         )
         .is_err()
     );
-    assert!(!bo.is_writable_property(PropertyIdentifier::ACKED_TRANSITIONS));
+    assert!(!is_writable_property(
+        &bo,
+        PropertyIdentifier::ACKED_TRANSITIONS
+    ));
 
     for property in [
         PropertyIdentifier::EVENT_ENABLE,
@@ -393,8 +414,11 @@ fn bo_generic_event_properties_round_trip_and_match_pics() {
         PropertyIdentifier::NOTIFY_TYPE,
         PropertyIdentifier::NOTIFICATION_CLASS,
     ] {
-        assert!(bo.property_list().contains(&property));
-        assert!(bo.is_writable_property(property));
+        assert!(crate::property_metadata::has_property(
+            &bo.property_metadata(),
+            property
+        ));
+        assert!(is_writable_property(&bo, property));
     }
     assert!(
         bo.write_property(
@@ -405,5 +429,5 @@ fn bo_generic_event_properties_round_trip_and_match_pics() {
         )
         .is_err()
     );
-    assert!(!bo.is_writable_property(PropertyIdentifier::EVENT_STATE));
+    assert!(!is_writable_property(&bo, PropertyIdentifier::EVENT_STATE));
 }

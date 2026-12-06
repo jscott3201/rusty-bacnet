@@ -4,8 +4,8 @@ use super::*;
 use bacnet_encoding::apdu::decode_apdu;
 use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
 use bacnet_encoding::primitives::encode_app_object_id;
-use bacnet_services::cov::COVNotificationRequest;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_services::who_has::{IHaveRequest, WhoHasObject, WhoHasRequest};
 use bacnet_services::who_is::{IAmRequest, WhoIsRequest};
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
@@ -171,13 +171,13 @@ async fn lowest_device_owns_wildcard_reads_and_both_live_cov_lists_in_both_order
                     response.device_identifier
                 }
                 UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION => {
-                    let cov = COVNotificationRequest::decode(&request.service_request).unwrap();
+                    let cov = CovNotificationRequest::decode(&request.service_request).unwrap();
                     processes.push(cov.subscriber_process_identifier);
                     cov.initiating_device_identifier
                 }
                 UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION_MULTIPLE => {
                     let cov =
-                        COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+                        CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
                     processes.push(cov.subscriber_process_identifier);
                     cov.initiating_device_identifier
                 }
@@ -194,37 +194,21 @@ async fn lowest_device_owns_wildcard_reads_and_both_live_cov_lists_in_both_order
 }
 
 #[tokio::test]
-async fn device_selection_preserves_no_device_and_wildcard_only_reads() {
-    for instances in [vec![], vec![ObjectIdentifier::MAX_INSTANCE]] {
-        let mut wire = Wire::start_with_devices(ServerConfig::default(), &instances).await;
-        let property = PropertyIdentifier::OBJECT_IDENTIFIER;
-        if instances.is_empty() {
-            assert_eq!(
-                wire.read(wildcard(), property, None).await,
-                Err((ErrorClass::OBJECT, ErrorCode::UNKNOWN_OBJECT))
-            );
-            assert!(
-                matches!(wire.server.read_local(&wildcard(), property, None).await,
-                Err(Error::Remote(RemoteError::Error { code, .. })) if code == ErrorCode::UNKNOWN_OBJECT)
-            );
-            assert!(wire.server.broadcast_i_am().await.is_err());
-        } else {
-            let mut expected = BytesMut::new();
-            encode_app_object_id(&mut expected, &wildcard());
-            assert_eq!(
-                wire.read(wildcard(), property, None).await.unwrap(),
-                expected
-            );
-            assert_eq!(
-                wire.server
-                    .read_local(&wildcard(), property, None)
-                    .await
-                    .unwrap(),
-                PropertyValue::ObjectIdentifier(wildcard())
-            );
-        }
-        wire.server.stop().await.unwrap();
-    }
+async fn device_selection_preserves_no_device_reads() {
+    // A database can't hold a Device at the wildcard instance (#2171), so
+    // without a Device a wildcard read finds nothing.
+    let mut wire = Wire::start_with_devices(ServerConfig::default(), &[]).await;
+    let property = PropertyIdentifier::OBJECT_IDENTIFIER;
+    assert_eq!(
+        wire.read(wildcard(), property, None).await,
+        Err((ErrorClass::OBJECT, ErrorCode::UNKNOWN_OBJECT))
+    );
+    assert!(
+        matches!(wire.server.read_local(&wildcard(), property, None).await,
+        Err(Error::Remote(RemoteError::Error { code, .. })) if code == ErrorCode::UNKNOWN_OBJECT)
+    );
+    assert!(wire.server.broadcast_i_am().await.is_err());
+    wire.server.stop().await.unwrap();
 }
 
 fn assert_same_list(property: PropertyIdentifier, actual: &[u8], expected: &[u8]) {

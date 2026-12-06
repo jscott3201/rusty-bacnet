@@ -37,7 +37,7 @@ fn el(instance: u32) -> ObjectIdentifier {
 }
 
 /// Notification Class 0 sending every transition to `PEER`.
-fn to_peer() -> NotificationClass {
+pub(super) fn to_peer() -> NotificationClass {
     let mut class = NotificationClass::new(0, "NC-0").unwrap();
     class
         .add_destination(destination(address_recipient(0, &PEER), PROCESS, false))
@@ -46,7 +46,7 @@ fn to_peer() -> NotificationClass {
 }
 
 /// AV-1 alarms above 80 and reports through `class`.
-fn alarm(db: &mut ObjectDatabase, class: NotificationClass) {
+pub(super) fn alarm(db: &mut ObjectDatabase, class: NotificationClass) {
     db.add(Box::new(class)).unwrap();
     let object = db.get_mut(&av1()).unwrap();
     for (property, value) in [
@@ -93,7 +93,7 @@ fn alarm_and_logs(db: &mut ObjectDatabase, instances: &[u32], buffer_size: u32) 
 }
 
 /// Take the next event notification sent, in sending order.
-async fn sent_notification(h: &Harness) -> EventNotificationRequest {
+pub(super) async fn sent_notification(h: &Harness) -> EventNotificationRequest {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let next = {
@@ -281,7 +281,7 @@ async fn a_disabled_log_takes_no_notification() {
     let mut h =
         Harness::start_with(ServerConfig::default(), |db| alarm_and_logs(db, &[1, 2], 8)).await;
     h.set_clock(30);
-    write_boolean(&mut h, el(2), PropertyIdentifier::LOG_ENABLE, false).await;
+    write_boolean(&mut h, el(2), PropertyIdentifier::ENABLE, false).await;
     h.set_clock(40);
     h.write_local(90.0).await;
     let alarm = sent_notification(&h).await;
@@ -324,7 +324,7 @@ async fn stop_when_full_stops_logging_before_the_buffer_fills() {
             .await
             .get(&el(1))
             .unwrap()
-            .read_property(PropertyIdentifier::LOG_ENABLE, None)
+            .read_property(PropertyIdentifier::ENABLE, None)
             .unwrap(),
         PropertyValue::Boolean(false)
     );

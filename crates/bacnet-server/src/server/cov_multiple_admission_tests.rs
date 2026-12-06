@@ -6,9 +6,9 @@
 //! processed. A failure of the request itself keeps and reports nothing.
 use super::cov_wire_test_support::*;
 use super::*;
-use crate::cov::{CovRecipient, MultipleContextKey};
+use bacnet_device_core::cov::{CovRecipient, MultipleContextKey};
 use bacnet_objects::analog::AnalogValueObject;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_types::constructed::BACnetObjectPropertyReference;
 use bacnet_types::enums::EngineeringUnits;
 use bacnet_types::error::ErrorDetail;
@@ -107,7 +107,7 @@ fn names(object: ObjectIdentifier, property: PropertyIdentifier) -> Option<Error
 }
 
 /// The `(object, property)` pairs a notification reports, sorted and once each.
-fn reported(notification: &COVNotificationMultipleRequest) -> Vec<(u32, PropertyIdentifier)> {
+fn reported(notification: &CovNotificationMultipleRequest) -> Vec<(u32, PropertyIdentifier)> {
     let mut pairs: Vec<_> = notification
         .list_of_cov_notifications
         .iter()
@@ -229,18 +229,20 @@ async fn the_reference_past_the_subscription_cap_is_named_and_the_ones_before_it
         let mut table = h.server.cov_table.write().await;
         for process in 0..1022 {
             table
-                .subscribe(crate::cov::CovSubscription {
+                .subscribe(bacnet_device_core::cov::CovSubscription {
                     subscriber_mac: MacAddr::from_slice(&[10, 0, 0, 9, 0xBA, 0xC0]),
                     subscriber_network: None,
                     subscriber_process_identifier: process,
                     monitored_object_identifier: av(1),
                     issue_confirmed_notifications: false,
-                    expires_at: Some(runtime_clock::now() + Duration::from_secs(3600)),
+                    expires_at: Some(
+                        crate::runtime_clock::core_now() + bacnet_time::Duration::from_secs(3600),
+                    ),
                     last_notified_observation: None,
                     monitored_property: None,
                     monitored_property_array_index: None,
                     cov_increment: None,
-                    notification_kind: crate::cov::CovNotificationKind::Single,
+                    notification_kind: bacnet_device_core::cov::CovNotificationKind::Single,
                     timestamped: false,
                 })
                 .unwrap();
@@ -408,7 +410,7 @@ async fn a_cancellation_removes_every_listed_reference_whatever_precedes_it() {
 
 /// `notification` carries Status_Flags alone: the Present_Value of its
 /// change fit no notification and was dropped (#1090).
-fn flags_only(notification: &COVNotificationMultipleRequest) {
+fn flags_only(notification: &CovNotificationMultipleRequest) {
     let properties: Vec<_> = notification
         .list_of_cov_notifications
         .iter()
@@ -439,7 +441,7 @@ async fn a_partly_admitted_request_warns_afresh_about_dropped_changes() {
     // and only the change's Status_Flags go out.
     use bacnet_objects::value_types::CharacterStringValueObject;
     let csv = ObjectIdentifier::new(ObjectType::CHARACTERSTRING_VALUE, 1).unwrap();
-    let warnings = crate::cov::timed::DropWarningCount::default();
+    let warnings = crate::cov::timed_store::DropWarningCount::default();
     let _guard = warnings.install();
     let mut h = Harness::start_with(ServerConfig::default(), |db| {
         db.add(Box::new(

@@ -5,10 +5,10 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use std::sync::{Arc, Mutex};
 
 use bacnet_bip_codec::BvlcFunction;
+use bacnet_bip_core::LocalSubnet;
 use bacnet_bip_core::node::{
     Addressed, Datagram, Discard, Link, LocalAddresses, Mode, Permissive, Received,
 };
-use bacnet_bip_core::{Instant as CoreInstant, LocalSubnet};
 use tokio::sync::mpsc;
 
 use super::BipSocket;
@@ -77,7 +77,7 @@ pub(super) fn admitted_delivery(
         SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 7), 0xBAC0),
         Some(Addressed::classify(destination, os_group_delivery, &local)),
     );
-    let received = link.receive(&datagram, CoreInstant::ZERO, &mut Permissive);
+    let received = link.receive(&datagram, &mut Permissive);
     (received != Received::Discarded(Discard::DestinationMismatch)).then_some(())
 }
 
@@ -120,10 +120,11 @@ impl RecvContext {
         bbmd: Option<Arc<Mutex<BbmdState>>>,
     ) -> Self {
         let record = Arc::new(ClientRecord::default());
-        let node =
-            NodeHandle::new(link, socket, record, Arc::default()).expect("a valid test link");
+        let node = NodeHandle::new(link, Arc::clone(&socket), false, record, Arc::default())
+            .expect("a valid test link");
         RecvContext {
             node: Arc::new(node),
+            socket,
             npdu_tx,
             bbmd,
             management_limiter: Arc::new(Mutex::new(ManagementRateLimiter::new())),
@@ -152,8 +153,13 @@ impl super::BipTransport {
         let link = test_link(own, broadcast, mode);
         let record = Arc::clone(&self.client_record);
         let refusals = Arc::clone(&self.send_refusals);
-        let node = NodeHandle::new(link, Arc::clone(&socket), record, refusals).unwrap();
-        self.node = Some(Arc::new(node));
-        self.socket = Some(socket);
+        // A loopback interface on the wildcard socket is guarded, as at start.
+        let guarded = self.bind_plan().loopback_on_wildcard();
+        let node = NodeHandle::new(link, Arc::clone(&socket), guarded, record, refusals);
+        let node = Arc::new(node.unwrap());
+        // As start does: a new socket's first try finds no readiness yet,
+        // and its send waits for the relay (#2617).
+        tokio::spawn(Arc::clone(&node).relay_writable(socket));
+        self.node = Some(node);
     }
 }

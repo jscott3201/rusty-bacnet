@@ -19,7 +19,7 @@
 pub struct Counters {
     /// Frames refused because the link source, the DLEN or the SLEN was
     /// past [`MAX_MAC_LEN`](bacnet_npdu::MAX_MAC_LEN) (#1141,
-    /// #1198).
+    /// #1198), or the link source was empty (#2851).
     pub address_length_drops: u64,
     /// Frames dropped for a DADR beside DNET 0xFFFF (#1379).
     pub global_broadcast_dadr_drops: u64,
@@ -41,7 +41,10 @@ pub struct Counters {
     pub unknown_port: u64,
     /// Relays not sent because the hop count had run out.
     pub hop_count_drops: u64,
-    /// Protected network messages the control policy refused.
+    /// Protected network messages the control policy refused, and
+    /// routing-table updates from another network dropped because
+    /// [`RouterOptions::remote_table_updates`](super::RouterOptions::remote_table_updates)
+    /// is off.
     pub denied: u64,
     /// Received rejects that were neither for this router nor routable.
     pub unroutable_rejects: u64,
@@ -82,4 +85,21 @@ pub struct Counters {
     /// Requests the router's own application sent through the engine
     /// ([`BACnetRouter::originate`](super::BACnetRouter::originate), #1699).
     pub originated: u64,
+    /// Frames dropped because their way on lies between two isolated ports
+    /// ([`RouterPort::isolated`](super::RouterPort::isolated), #2684): a
+    /// message for a network behind the other port, a reject on its way to
+    /// one, or a Who-Is-Router for one.
+    pub isolated_drops: u64,
+    /// Route changes refused because they came from an isolated port
+    /// (#2684): each network of an I-Am-Router or of a routing table update
+    /// or Ack whose route goes through another port, each update entry
+    /// that names another isolated port, and a reject's mark on a route
+    /// through another isolated port (one on a route through an ordinary
+    /// port is applied). A reject that is also on its way to a node behind
+    /// the other isolated port counts here and in `isolated_drops`: one
+    /// for the mark refused, one for the frame not passed on. The count is
+    /// per list entry, so a network a message lists twice counts twice. An
+    /// I-Am-Router is counted to its end; a routing table Ack only up to
+    /// the entry where the route cap ends its learning.
+    pub isolated_refusals: u64,
 }

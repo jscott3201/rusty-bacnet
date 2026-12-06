@@ -214,7 +214,7 @@ fn direct_pool_hit_miss_eviction_idle_expiry_without_sleep() {
 async fn pooled_reuse_across_sends_dials_once() {
     let dials = Arc::new(AtomicUsize::new(0));
     let (peer_tx, mut peer_rx) = mpsc::unbounded_channel();
-    let (mut transport, hub) = start_pooled(800, dials.clone(), peer_tx).await;
+    let (transport, hub) = start_pooled(800, dials.clone(), peer_tx).await;
     let (first_res, ()) = tokio::join!(transport.send_unicast(NPDU, &TARGET), async {
         let ar_bytes = hub_recv(&hub).await;
         let ar = decode_sc_message(&ar_bytes).unwrap();
@@ -257,6 +257,16 @@ async fn pooled_reuse_across_sends_dials_once() {
         1
     );
     transport.stop().await.unwrap();
+    // Stop lets the pooled link say goodbye before its worker is gone
+    // (#2520): a Disconnect-Request, then a close a loopback cannot carry.
+    let goodbye = timeout(Duration::from_secs(2), peer.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        decode_sc_message(&goodbye).unwrap().function,
+        ScFunction::DisconnectRequest
+    );
 }
 
 #[tokio::test]
@@ -272,7 +282,9 @@ async fn failing_uri_records_backoff_and_falls_back_to_hub() {
             let dials = dials_clone.clone();
             async move {
                 dials.fetch_add(1, Ordering::SeqCst);
-                Err::<LoopbackWebSocket, Error>(Error::Encoding("dial refused".into()))
+                Err::<LoopbackWebSocket, Error>(Error::Transport(std::io::Error::other(
+                    "dial refused",
+                )))
             }
         });
     let hub_task = tokio::spawn(async move {
@@ -382,6 +394,6 @@ async fn concurrent_sends_share_pool_without_deadlock() {
         );
     }
     assert!(hub_try_recv(&hub).await.is_none());
-    let mut transport = transport;
+    let transport = transport;
     transport.stop().await.unwrap();
 }

@@ -38,9 +38,12 @@ async fn dcc_disable_rate_validation_before_start() {
         };
         let error = BACnetServer::start(config, ObjectDatabase::new(), never_start(&started))
             .await
+            .map_err(Error::from)
             .err()
             .unwrap();
-        assert!(matches!(error, Error::Encoding(m) if m.contains("DCC disable rate")));
+        assert!(
+            matches!(error, Error::InvalidConfig(m) if m.to_string().contains("DCC disable rate"))
+        );
         assert!(
             BACnetServer::generic_builder()
                 .transport(never_start(&started))
@@ -54,9 +57,12 @@ async fn dcc_disable_rate_validation_before_start() {
             .dcc_disable_rate_limit(Some(limit))
             .build()
             .await
+            .map_err(Error::from)
             .err()
             .unwrap();
-        assert!(matches!(error, Error::Encoding(m) if m.contains("DCC disable rate")));
+        assert!(
+            matches!(error, Error::InvalidConfig(m) if m.to_string().contains("DCC disable rate"))
+        );
     }
     for limit in [
         DccDisableRateLimit {
@@ -92,9 +98,12 @@ async fn dcc_disable_rate_validation_before_sc_dial() {
             .dcc_disable_rate_limit(Some(limit))
             .build()
             .await
+            .map_err(Error::from)
             .err()
             .unwrap();
-        assert!(matches!(error, Error::Encoding(m) if m.contains("DCC disable rate")));
+        assert!(
+            matches!(error, Error::InvalidConfig(m) if m.to_string().contains("DCC disable rate"))
+        );
     }
 }
 
@@ -113,7 +122,7 @@ fn dcc_source_restriction_configuration_bounds() {
         ] {
             assert!(
                 matches!(DccSourceRestriction::new(vec![source]),
-                    Err(Error::Encoding(m)) if m.contains("DCC source address")),
+                    Err(Error::InvalidConfig(m)) if m.to_string().contains("DCC source address")),
                 "{length}-octet entry"
             );
         }
@@ -127,7 +136,11 @@ fn dcc_source_restriction_configuration_bounds() {
             .is_err()
         );
     }
-    assert!(DccSourceRestriction::new(vec![DccSource::Direct(vec![1]); 257]).is_err());
+    // More entries than the cap is a limit reached, not a bad entry (#1833).
+    assert!(matches!(
+        DccSourceRestriction::new(vec![DccSource::Direct(vec![1]); 257]),
+        Err(Error::LimitReached(m)) if m.to_string() == "DCC source restriction allows at most 256 entries"
+    ));
     assert!(DccSourceRestriction::new(vec![DccSource::Direct(vec![1; longest]); 256]).is_ok());
     assert!(
         DccSourceRestriction::new(vec![
@@ -189,9 +202,12 @@ async fn dcc_source_restriction_rejected_before_start() {
         };
         let error = BACnetServer::start(config, ObjectDatabase::new(), never_start(&started))
             .await
+            .map_err(Error::from)
             .err()
             .unwrap();
-        assert!(matches!(error, Error::Encoding(m) if m.contains("source restriction")));
+        assert!(
+            matches!(error, Error::InvalidConfig(m) if m.to_string().contains("source restriction"))
+        );
         assert!(
             BACnetServer::generic_builder()
                 .transport(never_start(&started))
@@ -207,9 +223,12 @@ async fn dcc_source_restriction_rejected_before_start() {
             .dcc_source_restriction(restriction)
             .build()
             .await
+            .map_err(Error::from)
             .err()
             .unwrap();
-        assert!(matches!(error, Error::Encoding(m) if m.contains("source restriction")));
+        assert!(
+            matches!(error, Error::InvalidConfig(m) if m.to_string().contains("source restriction"))
+        );
     }
 }
 
@@ -225,9 +244,12 @@ async fn dcc_source_restriction_rejected_before_sc_dial() {
             .dcc_source_restriction(Some(DccSourceRestriction::new(vec![]).unwrap()))
             .build()
             .await
+            .map_err(Error::from)
             .err()
             .unwrap();
-        assert!(matches!(error, Error::Encoding(m) if m.contains("source restriction")));
+        assert!(
+            matches!(error, Error::InvalidConfig(m) if m.to_string().contains("source restriction"))
+        );
     }
 }
 
@@ -263,46 +285,118 @@ async fn dcc_source_denied_enable_still_occupies_recovery() {
     server.stop().await.unwrap();
 }
 
+/// The order a configured DCC request is checked in (#2938): decode, the
+/// mode included; then the local policy that refuses whatever the password
+/// (`DenyAll`, a source the restriction excludes), which never compares
+/// it; then the password; then the deprecated DISABLE.
 #[test]
-fn dcc_configured_validation_retains_decode_password_unknown_mode_precedence() {
+fn dcc_validation_checks_decode_then_local_policy_then_password() {
     use crate::server::dcc_outcomes::DccOutcome;
-    for policy in [
-        DccPolicy::DenyAll,
-        DccPolicy::RequirePassword,
-        DccPolicy::LegacyPermissive,
-    ] {
-        let password = Some("required".to_owned());
+    use std::cell::Cell;
+    const RIGHT: &str = "required";
+    let encode = |time_duration, mode: u32, password: Option<&str>| {
+        let mut data = BytesMut::new();
+        DeviceCommunicationControlRequest {
+            time_duration,
+            enable_disable: EnableDisable::from_raw(mode),
+            password: password.map(str::to_owned),
+        }
+        .encode(&mut data)
+        .unwrap();
+        data
+    };
+    let enable = EnableDisable::ENABLE.to_raw();
+    let disable = EnableDisable::DISABLE.to_raw();
+    let disable_initiation = EnableDisable::DISABLE_INITIATION.to_raw();
+    // Each case: the policy and whether the restriction excludes the source.
+    let cases = [
+        (DccPolicy::DenyAll, false),
+        (DccPolicy::RequirePassword, false),
+        (DccPolicy::RequirePassword, true),
+        (DccPolicy::LegacyPermissive, false),
+    ];
+    for (policy, source_refused) in cases {
+        let compared = Cell::new(0);
         let validate = |data: &[u8]| {
-            handlers::device_mgmt::validate_dcc(data, &password, policy)
-                .expect_err("each request here is refused")
+            let check = |supplied: Option<&str>| {
+                compared.set(compared.get() + 1);
+                handlers::device_mgmt::unthrottled(Some(RIGHT), supplied)
+            };
+            handlers::device_mgmt::validate_dcc(data, policy, source_refused, check)
+        };
+        let refused = |data: &[u8]| validate(data).expect_err("refused");
+        let is = |error: &Error, class, code| {
+            matches!(error, Error::Remote(RemoteError::Error { class: c, code: e })
+                if *c == class && *e == code)
         };
         // `[1]` announces one contents octet and holds none (#1374): the
         // request's Reject for a missing parameter (#1446).
-        let failure = validate(&[0x19]);
+        let failure = refused(&[0x19]);
         assert!(
             matches!(failure.error, Error::Remote(RemoteError::Reject { reason })
             if reason == RejectReason::MISSING_REQUIRED_PARAMETER)
         );
         assert!(matches!(failure.outcome, DccOutcome::Malformed));
-        // The password is checked before the mode, so an unknown mode with
-        // no password is a password failure.
-        let failure = validate(&[0x19, 3]);
-        assert!(
-            matches!(failure.error, Error::Remote(RemoteError::Error { class, code })
-            if class == ErrorClass::SECURITY && code == ErrorCode::PASSWORD_FAILURE)
-        );
-        assert!(matches!(failure.outcome, DccOutcome::PasswordFailure));
-        let mut data = BytesMut::new();
-        DeviceCommunicationControlRequest {
-            time_duration: None,
-            enable_disable: EnableDisable::from_raw(3),
-            password: password.clone(),
+        // The peer's undefined mode, refused as out of range at the
+        // enable-disable member, after any time-duration (#1833), whatever
+        // the password and before any policy; it still goes out as
+        // SERVICES / OTHER, not as a Reject.
+        for password in [None, Some("guess"), Some(RIGHT)] {
+            for (time_duration, at) in [(None, 0), (Some(5), 2), (Some(300), 3)] {
+                let failure = refused(&encode(time_duration, 3, password));
+                assert!(matches!(
+                    failure.error,
+                    Error::Decoding(refused)
+                        if refused.kind == bacnet_types::error::DecodingKind::OutOfRange
+                            && refused.label == "unknown EnableDisable value"
+                            && refused.offset == at
+                ));
+                assert_eq!(
+                    bacnet_device_core::reply::error_fields(&failure.error),
+                    (ErrorClass::SERVICES, ErrorCode::OTHER)
+                );
+                assert!(matches!(failure.outcome, DccOutcome::Malformed));
+            }
         }
-        .encode(&mut data)
-        .unwrap();
-        let failure = validate(&data);
-        assert!(matches!(failure.error, Error::Encoding(m) if m == "unknown EnableDisable value"));
-        assert!(matches!(failure.outcome, DccOutcome::Malformed));
+        assert_eq!(compared.get(), 0, "{policy:?}");
+        let denied = policy == DccPolicy::DenyAll || source_refused;
+        for mode in [enable, disable, disable_initiation] {
+            for password in [None, Some("guess"), Some(RIGHT)] {
+                let result = validate(&encode(None, mode, password));
+                if denied {
+                    // Refused whatever the password, which is never
+                    // compared.
+                    let failure = result.expect_err("denied");
+                    assert!(is(
+                        &failure.error,
+                        ErrorClass::SERVICES,
+                        ErrorCode::SERVICE_REQUEST_DENIED
+                    ));
+                    assert!(matches!(failure.outcome, DccOutcome::PolicyDenied));
+                    assert_eq!(compared.get(), 0, "{policy:?} {mode} {password:?}");
+                } else if password != Some(RIGHT) {
+                    // The password before the deprecated DISABLE.
+                    let failure = result.expect_err("wrong password");
+                    assert!(is(
+                        &failure.error,
+                        ErrorClass::SECURITY,
+                        ErrorCode::PASSWORD_FAILURE
+                    ));
+                    assert!(matches!(failure.outcome, DccOutcome::PasswordFailure));
+                } else if mode == disable {
+                    let failure = result.expect_err("deprecated DISABLE");
+                    assert!(is(
+                        &failure.error,
+                        ErrorClass::SERVICES,
+                        ErrorCode::SERVICE_REQUEST_DENIED
+                    ));
+                    assert!(matches!(failure.outcome, DccOutcome::DeprecatedDenied));
+                } else {
+                    assert!(result.is_ok(), "{policy:?} {mode}");
+                }
+            }
+        }
+        assert_eq!(compared.get(), if denied { 0 } else { 9 }, "{policy:?}");
     }
 }
 
@@ -314,7 +408,8 @@ pub(super) async fn legacy_fixture() -> (
     fixture_with_config(
         "recovery",
         ServerConfig {
-            device: bacnet_objects::DeviceIdentity::default().with_segmentation(Segmentation::BOTH),
+            device: bacnet_objects::DeviceIdentity::default()
+                .with_segmentation(Segmentation::SEGMENTED_BOTH),
             dcc_policy: DccPolicy::LegacyPermissive,
             ..Default::default()
         },
@@ -333,9 +428,12 @@ async fn dcc_require_password_rejected_before_start() {
         };
         let error = BACnetServer::start(config, ObjectDatabase::new(), never_start(&started))
             .await
+            .map_err(Error::from)
             .err()
             .unwrap();
-        assert!(matches!(error, Error::Encoding(m) if m.contains("nonempty dcc_password")));
+        assert!(
+            matches!(error, Error::InvalidConfig(m) if m.to_string().contains("nonempty dcc_password"))
+        );
         let mut builder = BACnetServer::generic_builder()
             .transport(never_start(&started))
             .dcc_policy(DccPolicy::RequirePassword);
@@ -389,10 +487,11 @@ async fn configured_password_over_twenty_characters_rejected_before_start() {
         let started = Arc::new(AtomicBool::new(false));
         let error = BACnetServer::start(config, ObjectDatabase::new(), never_start(&started))
             .await
+            .map_err(Error::from)
             .err()
             .unwrap();
         assert!(
-            matches!(&error, Error::Encoding(m) if m == &format!("{name} exceeds the 20-character limit")),
+            matches!(&error, Error::InvalidConfig(m) if m.to_string() == format!("{name} exceeds the 20-character limit")),
             "{error:?}"
         );
         assert!(!started.load(Ordering::Acquire));
@@ -424,10 +523,11 @@ async fn configured_empty_password_rejected_before_start() {
             let started = Arc::new(AtomicBool::new(false));
             let error = BACnetServer::start(config, ObjectDatabase::new(), never_start(&started))
                 .await
+                .map_err(Error::from)
                 .err()
                 .unwrap();
             assert!(
-                matches!(&error, Error::Encoding(m) if m == &format!("{name} is empty; leave it unset for no password")),
+                matches!(&error, Error::InvalidConfig(m) if m.to_string() == format!("{name} is empty; leave it unset for no password")),
                 "{error:?}"
             );
             assert!(!started.load(Ordering::Acquire));
@@ -454,8 +554,10 @@ async fn dcc_require_password_rejected_before_sc_dial() {
         if let Some(password) = password {
             builder = builder.dcc_password(password);
         }
-        let error = builder.build().await.err().unwrap();
-        assert!(matches!(error, Error::Encoding(m) if m.contains("nonempty dcc_password")));
+        let error = Error::from(builder.build().await.err().unwrap());
+        assert!(
+            matches!(error, Error::InvalidConfig(m) if m.to_string().contains("nonempty dcc_password"))
+        );
     }
 }
 

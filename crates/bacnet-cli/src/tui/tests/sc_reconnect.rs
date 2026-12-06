@@ -4,8 +4,8 @@
 //! flags-only failover hub (`--sc-failover-url`) is used when the primary
 //! is down. Both go through the CLI's own SC client builder.
 
+use bacnet_test_pki::Usage;
 use bacnet_transport::sc::{ScActiveHub, ScConnectionState, ScReconnectConfig};
-use rcgen::ExtendedKeyUsagePurpose;
 use tokio::sync::mpsc;
 
 use super::sc_hub::{
@@ -22,7 +22,7 @@ fn quick() -> ScReconnectConfig {
     ScReconnectConfig {
         initial_delay_ms: 100,
         max_delay_ms: 200,
-        max_retries: 100,
+        max_retries: Some(100),
     }
 }
 
@@ -68,12 +68,7 @@ fn connects_to_primary(app: &App) -> usize {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_primary_only_session_reconnects_after_its_hub_restarts() {
     let site = Site::new("tui reconnect CA");
-    let cert = site.leaf(
-        "primary hub",
-        ExtendedKeyUsagePurpose::ServerAuth,
-        None,
-        None,
-    );
+    let cert = site.leaf("primary hub", Usage::ServerAuth, None, None);
     let mut primary = hub(&site, &cert, "127.0.0.1:0", PRIMARY_VMAC)
         .await
         .unwrap();
@@ -107,19 +102,20 @@ async fn a_primary_only_session_reconnects_after_its_hub_restarts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_flags_only_failover_hub_is_used_when_the_primary_is_down() {
     let site = Site::new("tui flags failover CA");
-    let cert = site.leaf(
-        "failover hub",
-        ExtendedKeyUsagePurpose::ServerAuth,
-        None,
-        None,
-    );
+    let cert = site.leaf("failover hub", Usage::ServerAuth, None, None);
     let mut failover = hub(&site, &cert, "127.0.0.1:0", FAILOVER_VMAC)
         .await
         .unwrap();
-    // A primary that refuses the connection: a port bound, then let go.
-    let down = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let primary = format!("wss://{}", down.local_addr().unwrap());
-    drop(down);
+    // A primary that refuses the connection: a freed port, so nothing
+    // listens there. A port only bound refuses nothing on macOS (the SYN
+    // goes unanswered), so the dial waited out its timeout (#2463). Should
+    // another process take the port first, the session still turns to the
+    // failover hub, only later.
+    let down = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let primary = format!("wss://{down}");
     let dir = tempfile::tempdir().unwrap();
     let mut args = args(dir.path(), &site, &client_leaf(&site), &primary);
     let failover_url = format!("wss://{}", failover.local_addr().unwrap());

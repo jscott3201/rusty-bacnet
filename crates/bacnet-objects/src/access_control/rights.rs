@@ -5,7 +5,6 @@ use bacnet_types::enums::{
 };
 
 use super::*;
-use crate::durable::DurableWrites;
 
 #[path = "rights_persistence.rs"]
 mod persistence;
@@ -31,8 +30,8 @@ pub const MAX_ACCESS_RULES: usize = 1024;
 /// [`set_positive_access_rules`](Self::set_positive_access_rules) and
 /// [`set_negative_access_rules`](Self::set_negative_access_rules), and peers
 /// write them whole, one element at a time, or resize them at index 0, with
-/// the setters' checks. Enable (property 133, `LOG_ENABLE` in
-/// `PropertyIdentifier`) switches the whole object: while it is FALSE every
+/// the setters' checks. Enable (property 133, `PropertyIdentifier::ENABLE`)
+/// switches the whole object: while it is FALSE every
 /// rule in both arrays counts as disabled (Clause 12.34.8). The optional
 /// Accompaniment row (#1393) is served once the application sets it with
 /// [`set_accompaniment`](Self::set_accompaniment). The object stores the
@@ -49,7 +48,11 @@ pub const MAX_ACCESS_RULES: usize = 1024;
 /// serving it, and serves the saved values when built again (#1392). A saved
 /// value wins over the configured one: the setter for a property a write set
 /// ([`property_saved`](Self::property_saved)) checks its argument but leaves
-/// the property alone. To change a saved value, write the property.
+/// the property alone. To change a saved value, write the property. A
+/// setter that does change a property while a peer's write to the object
+/// is being saved makes that staged write give way: the write is then made
+/// on what the setter left (#2526). One given the value already served
+/// changes nothing, and leaves the staged write alone.
 pub struct AccessRightsObject {
     oid: ObjectIdentifier,
     name: String,
@@ -62,8 +65,8 @@ pub struct AccessRightsObject {
     accompaniment: Option<BACnetDeviceObjectReference>,
     status_flags: StatusFlags,
     reliability: Reliability,
-    /// Where written rules, Enable and Accompaniment are saved, with
-    /// persistence.
+    /// Where written rules, Enable, Accompaniment and Description are saved,
+    /// with persistence.
     storage: Option<saving::Storage>,
     /// Saved writes taken, so a staged write can tell whether another came
     /// between.
@@ -104,8 +107,9 @@ impl AccessRightsObject {
     /// a write has set Enable and it was saved, the saved value wins and
     /// this does nothing.
     pub fn set_enable(&mut self, enable: bool) {
-        if !self.keeps_saved(PropertyIdentifier::LOG_ENABLE) {
+        if !self.keeps_saved(PropertyIdentifier::ENABLE) && self.enable != enable {
             self.enable = enable;
+            self.changed();
         }
     }
 
@@ -141,8 +145,11 @@ impl AccessRightsObject {
         rules: impl IntoIterator<Item = BACnetAccessRule>,
     ) -> Result<(), Error> {
         let rules = checked_rules(rules)?;
-        if !self.keeps_saved(PropertyIdentifier::POSITIVE_ACCESS_RULES) {
+        if !self.keeps_saved(PropertyIdentifier::POSITIVE_ACCESS_RULES)
+            && self.positive_access_rules != rules
+        {
             self.positive_access_rules = rules;
+            self.changed();
         }
         Ok(())
     }
@@ -155,8 +162,11 @@ impl AccessRightsObject {
         rules: impl IntoIterator<Item = BACnetAccessRule>,
     ) -> Result<(), Error> {
         let rules = checked_rules(rules)?;
-        if !self.keeps_saved(PropertyIdentifier::NEGATIVE_ACCESS_RULES) {
+        if !self.keeps_saved(PropertyIdentifier::NEGATIVE_ACCESS_RULES)
+            && self.negative_access_rules != rules
+        {
             self.negative_access_rules = rules;
+            self.changed();
         }
         Ok(())
     }
@@ -198,8 +208,11 @@ impl AccessRightsObject {
         if let Some(reference) = &accompaniment {
             check_accompaniment(reference)?;
         }
-        if !self.keeps_saved(PropertyIdentifier::ACCOMPANIMENT) {
+        if !self.keeps_saved(PropertyIdentifier::ACCOMPANIMENT)
+            && self.accompaniment != accompaniment
+        {
             self.accompaniment = accompaniment;
+            self.changed();
         }
         Ok(())
     }
@@ -312,6 +325,8 @@ fn rule_values(rules: &[BACnetAccessRule]) -> Vec<PropertyValue> {
 }
 
 impl BACnetObject for AccessRightsObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }
@@ -325,6 +340,7 @@ impl BACnetObject for AccessRightsObject {
         property: PropertyIdentifier,
         array_index: Option<u32>,
     ) -> Result<PropertyValue, Error> {
+        crate::property_metadata::check_read_array_index(self, property, array_index)?;
         // Table 12-39 has no Out_Of_Service (#1064), and Clause 12.34 holds the
         // OUT_OF_SERVICE flag FALSE.
         if let Some(result) =
@@ -340,8 +356,8 @@ impl BACnetObject for AccessRightsObject {
                 Ok(PropertyValue::Unsigned(self.global_identifier))
             }
             // Table 12-39's Enable row is property 133, which the enum names
-            // after the log objects' Log_Enable.
-            p if p == PropertyIdentifier::LOG_ENABLE => Ok(PropertyValue::Boolean(self.enable)),
+            // after the log objects' Enable.
+            p if p == PropertyIdentifier::ENABLE => Ok(PropertyValue::Boolean(self.enable)),
             p if p == PropertyIdentifier::POSITIVE_ACCESS_RULES => {
                 common::read_array(rule_values(&self.positive_access_rules), array_index)
             }
@@ -363,6 +379,14 @@ impl BACnetObject for AccessRightsObject {
         value: PropertyValue,
         _priority: Option<u8>,
     ) -> Result<(), Error> {
+        crate::property_metadata::check_write_array_index(&*self, property, array_index)?;
+        // Saved first with storage (#2364).
+        if property == PropertyIdentifier::DESCRIPTION
+            && self.storage.is_some()
+            && saving::saved_write(property, &value)
+        {
+            return self.write_saved(property, array_index, value);
+        }
         if let Some(result) = common::write_description(&mut self.description, property, &value) {
             return result;
         }
@@ -380,7 +404,7 @@ impl BACnetObject for AccessRightsObject {
             // implementation's choice (Clause 12.1.2 leaves it open): a head
             // end provisions access rights over the network. With
             // persistence, each is saved before it is served.
-            p if p == PropertyIdentifier::LOG_ENABLE
+            p if p == PropertyIdentifier::ENABLE
                 || p == PropertyIdentifier::POSITIVE_ACCESS_RULES
                 || p == PropertyIdentifier::NEGATIVE_ACCESS_RULES =>
             {
@@ -396,7 +420,6 @@ impl BACnetObject for AccessRightsObject {
             _ => Err(crate::common::unhandled_write_error(
                 self.property_metadata().as_ref(),
                 property,
-                array_index,
             )),
         }
     }
@@ -405,16 +428,8 @@ impl BACnetObject for AccessRightsObject {
         super::metadata_identity::for_access_rights_object(self)
     }
 
-    fn property_list(&self) -> Cow<'static, [PropertyIdentifier]> {
-        crate::property_metadata::property_list_from_metadata(self.property_metadata().as_ref())
-    }
-
-    fn advance_monotonic_time_internal(&mut self, now: core::time::Duration) -> bool {
-        self.expire_staged_write(now);
-        false
-    }
-
-    fn durable_writes_internal(&mut self) -> Option<&mut dyn DurableWrites> {
+    #[cfg(feature = "durable-writes")]
+    fn durable_writes(&mut self) -> Option<&mut dyn crate::durable::DurableWrites> {
         Some(self)
     }
 }
@@ -427,15 +442,20 @@ mod tests;
 #[path = "rights_test_storage.rs"]
 mod test_storage;
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 #[path = "rights_persistence_tests.rs"]
 mod persistence_tests;
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 #[path = "rights_staging_tests.rs"]
 mod staging_tests;
 
+// std: the stage's save runs on the writer thread (#2526).
 #[cfg(all(test, feature = "std"))]
+#[path = "rights_step_tests.rs"]
+mod step_tests;
+
+#[cfg(test)]
 #[path = "rights_fold_tests.rs"]
 mod fold_tests;
 

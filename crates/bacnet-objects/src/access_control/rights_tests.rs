@@ -3,6 +3,7 @@
 //! them; and Enable (#1332). `rights_writes_tests.rs` covers network writes
 //! of the arrays.
 
+use crate::property_metadata::{is_array_property, is_writable_property};
 use bacnet_types::constructed::{BACnetDeviceObjectPropertyReference, BACnetDeviceObjectReference};
 use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier as P};
 use bacnet_types::error::RemoteError;
@@ -71,7 +72,7 @@ fn access_rights_rule_arrays_read_whole_and_by_index() {
         (P::POSITIVE_ACCESS_RULES, vec![business_hours, anywhere]),
         (P::NEGATIVE_ACCESS_RULES, vec![lockdown]),
     ] {
-        assert!(rights.is_array_property(property), "{property:?}");
+        assert!(is_array_property(&rights, property), "{property:?}");
         let elements: Vec<PropertyValue> = rules.iter().map(element).collect();
         assert_eq!(
             rights.read_property(property, None).unwrap(),
@@ -272,11 +273,14 @@ fn access_rights_enable_defaults_true_and_follows_the_setter_and_writes() {
     let mut rights = AccessRightsObject::new(7, "AR-7").unwrap();
     assert!(rights.enable());
     assert_eq!(
-        rights.read_property(P::LOG_ENABLE, None).unwrap(),
+        rights.read_property(P::ENABLE, None).unwrap(),
         PropertyValue::Boolean(true)
     );
-    assert!(rights.property_list().contains(&P::LOG_ENABLE));
-    assert!(rights.is_writable_property(P::LOG_ENABLE));
+    assert!(crate::property_metadata::has_property(
+        &rights.property_metadata(),
+        P::ENABLE
+    ));
+    assert!(is_writable_property(&rights, P::ENABLE));
 
     // Disabling the object leaves each rule's own flag as it was.
     let kept = rule(Some(schedule(1)), Some(local(ObjectType::ACCESS_POINT, 2)));
@@ -284,20 +288,20 @@ fn access_rights_enable_defaults_true_and_follows_the_setter_and_writes() {
     rights.set_enable(false);
     assert!(!rights.enable());
     assert_eq!(
-        rights.read_property(P::LOG_ENABLE, None).unwrap(),
+        rights.read_property(P::ENABLE, None).unwrap(),
         PropertyValue::Boolean(false)
     );
     assert_eq!(rights.positive_access_rules(), std::slice::from_ref(&kept));
 
     rights
-        .write_property(P::LOG_ENABLE, None, PropertyValue::Boolean(true), None)
+        .write_property(P::ENABLE, None, PropertyValue::Boolean(true), None)
         .unwrap();
     assert!(rights.enable());
     // A NULL write is left out: Clause 15.9.2 makes it a no-op success on a
     // property like this one, which the stack doesn't do yet (#1396).
     for wrong in [PropertyValue::Unsigned(0), PropertyValue::Enumerated(0)] {
         assert_property_error(
-            rights.write_property(P::LOG_ENABLE, None, wrong, None),
+            rights.write_property(P::ENABLE, None, wrong, None),
             ErrorCode::INVALID_DATA_TYPE,
         );
     }

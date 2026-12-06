@@ -1,8 +1,8 @@
 //! RB-18 public API tests (Loopback + real B/IP loopback, deterministic).
 //!
-//! Covers the promotion contract: public paths resolve, role handles are
-//! `Send + Sync` (clones survive session drop as fail-closed values), owner
-//! shutdown with live handles, use-after-stop, role teardown while others
+//! Covers the promotion contract: public paths resolve, the session's
+//! client is `Send + Sync` (one kept past its session fails closed), owner
+//! shutdown with a live client, use-after-stop, role teardown while others
 //! remain, migration-adapter builds, and BBMD experimental ordering.
 //! Wire proofs stay in `rb16_*` / `rb17_*`; this file asserts the API shape.
 
@@ -10,15 +10,15 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 
 // Promotion list resolves at both module and top-level paths.
+use bacnet_client::client::BACnetClient;
+use bacnet_endpoint::DeviceIdentity as TopIdentity;
 use bacnet_endpoint::bip::BipEndpointBuilder;
 use bacnet_endpoint::identity::{DeviceIdentity, NetworkPortEntry, build_database_with_extra};
 use bacnet_endpoint::mstp::MstpEndpointBuilder;
-use bacnet_endpoint::roles::{ClientRoleHandle, ServerRoleHandle};
 use bacnet_endpoint::sc::ScEndpointBuilder;
 use bacnet_endpoint::session::{
     EndpointSession, PolicyCountersSnapshot, SessionConfig, SessionExit, SessionRole,
 };
-use bacnet_endpoint::{ClientRoleHandle as TopClient, DeviceIdentity as TopIdentity};
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_transport::mstp::LoopbackSerial;
@@ -31,16 +31,13 @@ fn assert_send_sync<T: Send + Sync>() {}
 #[test]
 fn promoted_paths_and_thread_safety_resolve() {
     // Top-level re-exports name the same types (pass-by-value proves it).
-    fn takes_top(_: TopClient) {}
     fn takes_top_identity(_: TopIdentity) {}
-    fn takes_mod(handle: ClientRoleHandle, identity: DeviceIdentity) {
-        takes_top(handle);
+    fn takes_mod(identity: DeviceIdentity) {
         takes_top_identity(identity);
     }
     let _ = takes_mod;
-    // Role handles are Send + Sync, including clones that outlive the borrow.
-    assert_send_sync::<ClientRoleHandle>();
-    assert_send_sync::<ServerRoleHandle>();
+    // The session's client is Send + Sync: it is shared behind an `Arc`.
+    assert_send_sync::<BACnetClient<LoopbackTransport>>();
     // Session-level types resolve.
     let _ = SessionRole::Both;
     let _ = SessionConfig::default();
@@ -66,7 +63,7 @@ fn object_id(instance: u32) -> bacnet_types::primitives::ObjectIdentifier {
     bacnet_types::primitives::ObjectIdentifier::new(ObjectType::ANALOG_INPUT, instance).unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn owner_shutdown_with_live_handles_fails_closed() {
     let (ta, tb) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
     let mut db = bacnet_objects::database::ObjectDatabase::new();
@@ -75,19 +72,19 @@ async fn owner_shutdown_with_live_handles_fails_closed() {
     db.add(Box::new(ai)).unwrap();
     let mut a = EndpointSession::new(ta, SessionRole::Both, session_config())
         .unwrap()
+        .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap())
         .with_database(db);
-    let mut b = EndpointSession::new(tb, SessionRole::Both, session_config()).unwrap();
+    let mut b = EndpointSession::new(tb, SessionRole::Both, session_config())
+        .unwrap()
+        .device(bacnet_endpoint::DeviceIdentity::new(902, 42).unwrap());
     a.start().await.unwrap();
     b.start().await.unwrap();
 
-    // Live clones prove binding while running.
-    let live_client = a.cloned_client_handle().unwrap();
-    let live_server = a.cloned_server_handle().unwrap();
-    assert!(live_server.is_session_alive());
+    // The session's client, alive while it runs.
+    let live_client = a.client().unwrap();
 
-    // Owner shutdown with handles alive: stop joins, clones fail closed.
+    // Owner shutdown with the client alive: stop joins, the client fails closed.
     a.stop().await.unwrap();
-    assert!(!live_server.is_session_alive());
     assert!(
         live_client
             .read_property(
@@ -99,26 +96,28 @@ async fn owner_shutdown_with_live_handles_fails_closed() {
             .await
             .is_err()
     );
-    assert!(live_server.suspend_next_reply().is_err());
-    // Session borrows are released at termination.
-    assert!(a.client().is_none());
+    // A stopped session gives no client and has no server.
+    drop(live_client);
+    assert!(a.client().is_err());
     assert!(a.server().is_none());
 
     b.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn use_after_stop_fails_closed() {
     let (t, _p) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut s = EndpointSession::new(t, SessionRole::Both, session_config()).unwrap();
+    let mut s = EndpointSession::new(t, SessionRole::Both, session_config())
+        .unwrap()
+        .device(bacnet_endpoint::DeviceIdentity::new(903, 42).unwrap());
     s.start().await.unwrap();
-    let client = s.cloned_client_handle().unwrap();
+    let client = s.client().unwrap();
     s.stop().await.unwrap();
     // Second stop is stop-once error, not a hang.
     assert!(s.stop().await.is_err());
     // Broadcast without running errors (no invented device, no send).
     assert!(s.broadcast_i_am().await.is_err());
-    // Cloned client fails closed after stop.
+    // The client fails closed after stop.
     assert!(
         tokio::time::timeout(
             WAIT,
@@ -135,7 +134,7 @@ async fn use_after_stop_fails_closed() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn role_teardown_while_other_session_remains() {
     // Client-only + server-only pair: stopping the server leaves the client
     // session running (is_running) while its reads fail; the client owner
@@ -149,13 +148,15 @@ async fn role_teardown_while_other_session_remains() {
     let mut client = EndpointSession::new(tc, SessionRole::ClientOnly, session_config()).unwrap();
     let mut server = EndpointSession::new(ts, SessionRole::ServerOnly, session_config())
         .unwrap()
+        .device(bacnet_endpoint::DeviceIdentity::new(904, 42).unwrap())
         .with_database(db);
     client.start().await.unwrap();
     server.start().await.unwrap();
 
+    let reader = client.client().unwrap();
     let ack = tokio::time::timeout(
         WAIT,
-        client.client().unwrap().read_property(
+        reader.read_property(
             &[0x02],
             object_id(9),
             PropertyIdentifier::PRESENT_VALUE,
@@ -173,7 +174,7 @@ async fn role_teardown_while_other_session_remains() {
     assert!(
         tokio::time::timeout(
             WAIT,
-            client.client().unwrap().read_property(
+            reader.read_property(
                 &[0x02],
                 object_id(9),
                 PropertyIdentifier::PRESENT_VALUE,
@@ -187,20 +188,21 @@ async fn role_teardown_while_other_session_remains() {
     client.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn detached_handles_survive_drop_as_fail_closed_values() {
     let (ta, tb) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut a = EndpointSession::new(ta, SessionRole::Both, session_config()).unwrap();
-    let mut b = EndpointSession::new(tb, SessionRole::Both, session_config()).unwrap();
+    let mut a = EndpointSession::new(ta, SessionRole::Both, session_config())
+        .unwrap()
+        .device(bacnet_endpoint::DeviceIdentity::new(905, 42).unwrap());
+    let mut b = EndpointSession::new(tb, SessionRole::Both, session_config())
+        .unwrap()
+        .device(bacnet_endpoint::DeviceIdentity::new(906, 42).unwrap());
     a.start().await.unwrap();
     b.start().await.unwrap();
-    let detached_client = a.cloned_client_handle().unwrap();
-    let detached_server = a.cloned_server_handle().unwrap();
-    // `Send + Sync` clones move across tasks while bound.
-    let moved = tokio::spawn(async move { detached_server.is_session_alive() })
-        .await
-        .unwrap();
-    assert!(moved);
+    let detached_client = std::sync::Arc::new(a.client().unwrap());
+    // Shared behind an `Arc`, it moves across tasks while bound.
+    let moved = std::sync::Arc::clone(&detached_client);
+    tokio::spawn(async move { drop(moved) }).await.unwrap();
     drop(a);
     assert!(
         !detached_client
@@ -256,7 +258,10 @@ async fn mstp_session_exposes_its_transport_counters() {
     use bacnet_transport::mstp::codec::{Frame, FrameType};
 
     let (serial, peer) = LoopbackSerial::pair();
-    let mut session = MstpEndpointBuilder::new(serial, 5).build_session().unwrap();
+    let mut session = MstpEndpointBuilder::new(serial, 5)
+        .device(DeviceIdentity::new(1005, 42).unwrap())
+        .build_session()
+        .unwrap();
     let diagnostics = session
         .mstp_diagnostics()
         .expect("the MS/TP builder keeps the counters");

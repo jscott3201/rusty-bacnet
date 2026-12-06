@@ -37,8 +37,7 @@ impl Device {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let socket = Arc::new(BipSocket::recording(socket, sink.clone()));
         let config = ForeignDeviceConfig {
-            bbmd_ip: Ipv4Addr::from(BBMD.0),
-            bbmd_port: BBMD.1,
+            bbmd: (Ipv4Addr::from(BBMD.0), BBMD.1).into(),
             ttl: 60,
             renewal_interval: Some(interval),
         };
@@ -62,7 +61,7 @@ impl Device {
     }
 
     /// `peer` sends a BVLC-Result with `code`.
-    async fn says(&self, peer: ([u8; 4], u16), code: u16) {
+    pub(super) async fn says(&self, peer: ([u8; 4], u16), code: u16) {
         let result = BvllMessage {
             function: BvlcFunction::BVLC_RESULT,
             payload: bytes::Bytes::copy_from_slice(&code.to_be_bytes()),
