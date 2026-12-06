@@ -25,6 +25,8 @@ impl BACnetServer {
     /// the list, the seed applies at every start and is not saved. `port_filter` serves
     /// Port_Filter as `(port_id, enabled)` pairs, one per network port; the
     /// server receives through Port_ID 0. Without it the property is absent.
+    /// Give it on a device that routes, which requires it and lists it as
+    /// required; a device that does not route leaves it out.
     #[pyo3(signature = (
         instance,
         name,

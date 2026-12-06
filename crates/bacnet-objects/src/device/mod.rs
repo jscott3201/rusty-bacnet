@@ -573,19 +573,20 @@ impl DeviceObject {
         self.clock.as_ref()?.read_clock()
     }
 
+    /// Whether the configured service set lists `service`.
+    fn executes(&self, service: ServiceSupported) -> bool {
+        self.configured_services_supported.contains(&service)
+    }
+
     fn cov_property_present(&self, property: PropertyIdentifier) -> bool {
         match property {
             PropertyIdentifier::ACTIVE_COV_SUBSCRIPTIONS => {
-                self.configured_services_supported.iter().any(|service| {
-                    matches!(
-                        *service,
-                        ServiceSupported::SUBSCRIBE_COV | ServiceSupported::SUBSCRIBE_COV_PROPERTY
-                    )
-                })
+                self.executes(ServiceSupported::SUBSCRIBE_COV)
+                    || self.executes(ServiceSupported::SUBSCRIBE_COV_PROPERTY)
             }
-            PropertyIdentifier::ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS => self
-                .configured_services_supported
-                .contains(&ServiceSupported::SUBSCRIBE_COV_PROPERTY_MULTIPLE),
+            PropertyIdentifier::ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS => {
+                self.executes(ServiceSupported::SUBSCRIBE_COV_PROPERTY_MULTIPLE)
+            }
             _ => true,
         }
     }

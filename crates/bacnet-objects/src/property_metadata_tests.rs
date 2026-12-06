@@ -15,6 +15,7 @@ use crate::value_types::{DateValueObject, TimeValueObject};
 
 mod analog;
 mod binary;
+mod conditions;
 mod groups;
 mod intrinsic;
 mod multistate;
@@ -197,6 +198,17 @@ fn property_metadata_contract_time_value() {
         priority_array.write_capability,
         PropertyWriteCapability::ReadOnly
     );
+    // A commandable Value requires the three command rows (#2959).
+    for property in [
+        PropertyIdentifier::PRIORITY_ARRAY,
+        PropertyIdentifier::RELINQUISH_DEFAULT,
+        PropertyIdentifier::CURRENT_COMMAND_PRIORITY,
+    ] {
+        assert!(
+            metadata_row(&object, property).is_required(),
+            "{property:?}"
+        );
+    }
 
     let status_flags = metadata_row(&object, PropertyIdentifier::STATUS_FLAGS);
     assert_eq!(status_flags.conformance, PropertyConformance::RequiredRead);
@@ -571,6 +583,10 @@ fn property_metadata_migrated_date_value_exact_required_set() {
             P::OBJECT_TYPE,
             P::PRESENT_VALUE,
             P::STATUS_FLAGS,
+            // A commandable Value requires the command rows (#2959).
+            P::PRIORITY_ARRAY,
+            P::RELINQUISH_DEFAULT,
+            P::CURRENT_COMMAND_PRIORITY,
             P::PROPERTY_LIST
         ]
     );
@@ -610,13 +626,14 @@ fn property_metadata_binary_commandable_exact_required_sets() {
         required.extend([P::STATUS_FLAGS, P::EVENT_STATE]);
         required.extend(intrinsic);
         required.push(P::OUT_OF_SERVICE);
+        // Required on the commandable Value as on the Output (#2959).
+        required.extend([
+            P::PRIORITY_ARRAY,
+            P::RELINQUISH_DEFAULT,
+            P::CURRENT_COMMAND_PRIORITY,
+        ]);
         if output {
-            required.extend([
-                P::PRIORITY_ARRAY,
-                P::RELINQUISH_DEFAULT,
-                P::CURRENT_COMMAND_PRIORITY,
-                P::POLARITY,
-            ]);
+            required.push(P::POLARITY);
         } else {
             // Table 12-10 footnote 6: the CHANGE_OF_STATE alarm value.
             required.push(P::ALARM_VALUE);

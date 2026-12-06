@@ -1,5 +1,6 @@
 mod audit_recipient;
 mod backup;
+mod conditions;
 mod database_revision;
 mod description;
 mod identity;
@@ -435,10 +436,10 @@ fn active_cov_subscriptions_write_denied() {
 
 /// Table 12-13 footnote 18: the bundled Device executes
 /// SubscribeCOVPropertyMultiple, so its standalone object lists
-/// Active_COV_Multiple_Subscriptions as an optional, read-only, non-array
-/// list that is empty without the server's live COV table.
+/// Active_COV_Multiple_Subscriptions as a required (#2959), read-only,
+/// non-array list that is empty without the server's live COV table.
 #[test]
-fn active_cov_multiple_subscriptions_standalone_optional_read_only_list() {
+fn active_cov_multiple_subscriptions_standalone_required_read_only_list() {
     let property = PropertyIdentifier::ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS;
     let mut dev = make_device();
     assert_eq!(
@@ -454,7 +455,7 @@ fn active_cov_multiple_subscriptions_standalone_optional_read_only_list() {
         .iter()
         .find(|row| row.property_identifier == property)
         .unwrap();
-    assert!(!row.is_required());
+    assert!(row.is_required());
     assert!(!row.write_capability.is_writable());
     assert!(!is_array_property(&dev, property));
     let denied = dev.write_property(
