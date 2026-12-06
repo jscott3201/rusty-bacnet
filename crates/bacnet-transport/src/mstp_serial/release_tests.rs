@@ -159,7 +159,12 @@ struct Station {
 /// Start a station in `mode` whose first send meets `send`, and answer
 /// once that send got there. A poll for master to the station makes it send
 /// at once.
-async fn station(send: FirstSend, guard: Duration, mode: MstpExecutionMode) -> Station {
+async fn station(
+    send: FirstSend,
+    guard: Duration,
+    floor: Duration,
+    mode: MstpExecutionMode,
+) -> Station {
     let (inner, peer) = LoopbackSerial::pair();
     let (reached_tx, mut reached) = mpsc::unbounded_channel();
     let (dropped_tx, dropped) = oneshot::channel();
@@ -175,7 +180,8 @@ async fn station(send: FirstSend, guard: Duration, mode: MstpExecutionMode) -> S
         _dropped: dropped_tx,
     };
     let octet = octet_time(config.baud_rate).unwrap();
-    let port = SoftwareDirection::new(below, FakeLine(line), octet, guard);
+    let mut port = SoftwareDirection::new(below, FakeLine(line), octet, guard);
+    port.io_floor = floor;
     let mut poll = Vec::new();
     Frame::new(FrameType::POLL_FOR_MASTER, config.this_station, 7, &[])
         .encode_to_sink(&mut poll)
@@ -232,7 +238,7 @@ async fn a_stop_abort_or_drop_during_a_send_turns_the_driver_off() {
         FirstSend::HeldAfterFailedDrain,
     ] {
         for exit in [Exit::Stop, Exit::Abort, Exit::Drop] {
-            let station = station(send, GUARD, MstpExecutionMode::Tokio).await;
+            let station = station(send, GUARD, GUARD, MstpExecutionMode::Tokio).await;
             assert_eq!(
                 states(&station.switches),
                 [true],
@@ -258,7 +264,7 @@ async fn a_stop_abort_or_drop_on_a_dedicated_thread_turns_the_driver_off() {
     ] {
         for exit in [Exit::Stop, Exit::Abort, Exit::Drop] {
             let mode = MstpExecutionMode::dedicated_thread();
-            let station = station(send, GUARD, mode).await;
+            let station = station(send, GUARD, GUARD, mode).await;
             assert_eq!(
                 states(&station.switches),
                 [true],
@@ -282,7 +288,7 @@ async fn a_panic_in_the_send_turns_the_driver_off() {
             _peer,
             _npdus,
             ..
-        } = station(send, GUARD, MstpExecutionMode::Tokio).await;
+        } = station(send, GUARD, GUARD, MstpExecutionMode::Tokio).await;
         let _ = timeout(HANG, dropped)
             .await
             .expect("the port outlived the panic");
@@ -293,11 +299,19 @@ async fn a_panic_in_the_send_turns_the_driver_off() {
 
 /// A failed write or drain turns the driver off without anything ending
 /// the node: after a failed drain, once the frame's time on the wire and
-/// the margin have passed. The node counts the error and runs on.
+/// the margin have passed; after a write or a drain that hangs, at its
+/// limit. The node counts the error and runs on: its driver goes on again
+/// for its next frame, after a hang once the given-up octets have drained.
 #[tokio::test(start_paused = true)]
-async fn a_failed_write_or_drain_turns_the_driver_off_and_the_node_runs_on() {
-    for send in [FirstSend::FailedWrite, FirstSend::FailedDrain] {
-        let mut station = station(send, Duration::ZERO, MstpExecutionMode::Tokio).await;
+async fn a_failed_or_hung_write_or_drain_turns_the_driver_off_and_the_node_runs_on() {
+    for send in [
+        FirstSend::FailedWrite,
+        FirstSend::FailedDrain,
+        FirstSend::HeldInWrite,
+        FirstSend::HeldInDrain,
+    ] {
+        let mode = MstpExecutionMode::Tokio;
+        let mut station = station(send, Duration::ZERO, IO_LIMIT_FLOOR, mode).await;
         timeout(
             HANG,
             station.switches.wait_for(|switches| switches.len() >= 2),
@@ -310,26 +324,31 @@ async fn a_failed_write_or_drain_turns_the_driver_off_and_the_node_runs_on() {
             let switches = station.switches.borrow();
             (switches[0].1, switches[1].1)
         };
-        if send == FirstSend::FailedDrain {
-            // Paused time: the write returned at the instant the driver went on.
-            let octets = station.octets.load(Ordering::SeqCst);
-            let wire = octet_time(MstpConfig::default().baud_rate).unwrap() * octets;
-            let earliest = on + wire + UNDRAINED_MARGIN;
-            assert!(
-                off >= earliest,
-                "{send:?}: off before the frame can have left"
-            );
-            // Tokio timers may round up a millisecond or two, no more.
-            assert!(
-                off < earliest + Duration::from_millis(5),
-                "{send:?}: held too long"
-            );
-        } else {
-            assert_eq!(off, on, "{send:?}: a confirmed drain turns it off at once");
-        }
+        // Paused time: a write that returns does so at the instant the
+        // driver went on, and a limit counts from then too.
+        let octets = station.octets.load(Ordering::SeqCst);
+        let octet = octet_time(MstpConfig::default().baud_rate).unwrap();
+        let earliest = match send {
+            FirstSend::FailedWrite => on,
+            FirstSend::FailedDrain => on + octet * octets + UNDRAINED_MARGIN,
+            _ => on + io_limit(octet, octets, IO_LIMIT_FLOOR),
+        };
+        assert!(off >= earliest, "{send:?}: off early");
+        // Tokio timers may round up a millisecond or two, no more.
+        assert!(
+            off < earliest + Duration::from_millis(5),
+            "{send:?}: held too long"
+        );
         let diagnostics = station.transport.diagnostics().snapshot();
         assert_eq!(diagnostics.serial_write_errors, 1, "{send:?}");
         station.transport.send_broadcast(&[1, 0]).await.unwrap();
+        timeout(
+            HANG,
+            station.switches.wait_for(|switches| switches.len() >= 3),
+        )
+        .await
+        .expect("the node sent nothing more")
+        .unwrap();
         station.transport.stop().await.unwrap();
     }
 }

@@ -216,7 +216,7 @@ UART + GPIO → DE/RE ─────────>│  GpioDirectionPort<S>    �
                               └──────────────────────────┘
 ```
 
-`GpioDirectionPort` wraps a `SerialPort` with transmit-complete `drain()` support and controls a GPIO pin through the Linux character device API (`/dev/gpiochipN`). It asserts DE before writing, waits for drain, then applies any configured transceiver guard interval before returning to RX. Unix `TokioSerialPort` drains through the native serial backend on a blocking worker while retaining exclusive ownership of the stream. Hardware auto-direction and kernel RS-485 add no userspace direction changes; the transport still drains every frame, to learn when it ended.
+`GpioDirectionPort` wraps a `SerialPort` with transmit-complete `drain()` support and controls a GPIO pin through the Linux character device API (`/dev/gpiochipN`). It asserts DE before writing, waits for drain, then applies any configured transceiver guard interval before returning to RX. Where the drain fails, the inner port has none, or a write or drain hangs past its time limit, DE goes off by the frame's wire time or at the limit instead, and a port dropped with a frame pending (a stop, an abort, a panic) turns DE off in its `Drop`, so no exit leaves the driver on. Unix `TokioSerialPort` drains through the native serial backend on a blocking worker while retaining exclusive ownership of the stream. Hardware auto-direction and kernel RS-485 add no userspace direction changes; the transport still drains every frame, to learn when it ended.
 
 ### The MS/TP transport and the portable core
 

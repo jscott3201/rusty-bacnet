@@ -3481,7 +3481,7 @@ is retried. Success logs the verified effective settings. See the
 
 #### GPIO Direction Control (RS-485 Hats)
 
-For RS-485 hats where DE/RE is wired to a GPIO pin (e.g., Seeed Studio RS-485 Shield on Raspberry Pi with GPIO18), use `GpioDirectionPort` to wrap a `SerialPort` that implements transmit-complete `drain()`. Requires the `serial-gpio` feature.
+For RS-485 hats where DE/RE is wired to a GPIO pin (e.g., Seeed Studio RS-485 Shield on Raspberry Pi with GPIO18), use `GpioDirectionPort` to wrap a `SerialPort`, ideally one that implements transmit-complete `drain()`. Requires the `serial-gpio` feature.
 
 ```rust
 use bacnet_transport::mstp_serial::{GpioDirectionPort, TokioSerialPort, SerialConfig};
@@ -3493,7 +3493,9 @@ let config = SerialConfig {
 let serial = TokioSerialPort::open(&config)?;
 
 // Wrap with GPIO direction control: gpiochip0, line 18, active-high, and
-// the line's baud rate, which bounds how long a failed drain holds DE
+// the line's baud rate, which times frames whose end the port can't
+// confirm. It must be the rate the port was opened at; nothing checks
+// that yet (#2989).
 let port = GpioDirectionPort::new(serial, "/dev/gpiochip0", 18, true, config.baud_rate)?;
 
 // Or with an additional guard interval after drain (microseconds):
@@ -3508,13 +3510,17 @@ The `GpioDirectionPort` wrapper:
 - Waits for transmit-complete drain, including after a partial write error
 - Starts the optional transceiver guard interval only after drain succeeds; the delay is not a substitute for drain and must fit the link's driver-release timing budget
 - Switches back to RX only after completion and the guard interval
-- After a failed drain, switches back to RX once the frame's time on the wire at the baud rate, plus 4 ms and the guard interval, has passed since its write returned, then returns the drain's error
+- After a failed drain, or over a port without one, switches back to RX once the frame's time on the wire at the baud rate, plus 4 ms and the guard interval, has passed since its write ended, then returns the drain's error (a port without a drain is not an error)
+- Gives a write or a drain twice the frame's wire time plus 4 ms, and at least 100 ms; one that takes longer is given up: RX at once, an `Error::Transport` of kind `TimedOut` (the MS/TP transport counts it as a write error), and the next frame waits, DE off, until a drain says the given-up octets have left the OS's buffer, so they don't go out at its start
 - Switches back to RX at once when it is dropped with a frame pending, as the MS/TP transport's stop, abort or drop does, or the end of its task on an error or a panic: the frame may be cut short, but the trunk is not held
 - Serializes I/O with direction changes; after a cancelled write, the next read, write or drain finishes the frame before restoring RX
 - Uses the Linux GPIO character device (`/dev/gpiochipN`) via `gpiocdev` — not deprecated sysfs
 
 The baud rate must be one the MS/TP transport accepts, or the constructors
-return `Error::InvalidConfig` before requesting the GPIO line. Unix `TokioSerialPort` uses the native serial backend's
+return `Error::InvalidConfig` before requesting the GPIO line. It must also
+be the rate the inner port was opened at, which nothing checks yet (#2989):
+a rate above the port's shortens the time limit and can cut long frames
+short. Unix `TokioSerialPort` uses the native serial backend's
 `tcdrain`-backed synchronous flush on a blocking worker, keeping the stream alive
 and exclusive until the syscall returns. This does not qualify adapter or driver
 on-wire timing.
@@ -15445,7 +15451,8 @@ let serial = TokioSerialPort::open(&SerialConfig {
     baud_rate: 76800,
 })?;
 
-// Seeed Studio RS-485 Shield: GPIO18 for DE/RE, active-high, at 76800 baud
+// Seeed Studio RS-485 Shield: GPIO18 for DE/RE, active-high, at the
+// port's 76800 baud (unchecked until #2989)
 let port = GpioDirectionPort::new(serial, "/dev/gpiochip0", 18, true, 76800)?;
 let config = MstpConfig {
     this_station: 1,

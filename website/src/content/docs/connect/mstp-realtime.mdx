@@ -44,8 +44,8 @@ The stack has three ways to switch an RS-485 transceiver between sending and rec
 | Path | Platforms | Who can use it | Notes |
 |---|---|---|---|
 | Adapter switches by itself (most USB RS-485 adapters) | Linux, macOS, Windows | CLI, Python, Rust | Hardware evidence only on Linux; on macOS and Windows the `serial` feature builds and passes its tests in native CI (the pseudo-terminal tests run on macOS, not Windows), but no adapter has been tested there |
-| Kernel RS-485: the UART driver toggles RTS | Linux | Rust (`enable_kernel_rs485`) | The kernel switches direction itself; the call reads the settings back and fails on a mismatch |
-| GPIO pin, as on Raspberry Pi RS-485 hats | Linux | Rust, with the `serial-gpio` feature (`GpioDirectionPort`) | Switches back to receive only after the port reports the frame has left |
+| Kernel RS-485: the UART driver toggles RTS | Linux | Rust (`enable_kernel_rs485`) | The kernel switches direction itself; the call reads the settings back and fails on a mismatch, and puts the earlier settings back when setup fails |
+| GPIO pin, as on Raspberry Pi RS-485 hats | Linux | Rust, with the `serial-gpio` feature (`GpioDirectionPort`) | Switches back to receive once the port reports the frame has left; after a failed or timed-out drain, once the frame can have left or at the time limit; and at once when the port is dropped, as a stop does |
 
 The CLI and the Python bindings use neither Linux-only path: they expect an adapter that switches direction by itself. A transceiver whose receiver stays on while it sends returns every frame to the station; declare it (Python `mstp_echo=True`, Rust `Echo::full()`), or the station mistakes its own token for its successor's. The <a href={`${repository}/blob/v${release}/docs/rust-api.md#mstp-serial-rs-485`}>Rust API guide</a> covers all three paths and echo.
 

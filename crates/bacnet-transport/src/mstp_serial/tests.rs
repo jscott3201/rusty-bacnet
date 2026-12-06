@@ -13,6 +13,8 @@ enum Event {
     Tx,
     WriteAccepted,
     DrainStarted,
+    /// A drain began with the driver off: one for a frame given up on.
+    DrainIdle,
     TxComplete,
     Rx,
     Read,
@@ -82,6 +84,10 @@ struct MockSerial {
     hold_write: Option<Semaphore>,
     fail_write: bool,
     fail_drain: AtomicBool,
+    /// How long a failing drain takes to fail.
+    drain_takes: Duration,
+    /// Fail drains as a port without one does.
+    no_drain: bool,
 }
 
 impl MockSerial {
@@ -92,6 +98,8 @@ impl MockSerial {
             hold_write: None,
             fail_write,
             fail_drain: AtomicBool::new(false),
+            drain_takes: Duration::ZERO,
+            no_drain: false,
         }
     }
 }
@@ -113,9 +121,18 @@ impl SerialPort for MockSerial {
     }
 
     async fn drain(&self) -> Result<(), Error> {
-        assert!(self.direction.driving());
-        self.direction.record(Event::DrainStarted);
+        self.direction.record(if self.direction.driving() {
+            Event::DrainStarted
+        } else {
+            Event::DrainIdle
+        });
+        if self.no_drain {
+            return Err(Error::Transport(std::io::ErrorKind::Unsupported.into()));
+        }
         if self.fail_drain.load(Ordering::SeqCst) {
+            if !self.drain_takes.is_zero() {
+                tokio::time::sleep(self.drain_takes).await;
+            }
             return Err(Error::Transport(std::io::Error::other("drain failed")));
         }
         self.complete.acquire().await.unwrap().forget();
@@ -158,8 +175,9 @@ async fn gpio_holds_de_until_tx_complete_then_starts_guard_interval() {
         assert!(poll_once(write.as_mut()).is_pending());
         line.assert_events(&[Event::Tx, Event::WriteAccepted, Event::DrainStarted]);
 
-        // Even a long delay after driver acceptance does not establish completion.
-        advance(Duration::from_millis(100)).await;
+        // Even a long delay after driver acceptance, short of the limit,
+        // does not establish completion.
+        advance(IO_LIMIT_FLOOR - Duration::from_millis(2)).await;
         assert!(poll_once(write.as_mut()).is_pending());
         assert!(line.driving());
         port.inner.complete.add_permits(1);
@@ -561,12 +579,14 @@ async fn native_serial_execution_modes_share_host_timing_harness() {
                     let wire = if software_direction {
                         // Exercise the existing software-direction/drain boundary
                         // with native I/O, without requiring a physical GPIO line.
-                        let serial = SoftwareDirection::new(
+                        let mut serial = SoftwareDirection::new(
                             serial,
                             MockDirection::default(),
                             octet_time(baud).unwrap(),
                             Duration::ZERO,
                         );
+                        // Real time on a loaded runner: no frame is given up.
+                        serial.io_floor = Duration::from_secs(10);
                         execution_timing_harness(serial, peer, Some(mode), baud, chunked).await
                     } else {
                         execution_timing_harness(serial, peer, Some(mode), baud, chunked).await
@@ -649,12 +669,14 @@ async fn dedicated_blocking_io_keeps_app_responsive_and_stop_waits_for_release()
             release: std::sync::Mutex::new(blocked),
             blocked_once: AtomicBool::new(false),
         };
-        let serial = SoftwareDirection::new(
+        let mut serial = SoftwareDirection::new(
             gated,
             line.clone(),
             octet_time(9_600).unwrap(),
             Duration::ZERO,
         );
+        // The gate holds the I/O past the floor; this isn't a hang.
+        serial.io_floor = Duration::from_secs(60);
         let mut incoming = Vec::new();
         Frame::new(FrameType::POLL_FOR_MASTER, 0, 7, &[])
             .encode_to_sink(&mut incoming)
@@ -769,3 +791,5 @@ fn a_gpio_failure_keeps_the_os_errors_kind() {
         assert!(io.to_string().starts_with("GPIO request failed: "), "{io}");
     }
 }
+
+mod deadline_tests;
