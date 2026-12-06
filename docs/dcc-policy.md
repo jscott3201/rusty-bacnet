@@ -50,8 +50,8 @@ for a direct BACnet/SC peer, the certificate its TLS handshake verified (the
 `ScPrincipal`, the SHA-256 of the leaf certificate); otherwise the link
 address, which for a BACnet/SC peer behind a hub is the VMAC the hub relayed.
 A direct BACnet/SC peer's bucket therefore follows its certificate across
-VMACs and reconnections, and a renewed certificate is a new source. Each wrong or
-missing password spends a token from both buckets; while either is empty, the
+VMACs and reconnections, and a renewed certificate is a new source. Each wrong
+or missing password spends a token from both buckets; while either is empty, the
 request gets SECURITY/PASSWORD_FAILURE whatever its password, so the right
 password is refused too until a token comes back. The reply is the one a wrong
 password gets. A throttled refusal still runs the constant-time compare against

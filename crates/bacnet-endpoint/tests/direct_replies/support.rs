@@ -128,7 +128,8 @@ impl Fixture {
             connection.max_apdu_length = npdu;
             connection.max_bvlc_length = bvlc;
         }
-        let mut attempts = 0;
+        // Real sockets: a wall-clock bound, so a slow runner cannot fail it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let ws = loop {
             let ws = bounded(TlsWebSocket::connect_direct(&url, tls.clone()))
                 .await
@@ -140,13 +141,15 @@ impl Fixture {
             if connection.handle_connect_accept(&accept) {
                 break Arc::new(ws);
             }
-            attempts += 1;
-            assert!(attempts < 500, "the listener never let the claims go");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the listener never let the claims go"
+            );
             let holder = self.current.lock().unwrap().take();
             if let Some(holder) = holder {
                 let _ = bounded(holder.close(Some(1000))).await;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         };
         *self.current.lock().unwrap() = Some(ws.clone());
         Peer { ws, connection }

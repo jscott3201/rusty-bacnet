@@ -28,8 +28,8 @@
 //! per-source, pending or physical capacity are dropped. Each connection must
 //! complete its Connect handshake within the configured connect timeout (a
 //! pending socket never waits on the idle bound) and, once established, is
-//! closed after [`DIRECT_ACCEPT_IDLE_TIMEOUT`] without a BVLC frame in either
-//! direction by default. No hub, failover, discovery, or dial-out behavior changes.
+//! closed after [`DIRECT_ACCEPT_IDLE_TIMEOUT`] without a BVLC frame from the
+//! peer by default. No hub, failover, discovery, or dial-out behavior changes.
 
 use std::net::SocketAddr;
 use std::sync::{
@@ -79,9 +79,15 @@ pub const DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE: usize = 4;
 /// Default idle bound for an established accepted direct connection
 /// (owner-local policy, #2133): 360 seconds.
 ///
-/// A connection that neither receives nor sends a binary (BVLC) frame for
-/// this long is closed with a normal Close; WebSocket Ping/Pong frames don't
-/// count. Keeping the link alive is the initiating peer's job (Annex AB.6.3):
+/// A connection whose peer sends no binary (BVLC) frame for this long is
+/// closed with a normal Close. WebSocket Ping/Pong frames don't count, and
+/// neither does what this side writes (#2954): a dead peer cannot keep its
+/// place because this node still sends to it. A live initiator this node
+/// keeps sending to has no reason to probe, so once this node has written
+/// since the last frame it received, it sends one Heartbeat-Request of its
+/// own at half the bound, and whatever comes back restarts the bound.
+///
+/// Keeping the link alive is the initiating peer's job (Annex AB.6.3):
 /// it probes with Heartbeat-Request once its heartbeat timeout passes without
 /// a BVLC message from us. AB.6.3 holds a fixed heartbeat timeout to at most
 /// 300 seconds and requires a configurable one to support at least 3 to 300
@@ -187,8 +193,9 @@ impl DirectAcceptConfig {
     /// Set the idle bound for an established connection (builder-style;
     /// default [`DIRECT_ACCEPT_IDLE_TIMEOUT`], 360 seconds).
     ///
-    /// The link closes after this long without a binary (BVLC) frame in
-    /// either direction. [`DirectListener::start`] rejects zero and values
+    /// The link closes after this long without a binary (BVLC) frame from
+    /// the peer; this node's own writes don't extend it (see
+    /// [`DIRECT_ACCEPT_IDLE_TIMEOUT`]). [`DirectListener::start`] rejects zero and values
     /// above one day before binding.
     ///
     /// Raise it for an initiator whose heartbeat timeout is set above 300
@@ -800,7 +807,10 @@ where
             if refusal == Refusal::OtherHolder {
                 crate::warn_throttled!(
                     warnings.connection,
-                    "direct peer {peer_addr} refused: another certificate holds the Device UUID it claims"
+                    "direct peer {peer_addr} ({:?}) refused: it claims Device UUID {:032x}, \
+                     which another certificate holds",
+                    session.principal,
+                    u128::from_be_bytes(peer_uuid)
                 );
             }
             let nak = admission_nak(msg.message_id, refusal);

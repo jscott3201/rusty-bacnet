@@ -271,7 +271,8 @@ async fn outbound_endpoint_refusal_after_replacement(refusal: Refusal, same_leaf
     };
     let mut connection = bacnet_transport::sc::ScConnection::new(REMOTE, [2; 16]);
     let mut bytes = BytesMut::new();
-    let mut attempts = 0;
+    // Real sockets: a wall-clock bound, so a slow runner cannot fail it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let b = loop {
         let b = bounded(bacnet_transport::sc_tls::TlsWebSocket::connect_direct(
             &format!(
@@ -289,9 +290,11 @@ async fn outbound_endpoint_refusal_after_replacement(refusal: Refusal, same_leaf
         if connection.handle_connect_accept(&accept) {
             break b;
         }
-        attempts += 1;
-        assert!(!same_leaf && attempts < 500, "the claims were never let go");
-        tokio::task::yield_now().await;
+        assert!(
+            !same_leaf && std::time::Instant::now() < deadline,
+            "the claims were never let go"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     };
     bytes.clear();
     encode_sc_message(

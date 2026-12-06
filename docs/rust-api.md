@@ -2325,9 +2325,12 @@ stand in for a connection this node dialled to another certificate, nor a
 dialled peer for an accepted one.
 
 - A renewed certificate is a new holder. Where the old connection did not end
-  in order, the renewed certificate is refused until the member is dropped: an
-  accepted one by the listener's idle bound, a dialled one by its unanswered
-  heartbeat.
+  in order, the renewed certificate is refused until the member is dropped. An
+  accepted member is dropped when the listener's idle bound
+  (`DIRECT_ACCEPT_IDLE_TIMEOUT`, 360 seconds by default) has passed since the
+  last frame it sent, whether or not the listener still writes to it. A dialled
+  member is dropped by its unanswered heartbeat, within the heartbeat timeout
+  of the last frame received (60 seconds by default).
 - The comparison is made when the claim is reserved, before the
   Connect-Accept. A reservation retires nothing; it only makes other claims
   on its own UUID and VMAC wait (`RESOURCES/OTHER`) until it commits or its
@@ -2335,6 +2338,14 @@ dialled peer for an accepted one.
   the first to reserve gets it, and keeps it until its connection ends: the
   rule protects an established member and does not bind a UUID to a
   certificate.
+- So a trusted certificate that claims a free device UUID first keeps it while
+  it stays connected, and the UUID's owner gets no direct connection in either
+  role: its incoming connection is refused, and so is this node's own dial to
+  it. The owner's traffic still travels through the hub, except that a first
+  holder which also claims the owner's VMAC receives what this node sends
+  directly to that VMAC (a free VMAC was first come, first served before
+  #2954 too). A binding of a device UUID to a certificate on direct listeners,
+  like the hub's, is planned.
 - A dial through `with_custom_direct_dialer` has no holder. Such dials
   replace one another as before, and neither replace nor are replaced by a
   connection with a certificate.
@@ -2375,8 +2386,13 @@ dropped. A data frame that is not binary ends a direct link, either side and
 during the Connect exchange too, with 1003 (AB.7.5.3).
 
 An established accepted link closes after `DIRECT_ACCEPT_IDLE_TIMEOUT` (360
-seconds) without a binary (BVLC) frame in either direction; WebSocket Ping and
-Pong don't count. Keeping the link alive is the initiator's job (Annex AB.6.3).
+seconds) without a binary (BVLC) frame from the peer; WebSocket Ping and Pong
+don't count, and neither does what the listener writes (#2954), so a dead peer
+is dropped on time even while the listener keeps sending to it. A peer the
+listener keeps sending to has no reason to probe, so once the listener has
+written since the last frame it received, it sends one Heartbeat-Request of its
+own at half the bound; any frame back restarts the bound.
+Keeping the link alive is otherwise the initiator's job (Annex AB.6.3).
 That clause caps a fixed heartbeat timeout at 300 seconds and asks a
 configurable one to support 3 to 300 seconds, so the default covers every fixed
 value and the range a configurable timer must offer, with a minute of margin.

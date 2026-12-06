@@ -3,6 +3,8 @@
 //! that member presented. Any other certificate reads the duplicate-VMAC
 //! refusal and the incumbent stays in place.
 use super::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const OTHER_VMAC: [u8; 6] = [0x23; 6];
 const OTHER_UUID: [u8; 16] = [8; 16];
@@ -140,6 +142,63 @@ async fn a_renewed_certificate_gets_in_once_the_old_connection_is_dropped() {
     .await
     .unwrap();
     assert!(refusals > 0, "refused while the old connection was held");
+    assert_routable(&admitted, &mut rx, DIAL_VMAC).await;
+    drop(old);
+    listener.stop().await;
+}
+
+/// The #2954 liveness bound over real TLS: the old connection is dead to
+/// the listener (open, never read, never answering) while the listener
+/// keeps sending to its VMAC. Those writes succeed into the socket's
+/// buffers; they must not hold the member, or the renewed certificate
+/// would wait for TCP to give up.
+#[tokio::test]
+async fn a_renewed_certificate_gets_in_while_the_listener_writes_to_the_dead_connection() {
+    let ca = TestCa::generate();
+    let (mut listener, mut rx) = start_listener(&ca, |c| {
+        c.with_max_established_peers(1)
+            .with_idle_timeout(Duration::from_millis(600))
+    })
+    .await;
+    let (old, accepted) = connect_claim(&listener, &ca, DIAL_VMAC, DIAL_UUID).await;
+    assert_eq!(accepted.function, ScFunction::ConnectAccept);
+    let old_generation = listener.membership.current_generations();
+    let membership = listener.membership.clone();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let written = writes.clone();
+    let writer = tokio::spawn(async move {
+        // Only to the old member: the writer stops once it is gone.
+        while membership.current_generations() == old_generation {
+            if let Some(route) = membership.route(&DIAL_VMAC)
+                && route.send_npdu(&[1, 0, 0x52], &[]).await.is_ok()
+            {
+                written.fetch_add(1, Ordering::Relaxed);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let renewed = ca.node_config(vec!["node".into()]);
+    let mut refusals = 0;
+    let admitted = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let (ws, reply) =
+                connect_claim_as(&listener, renewed.clone(), DIAL_VMAC, DIAL_UUID).await;
+            if reply.function == ScFunction::ConnectAccept {
+                break ws;
+            }
+            assert_refused(&ws, &reply).await;
+            refusals += 1;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the listener's own writes held the dead connection");
+    writer.await.unwrap();
+    assert!(refusals > 0, "refused while the old connection was held");
+    assert!(
+        writes.load(Ordering::Relaxed) >= 10,
+        "the listener kept writing to the old connection"
+    );
     assert_routable(&admitted, &mut rx, DIAL_VMAC).await;
     drop(old);
     listener.stop().await;

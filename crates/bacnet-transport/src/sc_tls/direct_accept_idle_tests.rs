@@ -3,10 +3,14 @@
 //!
 //! Annex AB.6.3 caps a fixed heartbeat timeout at 300 seconds and makes a
 //! configurable one support up to at least that, so an initiator that only
-//! sends Heartbeat-Request at that pace must keep its link, as must one that
-//! never probes because we keep sending to it. A silent link still closes at
-//! the bound, and a socket that never sends Connect-Request is held only for
-//! the connect wait.
+//! sends Heartbeat-Request at that pace must keep its link. A silent link
+//! closes at the bound, and a socket that never sends Connect-Request is held
+//! only for the connect wait.
+//!
+//! Our own writes are no proof of life (#2954): a peer that takes them and
+//! sends nothing is dropped at the bound, and one we keep sending to, which
+//! therefore never probes, keeps its link by answering the one
+//! Heartbeat-Request we send it halfway through the bound.
 use super::super::direct_accept_tests::TestCa;
 use super::*;
 use crate::sc::direct_membership::{Claim, DirectMembership, DirectRole, Membership};
@@ -20,15 +24,20 @@ impl DirectWsRead for Feed {
     }
 }
 
-/// Records the function of every data frame the loop writes.
-struct Sink(Arc<std::sync::Mutex<Vec<ScFunction>>>);
+/// Records the function of every data frame the loop writes, and the
+/// message ID of each Heartbeat-Request among them.
+struct Sink(
+    Arc<std::sync::Mutex<Vec<ScFunction>>>,
+    Arc<std::sync::Mutex<Vec<u16>>>,
+);
 impl DirectWs for Sink {
     type Read = Feed;
     async fn send_data(&mut self, data: &[u8]) -> Result<(), ()> {
-        self.0
-            .lock()
-            .unwrap()
-            .push(decode_sc_message(data).unwrap().function);
+        let message = decode_sc_message(data).unwrap();
+        if message.function == ScFunction::HeartbeatRequest {
+            self.1.lock().unwrap().push(message.message_id);
+        }
+        self.0.lock().unwrap().push(message.function);
         Ok(())
     }
     async fn send_close(&mut self, _status: Option<u16>) -> Result<(), ()> {
@@ -50,6 +59,8 @@ struct Link {
     member: Arc<Membership>,
     frames: UnboundedSender<DirectFrame>,
     sent: Arc<std::sync::Mutex<Vec<ScFunction>>>,
+    /// The message IDs of the Heartbeat-Requests the loop sent.
+    probes: Arc<std::sync::Mutex<Vec<u16>>>,
     /// Our side's writer onto the link (the loop's `Event::Write` arm).
     response: crate::port::DirectResponse,
     task: tokio::task::JoinHandle<()>,
@@ -71,8 +82,9 @@ impl Link {
             .commit_with_limits((1476, 1476), Duration::from_secs(10));
         let (frames, feed) = unbounded_channel();
         let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let probes = Arc::new(std::sync::Mutex::new(Vec::new()));
         let config = default_config();
-        let sink = Sink(sent.clone());
+        let sink = Sink(sent.clone(), probes.clone());
         let owner = member.clone();
         let identity = crate::port::DirectScIdentity::verified([3; 32], owner.generation);
         let response = crate::port::DirectResponse::new(&owner, identity);
@@ -109,6 +121,7 @@ impl Link {
             member,
             frames,
             sent,
+            probes,
             response: writer,
             task,
         }
@@ -170,28 +183,71 @@ async fn initiator_at_the_longest_fixed_heartbeat_keeps_the_link() {
     survives(Duration::from_secs(300), 3).await;
 }
 
-/// An initiator restarts its heartbeat timer on every BVLC message it
-/// receives, so one we keep sending to never probes; our writes must hold
-/// the link open by themselves.
+/// Runs the link for `secs` on the paused clock in 10 s steps, writing to
+/// the peer every 100 s while the link is open. With `answer`, the peer
+/// sends nothing but the ACK to each Heartbeat-Request the loop sends it.
+async fn written_to(link: &Link, secs: u64, answer: bool) {
+    let scope = crate::port::DirectResponseScope::default();
+    let mut answered = link.probes.lock().unwrap().len();
+    for step in 1..=secs / 10 {
+        tokio::time::advance(Duration::from_secs(10)).await;
+        Link::settle().await;
+        if !link.open() {
+            return;
+        }
+        if step % 10 == 0 {
+            link.response.send(&[1, 0], &scope).await.unwrap();
+        }
+        let probes = link.probes.lock().unwrap().clone();
+        if answer {
+            for id in &probes[answered..] {
+                let ack = crate::sc::direct_membership::bare_control(ScFunction::HeartbeatAck, *id);
+                link.frames.send(DirectFrame::Binary(ack.to_vec())).unwrap();
+            }
+            Link::settle().await;
+        }
+        answered = probes.len();
+    }
+}
+
+/// The #2954 liveness bound: our writes reach a peer's socket whether or
+/// not anything is behind it, so they must not hold the link. The peer is
+/// asked once, halfway through the bound, and dropped at the bound.
 #[tokio::test(start_paused = true)]
-async fn our_writes_alone_keep_a_quiet_initiators_link() {
+async fn a_peer_that_takes_our_writes_but_sends_nothing_is_dropped_at_the_idle_bound() {
     let link = Link::start();
     Link::settle().await;
-    let scope = crate::port::DirectResponseScope::default();
-    for n in 1..=3 {
-        tokio::time::advance(Duration::from_secs(200)).await;
-        Link::settle().await;
-        assert!(link.open(), "dropped before write {n}");
-        link.response.send(&[1, 0], &scope).await.unwrap();
-    }
-    tokio::time::advance(Duration::from_secs(200)).await;
+    written_to(&link, 350, false).await;
+    assert!(link.open(), "dropped before the idle bound");
+    tokio::time::advance(Duration::from_secs(10) - Duration::from_millis(1)).await;
     Link::settle().await;
-    assert!(link.open(), "dropped 200 s after the last write");
+    assert!(link.open(), "dropped before the idle bound");
+    tokio::time::advance(Duration::from_millis(1)).await;
+    Link::settle().await;
+    assert!(!link.open(), "our own writes kept a silent peer's link");
+    link.task.await.unwrap();
+    assert!(!link.member.is_current());
+    use ScFunction::{EncapsulatedNpdu as Npdu, HeartbeatRequest as Probe};
     assert_eq!(
         link.sent.lock().unwrap().as_slice(),
-        [ScFunction::EncapsulatedNpdu; 3],
-        "the peer sent nothing, so nothing but our writes went out"
+        [Npdu, Probe, Npdu, Npdu],
+        "writes at 100, 200 and 300 s, and one probe at 180 s"
     );
+}
+
+/// An initiator restarts its heartbeat timer on every BVLC message it
+/// receives, so one we keep sending to never probes. It keeps its link by
+/// answering our Heartbeat-Requests, and loses it once it stops.
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_only_answers_our_heartbeats_keeps_the_link() {
+    let link = Link::start();
+    Link::settle().await;
+    written_to(&link, 1500, true).await;
+    assert!(link.open(), "dropped although it answered every probe");
+    let probes = link.probes.lock().unwrap().len();
+    assert!(probes >= 4, "{probes} probes over four idle bounds");
+    written_to(&link, 400, false).await;
+    assert!(!link.open(), "kept after it stopped answering");
 }
 
 #[tokio::test(start_paused = true)]
@@ -208,6 +264,11 @@ async fn a_silent_link_still_closes_at_the_idle_bound() {
     assert!(!link.open(), "a silent link outlived the idle bound");
     link.task.await.unwrap();
     assert!(!link.member.is_current());
+    assert_eq!(
+        link.sent.lock().unwrap().as_slice(),
+        [ScFunction::HeartbeatAck],
+        "a peer we never wrote to is left to its own probing"
+    );
 }
 
 /// The handshake keeps its own connect wait; the long idle bound never
@@ -220,7 +281,7 @@ async fn a_socket_that_never_sends_connect_request_is_closed_at_the_connect_wait
     let membership = Arc::new(DirectMembership::default());
     let warnings = DirectWarnings::default();
     let started = tokio::time::Instant::now();
-    let (mut sink, mut feed) = (Sink(sent.clone()), Feed(feed));
+    let (mut sink, mut feed) = (Sink(sent.clone(), Default::default()), Feed(feed));
     let outcome = super::super::serve_handshake(
         &mut sink,
         &mut feed,

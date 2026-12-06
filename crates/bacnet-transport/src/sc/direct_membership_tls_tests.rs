@@ -252,11 +252,29 @@ async fn a_dialled_peer_cannot_replace_an_accepted_member_of_another_holder() {
     let (member, accept) = claim(&f.local, member_tls, THIRD, [2; 16]).await;
     assert_eq!(accept.function, ScFunction::ConnectAccept);
     let generation = f.direct.membership.current_generations();
+    let before = Instant::now();
     assert!(
         f.send().await.is_err(),
         "the dialled peer is another holder"
     );
     assert_eq!(f.direct.membership.current_generations(), generation);
+    // The refusal backs the URI off as a failed handshake does, so the next
+    // sends go to the hub without another TLS and Connect exchange.
+    let uris = std::slice::from_ref(&f.uri);
+    assert!(
+        f.direct.eligible_uris(uris, before).await.is_empty(),
+        "a refused dial would be redone on the next send"
+    );
+    let later = before + DIRECT_REDIAL_MAX_BACKOFF + WAIT;
+    assert_eq!(f.direct.eligible_uris(uris, later).await, uris);
+    let failures = async || f.direct.backoff.lock().await.entries[&f.uri].consecutive_failures;
+    assert_eq!(failures().await, 1);
+    assert!(f.send().await.is_err());
+    // A dial would have been refused and counted again. The clock is real,
+    // so this holds only for a send made within the first backoff.
+    if before.elapsed() < DIRECT_REDIAL_INITIAL_BACKOFF {
+        assert_eq!(failures().await, 1, "dialled again within the backoff");
+    }
     assert!(f.direct.membership.route(&REMOTE).is_none());
     assert!(f.direct.pooled_get(&REMOTE, Instant::now()).is_none());
     send_accepted(&member, THIRD).await;

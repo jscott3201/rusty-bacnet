@@ -53,8 +53,9 @@ pub(crate) struct Claim {
     /// certificate is another holder. `None` only for a connection dialled
     /// through a custom factory, which proves nothing to this node: such
     /// connections are one holder among themselves, as before #2954, and
-    /// never the holder of a certificate-bearing connection. An accepted
-    /// connection always has a principal.
+    /// never the holder of a certificate-bearing connection. A custom dial
+    /// factory proves no identity, so `None` matches only `None`. An
+    /// accepted connection always has a principal.
     pub(crate) holder: Option<ScPrincipal>,
 }
 
