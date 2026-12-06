@@ -1,7 +1,7 @@
 use super::DeviceObject;
 use alloc::borrow::Cow;
 
-use bacnet_types::enums::PropertyIdentifier as P;
+use bacnet_types::enums::{PropertyIdentifier as P, ServiceSupported};
 
 use crate::property_metadata::{
     PropertyConformance::{Optional, RequiredRead},
@@ -11,6 +11,25 @@ use crate::property_metadata::{
 
 /// Present only on a Device that segments, which requires it (#2617).
 const SEGMENTING: Option<PropertyPresenceCondition> = Some(PropertyPresenceCondition::Segmentation);
+/// Present only on a Device with a clock, which keeps the date and time and
+/// so requires Local_Date and Local_Time (#2959).
+const CLOCK: Option<PropertyPresenceCondition> = Some(PropertyPresenceCondition::DeviceClock);
+/// Present only on a Device with a clock. Executing UTCTimeSynchronization
+/// requires both rows; [`for_object`] drops the condition from a Device
+/// that doesn't execute it (#2959).
+const UTC_SYNC: Option<PropertyPresenceCondition> =
+    Some(PropertyPresenceCondition::UtcTimeSynchronization);
+/// Present only on a Device that executes the subscription service the
+/// list records, which requires it (#2959).
+const COV_SERVICE: Option<PropertyPresenceCondition> =
+    Some(PropertyPresenceCondition::CovSubscriptionService);
+/// Present only on a Device that performs backup and restore, which
+/// requires them (#2959).
+const BACKUP: Option<PropertyPresenceCondition> = Some(PropertyPresenceCondition::BackupAndRestore);
+/// Present only on a Device that reports audits, which requires them:
+/// Table 12-13 footnote 20 ties all three audit rows to audit reporting
+/// (#2960).
+const AUDIT: Option<PropertyPresenceCondition> = Some(PropertyPresenceCondition::AuditReporting);
 
 // The full implemented set, ordered by raw identifier. Conditional rows keep
 // their optional base code; effective sets below select only readable rows.
@@ -23,12 +42,12 @@ const BASE: &[PropertyMetadata] = &[
         None,
         ReadOnly,
     ),
-    PropertyMetadata::new(P::DAYLIGHT_SAVINGS_STATUS, Optional, None, ReadOnly),
+    PropertyMetadata::new(P::DAYLIGHT_SAVINGS_STATUS, Optional, UTC_SYNC, ReadOnly),
     PropertyMetadata::new(P::DESCRIPTION, Optional, None, Always),
     PropertyMetadata::new(P::DEVICE_ADDRESS_BINDING, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::FIRMWARE_REVISION, RequiredRead, None, ReadOnly),
-    PropertyMetadata::new(P::LOCAL_DATE, Optional, None, ReadOnly),
-    PropertyMetadata::new(P::LOCAL_TIME, Optional, None, ReadOnly),
+    PropertyMetadata::new(P::LOCAL_DATE, Optional, CLOCK, ReadOnly),
+    PropertyMetadata::new(P::LOCAL_TIME, Optional, CLOCK, ReadOnly),
     PropertyMetadata::new(P::MAX_APDU_LENGTH_ACCEPTED, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::MODEL_NAME, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::NUMBER_OF_APDU_RETRIES, RequiredRead, None, ReadOnly),
@@ -46,11 +65,11 @@ const BASE: &[PropertyMetadata] = &[
     PropertyMetadata::new(P::PROTOCOL_VERSION, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::SEGMENTATION_SUPPORTED, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::SYSTEM_STATUS, RequiredRead, None, ReadOnly),
-    PropertyMetadata::new(P::UTC_OFFSET, Optional, None, ReadOnly),
+    PropertyMetadata::new(P::UTC_OFFSET, Optional, UTC_SYNC, ReadOnly),
     PropertyMetadata::new(P::VENDOR_IDENTIFIER, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::VENDOR_NAME, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::PROTOCOL_REVISION, RequiredRead, None, ReadOnly),
-    PropertyMetadata::new(P::ACTIVE_COV_SUBSCRIPTIONS, Optional, None, ReadOnly),
+    PropertyMetadata::new(P::ACTIVE_COV_SUBSCRIPTIONS, Optional, COV_SERVICE, ReadOnly),
     PropertyMetadata::new(P::DATABASE_REVISION, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::MAX_SEGMENTS_ACCEPTED, Optional, SEGMENTING, ReadOnly),
     PropertyMetadata::new(P::LAST_RESTART_REASON, Optional, None, ReadOnly),
@@ -60,7 +79,7 @@ const BASE: &[PropertyMetadata] = &[
     PropertyMetadata::new(
         P::ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS,
         Optional,
-        None,
+        COV_SERVICE,
         ReadOnly,
     ),
     PropertyMetadata::new(P::DEVICE_UUID, Optional, None, ReadOnly),
@@ -115,6 +134,15 @@ pub(super) fn for_object(object: &DeviceObject) -> Cow<'_, [PropertyMetadata]> {
                 .collect(),
         )
     };
+    // A clocked Device that doesn't execute UTCTimeSynchronization serves
+    // the zone rows without footnote 4 requiring them.
+    if clock && !object.executes(ServiceSupported::UTC_TIME_SYNCHRONIZATION) {
+        for row in rows.to_mut() {
+            if row.presence_condition == UTC_SYNC {
+                row.presence_condition = None;
+            }
+        }
+    }
     // A clock that takes a peer's zone writes makes both rows writable
     // (#2395).
     #[cfg(feature = "zone-writes")]
@@ -130,19 +158,18 @@ pub(super) fn for_object(object: &DeviceObject) -> Cow<'_, [PropertyMetadata]> {
     }
     if object.properties.contains_key(&P::BACKUP_AND_RESTORE_STATE) {
         rows.to_mut().extend([
-            PropertyMetadata::new(P::BACKUP_FAILURE_TIMEOUT, Optional, None, Always),
-            PropertyMetadata::new(P::CONFIGURATION_FILES, Optional, None, ReadOnly),
-            PropertyMetadata::new(P::LAST_RESTORE_TIME, Optional, None, ReadOnly),
-            PropertyMetadata::new(P::BACKUP_AND_RESTORE_STATE, Optional, None, ReadOnly),
+            PropertyMetadata::new(P::BACKUP_FAILURE_TIMEOUT, Optional, BACKUP, Always),
+            PropertyMetadata::new(P::CONFIGURATION_FILES, Optional, BACKUP, ReadOnly),
+            PropertyMetadata::new(P::LAST_RESTORE_TIME, Optional, BACKUP, ReadOnly),
+            PropertyMetadata::new(P::BACKUP_AND_RESTORE_STATE, Optional, BACKUP, ReadOnly),
         ]);
     }
     if object.audit_recipient_present() {
-        rows.to_mut().push(PropertyMetadata::new(
-            P::AUDIT_NOTIFICATION_RECIPIENT,
-            Optional,
-            Some(crate::property_metadata::PropertyPresenceCondition::AuditReporting),
-            Always,
-        ));
+        rows.to_mut().extend([
+            PropertyMetadata::new(P::AUDIT_LEVEL, Optional, AUDIT, Always),
+            PropertyMetadata::new(P::AUDIT_NOTIFICATION_RECIPIENT, Optional, AUDIT, Always),
+            PropertyMetadata::new(P::AUDITABLE_OPERATIONS, Optional, AUDIT, Always),
+        ]);
     }
     for row in object.profile.metadata() {
         rows.to_mut().push(row);

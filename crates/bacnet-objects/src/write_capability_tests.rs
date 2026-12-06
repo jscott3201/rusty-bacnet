@@ -40,10 +40,11 @@ use crate::property_metadata_tests::{
 };
 use crate::traits::BACnetObject;
 
-/// Rows without a write route: 688 of them. A row added, dropped or given
+/// Rows without a write route: 687 of them. A row added, dropped or given
 /// a write route changes it: the representative Device segmenting by
-/// default added APDU_Segment_Timeout and Max_Segments_Accepted (#2617).
-const REFUSED_ROWS: usize = 688;
+/// default added APDU_Segment_Timeout and Max_Segments_Accepted (#2617),
+/// and the Schedule's read-only Event_State went (#2961).
+const REFUSED_ROWS: usize = 687;
 /// Rows Out_Of_Service opens. A `WhenOutOfService` row added or dropped
 /// changes it: the Integer Value's Reliability made it 49 (#2446).
 const OUT_OF_SERVICE_ROWS: usize = 49;

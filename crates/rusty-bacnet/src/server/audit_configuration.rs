@@ -196,11 +196,25 @@ impl BACnetServer {
 
     /// Provision the Device-owned target recipient before startup. The input is
     /// copied; live changes use the Device property and notify both destinations.
-    fn configure_audit_recipient(&mut self, recipient: &Bound<'_, PyAny>) -> PyResult<()> {
+    ///
+    /// The Device serves Audit_Level and Auditable_Operations beside the
+    /// recipient (#2960). `audit_level` and `auditable_operations` take the
+    /// forms `add_analog_value` takes; each left out keeps its default:
+    /// `"default"`, which inherits the Reporter's level, and every operation
+    /// but READ, NOTIFICATION and SUBSCRIPTION.
+    #[pyo3(signature = (recipient, *, audit_level=None, auditable_operations=None))]
+    fn configure_audit_recipient(
+        &mut self,
+        recipient: &Bound<'_, PyAny>,
+        audit_level: Option<&str>,
+        auditable_operations: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
         let value = crate::types::audit_recipient_from_py(recipient, "recipient")?;
+        let policy = crate::object_audit_policy::parse(audit_level, auditable_operations, None)?;
         self.validate_audit_recipient_input(&value)?;
         self.check_forwarding_configuration()?;
         *self.audit_recipient.locked() = Some(value);
+        self.audit_recipient_policy = policy;
         Ok(())
     }
 

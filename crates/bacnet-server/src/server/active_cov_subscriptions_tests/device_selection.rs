@@ -69,21 +69,17 @@ async fn lowest_device_owns_wildcard_reads_and_both_live_cov_lists_in_both_order
                 let ack = wire
                     .rpm(vec![
                         (device(), vec![(property, None)]),
+                        // Both lists are required of a server that runs the
+                        // COV services (#2959), and REQUIRED beside ALL on
+                        // two Devices outgrows one reply: ALL alone selects
+                        // them.
                         (
                             wildcard(),
-                            vec![
-                                (property, None),
-                                (PropertyIdentifier::ALL, None),
-                                (PropertyIdentifier::OPTIONAL, None),
-                            ],
+                            vec![(property, None), (PropertyIdentifier::ALL, None)],
                         ),
                         (
                             other,
-                            vec![
-                                (property, None),
-                                (PropertyIdentifier::ALL, None),
-                                (PropertyIdentifier::OPTIONAL, None),
-                            ],
+                            vec![(property, None), (PropertyIdentifier::ALL, None)],
                         ),
                     ])
                     .await;
@@ -92,12 +88,12 @@ async fn lowest_device_owns_wildcard_reads_and_both_live_cov_lists_in_both_order
                     device()
                 );
                 let lists = rows(&ack, property);
-                assert_eq!(lists.len(), 7);
-                assert!(lists[..4].iter().all(|list| !list.is_empty()));
-                assert!(lists[4..].iter().all(Vec::is_empty));
+                assert_eq!(lists.len(), 5);
+                assert!(lists[..3].iter().all(|list| !list.is_empty()));
+                assert!(lists[3..].iter().all(Vec::is_empty));
                 // Finite Multiple lifetimes can tick between requests. Within
                 // one RPM response all selected rows share a single snapshot.
-                assert!(lists[..4].iter().all(|list| list == &lists[0]));
+                assert!(lists[..3].iter().all(|list| list == &lists[0]));
             }
             let property = PropertyIdentifier::OBJECT_IDENTIFIER;
             let mut expected = BytesMut::new();

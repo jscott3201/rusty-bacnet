@@ -310,7 +310,10 @@ class AuditContractArtifactTests(unittest.TestCase):
         for name, positional, keyword_only in (
             ("add_device_binding", {"device_instance": "int", "address": "str"}, {}),
             ("add_audit_reporter", {"instance": "int", "name": "str"}, {}),
-            ("configure_audit_recipient", {"recipient": "AuditRecipientInput"}, {}),
+            ("configure_audit_recipient", {"recipient": "AuditRecipientInput"}, {
+                "audit_level": "Literal['default', 'none', 'audit_config', 'audit_all'] | None",
+                "auditable_operations": "int | None",
+            }),
             ("configure_audit_log_parent", {"instance": "int"}, {
                 "parent_device_instance": "int", "parent_audit_log_instance": "int",
             }),
@@ -319,7 +322,10 @@ class AuditContractArtifactTests(unittest.TestCase):
             with self.subTest(server_method=name):
                 parameters = list(inspect.signature(getattr(BACnetServer, name)).parameters.values())
                 self.assertEqual([p.name for p in parameters], ["self", *positional, *keyword_only])
-                optional = {"monitored_objects", "audit_priority_filter"}
+                optional = {
+                    "monitored_objects", "audit_priority_filter", "audit_level",
+                    "auditable_operations",
+                }
                 for parameter in parameters[1:]:
                     self.assertIs(parameter.default, None if parameter.name in optional
                                   else inspect.Parameter.empty)

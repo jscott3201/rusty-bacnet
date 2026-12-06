@@ -40,7 +40,9 @@ impl PropertyConformance {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PropertyPresenceCondition {
-    /// The row is present because the object is commandable.
+    /// The object is commandable, which requires the Value types'
+    /// Priority_Array, Relinquish_Default and Current_Command_Priority and is
+    /// the only case that admits them (#2959).
     Commandable,
     /// The object reports intrinsically, and its table's footnotes make this
     /// row required of such an object: the event configuration, Event_Enable,
@@ -131,6 +133,37 @@ pub enum PropertyPresenceCondition {
     /// Device's Max_Segments_Accepted and APDU_Segment_Timeout and is the
     /// only case that admits them (Table 12-13 footnote 1, #2617).
     Segmentation,
+    /// The object applies a fault algorithm other than NONE, which requires
+    /// that algorithm's rows: an analog object's Fault_High_Limit and
+    /// Fault_Low_Limit once it applies FAULT_OUT_OF_RANGE (Table 12-2
+    /// footnote 8, Table 12-4 footnote 9), and an Event Enrollment's
+    /// Fault_Type and Fault_Parameters (Table 12-14 footnote 2), #2959.
+    FaultAlgorithm,
+    /// The Device keeps the date and time, which requires its Local_Date
+    /// and Local_Time (Table 12-13 footnote 12, #2959).
+    DeviceClock,
+    /// The Device executes UTCTimeSynchronization, which requires its
+    /// UTC_Offset and Daylight_Savings_Status (Table 12-13 footnote 4,
+    /// #2959).
+    UtcTimeSynchronization,
+    /// The Device performs the backup and restore procedures, which
+    /// requires Configuration_Files, Last_Restore_Time,
+    /// Backup_Failure_Timeout and Backup_And_Restore_State and is the only
+    /// case that admits them (Table 12-13 footnotes 7 and 8, #2959).
+    BackupAndRestore,
+    /// The Device executes the subscription service whose subscriptions the
+    /// row lists: Active_COV_Subscriptions for SubscribeCOV or
+    /// SubscribeCOVProperty, Active_COV_Multiple_Subscriptions for
+    /// SubscribeCOVPropertyMultiple (Table 12-13 footnotes 9 and 18,
+    /// #2959).
+    CovSubscriptionService,
+    /// An Audit Reporter delays its audit notifications, which requires
+    /// Maximum_Send_Delay and Send_Now (Table 12-82 footnote 2, #2959).
+    AuditSendDelay,
+    /// An Elevator Group with a Lift among its members, which admits
+    /// Group_Mode, Landing_Calls and Landing_Call_Control without requiring
+    /// them (Table 12-76 footnote 1, #2961).
+    LiftGroup,
 }
 
 /// The write capability implemented by an object's property-write routes.
@@ -203,15 +236,22 @@ pub struct PropertyMetadata {
 }
 
 impl PropertyMetadata {
-    /// Whether this effective row is required, including the rows intrinsic
-    /// reporting, enabled Audit Reporting and command-source mechanisms
-    /// require while retaining optional base table codes.
+    /// Whether this effective row is required: a required base table code,
+    /// or an optional one whose presence condition requires the row, as
+    /// intrinsic reporting, enabled Audit Reporting, a commandable
+    /// Present_Value and the command-source mechanisms do. Only
+    /// [`IntrinsicReportingOptional`](PropertyPresenceCondition::IntrinsicReportingOptional),
+    /// the object-owned Audit settings,
+    /// [`PairedText`](PropertyPresenceCondition::PairedText) and
+    /// [`LiftGroup`](PropertyPresenceCondition::LiftGroup) admit a row
+    /// without requiring it.
     pub const fn is_required(self) -> bool {
         self.conformance.is_required()
             || matches!(
                 self.presence_condition,
                 Some(
-                    PropertyPresenceCondition::IntrinsicReportingRequired
+                    PropertyPresenceCondition::Commandable
+                        | PropertyPresenceCondition::IntrinsicReportingRequired
                         | PropertyPresenceCondition::AuditReporting
                         | PropertyPresenceCondition::ValueSourceTracking
                         | PropertyPresenceCondition::CommandableValueSourceTracking
@@ -232,6 +272,12 @@ impl PropertyMetadata {
                         | PropertyPresenceCondition::CovReporting
                         | PropertyPresenceCondition::PresentValueWritableInService
                         | PropertyPresenceCondition::Segmentation
+                        | PropertyPresenceCondition::FaultAlgorithm
+                        | PropertyPresenceCondition::DeviceClock
+                        | PropertyPresenceCondition::UtcTimeSynchronization
+                        | PropertyPresenceCondition::BackupAndRestore
+                        | PropertyPresenceCondition::CovSubscriptionService
+                        | PropertyPresenceCondition::AuditSendDelay
                 )
             )
     }

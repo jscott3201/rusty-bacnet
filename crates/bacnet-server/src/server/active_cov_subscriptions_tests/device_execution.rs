@@ -156,10 +156,12 @@ async fn assert_profile(wire: &mut Wire, target: ObjectIdentifier, clock: bool) 
             .iter()
             .filter(|row| row.property_identifier == property)
             .collect();
+        // The server runs the COV services, which require both lists
+        // (#2959).
         assert_eq!(
             rows.len(),
             3,
-            "ALL, OPTIONAL, explicit indexed; never REQUIRED"
+            "ALL, REQUIRED, explicit indexed; never OPTIONAL"
         );
         assert_eq!(rows[2].property_array_index, None);
         assert_eq!(
@@ -212,10 +214,7 @@ async fn assert_profile(wire: &mut Wire, target: ObjectIdentifier, clock: bool) 
             .collect();
         assert_eq!(rows.len(), 1);
         assert!(rows[0].access.readable && !rows[0].access.writable);
-        assert_eq!(
-            rows[0].access.optional,
-            [ACTIVE, MULTIPLE].contains(&property)
-        );
+        assert!(!rows[0].access.optional);
     }
     let executors: Vec<_> = pics
         .supported_services
