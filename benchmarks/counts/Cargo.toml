@@ -22,6 +22,8 @@ members = []
 [dependencies]
 bacnet-client = { path = "../../crates/bacnet-client" }
 bacnet-encoding = { path = "../../crates/bacnet-encoding" }
+bacnet-endpoint = { path = "../../crates/bacnet-endpoint", optional = true }
+bacnet-endpoint-core = { path = "../../crates/bacnet-endpoint-core", optional = true }
 bacnet-objects = { path = "../../crates/bacnet-objects" }
 bacnet-server = { path = "../../crates/bacnet-server" }
 bacnet-services = { path = "../../crates/bacnet-services" }
@@ -37,6 +39,20 @@ path = "src/bin/counts.rs"
 [[bin]]
 name = "codec-counts"
 path = "src/bin/codec_counts.rs"
+
+# The round trips between two nodes (#2617): `EndpointSession`s whose client
+# and server are seated on their links. Behind the `node` feature, so a
+# build without it is the package it was before, with the same `counts` and
+# `codec-counts` binaries, and so a baseline older than the node's seats
+# still builds them (scripts/perf/perf_counts.py builds this binary only for
+# the node workloads).
+[[bin]]
+name = "node-counts"
+path = "src/bin/node_counts.rs"
+required-features = ["node"]
+
+[features]
+node = ["dep:bacnet-endpoint", "dep:bacnet-endpoint-core"]
 
 # Built like the published binaries (the root workspace's `dist` profile:
 # whole-program LTO, one codegen unit), so a count follows what ships and
