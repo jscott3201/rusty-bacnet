@@ -126,7 +126,8 @@ pub struct Bip6ReceiveCounters {
     /// [`Bip6ResolutionCounters`](super::Bip6ResolutionCounters) counts what
     /// the table then does about it.
     pub source_binding_conflict: u64,
-    /// The same kinds of frame from a new peer whose own source already
+    /// Original-Unicast-NPDUs and Original-Broadcast-NPDUs from a new peer
+    /// whose own source already
     /// holds its whole share of the neighbour table, 16 peers for an
     /// address on the link and 1,024 for a /64 off it, none of which may
     /// give way yet (#2971). The frame is dropped and the peer not learned.

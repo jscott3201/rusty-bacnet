@@ -812,6 +812,23 @@ async fn a_new_peer_over_its_sources_share_is_dropped() {
         (counters.peers_refused_per_source, counters.peers_refused),
         (1, 0)
     );
+    // Its Address-Resolution for this node is still answered, at its
+    // source, and what it answers is not dropped.
+    let request = Bvll6::AddressResolution {
+        source: PEER,
+        target: OWN,
+    };
+    let group = BACNET_IPV6_MULTICAST_SITE_LOCAL;
+    let reply = node.receive(request, on_file(), group).await;
+    assert_eq!(reply.map(|reply| reply.to), Some(on_file().into()));
+    let ack = Bvll6::AddressResolutionAck {
+        source: PEER,
+        destination: OWN,
+    };
+    assert_eq!(node.receive(ack, on_file(), local_ip()).await, None);
+    assert_eq!(node.drops.snapshot().source_share_full, 1);
+    assert_eq!(node.resolver.lookup(PEER), None);
+    assert_eq!(node.resolver.counters().peers_refused_per_source, 3);
 }
 
 /// A peer that sends from two addresses is visible without debug logging:
@@ -829,4 +846,10 @@ async fn binding_conflict_drops_warn_once_per_interval() {
     assert_eq!(conflict(PEER), Some((3, 2)));
     tokio::time::sleep(crate::warn_throttle::WARNING_INTERVAL).await;
     assert_eq!(conflict(PEER), Some((1, 1)));
+    // The VMACs are counted up to sixteen, however many there are.
+    for n in 0..40 {
+        assert_eq!(conflict(nth(n)), None);
+    }
+    tokio::time::sleep(crate::warn_throttle::WARNING_INTERVAL).await;
+    assert_eq!(conflict(nth(0)), Some((41, 16)));
 }

@@ -110,8 +110,10 @@ pub struct Bip6ResolutionCounters {
     pub peers_refused: u64,
     /// New peers the table did not take because their own source held its
     /// whole share, 16 for an address on the link and 1,024 for a /64 off
-    /// it, and none of those peers could give way. A frame from such a peer
-    /// is dropped (`source_share_full` in the receive counters); one named
+    /// it, and none of those peers could give way. An NPDU from such a peer
+    /// is dropped (`source_share_full` in the receive counters), while its
+    /// address-resolution messages are still answered and taken as
+    /// answers; one named
     /// in a forwarded message is not learned. It also counts a binding that
     /// could not move to a claimant for the same reason, after a check
     /// nothing answered: that VMAC is then forgotten.

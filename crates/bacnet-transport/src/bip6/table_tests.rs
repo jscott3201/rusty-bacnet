@@ -433,3 +433,46 @@ fn a_binding_cannot_move_to_a_source_that_holds_its_share() {
         })
     );
 }
+
+/// A send's resolution completes on an answer from a peer the table
+/// refuses because its source holds its share: the peer is not learned,
+/// but this node asked, and the answer frees the resolution.
+#[test]
+fn an_answer_from_a_source_over_its_share_completes_a_resolution() {
+    let counts = ResolutionCounts::default();
+    let t0 = Instant::now();
+    let mut state = bound(t0, &counts);
+    let port = |n: usize| SocketAddrV6::new(*claimant().ip(), 1024 + n as u16, 0, 0);
+    for n in 0..MAX_PER_ADDRESS {
+        state.learn(nth(n), port(n), Heard::Direct, t0, &counts);
+    }
+    let route = state.route(OTHER, NPDU, WAIT, t0, &counts);
+    assert!(matches!(route, Route::Wait { .. }), "{route:?}");
+    assert_eq!(state.resolving(), 1);
+    let answer = state.learn(OTHER, claimant(), Heard::Direct, t0, &counts);
+    assert_eq!(answer.outcome, Learn::SourceFull);
+    assert_eq!(state.resolving(), 0);
+    assert_eq!(state.table.lookup(OTHER), None);
+    assert_eq!(counts.snapshot().resolutions_resolved, 1);
+    assert_eq!(counts.snapshot().peers_refused_per_source, 1);
+}
+
+/// A start's prefixes replace the old ones, and the table starts empty
+/// under them: peers counted by other prefixes are not carried over.
+#[test]
+fn setting_the_link_prefixes_empties_the_table() {
+    let t0 = Instant::now();
+    let mut table = table();
+    table.learn(PEER, on_file(), Heard::Direct, t0);
+    table.learn(OTHER, remote(1, 1), Heard::Carried, t0);
+    table.set_on_link(OnLink::default());
+    assert_eq!(table.len(), 0);
+    assert_eq!(table.lookup(PEER), None);
+    assert!(table.is_consistent());
+    assert_eq!(
+        table.learn(PEER, claimant(), Heard::Direct, t0),
+        Learn::Bound
+    );
+    assert_eq!(table.by_address(claimant()), Some(PEER));
+    assert!(table.is_consistent());
+}

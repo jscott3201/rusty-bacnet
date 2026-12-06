@@ -305,14 +305,17 @@ impl Receiver {
     /// VMAC is nobody else's, so its frame is handed up and answered
     /// without being learned, as a Virtual-Address-Resolution is. Dropping
     /// it would let whoever filled the table silence every newcomer. Each
-    /// reply to it costs a resolution, though, so a new peer refused by its
-    /// own source's share is dropped: there the sender has only itself, or
-    /// its /64, to blame, and serving it would let one source spend this
-    /// node's resolutions at will.
+    /// reply to it costs a resolution, though, so an NPDU from a new peer
+    /// refused by its own source's share is dropped: there the sender has
+    /// only itself, or its /64, to blame, and serving it would let one
+    /// source spend this node's resolutions at will.
     ///
-    /// An Address-Resolution is exempt: its answer goes to the datagram's
-    /// source and needs no table entry, so a node that moved can still find
-    /// this one. A Virtual-Address-Resolution is not learned from at all:
+    /// An Address-Resolution is exempt from both drops: its answer goes to
+    /// the datagram's source and needs no table entry, so a node that moved
+    /// can still find this one. The two ACKs are exempt from the share's
+    /// drop: they answer what this node asked, a send's resolution or a
+    /// lookup of an address's VMAC, and cause no reply.
+    /// A Virtual-Address-Resolution is not learned from at all:
     /// it reaches this node from anywhere that can route to it, asks nothing
     /// of the table, and is answered at its source (#2971).
     ///
@@ -345,11 +348,15 @@ impl Receiver {
         } else {
             Heard::Direct
         };
+        let carries_npdu = matches!(
+            function,
+            Bvlc6Function::ORIGINAL_UNICAST_NPDU | Bvlc6Function::ORIGINAL_BROADCAST_NPDU
+        );
         match self.neighbours.learn(message.source_vmac(), peer, heard) {
             Learn::Conflict(on_file) if function != Bvlc6Function::ADDRESS_RESOLUTION => {
                 Some(SourceRefusal::BoundElsewhere(on_file))
             }
-            Learn::SourceFull => Some(SourceRefusal::ShareFull),
+            Learn::SourceFull if carries_npdu => Some(SourceRefusal::ShareFull),
             _ => None,
         }
     }

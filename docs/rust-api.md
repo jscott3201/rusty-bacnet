@@ -1791,9 +1791,15 @@ replaced, and an address carried in a forwarded message never replaces a peer
 heard directly. When nothing may be replaced the new peer is not kept, and
 what happens to its frame depends on which bound refused it:
 
-- Its own source holds its share (`peers_refused_per_source`): the frame is
-  dropped and counted in `source_share_full`. The sender, or its /64, has
-  used its own room.
+- Its own source holds its share (`peers_refused_per_source`): an NPDU from
+  it is dropped and counted in `source_share_full`. The sender, or its /64,
+  has used its own room. Its Address-Resolution is still answered, and its
+  answers to this node's own resolutions and lookups still count, so
+  `resolve_virtual_address` and a send to such a peer work. In practice: a
+  host on the link that runs more than 16 BACnet/IPv6 ports on one address,
+  such as a simulator or a gateway presenting many devices, has the NPDUs of
+  its 17th and later ports dropped while the first 16 keep talking. Watch
+  `source_share_full`, and give such a host more addresses.
 - The whole table is full of peers that may not give way (`peers_refused`):
   the frame is still handed up and answered, as a Virtual-Address-Resolution
   is answered without learning its sender. The VMAC is nobody else's, and
@@ -1857,15 +1863,22 @@ since a frame's VMAC is only its sender's claim:
 How long a device that really changed address stays unreachable:
 
 - Normally three seconds from its first unicast at the new address.
-- Up to thirteen when a check of that binding started within the last ten
-  seconds, whoever caused it: no second check of a binding starts within ten
-  seconds of the last, so the device's next frame after that starts one.
+- Later when a check of that binding started within the last ten seconds,
+  whoever caused it. No second check of a binding starts within ten seconds
+  of the last, so the wait is what is left of those ten seconds, then
+  however long the device takes to send its next unicast, then the three
+  seconds of the check: thirteen seconds at best, and as much more as the
+  device's retry interval adds.
 - Longer while no check can start: 16 run at once, and one source, an
   address on the link or a /64 off it, may have 2 of them
   (`binding_challenges_limited_per_claimant`). A check lasts its three seconds
   only when the address asked stays silent, so to take all 16 a host needs
   VMACs bound at addresses that don't answer, and eight sources to claim
-  them from: eight /64s, or eight addresses on the link.
+  them from: eight /64s, or eight addresses on the link. The share has a
+  cost of its own: a host inside the moved device's off-link /64, with a
+  few VMACs bound at silent addresses, can keep that /64's two checks busy,
+  and the device's claim then starts none. The device is followed only when
+  this node next sends to it, through that send's check of the old address.
 - A device that only broadcasts is followed within five minutes when its
   broadcasts arrive from its own address, as they do on the link and within
   a multicast domain. Broadcasts that arrive forwarded by a BBMD never move

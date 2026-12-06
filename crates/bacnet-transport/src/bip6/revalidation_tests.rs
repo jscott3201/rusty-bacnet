@@ -194,3 +194,35 @@ async fn a_started_transport_counts_an_on_link_address_singly() {
     assert_eq!(*last, Learn::SourceFull);
     transport.stop().await.unwrap();
 }
+
+/// A lookup of an address's VMAC is answered though the address holds its
+/// whole share of the table (#2971): the answer is what this node asked
+/// for, so it is not dropped with that source's NPDUs. The peer is not
+/// learned.
+#[tokio::test]
+async fn a_virtual_address_resolution_succeeds_against_a_source_over_its_share() {
+    use super::vmac_table::{Heard, Learn, MAX_PER_ADDRESS};
+    let mut transport = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(10));
+    let mut peer = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(1234));
+    let _rx = transport.start().await.unwrap();
+    let _peer_rx = peer.start().await.unwrap();
+    transport.resolver.with_state(|state, _| {
+        let now = Instant::now();
+        for n in 0..MAX_PER_ADDRESS {
+            let vmac = Bip6Vmac::new([0x10, 0, n as u8]);
+            let source = std::net::SocketAddrV6::new(Ipv6Addr::LOCALHOST, 1 + n as u16, 0, 0);
+            assert_eq!(
+                state.table.learn(vmac, source, Heard::Direct, now),
+                Learn::Bound
+            );
+        }
+    });
+    let peer_address = peer.local_address().unwrap();
+    let found = transport.resolve_virtual_address(peer_address).await;
+    assert_eq!(found.unwrap(), Bip6Vmac::new(PEER));
+    assert_eq!(transport.lookup_vmac(Bip6Vmac::new(PEER)), None);
+    assert_eq!(transport.resolution_counters().peers_refused_per_source, 1);
+    assert_eq!(transport.receive_counters().source_share_full, 0);
+    transport.stop().await.unwrap();
+    peer.stop().await.unwrap();
+}

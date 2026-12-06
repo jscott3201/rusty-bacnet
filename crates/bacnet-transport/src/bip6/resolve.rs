@@ -404,8 +404,9 @@ impl Neighbours {
             Learn::Taken => counts.carried_refused(),
             Learn::Full | Learn::SourceFull => {
                 counts.peer_refused(outcome);
-                // The peer is not learned, but a send waiting on it has its
-                // answer: the datagram came from the address it asked for.
+                // The peer is not learned, but a send waiting on its VMAC
+                // has its answer, as from any sender that names the VMAC
+                // from its own address: the resolution asked the group.
                 if heard != Heard::Carried {
                     wake = self.complete(vmac, addr, counts);
                 }
