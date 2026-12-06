@@ -134,8 +134,8 @@ fn old_list(object_type: ObjectType, property: PropertyIdentifier) -> bool {
         | PropertyIdentifier::SUBSCRIBED_RECIPIENTS
         | PropertyIdentifier::BBMD_BROADCAST_DISTRIBUTION_TABLE
         | PropertyIdentifier::BBMD_FOREIGN_DEVICE_TABLE
-        | PropertyIdentifier::MANUAL_SLAVE_ADDRESS_BINDING
-        | PropertyIdentifier::SLAVE_ADDRESS_BINDING
+        | PropertyIdentifier::MANUAL_SUBORDINATE_ADDRESS_BINDING
+        | PropertyIdentifier::SUBORDINATE_ADDRESS_BINDING
         | PropertyIdentifier::VIRTUAL_MAC_ADDRESS_TABLE
         | PropertyIdentifier::ROUTING_TABLE
         | PropertyIdentifier::LANDING_CALLS

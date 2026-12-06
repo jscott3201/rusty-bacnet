@@ -14,8 +14,9 @@
 //!   Simple-ACK itself. Every other Complex-ACK production has members the
 //!   standard requires, so no other service has an answer that may be
 //!   left out.
-//! - A removed service (13, 24, 25) and a number the standard doesn't
-//!   assign.
+//! - A removed service (13, 24, 25), a number the standard doesn't assign,
+//!   and a service a later revision added, such as auth-request (34,
+//!   revision 29), until the client sends it.
 //!
 //! A client with
 //! [`ClientConfig::accept_complex_ack_for_simple_services`](crate::client::ClientConfig::accept_complex_ack_for_simple_services)
@@ -148,8 +149,8 @@ mod tests {
     }
 
     /// Every service 135-2020 defines takes exactly one kind, and the
-    /// removed and unassigned numbers take either; the table the check
-    /// reads says the same.
+    /// removed, unassigned and later numbers take either; the table the
+    /// check reads says the same.
     #[test]
     fn each_defined_service_takes_one_acknowledgement() {
         assert_eq!(COMPLEX & SIMPLE, 0);
@@ -160,7 +161,7 @@ mod tests {
             let either = matches!(raw, 13 | 18 | 24 | 25);
             assert_eq!(
                 complex || simple,
-                service.name().is_some() && !either,
+                service.introduced_in() == Some(22) && !either,
                 "service {raw}"
             );
             assert_eq!(wrong(service, SIMPLE_ACK), complex, "service {raw}");

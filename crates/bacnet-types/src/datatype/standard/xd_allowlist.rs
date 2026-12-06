@@ -39,14 +39,14 @@ not-modelled binary-output,binary-value change-of-state-count,change-of-state-ti
 not-modelled binary-lighting-output elapsed-active-time,power,strike-count,time-of-active-time-reset,time-of-strike-count-reset | Table 12-69 rows
 not-modelled bitstring-value bit-mask | Table 12-47 row
 not-modelled datetime-value,datetimepattern-value is-utc | Tables 12-45 and 12-53 rows
-not-modelled device backup-preparation-time,deployed-profile-location,max-info-frames,max-master,restore-completion-time,restore-preparation-time,serial-number,time-synchronization-interval | Table 12-13 rows
+not-modelled device backup-preparation-time,deployed-profile-location,max-info-frames,max-manager,restore-completion-time,restore-preparation-time,serial-number,time-synchronization-interval | Table 12-13 rows
 not-modelled global-group covu-period,requested-update-interval | Table 12-57 rows
 not-modelled life-safety-point floor-number,setting | Table 12-18 rows
 not-modelled life-safety-zone floor-number | Table 12-19 row
 not-modelled lift higher-deck,lower-deck | Table 12-77 rows
 not-modelled lighting-output instantaneous-power,max-actual-value,min-actual-value,power | Table 12-64 rows
 not-modelled loop bias,error-limit,maximum-output,minimum-output | Table 12-20 rows
-not-modelled network-port auto-slave-discovery,command,ip-dhcp-enable,ip-dhcp-lease-time,ip-dhcp-lease-time-remaining,ip-dhcp-server,ipv6-auto-addressing-enable,ipv6-dhcp-lease-time,ipv6-dhcp-lease-time-remaining,ipv6-dhcp-server,ipv6-zone-index,link-speed-autonegotiate,max-info-frames,max-master,network-interface-name,reference-port,slave-proxy-enable | Table 12-71 rows
+not-modelled network-port auto-subordinate-discovery,command,ip-dhcp-enable,ip-dhcp-lease-time,ip-dhcp-lease-time-remaining,ip-dhcp-server,ipv6-auto-addressing-enable,ipv6-dhcp-lease-time,ipv6-dhcp-lease-time-remaining,ipv6-dhcp-server,ipv6-zone-index,link-speed-autonegotiate,max-info-frames,max-manager,network-interface-name,reference-port,subordinate-proxy-enable | Table 12-71 rows
 not-modelled program description-of-halt,instance-of,program-location | Table 12-26 rows
 not-modelled staging default-present-value | Table 12-80 row
 not-modelled structured-view default-subordinate-relationship,represents | Table 12-34 rows

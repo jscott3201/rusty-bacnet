@@ -27,7 +27,7 @@
 //! These discovery/cache/idle deadlines are local policy. Annex AB.4.2 and
 //! AB.6.2 ground established direct selection and the handshake/address shape.
 
-use super::direct_membership::{DirectMembership, DirectRole, Refusal};
+use super::direct_membership::{Claim, DirectMembership, DirectRole, Refusal};
 pub(crate) use super::direct_pool::DirectPool;
 use super::direct_pool::PooledDirect;
 use std::collections::{HashMap, VecDeque};
@@ -320,6 +320,8 @@ pub(crate) struct DirectShared<W: WebSocketPort> {
     pending: StdMutex<Waiters>,
     dialer: Mutex<Option<DirectDialer<W>>>,
     backoff: Mutex<RedialBackoff>,
+    /// Dials given up because another holder has the peer's UUID (#2954).
+    other_holder: crate::warn_throttle::WarnThrottle,
     pool: StdMutex<DirectPool>,
     enabled: AtomicBool,
     workers: StdMutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -337,6 +339,7 @@ impl<W: WebSocketPort> DirectShared<W> {
             pending: StdMutex::new(Waiters::default()),
             dialer: Mutex::new(None),
             backoff: Mutex::new(RedialBackoff::new()),
+            other_holder: Default::default(),
             pool: StdMutex::new(DirectPool::new()),
             enabled: AtomicBool::new(true),
             workers: StdMutex::new(Vec::new()),
@@ -783,15 +786,29 @@ impl<W: WebSocketPort> DirectShared<W> {
                 return Err(Failure::Unavailable);
             };
             let mut socket = Some(ws);
+            let mut contested = None;
             let pooled: Result<PooledDirect, Failure> = 'pooled: {
                 let mut pool = self.pool.locked();
                 if !self.enabled.load(Ordering::Acquire) {
                     break 'pooled Err(Failure::Unavailable);
                 }
                 pool.prune(Instant::now());
-                let mut reservation = self.membership.reserve(
+                // The dialled peer's verified certificate holds what it
+                // claims (#2954); a custom factory's socket has none.
+                #[cfg(feature = "sc-tls")]
+                let holder = socket
+                    .as_ref()
+                    .and_then(super::direct_socket::DirectSocket::leaf)
+                    .map(crate::port::ScPrincipal::from_leaf_sha256);
+                #[cfg(not(feature = "sc-tls"))]
+                let holder = None;
+                let claim = Claim {
                     uuid,
-                    dest,
+                    vmac: dest,
+                    holder,
+                };
+                let mut reservation = self.membership.reserve(
+                    claim,
                     local_uuid,
                     local_vmac,
                     DirectRole::Outbound,
@@ -800,16 +817,19 @@ impl<W: WebSocketPort> DirectShared<W> {
                 if matches!(reservation, Err(Refusal::Resources)) {
                     pool.evict_oldest();
                     reservation = self.membership.reserve(
-                        uuid,
-                        dest,
+                        claim,
                         local_uuid,
                         local_vmac,
                         DirectRole::Outbound,
                         DIRECT_POOL_MAX_ENTRIES,
                     );
                 }
-                let Ok(reservation) = reservation else {
-                    break 'pooled Err(Failure::Unavailable);
+                let reservation = match reservation {
+                    Ok(reservation) => reservation,
+                    Err(refusal) => {
+                        contested = (refusal == Refusal::OtherHolder).then_some(holder);
+                        break 'pooled Err(Failure::Unavailable);
+                    }
                 };
                 let member = reservation.commit_with_limits(limits, wait);
                 pool.prune(Instant::now());
@@ -832,6 +852,23 @@ impl<W: WebSocketPort> DirectShared<W> {
                 (Ok(pooled), _) => pooled,
                 (Err(failure), Some(ws)) => {
                     goodbye.say_goodbye(&ws, wait).await;
+                    // The other holder's member may stay for long, so this
+                    // URI backs off on the redial curve, as after a failed
+                    // handshake: 200 ms, doubling to at most 5 s. A send in
+                    // that time goes to the hub without a dial (#2954).
+                    if let Some(holder) = contested {
+                        self.note_direct_failure(&uri).await;
+                        let holder = holder.map_or_else(
+                            || "no certificate".to_owned(),
+                            |principal| format!("{principal:?}"),
+                        );
+                        crate::warn_throttled!(
+                            self.other_holder,
+                            "direct dial to {uri} given up: its peer ({holder}) claims Device UUID \
+                             {:032x}, which another certificate holds",
+                            u128::from_be_bytes(uuid)
+                        );
+                    }
                     return Err(failure);
                 }
                 (Err(failure), None) => return Err(failure),

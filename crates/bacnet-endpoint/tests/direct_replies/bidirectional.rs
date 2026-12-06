@@ -314,7 +314,9 @@ async fn standard_client_pending_direct_request_accepts_replacement_peer_termina
                 "wss://localhost:{}/.bacnet/sc",
                 peer.local.local_addr().port()
             ),
-            ca.tls("replacement"),
+            // The dialled peer connecting back: only its own certificate
+            // can replace the dialled connection (#2954).
+            peer.tls.clone(),
         )
         .await
         .unwrap();

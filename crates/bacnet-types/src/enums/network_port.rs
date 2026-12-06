@@ -19,9 +19,8 @@ bacnet_enum! {
     const NON_BACNET = 8;
     const IPV6 = 9;
     const SERIAL = 10;
-    /// BACnet/SC. Added after revision 22 (135-2020); ASHRAE's revision 24
-    /// data types name it.
-    const SECURE_CONNECT = 11;
+    /// BACnet/SC (Addendum 135-2020cc).
+    const SECURE_CONNECT = 11 => 24;
 }
 
 bacnet_enum! {
@@ -40,40 +39,46 @@ bacnet_enum! {
     const IDLE = 0;
     const DISCARD_CHANGES = 1;
     const RENEW_FD_REGISTRATION = 2;
-    const RESTART_SLAVE_DISCOVERY = 3;
+    /// Named for the MS/TP role terms of Addendum 135-2020ce.
+    const RESTART_SUBORDINATE_DISCOVERY = 3;
     const RENEW_DHCP = 4;
     const RESTART_AUTONEGOTIATION = 5;
     const DISCONNECT = 6;
     const RESTART_PORT = 7;
-    // 8-9: added after revision 22 (135-2020); ASHRAE's revision 24 data
-    // types name them.
-    const GENERATE_CSR_FILE = 8;
-    const VALIDATE_CHANGES = 9;
+    // 8-9: Addendum 135-2020cc.
+    const GENERATE_CSR_FILE = 8 => 24;
+    const VALIDATE_CHANGES = 9 => 24;
+    /// Added by Addendum 135-2020bx, which numbered it 8. The 135-2024
+    /// errata summary of 2026-06-10 (item 16) keeps 8 and 9 for the two
+    /// commands above and puts this one at 10. The first 135-2024 print
+    /// numbered the three differently and some stacks still follow it, so
+    /// a peer may send 8 meaning this command.
+    const RESTART_DEVICE_DISCOVERY = 10 => 27;
 }
 
 bacnet_enum! {
     /// State of a BACnet/SC connection, the value of the property-states
-    /// choice `sc-connection-state` (extended choice 258). Added after
-    /// revision 22 (135-2020); ASHRAE's revision 24 data types name it.
+    /// choice `sc-connection-state` (extended choice 258), from Addendum
+    /// 135-2020cc.
     /// Not the transport's own connection state,
     /// `bacnet_transport::sc::ScConnectionState`.
     pub struct ScConnectionState(u32);
 
-    const NOT_CONNECTED = 0;
-    const CONNECTED = 1;
-    const DISCONNECTED_WITH_ERRORS = 2;
-    const FAILED_TO_CONNECT = 3;
+    const NOT_CONNECTED = 0 => 24;
+    const CONNECTED = 1 => 24;
+    const DISCONNECTED_WITH_ERRORS = 2 => 24;
+    const FAILED_TO_CONNECT = 3 => 24;
 }
 
 bacnet_enum! {
     /// State of a BACnet/SC hub connector, the value of the property-states
-    /// choice `sc-hub-connector-state` (extended choice 259). Added after
-    /// revision 22 (135-2020); ASHRAE's revision 24 data types name it.
+    /// choice `sc-hub-connector-state` (extended choice 259), from Addendum
+    /// 135-2020cc.
     pub struct ScHubConnectorState(u32);
 
-    const NO_HUB_CONNECTION = 0;
-    const CONNECTED_TO_PRIMARY = 1;
-    const CONNECTED_TO_FAILOVER = 2;
+    const NO_HUB_CONNECTION = 0 => 24;
+    const CONNECTED_TO_PRIMARY = 1 => 24;
+    const CONNECTED_TO_FAILOVER = 2 => 24;
 }
 
 bacnet_enum! {

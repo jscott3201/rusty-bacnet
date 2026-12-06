@@ -168,7 +168,7 @@ class PropertyIdentifier:
     LOW_LIMIT: PropertyIdentifier
     MAX_APDU_LENGTH_ACCEPTED: PropertyIdentifier
     MAX_INFO_FRAMES: PropertyIdentifier
-    MAX_MASTER: PropertyIdentifier
+    MAX_MANAGER: PropertyIdentifier
     MAX_PRES_VALUE: PropertyIdentifier
     MIN_PRES_VALUE: PropertyIdentifier
     MODEL_NAME: PropertyIdentifier
@@ -330,10 +330,10 @@ class PropertyIdentifier:
     LAST_RESTORE_TIME: PropertyIdentifier
     OPERATION_EXPECTED: PropertyIdentifier
     SETTING: PropertyIdentifier
-    AUTO_SLAVE_DISCOVERY: PropertyIdentifier
-    MANUAL_SLAVE_ADDRESS_BINDING: PropertyIdentifier
-    SLAVE_ADDRESS_BINDING: PropertyIdentifier
-    SLAVE_PROXY_ENABLE: PropertyIdentifier
+    AUTO_SUBORDINATE_DISCOVERY: PropertyIdentifier
+    MANUAL_SUBORDINATE_ADDRESS_BINDING: PropertyIdentifier
+    SUBORDINATE_ADDRESS_BINDING: PropertyIdentifier
+    SUBORDINATE_PROXY_ENABLE: PropertyIdentifier
     LAST_NOTIFY_RECORD: PropertyIdentifier
     ACCEPTED_MODES: PropertyIdentifier
     ADJUST_VALUE: PropertyIdentifier
@@ -636,6 +636,18 @@ class PropertyIdentifier:
     HIGH_END_TRIM: PropertyIdentifier
     LOW_END_TRIM: PropertyIdentifier
     TRIM_FADE_TIME: PropertyIdentifier
+    DEVICE_ADDRESS_PROXY_ENABLE: PropertyIdentifier
+    DEVICE_ADDRESS_PROXY_TABLE: PropertyIdentifier
+    DEVICE_ADDRESS_PROXY_TIMEOUT: PropertyIdentifier
+    DEFAULT_ON_VALUE: PropertyIdentifier
+    LAST_ON_VALUE: PropertyIdentifier
+    AUTHORIZATION_CACHE: PropertyIdentifier
+    AUTHORIZATION_GROUPS: PropertyIdentifier
+    AUTHORIZATION_POLICY: PropertyIdentifier
+    AUTHORIZATION_SCOPE: PropertyIdentifier
+    AUTHORIZATION_SERVER: PropertyIdentifier
+    AUTHORIZATION_STATUS: PropertyIdentifier
+    MAX_PROXIED_I_AMS_PER_SECOND: PropertyIdentifier
 
     @staticmethod
     def from_raw(value: int) -> PropertyIdentifier: ...
@@ -1079,7 +1091,7 @@ class EngineeringUnits(enum.IntEnum):
     VOLT_AMPERES_REACTIVE: EngineeringUnits
     KILOVOLT_AMPERES_REACTIVE: EngineeringUnits
     MEGAVOLT_AMPERES_REACTIVE: EngineeringUnits
-    VOLTS_PER_DEGREE_KELVIN: EngineeringUnits
+    VOLTS_PER_KELVIN: EngineeringUnits
     VOLTS_PER_METER: EngineeringUnits
     DEGREES_PHASE: EngineeringUnits
     POWER_FACTOR: EngineeringUnits
@@ -1088,9 +1100,9 @@ class EngineeringUnits(enum.IntEnum):
     VOLT_AMPERE_HOURS: EngineeringUnits
     KILOVOLT_AMPERE_HOURS: EngineeringUnits
     MEGAVOLT_AMPERE_HOURS: EngineeringUnits
-    VOLT_AMPERE_HOURS_REACTIVE: EngineeringUnits
-    KILOVOLT_AMPERE_HOURS_REACTIVE: EngineeringUnits
-    MEGAVOLT_AMPERE_HOURS_REACTIVE: EngineeringUnits
+    VOLT_AMPERE_REACTIVE_HOURS: EngineeringUnits
+    KILOVOLT_AMPERE_REACTIVE_HOURS: EngineeringUnits
+    MEGAVOLT_AMPERE_REACTIVE_HOURS: EngineeringUnits
     VOLT_SQUARE_HOURS: EngineeringUnits
     AMPERE_SQUARE_HOURS: EngineeringUnits
     JOULES: EngineeringUnits
@@ -1100,9 +1112,9 @@ class EngineeringUnits(enum.IntEnum):
     WATT_HOURS: EngineeringUnits
     KILOWATT_HOURS: EngineeringUnits
     MEGAWATT_HOURS: EngineeringUnits
-    WATT_HOURS_REACTIVE: EngineeringUnits
-    KILOWATT_HOURS_REACTIVE: EngineeringUnits
-    MEGAWATT_HOURS_REACTIVE: EngineeringUnits
+    WATT_REACTIVE_HOURS: EngineeringUnits
+    KILOWATT_REACTIVE_HOURS: EngineeringUnits
+    MEGAWATT_REACTIVE_HOURS: EngineeringUnits
     BTUS: EngineeringUnits
     KILO_BTUS: EngineeringUnits
     MEGA_BTUS: EngineeringUnits
@@ -1113,10 +1125,10 @@ class EngineeringUnits(enum.IntEnum):
     MEGAJOULES_PER_KILOGRAM_DRY_AIR: EngineeringUnits
     BTUS_PER_POUND_DRY_AIR: EngineeringUnits
     BTUS_PER_POUND: EngineeringUnits
-    JOULES_PER_DEGREE_KELVIN: EngineeringUnits
-    KILOJOULES_PER_DEGREE_KELVIN: EngineeringUnits
-    MEGAJOULES_PER_DEGREE_KELVIN: EngineeringUnits
-    JOULES_PER_KILOGRAM_DEGREE_KELVIN: EngineeringUnits
+    JOULES_PER_KELVIN: EngineeringUnits
+    KILOJOULES_PER_KELVIN: EngineeringUnits
+    MEGAJOULES_PER_KELVIN: EngineeringUnits
+    JOULES_PER_KILOGRAM_KELVIN: EngineeringUnits
     NEWTON: EngineeringUnits
     CYCLES_PER_HOUR: EngineeringUnits
     CYCLES_PER_MINUTE: EngineeringUnits
@@ -1160,7 +1172,7 @@ class EngineeringUnits(enum.IntEnum):
     MEGAWATTS: EngineeringUnits
     BTUS_PER_HOUR: EngineeringUnits
     KILO_BTUS_PER_HOUR: EngineeringUnits
-    JOULE_PER_HOURS: EngineeringUnits
+    JOULES_PER_HOUR: EngineeringUnits
     HORSEPOWER: EngineeringUnits
     TONS_REFRIGERATION: EngineeringUnits
     PASCALS: EngineeringUnits
@@ -1176,14 +1188,14 @@ class EngineeringUnits(enum.IntEnum):
     CENTIMETERS_OF_MERCURY: EngineeringUnits
     INCHES_OF_MERCURY: EngineeringUnits
     DEGREES_CELSIUS: EngineeringUnits
-    DEGREES_KELVIN: EngineeringUnits
-    DEGREES_KELVIN_PER_HOUR: EngineeringUnits
-    DEGREES_KELVIN_PER_MINUTE: EngineeringUnits
+    KELVIN: EngineeringUnits
+    KELVIN_PER_HOUR: EngineeringUnits
+    KELVIN_PER_MINUTE: EngineeringUnits
     DEGREES_FAHRENHEIT: EngineeringUnits
     DEGREE_DAYS_CELSIUS: EngineeringUnits
     DEGREE_DAYS_FAHRENHEIT: EngineeringUnits
     DELTA_DEGREES_FAHRENHEIT: EngineeringUnits
-    DELTA_DEGREES_KELVIN: EngineeringUnits
+    DELTA_KELVIN: EngineeringUnits
     YEARS: EngineeringUnits
     MONTHS: EngineeringUnits
     WEEKS: EngineeringUnits
@@ -1261,8 +1273,8 @@ class EngineeringUnits(enum.IntEnum):
     RADIANS_PER_SECOND: EngineeringUnits
     REVOLUTIONS_PER_MINUTE: EngineeringUnits
     SQUARE_METERS_PER_NEWTON: EngineeringUnits
-    WATTS_PER_METER_PER_DEGREE_KELVIN: EngineeringUnits
-    WATTS_PER_SQUARE_METER_DEGREE_KELVIN: EngineeringUnits
+    WATTS_PER_METER_PER_KELVIN: EngineeringUnits
+    WATTS_PER_SQUARE_METER_KELVIN: EngineeringUnits
     PER_MILLE: EngineeringUnits
     GRAMS_PER_GRAM: EngineeringUnits
     KILOGRAMS_PER_KILOGRAM: EngineeringUnits
@@ -1294,7 +1306,7 @@ class EngineeringUnits(enum.IntEnum):
     NEPHELOMETRIC_TURBIDITY_UNIT: EngineeringUnits
     PH: EngineeringUnits
     GRAMS_PER_SQUARE_METER: EngineeringUnits
-    MINUTES_PER_DEGREE_KELVIN: EngineeringUnits
+    MINUTES_PER_KELVIN: EngineeringUnits
     DEGREES_LOVIBOND: EngineeringUnits
     ALCOHOL_BY_VOLUME: EngineeringUnits
     INTERNATIONAL_BITTERING_UNITS: EngineeringUnits
@@ -1307,6 +1319,8 @@ class EngineeringUnits(enum.IntEnum):
     YARDS: EngineeringUnits
     MILES: EngineeringUnits
     NAUTICAL_MILES: EngineeringUnits
+    NANOGRAMS: EngineeringUnits
+    MICROGRAMS: EngineeringUnits
     METRIC_TONNES: EngineeringUnits
     SHORT_TONS: EngineeringUnits
     LONG_TONS: EngineeringUnits
@@ -1347,11 +1361,14 @@ class EngineeringUnits(enum.IntEnum):
     MEGAJOULES_PER_HOUR: EngineeringUnits
     MEGAJOULES_PER_DAY: EngineeringUnits
     DEGREES_CELSIUS_PER_DAY: EngineeringUnits
+    KELVIN_PER_DAY: EngineeringUnits
     DEGREES_FAHRENHEIT_PER_DAY: EngineeringUnits
     DELTA_DEGREES_CELSIUS: EngineeringUnits
     MILLION_CUBIC_FEET_PER_MINUTE: EngineeringUnits
     MILLION_CUBIC_FEET_PER_DAY: EngineeringUnits
     IMPERIAL_GALLONS_PER_SECOND: EngineeringUnits
+    IMPERIAL_GALLONS_PER_HOUR: EngineeringUnits
+    IMPERIAL_GALLONS_PER_DAY: EngineeringUnits
     LITERS_PER_DAY: EngineeringUnits
     US_GALLONS_PER_SECOND: EngineeringUnits
     US_GALLONS_PER_DAY: EngineeringUnits
@@ -1360,6 +1377,8 @@ class EngineeringUnits(enum.IntEnum):
     PERCENT_PER_DAY: EngineeringUnits
     PER_MILLION: EngineeringUnits
     PER_BILLION: EngineeringUnits
+    MICROGRAMS_PER_GRAM: EngineeringUnits
+    NANOGRAMS_PER_GRAM: EngineeringUnits
     MICROGRAMS_PER_KILOGRAM: EngineeringUnits
     NANOGRAMS_PER_KILOGRAM: EngineeringUnits
     MILLIGRAMS_PER_MILLILITER: EngineeringUnits
@@ -1397,6 +1416,10 @@ class EngineeringUnits(enum.IntEnum):
     AMPERE_SQUARED_HOUR_PULSE_VALUE: EngineeringUnits
     CUBIC_METER_PULSE_VALUE: EngineeringUnits
     GIGAWATTS: EngineeringUnits
+    GIGAJOULES: EngineeringUnits
+    TERAJOULES: EngineeringUnits
+    GIGAWATT_HOURS: EngineeringUnits
+    GIGAWATT_REACTIVE_HOURS: EngineeringUnits
     BITS_PER_SECOND: EngineeringUnits
     KILOBITS_PER_SECOND: EngineeringUnits
     MEGABITS_PER_SECOND: EngineeringUnits

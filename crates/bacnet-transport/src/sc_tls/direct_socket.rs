@@ -5,13 +5,19 @@ use futures_util::{SinkExt, StreamExt};
 pub(super) trait DirectWs {
     type Read: DirectWsRead;
     async fn send_data(&mut self, data: &[u8]) -> Result<(), ()>;
+    /// Send a WebSocket Ping with `payload`; its Pong carries the same
+    /// payload back (RFC 6455, 5.5.3).
+    async fn send_ping(&mut self, payload: &[u8]) -> Result<(), ()>;
     /// Send a close frame with `status`, or one with no status (#2520).
     async fn send_close(&mut self, status: Option<u16>) -> Result<(), ()>;
 }
 
 pub(super) enum DirectFrame {
     Binary(Vec<u8>),
+    /// A Ping, which the WebSocket layer answers by itself.
     Control,
+    /// A Pong: the answer to a Ping of ours, or one nobody asked for.
+    Pong,
     /// A text (or other non-binary) data frame: the connection ends with a
     /// 1003 close (Annex AB.7.5.3, #2520).
     NonBinary,
@@ -49,7 +55,9 @@ pub(super) trait DirectWsRead {
     async fn next_data(&mut self) -> Option<Result<DirectFrame, String>> {
         loop {
             match self.next_frame().await? {
-                Ok(DirectFrame::Control) => tokio::task::yield_now().await,
+                Ok(DirectFrame::Control | DirectFrame::Pong) => {
+                    tokio::task::yield_now().await;
+                }
                 other => return Some(other),
             }
         }
@@ -66,6 +74,13 @@ impl DirectWs
     async fn send_data(&mut self, data: &[u8]) -> Result<(), ()> {
         self.send(tokio_tungstenite::tungstenite::Message::Binary(
             data.to_vec().into(),
+        ))
+        .await
+        .map_err(|_| ())
+    }
+    async fn send_ping(&mut self, payload: &[u8]) -> Result<(), ()> {
+        self.send(tokio_tungstenite::tungstenite::Message::Ping(
+            payload.to_vec().into(),
         ))
         .await
         .map_err(|_| ())
@@ -96,10 +111,8 @@ where
                 Some(Ok(DirectFrame::Binary(data.to_vec())))
             }
             Ok(tokio_tungstenite::tungstenite::Message::Close(_)) => None,
-            Ok(
-                tokio_tungstenite::tungstenite::Message::Ping(_)
-                | tokio_tungstenite::tungstenite::Message::Pong(_),
-            ) => Some(Ok(DirectFrame::Control)),
+            Ok(tokio_tungstenite::tungstenite::Message::Ping(_)) => Some(Ok(DirectFrame::Control)),
+            Ok(tokio_tungstenite::tungstenite::Message::Pong(_)) => Some(Ok(DirectFrame::Pong)),
             Ok(_) => Some(Ok(DirectFrame::NonBinary)),
             Err(e) => Some(Err(e.to_string())),
         }

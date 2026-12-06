@@ -31,6 +31,9 @@ struct Write {
 }
 impl DirectWs for Write {
     type Read = Read;
+    async fn send_ping(&mut self, _payload: &[u8]) -> Result<(), ()> {
+        Ok(())
+    }
     async fn send_data(&mut self, data: &[u8]) -> Result<(), ()> {
         if decode_sc_message(data).unwrap().function == ScFunction::EncapsulatedNpdu {
             self.writes.fetch_add(1, Ordering::AcqRel);
@@ -54,7 +57,13 @@ fn route() -> (
 ) {
     let registry = Arc::new(DirectMembership::default());
     let member = registry
-        .reserve([1; 16], [1; 6], [2; 16], [2; 6], DirectRole::Accepted, 1)
+        .reserve(
+            Claim::unverified([1; 16], [1; 6]),
+            [2; 16],
+            [2; 6],
+            DirectRole::Accepted,
+            1,
+        )
         .unwrap()
         .commit_with_limits((100, 96), Duration::from_secs(10));
     let identity = DirectScIdentity::verified([3; 32], member.generation);
@@ -334,6 +343,9 @@ async fn a_burst_of_bad_frames_warns_once_per_interval() {
 struct Recorder(Arc<std::sync::Mutex<Vec<ScMessage>>>);
 impl DirectWs for Recorder {
     type Read = Read;
+    async fn send_ping(&mut self, _payload: &[u8]) -> Result<(), ()> {
+        Ok(())
+    }
     async fn send_data(&mut self, data: &[u8]) -> Result<(), ()> {
         self.0
             .lock()

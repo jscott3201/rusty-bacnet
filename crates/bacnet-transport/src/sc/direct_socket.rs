@@ -23,13 +23,22 @@ pub(crate) enum DirectDialer<W> {
     Custom(CustomDialer<W>),
     #[cfg(feature = "sc-tls")]
     Tls(crate::sc_tls::ScNodeTlsConfig),
+    /// `Tls`, then a wait on the test's gate once the socket is connected,
+    /// so a test can order a verified dial against another connection.
+    #[cfg(all(test, feature = "sc-tls"))]
+    GatedTls(crate::sc_tls::ScNodeTlsConfig, TestGate),
 }
+/// What a [`DirectDialer::GatedTls`] dial waits on.
+#[cfg(all(test, feature = "sc-tls"))]
+pub(crate) type TestGate = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 impl<W> Clone for DirectDialer<W> {
     fn clone(&self) -> Self {
         match self {
             Self::Custom(f) => Self::Custom(f.clone()),
             #[cfg(feature = "sc-tls")]
             Self::Tls(c) => Self::Tls(c.clone()),
+            #[cfg(all(test, feature = "sc-tls"))]
+            Self::GatedTls(c, gate) => Self::GatedTls(c.clone(), gate.clone()),
         }
     }
 }
@@ -41,6 +50,12 @@ impl<W: WebSocketPort> DirectDialer<W> {
             Self::Tls(config) => crate::sc_tls::TlsWebSocket::connect_direct(&uri, config.clone())
                 .await
                 .map(|ws| DirectSocket::Verified(Box::new(ws))),
+            #[cfg(all(test, feature = "sc-tls"))]
+            Self::GatedTls(config, gate) => {
+                let ws = crate::sc_tls::TlsWebSocket::connect_direct(&uri, config.clone()).await?;
+                gate().await;
+                Ok(DirectSocket::Verified(Box::new(ws)))
+            }
         }
     }
 }

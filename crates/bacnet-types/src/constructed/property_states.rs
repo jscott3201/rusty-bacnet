@@ -61,18 +61,18 @@ impl BACnetExtendedPropertyState {
 /// A property-states choice above 254 the stack names: its tag, its name in
 /// the standard's kebab case, and the enumeration its value belongs to.
 ///
-/// Both are additions after revision 22 (135-2020) that ASHRAE's revision 24
-/// data types name. Naming a choice changes display and text input only: the
-/// wire form is the same `tag * 100000 + value` under context tag 63 for any
-/// tag, named or not.
+/// Both are additions after revision 22 (135-2020), from Addendum
+/// 135-2020cc, that ASHRAE's data types file names. Naming a choice changes
+/// display and text input only: the wire form is the same
+/// `tag * 100000 + value` under context tag 63 for any tag, named or not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NamedExtendedChoice {
     /// The choice tag, as in `BACnetExtendedPropertyState::tag`.
     pub tag: u32,
     /// The choice's name, `sc-connection-state`.
     pub name: &'static str,
-    /// The data type of the value, as the revision 24 data names it without
-    /// the `0-` prefix: `BACnetSCConnectionState`.
+    /// The data type of the value, as ASHRAE's data types file names it
+    /// without the `0-` prefix: `BACnetSCConnectionState`.
     pub datatype: &'static str,
 }
 

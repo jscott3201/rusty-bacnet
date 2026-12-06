@@ -472,10 +472,16 @@ impl DirectPool {
         _uri: String,
         now: Instant,
     ) {
-        use super::direct_membership::{DirectMembership, DirectRole};
+        use super::direct_membership::{Claim, DirectMembership, DirectRole};
         let owner = Arc::new(DirectMembership::default());
         let member = owner
-            .reserve([1; 16], vmac, [2; 16], [0xff; 6], DirectRole::Outbound, 16)
+            .reserve(
+                Claim::unverified([1; 16], vmac),
+                [2; 16],
+                [0xff; 6],
+                DirectRole::Outbound,
+                16,
+            )
             .unwrap()
             .commit();
         self.insert(

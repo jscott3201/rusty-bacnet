@@ -138,12 +138,12 @@ certificate can. Two consequences are deliberate:
 
 - Two connections with **different certificates and one VMAC** have
   **separate** quotas. A node allows one direct connection per VMAC at a
-  time, but a certificate holder can use a VMAC another just used: once
-  that peer has left, or once its connection has been replaced, which a
-  connection that claims its device UUID does (binding those claims to the
-  certificate is a follow-up, see #2954). Requests the earlier holder
-  still has in flight no longer count against the later one, nor the
-  reverse.
+  time, and only the certificate that holds a connection can replace it
+  (#2954, see
+  [direct peer membership](rust-api.md#direct-peer-membership-and-limits)),
+  but another certificate holder can use the VMAC once that peer has left.
+  Requests the earlier holder still has in flight don't count against the
+  later one, nor the reverse.
 - **One certificate under several VMACs** has **one** quota, whether the
   connections follow each other or run side by side. Reconnecting under a new
   VMAC gives no fresh quota. Nodes that share one certificate therefore share

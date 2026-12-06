@@ -23,12 +23,27 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 pub(crate) struct TestCa {
     pki: Ca,
     ca: CertificateDer<'static>,
+    node: std::sync::OnceLock<ScNodeTlsConfig>,
 }
 
 impl TestCa {
     pub(crate) fn generate() -> Self {
         let pki = Ca::new();
-        Self { ca: pki.der(), pki }
+        Self {
+            ca: pki.der(),
+            pki,
+            node: Default::default(),
+        }
+    }
+
+    /// The one certificate of this CA's usual dialling node. A node that
+    /// reconnects presents it again, which is what lets it take its place
+    /// back (#2954); [`node_config`](Self::node_config) issues a new leaf,
+    /// and so another holder, on every call.
+    pub(crate) fn node(&self) -> ScNodeTlsConfig {
+        self.node
+            .get_or_init(|| self.node_config(vec!["node".into()]))
+            .clone()
     }
 
     fn issue(&self, sans: Vec<String>) -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {

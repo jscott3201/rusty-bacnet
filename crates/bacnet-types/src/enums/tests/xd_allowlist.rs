@@ -1,10 +1,19 @@
 //! Accepted differences between our tables and ASHRAE's XD data-types file,
 //! read by `xd_crosscheck.rs` (#2435).
 //!
-//! The file is protocol revision 24; this stack implements revision 22
-//! (135-2020). Step 2 of #2435 named the later values and step 3 renamed our
-//! identifiers to the 2020 names, so no `later-addition` or `older-name` entry
-//! is left; the categories stay so that a new difference can be recorded.
+//! The file calls itself protocol revision 24, but it is a mix: it already
+//! holds some later addenda's values (Addendum cn's units, ci's and cp's
+//! error codes) and not others (bx's, cj's and cp's properties, cp's
+//! service). Step 2 of #2435 named the later values and #2848 took the
+//! later names, so no `later-addition` or `later-rename` entry is left; the
+//! categories stay so that a new difference can be recorded. Our
+//! identifiers follow the newest published names (#2848), so where a later
+//! addendum renamed a value and the file keeps the earlier name, an
+//! `older-name` entry records it.
+//! A value we name that its table marks as added after 2020 (`=> <revision>`,
+//! #2848) and that the file names nowhere in that table, at any value, is
+//! excused without an entry: the file lacks that addendum's values. One the
+//! file names at another value is a difference, and needs an entry.
 //!
 //! One entry per line: `<category> <table> <value>[..<last>] [<ours> <file's>] | <reason>`.
 //! `<table>` is our type name, or the file's table path for a file table with
@@ -12,8 +21,11 @@
 //! and each of those must still differ. The reason is in our own words.
 //!
 //! - `later-addition`: the file names values that 135-2020 doesn't, and we don't name them yet.
-//! - `older-name`: our identifier differs from the 2020 name, which the file keeps.
-//! - `later-rename`: our identifier is the 2020 name; the file carries a later rename (we keep ours).
+//! - `older-name`: our identifier follows a later addendum; the file keeps an earlier name.
+//! - `file-spelling`: the file spells the name differently from the addendum that gives it; we
+//!   follow the addendum, the normative text.
+//! - `later-rename`: our identifier is the 2020 name; the file carries a later rename we have
+//!   not taken yet.
 //! - `ours-only`: we name values the file doesn't.
 //! - `file-duplicate`: the file gives one value two names, so we leave it unnamed.
 //! - `file-error`: the file also gives `<value>` a name that belongs to another value; we name
@@ -23,25 +35,14 @@
 use core::ops::RangeInclusive;
 
 pub(super) const ALLOWED: &str = "
-later-rename EngineeringUnits 63 DEGREES_KELVIN kelvin | 2020 says degrees kelvin
-later-rename EngineeringUnits 121 DELTA_DEGREES_KELVIN delta-kelvin | 2020 says degrees kelvin
-later-rename EngineeringUnits 127 JOULES_PER_DEGREE_KELVIN joules-per-kelvin | 2020 says degree kelvin
-later-rename EngineeringUnits 128 JOULES_PER_KILOGRAM_DEGREE_KELVIN joules-per-kilogram-kelvin | 2020 says degree kelvin
-later-rename EngineeringUnits 141 WATTS_PER_SQUARE_METER_DEGREE_KELVIN watts-per-square-meter-per-kelvin | 2020 says degree kelvin
-later-rename EngineeringUnits 151 KILOJOULES_PER_DEGREE_KELVIN kilojoules-per-kelvin | 2020 says degree kelvin
-later-rename EngineeringUnits 152 MEGAJOULES_PER_DEGREE_KELVIN megajoules-per-kelvin | 2020 says degree kelvin
-later-rename EngineeringUnits 176 VOLTS_PER_DEGREE_KELVIN volts-per-kelvin | 2020 says degree kelvin
-later-rename EngineeringUnits 181 DEGREES_KELVIN_PER_HOUR kelvin-per-hour | 2020 says degrees kelvin
-later-rename EngineeringUnits 182 DEGREES_KELVIN_PER_MINUTE kelvin-per-minute | 2020 says degrees kelvin
-later-rename EngineeringUnits 189 WATTS_PER_METER_PER_DEGREE_KELVIN watts-per-meter-per-kelvin | 2020 says degree kelvin
-later-rename EngineeringUnits 236 MINUTES_PER_DEGREE_KELVIN minutes-per-kelvin | 2020 says degree kelvin
-later-rename EngineeringUnits 247 JOULE_PER_HOURS joules-per-hour | 2020 spells it this way
-later-rename NetworkPortCommand 3 RESTART_SLAVE_DISCOVERY restart-subordinate-discovery | 2020's MS/TP role term
-later-rename PropertyIdentifier 64 MAX_MASTER max-manager | 2020's MS/TP role term
-later-rename PropertyIdentifier 169 AUTO_SLAVE_DISCOVERY auto-subordinate-discovery | 2020's MS/TP role term
-later-rename PropertyIdentifier 170 MANUAL_SLAVE_ADDRESS_BINDING manual-subordinate-address-binding | 2020's MS/TP role term
-later-rename PropertyIdentifier 171 SLAVE_ADDRESS_BINDING subordinate-address-binding | 2020's MS/TP role term
-later-rename PropertyIdentifier 172 SLAVE_PROXY_ENABLE subordinate-proxy-enable | 2020's MS/TP role term
+file-spelling EngineeringUnits 141 WATTS_PER_SQUARE_METER_KELVIN watts-per-square-meter-per-kelvin | Addendum cn strikes only degree, with no per before kelvin (189 has both per)
+older-name EngineeringUnits 203 WATT_REACTIVE_HOURS watt-hours-reactive | Addendum cn moves reactive ahead of hours; the file keeps the 2020 order
+older-name EngineeringUnits 204 KILOWATT_REACTIVE_HOURS kilowatt-hours-reactive | Addendum cn moves reactive ahead of hours; the file keeps the 2020 order
+older-name EngineeringUnits 205 MEGAWATT_REACTIVE_HOURS megawatt-hours-reactive | Addendum cn moves reactive ahead of hours; the file keeps the 2020 order
+older-name EngineeringUnits 242 VOLT_AMPERE_REACTIVE_HOURS volt-ampere-hours-reactive | Addendum cn moves reactive ahead of hours; the file keeps the 2020 order
+older-name EngineeringUnits 243 KILOVOLT_AMPERE_REACTIVE_HOURS kilovolt-ampere-hours-reactive | Addendum cn moves reactive ahead of hours; the file keeps the 2020 order
+older-name EngineeringUnits 244 MEGAVOLT_AMPERE_REACTIVE_HOURS megavolt-ampere-hours-reactive | Addendum cn moves reactive ahead of hours; the file keeps the 2020 order
+
 
 ours-only EnableDisable 1 | deprecated before 2020; kept to decode older requests
 ours-only ErrorCode 1 | network security, which 2020 already removed
@@ -60,7 +61,7 @@ ours-only ObjectTypesSupported 38 | network security, which 2020 already removed
 ours-only PropertyIdentifier 327..337 | network security, which 2020 already removed
 
 file-error EngineeringUnits 47910 MILLISIEMENS_PER_CENTIMETER active-energy-pulse-value | the file lists the pulse-value name here as well; we keep that name at 47918
-ours-only EngineeringUnits 47918 | the file lists this name at 47910 and no name at 47918
+ours-only EngineeringUnits 47918 | Addendum cn's unit list gives this name 47910, already millisiemens-per-centimeter, and its index 47918; the file follows the list, we the index
 
 unmatched-type PduType 0 | the file describes PDUs as a choice of sequences, not an enumeration
 unmatched-type 0-BACnetAccumulatorRecord/accumulator-status 0 | no table of ours yet
@@ -74,6 +75,7 @@ unmatched-type 0-BACnetRouterEntry/status 0 | no table of ours; nothing reports 
 pub(super) enum Category {
     LaterAddition,
     OlderName,
+    FileSpelling,
     LaterRename,
     OursOnly,
     FileDuplicate,
@@ -104,6 +106,7 @@ pub(super) fn allowed() -> Vec<Allowed> {
         let category = match fields[0] {
             "later-addition" => Category::LaterAddition,
             "older-name" => Category::OlderName,
+            "file-spelling" => Category::FileSpelling,
             "later-rename" => Category::LaterRename,
             "ours-only" => Category::OursOnly,
             "file-duplicate" => Category::FileDuplicate,
@@ -113,7 +116,10 @@ pub(super) fn allowed() -> Vec<Allowed> {
         };
         let names = matches!(
             category,
-            Category::OlderName | Category::LaterRename | Category::FileError
+            Category::OlderName
+                | Category::FileSpelling
+                | Category::LaterRename
+                | Category::FileError
         );
         assert_eq!(
             fields.len(),
