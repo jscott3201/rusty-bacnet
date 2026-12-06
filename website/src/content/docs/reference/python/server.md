@@ -1098,7 +1098,13 @@ def add_audit_reporter(self, instance: int, name: str) -> None
 ### BACnetServer.configure_audit_recipient
 
 ```python
-def configure_audit_recipient(self, recipient: AuditRecipientInput) -> None
+def configure_audit_recipient(
+    self,
+    recipient: AuditRecipientInput,
+    *,
+    audit_level: Literal["default", "none", "audit_config", "audit_all"] | None = None,
+    auditable_operations: int | None = None,
+) -> None
 ```
 
 Provision the copied Device-owned recipient before startup.
@@ -1110,6 +1116,12 @@ add\_device\_binding independently. Missing Device routes start with
 CONFIGURATION\_ERROR; live changes require usable old and new routes.
 This setter freezes at ownership transfer. Use Device property writes
 after start for atomic old/new delivery. No NULL recipient sentinel.
+
+The Device serves Audit\_Level and Auditable\_Operations beside the
+recipient, both writable. audit\_level and auditable\_operations take
+the forms add\_analog\_value takes; each left out keeps its default:
+"default", which inherits the Reporter's level, and every operation
+but READ, NOTIFICATION and SUBSCRIPTION.
 
 ### BACnetServer.configure_audit_reporters
 
@@ -2000,10 +2012,17 @@ def add_elevator_group(
     instance: int,
     name: str,
     machine_room_id: Optional[ObjectIdentifier] = None,
+    *,
+    members: Optional[list[ObjectIdentifier]] = None,
 ) -> None
 ```
 
 Add an Elevator Group; machine\_room\_id must be a Positive Integer Value.
+
+members fills Group\_Members with lifts or escalators; any other
+object type raises BacnetProtocolError (VALUE\_OUT\_OF\_RANGE).
+Group\_Mode, Landing\_Calls and Landing\_Call\_Control are served only
+while one member is a Lift.
 
 ### BACnetServer.add_escalator
 

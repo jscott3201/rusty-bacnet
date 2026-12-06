@@ -157,9 +157,9 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | OBJECT_TYPE | R |
 | OUT_OF_SERVICE | RW |
 | PRESENT_VALUE | RW |
-| PRIORITY_ARRAY | RO |
+| PRIORITY_ARRAY | R |
 | RELIABILITY | RWO |
-| RELINQUISH_DEFAULT | RWO |
+| RELINQUISH_DEFAULT | RW |
 | STATUS_FLAGS | R |
 | TIME_DELAY | RW |
 | UNITS | R |
@@ -172,7 +172,7 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | TIME_DELAY_NORMAL | RWO |
 | RELIABILITY_EVALUATION_INHIBIT | RWO |
 | PROPERTY_LIST | R |
-| CURRENT_COMMAND_PRIORITY | RO |
+| CURRENT_COMMAND_PRIORITY | R |
 | LAST_COMMAND_TIME | R |
 | VALUE_SOURCE | RW |
 | VALUE_SOURCE_ARRAY | R |
@@ -274,9 +274,9 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | OBJECT_TYPE | R |
 | OUT_OF_SERVICE | RW |
 | PRESENT_VALUE | RW |
-| PRIORITY_ARRAY | RO |
+| PRIORITY_ARRAY | R |
 | RELIABILITY | RWO |
-| RELINQUISH_DEFAULT | RWO |
+| RELINQUISH_DEFAULT | RW |
 | STATUS_FLAGS | R |
 | TIME_DELAY | RW |
 | EVENT_TIME_STAMPS | R |
@@ -288,7 +288,7 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | TIME_DELAY_NORMAL | RWO |
 | RELIABILITY_EVALUATION_INHIBIT | RWO |
 | PROPERTY_LIST | R |
-| CURRENT_COMMAND_PRIORITY | RO |
+| CURRENT_COMMAND_PRIORITY | R |
 | LAST_COMMAND_TIME | R |
 | VALUE_SOURCE | RW |
 | VALUE_SOURCE_ARRAY | R |
@@ -338,12 +338,12 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | APDU_SEGMENT_TIMEOUT | R |
 | APDU_TIMEOUT | R |
 | APPLICATION_SOFTWARE_VERSION | R |
-| DAYLIGHT_SAVINGS_STATUS | RO |
+| DAYLIGHT_SAVINGS_STATUS | R |
 | DESCRIPTION | RWO |
 | DEVICE_ADDRESS_BINDING | R |
 | FIRMWARE_REVISION | R |
-| LOCAL_DATE | RO |
-| LOCAL_TIME | RO |
+| LOCAL_DATE | R |
+| LOCAL_TIME | R |
 | MAX_APDU_LENGTH_ACCEPTED | R |
 | MODEL_NAME | R |
 | NUMBER_OF_APDU_RETRIES | R |
@@ -356,16 +356,16 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | PROTOCOL_VERSION | R |
 | SEGMENTATION_SUPPORTED | R |
 | SYSTEM_STATUS | R |
-| UTC_OFFSET | RO |
+| UTC_OFFSET | R |
 | VENDOR_IDENTIFIER | R |
 | VENDOR_NAME | R |
 | PROTOCOL_REVISION | R |
-| ACTIVE_COV_SUBSCRIPTIONS | RO |
+| ACTIVE_COV_SUBSCRIPTIONS | R |
 | DATABASE_REVISION | R |
 | MAX_SEGMENTS_ACCEPTED | R |
 | LAST_RESTART_REASON | RO |
 | PROPERTY_LIST | R |
-| ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS | RO |
+| ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS | R |
 | DEVICE_UUID | RO |
 
 #### EVENT_ENROLLMENT
@@ -397,8 +397,8 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | EVENT_ALGORITHM_INHIBIT | RWO |
 | EVENT_ALGORITHM_INHIBIT_REF | RWO |
 | TIME_DELAY_NORMAL | RWO |
-| FAULT_PARAMETERS | RWO |
-| FAULT_TYPE | RO |
+| FAULT_PARAMETERS | RW |
+| FAULT_TYPE | R |
 | PROPERTY_LIST | R |
 
 #### FILE
@@ -594,7 +594,6 @@ Property rows aggregate configured instances: a row or access flag means at leas
 |----------|--------|
 | DESCRIPTION | RWO |
 | EFFECTIVE_PERIOD | RW |
-| EVENT_STATE | RO |
 | EXCEPTION_SCHEDULE | RWO |
 | LIST_OF_OBJECT_PROPERTY_REFERENCES | RW |
 | OBJECT_IDENTIFIER | R |
@@ -650,9 +649,9 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | OBJECT_TYPE | R |
 | OUT_OF_SERVICE | RW |
 | PRESENT_VALUE | RW |
-| PRIORITY_ARRAY | RO |
+| PRIORITY_ARRAY | R |
 | RELIABILITY | RWO |
-| RELINQUISH_DEFAULT | RWO |
+| RELINQUISH_DEFAULT | RW |
 | STATE_TEXT | RWO |
 | STATUS_FLAGS | R |
 | TIME_DELAY | RW |
@@ -665,7 +664,7 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | TIME_DELAY_NORMAL | RWO |
 | RELIABILITY_EVALUATION_INHIBIT | RWO |
 | PROPERTY_LIST | R |
-| CURRENT_COMMAND_PRIORITY | RO |
+| CURRENT_COMMAND_PRIORITY | R |
 | LAST_COMMAND_TIME | R |
 | VALUE_SOURCE | RW |
 | VALUE_SOURCE_ARRAY | R |
@@ -1198,12 +1197,12 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | OBJECT_TYPE | R |
 | OUT_OF_SERVICE | RWO |
 | PRESENT_VALUE | RW |
-| PRIORITY_ARRAY | RO |
+| PRIORITY_ARRAY | R |
 | RELIABILITY | RO |
-| RELINQUISH_DEFAULT | RWO |
+| RELINQUISH_DEFAULT | RW |
 | STATUS_FLAGS | R |
 | PROPERTY_LIST | R |
-| CURRENT_COMMAND_PRIORITY | RO |
+| CURRENT_COMMAND_PRIORITY | R |
 
 #### CHARACTERSTRING_VALUE
 
@@ -1218,12 +1217,12 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | OBJECT_TYPE | R |
 | OUT_OF_SERVICE | RWO |
 | PRESENT_VALUE | RW |
-| PRIORITY_ARRAY | RO |
+| PRIORITY_ARRAY | R |
 | RELIABILITY | RO |
-| RELINQUISH_DEFAULT | RWO |
+| RELINQUISH_DEFAULT | RW |
 | STATUS_FLAGS | R |
 | PROPERTY_LIST | R |
-| CURRENT_COMMAND_PRIORITY | RO |
+| CURRENT_COMMAND_PRIORITY | R |
 
 #### DATEPATTERN_VALUE
 
@@ -1238,12 +1237,12 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | OBJECT_TYPE | R |
 | OUT_OF_SERVICE | RWO |
 | PRESENT_VALUE | RW |
-| PRIORITY_ARRAY | RO |
+| PRIORITY_ARRAY | R |
 | RELIABILITY | RO |
-| RELINQUISH_DEFAULT | RWO |
+| RELINQUISH_DEFAULT | RW |
 | STATUS_FLAGS | R |
 | PROPERTY_LIST | R |
-| CURRENT_COMMAND_PRIORITY | RO |
+| CURRENT_COMMAND_PRIORITY | R |
 
 #### DATE_VALUE
 
@@ -1258,12 +1257,12 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | OBJECT_TYPE | R |
 | OUT_OF_SERVICE | RWO |
 | PRESENT_VALUE | RW |
-| PRIORITY_ARRAY | RO |
+| PRIORITY_ARRAY | R |
 | RELIABILITY | RO |
-| RELINQUISH_DEFAULT | RWO |
+| RELINQUISH_DEFAULT | RW |
 | STATUS_FLAGS | R |
 | PROPERTY_LIST | R |
-| CURRENT_COMMAND_PRIORITY | RO |
+| CURRENT_COMMAND_PRIORITY | R |
 
 #### DATETIMEPATTERN_VALUE
 
@@ -1278,12 +1277,12 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | OBJECT_TYPE | R |
 | OUT_OF_SERVICE | RWO |
 | PRESENT_VALUE | RW |
-| PRIORITY_ARRAY | RO |
+| PRIORITY_ARRAY | R |
 | RELIABILITY | RO |
-| RELINQUISH_DEFAULT | RWO |
+| RELINQUISH_DEFAULT | RW |
 | STATUS_FLAGS | R |
 | PROPERTY_LIST | R |
-| CURRENT_COMMAND_PRIORITY | RO |
+| CURRENT_COMMAND_PRIORITY | R |
 
 #### DATETIME_VALUE
 
@@ -1298,12 +1297,12 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | OBJECT_TYPE | R |
 | OUT_OF_SERVICE | RWO |
 | PRESENT_VALUE | RW |
-| PRIORITY_ARRAY | RO |
+| PRIORITY_ARRAY | R |
 | RELIABILITY | RO |
-| RELINQUISH_DEFAULT | RWO |
+| RELINQUISH_DEFAULT | RW |
 | STATUS_FLAGS | R |
 | PROPERTY_LIST | R |
-| CURRENT_COMMAND_PRIORITY | RO |
+| CURRENT_COMMAND_PRIORITY | R |
 
 #### INTEGER_VALUE
 
@@ -1320,13 +1319,13 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | OBJECT_TYPE | R |
 | OUT_OF_SERVICE | RWO |
 | PRESENT_VALUE | RW |
-| PRIORITY_ARRAY | RO |
+| PRIORITY_ARRAY | R |
 | RELIABILITY | RWO |
-| RELINQUISH_DEFAULT | RWO |
+| RELINQUISH_DEFAULT | RW |
 | STATUS_FLAGS | R |
 | UNITS | R |
 | PROPERTY_LIST | R |
-| CURRENT_COMMAND_PRIORITY | RO |
+| CURRENT_COMMAND_PRIORITY | R |
 
 #### LARGE_ANALOG_VALUE
 
@@ -1343,13 +1342,13 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | OBJECT_TYPE | R |
 | OUT_OF_SERVICE | RWO |
 | PRESENT_VALUE | RW |
-| PRIORITY_ARRAY | RO |
+| PRIORITY_ARRAY | R |
 | RELIABILITY | RO |
-| RELINQUISH_DEFAULT | RWO |
+| RELINQUISH_DEFAULT | RW |
 | STATUS_FLAGS | R |
 | UNITS | R |
 | PROPERTY_LIST | R |
-| CURRENT_COMMAND_PRIORITY | RO |
+| CURRENT_COMMAND_PRIORITY | R |
 
 #### OCTETSTRING_VALUE
 
@@ -1364,12 +1363,12 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | OBJECT_TYPE | R |
 | OUT_OF_SERVICE | RWO |
 | PRESENT_VALUE | RW |
-| PRIORITY_ARRAY | RO |
+| PRIORITY_ARRAY | R |
 | RELIABILITY | RO |
-| RELINQUISH_DEFAULT | RWO |
+| RELINQUISH_DEFAULT | RW |
 | STATUS_FLAGS | R |
 | PROPERTY_LIST | R |
-| CURRENT_COMMAND_PRIORITY | RO |
+| CURRENT_COMMAND_PRIORITY | R |
 
 #### POSITIVE_INTEGER_VALUE
 
@@ -1386,13 +1385,13 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | OBJECT_TYPE | R |
 | OUT_OF_SERVICE | RWO |
 | PRESENT_VALUE | RW |
-| PRIORITY_ARRAY | RO |
+| PRIORITY_ARRAY | R |
 | RELIABILITY | RO |
-| RELINQUISH_DEFAULT | RWO |
+| RELINQUISH_DEFAULT | RW |
 | STATUS_FLAGS | R |
 | UNITS | R |
 | PROPERTY_LIST | R |
-| CURRENT_COMMAND_PRIORITY | RO |
+| CURRENT_COMMAND_PRIORITY | R |
 
 #### TIMEPATTERN_VALUE
 
@@ -1407,12 +1406,12 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | OBJECT_TYPE | R |
 | OUT_OF_SERVICE | RWO |
 | PRESENT_VALUE | RW |
-| PRIORITY_ARRAY | RO |
+| PRIORITY_ARRAY | R |
 | RELIABILITY | RO |
-| RELINQUISH_DEFAULT | RWO |
+| RELINQUISH_DEFAULT | RW |
 | STATUS_FLAGS | R |
 | PROPERTY_LIST | R |
-| CURRENT_COMMAND_PRIORITY | RO |
+| CURRENT_COMMAND_PRIORITY | R |
 
 #### TIME_VALUE
 
@@ -1427,12 +1426,12 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | OBJECT_TYPE | R |
 | OUT_OF_SERVICE | RWO |
 | PRESENT_VALUE | RW |
-| PRIORITY_ARRAY | RO |
+| PRIORITY_ARRAY | R |
 | RELIABILITY | RO |
-| RELINQUISH_DEFAULT | RWO |
+| RELINQUISH_DEFAULT | RW |
 | STATUS_FLAGS | R |
 | PROPERTY_LIST | R |
-| CURRENT_COMMAND_PRIORITY | RO |
+| CURRENT_COMMAND_PRIORITY | R |
 
 #### NOTIFICATION_FORWARDER
 

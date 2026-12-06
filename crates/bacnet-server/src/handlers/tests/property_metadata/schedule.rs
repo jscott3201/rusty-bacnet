@@ -80,7 +80,6 @@ fn rpm_schedule_metadata_selectors_preserve_bytes_and_budgets() {
         P::EFFECTIVE_PERIOD,
         P::LIST_OF_OBJECT_PROPERTY_REFERENCES,
         P::STATUS_FLAGS,
-        P::EVENT_STATE,
         P::RELIABILITY,
         P::OUT_OF_SERVICE,
         P::PRIORITY_FOR_WRITING,
@@ -98,12 +97,7 @@ fn rpm_schedule_metadata_selectors_preserve_bytes_and_budgets() {
         P::OUT_OF_SERVICE,
         P::PRIORITY_FOR_WRITING,
     ];
-    let optional = [
-        P::DESCRIPTION,
-        P::WEEKLY_SCHEDULE,
-        P::EXCEPTION_SCHEDULE,
-        P::EVENT_STATE,
-    ];
+    let optional = [P::DESCRIPTION, P::WEEKLY_SCHEDULE, P::EXCEPTION_SCHEDULE];
     for configuration in 0..4 {
         for out_of_service in [false, true] {
             let object = schedule_object(configuration, out_of_service);

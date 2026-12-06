@@ -10,8 +10,9 @@ use crate::property_metadata::{
 };
 
 // Table 12-58 order. Reliability is always NO_FAULT_DETECTED, so it needs no
-// write route (Clause 12.51.7). Port_Filter is optional on a device that does
-// not route and is present only when the application configures it.
+// write route (Clause 12.51.7). Port_Filter is present only when the
+// application configures it, and stays optional: footnote 1 requires it on a
+// device that routes, which the object can't tell.
 const ROWS: &[PropertyMetadata] = &[
     PropertyMetadata::new(P::OBJECT_IDENTIFIER, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::OBJECT_NAME, RequiredRead, None, ReadOnly),
