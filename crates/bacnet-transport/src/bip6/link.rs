@@ -15,21 +15,69 @@ pub(super) struct SelectedLink {
     pub index: u32,
 }
 
+/// The prefixes that are on the selected link: those of every address the
+/// OS reports for its interface. A source inside one, or a link-local one,
+/// reached this node without crossing a router (#2971).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct OnLink(Vec<(Ipv6Addr, u8)>);
+
+impl OnLink {
+    /// The on-link prefixes `prefixes`, each an address and how many of its
+    /// leading bits count.
+    #[cfg(test)]
+    pub(super) fn new(prefixes: impl IntoIterator<Item = (Ipv6Addr, u8)>) -> Self {
+        Self(prefixes.into_iter().collect())
+    }
+
+    /// Whether `source` is on the link: link-local, or inside one of the
+    /// interface's prefixes.
+    pub(super) fn contains(&self, source: Ipv6Addr) -> bool {
+        let inside = |(address, length): &(Ipv6Addr, u8)| {
+            let mask = u128::MAX
+                .checked_shl(128 - u32::from(*length).min(128))
+                .unwrap_or(0);
+            (source.to_bits() ^ address.to_bits()) & mask == 0
+        };
+        source.is_unicast_link_local() || self.0.iter().any(inside)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Candidate {
     link: SelectedLink,
+    /// The length of the address's on-link prefix, when the OS reports
+    /// one. Without one only the address itself counts as on the link.
+    prefix_length: Option<u8>,
     up: bool,
     multicast: bool,
     loopback: bool,
 }
 
 impl SelectedLink {
-    pub async fn resolve(requested: Ipv6Addr) -> io::Result<Self> {
+    /// The link `requested` selects, and the prefixes on it.
+    pub async fn resolve(requested: Ipv6Addr) -> io::Result<(Self, OnLink)> {
         let candidates = tokio::task::spawn_blocking(enumerate)
             .await
             .map_err(io::Error::other)??;
-        select(requested, &candidates)
+        let link = select(requested, &candidates)?;
+        Ok((link, on_link(link, &candidates)))
     }
+}
+
+/// The prefixes of every address on `link`'s interface that is up.
+fn on_link(link: SelectedLink, candidates: &[Candidate]) -> OnLink {
+    OnLink(
+        candidates
+            .iter()
+            .filter(|candidate| candidate.up && candidate.link.index == link.index)
+            .map(|candidate| {
+                (
+                    candidate.link.address,
+                    candidate.prefix_length.unwrap_or(128),
+                )
+            })
+            .collect(),
+    )
 }
 
 fn selection_error(message: &str) -> io::Error {

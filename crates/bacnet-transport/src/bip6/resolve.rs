@@ -16,6 +16,10 @@
 //! for a while: a Virtual-Address-Resolution to the address on file, which
 //! reaches the peer however it was learned, multicast or not.
 //!
+//! A claim to a known peer's VMAC from another address is the table's to
+//! refuse ([`VmacTable::learn`]); one sent to this node by unicast starts a
+//! [`Challenge`] of the address on file here (#2837).
+//!
 //! Everything here is bounded, so a flood of sends to VMACs nobody answers,
 //! which any node on any network a router serves can cause, costs a fixed
 //! amount of memory and Address-Resolutions.
@@ -30,7 +34,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::resolve_counters::ResolutionCounts;
-use super::vmac_table::{Heard, VmacTable};
+use super::vmac_table::{Heard, Learn, VmacTable};
 use super::{Bip6Vmac, UnresolvedSend};
 
 /// Address-Resolutions sent for one resolution.
@@ -52,6 +56,14 @@ pub(super) const MAX_QUEUED_PER_VMAC: usize = 8;
 pub(super) const MAX_QUEUED: usize = 128;
 /// Most Virtual-Address-Resolutions running at once.
 pub(super) const MAX_VIRTUAL: usize = 16;
+/// Most contested bindings being checked at once ([`Challenge`]). They have
+/// their own bound, apart from [`MAX_RESOLVING`], so forged claims can't use
+/// up the room a send's resolution needs.
+pub(super) const MAX_CHALLENGES: usize = 16;
+const _: () = assert!(
+    super::vmac_table::CHALLENGE_HOLDOFF.as_secs() >= RESOLUTION_TIMEOUT.as_secs(),
+    "a binding's next check must wait for the one running to end"
+);
 
 /// Why a resolution failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +158,26 @@ struct Pending {
     queued: VecDeque<Bytes>,
 }
 
+/// The check of one contested binding (#2837): a datagram sent to this node
+/// claimed a VMAC from `claimant` while the table had heard that VMAC at
+/// `on_file` within the binding window. The address on file is asked, with a
+/// Virtual-Address-Resolution each [`RESOLUTION_INTERVAL`],
+/// [`RESOLUTION_ATTEMPTS`] times in all. Anything heard from it ends the
+/// check and the binding stays; silence until [`RESOLUTION_TIMEOUT`] moves
+/// the binding to the claimant. Sends go to the address on file all the
+/// while.
+///
+/// The query is a unicast to the address on file, never an
+/// Address-Resolution to the group, which the claimant could answer.
+#[derive(Clone, Copy, Debug)]
+struct Challenge {
+    on_file: SocketAddrV6,
+    claimant: SocketAddrV6,
+    started: Instant,
+    /// Queries sent so far.
+    sent: u32,
+}
+
 /// One address being asked for its VMAC.
 #[derive(Debug)]
 struct Virtual {
@@ -175,6 +207,16 @@ enum Step {
     Until(Instant),
 }
 
+/// What [`Neighbours::learn`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Learned {
+    /// What the table did with the address.
+    pub(super) outcome: Learn,
+    /// Whether the driver has work: queued NPDUs to send, or a check to
+    /// start.
+    pub(super) wake: bool,
+}
+
 /// What the driver has to do after [`Neighbours::poll`].
 #[derive(Debug, Default)]
 pub(super) struct Due {
@@ -185,6 +227,9 @@ pub(super) struct Due {
     /// Quiet peers' addresses on file, each to be checked with a
     /// Virtual-Address-Resolution.
     pub(super) revalidations: Vec<SocketAddrV6>,
+    /// Contested bindings' addresses on file, each to be asked with a
+    /// Virtual-Address-Resolution.
+    pub(super) challenges: Vec<SocketAddrV6>,
     /// Queued NPDUs whose VMAC resolved: the address, the VMAC, the NPDU.
     pub(super) flush: Vec<(SocketAddrV6, Bip6Vmac, Bytes)>,
     /// When to poll again, unless woken first.
@@ -196,6 +241,9 @@ pub(super) struct Due {
 pub(super) struct Neighbours {
     pub(super) table: VmacTable,
     pending: HashMap<Bip6Vmac, Pending>,
+    /// The contested bindings being checked, at most [`MAX_CHALLENGES`] and
+    /// one per VMAC.
+    challenges: HashMap<Bip6Vmac, Challenge>,
     virtual_pending: Vec<Virtual>,
     /// Waiters across `pending`, closed ones included until pruned.
     waiters: usize,
@@ -292,9 +340,14 @@ impl Neighbours {
         }
     }
 
-    /// Learn that `vmac` is at `addr`, heard at `now`, completing any
-    /// resolution of it. Returns whether queued NPDUs are now ready for
-    /// the driver.
+    /// Learn that `vmac` is at `addr`, heard at `now`, and say what the
+    /// table did ([`VmacTable::learn`]) and whether the driver has work.
+    /// Binding the VMAC completes any resolution of it and ends a check of
+    /// its address. A claim the table refuses is counted, and one sent to
+    /// this node by unicast starts a [`Challenge`] of the address on file
+    /// when the bounds allow: [`MAX_CHALLENGES`], one per VMAC, and the
+    /// table's hold-off between two checks of one binding. A claim that
+    /// starts none changes nothing but a count.
     pub(super) fn learn(
         &mut self,
         vmac: Bip6Vmac,
@@ -302,10 +355,66 @@ impl Neighbours {
         heard: Heard,
         now: Instant,
         counts: &ResolutionCounts,
+    ) -> Learned {
+        let before = self.table.lookup(vmac);
+        let outcome = self.table.learn(vmac, addr, heard, now);
+        counts.evicted(std::mem::take(&mut self.table.evictions));
+        let mut wake = false;
+        match outcome {
+            Learn::Bound => {
+                if before.is_some_and(|before| before != addr) {
+                    counts.binding_moved();
+                }
+                self.challenges.remove(&vmac);
+                wake = self.complete(vmac, addr, counts);
+            }
+            Learn::Conflict(on_file) => {
+                counts.binding_conflict();
+                if heard == Heard::Direct {
+                    wake = self.challenge(vmac, on_file, addr, now);
+                    if wake {
+                        counts.challenge_started();
+                    } else {
+                        counts.challenge_limited();
+                    }
+                }
+            }
+            Learn::Taken | Learn::Full => counts.carried_refused(),
+            Learn::Own => {}
+        }
+        Learned { outcome, wake }
+    }
+
+    /// Start a check of `vmac`'s address `on_file`, which `claimant`
+    /// contests, and say whether one started.
+    fn challenge(
+        &mut self,
+        vmac: Bip6Vmac,
+        on_file: SocketAddrV6,
+        claimant: SocketAddrV6,
+        now: Instant,
     ) -> bool {
-        if !self.table.learn(vmac, addr, heard, now) {
+        // One per VMAC needs no test of its own: the table's hold-off
+        // outlasts a check (asserted beside `MAX_CHALLENGES`).
+        if self.closed.is_some()
+            || self.challenges.len() >= MAX_CHALLENGES
+            || !self.table.challenge_due(vmac, now)
+        {
             return false;
         }
+        let challenge = Challenge {
+            on_file,
+            claimant,
+            started: now,
+            sent: 0,
+        };
+        self.challenges.insert(vmac, challenge);
+        true
+    }
+
+    /// End the resolution of `vmac`, now known to be at `addr`. Returns
+    /// whether queued NPDUs are now ready for the driver.
+    fn complete(&mut self, vmac: Bip6Vmac, addr: SocketAddrV6, counts: &ResolutionCounts) -> bool {
         let Some(pending) = self.pending.remove(&vmac) else {
             return false;
         };
@@ -401,10 +510,10 @@ impl Neighbours {
     /// Advance every lookup to `now`: say which requests are due, fail the
     /// lookups whose time is up, and hand over the queued NPDUs ready to go.
     pub(super) fn poll(&mut self, now: Instant, counts: &ResolutionCounts) -> Due {
-        let mut due = Due {
-            flush: std::mem::take(&mut self.flush),
-            ..Due::default()
-        };
+        let mut due = Due::default();
+        // First, so that what a moved binding completes is flushed below.
+        self.poll_challenges(now, counts, &mut due);
+        due.flush = std::mem::take(&mut self.flush);
         self.queued -= due.flush.len();
         let mut failed = Vec::new();
         for (vmac, pending) in &mut self.pending {
@@ -447,6 +556,40 @@ impl Neighbours {
         due
     }
 
+    /// Advance every check of a contested binding to `now`. One nothing
+    /// answered moves the binding to its claimant, which also ends any other
+    /// lookup of the VMAC; one whose binding went or moved meanwhile just
+    /// ends.
+    fn poll_challenges(&mut self, now: Instant, counts: &ResolutionCounts, due: &mut Due) {
+        let mut unanswered = Vec::new();
+        let table = &self.table;
+        self.challenges.retain(|vmac, challenge| {
+            if table.lookup(*vmac) != Some(challenge.on_file) {
+                return false;
+            }
+            match schedule(challenge.started, challenge.sent, now) {
+                Step::Failed => {
+                    unanswered.push((*vmac, challenge.claimant));
+                    return false;
+                }
+                Step::Send => {
+                    challenge.sent += 1;
+                    due.challenges.push(challenge.on_file);
+                    let next = schedule_next(challenge.started, challenge.sent);
+                    due.next = earliest([due.next, next]);
+                }
+                Step::Until(at) => due.next = earliest([due.next, Some(at)]),
+            }
+            true
+        });
+        for (vmac, claimant) in unanswered {
+            self.table.rebind(vmac, claimant, now);
+            counts.evicted(std::mem::take(&mut self.table.evictions));
+            counts.binding_moved();
+            self.complete(vmac, claimant, counts);
+        }
+    }
+
     /// Fail the resolution of `vmac`: its waiters get the reason, its queue
     /// is dropped, and the VMAC is held unreachable for a while. A check on
     /// a quiet peer that nothing answered removes the peer. A check counts
@@ -487,10 +630,17 @@ impl Neighbours {
         counts.queued_dropped(self.queued);
         self.table.clear();
         self.pending.clear();
+        self.challenges.clear();
         self.virtual_pending.clear();
         self.flush.clear();
         self.waiters = 0;
         self.queued = 0;
+    }
+
+    /// How many contested bindings are being checked.
+    #[cfg(test)]
+    pub(super) fn challenging(&self) -> usize {
+        self.challenges.len()
     }
 
     /// How many VMACs are resolving.

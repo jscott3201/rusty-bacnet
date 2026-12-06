@@ -1,6 +1,5 @@
 use std::net::{Ipv6Addr, SocketAddrV6};
 use std::sync::Arc;
-use std::time::Duration;
 
 use bacnet_types::bip_port::{BipPortMode, ForeignRegistration};
 use bacnet_types::data_link::DataLink;
@@ -14,7 +13,7 @@ use crate::bbmd_lookup::{BbmdLookupCounters, BbmdResolver, SystemResolver};
 use crate::port::{Bip6Port, ReceivedNpdu, TransportPort};
 use crate::stopping::{StopGate, Tasks};
 
-use super::collision_probe::Probe;
+use super::collision_probe::Claim;
 use super::foreign_bbmd::Bip6ForeignBbmd;
 use super::foreign_target::{Bip6ForeignStatus, Bip6ReleaseCounters, Cause, ForeignTarget};
 use super::frame::encoded;
@@ -23,8 +22,8 @@ use super::receive_counters::{Bip6ReceiveCounters, ReceiveDrops};
 use super::reply_limit::ReplyLimiter;
 use super::resolver::{Driver, Resolver, UnresolvedSend};
 use super::socket::{Bip6Socket, PortUse, Role, SocketSlot};
-use super::vmac_table::{generate_random_vmac, vmac_from_device_instance};
-use super::{Bip6Address, Bip6Vmac, Bvll6, MAX_VMAC_RETRIES, encode_bvll6};
+use super::vmac_table::vmac_from_device_instance;
+use super::{Bip6Address, Bip6Vmac, Bvll6, encode_bvll6};
 
 /// BACnet/IPv6 multicast group (link-local): FF02::BAC0.
 pub const BACNET_IPV6_MULTICAST_LINK_LOCAL: Ipv6Addr =
@@ -607,10 +606,6 @@ impl TransportPort for Bip6Transport {
         let local_ip = socket.selection.map_or(*bound.ip(), |link| link.address);
         let wildcard_bind = false;
         let local_unicast_ips = vec![local_ip];
-        let mut source_vmac = match configured_vmac {
-            Some(vmac) => vmac,
-            None => generate_random_vmac()?,
-        };
         let if_index = socket.selection.map_or(0, |link| link.index);
         let scope_id = match socket.selection {
             _ if !local_ip.is_unicast_link_local() => 0,
@@ -618,69 +613,25 @@ impl TransportPort for Bip6Transport {
             None => bound.scope_id(),
         };
         let local_address = SocketAddrV6::new(local_ip, local_port, 0, scope_id);
-        let collision_probe_required = self.device_instance.is_none();
         let collision_group = self.broadcast_scope.multicast_addr();
 
-        // VMAC collision detection and resolution
-        if self.foreign_device.is_none() {
-            let multicast_dest = SocketAddrV6::new(collision_group, local_port, 0, if_index);
-            let mut check_buf = vec![0u8; 64];
-
-            for attempt in 0..=MAX_VMAC_RETRIES {
-                let ar_msg = encoded(&Bvll6::AddressResolution {
-                    source: source_vmac,
-                    target: source_vmac,
-                })?;
-                if let Err(error) = socket.send_to(&ar_msg, multicast_dest).await {
-                    if collision_probe_required {
-                        return Err(Error::Transport(error));
-                    }
-                    debug!(error = %error, "Configured-VMAC collision probe send failed");
-                }
-
-                let probe = Probe {
-                    vmac: source_vmac,
+        // A normal node claims its VMAC with the collision probe. A foreign
+        // device joins no group to probe, and has a configured instance
+        // (checked above).
+        let source_vmac = match configured_vmac {
+            Some(vmac) if self.foreign_device.is_some() => vmac,
+            configured => {
+                let claim = Claim {
                     local_ip,
                     local_port,
-                    local_unicast_ips: &local_unicast_ips,
-                    wildcard_bind,
                     group: collision_group,
-                    required: collision_probe_required,
+                    if_index,
+                    on_link: &socket.on_link,
+                    counts: self.resolver.counts(),
                 };
-                let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
-                let collision = probe.window(&*socket, &mut check_buf, deadline).await?;
-
-                if !collision {
-                    break;
-                }
-
-                if self.device_instance.is_some() {
-                    return Err(Error::Transport(std::io::Error::new(
-                        std::io::ErrorKind::AddrInUse,
-                        "configured BACnet Device instance VMAC is already in use",
-                    )));
-                }
-
-                if attempt < MAX_VMAC_RETRIES {
-                    let old_vmac = source_vmac;
-                    source_vmac = generate_random_vmac()?;
-                    warn!(
-                        old_vmac = ?old_vmac,
-                        new_vmac = ?source_vmac,
-                        attempt = attempt + 1,
-                        max_retries = MAX_VMAC_RETRIES,
-                        "BIP6 VMAC collision detected, re-deriving new VMAC"
-                    );
-                } else {
-                    return Err(Error::Transport(std::io::Error::new(
-                        std::io::ErrorKind::AddrInUse,
-                        format!(
-                            "random BIP6 VMAC collision persists after {MAX_VMAC_RETRIES} retries"
-                        ),
-                    )));
-                }
+                claim.settle(&*socket, configured).await?
             }
-        }
+        };
 
         // Do the only foreign-device startup I/O before spawning owned tasks,
         // so cancellation cannot orphan an unpublished receive worker.

@@ -27,7 +27,7 @@ use super::receive_counters::{DropReason, ReceiveDrops};
 use super::reply_limit::ReplyLimiter;
 use super::resolver::Resolver;
 use super::socket::{Bip6Socket, Inbound};
-use super::vmac_table::Heard;
+use super::vmac_table::{Heard, Learn};
 use super::{Bip6Vmac, Bvlc6Function, Bvlc6ResultCode, Bvll6, Bvll6Error, Bvll6Frame};
 
 /// Octets an NPDU starts with whatever else it holds: version and control
@@ -268,24 +268,67 @@ impl Receiver {
             self.own(reason);
             return None;
         }
-        // Forwarded-NPDU's source VMAC identifies the original node, not the
-        // forwarding BBMD. Its original address is learned from the function
-        // payload in `dispatch`. A source no node sends from is never
-        // learned: nothing could be sent back to it.
-        if matches!(
+        if self.source_is_bound_elsewhere(&message, peer, received) {
+            self.drops.count(DropReason::SourceBindingConflict);
+            debug!(
+                function = function.to_raw(),
+                vmac = ?message.source_vmac(),
+                %peer,
+                "Dropping a BVLC6 message whose source VMAC is bound to another address"
+            );
+            return None;
+        }
+        self.dispatch(message, peer, received).await
+    }
+
+    /// Learn the sender of `message` from the datagram's source, and say
+    /// whether the frame is to be dropped because its source VMAC is bound
+    /// to another address (#2837).
+    ///
+    /// The network layer knows a peer by its VMAC alone, so a frame handed
+    /// up under a VMAC bound elsewhere would pass as the bound peer's, and
+    /// the answer to it would go to the address on file, not to its sender.
+    /// It is dropped instead, and the table decides what the claim starts
+    /// ([`Resolver::learn`]). A peer that really moved sends again once its
+    /// binding has moved.
+    ///
+    /// An Address-Resolution is exempt: its answer goes to the datagram's
+    /// source and needs no table entry, so a node that moved can still find
+    /// this one. A Virtual-Address-Resolution is not learned from at all:
+    /// it reaches this node from anywhere that can route to it, asks nothing
+    /// of the table, and is answered at its source (#2971).
+    ///
+    /// A Forwarded-NPDU's source VMAC identifies the original node, not the
+    /// forwarding BBMD. Its original address is learned from the function
+    /// payload in `dispatch`. A source no node sends from is never learned:
+    /// nothing could be sent back to it.
+    fn source_is_bound_elsewhere(
+        &self,
+        message: &Bvll6<'_>,
+        peer: SocketAddrV6,
+        received: &ReceivedDatagram,
+    ) -> bool {
+        let function = message.function();
+        if !matches!(
             function,
             Bvlc6Function::ORIGINAL_UNICAST_NPDU
                 | Bvlc6Function::ORIGINAL_BROADCAST_NPDU
                 | Bvlc6Function::ADDRESS_RESOLUTION
                 | Bvlc6Function::ADDRESS_RESOLUTION_ACK
-                | Bvlc6Function::VIRTUAL_ADDRESS_RESOLUTION
                 | Bvlc6Function::VIRTUAL_ADDRESS_RESOLUTION_ACK
-        ) && is_answerable_source(received.peer)
+        ) || !is_answerable_source(received.peer)
         {
-            self.neighbours
-                .learn(message.source_vmac(), peer, Heard::Direct);
+            return false;
         }
-        self.dispatch(message, peer, received).await
+        // One datagram to a group reaches every node in it, so it may
+        // refresh or create a binding but never starts a check of one.
+        let heard = if group_destination(received.destination, received.os_group_delivery) {
+            Heard::Group
+        } else {
+            Heard::Direct
+        };
+        let learned = self.neighbours.learn(message.source_vmac(), peer, heard);
+        matches!(learned, Learn::Conflict(_)) && function != Bvlc6Function::ADDRESS_RESOLUTION
     }
 
     /// Count a frame [`source_drop`] or [`own_frame`] refused for its
@@ -424,7 +467,9 @@ impl Receiver {
     /// keep the rows short: an *answerable source* is a datagram source
     /// [`is_answerable_source`] admits, and an address *usable without a
     /// scope ID* is one a message carries that [`forwarded_source_is_usable`]
-    /// admits. Only an answerable source is ever learned from.
+    /// admits. Only an answerable source is ever learned from: the sender of
+    /// an Original-Unicast-NPDU, an Original-Broadcast-NPDU, an
+    /// Address-Resolution or either ACK.
     ///
     /// | Message | Annex U asks | This transport | Clause |
     /// | --- | --- | --- | --- |
@@ -433,14 +478,20 @@ impl Receiver {
     /// | Original-Broadcast-NPDU | Take the NPDU | Handed up, its source VMAC as the source MAC, when sent to a BACnet multicast group | U.1.3, U.2.3, U.4 |
     /// | Address-Resolution | When it targets this node's VMAC, unicast an Address-Resolution-ACK to the asker | Answered at an answerable source other than this node's own address, when sent to a BACnet group and targeting this VMAC; no quota | U.2.4, U.5 |
     /// | Forwarded-Address-Resolution | When it targets this node's VMAC, unicast an Address-Resolution-ACK to the asker's address it carries | Taken by a foreign device only by unicast from its configured BBMD, and by any other node only from a BACnet group with an answerable source. Answered at the carried address when the target is this VMAC and that address is usable without a scope ID; the asker is then learned. FAR-answer quota | U.2.5, U.4.4, U.5 |
-    /// | Address-Resolution-ACK | Update the VMAC table; discard one for another VMAC | Learned when sent to this node's address and VMAC, which completes a resolution of the sender's VMAC | U.2.6, U.3, U.5 |
-    /// | Virtual-Address-Resolution | Unicast a Virtual-Address-Resolution-ACK to the asker | Answered at an answerable source other than this node's own address, when sent to this node's address; no quota | U.2.7, U.5 |
-    /// | Virtual-Address-Resolution-ACK | Update the VMAC table; discard one for another VMAC | Learned when sent to this node's address and VMAC, which completes a lookup of the sender's address | U.2.8, U.3, U.5 |
-    /// | Forwarded-NPDU | Take the NPDU as from its original source | Handed up, the origin's VMAC as the source MAC, from a BACnet group, or in foreign mode from the configured BBMD, when the original address is usable without a scope ID; that address is learned unless the origin was heard directly within the last minute | U.2.9, U.4.4 |
+    /// | Address-Resolution-ACK | Update the VMAC table; discard one for another VMAC | Learned when sent to this node's address and VMAC, which completes a resolution of the sender's VMAC; dropped when that VMAC is bound to another address | U.2.6, U.3, U.5 |
+    /// | Virtual-Address-Resolution | Unicast a Virtual-Address-Resolution-ACK to the asker | Answered at an answerable source other than this node's own address, when sent to this node's address; no quota. The asker is not learned (#2971) | U.2.7, U.5 |
+    /// | Virtual-Address-Resolution-ACK | Update the VMAC table; discard one for another VMAC | Learned when sent to this node's address and VMAC, which completes a lookup of the sender's address and answers a check of a binding; dropped when that VMAC is bound to another address | U.2.8, U.3, U.5 |
+    /// | Forwarded-NPDU | Take the NPDU as from its original source | Handed up, the origin's VMAC as the source MAC, from a BACnet group, or in foreign mode from the configured BBMD, when the original address is usable without a scope ID; that address is learned only for an origin the table lacks, and never moves a binding (#2837) | U.2.9, U.4.4 |
     /// | Register-Foreign-Device | Reply with its NAK | Its NAK at an answerable source other than this node's own address, when sent to this node's address. NAK quota | U.4.5.3 |
     /// | Delete-Foreign-Device-Table-Entry | Reply with its NAK | The same | U.4.5.4 |
     /// | Distribute-Broadcast-To-Network | Reply with its NAK | The same | U.4.4 |
     /// | Function 0x0B | Nothing: its clause was removed | Dropped as unknown before dispatch | U.2.12 |
+    ///
+    /// The table binds a VMAC to the address it was first heard or resolved
+    /// at (#2837). An Original-Unicast-NPDU, an Original-Broadcast-NPDU or
+    /// an ACK from another address under that VMAC is dropped and counted
+    /// while the binding is defended, and what it starts is
+    /// [`Resolver::learn`]'s to say.
     ///
     /// Before any of this, a frame from this node's own address, one that
     /// names this node's VMAC as its sender's from another address, and an

@@ -5,8 +5,8 @@
 //! [`Neighbours`](super::resolve::Neighbours) can keep it and its pending
 //! resolutions under one lock, and tests can step through time.
 
-use std::collections::HashMap;
-use std::net::SocketAddrV6;
+use std::collections::{BTreeMap, HashMap};
+use std::net::{Ipv6Addr, SocketAddrV6};
 use std::time::Duration;
 
 use bacnet_types::bip6_vmac::{VmacHex, device_instance_vmac};
@@ -15,13 +15,24 @@ use tokio::time::Instant;
 
 use super::Bip6Vmac;
 
-/// Most peers the table maps. A new peer past this evicts the one heard from
-/// least recently, so a node that meets more peers than this can still reach
-/// the newest ones.
+/// Most peers the table maps. A new peer past this evicts another: one
+/// never heard directly first, and among equals the one heard from least
+/// recently ([`VmacTable::learn`]).
 pub(super) const MAX_VMAC_TABLE_ENTRIES: usize = 4096;
-/// How long an address heard from a peer directly outranks one a
-/// Forwarded-NPDU or Forwarded-Address-Resolution carries for it.
-pub(super) const DIRECT_PRECEDENCE: Duration = Duration::from_secs(60);
+/// Most peers the table maps at one IPv6 address, whatever their ports. One
+/// B/IPv6 node has one address and port, so only a host that runs several
+/// nodes comes near it. A new peer past it replaces that address's own least
+/// recent one, so a host sending from many ports can't push out anyone
+/// else's entry (#2971).
+pub(super) const MAX_PER_ADDRESS: usize = 16;
+/// How long after a peer was last heard at its address that address is
+/// defended: within it, a datagram naming the peer's VMAC from another
+/// address doesn't move the binding (#2837). It is [`REVALIDATE_AFTER`]: once
+/// a peer has been quiet that long, a send checks it anyway.
+pub(super) const BINDING_WINDOW: Duration = REVALIDATE_AFTER;
+/// The least time between two checks of one contested binding, so a stream
+/// of forged claims draws at most one round of queries per VMAC in it.
+pub(super) const CHALLENGE_HOLDOFF: Duration = Duration::from_secs(10);
 /// How long a VMAC whose resolution failed fails a send at once.
 pub(super) const UNREACHABLE_FOR: Duration = Duration::from_secs(10);
 /// Most VMACs held as unreachable; the oldest goes first.
@@ -118,28 +129,75 @@ pub fn generate_random_vmac() -> Result<Bip6Vmac, Error> {
 /// How the table heard of a peer's address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Heard {
-    /// From a datagram the peer sent from that address.
+    /// From a datagram the peer sent this node from that address, by
+    /// unicast.
     Direct,
+    /// From a datagram the peer sent a group from that address. One such
+    /// datagram reaches every node of the group, so it never starts a check
+    /// of the address on file: a forged one would start one in each of them.
+    Group,
     /// From an address a Forwarded-NPDU or a Forwarded-Address-Resolution
     /// carries, which whoever sent the message chose.
     Carried,
 }
+
+/// What [`VmacTable::learn`] did with a peer's address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Learn {
+    /// The table maps the VMAC to the address: a new peer, one heard again
+    /// where it was, or one whose quiet binding moved.
+    Bound,
+    /// Refused: the VMAC is this node's own.
+    Own,
+    /// Refused: the VMAC is bound to this other address, and that binding
+    /// is defended.
+    Conflict(SocketAddrV6),
+    /// Refused: a carried address that belongs to another VMAC.
+    Taken,
+    /// Refused: a carried address for a new peer, with the table full of
+    /// peers heard directly.
+    Full,
+}
+
+/// Where a peer stands in the eviction order: its tier, then a stamp that
+/// grows with each time it is heard. `false`, never heard directly, sorts
+/// first.
+type Rank = (bool, u64);
 
 /// One peer.
 #[derive(Clone, Copy, Debug)]
 struct Entry {
     /// Where the peer is.
     addr: SocketAddrV6,
-    /// When the table last learned of the peer, by either path.
+    /// When the table last heard of the peer at `addr`, by any path.
     heard: Instant,
-    /// When the peer was last heard directly at `addr`.
-    direct: Option<Instant>,
-    /// When a send last started a check that the peer is still there.
+    /// When a check of the peer last started: a send's, after silence or a
+    /// refused claim, or a challenge of the address on file.
     revalidated: Option<Instant>,
+    /// Whether a claim to the VMAC from another address was refused since
+    /// the peer was last heard directly: the next send checks the peer.
+    contested: bool,
+    /// The peer's key in the eviction order.
+    rank: Rank,
+}
+
+/// Peers the table dropped to make room, for the caller to count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Evictions {
+    /// For [`MAX_VMAC_TABLE_ENTRIES`].
+    pub(super) full: u64,
+    /// For [`MAX_PER_ADDRESS`].
+    pub(super) per_address: u64,
 }
 
 /// The peers' VMACs and addresses, and the VMACs recently found
 /// unreachable.
+///
+/// A VMAC is bound to the address it was first heard or resolved at
+/// (#2837). What a later claim from another address does is
+/// [`learn`](Self::learn)'s to say; the short of it is that no single
+/// datagram moves a binding heard within [`BINDING_WINDOW`], and a forwarded
+/// message never moves one.
 #[derive(Debug, Default)]
 pub(super) struct VmacTable {
     /// This node's own VMAC, which is never learned.
@@ -147,8 +205,17 @@ pub(super) struct VmacTable {
     entries: HashMap<Bip6Vmac, Entry>,
     /// Which VMAC owns each exact address: one at a time.
     owners: HashMap<SocketAddrV6, Bip6Vmac>,
+    /// The VMACs at each IPv6 address, at most [`MAX_PER_ADDRESS`].
+    by_ip: HashMap<Ipv6Addr, Vec<Bip6Vmac>>,
+    /// Every peer by [`Rank`], so the next to evict is the first: no scan of
+    /// the table under the lock every send takes (#2971).
+    order: BTreeMap<Rank, Bip6Vmac>,
+    /// The last stamp a [`Rank`] took.
+    stamp: u64,
     /// VMACs whose resolution failed, and when they were marked.
     unreachable: HashMap<Bip6Vmac, Instant>,
+    /// Peers dropped to make room since the caller last took the count.
+    pub(super) evictions: Evictions,
 }
 
 impl VmacTable {
@@ -164,99 +231,173 @@ impl VmacTable {
     pub(super) fn clear(&mut self) {
         self.entries.clear();
         self.owners.clear();
+        self.by_ip.clear();
+        self.order.clear();
         self.unreachable.clear();
     }
 
-    /// Learn that `vmac` is at `addr`, heard at `now`, and say whether the
-    /// table took it. It refuses this node's own VMAC, and an address
-    /// carried in a message where the peer, or another VMAC at that
-    /// address, was heard directly within [`DIRECT_PRECEDENCE`]: such a
-    /// message would otherwise let its sender steer this node's unicasts.
-    /// Taking a peer clears it as unreachable, replaces any other VMAC at
-    /// the same address, and when the table is full evicts the peer heard
-    /// from least recently.
+    /// Learn that `vmac` is at `addr`, heard at `now`, and say what the
+    /// table did. This node's own VMAC is refused. Otherwise:
+    ///
+    /// - A VMAC the table lacks is bound to `addr`, and one bound there
+    ///   already is heard again.
+    /// - A VMAC bound to another address, heard there within
+    ///   [`BINDING_WINDOW`], stays: the claim is a [`Learn::Conflict`], and
+    ///   the binding is marked contested, so the next send to it checks the
+    ///   address on file. The caller decides whether to check at once.
+    /// - A VMAC bound to another address that has been quiet for longer
+    ///   moves at once on a datagram from the peer, but never on a carried
+    ///   address: that, too, is a conflict. Whoever sent a forwarded message
+    ///   chose the address in it.
+    /// - Another VMAC bound to exactly `addr` gives way to a datagram from
+    ///   that address, since the node there now names itself differently. A
+    ///   carried address leaves it alone ([`Learn::Taken`]).
+    ///
+    /// Binding a peer clears it as unreachable. A new peer past
+    /// [`MAX_PER_ADDRESS`] replaces the least recent at its own IPv6
+    /// address, and past [`MAX_VMAC_TABLE_ENTRIES`] the first in the
+    /// eviction order: peers never heard directly before any that were, and
+    /// the least recently heard among each. A carried address never evicts
+    /// a peer heard directly ([`Learn::Full`]).
     pub(super) fn learn(
         &mut self,
         vmac: Bip6Vmac,
         addr: SocketAddrV6,
         heard: Heard,
         now: Instant,
-    ) -> bool {
+    ) -> Learn {
         if self.own == Some(vmac) {
-            return false;
+            return Learn::Own;
         }
-        let recent = |entry: &Entry| {
-            entry
-                .direct
-                .is_some_and(|at| now.saturating_duration_since(at) < DIRECT_PRECEDENCE)
-        };
+        let direct = heard != Heard::Carried;
+        let bound = self.entries.get(&vmac).map(|entry| entry.addr);
+        if let Some(on_file) = bound.filter(|on_file| *on_file != addr)
+            && let Some(entry) = self.entries.get_mut(&vmac)
+        {
+            let defended = now.saturating_duration_since(entry.heard) < BINDING_WINDOW;
+            if defended || !direct {
+                entry.contested = true;
+                return Learn::Conflict(on_file);
+            }
+        }
         let owner = self
             .owners
             .get(&addr)
             .copied()
             .filter(|owner| *owner != vmac);
-        if heard == Heard::Carried {
-            let moved = self
-                .entries
-                .get(&vmac)
-                .is_some_and(|entry| entry.addr != addr && recent(entry));
-            let taken = owner
-                .and_then(|owner| self.entries.get(&owner))
-                .is_some_and(recent);
-            if moved || taken {
-                return false;
-            }
-        }
         if let Some(owner) = owner {
+            if !direct {
+                return Learn::Taken;
+            }
             self.forget(owner);
         }
-        self.unreachable.remove(&vmac);
-        if let Some(entry) = self.entries.get_mut(&vmac) {
-            if entry.addr != addr {
-                self.owners.remove(&entry.addr);
-                entry.addr = addr;
-                entry.direct = None;
-                entry.revalidated = None;
-            }
-            entry.heard = now;
+        if bound == Some(addr) {
+            self.heard_again(vmac, direct, now);
         } else {
-            if self.entries.len() >= MAX_VMAC_TABLE_ENTRIES {
-                self.evict_least_recent();
+            // A quiet binding that moves is a new peer at its new address.
+            self.forget(vmac);
+            if !self.make_room(*addr.ip(), direct) {
+                return Learn::Full;
             }
-            let entry = Entry {
-                addr,
-                heard: now,
-                direct: None,
-                revalidated: None,
-            };
-            self.entries.insert(vmac, entry);
+            self.insert(vmac, addr, direct, now);
         }
-        if let Some(entry) = self.entries.get_mut(&vmac)
-            && heard == Heard::Direct
-        {
-            entry.direct = Some(now);
-        }
-        self.owners.insert(addr, vmac);
-        true
+        self.unreachable.remove(&vmac);
+        Learn::Bound
     }
 
-    fn evict_least_recent(&mut self) {
-        let oldest = self
-            .entries
-            .iter()
-            .min_by_key(|(_, entry)| entry.heard)
-            .map(|(vmac, _)| *vmac);
-        if let Some(oldest) = oldest {
-            self.forget(oldest);
+    /// Move `vmac`'s binding to `addr`, which claimed it at `now`'s check of
+    /// the address on file, a check nothing answered. The move counts as a
+    /// check of the new binding, so the next claim waits out
+    /// [`CHALLENGE_HOLDOFF`].
+    pub(super) fn rebind(&mut self, vmac: Bip6Vmac, addr: SocketAddrV6, now: Instant) {
+        self.forget(vmac);
+        if self.learn(vmac, addr, Heard::Direct, now) == Learn::Bound
+            && let Some(entry) = self.entries.get_mut(&vmac)
+        {
+            entry.revalidated = Some(now);
         }
+    }
+
+    /// The next stamp of the eviction order.
+    fn next_stamp(&mut self) -> u64 {
+        self.stamp += 1;
+        self.stamp
+    }
+
+    /// Record that `vmac` was heard again where it is bound.
+    fn heard_again(&mut self, vmac: Bip6Vmac, direct: bool, now: Instant) {
+        let stamp = self.next_stamp();
+        let Some(entry) = self.entries.get_mut(&vmac) else {
+            return;
+        };
+        self.order.remove(&entry.rank);
+        entry.heard = now;
+        entry.rank = (entry.rank.0 || direct, stamp);
+        if direct {
+            entry.contested = false;
+        }
+        self.order.insert(entry.rank, vmac);
+    }
+
+    /// Bind `vmac`, which the table lacks, to `addr`.
+    fn insert(&mut self, vmac: Bip6Vmac, addr: SocketAddrV6, direct: bool, now: Instant) {
+        let rank = (direct, self.next_stamp());
+        let entry = Entry {
+            addr,
+            heard: now,
+            revalidated: None,
+            contested: false,
+            rank,
+        };
+        self.entries.insert(vmac, entry);
+        self.owners.insert(addr, vmac);
+        self.by_ip.entry(*addr.ip()).or_default().push(vmac);
+        self.order.insert(rank, vmac);
+    }
+
+    /// Make room for a new peer at `ip`, and say whether there is some: none
+    /// for a carried address when only peers heard directly could go.
+    fn make_room(&mut self, ip: Ipv6Addr, direct: bool) -> bool {
+        let at_ip = self.by_ip.get(&ip).map_or(&[][..], Vec::as_slice);
+        if at_ip.len() >= MAX_PER_ADDRESS {
+            // At most MAX_PER_ADDRESS entries to look through.
+            let oldest = at_ip
+                .iter()
+                .filter_map(|vmac| Some((self.entries.get(vmac)?.rank, *vmac)))
+                .min();
+            if let Some((_, oldest)) = oldest {
+                self.forget(oldest);
+                self.evictions.per_address += 1;
+            }
+        }
+        if self.entries.len() < MAX_VMAC_TABLE_ENTRIES {
+            return true;
+        }
+        let Some((&(heard_directly, _), &first)) = self.order.first_key_value() else {
+            return true;
+        };
+        if heard_directly && !direct {
+            return false;
+        }
+        self.forget(first);
+        self.evictions.full += 1;
+        true
     }
 
     /// Drop `vmac`'s entry, if there is one.
     pub(super) fn forget(&mut self, vmac: Bip6Vmac) {
-        if let Some(entry) = self.entries.remove(&vmac)
-            && self.owners.get(&entry.addr) == Some(&vmac)
-        {
+        let Some(entry) = self.entries.remove(&vmac) else {
+            return;
+        };
+        self.order.remove(&entry.rank);
+        if self.owners.get(&entry.addr) == Some(&vmac) {
             self.owners.remove(&entry.addr);
+        }
+        if let Some(at_ip) = self.by_ip.get_mut(entry.addr.ip()) {
+            at_ip.retain(|other| *other != vmac);
+            if at_ip.is_empty() {
+                self.by_ip.remove(entry.addr.ip());
+            }
         }
     }
 
@@ -269,26 +410,54 @@ impl VmacTable {
     /// exactly one: a scope ID in `peer` must match too. Two VMACs at the
     /// same link-local address on different interfaces answer none.
     pub(super) fn by_address(&self, peer: SocketAddrV6) -> Option<Bip6Vmac> {
-        let mut matches = self.entries.iter().filter(|(_, entry)| {
-            entry.addr.ip() == peer.ip()
-                && entry.addr.port() == peer.port()
-                && (peer.scope_id() == 0 || entry.addr.scope_id() == peer.scope_id())
+        let mut matches = self.by_ip.get(peer.ip())?.iter().filter(|vmac| {
+            self.entries.get(vmac).is_some_and(|entry| {
+                entry.addr.port() == peer.port()
+                    && (peer.scope_id() == 0 || entry.addr.scope_id() == peer.scope_id())
+            })
         });
-        let (vmac, _) = matches.next()?;
+        let vmac = matches.next()?;
         matches.next().is_none().then_some(*vmac)
     }
 
     /// Whether a send to `vmac` at `now` should first check the peer is
-    /// still there: it has been silent for [`REVALIDATE_AFTER`], and no
-    /// check started within that time. Saying yes records the check.
+    /// still there: it has been silent for [`REVALIDATE_AFTER`] and no
+    /// check started within that time, or a claim to its VMAC from another
+    /// address was refused and no check started within
+    /// [`CHALLENGE_HOLDOFF`]. Saying yes records the check.
     pub(super) fn revalidation_due(&mut self, vmac: Bip6Vmac, now: Instant) -> bool {
         let Some(entry) = self.entries.get_mut(&vmac) else {
             return false;
         };
-        let stale = |at: Instant| now.saturating_duration_since(at) >= REVALIDATE_AFTER;
-        let due = stale(entry.heard) && entry.revalidated.is_none_or(stale);
+        let since = |at: Instant| now.saturating_duration_since(at);
+        let quiet = since(entry.heard) >= REVALIDATE_AFTER;
+        let apart = if entry.contested {
+            CHALLENGE_HOLDOFF
+        } else {
+            REVALIDATE_AFTER
+        };
+        let due =
+            (quiet || entry.contested) && entry.revalidated.is_none_or(|at| since(at) >= apart);
         if due {
             entry.revalidated = Some(now);
+            entry.contested = false;
+        }
+        due
+    }
+
+    /// Whether a challenge of `vmac`'s address on file may start at `now`:
+    /// none, and no other check of it, started within
+    /// [`CHALLENGE_HOLDOFF`]. Saying yes records the challenge.
+    pub(super) fn challenge_due(&mut self, vmac: Bip6Vmac, now: Instant) -> bool {
+        let Some(entry) = self.entries.get_mut(&vmac) else {
+            return false;
+        };
+        let due = entry
+            .revalidated
+            .is_none_or(|at| now.saturating_duration_since(at) >= CHALLENGE_HOLDOFF);
+        if due {
+            entry.revalidated = Some(now);
+            entry.contested = false;
         }
         due
     }
@@ -328,12 +497,7 @@ impl VmacTable {
         let back = |at: &mut Instant| *at = at.checked_sub(by).unwrap_or(*at);
         for entry in self.entries.values_mut() {
             back(&mut entry.heard);
-            for at in [&mut entry.direct, &mut entry.revalidated]
-                .into_iter()
-                .flatten()
-            {
-                back(at);
-            }
+            entry.revalidated.iter_mut().for_each(back);
         }
         self.unreachable.values_mut().for_each(back);
     }
@@ -348,5 +512,24 @@ impl VmacTable {
     #[cfg(test)]
     pub(super) fn unreachable_len(&self) -> usize {
         self.unreachable.len()
+    }
+
+    /// Whether every index agrees with the entries: one owner, one place in
+    /// its address's list and one place in the eviction order per peer.
+    #[cfg(test)]
+    pub(super) fn is_consistent(&self) -> bool {
+        let listed: usize = self.by_ip.values().map(Vec::len).sum();
+        self.owners.len() == self.entries.len()
+            && self.order.len() == self.entries.len()
+            && listed == self.entries.len()
+            && self.by_ip.values().all(|at| at.len() <= MAX_PER_ADDRESS)
+            && self.entries.iter().all(|(vmac, entry)| {
+                self.owners.get(&entry.addr) == Some(vmac)
+                    && self.order.get(&entry.rank) == Some(vmac)
+                    && self
+                        .by_ip
+                        .get(entry.addr.ip())
+                        .is_some_and(|at| at.contains(vmac))
+            })
     }
 }

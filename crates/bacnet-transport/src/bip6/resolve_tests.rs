@@ -1,7 +1,8 @@
 //! The neighbour table and its resolutions as plain state, stepped through
 //! explicit instants (U.5, #1637): when Address-Resolutions are due, what
 //! completes or fails a resolution, the negative cache, every bound, the
-//! table's eviction and trust rules, and revalidation.
+//! table's eviction, and revalidation. What binds a VMAC to its address is
+//! in `binding_tests`.
 
 use std::net::{Ipv6Addr, SocketAddrV6};
 use std::time::Duration;
@@ -15,8 +16,7 @@ use super::resolve::{
 };
 use super::resolve_counters::{Bip6ResolutionCounters, ResolutionCounts};
 use super::vmac_table::{
-    DIRECT_PRECEDENCE, Heard, MAX_UNREACHABLE, MAX_VMAC_TABLE_ENTRIES, REVALIDATE_AFTER,
-    UNREACHABLE_FOR,
+    Heard, Learn, MAX_UNREACHABLE, MAX_VMAC_TABLE_ENTRIES, REVALIDATE_AFTER, UNREACHABLE_FOR,
 };
 use super::{Bip6Vmac, UnresolvedSend};
 
@@ -126,7 +126,8 @@ fn any_learn_of_the_vmac_completes_its_waiters() {
         let (mut first, _) = wait(&mut state, PEER, t0, &counts);
         let (mut second, _) = wait(&mut state, PEER, t0, &counts);
         state.poll(t0, &counts);
-        assert!(!state.learn(PEER, addr(4), heard, t0 + secs(1), &counts));
+        let learned = state.learn(PEER, addr(4), heard, t0 + secs(1), &counts);
+        assert_eq!((learned.outcome, learned.wake), (Learn::Bound, false));
         assert_eq!(first.try_recv(), Ok(Ok(addr(4))), "{heard:?}");
         assert_eq!(second.try_recv(), Ok(Ok(addr(4))), "{heard:?}");
         assert_eq!(state.resolving(), 0);
@@ -294,7 +295,7 @@ fn a_queue_flushes_in_order_on_resolution_and_drops_on_failure() {
     }
     assert!(state.poll(t0, &counts).flush.is_empty());
     assert!(
-        state.learn(PEER, addr(4), Heard::Direct, t0, &counts),
+        state.learn(PEER, addr(4), Heard::Direct, t0, &counts).wake,
         "ready to flush"
     );
     let flushed: Vec<_> = state
@@ -343,9 +344,10 @@ fn this_nodes_own_vmac_is_never_learned() {
     let counts = ResolutionCounts::default();
     let mut state = neighbours();
     let t0 = Instant::now();
-    for heard in [Heard::Direct, Heard::Carried] {
-        assert!(!state.table.learn(OWN, addr(9), heard, t0));
-        assert!(!state.learn(OWN, addr(9), heard, t0, &counts));
+    for heard in [Heard::Direct, Heard::Group, Heard::Carried] {
+        assert_eq!(state.table.learn(OWN, addr(9), heard, t0), Learn::Own);
+        let learned = state.learn(OWN, addr(9), heard, t0, &counts);
+        assert_eq!((learned.outcome, learned.wake), (Learn::Own, false));
     }
     assert_eq!(state.table.lookup(OWN), None);
     assert_eq!(state.table.len(), 0);
@@ -359,46 +361,21 @@ fn a_full_table_evicts_the_peer_heard_from_least_recently() {
     let t0 = Instant::now();
     for n in 0..MAX_VMAC_TABLE_ENTRIES {
         let at = t0 + Duration::from_millis(n as u64);
-        assert!(
-            state
-                .table
-                .learn(nth(n), addr(n as u16 + 1), Heard::Direct, at)
-        );
+        let learned = state
+            .table
+            .learn(nth(n), addr(n as u16 + 1), Heard::Direct, at);
+        assert_eq!(learned, Learn::Bound);
     }
     let later = t0 + secs(10);
     state.table.learn(nth(0), addr(1), Heard::Direct, later);
-    assert!(state.table.learn(PEER, addr(0xFFFF), Heard::Direct, later));
+    let learned = state.table.learn(PEER, addr(0xFFFF), Heard::Direct, later);
+    assert_eq!(learned, Learn::Bound);
+    assert_eq!(state.table.evictions.full, 1);
+    assert!(state.table.is_consistent());
     assert_eq!(state.table.len(), MAX_VMAC_TABLE_ENTRIES);
     assert_eq!(state.table.lookup(PEER), Some(addr(0xFFFF)));
     assert_eq!(state.table.lookup(nth(0)), Some(addr(1)), "heard again");
     assert_eq!(state.table.lookup(nth(1)), None, "the least recent went");
-}
-
-/// An address carried in a forwarded message doesn't replace one heard
-/// directly within the last minute, for the same VMAC or by taking over its
-/// address; after that minute, or heard directly, it does.
-#[test]
-fn an_address_heard_directly_outranks_a_carried_one_for_a_minute() {
-    let mut state = neighbours();
-    let t0 = Instant::now();
-    state.table.learn(PEER, addr(1), Heard::Direct, t0);
-    let within = t0 + DIRECT_PRECEDENCE - Duration::from_millis(1);
-    assert!(!state.table.learn(PEER, addr(2), Heard::Carried, within));
-    assert!(!state.table.learn(OTHER, addr(1), Heard::Carried, within));
-    assert_eq!(state.table.lookup(PEER), Some(addr(1)));
-    assert_eq!(state.table.lookup(OTHER), None);
-    assert!(
-        state.table.learn(PEER, addr(1), Heard::Carried, within),
-        "same address"
-    );
-
-    let after = t0 + DIRECT_PRECEDENCE;
-    assert!(state.table.learn(PEER, addr(2), Heard::Carried, after));
-    assert_eq!(state.table.lookup(PEER), Some(addr(2)));
-    // Once carried, another carried address may replace it at once.
-    assert!(state.table.learn(PEER, addr(3), Heard::Carried, after));
-    assert!(state.table.learn(PEER, addr(1), Heard::Direct, after));
-    assert_eq!(state.table.lookup(PEER), Some(addr(1)));
 }
 
 /// One VMAC per exact address: a new VMAC there replaces the old, and two

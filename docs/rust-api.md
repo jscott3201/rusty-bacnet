@@ -1558,8 +1558,18 @@ The selected address and actual UDP port form `local_address()`. One wildcard so
 receives selected unicast and BACnet multicast traffic; packet metadata fences
 other interfaces and destinations before collision handling, VMAC learning or
 NPDU admission. Every normal data/control send retains the selected source and
-interface. Required joins and random-VMAC collision probing finish before
-publishing startup state. Failed or cancelled startup, stop, restart and drop
+interface. Required joins and VMAC collision probing finish before
+publishing startup state. Only a node on the link counts as using the VMAC: a
+source that is link-local or inside one of the selected interface's prefixes
+(#2971). An answer from anywhere else is counted in
+`resolution_counters().probe_off_link_ignored` and ignored, so a routed host
+that knows a node's address and Device instance can't keep it from starting.
+A random VMAC that collides is replaced. A configured Device instance's VMAC
+is probed once more after a collision, with a warning, and a second collision
+fails the start with `AddrInUse`; `probe_collisions` counts each. Where a
+multicast domain spans routers, a duplicate VMAC on another subnet is
+therefore not found at start: it shows afterwards in `own_vmac_source`. Failed
+or cancelled startup, stop, restart and drop
 reclaim the socket/task lifetime; port zero selects a fresh ephemeral port on
 restart. Link-local addresses retain their OS zone internally but cannot reach
 other links; `::1` is node-local. FF05/FF08 group scope alone does not prove
@@ -1666,7 +1676,9 @@ or asker address unusable without a scope ID; a request
 from an unanswerable source or this node's own address; this node's own
 echo, a Forwarded-NPDU that names it as the origin included; a frame from
 another address that names this node's VMAC as its sender's, and an NPDU
-from a source no answer could reach (#1637); and an NPDU the network-layer
+from a source no answer could reach (#1637); a frame whose source VMAC is
+bound to another address (`source_binding_conflict`, #2837); and an NPDU the
+network-layer
 channel couldn't take because it was full or closed. Each drop counts once,
 and the totals survive a restart. `Bip6ReceiveCounters` is
 `#[non_exhaustive]`, so a later counter isn't a breaking change. Two more
@@ -1752,13 +1764,53 @@ Python bindings take it: `bip6:1234` for an instance's VMAC, `bip6:0x0004D2`
 for any VMAC.
 
 The transport keeps a neighbour table from the frames it receives (U.5): up to
-4096 peers, the one heard from least recently giving way to a new one. It
-never learns its own VMAC; a frame from another address that uses it is
+4096 peers, and up to 16 at one IPv6 address whatever their ports. A new peer
+past 16 replaces the least recent at its own address, so one host sending
+from many ports pushes out nobody else's entry; past 4096 it replaces a peer
+never heard directly before any that was, and the least recently heard of
+each, found through an ordered index (#2971). An address carried in a
+forwarded message never pushes out a peer heard directly. A
+Virtual-Address-Resolution is answered without learning its sender. The
+table never learns its own VMAC; a frame from another address that uses it is
 dropped and counted in `own_vmac_source`, with a throttled collision warning.
-An address carried in a Forwarded-NPDU or Forwarded-Address-Resolution doesn't
-replace one heard from the peer directly within the last minute, so a forged
-forwarded message can't redirect unicasts. `lookup_vmac(vmac)` reads the
-table. A send to a peer silent for five minutes still goes to the address on
+
+A VMAC is bound to the address it was first heard or resolved at (#2837),
+since a frame's VMAC is only its sender's claim:
+
+- A frame under a bound VMAC from another address, while the address on file
+  was heard within the last five minutes, is dropped and counted
+  (`source_binding_conflict`), and the binding stays. It is not handed to the
+  network layer, which would take it as the bound peer's. An
+  Address-Resolution is still answered, at its source.
+- If that frame was sent to this node by unicast, the address on file is
+  asked: a Virtual-Address-Resolution by unicast, three times a second apart.
+  Anything heard from that address ends the check. After three seconds of
+  silence the binding moves to the claimant. Sends go to the address on file
+  until then, never to the claimant. So a device that really changed address
+  is reachable again three seconds after its first unicast from the new one;
+  it has to send again, since the frames that started the check were dropped.
+- A frame sent to a group starts no check, since one forged datagram would
+  start one in every node of the group. It marks the binding, and this node's
+  next send to the peer checks the address on file (the check of a quiet
+  peer, below), removing a peer that doesn't answer.
+- An address carried in a Forwarded-NPDU or Forwarded-Address-Resolution
+  never moves a binding, and never takes an address that belongs to another
+  VMAC. The Forwarded-NPDU itself is still handed up.
+- Once the address on file has been quiet for five minutes, a frame from the
+  peer at another address, by unicast or to a group, moves the binding at
+  once. A device that moved and only broadcasts is therefore bound again
+  within five minutes, or three seconds after this node's next send to it.
+
+The checks are bounded: 16 at once, one per VMAC, and no second check of a
+binding within ten seconds. One forged datagram makes the node send at most
+three 7-octet queries, to an address it had heard the VMAC at, and one when
+that address answers. A peer has to send from one address: one that sends
+from two, such as a link-local source for multicast and a global one for
+unicast, has the frames from the second dropped. Annex U has no
+authentication, so none of this stops a host that can forge another node's
+IPv6 source address on the link.
+
+`lookup_vmac(vmac)` reads the table. A send to a peer silent for five minutes still goes to the address on
 file, and starts a check: a Virtual-Address-Resolution sent by unicast to that
 address, three times a second apart, which reaches the peer however it was
 learned. A peer that doesn't answer is removed, and its VMAC is then held
@@ -1790,7 +1842,12 @@ in all; 8 NPDUs queued for one VMAC and 128 in all. A send past one fails with
 snapshot of the send side: resolutions started, resolved, timed out and
 refused, requests sent, sends refused as unreachable or over a bound, queued
 NPDUs dropped (at a failed resolution or at stop), Virtual-Address-Resolutions,
-and the checks on quiet peers sent and failed. It is `#[non_exhaustive]` too.
+and the checks on quiet peers sent and failed. It also counts what the table
+did: claims to a bound VMAC refused (`binding_conflicts`), the checks they
+started, those the bounds held back and the queries sent, bindings moved,
+carried addresses refused, peers evicted for the table's two bounds, and the
+start-up probe's collisions and ignored off-link answers. It is
+`#[non_exhaustive]` too.
 
 `resolve_virtual_address(addr)` finds the VMAC of the node at a B/IPv6
 address: from the table when it maps that address to one VMAC, and otherwise

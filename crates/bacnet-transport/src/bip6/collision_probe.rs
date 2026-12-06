@@ -1,20 +1,38 @@
-//! One window of the VMAC collision probe a normal-mode B/IPv6 transport
-//! runs at start (U.5): after it sends an Address-Resolution for its own
+//! The VMAC collision probe a normal-mode B/IPv6 transport runs at start
+//! (U.5). In each window, after it sends an Address-Resolution for its own
 //! VMAC, it reads until the window closes, answers another node probing for
 //! the same VMAC, and watches for an answer from a node that already uses
 //! it. The reads go through [`ProbeSocket`], so a test can script them.
+//!
+//! Only a node on the link counts as using the VMAC (#2971): the socket
+//! takes a unicast from any source that can route to this node, and an
+//! answer to the probe needs nothing its sender can't guess when the VMAC
+//! follows from a configured Device instance. [`Claim::settle`] runs the
+//! windows: a random VMAC that collides is replaced, and a configured one is
+//! probed once more before the start is refused.
 
 use std::io;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::time::Duration;
 
 use bacnet_types::error::Error;
 use tokio::time::Instant;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::frame::encoded;
 use super::ingress::{LocalBinding, is_local_unicast_delivery};
+use super::link::OnLink;
+use super::resolve_counters::ResolutionCounts;
 use super::socket::{Bip6Socket, Inbound};
-use super::{Bip6Vmac, Bvll6};
+use super::vmac_table::generate_random_vmac;
+use super::{Bip6Vmac, Bvll6, MAX_VMAC_RETRIES};
+
+/// How long one probe window stays open for an answer.
+pub(super) const PROBE_WINDOW: Duration = Duration::from_millis(200);
+/// Probes a configured VMAC gets after one that found a collision, before
+/// the start is refused. One answer, which a single stray or forged
+/// datagram can be, then no longer fails a start.
+pub(super) const CONFIGURED_VMAC_REPROBES: u32 = 1;
 
 /// The socket operations a probe window uses.
 pub(super) trait ProbeSocket {
@@ -51,12 +69,29 @@ pub(super) struct Probe<'a> {
     /// Whether a failed send or read fails the start, as for a random VMAC,
     /// rather than ending the window.
     pub(super) required: bool,
+    /// The prefixes on the selected link: a collision counts only from a
+    /// source inside one, or a link-local one.
+    pub(super) on_link: &'a OnLink,
+    /// Where a claim to the VMAC from off the link is counted.
+    pub(super) counts: &'a ResolutionCounts,
 }
 
 impl Probe<'_> {
+    /// Whether a claim to this VMAC from `peer` counts as a collision: one
+    /// from off the link is counted and otherwise ignored.
+    fn collides(&self, peer: SocketAddr) -> bool {
+        let on_link = matches!(peer, SocketAddr::V6(peer) if self.on_link.contains(*peer.ip()));
+        if !on_link {
+            self.counts.probe_off_link();
+            debug!(%peer, vmac = ?self.vmac, "Ignoring a claim to this VMAC from off the link");
+        }
+        on_link
+    }
+
     /// Read `socket` into `buf` until `deadline`, and say whether another
-    /// node uses this VMAC. A read the selected link doesn't take, or one
-    /// with unusable metadata, is skipped and the window goes on.
+    /// node on the link uses this VMAC. A read the selected link doesn't
+    /// take, or one with unusable metadata, is skipped and the window goes
+    /// on, as it does after a claim from off the link.
     pub(super) async fn window(
         &self,
         socket: &impl ProbeSocket,
@@ -109,7 +144,7 @@ impl Probe<'_> {
                     }
                     debug!(error = %error, "Configured-VMAC AR-Ack send failed");
                 }
-                if source == self.vmac {
+                if source == self.vmac && self.collides(received.peer) {
                     return Ok(true);
                 }
             }
@@ -132,6 +167,7 @@ impl Probe<'_> {
                         &local,
                         received.os_group_delivery,
                     )
+                    && self.collides(received.peer)
                 {
                     return Ok(true);
                 }
@@ -140,16 +176,119 @@ impl Probe<'_> {
     }
 }
 
+/// What a start claims its VMAC with.
+pub(super) struct Claim<'a> {
+    /// The selected local address.
+    pub(super) local_ip: Ipv6Addr,
+    /// The socket's UDP port.
+    pub(super) local_port: u16,
+    /// The BACnet group the probes go to.
+    pub(super) group: Ipv6Addr,
+    /// The selected interface's index, the scope of the probes.
+    pub(super) if_index: u32,
+    /// The prefixes on the selected link.
+    pub(super) on_link: &'a OnLink,
+    /// Where collisions, and claims from off the link, are counted.
+    pub(super) counts: &'a ResolutionCounts,
+}
+
+impl Claim<'_> {
+    /// Probe for a VMAC until one is free, and return it: `configured`, the
+    /// VMAC of a configured Device instance, or else a random one.
+    ///
+    /// A random VMAC that another node on the link uses is replaced, up to
+    /// [`MAX_VMAC_RETRIES`] times, and a failed send or read fails the
+    /// start. A configured one can't be replaced: a collision is counted
+    /// and warned of, the VMAC is probed [`CONFIGURED_VMAC_REPROBES`] more
+    /// time, and a second collision refuses the start with `AddrInUse`
+    /// (#2971). Its probe is best effort, so a failed send or read doesn't
+    /// fail the start.
+    pub(super) async fn settle(
+        &self,
+        socket: &impl ProbeSocket,
+        configured: Option<Bip6Vmac>,
+    ) -> Result<Bip6Vmac, Error> {
+        let mut vmac = match configured {
+            Some(vmac) => vmac,
+            None => generate_random_vmac()?,
+        };
+        let required = configured.is_none();
+        let retries = if required {
+            MAX_VMAC_RETRIES
+        } else {
+            CONFIGURED_VMAC_REPROBES
+        };
+        let to = SocketAddrV6::new(self.group, self.local_port, 0, self.if_index);
+        let local_unicast_ips = [self.local_ip];
+        let mut buf = [0u8; 64];
+        for attempt in 0..=retries {
+            let request = encoded(&Bvll6::AddressResolution {
+                source: vmac,
+                target: vmac,
+            })?;
+            if let Err(error) = socket.send_to(&request, to.into()).await {
+                if required {
+                    return Err(Error::Transport(error));
+                }
+                debug!(error = %error, "Configured-VMAC collision probe send failed");
+            }
+            let probe = Probe {
+                vmac,
+                local_ip: self.local_ip,
+                local_port: self.local_port,
+                local_unicast_ips: &local_unicast_ips,
+                wildcard_bind: false,
+                group: self.group,
+                required,
+                on_link: self.on_link,
+                counts: self.counts,
+            };
+            let deadline = Instant::now() + PROBE_WINDOW;
+            if !probe.window(socket, &mut buf, deadline).await? {
+                return Ok(vmac);
+            }
+            self.counts.probe_collision();
+            if attempt == retries {
+                break;
+            }
+            if required {
+                let old_vmac = vmac;
+                vmac = generate_random_vmac()?;
+                warn!(
+                    old_vmac = ?old_vmac,
+                    new_vmac = ?vmac,
+                    attempt = attempt + 1,
+                    max_retries = MAX_VMAC_RETRIES,
+                    "BIP6 VMAC collision detected, re-deriving new VMAC"
+                );
+            } else {
+                warn!(
+                    ?vmac,
+                    "A node on the link answered for the configured Device instance's \
+                     VMAC; probing once more before refusing the start"
+                );
+            }
+        }
+        let message = if required {
+            format!("random BIP6 VMAC collision persists after {MAX_VMAC_RETRIES} retries")
+        } else {
+            "configured BACnet Device instance VMAC is already in use".to_owned()
+        };
+        Err(Error::Transport(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            message,
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
-    use std::net::SocketAddrV6;
-    use std::sync::Mutex;
-    use std::time::Duration;
-
     use super::*;
     use crate::bip6::BACNET_IPV6_MULTICAST_SITE_LOCAL;
     use crate::udp_metadata::ReceivedDatagram;
+    use std::collections::VecDeque;
+    use std::net::SocketAddrV6;
+    use std::sync::Mutex;
 
     const VMAC: Bip6Vmac = Bip6Vmac::new([0x00, 0x07, 0x10]);
     const OTHER_VMAC: Bip6Vmac = Bip6Vmac::new([0x00, 0x07, 0x11]);
@@ -160,6 +299,7 @@ mod tests {
         Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10)
     }
 
+    /// A node on the link: inside the local address's /64.
     fn peer() -> SocketAddr {
         SocketAddr::V6(SocketAddrV6::new(
             Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x30),
@@ -169,10 +309,30 @@ mod tests {
         ))
     }
 
+    /// A host on another subnet, which reaches this node through a router.
+    fn routed() -> SocketAddr {
+        SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(0x2001, 0xdb8, 0, 7, 0, 0, 0, 0x30),
+            PORT,
+            0,
+            0,
+        ))
+    }
+
+    /// The link's prefixes: the local address's /64.
+    fn on_link() -> OnLink {
+        OnLink::new([(local_ip(), 64)])
+    }
+
     /// One scripted read.
     enum Read {
         OffLink,
+        /// A message from [`peer`], sent to the address given.
         Datagram(Bvll6<'static>, Ipv6Addr),
+        /// The same from the source given.
+        From(SocketAddr, Bvll6<'static>, Ipv6Addr),
+        /// An answer from [`peer`] for the VMAC the last probe asked for.
+        Answer,
         Error(io::ErrorKind),
     }
 
@@ -182,6 +342,8 @@ mod tests {
     struct Scripted {
         reads: Mutex<VecDeque<Read>>,
         sent: Mutex<Vec<(Bvll6<'static>, SocketAddr)>>,
+        /// The Address-Resolutions sent: each one's VMAC.
+        probes: Mutex<Vec<Bip6Vmac>>,
     }
 
     impl Scripted {
@@ -196,14 +358,30 @@ mod tests {
     impl ProbeSocket for Scripted {
         async fn recv_from(&self, buf: &mut [u8]) -> io::Result<Inbound> {
             let next = self.reads.lock().unwrap().pop_front();
+            let next = match next {
+                Some(Read::Datagram(message, destination)) => {
+                    Some(Read::From(peer(), message, destination))
+                }
+                Some(Read::Answer) => {
+                    let probed = self.probes.lock().unwrap().last().copied();
+                    let vmac = probed.expect("a probe went out first");
+                    let ack = Bvll6::AddressResolutionAck {
+                        source: vmac,
+                        destination: vmac,
+                    };
+                    Some(Read::From(peer(), ack, local_ip()))
+                }
+                next => next,
+            };
             match next {
                 Some(Read::OffLink) => Ok(Inbound::OffLink),
-                Some(Read::Datagram(message, destination)) => {
+                Some(Read::Datagram(..) | Read::Answer) => unreachable!("rewritten above"),
+                Some(Read::From(peer, message, destination)) => {
                     let frame = encoded(&message).unwrap();
                     buf[..frame.len()].copy_from_slice(&frame);
                     Ok(Inbound::Datagram(ReceivedDatagram {
                         len: frame.len(),
-                        peer: peer(),
+                        peer,
                         destination: IpAddr::V6(destination),
                         arrival_index: Some(1),
                         os_group_delivery: None,
@@ -216,12 +394,17 @@ mod tests {
         }
 
         async fn send_to(&self, bytes: &[u8], peer: SocketAddr) -> io::Result<usize> {
-            let Ok(Bvll6::AddressResolutionAck {
-                source,
-                destination,
-            }) = bacnet_bip_codec::ipv6::decode(bytes)
-            else {
-                panic!("the probe sends only Address-Resolution-ACKs");
+            let (source, destination) = match bacnet_bip_codec::ipv6::decode(bytes) {
+                Ok(Bvll6::AddressResolutionAck {
+                    source,
+                    destination,
+                }) => (source, destination),
+                // A probe: an Address-Resolution for the sender's own VMAC.
+                Ok(Bvll6::AddressResolution { source, target }) if source == target => {
+                    self.probes.lock().unwrap().push(source);
+                    return Ok(bytes.len());
+                }
+                other => panic!("the probe doesn't send {other:?}"),
             };
             let ack = Bvll6::AddressResolutionAck {
                 source,
@@ -229,18 +412,6 @@ mod tests {
             };
             self.sent.lock().unwrap().push((ack, peer));
             Ok(bytes.len())
-        }
-    }
-
-    fn probe(local_unicast_ips: &[Ipv6Addr], required: bool) -> Probe<'_> {
-        Probe {
-            vmac: VMAC,
-            local_ip: local_ip(),
-            local_port: PORT,
-            local_unicast_ips,
-            wildcard_bind: false,
-            group: GROUP,
-            required,
         }
     }
 
@@ -254,13 +425,148 @@ mod tests {
         Read::Datagram(ack, local_ip())
     }
 
-    async fn window(socket: &Scripted, required: bool) -> Result<bool, Error> {
+    /// The same answer from a host that reaches this node through a router.
+    fn routed_collision() -> Read {
+        let ack = Bvll6::AddressResolutionAck {
+            source: VMAC,
+            destination: VMAC,
+        };
+        Read::From(routed(), ack, local_ip())
+    }
+
+    async fn counted_window(
+        socket: &Scripted,
+        required: bool,
+        counts: &ResolutionCounts,
+    ) -> Result<bool, Error> {
         let ips = [local_ip()];
+        let on_link = on_link();
         let mut buf = [0u8; 64];
-        let deadline = Instant::now() + Duration::from_millis(200);
-        probe(&ips, required)
-            .window(socket, &mut buf, deadline)
-            .await
+        let deadline = Instant::now() + PROBE_WINDOW;
+        let probe = Probe {
+            vmac: VMAC,
+            local_ip: local_ip(),
+            local_port: PORT,
+            local_unicast_ips: &ips,
+            wildcard_bind: false,
+            group: GROUP,
+            required,
+            on_link: &on_link,
+            counts,
+        };
+        probe.window(socket, &mut buf, deadline).await
+    }
+
+    async fn window(socket: &Scripted, required: bool) -> Result<bool, Error> {
+        counted_window(socket, required, &ResolutionCounts::default()).await
+    }
+
+    /// Run the whole claim of a VMAC against `socket`.
+    async fn settle(
+        socket: &Scripted,
+        configured: Option<Bip6Vmac>,
+        counts: &ResolutionCounts,
+    ) -> Result<Bip6Vmac, Error> {
+        let on_link = on_link();
+        let claim = Claim {
+            local_ip: local_ip(),
+            local_port: PORT,
+            group: GROUP,
+            if_index: 1,
+            on_link: &on_link,
+            counts,
+        };
+        claim.settle(socket, configured).await
+    }
+
+    fn probe_counts(counts: &ResolutionCounts) -> (u64, u64) {
+        let counters = counts.snapshot();
+        (counters.probe_collisions, counters.probe_off_link_ignored)
+    }
+
+    /// #2971: an answer for this VMAC from a host off the link is counted
+    /// and ignored, and so is another prober's Address-Resolution from one;
+    /// the window goes on and still sees a node on the link. Link-local
+    /// sources are on the link whatever the prefixes say.
+    #[tokio::test(start_paused = true)]
+    async fn a_claim_from_off_the_link_is_not_a_collision() {
+        let counts = ResolutionCounts::default();
+        let probing = Bvll6::AddressResolution {
+            source: VMAC,
+            target: VMAC,
+        };
+        let socket = Scripted::new([routed_collision(), Read::From(routed(), probing, GROUP)]);
+        assert!(!counted_window(&socket, true, &counts).await.unwrap());
+        assert_eq!(probe_counts(&counts), (0, 2));
+        // The other prober is still answered: that needs no trust.
+        assert_eq!(socket.sent.lock().unwrap().len(), 1);
+
+        let socket = Scripted::new([routed_collision(), collision()]);
+        assert!(counted_window(&socket, true, &counts).await.unwrap());
+
+        let ack = Bvll6::AddressResolutionAck {
+            source: VMAC,
+            destination: VMAC,
+        };
+        let link_local = SocketAddr::V6(SocketAddrV6::new("fe80::30".parse().unwrap(), PORT, 0, 1));
+        let socket = Scripted::new([Read::From(link_local, ack, local_ip())]);
+        assert!(counted_window(&socket, true, &counts).await.unwrap());
+        assert_eq!(probe_counts(&counts), (0, 3), "the window counts none");
+    }
+
+    /// #2971: with a configured Device instance, an answer from off the
+    /// link doesn't fail the start, and neither does one answer from the
+    /// link: the VMAC is probed once more. A second answer refuses it.
+    #[tokio::test(start_paused = true)]
+    async fn a_configured_vmac_is_probed_again_before_the_start_is_refused() {
+        let counts = ResolutionCounts::default();
+        let socket = Scripted::new([routed_collision(), routed_collision()]);
+        assert_eq!(settle(&socket, Some(VMAC), &counts).await.unwrap(), VMAC);
+        assert_eq!(*socket.probes.lock().unwrap(), [VMAC], "one probe did");
+        assert_eq!(probe_counts(&counts), (0, 2));
+
+        let counts = ResolutionCounts::default();
+        let socket = Scripted::new([collision()]);
+        let start = Instant::now();
+        assert_eq!(settle(&socket, Some(VMAC), &counts).await.unwrap(), VMAC);
+        assert_eq!(*socket.probes.lock().unwrap(), [VMAC, VMAC]);
+        assert_eq!(probe_counts(&counts), (1, 0));
+        assert_eq!(start.elapsed(), PROBE_WINDOW, "the second window ran out");
+
+        let counts = ResolutionCounts::default();
+        let socket = Scripted::new([collision(), collision(), collision()]);
+        let refused = settle(&socket, Some(VMAC), &counts).await;
+        assert!(matches!(
+            refused,
+            Err(Error::Transport(error)) if error.kind() == io::ErrorKind::AddrInUse
+        ));
+        assert_eq!(*socket.probes.lock().unwrap(), [VMAC, VMAC]);
+        assert_eq!(probe_counts(&counts), (2, 0));
+    }
+
+    /// A random VMAC that collides is replaced and probed for again, and
+    /// the start fails once every retry has collided.
+    #[tokio::test(start_paused = true)]
+    async fn a_random_vmac_that_collides_is_replaced() {
+        let counts = ResolutionCounts::default();
+        let socket = Scripted::new([Read::Answer]);
+        let vmac = settle(&socket, None, &counts).await.unwrap();
+        let probes = socket.probes.lock().unwrap().clone();
+        assert_eq!(probes.len(), 2);
+        assert_ne!(probes[0], probes[1]);
+        assert_eq!(vmac, probes[1]);
+        assert_eq!(probe_counts(&counts), (1, 0));
+
+        let counts = ResolutionCounts::default();
+        let socket = Scripted::new((0..=MAX_VMAC_RETRIES).map(|_| Read::Answer));
+        let refused = settle(&socket, None, &counts).await;
+        assert!(matches!(
+            refused,
+            Err(Error::Transport(error)) if error.kind() == io::ErrorKind::AddrInUse
+        ));
+        let probes = socket.probes.lock().unwrap().len();
+        assert_eq!(probes, MAX_VMAC_RETRIES as usize + 1);
+        assert_eq!(probe_counts(&counts).0, u64::from(MAX_VMAC_RETRIES) + 1);
     }
 
     /// A read the selected link doesn't take, or one with unusable metadata,

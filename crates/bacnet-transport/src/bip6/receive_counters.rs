@@ -24,7 +24,9 @@ use crate::warn_throttle::WarnThrottle;
 /// count replies, not datagrams: the request they answer was handled. Each
 /// field is read on its own, so a snapshot taken while datagrams arrive need
 /// not add up across fields. What the VMAC collision probe reads during
-/// `start`, before the receive loop runs, is not counted.
+/// `start`, before the receive loop runs, is not counted here: the probe's
+/// own two counts are in
+/// [`Bip6ResolutionCounters`](super::Bip6ResolutionCounters).
 ///
 /// It is `#[non_exhaustive]`, so a later counter isn't a breaking change:
 /// read its fields, or start from `Default` in a test.
@@ -112,6 +114,14 @@ pub struct Bip6ReceiveCounters {
     /// source, so a reply to its VMAC would reach whoever holds that VMAC,
     /// or wait on a resolution.
     pub unanswerable_source: u64,
+    /// Original-Unicast-NPDUs, Original-Broadcast-NPDUs,
+    /// Address-Resolution-ACKs and Virtual-Address-Resolution-ACKs whose
+    /// sender's VMAC is bound to another address, heard there within the
+    /// last five minutes (#2837): a peer that moved, or a forgery. The frame
+    /// is dropped and the binding stays;
+    /// [`Bip6ResolutionCounters`](super::Bip6ResolutionCounters) counts what
+    /// the table then does about it.
+    pub source_binding_conflict: u64,
     /// NPDUs dropped because the channel to the network layer was full: the
     /// network layer is falling behind.
     pub npdu_channel_full: u64,
@@ -167,6 +177,8 @@ pub(super) enum DropReason {
     OwnVmacSource,
     /// [`Bip6ReceiveCounters::unanswerable_source`].
     UnanswerableSource,
+    /// [`Bip6ReceiveCounters::source_binding_conflict`].
+    SourceBindingConflict,
     /// [`Bip6ReceiveCounters::npdu_channel_full`].
     NpduChannelFull,
     /// [`Bip6ReceiveCounters::npdu_channel_closed`].
@@ -225,6 +237,7 @@ pub(super) struct ReceiveDrops {
     own_echo: AtomicU64,
     own_vmac_source: AtomicU64,
     unanswerable_source: AtomicU64,
+    source_binding_conflict: AtomicU64,
     npdu_channel_full: AtomicU64,
     npdu_channel_closed: AtomicU64,
     naks_suppressed: AtomicU64,
@@ -255,6 +268,7 @@ impl ReceiveDrops {
             DropReason::OwnEcho => &self.own_echo,
             DropReason::OwnVmacSource => &self.own_vmac_source,
             DropReason::UnanswerableSource => &self.unanswerable_source,
+            DropReason::SourceBindingConflict => &self.source_binding_conflict,
             DropReason::NpduChannelFull => &self.npdu_channel_full,
             DropReason::NpduChannelClosed => &self.npdu_channel_closed,
             DropReason::NakSuppressed => &self.naks_suppressed,
@@ -348,6 +362,7 @@ impl ReceiveDrops {
             own_echo: get(&self.own_echo),
             own_vmac_source: get(&self.own_vmac_source),
             unanswerable_source: get(&self.unanswerable_source),
+            source_binding_conflict: get(&self.source_binding_conflict),
             npdu_channel_full: get(&self.npdu_channel_full),
             npdu_channel_closed: get(&self.npdu_channel_closed),
             naks_suppressed: get(&self.naks_suppressed),

@@ -30,7 +30,9 @@ use tokio::net::UdpSocket;
 
 use super::{
     BACNET_IPV6_MULTICAST_LINK_LOCAL, BACNET_IPV6_MULTICAST_ORG_LOCAL,
-    BACNET_IPV6_MULTICAST_SITE_LOCAL, link::SelectedLink, send::SelectedSender,
+    BACNET_IPV6_MULTICAST_SITE_LOCAL,
+    link::{OnLink, SelectedLink},
+    send::SelectedSender,
 };
 use crate::tap::{FrameTap, TapDirection, TapPeer};
 use crate::udp_metadata::{DestinationReceiver, IpVersion, ReceivedDatagram};
@@ -45,6 +47,9 @@ pub(super) struct Bip6Socket {
     _network_port_lease: Option<std::sync::Arc<()>>,
     receiver: DestinationReceiver,
     pub selection: Option<SelectedLink>,
+    /// The prefixes on the selected link, as the OS reported them at the
+    /// bind; none for a foreign device, which selects no link.
+    pub on_link: OnLink,
     sender: Option<SelectedSender>,
     /// The transport's tap: every datagram sent, and every one read that
     /// the transport takes.
@@ -127,9 +132,12 @@ impl Bip6Socket {
         port_use: PortUse,
         role: Role,
     ) -> io::Result<Self> {
-        let selection = match role {
-            Role::Normal => Some(SelectedLink::resolve(requested).await?),
-            Role::Foreign(_) => None,
+        let (selection, on_link) = match role {
+            Role::Normal => {
+                let (link, on_link) = SelectedLink::resolve(requested).await?;
+                (Some(link), on_link)
+            }
+            Role::Foreign(_) => (None, OnLink::default()),
         };
         let socket = udp_socket(port, port_use)?;
         let bound = match role {
@@ -158,6 +166,7 @@ impl Bip6Socket {
             _network_port_lease: None,
             receiver,
             selection,
+            on_link,
             sender,
             tap: FrameTap::default(),
         })

@@ -1,6 +1,6 @@
 //! The one `getifaddrs` walk (#1884). The host's IPv4 addresses with their
-//! netmasks (`local_addresses`) and its IPv6 addresses (`bip6::link`) both
-//! come from [`interface_addresses`], which copies each IPv4 or IPv6 entry
+//! netmasks (`local_addresses`) and its IPv6 addresses with their prefix
+//! lengths (`bip6::link`) both come from [`interface_addresses`], which copies each IPv4 or IPv6 entry
 //! out while the OS list is alive.
 //!
 //! nix's `getifaddrs` is not used, for two reasons. On Apple and the BSDs it
@@ -22,8 +22,8 @@
 //!   readable, and which is whole for its family: a `sockaddr_in` for
 //!   `AF_INET`, a `sockaddr_in6` for `AF_INET6`. Reads go through
 //!   `read_unaligned`, so alignment is not assumed.
-//! - On Apple and the BSDs a netmask may be cut short after its last nonzero
-//!   octet, with its family unset; its length octet still says how many of
+//! - On Apple and the BSDs a netmask of either family may be cut short after
+//!   its last nonzero octet, with its family unset; its length octet still says how many of
 //!   its octets are readable.
 //! - `ifa_name` is null or a NUL-terminated string, which `if_nametoindex`
 //!   only reads.
@@ -65,9 +65,15 @@ pub(crate) enum Address {
         /// Its netmask.
         netmask: Option<Ipv4Addr>,
     },
-    /// An IPv6 address. Only B/IPv6 reads it.
+    /// An IPv6 address and the length of its prefix, when a netmask of
+    /// contiguous one bits is reported. Only B/IPv6 reads it.
     #[cfg_attr(not(any(feature = "ipv6", test)), allow(dead_code))]
-    V6(Ipv6Addr),
+    V6 {
+        /// The address.
+        ip: Ipv6Addr,
+        /// How many leading bits of it name its on-link prefix.
+        prefix_length: Option<u8>,
+    },
 }
 
 /// The interface flags the callers read.
@@ -190,6 +196,95 @@ unsafe fn netmask_of(mask: *const libc::sockaddr) -> Option<Ipv4Addr> {
     }
 }
 
+/// The prefix length a 16-octet IPv6 netmask stands for: its count of
+/// leading one bits, or `None` when a one bit follows a zero.
+fn mask_prefix_length(mask: [u8; 16]) -> Option<u8> {
+    let bits = u128::from_be_bytes(mask);
+    let ones = bits.leading_ones();
+    let contiguous = bits.checked_shl(ones).unwrap_or(0) == 0;
+    contiguous.then(|| u8::try_from(ones).ok()).flatten()
+}
+
+/// The prefix length in the leading octets of a BSD IPv6 socket address,
+/// `raw`: a length octet, a family octet, two port octets, four of flow
+/// information, then the 16-octet mask. As for an IPv4 mask
+/// ([`truncated_netmask`]), the kernel may cut it after its last nonzero
+/// octet and leave its family unset, and the octets past the length are
+/// zero. `raw` holds the mask's readable octets, up to the address's end.
+#[cfg_attr(
+    not(any(
+        test,
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "netbsd",
+        target_os = "openbsd",
+    )),
+    allow(dead_code)
+)]
+fn truncated_prefix_length(raw: &[u8]) -> Option<u8> {
+    let (&length, rest) = raw.split_first()?;
+    let family = i32::from(*rest.first()?);
+    if family != libc::AF_INET6 && family != libc::AF_UNSPEC {
+        return None;
+    }
+    // The address octets the length covers, of those `raw` holds.
+    let address = raw.get(8..).unwrap_or_default();
+    let covered = usize::from(length).saturating_sub(8);
+    let present = &address[..address.len().min(covered).min(16)];
+    let mut octets = [0u8; 16];
+    octets[..present.len()].copy_from_slice(present);
+    mask_prefix_length(octets)
+}
+
+/// The prefix length of the IPv6 netmask at `mask`.
+///
+/// # Safety
+///
+/// `mask` is a node's `ifa_netmask` in a live list (the module's list
+/// invariant).
+unsafe fn prefix_length_of(mask: *const libc::sockaddr) -> Option<u8> {
+    if mask.is_null() {
+        return None;
+    }
+    #[cfg(any(
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    ))]
+    {
+        // SAFETY: the list invariant: the header of a non-null mask is
+        // readable, and so are as many octets as its length octet says. The
+        // slice covers the header and at most that many more, up to the
+        // address's end.
+        let raw = unsafe {
+            let readable = usize::from((*mask).sa_len).clamp(2, 24);
+            std::slice::from_raw_parts(mask.cast::<u8>(), readable)
+        };
+        truncated_prefix_length(raw)
+    }
+    #[cfg(not(any(
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    )))]
+    {
+        // SAFETY: the list invariant: a non-null mask's family is readable,
+        // and an AF_INET6 one is a whole sockaddr_in6.
+        unsafe {
+            if i32::from((*mask).sa_family) != libc::AF_INET6 {
+                return None;
+            }
+            let mask = mask.cast::<libc::sockaddr_in6>().read_unaligned();
+            mask_prefix_length(mask.sin6_addr.s6_addr)
+        }
+    }
+}
+
 /// The IPv4 or IPv6 entry in `node`, if it is one.
 ///
 /// # Safety
@@ -217,7 +312,11 @@ unsafe fn read_node(node: &libc::ifaddrs) -> Option<InterfaceAddress> {
             // SAFETY: the list invariant: an AF_INET6 address is a whole
             // sockaddr_in6.
             let ip = unsafe { address.cast::<libc::sockaddr_in6>().read_unaligned() };
-            Address::V6(Ipv6Addr::from(ip.sin6_addr.s6_addr))
+            Address::V6 {
+                ip: Ipv6Addr::from(ip.sin6_addr.s6_addr),
+                // SAFETY: the list invariant holds for this node's netmask.
+                prefix_length: unsafe { prefix_length_of(node.ifa_netmask) },
+            }
         }
         _ => return None,
     };
