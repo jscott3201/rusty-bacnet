@@ -838,4 +838,4 @@ mod enumeration;
 mod error_code;
 mod xd_allowlist;
 mod xd_choices;
-mod xd_crosscheck;
+pub(in crate::enums) mod xd_crosscheck;

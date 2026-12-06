@@ -1,4 +1,7 @@
 ---
 section: Added
 ---
-- **Python API:** The enum tables name the values published through revision 30: eleven engineering units, twelve property identifiers, the auth-request service, Network Port command 10 and the Lighting Output toggle and on-value operations (#2848).
+- **Rust API, Python API:** the enum tables name the values published
+  through revision 30, so values such as unit 47828 that printed as numbers
+  now print by name in CLI, TUI, MCP and Python output. Addendum cp's new
+  enumeration types are not named yet (#2860) (#2848).

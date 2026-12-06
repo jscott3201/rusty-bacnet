@@ -63,3 +63,19 @@ fn a_plan_naming_an_old_property_spelling_fails_to_load_with_the_new_one() {
         );
     }
 }
+
+/// A name that never was a property gets the parser's plain refusal, with
+/// no hint.
+#[test]
+fn a_plan_naming_no_property_fails_to_load_without_a_hint() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(root.path().into());
+    store.save("site", &planned("present-value"), true).unwrap();
+    let path = root.path().join("profiles/site.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("\"present-value\"", "\"x\"")).unwrap();
+    assert_eq!(
+        store.load("site").unwrap_err(),
+        "[mcp.plan] properties: unknown property: 'x'"
+    );
+}

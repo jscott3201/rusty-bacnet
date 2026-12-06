@@ -112,3 +112,127 @@ fn an_old_value_name_is_refused_with_the_new_one() {
         "{error}"
     );
 }
+
+/// Every rename #2848 made, written out by name: the 25 old names that
+/// bacnet-types' `newest_names_tests` asserts gone. Each has its row, and
+/// its hint prints the expected new name, so a row dropped or pointed at
+/// another value fails here. A later rename adds its old name to both
+/// lists.
+#[test]
+fn every_rename_has_its_hint() {
+    const RENAMES: [(&str, &str, &str); 25] = [
+        ("PropertyIdentifier", "MAX_MASTER", "max-manager"),
+        (
+            "PropertyIdentifier",
+            "AUTO_SLAVE_DISCOVERY",
+            "auto-subordinate-discovery",
+        ),
+        (
+            "PropertyIdentifier",
+            "MANUAL_SLAVE_ADDRESS_BINDING",
+            "manual-subordinate-address-binding",
+        ),
+        (
+            "PropertyIdentifier",
+            "SLAVE_ADDRESS_BINDING",
+            "subordinate-address-binding",
+        ),
+        (
+            "PropertyIdentifier",
+            "SLAVE_PROXY_ENABLE",
+            "subordinate-proxy-enable",
+        ),
+        (
+            "NetworkPortCommand",
+            "RESTART_SLAVE_DISCOVERY",
+            "restart-subordinate-discovery",
+        ),
+        ("EngineeringUnits", "DEGREES_KELVIN", "kelvin"),
+        ("EngineeringUnits", "DELTA_DEGREES_KELVIN", "delta-kelvin"),
+        (
+            "EngineeringUnits",
+            "JOULES_PER_DEGREE_KELVIN",
+            "joules-per-kelvin",
+        ),
+        (
+            "EngineeringUnits",
+            "JOULES_PER_KILOGRAM_DEGREE_KELVIN",
+            "joules-per-kilogram-kelvin",
+        ),
+        (
+            "EngineeringUnits",
+            "WATTS_PER_SQUARE_METER_DEGREE_KELVIN",
+            "watts-per-square-meter-kelvin",
+        ),
+        (
+            "EngineeringUnits",
+            "KILOJOULES_PER_DEGREE_KELVIN",
+            "kilojoules-per-kelvin",
+        ),
+        (
+            "EngineeringUnits",
+            "MEGAJOULES_PER_DEGREE_KELVIN",
+            "megajoules-per-kelvin",
+        ),
+        (
+            "EngineeringUnits",
+            "VOLTS_PER_DEGREE_KELVIN",
+            "volts-per-kelvin",
+        ),
+        (
+            "EngineeringUnits",
+            "DEGREES_KELVIN_PER_HOUR",
+            "kelvin-per-hour",
+        ),
+        (
+            "EngineeringUnits",
+            "DEGREES_KELVIN_PER_MINUTE",
+            "kelvin-per-minute",
+        ),
+        (
+            "EngineeringUnits",
+            "WATTS_PER_METER_PER_DEGREE_KELVIN",
+            "watts-per-meter-per-kelvin",
+        ),
+        (
+            "EngineeringUnits",
+            "MINUTES_PER_DEGREE_KELVIN",
+            "minutes-per-kelvin",
+        ),
+        ("EngineeringUnits", "JOULE_PER_HOURS", "joules-per-hour"),
+        (
+            "EngineeringUnits",
+            "WATT_HOURS_REACTIVE",
+            "watt-reactive-hours",
+        ),
+        (
+            "EngineeringUnits",
+            "KILOWATT_HOURS_REACTIVE",
+            "kilowatt-reactive-hours",
+        ),
+        (
+            "EngineeringUnits",
+            "MEGAWATT_HOURS_REACTIVE",
+            "megawatt-reactive-hours",
+        ),
+        (
+            "EngineeringUnits",
+            "VOLT_AMPERE_HOURS_REACTIVE",
+            "volt-ampere-reactive-hours",
+        ),
+        (
+            "EngineeringUnits",
+            "KILOVOLT_AMPERE_HOURS_REACTIVE",
+            "kilovolt-ampere-reactive-hours",
+        ),
+        (
+            "EngineeringUnits",
+            "MEGAVOLT_AMPERE_HOURS_REACTIVE",
+            "megavolt-ampere-reactive-hours",
+        ),
+    ];
+    assert_eq!(RENAMED.len(), RENAMES.len(), "one row per rename");
+    for (of, old, new) in RENAMES {
+        assert_eq!(now_called(of, old).as_deref(), Some(new), "{of} {old}");
+    }
+}

@@ -224,3 +224,6 @@ mod tests;
 mod later_names_tests;
 #[cfg(all(test, feature = "alloc"))]
 mod newest_names_tests;
+// Each mark #2848 added, by addendum.
+#[cfg(all(test, feature = "alloc"))]
+mod marks_tests;

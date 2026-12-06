@@ -72,9 +72,6 @@ const XD_PATHS: &[(&str, &str)] = &[
     ("ServiceSupported", "0-BACnetServicesSupported"),
 ];
 
-/// The protocol revision of the file's data.
-const XD_REVISION: u16 = 24;
-
 /// Every `bacnet_enum!` table, by type name, with the revision each member
 /// is marked with (`introduced_in`).
 macro_rules! enum_tables {
@@ -93,7 +90,7 @@ macro_rules! enum_tables {
 
 /// One table's members with their marks; `None` is a member whose
 /// revision is not confirmed.
-type Marked = Vec<(String, u32, Option<u16>)>;
+pub(in crate::enums) type Marked = Vec<(String, u32, Option<u16>)>;
 
 /// Bit names of a `bitflags` type whose bit 0 is the string's first bit, or,
 /// with `width`, whose top bit of `width` is the string's first bit.
@@ -113,7 +110,7 @@ where
 
 /// Every `bacnet_enum!` table. `enum_types_are_all_registered` keeps the
 /// list complete.
-fn marked_tables() -> Vec<(&'static str, Marked)> {
+pub(in crate::enums) fn marked_tables() -> Vec<(&'static str, Marked)> {
     enum_tables![
         AbortReason,
         AccessAuthenticationFactorDisable,
@@ -239,15 +236,17 @@ fn our_tables() -> Vec<(&'static str, Members)> {
     tables
 }
 
-/// The values of each table marked as introduced after the file's
-/// revision. The file can't name them, so naming them is no difference.
-fn later_than_the_file() -> BTreeMap<&'static str, BTreeSet<u32>> {
+/// The values of each table marked as added after 2020. The file calls
+/// itself revision 24 but holds some later addenda's values and not others,
+/// so its revision can't say which of these it lacks: the test excuses one
+/// only when the file names it nowhere in the table.
+fn later_additions() -> BTreeMap<&'static str, BTreeSet<u32>> {
     let mut later: BTreeMap<&'static str, BTreeSet<u32>> = marked_tables()
         .into_iter()
         .map(|(table, members)| {
             let values = members
                 .into_iter()
-                .filter(|(_, _, revision)| revision.is_some_and(|r| r > XD_REVISION))
+                .filter(|(_, _, revision)| revision.is_some_and(|r| r > 22))
                 .map(|(_, value, _)| value);
             (table, values.collect())
         })
@@ -458,7 +457,10 @@ fn allows(entry: &Allowed, diff: &Diff) -> bool {
             entry.table == table && entry.values.contains(value)
         }
         (
-            Category::OlderName | Category::LaterRename | Category::FileError,
+            Category::OlderName
+            | Category::FileSpelling
+            | Category::LaterRename
+            | Category::FileError,
             Diff::Renamed {
                 table,
                 value,
@@ -511,7 +513,7 @@ fn tables_agree_with_ashrae_xd_except_where_allowed() {
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let xd = parse_xd(&text);
     let ours: BTreeMap<&str, Members> = our_tables().into_iter().collect();
-    let later = later_than_the_file();
+    let later = later_additions();
     let allowed = allowed();
 
     let mut diffs = BTreeSet::new();
@@ -533,12 +535,20 @@ fn tables_agree_with_ashrae_xd_except_where_allowed() {
     for p in xd.keys().filter(|p| !claimed.contains(*p)) {
         diffs.insert(Diff::Unmatched { table: p.clone() });
     }
-    // A member marked later than the file is excused without an entry.
+    // A member added after 2020 that the file names nowhere in the table is
+    // excused without an entry: the file lacks that addendum's values. One
+    // the file names at another value stays a difference.
     let before = diffs.len();
     diffs.retain(|d| match d {
-        Diff::Extra { table, value, .. } => !later
-            .get(table.as_str())
-            .is_some_and(|values| values.contains(value)),
+        Diff::Extra { table, value, ours } => {
+            let added_later = later
+                .get(table.as_str())
+                .is_some_and(|values| values.contains(value));
+            let named_elsewhere = xd_paths_for(table, &xd)
+                .iter()
+                .any(|p| xd[p].iter().any(|(xd_name, _)| spelled_as(ours, xd_name)));
+            !added_later || named_elsewhere
+        }
         _ => true,
     });
     let marked_later = before - diffs.len();
@@ -589,7 +599,7 @@ fn tables_agree_with_ashrae_xd_except_where_allowed() {
         slot.1 += diffs.iter().filter(|d| allows(entry, d)).count();
     }
     println!(
-        "XD cross-check: {} of our tables, {} in the file, {marked_later} values marked later than the file",
+        "XD cross-check: {} of our tables, {} in the file, {marked_later} later additions the file lacks",
         ours.len(),
         xd.len()
     );

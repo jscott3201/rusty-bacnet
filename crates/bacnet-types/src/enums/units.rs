@@ -308,9 +308,9 @@ bacnet_enum! {
     const SPECIFIC_GRAVITY = 47821;
     const EUROPEAN_BREWING_CONVENTION = 47822;
     // 47823-47967: units added by Addendum 135-2020cn; the two values it
-    // skips, 47813 and 47957, stay unnamed. 47968-47981 are in ASHRAE's data types file but in no
-    // addendum this crate's sources hold, so their revision is not
-    // confirmed.
+    // skips, 47813 and 47957, stay unnamed. 47968-47981 are in ASHRAE's
+    // data types file but in no addendum this crate's sources hold, so
+    // their revision is not confirmed.
     const PER_DAY = 47823 => 26;
     const PER_MILLISECOND = 47824 => 26;
     const YARDS = 47825 => 26;
@@ -398,8 +398,9 @@ bacnet_enum! {
     const POUNDS_FORCE_PER_SQUARE_INCH_ABSOLUTE = 47907 => 26;
     const POUNDS_FORCE_PER_SQUARE_INCH_GAUGE = 47908 => 26;
     const MICROSIEMENS_PER_CENTIMETER = 47909 => 26;
-    /// The revision 24 data file also lists the active-energy pulse-value
-    /// name at this value; we keep that name at 47918.
+    /// ASHRAE's data types file also lists the active-energy pulse-value
+    /// name at this value, as one of Addendum cn's lists does; we keep that
+    /// name at 47918, the number cn's index gives it.
     const MILLISIEMENS_PER_CENTIMETER = 47910 => 26;
     const MILLISIEMENS_PER_METER = 47911 => 26;
     const MILLIONS_OF_US_GALLONS = 47912 => 26;
@@ -408,8 +409,10 @@ bacnet_enum! {
     const MILS_PER_YEAR = 47915 => 26;
     const MILLIMETERS_PER_YEAR = 47916 => 26;
     const PULSES_PER_MINUTE = 47917 => 26;
-    /// The revision 24 data file lists this name at 47910 and no name
-    /// here; we keep it at 47918, next to the other pulse-value units.
+    /// Addendum cn's unit list numbers this 47910, already
+    /// millisiemens-per-centimeter, and its index 47918; ASHRAE's data types
+    /// file follows the list and names nothing here. We keep the index's
+    /// number, next to the other pulse-value units.
     const ACTIVE_ENERGY_PULSE_VALUE = 47918 => 26;
     const REACTIVE_ENERGY_PULSE_VALUE = 47919 => 26;
     const APPARENT_ENERGY_PULSE_VALUE = 47920 => 26;
