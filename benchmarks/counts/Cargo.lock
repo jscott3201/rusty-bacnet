@@ -48,6 +48,8 @@ version = "0.0.0"
 dependencies = [
  "bacnet-client",
  "bacnet-encoding",
+ "bacnet-endpoint",
+ "bacnet-endpoint-core",
  "bacnet-objects",
  "bacnet-server",
  "bacnet-services",
@@ -76,6 +78,25 @@ dependencies = [
  "bacnet-npdu",
  "bacnet-types",
  "bytes",
+ "tracing",
+]
+
+[[package]]
+name = "bacnet-endpoint"
+version = "0.16.0"
+dependencies = [
+ "bacnet-client",
+ "bacnet-encoding",
+ "bacnet-endpoint-core",
+ "bacnet-network",
+ "bacnet-npdu",
+ "bacnet-objects",
+ "bacnet-server",
+ "bacnet-services",
+ "bacnet-transport",
+ "bacnet-types",
+ "bytes",
+ "tokio",
  "tracing",
 ]
 
