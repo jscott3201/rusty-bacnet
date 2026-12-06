@@ -659,8 +659,15 @@ As built (#2068), and where it differs from the steps above:
   to trust logs a warning saying so, and `bacnet://session` shows the
   count as unavailable, with why, rather than as zero. While one is in force, a write it doesn't cover is
   refused (`outside-plan`) rather than offered to the client.
-- `bacnet_revert` needs no prompt and no armed session, as in the TUI, and
-  reverts only this principal's MCP entries.
+- `bacnet_revert` reverts only this principal's MCP entries, and each
+  revert is a write (#2968): `plan::undo_gate` gives it the tier of the
+  write that puts the old value back, `over_mcp`'s raise applies, and it
+  is approved as that write would be (a plan grant where it covers the
+  write and spends its budget; else the client, for T1 only, in one
+  confirmation sealed over the entries it showed). The rest are skipped
+  with a reason and audited. The desk reads each target first and leaves
+  an entry whose target no longer holds the value written; a plan grant's
+  budget is spent before that read.
 - `bacnet://ledger` and `bacnet://session` show the writes, and notify
   their subscribers (#2160): the session on arming, on each plan-grant
   spend (so its exhaustion too), and when the armed session or the plan

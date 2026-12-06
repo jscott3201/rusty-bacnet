@@ -16,7 +16,7 @@ use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use serde_json::{Value, json};
 
 use super::plan::{authorized, plan};
-use super::writes::{answered, audit, call, meta, one, slot, writes};
+use super::writes::{answered, audit, call, meta, one, revert, slot, writes};
 use super::{LAB, LAB_MAC, Lab};
 use crate::policy::ArmMode;
 
@@ -333,7 +333,7 @@ async fn an_old_entry_for_the_strongest_group_is_skipped_by_a_revert() {
     assert_eq!(done["isError"], json!(false), "{done}");
     let held = old_command_entry(dir.path());
 
-    let reply = call(&mut lab, "bacnet_revert", json!({ "all": true }), json!({})).await;
+    let reply = revert(&mut lab, json!({ "all": true })).await;
     assert_eq!(reply["isError"], json!(false), "{reply}");
     let body = &reply["structuredContent"];
     assert_eq!(
@@ -373,7 +373,7 @@ async fn an_old_entry_for_the_strongest_group_is_skipped_by_a_revert() {
             .contains("not reverted over MCP")
     );
 
-    let again = call(&mut lab, "bacnet_revert", json!({ "all": true }), json!({})).await;
+    let again = revert(&mut lab, json!({ "all": true })).await;
     assert_eq!(
         again["isError"],
         json!(false),

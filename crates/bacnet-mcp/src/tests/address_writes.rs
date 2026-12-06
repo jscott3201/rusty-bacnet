@@ -14,7 +14,7 @@ use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use serde_json::{Value, json};
 
 use super::known::{PAST_THE_WINDOW, i_am, i_am_from, until};
-use super::writes::{answered, call, command, one, slot, writes};
+use super::writes::{answered, call, command, one, revert, slot, writes};
 use super::{ALIASES, LAB, LAB_MAC, Lab, alias_mac};
 use crate::Policy;
 use crate::policy::ArmMode;
@@ -183,7 +183,7 @@ async fn a_revert_sends_no_who_is_to_find_its_device() {
     let mut lab = Lab::start(writes(dir.path(), ArmMode::Elicit)).await;
     lab.agent.initialize().await;
     let before = lab.sends().len();
-    let reply = call(&mut lab, "bacnet_revert", json!({ "all": true }), json!({})).await;
+    let reply = revert(&mut lab, json!({ "all": true })).await;
     assert_eq!(reply["isError"], json!(true), "{reply}");
     let results = reply["structuredContent"]["results"].as_array().unwrap();
     assert_eq!(results.len(), 2, "{reply}");
@@ -248,7 +248,7 @@ async fn a_revert_of_an_old_entry_is_checked_where_its_device_is() {
     let mut lab = Lab::start(policy).await;
     lab.agent.initialize().await;
     let before = lab.sends().len();
-    let reply = call(&mut lab, "bacnet_revert", json!({ "all": true }), json!({})).await;
+    let reply = revert(&mut lab, json!({ "all": true })).await;
     let result = &reply["structuredContent"]["results"][0];
     assert_eq!(result["applied"], json!(false), "{reply}");
     assert_eq!(
@@ -277,13 +277,7 @@ async fn an_entry_in_routed_form_on_this_network_is_local_to_the_policy() {
     lab.agent.initialize().await;
     learn(&lab, 7).await;
     command(&lab, 5.0, 12).await;
-    let reply = call(
-        &mut lab,
-        "bacnet_revert",
-        json!({ "entries": [1] }),
-        json!({}),
-    )
-    .await;
+    let reply = revert(&mut lab, json!({ "entries": [1] })).await;
     assert_eq!(reply["isError"], json!(false), "{reply}");
     assert_eq!(slot(&lab, 12).await, PropertyValue::Null, "reverted");
     assert!(Ledger::open(dir.path()).unwrap().entries().is_empty());
@@ -444,7 +438,7 @@ async fn an_old_entry_asks_no_claim_the_policy_leaves_out() {
     };
     until(&lab, |lab| claims(lab) == 2, "the forged claim is known").await;
     let before = lab.sends().len();
-    let reply = call(&mut lab, "bacnet_revert", json!({ "all": true }), json!({})).await;
+    let reply = revert(&mut lab, json!({ "all": true })).await;
     let result = &reply["structuredContent"]["results"][0];
     assert_eq!(result["applied"], json!(false), "{reply}");
     assert_eq!(
@@ -483,7 +477,7 @@ async fn an_old_entry_not_placed_asks_the_operator() {
         known.values().filter(|instance| **instance >= 7777).count()
     };
     until(&lab, |lab| claims(lab) == 3, "the forged claims are known").await;
-    let reply = call(&mut lab, "bacnet_revert", json!({ "all": true }), json!({})).await;
+    let reply = revert(&mut lab, json!({ "all": true })).await;
     let results = reply["structuredContent"]["results"].as_array().unwrap();
     assert_eq!(results.len(), 2, "{reply}");
     for result in results {

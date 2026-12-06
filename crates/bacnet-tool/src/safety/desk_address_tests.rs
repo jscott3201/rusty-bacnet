@@ -10,16 +10,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bacnet_client::client::ClientConfig;
-use bacnet_encoding::apdu::{Apdu, ComplexAck, SimpleAck, decode_apdu, encode_apdu};
+use bacnet_encoding::apdu::{Apdu, ComplexAck, ErrorPdu, SimpleAck, decode_apdu, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, NpduAddress, encode_npdu};
 use bacnet_encoding::primitives::encode_property_value;
-use bacnet_services::read_property::ReadPropertyACK;
+use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_services::rpm::{ReadAccessResult, ReadPropertyMultipleACK, ReadResultElement};
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_transport::port::ReceivedNpdu;
 use bacnet_transport::test_transport::{SendLog, SentFrame, TestTransport};
 use bacnet_types::enums::{
-    ConfirmedServiceChoice, ObjectType, PropertyIdentifier, UnconfirmedServiceChoice,
+    ConfirmedServiceChoice, ErrorClass, ErrorCode, ObjectType, PropertyIdentifier,
+    UnconfirmedServiceChoice,
 };
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
@@ -122,6 +123,20 @@ fn ao1_ack(slots: &[Vec<u8>]) -> ReadPropertyMultipleACK {
     }
 }
 
+/// AO:1's Priority_Array, read alone, as `slots` holds it.
+fn slots_ack(slots: &[Vec<u8>]) -> BytesMut {
+    let mut ack = BytesMut::new();
+    ReadPropertyACK {
+        object_identifier: ao1(),
+        property_identifier: PropertyIdentifier::PRIORITY_ARRAY,
+        property_array_index: None,
+        property_value: slots.concat(),
+    }
+    .encode(&mut ack)
+    .unwrap();
+    ack
+}
+
 /// The Device object's Object_Identifier, read by the wildcard instance,
 /// answered as device `instance`.
 fn identity_ack(instance: u32) -> BytesMut {
@@ -178,7 +193,24 @@ fn answer(frame: &SentFrame, identity: Option<u32>, slots: &Slots) -> Option<Rec
             .unwrap();
         complex(ack)
     } else if request.service_choice == ConfirmedServiceChoice::READ_PROPERTY {
-        complex(identity_ack(identity?))
+        // A revert reads the slots first (#2968); anything else read alone
+        // is the identity read. No slots kept: no answer; one: an error.
+        match ReadPropertyRequest::decode(&request.service_request) {
+            Ok(read) if read.property_identifier == PropertyIdentifier::PRIORITY_ARRAY => {
+                match slots_at(slots, &frame.mac).as_slice() {
+                    [] => return None,
+                    [_] => Apdu::Error(ErrorPdu {
+                        invoke_id: request.invoke_id,
+                        service_choice: request.service_choice,
+                        error_class: ErrorClass::DEVICE,
+                        error_code: ErrorCode::OTHER,
+                        error_data: Default::default(),
+                    }),
+                    held => complex(slots_ack(held)),
+                }
+            }
+            _ => complex(identity_ack(identity?)),
+        }
     } else {
         if request.service_choice == ConfirmedServiceChoice::WRITE_PROPERTY
             && let Ok(write) = WritePropertyRequest::decode(&request.service_request)
@@ -188,7 +220,10 @@ fn answer(frame: &SentFrame, identity: Option<u32>, slots: &Slots) -> Option<Rec
             let at = held
                 .entry(frame.mac.to_vec())
                 .or_insert_with(|| vec![vec![0x00]; 16]);
-            at[usize::from(priority) - 1] = write.property_value;
+            // A slot list a test cut short keeps what it holds.
+            if let Some(slot) = at.get_mut(usize::from(priority) - 1) {
+                *slot = write.property_value;
+            }
         }
         Apdu::SimpleAck(SimpleAck {
             invoke_id: request.invoke_id,
@@ -479,10 +514,14 @@ async fn a_ledger_from_before_addresses_loads_and_reverts_by_instance() {
     assert_eq!(done[0].1, Outcome::Ack, "{done:?}");
     assert!(lab.sent.broadcasts().is_empty());
     let frames = lab.sent.unicasts();
-    let [write] = frames.as_slice() else {
+    // The slot read first (#2968), then the write, both at A.
+    let [read, write] = frames.as_slice() else {
         panic!("{frames:?}");
     };
-    assert_eq!(write.mac.as_slice(), A);
+    assert_eq!(
+        (read.mac.as_slice(), write.mac.as_slice()),
+        (&A[..], &A[..])
+    );
     assert!(desk.entries().is_empty(), "undone");
 }
 
@@ -524,7 +563,9 @@ async fn a_revert_after_a_restart_goes_to_the_entrys_address() {
         ConfirmedServiceChoice::READ_PROPERTY,
         ConfirmedServiceChoice::WRITE_PROPERTY,
     );
-    assert_eq!(requests(&lab.sent), [(rp, A.to_vec()), (wp, A.to_vec())]);
+    // Asked which device it is, the slot read first (#2968), then written.
+    let sent = [(rp, A.to_vec()), (rp, A.to_vec()), (wp, A.to_vec())];
+    assert_eq!(requests(&lab.sent), sent);
 
     // A routed entry: one Who-Is, to its network, and nothing else.
     let routed = DeviceAddress::new(2, &[0x05]).unwrap();
@@ -556,6 +597,9 @@ mod place;
 
 #[path = "desk_policy_tests.rs"]
 mod policy;
+
+#[path = "desk_undo_tests.rs"]
+mod undo;
 
 /// A write to a station at an address the one-station mark lifts (#2738)
 /// goes through its router to the network and MAC the address names: the

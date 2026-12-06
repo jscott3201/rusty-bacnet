@@ -671,14 +671,30 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
 - **`bacnet_revert`**: `entries` (ledger ids) or `all`, this principal's
   MCP entries only (`not-yours` for another's), on devices the policy
   reaches, checked by the address each entry's write went to
-  (`network-not-allowed`, `device-not-allowed`); no prompt and no armed
-  session, as in the TUI. Latest write first, through the desk; the result
-  names each entry's outcome, how many were `reverted` and how many are
-  `left`. An entry an older release wrote for the `person-only` group is
-  not reverted over MCP: it stays in the ledger for a person to revert
-  from the bacnet TUI, is listed under `skipped` with why (and counted in
-  `left_for_a_person`), and gets an audit record (`revert`, outcome
-  `skipped`); it doesn't make the call an error (#2973). It sends no Who-Is:
+  (`network-not-allowed`, `device-not-allowed`). A revert is a write
+  (#2968): each entry's revert takes the tier of the write that puts its
+  old value back (its priority, the object type and property, and the
+  allow-list raise), and is approved as `bacnet_write` would approve that
+  write. A plan grant in force covers it only where it would cover the
+  write (else `outside-plan`), and counts it against the plan's budget;
+  with no plan, the client confirms the T1 reverts (one confirmation for
+  them all, which arms the session like a write's, and is refused as
+  `stale` if the entries it showed change before the retry), and an
+  entry at T2 or T3 is left (`needs-verified-approver`) for a person to
+  revert from the bacnet TUI. With `mcp_arm = "never"`, no armed session
+  and no plan, nothing is reverted (`not-armed`). Latest write first,
+  through the desk, which reads each slot or property first and leaves an
+  entry whose target no longer holds the value written (nor the old one):
+  putting the old value back would overwrite what it holds now (a fresh
+  write does it, at its own tier). A plan grant's budget is spent before
+  that read, so an entry left this way still counts against it. The
+  result names each entry's outcome, how many were `reverted` and how
+  many are `left`. An entry not approved is listed under `skipped` with a
+  `reason` and why (and counted in `left_for_a_person`), stays in the
+  ledger, and gets an audit record (`revert`, outcome `skipped`); it
+  doesn't make the call an error. That includes an entry an older release
+  wrote for the `person-only` group, which is never reverted over MCP
+  (#2973). It sends no Who-Is:
   an entry whose device the discovery table can't place (a routed station
   with no row, or an entry from before addresses were kept whose instance
   no row claims) is reported not reverted, saying why.

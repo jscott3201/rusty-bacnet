@@ -1377,7 +1377,7 @@ exports it masked.
 `ledger.json`, saved before each request goes out and after each answer, so it
 outlives a crash. A slot counts as ours only while it still holds what we
 wrote; one someone has overwritten since is treated as another commander's.
-`u` lists the ledger, and `R` then `y` reverts everything, latest write first:
+`u` lists the ledger, and `R` reverts everything (below), latest write first:
 our slots are relinquished, or given back the value another commander had
 there; other properties (Out_Of_Service included) get their old value back. A
 write to one array element (`state-text[2]`) keeps that element's old value and
@@ -1390,16 +1390,25 @@ two devices sharing an instance keep their entries apart (#2560): after a
 restart a device on this network is written to at once, with no Who-Is, and
 one behind a router whose route was lost is asked for on its own network
 first. An entry from an earlier release, which kept only the instance, is
-looked for by that instance first, as before. Reverting
-needs a connection but not an armed session. Quitting with entries in the
+looked for by that instance first, as before. Each revert reads its slot or
+property first (#2968): one that holds neither our write nor the old value
+(another writer changed it, or the device keeps the value otherwise than it was
+written) is left, with the entry, and the revert says so; a fresh write puts
+the old value back. A revert is a write, at the tier of the write that puts
+the old value back: when every entry is your own and T1, `R` then `y` reverts
+them, armed or not; otherwise the session must be armed, and each device's
+entries are confirmed together at the tier of the strongest (Enter, `y`, or
+the device instance typed) before anything is sent. Reverting needs a
+connection. Quitting with entries in the
 ledger, or with a write session request still out, opens the exit guard: `r`
-reverts all and quits, `k` keeps them, records that in the audit log and quits
+reverts all, through the same confirmations, and quits, `k` keeps them, records that in the audit log and quits
 (also when passive or disconnected), Esc cancels. Entries left by an earlier
 run, whether kept or left by a crash, are listed when the next session on the
 profile starts; one a crash cut off mid-request is recorded as unknown. Changes
 an AI agent made through [`bacnet mcp serve`](#mcp-server) on the same profile
 are in the same ledger, marked `[mcp: NAME]` with the OS user who ran the
-server, and revert like the TUI's own.
+server; reverting them needs an armed session and each device's confirmation,
+whatever their tier.
 
 **Audit log.** `audit.jsonl` in the workspace gets one JSON object a line,
 flushed and synced: UTC time, OS user, host, the front end (`front_end`:
@@ -1584,7 +1593,8 @@ where it names them. A Command object's Present_Value, a Program's
 Program_Change and a Network Port's Command are refused (`person-only`): a
 person sends those from the bacnet TUI. Priority 6 is always refused, and device
 management (`dcc`, `reinit`) isn't offered. The TUI's ledger lists the
-agent's changes, and `R` reverts them like its own. The tools, resources,
+agent's changes, and `R` reverts them, armed, with each device's
+confirmation at its tier. The tools, resources,
 limits and every key are in [docs/mcp.md](mcp.md); the website's
 [AI agents](https://jscott3201.github.io/rusty-bacnet/guides/ai-agents/) guide
 walks through setting up an agent host.

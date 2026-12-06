@@ -247,6 +247,13 @@ impl Caller for Session<'_> {
         Box::pin(tell(self.sink, SafetyEvent::Ledger(entries.to_vec())))
     }
 
+    /// A revert above the ledger's light `y` (an agent's entry, or one
+    /// above T1) is a write, so it needs the armed session too (#2968).
+    fn revert_refusal(&self, entry: &Entry, _at: &bacnet_ops::DeviceAddress) -> Option<String> {
+        let light = crate::tui::safety::revert::light(entry);
+        (!light && !self.armed()).then(|| "read-only: press W to arm a write session".into())
+    }
+
     /// The TUI may: an operator's revert after a restart asks a routed
     /// device's network, or the whole internetwork for an entry kept
     /// without an address, before giving up on it.
@@ -460,6 +467,15 @@ impl<'a> Runner<'a> {
                     .await;
             }
             SafetyCommand::Declined {
+                change: Change::Revert(revert),
+            } => {
+                let ids: Vec<u64> = revert.group.entries.iter().map(|e| e.id).collect();
+                let fields = json!({ "revert": ids, "tier": revert.gate().name() });
+                self.desk
+                    .record(&self.caller(sink), "declined", fields)
+                    .await;
+            }
+            SafetyCommand::Declined {
                 change: Change::Device(request),
             } => {
                 let fields = request.audit_json();
@@ -539,7 +555,7 @@ impl<'a> Runner<'a> {
                 let outcomes = outcomes(sent);
                 tell(sink, SafetyEvent::Done { req, outcomes }).await;
             }
-            SafetyCommand::Revert { req } => {
+            SafetyCommand::Revert { req, entries } => {
                 let refusal = if self.options.passive {
                     Some(PASSIVE.to_string())
                 } else {
@@ -554,7 +570,9 @@ impl<'a> Runner<'a> {
                     sink,
                     missing: None,
                 };
-                self.desk.revert(client, rate, &caller, |_| true).await;
+                // Only what was confirmed, as it was shown (#2968).
+                let confirmed = |e: &Entry| entries.contains(e);
+                self.desk.revert(client, rate, &caller, confirmed).await;
                 let left = self.desk.entries();
                 let failed = left.len();
                 tell(sink, SafetyEvent::Ledger(left)).await;

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::Lab;
 use super::plan::{authorized, plan};
-use super::writes::{answered, call, one, writes};
+use super::writes::{answered, call, one, revert, writes};
 use crate::policy::ArmMode;
 
 const SESSION: &str = "bacnet://session";
@@ -68,13 +68,8 @@ async fn a_stream_on_both_hears_each_arm_settle_and_revert_once() {
     );
 
     let id = done["structuredContent"]["results"][0]["ledger_id"].clone();
-    let reverted = call(
-        &mut lab,
-        "bacnet_revert",
-        json!({ "entries": [id] }),
-        json!({}),
-    )
-    .await;
+    // Confirmed through the client (#2968): asking changes nothing.
+    let reverted = revert(&mut lab, json!({ "entries": [id] })).await;
     assert_eq!(reverted["isError"], json!(false), "{reverted}");
     assert_eq!(updates(&mut lab).await, [LEDGER]);
 

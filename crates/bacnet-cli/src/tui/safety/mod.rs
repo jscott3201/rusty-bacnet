@@ -16,6 +16,7 @@
 
 pub(crate) mod audit;
 pub(crate) mod manage;
+pub(crate) mod revert;
 
 pub(crate) use bacnet_tool::safety::{
     DEFAULT_MINUTES, Effect, FrontEnd, Gate, Level, MAX_MINUTES, Occupancy, Outcome, Planned,
@@ -27,14 +28,17 @@ pub(crate) use bacnet_tool::safety::{Stored, plan};
 use self::ledger::Entry;
 use super::profile::Safety;
 
-/// A change waiting for its confirmation: a write preview, or a device
-/// management request. Both go through the one confirmation dialog.
+/// A change waiting for its confirmation: a write preview, a device
+/// management request, or one device's entries in a revert-all. All go
+/// through the one confirmation dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Change {
     /// One WriteProperty or a WritePropertyMultiple batch.
     Write(Box<Preview>),
     /// DeviceCommunicationControl or ReinitializeDevice.
     Device(Box<manage::Request>),
+    /// One device's entries in a revert-all (#2968).
+    Revert(Box<revert::Revert>),
 }
 
 impl Change {
@@ -43,6 +47,7 @@ impl Change {
         match self {
             Self::Write(preview) => preview.device,
             Self::Device(request) => request.device,
+            Self::Revert(revert) => revert.group.device,
         }
     }
 
@@ -51,6 +56,7 @@ impl Change {
         match self {
             Self::Write(preview) => preview.gate.clone(),
             Self::Device(request) => request.gate(),
+            Self::Revert(revert) => revert.gate(),
         }
     }
 }
@@ -104,10 +110,14 @@ pub(crate) enum SafetyCommand {
         /// What was confirmed, password included.
         request: Box<manage::Request>,
     },
-    /// Undo every ledger entry, newest first.
+    /// Undo ledger entries, newest first: those confirmed, each as the
+    /// ledger held it when confirmed (#2968). One the ledger has changed
+    /// since stays.
     Revert {
         /// Request id, echoed.
         req: u64,
+        /// The entries confirmed.
+        entries: Vec<Entry>,
     },
     /// Leave the ledger's entries in place on exit, and say so in the log.
     Keep,

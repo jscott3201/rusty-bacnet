@@ -32,7 +32,7 @@ use bacnet_transport::port::TransportPort;
 use serde_json::{Map, Value, json};
 
 use super::audit::{Audit, Context, utc_now};
-use super::ledger::{Entry, Ledger, Origin, Place};
+use super::ledger::{COVERED, Entry, Ledger, Origin, Place};
 use super::lock::{WorkspaceLock, lock};
 use super::place::{Asked, Unsent, revert_address, turn, turn_asking};
 use super::plan::{self, PRE_READ, PreRead};
@@ -52,6 +52,13 @@ pub const STALE: &str = "changed since preview, review again";
 /// Why revert leaves an entry whose old value wasn't read before the write.
 pub const UNKNOWN_PRE_IMAGE: &str =
     "the old value was not read before the write, so there is nothing to put back";
+
+/// Why revert leaves an entry whose target, read first, holds neither what
+/// the write put there nor the old value (#2968): another writer changed
+/// it since, or the device keeps the value otherwise than it was written.
+pub const CHANGED: &str = "the target no longer holds the value written: putting the old value \
+     back would overwrite what it holds now, so nothing was sent and the entry stays; a fresh \
+     write puts the old value back, confirmed at that write's own tier";
 
 /// Why a request isn't sent once the caller has gone.
 pub const ENDED: &str = "the session ended first";
@@ -467,6 +474,9 @@ impl Desk {
         for ((item, id), outcome) in preview.items.iter().zip(&ids).zip(&outcomes) {
             if let Some(ledger) = &mut self.ledger {
                 ledger.finish(*id, outcome.applied(), &backup);
+                if *id == COVERED && outcome.applied() == Some(true) {
+                    ledger.covered(item, place);
+                }
             }
             let event = if item.relinquishes() {
                 "relinquish"
@@ -548,6 +558,7 @@ impl Desk {
                 self.save();
             }
             let fields = json!({
+                "ledger_id": entry.id,
                 "target": entry.label(),
                 "address": entry.address.as_ref().map(ToString::to_string),
                 "service": "WriteProperty",
@@ -565,7 +576,9 @@ impl Desk {
 
 /// Put `undo` back for `entry`: find where its device is, let the caller
 /// refuse that address, take the turn there (asking a local address with no
-/// row which device it is, once per address in `asked`), then write.
+/// row which device it is, once per address in `asked`), read the target in
+/// that turn (#2968: one that holds neither what the entry wrote nor the old
+/// value was changed by someone since, and is left), then write.
 async fn revert_entry<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     rate: &RequestLimits,
@@ -588,6 +601,9 @@ async fn revert_entry<T: TransportPort + 'static>(
         Ok(held) => held,
         Err(error) => return Outcome::NotSent(error.to_string()),
     };
+    if let Some(why) = super::undo::changed(client, &at, (entry, object), &undo).await {
+        return Outcome::NotSent(why);
+    }
     let target = (object, entry.property(), entry.index);
     let result = write_property(client, &at, target, undo.bytes, entry.priority).await;
     drop(held);

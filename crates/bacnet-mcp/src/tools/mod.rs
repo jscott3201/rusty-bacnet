@@ -33,6 +33,7 @@ mod over_mcp_tests;
 mod person_only_text_tests;
 pub(crate) mod read;
 pub(crate) mod revert;
+mod revert_stdio;
 pub(crate) mod schema;
 mod trend;
 mod trend_data;
@@ -383,7 +384,8 @@ pub(crate) async fn call_write<T: TransportPort + 'static>(
             None => {
                 let account = ctx.account();
                 let call = Call::new(budget, account);
-                let error = write::unconfirmed(ctx, &args, peer, (PENDING, PENDING_WHY)).await;
+                let error =
+                    write::unconfirmed(ctx, (name, &args), peer, (PENDING, PENDING_WHY)).await;
                 return Ok(finish(ctx, name, &call, Err(error)).into());
             }
         }
@@ -474,7 +476,7 @@ async fn confirm<T: TransportPort + 'static>(
     // Claimed before the preview, unless a plan was in force then and
     // has ended since.
     let Some(asking) = asking.or_else(|| ctx.writes.ask()) else {
-        let error = write::unconfirmed(ctx, args, peer, (PENDING, PENDING_WHY)).await;
+        let error = write::unconfirmed(ctx, (name, args), peer, (PENDING, PENDING_WHY)).await;
         return Ok((call, Ok(Err(error))));
     };
     ctx.log_read(name, &call, "confirming");
@@ -487,7 +489,7 @@ async fn confirm<T: TransportPort + 'static>(
         }
         Err(unanswered) => {
             let reason = ("confirmation-expired", unanswered.why.as_str());
-            let error = write::unconfirmed(ctx, args, peer, reason).await;
+            let error = write::unconfirmed(ctx, (name, args), peer, reason).await;
             if unanswered.cancelled {
                 ctx.log_read(name, &call, "cancelled");
                 return Err(ErrorData::internal_error("the call was cancelled", None));
@@ -518,7 +520,7 @@ async fn attempt<T: TransportPort + 'static>(
         if name == write::NAME {
             boxed(move || write::run(ctx, call, args, retry, peer)).await
         } else {
-            boxed(move || revert::run(ctx, call, args, peer)).await
+            boxed(move || revert::run(ctx, call, args, retry, peer)).await
         }
     };
     let work = tokio::time::timeout(budget + GRACE, charged(account, run));

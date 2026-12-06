@@ -345,7 +345,26 @@ async fn quitting_lists_the_override_and_revert_all_relinquishes_it() {
     assert!(matches!(modal(&site.app), Some(Modal::ExitGuard(None))));
     assert_snapshot!("exit_guard_120x40", screen(&mut site.app, 120, 40));
     let before = writes_sent(&site);
+    // A T2 change (#2968): `r` opens its confirmation, and Esc goes back
+    // to the guard, recording the decline; `y` then reverts and quits.
     site.press(KeyCode::Char('r')).await;
+    assert!(matches!(
+        modal(&site.app),
+        Some(Modal::Confirm {
+            change: crate::tui::safety::Change::Revert(_),
+            ..
+        })
+    ));
+    site.press(KeyCode::Esc).await;
+    assert!(matches!(modal(&site.app), Some(Modal::ExitGuard(None))));
+    site.run_for(Duration::from_millis(100)).await;
+    let declined = audit(dir.path());
+    let declined = declined.iter().find(|r| r["event"] == "declined").unwrap();
+    assert_eq!(declined["revert"], serde_json::json!([1]), "{declined}");
+    assert_eq!(writes_sent(&site), before);
+    site.press(KeyCode::Char('r')).await;
+    advance(&mut site.app, CONFIRM_GUARD);
+    site.press(KeyCode::Char('y')).await;
     site.pump_until(|app| app.quit).await;
     assert_eq!(writes_sent(&site), before + 1);
     assert_eq!(slot(&site, 8).await, PropertyValue::Null);
@@ -605,7 +624,10 @@ async fn a_passive_session_puts_nothing_on_the_wire() {
             reason: String::new(),
             minutes: 15,
         }),
-        Command::Safety(SafetyCommand::Revert { req: 4 }),
+        Command::Safety(SafetyCommand::Revert {
+            req: 4,
+            entries: Vec::new(),
+        }),
     ])
     .await;
     site.pump_events_until(|event| {

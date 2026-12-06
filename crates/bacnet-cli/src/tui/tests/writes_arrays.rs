@@ -1,7 +1,8 @@
 //! Array writes on the lab site, after review of #1801: an element changed
 //! since its preview is not sent, two elements of one array in a batch are
 //! both recorded and reverted, a resize (index 0) is never reverted, and an
-//! array written by element and whole goes back to its original. All on
+//! array written by element and whole goes back to its original, also when
+//! the element is written here over an earlier run's whole entry. All on
 //! paused time.
 
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
@@ -9,6 +10,7 @@ use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::BytesMut;
 use ratatui::crossterm::event::KeyCode;
 
+use super::browser::{open_device, open_object};
 use super::site::{ClientLimits, Server, Site};
 use super::writes::*;
 use super::*;
@@ -185,24 +187,23 @@ fn state_text(index: Option<u32>, value: &[&str], before: &[&str]) -> Planned {
 
 /// The reviewer's sequence: `[2]` = A, the whole array, `[2]` = B. The
 /// command line can't type a whole array, so an earlier run's ledger holds
-/// it, built by the ledger itself, and the device holds what it wrote.
-/// Revert-all puts back the original array and empties the ledger.
+/// it, built by the ledger itself as the desk builds it (the last element
+/// write folded into the whole entry once applied, #2968), and the device
+/// holds what it wrote. Revert-all reads the array, finds it as the ledger
+/// left it, puts back the original array and empties the ledger.
 #[tokio::test(start_paused = true)]
 async fn an_array_written_by_element_and_whole_reverts_to_its_original() {
     let dir = tempfile::tempdir().unwrap();
     let mut ledger = Ledger::open(dir.path()).unwrap();
+    let place = bacnet_tool::safety::ledger::Place::default();
     for planned in [
         state_text(Some(2), &["A"], &["State 2"]),
         state_text(None, &["X", "Y", "Z"], &["State 1", "A", "State 3"]),
         state_text(Some(2), &["B"], &["Y"]),
     ] {
-        let id = ledger.begin(
-            &planned,
-            "earlier-run",
-            "2026-10-20T12:00:00.000Z",
-            bacnet_tool::safety::ledger::Place::default(),
-        );
+        let id = ledger.begin(&planned, "earlier-run", "2026-10-20T12:00:00.000Z", place);
         ledger.finish(id, Some(true), &[]);
+        ledger.covered(&planned, place);
     }
     ledger.save().unwrap();
     assert_eq!(ledger.entries().len(), 1);
@@ -222,5 +223,80 @@ async fn an_array_written_by_element_and_whole_reverts_to_its_original() {
         .await;
     assert_eq!(state_texts(&site).await, texts(&ORIGINAL));
     assert!(Ledger::open(dir.path()).unwrap().entries().is_empty());
+    site.stop().await;
+}
+
+/// An earlier run's whole write of [X, Y, Z] over the original in the
+/// ledger, the device holding it, and the device's object list open in an
+/// armed session; the entry's id.
+async fn over_a_whole_entry(dir: &std::path::Path, server: Server) -> (Site, u64) {
+    let mut ledger = Ledger::open(dir).unwrap();
+    let whole = state_text(None, &["X", "Y", "Z"], &ORIGINAL);
+    let place = bacnet_tool::safety::ledger::Place::default();
+    let id = ledger.begin(&whole, "earlier-run", "2026-10-20T12:00:00.000Z", place);
+    ledger.finish(id, Some(true), &[]);
+    ledger.save().unwrap();
+    let options = options(dir, Safety::default(), false);
+    let mut site = Site::start_with_options(vec![server], ClientLimits::default(), options).await;
+    set_texts(&site, &["X", "Y", "Z"]).await;
+    site.pump_until(|app| app.safety.policy.is_some()).await;
+    assert!(matches!(modal(&site.app), Some(Modal::Ledger { .. })));
+    site.press(KeyCode::Esc).await;
+    open_device(&mut site).await;
+    open_object(&mut site, "analog-output").await;
+    arm(&mut site).await;
+    (site, id)
+}
+
+/// An element written here over an array an earlier run wrote whole is
+/// folded into that run's entry once applied (#2968): the entry then says
+/// the array reads [X, B, Z], so revert-all's read finds it as the ledger
+/// left it and puts back the original.
+#[tokio::test(start_paused = true)]
+async fn an_element_written_over_a_whole_entry_folds_into_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut site, id) = over_a_whole_entry(dir.path(), Server::lab(100, LAB)).await;
+    writem(&mut site, "writem 100 msv:1 state-text[2] \"B\"").await;
+    site.press(KeyCode::Char('y')).await;
+    finished(&mut site).await;
+    assert_eq!(state_texts(&site).await, texts(&["X", "B", "Z"]));
+    let kept = Ledger::open(dir.path()).unwrap();
+    let [entry] = kept.entries() else {
+        panic!("{:?}", kept.entries());
+    };
+    let folded = state_text(None, &["X", "B", "Z"], &ORIGINAL).value;
+    assert_eq!((entry.id, entry.index), (id, None));
+    assert_eq!(entry.written.bytes, folded.bytes);
+    site.press(KeyCode::Esc).await;
+    revert_all(&mut site).await;
+    assert!(site.app.safety.ledger.is_empty());
+    assert_eq!(state_texts(&site).await, texts(&ORIGINAL));
+    site.stop().await;
+}
+
+/// An element write with no answer isn't folded (#2968): whether it took
+/// is unknown, so the entry still says [X, Y, Z] was written, and a
+/// revert's read first finds the array changed if it took after all.
+#[tokio::test(start_paused = true)]
+async fn an_element_write_with_no_answer_is_not_folded() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server {
+        quirks: super::site::Quirks {
+            swallow_writes: true,
+            ..Default::default()
+        },
+        ..Server::lab(100, LAB)
+    };
+    let (mut site, id) = over_a_whole_entry(dir.path(), server).await;
+    writem(&mut site, "writem 100 msv:1 state-text[2] \"B\"").await;
+    site.press(KeyCode::Char('y')).await;
+    finished(&mut site).await;
+    assert_eq!(outcomes(&site.app), [Outcome::Timeout]);
+    let kept = Ledger::open(dir.path()).unwrap();
+    let [entry] = kept.entries() else {
+        panic!("{:?}", kept.entries());
+    };
+    let whole = state_text(None, &["X", "Y", "Z"], &ORIGINAL).value;
+    assert_eq!((entry.id, &entry.written.bytes), (id, &whole.bytes));
     site.stop().await;
 }

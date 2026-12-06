@@ -2,11 +2,14 @@
 //!
 //! A whole write's pre-image is the array as it stands, element writes
 //! included. The array before any of them is that pre-image with each
-//! element entry's own pre-image put back at its index.
+//! element entry's own pre-image put back at its index. An element write
+//! the whole entry covers is folded into what that entry says was written
+//! (#2968), so a revert's read finds the array as this ledger left it.
 
 use bacnet_encoding::primitives::encode_property_value;
 use bacnet_ops::format::{Floats, StateTexts, ValueFormat, decode_all};
 use bacnet_types::enums::ObjectType;
+use bacnet_types::primitives::PropertyValue;
 use bytes::BytesMut;
 
 use super::{Entry, Stored};
@@ -25,18 +28,34 @@ pub(super) fn original(whole: Option<&Stored>, elements: &[Entry]) -> Option<Sto
         let [old] = <[_; 1]>::try_from(old).ok()?;
         *values.get_mut(index.checked_sub(1)?)? = old;
     }
+    stored(first, &values)
+}
+
+/// What `whole`'s entry wrote, with element `index` (from 1) now `value`:
+/// `None` when the array doesn't decode, `value` isn't one value, or the
+/// index is outside the array (0, the length, is a resize).
+pub(super) fn written(whole: &Entry, index: u32, value: &Stored) -> Option<Stored> {
+    let mut values = decode_all(&whole.written.bytes)?;
+    let [new] = <[_; 1]>::try_from(decode_all(&value.bytes)?).ok()?;
+    let at = usize::try_from(index).ok()?.checked_sub(1)?;
+    *values.get_mut(at)? = new;
+    stored(whole, &values)
+}
+
+/// `values` encoded as `entry`'s property, with their text.
+fn stored(entry: &Entry, values: &[PropertyValue]) -> Option<Stored> {
     let mut buf = BytesMut::new();
-    for value in &values {
+    for value in values {
         encode_property_value(&mut buf, value).ok()?;
     }
     let texts = StateTexts::default();
     let format = ValueFormat::new(
-        ObjectType::from_raw(first.object_type),
+        ObjectType::from_raw(entry.object_type),
         &texts,
         Floats::Exact,
     );
     Some(Stored {
-        text: format.value(first.property(), &buf),
+        text: format.value(entry.property(), &buf),
         bytes: buf.to_vec(),
     })
 }
