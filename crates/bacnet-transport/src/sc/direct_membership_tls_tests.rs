@@ -269,12 +269,20 @@ async fn a_dialled_peer_cannot_replace_an_accepted_member_of_another_holder() {
     assert_eq!(f.direct.eligible_uris(uris, later).await, uris);
     let failures = async || f.direct.backoff.lock().await.entries[&f.uri].consecutive_failures;
     assert_eq!(failures().await, 1);
+    // The backoff clock is real, so the entry is held open here: the next
+    // send is then within the backoff however slow the runner is. A dial
+    // would be refused and counted again.
+    let hold = Instant::now() + Duration::from_secs(3600);
+    f.direct
+        .backoff
+        .lock()
+        .await
+        .entries
+        .get_mut(&f.uri)
+        .unwrap()
+        .not_before = hold;
     assert!(f.send().await.is_err());
-    // A dial would have been refused and counted again. The clock is real,
-    // so this holds only for a send made within the first backoff.
-    if before.elapsed() < DIRECT_REDIAL_INITIAL_BACKOFF {
-        assert_eq!(failures().await, 1, "dialled again within the backoff");
-    }
+    assert_eq!(failures().await, 1, "dialled again within the backoff");
     assert!(f.direct.membership.route(&REMOTE).is_none());
     assert!(f.direct.pooled_get(&REMOTE, Instant::now()).is_none());
     send_accepted(&member, THIRD).await;

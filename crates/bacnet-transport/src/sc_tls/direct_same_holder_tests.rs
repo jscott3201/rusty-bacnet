@@ -204,6 +204,48 @@ async fn a_renewed_certificate_gets_in_while_the_listener_writes_to_the_dead_con
     listener.stop().await;
 }
 
+/// A peer that only receives, over real TLS: it reads what the listener
+/// sends, never sends a BVLC frame and answers no Heartbeat-Request, which
+/// Annex AB lets an initiating peer do. Its WebSocket layer answers the
+/// listener's Ping, and that Pong keeps it over several idle bounds.
+#[tokio::test]
+async fn a_peer_that_only_receives_is_kept_by_its_pongs() {
+    let ca = TestCa::generate();
+    let idle = Duration::from_millis(1200);
+    let (mut listener, _rx) = start_listener(&ca, |c| {
+        c.with_max_established_peers(1).with_idle_timeout(idle)
+    })
+    .await;
+    let (ws, accepted) = connect_claim(&listener, &ca, DIAL_VMAC, DIAL_UUID).await;
+    assert_eq!(accepted.function, ScFunction::ConnectAccept);
+    let generation = listener.membership.current_generations();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = requests.clone();
+    let reader = tokio::spawn(async move {
+        while let Ok(frame) = ws.recv().await {
+            if decode_sc_message(&frame).unwrap().function == ScFunction::HeartbeatRequest {
+                seen.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    });
+    let started = std::time::Instant::now();
+    while started.elapsed() < idle * 7 / 2 {
+        let route = listener
+            .membership
+            .route(&DIAL_VMAC)
+            .expect("dropped although its WebSocket layer answered every Ping");
+        route.send_npdu(&[1, 0, 0x53], &[]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(listener.membership.current_generations(), generation);
+    assert!(
+        requests.load(Ordering::Relaxed) >= 3,
+        "it was asked in every bound, and answered no Heartbeat-Request"
+    );
+    reader.abort();
+    listener.stop().await;
+}
+
 /// Two certificates race for one Device UUID nobody holds yet: one is
 /// accepted, and the other is refused then and on every later try, by the
 /// reservation first (RESOURCES / OTHER) or by the established winner.

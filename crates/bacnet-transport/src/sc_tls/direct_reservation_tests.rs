@@ -15,6 +15,9 @@ struct Write {
 }
 impl DirectWs for Write {
     type Read = Read;
+    async fn send_ping(&mut self, _payload: &[u8]) -> Result<(), ()> {
+        Ok(())
+    }
     async fn send_data(&mut self, bytes: &[u8]) -> Result<(), ()> {
         assert_eq!(
             decode_sc_message(bytes).unwrap().function,

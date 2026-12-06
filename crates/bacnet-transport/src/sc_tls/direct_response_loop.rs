@@ -9,10 +9,19 @@
 //! AB.6.3 gives the probing to the initiating peer, whose timer restarts on
 //! every BVLC it receives. One this side keeps sending to therefore never
 //! probes, and would look dead. So once this side has written since the
-//! last frame it received, it asks for itself: one Heartbeat-Request at
-//! half the bound (or at the first write after that), and any answer
-//! restarts the bound as any received frame does. A peer nobody writes to
-//! is left to its own probing, as before.
+//! last frame it received, it asks for itself, once, at half the bound (or
+//! at the first write after that), with a pair of probes: a
+//! Heartbeat-Request and a WebSocket Ping. An answer to either restarts
+//! the bound, as any received BVLC frame does. The pair is needed because
+//! Annex AB obliges no initiating peer to answer a Heartbeat-Request, while
+//! RFC 6455 (5.5.2) obliges every endpoint to answer a Ping. A peer nobody
+//! writes to is left to its own probing, as before.
+//!
+//! Only the Pong that answers this side's Ping counts: the Ping carries the
+//! Heartbeat-Request's message ID and the Pong must bring it back while
+//! that pair is outstanding. Any other Pong stays a scheduling turn, as
+//! every WebSocket control was before, so a stream of unasked Pongs holds
+//! nothing.
 use super::*;
 use crate::sc::CLOSE_NORMAL;
 use crate::sc::npdu_admission::DirectPeer;
@@ -39,9 +48,9 @@ pub(super) async fn serve_npdu_loop<W>(
     let mut retired = member.retirement();
     let mut prefer_send = false;
     let mut idle_deadline = tokio::time::Instant::now() + config.idle_timeout;
-    // Whether this side wrote since the last frame it received, and
-    // whether it has probed for that silence yet.
-    let (mut wrote, mut probed) = (false, false);
+    // Whether this side wrote since the last frame it received, and the
+    // message ID of the probe pair it sent for that silence, if any.
+    let (mut wrote, mut probed) = (false, None::<u16>);
     loop {
         let now = tokio::time::Instant::now();
         if now >= idle_deadline {
@@ -52,19 +61,27 @@ pub(super) async fn serve_npdu_loop<W>(
         // The wait for the next frame ends at the probe, when one is owed,
         // otherwise at the idle bound.
         let probe_at = idle_deadline - config.idle_timeout / 2;
-        let owed = wrote && !probed;
+        let owed = wrote && probed.is_none();
         if owed && now >= probe_at {
             let id = member.egress.next_message.fetch_add(1, Ordering::Relaxed);
-            let probe =
+            let request =
                 crate::sc::direct_membership::bare_control(ScFunction::HeartbeatRequest, id);
-            if !matches!(
-                tokio::time::timeout(config.connect_timeout, write.send_data(&probe)).await,
-                Ok(Ok(()))
-            ) {
-                warn!("direct heartbeat request send error for {peer_addr}");
+            let pair = async {
+                write.send_data(&request).await?;
+                write.send_ping(&id.to_be_bytes()).await
+            };
+            // Raced against retirement as a data write is; a partial
+            // write is never reused either.
+            let sent = tokio::select! {
+                biased;
+                _ = retired.changed() => return,
+                sent = tokio::time::timeout(config.connect_timeout, pair) => sent,
+            };
+            if !matches!(sent, Ok(Ok(()))) {
+                warn!("direct liveness probe send error for {peer_addr}");
                 return;
             }
-            probed = true;
+            probed = Some(id);
             continue;
         }
         let wake = if owed { probe_at } else { idle_deadline };
@@ -121,8 +138,17 @@ pub(super) async fn serve_npdu_loop<W>(
         };
         let data = match received {
             Ok(Some(Ok(DirectFrame::Binary(data)))) => data,
-            // WebSocket controls are scheduling turns, not BVLC activity.
-            Ok(Some(Ok(DirectFrame::Control))) => {
+            // The Pong to our outstanding Ping is the peer's sign of life,
+            // as a BVLC frame is (see the module note).
+            Ok(Some(Ok(DirectFrame::Pong(payload))))
+                if probed.is_some_and(|id| payload == id.to_be_bytes()) =>
+            {
+                idle_deadline = tokio::time::Instant::now() + config.idle_timeout;
+                (wrote, probed) = (false, None);
+                continue;
+            }
+            // Other WebSocket controls are scheduling turns, not activity.
+            Ok(Some(Ok(DirectFrame::Control | DirectFrame::Pong(_)))) => {
                 tokio::task::yield_now().await;
                 continue;
             }
@@ -145,7 +171,7 @@ pub(super) async fn serve_npdu_loop<W>(
         // Any data frame is the peer's sign of life, a heartbeat answer
         // or a NAK of the probe included.
         idle_deadline = tokio::time::Instant::now() + config.idle_timeout;
-        (wrote, probed) = (false, false);
+        (wrote, probed) = (false, None);
         if data.len() > config.max_bvlc_length as usize {
             crate::warn_throttled!(
                 warnings.frame,

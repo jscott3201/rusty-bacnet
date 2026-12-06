@@ -853,13 +853,18 @@ impl<W: WebSocketPort> DirectShared<W> {
                 (Err(failure), Some(ws)) => {
                     goodbye.say_goodbye(&ws, wait).await;
                     // The other holder's member may stay for long, so this
-                    // URI backs off as after a failed handshake: a send in
+                    // URI backs off on the redial curve, as after a failed
+                    // handshake: 200 ms, doubling to at most 5 s. A send in
                     // that time goes to the hub without a dial (#2954).
                     if let Some(holder) = contested {
                         self.note_direct_failure(&uri).await;
+                        let holder = holder.map_or_else(
+                            || "no certificate".to_owned(),
+                            |principal| format!("{principal:?}"),
+                        );
                         crate::warn_throttled!(
                             self.other_holder,
-                            "direct dial to {uri} given up: its peer ({holder:?}) claims Device UUID \
+                            "direct dial to {uri} given up: its peer ({holder}) claims Device UUID \
                              {:032x}, which another certificate holds",
                             u128::from_be_bytes(uuid)
                         );

@@ -2389,9 +2389,11 @@ An established accepted link closes after `DIRECT_ACCEPT_IDLE_TIMEOUT` (360
 seconds) without a binary (BVLC) frame from the peer; WebSocket Ping and Pong
 don't count, and neither does what the listener writes (#2954), so a dead peer
 is dropped on time even while the listener keeps sending to it. A peer the
-listener keeps sending to has no reason to probe, so once the listener has
-written since the last frame it received, it sends one Heartbeat-Request of its
-own at half the bound; any frame back restarts the bound.
+listener keeps sending to has no reason to probe. So the listener asks a peer
+it has written to and not heard from since, once, at half the bound or at the
+first write after that: it sends a Heartbeat-Request and a WebSocket Ping, and
+a peer that answers either stays connected. Any BVLC frame restarts the bound,
+and so does the Pong to that Ping; no other Pong does.
 Keeping the link alive is otherwise the initiator's job (Annex AB.6.3).
 That clause caps a fixed heartbeat timeout at 300 seconds and asks a
 configurable one to support 3 to 300 seconds, so the default covers every fixed
