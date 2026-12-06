@@ -170,8 +170,16 @@ impl ElevatorGroupObject {
     /// Add a lift or escalator to Group_Members. The first Lift makes this a
     /// group of lifts, which serves Group_Mode, Landing_Calls and
     /// Landing_Call_Control (Table 12-76 footnote 1, #2961).
-    pub fn add_member(&mut self, oid: ObjectIdentifier) {
+    ///
+    /// Group_Members names only Lift and Escalator objects (Clause
+    /// 12.58.7), so any other object type is refused with
+    /// VALUE_OUT_OF_RANGE and the members are left unchanged.
+    pub fn add_member(&mut self, oid: ObjectIdentifier) -> Result<(), Error> {
+        if !matches!(oid.object_type(), ObjectType::LIFT | ObjectType::ESCALATOR) {
+            return Err(common::value_out_of_range_error());
+        }
         self.group_members.push(oid);
+        Ok(())
     }
 
     /// Whether a Lift is among the members: a group with none serves no

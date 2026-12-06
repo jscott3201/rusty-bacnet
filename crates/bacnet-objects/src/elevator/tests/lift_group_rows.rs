@@ -54,8 +54,12 @@ fn empty_and_escalator_groups_serve_none_of_the_lift_rows() {
     assert_no_lift_rows(&mut empty);
 
     let mut escalators = ElevatorGroupObject::new(2, "EG-2").unwrap();
-    escalators.add_member(member(ObjectType::ESCALATOR, 1));
-    escalators.add_member(member(ObjectType::ESCALATOR, 2));
+    escalators
+        .add_member(member(ObjectType::ESCALATOR, 1))
+        .unwrap();
+    escalators
+        .add_member(member(ObjectType::ESCALATOR, 2))
+        .unwrap();
     assert!(!escalators.groups_lifts());
     assert_no_lift_rows(&mut escalators);
 }
@@ -63,10 +67,10 @@ fn empty_and_escalator_groups_serve_none_of_the_lift_rows() {
 #[test]
 fn a_lift_member_admits_the_lift_rows_without_requiring_them() {
     let mut group = ElevatorGroupObject::new(1, "EG-1").unwrap();
-    group.add_member(member(ObjectType::ESCALATOR, 1));
+    group.add_member(member(ObjectType::ESCALATOR, 1)).unwrap();
     assert_no_lift_rows(&mut group);
     // A mixed group: one Lift is enough.
-    group.add_member(member(ObjectType::LIFT, 1));
+    group.add_member(member(ObjectType::LIFT, 1)).unwrap();
     assert!(group.groups_lifts());
     let metadata = group.property_metadata();
     let tail: Vec<_> = metadata

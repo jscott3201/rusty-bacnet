@@ -14,8 +14,8 @@ fn elevator_objects(configured: bool) -> [Box<dyn BACnetObject>; 3] {
     if configured {
         let lift1 = ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap();
         let lift2 = ObjectIdentifier::new(ObjectType::LIFT, 2).unwrap();
-        group.add_member(lift1);
-        group.add_member(lift2);
+        group.add_member(lift1).unwrap();
+        group.add_member(lift2).unwrap();
         group
             .set_machine_room_id(
                 ObjectIdentifier::new(ObjectType::POSITIVE_INTEGER_VALUE, 9).unwrap(),

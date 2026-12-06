@@ -386,8 +386,12 @@ fn wp_lift_rows_outside_table_12_77_and_read_only_rows() {
 #[test]
 fn rp_elevator_group_group_members_takes_an_array_index() {
     let mut group = ElevatorGroupObject::new(1, "EG-1").unwrap();
-    group.add_member(ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap());
-    group.add_member(ObjectIdentifier::new(ObjectType::ESCALATOR, 4).unwrap());
+    group
+        .add_member(ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap())
+        .unwrap();
+    group
+        .add_member(ObjectIdentifier::new(ObjectType::ESCALATOR, 4).unwrap())
+        .unwrap();
     let (mut db, oid) = db_with(Box::new(group));
     let members = PropertyIdentifier::GROUP_MEMBERS;
     // LIFT is object type 59 (0x0EC00000) and ESCALATOR type 58 (0x0E800000).

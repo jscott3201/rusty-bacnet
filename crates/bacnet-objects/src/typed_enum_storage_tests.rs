@@ -28,7 +28,9 @@ const UNCHECKED_ENUMERATED: [u32; 3] = [200, 70_000, u32::MAX];
 /// Group_Mode is served only for a group with a Lift (#2961).
 fn lift_group() -> ElevatorGroupObject {
     let mut group = ElevatorGroupObject::new(1, "EG-1").unwrap();
-    group.add_member(ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap());
+    group
+        .add_member(ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap())
+        .unwrap();
     group
 }
 

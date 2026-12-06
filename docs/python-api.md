@@ -7034,8 +7034,9 @@ server.add_elevator_group(
     name="Elevator Bank B",
     machine_room_id=ObjectIdentifier(ObjectType.POSITIVE_INTEGER_VALUE, 5),
 )
-# Group_Mode, Landing_Calls and Landing_Call_Control are served only for a
-# group with a Lift among its members.
+# members: Lifts and Escalators only; any other type is a BacnetProtocolError
+# (VALUE_OUT_OF_RANGE). Group_Mode, Landing_Calls and Landing_Call_Control are
+# served only for a group with a Lift among its members.
 server.add_elevator_group(
     instance=3,
     name="Elevator Bank C",

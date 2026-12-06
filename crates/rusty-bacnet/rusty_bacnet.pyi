@@ -10170,9 +10170,10 @@ class BACnetServer:
     ) -> None:
         """Add an Elevator Group; machine_room_id must be a Positive Integer Value.
 
-        members fills Group_Members with lifts or escalators. Group_Mode,
-        Landing_Calls and Landing_Call_Control are served only while one
-        member is a Lift.
+        members fills Group_Members with lifts or escalators; any other
+        object type raises BacnetProtocolError (VALUE_OUT_OF_RANGE).
+        Group_Mode, Landing_Calls and Landing_Call_Control are served only
+        while one member is a Lift.
         """
         ...
     def add_escalator(self, instance: int, name: str) -> None: ...

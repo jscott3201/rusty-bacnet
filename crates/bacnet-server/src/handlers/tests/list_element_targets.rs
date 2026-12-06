@@ -139,7 +139,9 @@ fn list_services_refuse_constructed_single_values_as_not_a_list() {
     let mut db = ObjectDatabase::new();
     // A group of lifts, which serves Landing_Call_Control (#2961).
     let mut group = ElevatorGroupObject::new(1, "EG-1").unwrap();
-    group.add_member(ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap());
+    group
+        .add_member(ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap())
+        .unwrap();
     let group_oid = group.object_identifier();
     db.add(Box::new(group)).unwrap();
     let dtv = DateTimeValueObject::new(1, "DTV-1").unwrap();

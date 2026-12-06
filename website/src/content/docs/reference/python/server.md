@@ -2019,9 +2019,10 @@ def add_elevator_group(
 
 Add an Elevator Group; machine\_room\_id must be a Positive Integer Value.
 
-members fills Group\_Members with lifts or escalators. Group\_Mode,
-Landing\_Calls and Landing\_Call\_Control are served only while one
-member is a Lift.
+members fills Group\_Members with lifts or escalators; any other
+object type raises BacnetProtocolError (VALUE\_OUT\_OF\_RANGE).
+Group\_Mode, Landing\_Calls and Landing\_Call\_Control are served only
+while one member is a Lift.
 
 ### BACnetServer.add_escalator
 

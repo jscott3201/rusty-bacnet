@@ -156,8 +156,8 @@ fn rpm_elevator_group_indexed_reads_and_bytes_are_unchanged() {
         if configured {
             let lift1 = ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap();
             let lift2 = ObjectIdentifier::new(ObjectType::LIFT, 2).unwrap();
-            object.add_member(lift1);
-            object.add_member(lift2);
+            object.add_member(lift1).unwrap();
+            object.add_member(lift2).unwrap();
             object
                 .set_machine_room_id(
                     ObjectIdentifier::new(ObjectType::POSITIVE_INTEGER_VALUE, 9).unwrap(),

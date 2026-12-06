@@ -243,7 +243,7 @@ pub fn representatives() -> Vec<Box<dyn BACnetObject>> {
 /// a group of lifts (Table 12-76 footnote 1, #2961).
 fn lift_group() -> Result<ElevatorGroupObject, Error> {
     let mut group = ElevatorGroupObject::new(1, "EG-1")?;
-    group.add_member(ObjectIdentifier::new(ObjectType::LIFT, 1)?);
+    group.add_member(ObjectIdentifier::new(ObjectType::LIFT, 1)?)?;
     Ok(group)
 }
 

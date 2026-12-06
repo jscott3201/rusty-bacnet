@@ -19,7 +19,9 @@ const UP_FROM_5: &[u8] = &[0x09, 0x05, 0x19, 0x03];
 /// A group of lifts: only it serves the landing-call rows (#2961).
 fn lift_group(instance: u32) -> ElevatorGroupObject {
     let mut group = ElevatorGroupObject::new(instance, "EG").unwrap();
-    group.add_member(ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap());
+    group
+        .add_member(ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap())
+        .unwrap();
     group
 }
 

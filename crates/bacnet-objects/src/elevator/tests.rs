@@ -20,7 +20,9 @@ mod metadata_writes;
 /// Landing_Call_Control (Table 12-76 footnote 1, #2961).
 fn lift_group() -> ElevatorGroupObject {
     let mut group = ElevatorGroupObject::new(1, "EG-1").unwrap();
-    group.add_member(ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap());
+    group
+        .add_member(ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap())
+        .unwrap();
     group
 }
 
@@ -152,8 +154,8 @@ fn elevator_group_add_members() {
     let mut eg = ElevatorGroupObject::new(1, "EG-1").unwrap();
     let lift1 = ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap();
     let lift2 = ObjectIdentifier::new(ObjectType::LIFT, 2).unwrap();
-    eg.add_member(lift1);
-    eg.add_member(lift2);
+    eg.add_member(lift1).unwrap();
+    eg.add_member(lift2).unwrap();
     assert_eq!(
         eg.read_property(PropertyIdentifier::GROUP_MEMBERS, None)
             .unwrap(),
