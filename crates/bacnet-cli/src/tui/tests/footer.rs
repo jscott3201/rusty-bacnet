@@ -370,6 +370,7 @@ fn a_declined_preview_says_so_in_the_footer() {
             items: Vec::new(),
             batch: false,
             gate: Gate::Allowed(Tier::T1),
+            why: None,
         })),
         typed: String::new(),
         error: None,

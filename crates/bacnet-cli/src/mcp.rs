@@ -450,8 +450,8 @@ fn summary(name: &str, section: &McpSection) -> String {
                 .to_string()
         }
         (McpChoice::Elicit, None) => {
-            "writes at priority 9-16 (or to properties that aren't commandable) once the user \
-             confirms them in the agent host"
+            "writes of a plain value, most names and other text, or units, at priority 9-16 or \
+             with none, once the user confirms them in the agent host"
                 .to_string()
         }
         (McpChoice::Elicit, Some(plan)) => {
@@ -470,7 +470,17 @@ fn summary(name: &str, section: &McpSection) -> String {
             };
             format!(
                 "writes the user confirms in the agent host, and WITHOUT ANY PROMPT up to {} \
-                 writes of {} on devices {} at priority {}-{} for the next {} hour(s){warning}",
+                 writes of {} on devices {} at priority {}-{} for the next {} hour(s); never a \
+                 write whose tier comes from its object type (present-value outside the input, \
+                 output and value objects, a Schedule's included, a setting raised only because \
+                 its object is access control, life safety, a lift or a Network Port), and never \
+                 a property whose value is itself a priority, an address or a place to write or \
+                 report to, or what an object writes at its own priority (priority-for-writing, \
+                 priority-array, references, recipient lists, address bindings, the address \
+                 proxy table, the authorization server, schedule, calendar, timer and staging \
+                 contents): a person sends those; an \
+                 alarm limit, enable or delay, such as high-limit, is covered where \
+                 listed{warning}",
                 plan.max_writes,
                 plan.properties.join(", "),
                 plan.devices.join(", "),

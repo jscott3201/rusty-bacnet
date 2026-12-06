@@ -346,9 +346,9 @@ table, `bacnet_tool::class` (`crates/bacnet-tool/src/class.rs`); `Level::permits
 | Tier | Actions | UX |
 |---|---|---|
 | T0 | Reads, discovery, capture | None, except that a global or full-range Who-Is gets a one-line warning with the expected response volume and needs a second Enter (M0) |
-| T1 | Writes at priorities 9 to 16, non-commandable property writes | Preview (old to new, slot occupancy, whether the effective value changes), then Enter |
-| T2 | Priority 8 overrides, Out_Of_Service toggles, WPM batches, relinquishing a slot we did not write, alarm ack, time sync, MS/TP join | Preview plus `y`; recorded in the ledger with the pre-image. An MS/TP join (#969) has no pre-image, so it has no ledger entry; on a profile session each confirmed join is written to the audit log (`mstp-join`: profile, port, station, baud, Max_Master, Max_Info_Frames, time) before the port opens. Unlike a write, whose audit record failing is only logged, a join that can't be recorded is not made (#1862) |
-| T3 | Priorities 1, 2 and 5, DCC, reinitialize, Write-BDT, Delete-FDT-Entry, create and delete object, file write | Shows the blast radius; the user types the device instance (or BBMD address) to confirm. A DCC disable lasts 15 minutes unless a duration or `forever` is typed (#1799); plain disable is T3 here too, behind `dangerous = true` |
+| T1 | Writes, at priorities 9 to 16 or with none, of a property on the allow-list (#2973: Present_Value of an input, output or value object, a name other than the Device's, a description or location, state texts other than an output's, units) | Preview (old to new, slot occupancy, whether the effective value changes), then Enter |
+| T2 | Priority 8 overrides, WPM batches, relinquishing a slot we did not write; at any priority, a property on neither list (Out_Of_Service toggles, COV increments, the Device's name, an output's state texts and an Accumulator's or Lighting Output's Present_Value among them); alarm ack, time sync, MS/TP join | Preview plus `y`; recorded in the ledger with the pre-image. An MS/TP join (#969) has no pre-image, so it has no ledger entry; on a profile session each confirmed join is written to the audit log (`mstp-join`: profile, port, station, baud, Max_Master, Max_Info_Frames, time) before the port opens. Unlike a write, whose audit record failing is only logged, a join that can't be recorded is not made (#1862) |
+| T3 | Priorities 1, 2 and 5; at any priority, the named group with a commanding or safety effect (a Command object's Present_Value, schedules, Staging, a Priority_Array element, alarm limits, recipients, a File's size, the device's communication, clock, audit and authorization settings, access control, life safety, lifts, Network Port); DCC, reinitialize, Write-BDT, Delete-FDT-Entry, create and delete object, file write | Shows the blast radius; the user types the device instance (or BBMD address) to confirm. A DCC disable lasts 15 minutes unless a duration or `forever` is typed (#1799); plain disable is T3 here too, behind `dangerous = true` |
 | Blocked | Priority 6, which the standard sets aside for minimum on and off times (Clause 19.2.3) | Expert flag only (`dangerous = true`); then T3. The deprecated plain-disable DCC option, which current-revision servers refuse (Clause 16.1), needs the same flag, which every DCC needs, and is confirmed at T3 with a deprecation warning |
 
 As built in #964 (`tui/safety/plan.rs`, since #2068 `bacnet_ops::safety::plan`, since #2560 `bacnet_tool::safety::plan`): priorities 3, 4 and 7, which Table 19-1
@@ -358,7 +358,14 @@ tier; one blocked member blocks it. The "expert flag" is the profile's
 `dangerous = true`, which turns priority 6 into a T3 write. Relinquishing a
 slot this session's ledger holds is T1 at priorities 9 to 16. A write without a
 priority goes to 16 for a commandable property (Clause 19.2.1); a priority on a
-non-commandable property is not sent. The app enforces the tiers, and the write
+non-commandable property is not sent. Since #2973 a write's object type and
+property have a tier of their own (`bacnet_tool::safety::tiers`): T1 only on
+a short allow-list, T3 for a named group with a commanding or safety effect,
+T2 for every other property and object type, including any added later. That
+tier is a floor at any priority: a write takes the stronger of it and its
+priority's, so a device that shows a Priority_Array for an Accumulator's, an
+Access Door's or a Schedule's Present_Value doesn't lower it. The
+confirmation names the reason for a tier above T1. The app enforces the tiers, and the write
 worker checks the level, the policy and priority 6 again before sending. DCC and
 reinitialize (#1799) reuse the T3 flow (the device instance typed out) through
 one confirmation dialog for writes and device management, and carry their

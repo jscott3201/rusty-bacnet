@@ -7,24 +7,26 @@
 //! the ledger's part (whose command a slot holds) and the tiers are the
 //! tool's.
 //!
-//! Tiers (`docs/design/tui.md` section 5):
+//! Tiers (`docs/design/tui.md` section 5): the stronger of a write's
+//! priority's tier and the table's for its object type and property
+//! ([`tiers`], #2973); with no priority, the table's alone:
 //!
 //! | Change | Tier |
 //! |---|---|
-//! | priority 9 to 16, or a non-commandable property | T1 |
-//! | priorities 3, 4, 7 and 8; Out_Of_Service; relinquishing another commander's slot; a batch | T2 |
-//! | priorities 1, 2 and 5 (life safety and critical equipment, Table 19-1) | T3 |
+//! | a property on the allow-list, at priority 9 to 16 or with none | T1 |
+//! | priorities 3, 4, 7 and 8; relinquishing another commander's slot; a batch; at any priority, a property on neither list | T2 |
+//! | priorities 1, 2 and 5 (life safety and critical equipment, Table 19-1); at any priority, the named group with a commanding or safety effect | T3 |
 //! | priority 6, kept for minimum on and off times (Clause 19.2.3) | blocked, or T3 with `dangerous = true` |
 
 use bacnet_encoding::primitives::encode_property_value;
 use bacnet_ops::format::{Floats, RawRow, StateTexts, ValueFormat, decode_all};
 use bacnet_ops::write::{commands, effect};
 use bacnet_ops::{DeviceAddress, Priority};
-use bacnet_types::enums::PropertyIdentifier;
+use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::PropertyValue;
 use bytes::BytesMut;
 
-use super::{Effect, Gate, Occupancy, Planned, Preview, Stored, Tier, WriteSpec};
+use super::{Effect, Gate, Occupancy, Planned, Preview, Stored, Tier, WriteSpec, tiers};
 
 /// What is read before a write, besides the target property.
 pub(crate) const PRE_READ: [PropertyIdentifier; 4] = [
@@ -63,6 +65,18 @@ pub const RESIZE: &str = "a resize can't be reverted";
 pub(crate) const PRIORITY_6: &str = "priority 6 is reserved for minimum on and off times \
      (Clause 19.2.3); a profile with dangerous = true allows it";
 
+/// Why priorities 1, 2, 5 and 6 are T3.
+const SAFETY_PRIORITY: &str = "this commands a life-safety, critical or reserved priority";
+
+/// Why priorities 3, 4, 7 and 8 are T2.
+const HIGH_PRIORITY: &str = "priorities 3, 4, 7 and 8 outrank the 9 to 16 routine writes use";
+
+/// Why relinquishing another commander's slot is T2.
+const OTHERS_SLOT: &str = "this relinquishes a slot another commander holds";
+
+/// Why a batch is at least T2.
+const BATCH: &str = "a WritePropertyMultiple batch is at least T2";
+
 /// The revert of `entries`, all to the device at `address`, as a preview
 /// of the writes that put their pre-images back, for a person to confirm
 /// (#2185): each at the tier of the write it undoes, at least T1. `None`
@@ -98,6 +112,13 @@ pub fn undo_preview(
                 Occupancy::NotCommandable
             };
             let property = entry.property();
+            let (gate, why) = gate(
+                (object.object_type(), property),
+                entry.priority,
+                relinquish,
+                occupancy,
+                true,
+            );
             Some(Planned {
                 spec: WriteSpec {
                     address: address.clone(),
@@ -109,7 +130,8 @@ pub fn undo_preview(
                     priority: entry.priority,
                 },
                 priority: entry.priority,
-                gate: gate(property, entry.priority, relinquish, occupancy, true),
+                gate,
+                why,
                 value: undo,
                 commandable: entry.commandable,
                 before: Some(entry.written.clone()),
@@ -120,46 +142,66 @@ pub fn undo_preview(
             })
         })
         .collect();
-    let gate = overall(&items, false);
+    let (gate, why) = overall(&items, false);
     Some(Preview {
         address: address.clone(),
         device,
         items,
         batch: false,
         gate,
+        why,
     })
 }
 
-/// The tier of one write.
+/// The tier of one write to `target` (its object type and property), and
+/// why when it is above T1: the stronger of its priority's tier (a
+/// priority stays only on a commandable Present_Value) and the table's
+/// ([`tiers::reach`]), which is a floor at any priority (#2973). A device
+/// that shows a Priority_Array for an Accumulator's or an Access Door's
+/// Present_Value doesn't lower its tier; a plain value at 9 to 16 stays
+/// T1. The named group gives its own reason at any priority; otherwise
+/// the stronger side's reason, the priority's on a tie.
 pub(crate) fn gate(
-    property: PropertyIdentifier,
+    (object_type, property): (ObjectType, PropertyIdentifier),
     priority: Option<u8>,
     relinquish: bool,
     occupancy: Occupancy,
     dangerous: bool,
-) -> Gate {
-    Gate::Allowed(match priority {
-        Some(6) if !dangerous => return Gate::Blocked(PRIORITY_6.into()),
-        Some(1 | 2 | 5 | 6) => Tier::T3,
-        Some(3 | 4 | 7 | 8) => Tier::T2,
-        Some(_) if relinquish && occupancy == Occupancy::Other => Tier::T2,
-        Some(_) => Tier::T1,
-        None if property == PropertyIdentifier::OUT_OF_SERVICE => Tier::T2,
-        None => Tier::T1,
-    })
+) -> (Gate, Option<&'static str>) {
+    let reach = tiers::reach(object_type, property);
+    let (tier, why) = match priority {
+        Some(6) if !dangerous => return (Gate::Blocked(PRIORITY_6.into()), None),
+        _ if reach.commanding() => (Tier::T3, reach.why()),
+        Some(1 | 2 | 5 | 6) => (Tier::T3, Some(SAFETY_PRIORITY)),
+        Some(3 | 4 | 7 | 8) => (Tier::T2, Some(HIGH_PRIORITY)),
+        Some(_) if relinquish && occupancy == Occupancy::Other => (Tier::T2, Some(OTHERS_SLOT)),
+        Some(_) | None => (Tier::T1, None),
+    };
+    let (tier, why) = if reach.tier() > tier {
+        (reach.tier(), reach.why())
+    } else {
+        (tier, why)
+    };
+    (Gate::Allowed(tier), why)
 }
 
-/// The tier of a whole change: its strongest write's, at least T2 for a
-/// batch; blocked when any write is.
-pub(crate) fn overall(items: &[Planned], batch: bool) -> Gate {
-    let mut tier = if batch { Tier::T2 } else { Tier::T1 };
+/// The tier of a whole change, and why: its strongest write's, at least T2
+/// for a batch; blocked when any write is.
+pub(crate) fn overall(items: &[Planned], batch: bool) -> (Gate, Option<&'static str>) {
+    let (mut tier, mut why) = (Tier::T1, None);
     for item in items {
         match &item.gate {
-            Gate::Blocked(why) => return Gate::Blocked(format!("{}: {why}", item.label())),
-            Gate::Allowed(t) => tier = tier.max(*t),
+            Gate::Blocked(reason) => {
+                return (Gate::Blocked(format!("{}: {reason}", item.label())), None);
+            }
+            Gate::Allowed(t) if *t > tier => (tier, why) = (*t, item.why),
+            Gate::Allowed(_) => {}
         }
     }
-    Gate::Allowed(tier)
+    if batch && tier < Tier::T2 {
+        (tier, why) = (Tier::T2, Some(BATCH));
+    }
+    (Gate::Allowed(tier), why)
 }
 
 /// The first (object, property, index) a batch names twice. A
@@ -203,13 +245,14 @@ pub(crate) fn preview(
         .zip(reads)
         .map(|(spec, read)| plan(spec, read, &ours, dangerous))
         .collect::<Result<Vec<_>, _>>()?;
-    let gate = overall(&items, batch);
+    let (gate, why) = overall(&items, batch);
     Ok(Preview {
         address,
         device,
         items,
         batch,
         gate,
+        why,
     })
 }
 
@@ -388,7 +431,8 @@ fn plan(
                 .into(),
         );
     }
-    let gate = gate(spec.property, priority, relinquish, occupancy, dangerous);
+    let target = (spec.object.object_type(), spec.property);
+    let (gate, why) = gate(target, priority, relinquish, occupancy, dangerous);
     Ok(Planned {
         spec: spec.clone(),
         priority,
@@ -400,6 +444,7 @@ fn plan(
         out_of_service,
         notes,
         gate,
+        why,
     })
 }
 

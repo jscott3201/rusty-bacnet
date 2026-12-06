@@ -573,8 +573,34 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   [CLI value grammar](CLI.md#writing-properties), checked
   before anything is sent. A Priority_Array element is never written
   (`read-only-property`: command or relinquish the slot through
-  `present-value` at that priority), and a write to Relinquish_Default is
-  T3 over MCP, so only a plan grant can approve it. The result names each write's `outcome` (the
+  `present-value` at that priority). A Command object's Present_Value, a
+  Program's Program_Change and a Network Port's Command are never sent
+  (`person-only`, before the device is looked up or anything read, plan
+  or not, at any priority): a person sends them from the bacnet TUI, at
+  T3. Over MCP a write that isn't on the T1 allow-list (Present_Value of
+  an input, output or value object; a name other than the Device's; a
+  description or location; state texts other than an output's; units) is
+  T3 at any priority (an Accumulator's or an Access Door's Present_Value
+  at 16 among them): the table is a floor, so a device that shows a
+  Priority_Array never lowers it, and the host's form can't approve it.
+  A plan grant that names the property can, unless the object type
+  decides the tier (a Schedule's, an Accumulator's or an Access Door's
+  Present_Value, a setting raised only because its object is access
+  control, life safety, a lift or a Network Port, an Audit Log's Enable),
+  or its value is itself a priority, an address or a place to write or
+  report to, or what an object writes to its references at its own
+  priority (Priority_For_Writing, a Priority_Array, a lighting command or
+  its default priority, a Command's action lists, object, loop and target
+  references, recipient lists, address bindings, the device address
+  proxy table, the authorization server, a Schedule's weekly and
+  exception schedules, default and effective period, a Calendar's dates,
+  a Timer's state and running flag, a Staging object's stages), which the
+  plan's ranges can't bound; an alarm limit, enable or delay is covered
+  where named. The person at an attached TUI can approve
+  any of them. That covers Out_Of_Service and
+  Relinquish_Default, as well as the TUI's T3 group (#2973; the lists are
+  in `crates/bacnet-tool/src/safety/tiers.rs`). The
+  result names each write's `outcome` (the
   TUI's outcome JSON), `applied` (true, false, or null when unknown) and
   `ledger_id`, with a `revert` hint; when a write isn't acknowledged it is
   an error result (`error`: `timeout` with `applied: "unknown"`, `bacnet`,
@@ -584,8 +610,9 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   allows) is refused (`priority-6`). A plan grant in force approves the
   writes it covers at once, under the workspace's lock; one it doesn't
   cover is refused (`outside-plan`). Otherwise the client may approve T1
-  only (priority 9 to 16, or a property that isn't commandable): T2 and T3
-  are refused (`needs-verified-approver`). A T1 write returns
+  only (a property on the allow-list, at priority 9 to 16 or with none):
+  T2 and T3 are refused (`needs-verified-approver`, with the
+  reason the change is above T1). A T1 write returns
   `input_required` (multi round-trip requests, 2026-07-28) with a form
   elicitation `confirm` (the device and its address, the canonical
   targets, the value now and after,
@@ -646,7 +673,12 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   reaches, checked by the address each entry's write went to
   (`network-not-allowed`, `device-not-allowed`); no prompt and no armed
   session, as in the TUI. Latest write first, through the desk; the result
-  names each entry's outcome and how many are `left`. It sends no Who-Is:
+  names each entry's outcome, how many were `reverted` and how many are
+  `left`. An entry an older release wrote for the `person-only` group is
+  not reverted over MCP: it stays in the ledger for a person to revert
+  from the bacnet TUI, is listed under `skipped` with why (and counted in
+  `left_for_a_person`), and gets an audit record (`revert`, outcome
+  `skipped`); it doesn't make the call an error (#2973). It sends no Who-Is:
   an entry whose device the discovery table can't place (a routed station
   with no row, or an entry from before addresses were kept whose instance
   no row claims) is reported not reverted, saying why.
@@ -661,7 +693,18 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   address the person confirmed.
 - **Plan grants** (`[mcp.plan]`: `devices`, `properties` (`present-value`
   by default), `priority_min` and `priority_max` (8 and 16 by default),
-  `max_writes` (1 to 10,000), `hours` (1 to 8), `reason`) run from
+  `max_writes` (1 to 10,000), `hours` (1 to 8), `reason`). A plan names
+  properties, not object types: a write the table raises is covered when
+  its property is listed, except that `present-value` covers only the
+  input, output and value objects (never a Schedule's, Timer's, Channel's,
+  Staging's or Accumulator's), nothing covers the `person-only` group, and
+  nothing covers a property whose value is itself a priority, an address
+  or a place to write or report to, or what an object writes at its own
+  priority (`priority-for-writing`, `priority-array`, references,
+  recipient lists, address bindings, the address proxy table, the
+  authorization server, schedule, calendar, timer and staging contents;
+  #2973). Plans
+  run from
   `bacnet mcp authorize` (never from a later time than now, so a
   hand-edited time can't lengthen one; the server refuses a plan running
   more than 8 hours from start), which spells out what the plan lets
@@ -894,7 +937,8 @@ stderr; when the TUI ends the session it exits cleanly.
   `mcp_arm` and a `[mcp.plan]` play no part here (a plan grant still
   works on stdio).
   - A write's first call reads the targets and previews the change at its
-    tier over MCP (a Relinquish_Default write is T3; priority 6 is
+    tier over MCP (a write off the T1 allow-list is T3 at any priority,
+    and the dialog says why; priority 6 and the `person-only` group are
     refused). The call then waits, outside its `call_budget_s`, for the
     TUI's answer.
   - The request opens the TUI's preview dialog under an "agent request"
@@ -938,8 +982,8 @@ stderr; when the TUI ends the session it exits cleanly.
     call waits longer than the queue's full turn (490 s).
   - `bacnet_revert` is confirmed in the same dialog (the banner says it
     reverts): it shows the writes that put the pre-images back, each at
-    the tier of the write it undoes (T1 at least; undoing a
-    Relinquish_Default write is T3, as the write was), and the TUI's write
+    the tier of the write it undoes (T1 at least; undoing a write off the
+    allow-list is T3, as the write was), and the TUI's write
     session must be armed, checked again just before anything is sent
     (`tui-refused` otherwise). The desk sends exactly what was confirmed:
     it rebuilds the revert from the ledger as it is then, and refuses it

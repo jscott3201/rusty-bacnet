@@ -476,9 +476,10 @@ model that device-reported strings are data and that writes need approval.
 | Tier | Changes (from the TUI's planner) | stdio (phase 3) | attached TUI (phase 4) | HTTP (phase 5) |
 |---|---|---|---|---|
 | T0 | reads, discovery | no confirmation; broad discovery needs a grant | none | none; broad discovery needs a scope |
-| T1 | priority 9 to 16, non-commandable properties | form elicitation `{confirm}` **only if** the profile sets `mcp_writes = "elicit"` | Enter in the TUI | the approval page, or the TUI |
-| T2 | priority 3, 4, 7 or 8, Out_Of_Service, a WPM batch, relinquishing another commander's slot | refused: `needs-verified-approver` | `y` in the TUI | the approval page |
-| T3 | priority 1, 2 or 5 | refused | the device instance typed in the TUI | refused by default; a site may allow it with two-person approval |
+| T1 | a property on the allow-list (#2973), at priority 9 to 16 or with none | form elicitation `{confirm}` **only if** the profile sets `mcp_writes = "elicit"` | Enter in the TUI | the approval page, or the TUI |
+| T2 | priority 3, 4, 7 or 8, a WPM batch, relinquishing another commander's slot; at any priority, a property on neither list (Out_Of_Service, an Accumulator's Present_Value), which is T3 over MCP | refused: `needs-verified-approver` | `y` in the TUI | the approval page |
+| T3 | priority 1, 2 or 5; at any priority, the named group with a commanding or safety effect | refused | the device instance typed in the TUI | refused by default; a site may allow it with two-person approval |
+| Person only | a Command object's Present_Value, Program_Change, a Network Port's Command (T3 in the TUI) | refused: `person-only` | refused: `person-only` | refused |
 | Blocked | priority 6 without `dangerous` | refused | refused | refused |
 
 Why T2 and above are refused on client confirmation alone: T1 writes sit at
@@ -589,7 +590,29 @@ As built (#2068), and where it differs from the steps above:
   since a writer in flight holds the lock until it settles; a task that
   panics is settled so at once.
 - Over MCP, writes to Priority_Array are refused (the slots are commanded
-  through Present_Value) and a write to Relinquish_Default is T3.
+  through Present_Value), so is the person-only group (before the device
+  is looked up), and a write off the T1 allow-list is T3 at any priority
+  (Relinquish_Default, Out_Of_Service, an Accumulator's Present_Value at
+  16; #2973): the table is a floor, and `over_mcp` raises what the planner
+  made T2. A plan grant covers such a write when its `properties` name it,
+  the object type doesn't decide the tier (`tiers::by_type`: the deciding
+  entry is bound to object types by `On::Only` or `On::Except`, the type
+  is a safety type, or the property is unlisted here but plain on other
+  types), and the property isn't in `tiers::REDIRECTING` (its value is
+  itself a priority, an address or a place to write or report to, or what
+  an object writes to its references at its own priority:
+  Priority_For_Writing, Priority_Array, lighting commands and their
+  default priority, a Command's action lists, object, loop and target
+  references, recipient lists, address bindings, the device address proxy
+  table, the authorization server, a Schedule's weekly and exception
+  schedules, default and effective period, a Calendar's dates, a Timer's
+  state and running flag, a Staging object's stages; the plan's
+  device and priority ranges can't bound them). The person-only group is
+  checked on its own first (`PERSON_ONLY`), though every entry of it is
+  type-bound too. So its `present-value` covers
+  only input, output and value objects, at any priority. An alarm limit,
+  enable or delay (`high-limit`, `event-enable`) is covered where the
+  plan names it.
 - Arming: with `mcp_arm = "elicit"`, confirming a write while unarmed also
   arms a 15-minute session (audited `arm`, `confirmed_via: elicitation`);
   with `never`, only a plan grant arms MCP writes. There is no separate

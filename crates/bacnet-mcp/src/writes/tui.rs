@@ -356,6 +356,7 @@ mod tests {
             items: Vec::new(),
             batch: false,
             gate: Gate::Allowed(Tier::T2),
+            why: Some("a test reason"),
         }
     }
 

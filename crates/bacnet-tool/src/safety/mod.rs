@@ -5,6 +5,8 @@
 //!
 //! - [`plan`]: a requested write turned into a preview: the value to send,
 //!   the pre-image, what Present_Value will do, and the tier.
+//! - [`tiers`]: the tier of a write with no priority, by object type and
+//!   property (#2973).
 //! - [`ledger`]: every change still in effect, with its pre-image, saved to
 //!   the profile workspace after each change so it outlives a crash.
 //! - [`audit`]: the append-only `audit.jsonl`.
@@ -25,6 +27,7 @@ pub mod lock;
 mod place;
 pub mod plan;
 mod send;
+pub mod tiers;
 
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -297,6 +300,9 @@ pub struct Planned {
     pub notes: Vec<String>,
     /// Its own tier.
     pub gate: Gate,
+    /// Why its tier is above T1, in one short clause; `None` at T1 or
+    /// blocked.
+    pub why: Option<&'static str>,
 }
 
 impl Planned {
@@ -346,6 +352,10 @@ pub struct Preview {
     pub batch: bool,
     /// The whole change's tier.
     pub gate: Gate,
+    /// Why the change takes that tier when it is above T1, in one short
+    /// clause, for the confirmation: the reason of the write that sets it,
+    /// or of the batch. `None` at T1 or blocked.
+    pub why: Option<&'static str>,
 }
 
 impl Preview {

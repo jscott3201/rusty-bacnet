@@ -27,6 +27,10 @@ mod log_pages;
 mod log_records;
 mod log_records_data;
 mod netmap;
+#[cfg(test)]
+mod over_mcp_tests;
+#[cfg(test)]
+mod person_only_text_tests;
 pub(crate) mod read;
 pub(crate) mod revert;
 pub(crate) mod schema;

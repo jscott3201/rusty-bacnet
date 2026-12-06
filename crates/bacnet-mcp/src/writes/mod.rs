@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bacnet_ops::octets::hex;
 use bacnet_tool::safety::desk::{Caller, Waiting};
-use bacnet_tool::safety::{DEFAULT_MINUTES, Level, Preview, Tier};
+use bacnet_tool::safety::{DEFAULT_MINUTES, Level, Preview, Tier, tiers};
 use bacnet_types::sync::MutexExt;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -292,13 +292,15 @@ pub(crate) struct ClientElicitation {
 }
 
 impl Approver for ClientElicitation {
-    fn approve(&self, _: &str, _: &Preview, tier: Tier) -> Approval {
+    fn approve(&self, _: &str, preview: &Preview, tier: Tier) -> Approval {
         if tier != Tier::T1 {
+            let why = preview.why.map_or(String::new(), |why| format!(" ({why})"));
             return refused(
                 "needs-verified-approver",
                 format!(
-                    "a {tier:?} change needs an approver the server can verify (the TUI, in a \
-                     later release); a client's confirmation approves T1 only"
+                    "a {tier:?} change{why} needs an approver the server can verify: a plan \
+                     grant that covers it, or the person at a bacnet TUI this server is attached \
+                     to; a client's confirmation approves T1 only"
                 ),
             );
         }
@@ -335,14 +337,25 @@ pub(crate) struct PlanApprover<'a> {
 impl Approver for PlanApprover<'_> {
     fn approve(&self, _: &str, preview: &Preview, _: Tier) -> Approval {
         let outside = preview.items.iter().find(|item| {
-            !self
-                .plan
-                .covers(item.spec.device, item.spec.property, item.priority)
+            let target = (item.spec.object.object_type(), item.spec.property);
+            !self.plan.covers(item.spec.device, target, item.priority)
         });
         if let Some(item) = outside {
+            // A property the plan lists on a device it covers, still not
+            // covered: its tier comes from the object type, which a plan's
+            // names don't single out, or its value is a priority or a place
+            // to write or report to, which its ranges don't bound (#2973).
+            let target = (item.spec.object.object_type(), item.spec.property);
+            let left = self.plan.leaves_to_a_person(item.spec.device, target);
+            let why = match (tiers::reach(target.0, target.1).why(), left) {
+                (Some(why), Some(left)) => {
+                    format!(" ({why}; {left}: a person sends it from the bacnet TUI)")
+                }
+                _ => String::new(),
+            };
             return refused(
                 "outside-plan",
-                format!("{} is outside the plan grant", item.label()),
+                format!("{} is outside the plan grant{why}", item.label()),
             );
         }
         let n = u32::try_from(preview.items.len()).unwrap_or(u32::MAX);
