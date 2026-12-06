@@ -55,7 +55,7 @@ fn stored(entry: &Entry, values: &[PropertyValue]) -> Option<Stored> {
         Floats::Exact,
     );
     Some(Stored {
-        text: format.value(entry.property(), &buf),
+        text: super::super::text::value(&format, entry.property(), &buf),
         bytes: buf.to_vec(),
     })
 }

@@ -244,6 +244,11 @@ impl Entry {
     }
 }
 
+/// The file: its format and its entries.
+///
+/// A later release that adds a key to it must raise [`VERSION`]: this
+/// release refuses a key it doesn't know, and refuses a file of another
+/// version for its format, before reading anything else.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LedgerFile {

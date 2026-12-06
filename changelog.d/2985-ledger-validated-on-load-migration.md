@@ -6,4 +6,5 @@ section: Migration notes
   value a device sent that doesn't decode loads as unknown (that change
   can't be reverted). To recover, fix or delete the entry the reason names
   in `ledger.json`; the rest keep their reverts. Values show from their
-  bytes, states as numbers. In Rust, match on `OpenError`.
+  bytes, cut to 200 characters; a state read back from the file shows as
+  its number. In Rust, match on `OpenError`.

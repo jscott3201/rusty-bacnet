@@ -723,8 +723,10 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   came, loads as unknown: that change can't be reverted, and the rest
   load. The message carries none of the file's content and is cut to
   1,000 characters. Values in a confirmation and in `bacnet://ledger` are
-  shown as their bytes decode, never as the file's text, and text from the
-  file (principal, time) is cleaned and cut short. A write whose entry the
+  shown as their bytes decode, never as the file's text: a state shows as
+  its number, and a long value as its first part, saying how much of it
+  that is. Text from the file (principal, time) is cleaned and cut
+  short. A write whose entry the
   ledger couldn't load again, past its 10,000 entries, or taking the file
   past 16 MiB is refused before it is sent.
 - **Plan grants** (`[mcp.plan]`: `devices`, `properties` (`present-value`

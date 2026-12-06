@@ -715,3 +715,50 @@ fn a_date_time_value_previews_its_commanded_slot() {
     assert_eq!(before.text, "2026-10-25 07:30");
     assert_eq!(planned.occupancy, Occupancy::Ours);
 }
+
+/// The value written and Relinquish_Default, as the preview shows them,
+/// are made as the ledger makes any value's text (#2985): a string of 600
+/// octets shows only its size.
+#[test]
+fn a_long_written_value_and_default_show_their_size() {
+    let long = format!("\"{}\"", "q".repeat(600));
+    let planned = one(spec(Some(&long), 8));
+    assert_eq!(planned.value.text, "(605 octets, too long to show)");
+    let mut rows = ao1();
+    let default = PropertyValue::CharacterString("d".repeat(600));
+    rows[2].1 = Ok(Bytes::from(encoded(&[default])));
+    let preview = preview(
+        &[spec(None, 10)],
+        &[rows.into()],
+        |_, _, _| false,
+        false,
+        false,
+    );
+    let planned = preview.unwrap().items.remove(0);
+    let to = "(605 octets, too long to show)".to_string();
+    assert_eq!(
+        planned.effect,
+        Effect::Changes {
+            from: "55".into(),
+            to
+        }
+    );
+}
+
+/// An old value read during a session is shown no longer than the ledger
+/// keeps a value (#2985): a State_Text of 300 strings, read whole, is kept
+/// whole and shown as its first strings, cut and marked.
+#[test]
+fn a_long_old_value_is_kept_whole_and_shown_cut() {
+    let mut bytes = Vec::new();
+    for _ in 0..300 {
+        bytes.extend([0x75, 21, 0x00]);
+        bytes.extend([b's'; 20]);
+    }
+    let planned = state_text(Some(Ok(bytes.clone())));
+    let before = planned.before.expect("kept");
+    assert_eq!(before.bytes, bytes);
+    let count = before.text.chars().count();
+    assert!(count <= crate::safety::text::MAX_TEXT, "{count}");
+    assert!(before.text.contains("… (the first "), "{}", before.text);
+}

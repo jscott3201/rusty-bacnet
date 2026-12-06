@@ -314,7 +314,7 @@ fn stored(
     let mut buf = BytesMut::new();
     encode_property_value(&mut buf, value).map_err(|e| format!("cannot encode the value: {e}"))?;
     Ok(Stored {
-        text: format.value(property, &buf),
+        text: super::text::value(format, property, &buf),
         bytes: buf.to_vec(),
     })
 }
@@ -392,7 +392,8 @@ fn plan(
         Some(PropertyValue::Boolean(on)) => Some(on),
         _ => None,
     };
-    let default_text = default.map(|d| format.value(PropertyIdentifier::RELINQUISH_DEFAULT, d));
+    let default_text =
+        default.map(|d| super::text::value(&format, PropertyIdentifier::RELINQUISH_DEFAULT, d));
     let (priority, before, occupancy, effect) = match slots {
         Some(slots) if commandable => {
             let priority = match spec.priority {
@@ -420,7 +421,7 @@ fn plan(
             // (#2985): one that doesn't decode can't be put back.
             let before = match current {
                 Some(bytes) if super::ledger::tagged(bytes).is_ok() => Some(Stored {
-                    text: format.value(spec.property, bytes),
+                    text: super::text::value(&format, spec.property, bytes),
                     bytes: bytes.to_vec(),
                 }),
                 Some(_) => {

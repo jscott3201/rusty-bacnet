@@ -100,8 +100,11 @@ fn a_key_the_ledger_does_not_know_is_refused_where_it_starts() {
     );
 }
 
-/// A ledger of the most entries it keeps, and one of a few large values,
-/// each load in under five times the file's size (measured: 3.7 and 2.9).
+/// A ledger of the most entries it keeps, one of a few large values, and
+/// one near `MAX_FILE` of values whose text, written whole, would run to
+/// megabytes each, each load in under five times the file's size
+/// (measured: 3.7, 1.8 and 1.7; the last was 18.6 while the text was
+/// written whole).
 #[test]
 fn a_ledger_loads_in_a_few_times_its_size() {
     let _turn = one_at_a_time();
@@ -115,7 +118,17 @@ fn a_ledger_loads_in_a_few_times_its_size() {
         entry
     };
     let large: Vec<Value> = (1..=4).map(big).collect();
-    for entries in [many, large] {
+    // One opening tag around 9,998 Doubles of 5e-324, whose exact digits
+    // run to 326 characters each: written whole, megabytes of text a
+    // value. 160 of them come near `MAX_FILE`.
+    let doubles = |id: u64| {
+        let mut entry = entry(id, id);
+        let bytes = format!("3E{}3F", "55080000000000000001".repeat(9_998));
+        entry["written"] = json!({ "bytes": bytes, "text": "5" });
+        entry
+    };
+    let digits: Vec<Value> = (1..=160).map(doubles).collect();
+    for entries in [many, large, digits] {
         let (dir, size) = written(&json!({ "version": 1, "entries": entries }));
         let (loaded, held) = peak(|| Ledger::open(dir.path()));
         let count = loaded.expect("loads").entries().len();

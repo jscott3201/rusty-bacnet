@@ -52,7 +52,7 @@ fn command(value: Stored, before: Option<Stored>) -> Planned {
 }
 
 /// A write with no priority to MSV:1's State_Text, at `index` or whole.
-fn state_text(index: Option<u32>, value: &[&str], before: Option<&[&str]>) -> Planned {
+pub(super) fn state_text(index: Option<u32>, value: &[&str], before: Option<&[&str]>) -> Planned {
     let texts = |values: &[&str]| {
         let values: Vec<_> = values
             .iter()

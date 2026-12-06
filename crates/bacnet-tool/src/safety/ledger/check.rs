@@ -40,11 +40,16 @@ use bacnet_types::primitives::ObjectIdentifier;
 use serde::Deserialize;
 use serde_json::error::Category;
 
-use super::super::{FrontEnd, Stored};
+use super::super::{FrontEnd, Stored, text};
 use super::{COVERED, Entry, LedgerFile, Origin, State};
 
 /// The ledger's format: the only one this release reads, and the one it
 /// writes. Every release so far has written it.
+///
+/// A later release that writes a key this one doesn't know (in the file,
+/// an entry or a value) must raise it: this release refuses an unknown key
+/// as malformed (#2985), and only a file of another version is refused
+/// for its format, which is read before anything else.
 pub const VERSION: u32 = 1;
 
 /// The most entries a ledger keeps, each a change still in effect. A write
@@ -64,10 +69,6 @@ pub const MAX_FILE: u64 = 32 << 20;
 
 /// The largest property identifier: 22 bits.
 const MAX_PROPERTY: u32 = (1 << 22) - 1;
-
-/// The longest text a refusal carries of what the encoder said about a
-/// value, in characters.
-const MAX_DETAIL: usize = 160;
 
 /// The largest file a write is recorded into: half of [`MAX_FILE`]. What
 /// is done to the entries after their write is recorded (an applied
@@ -298,6 +299,9 @@ pub(super) fn read(path: &Path) -> Result<Option<String>, OpenError> {
     let file = match options.open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        // Linux and macOS say ELOOP for a link refused so; FreeBSD and
+        // NetBSD say EMLINK and EFTYPE, so there the file reads as
+        // unreadable rather than refused: still never followed or used.
         #[cfg(unix)]
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
             return Err(refused(Refusal::NotAFile));
@@ -414,18 +418,19 @@ fn structural(bytes: &[u8]) -> bool {
 }
 
 /// Each of `entry`'s values shown as its bytes read, by the formatter the
-/// planner uses, with no state texts: the text the file gave them isn't
-/// kept, since nothing ties it to the bytes. A state's name a device gave
-/// (a multi-state value's text) shows as its number; the name, which the
-/// device may have changed since anyway, is a read away.
+/// planner uses, with no state texts and cut as [`text::value`] cuts it:
+/// the text the file gave them isn't kept, since nothing ties it to the
+/// bytes. A state's name a device gave (a multi-state value's text) shows
+/// as its number after a reload; the name, which the device may have
+/// changed since anyway, is a read away.
 pub(super) fn shown(entry: &mut Entry) {
     let texts = StateTexts::default();
     let object_type = ObjectType::from_raw(entry.object_type);
     let format = ValueFormat::new(object_type, &texts, Floats::Exact);
     let property = entry.property();
-    entry.written.text = format.value(property, &entry.written.bytes);
+    entry.written.text = text::value(&format, property, &entry.written.bytes);
     if let Some(before) = &mut entry.before {
-        before.text = format.value(property, &before.bytes);
+        before.text = text::value(&format, property, &before.bytes);
     }
 }
 
@@ -497,24 +502,22 @@ pub(super) fn entry(entry: &Entry) -> Result<(), Fault> {
 /// Why `bytes` aren't a run of tagged values a ledger keeps, if they
 /// aren't: the encoding crate's own check ([`validate_tlv_sequence`]) of
 /// matched context tags within its nesting limit and well-formed
-/// application values, in any character set the standard defines, its
-/// word on them cut to [`MAX_DETAIL`] characters. The planner asks it of
-/// an old value read from a device, and keeps the value only when it
-/// passes.
+/// application values, in any character set the standard defines. Its
+/// word on them is an offset and fixed text, never the octets, so a
+/// refusal that carries it stays short. The planner asks it of an old
+/// value read from a device, and keeps the value only when it passes.
 pub(crate) fn tagged(bytes: &[u8]) -> Result<(), String> {
-    validate_tlv_sequence(bytes, "ledger value").map_err(|error| {
-        let mut text = error.to_string();
-        if let Some((cut, _)) = text.char_indices().nth(MAX_DETAIL) {
-            text.truncate(cut);
-        }
-        text
-    })
+    validate_tlv_sequence(bytes, "ledger value").map_err(|error| error.to_string())
 }
 
 /// An entry as the file holds it, read field by field into an [`Entry`]:
 /// with no flattened part, which would keep every key it doesn't know in
 /// memory while it reads, and refusing a key it doesn't know (no release
 /// has written another).
+///
+/// A later release that adds a key to it must raise [`VERSION`]: this
+/// release refuses a key it doesn't know, and refuses a file of another
+/// version for its format, before reading anything else.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct EntryFile {

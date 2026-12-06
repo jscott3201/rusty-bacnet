@@ -27,6 +27,7 @@ pub mod lock;
 mod place;
 pub mod plan;
 mod send;
+pub mod text;
 pub mod tiers;
 mod undo;
 
@@ -201,7 +202,13 @@ impl Gate {
     }
 }
 
-/// Application-tagged bytes as sent or read, with their display text.
+/// Application-tagged bytes as sent or read, with their display text
+/// ([`text::value`]).
+///
+/// A later release that adds a key to it must raise the ledger's
+/// [`VERSION`](ledger::VERSION): this release refuses a key it doesn't
+/// know, and refuses a file of another version for its format, before
+/// reading anything else.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stored {

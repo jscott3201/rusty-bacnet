@@ -8,8 +8,9 @@ use std::io::Read as _;
 
 use serde_json::{Value, json};
 
-use super::load_tests::{fault, file, refused, saved};
+use super::load_tests::{fault, file, refused, saved, state_text};
 use super::*;
+use crate::safety::text::MAX_TEXT;
 
 /// `file` written as the ledger in a new directory, and the directory.
 fn written(file: &Value) -> tempfile::TempDir {
@@ -31,6 +32,67 @@ fn a_value_shows_as_its_bytes_whatever_the_file_says() {
     let entry = &ledger.entries()[1];
     assert_eq!(entry.written.text, "7.5");
     assert_eq!(entry.undo().unwrap().text, "30");
+
+    // Every digit, as the write's preview shows it: 72.12346, not 72.1235.
+    let mut file = saved();
+    file["entries"][1]["written"]["bytes"] = json!("4442903f36");
+    let dir = written(&file);
+    let ledger = Ledger::open(dir.path()).unwrap();
+    assert_eq!(ledger.entries()[1].written.text, "72.12346");
+}
+
+/// One opening tag around 9,998 Doubles of 5e-324, each of whose exact
+/// digits run to 326 characters, as hex.
+fn doubles() -> String {
+    format!("3E{}3F", "55080000000000000001".repeat(9_998))
+}
+
+/// A value the formatter would write as megabytes of text is shown from
+/// its first octets, cut and marked; and a ledger of them, loaded and
+/// saved, keeps its size from one load and save to the next, so its text
+/// never grows the file.
+#[test]
+fn a_huge_value_is_shown_cut_and_its_text_never_grows_the_file() {
+    let mut file = saved();
+    for entry in file["entries"].as_array_mut().unwrap() {
+        entry["written"] = json!({ "bytes": doubles(), "text": "x" });
+    }
+    // The agent's whole State_Text, with no slot, had them before too.
+    file["entries"][2]["before"] = json!({ "bytes": doubles(), "text": "x" });
+    let dir = written(&file);
+    let first = std::fs::metadata(self::file(dir.path())).unwrap().len();
+    let ledger = Ledger::open(dir.path()).unwrap();
+    let undo = &ledger.entries()[2].undo().unwrap().text;
+    assert!(
+        undo.contains("… (the first 511 of 99982 octets)"),
+        "{undo:.40}"
+    );
+    for entry in ledger.entries() {
+        let text = &entry.written.text;
+        assert!(
+            text.chars().count() <= MAX_TEXT && text.contains("… (the first 511 of 99982 octets)")
+        );
+        assert!(text.starts_with("[3] (0.000"), "{text:.40}");
+    }
+    ledger.save().unwrap();
+    let saved = std::fs::read(self::file(dir.path())).unwrap();
+    let grown = saved.len() as u64 - first;
+    assert!(grown < 4 * 4 * MAX_TEXT as u64, "grew {grown} octets");
+    let ledger = Ledger::open(dir.path()).unwrap();
+    ledger.save().unwrap();
+    assert_eq!(std::fs::read(self::file(dir.path())).unwrap(), saved);
+}
+
+/// A later release's file, with a key this one doesn't know in the file,
+/// an entry and a value, is refused for its format, not as malformed.
+#[test]
+fn a_newer_file_is_refused_for_its_format() {
+    let mut file = saved();
+    file["version"] = json!(VERSION + 1);
+    file["note"] = json!(1);
+    file["entries"][0]["note"] = json!(1);
+    file["entries"][0]["written"]["note"] = json!(1);
+    assert_eq!(refused(&file), Refusal::Version(VERSION + 1));
 }
 
 /// A refusal says what kind of fault and where, never what the file holds
@@ -206,4 +268,29 @@ fn the_ranges_end_where_the_identifiers_do() {
 fn loads(file: &Value) -> bool {
     let dir = written(file);
     Ledger::open(dir.path()).is_ok()
+}
+
+/// A fold makes a value's text as a load does: an element write folded
+/// into an agent's whole write of 300 states, and the original put back
+/// under it, are each shown as their first states, cut and marked.
+#[test]
+fn a_fold_of_a_long_array_is_shown_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::open(dir.path()).unwrap();
+    let place = Place::default();
+    let first = state_text(Some(2), &["A"], Some(&["S2"]));
+    let id = ledger.begin(&first, "r", "t", place);
+    ledger.finish(id, Some(true), &[]);
+    let long: Vec<String> = (0..300).map(|n| format!("state {n:03}")).collect();
+    let long: Vec<&str> = long.iter().map(String::as_str).collect();
+    let id = ledger.begin(&state_text(None, &long, Some(&long)), "r", "t", place);
+    ledger.finish(id, Some(true), &[]);
+    ledger.covered(&state_text(Some(2), &["B"], Some(&[long[1]])), place);
+    let [entry] = ledger.entries() else {
+        panic!("{:?}", ledger.entries());
+    };
+    for text in [&entry.written.text, &entry.undo().unwrap().text] {
+        assert!(text.chars().count() <= MAX_TEXT, "{text}");
+        assert!(text.contains("… (the first "), "{text}");
+    }
 }
