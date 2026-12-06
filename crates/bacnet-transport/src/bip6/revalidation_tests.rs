@@ -171,3 +171,26 @@ async fn a_quiet_peer_is_checked_by_unicast_and_removed_when_silent() {
     assert_eq!(transport.lookup_vmac(peer_vmac), Some(peer_address));
     transport.stop().await.unwrap();
 }
+
+/// A start hands the table the prefixes of its link (#2971): `::1` is on
+/// the link, so it counts by itself and holds 16 peers. Counted as an
+/// off-link /64 it would hold 1,024.
+#[tokio::test]
+async fn a_started_transport_counts_an_on_link_address_singly() {
+    use super::vmac_table::{Heard, Learn, MAX_PER_ADDRESS};
+    let mut transport = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(10));
+    let _rx = transport.start().await.unwrap();
+    let learned = transport.resolver.with_state(|state, _| {
+        let now = Instant::now();
+        let learn = |n: usize| {
+            let vmac = Bip6Vmac::new([0x10, 0, n as u8]);
+            let source = std::net::SocketAddrV6::new(Ipv6Addr::LOCALHOST, 40_000 + n as u16, 0, 0);
+            state.table.learn(vmac, source, Heard::Direct, now)
+        };
+        (0..=MAX_PER_ADDRESS).map(learn).collect::<Vec<_>>()
+    });
+    let (last, rest) = learned.split_last().unwrap();
+    assert!(rest.iter().all(|learned| *learned == Learn::Bound));
+    assert_eq!(*last, Learn::SourceFull);
+    transport.stop().await.unwrap();
+}

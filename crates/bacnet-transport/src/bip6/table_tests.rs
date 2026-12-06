@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::binding_tests::{NPDU, WAIT};
+use super::binding_tests::{NPDU, WAIT, bound, counters};
 use super::binding_tests::{OTHER, OWN, PEER, PORT, addr, claimant, local_ip, nth, on_file, secs};
 use super::link::OnLink;
-use super::resolve::{Neighbours, Route};
+use super::resolve::{MAX_CHALLENGES_PER_CLAIMANT, Neighbours, RESOLUTION_TIMEOUT, Route};
 use super::resolve_counters::ResolutionCounts;
 use super::vmac_table::{
     BINDING_WINDOW, Evictions, Heard, Learn, MAX_PER_ADDRESS, MAX_PER_PREFIX,
@@ -26,10 +26,11 @@ fn table() -> VmacTable {
     table
 }
 
-/// Host `host` of the off-link /64 numbered `prefix`.
+/// Host `host` of the off-link /64 numbered `prefix`. The hosts differ in
+/// the first bits after the /64 as well as the last.
 fn remote(prefix: u16, host: u32) -> SocketAddrV6 {
     let [high, low] = [(host >> 16) as u16, host as u16];
-    let ip = Ipv6Addr::new(0x2001, 0xdb8, 0xbad, prefix, 0, 0, high, low);
+    let ip = Ipv6Addr::new(0x2001, 0xdb8, 0xbad, prefix, low, 0, high, low);
     SocketAddrV6::new(ip, PORT, 0, 0)
 }
 
@@ -141,7 +142,7 @@ fn a_flood_from_one_address_cannot_evict_a_peer_heard_directly() {
         let expected = if n < MAX_PER_ADDRESS {
             Learn::Bound
         } else {
-            Learn::Full
+            Learn::SourceFull
         };
         assert_eq!(learned, expected, "port {n}");
     }
@@ -153,7 +154,7 @@ fn a_flood_from_one_address_cannot_evict_a_peer_heard_directly() {
         let expected = if n < 5000 + MAX_PER_ADDRESS {
             Learn::Bound
         } else {
-            Learn::Full
+            Learn::SourceFull
         };
         let learned = table.learn(nth(n), flooder(n), Heard::Direct, later);
         assert_eq!(learned, expected, "port {n}");
@@ -180,12 +181,21 @@ fn an_off_link_prefix_shares_one_count_and_on_link_addresses_count_singly() {
     for n in 0..5000usize {
         let learned = table.learn(nth(n), remote(1, n as u32 + 1), Heard::Direct, t0);
         bound += usize::from(learned == Learn::Bound);
-        assert!(matches!(learned, Learn::Bound | Learn::Full));
+        assert!(matches!(learned, Learn::Bound | Learn::SourceFull));
     }
     assert_eq!(bound, MAX_PER_PREFIX);
     assert_eq!(table.len(), 1 + MAX_PER_PREFIX);
     let other = table.learn(nth(9000), remote(2, 1), Heard::Direct, t0);
     assert_eq!(other, Learn::Bound, "another /64 has its own share");
+    // So has one that differs only in its first bits.
+    let far = Ipv6Addr::new(0x2a01, 0xdb8, 0xbad, 1, 0, 0, 0, 1);
+    let far = table.learn(
+        nth(9001),
+        SocketAddrV6::new(far, PORT, 0, 0),
+        Heard::Direct,
+        t0,
+    );
+    assert_eq!(far, Learn::Bound);
 
     let before = table.len();
     let local = |n: usize| {
@@ -313,7 +323,9 @@ fn a_full_table_drops_carried_peers_first_and_carried_addresses_evict_no_direct_
 }
 
 /// A peer the table has no room for is counted, and a send waiting for its
-/// address still gets it: the answer came from where it was asked.
+/// address still gets it: the answer came from where it was asked. An
+/// address a forwarded message carried is nobody's answer, and completes
+/// nothing.
 #[test]
 fn a_peer_refused_for_want_of_room_still_completes_a_resolution() {
     let counts = ResolutionCounts::default();
@@ -328,10 +340,96 @@ fn a_peer_refused_for_want_of_room_still_completes_a_resolution() {
     assert_eq!(learned.outcome, Learn::Full);
     assert_eq!(state.table.lookup(PEER), None);
     assert_eq!(state.resolving(), 0);
+    let route = state.route(OTHER, NPDU, WAIT, t0, &counts);
+    assert!(matches!(route, Route::Wait { .. }), "{route:?}");
     let carried = state.learn(OTHER, claimant(), Heard::Carried, t0, &counts);
     assert_eq!((carried.outcome, carried.wake), (Learn::Full, false));
+    assert_eq!(state.resolving(), 1, "still waiting for the peer itself");
     let snapshot = counts.snapshot();
     assert_eq!(snapshot.peers_refused, 2);
     assert_eq!(snapshot.carried_addresses_refused, 0);
     assert_eq!(snapshot.peers_evicted, 0);
+}
+
+/// One claimant's source may have [`MAX_CHALLENGES_PER_CLAIMANT`] checks
+/// running, so a host that claims many VMACs can't hold every check and
+/// keep a device that really moved from being followed. A claim past the
+/// share takes no place and leaves the binding's hold-off alone: another
+/// claimant's check of the same binding starts at once. Off the link the
+/// share is the /64's.
+#[test]
+fn one_claimant_cannot_hold_more_than_its_share_of_the_checks() {
+    let counts = ResolutionCounts::default();
+    let t0 = Instant::now();
+    let mut state = bound(t0, &counts);
+    let peers = MAX_CHALLENGES_PER_CLAIMANT + 4;
+    for n in 0..peers {
+        state.learn(nth(n), addr(0x100 + n as u16), Heard::Direct, t0, &counts);
+    }
+    let at = t0 + secs(1);
+    for n in 0..=MAX_CHALLENGES_PER_CLAIMANT {
+        let claim = state.learn(nth(n), claimant(), Heard::Direct, at, &counts);
+        assert_eq!(claim.outcome, Learn::Conflict(addr(0x100 + n as u16)));
+        assert_eq!(claim.wake, n < MAX_CHALLENGES_PER_CLAIMANT, "claim {n}");
+    }
+    assert_eq!(state.challenging(), MAX_CHALLENGES_PER_CLAIMANT);
+    let last = nth(MAX_CHALLENGES_PER_CLAIMANT);
+    let other = state.learn(last, addr(0x67), Heard::Direct, at, &counts);
+    assert!(
+        other.wake,
+        "a second claimant's check of that binding starts"
+    );
+
+    // Two addresses of one off-link /64 are one claimant.
+    let next = MAX_CHALLENGES_PER_CLAIMANT + 1;
+    for (host, n) in (next..peers).enumerate() {
+        let claim = state.learn(nth(n), remote(7, host as u32), Heard::Direct, at, &counts);
+        assert_eq!(
+            claim.wake,
+            host < MAX_CHALLENGES_PER_CLAIMANT,
+            "host {host}"
+        );
+    }
+    assert_eq!(
+        counts.snapshot(),
+        counters(|c| {
+            c.binding_conflicts = 1 + peers as u64;
+            c.binding_challenges_started = 1 + 2 * MAX_CHALLENGES_PER_CLAIMANT as u64;
+            c.binding_challenges_limited_per_claimant = 2;
+        })
+    );
+}
+
+/// A check nothing answered moves the binding to the claimant, unless the
+/// claimant's own source holds its share by then: the VMAC is forgotten,
+/// and the refusal counted, not a move.
+#[test]
+fn a_binding_cannot_move_to_a_source_that_holds_its_share() {
+    let counts = ResolutionCounts::default();
+    let t0 = Instant::now();
+    let mut state = bound(t0, &counts);
+    let at = t0 + secs(5);
+    assert!(
+        state
+            .learn(PEER, claimant(), Heard::Direct, at, &counts)
+            .wake
+    );
+    let port = |n: usize| SocketAddrV6::new(*claimant().ip(), 1024 + n as u16, 0, 0);
+    for n in 0..MAX_PER_ADDRESS {
+        let learned = state.learn(nth(n), port(n), Heard::Direct, at + secs(1), &counts);
+        assert_eq!(learned.outcome, Learn::Bound);
+    }
+    state.poll(at + RESOLUTION_TIMEOUT, &counts);
+    assert_eq!(state.table.lookup(PEER), None);
+    assert_eq!(state.challenging(), 0);
+    assert_eq!(state.table.len(), MAX_PER_ADDRESS);
+    assert!(state.table.is_consistent());
+    assert_eq!(
+        counts.snapshot(),
+        counters(|c| {
+            c.binding_conflicts = 1;
+            c.binding_challenges_started = 1;
+            c.peers_refused_per_source = 1;
+        })
+    );
 }

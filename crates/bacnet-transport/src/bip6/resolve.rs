@@ -60,6 +60,12 @@ pub(super) const MAX_VIRTUAL: usize = 16;
 /// their own bound, apart from [`MAX_RESOLVING`], so forged claims can't use
 /// up the room a send's resolution needs.
 pub(super) const MAX_CHALLENGES: usize = 16;
+/// Most of those checks one claimant's source may have running: an address
+/// on the link, or a /64 off it, as the table counts sources. Without it a
+/// host that bound VMACs at an address which stays silent could claim them
+/// from another, hold every check for its three seconds, and keep a device
+/// that really moved from being followed.
+pub(super) const MAX_CHALLENGES_PER_CLAIMANT: usize = 2;
 const _: () = assert!(
     super::vmac_table::CHALLENGE_HOLDOFF.as_secs() >= RESOLUTION_TIMEOUT.as_secs(),
     "a binding's next check must wait for the one running to end"
@@ -176,6 +182,18 @@ struct Challenge {
     started: Instant,
     /// Queries sent so far.
     sent: u32,
+}
+
+/// What became of a claim that asked for a [`Challenge`].
+enum Check {
+    /// The check started.
+    Started,
+    /// None started: [`MAX_CHALLENGES`] are running, or the binding's
+    /// hold-off has not run out.
+    Limited,
+    /// None started: the claimant's source has
+    /// [`MAX_CHALLENGES_PER_CLAIMANT`] running.
+    ClaimantLimited,
 }
 
 /// One address being asked for its VMAC.
@@ -345,10 +363,12 @@ impl Neighbours {
     /// Binding the VMAC completes any resolution of it and ends a check of
     /// its address. A claim the table refuses is counted, and one sent to
     /// this node by unicast starts a [`Challenge`] of the address on file
-    /// when the bounds allow: [`MAX_CHALLENGES`], one per VMAC, and the
-    /// table's hold-off between two checks of one binding. A claim that
-    /// starts none changes nothing but a count. A peer the full table has
-    /// no room for is counted too, and still completes a resolution of it.
+    /// when the bounds allow: [`MAX_CHALLENGES`],
+    /// [`MAX_CHALLENGES_PER_CLAIMANT`], one per VMAC, and the table's
+    /// hold-off between two checks of one binding. A claim that starts none
+    /// changes nothing but a count. A new peer there is no room for is
+    /// counted too, by which bound refused it; heard from its own address
+    /// it still completes a resolution of it, which this node asked for.
     pub(super) fn learn(
         &mut self,
         vmac: Bip6Vmac,
@@ -371,17 +391,19 @@ impl Neighbours {
             Learn::Conflict(on_file) => {
                 counts.binding_conflict();
                 if heard == Heard::Direct {
-                    wake = self.challenge(vmac, on_file, addr, now);
-                    if wake {
-                        counts.challenge_started();
-                    } else {
-                        counts.challenge_limited();
+                    match self.challenge(vmac, on_file, addr, now) {
+                        Check::Started => {
+                            counts.challenge_started();
+                            wake = true;
+                        }
+                        Check::Limited => counts.challenge_limited(),
+                        Check::ClaimantLimited => counts.challenge_limited_per_claimant(),
                     }
                 }
             }
             Learn::Taken => counts.carried_refused(),
-            Learn::Full => {
-                counts.peer_refused();
+            Learn::Full | Learn::SourceFull => {
+                counts.peer_refused(outcome);
                 // The peer is not learned, but a send waiting on it has its
                 // answer: the datagram came from the address it asked for.
                 if heard != Heard::Carried {
@@ -401,14 +423,22 @@ impl Neighbours {
         on_file: SocketAddrV6,
         claimant: SocketAddrV6,
         now: Instant,
-    ) -> bool {
+    ) -> Check {
+        // The claimant's share comes first, so that a claimant over it
+        // neither takes a place nor uses up the binding's hold-off.
+        let source = self.table.source(*claimant.ip());
+        let running = self.challenges.values();
+        let same = |challenge: &&Challenge| self.table.source(*challenge.claimant.ip()) == source;
+        if running.filter(same).count() >= MAX_CHALLENGES_PER_CLAIMANT {
+            return Check::ClaimantLimited;
+        }
         // One per VMAC needs no test of its own: the table's hold-off
         // outlasts a check (asserted beside `MAX_CHALLENGES`).
         if self.closed.is_some()
             || self.challenges.len() >= MAX_CHALLENGES
             || !self.table.challenge_due(vmac, now)
         {
-            return false;
+            return Check::Limited;
         }
         let challenge = Challenge {
             on_file,
@@ -417,7 +447,7 @@ impl Neighbours {
             sent: 0,
         };
         self.challenges.insert(vmac, challenge);
-        true
+        Check::Started
     }
 
     /// End the resolution of `vmac`, now known to be at `addr`. Returns
@@ -591,10 +621,9 @@ impl Neighbours {
             true
         });
         for (vmac, claimant) in unanswered {
-            if self.table.rebind(vmac, claimant, now) {
-                counts.binding_moved();
-            } else {
-                counts.peer_refused();
+            match self.table.rebind(vmac, claimant, now) {
+                Learn::Bound | Learn::Moved => counts.binding_moved(),
+                refused => counts.peer_refused(refused),
             }
             counts.evicted(&mut self.table.evictions);
             self.complete(vmac, claimant, counts);

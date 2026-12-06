@@ -21,7 +21,9 @@ use super::resolve::{
 use super::resolve_counters::{Bip6ResolutionCounters, ResolutionCounts};
 use super::resolver::{DatagramSender, Driver, Resolver};
 use super::socket::{Bip6Socket, PortUse, Role};
-use super::vmac_table::{BINDING_WINDOW, CHALLENGE_HOLDOFF, Heard, Learn, MAX_VMAC_TABLE_ENTRIES};
+use super::vmac_table::{
+    BINDING_WINDOW, CHALLENGE_HOLDOFF, Heard, Learn, MAX_PER_PREFIX, MAX_VMAC_TABLE_ENTRIES,
+};
 use super::*;
 use crate::port::ReceivedNpdu;
 use crate::udp_metadata::ReceivedDatagram;
@@ -67,16 +69,19 @@ pub(super) fn nth(n: usize) -> Bip6Vmac {
 }
 
 /// The state of a running node whose VMAC is [`OWN`], which has heard
-/// [`PEER`] at [`on_file`] at `t0`.
-fn bound(t0: Instant, counts: &ResolutionCounts) -> Neighbours {
+/// [`PEER`] at [`on_file`] at `t0`. Its link is `2001:db8::/64`, so each of
+/// the tests' addresses is a source of its own.
+pub(super) fn bound(t0: Instant, counts: &ResolutionCounts) -> Neighbours {
     let mut state = Neighbours::default();
     state.table.set_own(Some(OWN));
+    let link = super::link::OnLink::new([(local_ip(), 64)]);
+    state.table.set_on_link(link);
     let learned = state.learn(PEER, on_file(), Heard::Direct, t0, counts);
     assert_eq!(learned.outcome, Learn::Bound);
     state
 }
 
-fn counters(set: impl FnOnce(&mut Bip6ResolutionCounters)) -> Bip6ResolutionCounters {
+pub(super) fn counters(set: impl FnOnce(&mut Bip6ResolutionCounters)) -> Bip6ResolutionCounters {
     let mut counters = Bip6ResolutionCounters::default();
     set(&mut counters);
     counters
@@ -783,15 +788,45 @@ async fn a_peer_the_full_table_refuses_is_still_heard() {
     assert_eq!((counters.peers_refused, counters.peers_evicted), (1, 0));
 }
 
+/// #2971: a new peer whose own source already holds its share of the table
+/// is dropped, not served: each reply to an unlearned peer costs a
+/// resolution, and one source must not spend those at will.
+#[tokio::test(start_paused = true)]
+async fn a_new_peer_over_its_sources_share_is_dropped() {
+    let mut node = Node::start().await;
+    node.resolver.with_state(|state, _| {
+        let now = Instant::now();
+        for n in 0..MAX_PER_PREFIX {
+            let learned = state
+                .table
+                .learn(nth(n), addr(0x1000 + n as u16), Heard::Direct, now);
+            assert_eq!(learned, Learn::Bound);
+        }
+    });
+    node.unicast_from(on_file()).await;
+    assert_eq!(node.handed_up(), 0);
+    assert_eq!(node.resolver.lookup(PEER), None);
+    assert_eq!(node.drops.snapshot().source_share_full, 1);
+    let counters = node.resolver.counters();
+    assert_eq!(
+        (counters.peers_refused_per_source, counters.peers_refused),
+        (1, 0)
+    );
+}
+
 /// A peer that sends from two addresses is visible without debug logging:
 /// the drops warn, naming the VMAC and both addresses, at most once per
-/// interval with the number dropped since.
+/// interval with the number dropped since and how many VMACs they were for.
 #[tokio::test(start_paused = true)]
 async fn binding_conflict_drops_warn_once_per_interval() {
     let drops = ReceiveDrops::default();
-    assert_eq!(drops.binding_conflict(PEER, on_file(), claimant()), Some(1));
-    assert_eq!(drops.binding_conflict(PEER, on_file(), claimant()), None);
-    assert_eq!(drops.binding_conflict(OTHER, on_file(), claimant()), None);
+    let conflict = |vmac| drops.binding_conflict(vmac, on_file(), claimant());
+    assert_eq!(conflict(PEER), Some((1, 1)));
+    assert_eq!(conflict(PEER), None);
+    assert_eq!(conflict(OTHER), None);
     tokio::time::sleep(crate::warn_throttle::WARNING_INTERVAL).await;
-    assert_eq!(drops.binding_conflict(PEER, on_file(), claimant()), Some(3));
+    // Two VMACs since the last warning: the one it names is not the only.
+    assert_eq!(conflict(PEER), Some((3, 2)));
+    tokio::time::sleep(crate::warn_throttle::WARNING_INTERVAL).await;
+    assert_eq!(conflict(PEER), Some((1, 1)));
 }

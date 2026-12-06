@@ -4,7 +4,10 @@
 //! own set (`bip::ReceiveCounters`, #1624): the two drop for different
 //! reasons.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use bacnet_types::sync::MutexExt;
 
 use tracing::{debug, error, warn};
 
@@ -123,6 +126,11 @@ pub struct Bip6ReceiveCounters {
     /// [`Bip6ResolutionCounters`](super::Bip6ResolutionCounters) counts what
     /// the table then does about it.
     pub source_binding_conflict: u64,
+    /// The same kinds of frame from a new peer whose own source already
+    /// holds its whole share of the neighbour table, 16 peers for an
+    /// address on the link and 1,024 for a /64 off it, none of which may
+    /// give way yet (#2971). The frame is dropped and the peer not learned.
+    pub source_share_full: u64,
     /// NPDUs dropped because the channel to the network layer was full: the
     /// network layer is falling behind.
     pub npdu_channel_full: u64,
@@ -180,6 +188,8 @@ pub(super) enum DropReason {
     UnanswerableSource,
     /// [`Bip6ReceiveCounters::source_binding_conflict`].
     SourceBindingConflict,
+    /// [`Bip6ReceiveCounters::source_share_full`].
+    SourceShareFull,
     /// [`Bip6ReceiveCounters::npdu_channel_full`].
     NpduChannelFull,
     /// [`Bip6ReceiveCounters::npdu_channel_closed`].
@@ -239,6 +249,7 @@ pub(super) struct ReceiveDrops {
     own_vmac_source: AtomicU64,
     unanswerable_source: AtomicU64,
     source_binding_conflict: AtomicU64,
+    source_share_full: AtomicU64,
     npdu_channel_full: AtomicU64,
     npdu_channel_closed: AtomicU64,
     naks_suppressed: AtomicU64,
@@ -247,7 +258,13 @@ pub(super) struct ReceiveDrops {
     vmac_collision: WarnThrottle,
     result_nak: WarnThrottle,
     binding_conflict: WarnThrottle,
+    /// The VMACs of the binding conflicts since the last warning, at most
+    /// [`CONFLICT_VMACS`] of them.
+    conflict_vmacs: Mutex<Vec<Bip6Vmac>>,
 }
+
+/// Most distinct VMACs a binding-conflict warning counts.
+const CONFLICT_VMACS: usize = 16;
 
 impl ReceiveDrops {
     fn counter(&self, reason: DropReason) -> &AtomicU64 {
@@ -271,6 +288,7 @@ impl ReceiveDrops {
             DropReason::OwnVmacSource => &self.own_vmac_source,
             DropReason::UnanswerableSource => &self.unanswerable_source,
             DropReason::SourceBindingConflict => &self.source_binding_conflict,
+            DropReason::SourceShareFull => &self.source_share_full,
             DropReason::NpduChannelFull => &self.npdu_channel_full,
             DropReason::NpduChannelClosed => &self.npdu_channel_closed,
             DropReason::NakSuppressed => &self.naks_suppressed,
@@ -327,24 +345,33 @@ impl ReceiveDrops {
     /// Log a frame dropped because its source VMAC is bound to `on_file`
     /// and it came from `claimant` (#2837): a device that changed address,
     /// one that sends from two addresses, or a forgery. It warns at most
-    /// once per interval, naming the latest and the number dropped since
-    /// the last warning, since anyone can send one; the rest log at debug.
-    /// Returns the number reported, when it warns.
+    /// once per interval, naming the latest, the number dropped since the
+    /// last warning and how many VMACs they were for (counted up to
+    /// [`CONFLICT_VMACS`]), since anyone can send one; the rest log at
+    /// debug. More than one VMAC says the warning names only one of
+    /// several peers. Returns both numbers, when it warns.
     pub(super) fn binding_conflict(
         &self,
         vmac: Bip6Vmac,
         on_file: std::net::SocketAddrV6,
         claimant: std::net::SocketAddrV6,
-    ) -> Option<u64> {
+    ) -> Option<(u64, usize)> {
+        let mut seen = self.conflict_vmacs.locked();
+        if seen.len() < CONFLICT_VMACS && !seen.contains(&vmac) {
+            seen.push(vmac);
+        }
         let dropped = self.binding_conflict.note();
-        match dropped {
-            Some(dropped) => warn!(
+        let reported = dropped.map(|dropped| (dropped, std::mem::take(&mut *seen).len()));
+        drop(seen);
+        match reported {
+            Some((dropped, vmacs)) => warn!(
                 ?vmac,
                 %on_file,
                 %claimant,
                 dropped,
+                vmacs,
                 "BIP6: dropping frames whose source VMAC is bound to another address \
-                 (frames since the last warning)"
+                 (frames, and VMACs up to 16, since the last warning)"
             ),
             None => debug!(
                 ?vmac,
@@ -353,7 +380,7 @@ impl ReceiveDrops {
                 "BIP6: dropping a frame whose source VMAC is bound to another address"
             ),
         }
-        dropped
+        reported
     }
 
     /// Log a BVLC-Result NAK, as a foreign device's BBMD sends to refuse a
@@ -397,6 +424,7 @@ impl ReceiveDrops {
             own_vmac_source: get(&self.own_vmac_source),
             unanswerable_source: get(&self.unanswerable_source),
             source_binding_conflict: get(&self.source_binding_conflict),
+            source_share_full: get(&self.source_share_full),
             npdu_channel_full: get(&self.npdu_channel_full),
             npdu_channel_closed: get(&self.npdu_channel_closed),
             naks_suppressed: get(&self.naks_suppressed),

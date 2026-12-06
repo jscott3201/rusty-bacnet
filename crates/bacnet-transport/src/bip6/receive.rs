@@ -268,18 +268,31 @@ impl Receiver {
             self.own(reason);
             return None;
         }
-        if let Some(on_file) = self.source_bound_elsewhere(&message, peer, received) {
-            self.drops.count(DropReason::SourceBindingConflict);
-            self.drops
-                .binding_conflict(message.source_vmac(), on_file, peer);
-            return None;
+        match self.source_refused(&message, peer, received) {
+            Some(SourceRefusal::BoundElsewhere(on_file)) => {
+                self.drops.count(DropReason::SourceBindingConflict);
+                self.drops
+                    .binding_conflict(message.source_vmac(), on_file, peer);
+                return None;
+            }
+            Some(SourceRefusal::ShareFull) => {
+                self.drops.count(DropReason::SourceShareFull);
+                debug!(
+                    vmac = ?message.source_vmac(),
+                    %peer,
+                    "BIP6: dropping a frame from a new peer whose source holds its share of the table"
+                );
+                return None;
+            }
+            None => {}
         }
         self.dispatch(message, peer, received).await
     }
 
-    /// Learn the sender of `message` from the datagram's source. When the
-    /// frame is to be dropped because its source VMAC is bound to another
-    /// address (#2837), return that address.
+    /// Learn the sender of `message` from the datagram's source, and say
+    /// why the frame is to be dropped, if it is: its source VMAC is bound
+    /// to another address (#2837), or it is a new peer whose own source
+    /// holds its whole share of the table (#2971).
     ///
     /// The network layer knows a peer by its VMAC alone, so a frame handed
     /// up under a VMAC bound elsewhere would pass as the bound peer's, and
@@ -291,7 +304,11 @@ impl Receiver {
     /// A new peer the full table has no room for is another matter: its
     /// VMAC is nobody else's, so its frame is handed up and answered
     /// without being learned, as a Virtual-Address-Resolution is. Dropping
-    /// it would let whoever filled the table silence every newcomer.
+    /// it would let whoever filled the table silence every newcomer. Each
+    /// reply to it costs a resolution, though, so a new peer refused by its
+    /// own source's share is dropped: there the sender has only itself, or
+    /// its /64, to blame, and serving it would let one source spend this
+    /// node's resolutions at will.
     ///
     /// An Address-Resolution is exempt: its answer goes to the datagram's
     /// source and needs no table entry, so a node that moved can still find
@@ -303,12 +320,12 @@ impl Receiver {
     /// forwarding BBMD. Its original address is learned from the function
     /// payload in `dispatch`. A source no node sends from is never learned:
     /// nothing could be sent back to it.
-    fn source_bound_elsewhere(
+    fn source_refused(
         &self,
         message: &Bvll6<'_>,
         peer: SocketAddrV6,
         received: &ReceivedDatagram,
-    ) -> Option<SocketAddrV6> {
+    ) -> Option<SourceRefusal> {
         let function = message.function();
         if !matches!(
             function,
@@ -330,8 +347,9 @@ impl Receiver {
         };
         match self.neighbours.learn(message.source_vmac(), peer, heard) {
             Learn::Conflict(on_file) if function != Bvlc6Function::ADDRESS_RESOLUTION => {
-                Some(on_file)
+                Some(SourceRefusal::BoundElsewhere(on_file))
             }
+            Learn::SourceFull => Some(SourceRefusal::ShareFull),
             _ => None,
         }
     }
@@ -763,4 +781,12 @@ impl Receiver {
         }
         address
     }
+}
+
+/// Why a frame is dropped for its source VMAC.
+enum SourceRefusal {
+    /// The VMAC is bound to this other address.
+    BoundElsewhere(SocketAddrV6),
+    /// The VMAC is new, and its source holds its whole share of the table.
+    ShareFull,
 }

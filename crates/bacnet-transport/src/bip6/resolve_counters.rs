@@ -76,6 +76,11 @@ pub struct Bip6ResolutionCounters {
     /// started within ten seconds: one a claim started, which may still be
     /// running, or one a send started.
     pub binding_challenges_limited: u64,
+    /// Refused claims sent to this node by unicast that started no check
+    /// because their source had two running already: an address on this
+    /// node's link, or a /64 off it. Such a claim takes none of the sixteen
+    /// places and leaves the binding's ten seconds untouched.
+    pub binding_challenges_limited_per_claimant: u64,
     /// Virtual-Address-Resolutions sent for those checks.
     pub binding_challenge_queries_sent: u64,
     /// Bindings that moved to another address: a claim whose check of the
@@ -94,12 +99,23 @@ pub struct Bip6ResolutionCounters {
     /// rule: an address on this node's link may hold 16 peers, and a /64
     /// off it 1,024 (#2971).
     pub peers_evicted_per_source: u64,
-    /// New peers the table did not take for want of room: every peer that
-    /// could give way had been heard directly within the last five minutes,
-    /// or the newcomer's address was only a carried one and the rest were
-    /// heard directly. A frame from such a peer is still handed up and
-    /// answered.
+    /// New peers the full table did not take: every peer that could give
+    /// way had been heard directly within the last five minutes, or the
+    /// newcomer's address was only a carried one and the rest were heard
+    /// directly. A frame from such a peer is still handed up and answered,
+    /// and each reply to it resolves its address anew, with up to three
+    /// Address-Resolutions to the group. A binding that could not move to
+    /// its claimant after an unanswered check, for want of room, is counted
+    /// here or in `peers_refused_per_source`, by the bound that refused it.
     pub peers_refused: u64,
+    /// New peers the table did not take because their own source held its
+    /// whole share, 16 for an address on the link and 1,024 for a /64 off
+    /// it, and none of those peers could give way. A frame from such a peer
+    /// is dropped (`source_share_full` in the receive counters); one named
+    /// in a forwarded message is not learned. It also counts a binding that
+    /// could not move to a claimant for the same reason, after a check
+    /// nothing answered: that VMAC is then forgotten.
+    pub peers_refused_per_source: u64,
     /// Answers to the start-up probe from a node on the link that already
     /// uses this node's VMAC (#2971). With a configured Device instance the
     /// first is probed again before the start is refused.
@@ -132,12 +148,14 @@ pub(super) struct ResolutionCounts {
     binding_conflicts: AtomicU64,
     binding_challenges_started: AtomicU64,
     binding_challenges_limited: AtomicU64,
+    binding_challenges_limited_per_claimant: AtomicU64,
     binding_challenge_queries_sent: AtomicU64,
     bindings_moved: AtomicU64,
     carried_addresses_refused: AtomicU64,
     peers_evicted: AtomicU64,
     peers_evicted_per_source: AtomicU64,
     peers_refused: AtomicU64,
+    peers_refused_per_source: AtomicU64,
     probe_collisions: AtomicU64,
     probe_off_link_ignored: AtomicU64,
 }
@@ -198,6 +216,9 @@ impl ResolutionCounts {
     pub(super) fn challenge_limited(&self) {
         add(&self.binding_challenges_limited, 1);
     }
+    pub(super) fn challenge_limited_per_claimant(&self) {
+        add(&self.binding_challenges_limited_per_claimant, 1);
+    }
     pub(super) fn challenge_query_sent(&self) {
         add(&self.binding_challenge_queries_sent, 1);
     }
@@ -223,8 +244,14 @@ impl ResolutionCounts {
         add(&self.peers_evicted, evictions.full);
         add(&self.peers_evicted_per_source, evictions.per_source);
     }
-    pub(super) fn peer_refused(&self) {
-        add(&self.peers_refused, 1);
+    /// Count a new peer refused for want of room, by the bound that
+    /// refused it.
+    pub(super) fn peer_refused(&self, refused: super::vmac_table::Learn) {
+        if refused == super::vmac_table::Learn::SourceFull {
+            add(&self.peers_refused_per_source, 1);
+        } else {
+            add(&self.peers_refused, 1);
+        }
     }
 
     /// The counts so far.
@@ -248,12 +275,16 @@ impl ResolutionCounts {
             binding_conflicts: get(&self.binding_conflicts),
             binding_challenges_started: get(&self.binding_challenges_started),
             binding_challenges_limited: get(&self.binding_challenges_limited),
+            binding_challenges_limited_per_claimant: get(
+                &self.binding_challenges_limited_per_claimant
+            ),
             binding_challenge_queries_sent: get(&self.binding_challenge_queries_sent),
             bindings_moved: get(&self.bindings_moved),
             carried_addresses_refused: get(&self.carried_addresses_refused),
             peers_evicted: get(&self.peers_evicted),
             peers_evicted_per_source: get(&self.peers_evicted_per_source),
             peers_refused: get(&self.peers_refused),
+            peers_refused_per_source: get(&self.peers_refused_per_source),
             probe_collisions: get(&self.probe_collisions),
             probe_off_link_ignored: get(&self.probe_off_link_ignored),
         }
