@@ -236,11 +236,13 @@ async fn nothing_to_put_back_sends_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let mut site = armed_site(dir.path()).await;
     written(&mut site, dir.path(), 42, 8).await;
-    // The file the call reads now says entry 1's old value is unknown.
+    // The file the call reads now says entry 1 is a write with no slot
+    // (so no priority, #2985) whose old value is unknown.
     let path = dir.path().join("ledger.json");
     let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     file["entries"][0]["before"] = Value::Null;
     file["entries"][0]["commandable"] = json!(false);
+    file["entries"][0]["priority"] = Value::Null;
     std::fs::write(&path, file.to_string()).unwrap();
     let mut undo = asking(dir.path(), revert(3, &[1])).await;
     let (_agent, answer) = site.pump_while(&mut undo).await;

@@ -31,7 +31,8 @@ const RESERVED: u8 = 8;
 /// and `? help`. `COV` and `FD` are the footprint: subscriptions held on
 /// devices, and the foreign-device registration with its state (shown only
 /// with one). An armed write session turns the bar red with its countdown;
-/// `ledger n` counts changes still in effect; `MCP n`, agents attached to
+/// `ledger n` counts changes still in effect (`ledger refused` when the
+/// ledger file can't be used, #2985); `MCP n`, agents attached to
 /// the profile's MCP listener while it listens (`MCP off` when it
 /// couldn't start), with `, n to confirm` while their writes wait here.
 pub(super) fn status_bar(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
@@ -141,7 +142,9 @@ fn status_parts(app: &App, theme: &Theme, bar: Style) -> Vec<Part> {
         Some(None) => parts.push(Part::new(3, vec![span("MCP off", bar)])),
         None => {}
     }
-    if !app.safety.ledger.is_empty() {
+    if app.safety.refused.is_some() {
+        parts.push(Part::new(7, vec![span("ledger refused", bar)]));
+    } else if !app.safety.ledger.is_empty() {
         parts.push(Part::new(
             7,
             vec![span(format!("ledger {}", app.safety.ledger.len()), bar)],

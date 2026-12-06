@@ -32,7 +32,7 @@ use bacnet_transport::port::TransportPort;
 use serde_json::{Map, Value, json};
 
 use super::audit::{Audit, Context, utc_now};
-use super::ledger::{COVERED, Entry, Ledger, Origin, Place};
+use super::ledger::{COVERED, Entry, Ledger, OpenError, Origin, Place};
 use super::lock::{WorkspaceLock, lock};
 use super::place::{Asked, Unsent, revert_address, turn, turn_asking};
 use super::plan::{self, PRE_READ, PreRead};
@@ -154,6 +154,8 @@ pub struct Desk {
     _lock: Option<WorkspaceLock>,
     /// Why there is no ledger to write to.
     missing: String,
+    /// The ledger file's own error, when that is why (#2985).
+    refused: Option<OpenError>,
     /// Whose front end the ledger's entries and the audit records name.
     origin: Origin,
 }
@@ -164,15 +166,19 @@ pub const NO_WORKSPACE: &str =
 
 impl Desk {
     /// Open `workspace`'s audit log, then take its lock and open its
-    /// ledger, for `origin`'s front end. Without a workspace, or when
-    /// another process holds the lock, the desk has no ledger and
+    /// ledger, for `origin`'s front end. Without a workspace, when another
+    /// process holds the lock, or when the ledger file can't be read or is
+    /// refused (#2985), the desk has no ledger and
     /// [`missing`](Self::missing) says why; the audit log is still open.
+    /// Without a ledger it records no write, so it sends none and never
+    /// writes over a refused file, and it lets the lock go.
     pub fn open(workspace: Option<&Path>, context: Context, origin: Origin) -> Self {
         let mut desk = Self {
             ledger: None,
             audit: None,
             _lock: None,
             missing: String::new(),
+            refused: None,
             origin: origin.clone(),
         };
         let Some(dir) = workspace else {
@@ -191,14 +197,23 @@ impl Desk {
             }
         }
         let front_end = origin.front_end.name().to_string();
-        match lock(dir, &front_end).and_then(|held| Ok((held, Ledger::open(dir)?))) {
-            Ok((held, ledger)) => {
+        let held = match lock(dir, &front_end) {
+            Ok(held) => held,
+            Err(error) => {
+                tracing::warn!("{error}");
+                desk.missing = error;
+                return desk;
+            }
+        };
+        match Ledger::open(dir) {
+            Ok(ledger) => {
                 desk._lock = Some(held);
                 desk.ledger = Some(ledger.written_by(origin));
             }
             Err(error) => {
-                tracing::warn!("{error}");
-                desk.missing = error;
+                tracing::error!("{error}");
+                desk.missing = error.to_string();
+                desk.refused = Some(error);
             }
         }
         desk
@@ -245,9 +260,16 @@ impl Desk {
     }
 
     /// Why there is no ledger: no workspace, the audit log couldn't be
-    /// opened, or another process holds the lock.
+    /// opened, another process holds the lock, or the ledger file couldn't
+    /// be read or was refused.
     pub fn missing(&self) -> Option<&str> {
         self.ledger.is_none().then_some(self.missing.as_str())
+    }
+
+    /// The ledger file's error, when the desk has no ledger because the
+    /// file couldn't be read or was refused (#2985).
+    pub fn ledger_error(&self) -> Option<&OpenError> {
+        self.refused.as_ref()
     }
 
     /// Append an audit record for `caller`, with its fields; a failure is
@@ -431,12 +453,12 @@ impl Desk {
             .iter()
             .map(|item| ledger.begin(item, run_id(), &at, place))
             .collect();
-        if !self.save() {
-            // Nothing goes out that the ledger couldn't record first.
-            if let Some(ledger) = &mut self.ledger {
-                for id in &ids {
-                    ledger.finish(*id, Some(false), &backup);
-                }
+        // Nothing goes out that the ledger couldn't record first, nor
+        // anything it couldn't load again (#2985).
+        if let Err(error) = ledger.save_recorded() {
+            tracing::error!("{error}");
+            for id in &ids {
+                ledger.finish(*id, Some(false), &backup);
             }
             // The save may have failed only at the directory sync, with
             // the `sending` rows already in the file: put the file back as
@@ -444,9 +466,8 @@ impl Desk {
             // this save fail before its rename too, the next holder of the
             // lock settles those rows as unknown.
             self.save();
-            return self
-                .not_sent(caller, preview, "the ledger could not be saved")
-                .await;
+            let why = format!("the ledger could not be saved: {error}");
+            return self.not_sent(caller, preview, &why).await;
         }
         for item in &preview.items {
             self.audit_write(

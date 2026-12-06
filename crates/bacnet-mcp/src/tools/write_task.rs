@@ -228,7 +228,8 @@ async fn desk_refusal(desk: &Desk, caller: &McpCaller<'_>, error: &ToolError, pr
 }
 
 /// The workspace's desk, under its lock; refused when another front end
-/// holds it (the TUI, say), with nothing sent.
+/// holds it (the TUI, say), or its ledger file can't be used (#2985), with
+/// nothing sent.
 pub(crate) async fn open<T: TransportPort + 'static>(
     ctx: &Ctx<T>,
     workspace: &Workspace,
@@ -237,7 +238,10 @@ pub(crate) async fn open<T: TransportPort + 'static>(
     let origin = Origin::mcp(ctx.principal.clone());
     let mut desk = Desk::open(Some(&workspace.dir), context(workspace), origin);
     if let Some(why) = desk.missing() {
-        let error = ToolError::refused("workspace-locked", why.to_string());
+        let error = match desk.ledger_error() {
+            Some(error) => ToolError::ledger(error),
+            None => ToolError::refused("workspace-locked", why.to_string()),
+        };
         desk.record(
             caller,
             "write",

@@ -19,7 +19,7 @@
 
 mod manage;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bacnet_client::client::BACnetClient;
@@ -118,19 +118,27 @@ fn context(options: &SafetyOptions, local: &str) -> Context {
     }
 }
 
+/// The ledger file in `workspace` to list, without its lock: its entries,
+/// or none and why it can't be used (#2985).
+fn listed(workspace: Option<&Path>) -> (Vec<Entry>, Option<String>) {
+    match workspace.map(Ledger::open) {
+        Some(Ok(ledger)) => (ledger.entries().to_vec(), None),
+        Some(Err(error)) => (Vec::new(), Some(error.to_string())),
+        None => (Vec::new(), None),
+    }
+}
+
 /// Open the ledger alone, to list it without a client (a passive session).
 pub(crate) async fn ready_offline(sink: &EventSink, options: &SafetyOptions) {
-    let ledger = options
-        .workspace
-        .as_deref()
-        .and_then(|dir| Ledger::open(dir).ok());
+    let (ledger, refused) = listed(options.workspace.as_deref());
     tell(
         sink,
         SafetyEvent::Ready {
             policy: options.policy.clone(),
             workspace: false,
             run: run_id().into(),
-            ledger: ledger.map(|l| l.entries().to_vec()).unwrap_or_default(),
+            ledger,
+            refused,
         },
     )
     .await;
@@ -145,7 +153,7 @@ pub(crate) async fn keep_offline(options: &SafetyOptions, level: Level) {
     };
     let audit = Audit::open(dir, context(options, "-"));
     let kept = lock(dir, "tui").and_then(|held| {
-        let mut ledger = Ledger::open(dir)?;
+        let mut ledger = Ledger::open(dir).map_err(|error| error.to_string())?;
         ledger.keep_all();
         ledger.save()?;
         drop(held);
@@ -333,13 +341,11 @@ pub(crate) async fn run<T: TransportPort + 'static, J: Lent>(
         missing: None,
     };
     runner.desk.settle_abandoned(&caller).await;
-    let ledger = match (runner.desk.ledger(), &options.workspace) {
-        (Some(ledger), _) => ledger.entries().to_vec(),
-        // Locked by another session: still list it.
-        (None, Some(dir)) => Ledger::open(dir)
-            .map(|l| l.entries().to_vec())
-            .unwrap_or_default(),
-        (None, None) => Vec::new(),
+    let (ledger, refused) = match runner.desk.ledger() {
+        Some(ledger) => (ledger.entries().to_vec(), None),
+        // Locked by another session: still list it, or say why it can't
+        // be used.
+        None => listed(options.workspace.as_deref()),
     };
     tell(
         sink,
@@ -348,6 +354,7 @@ pub(crate) async fn run<T: TransportPort + 'static, J: Lent>(
             workspace: options.workspace.is_some(),
             run: run_id().into(),
             ledger,
+            refused,
         },
     )
     .await;

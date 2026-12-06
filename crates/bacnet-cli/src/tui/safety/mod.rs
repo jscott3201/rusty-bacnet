@@ -137,6 +137,10 @@ pub(crate) enum SafetyEvent {
         run: String,
         /// The ledger, entries from earlier runs included.
         ledger: Vec<Entry>,
+        /// Why the ledger file can't be used, naming it, when it can't
+        /// (#2985): it was refused or couldn't be read, so none of its
+        /// entries are listed or reverted, and no write is recorded.
+        refused: Option<String>,
     },
     /// Armed for this many minutes.
     Armed {

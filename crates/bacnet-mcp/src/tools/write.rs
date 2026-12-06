@@ -573,8 +573,17 @@ async fn preview<T: TransportPort + 'static>(
 ) -> Result<Step, ToolError> {
     let client = ctx.client()?;
     // Without the workspace's lock: the ledger file says which slots are
-    // ours, and the retry reads everything again under the lock.
-    let ledger = Ledger::open(&workspace.dir).ok();
+    // ours, and the retry reads everything again under the lock. A file
+    // that can't be used refuses the write before anything is read or
+    // asked (#2985): no write could be recorded in it.
+    let ledger = match Ledger::open(&workspace.dir) {
+        Ok(ledger) => Some(ledger),
+        Err(error) => {
+            let error = ToolError::ledger(&error);
+            audit_refusal(workspace, caller, "write", &error, json!({})).await;
+            return Err(error);
+        }
+    };
     let mut preview = desk::prepare(
         client.low_level(),
         client.limits(),

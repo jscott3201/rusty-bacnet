@@ -592,6 +592,20 @@ fn an_unreadable_element_leaves_the_pre_image_unknown_and_says_why() {
     assert_eq!(state_text(None).before, None, "never read");
 }
 
+/// An old value that doesn't decode (a string cut short) is no pre-image:
+/// the ledger keeps only what it can load again (#2985), so the write
+/// can't be reverted, and the note says why.
+#[test]
+fn an_old_value_that_does_not_decode_is_no_pre_image() {
+    let planned = state_text(Some(Ok(vec![0x75, 0x05, 0x00])));
+    assert_eq!(planned.before, None);
+    assert!(
+        planned.notes.iter().any(|n| n == UNDECODED),
+        "{:?}",
+        planned.notes
+    );
+}
+
 /// Index 0 is the array's length: a resize, never reverted, even with
 /// the old length in hand.
 #[test]

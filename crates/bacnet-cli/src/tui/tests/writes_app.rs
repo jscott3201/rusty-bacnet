@@ -20,6 +20,7 @@ fn ready(app: &mut App, workspace: bool, ledger: Vec<Entry>) {
             workspace,
             run: "this-run".into(),
             ledger,
+            refused: None,
         }),
     );
 }

@@ -96,7 +96,7 @@ fn unknown() -> Entry {
         commandable: false,
         before: None,
         written: Stored {
-            bytes: vec![0x73, 0x00, b'L', b'o', b'w'],
+            bytes: vec![0x74, 0x00, b'L', b'o', b'w'],
             text: "\"Low\"".into(),
         },
         state: State::Applied,

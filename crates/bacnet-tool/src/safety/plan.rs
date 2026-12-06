@@ -61,6 +61,11 @@ impl From<Vec<RawRow>> for PreRead {
 #[doc(hidden)]
 pub const RESIZE: &str = "a resize can't be reverted";
 
+/// Why a write whose old value, as read, doesn't decode has no pre-image:
+/// the ledger keeps only what it can load again (#2985).
+#[doc(hidden)]
+pub const UNDECODED: &str = "the old value read doesn't decode, so this can't be reverted";
+
 /// Why priority 6 is refused.
 pub(crate) const PRIORITY_6: &str = "priority 6 is reserved for minimum on and off times \
      (Clause 19.2.3); a profile with dangerous = true allows it";
@@ -411,11 +416,17 @@ fn plan(
             if spec.priority.is_some() {
                 notes.push("not commandable: the priority is not sent (Clause 19.2.1)".into());
             }
+            // The ledger keeps only an old value it can load again
+            // (#2985): one that doesn't decode can't be put back.
             let before = match current {
-                Some(bytes) => Some(Stored {
+                Some(bytes) if super::ledger::tagged(bytes).is_ok() => Some(Stored {
                     text: format.value(spec.property, bytes),
                     bytes: bytes.to_vec(),
                 }),
+                Some(_) => {
+                    notes.push(UNDECODED.into());
+                    None
+                }
                 None => {
                     notes.push(unknown.clone().unwrap_or_else(|| {
                         "the old value could not be read, so this can't be reverted".into()

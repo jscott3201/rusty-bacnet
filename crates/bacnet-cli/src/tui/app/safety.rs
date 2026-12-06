@@ -62,6 +62,9 @@ pub(crate) struct SafetyState {
     pub(crate) armed: Option<Armed>,
     /// The ledger as the worker last reported it.
     pub(crate) ledger: Vec<Entry>,
+    /// Why the ledger file can't be used, naming it (#2985): none of its
+    /// entries are listed, and no write can be recorded.
+    pub(crate) refused: Option<String>,
     /// The reason typed in the arm form, until the worker confirms.
     pending_reason: String,
     /// A Prepare, Execute or Revert the worker hasn't answered yet; the
@@ -657,12 +660,22 @@ impl App {
                 workspace,
                 run,
                 ledger,
+                refused,
             } => {
                 self.safety.policy = Some(policy);
                 self.safety.workspace = workspace;
                 self.safety.run = run;
                 self.safety.ledger = ledger;
                 let left = self.safety.leftovers();
+                // A ledger file that can't be used is shown at once: the
+                // ledger view says why, naming the file.
+                if refused.is_some() && self.overlay == Overlay::None {
+                    self.overlay = modal(Modal::Ledger {
+                        notice: None,
+                        confirm: false,
+                    });
+                }
+                self.safety.refused = refused;
                 if left > 0 && self.overlay == Overlay::None {
                     let notice = format!(
                         "{left} change(s) left by an earlier session are still recorded. Revert them (R) or check the devices."

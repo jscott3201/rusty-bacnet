@@ -451,7 +451,9 @@ fn ledger(app: &App, notice: Option<&str>, confirm: bool, theme: &Theme) -> Vec<
     if let Some(notice) = notice {
         lines.push(Line::styled(notice.to_string(), theme.warn()));
     }
-    if app.safety.ledger.is_empty() {
+    if let Some(refused) = &app.safety.refused {
+        lines.push(Line::styled(super::sanitize(refused), theme.danger()));
+    } else if app.safety.ledger.is_empty() {
         lines.push(Line::raw("No changes in effect."));
     }
     for entry in &app.safety.ledger {

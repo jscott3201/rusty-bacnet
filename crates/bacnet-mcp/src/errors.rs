@@ -106,6 +106,19 @@ impl ToolError {
         }
     }
 
+    /// The workspace's ledger file couldn't be used (#2985): refused
+    /// (`ledger-refused`: it isn't a ledger this release could have
+    /// written, so nothing is reverted from it and no write recorded in
+    /// it), or unreadable (`ledger-unreadable`). The message names the file
+    /// and why; the file is left as it is either way.
+    pub(crate) fn ledger(error: &bacnet_tool::safety::ledger::OpenError) -> Self {
+        let reason = match error.refusal() {
+            Some(_) => "ledger-refused",
+            None => "ledger-unreadable",
+        };
+        Self::refused(reason, error.to_string())
+    }
+
     /// Why a revert of a ledger entry kept by its instance alone (written
     /// before #2560) wasn't sent, its device not placed (#2824): two or
     /// more addresses may be it, or its one claim didn't answer as it.

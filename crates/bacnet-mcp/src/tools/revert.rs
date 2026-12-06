@@ -233,10 +233,11 @@ pub(crate) async fn run<T: TransportPort + 'static>(
             ToolError::refused("write-not-granted", "no workspace for the ledger")
         })?;
     // Checked before the lock: an entry that isn't this principal's, or a
-    // device out of reach, refuses the call with nothing sent.
+    // device out of reach, refuses the call with nothing sent. So does a
+    // ledger file that can't be used (#2985): nothing is reverted from it.
     let entries = Ledger::open(&workspace.dir)
         .map(|l| l.entries().to_vec())
-        .unwrap_or_default();
+        .map_err(|error| ToolError::ledger(&error))?;
     if let Some(ids) = &wanted {
         for id in ids {
             match entries.iter().find(|e| e.id == *id) {
