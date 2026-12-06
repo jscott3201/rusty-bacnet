@@ -443,15 +443,23 @@ impl BACnetServer {
     /// `machine_room_id` names the Positive Integer Value object served as
     /// Machine_Room_ID. Any other object type raises a protocol error
     /// (VALUE_OUT_OF_RANGE). Omit it to keep the "no room number" default.
-    #[pyo3(signature = (instance, name, machine_room_id=None))]
+    /// `members` fills Group_Members with the group's lifts or escalators;
+    /// any other object type raises a protocol error (VALUE_OUT_OF_RANGE).
+    /// Group_Mode, Landing_Calls and Landing_Call_Control are served only
+    /// while one of them is a Lift (#2961).
+    #[pyo3(signature = (instance, name, machine_room_id=None, *, members=None))]
     fn add_elevator_group(
         &self,
         instance: u32,
         name: &str,
         machine_room_id: Option<PyObjectIdentifier>,
+        members: Option<Vec<PyObjectIdentifier>>,
     ) -> PyResult<()> {
-        let obj = elevator_group(instance, name, machine_room_id.map(|oid| oid.to_rust()))
+        let mut obj = elevator_group(instance, name, machine_room_id.map(|oid| oid.to_rust()))
             .map_err(to_py_err)?;
+        for member in members.unwrap_or_default() {
+            obj.add_member(member.to_rust()).map_err(to_py_err)?;
+        }
         self.push_pending(Box::new(obj))
     }
 

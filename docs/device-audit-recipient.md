@@ -14,9 +14,24 @@ association, overlap health, and the single pair-owner election. Provisioning al
 While a complete target or source runtime is active, `Audit_Notification_Recipient` is readable,
 required and writable, appears in Property_List and RPM REQUIRED, and has one
 Device-owned value. Its metadata retains the optional base table code and active
-Audit Reporting condition. Device Audit_Level and Auditable_Operations are not
-made mandatory. An endpoint session's server role is the full server
-(#2617), whose policy decides each write.
+Audit Reporting condition. The Device serves Audit_Level and
+Auditable_Operations beside it, also required and writable (#2960), and while
+it does they select the operations on the Device itself in place of the
+Reporter's. They start at level DEFAULT, which inherits the Reporter's, and
+every operation but READ, NOTIFICATION and SUBSCRIPTION; set them with
+`DeviceObject::set_audit_policy`, or in Python with
+`configure_audit_recipient(..., audit_level=..., auditable_operations=...)`.
+
+That change cuts both ways. With the default selection, writes to the Device,
+DeviceCommunicationControl, ReinitializeDevice, backup and restore are recorded
+even when the Reporter's own selection leaves them out. A Reporter that
+selects READ, SUBSCRIPTION or NOTIFICATION no longer gets those records for
+the Device unless the Device's selection includes them too: to audit reads of
+the Device, add READ through `set_audit_policy` or the Python
+`auditable_operations` keyword.
+
+An endpoint session's server role is the full server (#2617), whose policy
+decides each write.
 
 The standalone target uses immutable explicitly configured local or routed Device
 bindings. A routed binding whose network is this device's own number, once the

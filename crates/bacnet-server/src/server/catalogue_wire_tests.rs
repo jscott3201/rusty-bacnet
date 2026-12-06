@@ -42,13 +42,14 @@ const DEVICE_INSTANCE: u32 = 2175;
 const CATALOGUE_TYPES: usize = 64;
 /// Values an RPM ALL reads over the catalogue: every row but Property_List.
 /// A row added or dropped changes it: the Device segmenting by default
-/// added two (#2617).
-const VALUES_READ: usize = 1144;
+/// added two (#2617), and the Schedule's Event_State went (#2961).
+const VALUES_READ: usize = 1143;
 /// Rows a write over the wire is refused for access: the rows without a
 /// write route and the Out_Of_Service rows, the arrays that read empty
 /// included (#2305). The Device segmenting by default added its
-/// APDU_Segment_Timeout and Max_Segments_Accepted (#2617).
-const REFUSED_ROWS: usize = 692;
+/// APDU_Segment_Timeout and Max_Segments_Accepted (#2617); the Schedule's
+/// read-only Event_State went (#2961).
+const REFUSED_ROWS: usize = 691;
 /// Types the built-in table creates. A table entry changes it.
 const CREATED_TYPES: usize = 27;
 /// Types DeleteObject removes: all but Device and Network Port.

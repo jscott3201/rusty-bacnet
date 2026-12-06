@@ -89,22 +89,24 @@ fn rpm_device_property_metadata_pics_and_database_are_exact() {
         for state in [0, 1, 2, 1, 0] {
             *clock.0.lock().unwrap() = (state == 1).then_some(frame);
             db.set_clock_reader((state != 0).then(|| clock.clone() as Arc<dyn ClockReader>));
-            let mut optional = vec![
-                P::DESCRIPTION,
+            let mut optional = vec![P::DESCRIPTION, P::LAST_RESTART_REASON, P::DEVICE_UUID];
+            optional.sort_by_key(|p| p.to_raw());
+            // The Device runs both COV services, and with a clock both time
+            // synchronizations, which require these rows (#2959).
+            let mut required = required.clone();
+            required.extend([
                 P::ACTIVE_COV_SUBSCRIPTIONS,
-                P::LAST_RESTART_REASON,
                 P::ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS,
-                P::DEVICE_UUID,
-            ];
+            ]);
             if state == 1 {
-                optional.extend([
+                required.extend([
                     P::LOCAL_DATE,
                     P::LOCAL_TIME,
                     P::UTC_OFFSET,
                     P::DAYLIGHT_SAVINGS_STATUS,
                 ]);
             }
-            optional.sort_by_key(|p| p.to_raw());
+            required.sort_by_key(|p| p.to_raw());
             let mut all = required.clone();
             all.extend(&optional);
             all.sort_by_key(|p| p.to_raw());

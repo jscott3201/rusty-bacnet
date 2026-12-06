@@ -224,7 +224,7 @@ pub fn representatives() -> Vec<Box<dyn BACnetObject>> {
             Default::default(),
             1476,
         )),
-        boxed(ElevatorGroupObject::new(1, "EG-1")),
+        boxed(lift_group()),
         boxed(EscalatorObject::new(1, "ESC-1")),
         boxed(LiftObject::new(1, "LIFT-1", 3)),
         boxed(StagingObject::new(1, "STG-1", staging_config())),
@@ -237,6 +237,14 @@ pub fn representatives() -> Vec<Box<dyn BACnetObject>> {
         .into_iter()
         .map(|object| object.expect("a catalogue object builds from its fixed arguments"))
         .collect()
+}
+
+/// An Elevator Group holding the catalogue's Lift, so it serves the rows of
+/// a group of lifts (Table 12-76 footnote 1, #2961).
+fn lift_group() -> Result<ElevatorGroupObject, Error> {
+    let mut group = ElevatorGroupObject::new(1, "EG-1")?;
+    group.add_member(ObjectIdentifier::new(ObjectType::LIFT, 1)?)?;
+    Ok(group)
 }
 
 fn boxed<O: BACnetObject + 'static>(

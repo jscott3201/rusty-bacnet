@@ -359,6 +359,7 @@ impl BACnetServer {
             audit_notification_sink: None,
             audit_reporters: None,
             audit_recipient: Arc::new(std::sync::Mutex::new(None)),
+            audit_recipient_policy: Default::default(),
             device_bindings: std::collections::BTreeMap::new(),
             forwarding_configuration_started: Arc::new(AtomicBool::new(false)),
             start_in_flight: Arc::new(AtomicBool::new(false)),

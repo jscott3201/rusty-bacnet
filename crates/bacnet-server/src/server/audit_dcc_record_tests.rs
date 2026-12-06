@@ -241,9 +241,25 @@ async fn refused_dcc_requests_write_no_record() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn dcc_records_follow_the_reporters_operations_delay_and_confirmation() {
-    // A Reporter that audits neither DCC operation writes no DCC record.
-    let mut f = server(reporter()).await;
+async fn dcc_records_follow_the_devices_operations_delay_and_confirmation() {
+    // A Device that audits neither DCC operation writes no DCC record, under
+    // a Reporter that selects both: the Device's own Auditable_Operations
+    // select the operations on it (Clause 19.6.3, #2960).
+    let mut f = server(dcc_reporter()).await;
+    let mut operations = AuditOperationFlags::empty();
+    operations.insert(AuditOperation::WRITE);
+    f.server
+        .db
+        .write()
+        .await
+        .get_mut(&oid(ObjectType::DEVICE, 10))
+        .unwrap()
+        .device_authority_internal()
+        .unwrap()
+        .set_audit_policy(bacnet_objects::audit::ObjectAuditPolicy {
+            operations: Some(operations),
+            ..Default::default()
+        });
     f.server.config_mut().dcc_policy = DccPolicy::LegacyPermissive;
     carried_out(dcc(&f, EnableDisable::DISABLE_INITIATION, Some(1), None).await);
     expire_dcc(&f).await;

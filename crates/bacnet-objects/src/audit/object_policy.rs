@@ -1,5 +1,5 @@
-//! Optional instance-owned Audit overrides: Analog and Binary Values, and
-//! the Color and Color Temperature objects (#1525).
+//! Optional instance-owned Audit overrides: Analog and Binary Values, the
+//! Color and Color Temperature objects (#1525), and the Device (#2960).
 use crate::prelude::*;
 use crate::{
     common,
@@ -24,7 +24,11 @@ pub enum AuditPriorityPolicy {
 }
 
 /// Independently optional Audit properties owned by an Analog Value, a Binary
-/// Value, a Color object or a Color Temperature object.
+/// Value, a Color object or a Color Temperature object. The Device keeps
+/// both of its fields set instead and serves them while it serves its
+/// recipient, as
+/// [`DeviceObject::set_audit_policy`](crate::device::DeviceObject::set_audit_policy)
+/// describes.
 ///
 /// Provisioning any field opts that instance into the implemented Audit property
 /// subset. Absent fields inherit the associated Reporter. DEFAULT level and a
