@@ -146,3 +146,24 @@ fn the_confirmation_names_the_entries_and_their_old_values() {
     rewritten.written.bytes = vec![0x44, 0x42, 0x20, 0, 0];
     assert_ne!(base, digest(&[rewritten]), "written");
 }
+
+/// A revert whose two values show alike in the confirmation, each cut
+/// before they differ, says they differ (#2985); one shown apart doesn't.
+#[test]
+fn the_confirmation_says_when_values_differ_past_what_it_shows() {
+    // Description: two strings apart in the last character, given texts
+    // of 100 characters as long ones load.
+    let mut change = entry(1, (1, 28), None, (Some("73006161"), "73006162"));
+    let long = |last: char| format!("\"{}{last}\"", "w".repeat(99));
+    change.written.text = long('b');
+    change.before.as_mut().unwrap().text = long('a');
+    let note = format!("note: {}", text::DIFFERS_UNSHOWN);
+    let shown = message(std::slice::from_ref(&change), AddressStyle::Bip);
+    assert!(shown.contains(&note), "{shown}");
+    change.written.text = "\"abc\"".into();
+    let shown = message(&[change], AddressStyle::Bip);
+    assert!(
+        shown.contains("-> \"www") && !shown.contains(&note),
+        "{shown}"
+    );
+}

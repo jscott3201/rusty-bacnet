@@ -137,7 +137,7 @@ async fn a_value_shows_as_its_bytes_whatever_the_file_says() {
     let written = entry["written"].as_str().unwrap();
     let at = entry["at"].as_str().unwrap();
     assert!(
-        written.starts_with("\"") && written.chars().count() <= 256,
+        written.starts_with("(first 169 of 204 characters) \"") && written.chars().count() <= 256,
         "{written}"
     );
     assert!(at.chars().count() <= 40, "{at}");

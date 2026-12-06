@@ -63,16 +63,12 @@ fn a_huge_value_is_shown_cut_and_its_text_never_grows_the_file() {
     let first = std::fs::metadata(self::file(dir.path())).unwrap().len();
     let ledger = Ledger::open(dir.path()).unwrap();
     let undo = &ledger.entries()[2].undo().unwrap().text;
-    assert!(
-        undo.contains("… (the first 511 of 99982 octets)"),
-        "{undo:.40}"
-    );
+    let mark = "(first 511 of 99982 octets) [3] (0.000";
+    assert!(undo.starts_with(mark), "{undo:.40}");
     for entry in ledger.entries() {
         let text = &entry.written.text;
-        assert!(
-            text.chars().count() <= MAX_TEXT && text.contains("… (the first 511 of 99982 octets)")
-        );
-        assert!(text.starts_with("[3] (0.000"), "{text:.40}");
+        assert!(text.chars().count() <= MAX_TEXT && text.ends_with('…'));
+        assert!(text.starts_with(mark), "{text:.40}");
     }
     ledger.save().unwrap();
     let saved = std::fs::read(self::file(dir.path())).unwrap();
@@ -291,6 +287,6 @@ fn a_fold_of_a_long_array_is_shown_cut() {
     };
     for text in [&entry.written.text, &entry.undo().unwrap().text] {
         assert!(text.chars().count() <= MAX_TEXT, "{text}");
-        assert!(text.contains("… (the first "), "{text}");
+        assert!(text.starts_with("(first "), "{text}");
     }
 }

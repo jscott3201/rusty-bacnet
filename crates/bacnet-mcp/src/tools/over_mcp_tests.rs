@@ -1,14 +1,16 @@
 //! The tier a write takes over MCP (#2973): the table is a floor at any
 //! priority, so a Present_Value off the allow-list that a device sends at
 //! 16 (an Accumulator's, a vendor object's) is T3 here, where the TUI asks
-//! `y`; a plain value at 16 stays T1.
+//! `y`; a plain value at 16 stays T1. And what the write's confirmation
+//! says of two values it shows alike (#2985).
 
 use bacnet_ops::DeviceAddress;
+use bacnet_ops::target::AddressStyle;
 use bacnet_tool::safety::{Effect, Gate, Occupancy, Planned, Preview, Stored, Tier, WriteSpec};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 
-use super::write::over_mcp;
+use super::write::{message, over_mcp};
 
 /// A one-write preview of `object_type`'s Present_Value at priority 16,
 /// planned at `tier`.
@@ -67,4 +69,27 @@ fn a_raised_present_value_at_16_is_t3_over_mcp() {
     let mut plain = at_16(ObjectType::ANALOG_VALUE, Tier::T1);
     assert_eq!(over_mcp(&mut plain, Tier::T1), Tier::T1);
     assert_eq!((plain.gate, plain.why), (Gate::Allowed(Tier::T1), None));
+}
+
+/// A write whose old and new values show alike in the confirmation, each
+/// cut before they differ, says they differ (#2985); one shown apart
+/// doesn't.
+#[test]
+fn the_confirmation_says_when_values_differ_past_what_it_shows() {
+    let mut preview = at_16(ObjectType::ANALOG_VALUE, Tier::T1);
+    let long = |last: u8| Stored {
+        bytes: vec![last],
+        text: format!("\"{}{}\"", "w".repeat(99), char::from(last)),
+    };
+    preview.items[0].before = Some(long(b'a'));
+    preview.items[0].value = long(b'b');
+    let note = format!("note: {}", bacnet_tool::safety::text::DIFFERS_UNSHOWN);
+    let shown = message(&preview, Tier::T1, AddressStyle::Bip);
+    assert!(shown.contains(&note), "{shown}");
+    preview.items[0].before = Some(Stored::null());
+    let shown = message(&preview, Tier::T1, AddressStyle::Bip);
+    assert!(
+        shown.contains(": NULL -> \"www") && !shown.contains(&note),
+        "{shown}"
+    );
 }

@@ -22,7 +22,7 @@ use bacnet_ops::octets::hex;
 use bacnet_ops::target::AddressStyle;
 use bacnet_tool::safety::desk::STALE;
 use bacnet_tool::safety::ledger::Entry;
-use bacnet_tool::safety::{Gate, Tier, plan};
+use bacnet_tool::safety::{Gate, Tier, plan, text};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::ObjectType;
 use serde_json::{Map, Value, json};
@@ -154,7 +154,9 @@ fn digest(entries: &[Entry]) -> String {
 
 /// What the client is asked to confirm: each entry's revert, its target at
 /// its address (as the link writes it, `style`), from the value its write
-/// left to the one put back. Values came from devices, so are cleaned.
+/// left to the one put back. Values came from devices, so are cleaned; a
+/// change whose two values show alike here though their bytes differ says
+/// so.
 fn message(entries: &[Entry], style: AddressStyle) -> String {
     let mut message = String::from(
         "Confirm this T1 revert (WriteProperty): put back what these writes replaced. Each \
@@ -165,10 +167,14 @@ fn message(entries: &[Entry], style: AddressStyle) -> String {
             .address
             .as_ref()
             .map_or_else(|| "where it is found".into(), |at| at.styled(style));
-        let undo = entry.undo().map(|undo| undo.text).unwrap_or_default();
-        let (now, _) = crate::untrusted::clean(&entry.written.text, 80);
-        let (to, _) = crate::untrusted::clean(&undo, 80);
+        let undo = entry.undo();
+        let shown = |text: &str| crate::untrusted::clean(text, 80).0;
+        let now = shown(&entry.written.text);
+        let to = shown(undo.as_ref().map_or("", |undo| undo.text.as_str()));
         message.push_str(&format!("- {} at {at}: {now} -> {to}\n", entry.label()));
+        if undo.is_some_and(|undo| text::differs_unshown(&entry.written, &undo, shown)) {
+            message.push_str(&format!("  note: {}\n", text::DIFFERS_UNSHOWN));
+        }
     }
     message.push_str("Values are as the ledger's bytes read.");
     message

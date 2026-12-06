@@ -23,7 +23,7 @@ use bacnet_ops::target::AddressStyle;
 use bacnet_tool::safety::audit::{Audit, Context};
 use bacnet_tool::safety::desk::{self, Caller};
 use bacnet_tool::safety::ledger::Ledger;
-use bacnet_tool::safety::{FrontEnd, Gate, Preview, Tier, WriteSpec, item_json, tiers};
+use bacnet_tool::safety::{FrontEnd, Gate, Preview, Tier, WriteSpec, item_json, text, tiers};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
@@ -689,6 +689,12 @@ fn ask(
     (arm, style): (Option<u32>, AddressStyle),
     state: String,
 ) -> InputRequiredResult {
+    form(message(preview, tier, style), arm, state)
+}
+
+/// What the confirmation of `preview` at `tier` says. A change whose old
+/// and new values show alike here though their bytes differ says so.
+pub(super) fn message(preview: &Preview, tier: Tier, style: AddressStyle) -> String {
     // The address too: the confirmation is bound to it (#2560).
     let mut message = format!(
         "Confirm this {tier:?} BACnet write ({}) to device {} at {}:\n",
@@ -696,11 +702,14 @@ fn ask(
         preview.device,
         preview.address.styled(style)
     );
+    let shown = |text: &str| crate::untrusted::clean(text, 80).0;
     for item in &preview.items {
         let before = item.before.as_ref().map_or("NULL", |b| b.text.as_str());
-        let (now, _) = crate::untrusted::clean(before, 80);
-        let (to, _) = crate::untrusted::clean(&item.value.text, 80);
+        let (now, to) = (shown(before), shown(&item.value.text));
         message.push_str(&format!("- {}: {now} -> {to}\n", item.label()));
+        if (item.before.as_ref()).is_some_and(|b| text::differs_unshown(b, &item.value, shown)) {
+            message.push_str(&format!("  note: {}\n", text::DIFFERS_UNSHOWN));
+        }
         if let bacnet_tool::safety::Effect::Changes { from, to } = &item.effect {
             let (from, _) = crate::untrusted::clean(from, 80);
             let (to, _) = crate::untrusted::clean(to, 80);
@@ -711,7 +720,7 @@ fn ask(
         }
     }
     message.push_str("Values are as the device reports them.");
-    form(message, arm, state)
+    message
 }
 
 /// The `input_required` result of a write or revert (#2968): the form

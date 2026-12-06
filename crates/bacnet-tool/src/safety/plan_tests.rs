@@ -718,12 +718,13 @@ fn a_date_time_value_previews_its_commanded_slot() {
 
 /// The value written and Relinquish_Default, as the preview shows them,
 /// are made as the ledger makes any value's text (#2985): a string of 600
-/// octets shows only its size.
+/// characters shows its start, after how many of its octets were read.
 #[test]
-fn a_long_written_value_and_default_show_their_size() {
+fn a_long_written_value_and_default_show_their_start() {
+    let start = |letter: &str| format!("(first 512 of 605 octets) \"{}…", letter.repeat(172));
     let long = format!("\"{}\"", "q".repeat(600));
     let planned = one(spec(Some(&long), 8));
-    assert_eq!(planned.value.text, "(605 octets, too long to show)");
+    assert_eq!(planned.value.text, start("q"));
     let mut rows = ao1();
     let default = PropertyValue::CharacterString("d".repeat(600));
     rows[2].1 = Ok(Bytes::from(encoded(&[default])));
@@ -735,7 +736,7 @@ fn a_long_written_value_and_default_show_their_size() {
         false,
     );
     let planned = preview.unwrap().items.remove(0);
-    let to = "(605 octets, too long to show)".to_string();
+    let to = start("d");
     assert_eq!(
         planned.effect,
         Effect::Changes {
@@ -760,5 +761,5 @@ fn a_long_old_value_is_kept_whole_and_shown_cut() {
     assert_eq!(before.bytes, bytes);
     let count = before.text.chars().count();
     assert!(count <= crate::safety::text::MAX_TEXT, "{count}");
-    assert!(before.text.contains("… (the first "), "{}", before.text);
+    assert!(before.text.starts_with("(first "), "{}", before.text);
 }

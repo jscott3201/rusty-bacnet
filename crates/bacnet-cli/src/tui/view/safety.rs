@@ -4,6 +4,7 @@
 
 use bacnet_ops::label::object_label;
 use bacnet_ops::target::AddressStyle;
+use bacnet_tool::safety::{Stored, text};
 use bacnet_types::enums::EnableDisable;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -177,6 +178,13 @@ fn value_text(text: &str) -> String {
     }
 }
 
+/// The line under a change whose two values show alike in the dialog
+/// though their bytes differ (#2985).
+fn unshown(a: &Stored, b: &Stored, theme: &Theme) -> Option<Line<'static>> {
+    text::differs_unshown(a, b, value_text)
+        .then(|| Line::styled(format!("  ({})", text::DIFFERS_UNSHOWN), theme.warn()))
+}
+
 fn item_lines(item: &Planned, theme: &Theme) -> Vec<Line<'static>> {
     let mut lines = vec![Line::styled(item.label(), theme.accent())];
     let before = item.before.as_ref().map(|b| value_text(&b.text));
@@ -195,6 +203,7 @@ fn item_lines(item: &Planned, theme: &Theme) -> Vec<Line<'static>> {
             before.as_deref().unwrap_or("?"),
         )));
     }
+    lines.extend((item.before.as_ref()).and_then(|b| unshown(b, &item.value, theme)));
     match &item.effect {
         Effect::Changes { from, to } => lines.push(Line::styled(
             format!(
@@ -306,11 +315,13 @@ fn revert_lines(revert: &Revert, style: AddressStyle, theme: &Theme) -> Vec<Line
         group.device
     ))];
     for entry in &group.entries {
-        let undo = entry.undo().map_or("?".into(), |u| value_text(&u.text));
+        let undo = entry.undo();
+        let to = undo.as_ref().map_or("?".into(), |u| value_text(&u.text));
         lines.push(Line::styled(entry.label(), theme.accent()));
         let by = written_by(entry);
         let now = value_text(&entry.written.text);
-        lines.push(Line::raw(format!("  {now} -> {undo}{by}")));
+        lines.push(Line::raw(format!("  {now} -> {to}{by}")));
+        lines.extend(undo.and_then(|undo| unshown(&entry.written, &undo, theme)));
     }
     if !revert.rest.is_empty() {
         lines.push(Line::styled(
