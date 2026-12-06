@@ -15,6 +15,10 @@ use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::{Error, NetworkReject, RemoteError};
 use serde_json::{Value, json};
 
+/// The longest message a ledger refusal carries, in characters: room for
+/// a long workspace path and the reason (#2985).
+const LEDGER_MESSAGE: usize = 1_000;
+
 /// Why a tool call failed.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ToolError {
@@ -104,6 +108,21 @@ impl ToolError {
             claims: Some(Value::Array(claims)),
             retry_after_s: None,
         }
+    }
+
+    /// The workspace's ledger file couldn't be used (#2985): refused
+    /// (`ledger-refused`: it isn't a ledger this release could have
+    /// written, so nothing is reverted from it and no write recorded in
+    /// it), or unreadable (`ledger-unreadable`). The message names the file
+    /// and why, never what the file holds, cleaned and cut to
+    /// [`LEDGER_MESSAGE`] characters; the file is left as it is either way.
+    pub(crate) fn ledger(error: &bacnet_tool::safety::ledger::OpenError) -> Self {
+        let reason = match error.refusal() {
+            Some(_) => "ledger-refused",
+            None => "ledger-unreadable",
+        };
+        let (message, _) = crate::untrusted::clean(&error.to_string(), LEDGER_MESSAGE);
+        Self::refused(reason, message)
     }
 
     /// Why a revert of a ledger entry kept by its instance alone (written

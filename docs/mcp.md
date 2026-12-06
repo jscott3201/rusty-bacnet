@@ -355,7 +355,7 @@ under its own account and budget, and a cancelled read sends nothing more.
 | `bacnet://alarms` | each device in reach: its first page of GetEventInformation, as far as the read's budget goes (`unread` past it, `errors` per device) | a poll every 60 s; an update when the events change |
 | `bacnet://device/{instance}/alarms` | one device's first page of events | the same, for one device. A session's per-device alarm URIs, on listen streams and legacy subscriptions alike, count against its 64-URI bound (the acknowledgment leaves out the rest), so the poll reads at most that many devices |
 | `bacnet://session` | level (`read-only`, `write-session` while a session or plan grant is in force, `write-session (expired)`), `writes` (`not offered`, or the mode, arming and what the client may confirm), `expires` (seconds left in an armed session), `grants` (a plan grant: in force, used, budget, expiry; `used` is null and `count_unavailable` says why when the plan's write count can't be trusted, so its writes are refused), limits, the request meter (`requests_last_10_s`, and of those `agents_requests_last_10_s`, every MCP caller's), the principal's watches and the hub's footprint (points, subscribed, polled, requests, lagged notifications, `cov_multiple_ignored`, the COV-multiple notifications none of its watches answers, lifetime); `routed_paths` (#2667): `paths`, each routed path holding more than the default 228 octets (`router` in the link's own form, `network`, `max_npdu`, `source`: `default`, `configured` or `learned`, `configured_max_npdu`, `learned_max_npdu` and `below_minimum_reject_seen`), and the counters `too_long_reject_drops` and `below_minimum_reject_drops`, which say why requests through a router may time out, `off_path_answer_drops`, answers refused because they came by another path than their request took (#2831), and `network_number_disagreements`, windows of answers about the client's network number that decided nothing because the answers disagreed or may have: two numbers, one a router on the link routes to, or an answer that may have been lost (#2826) (read-only: the server sets no limit); on a BACnet/SC profile, `transport_security` (#2871): `transport`, `connected`, `hub` (`primary` or `failover`), `key_exchange_policy` with `key_exchange_policy_note` when it is not the default, and `tls`, what the hub connection negotiated, `null` while it is not connected (`side`, `key_exchange_policy`, `key_exchange_policy_note`, `key_exchange_fips_fallback`, true when a configured `prefer-hybrid` fell back to `classical-only` because the TLS library's FIPS module cannot run ML-KEM on this CPU, `key_exchange_group`, `key_exchange_kind`, `tls_version`, `cipher_suite`, `handshake`, `hello_retry`, `leaf` with `public_key` and `signature`, `leaf_authentication`, `presented`, `presented_omitted`, `peer_name` and `key_pin`, the hub check's outcomes (#2855), `peer_chain_limit`, the limit the connection was made under (#2902), and `peer_signature_scheme`, the scheme of the hub's handshake signature by IANA name such as `ecdsa_secp256r1_sha256`, `not-observed` on a resumed session (#2904); only `leaf` describes authentication, and only the leaf certificate), with a `note` that a failed handshake is never by itself a reason to lower the policy (what a hybrid group protects: [the post-quantum note](sc-post-quantum.md)); the connection state and `tls` are read one after the other, so across a reconnect they can describe neighbouring connections (read-only: the policy is the profile's `key_exchange`; `bacnet mcp` refuses `--sc-key-exchange`); on a session attached to the TUI, `tui.armed`, read-only: whether the TUI's write session is armed, so a write could be confirmed there now | an update when this server arms a session, a write spends a plan grant's budget, or the armed session or the plan grant runs out (announced when it ends, with no request needed) (#2160) |
-| `bacnet://ledger` | this principal's ledger entries in effect (`ledger_id`, target, value written, what undoes it, state, time), read from the profile workspace's `ledger.json`; empty without writes | an update when one of this server's writes is recorded as `sending`, and again when it settles (two updates, folded into one when they come close together); when a revert settles; and when it settles an entry left `sending` as unknown. A write the device refused announces its `sending` row and then the row's removal, so the ledger ends as it was. The TUI's own changes to the shared ledger aren't announced (#2160) |
+| `bacnet://ledger` | this principal's ledger entries in effect (`ledger_id`, target, value written, what undoes it, state, time), read from the profile workspace's `ledger.json`; empty without writes, and empty with the reason under `refused` when the file can't be used (#2985) | an update when one of this server's writes is recorded as `sending`, and again when it settles (two updates, folded into one when they come close together); when a revert settles; and when it settles an entry left `sending` as unknown. A write the device refused announces its `sending` row and then the row's removal, so the ledger ends as it was. The TUI's own changes to the shared ledger aren't announced (#2160) |
 
 A watched point is read from the hub, which sends nothing. An unwatched one
 is read once. Each device's alarms are read at most once a minute, whoever
@@ -707,6 +707,29 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   revert is checked against the policy where the desk finds the entry's
   device, in its local form, and an attached revert only goes to the
   address the person confirmed.
+- **A ledger file that can't be used** (#2985). The ledger is read as
+  untrusted input: a file this release couldn't have written (not a
+  regular file, over 32 MiB, another format, over 10,000 entries, an id
+  used twice, or an entry whose target, priority or values no write
+  records) is refused whole and left as it is. Every write and revert is
+  then refused (`ledger-refused`, or `ledger-unreadable` when the file
+  can't be read; the message names the file and why) with nothing read or
+  sent, and `bacnet://ledger` lists no entries. When the reason names an
+  entry, fix or delete that entry in `ledger.json` and the others keep
+  their reverts; or move the file aside and revert its changes by hand
+  from it (each entry gives the device, object, property, priority and the
+  old value's bytes in hex). The next call reads it again. An old value a
+  device returned that doesn't decode, which an older release kept as it
+  came, loads as unknown: that change can't be reverted, and the rest
+  load. The message carries none of the file's content and is cut to
+  1,000 characters. Values in a confirmation and in `bacnet://ledger` are
+  shown as their bytes decode, never as the file's text: a state shows as
+  its number, and a long value as its first part, after a mark saying
+  how much of it that is. A confirmation whose old and new values show
+  alike though their bytes differ says so. Text from the file
+  (principal, time) is cleaned and cut short. A write whose entry the
+  ledger couldn't load again, past its 10,000 entries, or taking the file
+  past 16 MiB is refused before it is sent.
 - **Plan grants** (`[mcp.plan]`: `devices`, `properties` (`present-value`
   by default), `priority_min` and `priority_max` (8 and 16 by default),
   `max_writes` (1 to 10,000), `hours` (1 to 8), `reason`). A plan names

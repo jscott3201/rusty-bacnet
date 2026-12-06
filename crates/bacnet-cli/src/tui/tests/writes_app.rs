@@ -1,6 +1,7 @@
 //! Write sessions in `update` alone, with the worker's reports scripted:
 //! arming and its form, expiry on the app's clock, the flags-only refusal,
-//! the exit guard on a double Ctrl-C, and the leftover ledger at launch.
+//! the exit guard on a double Ctrl-C, the leftover ledger at launch, and
+//! a change whose two values show alike.
 
 use insta::assert_snapshot;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
@@ -20,6 +21,7 @@ fn ready(app: &mut App, workspace: bool, ledger: Vec<Entry>) {
             workspace,
             run: "this-run".into(),
             ledger,
+            refused: None,
         }),
     );
 }
@@ -329,4 +331,140 @@ fn an_agents_entries_are_listed_and_marked_as_mcp() {
     let text = screen(&mut app, 120, 40);
     assert!(text.contains("[earlier run] [mcp:"), "{text}");
     assert!(text.contains("agent-user]"), "{text}");
+}
+
+/// A Description of a hundred characters, `last` the last: shown alike
+/// to another's in the dialog's 80.
+fn long(last: u8) -> Stored {
+    let mut bytes = vec![0x75, 101, 0x00];
+    bytes.extend([b'w'; 99]);
+    bytes.push(last);
+    let text = format!("\"{}{}\"", "w".repeat(99), char::from(last));
+    Stored { bytes, text }
+}
+
+/// A write and a revert whose two values show alike in their dialog, each
+/// cut before they differ, say they differ (#2985); one shown apart
+/// doesn't.
+#[test]
+fn a_change_of_values_shown_alike_says_they_differ() {
+    use bacnet_tool::safety::text::DIFFERS_UNSHOWN;
+    use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+    use bacnet_types::primitives::ObjectIdentifier;
+
+    use crate::tui::safety::revert::{Group, Revert};
+    use crate::tui::safety::{Change, Effect, Gate, Occupancy, Planned, Preview, Tier, WriteSpec};
+    let mut app = connected_app();
+    ready(&mut app, true, Vec::new());
+    let mut shown = |change: Change| {
+        let opened = app.now;
+        app.overlay = Overlay::Safety(Box::new(Modal::Confirm {
+            req: 1,
+            change,
+            typed: String::new(),
+            error: None,
+            opened,
+        }));
+        screen(&mut app, 200, 40)
+    };
+    let address = bacnet_ops::DeviceAddress::local(&[10, 0, 0, 100, 0xBA, 0xC0]).unwrap();
+    let write = |before: Stored| {
+        let item = Planned {
+            spec: WriteSpec {
+                address: address.clone(),
+                device: 100,
+                object: ObjectIdentifier::new(ObjectType::ANALOG_OUTPUT, 1).unwrap(),
+                property: PropertyIdentifier::DESCRIPTION,
+                index: None,
+                value: None,
+                priority: None,
+            },
+            priority: None,
+            value: long(b'b'),
+            commandable: false,
+            before: Some(before),
+            occupancy: Occupancy::Empty,
+            effect: Effect::NotPresentValue,
+            out_of_service: None,
+            notes: Vec::new(),
+            gate: Gate::Allowed(Tier::T1),
+            why: None,
+        };
+        Change::Write(Box::new(Preview {
+            address: address.clone(),
+            device: 100,
+            items: vec![item],
+            batch: false,
+            gate: Gate::Allowed(Tier::T1),
+            why: None,
+        }))
+    };
+    let revert = |before: Stored| {
+        let entry = Entry {
+            property: 28,
+            priority: None,
+            commandable: false,
+            before: Some(before),
+            written: long(b'b'),
+            ..entry("this-run")
+        };
+        let group = Group {
+            device: 100,
+            address: None,
+            entries: vec![entry],
+            tier: (Tier::T1, None),
+        };
+        Change::Revert(Box::new(Revert {
+            group,
+            rest: Vec::new(),
+            confirmed: Vec::new(),
+        }))
+    };
+    for change in [write(long(b'a')), revert(long(b'a'))] {
+        let text = shown(change);
+        assert!(text.contains(DIFFERS_UNSHOWN), "{text}");
+    }
+    for change in [write(Stored::null()), revert(Stored::null())] {
+        let text = shown(change);
+        assert!(
+            text.contains("NULL") && !text.contains(DIFFERS_UNSHOWN),
+            "{text}"
+        );
+    }
+}
+
+/// A refused ledger's view shows the reason whole on a line of its own,
+/// then the file, wrapped and never cut, whatever the path's length
+/// (#2985): a short path, a long one without spaces and a long one with.
+#[test]
+fn a_refused_ledger_shows_its_reason_whatever_the_path() {
+    use crate::tui::safety::Unusable;
+    let why = "refused: entry 1: its priority is outside 1 to 16";
+    let paths = [
+        "/tmp/l.json".to_string(),
+        format!("/{}/ledger.json", "z".repeat(300)),
+        format!("/{}ledger.json", "zzzz zz/".repeat(40)),
+    ];
+    for path in paths {
+        let mut app = connected_app();
+        let refused = Unusable {
+            why: why.into(),
+            path: path.clone(),
+        };
+        worker(
+            &mut app,
+            WorkerEvent::Safety(SafetyEvent::Ready {
+                policy: Safety::default(),
+                workspace: true,
+                run: "this-run".into(),
+                ledger: Vec::new(),
+                refused: Some(refused),
+            }),
+        );
+        let shown = screen(&mut app, 120, 40);
+        assert!(shown.contains(&format!("Ledger {why}")), "{shown}");
+        let zs = |text: &str| text.chars().filter(|&c| c == 'z').count();
+        assert_eq!(zs(&shown), zs(&path), "{shown}");
+        assert!(shown.contains("Esc close"), "{shown}");
+    }
 }

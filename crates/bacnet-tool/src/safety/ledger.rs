@@ -16,6 +16,11 @@
 //! through the instance, as it did. A later write merges with one only
 //! when that instance's one claim in the discovery table is at the write's
 //! address; otherwise the two are kept apart.
+//!
+//! The file is read as hostile input (#2985, `check`): one this release
+//! couldn't have written is refused whole ([`OpenError`]), left as it is,
+//! and nothing is reverted from it; the desk that can't open it records no
+//! write, so it is never written over.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,7 +32,11 @@ use serde::{Deserialize, Serialize};
 
 use super::{FrontEnd, NULL, Planned, Stored, WriteSpec};
 
+mod check;
 mod fold;
+
+pub(crate) use check::tagged;
+pub use check::{Fault, MAX_ENTRIES, MAX_FILE, OpenError, Refusal, VERSION};
 
 /// The ledger's file in the workspace.
 pub const FILE: &str = "ledger.json";
@@ -64,8 +73,10 @@ pub enum State {
     Unknown,
 }
 
-/// One change in effect.
+/// One change in effect. Read from the file through `check::EntryFile`
+/// (#2985), field by field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "check::EntryFile")]
 pub struct Entry {
     /// Unique within the file.
     pub id: u64,
@@ -233,7 +244,13 @@ impl Entry {
     }
 }
 
+/// The file: its format and its entries.
+///
+/// A later release that adds a key to it must raise [`VERSION`]: this
+/// release refuses a key it doesn't know, and refuses a file of another
+/// version for its format, before reading anything else.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LedgerFile {
     version: u32,
     entries: Vec<Entry>,
@@ -249,17 +266,17 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    /// Load the ledger in `workspace`; none yet is an empty one.
-    pub fn open(workspace: &Path) -> Result<Self, String> {
+    /// Load the ledger in `workspace`; none yet is an empty one. A file
+    /// this release couldn't have written is refused (see `check`): it is
+    /// left as it is, and the error names it and says why.
+    pub fn open(workspace: &Path) -> Result<Self, OpenError> {
         let path = workspace.join(FILE);
-        let entries = match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                let file: LedgerFile = serde_json::from_str(&text)
-                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-                file.entries
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        let entries = match check::read(&path)? {
+            Some(text) => check::parse(&text).map_err(|why| OpenError::Refused {
+                path: path.clone(),
+                why,
+            })?,
+            None => Vec::new(),
         };
         Ok(Self {
             path,
@@ -505,22 +522,73 @@ impl Ledger {
     }
 
     /// Write the file: a complete, synced temporary file renamed over it.
+    /// Refused, with the file left as it was, when [`open`](Self::open)
+    /// would refuse what it would write.
     pub fn save(&self) -> Result<(), String> {
+        let text = self.text(MAX_FILE)?;
+        self.publish(&text)
+    }
+
+    /// [`save`](Self::save), just after [`begin`](Self::begin) recorded
+    /// writes that haven't gone out yet: refused too when the file would
+    /// pass half of [`MAX_FILE`], so the writes are refused before anything
+    /// is sent. What happens to their entries after (an applied element
+    /// write folded into its array's entry, say) never takes the file past
+    /// [`MAX_FILE`] then.
+    pub(crate) fn save_recorded(&self) -> Result<(), String> {
+        let text = self.text(check::RECORD_LIMIT)?;
+        self.publish(&text)
+    }
+
+    /// The file's text, when [`open`](Self::open) would load it and it is
+    /// no longer than `limit`.
+    fn text(&self, limit: u64) -> Result<String, String> {
+        match check::entries(&self.entries) {
+            Ok(()) => {}
+            Err(Refusal::Entry { id, fault }) => {
+                let entry = self.entries.iter().find(|e| e.id == id);
+                let label = entry.map_or_else(|| format!("entry {id}"), Entry::label);
+                return Err(format!("{label} can't be recorded: {fault}"));
+            }
+            Err(Refusal::TooMany(_)) => {
+                return Err(format!(
+                    "the ledger keeps at most {MAX_ENTRIES} changes: revert some first"
+                ));
+            }
+            Err(why) => return Err(format!("the ledger would not load again: {why}")),
+        }
         let text = serde_json::to_string_pretty(&LedgerFile {
-            version: 1,
+            version: VERSION,
             entries: self.entries.clone(),
         })
         .map_err(|e| format!("cannot encode the ledger: {e}"))?;
+        if text.len() as u64 > limit {
+            return Err(format!(
+                "the ledger would take {} bytes, more than {limit}: revert some changes first",
+                text.len()
+            ));
+        }
+        Ok(text)
+    }
+
+    /// Publish `text` as the file.
+    fn publish(&self, text: &str) -> Result<(), String> {
         let directory = self.path.parent().unwrap_or(Path::new("."));
         let temp = directory.join(format!(
             ".ledger-{}-{}.tmp",
             std::process::id(),
             NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
         ));
-        super::file::publish(&temp, &self.path, &text, false)
+        super::file::publish(&temp, &self.path, text, false)
             .map_err(|e| format!("cannot save {}: {e}", self.path.display()))
     }
 }
+
+#[cfg(test)]
+mod load_tests;
+
+#[cfg(test)]
+mod hostile_tests;
 
 #[cfg(test)]
 mod tests {

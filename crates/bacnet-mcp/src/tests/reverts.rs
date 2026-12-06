@@ -22,7 +22,7 @@ use crate::policy::ArmMode;
 /// Ledger entries of this principal's, as earlier writes would have left
 /// them: AO:1's Present_Value `value` at each `priority` over an empty
 /// slot, each commanded on the lab device too. Their ids, in order.
-async fn ours(lab: &Lab, dir: &std::path::Path, writes: &[(u8, f32)]) -> Vec<u64> {
+pub(super) async fn ours(lab: &Lab, dir: &std::path::Path, writes: &[(u8, f32)]) -> Vec<u64> {
     let mut ledger = Ledger::open(dir).unwrap().written_by(Origin::mcp("tester"));
     let mut ids = Vec::new();
     for &(priority, value) in writes {

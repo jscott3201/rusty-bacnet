@@ -166,6 +166,7 @@ fn a_session_that_expires_before_the_confirm_sends_nothing() {
             workspace: true,
             run: "this-run".into(),
             ledger: Vec::new(),
+            refused: None,
         }),
     );
     worker(
@@ -225,6 +226,7 @@ fn a_password_prompt_left_open_expires() {
             workspace: true,
             run: "this-run".into(),
             ledger: Vec::new(),
+            refused: None,
         }),
     );
     worker(

@@ -30,6 +30,7 @@ fn app_with(policy: Safety, armed: bool) -> App {
             workspace: true,
             run: "this-run".into(),
             ledger: Vec::new(),
+            refused: None,
         }),
     );
     if armed {

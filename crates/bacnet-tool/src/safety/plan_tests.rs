@@ -592,6 +592,20 @@ fn an_unreadable_element_leaves_the_pre_image_unknown_and_says_why() {
     assert_eq!(state_text(None).before, None, "never read");
 }
 
+/// An old value that doesn't decode (a string cut short) is no pre-image:
+/// the ledger keeps only what it can load again (#2985), so the write
+/// can't be reverted, and the note says why.
+#[test]
+fn an_old_value_that_does_not_decode_is_no_pre_image() {
+    let planned = state_text(Some(Ok(vec![0x75, 0x05, 0x00])));
+    assert_eq!(planned.before, None);
+    assert!(
+        planned.notes.iter().any(|n| n == UNDECODED),
+        "{:?}",
+        planned.notes
+    );
+}
+
 /// Index 0 is the array's length: a resize, never reverted, even with
 /// the old length in hand.
 #[test]
@@ -700,4 +714,52 @@ fn a_date_time_value_previews_its_commanded_slot() {
     assert_eq!(before.bytes, plain);
     assert_eq!(before.text, "2026-10-25 07:30");
     assert_eq!(planned.occupancy, Occupancy::Ours);
+}
+
+/// The value written and Relinquish_Default, as the preview shows them,
+/// are made as the ledger makes any value's text (#2985): a string of 600
+/// characters shows its start, after how many of its octets were read.
+#[test]
+fn a_long_written_value_and_default_show_their_start() {
+    let start = |letter: &str| format!("(first 512 of 605 octets) \"{}…", letter.repeat(172));
+    let long = format!("\"{}\"", "q".repeat(600));
+    let planned = one(spec(Some(&long), 8));
+    assert_eq!(planned.value.text, start("q"));
+    let mut rows = ao1();
+    let default = PropertyValue::CharacterString("d".repeat(600));
+    rows[2].1 = Ok(Bytes::from(encoded(&[default])));
+    let preview = preview(
+        &[spec(None, 10)],
+        &[rows.into()],
+        |_, _, _| false,
+        false,
+        false,
+    );
+    let planned = preview.unwrap().items.remove(0);
+    let to = start("d");
+    assert_eq!(
+        planned.effect,
+        Effect::Changes {
+            from: "55".into(),
+            to
+        }
+    );
+}
+
+/// An old value read during a session is shown no longer than the ledger
+/// keeps a value (#2985): a State_Text of 300 strings, read whole, is kept
+/// whole and shown as its first strings, cut and marked.
+#[test]
+fn a_long_old_value_is_kept_whole_and_shown_cut() {
+    let mut bytes = Vec::new();
+    for _ in 0..300 {
+        bytes.extend([0x75, 21, 0x00]);
+        bytes.extend([b's'; 20]);
+    }
+    let planned = state_text(Some(Ok(bytes.clone())));
+    let before = planned.before.expect("kept");
+    assert_eq!(before.bytes, bytes);
+    let count = before.text.chars().count();
+    assert!(count <= crate::safety::text::MAX_TEXT, "{count}");
+    assert!(before.text.starts_with("(first "), "{}", before.text);
 }

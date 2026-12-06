@@ -531,7 +531,11 @@ pub(crate) fn transport_security(
 }
 
 /// This principal's ledger entries in effect, read from the workspace's
-/// ledger (which the TUI shares): none when the server can't write.
+/// ledger (which the TUI shares): none when the server can't write. A
+/// ledger file that can't be used lists none, and `refused` says why
+/// (#2985). Each value is shown as its bytes read (the ledger makes the
+/// text again on load), and every text from the file is cleaned and cut
+/// short.
 pub(super) fn ledger<T: TransportPort + 'static>(ctx: &Ctx<T>) -> Value {
     let Some(workspace) = &ctx.policy.writes.workspace else {
         return json!({
@@ -539,10 +543,15 @@ pub(super) fn ledger<T: TransportPort + 'static>(ctx: &Ctx<T>) -> Value {
             "note": "this server can't write, so its ledger is empty",
         });
     };
-    let entries: Vec<Value> = bacnet_tool::safety::ledger::Ledger::open(&workspace.dir)
-        .map(|ledger| ledger.entries().to_vec())
-        .unwrap_or_default()
-        .into_iter()
+    let ledger = match bacnet_tool::safety::ledger::Ledger::open(&workspace.dir) {
+        Ok(ledger) => ledger,
+        Err(error) => {
+            return json!({ "entries": [], "refused": ToolError::ledger(&error).json() });
+        }
+    };
+    let entries: Vec<Value> = ledger
+        .entries()
+        .iter()
         .filter(|e| {
             e.origin.front_end == bacnet_tool::safety::FrontEnd::Mcp
                 && e.origin.principal.as_deref() == Some(ctx.principal.as_str())
@@ -554,7 +563,7 @@ pub(super) fn ledger<T: TransportPort + 'static>(ctx: &Ctx<T>) -> Value {
                 "written": crate::untrusted::clean(&e.written.text, ctx.policy.caps.text).0,
                 "undo": e.undo().map(|u| crate::untrusted::clean(&u.text, ctx.policy.caps.text).0),
                 "state": e.state,
-                "at": e.at,
+                "at": crate::untrusted::clean(&e.at, 40).0,
             })
         })
         .collect();

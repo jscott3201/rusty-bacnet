@@ -4,6 +4,7 @@
 
 use bacnet_ops::label::object_label;
 use bacnet_ops::target::AddressStyle;
+use bacnet_tool::safety::{Stored, text};
 use bacnet_types::enums::EnableDisable;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -82,22 +83,20 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, modal: &Modal, them
         ),
     };
     let width = area.width.saturating_sub(4).min(92);
-    // Borders and padding take four columns; long lines wrap.
-    let inner = usize::from(width.saturating_sub(4)).max(1);
-    let rows: usize = lines.iter().map(|l| l.width().div_ceil(inner).max(1)).sum();
-    let height = (rows as u16 + 2).min(area.height);
+    // Borders and padding take four columns. Long lines wrap at words, so
+    // the rows are counted as the paragraph wraps them, not by characters:
+    // a long word such as a path can take a row more, which a count by
+    // characters would cut from the bottom.
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let rows = paragraph.line_count(width.saturating_sub(4).max(1));
+    let height = u16::try_from(rows + 2).unwrap_or(u16::MAX).min(area.height);
     let box_area = centered(area, width, height);
     frame.render_widget(Clear, box_area);
     let block = Block::bordered()
         .title(Line::styled(title, theme.accent()))
         .border_style(theme.accent())
         .padding(Padding::horizontal(1));
-    frame.render_widget(
-        Paragraph::new(lines)
-            .block(block)
-            .wrap(Wrap { trim: false }),
-        box_area,
-    );
+    frame.render_widget(paragraph.block(block), box_area);
 }
 
 fn fields<'a>(form: &'a Form, theme: &Theme) -> Vec<Line<'a>> {
@@ -177,6 +176,13 @@ fn value_text(text: &str) -> String {
     }
 }
 
+/// The line under a change whose two values show alike in the dialog
+/// though their bytes differ (#2985).
+fn unshown(a: &Stored, b: &Stored, theme: &Theme) -> Option<Line<'static>> {
+    text::differs_unshown(a, b, value_text)
+        .then(|| Line::styled(format!("  ({})", text::DIFFERS_UNSHOWN), theme.warn()))
+}
+
 fn item_lines(item: &Planned, theme: &Theme) -> Vec<Line<'static>> {
     let mut lines = vec![Line::styled(item.label(), theme.accent())];
     let before = item.before.as_ref().map(|b| value_text(&b.text));
@@ -195,6 +201,7 @@ fn item_lines(item: &Planned, theme: &Theme) -> Vec<Line<'static>> {
             before.as_deref().unwrap_or("?"),
         )));
     }
+    lines.extend((item.before.as_ref()).and_then(|b| unshown(b, &item.value, theme)));
     match &item.effect {
         Effect::Changes { from, to } => lines.push(Line::styled(
             format!(
@@ -306,17 +313,13 @@ fn revert_lines(revert: &Revert, style: AddressStyle, theme: &Theme) -> Vec<Line
         group.device
     ))];
     for entry in &group.entries {
-        let undo = entry.undo().map_or("?".into(), |u| value_text(&u.text));
-        let by = match (&entry.origin.front_end, &entry.origin.principal) {
-            (FrontEnd::Tui, _) => String::new(),
-            (front_end, Some(principal)) => {
-                format!(" [{}: {}]", front_end.name(), value_text(principal))
-            }
-            (front_end, None) => format!(" [{}]", front_end.name()),
-        };
+        let undo = entry.undo();
+        let to = undo.as_ref().map_or("?".into(), |u| value_text(&u.text));
         lines.push(Line::styled(entry.label(), theme.accent()));
+        let by = written_by(entry);
         let now = value_text(&entry.written.text);
-        lines.push(Line::raw(format!("  {now} -> {undo}{by}")));
+        lines.push(Line::raw(format!("  {now} -> {to}{by}")));
+        lines.extend(undo.and_then(|undo| unshown(&entry.written, &undo, theme)));
     }
     if !revert.rest.is_empty() {
         lines.push(Line::styled(
@@ -420,8 +423,27 @@ fn result(outcomes: &[(String, Outcome)], theme: &Theme) -> Vec<Line<'static>> {
     lines
 }
 
+/// Who wrote `entry`, as ` [mcp: name]`, or nothing for the TUI: the
+/// file's text, cleaned and cut short like a device's (#2985).
+fn written_by(entry: &Entry) -> String {
+    match (&entry.origin.front_end, &entry.origin.principal) {
+        (FrontEnd::Tui, _) => String::new(),
+        (front_end, Some(principal)) => {
+            format!(
+                " [{}: {}]",
+                value_text(front_end.name()),
+                value_text(principal)
+            )
+        }
+        (front_end, None) => format!(" [{}]", value_text(front_end.name())),
+    }
+}
+
+/// One entry of the ledger: its target, the value written and the one
+/// that undoes it (each shown from its bytes when the ledger was loaded,
+/// and cleaned and cut short here, #2985), and where it stands.
 fn entry_line(app: &App, entry: &Entry, theme: &Theme) -> Line<'static> {
-    let undo = entry.undo().map_or("?".into(), |u| u.text);
+    let undo = entry.undo().map_or("?".into(), |u| value_text(&u.text));
     let state = match entry.state {
         State::Applied => "",
         State::Sending => " [sending]",
@@ -434,14 +456,13 @@ fn entry_line(app: &App, entry: &Entry, theme: &Theme) -> Line<'static> {
     };
     // Another front end's change (an MCP agent's, #2068), named with its
     // principal: the TUI reverts it like its own.
-    let by = match (&entry.origin.front_end, &entry.origin.principal) {
-        (FrontEnd::Tui, _) => String::new(),
-        (front_end, Some(principal)) => format!(" [{}: {principal}]", front_end.name()),
-        (front_end, None) => format!(" [{}]", front_end.name()),
-    };
+    let by = written_by(entry);
     Line::from(vec![
         Span::raw(entry.label()),
-        Span::raw(format!(": {} (undo: {undo})", entry.written.text)),
+        Span::raw(format!(
+            ": {} (undo: {undo})",
+            value_text(&entry.written.text)
+        )),
         Span::styled(format!("{state}{origin}{by}"), theme.warn()),
     ])
 }
@@ -451,7 +472,20 @@ fn ledger(app: &App, notice: Option<&str>, confirm: bool, theme: &Theme) -> Vec<
     if let Some(notice) = notice {
         lines.push(Line::styled(notice.to_string(), theme.warn()));
     }
-    if app.safety.ledger.is_empty() {
+    if let Some(refused) = &app.safety.refused {
+        // The reason first, then the file on its own line, wrapped: a
+        // long path never pushes the reason out of view.
+        let why = format!("Ledger {}", super::sanitize(&refused.why));
+        lines.push(Line::styled(why, theme.danger()));
+        lines.push(Line::raw(format!(
+            "File: {}",
+            super::sanitize(&refused.path)
+        )));
+        lines.push(Line::raw(
+            "It is left as it is: nothing is reverted from it and no write is recorded \
+             until it is repaired or moved aside.",
+        ));
+    } else if app.safety.ledger.is_empty() {
         lines.push(Line::raw("No changes in effect."));
     }
     for entry in &app.safety.ledger {

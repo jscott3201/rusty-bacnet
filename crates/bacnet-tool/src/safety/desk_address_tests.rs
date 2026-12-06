@@ -601,6 +601,9 @@ mod policy;
 #[path = "desk_undo_tests.rs"]
 mod undo;
 
+#[path = "desk_ledger_tests.rs"]
+mod ledger_file;
+
 /// A write to a station at an address the one-station mark lifts (#2738)
 /// goes through its router to the network and MAC the address names: the
 /// pre-image reads and the WriteProperty are all sent, none refused as a
