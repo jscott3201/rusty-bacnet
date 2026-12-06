@@ -298,7 +298,9 @@ pub(super) fn read(path: &Path) -> Result<Option<String>, OpenError> {
     }
     let file = match options.open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return missing(path).map_err(unreadable);
+        }
         // Linux and macOS say ELOOP for a link refused so; FreeBSD and
         // NetBSD say EMLINK and EFTYPE, so there the file reads as
         // unreadable rather than refused: still never followed or used.
@@ -323,6 +325,27 @@ pub(super) fn read(path: &Path) -> Result<Option<String>, OpenError> {
         Ok(text) => Ok(Some(text)),
         Err(_) => Err(refused(Refusal::NotText)),
     }
+}
+
+/// What a ledger file at `path` that isn't found means: none yet when the
+/// nearest folder above it that exists is a directory (a workspace not
+/// made yet included), and unreadable when it is a file. Unix says a path
+/// through a file isn't a directory, which reads as unreadable at once;
+/// Windows says it isn't found, so the folders are looked at here, for
+/// the one answer on both.
+pub(super) fn missing(path: &Path) -> std::io::Result<Option<String>> {
+    for folder in path.ancestors().skip(1) {
+        match std::fs::metadata(folder) {
+            Ok(metadata) if metadata.is_dir() => return Ok(None),
+            Ok(_) => {
+                let what = format!("{} is not a directory", folder.display());
+                return Err(std::io::Error::new(std::io::ErrorKind::NotADirectory, what));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
 }
 
 /// The bytes of `file`, whose size said `size`, read to its end but never

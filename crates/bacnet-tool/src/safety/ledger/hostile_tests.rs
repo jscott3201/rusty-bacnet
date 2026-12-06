@@ -225,6 +225,30 @@ fn a_ledger_that_cannot_be_read_is_unreadable_not_refused() {
     assert_eq!(error.path(), file(&not_a_directory));
 }
 
+/// One answer on every platform for a ledger file that isn't found: none
+/// yet when the nearest folder above it is a directory, a workspace not
+/// made yet included; unreadable under a file, at any depth. Windows says
+/// such a path isn't found where Unix says it isn't a directory, so
+/// [`check::missing`], which Windows reaches, is also tried directly.
+#[test]
+fn a_missing_ledger_is_none_yet_only_under_a_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let unmade = dir.path().join("not").join("made");
+    assert!(Ledger::open(&unmade).unwrap().entries().is_empty());
+    assert_eq!(check::missing(&file(&unmade)).unwrap(), None);
+    assert_eq!(check::missing(&file(dir.path())).unwrap(), None);
+
+    let not_a_directory = dir.path().join("workspace");
+    std::fs::write(&not_a_directory, b"").unwrap();
+    let deeper = not_a_directory.join("deeper");
+    let error = Ledger::open(&deeper).expect_err("unreadable");
+    assert!(matches!(error, OpenError::Unreadable { .. }), "{error:?}");
+    let error = check::missing(&file(&not_a_directory)).expect_err("a file");
+    assert_eq!(error.kind(), std::io::ErrorKind::NotADirectory, "{error}");
+    let error = check::missing(&file(&deeper)).expect_err("under a file");
+    assert_eq!(error.kind(), std::io::ErrorKind::NotADirectory, "{error}");
+}
+
 /// The ranges' edges: the largest device instance, property and array
 /// index short of 4294967295 load; one more is refused.
 #[test]
