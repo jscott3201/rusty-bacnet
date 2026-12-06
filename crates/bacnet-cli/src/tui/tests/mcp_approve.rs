@@ -26,6 +26,7 @@ use crate::tui::app::safety::{CONFIRM_GUARD, Modal, PREVIEW_LIFETIME};
 use crate::tui::attach::Plan;
 use crate::tui::profile::Safety;
 use crate::tui::safety::ledger::Ledger;
+use crate::tui::safety::{Gate, Tier};
 use crate::tui::worker::session::SessionOptions;
 
 /// The lab, a session armed for writes on a workspace in `dir`, and the
@@ -352,5 +353,37 @@ async fn quitting_declines_what_waits() {
     assert_eq!(body["reason"], "declined", "{answer}");
     assert_eq!(writes_sent(&site), 0);
     assert!(events(dir.path()).contains(&"declined".to_string()));
+    site.stop().await;
+}
+
+/// An agent's write with no priority off the allow-list is T3 here, as it
+/// is over MCP, and the dialog gives the table's reason (#2973): what
+/// Out_Of_Service does, not only that an agent sent it.
+#[tokio::test(start_paused = true)]
+async fn a_raised_write_shows_the_tables_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut site = armed_site(dir.path()).await;
+    let request = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "bacnet_write", "arguments": { "device": LAB, "writes": [
+            { "object": "ao:1", "property": "out-of-service", "value": true }] } } });
+    let mut call = asking(dir.path(), request).await;
+    site.pump_until(|app| shown(app).is_some()).await;
+    let preview = super::writes::preview(&site.app);
+    assert_eq!(preview.gate, Gate::Allowed(Tier::T3));
+    assert!(
+        preview
+            .why
+            .is_some_and(|why| why.contains("Out_Of_Service cuts")),
+        "{:?}",
+        preview.why
+    );
+    let screen = screen(&mut site.app, 120, 40);
+    assert!(screen.contains("T3: Out_Of_Service cuts"), "{screen}");
+    site.press(KeyCode::Esc).await;
+    let (_agent, declined) = site.pump_while(&mut call).await;
+    let body = &declined["result"]["structuredContent"];
+    assert_eq!(body["reason"], "declined", "{declined}");
+    assert_eq!(writes_sent(&site), 0);
+    site.quit().await;
     site.stop().await;
 }

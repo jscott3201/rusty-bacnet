@@ -15,7 +15,7 @@
 //! |---|---|
 //! | priority 9 to 16; with no priority, a property on the allow-list | T1 |
 //! | priorities 3, 4, 7 and 8; relinquishing another commander's slot; a batch; with no priority, any other property | T2 |
-//! | priorities 1, 2 and 5 (life safety and critical equipment, Table 19-1); with no priority, the named group with a commanding or safety effect | T3 |
+//! | priorities 1, 2 and 5 (life safety and critical equipment, Table 19-1); at any priority, the named group with a commanding or safety effect | T3 |
 //! | priority 6, kept for minimum on and off times (Clause 19.2.3) | blocked, or T3 with `dangerous = true` |
 
 use bacnet_encoding::primitives::encode_property_value;
@@ -156,9 +156,10 @@ pub fn undo_preview(
 /// The tier of one write to `target` (its object type and property), and
 /// why when it is above T1. A write with a priority, which only a
 /// commandable Present_Value keeps, takes its tier from the priority; one
-/// without, from [`tiers::reach`]. The strongest group is T3 even with a
-/// priority: none of it is commandable, so a device that shows a
-/// Priority_Array for it doesn't lower its tier.
+/// without, from [`tiers::reach`]. The named group with a commanding or
+/// safety effect is T3 at any priority: a device that shows a
+/// Priority_Array for an Access Door's or a Schedule's Present_Value
+/// doesn't lower its tier.
 pub(crate) fn gate(
     (object_type, property): (ObjectType, PropertyIdentifier),
     priority: Option<u8>,
@@ -169,7 +170,7 @@ pub(crate) fn gate(
     let reach = tiers::reach(object_type, property);
     let (tier, why) = match priority {
         Some(6) if !dangerous => return (Gate::Blocked(PRIORITY_6.into()), None),
-        _ if reach.person_only().is_some() => (Tier::T3, reach.why()),
+        _ if reach.commanding() => (Tier::T3, reach.why()),
         Some(1 | 2 | 5 | 6) => (Tier::T3, Some(SAFETY_PRIORITY)),
         Some(3 | 4 | 7 | 8) => (Tier::T2, Some(HIGH_PRIORITY)),
         Some(_) if relinquish && occupancy == Occupancy::Other => (Tier::T2, Some(OTHERS_SLOT)),

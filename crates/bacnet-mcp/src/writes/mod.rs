@@ -299,7 +299,7 @@ impl Approver for ClientElicitation {
                 "needs-verified-approver",
                 format!(
                     "a {tier:?} change{why} needs an approver the server can verify: a plan \
-                     grant that names it, or the person at a bacnet TUI this server is attached \
+                     grant that covers it, or the person at a bacnet TUI this server is attached \
                      to; a client's confirmation approves T1 only"
                 ),
             );
@@ -342,17 +342,17 @@ impl Approver for PlanApprover<'_> {
         });
         if let Some(item) = outside {
             // A property the plan lists on a device it covers, still not
-            // covered: Present_Value with no priority where it isn't a
-            // plain value, which the plan's names don't single out (#2973).
-            let property = bacnet_ops::label::kebab(item.spec.property);
-            let unnamed = item.priority.is_none()
-                && self.plan.covers_device(item.spec.device)
-                && self.plan.properties.contains(&item.spec.property)
-                && tiers::plain_on_some_types(item.spec.property);
-            let why = match item.why {
-                Some(why) if unnamed => format!(
-                    " ({why}; a plan's {property} covers a write with no priority on the \
-                     input, output and value object types only)"
+            // covered: its tier comes from the object type, which a plan's
+            // names don't single out (#2973).
+            let target = (item.spec.object.object_type(), item.spec.property);
+            let typed = self
+                .plan
+                .leaves_to_a_person(item.spec.device, target, item.priority);
+            let why = match tiers::reach(target.0, target.1).why() {
+                Some(why) if typed => format!(
+                    " ({why}; a plan grant names properties, not object types, so it never \
+                     covers a write whose tier comes from the object type: a person sends it \
+                     from the bacnet TUI)"
                 ),
                 _ => String::new(),
             };

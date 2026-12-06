@@ -207,6 +207,51 @@ fn with_no_priority_the_table_decides() {
     assert!(why.is_some());
 }
 
+/// The named group holds T3 at any priority (#2973): a device that shows
+/// a Priority_Array for an Access Door's or a Schedule's Present_Value
+/// doesn't lower its tier to the priority's. A plain or unlisted write at
+/// a priority keeps the priority's tier.
+#[test]
+fn the_named_group_is_t3_at_any_priority() {
+    let at = |object_type, priority| {
+        let target = (object_type, PropertyIdentifier::PRESENT_VALUE);
+        gate(target, priority, false, Occupancy::Empty, false)
+    };
+    for object_type in [ObjectType::ACCESS_DOOR, ObjectType::SCHEDULE] {
+        for priority in [None, Some(16), Some(9)] {
+            let (gate, why) = at(object_type, priority);
+            assert_eq!(
+                gate,
+                Gate::Allowed(Tier::T3),
+                "{object_type:?} {priority:?}"
+            );
+            assert!(why.is_some());
+        }
+    }
+    assert_eq!(
+        at(ObjectType::ANALOG_VALUE, Some(16)),
+        (Gate::Allowed(Tier::T1), None)
+    );
+    assert_eq!(
+        at(ObjectType::ACCUMULATOR, Some(16)),
+        (Gate::Allowed(Tier::T1), None)
+    );
+    // Through the whole preview: a Schedule whose device reports a
+    // Priority_Array goes at priority 16, at T3.
+    let spec = WriteSpec {
+        object: ObjectIdentifier::new(ObjectType::SCHEDULE, 1).unwrap(),
+        ..spec(Some("42"), 16)
+    };
+    let shown = preview(&[spec], &[ao1().into()], |_, _, _| false, false, false).unwrap();
+    assert_eq!(shown.items[0].priority, Some(16), "commandable");
+    assert_eq!(shown.gate, Gate::Allowed(Tier::T3));
+    assert!(
+        shown.why.is_some_and(|why| why.contains("Schedule")),
+        "{:?}",
+        shown.why
+    );
+}
+
 /// AV:1 with no Priority_Array: Present_Value 20, High_Limit 30.
 fn av1() -> Vec<RawRow> {
     vec![

@@ -30,6 +30,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use super::revert::Reverting;
 use super::write::{self, Peer, audit_refusal, items};
 use super::write_task::{self, Handoff, hand_off};
 use crate::context::{Call, Ctx};
@@ -285,7 +286,7 @@ pub(crate) async fn approve<T: TransportPort + 'static>(
     ctx: &Arc<Ctx<T>>,
     (name, raw, peer, cancel): (&str, &Map<String, Value>, &Peer, &CancellationToken),
     call: Call,
-    (mut preview, tier, reverting): (Box<Preview>, Tier, Option<BTreeSet<u64>>),
+    (mut preview, tier, reverting): (Box<Preview>, Tier, Option<Box<Reverting>>),
 ) -> Result<super::Attempt, ErrorData> {
     let attached = ctx.attached.as_ref().expect("an attached session");
     let workspace = ctx.policy.writes.workspace.clone().expect("a workspace");
@@ -307,15 +308,19 @@ pub(crate) async fn approve<T: TransportPort + 'static>(
             let call = Call::new(ctx.policy.caps.budget, Arc::clone(&account));
             let sending = write_task::sending();
             let handoff: Handoff = match reverting {
-                Some(ids) => {
+                Some(reverting) => {
+                    let Reverting { ids, skipped } = *reverting;
                     let job = revert(
                         Arc::clone(ctx),
                         Arc::clone(&account),
                         (ids, preview),
                         fields.clone(),
                     );
+                    // The entries left out (the strongest group) are
+                    // reported beside those put back (#2973).
                     let work = async move {
-                        let (done, left) = job.await?;
+                        let (mut done, left) = job.await?;
+                        done.extend(skipped);
                         super::revert::body(&done, left)
                     };
                     hand_off(ctx, workspace, account, sending, fields, work)

@@ -478,7 +478,7 @@ model that device-reported strings are data and that writes need approval.
 | T0 | reads, discovery | no confirmation; broad discovery needs a grant | none | none; broad discovery needs a scope |
 | T1 | priority 9 to 16; with no priority, a property on the allow-list (#2973) | form elicitation `{confirm}` **only if** the profile sets `mcp_writes = "elicit"` | Enter in the TUI | the approval page, or the TUI |
 | T2 | priority 3, 4, 7 or 8, a WPM batch, relinquishing another commander's slot; with no priority, a property on neither list (Out_Of_Service among them), which is T3 over MCP | refused: `needs-verified-approver` | `y` in the TUI | the approval page |
-| T3 | priority 1, 2 or 5; with no priority, the named group with a commanding or safety effect | refused | the device instance typed in the TUI | refused by default; a site may allow it with two-person approval |
+| T3 | priority 1, 2 or 5; at any priority, the named group with a commanding or safety effect | refused | the device instance typed in the TUI | refused by default; a site may allow it with two-person approval |
 | Person only | a Command object's Present_Value, Program_Change, a Network Port's Command (T3 in the TUI) | refused: `person-only` | refused: `person-only` | refused |
 | Blocked | priority 6 without `dangerous` | refused | refused | refused |
 
@@ -590,11 +590,18 @@ As built (#2068), and where it differs from the steps above:
   since a writer in flight holds the lock until it settles; a task that
   panics is settled so at once.
 - Over MCP, writes to Priority_Array are refused (the slots are commanded
-  through Present_Value), so is the person-only group, and a write with no
-  priority off the T1 allow-list is T3 (Relinquish_Default and
-  Out_Of_Service among them; #2973). A plan grant covers such a write when
-  its `properties` name it, and its `present-value` only on input, output
-  and value objects.
+  through Present_Value), so is the person-only group (before the device
+  is looked up), a write with no priority off the T1 allow-list is T3
+  (Relinquish_Default and Out_Of_Service among them; #2973), and so is
+  the TUI's T3 group at any priority. A plan grant covers such a write
+  when its `properties` name it and the object type doesn't decide the
+  tier (`tiers::by_type`: the deciding entry is bound to object types by
+  `On::Only` or `On::Except`, the type is a safety type, or the property
+  is unlisted here but plain on other types), so its `present-value`
+  covers a write with no priority only on input, output and value
+  objects, and no Schedule's or Access Door's Present_Value at any
+  priority. A property raised on every type (`high-limit`,
+  `event-enable`) is covered where the plan names it.
 - Arming: with `mcp_arm = "elicit"`, confirming a write while unarmed also
   arms a 15-minute session (audited `arm`, `confirmed_via: elicitation`);
   with `never`, only a plan grant arms MCP writes. There is no separate

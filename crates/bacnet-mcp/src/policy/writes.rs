@@ -8,9 +8,12 @@
 //! can't check that a person answered it. `mcp_arm = "elicit"` lets that
 //! form arm a time-boxed write session too. A [`PlanGrant`], approved by a
 //! person in a terminal, approves the writes it names without a prompt.
-//! Over MCP a write with no priority off the allow-list is T3 (#2973), and
-//! the strongest group (a Command object's Present_Value, Program_Change,
-//! a Network Port's Command) is never sent, whatever approves it.
+//! Over MCP a write with no priority off the allow-list, or one in the
+//! named group at any priority, is T3 (#2973), and the strongest group (a
+//! Command object's Present_Value, Program_Change, a Network Port's
+//! Command) is never sent, whatever approves it. A plan grant names
+//! properties, not object types, so it never covers a write whose tier
+//! comes from the object type: a person approves that.
 
 use std::path::{Path, PathBuf};
 
@@ -91,6 +94,23 @@ pub const MAX_PLAN_WRITES: u32 = 10_000;
 /// The most writes one `bacnet_write` call may make.
 pub const MAX_WRITES: usize = 20;
 
+/// Whether a write's tier above T1 comes from its object type
+/// ([`tiers::by_type`]), which a plan grant can't name: at any priority
+/// when the table holds it at T3, and with no priority whenever the table
+/// raises it.
+fn by_type_only(
+    object_type: ObjectType,
+    property: PropertyIdentifier,
+    priority: Option<u8>,
+) -> bool {
+    let reach = tiers::reach(object_type, property);
+    tiers::by_type(object_type, property)
+        && match priority {
+            Some(_) => reach.commanding(),
+            None => reach.tier() > Tier::T1,
+        }
+}
+
 impl PlanGrant {
     /// Start this authorization's write count at zero in `workspace` (the
     /// profile's): `bacnet mcp authorize` calls it before it records the
@@ -116,10 +136,14 @@ impl PlanGrant {
     /// on `device` at `priority` (none for a property that isn't
     /// commandable). It names the property, and never covers the strongest
     /// group. A write with a priority needs that priority in its range,
-    /// never 6. One without needs the plan to name it (#2973): a plan names
-    /// properties, not object types, so a property the allow-list takes on
-    /// some object types only (Present_Value) is covered only where it is
-    /// plain, and a Schedule's, Timer's or Channel's is never covered.
+    /// never 6. A plan names properties, not object types (#2973), so a
+    /// write whose tier comes from its object type ([`tiers::by_type`]) is
+    /// covered only when it is plain: never a Schedule's Present_Value, an
+    /// Audit Log's Enable, or a setting raised only because its object is
+    /// access control, life safety, a lift or a Network Port, at any
+    /// priority. A property in the named group on every object type (an
+    /// alarm limit or Event_Enable, say) is covered where the plan names
+    /// it, on those objects too.
     pub fn covers(
         &self,
         device: u32,
@@ -127,15 +151,26 @@ impl PlanGrant {
         priority: Option<u8>,
     ) -> bool {
         let (low, high) = self.priorities;
-        let reach = tiers::reach(object_type, property);
-        let named = match priority {
-            Some(p) => p != 6 && (low..=high).contains(&p),
-            None => reach.tier() == Tier::T1 || !tiers::plain_on_some_types(property),
-        };
+        let in_range = priority.is_none_or(|p| p != 6 && (low..=high).contains(&p));
         self.covers_device(device)
             && self.properties.contains(&property)
-            && reach.person_only().is_none()
-            && named
+            && tiers::reach(object_type, property).person_only().is_none()
+            && in_range
+            && !by_type_only(object_type, property, priority)
+    }
+
+    /// Whether the plan lists `property` on a device it covers, but a
+    /// write to it on this object type is left to a person: its tier comes
+    /// from the object type, which the plan doesn't name.
+    pub fn leaves_to_a_person(
+        &self,
+        device: u32,
+        (object_type, property): (ObjectType, PropertyIdentifier),
+        priority: Option<u8>,
+    ) -> bool {
+        self.covers_device(device)
+            && self.properties.contains(&property)
+            && by_type_only(object_type, property, priority)
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -271,6 +306,75 @@ mod tests {
         assert!(!plan.covers(15, command, None) && !plan.covers(15, command, Some(16)));
         let program = (ObjectType::PROGRAM, PropertyIdentifier::PROGRAM_CHANGE);
         assert!(!plan.covers(15, program, None), "listed, and still never");
+    }
+
+    /// A write whose tier comes from its object type is left to a person
+    /// (#2973): a plan names properties, so at any priority it covers
+    /// neither an Access Door's nor a Schedule's Present_Value, nor
+    /// Out_Of_Service on a safety object, nor an Audit Log's Enable. A
+    /// property in the named group on every object type is covered where
+    /// the plan names it, and a plain value at a priority keeps the
+    /// priority's tier.
+    #[test]
+    fn a_plan_never_covers_a_write_whose_tier_comes_from_its_object_type() {
+        use ObjectType as O;
+        use PropertyIdentifier as P;
+        let plan = PlanGrant {
+            properties: vec![
+                P::PRESENT_VALUE,
+                P::OUT_OF_SERVICE,
+                P::ENABLE,
+                P::HIGH_LIMIT,
+                P::EVENT_ENABLE,
+            ],
+            ..grant()
+        };
+        for target in [
+            (O::ACCESS_DOOR, P::PRESENT_VALUE),
+            (O::SCHEDULE, P::PRESENT_VALUE),
+        ] {
+            for priority in [None, Some(16)] {
+                assert!(
+                    !plan.covers(15, target, priority),
+                    "{target:?} {priority:?}"
+                );
+                assert!(plan.leaves_to_a_person(15, target, priority));
+            }
+        }
+        for ty in [
+            O::LIFE_SAFETY_POINT,
+            O::ACCESS_DOOR,
+            O::LIFT,
+            O::NETWORK_PORT,
+        ] {
+            let target = (ty, P::OUT_OF_SERVICE);
+            assert!(!plan.covers(15, target, None), "{ty:?}");
+            assert!(plan.leaves_to_a_person(15, target, None));
+        }
+        assert!(!plan.covers(15, (O::AUDIT_LOG, P::ENABLE), None));
+        for target in [
+            (O::ANALOG_VALUE, P::HIGH_LIMIT),
+            (O::ACCESS_DOOR, P::EVENT_ENABLE),
+            (O::ANALOG_INPUT, P::OUT_OF_SERVICE),
+        ] {
+            assert!(plan.covers(15, target, None), "{target:?}");
+            assert!(!plan.leaves_to_a_person(15, target, None));
+        }
+        assert!(plan.covers(15, (O::ANALOG_OUTPUT, P::PRESENT_VALUE), Some(16)));
+    }
+
+    /// A Present_Value the allow-list doesn't take (an Accumulator's, a
+    /// vendor object's) is T2 with no priority, and a plan's
+    /// `present-value` doesn't cover it.
+    #[test]
+    fn a_raised_present_value_is_not_covered() {
+        let plan = grant();
+        for ty in [ObjectType::ACCUMULATOR, ObjectType::from_raw(130)] {
+            let target = (ty, PropertyIdentifier::PRESENT_VALUE);
+            assert_eq!(tiers::reach(ty, target.1).tier(), Tier::T2, "{ty:?}");
+            assert!(!plan.covers(15, target, None), "{ty:?}");
+            assert!(plan.leaves_to_a_person(15, target, None));
+        }
     }
 
     /// A plan may not run more than 8 hours from now.

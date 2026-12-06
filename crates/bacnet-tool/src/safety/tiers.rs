@@ -1,13 +1,13 @@
-//! The tier of a write that carries no priority (#2973): one to a property
-//! that isn't commandable, or to Present_Value of an object with no
-//! priority array. Such a write used to be T1 whatever it reached (bar
-//! Out_Of_Service), so a Command object's Present_Value, a Schedule's
+//! The tier of a write by what it reaches (#2973). A write that carries no
+//! priority (to a property that isn't commandable, or to Present_Value of
+//! an object with no priority array) used to be T1 whatever it reached
+//! (bar Out_Of_Service), so a Command object's Present_Value, a Schedule's
 //! contents or an alarm limit went out on the one Enter, or the one client
 //! confirmation, a setpoint takes. Now it is raised unless listed:
 //!
 //! - a short allow-list (`PLAIN`) stays T1: the Present_Value of the input,
-//!   output and value object types, names and other text, units and COV
-//!   increments;
+//!   output and value object types, names (bar the Device's) and other
+//!   text (bar an output's state texts), and units;
 //! - a named group with a commanding or safety effect (`COMMANDING`, and
 //!   every setting of the object types in `SAFETY_TYPES`) is T3; its
 //!   strongest members ([`Reach::PersonOnly`]) are for a person only, and
@@ -16,28 +16,31 @@
 //!   type nobody listed.
 //!
 //! A write with a priority (a commandable Present_Value) takes its tier
-//! from the priority instead (`plan::gate`), bar the strongest members,
-//! which stay T3. The lists are pinned by `tiers_tests.rs`: a change to
-//! them is a safety change.
+//! from the priority instead (`plan::gate`), except that the named group
+//! stays T3 at any priority: a device that shows a Priority_Array for it
+//! doesn't lower its tier. The lists are pinned by `tiers_tests.rs`: a
+//! change to them is a safety change.
 
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 
 use super::Tier;
 
 use ObjectType as O;
-use On::{Any, Only};
+use On::{Any, Except, Only};
 use PropertyIdentifier as P;
 use Reach::{Commanding, PersonOnly};
 
-/// What a write with no priority reaches, as the tiers see it.
+/// What a write reaches, as the tiers see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
-    /// On the allow-list: a plain value, a name or other text, units or a
-    /// COV increment. T1.
+    /// On the allow-list: a plain value, most names and other text, or units.
+    /// T1 with no priority.
     Plain,
-    /// Neither on the allow-list nor in the named group: T2, and why.
+    /// Neither on the allow-list nor in the named group: T2 with no
+    /// priority, and why.
     Unlisted(&'static str),
-    /// In the named group with a commanding or safety effect: T3, and why.
+    /// In the named group with a commanding or safety effect: T3 at any
+    /// priority, and why.
     Commanding(&'static str),
     /// The strongest of that group: T3 for a person in the TUI, never
     /// sent by an agent over MCP; and why.
@@ -45,7 +48,7 @@ pub enum Reach {
 }
 
 impl Reach {
-    /// The tier a person confirms it at.
+    /// The tier a person confirms it at with no priority.
     pub fn tier(self) -> Tier {
         match self {
             Self::Plain => Tier::T1,
@@ -62,6 +65,11 @@ impl Reach {
         }
     }
 
+    /// Whether it is in the named group, whose tier holds at any priority.
+    pub fn commanding(self) -> bool {
+        matches!(self, Self::Commanding(_) | Self::PersonOnly(_))
+    }
+
     /// Why an agent may not send it, for the strongest group.
     pub fn person_only(self) -> Option<&'static str> {
         match self {
@@ -71,48 +79,52 @@ impl Reach {
     }
 }
 
-/// What a write with no priority to `property` of an object of
-/// `object_type` reaches: the named group first, then the allow-list, then
-/// the object types whose every setting has a safety effect; T2 for the
-/// rest.
+/// What a write to `property` of an object of `object_type` reaches: the
+/// named group first, then the allow-list, then the object types whose
+/// every setting has a safety effect; T2 for the rest.
 pub fn reach(object_type: ObjectType, property: PropertyIdentifier) -> Reach {
-    let applies = |on: &On| match on {
-        On::Any => true,
-        On::Only(types) => types.contains(&object_type),
-    };
-    if let Some((_, _, reach)) = COMMANDING
+    decide(object_type, property).0
+}
+
+/// Whether the tier of a write to `property` of an object of
+/// `object_type` comes from the object type, not the property alone: its
+/// entry in the named group or the allow-list is for some object types
+/// only, the object type is one whose every setting has a safety effect,
+/// or the allow-list takes the property on other object types only. A
+/// property's name doesn't say which object it is on, so an MCP plan
+/// grant, which names properties, covers such a write only when it is
+/// plain (#2973).
+pub fn by_type(object_type: ObjectType, property: PropertyIdentifier) -> bool {
+    decide(object_type, property).1
+}
+
+/// [`reach`], and [`by_type`].
+fn decide(object_type: ObjectType, property: PropertyIdentifier) -> (Reach, bool) {
+    if let Some((on, _, reach)) = COMMANDING
         .iter()
-        .find(|(on, listed, _)| *listed == property && applies(on))
+        .find(|(on, listed, _)| *listed == property && on.applies(object_type))
     {
-        return *reach;
+        return (*reach, on.by_type());
     }
-    if PLAIN
+    if let Some((on, _)) = PLAIN
         .iter()
-        .any(|(on, listed)| *listed == property && applies(on))
+        .find(|(on, listed)| *listed == property && on.applies(object_type))
     {
-        return Reach::Plain;
+        return (Reach::Plain, on.by_type());
     }
     if let Some((_, why)) = SAFETY_TYPES
         .iter()
         .find(|(listed, _)| *listed == object_type)
     {
-        return Reach::Commanding(why);
+        return (Reach::Commanding(why), true);
     }
     let why = RAISED
         .iter()
         .find(|(listed, _)| *listed == property)
         .map_or(UNLISTED, |(_, why)| *why);
-    Reach::Unlisted(why)
-}
-
-/// Whether the allow-list takes `property` on some object types only
-/// (Present_Value): its name alone doesn't then say whose write is meant.
-/// An MCP plan grant names properties, not object types, so it covers
-/// such a property's raised writes on no object type.
-pub fn plain_on_some_types(property: PropertyIdentifier) -> bool {
-    PLAIN
-        .iter()
-        .any(|(on, listed)| *listed == property && matches!(on, On::Only(_)))
+    // Plain, but on other object types only.
+    let elsewhere = PLAIN.iter().any(|(_, listed)| *listed == property);
+    (Reach::Unlisted(why), elsewhere)
 }
 
 /// Which object types an entry applies to.
@@ -122,6 +134,24 @@ enum On {
     Any,
     /// These only.
     Only(&'static [ObjectType]),
+    /// Every one but these.
+    Except(&'static [ObjectType]),
+}
+
+impl On {
+    /// Whether the entry applies to an object of `object_type`.
+    fn applies(self, object_type: ObjectType) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Only(types) => types.contains(&object_type),
+            Self::Except(types) => !types.contains(&object_type),
+        }
+    }
+
+    /// Whether the entry depends on the object type.
+    fn by_type(self) -> bool {
+        !matches!(self, Self::Any)
+    }
 }
 
 /// The object types whose Present_Value, written with no priority, is a
@@ -150,30 +180,41 @@ const PLAIN_VALUES: &[ObjectType] = &[
     O::TIME_VALUE,
 ];
 
+/// The output types, whose state texts name the state being commanded.
+const OUTPUTS: &[ObjectType] = &[O::BINARY_OUTPUT, O::MULTI_STATE_OUTPUT];
+
 /// The allow-list: T1 with no priority.
 const PLAIN: &[(On, PropertyIdentifier)] = &[
     (Only(PLAIN_VALUES), P::PRESENT_VALUE),
-    (Any, P::OBJECT_NAME),
+    (Except(&[O::DEVICE]), P::OBJECT_NAME),
     (Any, P::DESCRIPTION),
     (Any, P::LOCATION),
-    (Any, P::ACTIVE_TEXT),
-    (Any, P::INACTIVE_TEXT),
-    (Any, P::STATE_TEXT),
+    (Except(OUTPUTS), P::ACTIVE_TEXT),
+    (Except(OUTPUTS), P::INACTIVE_TEXT),
+    (Except(OUTPUTS), P::STATE_TEXT),
     (Any, P::UNITS),
-    (Any, P::COV_INCREMENT),
-    (Any, P::CLIENT_COV_INCREMENT),
 ];
 
 /// Why an unlisted write is T2.
-const UNLISTED: &str = "a write with no priority is T1 only for a plain value, a name or text, units or a COV increment";
+const UNLISTED: &str =
+    "a write with no priority is T1 only for a plain value, most names and other text, or units";
 const OUT_OF_SERVICE: &str = "Out_Of_Service cuts the point off from its physical input or output";
 const RELINQUISH_DEFAULT: &str =
     "Relinquish_Default is the value the point falls back to with every slot empty";
+const DEVICE_NAME: &str = "peers and tools find a device by its name";
+const OUTPUT_TEXT: &str = "on an output it relabels the state being commanded";
+const COV_INCREMENT: &str = "a large increment silences change reporting";
 
 /// Unlisted properties with a reason of their own.
 const RAISED: &[(PropertyIdentifier, &str)] = &[
     (P::OUT_OF_SERVICE, OUT_OF_SERVICE),
     (P::RELINQUISH_DEFAULT, RELINQUISH_DEFAULT),
+    (P::OBJECT_NAME, DEVICE_NAME),
+    (P::ACTIVE_TEXT, OUTPUT_TEXT),
+    (P::INACTIVE_TEXT, OUTPUT_TEXT),
+    (P::STATE_TEXT, OUTPUT_TEXT),
+    (P::COV_INCREMENT, COV_INCREMENT),
+    (P::CLIENT_COV_INCREMENT, COV_INCREMENT),
 ];
 
 const COMMAND_PV: &str = "a Command object's Present_Value runs one of its action lists, whose \
@@ -196,6 +237,8 @@ const STAGING: &str = "a Staging object drives the properties it references thro
 const LIGHTING: &str = "a lighting command carries its own priority, which may be 1";
 const SHED: &str = "a load-shed request makes the device cut its equipment's demand";
 const PROGRAM_LOCATION: &str = "it says which program the device loads";
+const FILE_SIZE: &str = "setting a File's size truncates or extends its contents";
+const SLOT: &str = "a Priority_Array element commands or relinquishes a slot directly";
 const EVENTS: &str = "it changes whether or when alarms and events are detected and reported";
 const RECIPIENTS: &str = "it changes who receives the device's notifications";
 const COMMUNICATION: &str = "it changes how the device communicates";
@@ -204,7 +247,7 @@ const TIME: &str = "it changes the device's clock or how it keeps time";
 const AUDIT: &str = "it changes what the device's audit trail records";
 const SECURITY: &str = "it changes the network security the device requires";
 
-/// The named group: T3 with no priority, the first entry that matches
+/// The named group: T3 at any priority, the first entry that matches
 /// deciding.
 const COMMANDING: &[(On, PropertyIdentifier, Reach)] = &[
     // The strongest: never sent by an agent.
@@ -223,6 +266,8 @@ const COMMANDING: &[(On, PropertyIdentifier, Reach)] = &[
         P::COMMAND,
         PersonOnly(PORT_COMMAND),
     ),
+    // A slot of the priority array, commanded or relinquished directly.
+    (Any, P::PRIORITY_ARRAY, Commanding(SLOT)),
     // What an object writes to other objects, and at what priority.
     (Only(&[O::COMMAND]), P::ACTION, Commanding(ACTIONS)),
     (Only(&[O::LOOP]), P::ACTION, Commanding(LOOP_ACTION)),
@@ -256,6 +301,7 @@ const COMMANDING: &[(On, PropertyIdentifier, Reach)] = &[
     (Only(&[O::CHANNEL]), P::PRESENT_VALUE, Commanding(CHANNEL)),
     (Any, P::CHANNEL_NUMBER, Commanding(CHANNEL_GROUPS)),
     (Any, P::CONTROL_GROUPS, Commanding(CHANNEL_GROUPS)),
+    (Only(&[O::STAGING]), P::PRESENT_VALUE, Commanding(STAGING)),
     (Any, P::TARGET_REFERENCES, Commanding(STAGING)),
     (Any, P::STAGES, Commanding(STAGING)),
     (Any, P::LIGHTING_COMMAND, Commanding(LIGHTING)),
@@ -276,6 +322,7 @@ const COMMANDING: &[(On, PropertyIdentifier, Reach)] = &[
         P::PROGRAM_LOCATION,
         Commanding(PROGRAM_LOCATION),
     ),
+    (Only(&[O::FILE]), P::FILE_SIZE, Commanding(FILE_SIZE)),
     // Whether and when alarms and events are raised, and their limits.
     (Any, P::EVENT_ENABLE, Commanding(EVENTS)),
     (Any, P::EVENT_DETECTION_ENABLE, Commanding(EVENTS)),
@@ -372,6 +419,8 @@ const COMMANDING: &[(On, PropertyIdentifier, Reach)] = &[
     (Any, P::AUDIT_PRIORITY_FILTER, Commanding(AUDIT)),
     (Any, P::MONITORED_OBJECTS, Commanding(AUDIT)),
     (Only(&[O::AUDIT_LOG]), P::ENABLE, Commanding(AUDIT)),
+    (Only(&[O::AUDIT_LOG]), P::RECORD_COUNT, Commanding(AUDIT)),
+    (Only(&[O::AUDIT_LOG]), P::BUFFER_SIZE, Commanding(AUDIT)),
 ];
 
 const ACCESS: &str =
@@ -381,8 +430,8 @@ const LIFTS: &str = "lifts and escalators carry people";
 const PORT: &str =
     "a Network Port setting changes how the device talks on that network once it takes effect";
 
-/// Object types whose every setting has a safety effect: T3 with no
-/// priority, bar the allow-list's names and text.
+/// Object types whose every setting has a safety effect: T3 at any
+/// priority, bar the allow-list (name, description, location, texts, units).
 const SAFETY_TYPES: &[(ObjectType, &str)] = &[
     (O::ACCESS_DOOR, ACCESS),
     (O::ACCESS_POINT, ACCESS),

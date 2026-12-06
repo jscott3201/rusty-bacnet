@@ -1,25 +1,27 @@
 //! The tier table is pinned (#2973): every named object type against every
 //! named property identifier, and the vendor and unnamed values, are checked
-//! against the lists below, written out by name. A change to the table that
-//! doesn't change these lists fails; so does a new property identifier or
-//! object type that would reach T1, or T3, without being listed here.
+//! against the lists below, written out by name, for the tier and for
+//! whether the object type decides it. A change to the table that doesn't
+//! change these lists fails; so does a new property identifier or object
+//! type that would reach T1, or T3, without being listed here.
 
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 
-use super::{Reach, plain_on_some_types, reach};
+use super::{Reach, by_type, reach};
 use crate::safety::Tier;
 
 /// T1 with no priority on every object type.
-const T1_ANY: &[&str] = &[
-    "OBJECT_NAME",
-    "DESCRIPTION",
-    "LOCATION",
-    "ACTIVE_TEXT",
-    "INACTIVE_TEXT",
-    "STATE_TEXT",
-    "UNITS",
-    "COV_INCREMENT",
-    "CLIENT_COV_INCREMENT",
+const T1_ANY: &[&str] = &["DESCRIPTION", "LOCATION", "UNITS"];
+
+/// The output types, whose state texts are not plain.
+const OUTPUTS: &[&str] = &["BINARY_OUTPUT", "MULTI_STATE_OUTPUT"];
+
+/// T1 with no priority on every object type but these.
+const T1_EXCEPT: &[(&str, &[&str])] = &[
+    ("OBJECT_NAME", &["DEVICE"]),
+    ("ACTIVE_TEXT", OUTPUTS),
+    ("INACTIVE_TEXT", OUTPUTS),
+    ("STATE_TEXT", OUTPUTS),
 ];
 
 /// The object types whose Present_Value is T1 with no priority.
@@ -61,19 +63,24 @@ const T3_ON: &[(&str, &str)] = &[
     ("SCHEDULE", "PRESENT_VALUE"),
     ("TIMER", "PRESENT_VALUE"),
     ("CHANNEL", "PRESENT_VALUE"),
+    ("STAGING", "PRESENT_VALUE"),
     ("LOAD_CONTROL", "REQUESTED_SHED_LEVEL"),
     ("LOAD_CONTROL", "START_TIME"),
     ("LOAD_CONTROL", "SHED_DURATION"),
     ("PROGRAM", "PROGRAM_LOCATION"),
+    ("FILE", "FILE_SIZE"),
     ("EVENT_ENROLLMENT", "OBJECT_PROPERTY_REFERENCE"),
     ("DEVICE", "OBJECT_IDENTIFIER"),
     ("DEVICE", "ALIGN_INTERVALS"),
     ("DEVICE", "INTERVAL_OFFSET"),
     ("AUDIT_LOG", "ENABLE"),
+    ("AUDIT_LOG", "RECORD_COUNT"),
+    ("AUDIT_LOG", "BUFFER_SIZE"),
 ];
 
 /// T3 on every object type.
 const T3_ANY: &[&str] = &[
+    "PRIORITY_ARRAY",
     "PRIORITY_FOR_WRITING",
     "LIST_OF_OBJECT_PROPERTY_REFERENCES",
     "MANIPULATED_VARIABLE_REFERENCE",
@@ -175,34 +182,54 @@ const T3_TYPES: &[&str] = &[
 ];
 
 /// What the lists above say a write with no priority to `property` of
-/// `object_type` reaches: (tier, person only).
-fn expected(object_type: ObjectType, property: PropertyIdentifier) -> (Tier, bool) {
+/// `object_type` reaches: (tier, person only, whether the object type
+/// decides it).
+fn expected(object_type: ObjectType, property: PropertyIdentifier) -> (Tier, bool, bool) {
     let ty = object_type.name().unwrap_or("");
     let prop = property.name().unwrap_or("");
     if PERSON_ONLY.contains(&(ty, prop)) {
-        return (Tier::T3, true);
+        return (Tier::T3, true, true);
     }
-    if T3_ON.contains(&(ty, prop)) || T3_ANY.contains(&prop) {
-        return (Tier::T3, false);
+    if T3_ON.contains(&(ty, prop)) {
+        return (Tier::T3, false, true);
     }
-    let plain = T1_ANY.contains(&prop)
-        || (property == PropertyIdentifier::PRESENT_VALUE && T1_PRESENT_VALUE.contains(&ty));
+    if T3_ANY.contains(&prop) {
+        return (Tier::T3, false, false);
+    }
+    if T1_ANY.contains(&prop) {
+        return (Tier::T1, false, false);
+    }
+    let except = T1_EXCEPT.iter().find(|(listed, _)| *listed == prop);
+    let present_value = property == PropertyIdentifier::PRESENT_VALUE;
+    let plain = except.is_some_and(|(_, not)| !not.contains(&ty))
+        || (present_value && T1_PRESENT_VALUE.contains(&ty));
     if plain {
-        return (Tier::T1, false);
+        return (Tier::T1, false, true);
     }
     if T3_TYPES.contains(&ty) {
-        return (Tier::T3, false);
+        return (Tier::T3, false, true);
     }
-    (Tier::T2, false)
+    // Plain on other object types: which one it is on decides.
+    (Tier::T2, false, except.is_some() || present_value)
 }
 
 fn check(object_type: ObjectType, property: PropertyIdentifier) {
     let got = reach(object_type, property);
-    let (tier, person_only) = expected(object_type, property);
+    let (tier, person_only, typed) = expected(object_type, property);
     assert_eq!(
-        (got.tier(), got.person_only().is_some()),
-        (tier, person_only),
+        (
+            got.tier(),
+            got.person_only().is_some(),
+            by_type(object_type, property)
+        ),
+        (tier, person_only, typed),
         "{object_type:?} {property:?}: {got:?}"
+    );
+    // The named group, and only it, holds its tier at any priority.
+    assert_eq!(
+        got.commanding(),
+        tier == Tier::T3,
+        "{object_type:?} {property:?}"
     );
     // Every raised write says why; a plain one has nothing to say.
     match got.why() {
@@ -272,6 +299,12 @@ fn every_listed_name_is_a_name() {
     for name in T1_ANY.iter().chain(T3_ANY) {
         assert!(property(name), "{name}");
     }
+    for (name, types) in T1_EXCEPT {
+        assert!(property(name), "{name}");
+        for ty in *types {
+            assert!(object_type(ty), "{ty}");
+        }
+    }
     for name in T1_PRESENT_VALUE.iter().chain(T3_TYPES) {
         assert!(object_type(name), "{name}");
     }
@@ -322,12 +355,41 @@ fn the_cases_the_issue_names() {
     assert_eq!(reach(O::ACCESS_DOOR, P::OUT_OF_SERVICE).tier(), Tier::T3);
 }
 
+/// The review's narrower allow-list and additions (#2973).
 #[test]
-fn only_present_value_is_plain_on_some_types() {
-    let some: Vec<PropertyIdentifier> = PropertyIdentifier::ALL_NAMED
-        .iter()
-        .map(|&(_, p)| p)
-        .filter(|&p| plain_on_some_types(p))
-        .collect();
-    assert_eq!(some, [PropertyIdentifier::PRESENT_VALUE]);
+fn the_reviewed_cases() {
+    use ObjectType as O;
+    use PropertyIdentifier as P;
+    // Peers find a device by its name; other objects' names stay plain.
+    assert_eq!(reach(O::DEVICE, P::OBJECT_NAME).tier(), Tier::T2);
+    assert_eq!(reach(O::ANALOG_VALUE, P::OBJECT_NAME), Reach::Plain);
+    // An output's state texts name the state being commanded.
+    assert_eq!(reach(O::BINARY_OUTPUT, P::ACTIVE_TEXT).tier(), Tier::T2);
+    assert_eq!(reach(O::MULTI_STATE_OUTPUT, P::STATE_TEXT).tier(), Tier::T2);
+    assert_eq!(reach(O::BINARY_VALUE, P::ACTIVE_TEXT), Reach::Plain);
+    // A large COV increment silences change reporting; units stay plain.
+    assert_eq!(reach(O::ANALOG_INPUT, P::COV_INCREMENT).tier(), Tier::T2);
+    assert_eq!(
+        reach(O::ANALOG_INPUT, P::CLIENT_COV_INCREMENT).tier(),
+        Tier::T2
+    );
+    assert_eq!(reach(O::ANALOG_INPUT, P::UNITS), Reach::Plain);
+    // Additions to the named group.
+    for (ty, prop) in [
+        (O::AUDIT_LOG, P::RECORD_COUNT),
+        (O::AUDIT_LOG, P::BUFFER_SIZE),
+        (O::FILE, P::FILE_SIZE),
+        (O::STAGING, P::PRESENT_VALUE),
+        (O::ANALOG_OUTPUT, P::PRIORITY_ARRAY),
+    ] {
+        assert!(reach(ty, prop).commanding(), "{ty:?} {prop:?}");
+    }
+    // Whether the object type decides: a plan grant names properties.
+    assert!(by_type(O::LIFE_SAFETY_POINT, P::OUT_OF_SERVICE));
+    assert!(by_type(O::AUDIT_LOG, P::ENABLE));
+    assert!(by_type(O::SCHEDULE, P::PRESENT_VALUE));
+    assert!(by_type(O::ACCUMULATOR, P::PRESENT_VALUE));
+    assert!(!by_type(O::ANALOG_VALUE, P::OUT_OF_SERVICE));
+    assert!(!by_type(O::ANALOG_VALUE, P::HIGH_LIMIT));
+    assert!(!by_type(O::ACCESS_DOOR, P::EVENT_ENABLE));
 }

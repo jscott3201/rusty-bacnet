@@ -13,6 +13,7 @@ use std::sync::Arc;
 use bacnet_tool::safety::ledger::{Entry, Ledger};
 use bacnet_tool::safety::{FrontEnd, Outcome, Unsent, revert_address, tiers};
 use bacnet_transport::port::TransportPort;
+use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -95,6 +96,29 @@ pub(super) const ATTACHED: &str = "Put back what was there before this principal
     the TUI confirms the revert in its preview dialog, at the tier of the writes it undoes; the \
     call waits for that answer.";
 
+/// An attached revert waiting for the TUI: the ledger entries it puts
+/// back, and those it leaves, each with why (#2973).
+#[derive(Debug)]
+pub(crate) struct Reverting {
+    pub(crate) ids: BTreeSet<u64>,
+    pub(crate) skipped: Vec<(Entry, Outcome)>,
+}
+
+/// Why `entry` is not put back over MCP, when it holds a write to the
+/// strongest group: bacnet_write never sends one now, but an entry a
+/// release before #2973 wrote may, and putting its old value back is a
+/// write to it too. Read from the entry's raw identifiers, so one whose
+/// object identifier doesn't parse is checked as well.
+fn held(entry: &Entry) -> Option<Outcome> {
+    let object_type = ObjectType::from_raw(entry.object_type);
+    let property = PropertyIdentifier::from_raw(entry.property);
+    let why = tiers::reach(object_type, property).person_only()?;
+    Some(Outcome::NotSent(super::write::person_only_text(
+        &entry.label(),
+        why,
+    )))
+}
+
 /// An entry this principal wrote through MCP.
 pub(super) fn ours(entry: &Entry, principal: &str) -> bool {
     entry.origin.front_end == FrontEnd::Mcp && entry.origin.principal.as_deref() == Some(principal)
@@ -157,16 +181,14 @@ pub(crate) async fn run<T: TransportPort + 'static>(
     let chosen = |e: &&Entry| {
         ours(e, &ctx.principal) && wanted.as_ref().is_none_or(|ids| ids.contains(&e.id))
     };
-    for entry in entries.iter().filter(chosen) {
-        // bacnet_write never sends the strongest group, but an entry a
-        // release before #2973 wrote may hold one: putting its old value
-        // back is a write to it too.
-        if let Some(object) = entry.object() {
-            let reach = tiers::reach(object.object_type(), entry.property());
-            if let Some(why) = reach.person_only() {
-                return Err(super::write::person_only(object, entry.property(), why));
-            }
-        }
+    // An entry for the strongest group is skipped and reported, and the
+    // others are put back.
+    let skipped: Vec<(Entry, Outcome)> = entries
+        .iter()
+        .filter(chosen)
+        .filter_map(|e| held(e).map(|outcome| (e.clone(), outcome)))
+        .collect();
+    for entry in entries.iter().filter(chosen).filter(|e| held(e).is_none()) {
         match &entry.address {
             Some(address) => ctx.allow(&address.clone().localized(own), entry.device)?,
             None if !ctx.policy.allows_device(entry.device) => {
@@ -192,7 +214,8 @@ pub(crate) async fn run<T: TransportPort + 'static>(
     if ctx.attached.is_some() {
         // The TUI holds the workspace: the person there confirms the
         // revert, and its desk does it (#2185).
-        return attached(ctx, &entries, wanted, (workspace, account, sending, fields)).await;
+        let skipping = (workspace, account, sending, fields);
+        return attached(ctx, &entries, (wanted, skipped), skipping).await;
     }
     let work = {
         let ctx = Arc::clone(ctx);
@@ -205,12 +228,14 @@ pub(crate) async fn run<T: TransportPort + 'static>(
             let mut desk = open(&ctx, &workspace, &caller).await?;
             let principal = ctx.principal.clone();
             let before = desk.entries();
-            let done = desk
+            let mut done = desk
                 .revert(client.low_level(), client.limits(), &caller, |entry| {
                     ours(entry, &principal)
                         && wanted.as_ref().is_none_or(|ids| ids.contains(&entry.id))
+                        && held(entry).is_none()
                 })
                 .await;
+            done.extend(skipped);
             // An entry the desk couldn't reach without a Who-Is is among
             // `done`, not reverted, with why: MCP's caller never looks.
             ctx.writes.signals.ledger_settled(&before, &desk, false);
@@ -234,7 +259,7 @@ pub(crate) async fn run<T: TransportPort + 'static>(
 async fn attached<T: TransportPort + 'static>(
     ctx: &Arc<Ctx<T>>,
     entries: &[Entry],
-    wanted: Option<BTreeSet<u64>>,
+    (wanted, skipped): (Option<BTreeSet<u64>>, Vec<(Entry, Outcome)>),
     (workspace, account, sending, fields): (
         crate::policy::Workspace,
         Arc<bacnet_ops::limits::Account>,
@@ -251,6 +276,7 @@ async fn attached<T: TransportPort + 'static>(
             ours(e, &ctx.principal)
                 && wanted.as_ref().is_none_or(|ids| ids.contains(&e.id))
                 && e.undo().is_some()
+                && held(e).is_none()
         })
         .cloned()
         .collect();
@@ -304,7 +330,12 @@ async fn attached<T: TransportPort + 'static>(
             };
             let tier = super::write::over_mcp(&mut preview, planned);
             preview.gate = Gate::Allowed(tier);
-            Ok(Step::Wait(Box::new(preview), tier, Some(ids)))
+            let reverting = Reverting { ids, skipped };
+            Ok(Step::Wait(
+                Box::new(preview),
+                tier,
+                Some(Box::new(reverting)),
+            ))
         }
         None if !chosen.is_empty() => Err(ToolError::refused(
             "several-devices",
@@ -322,7 +353,7 @@ async fn attached<T: TransportPort + 'static>(
                 .filter(|e| {
                     ours(e, &ctx.principal) && wanted.as_ref().is_none_or(|ids| ids.contains(&e.id))
                 })
-                .map(|e| (e.clone(), unknown()))
+                .map(|e| (e.clone(), held(e).unwrap_or_else(unknown)))
                 .collect();
             let work = async move { body(&done, left) };
             Ok(Step::Sending(hand_off(

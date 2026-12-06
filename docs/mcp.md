@@ -575,14 +575,21 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   (`read-only-property`: command or relinquish the slot through
   `present-value` at that priority). A Command object's Present_Value, a
   Program's Program_Change and a Network Port's Command are never sent
-  (`person-only`, before anything is read, plan or not, at any priority):
-  a person sends them from the TUI, at T3. Over MCP a write with no
-  priority that isn't on the T1 allow-list (Present_Value of an input,
-  output or value object, a name or other text, units, a COV increment)
-  is T3, so the host's form can't approve it; a plan grant that names it
-  can, and so can the person at an attached TUI. That covers
-  Out_Of_Service and Relinquish_Default, as well as the TUI's T3 group
-  (#2973; the lists are in `crates/bacnet-tool/src/safety/tiers.rs`). The
+  (`person-only`, before the device is looked up or anything read, plan
+  or not, at any priority): a person sends them from the bacnet TUI, at
+  T3. Over MCP a write with no priority that isn't on the T1 allow-list
+  (Present_Value of an input, output or value object; a name other than
+  the Device's; a description or location; state texts other than an
+  output's; units) is T3, and so is the TUI's T3 group at any priority
+  (an Access Door's Present_Value at 16 among them), so the host's form
+  can't approve it. A plan grant that names the property can, unless the
+  object type decides the tier (a Schedule's or Access Door's
+  Present_Value, a setting raised only because its object is access
+  control, life safety, a lift or a Network Port, an Audit Log's Enable;
+  an alarm limit or Event_Enable, raised on every type, is covered where
+  named); the person at an attached TUI can approve any of them. That covers Out_Of_Service and
+  Relinquish_Default, as well as the TUI's T3 group (#2973; the lists are
+  in `crates/bacnet-tool/src/safety/tiers.rs`). The
   result names each write's `outcome` (the
   TUI's outcome JSON), `applied` (true, false, or null when unknown) and
   `ledger_id`, with a `revert` hint; when a write isn't acknowledged it is

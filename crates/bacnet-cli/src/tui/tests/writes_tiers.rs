@@ -1,7 +1,9 @@
-//! The tier of a write with no priority at the TUI comes from the object
-//! type and property (#2973), and the confirmation says why: a Command
-//! object's Present_Value is T3, Out_Of_Service T2. All on paused time.
+//! The tier of a write at the TUI comes from the object type and property
+//! (#2973), and the confirmation says why: a Command object's
+//! Present_Value is T3, an Access Door's at any priority, Out_Of_Service
+//! T2. All on paused time.
 
+use bacnet_objects::access_control::AccessDoorObject;
 use bacnet_objects::command::CommandObject;
 use ratatui::crossterm::event::KeyCode;
 
@@ -12,10 +14,13 @@ use crate::tui::app::safety::Modal;
 use crate::tui::profile::Safety;
 use crate::tui::safety::{Gate, Tier};
 
-/// The lab device with a Command object, Command:1, beside its points.
+/// The lab device with a Command object, Command:1, and an Access Door,
+/// Access-Door:1, beside its points.
 fn with_command() -> Server {
     let mut db = super::lab::lab_database(LAB);
     db.add(Box::new(CommandObject::new(1, "Night Mode").unwrap()))
+        .unwrap();
+    db.add(Box::new(AccessDoorObject::new(1, "Front door").unwrap()))
         .unwrap();
     Server {
         database: Some(db),
@@ -65,4 +70,29 @@ async fn out_of_service_is_t2_and_says_why() {
     let screen = screen(&mut site.app, 120, 40);
     assert!(screen.contains("T2: Out_Of_Service cuts"), "{screen}");
     site.stop().await;
+}
+
+/// The named group holds T3 at any priority (#2973): an Access Door shows
+/// a Priority_Array, so its Present_Value goes at a priority, 16 when none
+/// is given, and is still T3 for the door's sake.
+#[tokio::test(start_paused = true)]
+async fn an_access_doors_present_value_is_t3_at_any_priority() {
+    for line in [
+        "writem 100 access-door:1 present-value 1",
+        "writem 100 access-door:1 present-value 1@16",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut site = lab(dir.path(), Safety::default(), with_command()).await;
+        arm(&mut site).await;
+        command_line(&mut site, line).await;
+        let shown = preview(&site.app);
+        assert_eq!(shown.gate, Gate::Allowed(Tier::T3), "{line}");
+        assert_eq!(shown.items[0].priority, Some(16), "commandable: {line}");
+        assert!(
+            shown.why.is_some_and(|why| why.contains("access control")),
+            "{line}: {:?}",
+            shown.why
+        );
+        site.stop().await;
+    }
 }
