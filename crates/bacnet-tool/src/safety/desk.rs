@@ -53,11 +53,12 @@ pub const STALE: &str = "changed since preview, review again";
 pub const UNKNOWN_PRE_IMAGE: &str =
     "the old value was not read before the write, so there is nothing to put back";
 
-/// Why revert leaves an entry whose target changed after its write (#2968):
-/// read first, it holds neither what the write put there nor the old value.
-pub const CHANGED: &str = "changed since this write: putting the old value back would undo that \
-     change, so nothing was sent and the entry stays; a fresh write puts the old value back, \
-     confirmed at that write's own tier";
+/// Why revert leaves an entry whose target, read first, holds neither what
+/// the write put there nor the old value (#2968): another writer changed
+/// it since, or the device keeps the value otherwise than it was written.
+pub const CHANGED: &str = "the target no longer holds the value written: putting the old value \
+     back would overwrite what it holds now, so nothing was sent and the entry stays; a fresh \
+     write puts the old value back, confirmed at that write's own tier";
 
 /// Why a request isn't sent once the caller has gone.
 pub const ENDED: &str = "the session ended first";

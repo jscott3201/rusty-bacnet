@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bacnet_client::client::ClientConfig;
-use bacnet_encoding::apdu::{Apdu, ComplexAck, SimpleAck, decode_apdu, encode_apdu};
+use bacnet_encoding::apdu::{Apdu, ComplexAck, ErrorPdu, SimpleAck, decode_apdu, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, NpduAddress, encode_npdu};
 use bacnet_encoding::primitives::encode_property_value;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
@@ -19,7 +19,8 @@ use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_transport::port::ReceivedNpdu;
 use bacnet_transport::test_transport::{SendLog, SentFrame, TestTransport};
 use bacnet_types::enums::{
-    ConfirmedServiceChoice, ObjectType, PropertyIdentifier, UnconfirmedServiceChoice,
+    ConfirmedServiceChoice, ErrorClass, ErrorCode, ObjectType, PropertyIdentifier,
+    UnconfirmedServiceChoice,
 };
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
@@ -193,10 +194,20 @@ fn answer(frame: &SentFrame, identity: Option<u32>, slots: &Slots) -> Option<Rec
         complex(ack)
     } else if request.service_choice == ConfirmedServiceChoice::READ_PROPERTY {
         // A revert reads the slots first (#2968); anything else read alone
-        // is the identity read.
+        // is the identity read. No slots kept: no answer; one: an error.
         match ReadPropertyRequest::decode(&request.service_request) {
             Ok(read) if read.property_identifier == PropertyIdentifier::PRIORITY_ARRAY => {
-                complex(slots_ack(&slots_at(slots, &frame.mac)))
+                match slots_at(slots, &frame.mac).as_slice() {
+                    [] => return None,
+                    [_] => Apdu::Error(ErrorPdu {
+                        invoke_id: request.invoke_id,
+                        service_choice: request.service_choice,
+                        error_class: ErrorClass::DEVICE,
+                        error_code: ErrorCode::OTHER,
+                        error_data: Default::default(),
+                    }),
+                    held => complex(slots_ack(held)),
+                }
             }
             _ => complex(identity_ack(identity?)),
         }
@@ -209,7 +220,10 @@ fn answer(frame: &SentFrame, identity: Option<u32>, slots: &Slots) -> Option<Rec
             let at = held
                 .entry(frame.mac.to_vec())
                 .or_insert_with(|| vec![vec![0x00]; 16]);
-            at[usize::from(priority) - 1] = write.property_value;
+            // A slot list a test cut short keeps what it holds.
+            if let Some(slot) = at.get_mut(usize::from(priority) - 1) {
+                *slot = write.property_value;
+            }
         }
         Apdu::SimpleAck(SimpleAck {
             invoke_id: request.invoke_id,

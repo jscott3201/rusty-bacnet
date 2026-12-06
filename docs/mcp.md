@@ -684,9 +684,10 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   revert from the bacnet TUI. With `mcp_arm = "never"`, no armed session
   and no plan, nothing is reverted (`not-armed`). Latest write first,
   through the desk, which reads each slot or property first and leaves an
-  entry whose target holds neither the value written nor the old one:
-  another commander changed it since, and putting the old value back
-  would undo that change (a fresh write does it, at its own tier). The
+  entry whose target no longer holds the value written (nor the old one):
+  putting the old value back would overwrite what it holds now (a fresh
+  write does it, at its own tier). A plan grant's budget is spent before
+  that read, so an entry left this way still counts against it. The
   result names each entry's outcome, how many were `reverted` and how
   many are `left`. An entry not approved is listed under `skipped` with a
   `reason` and why (and counted in `left_for_a_person`), stays in the

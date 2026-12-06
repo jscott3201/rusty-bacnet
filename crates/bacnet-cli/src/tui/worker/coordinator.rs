@@ -524,7 +524,7 @@ async fn forward_safety(
         SafetyCommand::Prepare { req, .. }
         | SafetyCommand::Execute { req, .. }
         | SafetyCommand::Manage { req, .. }
-        | SafetyCommand::Revert { req } => Some(req),
+        | SafetyCommand::Revert { req, .. } => Some(req),
         _ => None,
     };
     tracing::warn!("write session request not taken: {request:?}");

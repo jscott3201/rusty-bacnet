@@ -128,7 +128,7 @@ The result shows the device's answer, an acknowledgement or its error, such as a
 
 Every change still in effect is kept in the profile's `ledger.json` with its pre-image, the value it replaced. The ledger is saved before each request goes out and after each answer, so it outlives a crash. A slot counts as yours only while it still holds what you wrote; if someone has written over it since, it is treated as theirs.
 
-`u` opens the ledger. `R`, then `y`, reverts everything, newest first: your slots are relinquished, or given back the value another commander had there, and other properties get their old value back. A write to one array element, such as `state-text[2]`, puts back just that element. If the old value couldn't be read before the write, revert leaves the entry and says why. Writing index 0, the array's length, resizes the array and is never reverted. Writes to one array, by element and whole, revert to the array as it was before the first of them. Reverting needs a connection but not an armed session. A device not yet discovered, after a restart for example, is looked for first.
+`u` opens the ledger. `R` reverts everything, newest first: your slots are relinquished, or given back the value another commander had there, and other properties get their old value back. A revert is a write, at the tier of the write that puts the old value back. When every change in the ledger is your own and T1, `y` confirms them all, armed or not. When any is an agent's, or above T1, the session must be armed, and the confirmation dialog opens once per device at the tier of that device's strongest change: Enter at T1, `y` at T2, the device instance typed at T3. Nothing is sent until every device is confirmed, and Esc sends nothing. Each target is read first: one that no longer holds the value written is left, with its entry, and the result says so. A write to one array element, such as `state-text[2]`, puts back just that element. If the old value couldn't be read before the write, revert leaves the entry and says why. Writing index 0, the array's length, resizes the array and is never reverted. Writes to one array, by element and whole, revert to the array as it was before the first of them. Reverting needs a connection. A device not yet discovered, after a restart for example, is looked for first.
 
 ![The session ledger with one write and its undo value.](../../../assets/tui/writes-ledger.webp)
 
@@ -136,7 +136,7 @@ Quitting with entries in the ledger opens the exit guard:
 
 ![The exit guard listing a change still in effect, with revert, keep and cancel.](../../../assets/tui/writes-exit-guard.webp)
 
-- `r` reverts everything, then quits.
+- `r` reverts everything, through the same confirmations as `R`, then quits.
 - `k` keeps the changes, records that in the audit log, and quits.
 - Esc cancels and stays.
 

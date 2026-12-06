@@ -405,14 +405,24 @@ entry (state `sending`, or `unknown` after a timeout); a write is not sent if
 the ledger can't be saved. Repeated writes to one target keep the first
 pre-image, and a write that restores it closes the entry. Revert-all, newest
 first, relinquishes our slots (or gives back another commander's value we
-overwrote) and rewrites old property values; it needs a connection but not an
-armed session. Each revert reads its target first (`safety::undo`, #2968) and
-leaves an entry whose target holds neither the value written nor the old one,
-since another commander changed it since. Quitting with entries left opens a modal: revert all, keep and
-log, or cancel. The next session on the same profile lists entries an earlier
-run left, marking the kept ones, and entries another front end wrote (an MCP
-agent's, #2068) with that front end and its principal (`[mcp: user]`); revert
-treats them like its own. A write already sent when its session is
+overwrote) and rewrites old property values; it needs a connection. Each
+entry's revert is the write that puts its old value back, at that write's
+tier (`plan::undo_gate`, #2968; `tui::safety::revert`): when every entry is
+the TUI's own and T1, the ledger's `y` reverts them, armed or not; otherwise
+revert-all needs an armed session and opens the confirmation dialog once per
+device, at the tier of that device's strongest entry (Enter, `y`, or the
+device instance typed), and sends nothing until the last is confirmed. Esc
+sends nothing. The worker reverts only the entries confirmed, as they were
+shown (one the ledger changed since stays), and refuses one above the light
+`y` in a session that is not armed. Each revert reads its target first
+(`safety::undo`) and leaves an entry whose target holds neither the value
+written nor the old one (another writer changed it, or the device keeps the
+value otherwise than it was written). Quitting with entries left opens a
+modal: revert all (`r`, through the same confirmations), keep and log, or
+cancel. The next session on the same profile lists entries an earlier run
+left, marking the kept ones, and entries another front end wrote (an MCP
+agent's, #2068) with that front end and its principal (`[mcp: user]`);
+revert-all takes them in as above. A write already sent when its session is
 retired completes and is recorded; one still queued is recorded as not sent.
 
 Hardening after review (#964):

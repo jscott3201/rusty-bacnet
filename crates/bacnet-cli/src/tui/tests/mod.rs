@@ -151,6 +151,7 @@ mod writes_by_name;
 mod writes_indexed;
 mod writes_ledger;
 mod writes_outcomes;
+mod writes_revert;
 mod writes_tiers;
 
 use std::net::Ipv4Addr;

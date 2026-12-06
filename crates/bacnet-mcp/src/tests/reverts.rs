@@ -256,6 +256,45 @@ async fn a_confirmation_covers_only_the_entries_it_showed() {
     lab.stop().await;
 }
 
+/// The confirmation is bound to each entry's address and to what its
+/// write left, too: an entry that, between the ask and the retry, moved to
+/// another address, or now says another value was written, is refused as
+/// stale and nothing goes.
+#[tokio::test(start_paused = true)]
+async fn a_confirmation_is_stale_once_an_address_or_a_write_changes() {
+    type Edit = fn(&mut Value);
+    let edits: [(&str, Edit); 2] = [
+        ("address", |entry| {
+            entry["address"] = json!("10.0.0.3:47808")
+        }),
+        ("written", |entry| {
+            entry["written"]["bytes"] = json!("4442200000")
+        }),
+    ];
+    for (what, edit) in edits {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lab = Lab::start(writes(dir.path(), ArmMode::Elicit)).await;
+        lab.agent.initialize().await;
+        ours(&lab, dir.path(), &[(12, 42.5)]).await;
+        let all = json!({ "all": true });
+        let asked = call(&mut lab, "bacnet_revert", all.clone(), json!({})).await;
+        assert_eq!(asked["resultType"], json!("input_required"), "{asked}");
+        let path = dir.path().join(bacnet_tool::safety::ledger::FILE);
+        let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let before = file["entries"][0].clone();
+        edit(&mut file["entries"][0]);
+        assert_ne!(file["entries"][0], before, "{what}");
+        std::fs::write(&path, file.to_string()).unwrap();
+        let confirmed = answered(&asked["requestState"], "accept", true);
+        let reply = call(&mut lab, "bacnet_revert", all, confirmed).await;
+        let body = &reply["structuredContent"];
+        assert_eq!(body["reason"], json!("stale"), "{what}: {reply}");
+        assert_eq!(slot(&lab, 12).await, PropertyValue::Real(42.5), "{what}");
+        assert_eq!(left(dir.path()).len(), 1, "{what}");
+        lab.stop().await;
+    }
+}
+
 /// A plan covers a revert only where it would cover the write: with
 /// priorities 9 to 16 it puts back the entry at 12 at once (counted, no
 /// prompt) and leaves the ones at 8 and 1, which it wouldn't have let the

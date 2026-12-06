@@ -289,11 +289,15 @@ impl Ledger {
             .any(|e| e.address.is_none() && e.device == instance)
     }
 
-    /// The whole-property entry for the property `spec` names, if any.
-    fn whole_entry(&self, spec: &WriteSpec, place: Place) -> Option<&Entry> {
+    /// This writer's whole-property entry for the property `spec` names, if
+    /// any. Another writer's doesn't cover this one's element writes, nor
+    /// fold them (#2968): each keeps its own entry, so neither's revert puts
+    /// back the other's change unseen.
+    fn whole_entry(&mut self, spec: &WriteSpec, place: Place) -> Option<&mut Entry> {
+        let origin = &self.origin;
         self.entries
-            .iter()
-            .find(|e| e.index.is_none() && e.same_property(spec, place))
+            .iter_mut()
+            .find(|e| e.index.is_none() && e.same_property(spec, place) && e.origin == *origin)
     }
 
     /// The entry for `spec`'s target at `priority`, if any: one kept at its
@@ -333,7 +337,8 @@ impl Ledger {
     /// write folds the element entries before it into one entry whose
     /// pre-image is the original array, and an element write to an array
     /// with a whole entry records nothing, since that entry's pre-image
-    /// already puts the element back.
+    /// already puts the element back. Both only within one writer's
+    /// entries (#2968): another front end's or principal's stay apart.
     ///
     /// Addresses are kept and compared in their local form (`place.own`).
     /// An entry written before #2560 has no address. It merges with this
@@ -366,7 +371,9 @@ impl Ledger {
         let spec = &planned.spec;
         let mut before = planned.before.clone();
         if priority.is_none() && spec.index.is_none() {
-            let element = |e: &Entry| e.index.is_some() && e.same_property(spec, place);
+            let origin = self.origin.clone();
+            let element =
+                |e: &Entry| e.index.is_some() && e.same_property(spec, place) && e.origin == origin;
             let elements: Vec<Entry> = self
                 .entries
                 .iter()
@@ -400,25 +407,27 @@ impl Ledger {
         id
     }
 
-    /// An element write that [`begin`](Self::begin) left to the whole entry
-    /// ([`COVERED`]) was applied: fold its value into what that entry says
-    /// was written, so a revert's read first finds the array as this ledger
-    /// left it (#2968). One that doesn't fold (a resize) leaves the entry as
-    /// it was, and its revert then reports the array changed.
+    /// An element write that [`begin`](Self::begin) left to this writer's
+    /// whole entry ([`COVERED`]) was applied: fold its value into what that
+    /// entry says was written, so a revert's read first finds the array as
+    /// this ledger left it (#2968), and close the entry once the array is
+    /// back as it was, as a write that restores a target does. One that
+    /// doesn't fold (a resize) leaves the entry as it was, and its revert
+    /// then reports the array changed.
     #[doc(hidden)]
     pub fn covered(&mut self, planned: &Planned, place: Place) {
         let Some(index) = planned.spec.index else {
             return;
         };
-        let whole = self
-            .entries
-            .iter_mut()
-            .find(|e| e.index.is_none() && e.same_property(&planned.spec, place));
-        if let Some(whole) = whole
-            && let Some(written) = fold::written(whole, index, &planned.value)
-        {
-            whole.written = written;
-        }
+        let Some(whole) = self.whole_entry(&planned.spec, place) else {
+            return;
+        };
+        let Some(written) = fold::written(whole, index, &planned.value) else {
+            return;
+        };
+        whole.written = written;
+        let id = whole.id;
+        self.entries.retain(|e| e.id != id || !e.undone());
     }
 
     /// Settle entry `id`: applied, refused (put `backup`'s version of it
@@ -656,6 +665,66 @@ mod tests {
             entry.undo().unwrap().bytes,
             texts(&["S1", "S2", "S3"]).bytes
         );
+    }
+
+    /// Another writer's element write over an agent's whole entry is its
+    /// own entry, and isn't folded into the agent's (#2968): the agent's
+    /// entry still says it wrote [X, Y, Z], so its revert reads the array
+    /// changed. The agent's whole write after a person's element write
+    /// doesn't take the person's entry in either; one writer's own element
+    /// write is covered and folded, and closes the entry once the array is
+    /// back as it was.
+    #[test]
+    fn element_and_whole_writes_fold_only_within_one_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = Origin::mcp("agent");
+        let mut ledger = Ledger::open(dir.path()).unwrap().written_by(agent.clone());
+        let whole = state_text(None, &["X", "Y", "Z"], Some(&["S1", "S2", "S3"]));
+        let w = ledger.begin(&whole, "r", "t", Place::default());
+        ledger.finish(w, Some(true), &[]);
+        let mut ledger = ledger.written_by(Origin::default());
+        let element = state_text(Some(2), &["B"], Some(&["Y"]));
+        let e = ledger.begin(&element, "r", "t", Place::default());
+        assert_ne!(e, COVERED, "a person's element write is recorded");
+        ledger.finish(e, Some(true), &[]);
+        ledger.covered(&element, Place::default());
+        let [theirs, ours] = ledger.entries() else {
+            panic!("{:?}", ledger.entries());
+        };
+        assert_eq!((theirs.id, &theirs.origin), (w, &agent));
+        assert_eq!(theirs.written.bytes, texts(&["X", "Y", "Z"]).bytes);
+        assert_eq!((ours.id, ours.index), (e, Some(2)));
+        assert_eq!(ours.origin, Origin::default());
+
+        // The other way: a person's element entry, then an agent's whole.
+        let dir = tempfile::tempdir().unwrap();
+        let mut ledger = Ledger::open(dir.path()).unwrap();
+        let element = state_text(Some(2), &["A"], Some(&["S2"]));
+        let e = ledger.begin(&element, "r", "t", Place::default());
+        ledger.finish(e, Some(true), &[]);
+        let mut ledger = ledger.written_by(agent.clone());
+        let whole = state_text(None, &["X", "Y", "Z"], Some(&["S1", "A", "S3"]));
+        let w = ledger.begin(&whole, "r", "t", Place::default());
+        ledger.finish(w, Some(true), &[]);
+        let [kept, agents] = ledger.entries() else {
+            panic!("{:?}", ledger.entries());
+        };
+        assert_eq!((kept.id, kept.index), (e, Some(2)), "the person's stays");
+        let before = &agents.before.as_ref().unwrap().bytes;
+        assert_eq!(before, &texts(&["S1", "A", "S3"]).bytes, "not folded");
+
+        // One writer's own: covered, folded, and closed once undone.
+        let middle = state_text(Some(2), &["A"], Some(&["Y"]));
+        let head = state_text(Some(1), &["S1"], Some(&["X"]));
+        let tail = state_text(Some(3), &["S3"], Some(&["Z"]));
+        for planned in [middle, head, tail] {
+            let id = ledger.begin(&planned, "r", "t", Place::default());
+            assert_eq!(id, COVERED);
+            ledger.finish(id, Some(true), &[]);
+            ledger.covered(&planned, Place::default());
+        }
+        let left: Vec<u64> = ledger.entries().iter().map(|e| e.id).collect();
+        assert_eq!(left, [e], "the agent's entry closed: [S1, A, S3] again");
     }
 
     /// A refused whole write gives back the element entries it folded; an

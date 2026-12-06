@@ -16,6 +16,7 @@ use crate::tui::app::{App, Link};
 use crate::tui::safety::audit::Secret;
 use crate::tui::safety::ledger::{Entry, State};
 use crate::tui::safety::manage::{Action, DccTime, MAX_PASSWORD, Request};
+use crate::tui::safety::revert::Revert;
 use crate::tui::safety::{Change, Effect, FrontEnd, Gate, Occupancy, Outcome, Planned, Tier};
 
 /// Draw `modal` over the screen.
@@ -290,6 +291,45 @@ fn request_lines(request: &Request, style: AddressStyle, theme: &Theme) -> Vec<L
     lines
 }
 
+/// One device's entries in a revert-all (#2968): each one's value now and
+/// the old one it puts back, whose they are, and how many devices are
+/// still to confirm before anything is sent.
+fn revert_lines(revert: &Revert, style: AddressStyle, theme: &Theme) -> Vec<Line<'static>> {
+    let group = &revert.group;
+    let at = group
+        .address
+        .as_ref()
+        .map_or_else(|| "where it is found".into(), |at| at.styled(style));
+    let mut lines = vec![Line::raw(format!(
+        "Revert {} change(s) on device {} at {at}, newest first, each read first:",
+        group.entries.len(),
+        group.device
+    ))];
+    for entry in &group.entries {
+        let undo = entry.undo().map_or("?".into(), |u| value_text(&u.text));
+        let by = match (&entry.origin.front_end, &entry.origin.principal) {
+            (FrontEnd::Tui, _) => String::new(),
+            (front_end, Some(principal)) => {
+                format!(" [{}: {}]", front_end.name(), value_text(principal))
+            }
+            (front_end, None) => format!(" [{}]", front_end.name()),
+        };
+        lines.push(Line::styled(entry.label(), theme.accent()));
+        let now = value_text(&entry.written.text);
+        lines.push(Line::raw(format!("  {now} -> {undo}{by}")));
+    }
+    if !revert.rest.is_empty() {
+        lines.push(Line::styled(
+            format!(
+                "Nothing is sent until the {} other device(s) are confirmed too.",
+                revert.rest.len()
+            ),
+            theme.dim(),
+        ));
+    }
+    lines
+}
+
 /// The confirmation: what goes where (the device and its address, the one
 /// the change is bound to, #2560), and the tier's keys.
 fn confirm(
@@ -325,6 +365,10 @@ fn confirm(
                 request.gate(),
                 Some("device management reaches the whole device"),
             )
+        }
+        Change::Revert(revert) => {
+            lines.extend(revert_lines(revert, style, theme));
+            (revert.gate(), revert.group.tier.1)
         }
     };
     let device = change.device();

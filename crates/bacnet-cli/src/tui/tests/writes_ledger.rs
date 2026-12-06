@@ -21,13 +21,13 @@ use crate::tui::worker::write::STALE;
 use crate::tui::worker::{EVENT_CHANNEL_CAPACITY, EventSink};
 
 /// A ledger file holding `entries`, as an earlier run left it.
-fn leave_ledger(dir: &Path, entries: &[Entry]) {
+pub(super) fn leave_ledger(dir: &Path, entries: &[Entry]) {
     let file = serde_json::json!({ "version": 1, "entries": entries });
     std::fs::write(dir.join("ledger.json"), file.to_string()).unwrap();
 }
 
 /// AO:1 commanded to 42 at priority 8 by an earlier run, in `state`.
-fn earlier(state: State) -> Entry {
+pub(super) fn earlier(state: State) -> Entry {
     Entry {
         id: 1,
         run: "earlier-run".into(),
@@ -345,11 +345,16 @@ async fn a_send_cut_short_by_a_crash_is_recorded_as_unknown() {
 }
 
 /// After a restart nothing has been discovered yet: revert finds the
-/// device first rather than failing.
+/// device first rather than failing. A T1 change of one's own, so on the
+/// ledger's light `y`, with no armed session (#2968).
 #[tokio::test(start_paused = true)]
 async fn revert_after_a_restart_finds_the_device_first() {
     let dir = tempfile::tempdir().unwrap();
-    leave_ledger(dir.path(), &[earlier(State::Applied)]);
+    let t1 = Entry {
+        priority: Some(12),
+        ..earlier(State::Applied)
+    };
+    leave_ledger(dir.path(), &[t1]);
     let options = options(dir.path(), Safety::default(), false);
     let mut site = Site::start_with_options(
         vec![Server::lab(100, LAB)],
@@ -364,6 +369,6 @@ async fn revert_after_a_restart_finds_the_device_first() {
     site.pump_until(|app| app.safety.ledger.is_empty() && app.safety.pending.is_none())
         .await;
     assert_eq!(writes_sent(&site), 1);
-    assert_eq!(slot(&site, 8).await, PropertyValue::Null);
+    assert_eq!(slot(&site, 12).await, PropertyValue::Null);
     site.stop().await;
 }

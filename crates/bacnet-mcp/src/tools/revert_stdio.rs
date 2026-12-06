@@ -158,7 +158,7 @@ fn digest(entries: &[Entry]) -> String {
 fn message(entries: &[Entry], style: AddressStyle) -> String {
     let mut message = String::from(
         "Confirm this T1 revert (WriteProperty): put back what these writes replaced. Each \
-         target is read first, and one changed since is left:\n",
+         target is read first, and one that no longer holds the value written is left:\n",
     );
     for entry in entries {
         let at = entry
@@ -258,22 +258,28 @@ async fn task<T: TransportPort + 'static>(
         |e: &Entry| ours(e, &principal) && wanted.as_ref().is_none_or(|ids| ids.contains(&e.id));
     let entries = desk.entries();
     let (via, sorted) = match how {
-        How::Plan => {
-            let Some(plan) = ctx.writes.plan(&ctx.policy.writes) else {
-                return Err(ToolError::refused("plan-spent", "the plan grant ended"));
-            };
-            let mut sorted = sort(&entries, chosen, Some(plan));
-            // Counted under the workspace's lock, which `desk` holds,
-            // before anything is sent, as a planned write is.
-            let n = u32::try_from(sorted.approvable.len()).unwrap_or(u32::MAX);
-            if n > 0
-                && let Err(Approval::Refused { reason, message }) =
-                    ctx.writes.spend(plan, n, &workspace.dir)
-            {
-                sorted.leave_all((reason, message));
+        How::Plan => match ctx.writes.plan(&ctx.policy.writes) {
+            // The grant ended after the call looked: each entry is left,
+            // and recorded so, as when its budget runs out.
+            None => {
+                let mut sorted = sort(&entries, chosen, None);
+                sorted.leave_all(("plan-spent", "the plan grant ended".into()));
+                (None, sorted)
             }
-            (Some(Via::Plan), sorted)
-        }
+            Some(plan) => {
+                let mut sorted = sort(&entries, chosen, Some(plan));
+                // Counted under the workspace's lock, which `desk` holds,
+                // before anything is sent, as a planned write is.
+                let n = u32::try_from(sorted.approvable.len()).unwrap_or(u32::MAX);
+                if n > 0
+                    && let Err(Approval::Refused { reason, message }) =
+                        ctx.writes.spend(plan, n, &workspace.dir)
+                {
+                    sorted.leave_all((reason, message));
+                }
+                (Some(Via::Plan), sorted)
+            }
+        },
         How::Confirmed {
             digest: confirmed,
             via,

@@ -138,4 +138,11 @@ fn the_confirmation_names_the_entries_and_their_old_values() {
     let other_value = entry(1, (1, 85), Some(12), (Some("4441200000"), "4440a00000"));
     assert_ne!(base, digest(&[other_value]));
     assert_ne!(base, digest(&[]));
+    // Only the address, and only what the write left.
+    let mut moved = pv(1, 12);
+    moved.address = Some("10.0.0.3:47808".parse().unwrap());
+    assert_ne!(base, digest(&[moved]), "address");
+    let mut rewritten = pv(1, 12);
+    rewritten.written.bytes = vec![0x44, 0x42, 0x20, 0, 0];
+    assert_ne!(base, digest(&[rewritten]), "written");
 }

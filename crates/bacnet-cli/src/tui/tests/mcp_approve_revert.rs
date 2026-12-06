@@ -71,8 +71,12 @@ async fn a_reused_id_makes_the_revert_stale() {
     written(&mut site, dir.path(), 42, 8).await;
     let (mut write_call, mut revert_call) = revert_behind_a_write(&mut site, dir.path(), 7).await;
     // The person reverts everything here first; the ledger is empty.
-    site.send(vec![Command::Safety(SafetyCommand::Revert { req: 99 })])
-        .await;
+    let entries = site.app.safety.ledger.clone();
+    site.send(vec![Command::Safety(SafetyCommand::Revert {
+        req: 99,
+        entries,
+    })])
+    .await;
     site.pump_until(|app| app.safety.ledger.is_empty()).await;
     confirm_t2(&mut site).await;
     let (_a, answer) = site.pump_while(&mut write_call).await;

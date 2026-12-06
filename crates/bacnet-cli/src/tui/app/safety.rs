@@ -13,7 +13,7 @@ use bacnet_tool::class::Class;
 use bacnet_types::enums::PropertyIdentifier;
 
 use super::browser::ViewState;
-use super::{App, FLASH_FOR, Link, Overlay};
+use super::{App, FLASH_FOR, Overlay};
 use crate::tui::message::Command;
 use crate::tui::point::BrowseRead;
 use crate::tui::profile::{Safety, Writes};
@@ -24,6 +24,8 @@ use crate::tui::safety::{
     Change, DEFAULT_MINUTES, Gate, Level, MAX_MINUTES, Outcome, SafetyCommand, SafetyEvent, Tier,
     WriteSpec,
 };
+
+pub(crate) mod revert;
 
 /// How long after a preview opens its confirmation is ignored, so a
 /// repeating key can't confirm a write nobody has seen.
@@ -541,31 +543,8 @@ impl App {
                 error,
                 opened,
             } => self.confirm_key(key, req, change, (typed, error, opened), out),
-            Modal::Ledger { confirm, notice } => match key {
-                ModalKey::Char('R') if !self.safety.ledger.is_empty() => Some(Modal::Ledger {
-                    notice,
-                    confirm: true,
-                }),
-                ModalKey::Char('y') if confirm => self.revert(out),
-                ModalKey::Esc | ModalKey::Char('q') => None,
-                _ => Some(Modal::Ledger { notice, confirm }),
-            },
-            Modal::ExitGuard(error) => match key {
-                ModalKey::Char('r') if !matches!(self.link, Link::Up { .. }) => Some(
-                    Modal::ExitGuard(Some("Not connected: reverting needs the network.".into())),
-                ),
-                ModalKey::Char('r') => {
-                    self.safety.quitting = true;
-                    self.revert(out)
-                }
-                ModalKey::Char('k') => {
-                    out.push(Command::Safety(SafetyCommand::Keep));
-                    self.quit = true;
-                    None
-                }
-                ModalKey::Esc | ModalKey::Char('c') => None,
-                _ => Some(Modal::ExitGuard(error)),
-            },
+            Modal::Ledger { confirm, notice } => self.ledger_key(key, (notice, confirm), out),
+            Modal::ExitGuard(error) => self.exit_guard_key(key, error, out),
             other @ (Modal::Waiting { .. } | Modal::Result(_)) => match key {
                 ModalKey::Esc | ModalKey::Enter => None,
                 _ => Some(other),
@@ -574,19 +553,6 @@ impl App {
         if let Some(next) = next {
             self.overlay = modal(next);
         }
-    }
-
-    fn revert(&mut self, out: &mut Vec<Command>) -> Option<Modal> {
-        if !self.may_transmit() {
-            return None;
-        }
-        let req = self.safety_req();
-        self.safety.pending = Some(req);
-        out.push(Command::Safety(SafetyCommand::Revert { req }));
-        Some(Modal::Waiting {
-            req,
-            what: "Reverting, newest first...",
-        })
     }
 
     fn confirm_key(
@@ -607,7 +573,7 @@ impl App {
                 }
                 declined(change, out);
                 self.flash("Declined: nothing was sent.", FLASH_FOR);
-                return None;
+                return self.after_declined();
             }
             // Too soon after it was first drawn to have been read: every
             // key but Esc is dropped, so nothing typed ahead counts.
@@ -656,17 +622,18 @@ impl App {
                 FLASH_FOR,
             );
             declined(change, out);
-            return None;
+            return self.after_declined();
         }
         // An agent's write goes back to its session, which sends it.
         if self.agent_answer(req, AgentAnswer::Confirmed) {
             return None;
         }
-        self.safety.pending = Some(req);
         let (command, what) = match change {
             Change::Write(preview) => (SafetyCommand::Execute { req, preview }, "Writing..."),
             Change::Device(request) => (SafetyCommand::Manage { req, request }, "Sending..."),
+            Change::Revert(revert) => return self.group_confirmed(*revert, out),
         };
+        self.safety.pending = Some(req);
         out.push(Command::Safety(command));
         Some(Modal::Waiting { req, what })
     }

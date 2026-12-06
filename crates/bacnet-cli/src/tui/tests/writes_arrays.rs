@@ -226,26 +226,18 @@ async fn an_array_written_by_element_and_whole_reverts_to_its_original() {
     site.stop().await;
 }
 
-/// An element written here over an array an earlier run wrote whole is
-/// folded into that run's entry once applied (#2968): the entry then says
-/// the array reads [X, B, Z], so revert-all's read finds it as the ledger
-/// left it and puts back the original.
-#[tokio::test(start_paused = true)]
-async fn an_element_written_over_a_whole_entry_folds_into_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut ledger = Ledger::open(dir.path()).unwrap();
+/// An earlier run's whole write of [X, Y, Z] over the original in the
+/// ledger, the device holding it, and the device's object list open in an
+/// armed session; the entry's id.
+async fn over_a_whole_entry(dir: &std::path::Path, server: Server) -> (Site, u64) {
+    let mut ledger = Ledger::open(dir).unwrap();
     let whole = state_text(None, &["X", "Y", "Z"], &ORIGINAL);
     let place = bacnet_tool::safety::ledger::Place::default();
     let id = ledger.begin(&whole, "earlier-run", "2026-10-20T12:00:00.000Z", place);
     ledger.finish(id, Some(true), &[]);
     ledger.save().unwrap();
-    let options = options(dir.path(), Safety::default(), false);
-    let mut site = Site::start_with_options(
-        vec![Server::lab(100, LAB)],
-        ClientLimits::default(),
-        options,
-    )
-    .await;
+    let options = options(dir, Safety::default(), false);
+    let mut site = Site::start_with_options(vec![server], ClientLimits::default(), options).await;
     set_texts(&site, &["X", "Y", "Z"]).await;
     site.pump_until(|app| app.safety.policy.is_some()).await;
     assert!(matches!(modal(&site.app), Some(Modal::Ledger { .. })));
@@ -253,6 +245,17 @@ async fn an_element_written_over_a_whole_entry_folds_into_it() {
     open_device(&mut site).await;
     open_object(&mut site, "analog-output").await;
     arm(&mut site).await;
+    (site, id)
+}
+
+/// An element written here over an array an earlier run wrote whole is
+/// folded into that run's entry once applied (#2968): the entry then says
+/// the array reads [X, B, Z], so revert-all's read finds it as the ledger
+/// left it and puts back the original.
+#[tokio::test(start_paused = true)]
+async fn an_element_written_over_a_whole_entry_folds_into_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut site, id) = over_a_whole_entry(dir.path(), Server::lab(100, LAB)).await;
     writem(&mut site, "writem 100 msv:1 state-text[2] \"B\"").await;
     site.press(KeyCode::Char('y')).await;
     finished(&mut site).await;
@@ -268,5 +271,32 @@ async fn an_element_written_over_a_whole_entry_folds_into_it() {
     revert_all(&mut site).await;
     assert!(site.app.safety.ledger.is_empty());
     assert_eq!(state_texts(&site).await, texts(&ORIGINAL));
+    site.stop().await;
+}
+
+/// An element write with no answer isn't folded (#2968): whether it took
+/// is unknown, so the entry still says [X, Y, Z] was written, and a
+/// revert's read first finds the array changed if it took after all.
+#[tokio::test(start_paused = true)]
+async fn an_element_write_with_no_answer_is_not_folded() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server {
+        quirks: super::site::Quirks {
+            swallow_writes: true,
+            ..Default::default()
+        },
+        ..Server::lab(100, LAB)
+    };
+    let (mut site, id) = over_a_whole_entry(dir.path(), server).await;
+    writem(&mut site, "writem 100 msv:1 state-text[2] \"B\"").await;
+    site.press(KeyCode::Char('y')).await;
+    finished(&mut site).await;
+    assert_eq!(outcomes(&site.app), [Outcome::Timeout]);
+    let kept = Ledger::open(dir.path()).unwrap();
+    let [entry] = kept.entries() else {
+        panic!("{:?}", kept.entries());
+    };
+    let whole = state_text(None, &["X", "Y", "Z"], &ORIGINAL).value;
+    assert_eq!((entry.id, &entry.written.bytes), (id, &whole.bytes));
     site.stop().await;
 }

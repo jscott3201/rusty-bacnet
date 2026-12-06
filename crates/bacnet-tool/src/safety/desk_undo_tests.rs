@@ -85,6 +85,31 @@ async fn a_slot_already_at_the_old_value_is_put_back() {
     assert!(desk.entries().is_empty());
 }
 
+/// A read first that fails sends nothing (#2968): with the device's error,
+/// and with no answer at all, the revert reads once, writes nothing, and
+/// leaves the entry, saying it wasn't read.
+#[tokio::test(start_paused = true)]
+async fn a_read_first_that_fails_sends_nothing() {
+    // One slot kept: the device answers the read with an error; none: it
+    // doesn't answer.
+    for slots in [vec![vec![0x00]], Vec::new()] {
+        let dir = tempfile::tempdir().unwrap();
+        let lab = lab().await;
+        let mut desk = Desk::open(Some(dir.path()), context(), Origin::default());
+        ours(&mut desk, &lab).await;
+        lab.slots.lock().unwrap().insert(A.to_vec(), slots.clone());
+        lab.sent.clear();
+        let done = desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
+        assert!(
+            matches!(&done[0].1, Outcome::NotSent(why) if why.starts_with("not read first")),
+            "{done:?}"
+        );
+        let rp = ConfirmedServiceChoice::READ_PROPERTY;
+        assert_eq!(requests(&lab.sent), [(rp, A.to_vec())], "read, not written");
+        assert_eq!(desk.entries().len(), 1, "kept");
+    }
+}
+
 /// A slot that can't be read first isn't written: a Priority_Array that
 /// isn't sixteen values leaves the entry, saying so.
 #[tokio::test(start_paused = true)]

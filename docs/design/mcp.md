@@ -666,7 +666,8 @@ As built (#2068), and where it differs from the steps above:
   write and spends its budget; else the client, for T1 only, in one
   confirmation sealed over the entries it showed). The rest are skipped
   with a reason and audited. The desk reads each target first and leaves
-  an entry another commander changed since.
+  an entry whose target no longer holds the value written; a plan grant's
+  budget is spent before that read.
 - `bacnet://ledger` and `bacnet://session` show the writes, and notify
   their subscribers (#2160): the session on arming, on each plan-grant
   spend (so its exhaustion too), and when the armed session or the plan

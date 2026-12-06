@@ -192,7 +192,9 @@ pub(crate) async fn planned<T: TransportPort + 'static>(
         }
     };
     let Some(plan) = ctx.writes.plan(&ctx.policy.writes) else {
-        return Err(ToolError::refused("plan-spent", "the plan grant ended"));
+        let error = ToolError::refused("plan-spent", "the plan grant ended");
+        desk_refusal(&desk, &refusing, &error, &preview).await;
+        return Err(error);
     };
     // Counted under the workspace's lock, which `desk` holds, before
     // `commit` sends anything.
