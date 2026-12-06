@@ -80,7 +80,8 @@ pub(super) const SPEC: Spec = Spec {
          to confirm through the client. Any other write off that list is T3 here at any \
          priority. T2 and T3 writes are refused (needs-verified-approver) unless a plan grant \
          covers them; a plan never covers one whose tier comes from the object type, nor a \
-         property whose value is itself a priority or a place to write or report to. ",
+         property whose value is a priority, an address, a place to write or report to, or \
+         what an object writes at its own priority (a schedule's contents, say). ",
         person_only_note!(),
         " Each applied write is kept in the ledger with its pre-image for bacnet_revert."
     ),

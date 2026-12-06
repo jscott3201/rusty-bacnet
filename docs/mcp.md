@@ -587,11 +587,15 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   decides the tier (a Schedule's, an Accumulator's or an Access Door's
   Present_Value, a setting raised only because its object is access
   control, life safety, a lift or a Network Port, an Audit Log's Enable),
-  or its value is itself a priority or a place to write or report to
-  (Priority_For_Writing, a lighting command or its default priority, a
-  Command's action lists, object, loop and target references, recipient
-  lists), which the plan's ranges can't bound; an alarm limit, enable or
-  delay is covered where named. The person at an attached TUI can approve
+  or its value is itself a priority, an address or a place to write or
+  report to, or what an object writes to its references at its own
+  priority (Priority_For_Writing, a Priority_Array, a lighting command or
+  its default priority, a Command's action lists, object, loop and target
+  references, recipient lists, address bindings, a Schedule's weekly and
+  exception schedules, default and effective period, a Calendar's dates,
+  a Timer's state and running flag, a Staging object's stages), which the
+  plan's ranges can't bound; an alarm limit, enable or delay is covered
+  where named. The person at an attached TUI can approve
   any of them. That covers Out_Of_Service and
   Relinquish_Default, as well as the TUI's T3 group (#2973; the lists are
   in `crates/bacnet-tool/src/safety/tiers.rs`). The
@@ -693,9 +697,11 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   its property is listed, except that `present-value` covers only the
   input, output and value objects (never a Schedule's, Timer's, Channel's,
   Staging's or Accumulator's), nothing covers the `person-only` group, and
-  nothing covers a property whose value is itself a priority or a place
-  to write or report to (`priority-for-writing`, references, recipient
-  lists; #2973). Plans
+  nothing covers a property whose value is itself a priority, an address
+  or a place to write or report to, or what an object writes at its own
+  priority (`priority-for-writing`, `priority-array`, references,
+  recipient lists, address bindings, schedule, calendar, timer and staging
+  contents; #2973). Plans
   run from
   `bacnet mcp authorize` (never from a later time than now, so a
   hand-edited time can't lengthen one; the server refuses a plan running

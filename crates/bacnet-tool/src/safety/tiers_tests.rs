@@ -394,10 +394,11 @@ fn the_reviewed_cases() {
     assert!(!by_type(O::ACCESS_DOOR, P::EVENT_ENABLE));
 }
 
-/// The properties whose value is itself a priority or a place the device
-/// writes or reports to (#2973), pinned: on every named object type each
-/// is in the named group, and nothing else is in the set. A Loop's
-/// Action, which only sets the loop's direction, isn't.
+/// The properties whose value is itself a priority, an address or a place
+/// the device writes or reports to, or what an object writes to its
+/// references at its own priority (#2973), pinned: on every named object
+/// type each is in the named group, and nothing else is in the set. A
+/// Loop's Action, which only sets the loop's direction, isn't.
 #[test]
 fn the_redirecting_set_is_pinned() {
     use ObjectType as O;
@@ -406,11 +407,20 @@ fn the_redirecting_set_is_pinned() {
         P::PRIORITY_FOR_WRITING,
         P::LIGHTING_COMMAND_DEFAULT_PRIORITY,
         P::LIGHTING_COMMAND,
+        P::PRIORITY_ARRAY,
         P::LIST_OF_OBJECT_PROPERTY_REFERENCES,
         P::MANIPULATED_VARIABLE_REFERENCE,
         P::CONTROLLED_VARIABLE_REFERENCE,
         P::SETPOINT_REFERENCE,
         P::TARGET_REFERENCES,
+        P::WEEKLY_SCHEDULE,
+        P::EXCEPTION_SCHEDULE,
+        P::SCHEDULE_DEFAULT,
+        P::EFFECTIVE_PERIOD,
+        P::DATE_LIST,
+        P::TIMER_STATE,
+        P::TIMER_RUNNING,
+        P::STAGES,
         P::RECIPIENT_LIST,
         P::SUBSCRIBED_RECIPIENTS,
         P::RESTART_NOTIFICATION_RECIPIENTS,
@@ -418,6 +428,9 @@ fn the_redirecting_set_is_pinned() {
         P::AUDIT_NOTIFICATION_RECIPIENT,
         P::TIME_SYNCHRONIZATION_RECIPIENTS,
         P::UTC_TIME_SYNCHRONIZATION_RECIPIENTS,
+        P::DEVICE_ADDRESS_BINDING,
+        P::MANUAL_SLAVE_ADDRESS_BINDING,
+        P::SLAVE_ADDRESS_BINDING,
     ];
     for &(_, ty) in ObjectType::ALL_NAMED {
         for &(_, prop) in PropertyIdentifier::ALL_NAMED {
@@ -432,4 +445,22 @@ fn the_redirecting_set_is_pinned() {
     }
     assert!(redirects(O::LOOP, P::ACTION).is_none());
     assert!(redirects(O::ANALOG_VALUE, P::HIGH_LIMIT).is_none());
+}
+
+/// Every entry for a person only is bound to object types (#2973), so an
+/// MCP plan grant, which names properties, never covers one through the
+/// type-bound rule either, besides its own check
+/// (`PlanGrant::covers`).
+#[test]
+fn every_person_only_entry_is_type_bound() {
+    let mut found = 0;
+    for &(_, ty) in ObjectType::ALL_NAMED {
+        for &(_, prop) in PropertyIdentifier::ALL_NAMED {
+            if reach(ty, prop).person_only().is_some() {
+                assert!(by_type(ty, prop), "{ty:?} {prop:?}");
+                found += 1;
+            }
+        }
+    }
+    assert_eq!(found, 3, "Command, Program and Network Port");
 }

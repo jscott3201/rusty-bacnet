@@ -1571,11 +1571,15 @@ only when its `properties` name it and the object type doesn't decide the
 tier: it never covers a Schedule's, an Accumulator's or an Access Door's
 Present_Value, Out_Of_Service on a life safety point, or an Audit Log's
 Enable, and its `present-value` covers only the input, output and value
-objects. Nor does it cover a property whose value is itself a priority or a
-place to write or report to (Priority_For_Writing, a lighting command or its
-default priority, action lists, object, loop and target references,
-recipient lists), which its device and priority ranges can't bound; alarm
-limits, enables and delays it covers where it names them. A Command object's Present_Value, a Program's
+objects. Nor does it cover a property whose value is itself a priority, an
+address or a place to write or report to, or what an object writes to its
+references at its own priority (Priority_For_Writing, a Priority_Array, a
+lighting command or its default priority, action lists, object, loop and
+target references, recipient lists, address bindings, a Schedule's weekly
+and exception schedules, default and effective period, a Calendar's dates, a
+Timer's state and running flag, a Staging object's stages), which its device
+and priority ranges can't bound; alarm limits, enables and delays it covers
+where it names them. A Command object's Present_Value, a Program's
 Program_Change and a Network Port's Command are refused (`person-only`): a
 person sends those from the bacnet TUI. Priority 6 is always refused, and device
 management (`dcc`, `reinit`) isn't offered. The TUI's ledger lists the

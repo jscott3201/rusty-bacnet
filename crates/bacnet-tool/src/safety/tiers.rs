@@ -106,10 +106,11 @@ pub fn by_type(object_type: ObjectType, property: PropertyIdentifier) -> bool {
 }
 
 /// Why an MCP plan grant never covers a write to `property` of an object
-/// of `object_type`, when its value is itself a priority or a place the
-/// device writes or reports to: a plan bounds the devices and priorities
-/// an agent writes, not the ones such a value names (#2973). `None` for
-/// any other property.
+/// of `object_type`, when its value is itself a priority, an address or a
+/// place the device writes or reports to, or what an object writes to its
+/// references at its own priority: a plan bounds the devices and
+/// priorities an agent writes, not the ones such a value names or the
+/// object then writes at (#2973). `None` for any other property.
 pub fn redirects(object_type: ObjectType, property: PropertyIdentifier) -> Option<&'static str> {
     REDIRECTING
         .iter()
@@ -445,18 +446,21 @@ const COMMANDING: &[(On, PropertyIdentifier, Reach)] = &[
 ];
 
 /// Why a plan grant never covers a property in `REDIRECTING`.
-const REDIRECT: &str = "a plan grant never covers a property whose value is itself a priority \
-                        or a place the device writes or reports to, which its device and \
+const REDIRECT: &str = "a plan grant never covers a property whose value is itself a priority, \
+                        an address or a place the device writes or reports to, or what an \
+                        object writes to others at its own priority, which its device and \
                         priority ranges don't bound";
 
-/// The properties whose value is itself a priority, or a place the device
-/// writes or reports to. Every one is in the named group too; an MCP plan
-/// grant never covers them, whatever it names.
+/// The properties whose value is itself a priority, an address or a place
+/// the device writes or reports to, or what an object writes to its
+/// references at its own priority. Every one is in the named group too;
+/// an MCP plan grant never covers them, whatever it names (#2973).
 const REDIRECTING: &[(On, PropertyIdentifier)] = &[
-    // A priority, or a value that carries one.
+    // A priority, or a value that carries one, or a slot written directly.
     (Any, P::PRIORITY_FOR_WRITING),
     (Any, P::LIGHTING_COMMAND_DEFAULT_PRIORITY),
     (Any, P::LIGHTING_COMMAND),
+    (Any, P::PRIORITY_ARRAY),
     // Where an object writes: action lists, members, loop and stage
     // references.
     (Only(&[O::COMMAND]), P::ACTION),
@@ -465,7 +469,17 @@ const REDIRECTING: &[(On, PropertyIdentifier)] = &[
     (Any, P::CONTROLLED_VARIABLE_REFERENCE),
     (Any, P::SETPOINT_REFERENCE),
     (Any, P::TARGET_REFERENCES),
-    // Whom the device reports to.
+    // What an object writes to its references, at its own priority: the
+    // same objects' Present_Value is never covered either.
+    (Any, P::WEEKLY_SCHEDULE),
+    (Any, P::EXCEPTION_SCHEDULE),
+    (Any, P::SCHEDULE_DEFAULT),
+    (Any, P::EFFECTIVE_PERIOD),
+    (Any, P::DATE_LIST),
+    (Any, P::TIMER_STATE),
+    (Any, P::TIMER_RUNNING),
+    (Any, P::STAGES),
+    // Whom the device reports to, and the addresses it sends to.
     (Any, P::RECIPIENT_LIST),
     (Any, P::SUBSCRIBED_RECIPIENTS),
     (Any, P::RESTART_NOTIFICATION_RECIPIENTS),
@@ -473,6 +487,9 @@ const REDIRECTING: &[(On, PropertyIdentifier)] = &[
     (Any, P::AUDIT_NOTIFICATION_RECIPIENT),
     (Any, P::TIME_SYNCHRONIZATION_RECIPIENTS),
     (Any, P::UTC_TIME_SYNCHRONIZATION_RECIPIENTS),
+    (Any, P::DEVICE_ADDRESS_BINDING),
+    (Any, P::MANUAL_SLAVE_ADDRESS_BINDING),
+    (Any, P::SLAVE_ADDRESS_BINDING),
 ];
 
 const ACCESS: &str =

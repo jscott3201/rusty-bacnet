@@ -35,7 +35,10 @@ pub(super) const SPEC: Spec = Spec {
     description: "Put back what was there before this agent's writes: name ledger entries (the \
                   ledger_id of bacnet_write's results, or bacnet://ledger), or all of them. A \
                   commandable slot is relinquished (or given back another commander's value); \
-                  another property gets its old value. Only this principal's entries.",
+                  another property gets its old value. Only this principal's entries. An entry \
+                  an older release wrote for the person-only group is not reverted here: it \
+                  stays in the ledger for a person at the bacnet TUI, listed under skipped and \
+                  counted in left_for_a_person, and isn't an error.",
     input,
     output,
     idempotent: false,

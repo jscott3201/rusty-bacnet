@@ -255,7 +255,8 @@ fn the_named_group_is_t3_at_any_priority() {
 /// The table is a floor at any priority (#2973): a device that shows a
 /// Priority_Array for an Accumulator's or a vendor type's Present_Value
 /// sends it at 16, and it is still T2, with the table's reason; a plain
-/// value at 16 stays T1, and priority 8 is T2 either way.
+/// value at 16 stays T1, and priority 8 is T2 either way. On a tie the
+/// priority's reason stands: the table replaces it only when stronger.
 #[test]
 fn the_table_is_a_floor_at_any_priority() {
     let vendor = ObjectType::from_raw(130);
@@ -274,12 +275,18 @@ fn the_table_is_a_floor_at_any_priority() {
         );
         let target = (object_type, PropertyIdentifier::PRESENT_VALUE);
         for priority in [Some(9), Some(16), Some(8)] {
-            let (gate, _) = gate(target, priority, false, Occupancy::Empty, false);
+            let (gate, why) = gate(target, priority, false, Occupancy::Empty, false);
             assert_eq!(
                 gate,
                 Gate::Allowed(Tier::T2),
                 "{object_type:?} {priority:?}"
             );
+            let reason = if priority == Some(8) {
+                "outrank"
+            } else {
+                "allow-list"
+            };
+            assert!(why.is_some_and(|why| why.contains(reason)), "{why:?}");
         }
     }
     let plain = one(spec(Some("42"), 16));

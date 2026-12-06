@@ -99,16 +99,24 @@ pub const MAX_WRITES: usize = 20;
 pub(crate) const TYPE_BOUND: &str = "a plan grant names properties, not object types, so it never \
                               covers a write whose tier comes from the object type";
 
+/// Why a plan grant leaves the strongest group to a person.
+pub(crate) const PERSON_ONLY: &str = "a plan grant never covers a write that is for a person only";
+
 /// Why a plan grant never covers a write to `property` of an object of
-/// `object_type`, whatever it names (#2973): its value is itself a
-/// priority or a place to write or report to ([`tiers::redirects`]), or
-/// its tier above T1 comes from the object type ([`tiers::by_type`]),
-/// which a plan can't name. The table is a floor at any priority, so the
-/// priority doesn't change this; the strongest group is always here, as
-/// its entries are for some object types only.
+/// `object_type`, whatever it names (#2973): it is for a person only
+/// ([`tiers::Reach::person_only`], checked first and on its own, though
+/// every such entry is type-bound too), its value is itself a priority, an
+/// address or a place to write or report to, or what an object writes at
+/// its own priority ([`tiers::redirects`]), or its tier above T1 comes
+/// from the object type ([`tiers::by_type`]), which a plan can't name. The
+/// table is a floor at any priority, so the priority doesn't change this.
 fn left_to_a_person(object_type: ObjectType, property: PropertyIdentifier) -> Option<&'static str> {
+    let reach = tiers::reach(object_type, property);
+    if reach.person_only().is_some() {
+        return Some(PERSON_ONLY);
+    }
     tiers::redirects(object_type, property).or_else(|| {
-        let raised = tiers::reach(object_type, property).tier() > Tier::T1;
+        let raised = reach.tier() > Tier::T1;
         (raised && tiers::by_type(object_type, property)).then_some(TYPE_BOUND)
     })
 }
@@ -139,14 +147,16 @@ impl PlanGrant {
     /// commandable). It names the property; a write with a priority needs
     /// that priority in its range, never 6. Whatever it names, it never
     /// covers a write [`leaves_to_a_person`](Self::leaves_to_a_person)
-    /// gives a reason for (#2973), at any priority: one whose tier comes
-    /// from its object type (a Schedule's, Accumulator's or Access Door's
-    /// Present_Value, an Audit Log's Enable, a setting raised only because
-    /// its object is access control, life safety, a lift or a Network
-    /// Port, and the strongest group), or whose value is a priority or a
-    /// place to write or report to. A property in the named group on every
-    /// object type (an alarm limit, an enable or a delay) is covered where
-    /// the plan names it, on those objects too.
+    /// gives a reason for (#2973), at any priority: the strongest group,
+    /// for a person only; one whose tier comes from its object type (a
+    /// Schedule's, Accumulator's or Access Door's Present_Value, an Audit
+    /// Log's Enable, a setting raised only because its object is access
+    /// control, life safety, a lift or a Network Port); or one whose value
+    /// is a priority, an address or a place to write or report to, or what
+    /// an object writes at its own priority (a Schedule's weekly schedule).
+    /// A property in the named group on every object type (an alarm limit,
+    /// an enable or a delay) is covered where the plan names it, on those
+    /// objects too.
     pub fn covers(
         &self,
         device: u32,
@@ -162,9 +172,11 @@ impl PlanGrant {
     }
 
     /// Why a write the plan lists, on a device it covers, is still left to
-    /// a person: its tier comes from the object type (`TYPE_BOUND`), or
-    /// its value is a priority or a place to write or report to. `None`
-    /// when the plan doesn't list it, or doesn't leave it.
+    /// a person: it is for a person only (`PERSON_ONLY`), its tier comes
+    /// from the object type (`TYPE_BOUND`), or its value is a priority, an
+    /// address or a place to write or report to, or what an object writes
+    /// at its own priority. `None` when the plan doesn't list it, or
+    /// doesn't leave it.
     pub fn leaves_to_a_person(
         &self,
         device: u32,
@@ -312,8 +324,8 @@ mod tests {
     }
 
     /// The strongest group is never covered, at any priority in the plan's
-    /// range or with none, through the type-bound rule alone: every one of
-    /// its entries is for some object types only (#2973).
+    /// range or with none, and the reason is its own: the check is
+    /// explicit, not left to the type-bound rule that also holds (#2973).
     #[test]
     fn a_plan_never_covers_the_strongest_group() {
         use ObjectType as O;
@@ -334,16 +346,17 @@ mod tests {
                     "{target:?} {priority:?}"
                 );
             }
-            assert_eq!(plan.leaves_to_a_person(15, target), Some(TYPE_BOUND));
+            assert_eq!(plan.leaves_to_a_person(15, target), Some(PERSON_ONLY));
         }
     }
 
     /// A property whose value is itself a priority or a place to write or
     /// report to is never covered, even where the plan names it and its
     /// priorities are 9 to 16 (#2973): Priority_For_Writing could be set to
-    /// 1 or 6, a reference or recipient list could point outside the
-    /// plan's devices. Alarm limits, enables and delays stay covered where
-    /// the plan names them.
+    /// 1 or 6, a reference, recipient list or address binding could point
+    /// outside the plan's devices, and a weekly schedule makes its object
+    /// write at its own priority. Alarm limits, enables and delays stay
+    /// covered where the plan names them.
     #[test]
     fn a_plan_never_covers_a_priority_or_a_write_target() {
         use ObjectType as O;
@@ -359,6 +372,14 @@ mod tests {
             (O::STAGING, P::TARGET_REFERENCES),
             (O::NOTIFICATION_CLASS, P::RECIPIENT_LIST),
             (O::DEVICE, P::TIME_SYNCHRONIZATION_RECIPIENTS),
+            (O::ANALOG_OUTPUT, P::PRIORITY_ARRAY),
+            (O::SCHEDULE, P::WEEKLY_SCHEDULE),
+            (O::SCHEDULE, P::EFFECTIVE_PERIOD),
+            (O::CALENDAR, P::DATE_LIST),
+            (O::TIMER, P::TIMER_STATE),
+            (O::STAGING, P::STAGES),
+            (O::DEVICE, P::DEVICE_ADDRESS_BINDING),
+            (O::DEVICE, P::SLAVE_ADDRESS_BINDING),
         ];
         let kept = [
             (O::ANALOG_VALUE, P::HIGH_LIMIT),

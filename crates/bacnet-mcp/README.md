@@ -36,7 +36,8 @@ Turtle, and, when a profile allows it, write and revert values.
   names, and the confirmation state is sealed for its caller, single use
   and short-lived. A write off the T1 allow-list is T3 at any priority, a
   plan never covers a write whose tier comes from the object type nor a
-  property whose value is a priority or a place to write or report to,
+  property whose value is a priority, an address or a place to write or
+  report to, or what an object writes at its own priority,
   and a Command object's Present_Value, Program_Change and a Network
   Port's Command are never sent.
 
