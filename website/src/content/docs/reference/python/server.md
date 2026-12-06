@@ -825,9 +825,7 @@ or an address MAC past 18 octets, raises BacnetProtocolError, as a
 client's write would be refused. With `storage_path`, a
 Recipient\_List a client wrote, once saved, wins over the seed. `port_filter` serves Port\_Filter as
 `(port_id, enabled)` pairs; the server receives through Port\_ID 0.
-Without it Port\_Filter is absent. Give it on a device that routes,
-which requires it and lists it as required; a device that does not
-route leaves it out.
+Without it Port\_Filter is absent.
 
 ### BACnetServer.add_trend_log
 

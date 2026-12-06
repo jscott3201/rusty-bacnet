@@ -45,8 +45,7 @@ fn requires(condition: PropertyPresenceCondition) -> bool {
         | C::UtcTimeSynchronization
         | C::BackupAndRestore
         | C::CovSubscriptionService
-        | C::AuditSendDelay
-        | C::Routing => true,
+        | C::AuditSendDelay => true,
     }
 }
 
@@ -85,7 +84,6 @@ fn an_optional_row_is_required_exactly_under_a_requiring_condition() {
         C::BackupAndRestore,
         C::CovSubscriptionService,
         C::AuditSendDelay,
-        C::Routing,
         C::LiftGroup,
     ];
     let property = PropertyIdentifier::DESCRIPTION;
@@ -147,10 +145,11 @@ fn a_delaying_audit_reporter_requires_its_delay_rows() {
     }
 }
 
-/// Table 12-58 footnote 1: a device that routes configures Port_Filter,
-/// which it then requires.
+/// Table 12-58 footnote 1 requires Port_Filter only on a device that
+/// routes, which the object can't know, so a configured one stays optional
+/// (#2959 review).
 #[test]
-fn a_configured_port_filter_is_required() {
+fn a_configured_port_filter_stays_optional() {
     let mut forwarder = NotificationForwarderObject::new(1, "NF").unwrap();
     let property = PropertyIdentifier::PORT_FILTER;
     assert_eq!(required(&forwarder, property), None);
@@ -158,5 +157,5 @@ fn a_configured_port_filter_is_required() {
         port_id: 0,
         enabled: true,
     }]));
-    assert_eq!(required(&forwarder, property), Some(true));
+    assert_eq!(required(&forwarder, property), Some(false));
 }

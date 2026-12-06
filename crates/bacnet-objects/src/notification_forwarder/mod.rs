@@ -271,11 +271,8 @@ impl NotificationForwarderObject {
     }
 
     /// Serve Port_Filter with one element per network port, or `None` to
-    /// leave the property out (Clause 12.51.11). Configure it on a device
-    /// that routes, which requires it: a served Port_Filter counts as
-    /// required, for ReadPropertyMultiple REQUIRED and the PICS (#2959). A
-    /// device that does not route leaves it out. The server receives
-    /// through one port, Port_ID 0.
+    /// leave the property out, as a device that does not route may
+    /// (Clause 12.51.11). The server receives through one port, Port_ID 0.
     pub fn set_port_filter(&mut self, ports: Option<Vec<BACnetPortPermission>>) {
         self.port_filter = ports;
     }
