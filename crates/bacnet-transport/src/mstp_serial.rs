@@ -214,10 +214,12 @@ impl TokioSerialPort {
     /// Linux represents them in whole milliseconds. Other values are rejected
     /// before any ioctl; delays are never rounded.
     ///
-    /// After setting the configuration, `TIOCGRS485` must confirm RS-485 is
-    /// enabled with the requested RTS polarity and delays. A readback failure
-    /// or driver-sanitized mismatch returns an error even though the hardware
-    /// configuration may already have changed. No rollback or retry is attempted.
+    /// The port's current settings are read first (`TIOCGRS485`); if that
+    /// fails, nothing is changed. After setting the configuration,
+    /// `TIOCGRS485` must confirm RS-485 is enabled with the requested RTS
+    /// polarity and delays. A failed set, a failed readback or a
+    /// driver-sanitized mismatch writes the earlier settings back and
+    /// returns an error that says whether that worked; nothing is retried.
     #[cfg(target_os = "linux")]
     pub fn enable_kernel_rs485(
         &self,
@@ -282,81 +284,183 @@ impl SerialPort for TokioSerialPort {
 // GPIO direction control wrapper
 // ---------------------------------------------------------------------------
 
+/// Turns an RS-485 transceiver's driver on (transmit) and off (receive).
 #[cfg(any(feature = "serial-gpio", test))]
-trait DirectionControl: Send + Sync {
+trait DirectionControl: Send + Sync + 'static {
     fn set_tx_mode(&self) -> Result<(), Error>;
     fn set_rx_mode(&self) -> Result<(), Error>;
 }
 
-/// Serializes direction changes with I/O and remembers unfinished transmission
-/// across errors or cancellation. No RX transition is safe until drain succeeds.
+/// Added to a frame's time on the wire before the driver goes off after a
+/// failed drain: how late its first octet can leave after the write
+/// returned. A native UART starts at once; a USB adapter waits for its next
+/// bus frame ([`USB_TRANSMIT_LATENCY_PAD`](crate::mstp::USB_TRANSMIT_LATENCY_PAD)).
 #[cfg(any(feature = "serial-gpio", test))]
-struct SoftwareDirection {
-    tx_pending: Mutex<bool>,
-    post_tx_delay_us: u64,
+const UNDRAINED_MARGIN: std::time::Duration = crate::mstp::USB_TRANSMIT_LATENCY_PAD;
+
+/// A frame the driver is on for, or may be.
+#[cfg(any(feature = "serial-gpio", test))]
+#[derive(Clone, Copy, Debug)]
+struct Pending {
+    /// When its write returned, or began while the write runs.
+    written: tokio::time::Instant,
+    /// Its length in octets.
+    octets: u32,
+}
+
+/// A serial port whose transceiver direction is switched in software: the
+/// driver goes on just before each write, and off
+///
+/// - once a drain confirms the frame has left and the guard interval has
+///   run;
+/// - after a failed drain, once the frame's time on the wire, counted from
+///   its write's return, plus [`UNDRAINED_MARGIN`] and the guard interval
+///   has passed; the drain's error is returned after that;
+/// - at once when the port drops with a frame pending, whatever ended its
+///   use: a stop, an abort, the node's end on an error, a panic. A frame cut
+///   short costs the trunk less than a driver left on.
+///
+/// A cancelled write leaves the driver on while the port lives: the next
+/// read, write or drain finishes the frame first. Direction changes are
+/// serialized with the I/O.
+#[cfg(any(feature = "serial-gpio", test))]
+struct SoftwareDirection<S: SerialPort, D: DirectionControl> {
+    inner: S,
+    control: D,
+    /// Set from just before the driver goes on until it is off again: what
+    /// the drop reads to know whether to turn it off.
+    pending: Mutex<Option<Pending>>,
+    octet_time: std::time::Duration,
+    post_tx_delay: std::time::Duration,
 }
 
 #[cfg(any(feature = "serial-gpio", test))]
-impl SoftwareDirection {
-    fn new(post_tx_delay_us: u64) -> Self {
+impl<S: SerialPort, D: DirectionControl> SoftwareDirection<S, D> {
+    fn new(
+        inner: S,
+        control: D,
+        octet_time: std::time::Duration,
+        post_tx_delay: std::time::Duration,
+    ) -> Self {
         Self {
-            tx_pending: Mutex::new(false),
-            post_tx_delay_us,
+            inner,
+            control,
+            pending: Mutex::new(None),
+            octet_time,
+            post_tx_delay,
         }
     }
 
-    async fn finish_transmit(
-        &self,
-        inner: &impl SerialPort,
-        direction: &impl DirectionControl,
-        tx_pending: &mut bool,
-    ) -> Result<(), Error> {
-        if *tx_pending {
-            inner.drain().await?;
-            // This is a transceiver guard interval AFTER confirmed completion,
-            // never an estimate of how long queued bytes take to reach the wire.
-            if self.post_tx_delay_us > 0 {
-                tokio::time::sleep(tokio::time::Duration::from_micros(self.post_tx_delay_us)).await;
-            }
-            direction.set_rx_mode()?;
-            *tx_pending = false;
-        }
-        Ok(())
-    }
-
-    async fn write(
-        &self,
-        inner: &impl SerialPort,
-        direction: &impl DirectionControl,
-        data: &[u8],
-    ) -> Result<(), Error> {
-        let mut tx_pending = self.tx_pending.lock().await;
-        self.finish_transmit(inner, direction, &mut tx_pending)
-            .await?;
-        if let Err(error) = direction.set_tx_mode() {
-            // No write was attempted, so restoring RX cannot truncate output.
-            direction.set_rx_mode()?;
+    /// Turn the driver off once the pending frame, if any, has left.
+    async fn finish_transmit(&self, pending: &mut Option<Pending>) -> Result<(), Error> {
+        let Some(frame) = *pending else {
+            return Ok(());
+        };
+        if let Err(error) = self.inner.drain().await {
+            // Completion is unknown. Every octet has left by the frame's
+            // wire time after its write returned; the driver goes off then.
+            let hold = self
+                .octet_time
+                .saturating_mul(frame.octets)
+                .saturating_add(UNDRAINED_MARGIN)
+                .saturating_add(self.post_tx_delay);
+            tokio::time::sleep(hold.saturating_sub(frame.written.elapsed())).await;
+            self.release(pending)?;
             return Err(error);
         }
-        *tx_pending = true;
-        let result = inner.write(data).await;
+        // This is a transceiver guard interval AFTER confirmed completion,
+        // never an estimate of how long queued bytes take to reach the wire.
+        if !self.post_tx_delay.is_zero() {
+            tokio::time::sleep(self.post_tx_delay).await;
+        }
+        self.release(pending)
+    }
+
+    /// Turn the driver off; the frame is no longer pending once it is.
+    fn release(&self, pending: &mut Option<Pending>) -> Result<(), Error> {
+        self.control.set_rx_mode()?;
+        *pending = None;
+        Ok(())
+    }
+}
+
+#[cfg(any(feature = "serial-gpio", test))]
+impl<S: SerialPort, D: DirectionControl> SerialPort for SoftwareDirection<S, D> {
+    async fn write(&self, data: &[u8]) -> Result<(), Error> {
+        let mut pending = self.pending.lock().await;
+        self.finish_transmit(&mut pending).await?;
+        let octets = u32::try_from(data.len()).unwrap_or(u32::MAX);
+        // Pending before the switch, which may change the line even when it
+        // reports an error: a drop from here on turns the driver off.
+        *pending = Some(Pending {
+            written: tokio::time::Instant::now(),
+            octets,
+        });
+        if let Err(error) = self.control.set_tx_mode() {
+            // No write was attempted, so restoring RX cannot truncate output.
+            self.release(&mut pending)?;
+            return Err(error);
+        }
+        let result = self.inner.write(data).await;
+        // The driver has every octet now, or the write failed: either way
+        // the frame has left by its wire time from here.
+        *pending = Some(Pending {
+            written: tokio::time::Instant::now(),
+            octets,
+        });
         // A failed write can still have queued bytes. Drain those before RX too.
-        self.finish_transmit(inner, direction, &mut tx_pending)
-            .await?;
+        self.finish_transmit(&mut pending).await?;
         result
     }
 
-    async fn read(
-        &self,
-        inner: &impl SerialPort,
-        direction: &impl DirectionControl,
-        buf: &mut [u8],
-    ) -> Result<usize, Error> {
-        let mut tx_pending = self.tx_pending.lock().await;
-        self.finish_transmit(inner, direction, &mut tx_pending)
-            .await?;
-        inner.read(buf).await
+    async fn drain(&self) -> Result<(), Error> {
+        let mut pending = self.pending.lock().await;
+        self.finish_transmit(&mut pending).await
     }
+
+    async fn read(&self, buf: &mut [u8]) -> Result<usize, Error> {
+        let mut pending = self.pending.lock().await;
+        self.finish_transmit(&mut pending).await?;
+        self.inner.read(buf).await
+    }
+
+    /// The inner port's: whether the receiver hears the line while DE is
+    /// asserted depends on how its enable is wired, which the inner port
+    /// declares.
+    fn echo(&self) -> Echo {
+        self.inner.echo()
+    }
+}
+
+#[cfg(any(feature = "serial-gpio", test))]
+impl<S: SerialPort, D: DirectionControl> Drop for SoftwareDirection<S, D> {
+    /// No later call can finish a pending frame and a drop can't wait for
+    /// one, so the driver goes off now. This runs before the fields drop:
+    /// before the GPIO line is released and the inner port closes.
+    fn drop(&mut self) {
+        if self.pending.get_mut().is_none() {
+            return;
+        }
+        match self.control.set_rx_mode() {
+            Ok(()) => {
+                tracing::debug!("RS-485 driver turned off: port dropped with a frame pending")
+            }
+            Err(error) => tracing::warn!("RS-485 driver may be left on as the port drops: {error}"),
+        }
+    }
+}
+
+/// One octet's time on the line at `baud_rate`, as the MS/TP core reckons
+/// it. Refused as [`MstpConfig::validate`](crate::mstp::MstpConfig::validate)
+/// refuses it where Clause 9 timing can't use the rate.
+#[cfg(any(feature = "serial-gpio", test))]
+fn octet_time(baud_rate: u32) -> Result<std::time::Duration, Error> {
+    let config = crate::mstp::MstpConfig {
+        baud_rate,
+        ..crate::mstp::MstpConfig::default()
+    }
+    .core_config()?;
+    Ok(config.octet_time().into())
 }
 
 /// RS-485 direction control via a GPIO pin on the Linux GPIO character device.
@@ -369,27 +473,38 @@ impl SoftwareDirection {
 /// ```no_run
 /// use bacnet_transport::mstp_serial::{GpioDirectionPort, TokioSerialPort, SerialConfig};
 ///
-/// let serial = TokioSerialPort::open(&SerialConfig {
+/// let config = SerialConfig {
 ///     port_name: "/dev/ttyS0".into(),
 ///     baud_rate: 76800,
-/// }).unwrap();
+/// };
+/// let serial = TokioSerialPort::open(&config).unwrap();
 ///
 /// // Seeed Studio RS-485 Shield: GPIO18 on /dev/gpiochip0, active-high
-/// let port = GpioDirectionPort::new(serial, "/dev/gpiochip0", 18, true).unwrap();
+/// let port =
+///     GpioDirectionPort::new(serial, "/dev/gpiochip0", 18, true, config.baud_rate).unwrap();
 /// ```
 ///
-/// The pin is set to receive mode (DE deasserted) on creation and after
-/// each drained write. The inner port must implement [`SerialPort::drain`].
-/// If drain fails or a write is cancelled, DE remains asserted until a later
-/// read/write can confirm completion and restore RX. Dropping the wrapper is not
-/// an asynchronous drain; finish pending I/O before releasing the GPIO resource.
+/// The pin is set to receive mode (DE deasserted) on creation, and back to
+/// it after each write once the inner port's [`SerialPort::drain`], which
+/// it must implement, confirms the frame has left. If the drain fails, DE
+/// goes off once the frame's time on the wire at the baud rate, plus 4 ms
+/// and the post-transmit delay, has passed since its write returned, and
+/// the drain's error is returned. Dropping the port with a frame pending,
+/// as a transport's stop or abort does, deasserts DE at once: the frame may
+/// be cut short, but the trunk is not held. A write that is only cancelled
+/// leaves DE asserted until the next read, write or drain finishes the
+/// frame, or the port drops.
 #[cfg(feature = "serial-gpio")]
 pub struct GpioDirectionPort<S: SerialPort> {
-    inner: S,
+    port: SoftwareDirection<S, GpioLine>,
+}
+
+/// The GPIO line wired to the transceiver's DE/RE.
+#[cfg(feature = "serial-gpio")]
+struct GpioLine {
     gpio: std::sync::Mutex<gpiocdev::Request>,
     line: u32,
     active_high: bool,
-    direction: SoftwareDirection,
 }
 
 /// A GPIO failure as a transport error (#1833), of the OS error's kind where
@@ -417,8 +532,24 @@ impl<S: SerialPort> GpioDirectionPort<S> {
     /// - `line`: GPIO line number for DE/RE control (e.g., 18).
     /// - `active_high`: If true, GPIO HIGH enables the transmitter (most
     ///   common — MAX485 DE pin is active-high). If false, GPIO LOW enables TX.
-    pub fn new(inner: S, gpio_chip: &str, line: u32, active_high: bool) -> Result<Self, Error> {
-        Self::with_post_tx_delay(inner, gpio_chip, line, active_high, 0)
+    /// - `baud_rate`: The line's baud rate, the one `inner` was opened at.
+    ///   After a failed drain, DE stays asserted for the frame's time on the
+    ///   wire at this rate (plus a margin) and no longer.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] for a `baud_rate` that
+    /// [`MstpConfig::validate`](crate::mstp::MstpConfig::validate) refuses,
+    /// before the line is requested; [`Error::Transport`] if the GPIO line
+    /// can't be requested.
+    pub fn new(
+        inner: S,
+        gpio_chip: &str,
+        line: u32,
+        active_high: bool,
+        baud_rate: u32,
+    ) -> Result<Self, Error> {
+        Self::with_post_tx_delay(inner, gpio_chip, line, active_high, baud_rate, 0)
     }
 
     /// Create with an explicit post-TX delay in microseconds.
@@ -426,15 +557,20 @@ impl<S: SerialPort> GpioDirectionPort<S> {
     /// After the inner port confirms transmit completion, the wrapper waits
     /// this additional transceiver guard interval before switching to RX.
     /// Zero adds no guard interval. This delay is not a substitute for drain
-    /// and must fit the link's driver-release timing budget.
+    /// and must fit the link's driver-release timing budget. It is added to
+    /// the wait after a failed drain too. The other parameters and the
+    /// errors are [`Self::new`]'s.
     pub fn with_post_tx_delay(
         inner: S,
         gpio_chip: &str,
         line: u32,
         active_high: bool,
+        baud_rate: u32,
         post_tx_delay_us: u64,
     ) -> Result<Self, Error> {
         use gpiocdev::line::Value;
+
+        let octet_time = octet_time(baud_rate)?;
 
         // Start in RX mode (DE deasserted).
         let rx_value = if active_high {
@@ -460,18 +596,24 @@ impl<S: SerialPort> GpioDirectionPort<S> {
             "GPIO direction control: {gpio_chip} line {line} (active_high={active_high})"
         );
 
-        Ok(Self {
-            inner,
+        let control = GpioLine {
             gpio: std::sync::Mutex::new(request),
             line,
             active_high,
-            direction: SoftwareDirection::new(post_tx_delay_us),
+        };
+        Ok(Self {
+            port: SoftwareDirection::new(
+                inner,
+                control,
+                octet_time,
+                std::time::Duration::from_micros(post_tx_delay_us),
+            ),
         })
     }
 }
 
 #[cfg(feature = "serial-gpio")]
-impl<S: SerialPort> DirectionControl for GpioDirectionPort<S> {
+impl DirectionControl for GpioLine {
     /// Set the transceiver to transmit mode (DE asserted).
     fn set_tx_mode(&self) -> Result<(), Error> {
         use gpiocdev::line::Value;
@@ -504,29 +646,25 @@ impl<S: SerialPort> DirectionControl for GpioDirectionPort<S> {
 #[cfg(feature = "serial-gpio")]
 impl<S: SerialPort> SerialPort for GpioDirectionPort<S> {
     async fn write(&self, data: &[u8]) -> Result<(), Error> {
-        self.direction.write(&self.inner, self, data).await
+        self.port.write(data).await
     }
 
     async fn drain(&self) -> Result<(), Error> {
-        let mut tx_pending = self.direction.tx_pending.lock().await;
-        self.direction
-            .finish_transmit(&self.inner, self, &mut tx_pending)
-            .await
+        self.port.drain().await
     }
 
     async fn read(&self, buf: &mut [u8]) -> Result<usize, Error> {
-        self.direction.read(&self.inner, self, buf).await
+        self.port.read(buf).await
     }
 
-    /// The inner port's: whether the receiver hears the line while DE is
-    /// asserted depends on how its enable is wired, which the inner port
-    /// declares.
     fn echo(&self) -> Echo {
-        self.inner.echo()
+        self.port.echo()
     }
 }
 
 #[cfg(all(test, unix))]
 mod monitor_tests;
+#[cfg(test)]
+mod release_tests;
 #[cfg(test)]
 mod tests;

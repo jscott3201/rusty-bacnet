@@ -3469,13 +3469,15 @@ zero is valid, and `1000` requests one millisecond. The Linux ABI stores whole
 milliseconds, so fractional-millisecond requests return an error before any ioctl
 instead of being rounded.
 
-After applying the configuration, the method reads it back with `TIOCGRS485` and
-checks that RS-485 is enabled with the requested RTS polarity and delays. Drivers
-may reject or sanitize unsupported settings; set/readback failures and mismatches
-return an error. A mismatch reports the effective flags and millisecond delays.
-A readback or verification error can occur after the hardware configuration has
-changed; the method does not roll back or retry. Success logs the verified effective
-settings. See the [Linux RS-485 userspace ABI](https://cdn.kernel.org/doc/html/latest/driver-api/serial/serial-rs485.html).
+The method first reads the port's current settings with `TIOCGRS485`; if that
+fails it returns an error having changed nothing. After applying the
+configuration, it reads it back and checks that RS-485 is enabled with the
+requested RTS polarity and delays. Drivers may reject or sanitize unsupported
+settings; set/readback failures and mismatches return an error, and a mismatch
+reports the effective flags and millisecond delays. On any of these the method
+writes the earlier settings back, and the error says whether that worked; nothing
+is retried. Success logs the verified effective settings. See the
+[Linux RS-485 userspace ABI](https://cdn.kernel.org/doc/html/latest/driver-api/serial/serial-rs485.html).
 
 #### GPIO Direction Control (RS-485 Hats)
 
@@ -3484,17 +3486,19 @@ For RS-485 hats where DE/RE is wired to a GPIO pin (e.g., Seeed Studio RS-485 Sh
 ```rust
 use bacnet_transport::mstp_serial::{GpioDirectionPort, TokioSerialPort, SerialConfig};
 
-let serial = TokioSerialPort::open(&SerialConfig {
+let config = SerialConfig {
     port_name: "/dev/ttyS0".into(),
     baud_rate: 76800,
-})?;
+};
+let serial = TokioSerialPort::open(&config)?;
 
-// Wrap with GPIO direction control: gpiochip0, line 18, active-high
-let port = GpioDirectionPort::new(serial, "/dev/gpiochip0", 18, true)?;
+// Wrap with GPIO direction control: gpiochip0, line 18, active-high, and
+// the line's baud rate, which bounds how long a failed drain holds DE
+let port = GpioDirectionPort::new(serial, "/dev/gpiochip0", 18, true, config.baud_rate)?;
 
 // Or with an additional guard interval after drain (microseconds):
 let port = GpioDirectionPort::with_post_tx_delay(
-    serial, "/dev/gpiochip0", 18, true, 200,
+    serial, "/dev/gpiochip0", 18, true, config.baud_rate, 200,
 )?;
 ```
 
@@ -3504,12 +3508,13 @@ The `GpioDirectionPort` wrapper:
 - Waits for transmit-complete drain, including after a partial write error
 - Starts the optional transceiver guard interval only after drain succeeds; the delay is not a substitute for drain and must fit the link's driver-release timing budget
 - Switches back to RX only after completion and the guard interval
-- Serializes I/O with direction changes; after a failed drain or cancelled write, the next read/write must finish draining before restoring RX
+- After a failed drain, switches back to RX once the frame's time on the wire at the baud rate, plus 4 ms and the guard interval, has passed since its write returned, then returns the drain's error
+- Switches back to RX at once when it is dropped with a frame pending, as the MS/TP transport's stop, abort or drop does, or the end of its task on an error or a panic: the frame may be cut short, but the trunk is not held
+- Serializes I/O with direction changes; after a cancelled write, the next read, write or drain finishes the frame before restoring RX
 - Uses the Linux GPIO character device (`/dev/gpiochipN`) via `gpiocdev` — not deprecated sysfs
 
-A drain error leaves transmit completion unknown and DE asserted. If recovery is
-not possible, the caller must handle the failed port; dropping the wrapper is not
-an asynchronous drain. Unix `TokioSerialPort` uses the native serial backend's
+The baud rate must be one the MS/TP transport accepts, or the constructors
+return `Error::InvalidConfig` before requesting the GPIO line. Unix `TokioSerialPort` uses the native serial backend's
 `tcdrain`-backed synchronous flush on a blocking worker, keeping the stream alive
 and exclusive until the syscall returns. This does not qualify adapter or driver
 on-wire timing.
@@ -15440,8 +15445,8 @@ let serial = TokioSerialPort::open(&SerialConfig {
     baud_rate: 76800,
 })?;
 
-// Seeed Studio RS-485 Shield: GPIO18 for DE/RE, active-high
-let port = GpioDirectionPort::new(serial, "/dev/gpiochip0", 18, true)?;
+// Seeed Studio RS-485 Shield: GPIO18 for DE/RE, active-high, at 76800 baud
+let port = GpioDirectionPort::new(serial, "/dev/gpiochip0", 18, true, 76800)?;
 let config = MstpConfig {
     this_station: 1,
     baud_rate: 76800, // the port's, which the MS/TP timers follow
