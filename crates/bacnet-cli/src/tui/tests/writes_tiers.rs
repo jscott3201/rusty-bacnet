@@ -5,6 +5,7 @@
 
 use bacnet_objects::access_control::AccessDoorObject;
 use bacnet_objects::command::CommandObject;
+use bacnet_objects::lighting::LightingOutputObject;
 use ratatui::crossterm::event::KeyCode;
 
 use super::site::Server;
@@ -21,6 +22,8 @@ fn with_command() -> Server {
     db.add(Box::new(CommandObject::new(1, "Night Mode").unwrap()))
         .unwrap();
     db.add(Box::new(AccessDoorObject::new(1, "Front door").unwrap()))
+        .unwrap();
+    db.add(Box::new(LightingOutputObject::new(1, "Hall").unwrap()))
         .unwrap();
     Server {
         database: Some(db),
@@ -90,6 +93,33 @@ async fn an_access_doors_present_value_is_t3_at_any_priority() {
         assert_eq!(shown.items[0].priority, Some(16), "commandable: {line}");
         assert!(
             shown.why.is_some_and(|why| why.contains("access control")),
+            "{line}: {:?}",
+            shown.why
+        );
+        site.stop().await;
+    }
+}
+
+/// The table is a floor at any priority (#2973): a Lighting Output's
+/// Present_Value, which isn't on the allow-list, is commandable, goes at
+/// 16, and is still T2 with the table's reason, where a plain value at 16
+/// is T1. A `writem` batch is T2 anyway; the reason is the table's, not
+/// the batch's, only because the write itself is T2.
+#[tokio::test(start_paused = true)]
+async fn an_unlisted_present_value_at_16_stays_t2() {
+    for line in [
+        "writem 100 lighting-output:1 present-value 50",
+        "writem 100 lighting-output:1 present-value 50@16",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut site = lab(dir.path(), Safety::default(), with_command()).await;
+        arm(&mut site).await;
+        command_line(&mut site, line).await;
+        let shown = preview(&site.app);
+        assert_eq!(shown.items[0].priority, Some(16), "commandable: {line}");
+        assert_eq!(shown.gate, Gate::Allowed(Tier::T2), "{line}");
+        assert!(
+            shown.why.is_some_and(|why| why.contains("allow-list")),
             "{line}: {:?}",
             shown.why
         );

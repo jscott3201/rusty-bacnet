@@ -197,6 +197,38 @@ async fn an_access_doors_present_value_is_t3_at_any_priority() {
     lab.stop().await;
 }
 
+/// The table is a floor at any priority (#2973): a Lighting Output's
+/// Present_Value, off the allow-list, goes at 16 on a device that shows a
+/// Priority_Array for it, and is T3 over MCP, so the client can't confirm
+/// it; the refusal gives the table's reason, and nothing is written.
+#[tokio::test(start_paused = true)]
+async fn an_unlisted_present_value_at_16_is_t3_over_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lab = Lab::start(writes(dir.path(), ArmMode::Elicit)).await;
+    lab.agent.initialize().await;
+    let light = bacnet_objects::lighting::LightingOutputObject::new(1, "Hall").unwrap();
+    lab.add_object(Box::new(light)).await;
+    let args = json!({ "device": LAB, "writes": [{
+        "object": "lighting-output:1", "property": "present-value", "value": 50, "priority": 16
+    }] });
+    let reply = call(&mut lab, "bacnet_write", args, json!({})).await;
+    let (reason, message) = refusal(&reply);
+    assert_eq!(reason, "needs-verified-approver", "{reply}");
+    assert!(
+        message.contains("a T3 change") && message.contains("allow-list"),
+        "{message}"
+    );
+    let oid = ObjectIdentifier::new(ObjectType::LIGHTING_OUTPUT, 1).unwrap();
+    let slot = {
+        let db = lab.server.database().read().await;
+        db.get(&oid)
+            .unwrap()
+            .read_property(PropertyIdentifier::PRIORITY_ARRAY, Some(16))
+    };
+    assert_eq!(slot.unwrap(), PropertyValue::Null, "nothing written");
+    lab.stop().await;
+}
+
 /// A plan grant names properties, not object types: its present-value
 /// covers a plain value with no priority, never a Schedule's; a raised
 /// property it doesn't list is outside it; one it lists (Out_Of_Service)
@@ -284,9 +316,11 @@ fn old_command_entry(dir: &std::path::Path) -> u64 {
 }
 
 /// An entry a release before #2973 wrote for the strongest group isn't put
-/// back by an agent either, since reverting it would be a write to it;
-/// reverting all of this principal's entries skips it, reports why, and
-/// puts the others back.
+/// back by an agent either, since reverting it would be a write to it.
+/// Reverting all of this principal's entries skips it, audits and reports
+/// it, and puts the others back: done, 1 reverted and 1 left for a person,
+/// not a failure. The entry stays in the ledger, and a second revert with
+/// only it left is no error either.
 #[tokio::test(start_paused = true)]
 async fn an_old_entry_for_the_strongest_group_is_skipped_by_a_revert() {
     let dir = tempfile::tempdir().unwrap();
@@ -300,20 +334,89 @@ async fn an_old_entry_for_the_strongest_group_is_skipped_by_a_revert() {
     let held = old_command_entry(dir.path());
 
     let reply = call(&mut lab, "bacnet_revert", json!({ "all": true }), json!({})).await;
+    assert_eq!(reply["isError"], json!(false), "{reply}");
     let body = &reply["structuredContent"];
-    assert_eq!(body["error"], json!("failed"), "not every entry: {reply}");
-    let results = body["results"].as_array().unwrap();
-    assert_eq!(results.len(), 2, "{body}");
-    let skipped = results.iter().find(|r| r["ledger_id"] == held).unwrap();
-    assert_eq!(skipped["outcome"]["result"], json!("not-sent"), "{skipped}");
-    let why = skipped["outcome"]["why"].as_str().unwrap();
+    assert_eq!(
+        (&body["reverted"], &body["left_for_a_person"]),
+        (&json!(1), &json!(1))
+    );
+    let [put_back] = body["results"].as_array().unwrap().as_slice() else {
+        panic!("{body}");
+    };
+    assert_eq!(put_back["applied"], json!(true), "{put_back}");
+    let [skipped] = body["skipped"].as_array().unwrap().as_slice() else {
+        panic!("{body}");
+    };
+    assert_eq!(skipped["ledger_id"], json!(held), "{skipped}");
+    let why = skipped["why"].as_str().unwrap();
     assert!(
-        why.contains("not sent over MCP") && why.contains("bacnet TUI"),
+        why.contains("not reverted over MCP; a person reverts it from the bacnet TUI"),
         "{why}"
     );
     points_only_at_the_tui(why);
-    let put_back = results.iter().find(|r| r["ledger_id"] != held).unwrap();
-    assert_eq!(put_back["applied"], json!(true), "{put_back}");
     assert_eq!(slot(&lab, 12).await, PropertyValue::Null, "the pre-image");
+    let ledger = Ledger::open(dir.path()).unwrap();
+    let kept: Vec<u64> = ledger.entries().iter().map(|e| e.id).collect();
+    assert_eq!(kept, [held], "left for a person, in the ledger");
+    let audited = audit(dir.path())
+        .into_iter()
+        .filter(|r| r["event"] == "revert" && r["outcome"]["result"] == "skipped")
+        .collect::<Vec<_>>();
+    let [record] = audited.as_slice() else {
+        panic!("{audited:?}");
+    };
+    assert_eq!(record["ledger_id"], json!(held), "{record}");
+    assert!(
+        record["outcome"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("not reverted over MCP")
+    );
+
+    let again = call(&mut lab, "bacnet_revert", json!({ "all": true }), json!({})).await;
+    assert_eq!(
+        again["isError"],
+        json!(false),
+        "only a skipped entry: {again}"
+    );
+    let body = &again["structuredContent"];
+    assert_eq!(
+        (&body["reverted"], &body["left_for_a_person"]),
+        (&json!(0), &json!(1))
+    );
+    assert_eq!(body["left"], json!(1), "{body}");
+    lab.stop().await;
+}
+
+/// A plan grant never covers a property whose value is itself a priority
+/// (#2973): one with priorities 8 to 16 that names priority-for-writing
+/// would otherwise let an agent set a Schedule's to 1. The refusal says
+/// why, and nothing is written.
+#[tokio::test(start_paused = true)]
+async fn a_plan_never_covers_priority_for_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = writes(dir.path(), ArmMode::Never);
+    let mut grant = plan(10);
+    grant.properties = vec![PropertyIdentifier::PRIORITY_FOR_WRITING];
+    policy.writes.plan = authorized(dir.path(), grant);
+    let mut lab = Lab::start(policy).await;
+    let schedule = ScheduleObject::new(1, "Occupancy", PropertyValue::Real(20.0)).unwrap();
+    lab.add_object(Box::new(schedule)).await;
+    let oid = ObjectIdentifier::new(ObjectType::SCHEDULE, 1).unwrap();
+    let read = |db: &bacnet_objects::database::ObjectDatabase| {
+        let schedule = db.get(&oid).unwrap();
+        schedule.read_property(PropertyIdentifier::PRIORITY_FOR_WRITING, None)
+    };
+    let before = read(&*lab.server.database().read().await);
+    let write = unprioritized("schedule:1", "priority-for-writing", json!(1));
+    let reply = call(&mut lab, "bacnet_write", write, json!({})).await;
+    let (reason, message) = refusal(&reply);
+    assert_eq!(reason, "outside-plan", "{reply}");
+    assert!(
+        message.contains("itself a priority") && message.contains("bacnet TUI"),
+        "{message}"
+    );
+    let after = read(&*lab.server.database().read().await);
+    assert_eq!(after.unwrap(), before.unwrap(), "nothing written");
     lab.stop().await;
 }

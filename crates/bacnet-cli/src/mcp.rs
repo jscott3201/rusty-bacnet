@@ -450,9 +450,8 @@ fn summary(name: &str, section: &McpSection) -> String {
                 .to_string()
         }
         (McpChoice::Elicit, None) => {
-            "writes at priority 9-16 to a property without a commanding or safety effect, or with \
-             no priority to a plain value, most names and other text, or units, once the user \
-             confirms them in the agent host"
+            "writes of a plain value, most names and other text, or units, at priority 9-16 or \
+             with none, once the user confirms them in the agent host"
                 .to_string()
         }
         (McpChoice::Elicit, Some(plan)) => {
@@ -472,11 +471,13 @@ fn summary(name: &str, section: &McpSection) -> String {
             format!(
                 "writes the user confirms in the agent host, and WITHOUT ANY PROMPT up to {} \
                  writes of {} on devices {} at priority {}-{} for the next {} hour(s); never a \
-                 write whose tier comes from its object type (present-value with no priority \
-                 outside the input, output and value objects, a Schedule's present-value at any \
-                 priority, a setting raised only because its object is access control, life \
-                 safety, a lift or a Network Port): a person sends those; a property raised on \
-                 every type, such as high-limit, is covered where listed{warning}",
+                 write whose tier comes from its object type (present-value outside the input, \
+                 output and value objects, a Schedule's included, a setting raised only because \
+                 its object is access control, life safety, a lift or a Network Port), and never \
+                 a property whose value is itself a priority or a place to write or report to \
+                 (priority-for-writing, references, recipient lists): a person sends those; an \
+                 alarm limit, enable or delay, such as high-limit, is covered where \
+                 listed{warning}",
                 plan.max_writes,
                 plan.properties.join(", "),
                 plan.devices.join(", "),

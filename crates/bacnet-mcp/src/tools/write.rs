@@ -75,12 +75,12 @@ pub(super) const SPEC: Spec = Spec {
         "Write properties of one device's objects, through the same preview tiers, ledger and \
          audit log as the bacnet TUI. Targets are numeric (device instance, type:instance \
          objects); values are numbers, booleans, null (relinquish a commandable slot) or the \
-         bacnet value grammar. A T1 write (priority 9 to 16; with no priority, a plain value of \
-         an input, output or value object, most names and other text, or units) asks the user \
-         to confirm through the client. Any other write with no priority, and one with a \
-         commanding or safety effect at any priority, is T3 here. T2 and T3 writes are refused \
-         (needs-verified-approver) unless a plan grant covers them; a plan never covers one \
-         whose tier comes from the object type. ",
+         bacnet value grammar. A T1 write (a plain value of an input, output or value object, \
+         most names and other text, or units, at priority 9 to 16 or with none) asks the user \
+         to confirm through the client. Any other write off that list is T3 here at any \
+         priority. T2 and T3 writes are refused (needs-verified-approver) unless a plan grant \
+         covers them; a plan never covers one whose tier comes from the object type, nor a \
+         property whose value is itself a priority or a place to write or report to. ",
         person_only_note!(),
         " Each applied write is kept in the ledger with its pre-image for bacnet_revert."
     ),
@@ -612,18 +612,18 @@ async fn preview<T: TransportPort + 'static>(
 
 /// Raise `preview`, planned at `tier`, to the tier it takes over MCP, and
 /// return that tier (#2973): the planner's, except that a write off the
-/// allow-list with no priority (Out_Of_Service, Relinquish_Default), or
-/// one in the named group at any priority (an alarm limit, a Schedule's
-/// value), is T3, so a client's confirmation can't approve it. The
-/// preview's tier and reason, the table's for the first write it raises,
-/// say so, for the audit log and the TUI.
+/// allow-list is T3 at any priority (Out_Of_Service, an Accumulator's
+/// Present_Value at 16, an alarm limit), so a client's confirmation can't
+/// approve it. The preview's tier and reason, the table's for the first
+/// write it raises, say so, for the audit log and the TUI.
 pub(super) fn over_mcp(preview: &mut Preview, tier: Tier) -> Tier {
     if tier == Tier::T3 {
         return tier;
     }
     let raised = preview.items.iter().find_map(|item| {
         let reach = tiers::reach(item.spec.object.object_type(), item.spec.property);
-        let off_list = item.priority.is_none() && reach.tier() > Tier::T1;
+        let off_list = reach.tier() > Tier::T1;
+        // `commanding()` never decides: the planner makes the group T3 first.
         if off_list || reach.commanding() {
             reach.why()
         } else {

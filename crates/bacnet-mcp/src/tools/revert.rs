@@ -25,6 +25,7 @@ use bacnet_ops::DeviceAddress;
 use crate::context::{Call, Ctx};
 use crate::errors::ToolError;
 use crate::writes::McpCaller;
+use bacnet_tool::safety::desk::Caller as _;
 
 pub(crate) const NAME: &str = "bacnet_revert";
 
@@ -75,6 +76,20 @@ fn output() -> Value {
                 "required": ["ledger_id", "target", "outcome", "applied"],
             },
         },
+        "reverted": { "type": "integer" },
+        "left_for_a_person": { "type": "integer" },
+        "skipped": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "ledger_id": { "type": "integer" },
+                    "target": { "type": "string" },
+                    "why": { "type": "string" },
+                },
+                "required": ["ledger_id", "target", "why"],
+            },
+        },
         "left": { "type": "integer" },
         "reason": { "type": "string" },
         "message": { "type": "string" },
@@ -97,26 +112,60 @@ pub(super) const ATTACHED: &str = "Put back what was there before this principal
     call waits for that answer.";
 
 /// An attached revert waiting for the TUI: the ledger entries it puts
-/// back, and those it leaves, each with why (#2973).
+/// back, and those it leaves for a person, each with why (#2973).
 #[derive(Debug)]
 pub(crate) struct Reverting {
     pub(crate) ids: BTreeSet<u64>,
-    pub(crate) skipped: Vec<(Entry, Outcome)>,
+    pub(crate) skipped: Vec<(Entry, String)>,
 }
 
 /// Why `entry` is not put back over MCP, when it holds a write to the
 /// strongest group: bacnet_write never sends one now, but an entry a
 /// release before #2973 wrote may, and putting its old value back is a
 /// write to it too. Read from the entry's raw identifiers, so one whose
-/// object identifier doesn't parse is checked as well.
-fn held(entry: &Entry) -> Option<Outcome> {
+/// object identifier doesn't parse is checked as well. Such an entry is
+/// skipped and reported, not a failure: it stays in the ledger for a
+/// person.
+fn held(entry: &Entry) -> Option<String> {
     let object_type = ObjectType::from_raw(entry.object_type);
     let property = PropertyIdentifier::from_raw(entry.property);
     let why = tiers::reach(object_type, property).person_only()?;
-    Some(Outcome::NotSent(super::write::person_only_text(
-        &entry.label(),
-        why,
-    )))
+    Some(format!(
+        "{}: not reverted over MCP; a person reverts it from the bacnet TUI ({why})",
+        entry.label()
+    ))
+}
+
+/// One audit record for each entry left for a person (#2973): a `revert`
+/// with outcome `skipped` and why. Nothing was sent for it.
+async fn audit_skipped(
+    workspace: &crate::policy::Workspace,
+    caller: &McpCaller<'_>,
+    skipped: &[(Entry, String)],
+) {
+    if skipped.is_empty() {
+        return;
+    }
+    let context = super::write::context(workspace);
+    let audit = match bacnet_tool::safety::audit::Audit::open(&workspace.dir, context) {
+        Ok(audit) => audit.written_by(FrontEnd::Mcp, None),
+        Err(error) => return tracing::error!("{error}"),
+    };
+    for (entry, why) in skipped {
+        let mut record = json!({
+            "target": entry.label(),
+            "ledger_id": entry.id,
+            "outcome": { "result": "skipped", "why": why },
+        });
+        if let Value::Object(map) = &mut record {
+            for (key, value) in caller.fields() {
+                map.entry(key).or_insert(value);
+            }
+        }
+        if let Err(error) = audit.record(caller.level(), "revert", record).await {
+            tracing::error!("{error}");
+        }
+    }
 }
 
 /// An entry this principal wrote through MCP.
@@ -181,12 +230,12 @@ pub(crate) async fn run<T: TransportPort + 'static>(
     let chosen = |e: &&Entry| {
         ours(e, &ctx.principal) && wanted.as_ref().is_none_or(|ids| ids.contains(&e.id))
     };
-    // An entry for the strongest group is skipped and reported, and the
-    // others are put back.
-    let skipped: Vec<(Entry, Outcome)> = entries
+    // An entry for the strongest group is skipped, audited and reported,
+    // left in the ledger for a person, and the others are put back.
+    let skipped: Vec<(Entry, String)> = entries
         .iter()
         .filter(chosen)
-        .filter_map(|e| held(e).map(|outcome| (e.clone(), outcome)))
+        .filter_map(|e| held(e).map(|why| (e.clone(), why)))
         .collect();
     for entry in entries.iter().filter(chosen).filter(|e| held(e).is_none()) {
         match &entry.address {
@@ -209,6 +258,8 @@ pub(crate) async fn run<T: TransportPort + 'static>(
     fields.insert("client".into(), json!({ "claimed_name": peer.name }));
     fields.insert("args_digest".into(), json!(crate::cursor::digest(raw)));
     fields.insert("request_id".into(), json!(peer.request_id));
+    let skipping = McpCaller::new(&ctx.writes, &ctx.policy.writes, None, fields.clone());
+    audit_skipped(&workspace, &skipping, &skipped).await;
     let account = Arc::clone(&call.account);
     let sending = write_task::sending();
     if ctx.attached.is_some() {
@@ -228,14 +279,13 @@ pub(crate) async fn run<T: TransportPort + 'static>(
             let mut desk = open(&ctx, &workspace, &caller).await?;
             let principal = ctx.principal.clone();
             let before = desk.entries();
-            let mut done = desk
+            let done = desk
                 .revert(client.low_level(), client.limits(), &caller, |entry| {
                     ours(entry, &principal)
                         && wanted.as_ref().is_none_or(|ids| ids.contains(&entry.id))
                         && held(entry).is_none()
                 })
                 .await;
-            done.extend(skipped);
             // An entry the desk couldn't reach without a Who-Is is among
             // `done`, not reverted, with why: MCP's caller never looks.
             ctx.writes.signals.ledger_settled(&before, &desk, false);
@@ -244,7 +294,7 @@ pub(crate) async fn run<T: TransportPort + 'static>(
                 .iter()
                 .filter(|e| ours(e, &principal))
                 .count();
-            body(&done, left)
+            body(&done, &skipped, left)
         }
     };
     Ok(Step::Sending(hand_off(
@@ -259,7 +309,7 @@ pub(crate) async fn run<T: TransportPort + 'static>(
 async fn attached<T: TransportPort + 'static>(
     ctx: &Arc<Ctx<T>>,
     entries: &[Entry],
-    (wanted, skipped): (Option<BTreeSet<u64>>, Vec<(Entry, Outcome)>),
+    (wanted, skipped): (Option<BTreeSet<u64>>, Vec<(Entry, String)>),
     (workspace, account, sending, fields): (
         crate::policy::Workspace,
         Arc<bacnet_ops::limits::Account>,
@@ -344,18 +394,20 @@ async fn attached<T: TransportPort + 'static>(
         )),
         // Nothing to put back: no prompt, and no job, so nothing unconfirmed
         // can be sent, whatever entry holds these ids by then. Each is
-        // reported from the ledger as read.
+        // reported from the ledger as read; one for a person as skipped.
         _ => {
             let left = entries.iter().filter(|e| ours(e, &ctx.principal)).count();
-            let unknown = || Outcome::NotSent(bacnet_tool::safety::desk::UNKNOWN_PRE_IMAGE.into());
+            let unknown = Outcome::NotSent(bacnet_tool::safety::desk::UNKNOWN_PRE_IMAGE.into());
             let done: Vec<(Entry, Outcome)> = entries
                 .iter()
                 .filter(|e| {
-                    ours(e, &ctx.principal) && wanted.as_ref().is_none_or(|ids| ids.contains(&e.id))
+                    ours(e, &ctx.principal)
+                        && wanted.as_ref().is_none_or(|ids| ids.contains(&e.id))
+                        && held(e).is_none()
                 })
-                .map(|e| (e.clone(), held(e).unwrap_or_else(unknown)))
+                .map(|e| (e.clone(), unknown.clone()))
                 .collect();
-            let work = async move { body(&done, left) };
+            let work = async move { body(&done, &skipped, left) };
             Ok(Step::Sending(hand_off(
                 ctx, workspace, account, sending, fields, work,
             )))
@@ -388,9 +440,16 @@ fn unplaced(entry: &Entry, unsent: Unsent) -> ToolError {
     }
 }
 
-/// The result: each entry's outcome, and how many of this principal's are
-/// left; an error result when not every entry was put back.
-pub(super) fn body(done: &[(Entry, Outcome)], left: usize) -> Result<Value, ToolError> {
+/// The result: each entry's outcome, how many were put back, the entries
+/// left for a person (#2973) and how many of this principal's are left;
+/// an error result when an entry it tried wasn't put back. An entry left
+/// for a person isn't a failure: it stays in the ledger, and a later
+/// revert reports it again.
+pub(super) fn body(
+    done: &[(Entry, Outcome)],
+    skipped: &[(Entry, String)],
+    left: usize,
+) -> Result<Value, ToolError> {
     let results: Vec<Value> = done
         .iter()
         .map(|(entry, outcome)| {
@@ -402,7 +461,21 @@ pub(super) fn body(done: &[(Entry, Outcome)], left: usize) -> Result<Value, Tool
             })
         })
         .collect();
-    let mut body = json!({ "results": results, "left": left });
+    let skipped: Vec<Value> = skipped
+        .iter()
+        .map(|(entry, why)| json!({ "ledger_id": entry.id, "target": entry.label(), "why": why }))
+        .collect();
+    let reverted = done
+        .iter()
+        .filter(|(_, o)| o.applied() == Some(true))
+        .count();
+    let mut body = json!({
+        "results": results,
+        "reverted": reverted,
+        "left_for_a_person": skipped.len(),
+        "skipped": skipped,
+        "left": left,
+    });
     if done.iter().any(|(_, o)| o.applied() != Some(true)) {
         body["error"] = json!(if done.iter().any(|(_, o)| o.applied().is_none()) {
             "timeout"

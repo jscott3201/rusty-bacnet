@@ -15,11 +15,16 @@
 //! - anything else is T2, including every property identifier and object
 //!   type nobody listed.
 //!
-//! A write with a priority (a commandable Present_Value) takes its tier
-//! from the priority instead (`plan::gate`), except that the named group
-//! stays T3 at any priority: a device that shows a Priority_Array for it
-//! doesn't lower its tier. The lists are pinned by `tiers_tests.rs`: a
-//! change to them is a safety change.
+//! The table is a floor at any priority: a write with a priority (a
+//! commandable Present_Value) takes the stronger of its priority's tier
+//! and the table's (`plan::gate`), so a device that shows a Priority_Array
+//! for a property never lowers its tier. A plain value at 9 to 16 stays
+//! T1. The lists are pinned by `tiers_tests.rs`: a change to them is a
+//! safety change.
+//!
+//! `REDIRECTING` names the properties whose value is itself a priority or
+//! a place the device writes or reports to; an MCP plan grant never covers
+//! them ([`redirects`]).
 
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 
@@ -34,9 +39,9 @@ use Reach::{Commanding, PersonOnly};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
     /// On the allow-list: a plain value, most names and other text, or units.
-    /// T1 with no priority.
+    /// T1 in the table, so a priority decides.
     Plain,
-    /// Neither on the allow-list nor in the named group: T2 with no
+    /// Neither on the allow-list nor in the named group: T2 at any
     /// priority, and why.
     Unlisted(&'static str),
     /// In the named group with a commanding or safety effect: T3 at any
@@ -48,7 +53,8 @@ pub enum Reach {
 }
 
 impl Reach {
-    /// The tier a person confirms it at with no priority.
+    /// The table's tier: a write's tier with no priority, and its floor at
+    /// any priority.
     pub fn tier(self) -> Tier {
         match self {
             Self::Plain => Tier::T1,
@@ -65,7 +71,8 @@ impl Reach {
         }
     }
 
-    /// Whether it is in the named group, whose tier holds at any priority.
+    /// Whether it is in the named group: T3 at any priority, with its own
+    /// reason.
     pub fn commanding(self) -> bool {
         matches!(self, Self::Commanding(_) | Self::PersonOnly(_))
     }
@@ -96,6 +103,18 @@ pub fn reach(object_type: ObjectType, property: PropertyIdentifier) -> Reach {
 /// plain (#2973).
 pub fn by_type(object_type: ObjectType, property: PropertyIdentifier) -> bool {
     decide(object_type, property).1
+}
+
+/// Why an MCP plan grant never covers a write to `property` of an object
+/// of `object_type`, when its value is itself a priority or a place the
+/// device writes or reports to: a plan bounds the devices and priorities
+/// an agent writes, not the ones such a value names (#2973). `None` for
+/// any other property.
+pub fn redirects(object_type: ObjectType, property: PropertyIdentifier) -> Option<&'static str> {
+    REDIRECTING
+        .iter()
+        .any(|(on, listed)| *listed == property && on.applies(object_type))
+        .then_some(REDIRECT)
 }
 
 /// [`reach`], and [`by_type`].
@@ -154,8 +173,9 @@ impl On {
     }
 }
 
-/// The object types whose Present_Value, written with no priority, is a
-/// plain value: the input, output and value types.
+/// The object types whose Present_Value is a plain value: the input,
+/// output and value types. Any other type's (an Accumulator's, a Lighting
+/// Output's, a vendor type's) is T2 at any priority.
 const PLAIN_VALUES: &[ObjectType] = &[
     O::ANALOG_INPUT,
     O::ANALOG_OUTPUT,
@@ -183,7 +203,8 @@ const PLAIN_VALUES: &[ObjectType] = &[
 /// The output types, whose state texts name the state being commanded.
 const OUTPUTS: &[ObjectType] = &[O::BINARY_OUTPUT, O::MULTI_STATE_OUTPUT];
 
-/// The allow-list: T1 with no priority.
+/// The allow-list: T1 with no priority, and at a priority whose own tier
+/// is T1 (9 to 16).
 const PLAIN: &[(On, PropertyIdentifier)] = &[
     (Only(PLAIN_VALUES), P::PRESENT_VALUE),
     (Except(&[O::DEVICE]), P::OBJECT_NAME),
@@ -197,7 +218,7 @@ const PLAIN: &[(On, PropertyIdentifier)] = &[
 
 /// Why an unlisted write is T2.
 const UNLISTED: &str =
-    "a write with no priority is T1 only for a plain value, most names and other text, or units";
+    "the T1 allow-list holds only plain values, most names and other text, and units";
 const OUT_OF_SERVICE: &str = "Out_Of_Service cuts the point off from its physical input or output";
 const RELINQUISH_DEFAULT: &str =
     "Relinquish_Default is the value the point falls back to with every slot empty";
@@ -421,6 +442,37 @@ const COMMANDING: &[(On, PropertyIdentifier, Reach)] = &[
     (Only(&[O::AUDIT_LOG]), P::ENABLE, Commanding(AUDIT)),
     (Only(&[O::AUDIT_LOG]), P::RECORD_COUNT, Commanding(AUDIT)),
     (Only(&[O::AUDIT_LOG]), P::BUFFER_SIZE, Commanding(AUDIT)),
+];
+
+/// Why a plan grant never covers a property in `REDIRECTING`.
+const REDIRECT: &str = "a plan grant never covers a property whose value is itself a priority \
+                        or a place the device writes or reports to, which its device and \
+                        priority ranges don't bound";
+
+/// The properties whose value is itself a priority, or a place the device
+/// writes or reports to. Every one is in the named group too; an MCP plan
+/// grant never covers them, whatever it names.
+const REDIRECTING: &[(On, PropertyIdentifier)] = &[
+    // A priority, or a value that carries one.
+    (Any, P::PRIORITY_FOR_WRITING),
+    (Any, P::LIGHTING_COMMAND_DEFAULT_PRIORITY),
+    (Any, P::LIGHTING_COMMAND),
+    // Where an object writes: action lists, members, loop and stage
+    // references.
+    (Only(&[O::COMMAND]), P::ACTION),
+    (Any, P::LIST_OF_OBJECT_PROPERTY_REFERENCES),
+    (Any, P::MANIPULATED_VARIABLE_REFERENCE),
+    (Any, P::CONTROLLED_VARIABLE_REFERENCE),
+    (Any, P::SETPOINT_REFERENCE),
+    (Any, P::TARGET_REFERENCES),
+    // Whom the device reports to.
+    (Any, P::RECIPIENT_LIST),
+    (Any, P::SUBSCRIBED_RECIPIENTS),
+    (Any, P::RESTART_NOTIFICATION_RECIPIENTS),
+    (Any, P::COVU_RECIPIENTS),
+    (Any, P::AUDIT_NOTIFICATION_RECIPIENT),
+    (Any, P::TIME_SYNCHRONIZATION_RECIPIENTS),
+    (Any, P::UTC_TIME_SYNCHRONIZATION_RECIPIENTS),
 ];
 
 const ACCESS: &str =

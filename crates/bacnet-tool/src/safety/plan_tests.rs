@@ -209,8 +209,8 @@ fn with_no_priority_the_table_decides() {
 
 /// The named group holds T3 at any priority (#2973): a device that shows
 /// a Priority_Array for an Access Door's or a Schedule's Present_Value
-/// doesn't lower its tier to the priority's. A plain or unlisted write at
-/// a priority keeps the priority's tier.
+/// doesn't lower its tier to the priority's. A plain value at a priority
+/// keeps the priority's tier; an unlisted one keeps the table's T2.
 #[test]
 fn the_named_group_is_t3_at_any_priority() {
     let at = |object_type, priority| {
@@ -233,8 +233,8 @@ fn the_named_group_is_t3_at_any_priority() {
         (Gate::Allowed(Tier::T1), None)
     );
     assert_eq!(
-        at(ObjectType::ACCUMULATOR, Some(16)),
-        (Gate::Allowed(Tier::T1), None)
+        at(ObjectType::ACCUMULATOR, Some(16)).0,
+        Gate::Allowed(Tier::T2)
     );
     // Through the whole preview: a Schedule whose device reports a
     // Priority_Array goes at priority 16, at T3.
@@ -250,6 +250,40 @@ fn the_named_group_is_t3_at_any_priority() {
         "{:?}",
         shown.why
     );
+}
+
+/// The table is a floor at any priority (#2973): a device that shows a
+/// Priority_Array for an Accumulator's or a vendor type's Present_Value
+/// sends it at 16, and it is still T2, with the table's reason; a plain
+/// value at 16 stays T1, and priority 8 is T2 either way.
+#[test]
+fn the_table_is_a_floor_at_any_priority() {
+    let vendor = ObjectType::from_raw(130);
+    for object_type in [ObjectType::ACCUMULATOR, vendor] {
+        let spec = WriteSpec {
+            object: ObjectIdentifier::new(object_type, 1).unwrap(),
+            ..spec(Some("42"), 16)
+        };
+        let shown = preview(&[spec], &[ao1().into()], |_, _, _| false, false, false).unwrap();
+        assert_eq!(shown.items[0].priority, Some(16), "commandable");
+        assert_eq!(shown.gate, Gate::Allowed(Tier::T2), "{object_type:?}");
+        assert!(
+            shown.why.is_some_and(|why| why.contains("allow-list")),
+            "{:?}",
+            shown.why
+        );
+        let target = (object_type, PropertyIdentifier::PRESENT_VALUE);
+        for priority in [Some(9), Some(16), Some(8)] {
+            let (gate, _) = gate(target, priority, false, Occupancy::Empty, false);
+            assert_eq!(
+                gate,
+                Gate::Allowed(Tier::T2),
+                "{object_type:?} {priority:?}"
+            );
+        }
+    }
+    let plain = one(spec(Some("42"), 16));
+    assert_eq!((plain.gate, plain.why), (Gate::Allowed(Tier::T1), None));
 }
 
 /// AV:1 with no Priority_Array: Present_Value 20, High_Limit 30.

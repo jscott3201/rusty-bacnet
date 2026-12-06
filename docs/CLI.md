@@ -1312,14 +1312,16 @@ on the tier:
 
 | Tier | Changes | Confirm with |
 |---|---|---|
-| T1 | Priorities 9 to 16 (outside the T3 group below); with no priority, a property on the short allow-list: Present_Value of an input, output or value object, a name (not the Device's), a description, a location, state texts (not an output's), units | Enter |
-| T2 | Priorities 3, 4, 7 and 8; relinquishing another commander's slot; any `writem` batch; with no priority, any property on neither list (Out_Of_Service, Relinquish_Default, COV increments, the Device's name, an output's state texts, and every property and object type nobody listed) | `y` |
+| T1 | A property on the short allow-list, at priority 9 to 16 or with none: Present_Value of an input, output or value object, a name (not the Device's), a description, a location, state texts (not an output's), units | Enter |
+| T2 | Priorities 3, 4, 7 and 8; relinquishing another commander's slot; any `writem` batch; at any priority, a property on neither list (Out_Of_Service, Relinquish_Default, COV increments, the Device's name, an output's state texts, an Accumulator's or a Lighting Output's Present_Value, and every property and object type nobody listed) | `y` |
 | T3 | Priorities 1, 2 and 5 (life safety, critical equipment); at any priority, a property with a commanding or safety effect (see below) | typing the device instance, then Enter |
 | Blocked | Priority 6, which the standard keeps for minimum on and off times | refused, unless the profile sets `dangerous = true` (then T3) |
 
-A write with a priority (a commandable Present_Value) takes its tier from the
-priority, unless it is in the T3 group below. One without takes it from the
-object type and property (#2973). T3
+A write takes the stronger of its priority's tier and the tier its object type
+and property have in the table (#2973); one with no priority (a property that
+isn't commandable), the table's alone. The table is a floor at any priority, so
+a device that shows a Priority_Array for a property never lowers its tier: an
+Accumulator's Present_Value at 16 is T2, a plain value at 16 T1. T3
 covers a Command object's Present_Value and action lists; a Schedule's, Timer's,
 Channel's or Staging object's value and contents; a Calendar's dates; a
 Priority_Array element; what an object writes to others and at what priority;
@@ -1328,10 +1330,9 @@ alarm and event limits, enables and delays; notification recipients; the
 device's identifier, communication, clock and audit settings, an Audit Log's
 size and count among them; and every setting of an access control, life
 safety, lift or Network Port object other than its name, description,
-location, state texts and units. That group is T3 at any priority: a device
-that shows a Priority_Array for an Access Door's Present_Value doesn't lower
-it. The preview says why a write is above T1. The full lists are in
-`crates/bacnet-tool/src/safety/tiers.rs`.
+location, state texts and units, at any priority (an Access Door's
+Present_Value at 16 included). The preview says why a write is above T1. The
+full lists are in `crates/bacnet-tool/src/safety/tiers.rs`.
 
 Enter and `y` are ignored for 300 ms after a preview opens, so a repeating key
 can't confirm a write unseen, and a preview left unconfirmed for two minutes is
@@ -1563,14 +1564,18 @@ hours = 4                     # 1 to 8, counted from `bacnet mcp authorize`
 
 Writes go through the same planner, tiers, ledger and audit log as the TUI's
 [write sessions](#write-sessions), in the profile's workspace. Without a plan,
-the agent host's own confirmation can approve only T1 writes (priorities 9 to
-16, or with no priority a property on the T1 allow-list); over MCP any other
-write with no priority, and the T3 group at any priority, is T3. A plan grant
-covers such a write only when its `properties` name it and the object type
-doesn't decide the tier: it never covers a Schedule's or an Access Door's
+the agent host's own confirmation can approve only T1 writes (a property on
+the T1 allow-list, at priority 9 to 16 or with none); over MCP any other write
+off the allow-list is T3 at any priority. A plan grant covers such a write
+only when its `properties` name it and the object type doesn't decide the
+tier: it never covers a Schedule's, an Accumulator's or an Access Door's
 Present_Value, Out_Of_Service on a life safety point, or an Audit Log's
-Enable, and its `present-value` covers a write with no priority on input,
-output and value objects only. A Command object's Present_Value, a Program's
+Enable, and its `present-value` covers only the input, output and value
+objects. Nor does it cover a property whose value is itself a priority or a
+place to write or report to (Priority_For_Writing, a lighting command or its
+default priority, action lists, object, loop and target references,
+recipient lists), which its device and priority ranges can't bound; alarm
+limits, enables and delays it covers where it names them. A Command object's Present_Value, a Program's
 Program_Change and a Network Port's Command are refused (`person-only`): a
 person sends those from the bacnet TUI. Priority 6 is always refused, and device
 management (`dcc`, `reinit`) isn't offered. The TUI's ledger lists the

@@ -7,7 +7,7 @@
 
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 
-use super::{Reach, by_type, reach};
+use super::{Reach, by_type, reach, redirects};
 use crate::safety::Tier;
 
 /// T1 with no priority on every object type.
@@ -392,4 +392,44 @@ fn the_reviewed_cases() {
     assert!(!by_type(O::ANALOG_VALUE, P::OUT_OF_SERVICE));
     assert!(!by_type(O::ANALOG_VALUE, P::HIGH_LIMIT));
     assert!(!by_type(O::ACCESS_DOOR, P::EVENT_ENABLE));
+}
+
+/// The properties whose value is itself a priority or a place the device
+/// writes or reports to (#2973), pinned: on every named object type each
+/// is in the named group, and nothing else is in the set. A Loop's
+/// Action, which only sets the loop's direction, isn't.
+#[test]
+fn the_redirecting_set_is_pinned() {
+    use ObjectType as O;
+    use PropertyIdentifier as P;
+    const ANY: &[PropertyIdentifier] = &[
+        P::PRIORITY_FOR_WRITING,
+        P::LIGHTING_COMMAND_DEFAULT_PRIORITY,
+        P::LIGHTING_COMMAND,
+        P::LIST_OF_OBJECT_PROPERTY_REFERENCES,
+        P::MANIPULATED_VARIABLE_REFERENCE,
+        P::CONTROLLED_VARIABLE_REFERENCE,
+        P::SETPOINT_REFERENCE,
+        P::TARGET_REFERENCES,
+        P::RECIPIENT_LIST,
+        P::SUBSCRIBED_RECIPIENTS,
+        P::RESTART_NOTIFICATION_RECIPIENTS,
+        P::COVU_RECIPIENTS,
+        P::AUDIT_NOTIFICATION_RECIPIENT,
+        P::TIME_SYNCHRONIZATION_RECIPIENTS,
+        P::UTC_TIME_SYNCHRONIZATION_RECIPIENTS,
+    ];
+    for &(_, ty) in ObjectType::ALL_NAMED {
+        for &(_, prop) in PropertyIdentifier::ALL_NAMED {
+            let listed = ANY.contains(&prop) || (ty == O::COMMAND && prop == P::ACTION);
+            let why = redirects(ty, prop);
+            assert_eq!(why.is_some(), listed, "{ty:?} {prop:?}");
+            if listed {
+                assert!(reach(ty, prop).commanding(), "{ty:?} {prop:?}");
+                assert!(why.unwrap().contains("priority"), "{why:?}");
+            }
+        }
+    }
+    assert!(redirects(O::LOOP, P::ACTION).is_none());
+    assert!(redirects(O::ANALOG_VALUE, P::HIGH_LIMIT).is_none());
 }

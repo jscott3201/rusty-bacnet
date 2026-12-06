@@ -343,17 +343,14 @@ impl Approver for PlanApprover<'_> {
         if let Some(item) = outside {
             // A property the plan lists on a device it covers, still not
             // covered: its tier comes from the object type, which a plan's
-            // names don't single out (#2973).
+            // names don't single out, or its value is a priority or a place
+            // to write or report to, which its ranges don't bound (#2973).
             let target = (item.spec.object.object_type(), item.spec.property);
-            let typed = self
-                .plan
-                .leaves_to_a_person(item.spec.device, target, item.priority);
-            let why = match tiers::reach(target.0, target.1).why() {
-                Some(why) if typed => format!(
-                    " ({why}; a plan grant names properties, not object types, so it never \
-                     covers a write whose tier comes from the object type: a person sends it \
-                     from the bacnet TUI)"
-                ),
+            let left = self.plan.leaves_to_a_person(item.spec.device, target);
+            let why = match (tiers::reach(target.0, target.1).why(), left) {
+                (Some(why), Some(left)) => {
+                    format!(" ({why}; {left}: a person sends it from the bacnet TUI)")
+                }
                 _ => String::new(),
             };
             return refused(

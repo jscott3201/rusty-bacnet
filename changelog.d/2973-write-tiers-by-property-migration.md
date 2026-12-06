@@ -1,10 +1,10 @@
 ---
 section: Migration notes
 ---
-- **Write tiers (TUI and MCP, #2973):** Writes with no priority that took
-  Enter (a Command's Present_Value, a schedule, an alarm limit, a COV
-  increment) now take `y` or the device instance typed; an Access Door's or
-  Schedule's Present_Value is T3 at any priority. Over MCP list a raised
-  property in `[mcp.plan]` `properties`, or confirm it in an attached TUI.
-  A plan never covers a write whose tier the object type decides, and the
-  strongest group is refused: a person sends those from the bacnet TUI.
+- **Write tiers (TUI and MCP, #2973):** A write off the T1 allow-list takes
+  `y` or the device instance typed at any priority (an Accumulator's
+  Present_Value at 16 takes `y`). Over MCP name such a property in
+  `[mcp.plan]` `properties`, or confirm it in an attached TUI. A plan never
+  covers a write the object type tiers, nor priority-for-writing,
+  references or recipient lists, and the strongest group is refused: a
+  person sends those from the bacnet TUI.

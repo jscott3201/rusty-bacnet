@@ -316,12 +316,11 @@ pub(crate) async fn approve<T: TransportPort + 'static>(
                         (ids, preview),
                         fields.clone(),
                     );
-                    // The entries left out (the strongest group) are
-                    // reported beside those put back (#2973).
+                    // The entries left for a person (the strongest group)
+                    // are reported beside those put back (#2973).
                     let work = async move {
-                        let (mut done, left) = job.await?;
-                        done.extend(skipped);
-                        super::revert::body(&done, left)
+                        let (done, left) = job.await?;
+                        super::revert::body(&done, &skipped, left)
                     };
                     hand_off(ctx, workspace, account, sending, fields, work)
                 }

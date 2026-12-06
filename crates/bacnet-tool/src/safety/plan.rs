@@ -7,14 +7,14 @@
 //! the ledger's part (whose command a slot holds) and the tiers are the
 //! tool's.
 //!
-//! Tiers (`docs/design/tui.md` section 5): a write with a priority (a
-//! commandable Present_Value) by its priority, one without by its object
-//! type and property ([`tiers`], #2973):
+//! Tiers (`docs/design/tui.md` section 5): the stronger of a write's
+//! priority's tier and the table's for its object type and property
+//! ([`tiers`], #2973); with no priority, the table's alone:
 //!
 //! | Change | Tier |
 //! |---|---|
-//! | priority 9 to 16; with no priority, a property on the allow-list | T1 |
-//! | priorities 3, 4, 7 and 8; relinquishing another commander's slot; a batch; with no priority, any other property | T2 |
+//! | a property on the allow-list, at priority 9 to 16 or with none | T1 |
+//! | priorities 3, 4, 7 and 8; relinquishing another commander's slot; a batch; at any priority, a property on neither list | T2 |
 //! | priorities 1, 2 and 5 (life safety and critical equipment, Table 19-1); at any priority, the named group with a commanding or safety effect | T3 |
 //! | priority 6, kept for minimum on and off times (Clause 19.2.3) | blocked, or T3 with `dangerous = true` |
 
@@ -154,12 +154,13 @@ pub fn undo_preview(
 }
 
 /// The tier of one write to `target` (its object type and property), and
-/// why when it is above T1. A write with a priority, which only a
-/// commandable Present_Value keeps, takes its tier from the priority; one
-/// without, from [`tiers::reach`]. The named group with a commanding or
-/// safety effect is T3 at any priority: a device that shows a
-/// Priority_Array for an Access Door's or a Schedule's Present_Value
-/// doesn't lower its tier.
+/// why when it is above T1: the stronger of its priority's tier (a
+/// priority stays only on a commandable Present_Value) and the table's
+/// ([`tiers::reach`]), which is a floor at any priority (#2973). A device
+/// that shows a Priority_Array for an Accumulator's or an Access Door's
+/// Present_Value doesn't lower its tier; a plain value at 9 to 16 stays
+/// T1. The named group gives its own reason at any priority; otherwise
+/// the stronger side's reason, the priority's on a tie.
 pub(crate) fn gate(
     (object_type, property): (ObjectType, PropertyIdentifier),
     priority: Option<u8>,
@@ -174,8 +175,12 @@ pub(crate) fn gate(
         Some(1 | 2 | 5 | 6) => (Tier::T3, Some(SAFETY_PRIORITY)),
         Some(3 | 4 | 7 | 8) => (Tier::T2, Some(HIGH_PRIORITY)),
         Some(_) if relinquish && occupancy == Occupancy::Other => (Tier::T2, Some(OTHERS_SLOT)),
-        Some(_) => (Tier::T1, None),
-        None => (reach.tier(), reach.why()),
+        Some(_) | None => (Tier::T1, None),
+    };
+    let (tier, why) = if reach.tier() > tier {
+        (reach.tier(), reach.why())
+    } else {
+        (tier, why)
     };
     (Gate::Allowed(tier), why)
 }
