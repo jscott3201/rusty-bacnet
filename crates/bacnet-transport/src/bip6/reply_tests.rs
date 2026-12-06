@@ -267,7 +267,9 @@ async fn no_answer_goes_to_a_source_no_node_sends_from() {
 /// A source no node sends from is never learned into the VMAC table, by any
 /// message that teaches the sender's address; the same messages from an
 /// answerable source are. Each sender gets an endpoint of its own, since a
-/// newer VMAC at an endpoint replaces the older one.
+/// newer VMAC at an endpoint replaces the older one. (A
+/// Virtual-Address-Resolution teaches nothing from any source, #2971:
+/// `binding_tests`.)
 #[tokio::test]
 async fn a_source_no_node_sends_from_is_not_learned() {
     /// A message from a given VMAC, and where it is sent.
@@ -283,7 +285,10 @@ async fn a_source_no_node_sends_from_is_not_learned() {
             group,
         ),
         (
-            |source| Bvll6::VirtualAddressResolution { source },
+            |source| Bvll6::AddressResolutionAck {
+                source,
+                destination: LOCAL_VMAC,
+            },
             local_ip(),
         ),
         (

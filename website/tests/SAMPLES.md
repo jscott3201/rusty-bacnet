@@ -54,8 +54,8 @@ update the sample.
 | connect/bacnet-sc.md:173 | sh | `bacnet -v --sc --sc-key-exchange hybrid-required \` | CLI arguments parsed by the CLI (--help) |  |
 | connect/bacnet-sc.md:190 | json | `{` | not checked (class G) | the content of a resource, shown as an example |
 | connect/bacnet-sc.md:229 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
-| connect/ipv6.mdx:37 | sh | `bacnet --ipv6 --ipv6-interface 2001:db8::20 --device-inst...` | CLI arguments parsed by the CLI (--help) |  |
-| connect/ipv6.mdx:50 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
+| connect/ipv6.mdx:46 | sh | `bacnet --ipv6 --ipv6-interface 2001:db8::20 --device-inst...` | CLI arguments parsed by the CLI (--help) |  |
+| connect/ipv6.mdx:59 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
 | connect/mstp-realtime.mdx:56 | sh | `cat /sys/bus/usb-serial/devices/ttyUSB0/latency_timer` | not checked (class F) | changes the system: a USB serial adapter's latency timer |
 | connect/mstp-realtime.mdx:71 | sh | `bacnet --mstp /dev/ttyUSB0 --mstp-mac 3 --mstp-rt-priorit...` | CLI arguments parsed by the CLI (--help) |  |
 | connect/mstp-realtime.mdx:101 | sh | `bacnet tui --mstp-monitor /dev/ttyUSB1 --mstp-baud 38400` | CLI arguments parsed by the CLI (--help) |  |

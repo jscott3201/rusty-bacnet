@@ -533,9 +533,9 @@ async fn frames_from_another_node_using_this_vmac_are_dropped_and_counted() {
 }
 
 /// A Forwarded-NPDU by a trusted path still can't move a peer heard
-/// directly within the last minute to the address it carries, which would
-/// let its sender steer this node's unicasts; the NPDU itself still goes
-/// up. After that minute the carried address is taken.
+/// directly to the address it carries, which would let its sender steer
+/// this node's unicasts; the NPDU itself still goes up. However long the
+/// peer has been quiet, the carried address is not taken (#2837).
 #[tokio::test(start_paused = true)]
 async fn a_forwarded_npdu_cannot_move_a_peer_heard_directly() {
     let resolver = Resolver::with_own(OWN);
@@ -562,9 +562,10 @@ async fn a_forwarded_npdu_cannot_move_a_peer_heard_directly() {
     for _ in 0..2 {
         assert_eq!(rx.try_recv().unwrap().source_mac.as_slice(), PEER);
     }
-    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::advance(Duration::from_secs(3600)).await;
     feed(&receiver, forged, bbmd(), group).await;
-    assert_eq!(resolver.lookup(peer_vmac()), Some(elsewhere));
+    assert_eq!(resolver.lookup(peer_vmac()), Some(target()));
+    assert_eq!(resolver.counters().binding_conflicts, 2);
 }
 
 /// Only the configured BBMD's Address-Resolution NAK marks a resolution as

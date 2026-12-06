@@ -23,7 +23,7 @@ use super::resolve::{
 };
 use super::resolve_counters::{Bip6ResolutionCounters, ResolutionCounts};
 use super::socket::Bip6Socket;
-use super::vmac_table::Heard;
+use super::vmac_table::{Heard, Learn};
 use super::{Bip6Vmac, Bvll6};
 
 /// What [`send_unicast`](crate::port::TransportPort::send_unicast) does with
@@ -126,6 +126,12 @@ impl Resolver {
         self.lock().table.set_own(own);
     }
 
+    /// Set the prefixes on this node's link, which decide how the table
+    /// counts a peer's address.
+    pub(super) fn set_on_link(&self, on_link: super::link::OnLink) {
+        self.lock().table.set_on_link(on_link);
+    }
+
     /// Forget every peer and fail every waiting send and lookup, counting
     /// the queued NPDUs dropped, and take no send or lookup until
     /// [`Self::open`] (#2617).
@@ -144,14 +150,21 @@ impl Resolver {
         self.lock().closed = Some(Closed::NotStarted);
     }
 
-    /// Learn that `vmac` is at `addr`, completing any resolution of it.
-    pub(super) fn learn(&self, vmac: Bip6Vmac, addr: SocketAddrV6, heard: Heard) {
-        let ready = self
+    /// Learn that `vmac` is at `addr`, completing any resolution of it, and
+    /// say what the table did ([`Neighbours::learn`]).
+    pub(super) fn learn(&self, vmac: Bip6Vmac, addr: SocketAddrV6, heard: Heard) -> Learn {
+        let learned = self
             .lock()
             .learn(vmac, addr, heard, Instant::now(), &self.counts);
-        if ready {
+        if learned.wake {
             self.wake.notify_one();
         }
+        learned.outcome
+    }
+
+    /// The counts, for the start-up probe to add to.
+    pub(super) fn counts(&self) -> &ResolutionCounts {
+        &self.counts
     }
 
     /// Where `vmac` is, if the table knows.
@@ -399,6 +412,12 @@ impl<S: DatagramSender> Driver<S> {
             for peer in due.revalidations {
                 self.send(&request, peer).await;
                 self.resolver.counts.revalidation_sent();
+            }
+            // A contested binding's address on file is asked the same way:
+            // only the node there can answer a unicast to it (#2837).
+            for peer in due.challenges {
+                self.send(&request, peer).await;
+                self.resolver.counts.challenge_query_sent();
             }
             for (addr, destination, npdu) in due.flush {
                 let sent = match original_unicast(self.source, destination, &npdu) {

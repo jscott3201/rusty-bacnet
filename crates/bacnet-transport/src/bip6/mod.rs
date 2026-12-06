@@ -89,6 +89,8 @@ pub use vmac_table::{
 };
 
 #[cfg(test)]
+mod binding_tests;
+#[cfg(test)]
 mod configured_name_tests;
 #[cfg(test)]
 mod foreign_retarget_tests;
@@ -118,6 +120,8 @@ mod resolver_tests;
 mod revalidation_tests;
 #[cfg(test)]
 mod safety_tests;
+#[cfg(test)]
+mod table_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

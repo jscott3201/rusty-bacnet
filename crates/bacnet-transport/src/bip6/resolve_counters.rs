@@ -17,6 +17,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// that joins a check, because the peer's entry went meanwhile, makes it a
 /// resolution too, counted as one.
 ///
+/// The `binding_` and `peers_` fields are about the table itself: what it
+/// refused to take, what it checked, and whom it dropped (#2837, #2971). The
+/// `probe_` fields are about the VMAC collision probe a start runs.
+///
 /// It is `#[non_exhaustive]`, so a later counter isn't a breaking change:
 /// read its fields, or start from `Default` in a test.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -57,6 +61,73 @@ pub struct Bip6ResolutionCounters {
     /// Peers removed because a check that they were still there went
     /// unanswered.
     pub revalidations_failed: u64,
+    /// Claims to a peer's VMAC from another address that were refused
+    /// (#2837): a datagram sent to this node, when the address on file ever
+    /// spoke for the VMAC; one sent to a group, when it did so within the
+    /// last five minutes; or an address carried in a forwarded message, at
+    /// any time. Each is either a peer that moved or a forgery.
+    pub binding_conflicts: u64,
+    /// Checks of a contested address on file that a refused claim started
+    /// at once: Virtual-Address-Resolutions to that address, up to three a
+    /// second apart.
+    pub binding_challenges_started: u64,
+    /// Refused claims sent to this node by unicast that started no check,
+    /// because sixteen were running, or because a check of that binding had
+    /// started within ten seconds: one a claim started, which may still be
+    /// running, or one a send started.
+    pub binding_challenges_limited: u64,
+    /// Refused claims sent to this node by unicast that started no check
+    /// because their source had two running already: an address on this
+    /// node's link, or a /64 off it. Such a claim takes none of the sixteen
+    /// places and leaves the binding's ten seconds untouched.
+    pub binding_challenges_limited_per_claimant: u64,
+    /// Virtual-Address-Resolutions sent for those checks.
+    pub binding_challenge_queries_sent: u64,
+    /// Bindings that moved to another address: a claim whose check of the
+    /// address on file went unanswered; a datagram to a group from a peer
+    /// whose address on file had been quiet for five minutes; or a datagram
+    /// from a peer the table knew only from a forwarded message.
+    pub bindings_moved: u64,
+    /// Addresses carried in forwarded messages that the table did not take
+    /// for a new peer because they belong to another VMAC.
+    pub carried_addresses_refused: u64,
+    /// Peers dropped from the full table for a new one: those never heard
+    /// directly first, then the one heard directly longest ago, and never
+    /// one heard directly within the last five minutes.
+    pub peers_evicted: u64,
+    /// Peers dropped for a new one from the same source, under the same
+    /// rule: an address on this node's link may hold 16 peers, and a /64
+    /// off it 1,024 (#2971).
+    pub peers_evicted_per_source: u64,
+    /// New peers the full table did not take: every peer that could give
+    /// way had been heard directly within the last five minutes, or the
+    /// newcomer's address was only a carried one and the rest were heard
+    /// directly. A frame from such a peer is still handed up and answered,
+    /// and each reply to it resolves its address anew, with up to three
+    /// Address-Resolutions to the group. A binding that could not move to
+    /// its claimant after an unanswered check, for want of room, is counted
+    /// here or in `peers_refused_per_source`, by the bound that refused it.
+    pub peers_refused: u64,
+    /// New peers the table did not take because their own source held its
+    /// whole share, 16 for an address on the link and 1,024 for a /64 off
+    /// it, and none of those peers could give way. An NPDU from such a peer
+    /// is dropped (`source_share_full` in the receive counters), while its
+    /// address-resolution messages are still answered and taken as
+    /// answers; one named
+    /// in a forwarded message is not learned. It also counts a binding that
+    /// could not move to a claimant for the same reason, after a check
+    /// nothing answered: that VMAC is then forgotten.
+    pub peers_refused_per_source: u64,
+    /// Answers to the start-up probe from a node on the link that already
+    /// uses this node's VMAC (#2971). With a configured Device instance the
+    /// first is probed again before the start is refused.
+    pub probe_collisions: u64,
+    /// Answers to the start-up probe that claimed this node's VMAC from a
+    /// source that is neither link-local nor inside one of the interface's
+    /// prefixes: not taken as a collision (#2971). This stops a host that
+    /// can't forge a source on the link; where routers don't check sources,
+    /// one that can still passes.
+    pub probe_off_link_ignored: u64,
 }
 
 /// The counts behind [`Bip6ResolutionCounters`].
@@ -76,6 +147,19 @@ pub(super) struct ResolutionCounts {
     virtual_refused: AtomicU64,
     revalidations_sent: AtomicU64,
     revalidations_failed: AtomicU64,
+    binding_conflicts: AtomicU64,
+    binding_challenges_started: AtomicU64,
+    binding_challenges_limited: AtomicU64,
+    binding_challenges_limited_per_claimant: AtomicU64,
+    binding_challenge_queries_sent: AtomicU64,
+    bindings_moved: AtomicU64,
+    carried_addresses_refused: AtomicU64,
+    peers_evicted: AtomicU64,
+    peers_evicted_per_source: AtomicU64,
+    peers_refused: AtomicU64,
+    peers_refused_per_source: AtomicU64,
+    probe_collisions: AtomicU64,
+    probe_off_link_ignored: AtomicU64,
 }
 
 fn add(counter: &AtomicU64, n: u64) {
@@ -125,6 +209,52 @@ impl ResolutionCounts {
     pub(super) fn revalidation_failed(&self) {
         add(&self.revalidations_failed, 1);
     }
+    pub(super) fn binding_conflict(&self) {
+        add(&self.binding_conflicts, 1);
+    }
+    pub(super) fn challenge_started(&self) {
+        add(&self.binding_challenges_started, 1);
+    }
+    pub(super) fn challenge_limited(&self) {
+        add(&self.binding_challenges_limited, 1);
+    }
+    pub(super) fn challenge_limited_per_claimant(&self) {
+        add(&self.binding_challenges_limited_per_claimant, 1);
+    }
+    pub(super) fn challenge_query_sent(&self) {
+        add(&self.binding_challenge_queries_sent, 1);
+    }
+    pub(super) fn binding_moved(&self) {
+        add(&self.bindings_moved, 1);
+    }
+    pub(super) fn carried_refused(&self) {
+        add(&self.carried_addresses_refused, 1);
+    }
+    pub(super) fn probe_collision(&self) {
+        add(&self.probe_collisions, 1);
+    }
+    pub(super) fn probe_off_link(&self) {
+        add(&self.probe_off_link_ignored, 1);
+    }
+    /// Count the peers the table dropped to make room, and take the tally.
+    pub(super) fn evicted(&self, evictions: &mut super::vmac_table::Evictions) {
+        // Nearly every learn evicts nobody.
+        if *evictions == super::vmac_table::Evictions::default() {
+            return;
+        }
+        let evictions = std::mem::take(evictions);
+        add(&self.peers_evicted, evictions.full);
+        add(&self.peers_evicted_per_source, evictions.per_source);
+    }
+    /// Count a new peer refused for want of room, by the bound that
+    /// refused it.
+    pub(super) fn peer_refused(&self, refused: super::vmac_table::Learn) {
+        if refused == super::vmac_table::Learn::SourceFull {
+            add(&self.peers_refused_per_source, 1);
+        } else {
+            add(&self.peers_refused, 1);
+        }
+    }
 
     /// The counts so far.
     pub(super) fn snapshot(&self) -> Bip6ResolutionCounters {
@@ -144,6 +274,21 @@ impl ResolutionCounts {
             virtual_refused: get(&self.virtual_refused),
             revalidations_sent: get(&self.revalidations_sent),
             revalidations_failed: get(&self.revalidations_failed),
+            binding_conflicts: get(&self.binding_conflicts),
+            binding_challenges_started: get(&self.binding_challenges_started),
+            binding_challenges_limited: get(&self.binding_challenges_limited),
+            binding_challenges_limited_per_claimant: get(
+                &self.binding_challenges_limited_per_claimant
+            ),
+            binding_challenge_queries_sent: get(&self.binding_challenge_queries_sent),
+            bindings_moved: get(&self.bindings_moved),
+            carried_addresses_refused: get(&self.carried_addresses_refused),
+            peers_evicted: get(&self.peers_evicted),
+            peers_evicted_per_source: get(&self.peers_evicted_per_source),
+            peers_refused: get(&self.peers_refused),
+            peers_refused_per_source: get(&self.peers_refused_per_source),
+            probe_collisions: get(&self.probe_collisions),
+            probe_off_link_ignored: get(&self.probe_off_link_ignored),
         }
     }
 }
