@@ -13,6 +13,8 @@ enum Event {
     Tx,
     WriteAccepted,
     DrainStarted,
+    /// A drain began with the driver off: one for a frame given up on.
+    DrainIdle,
     TxComplete,
     Rx,
     Read,
@@ -38,6 +40,10 @@ impl MockDirection {
             expected.iter().collect::<Vec<_>>()
         );
     }
+
+    fn driving(&self) -> bool {
+        self.tx.load(Ordering::SeqCst)
+    }
 }
 
 impl DirectionControl for MockDirection {
@@ -60,11 +66,28 @@ impl DirectionControl for MockDirection {
     }
 }
 
+/// A line the test keeps a handle on while the port owns it.
+impl<T: DirectionControl> DirectionControl for Arc<T> {
+    fn set_tx_mode(&self) -> Result<(), Error> {
+        (**self).set_tx_mode()
+    }
+
+    fn set_rx_mode(&self) -> Result<(), Error> {
+        (**self).set_rx_mode()
+    }
+}
+
 struct MockSerial {
     direction: Arc<MockDirection>,
     complete: Semaphore,
+    /// Holds each write until a permit is added, when set.
+    hold_write: Option<Semaphore>,
     fail_write: bool,
     fail_drain: AtomicBool,
+    /// How long a failing drain takes to fail.
+    drain_takes: Duration,
+    /// Fail drains as a port without one does.
+    no_drain: bool,
 }
 
 impl MockSerial {
@@ -72,16 +95,22 @@ impl MockSerial {
         Self {
             direction: Arc::new(MockDirection::default()),
             complete: Semaphore::new(0),
+            hold_write: None,
             fail_write,
             fail_drain: AtomicBool::new(false),
+            drain_takes: Duration::ZERO,
+            no_drain: false,
         }
     }
 }
 
 impl SerialPort for MockSerial {
     async fn write(&self, _data: &[u8]) -> Result<(), Error> {
-        assert!(self.direction.tx.load(Ordering::SeqCst));
+        assert!(self.direction.driving());
         self.direction.record(Event::WriteAccepted);
+        if let Some(hold) = &self.hold_write {
+            hold.acquire().await.unwrap().forget();
+        }
         if self.fail_write {
             Err(Error::Transport(std::io::Error::other(
                 "partial write failed",
@@ -92,9 +121,18 @@ impl SerialPort for MockSerial {
     }
 
     async fn drain(&self) -> Result<(), Error> {
-        assert!(self.direction.tx.load(Ordering::SeqCst));
-        self.direction.record(Event::DrainStarted);
+        self.direction.record(if self.direction.driving() {
+            Event::DrainStarted
+        } else {
+            Event::DrainIdle
+        });
+        if self.no_drain {
+            return Err(Error::Transport(std::io::ErrorKind::Unsupported.into()));
+        }
         if self.fail_drain.load(Ordering::SeqCst) {
+            if !self.drain_takes.is_zero() {
+                tokio::time::sleep(self.drain_takes).await;
+            }
             return Err(Error::Transport(std::io::Error::other("drain failed")));
         }
         self.complete.acquire().await.unwrap().forget();
@@ -103,11 +141,26 @@ impl SerialPort for MockSerial {
     }
 
     async fn read(&self, buf: &mut [u8]) -> Result<usize, Error> {
-        assert!(!self.direction.tx.load(Ordering::SeqCst));
+        assert!(!self.direction.driving());
         self.direction.record(Event::Read);
         buf[0] = 42;
         Ok(1)
     }
+}
+
+/// One octet's time on the line in these tests.
+const OCTET: Duration = Duration::from_millis(1);
+
+type TestPort = SoftwareDirection<MockSerial, Arc<MockDirection>>;
+
+/// A software-direction port over `serial` with the guard interval `guard`,
+/// and its line.
+fn direction_port(serial: MockSerial, guard: Duration) -> (TestPort, Arc<MockDirection>) {
+    let line = serial.direction.clone();
+    (
+        SoftwareDirection::new(serial, line.clone(), OCTET, guard),
+        line,
+    )
 }
 
 fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
@@ -117,53 +170,50 @@ fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
 #[tokio::test(start_paused = true)]
 async fn gpio_holds_de_until_tx_complete_then_starts_guard_interval() {
     for guard_us in [0, 2_000] {
-        let serial = MockSerial::new(false);
-        let direction = SoftwareDirection::new(guard_us);
-        let mut write = pin!(direction.write(&serial, &*serial.direction, &[1, 2, 3]));
+        let (port, line) = direction_port(MockSerial::new(false), Duration::from_micros(guard_us));
+        let mut write = pin!(port.write(&[1, 2, 3]));
         assert!(poll_once(write.as_mut()).is_pending());
-        serial
-            .direction
-            .assert_events(&[Event::Tx, Event::WriteAccepted, Event::DrainStarted]);
+        line.assert_events(&[Event::Tx, Event::WriteAccepted, Event::DrainStarted]);
 
-        // Even a long delay after driver acceptance does not establish completion.
-        advance(Duration::from_millis(100)).await;
+        // Even a long delay after driver acceptance, short of the limit,
+        // does not establish completion.
+        advance(io_limit(OCTET, 3, IO_LIMIT_SLACK) - Duration::from_millis(2)).await;
         assert!(poll_once(write.as_mut()).is_pending());
-        assert!(serial.direction.tx.load(Ordering::SeqCst));
-        serial.complete.add_permits(1);
+        assert!(line.driving());
+        port.inner.complete.add_permits(1);
         let completed_at = Instant::now();
         if guard_us > 0 {
             assert!(poll_once(write.as_mut()).is_pending());
             advance(Duration::from_micros(guard_us - 1)).await;
             assert!(poll_once(write.as_mut()).is_pending());
-            assert!(serial.direction.tx.load(Ordering::SeqCst));
+            assert!(line.driving());
             // Tokio timers may round up; lower-bound safety is the invariant.
             advance(Duration::from_millis(2)).await;
         }
         assert!(matches!(poll_once(write.as_mut()), Poll::Ready(Ok(()))));
-        serial.direction.assert_events(&[
+        line.assert_events(&[
             Event::Tx,
             Event::WriteAccepted,
             Event::DrainStarted,
             Event::TxComplete,
             Event::Rx,
         ]);
-        let events = serial.direction.events.lock().unwrap();
+        let events = line.events.lock().unwrap();
         assert!(events.last().unwrap().1 >= completed_at + Duration::from_micros(guard_us));
     }
 }
 
 #[tokio::test]
 async fn gpio_partial_write_error_drains_before_restoring_rx() {
-    let serial = MockSerial::new(true);
-    let direction = SoftwareDirection::new(0);
-    let mut write = pin!(direction.write(&serial, &*serial.direction, &[1]));
+    let (port, line) = direction_port(MockSerial::new(true), Duration::ZERO);
+    let mut write = pin!(port.write(&[1]));
     assert!(poll_once(write.as_mut()).is_pending());
-    assert!(serial.direction.tx.load(Ordering::SeqCst));
-    serial.complete.add_permits(1);
+    assert!(line.driving());
+    port.inner.complete.add_permits(1);
     assert!(
         matches!(poll_once(write.as_mut()), Poll::Ready(Err(Error::Transport(e))) if e.to_string() == "partial write failed")
     );
-    serial.direction.assert_events(&[
+    line.assert_events(&[
         Event::Tx,
         Event::WriteAccepted,
         Event::DrainStarted,
@@ -172,50 +222,81 @@ async fn gpio_partial_write_error_drains_before_restoring_rx() {
     ]);
 }
 
-#[tokio::test]
-async fn gpio_failed_drain_retains_de_and_read_recovers_only_after_completion() {
-    let serial = MockSerial::new(false);
-    let direction = SoftwareDirection::new(0);
+/// A failed drain leaves completion unknown: DE stays asserted for the
+/// frame's time on the wire from its write's return, plus the margin and
+/// the guard interval, then goes off, and the drain's error is returned.
+/// The frame is over then, so a read doesn't drain it again (#2970).
+#[tokio::test(start_paused = true)]
+async fn gpio_failed_drain_deasserts_de_once_the_frame_can_have_left() {
+    for (fail_write, guard_us) in [(false, 0), (false, 2_000), (true, 0)] {
+        let guard = Duration::from_micros(guard_us);
+        let (port, line) = direction_port(MockSerial::new(fail_write), guard);
+        port.inner.fail_drain.store(true, Ordering::SeqCst);
+        let written = Instant::now();
+        let mut write = pin!(port.write(&[1, 2, 3]));
+        assert!(poll_once(write.as_mut()).is_pending());
+        let hold = OCTET * 3 + UNDRAINED_MARGIN + guard;
+        advance(hold - Duration::from_micros(1)).await;
+        assert!(poll_once(write.as_mut()).is_pending());
+        assert!(line.driving());
+        // Tokio timers may round up; lower-bound safety is the invariant.
+        advance(Duration::from_millis(2)).await;
+        assert!(
+            matches!(poll_once(write.as_mut()), Poll::Ready(Err(Error::Transport(e))) if e.to_string() == "drain failed")
+        );
+        assert!(!line.driving());
+        line.assert_events(&[
+            Event::Tx,
+            Event::WriteAccepted,
+            Event::DrainStarted,
+            Event::Rx,
+        ]);
+        assert!(line.events.lock().unwrap().last().unwrap().1 >= written + hold);
+        assert_eq!(port.read(&mut [0]).await.unwrap(), 1);
+        line.assert_events(&[
+            Event::Tx,
+            Event::WriteAccepted,
+            Event::DrainStarted,
+            Event::Rx,
+            Event::Read,
+        ]);
+    }
+}
+
+/// The wait after a failed drain counts from the write's return: a write
+/// the driver took slowly may still have the whole frame queued then.
+#[tokio::test(start_paused = true)]
+async fn gpio_failed_drain_counts_the_frame_from_its_writes_return() {
+    let mut serial = MockSerial::new(false);
+    serial.hold_write = Some(Semaphore::new(0));
     serial.fail_drain.store(true, Ordering::SeqCst);
-    assert!(
-        matches!(direction.write(&serial, &*serial.direction, &[1]).await, Err(Error::Transport(e)) if e.to_string() == "drain failed")
-    );
-    assert!(serial.direction.tx.load(Ordering::SeqCst));
-    let mut buf = [0];
-    assert!(
-        direction
-            .read(&serial, &*serial.direction, &mut buf)
-            .await
-            .is_err()
-    );
-    serial.fail_drain.store(false, Ordering::SeqCst);
-    let mut read = pin!(direction.read(&serial, &*serial.direction, &mut buf));
-    assert!(poll_once(read.as_mut()).is_pending());
-    assert!(serial.direction.tx.load(Ordering::SeqCst));
-    serial.complete.add_permits(1);
-    assert!(matches!(poll_once(read.as_mut()), Poll::Ready(Ok(1))));
-    assert!(!serial.direction.tx.load(Ordering::SeqCst));
+    let (port, line) = direction_port(serial, Duration::ZERO);
+    let mut write = pin!(port.write(&[1, 2, 3]));
+    assert!(poll_once(write.as_mut()).is_pending());
+    advance(Duration::from_millis(50)).await;
+    port.inner.hold_write.as_ref().unwrap().add_permits(1);
+    assert!(poll_once(write.as_mut()).is_pending());
+    let hold = OCTET * 3 + UNDRAINED_MARGIN;
+    advance(hold - Duration::from_micros(1)).await;
+    assert!(poll_once(write.as_mut()).is_pending());
+    assert!(line.driving());
+    advance(Duration::from_millis(2)).await;
+    assert!(matches!(poll_once(write.as_mut()), Poll::Ready(Err(_))));
+    assert!(!line.driving());
 }
 
 #[tokio::test]
 async fn gpio_cancelled_drain_is_recovered_before_reading() {
-    let serial = MockSerial::new(false);
-    let direction = SoftwareDirection::new(0);
+    let (port, line) = direction_port(MockSerial::new(false), Duration::ZERO);
     {
-        let mut write = pin!(direction.write(&serial, &*serial.direction, &[1]));
+        let mut write = pin!(port.write(&[1]));
         assert!(poll_once(write.as_mut()).is_pending());
     }
-    assert!(serial.direction.tx.load(Ordering::SeqCst));
-    serial.complete.add_permits(1);
+    assert!(line.driving());
+    port.inner.complete.add_permits(1);
     let mut buf = [0];
-    assert_eq!(
-        direction
-            .read(&serial, &*serial.direction, &mut buf)
-            .await
-            .unwrap(),
-        1
-    );
-    serial.direction.assert_events(&[
+    assert_eq!(port.read(&mut buf).await.unwrap(), 1);
+    line.assert_events(&[
         Event::Tx,
         Event::WriteAccepted,
         Event::DrainStarted,
@@ -228,22 +309,19 @@ async fn gpio_cancelled_drain_is_recovered_before_reading() {
 
 #[tokio::test]
 async fn gpio_serializes_concurrent_writes_through_drain() {
-    let serial = MockSerial::new(false);
-    let direction = SoftwareDirection::new(0);
-    let mut first = pin!(direction.write(&serial, &*serial.direction, &[1]));
-    let mut second = pin!(direction.write(&serial, &*serial.direction, &[2]));
+    let (port, line) = direction_port(MockSerial::new(false), Duration::ZERO);
+    let mut first = pin!(port.write(&[1]));
+    let mut second = pin!(port.write(&[2]));
     assert!(poll_once(first.as_mut()).is_pending());
     assert!(poll_once(second.as_mut()).is_pending());
-    serial
-        .direction
-        .assert_events(&[Event::Tx, Event::WriteAccepted, Event::DrainStarted]);
-    serial.complete.add_permits(1);
+    line.assert_events(&[Event::Tx, Event::WriteAccepted, Event::DrainStarted]);
+    port.inner.complete.add_permits(1);
     assert!(matches!(poll_once(first.as_mut()), Poll::Ready(Ok(()))));
     assert!(poll_once(second.as_mut()).is_pending());
-    assert!(serial.direction.tx.load(Ordering::SeqCst));
-    serial.complete.add_permits(1);
+    assert!(line.driving());
+    port.inner.complete.add_permits(1);
     assert!(matches!(poll_once(second.as_mut()), Poll::Ready(Ok(()))));
-    serial.direction.assert_events(&[
+    line.assert_events(&[
         Event::Tx,
         Event::WriteAccepted,
         Event::DrainStarted,
@@ -259,28 +337,106 @@ async fn gpio_serializes_concurrent_writes_through_drain() {
 
 #[tokio::test]
 async fn gpio_direction_errors_are_reported_and_recoverable() {
-    let serial = MockSerial::new(false);
-    let direction = SoftwareDirection::new(0);
-    serial.direction.fail_tx.store(true, Ordering::SeqCst);
+    let (port, line) = direction_port(MockSerial::new(false), Duration::ZERO);
+    line.fail_tx.store(true, Ordering::SeqCst);
     assert!(
-        matches!(direction.write(&serial, &*serial.direction, &[1]).await, Err(Error::Transport(e)) if e.to_string() == "set TX failed")
+        matches!(port.write(&[1]).await, Err(Error::Transport(e)) if e.to_string() == "set TX failed")
     );
-    serial.direction.assert_events(&[Event::Tx, Event::Rx]);
+    line.assert_events(&[Event::Tx, Event::Rx]);
 
-    serial.direction.fail_tx.store(false, Ordering::SeqCst);
-    serial.direction.fail_rx.store(true, Ordering::SeqCst);
-    serial.complete.add_permits(1);
+    line.fail_tx.store(false, Ordering::SeqCst);
+    line.fail_rx.store(true, Ordering::SeqCst);
+    port.inner.complete.add_permits(1);
     assert!(
-        matches!(direction.write(&serial, &*serial.direction, &[1]).await, Err(Error::Transport(e)) if e.to_string() == "set RX failed")
+        matches!(port.write(&[1]).await, Err(Error::Transport(e)) if e.to_string() == "set RX failed")
     );
-    assert!(serial.direction.tx.load(Ordering::SeqCst));
-    serial.direction.fail_rx.store(false, Ordering::SeqCst);
-    serial.complete.add_permits(1);
-    direction
-        .read(&serial, &*serial.direction, &mut [0])
-        .await
-        .unwrap();
-    assert!(!serial.direction.tx.load(Ordering::SeqCst));
+    assert!(line.driving());
+    line.fail_rx.store(false, Ordering::SeqCst);
+    port.inner.complete.add_permits(1);
+    port.read(&mut [0]).await.unwrap();
+    assert!(!line.driving());
+}
+
+/// A port dropped with a frame pending, at any await of its write, turns
+/// the driver off: no later call would, and a drop can't wait (#2970). One
+/// dropped idle leaves the line alone.
+#[tokio::test(start_paused = true)]
+async fn gpio_drop_with_a_frame_pending_deasserts_de() {
+    #[derive(Debug, Clone, Copy)]
+    enum At {
+        Write,
+        Drain,
+        Guard,
+        FailedDrain,
+    }
+    for at in [At::Write, At::Drain, At::Guard, At::FailedDrain] {
+        let mut serial = MockSerial::new(false);
+        if let At::Write = at {
+            serial.hold_write = Some(Semaphore::new(0));
+        }
+        serial
+            .fail_drain
+            .store(matches!(at, At::FailedDrain), Ordering::SeqCst);
+        let guard = Duration::from_secs(3_600);
+        let (port, line) = direction_port(serial, guard);
+        if let At::Guard = at {
+            port.inner.complete.add_permits(1);
+        }
+        {
+            let mut write = pin!(port.write(&[1, 2, 3]));
+            assert!(poll_once(write.as_mut()).is_pending(), "{at:?}");
+        }
+        // Cancelling the write alone leaves the frame to the next call.
+        assert!(line.driving(), "{at:?}");
+        drop(port);
+        assert!(!line.driving(), "{at:?}: the driver was left on");
+        assert_eq!(line.events.lock().unwrap().last().unwrap().0, Event::Rx);
+    }
+
+    let (port, line) = direction_port(MockSerial::new(false), Duration::ZERO);
+    port.inner.complete.add_permits(1);
+    port.write(&[1]).await.unwrap();
+    drop(port);
+    line.assert_events(&[
+        Event::Tx,
+        Event::WriteAccepted,
+        Event::DrainStarted,
+        Event::TxComplete,
+        Event::Rx,
+    ]);
+}
+
+/// A drop tries again to turn off a driver a failed switch left on, after
+/// a frame or after a switch to transmit that failed but may have changed
+/// the line; one that fails again is logged, not a panic.
+#[tokio::test]
+async fn gpio_drop_retries_a_failed_switch_to_receive() {
+    for (tx_fails, fails_again) in [(false, false), (false, true), (true, false)] {
+        let (port, line) = direction_port(MockSerial::new(false), Duration::ZERO);
+        line.fail_tx.store(tx_fails, Ordering::SeqCst);
+        line.fail_rx.store(true, Ordering::SeqCst);
+        port.inner.complete.add_permits(1);
+        assert!(port.write(&[1]).await.is_err());
+        assert!(line.driving());
+        line.fail_rx.store(fails_again, Ordering::SeqCst);
+        drop(port);
+        assert_eq!(line.driving(), fails_again, "{tx_fails} {fails_again}");
+    }
+}
+
+/// The octet time a GPIO port holds a failed drain by is the core's, and
+/// a rate the transport refuses is refused here too.
+#[test]
+fn gpio_octet_time_is_the_cores() {
+    let ten_bits = |baud: u64| Duration::from_micros((10_000_000_u64).div_ceil(baud));
+    for baud in crate::mstp::STANDARD_BAUD_RATES {
+        assert_eq!(octet_time(baud).unwrap(), ten_bits(baud.into()), "{baud}");
+    }
+    for baud in [0, 1_200] {
+        let error = octet_time(baud).unwrap_err();
+        assert!(matches!(error, Error::InvalidConfig(_)), "{error:?}");
+        assert!(error.to_string().contains("baud_rate"), "{error}");
+    }
 }
 
 #[tokio::test]
@@ -423,11 +579,14 @@ async fn native_serial_execution_modes_share_host_timing_harness() {
                     let wire = if software_direction {
                         // Exercise the existing software-direction/drain boundary
                         // with native I/O, without requiring a physical GPIO line.
-                        let serial = DirectionTestPort {
-                            inner: serial,
-                            control: MockDirection::default(),
-                            direction: SoftwareDirection::new(0),
-                        };
+                        let mut serial = SoftwareDirection::new(
+                            serial,
+                            MockDirection::default(),
+                            octet_time(baud).unwrap(),
+                            Duration::ZERO,
+                        );
+                        // Real time on a loaded runner: no frame is given up.
+                        serial.io_slack = Duration::from_secs(10);
                         execution_timing_harness(serial, peer, Some(mode), baud, chunked).await
                     } else {
                         execution_timing_harness(serial, peer, Some(mode), baud, chunked).await
@@ -492,22 +651,6 @@ impl SerialPort for GatedSerial {
     }
 }
 
-struct DirectionTestPort<S> {
-    inner: S,
-    control: MockDirection,
-    direction: SoftwareDirection,
-}
-
-impl<S: SerialPort> SerialPort for DirectionTestPort<S> {
-    async fn read(&self, buf: &mut [u8]) -> Result<usize, Error> {
-        self.direction.read(&self.inner, &self.control, buf).await
-    }
-
-    async fn write(&self, data: &[u8]) -> Result<(), Error> {
-        self.direction.write(&self.inner, &self.control, data).await
-    }
-}
-
 #[tokio::test]
 async fn dedicated_blocking_io_keeps_app_responsive_and_stop_waits_for_release() {
     use crate::mstp::codec::{Frame, FrameType};
@@ -518,17 +661,22 @@ async fn dedicated_blocking_io_keeps_app_responsive_and_stop_waits_for_release()
         let (inner, peer) = LoopbackSerial::pair();
         let (entered, mut events) = tokio::sync::mpsc::unbounded_channel();
         let (release, blocked) = std::sync::mpsc::channel();
-        let serial = DirectionTestPort {
-            inner: GatedSerial {
-                inner,
-                operation,
-                entered,
-                release: std::sync::Mutex::new(blocked),
-                blocked_once: AtomicBool::new(false),
-            },
-            control: MockDirection::default(),
-            direction: SoftwareDirection::new(0),
+        let line = Arc::new(MockDirection::default());
+        let gated = GatedSerial {
+            inner,
+            operation,
+            entered,
+            release: std::sync::Mutex::new(blocked),
+            blocked_once: AtomicBool::new(false),
         };
+        let mut serial = SoftwareDirection::new(
+            gated,
+            line.clone(),
+            octet_time(9_600).unwrap(),
+            Duration::ZERO,
+        );
+        // The gate holds the I/O past the limit; this isn't a hang.
+        serial.io_slack = Duration::from_secs(60);
         let mut incoming = Vec::new();
         Frame::new(FrameType::POLL_FOR_MASTER, 0, 7, &[])
             .encode_to_sink(&mut incoming)
@@ -565,6 +713,8 @@ async fn dedicated_blocking_io_keeps_app_responsive_and_stop_waits_for_release()
         }
         // The queue went with the task; a send after stop is refused.
         assert!(transport.send_broadcast(&[1, 0]).await.is_err());
+        // The port went with it, its driver off (#2970).
+        assert!(!line.driving(), "{operation:?}");
     }
 }
 
@@ -641,3 +791,5 @@ fn a_gpio_failure_keeps_the_os_errors_kind() {
         assert!(io.to_string().starts_with("GPIO request failed: "), "{io}");
     }
 }
+
+mod deadline_tests;
