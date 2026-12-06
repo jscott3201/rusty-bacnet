@@ -613,6 +613,23 @@ impl BACnetObject for DeviceObject {
         Some(DeviceAuthority(self))
     }
 
+    // Lent only while Audit_Notification_Recipient is served (#2960).
+    fn audit_policy(&self) -> Option<&dyn crate::traits::AuditPolicy> {
+        if self.audit_recipient_present() {
+            Some(self)
+        } else {
+            None
+        }
+    }
+
+    fn audit_policy_mut(&mut self) -> Option<&mut dyn crate::traits::AuditPolicy> {
+        if self.audit_recipient_present() {
+            Some(self)
+        } else {
+            None
+        }
+    }
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }
@@ -632,6 +649,9 @@ impl BACnetObject for DeviceObject {
         crate::property_metadata::check_read_array_index(self, property, array_index)?;
         if property == PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT {
             return self.read_audit_recipient(array_index);
+        }
+        if let Some(result) = self.read_audit_policy(property, array_index) {
+            return result;
         }
         if property == PropertyIdentifier::OBJECT_LIST {
             // On its own the Device knows only itself. The database keeps
@@ -726,6 +746,9 @@ impl BACnetObject for DeviceObject {
         crate::property_metadata::check_write_array_index(&*self, property, array_index)?;
         if property == PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT {
             return self.write_audit_recipient(array_index, value, _priority, None);
+        }
+        if let Some(result) = self.write_audit_policy(property, array_index, &value, _priority) {
+            return result;
         }
         if let Some(result) = self.profile.write(property, array_index, &value) {
             return result;

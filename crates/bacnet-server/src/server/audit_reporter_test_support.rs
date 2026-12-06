@@ -424,13 +424,25 @@ async fn try_servers_claiming(
         ))
         .unwrap();
     }
+    // A Device serving its recipient selects the operations on itself with
+    // its own Auditable_Operations (#2960). These suites predate that: each
+    // Device selects what the first Reporter selects, so the records they
+    // count stand. Suites about the Device's own selection override it.
+    let operations = reporters
+        .first()
+        .map(|reporter| reporter.configuration_internal().auditable_operations);
     for &instance in devices {
         if let Some(recipient) = &recipient {
-            db.get_mut(&oid(ObjectType::DEVICE, instance))
+            let mut device = db
+                .get_mut(&oid(ObjectType::DEVICE, instance))
                 .unwrap()
                 .device_authority_internal()
-                .unwrap()
-                .provision_audit_recipient(recipient.clone())?;
+                .unwrap();
+            device.provision_audit_recipient(recipient.clone())?;
+            device.set_audit_policy(bacnet_objects::audit::ObjectAuditPolicy {
+                operations,
+                ..Default::default()
+            });
         }
     }
     db.add(Box::new(CountingValue {

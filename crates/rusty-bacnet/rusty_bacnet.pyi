@@ -9318,7 +9318,7 @@ class BACnetServer:
         """
         ...
     def add_audit_reporter(self, instance: int, name: str) -> None: ...
-    def configure_audit_recipient(self, recipient: AuditRecipientInput) -> None:
+    def configure_audit_recipient(self, recipient: AuditRecipientInput, *, audit_level: Literal["default", "none", "audit_config", "audit_all"] | None = None, auditable_operations: int | None = None) -> None:
         """Provision the copied Device-owned recipient before startup.
 
         Accepts a concrete remote Device (not instance 4194303), or a supported
@@ -9328,6 +9328,12 @@ class BACnetServer:
         CONFIGURATION_ERROR; live changes require usable old and new routes.
         This setter freezes at ownership transfer. Use Device property writes
         after start for atomic old/new delivery. No NULL recipient sentinel.
+
+        The Device serves Audit_Level and Auditable_Operations beside the
+        recipient, both writable. audit_level and auditable_operations take
+        the forms add_analog_value takes; each left out keeps its default:
+        "default", which inherits the Reporter's level, and every operation
+        but READ, NOTIFICATION and SUBSCRIPTION.
         """
         ...
     def configure_audit_reporters(self, reporters: list[AuditReporterConfiguration]) -> None:

@@ -26,6 +26,10 @@ const COV_SERVICE: Option<PropertyPresenceCondition> =
 /// Present only on a Device that performs backup and restore, which
 /// requires them (#2959).
 const BACKUP: Option<PropertyPresenceCondition> = Some(PropertyPresenceCondition::BackupAndRestore);
+/// Present only on a Device that reports audits, which requires them:
+/// Table 12-13 footnote 20 ties all three audit rows to audit reporting
+/// (#2960).
+const AUDIT: Option<PropertyPresenceCondition> = Some(PropertyPresenceCondition::AuditReporting);
 
 // The full implemented set, ordered by raw identifier. Conditional rows keep
 // their optional base code; effective sets below select only readable rows.
@@ -161,12 +165,11 @@ pub(super) fn for_object(object: &DeviceObject) -> Cow<'_, [PropertyMetadata]> {
         ]);
     }
     if object.audit_recipient_present() {
-        rows.to_mut().push(PropertyMetadata::new(
-            P::AUDIT_NOTIFICATION_RECIPIENT,
-            Optional,
-            Some(crate::property_metadata::PropertyPresenceCondition::AuditReporting),
-            Always,
-        ));
+        rows.to_mut().extend([
+            PropertyMetadata::new(P::AUDIT_LEVEL, Optional, AUDIT, Always),
+            PropertyMetadata::new(P::AUDIT_NOTIFICATION_RECIPIENT, Optional, AUDIT, Always),
+            PropertyMetadata::new(P::AUDITABLE_OPERATIONS, Optional, AUDIT, Always),
+        ]);
     }
     for row in object.profile.metadata() {
         rows.to_mut().push(row);

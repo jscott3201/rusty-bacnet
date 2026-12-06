@@ -633,3 +633,6 @@ async fn a_colour_objects_audit_level_governs_its_write_records() {
 
 #[path = "audit_policy_precommit_tests.rs"]
 mod precommit;
+
+#[path = "audit_device_policy_tests.rs"]
+mod device_policy;

@@ -477,6 +477,15 @@ async fn registered_port_successful_audit_uses_concrete_targets_per_property() {
     let mut operations = AuditOperationFlags::empty();
     operations.insert(AuditOperation::READ);
     reporter.set_auditable_operations(operations).unwrap();
+    // The Device's own Auditable_Operations select the reads of it (#2960).
+    db.get_mut(&device())
+        .unwrap()
+        .device_authority_internal()
+        .unwrap()
+        .set_audit_policy(bacnet_objects::audit::ObjectAuditPolicy {
+            operations: Some(operations),
+            ..Default::default()
+        });
     let reporter_oid = reporter.object_identifier();
     db.add(Box::new(reporter)).unwrap();
     let mut config = crate::identity::server_config(&id);

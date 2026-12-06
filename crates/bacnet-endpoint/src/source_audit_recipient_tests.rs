@@ -363,18 +363,20 @@ async fn direct_bip_ipv4_client_only_and_both_start_stop_silently() {
                     device,
                     PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT
                 ));
-                assert!(
-                    !bacnet_objects::property_metadata::required_properties(
-                        &device.property_metadata()
-                    )
-                    .any(|required| required == PropertyIdentifier::AUDIT_LEVEL)
-                );
-                assert!(
-                    !bacnet_objects::property_metadata::required_properties(
-                        &device.property_metadata()
-                    )
-                    .any(|required| required == PropertyIdentifier::AUDITABLE_OPERATIONS)
-                );
+                // Served beside the recipient, both required (#2960).
+                for property in [
+                    PropertyIdentifier::AUDIT_LEVEL,
+                    PropertyIdentifier::AUDITABLE_OPERATIONS,
+                ] {
+                    assert!(
+                        bacnet_objects::property_metadata::required_properties(
+                            &device.property_metadata()
+                        )
+                        .any(|required| required == property)
+                    );
+                    assert!(is_writable_property(device, property));
+                    assert!(device.read_property(property, None).is_ok());
+                }
             }
             let mut bytes = [0; 2048];
             assert!(

@@ -175,6 +175,7 @@ impl BACnetServer {
         let time_sync_policy = self.time_sync_policy.clone();
         let clock_zone = self.clock_zone;
         let clock_zone_writable = self.clock_zone_writable;
+        let audit_recipient_policy = self.audit_recipient_policy;
 
         // Taken under the pending lock, with the forwarders they belong to.
         // The last fallible step: nothing is taken until it has passed.
@@ -286,6 +287,7 @@ impl BACnetServer {
                 device
                     .provision_audit_recipient(recipient.clone())
                     .map_err(to_py_err)?;
+                device.set_audit_policy(audit_recipient_policy);
             }
 
             let transport = match (prepared_transport, router) {

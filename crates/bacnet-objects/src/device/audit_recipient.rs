@@ -1,7 +1,10 @@
 //! Device-owned recipient state and the synchronous runtime mutation capability.
 use super::*;
+use crate::audit::{AuditPolicyAuthority, ObjectAuditPolicy};
 use alloc::sync::Weak;
+use bacnet_types::bitstring::AuditOperationFlags;
 use bacnet_types::constructed::{BACnetAddress, BACnetRecipient};
+use bacnet_types::enums::{AuditLevel, AuditOperation};
 
 /// Actual remote requester context, supplied only after service authorization.
 #[doc(hidden)]
@@ -25,10 +28,52 @@ pub trait AuditRecipientChangeSink: Send + Sync {
     fn is_active(&self) -> bool;
 }
 
-#[derive(Default)]
 pub(super) struct RecipientState {
     value: Option<BACnetRecipient>,
     sink: Option<Weak<dyn AuditRecipientChangeSink>>,
+    /// Audit_Level and Auditable_Operations, both always set: the Device
+    /// serves them beside the recipient (#2960).
+    policy: ObjectAuditPolicy,
+}
+
+impl Default for RecipientState {
+    fn default() -> Self {
+        Self {
+            value: None,
+            sink: None,
+            policy: device_audit_policy(ObjectAuditPolicy::default()),
+        }
+    }
+}
+
+/// The Device's own policy from `policy`: a field left `None` takes its
+/// default, and the priority filter, which Table 12-13 has no row for, is
+/// dropped. The default level, DEFAULT, inherits the Reporter's. The
+/// default operations are every standard one but READ, NOTIFICATION and
+/// SUBSCRIPTION: the property is served, so it can't inherit the
+/// Reporter's, and these are the three Clause 12.11.68 leaves clear in a
+/// fixed selection.
+fn device_audit_policy(policy: ObjectAuditPolicy) -> ObjectAuditPolicy {
+    ObjectAuditPolicy {
+        level: Some(policy.level.unwrap_or(AuditLevel::DEFAULT)),
+        operations: Some(policy.operations.unwrap_or_else(default_operations)),
+        priority_filter: None,
+    }
+}
+
+fn default_operations() -> AuditOperationFlags {
+    let mut operations = AuditOperationFlags::empty();
+    for bit in 0..=15 {
+        operations.insert(AuditOperation::from_raw(bit));
+    }
+    for quiet in [
+        AuditOperation::READ,
+        AuditOperation::NOTIFICATION,
+        AuditOperation::SUBSCRIPTION,
+    ] {
+        operations.remove(quiet);
+    }
+    operations
 }
 
 fn property_error(code: ErrorCode) -> Error {
@@ -76,6 +121,11 @@ impl DeviceAuthority<'_> {
     }
     pub fn provision_audit_recipient(&mut self, recipient: BACnetRecipient) -> Result<(), Error> {
         self.0.provision_audit_recipient(recipient)
+    }
+    /// Set the Device's Audit_Level and Auditable_Operations, as
+    /// [`DeviceObject::set_audit_policy`] does.
+    pub fn set_audit_policy(&mut self, policy: ObjectAuditPolicy) {
+        self.0.set_audit_policy(policy);
     }
     /// The zone halves a peer wrote that the Device's storage keeps
     /// (#2395), for the server to put over the zone it gives its clock.
@@ -173,6 +223,55 @@ impl DeviceObject {
         Ok(())
     }
 
+    /// Set the Audit_Level and Auditable_Operations the Device serves while
+    /// it serves Audit_Notification_Recipient (Table 12-13 footnote 20,
+    /// #2960). Each field left `None` takes its default: level DEFAULT,
+    /// which inherits the Reporter's, and every operation but READ,
+    /// NOTIFICATION and SUBSCRIPTION. The Device has no
+    /// Audit_Priority_Filter, so a priority filter in `policy` is left out.
+    /// As on an Analog Value, this configures the object before
+    /// registration; a live change goes through WriteProperty.
+    pub fn set_audit_policy(&mut self, policy: ObjectAuditPolicy) {
+        self.recipient.policy = device_audit_policy(policy);
+    }
+
+    /// Audit_Level and Auditable_Operations, or `None` for another property.
+    pub(super) fn read_audit_policy(
+        &self,
+        property: PropertyIdentifier,
+        index: Option<u32>,
+    ) -> Option<Result<PropertyValue, Error>> {
+        let result = self.recipient.policy.read(property, index)?;
+        Some(if self.audit_recipient_present() {
+            result
+        } else {
+            Err(property_error(ErrorCode::UNKNOWN_PROPERTY))
+        })
+    }
+
+    /// A write of Audit_Level or Auditable_Operations, or `None` for another
+    /// property.
+    pub(super) fn write_audit_policy(
+        &mut self,
+        property: PropertyIdentifier,
+        index: Option<u32>,
+        value: &PropertyValue,
+        priority: Option<u8>,
+    ) -> Option<Result<(), Error>> {
+        if !matches!(
+            property,
+            PropertyIdentifier::AUDIT_LEVEL | PropertyIdentifier::AUDITABLE_OPERATIONS
+        ) {
+            return None;
+        }
+        if !self.audit_recipient_present() {
+            return Some(Err(property_error(ErrorCode::UNKNOWN_PROPERTY)));
+        }
+        self.recipient
+            .policy
+            .write(property, index, value, priority)
+    }
+
     pub(super) fn audit_recipient_present(&self) -> bool {
         self.recipient.value.is_some()
             && self
@@ -241,6 +340,19 @@ impl DeviceObject {
             return Ok(());
         }
         sink.change(current, new, source, clock)
+    }
+}
+
+/// The Device lends itself as its policy only while it serves the
+/// recipient (`BACnetObject::audit_policy` in `device/mod.rs`): otherwise
+/// both rows are absent and the Reporter governs (#2960).
+impl crate::traits::AuditPolicy for DeviceObject {
+    fn object_policy(&self) -> ObjectAuditPolicy {
+        self.recipient.policy
+    }
+
+    fn policy_authority(&mut self) -> Option<AuditPolicyAuthority<'_>> {
+        Some(AuditPolicyAuthority::new(&mut self.recipient.policy))
     }
 }
 

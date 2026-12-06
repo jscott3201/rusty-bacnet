@@ -185,6 +185,9 @@ pub struct BACnetServer {
     audit_notification_sink: Option<AuditNotificationSink>,
     audit_reporters: Option<server::AuditReportersConfig>,
     audit_recipient: Arc<std::sync::Mutex<Option<bacnet_types::constructed::BACnetRecipient>>>,
+    /// The Device's Audit_Level and Auditable_Operations, set beside the
+    /// recipient (`configure_audit_recipient`, #2960).
+    audit_recipient_policy: bacnet_objects::audit::ObjectAuditPolicy,
     device_bindings: std::collections::BTreeMap<u32, server::DeviceBinding>,
     /// Freeze forwarding and Reporter settings at ownership transfer, including startup in flight.
     forwarding_configuration_started: Arc<AtomicBool>,

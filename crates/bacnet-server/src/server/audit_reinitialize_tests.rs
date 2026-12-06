@@ -136,10 +136,27 @@ async fn accepted_requests_record_their_table_19_5_operation() {
     }
 }
 
-/// The Reporter's Auditable_Operations still filter the records.
+/// The Device's own Auditable_Operations filter the records, over the
+/// Reporter's: a Reporter that selects every ReinitializeDevice operation
+/// records none of them for a Device whose selection leaves them out
+/// (Clause 19.6.3, #2960).
 #[tokio::test(start_paused = true)]
-async fn records_follow_the_reporters_auditable_operations() {
-    let mut f = server(reporter()).await;
+async fn records_follow_the_devices_auditable_operations() {
+    let mut f = server(reinitialize_reporter()).await;
+    let mut operations = AuditOperationFlags::empty();
+    operations.insert(AuditOperation::WRITE);
+    f.server
+        .db
+        .write()
+        .await
+        .get_mut(&oid(ObjectType::DEVICE, 10))
+        .unwrap()
+        .device_authority_internal()
+        .unwrap()
+        .set_audit_policy(bacnet_objects::audit::ObjectAuditPolicy {
+            operations: Some(operations),
+            ..Default::default()
+        });
     handle(&mut f, || Ok(()));
     for (state, _) in FAMILIES {
         assert!(matches!(
