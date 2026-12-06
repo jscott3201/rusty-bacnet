@@ -667,6 +667,7 @@ impl TransportPort for Bip6Transport {
 
         self.resolver.open();
         self.resolver.set_own(Some(source_vmac));
+        self.resolver.set_on_link(socket.on_link.clone());
         let receiver = Receiver {
             socket: Arc::clone(&socket),
             tx,

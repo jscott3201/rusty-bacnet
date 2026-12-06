@@ -126,6 +126,12 @@ impl Resolver {
         self.lock().table.set_own(own);
     }
 
+    /// Set the prefixes on this node's link, which decide how the table
+    /// counts a peer's address.
+    pub(super) fn set_on_link(&self, on_link: super::link::OnLink) {
+        self.lock().table.set_on_link(on_link);
+    }
+
     /// Forget every peer and fail every waiting send and lookup, counting
     /// the queued NPDUs dropped, and take no send or lookup until
     /// [`Self::open`] (#2617).

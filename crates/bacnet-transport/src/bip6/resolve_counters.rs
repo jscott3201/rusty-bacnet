@@ -62,41 +62,53 @@ pub struct Bip6ResolutionCounters {
     /// unanswered.
     pub revalidations_failed: u64,
     /// Claims to a peer's VMAC from another address that were refused
-    /// (#2837): a datagram from the peer while the address on file was heard
-    /// within the last five minutes, or an address carried in a forwarded
-    /// message at any time. Each is either a peer that moved or a forgery.
+    /// (#2837): a datagram sent to this node, when the address on file ever
+    /// spoke for the VMAC; one sent to a group, when it did so within the
+    /// last five minutes; or an address carried in a forwarded message, at
+    /// any time. Each is either a peer that moved or a forgery.
     pub binding_conflicts: u64,
     /// Checks of a contested address on file that a refused claim started
     /// at once: Virtual-Address-Resolutions to that address, up to three a
     /// second apart.
     pub binding_challenges_started: u64,
     /// Refused claims sent to this node by unicast that started no check,
-    /// because one was running for the VMAC or had started within ten
-    /// seconds, or because sixteen were running.
+    /// because sixteen were running, or because a check of that binding had
+    /// started within ten seconds: one a claim started, which may still be
+    /// running, or one a send started.
     pub binding_challenges_limited: u64,
     /// Virtual-Address-Resolutions sent for those checks.
     pub binding_challenge_queries_sent: u64,
     /// Bindings that moved to another address: a claim whose check of the
-    /// address on file went unanswered, or a datagram from a peer whose
-    /// address on file had been quiet for five minutes.
+    /// address on file went unanswered; a datagram to a group from a peer
+    /// whose address on file had been quiet for five minutes; or a datagram
+    /// from a peer the table knew only from a forwarded message.
     pub bindings_moved: u64,
     /// Addresses carried in forwarded messages that the table did not take
-    /// for a new peer: the address belongs to another VMAC, or the table was
-    /// full of peers heard directly.
+    /// for a new peer because they belong to another VMAC.
     pub carried_addresses_refused: u64,
     /// Peers dropped from the full table for a new one: those never heard
-    /// directly first, then the least recently heard.
+    /// directly first, then the one heard directly longest ago, and never
+    /// one heard directly within the last five minutes.
     pub peers_evicted: u64,
-    /// Peers dropped for a new one at the same IPv6 address, which may hold
-    /// sixteen (#2971).
-    pub peers_evicted_per_address: u64,
+    /// Peers dropped for a new one from the same source, under the same
+    /// rule: an address on this node's link may hold 16 peers, and a /64
+    /// off it 1,024 (#2971).
+    pub peers_evicted_per_source: u64,
+    /// New peers the table did not take for want of room: every peer that
+    /// could give way had been heard directly within the last five minutes,
+    /// or the newcomer's address was only a carried one and the rest were
+    /// heard directly. A frame from such a peer is still handed up and
+    /// answered.
+    pub peers_refused: u64,
     /// Answers to the start-up probe from a node on the link that already
     /// uses this node's VMAC (#2971). With a configured Device instance the
     /// first is probed again before the start is refused.
     pub probe_collisions: u64,
     /// Answers to the start-up probe that claimed this node's VMAC from a
     /// source that is neither link-local nor inside one of the interface's
-    /// prefixes: not taken as a collision (#2971).
+    /// prefixes: not taken as a collision (#2971). This stops a host that
+    /// can't forge a source on the link; where routers don't check sources,
+    /// one that can still passes.
     pub probe_off_link_ignored: u64,
 }
 
@@ -124,7 +136,8 @@ pub(super) struct ResolutionCounts {
     bindings_moved: AtomicU64,
     carried_addresses_refused: AtomicU64,
     peers_evicted: AtomicU64,
-    peers_evicted_per_address: AtomicU64,
+    peers_evicted_per_source: AtomicU64,
+    peers_refused: AtomicU64,
     probe_collisions: AtomicU64,
     probe_off_link_ignored: AtomicU64,
 }
@@ -200,10 +213,18 @@ impl ResolutionCounts {
     pub(super) fn probe_off_link(&self) {
         add(&self.probe_off_link_ignored, 1);
     }
-    /// Count the peers the table dropped to make room.
-    pub(super) fn evicted(&self, evictions: super::vmac_table::Evictions) {
+    /// Count the peers the table dropped to make room, and take the tally.
+    pub(super) fn evicted(&self, evictions: &mut super::vmac_table::Evictions) {
+        // Nearly every learn evicts nobody.
+        if *evictions == super::vmac_table::Evictions::default() {
+            return;
+        }
+        let evictions = std::mem::take(evictions);
         add(&self.peers_evicted, evictions.full);
-        add(&self.peers_evicted_per_address, evictions.per_address);
+        add(&self.peers_evicted_per_source, evictions.per_source);
+    }
+    pub(super) fn peer_refused(&self) {
+        add(&self.peers_refused, 1);
     }
 
     /// The counts so far.
@@ -231,7 +252,8 @@ impl ResolutionCounts {
             bindings_moved: get(&self.bindings_moved),
             carried_addresses_refused: get(&self.carried_addresses_refused),
             peers_evicted: get(&self.peers_evicted),
-            peers_evicted_per_address: get(&self.peers_evicted_per_address),
+            peers_evicted_per_source: get(&self.peers_evicted_per_source),
+            peers_refused: get(&self.peers_refused),
             probe_collisions: get(&self.probe_collisions),
             probe_off_link_ignored: get(&self.probe_off_link_ignored),
         }

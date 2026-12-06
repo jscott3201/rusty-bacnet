@@ -121,6 +121,8 @@ mod revalidation_tests;
 #[cfg(test)]
 mod safety_tests;
 #[cfg(test)]
+mod table_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod vmac_generation_tests;

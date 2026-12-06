@@ -116,9 +116,10 @@ pub struct Bip6ReceiveCounters {
     pub unanswerable_source: u64,
     /// Original-Unicast-NPDUs, Original-Broadcast-NPDUs,
     /// Address-Resolution-ACKs and Virtual-Address-Resolution-ACKs whose
-    /// sender's VMAC is bound to another address, heard there within the
-    /// last five minutes (#2837): a peer that moved, or a forgery. The frame
-    /// is dropped and the binding stays;
+    /// sender's VMAC is bound to another address that spoke for it (#2837):
+    /// a peer that moved, a peer that sends from two addresses, or a
+    /// forgery. The frame is dropped and the binding stays, with a warning
+    /// at most once per interval;
     /// [`Bip6ResolutionCounters`](super::Bip6ResolutionCounters) counts what
     /// the table then does about it.
     pub source_binding_conflict: u64,
@@ -215,8 +216,8 @@ impl DropReason {
 
 /// The receive path's counts, one per [`DropReason`], which the transport
 /// keeps across restarts and lends to each receive loop, and the throttles
-/// on its three repeating warnings: a full channel, a VMAC collision and a
-/// BVLC-Result NAK.
+/// on its four repeating warnings: a full channel, a VMAC collision, a
+/// BVLC-Result NAK and a binding conflict.
 #[derive(Debug, Default)]
 pub(super) struct ReceiveDrops {
     receive_errors: AtomicU64,
@@ -245,6 +246,7 @@ pub(super) struct ReceiveDrops {
     channel_full: WarnThrottle,
     vmac_collision: WarnThrottle,
     result_nak: WarnThrottle,
+    binding_conflict: WarnThrottle,
 }
 
 impl ReceiveDrops {
@@ -320,6 +322,38 @@ impl ReceiveDrops {
             None => debug!(?vmac, "BIP6 VMAC collision: another frame from our VMAC"),
         }
         seen
+    }
+
+    /// Log a frame dropped because its source VMAC is bound to `on_file`
+    /// and it came from `claimant` (#2837): a device that changed address,
+    /// one that sends from two addresses, or a forgery. It warns at most
+    /// once per interval, naming the latest and the number dropped since
+    /// the last warning, since anyone can send one; the rest log at debug.
+    /// Returns the number reported, when it warns.
+    pub(super) fn binding_conflict(
+        &self,
+        vmac: Bip6Vmac,
+        on_file: std::net::SocketAddrV6,
+        claimant: std::net::SocketAddrV6,
+    ) -> Option<u64> {
+        let dropped = self.binding_conflict.note();
+        match dropped {
+            Some(dropped) => warn!(
+                ?vmac,
+                %on_file,
+                %claimant,
+                dropped,
+                "BIP6: dropping frames whose source VMAC is bound to another address \
+                 (frames since the last warning)"
+            ),
+            None => debug!(
+                ?vmac,
+                %on_file,
+                %claimant,
+                "BIP6: dropping a frame whose source VMAC is bound to another address"
+            ),
+        }
+        dropped
     }
 
     /// Log a BVLC-Result NAK, as a foreign device's BBMD sends to refuse a

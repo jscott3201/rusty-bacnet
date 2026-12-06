@@ -268,22 +268,18 @@ impl Receiver {
             self.own(reason);
             return None;
         }
-        if self.source_is_bound_elsewhere(&message, peer, received) {
+        if let Some(on_file) = self.source_bound_elsewhere(&message, peer, received) {
             self.drops.count(DropReason::SourceBindingConflict);
-            debug!(
-                function = function.to_raw(),
-                vmac = ?message.source_vmac(),
-                %peer,
-                "Dropping a BVLC6 message whose source VMAC is bound to another address"
-            );
+            self.drops
+                .binding_conflict(message.source_vmac(), on_file, peer);
             return None;
         }
         self.dispatch(message, peer, received).await
     }
 
-    /// Learn the sender of `message` from the datagram's source, and say
-    /// whether the frame is to be dropped because its source VMAC is bound
-    /// to another address (#2837).
+    /// Learn the sender of `message` from the datagram's source. When the
+    /// frame is to be dropped because its source VMAC is bound to another
+    /// address (#2837), return that address.
     ///
     /// The network layer knows a peer by its VMAC alone, so a frame handed
     /// up under a VMAC bound elsewhere would pass as the bound peer's, and
@@ -291,6 +287,11 @@ impl Receiver {
     /// It is dropped instead, and the table decides what the claim starts
     /// ([`Resolver::learn`]). A peer that really moved sends again once its
     /// binding has moved.
+    ///
+    /// A new peer the full table has no room for is another matter: its
+    /// VMAC is nobody else's, so its frame is handed up and answered
+    /// without being learned, as a Virtual-Address-Resolution is. Dropping
+    /// it would let whoever filled the table silence every newcomer.
     ///
     /// An Address-Resolution is exempt: its answer goes to the datagram's
     /// source and needs no table entry, so a node that moved can still find
@@ -302,12 +303,12 @@ impl Receiver {
     /// forwarding BBMD. Its original address is learned from the function
     /// payload in `dispatch`. A source no node sends from is never learned:
     /// nothing could be sent back to it.
-    fn source_is_bound_elsewhere(
+    fn source_bound_elsewhere(
         &self,
         message: &Bvll6<'_>,
         peer: SocketAddrV6,
         received: &ReceivedDatagram,
-    ) -> bool {
+    ) -> Option<SocketAddrV6> {
         let function = message.function();
         if !matches!(
             function,
@@ -318,7 +319,7 @@ impl Receiver {
                 | Bvlc6Function::VIRTUAL_ADDRESS_RESOLUTION_ACK
         ) || !is_answerable_source(received.peer)
         {
-            return false;
+            return None;
         }
         // One datagram to a group reaches every node in it, so it may
         // refresh or create a binding but never starts a check of one.
@@ -327,8 +328,12 @@ impl Receiver {
         } else {
             Heard::Direct
         };
-        let learned = self.neighbours.learn(message.source_vmac(), peer, heard);
-        matches!(learned, Learn::Conflict(_)) && function != Bvlc6Function::ADDRESS_RESOLUTION
+        match self.neighbours.learn(message.source_vmac(), peer, heard) {
+            Learn::Conflict(on_file) if function != Bvlc6Function::ADDRESS_RESOLUTION => {
+                Some(on_file)
+            }
+            _ => None,
+        }
     }
 
     /// Count a frame [`source_drop`] or [`own_frame`] refused for its
@@ -490,7 +495,7 @@ impl Receiver {
     /// The table binds a VMAC to the address it was first heard or resolved
     /// at (#2837). An Original-Unicast-NPDU, an Original-Broadcast-NPDU or
     /// an ACK from another address under that VMAC is dropped and counted
-    /// while the binding is defended, and what it starts is
+    /// unless the table lets the binding move at once, and what it starts is
     /// [`Resolver::learn`]'s to say.
     ///
     /// Before any of this, a frame from this node's own address, one that

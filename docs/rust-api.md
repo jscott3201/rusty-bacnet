@@ -1563,7 +1563,12 @@ publishing startup state. Only a node on the link counts as using the VMAC: a
 source that is link-local or inside one of the selected interface's prefixes
 (#2971). An answer from anywhere else is counted in
 `resolution_counters().probe_off_link_ignored` and ignored, so a routed host
-that knows a node's address and Device instance can't keep it from starting.
+that knows a node's address and Device instance can't keep it from starting
+by answering from its own address. This is a filter, not a guarantee: where
+the routers on the path don't check source addresses, a routed host can forge
+a source inside the node's prefix and still be counted. An address the OS
+reports with a /128 or no prefix, as for many DHCPv6 leases, is taken to share
+its /64 with its neighbours, so that a real duplicate there is found.
 A random VMAC that collides is replaced. A configured Device instance's VMAC
 is probed once more after a collision, with a warning, and a second collision
 fails the start with `AddrInUse`; `probe_collisions` counts each. Where a
@@ -1764,49 +1769,87 @@ Python bindings take it: `bip6:1234` for an instance's VMAC, `bip6:0x0004D2`
 for any VMAC.
 
 The transport keeps a neighbour table from the frames it receives (U.5): up to
-4096 peers, and up to 16 at one IPv6 address whatever their ports. A new peer
-past 16 replaces the least recent at its own address, so one host sending
-from many ports pushes out nobody else's entry; past 4096 it replaces a peer
-never heard directly before any that was, and the least recently heard of
-each, found through an ordered index (#2971). An address carried in a
-forwarded message never pushes out a peer heard directly. A
-Virtual-Address-Resolution is answered without learning its sender. The
-table never learns its own VMAC; a frame from another address that uses it is
-dropped and counted in `own_vmac_source`, with a throttled collision warning.
+4096 peers (#2971). Each source has a share of it:
+
+- an address on the node's link, link-local or inside one of the selected
+  interface's prefixes, may hold 16 peers, whatever their ports;
+- an address anywhere else is counted by its /64, which may hold 1,024. A host
+  off the link is usually given a whole /64 and can send from any address in
+  it, so a share per address would not hold it back. A remote subnet with
+  more than 1,024 B/IPv6 nodes in one /64 is therefore not all kept at once.
+
+A new peer past its source's share replaces that source's own oldest entry,
+and past 4096 the table's: a peer never heard directly before any that was,
+then the one heard directly longest ago, found through an ordered index. Two
+rules limit that. A peer heard directly within the last five minutes is never
+replaced, and an address carried in a forwarded message never replaces a peer
+heard directly. When nothing may be replaced the new peer is not kept
+(`peers_refused`). Its frames are still handed up and answered, as a
+Virtual-Address-Resolution is answered without learning its sender: the VMAC
+is nobody else's, and dropping them would let whoever filled the table
+silence every newcomer. A reply to such a peer resolves its address each
+time.
+
+What that leaves a flood: a host with one off-link /64 can fill 1,024
+entries and, from a full table, displace only peers not heard directly for
+five minutes or known only from forwarded messages. A host with four or more
+/64s, or one on the link that forges source addresses, can fill the whole
+table, and its entries hold for five minutes after each datagram: until then
+new peers are served without being kept. Peers that keep talking stay. A
+peer silent for five minutes can be displaced, and its VMAC then taken by the
+next datagram that names it, so a device whose address matters should not be
+a listener only.
+
+The table never learns its own VMAC; a frame from another address that uses it
+is dropped and counted in `own_vmac_source`, with a throttled collision
+warning.
 
 A VMAC is bound to the address it was first heard or resolved at (#2837),
 since a frame's VMAC is only its sender's claim:
 
-- A frame under a bound VMAC from another address, while the address on file
-  was heard within the last five minutes, is dropped and counted
-  (`source_binding_conflict`), and the binding stays. It is not handed to the
-  network layer, which would take it as the bound peer's. An
+- A frame sent to this node by unicast under a bound VMAC from another
+  address is dropped and counted (`source_binding_conflict`), and the binding
+  stays, however long ago the address on file was last heard. It is not
+  handed to the network layer, which would take it as the bound peer's. An
   Address-Resolution is still answered, at its source.
-- If that frame was sent to this node by unicast, the address on file is
-  asked: a Virtual-Address-Resolution by unicast, three times a second apart.
-  Anything heard from that address ends the check. After three seconds of
-  silence the binding moves to the claimant. Sends go to the address on file
-  until then, never to the claimant. So a device that really changed address
-  is reachable again three seconds after its first unicast from the new one;
-  it has to send again, since the frames that started the check were dropped.
+- The address on file is then asked: a Virtual-Address-Resolution by unicast,
+  up to three, a second apart. Anything heard from that address ends the
+  check, so a holder that answers the first costs one query. After three
+  seconds of silence the binding moves to the claimant. Sends go to the
+  address on file until then, never to the claimant. So a device that really
+  changed address is reachable again three seconds after its first unicast
+  from the new one; it has to send again, since the frames that started the
+  check were dropped.
 - A frame sent to a group starts no check, since one forged datagram would
-  start one in every node of the group. It marks the binding, and this node's
-  next send to the peer checks the address on file (the check of a quiet
-  peer, below), removing a peer that doesn't answer.
+  start one in every node of the group. While the address on file was heard
+  directly within the last five minutes the frame is dropped, and marks the
+  binding: this node's next send to the peer checks the address on file (the
+  check of a quiet peer, below), removing a peer that doesn't answer. After
+  five minutes of quiet the frame moves the binding at once, so that a node
+  which only listens doesn't lose a device that moved and only broadcasts.
+  Such a device is bound again within five minutes, or three seconds after
+  this node's next send to it. The price is that a host able to send to the
+  group under a quiet peer's VMAC takes it; a host on the link can forge
+  sources in any case.
 - An address carried in a Forwarded-NPDU or Forwarded-Address-Resolution
   never moves a binding, and never takes an address that belongs to another
   VMAC. The Forwarded-NPDU itself is still handed up.
-- Once the address on file has been quiet for five minutes, a frame from the
-  peer at another address, by unicast or to a group, moves the binding at
-  once. A device that moved and only broadcasts is therefore bound again
-  within five minutes, or three seconds after this node's next send to it.
+- A binding known only from such a carried address defends nothing: it is its
+  forwarder's word. The first frame from the peer itself takes it at once.
 
-The checks are bounded: 16 at once, one per VMAC, and no second check of a
-binding within ten seconds. One forged datagram makes the node send at most
-three 7-octet queries, to an address it had heard the VMAC at, and one when
-that address answers. A peer has to send from one address: one that sends
-from two, such as a link-local source for multicast and a global one for
-unicast, has the frames from the second dropped. Annex U has no
+The checks are bounded: 16 at once, and no second check of a binding within
+ten seconds of the last, whether a claim or a send started it. One forged
+datagram therefore makes the node send no more than three 7-octet queries, to
+an address that had spoken for the VMAC. Each dropped frame is logged, as a
+warning at most once in ten seconds that names the VMAC, the address on file
+and the claimant, and otherwise at debug.
+
+The limits of this: whoever speaks first for a VMAC the table has never
+heard holds it for as long as it keeps answering, so a forger that is there
+before the real device wins until someone notices the device is unreachable.
+A peer has to send from one address: one that sends from two, such as a
+link-local source for multicast and a global one for unicast, has the frames
+from the second dropped, which the warning shows. Annex U has no
 authentication, so none of this stops a host that can forge another node's
 IPv6 source address on the link.
 
@@ -1845,8 +1888,12 @@ NPDUs dropped (at a failed resolution or at stop), Virtual-Address-Resolutions,
 and the checks on quiet peers sent and failed. It also counts what the table
 did: claims to a bound VMAC refused (`binding_conflicts`), the checks they
 started, those the bounds held back and the queries sent, bindings moved,
-carried addresses refused, peers evicted for the table's two bounds, and the
-start-up probe's collisions and ignored off-link answers. It is
+carried addresses refused, peers evicted for the table's bounds
+(`peers_evicted`, `peers_evicted_per_source`), new peers it had no room for
+(`peers_refused`), and the start-up probe's collisions and ignored off-link
+answers. `binding_challenges_limited` counts the claims that started no
+check: sixteen were running, or a check of that binding, a send's included,
+had started within ten seconds. It is
 `#[non_exhaustive]` too.
 
 `resolve_virtual_address(addr)` finds the VMAC of the node at a B/IPv6

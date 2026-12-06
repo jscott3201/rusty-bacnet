@@ -20,6 +20,14 @@ When you only know a node's IPv6 address and port, resolve its VMAC first: the s
 
 A node needs its own VMAC too. Give it a device instance (`--device-instance`, `ipv6_device_instance` or the transport's `device_instance`) and the VMAC follows from it. Without one the node picks a random VMAC at each start, and first asks the link by multicast whether another node already has it. A link with no multicast, such as Linux loopback, can't carry that question, so give a device instance there.
 
+Three things to expect in operation:
+
+- **A duplicate device instance stops the start.** A VMAC that follows from a device instance is asked for too. If a node on the link answers, the stack warns, asks once more, and on a second answer the start fails with `AddrInUse`: two devices have the same instance. Answers from off the link are ignored.
+- **A device that changes its IPv6 address is unreachable for a moment.** The stack keeps a VMAC at the address it first heard it from, and doesn't follow a frame from a new address until the old one has failed to answer. The device is reached again about 3 seconds after its first unicast from the new address, which it has to repeat. One that only broadcasts is followed after up to 5 minutes, or 3 seconds after you next send to it.
+- **A device must send from one address.** If it uses two, say a link-local source for multicast and a global one for unicast, the frames from the second are dropped. The log shows a warning that names the VMAC and both addresses, at most once in ten seconds, and in Rust `Bip6Transport::receive_counters()` counts the frames in `source_binding_conflict`.
+
+The rules behind this, their bounds and what they can't prevent are in <a href={`${repository}/blob/v${release}/docs/rust-api.md#bip6-ipv6`}>the Rust API guide</a>.
+
 ## Select one interface
 
 With `::`, which is the default, startup picks one unambiguous usable link and address: a non-loopback multicast interface first, then a unique non-link-local address on it, otherwise a unique link-local one. Loopback is the last choice, taken only when no other interface qualifies. Several candidates fail startup rather than guessing; give a concrete local IPv6 address instead. Older releases asked the routing table for an address and fell back to `::1` when that failed; that fallback is gone. Loopback, chosen or given, stays on the host. See [Select IPv6 explicitly](/rusty-bacnet/reference/transports/#select-ipv6-explicitly-when-discovery-is-ambiguous).

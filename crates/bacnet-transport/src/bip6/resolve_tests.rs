@@ -354,10 +354,13 @@ fn this_nodes_own_vmac_is_never_learned() {
 }
 
 /// A full table evicts the peer heard from least recently, not the newest
-/// one: hearing a peer again keeps it.
+/// one, once that peer has been quiet for the window: hearing a peer again
+/// keeps it.
 #[test]
 fn a_full_table_evicts_the_peer_heard_from_least_recently() {
     let mut state = neighbours();
+    let link = super::link::OnLink::new([(*addr(1).ip(), 64)]);
+    state.table.set_on_link(link);
     let t0 = Instant::now();
     for n in 0..MAX_VMAC_TABLE_ENTRIES {
         let at = t0 + Duration::from_millis(n as u64);
@@ -366,7 +369,10 @@ fn a_full_table_evicts_the_peer_heard_from_least_recently() {
             .learn(nth(n), addr(n as u16 + 1), Heard::Direct, at);
         assert_eq!(learned, Learn::Bound);
     }
-    let later = t0 + secs(10);
+    let soon = t0 + secs(10);
+    let refused = state.table.learn(PEER, addr(0xFFFF), Heard::Direct, soon);
+    assert_eq!(refused, Learn::Full, "every peer is still defended");
+    let later = t0 + secs(310);
     state.table.learn(nth(0), addr(1), Heard::Direct, later);
     let learned = state.table.learn(PEER, addr(0xFFFF), Heard::Direct, later);
     assert_eq!(learned, Learn::Bound);

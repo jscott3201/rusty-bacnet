@@ -21,27 +21,24 @@ use super::resolve::{
 use super::resolve_counters::{Bip6ResolutionCounters, ResolutionCounts};
 use super::resolver::{DatagramSender, Driver, Resolver};
 use super::socket::{Bip6Socket, PortUse, Role};
-use super::vmac_table::{
-    BINDING_WINDOW, CHALLENGE_HOLDOFF, Heard, Learn, MAX_PER_ADDRESS, MAX_VMAC_TABLE_ENTRIES,
-    VmacTable,
-};
+use super::vmac_table::{BINDING_WINDOW, CHALLENGE_HOLDOFF, Heard, Learn, MAX_VMAC_TABLE_ENTRIES};
 use super::*;
 use crate::port::ReceivedNpdu;
 use crate::udp_metadata::ReceivedDatagram;
 
-const OWN: Bip6Vmac = Bip6Vmac::new([0x00, 0x00, 0x0A]);
-const PEER: Bip6Vmac = Bip6Vmac::new([0x00, 0x04, 0xD2]);
-const OTHER: Bip6Vmac = Bip6Vmac::new([0x00, 0x04, 0xD3]);
-const NPDU: &[u8] = &[0x01, 0x00, 0x10, 0x08];
-const WAIT: UnresolvedSend = UnresolvedSend::Wait;
-const PORT: u16 = 0xBAC0;
+pub(super) const OWN: Bip6Vmac = Bip6Vmac::new([0x00, 0x00, 0x0A]);
+pub(super) const PEER: Bip6Vmac = Bip6Vmac::new([0x00, 0x04, 0xD2]);
+pub(super) const OTHER: Bip6Vmac = Bip6Vmac::new([0x00, 0x04, 0xD3]);
+pub(super) const NPDU: &[u8] = &[0x01, 0x00, 0x10, 0x08];
+pub(super) const WAIT: UnresolvedSend = UnresolvedSend::Wait;
+pub(super) const PORT: u16 = 0xBAC0;
 
-fn secs(n: u64) -> Duration {
+pub(super) fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
 /// The address of host `host` on the link, at the BACnet port.
-fn addr(host: u16) -> SocketAddrV6 {
+pub(super) fn addr(host: u16) -> SocketAddrV6 {
     SocketAddrV6::new(
         Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, host),
         PORT,
@@ -51,20 +48,20 @@ fn addr(host: u16) -> SocketAddrV6 {
 }
 
 /// Where the peer really is, and where a claimant says it is.
-fn on_file() -> SocketAddrV6 {
+pub(super) fn on_file() -> SocketAddrV6 {
     addr(0x20)
 }
 
-fn claimant() -> SocketAddrV6 {
+pub(super) fn claimant() -> SocketAddrV6 {
     addr(0x66)
 }
 
-fn local_ip() -> Ipv6Addr {
+pub(super) fn local_ip() -> Ipv6Addr {
     *addr(0x10).ip()
 }
 
 /// The `n`th VMAC of a run of distinct ones, all different from the named.
-fn nth(n: usize) -> Bip6Vmac {
+pub(super) fn nth(n: usize) -> Bip6Vmac {
     let [_, high, middle, low] = (0x10_0000 + n as u32).to_be_bytes();
     Bip6Vmac::new([high, middle, low])
 }
@@ -214,11 +211,13 @@ fn a_group_datagram_and_a_forwarded_address_never_move_a_binding() {
 
 /// A forwarded message never moves a binding however long the peer has been
 /// quiet, and never takes an address that belongs to another VMAC. A
-/// datagram from the peer itself moves a binding quiet for the whole
-/// window at once: that long after it was last heard, nothing vouches for
-/// the address on file.
+/// datagram to this node under a quiet peer's VMAC moves nothing at once
+/// either: the address on file spoke for the VMAC once, so it is asked
+/// first, as inside the window. Only a datagram to a group moves a quiet
+/// binding at once, since it can start no check and a node that only
+/// listens must not lose a peer that moved.
 #[test]
-fn only_a_datagram_from_the_peer_moves_a_binding_gone_quiet() {
+fn a_quiet_binding_is_checked_on_a_unicast_claim_and_moves_on_a_group_one() {
     let counts = ResolutionCounts::default();
     let t0 = Instant::now();
     let mut state = bound(t0, &counts);
@@ -229,20 +228,60 @@ fn only_a_datagram_from_the_peer_moves_a_binding_gone_quiet() {
     assert_eq!(taken.outcome, Learn::Taken);
     assert_eq!(state.table.lookup(PEER), Some(on_file()));
     assert_eq!(state.table.lookup(OTHER), None);
-
-    let within = t0 + BINDING_WINDOW - Duration::from_millis(1);
-    for heard in [Heard::Group, Heard::Direct] {
-        let mut state = bound(t0, &counts);
-        let refused = state.learn(PEER, claimant(), heard, within, &counts);
-        assert_eq!(refused.outcome, Learn::Conflict(on_file()), "{heard:?}");
-        let mut state = bound(t0, &counts);
-        let moved = state.learn(PEER, claimant(), heard, quiet, &counts);
-        assert_eq!((moved.outcome, moved.wake), (Learn::Bound, false));
-        assert_eq!(state.table.lookup(PEER), Some(claimant()), "{heard:?}");
-        assert!(state.table.is_consistent());
-    }
-    assert_eq!(counts.snapshot().bindings_moved, 2);
     assert_eq!(counts.snapshot().carried_addresses_refused, 1);
+
+    for at in [quiet, t0 + BINDING_WINDOW * 100] {
+        let counts = ResolutionCounts::default();
+        let mut state = bound(t0, &counts);
+        let claim = state.learn(PEER, claimant(), Heard::Direct, at, &counts);
+        assert_eq!(
+            (claim.outcome, claim.wake),
+            (Learn::Conflict(on_file()), true)
+        );
+        assert_eq!(state.poll(at, &counts).challenges, [on_file()]);
+        assert_eq!(state.table.lookup(PEER), Some(on_file()));
+        // Unanswered, the binding moves three seconds on, not before.
+        state.poll(at + RESOLUTION_TIMEOUT - Duration::from_millis(1), &counts);
+        assert_eq!(state.table.lookup(PEER), Some(on_file()));
+        state.poll(at + RESOLUTION_TIMEOUT, &counts);
+        assert_eq!(state.table.lookup(PEER), Some(claimant()));
+        assert_eq!(counts.snapshot().bindings_moved, 1);
+    }
+
+    let counts = ResolutionCounts::default();
+    let within = quiet - Duration::from_millis(1);
+    let mut state = bound(t0, &counts);
+    let refused = state.learn(PEER, claimant(), Heard::Group, within, &counts);
+    assert_eq!(refused.outcome, Learn::Conflict(on_file()));
+    let moved = state.learn(PEER, claimant(), Heard::Group, quiet, &counts);
+    assert_eq!((moved.outcome, moved.wake), (Learn::Moved, false));
+    assert_eq!(state.table.lookup(PEER), Some(claimant()));
+    assert!(state.table.is_consistent());
+    assert_eq!(counts.snapshot().bindings_moved, 1);
+    assert_eq!(counts.snapshot().binding_conflicts, 1);
+}
+
+/// A check ends when the binding it asks about is gone: here the node at
+/// the address on file starts naming itself by another VMAC. The claimant
+/// is not bound by a check of an address that no longer holds the VMAC.
+#[test]
+fn a_check_ends_when_its_binding_is_gone() {
+    let counts = ResolutionCounts::default();
+    let t0 = Instant::now();
+    let mut state = bound(t0, &counts);
+    let at = t0 + secs(5);
+    state.learn(PEER, claimant(), Heard::Direct, at, &counts);
+    assert_eq!(state.poll(at, &counts).challenges, [on_file()]);
+    let renamed = state.learn(OTHER, on_file(), Heard::Direct, at + secs(1), &counts);
+    assert_eq!(renamed.outcome, Learn::Bound);
+    assert_eq!(state.table.lookup(PEER), None);
+    let polled = state.poll(at + secs(1), &counts);
+    assert!(polled.challenges.is_empty(), "{polled:?}");
+    assert_eq!(state.challenging(), 0);
+    state.poll(at + RESOLUTION_TIMEOUT, &counts);
+    assert_eq!(state.table.lookup(PEER), None);
+    assert_eq!(state.table.lookup(OTHER), Some(on_file()));
+    assert_eq!(counts.snapshot().bindings_moved, 0);
 }
 
 /// The checks are bounded, so the defence is no flood of its own: one per
@@ -309,94 +348,6 @@ fn the_checks_of_contested_bindings_are_bounded() {
     );
     assert_eq!(counts.snapshot().binding_challenges_started, 2);
     assert_eq!(counts.snapshot().binding_challenges_limited, 1);
-}
-
-/// #2971: one host sending from many ports holds [`MAX_PER_ADDRESS`]
-/// entries and pushes out only its own, with the table full or not; a peer
-/// heard directly stays.
-#[test]
-fn a_flood_from_one_address_cannot_evict_a_peer_heard_directly() {
-    let t0 = Instant::now();
-    let mut table = VmacTable::default();
-    table.set_own(Some(OWN));
-    table.learn(PEER, on_file(), Heard::Direct, t0);
-    let flooder = |port: u16| SocketAddrV6::new(*claimant().ip(), port, 0, 0);
-    for n in 0..5000usize {
-        let at = t0 + Duration::from_millis(n as u64);
-        let learned = table.learn(nth(n), flooder(1024 + n as u16), Heard::Direct, at);
-        assert_eq!(learned, Learn::Bound);
-    }
-    assert_eq!(table.len(), 1 + MAX_PER_ADDRESS);
-    assert_eq!(table.lookup(PEER), Some(on_file()));
-    assert_eq!(
-        table.lookup(nth(4999)),
-        Some(flooder(1024 + 4999)),
-        "the newest stays"
-    );
-    assert_eq!(table.lookup(nth(4999 - MAX_PER_ADDRESS)), None);
-    assert_eq!(table.evictions.per_address, (5000 - MAX_PER_ADDRESS) as u64);
-    assert_eq!(table.evictions.full, 0);
-    assert!(table.is_consistent());
-}
-
-/// A full table drops a peer never heard directly before any that was, and
-/// the least recently heard of each kind. A carried address never pushes
-/// out a peer heard directly, so a flood of forwarded messages, whose
-/// addresses their sender makes up, costs only other carried entries.
-#[test]
-fn a_full_table_drops_carried_peers_first_and_carried_addresses_evict_no_direct_peer() {
-    let t0 = Instant::now();
-    let mut table = VmacTable::default();
-    let host = |n: usize| {
-        let ip = Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, n as u16 + 1);
-        SocketAddrV6::new(ip, PORT, 0, 0)
-    };
-    let carried = 2;
-    for n in 0..MAX_VMAC_TABLE_ENTRIES {
-        let heard = if n < carried {
-            Heard::Carried
-        } else {
-            Heard::Direct
-        };
-        assert_eq!(table.learn(nth(n), host(n), heard, t0), Learn::Bound);
-    }
-    // The oldest carried peer goes first, for either kind of newcomer, though
-    // the direct peers were all heard before this.
-    let later = t0 + secs(1);
-    assert_eq!(
-        table.learn(PEER, on_file(), Heard::Direct, later),
-        Learn::Bound
-    );
-    assert_eq!(table.lookup(nth(0)), None);
-    assert_eq!(
-        table.learn(OTHER, claimant(), Heard::Carried, later),
-        Learn::Bound
-    );
-    assert_eq!(table.lookup(nth(1)), None);
-    // Now the only carried peer is OTHER: a carried newcomer replaces it,
-    // and with none left is refused.
-    let third = nth(MAX_VMAC_TABLE_ENTRIES);
-    assert_eq!(
-        table.learn(third, addr(0x77), Heard::Carried, later),
-        Learn::Bound
-    );
-    assert_eq!(table.lookup(OTHER), None);
-    table.learn(third, addr(0x77), Heard::Direct, later);
-    let fourth = nth(MAX_VMAC_TABLE_ENTRIES + 1);
-    assert_eq!(
-        table.learn(fourth, addr(0x78), Heard::Carried, later),
-        Learn::Full
-    );
-    assert_eq!(table.len(), MAX_VMAC_TABLE_ENTRIES);
-    assert_eq!(table.lookup(nth(carried)), Some(host(carried)));
-    // A peer heard directly takes the place of the least recent direct one.
-    assert_eq!(
-        table.learn(fourth, addr(0x78), Heard::Direct, later),
-        Learn::Bound
-    );
-    assert_eq!(table.lookup(nth(carried)), None);
-    assert_eq!(table.evictions.full, 4);
-    assert!(table.is_consistent());
 }
 
 // The receive path and the driver.
@@ -713,4 +664,134 @@ async fn a_virtual_address_resolution_is_answered_without_learning_from_it() {
     assert_eq!(node.resolver.lookup(PEER), Some(on_file()));
     assert_eq!(node.conflicts(), 0, "answered, not dropped");
     assert_eq!(node.resolver.counters().binding_conflicts, 1);
+}
+
+/// The attack on a binding the table lacks (#2837): a forged forwarded
+/// frame gets the peer's VMAC into the table at the attacker's address
+/// first. The real peer's first datagram takes the binding at once and is
+/// handed up, with no check that the attacker could answer; from then on
+/// the attacker's own datagrams are the ones refused.
+#[tokio::test(start_paused = true)]
+async fn a_carried_binding_gives_way_to_the_real_peer_at_once() {
+    let mut node = Node::start().await;
+    let start = Instant::now();
+    let forged = || Bvll6::ForwardedNpdu {
+        original_source: PEER,
+        original_address: claimant().into(),
+        npdu: NPDU,
+    };
+    let group = BACNET_IPV6_MULTICAST_SITE_LOCAL;
+    for _ in 0..2 {
+        assert_eq!(node.receive(forged(), addr(1), group).await, None);
+        tokio::time::sleep(secs(1)).await;
+    }
+    assert_eq!(node.resolver.lookup(PEER), Some(claimant()));
+    assert_eq!(node.handed_up(), 2);
+
+    node.unicast_from(on_file()).await;
+    assert_eq!(node.handed_up(), 1, "the real peer's frame is not dropped");
+    assert_eq!(node.resolver.lookup(PEER), Some(on_file()));
+    assert_eq!(node.conflicts(), 0);
+    assert_eq!(node.send_to_peer().await, on_file());
+
+    // Now the attacker speaks from its address: refused, and the real peer
+    // answers the check.
+    node.unicast_from(claimant()).await;
+    assert_eq!(node.handed_up(), 0);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let answer = Bvll6::VirtualAddressResolutionAck {
+        source: PEER,
+        destination: OWN,
+    };
+    assert_eq!(node.receive(answer, on_file(), local_ip()).await, None);
+    tokio::time::sleep(RESOLUTION_TIMEOUT * 2).await;
+    assert_eq!(node.resolver.lookup(PEER), Some(on_file()));
+    let queries = node.capture.queries(start);
+    assert_eq!(queries.len(), 1, "{queries:?}");
+    assert_eq!(
+        queries[0].2,
+        on_file(),
+        "the attacker is never the one asked"
+    );
+    let counters = node.resolver.counters();
+    assert_eq!(
+        (counters.bindings_moved, counters.binding_conflicts),
+        (1, 1)
+    );
+}
+
+/// A device that moved after going quiet for longer than the window: its
+/// first unicast from the new address is dropped and starts the check, as
+/// inside the window, and three seconds on it is reached at the new
+/// address. One that only broadcasts is rebound by its first broadcast.
+#[tokio::test(start_paused = true)]
+async fn a_quiet_device_that_moved_is_checked_first_unless_it_broadcasts() {
+    let mut node = Node::start().await;
+    node.unicast_from(on_file()).await;
+    assert_eq!(node.handed_up(), 1);
+    tokio::time::sleep(BINDING_WINDOW * 3).await;
+
+    let moved = Instant::now();
+    node.unicast_from(claimant()).await;
+    assert_eq!(node.handed_up(), 0);
+    assert_eq!(node.conflicts(), 1);
+    assert_eq!(node.resolver.lookup(PEER), Some(on_file()));
+    tokio::time::sleep(RESOLUTION_TIMEOUT + Duration::from_millis(1)).await;
+    assert_eq!(node.resolver.lookup(PEER), Some(claimant()));
+    assert_eq!(node.capture.queries(moved).len(), 3);
+    node.unicast_from(claimant()).await;
+    assert_eq!(node.handed_up(), 1);
+
+    tokio::time::sleep(BINDING_WINDOW).await;
+    let broadcast = Bvll6::OriginalBroadcastNpdu {
+        source: PEER,
+        npdu: NPDU,
+    };
+    let group = BACNET_IPV6_MULTICAST_SITE_LOCAL;
+    let asked = Instant::now();
+    assert_eq!(node.receive(broadcast, on_file(), group).await, None);
+    assert_eq!(node.handed_up(), 1);
+    assert_eq!(node.resolver.lookup(PEER), Some(on_file()));
+    tokio::time::sleep(secs(5)).await;
+    assert!(node.capture.queries(asked).is_empty());
+    assert_eq!(node.conflicts(), 1);
+    assert_eq!(node.resolver.counters().bindings_moved, 2);
+}
+
+/// #2971: a new peer the full table has no room for is not learned, and
+/// its frame is handed up all the same: its VMAC is nobody else's, and
+/// dropping it would let whoever filled the table silence every newcomer.
+#[tokio::test(start_paused = true)]
+async fn a_peer_the_full_table_refuses_is_still_heard() {
+    let mut node = Node::start().await;
+    node.resolver.with_state(|state, _| {
+        let now = Instant::now();
+        for n in 0..MAX_VMAC_TABLE_ENTRIES {
+            let ip = Ipv6Addr::new(0x2001, 0xdb8, 0xbad, n as u16, 0, 0, 0, 1);
+            let source = SocketAddrV6::new(ip, PORT, 0, 0);
+            assert_eq!(
+                state.table.learn(nth(n), source, Heard::Direct, now),
+                Learn::Bound
+            );
+        }
+    });
+    node.unicast_from(on_file()).await;
+    assert_eq!(node.handed_up(), 1);
+    assert_eq!(node.resolver.lookup(PEER), None);
+    assert_eq!(node.conflicts(), 0);
+    let counters = node.resolver.counters();
+    assert_eq!((counters.peers_refused, counters.peers_evicted), (1, 0));
+}
+
+/// A peer that sends from two addresses is visible without debug logging:
+/// the drops warn, naming the VMAC and both addresses, at most once per
+/// interval with the number dropped since.
+#[tokio::test(start_paused = true)]
+async fn binding_conflict_drops_warn_once_per_interval() {
+    let drops = ReceiveDrops::default();
+    assert_eq!(drops.binding_conflict(PEER, on_file(), claimant()), Some(1));
+    assert_eq!(drops.binding_conflict(PEER, on_file(), claimant()), None);
+    assert_eq!(drops.binding_conflict(OTHER, on_file(), claimant()), None);
+    tokio::time::sleep(crate::warn_throttle::WARNING_INTERVAL).await;
+    assert_eq!(drops.binding_conflict(PEER, on_file(), claimant()), Some(3));
 }

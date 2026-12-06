@@ -159,8 +159,8 @@ struct Pending {
 }
 
 /// The check of one contested binding (#2837): a datagram sent to this node
-/// claimed a VMAC from `claimant` while the table had heard that VMAC at
-/// `on_file` within the binding window. The address on file is asked, with a
+/// claimed a VMAC from `claimant`, and the table has it at `on_file`, which
+/// spoke for it at some time, however long ago. The address on file is asked, with a
 /// Virtual-Address-Resolution each [`RESOLUTION_INTERVAL`],
 /// [`RESOLUTION_ATTEMPTS`] times in all. Anything heard from it ends the
 /// check and the binding stays; silence until [`RESOLUTION_TIMEOUT`] moves
@@ -347,7 +347,8 @@ impl Neighbours {
     /// this node by unicast starts a [`Challenge`] of the address on file
     /// when the bounds allow: [`MAX_CHALLENGES`], one per VMAC, and the
     /// table's hold-off between two checks of one binding. A claim that
-    /// starts none changes nothing but a count.
+    /// starts none changes nothing but a count. A peer the full table has
+    /// no room for is counted too, and still completes a resolution of it.
     pub(super) fn learn(
         &mut self,
         vmac: Bip6Vmac,
@@ -356,13 +357,12 @@ impl Neighbours {
         now: Instant,
         counts: &ResolutionCounts,
     ) -> Learned {
-        let before = self.table.lookup(vmac);
         let outcome = self.table.learn(vmac, addr, heard, now);
-        counts.evicted(std::mem::take(&mut self.table.evictions));
+        counts.evicted(&mut self.table.evictions);
         let mut wake = false;
         match outcome {
-            Learn::Bound => {
-                if before.is_some_and(|before| before != addr) {
+            Learn::Bound | Learn::Moved => {
+                if outcome == Learn::Moved {
                     counts.binding_moved();
                 }
                 self.challenges.remove(&vmac);
@@ -379,7 +379,15 @@ impl Neighbours {
                     }
                 }
             }
-            Learn::Taken | Learn::Full => counts.carried_refused(),
+            Learn::Taken => counts.carried_refused(),
+            Learn::Full => {
+                counts.peer_refused();
+                // The peer is not learned, but a send waiting on it has its
+                // answer: the datagram came from the address it asked for.
+                if heard != Heard::Carried {
+                    wake = self.complete(vmac, addr, counts);
+                }
+            }
             Learn::Own => {}
         }
         Learned { outcome, wake }
@@ -583,9 +591,12 @@ impl Neighbours {
             true
         });
         for (vmac, claimant) in unanswered {
-            self.table.rebind(vmac, claimant, now);
-            counts.evicted(std::mem::take(&mut self.table.evictions));
-            counts.binding_moved();
+            if self.table.rebind(vmac, claimant, now) {
+                counts.binding_moved();
+            } else {
+                counts.peer_refused();
+            }
+            counts.evicted(&mut self.table.evictions);
             self.complete(vmac, claimant, counts);
         }
     }

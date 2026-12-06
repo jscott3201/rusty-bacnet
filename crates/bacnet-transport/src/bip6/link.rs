@@ -25,7 +25,7 @@ impl OnLink {
     /// The on-link prefixes `prefixes`, each an address and how many of its
     /// leading bits count.
     #[cfg(test)]
-    pub(super) fn new(prefixes: impl IntoIterator<Item = (Ipv6Addr, u8)>) -> Self {
+    pub(in crate::bip6) fn new(prefixes: impl IntoIterator<Item = (Ipv6Addr, u8)>) -> Self {
         Self(prefixes.into_iter().collect())
     }
 
@@ -70,11 +70,19 @@ fn on_link(link: SelectedLink, candidates: &[Candidate]) -> OnLink {
         candidates
             .iter()
             .filter(|candidate| candidate.up && candidate.link.index == link.index)
-            .map(|candidate| {
-                (
-                    candidate.link.address,
-                    candidate.prefix_length.unwrap_or(128),
-                )
+            .filter_map(|candidate| {
+                let length = match candidate.prefix_length.unwrap_or(128) {
+                    // No mask the OS means: taken as it reads, every source
+                    // would be on the link.
+                    0 => return None,
+                    // An address given by DHCPv6 often comes as a /128, its
+                    // on-link prefix known only to the routing table. Its
+                    // neighbours share its /64 in practice, and a duplicate
+                    // VMAC among them must not be invisible to the probe.
+                    128 if !candidate.loopback => 64,
+                    length => length,
+                };
+                Some((candidate.link.address, length))
             })
             .collect(),
     )
