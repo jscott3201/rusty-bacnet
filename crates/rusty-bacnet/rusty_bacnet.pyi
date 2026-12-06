@@ -168,7 +168,7 @@ class PropertyIdentifier:
     LOW_LIMIT: PropertyIdentifier
     MAX_APDU_LENGTH_ACCEPTED: PropertyIdentifier
     MAX_INFO_FRAMES: PropertyIdentifier
-    MAX_MASTER: PropertyIdentifier
+    MAX_MANAGER: PropertyIdentifier
     MAX_PRES_VALUE: PropertyIdentifier
     MIN_PRES_VALUE: PropertyIdentifier
     MODEL_NAME: PropertyIdentifier
@@ -330,10 +330,10 @@ class PropertyIdentifier:
     LAST_RESTORE_TIME: PropertyIdentifier
     OPERATION_EXPECTED: PropertyIdentifier
     SETTING: PropertyIdentifier
-    AUTO_SLAVE_DISCOVERY: PropertyIdentifier
-    MANUAL_SLAVE_ADDRESS_BINDING: PropertyIdentifier
-    SLAVE_ADDRESS_BINDING: PropertyIdentifier
-    SLAVE_PROXY_ENABLE: PropertyIdentifier
+    AUTO_SUBORDINATE_DISCOVERY: PropertyIdentifier
+    MANUAL_SUBORDINATE_ADDRESS_BINDING: PropertyIdentifier
+    SUBORDINATE_ADDRESS_BINDING: PropertyIdentifier
+    SUBORDINATE_PROXY_ENABLE: PropertyIdentifier
     LAST_NOTIFY_RECORD: PropertyIdentifier
     ACCEPTED_MODES: PropertyIdentifier
     ADJUST_VALUE: PropertyIdentifier

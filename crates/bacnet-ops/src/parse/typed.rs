@@ -15,6 +15,7 @@ use bytes::BytesMut;
 
 use super::datetime::{parse_date_time, parse_time, parse_timestamp};
 use super::numeric::{Number, coerce, finite, numeric};
+use super::renamed::now_called;
 use super::{json, parse_value, split_priority};
 use crate::format::{holds_state, is_binary, is_date_time_value, is_multistate};
 use crate::label::kebab;
@@ -259,7 +260,7 @@ fn explicit(text: &str) -> bool {
 
 /// A name with its separators dropped and its case folded, so
 /// `IN_ALARM`, `in-alarm` and `InAlarm` compare equal.
-fn folded(name: &str) -> String {
+pub(super) fn folded(name: &str) -> String {
     name.chars()
         .filter(|c| *c != '_' && *c != '-')
         .map(|c| c.to_ascii_lowercase())
@@ -336,13 +337,17 @@ fn enum_value(enumeration: &Enumeration, text: &str) -> Result<u32, String> {
         .iter()
         .find(|(name, _)| folded(name) == typed)
         .map(|&(_, value)| value)
-        .ok_or_else(|| {
-            unknown_name(
+        .ok_or_else(|| match now_called(enumeration.type_name, text) {
+            Some(new) => format!(
+                "unknown {} '{text}'; it is now '{new}'",
+                enumeration.type_name
+            ),
+            None => unknown_name(
                 enumeration.type_name,
                 text,
                 enumeration.names.iter().map(|(name, _)| *name),
                 " (or a number)",
-            )
+            ),
         })
 }
 

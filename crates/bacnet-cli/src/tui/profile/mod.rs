@@ -3,6 +3,8 @@
 
 pub(crate) mod checks;
 pub(crate) mod mcp;
+#[cfg(test)]
+mod mcp_plan_tests;
 pub(crate) mod mstp;
 #[cfg(test)]
 mod mstp_tests;

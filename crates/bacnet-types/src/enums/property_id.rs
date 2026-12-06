@@ -83,7 +83,8 @@ bacnet_enum! {
     const MAXIMUM_OUTPUT = 61;
     const MAX_APDU_LENGTH_ACCEPTED = 62;
     const MAX_INFO_FRAMES = 63;
-    const MAX_MASTER = 64;
+    /// Named for the MS/TP role terms of Addendum 135-2020ce.
+    const MAX_MANAGER = 64;
     const MAX_PRES_VALUE = 65;
     const MINIMUM_OFF_TIME = 66;
     const MINIMUM_ON_TIME = 67;
@@ -190,10 +191,14 @@ bacnet_enum! {
     const LIFE_SAFETY_ALARM_VALUES = 166;
     const MAX_SEGMENTS_ACCEPTED = 167;
     const PROFILE_NAME = 168;
-    const AUTO_SLAVE_DISCOVERY = 169;
-    const MANUAL_SLAVE_ADDRESS_BINDING = 170;
-    const SLAVE_ADDRESS_BINDING = 171;
-    const SLAVE_PROXY_ENABLE = 172;
+    /// Named for the MS/TP role terms of Addendum 135-2020ce.
+    const AUTO_SUBORDINATE_DISCOVERY = 169;
+    /// Named for the MS/TP role terms of Addendum 135-2020ce.
+    const MANUAL_SUBORDINATE_ADDRESS_BINDING = 170;
+    /// Named for the MS/TP role terms of Addendum 135-2020ce.
+    const SUBORDINATE_ADDRESS_BINDING = 171;
+    /// Named for the MS/TP role terms of Addendum 135-2020ce.
+    const SUBORDINATE_PROXY_ENABLE = 172;
     const LAST_NOTIFY_RECORD = 173;
     const SCHEDULE_DEFAULT = 174;
     const ACCEPTED_MODES = 175;

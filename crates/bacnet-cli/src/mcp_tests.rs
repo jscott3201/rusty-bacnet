@@ -232,6 +232,39 @@ fn a_bare_consent_time_authorizes_nothing() {
     assert_eq!(stored.authorized_at_unix, None, "cleared on load");
 }
 
+/// `bacnet mcp` reads `[mcp.plan]` as the TUI's profile load does: a
+/// property named by a spelling a later addendum replaced is refused, and
+/// the error gives the new one (#2848).
+#[test]
+fn a_plan_naming_an_old_property_spelling_is_refused_with_the_new_one() {
+    use crate::tui::profile::mcp::{McpChoice, McpPlan};
+    let section = McpSection {
+        mcp_writes: McpChoice::Elicit,
+        plan: Some(McpPlan {
+            devices: vec!["1201".into()],
+            properties: vec!["slave-proxy-enable".into()],
+            priority_min: 8,
+            priority_max: 16,
+            max_writes: 5,
+            hours: 1,
+            reason: None,
+        }),
+        ..McpSection::default()
+    };
+    let workspace = Workspace {
+        dir: "/tmp/site".into(),
+        profile: Some("site".into()),
+        transport: "BIP",
+        local: "0.0.0.0:47808".into(),
+    };
+    let error = write_policy(&section, workspace).unwrap_err();
+    assert_eq!(
+        error,
+        "[mcp.plan] properties: unknown property: 'slave-proxy-enable'; \
+         it is now 'subordinate-proxy-enable'"
+    );
+}
+
 /// `mcp_writes`, `mcp_arm` and `[mcp.plan]` become the write policy, the
 /// plan running from the authorization (#2068); authorizing says plainly
 /// what a plan lets through without a prompt; and offering writes or

@@ -530,9 +530,9 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         | P::EXIT_POINTS
         | P::MEMBERS
         | P::CREDENTIALS => list(D::DeviceObjectReference),
-        P::DEVICE_ADDRESS_BINDING | P::MANUAL_SLAVE_ADDRESS_BINDING | P::SLAVE_ADDRESS_BINDING => {
-            list(D::AddressBinding)
-        }
+        P::DEVICE_ADDRESS_BINDING
+        | P::MANUAL_SUBORDINATE_ADDRESS_BINDING
+        | P::SUBORDINATE_ADDRESS_BINDING => list(D::AddressBinding),
         P::TIME_SYNCHRONIZATION_RECIPIENTS
         | P::UTC_TIME_SYNCHRONIZATION_RECIPIENTS
         | P::RESTART_NOTIFICATION_RECIPIENTS

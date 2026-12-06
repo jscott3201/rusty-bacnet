@@ -60,3 +60,15 @@ fn the_network_port_command_takes_the_mstp_role_term() {
         3: "RESTART_SLAVE_DISCOVERY" => RESTART_SUBORDINATE_DISCOVERY,
     });
 }
+
+/// Addendum 135-2020ce's MS/TP role terms for five properties.
+#[test]
+fn the_mstp_properties_take_the_role_terms() {
+    renamed!(PropertyIdentifier {
+        64: "MAX_MASTER" => MAX_MANAGER,
+        169: "AUTO_SLAVE_DISCOVERY" => AUTO_SUBORDINATE_DISCOVERY,
+        170: "MANUAL_SLAVE_ADDRESS_BINDING" => MANUAL_SUBORDINATE_ADDRESS_BINDING,
+        171: "SLAVE_ADDRESS_BINDING" => SUBORDINATE_ADDRESS_BINDING,
+        172: "SLAVE_PROXY_ENABLE" => SUBORDINATE_PROXY_ENABLE,
+    });
+}

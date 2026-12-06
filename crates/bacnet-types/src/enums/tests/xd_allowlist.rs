@@ -1,9 +1,10 @@
 //! Accepted differences between our tables and ASHRAE's XD data-types file,
 //! read by `xd_crosscheck.rs` (#2435).
 //!
-//! The file is protocol revision 24. Step 2 of #2435 named the later values,
-//! so no `later-addition` entry is left; the category stays so that a new
-//! difference can be recorded. Our identifiers follow the newest published
+//! The file is protocol revision 24. Step 2 of #2435 named the later values
+//! and #2848 took the later names, so no `later-addition` or `later-rename`
+//! entry is left; the categories stay so that a new difference can be
+//! recorded. Our identifiers follow the newest published
 //! names (#2848), so where a later addendum renamed a value and the file
 //! keeps the earlier name, an `older-name` entry records it.
 //! A value we name that its table marks as introduced after revision 24
@@ -36,11 +37,6 @@ older-name EngineeringUnits 242 VOLT_AMPERE_REACTIVE_HOURS volt-ampere-hours-rea
 older-name EngineeringUnits 243 KILOVOLT_AMPERE_REACTIVE_HOURS kilovolt-ampere-hours-reactive | Addendum cn moves reactive ahead of hours; the file keeps the 2020 order
 older-name EngineeringUnits 244 MEGAVOLT_AMPERE_REACTIVE_HOURS megavolt-ampere-hours-reactive | Addendum cn moves reactive ahead of hours; the file keeps the 2020 order
 
-later-rename PropertyIdentifier 64 MAX_MASTER max-manager | 2020's MS/TP role term; a saved TUI profile may name it (#2848)
-later-rename PropertyIdentifier 169 AUTO_SLAVE_DISCOVERY auto-subordinate-discovery | 2020's MS/TP role term; a saved TUI profile may name it (#2848)
-later-rename PropertyIdentifier 170 MANUAL_SLAVE_ADDRESS_BINDING manual-subordinate-address-binding | 2020's MS/TP role term; a saved TUI profile may name it (#2848)
-later-rename PropertyIdentifier 171 SLAVE_ADDRESS_BINDING subordinate-address-binding | 2020's MS/TP role term; a saved TUI profile may name it (#2848)
-later-rename PropertyIdentifier 172 SLAVE_PROXY_ENABLE subordinate-proxy-enable | 2020's MS/TP role term; a saved TUI profile may name it (#2848)
 
 ours-only EnableDisable 1 | deprecated before 2020; kept to decode older requests
 ours-only ErrorCode 1 | network security, which 2020 already removed
