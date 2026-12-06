@@ -3,9 +3,10 @@ use bacnet_transport::port::{ScPrincipal, TransportProvenance};
 use bacnet_types::MacAddr;
 
 /// Logical inbound source. [`canonical_requester`] builds the two claimed
-/// forms, shared by exact duplicate detection, the password throttle and the
-/// replay caches; [`admission_requester`] builds the key of the per-peer
-/// shares, which adds the one authenticated form, `DirectSc` (#2936).
+/// forms, shared by exact duplicate detection and the replay caches;
+/// [`admission_requester`] builds the key of the per-peer shares and of the
+/// password throttle (#2954), which adds the one authenticated form,
+/// `DirectSc` (#2936).
 ///
 /// Not `Clone` (#2945): a copy is [`copy_for_admission`] on request
 /// admission's path and [`copied`] everywhere else, so each caller names
@@ -127,7 +128,8 @@ pub(super) fn canonical_requester(
 }
 
 /// The key of a request's per-peer shares: request admission's and the
-/// segmented senders' (#2936). It is [`canonical_requester`]'s, except for
+/// segmented senders' (#2936), and the password throttle's per-source
+/// bucket (#2954). It is [`canonical_requester`]'s, except for
 /// a direct BACnet/SC peer making its own request, which is keyed by its
 /// verified certificate:
 ///

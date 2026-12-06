@@ -275,9 +275,23 @@ A dial that this end's policy refuses raises `BacnetTransportError` with `sc_key
 
 Zero-limit rejection is a bounded local policy, not a claim that all positive limit combinations satisfy the full Standard. TLS 1.3 and explicit node credentials are local policy; successful connection does not prove that an arbitrary remote hub requested and verified the node certificate.
 
+## Know who can replace a direct connection
+
+A node keeps one direct connection per peer device UUID and per VMAC, whether the peer dialed in or the node dialed out. Both values are the peer's own claims. So a new connection that claims the device UUID of an established one takes its place only when it presents the same certificate: the same leaf certificate, compared by its SHA-256 fingerprint, which is the `ScPrincipal` a server policy sees. A restarted node therefore gets its connection back at once, under its old VMAC or a new one. The rule is always on and has no setting.
+
+Any other certificate is refused, also one the same CA issued. The refused peer reads the answer a duplicate VMAC gets, a BVLC-Result NAK with error class COMMUNICATION and error code NODE_DUPLICATE_VMAC, and then a close with status 1000. The established connection keeps running, and a listener logs a throttled warning. A claim on an established VMAC under a different device UUID is refused in the same way, whatever certificate makes it.
+
+Plan for three consequences:
+
+- **A renewed certificate may have to wait.** A renewed certificate has a new fingerprint, even when it keeps its key pair. If the node's old connection ended in order, the renewed certificate connects at once. If it didn't, after a power loss for example, the peer still holds the old connection and refuses the renewed certificate until it drops the dead one: a listener after its idle bound (360 seconds by default, see above), a dialing peer when its heartbeat goes unanswered. Keep retrying. Until then the node's requests to that peer travel through the hub.
+- **Use one certificate for dialing and accepting.** A node that presents one certificate when it dials and another when it accepts looks like two holders: its peer refuses the node's incoming connection for as long as the peer's own connection to the node is up.
+- **The first holder keeps a free device UUID.** The rule protects an established connection. It doesn't tie a device UUID to a certificate. While a node has no direct connection to a peer, any holder of a certificate that peer trusts can connect under the node's device UUID, and the node's own direct connection is then refused until that one ends; its traffic still travels through the hub. Issue node certificates only to devices you trust that far.
+
+A connection a Rust application dials through `with_custom_direct_dialer` shows the stack no certificate. Such connections replace only each other, as before, and never a connection that has a certificate, nor the reverse.
+
 ## Keep transport identity separate from operation authority
 
-A successful TLS connection authenticates a peer; it doesn't authorize a write or a control request. Decide that in the server's policy: [Restrict who can change a device](/rusty-bacnet/integrate/security/) covers which requests carry a verified certificate principal (direct connections only, not hub-relayed or routed ones), the hub admission and rate limits, and what Python exposes. The server's per-peer request limits count a direct peer by that same verified certificate, not by its VMAC, so direct peers that present one certificate share one quota; give each node its own certificate. Outgoing client transactions retain their documented correlation/routing rules, not a universal same-leaf continuity guarantee.
+A successful TLS connection authenticates a peer; it doesn't authorize a write or a control request. Decide that in the server's policy: [Restrict who can change a device](/rusty-bacnet/integrate/security/) covers which requests carry a verified certificate principal (direct connections only, not hub-relayed or routed ones), the hub admission and rate limits, and what Python exposes. The server's per-peer request limits and its password throttle count a direct peer by that same verified certificate, not by its VMAC, so direct peers that present one certificate share one quota; give each node its own certificate. Outgoing client transactions retain their documented correlation/routing rules, not a universal same-leaf continuity guarantee.
 
 Passive Number replies, including replies to direct queries, use the Hub broadcast path. These controls do not add configured SC Network Port authority or control-origin authorization.
 

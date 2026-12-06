@@ -37,6 +37,16 @@ async fn failed_cancelled_timed_out_accept_preserves_real_tls_incumbent() {
     let ca = TestCa::generate();
     let (mut listener, mut rx) = start_listener(&ca, |c| c.with_max_established_peers(1)).await;
     let (old, _) = connect_claim(&listener, &ca, DIAL_VMAC, DIAL_UUID).await;
+    // The contender is the incumbent's own holder, so its claim gets as far
+    // as the Accept (#2954).
+    let mut conn = ScConnection::new(DIAL_VMAC, DIAL_UUID);
+    let mut buf = BytesMut::new();
+    encode_sc_message(
+        &mut buf,
+        &conn.build_direct_encapsulated_npdu(NPDU, &[]).unwrap(),
+    );
+    old.send(&buf).await.unwrap();
+    let holder = rx.recv().await.unwrap().provenance.principal().unwrap();
     let config = DirectAcceptConfig::new(
         loopback_addr(),
         LISTENER_VMAC,
@@ -60,7 +70,7 @@ async fn failed_cancelled_timed_out_accept_preserves_real_tls_incumbent() {
                 &mut write,
                 &mut read,
                 &config,
-                crate::sc::direct_membership::DirectSession::for_tests(loopback_addr()),
+                crate::sc::direct_membership::DirectSession::for_tests_as(loopback_addr(), holder),
                 &listener.membership,
                 &warnings,
             );
@@ -132,13 +142,12 @@ async fn repeated_bad_handshakes_warn_once_per_interval() {
 
 #[test]
 fn generation_survives_owner_restarts_and_late_cleanup_cannot_erase_successor() {
-    use crate::sc::direct_membership::{DirectMembership, DirectRole};
+    use crate::sc::direct_membership::{Claim, DirectMembership, DirectRole};
     use std::sync::Arc;
     let registry = Arc::new(DirectMembership::default());
     let a = registry
         .reserve(
-            DIAL_UUID,
-            DIAL_VMAC,
+            Claim::unverified(DIAL_UUID, DIAL_VMAC),
             LISTENER_UUID,
             LISTENER_VMAC,
             DirectRole::Accepted,
@@ -148,8 +157,7 @@ fn generation_survives_owner_restarts_and_late_cleanup_cannot_erase_successor() 
         .commit();
     let b = registry
         .reserve(
-            DIAL_UUID,
-            [0x23; 6],
+            Claim::unverified(DIAL_UUID, [0x23; 6]),
             LISTENER_UUID,
             LISTENER_VMAC,
             DirectRole::Accepted,
@@ -168,8 +176,7 @@ fn generation_survives_owner_restarts_and_late_cleanup_cannot_erase_successor() 
     let restarted = Arc::new(DirectMembership::default());
     let c = restarted
         .reserve(
-            DIAL_UUID,
-            DIAL_VMAC,
+            Claim::unverified(DIAL_UUID, DIAL_VMAC),
             LISTENER_UUID,
             LISTENER_VMAC,
             DirectRole::Accepted,

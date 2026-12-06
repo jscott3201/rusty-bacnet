@@ -27,7 +27,7 @@
 //! These discovery/cache/idle deadlines are local policy. Annex AB.4.2 and
 //! AB.6.2 ground established direct selection and the handshake/address shape.
 
-use super::direct_membership::{DirectMembership, DirectRole, Refusal};
+use super::direct_membership::{Claim, DirectMembership, DirectRole, Refusal};
 pub(crate) use super::direct_pool::DirectPool;
 use super::direct_pool::PooledDirect;
 use std::collections::{HashMap, VecDeque};
@@ -789,9 +789,22 @@ impl<W: WebSocketPort> DirectShared<W> {
                     break 'pooled Err(Failure::Unavailable);
                 }
                 pool.prune(Instant::now());
-                let mut reservation = self.membership.reserve(
+                // The dialled peer's verified certificate holds what it
+                // claims (#2954); a custom factory's socket has none.
+                #[cfg(feature = "sc-tls")]
+                let holder = socket
+                    .as_ref()
+                    .and_then(super::direct_socket::DirectSocket::leaf)
+                    .map(crate::port::ScPrincipal::from_leaf_sha256);
+                #[cfg(not(feature = "sc-tls"))]
+                let holder = None;
+                let claim = Claim {
                     uuid,
-                    dest,
+                    vmac: dest,
+                    holder,
+                };
+                let mut reservation = self.membership.reserve(
+                    claim,
                     local_uuid,
                     local_vmac,
                     DirectRole::Outbound,
@@ -800,8 +813,7 @@ impl<W: WebSocketPort> DirectShared<W> {
                 if matches!(reservation, Err(Refusal::Resources)) {
                     pool.evict_oldest();
                     reservation = self.membership.reserve(
-                        uuid,
-                        dest,
+                        claim,
                         local_uuid,
                         local_vmac,
                         DirectRole::Outbound,

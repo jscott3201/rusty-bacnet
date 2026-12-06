@@ -43,10 +43,14 @@ below covers both services.
 
 Wrong DCC and ReinitializeDevice passwords are throttled (#2915), always, by
 two token buckets both services share: one per source and one for the whole
-server. A source is the address a request claims: the routed source when it
-names a valid one, else the link address (on BACnet/SC, the VMAC). It is not
-[request admission](request-admission.md#admission-and-overload)'s key, which
-counts a direct BACnet/SC peer by its certificate. Each wrong or
+server. A source is
+[request admission](request-admission.md#admission-and-overload)'s logical
+peer (#2954): the routed source when the request names a valid one; otherwise,
+for a direct BACnet/SC peer, the certificate its TLS handshake verified (the
+`ScPrincipal`, the SHA-256 of the leaf certificate); otherwise the link
+address, which for a BACnet/SC peer behind a hub is the VMAC the hub relayed.
+A direct BACnet/SC peer's bucket therefore follows its certificate across
+VMACs and reconnections, and a renewed certificate is a new source. Each wrong or
 missing password spends a token from both buckets; while either is empty, the
 request gets SECURITY/PASSWORD_FAILURE whatever its password, so the right
 password is refused too until a token comes back. The reply is the one a wrong
@@ -74,7 +78,7 @@ one back every 6 s; a table of 256 sources, where a new source replaces the one
 whose last wrong password is oldest. Out-of-range settings fail before startup.
 
 The global bucket is there because source addresses are claims anyone can
-forge: per-source buckets alone would let an attacker guess from ever new
+forge, and a direct BACnet/SC peer can name routed sources as a router does: per-source buckets alone would let an attacker guess from ever new
 addresses. Its price is that while an attacker keeps it empty, an operator's
 right password is refused too; raise its capacity where that matters more. In
 the same way, forging one operator's address can keep that operator out:

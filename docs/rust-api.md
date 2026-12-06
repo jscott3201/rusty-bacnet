@@ -2308,6 +2308,37 @@ responses after transport teardown. A standalone listener retains its own lifeti
 Changing discovery does not erase accepted membership. Accepted and outbound
 peers share identity uniqueness while retaining separate numeric quotas.
 
+**Same holder (#2954).** A connection's device UUID and VMAC are its peer's
+claims; its holder is the certificate the TLS handshake verified, the
+`ScPrincipal` (SHA-256 of the leaf certificate) that request admission and
+policy contexts use. A connection that claims an established member's device
+UUID replaces that member only when its holder is the same, with the same or
+another VMAC; that is how a restarted node returns. Any other holder is refused
+and the member stays: an accepted peer reads the duplicate-VMAC NAK
+(`COMMUNICATION/NODE_DUPLICATE_VMAC`) and a close with 1000, with a throttled
+warning in the listener's log, and a dial ends with a Disconnect-Request and
+its NPDU goes through the hub. A VMAC an established member holds under
+another UUID is refused as before, for every holder. The check is always on,
+has no setting, and covers both roles, because accepted and dialled members
+share one table and its VMAC routes: an accepted peer cannot displace or
+stand in for a connection this node dialled to another certificate, nor a
+dialled peer for an accepted one.
+
+- A renewed certificate is a new holder. Where the old connection did not end
+  in order, the renewed certificate is refused until the member is dropped: an
+  accepted one by the listener's idle bound, a dialled one by its unanswered
+  heartbeat.
+- The comparison is made when the claim is reserved, before the
+  Connect-Accept. A reservation retires nothing; it only makes other claims
+  on its own UUID and VMAC wait (`RESOURCES/OTHER`) until it commits or its
+  connect wait ends. When two certificates race for a UUID no member holds,
+  the first to reserve gets it, and keeps it until its connection ends: the
+  rule protects an established member and does not bind a UUID to a
+  certificate.
+- A dial through `with_custom_direct_dialer` has no holder. Such dials
+  replace one another as before, and neither replace nor are replaced by a
+  connection with a certificate.
+
 `DirectAcceptConfig::with_max_established_peers(M)` sets the established accepted
 peer limit; its default is `DIRECT_ACCEPT_MAX_ESTABLISHED_PEERS` (16). Zero
 normalizes to one. At most M handshakes may be pending and at most 2M accepted

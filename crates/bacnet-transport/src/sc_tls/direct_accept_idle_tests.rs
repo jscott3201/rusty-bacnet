@@ -9,7 +9,7 @@
 //! the connect wait.
 use super::super::direct_accept_tests::TestCa;
 use super::*;
-use crate::sc::direct_membership::{DirectMembership, DirectRole, Membership};
+use crate::sc::direct_membership::{Claim, DirectMembership, DirectRole, Membership};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 /// Frames fed by the test; `None` from the channel ends the stream.
@@ -60,7 +60,13 @@ impl Link {
     fn start() -> Self {
         let registry = Arc::new(DirectMembership::default());
         let member = registry
-            .reserve([1; 16], [1; 6], [2; 16], [2; 6], DirectRole::Accepted, 1)
+            .reserve(
+                Claim::unverified([1; 16], [1; 6]),
+                [2; 16],
+                [2; 6],
+                DirectRole::Accepted,
+                1,
+            )
             .unwrap()
             .commit_with_limits((1476, 1476), Duration::from_secs(10));
         let (frames, feed) = unbounded_channel();

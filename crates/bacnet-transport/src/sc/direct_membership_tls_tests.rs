@@ -21,6 +21,8 @@ struct Fixture {
     local_rx: mpsc::Receiver<ReceivedNpdu>,
     remote: DirectListener,
     remote_rx: mpsc::Receiver<ReceivedNpdu>,
+    /// The dialled peer's certificate: the holder of the outbound entry.
+    remote_tls: crate::sc_tls::ScNodeTlsConfig,
     uri: String,
 }
 fn url(listener: &DirectListener) -> String {
@@ -48,11 +50,10 @@ impl Fixture {
             .unwrap();
         let uri = url(&remote);
         let direct = DirectShared::new(membership);
+        // The built-in verified dial: only its entries have a holder an
+        // accepted peer can match (#2954).
         let client_tls = ca.node_config(vec!["node".into()]);
-        *direct.dialer.lock().await = Some(DirectDialer::Custom(Arc::new(move |uri| {
-            let tls = client_tls.clone();
-            Box::pin(async move { TlsWebSocket::connect_direct(&uri, tls).await })
-        })));
+        *direct.dialer.lock().await = Some(DirectDialer::Tls(client_tls));
         let mut conn = ScConnection::new(LOCAL, [1; 16]);
         conn.state = ScConnectionState::Connected;
         Self {
@@ -63,6 +64,7 @@ impl Fixture {
             local_rx,
             remote,
             remote_rx,
+            remote_tls: tls,
             uri,
         }
     }
@@ -95,13 +97,15 @@ impl Fixture {
         .unwrap();
     }
 }
+/// Connect to `listener` with the certificate in `tls`, claiming `vmac` and
+/// `uuid`.
 async fn claim(
     listener: &DirectListener,
-    ca: &TestCa,
+    tls: crate::sc_tls::ScNodeTlsConfig,
     vmac: Vmac,
     uuid: [u8; 16],
 ) -> (TlsWebSocket, ScMessage) {
-    let ws = TlsWebSocket::connect_direct(&url(listener), ca.node_config(vec!["client".into()]))
+    let ws = TlsWebSocket::connect_direct(&url(listener), tls)
         .await
         .unwrap();
     let mut connection = ScConnection::new(vmac, uuid);
@@ -152,7 +156,7 @@ async fn accepted_replaces_outbound_and_old_pool_cleanup_cannot_erase_successor(
     f.send().await.unwrap();
     receive(&mut f.remote_rx, LOCAL).await;
     let old = f.direct.pooled_get(&REMOTE, Instant::now()).unwrap();
-    let (incoming, accept) = claim(&f.local, &f.ca, REMOTE, [2; 16]).await;
+    let (incoming, accept) = claim(&f.local, f.remote_tls.clone(), REMOTE, [2; 16]).await;
     assert_eq!(accept.function, ScFunction::ConnectAccept);
     assert!(!old.member.is_current());
     assert!(old.send(NPDU).await.is_err());
@@ -173,16 +177,17 @@ async fn accepted_full_and_third_peer_conflict_preserve_outbound() {
     let mut f = Fixture::new(1).await;
     f.send().await.unwrap();
     receive(&mut f.remote_rx, LOCAL).await;
-    let (third, _) = claim(&f.local, &f.ca, THIRD, [3; 16]).await;
-    let (_incoming, refusal) = claim(&f.local, &f.ca, REMOTE, [2; 16]).await;
+    let other = f.ca.node_config(vec!["client".into()]);
+    let (third, _) = claim(&f.local, other.clone(), THIRD, [3; 16]).await;
+    let (_incoming, refusal) = claim(&f.local, f.remote_tls.clone(), REMOTE, [2; 16]).await;
     nak(&refusal, ErrorClass::RESOURCES, ErrorCode::OTHER);
-    let (_incoming, refusal) = claim(&f.local, &f.ca, REMOTE, [3; 16]).await;
+    let (_incoming, refusal) = claim(&f.local, other.clone(), REMOTE, [3; 16]).await;
     nak(
         &refusal,
         ErrorClass::COMMUNICATION,
         ErrorCode::NODE_DUPLICATE_VMAC,
     );
-    let (_incoming, refusal) = claim(&f.local, &f.ca, REMOTE, [4; 16]).await;
+    let (_incoming, refusal) = claim(&f.local, other, REMOTE, [4; 16]).await;
     nak(
         &refusal,
         ErrorClass::COMMUNICATION,
@@ -202,22 +207,20 @@ async fn accepted_publication_while_outbound_dial_waits_then_outbound_replaces()
     let release = Arc::new(tokio::sync::Notify::new());
     let tls = f.ca.node_config(vec!["node".into()]);
     let gate = release.clone();
-    *f.direct.dialer.lock().await = Some(DirectDialer::Custom(Arc::new(move |uri| {
-        let tls = tls.clone();
+    let waits = Arc::new(move || {
         let entered = entered.clone();
         let gate = gate.clone();
         Box::pin(async move {
-            let ws = TlsWebSocket::connect_direct(&uri, tls).await?;
             entered.send(()).await.unwrap();
             gate.notified().await;
-            Ok(ws)
-        })
-    })));
+        }) as Pin<Box<dyn Future<Output = ()> + Send>>
+    });
+    *f.direct.dialer.lock().await = Some(DirectDialer::GatedTls(tls, waits));
     let incoming = {
         let send = f.send();
         tokio::pin!(send);
         tokio::select! { _ = entered_rx.recv() => {}, _ = &mut send => panic!("dial must wait") }
-        let (incoming, accept) = claim(&f.local, &f.ca, REMOTE, [2; 16]).await;
+        let (incoming, accept) = claim(&f.local, f.remote_tls.clone(), REMOTE, [2; 16]).await;
         assert_eq!(accept.function, ScFunction::ConnectAccept);
         release.notify_one();
         send.await.unwrap();
@@ -234,6 +237,39 @@ async fn accepted_publication_while_outbound_dial_waits_then_outbound_replaces()
     );
     assert_eq!(f.direct.membership.counts(), (0, 0));
     assert!(f.direct.pooled_get(&REMOTE, Instant::now()).is_some());
+    f.stop().await;
+}
+
+/// A dialled peer whose Connect-Accept names the Device UUID of an accepted
+/// member that another certificate holds does not replace that member
+/// (#2954): the dial is given up in order, and the member keeps its place.
+#[tokio::test]
+async fn a_dialled_peer_cannot_replace_an_accepted_member_of_another_holder() {
+    let mut f = Fixture::new(1).await;
+    // The accepted member holds the remote listener's UUID under its own
+    // VMAC and certificate, so no route to REMOTE exists and the send dials.
+    let member_tls = f.ca.node_config(vec!["member".into()]);
+    let (member, accept) = claim(&f.local, member_tls, THIRD, [2; 16]).await;
+    assert_eq!(accept.function, ScFunction::ConnectAccept);
+    let generation = f.direct.membership.current_generations();
+    assert!(
+        f.send().await.is_err(),
+        "the dialled peer is another holder"
+    );
+    assert_eq!(f.direct.membership.current_generations(), generation);
+    assert!(f.direct.membership.route(&REMOTE).is_none());
+    assert!(f.direct.pooled_get(&REMOTE, Instant::now()).is_none());
+    send_accepted(&member, THIRD).await;
+    receive(&mut f.local_rx, THIRD).await;
+    // The remote listener was told goodbye and holds no connection.
+    tokio::time::timeout(WAIT, async {
+        while f.remote.active_connections() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(f.remote_rx.try_recv().is_err());
     f.stop().await;
 }
 
@@ -277,7 +313,8 @@ async fn idle_outbound_remote_eof_releases_identity_and_physical_slot() {
     })
     .await
     .expect("remote EOF must autonomously retire idle outbound membership");
-    let (replacement, accept) = claim(&f.local, &f.ca, REMOTE, [4; 16]).await;
+    let other = f.ca.node_config(vec!["client".into()]);
+    let (replacement, accept) = claim(&f.local, other, REMOTE, [4; 16]).await;
     assert_eq!(accept.function, ScFunction::ConnectAccept);
     old.member.retire(); // Late old owner cleanup still cannot erase the new UUID.
     send_accepted(&replacement, REMOTE).await;

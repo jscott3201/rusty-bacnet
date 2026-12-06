@@ -1,5 +1,5 @@
 use super::*;
-use crate::sc::direct_membership::{DirectMembership, DirectRole};
+use crate::sc::direct_membership::{Claim, DirectMembership, DirectRole};
 use crate::sc_frame::decode_sc_message;
 use std::future::Future;
 use std::pin::Pin;
@@ -19,7 +19,13 @@ fn route(
 ) {
     let registry = Arc::new(DirectMembership::default());
     let member = registry
-        .reserve([1; 16], [1; 6], [2; 16], [2; 6], DirectRole::Accepted, 1)
+        .reserve(
+            Claim::unverified([1; 16], [1; 6]),
+            [2; 16],
+            [2; 6],
+            DirectRole::Accepted,
+            1,
+        )
         .unwrap()
         .commit_with_limits(limits, Duration::from_secs(5));
     let identity = DirectScIdentity::verified([3; 32], member.generation);

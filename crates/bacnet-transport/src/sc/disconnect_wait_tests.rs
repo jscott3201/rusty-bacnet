@@ -175,13 +175,19 @@ async fn leaving_the_failover_hub_waits_for_the_disconnect_ack() {
 /// A retired outbound direct link waits for its Disconnect-ACK too.
 #[tokio::test(start_paused = true)]
 async fn a_retired_direct_link_waits_for_the_disconnect_ack() {
-    use crate::sc::direct_membership::{DirectMembership, DirectRole};
+    use crate::sc::direct_membership::{Claim, DirectMembership, DirectRole};
     use crate::sc::direct_pool::PooledDirect;
     use crate::sc::direct_socket::DirectSocket;
     let (socket, probe) = recorder();
     let owner = Arc::new(DirectMembership::default());
     let member = owner
-        .reserve([2; 16], [2; 6], [1; 16], [1; 6], DirectRole::Outbound, 16)
+        .reserve(
+            Claim::unverified([2; 16], [2; 6]),
+            [1; 16],
+            [1; 6],
+            DirectRole::Outbound,
+            16,
+        )
         .unwrap()
         .commit();
     let permits = Arc::new(tokio::sync::Semaphore::new(1));

@@ -2,7 +2,7 @@
 //! clock at the smallest valid timing (3 s interval, 6 s timeout), with the
 //! #2124 deadline: probe one interval after the last BVLC received, give up
 //! one timeout after it. The idle TTL stays a separate reclaim timer.
-use super::super::direct_membership::{DirectMembership, DirectRole};
+use super::super::direct_membership::{Claim, DirectMembership, DirectRole};
 use super::super::loopback::LoopbackWebSocket;
 use super::*;
 use tokio::sync::{Semaphore, mpsc};
@@ -25,7 +25,13 @@ struct Link {
 fn start() -> (Link, LoopbackWebSocket) {
     let owner = Arc::new(DirectMembership::default());
     let member = owner
-        .reserve([2; 16], [2; 6], [1; 16], [1; 6], DirectRole::Outbound, 16)
+        .reserve(
+            Claim::unverified([2; 16], [2; 6]),
+            [1; 16],
+            [1; 6],
+            DirectRole::Outbound,
+            16,
+        )
         .unwrap()
         .commit();
     let (local, peer) = LoopbackWebSocket::pair();

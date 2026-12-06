@@ -54,7 +54,13 @@ fn route() -> (
 ) {
     let registry = Arc::new(DirectMembership::default());
     let member = registry
-        .reserve([1; 16], [1; 6], [2; 16], [2; 6], DirectRole::Accepted, 1)
+        .reserve(
+            Claim::unverified([1; 16], [1; 6]),
+            [2; 16],
+            [2; 6],
+            DirectRole::Accepted,
+            1,
+        )
         .unwrap()
         .commit_with_limits((100, 96), Duration::from_secs(10));
     let identity = DirectScIdentity::verified([3; 32], member.generation);

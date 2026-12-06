@@ -80,6 +80,8 @@ pub struct Fixture {
     pub generic: mpsc::UnboundedReceiver<Npdu>,
     /// The data attributes of every ordinary send that carried some.
     pub attributes: Attributes,
+    /// The socket of the peer connected last, for [`Self::peer`] to end.
+    current: std::sync::Mutex<Option<Arc<TlsWebSocket>>>,
 }
 impl Fixture {
     pub async fn new(ca: &TestCa) -> (Self, TestTransport) {
@@ -104,32 +106,50 @@ impl Fixture {
                 incoming,
                 generic: observed,
                 attributes: attributes.clone(),
+                current: Default::default(),
             },
             queued_port(rx, generic, attributes),
         )
     }
+    /// Connect with the certificate in `tls` under the usual VMAC and UUID.
+    ///
+    /// Only the certificate that holds a connection can replace it (#2954).
+    /// A peer the listener refuses for that reason takes the claims the way
+    /// another certificate can: the fixture closes the last peer's
+    /// connection and dials again once the listener has let it go. Work
+    /// the earlier peer had admitted stays queued in the fixture meanwhile.
     pub async fn peer(&self, tls: ScNodeTlsConfig, limits: Option<(u16, u16)>) -> Peer {
         let url = format!(
             "wss://localhost:{}/.bacnet/sc",
             self.listener.local_addr().port()
         );
-        let ws = bounded(TlsWebSocket::connect_direct(&url, tls))
-            .await
-            .unwrap();
         let mut connection = ScConnection::new(PEER_MAC, [7; 16]);
         if let Some((npdu, bvlc)) = limits {
             connection.max_apdu_length = npdu;
             connection.max_bvlc_length = bvlc;
         }
-        let mut wire = BytesMut::new();
-        encode_sc_message(&mut wire, &connection.build_connect_request());
-        ws.send(&wire).await.unwrap();
-        let accept = decode_sc_message(&bounded(ws.recv()).await.unwrap()).unwrap();
-        assert!(connection.handle_connect_accept(&accept));
-        Peer {
-            ws: Arc::new(ws),
-            connection,
-        }
+        let mut attempts = 0;
+        let ws = loop {
+            let ws = bounded(TlsWebSocket::connect_direct(&url, tls.clone()))
+                .await
+                .unwrap();
+            let mut wire = BytesMut::new();
+            encode_sc_message(&mut wire, &connection.build_connect_request());
+            ws.send(&wire).await.unwrap();
+            let accept = decode_sc_message(&bounded(ws.recv()).await.unwrap()).unwrap();
+            if connection.handle_connect_accept(&accept) {
+                break Arc::new(ws);
+            }
+            attempts += 1;
+            assert!(attempts < 500, "the listener never let the claims go");
+            let holder = self.current.lock().unwrap().take();
+            if let Some(holder) = holder {
+                let _ = bounded(holder.close(Some(1000))).await;
+            }
+            tokio::task::yield_now().await;
+        };
+        *self.current.lock().unwrap() = Some(ws.clone());
+        Peer { ws, connection }
     }
     pub async fn capture(
         &mut self,

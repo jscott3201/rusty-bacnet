@@ -39,7 +39,7 @@ use std::sync::{
 use std::time::Duration;
 
 use crate::sc::direct_membership::{
-    DirectMembership, DirectRole, DirectSession, Membership, Refusal,
+    Claim, DirectMembership, DirectRole, DirectSession, Membership, Refusal,
 };
 use bacnet_types::error::Error;
 use bytes::{Bytes, BytesMut};
@@ -625,10 +625,9 @@ async fn serve_connection(
     let Some((tls_stream, session)) = accept.await else {
         return;
     };
-    let Some(leaf_sha256) = verified_leaf_sha256(tls_stream.get_ref().1.peer_certificates()) else {
-        warn!("direct TLS peer has no verified leaf certificate");
-        return;
-    };
+    // The principal the TLS accept took from the verified leaf: this
+    // connection's identity, and the holder of what it claims (#2954).
+    let leaf_sha256 = session.principal.leaf_sha256();
     let certificate = verified_leaf_certificate(tls_stream.get_ref().1.peer_certificates());
     let ws_stream = match super::boxed(|| {
         tokio::time::timeout(
@@ -784,9 +783,13 @@ where
     peer_vmac.copy_from_slice(&msg.payload[0..6]);
     let mut peer_uuid = [0; 16];
     peer_uuid.copy_from_slice(&msg.payload[6..22]);
+    let claim = Claim {
+        uuid: peer_uuid,
+        vmac: peer_vmac,
+        holder: Some(session.principal),
+    };
     let reservation = match membership.reserve(
-        peer_uuid,
-        peer_vmac,
+        claim,
         config.device_uuid,
         config.local_vmac,
         DirectRole::Accepted,
@@ -794,6 +797,12 @@ where
     ) {
         Ok(reservation) => reservation,
         Err(refusal) => {
+            if refusal == Refusal::OtherHolder {
+                crate::warn_throttled!(
+                    warnings.connection,
+                    "direct peer {peer_addr} refused: another certificate holds the Device UUID it claims"
+                );
+            }
             let nak = admission_nak(msg.message_id, refusal);
             let mut buf = BytesMut::new();
             encode_sc_message(&mut buf, &nak);
@@ -847,7 +856,9 @@ fn build_connect_accept(message_id: u16, config: &DirectAcceptConfig) -> ScMessa
 fn admission_nak(message_id: u16, refusal: Refusal) -> ScMessage {
     use bacnet_types::enums::{ErrorClass, ErrorCode};
     let (class, code) = match refusal {
-        Refusal::DuplicateVmac => (ErrorClass::COMMUNICATION, ErrorCode::NODE_DUPLICATE_VMAC),
+        Refusal::DuplicateVmac | Refusal::OtherHolder => {
+            (ErrorClass::COMMUNICATION, ErrorCode::NODE_DUPLICATE_VMAC)
+        }
         Refusal::Resources | Refusal::Busy => (ErrorClass::RESOURCES, ErrorCode::OTHER),
     };
     let class = class.to_raw().to_be_bytes();
