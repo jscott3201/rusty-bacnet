@@ -8,7 +8,7 @@ publish = false
 [workspace]
 
 [dependencies]
-bacnet-client = "=0.15.0"
-bacnet-encoding = "=0.15.0"
-bacnet-types = "=0.15.0"
+bacnet-client = "=0.16.0"
+bacnet-encoding = "=0.16.0"
+bacnet-types = "=0.16.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

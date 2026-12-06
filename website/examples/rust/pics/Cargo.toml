@@ -8,7 +8,7 @@ publish = false
 [workspace]
 
 [dependencies]
-bacnet-objects = { git = "https://github.com/jscott3201/rusty-bacnet", branch = "dev" }
-bacnet-server = { git = "https://github.com/jscott3201/rusty-bacnet", branch = "dev" }
-bacnet-types = { git = "https://github.com/jscott3201/rusty-bacnet", branch = "dev" }
+bacnet-objects = "=0.16.0"
+bacnet-server = "=0.16.0"
+bacnet-types = "=0.16.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

@@ -75,11 +75,12 @@ test('the task page covers each surface and links the sample and the tables', ()
     assert.equal(task.body.split(`\n${heading}\n`).length, 2, heading);
   }
   assert.ok(task.body.includes('server.generate_pics(&PicsConfig)'));
-  // A release-scoped page: no dev heading and no pointer to one; what holds
-  // only on `dev` (the BACnet/SC TLS section) sits in the dev callout.
-  const { onDev } = splitDevSection(task.body, 'integrate/pics');
+  // A release-scoped page: no dev heading and no pointer to one. The
+  // BACnet/SC TLS section ships in the release, so no dev callout is left.
+  const { released, onDev } = splitDevSection(task.body, 'integrate/pics');
   assert.ok(!task.body.includes('on-dev-after-the-release'));
-  assert.ok(onDev.includes('**BACnet/SC TLS section.**'), onDev);
+  assert.equal(onDev, '', 'no dev callout');
+  assert.ok(released.includes('**BACnet/SC TLS section.**'));
   assert.ok(task.body.includes('PicsGenerator::INITIATED_SERVICES'));
   // The program claims no profile and takes the product and protocol details
   // from its Device (#2125, #2137): its PicsConfig sets none of them.

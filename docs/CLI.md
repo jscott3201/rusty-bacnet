@@ -1459,7 +1459,7 @@ it with the `mcp` cargo feature, which brings `tui` along for its profiles;
 a build without it prints rebuild advice for `bacnet mcp`. Stdout carries only JSON-RPC; logs go to stderr (`-v` or `RUST_LOG`
 set their level), with one line per read call and a summary at shutdown
 always on. SIGINT or SIGTERM (Ctrl-C on Windows) shuts it down gracefully.
-Experimental in 0.15.
+Experimental in 0.16.
 
 **mcp serve flags:**
 

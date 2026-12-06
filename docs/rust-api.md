@@ -2,12 +2,12 @@
 
 Rusty BACnet is a workspace of library crates implementing the BACnet protocol stack (ASHRAE 135-2020). The [installation guide](https://jscott3201.github.io/rusty-bacnet/start/installation/#add-the-rust-crates) lists the crates each release publishes to crates.io.
 
-This reference follows the `dev` branch. At the `v0.15.0` tag it describes the
-published 0.15.0 crates, which the site's tutorials also target; see
-[docs.rs](https://docs.rs/bacnet-client/0.15.0/bacnet_client/) and the
+This reference follows the `dev` branch. At the `v0.16.0` tag it describes the
+published 0.16.0 crates, which the site's tutorials also target; see
+[docs.rs](https://docs.rs/bacnet-client/0.16.0/bacnet_client/) and the
 [installation guidance](../README.md#install). Changes merged after the release
 wait in [`changelog.d/`](../changelog.d/); to use them, follow
-[Build from source](https://jscott3201.github.io/rusty-bacnet/development/overview/#build-a-source-checkout).
+[Build from source](https://jscott3201.github.io/rusty-bacnet/development/build-from-source/).
 From 0.15.0 the workspace uses Rust edition 2024 and needs Rust 1.95 or newer
 (#1011); consumers keep their own edition.
 

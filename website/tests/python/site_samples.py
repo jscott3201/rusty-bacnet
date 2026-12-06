@@ -391,6 +391,7 @@ SAMPLES: dict[str, object] = {
         Skip("F", "benchmarks; run sequentially by hand"),
     "project/upgrading/v0-14.md::python -m pip install --upgrade rusty-bacnet==0.14.0": Skip("F", INSTALL),
     "project/upgrading/v0-15.md::python -m pip install --upgrade rusty-bacnet==0.15.0": Skip("F", INSTALL),
+    "project/upgrading/v0-16.md::python -m pip install --upgrade rusty-bacnet==0.16.0": Skip("F", INSTALL),
     "start/embedded.md::cargo run -p bacnet-mstp-core --example node": CargoRun((
         (r"^station 0: PassToken, \d+ frames received", r"^station 1: PassToken"),
         (r"^MS/TP: \d+ frames sent, \d+ received", r"router: 2 routes"),

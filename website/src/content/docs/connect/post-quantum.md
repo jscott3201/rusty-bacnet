@@ -3,10 +3,6 @@ title: "Post-quantum key exchange on BACnet/SC"
 description: "What protects a BACnet/SC connection, what a future quantum computer could and could not break, and what the hybrid key exchange changes."
 ---
 
-:::note[On `dev` after the release]
-This page describes the `dev` branch as of December 2026. The hybrid-first key exchange, the key-exchange and authentication policies and the session report are new on `dev` and ship in the next release; the released crates, wheel and executables don't have them. Two peers on the release, built with the project's default features, list their one hybrid group last and so settle on a classical group.
-:::
-
 This page explains the cryptography under BACnet/SC for a reader who is not a cryptographer: what protects a connection, what a large quantum computer would change, and what this stack does about it. To set the policy or read what a connection negotiated, go to [Configure BACnet/SC](/rusty-bacnet/connect/bacnet-sc/#choose-the-key-exchange-policy).
 
 ## What protects a BACnet/SC connection
@@ -83,9 +79,9 @@ The report describes the leaf certificate only, and the [BACnet/SC guide](/rusty
 
 ## What is implemented, and against what
 
-:::note[On `dev` after the release]
-The [implementation note](https://github.com/jscott3201/rusty-bacnet/blob/dev/docs/sc-post-quantum.md), dated 2026-12-04, records what this stack implements and against which documents: Annex AB.7.4 with addendum cd, TLS 1.3 (RFC 8446), ML-KEM (FIPS 203), the two hybrid groups as RFC 10024 defines them, and ML-DSA (FIPS 204), which the TLS library verifies beside the classical algorithms by default and which the opt-in `ml-dsa-required` policy requires. It also lists the library versions, what is not done and what has not been tested. The [`sc-check` note](https://github.com/jscott3201/rusty-bacnet/blob/dev/docs/sc-check.md#a-lab-pki-with-openssl) has OpenSSL recipes for a P-256 site, for [P-384 and RSA-3072 sites](https://github.com/jscott3201/rusty-bacnet/blob/dev/docs/sc-check.md#p-384-and-rsa-3072-sites) and for [an ML-DSA site](https://github.com/jscott3201/rusty-bacnet/blob/dev/docs/sc-check.md#an-ml-dsa-site).
-:::
+This page describes v0.16.0, the first release with the hybrid-first key exchange, the key-exchange and authentication policies and the session report. Two peers on an earlier release, built with the project's default features, list their one hybrid group last and so settle on a classical group.
+
+The [implementation note](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/sc-post-quantum.md), dated 2026-12-04, records what this stack implements and against which documents: Annex AB.7.4 with addendum cd, TLS 1.3 (RFC 8446), ML-KEM (FIPS 203), the two hybrid groups as RFC 10024 defines them, and ML-DSA (FIPS 204), which the TLS library verifies beside the classical algorithms by default and which the opt-in `ml-dsa-required` policy requires. It also lists the library versions, what is not done and what has not been tested. The [`sc-check` note](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/sc-check.md#a-lab-pki-with-openssl) has OpenSSL recipes for a P-256 site, for [P-384 and RSA-3072 sites](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/sc-check.md#p-384-and-rsa-3072-sites) and for [an ML-DSA site](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/sc-check.md#an-ml-dsa-site).
 
 ## Next steps
 

@@ -36,6 +36,6 @@ Turtle, and, when a profile allows it, write and revert values.
   names, and the confirmation state is sealed for its caller, single use
   and short-lived.
 
-Experimental in 0.15; the API (`McpServer`, `Policy`) may change in any
+Experimental in 0.16; the API (`McpServer`, `Policy`) may change in any
 release before 1.0. The design is
 [`docs/design/mcp.md`](https://github.com/jscott3201/rusty-bacnet/blob/dev/docs/design/mcp.md).

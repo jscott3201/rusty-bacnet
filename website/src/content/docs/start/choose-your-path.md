@@ -7,7 +7,7 @@ Rusty BACnet is a protocol stack with three user-facing entry points, not a desk
 
 ## Integrating more than a read?
 
-The [integration overview](/rusty-bacnet/integrate/overview/) covers shared endpoints, BACnet/SC setup, Network Port and Number controls. For repository work, [build from source](/rusty-bacnet/development/build-from-source/). The installation and start pages below target v0.15.0.
+The [integration overview](/rusty-bacnet/integrate/overview/) covers shared endpoints, BACnet/SC setup, Network Port and Number controls. For repository work, [build from source](/rusty-bacnet/development/build-from-source/). The installation and start pages below target v0.16.0.
 
 ## Start without hardware
 
@@ -55,6 +55,6 @@ Keep writes, alarm acknowledgments, device communication control, time synchroni
 
 ## Sources and release scope
 
-These instructions target **v0.15.0**. Source review is not a claim of hardware qualification.
+These instructions target **v0.16.0**. Source review is not a claim of hardware qualification.
 
-[Release](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.15.0) · [Workspace manifest](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/Cargo.toml) · [Python packaging](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/crates/rusty-bacnet/pyproject.toml).
+[Release](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.16.0) · [Workspace manifest](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/Cargo.toml) · [Python packaging](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/crates/rusty-bacnet/pyproject.toml).

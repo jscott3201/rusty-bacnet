@@ -5,7 +5,7 @@ description: "Treat certificate trust, local identities, and build features as e
 
 BACnet/SC setup combines a WebSocket/TLS connection with BACnet-specific identities and hub behavior. A successful TCP or TLS connection alone does not establish a complete BACnet/SC deployment.
 
-This guide covers CLI, Python and Rust setup, trust roles, durable device identity and failure stages. [Post-quantum key exchange on BACnet/SC](/rusty-bacnet/connect/post-quantum/) explains what the TLS layer protects and what its hybrid key exchange adds. The [upgrade guide](/rusty-bacnet/project/upgrading/v0-15/#wire-behavior) lists the release's changes to BACnet/SC liveness and timeouts.
+This guide covers CLI, Python and Rust setup, trust roles, durable device identity and failure stages. [Post-quantum key exchange on BACnet/SC](/rusty-bacnet/connect/post-quantum/) explains what the TLS layer protects and what its hybrid key exchange adds. The [upgrade guide](/rusty-bacnet/project/upgrading/v0-16/#wire-behavior) lists what the release changes for BACnet/SC on the wire: the hybrid key exchange, the new limits on certificate chains, control messages, broadcasts and pending handshakes, and per-peer limits counted by certificate.
 
 ## Before connecting
 
@@ -47,7 +47,7 @@ bacnet --sc \
 
 Replace every identity and path with an approved value for your network. The final VMAC is the **remote** target; `--sc-vmac` is the **local** node identity. Do not reuse the example VMAC or UUID throughout a deployment.
 
-The read targets the named peer without discovery. Check the [CLI transport reference](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/CLI.md#transport-variants) for parser and startup failures.
+The read targets the named peer without discovery. Check the [CLI transport reference](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/CLI.md#transport-variants) for parser and startup failures.
 
 ### Trust the hub's issuer, not the system roots
 
@@ -65,13 +65,11 @@ A hub always requires `ca_cert` and verifies each node's certificate; there is n
 
 Python `BACnetClient` and `BACnetServer` with `transport="sc"` require nonempty `sc_ca_cert`, `sc_client_cert`, `sc_client_key` and keyword-only `sc_device_uuid`. Load the latter as 16 bytes from caller-owned durable storage. Missing or invalid identity/credential presence fails construction; file loading and TLS configuration happen at async startup. A trusted hub's verification policy remains a separate fact.
 
-The [Python credential example](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/python-api.md#required-operational-credentials) and [UUID migration](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/python-api.md#sc-device-uuid-migration) are the signature authority. Local TLS configuration errors can be repaired at the same paths and retried within the documented boundary; this does not promise rollback after every later peer/dial failure.
+The [Python credential example](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/python-api.md#required-operational-credentials) and [UUID migration](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/python-api.md#sc-device-uuid-migration) are the signature authority. Local TLS configuration errors can be repaired at the same paths and retried within the documented boundary; this does not promise rollback after every later peer/dial failure.
 
 Rust uses `ScNodeTlsConfig` and the transport's configured device identity. Raw `ScTransport::new(ws, vmac)` is initially unconfigured; set a valid UUID before start. Because the caller can dial `ws` first, transport validation cannot undo that earlier connection. A shared endpoint uses `ScEndpointBuilder` with a caller-dialed TLS WebSocket; see [shared endpoints](/rusty-bacnet/integrate/shared-endpoints/).
 
-:::note[On `dev` after the release]
 `ScNodeTlsConfig::from_pem_files(ca, cert, key)` builds the configuration from the same three PEM files, and an error names the file at fault. Key memory: the Rust constructors clear the key file's text and every key they decode when they finish, on error paths too, and keep no copy of the key's PEM or DER in the configuration; it holds the parsed private key inside the TLS library, which clears that memory when the configuration drops. Not covered: the PEM decoder's own transient buffers, bytes or text you passed to `from_pem` (clear your own buffer), and Python `str` or `bytes` objects, which the interpreter owns.
-:::
 
 ## Know how idle links stay up
 
@@ -83,10 +81,6 @@ Two bounds on the accepting side are local settings:
 - **Hub liveness bound.** A hub probes a silent connector, and retires it only after 360 seconds with nothing received from it since the probe, so a dead connector stays listed for about eight minutes after its last frame. Set the bound with `ScHubProbePolicy::with_liveness_bound` in Rust or `probe_liveness_bound_ms` on Python's `ScHub`, up to one day. A bound under 300 seconds can retire a working connector whose heartbeat timeout is longer.
 
 ## Choose the key-exchange policy
-
-:::note[On `dev` after the release]
-This section is new on `dev` and ships in the next release. The release lists its one hybrid group last and has no policy setting.
-:::
 
 Every BACnet/SC connection here is TLS 1.3. A node and a hub offer two hybrid post-quantum key exchanges, X25519MLKEM768 and SecP256r1MLKEM768, ahead of the classical groups x25519, secp256r1 and secp384r1. A hybrid combines an elliptic-curve exchange with ML-KEM-768, so a session someone records today stays private later unless both parts are broken ([what that protects, and what it does not](/rusty-bacnet/connect/post-quantum/#what-a-quantum-computer-would-change)). The policy is one setting with the same three names everywhere: `--sc-key-exchange` on the `bacnet` command line (`key_exchange` in a TUI profile's `[sc]` table), the `sc_key_exchange=` keyword of Python's `BACnetClient`, `BACnetServer` and `ScEndpoint` (`key_exchange=` on `ScHub`), and in Rust `ScNodeTlsConfig::with_key_exchange_policy` and `ScHubTlsConfig::with_key_exchange_policy`, which take an `ScKeyExchangePolicy`. The command line and Python spell the values `prefer-hybrid`, `classical-only` and `hybrid-required`.
 
@@ -111,10 +105,6 @@ To see what a link uses, read `key_exchange_policy` and `key_exchange` in a node
 
 ## Require ML-DSA authentication
 
-:::note[On `dev` after the release]
-This section is new on `dev` and ships in the next release. The release has no authentication policy.
-:::
-
 The authentication policy decides which signatures a node or hub verifies, in the peer's certificates and in its handshake. It has the same two names everywhere. `any-supported`, the default, verifies every scheme the TLS library supports, classical and ML-DSA alike. `ml-dsa-required` signs with and verifies ML-DSA-65 and ML-DSA-87 alone (FIPS 204), and refuses a peer whose certificates or key are of any other algorithm. Set it with `--sc-authentication` on the `bacnet` command line (`authentication` in a TUI profile's `[sc]` table, or the profile editor's **Auth policy** field), the `sc_authentication=` keyword of Python's `BACnetClient`, `BACnetServer` and `ScEndpoint` (`authentication=` on `ScHub`), and in Rust `with_authentication_policy` on `ScNodeTlsConfig` or `ScHubTlsConfig`, which takes an `ScAuthenticationPolicy`: `AnySupported` or `MlDsaRequired`.
 
 `ml-dsa-required` is never a default and does not interoperate with other vendors' devices: the required TLS profile's one signature is ECDSA on P-256, so a device that implements only that profile is refused. Set it only on a site where every BACnet/SC device verifies ML-DSA. It needs:
@@ -133,17 +123,9 @@ ML-DSA certificates and signatures are several kilobytes each, so a handshake ca
 
 ## Limit the certificates a peer presents
 
-:::note[On `dev` after the release]
-This section is new on `dev` and ships in the next release. The release does not count a peer's certificates; only the TLS library's cap on a handshake message's size applies.
-:::
-
 Each end also caps how many certificates the other may present in its handshake, its own included: 4 by default, room for a leaf and up to three issuing CAs, where a site chain is usually two or three. Set it from 1 to 16 with `--sc-peer-chain-limit` on the `bacnet` command line (`peer_chain_limit` in a TUI profile's `[sc]` table), `peer_chain_limit=` on Python's `ScHub`, `sc_peer_chain_limit=` on `BACnetClient`, `BACnetServer` and `ScEndpoint`, or `with_peer_chain_limit(ScPeerChainLimit)` on either Rust configuration. A longer chain is refused on its count before any certificate in it is checked, and no session is kept for it. A hub counts each refusal in `peer_chain_refusals` under its status outcomes; a node's failed dial names the count and the limit, and its report of the untrusted peer keeps only the first limit + 1 certificates. Only the refusing end learns the count: a node whose own chain a hub refuses finishes its TLS 1.3 handshake first, then reads a `certificate_unknown` alert, reported as `BadCertificate`, during the WebSocket upgrade, with no count and no limit, the same as any other refusal of its certificate. The setting counts certificates, not bytes: the TLS library already caps each handshake message just under 64 KiB. Each connection's [report](#read-what-a-connection-negotiated) keeps the limit it was made under, so a limit changed later does not change what an open connection reports.
 
 ## Check the hub's name, or pin its key
-
-:::note[On `dev` after the release]
-This section is new on `dev` and ships in the next release. The release always checks the hub's name and has no setting for it or for key pins.
-:::
 
 By default a node's hub dial also checks that the hub's certificate names the host in the hub URL: a DNS name for a host name, an IP address for an address. Annex AB.7.4 leaves name checks to the installation, so this goes past its default. A hub certificate without that name is refused with "hub certificate is for another host"; every other check has passed by then, and the error lists the names the certificate carries. Reissue the certificate with the name, or dial a name it carries.
 
@@ -158,10 +140,6 @@ bacnet sc-check --sc-cert hub-cert.pem --json
 Each certificate in the report has its `spki_sha256`. With the check off or a pin set, hub dials resume no TLS session, so each one runs every check. The session report's `peer_name` and `key_pin` say what each connection learned, and the TUI's preview asks for `y` on "Hub name check off" and, without a pin, on "No key pin".
 
 ## Read what a connection negotiated
-
-:::note[On `dev` after the release]
-This section is new on `dev` and ships in the next release.
-:::
 
 Every TLS connection carries a report, `ScTlsSession`, captured once when its handshake finishes. A node reads it from `ScTransport::tls_session()` (or `ScTlsPeerInfo::session()`); a hub lists one per registered client with `ScHub::sessions()`, and counts them in `hybrid_sessions` and `classical_sessions` of `ScHubStatus`. A direct listener lists one per accepted peer with `DirectListener::sessions()`. That list is Rust only, because Python, the CLI, the TUI and the MCP server host no direct listener.
 
@@ -299,7 +277,7 @@ Zero-limit rejection is a bounded local policy, not a claim that all positive li
 
 ## Keep transport identity separate from operation authority
 
-A successful TLS connection authenticates a peer; it doesn't authorize a write or a control request. Decide that in the server's policy: [Restrict who can change a device](/rusty-bacnet/integrate/security/) covers which requests carry a verified certificate principal (direct connections only, not hub-relayed or routed ones), the hub admission and rate limits, and what Python exposes. Outgoing client transactions retain their documented correlation/routing rules, not a universal same-leaf continuity guarantee.
+A successful TLS connection authenticates a peer; it doesn't authorize a write or a control request. Decide that in the server's policy: [Restrict who can change a device](/rusty-bacnet/integrate/security/) covers which requests carry a verified certificate principal (direct connections only, not hub-relayed or routed ones), the hub admission and rate limits, and what Python exposes. The server's per-peer request limits count a direct peer by that same verified certificate, not by its VMAC, so direct peers that present one certificate share one quota; give each node its own certificate. Outgoing client transactions retain their documented correlation/routing rules, not a universal same-leaf continuity guarantee.
 
 Passive Number replies, including replies to direct queries, use the Hub broadcast path. These controls do not add configured SC Network Port authority or control-origin authorization.
 
@@ -311,10 +289,10 @@ These instructions explain configuration boundaries. They are not a certificate-
 
 ## Sources and release scope
 
-These instructions target **v0.15.0**, apart from the notes, and the sections they open, marked as on `dev` after the release. Source review is not a claim of hardware qualification.
+These instructions target **v0.16.0**. Source review is not a claim of hardware qualification.
 
-[CLI SC transport](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/CLI.md#transport-variants) · [CLI flags](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/crates/bacnet-cli/src/args.rs) · [Python credentials](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/python-api.md#required-operational-credentials) · [SC example](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/examples/python/sc_secure_connect.py).
+[CLI SC transport](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/CLI.md#transport-variants) · [CLI flags](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/crates/bacnet-cli/src/args.rs) · [Python credentials](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/python-api.md#required-operational-credentials) · [SC example](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/examples/python/sc_secure_connect.py).
 
 ## Next steps
 
-[SC Rust contracts](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/rust-api.md#bacnetsc-client-transport) · [Post-quantum key exchange](/rusty-bacnet/connect/post-quantum/) · [Shared endpoints](/rusty-bacnet/integrate/shared-endpoints/) · [Transport evidence](/rusty-bacnet/reference/transports/) · [Network Number controls](/rusty-bacnet/integrate/network-ports/)
+[SC Rust contracts](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/rust-api.md#bacnetsc-client-transport) · [Post-quantum key exchange](/rusty-bacnet/connect/post-quantum/) · [Shared endpoints](/rusty-bacnet/integrate/shared-endpoints/) · [Transport evidence](/rusty-bacnet/reference/transports/) · [Network Number controls](/rusty-bacnet/integrate/network-ports/)
