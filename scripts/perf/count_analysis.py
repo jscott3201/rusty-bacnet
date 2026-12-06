@@ -76,9 +76,19 @@ Gates (#1979 decision, 2026-11-02; the gated figure from #2555's,
   adding calls (a size crossing a bin) is reported only, with a note under
   the table when the allocator's change exceeds the total's own floor;
 - acceptance needs every row to pass, rp, wp and rpm on both runtimes when
-  any round trip runs, only known, requested aimed workloads, and the same
+  any round trip runs, node-rp, node-wp and node-rpm on both when any node
+  round trip runs, only known, requested aimed workloads, and the same
   hash-map keys in every run. A run of fewer round trips judges its rows
-  but can't accept a change, however they come out.
+  but can't accept a change, however they come out; nor can a run of the
+  node round trips alone, since the standalone ones stay the standing check.
+
+The round trips come in two families of rows. The standalone ones (rp, wp,
+rpm: `counts`) go from a standalone `BACnetClient` to a standalone
+`BACnetServer`. The node ones (node-rp, node-wp, node-rpm: `node-counts`,
+#2617) send the same requests from the seated client of one
+`EndpointSession` to the seated server of another, so a node row less its
+standalone row is what the node's path costs. Both are judged by the same
+gates, row by row.
 
 The allocator's functions are glibc's, as the image scripts/perf/Dockerfile
 pins names them: its valgrind package depends on libc6-dbg, which gives the
@@ -127,7 +137,11 @@ import re
 import statistics
 from pathlib import Path
 
-ROUND_TRIP = ("rp", "wp", "rpm")
+# The round trips: the standalone family (`counts`) and the node family
+# (`node-counts`, #2617), which sends the same requests between two nodes.
+STANDALONE = ("rp", "wp", "rpm")
+NODE = tuple(f"node-{workload}" for workload in STANDALONE)
+ROUND_TRIP = STANDALONE + NODE
 CODEC = (
     "encode_read_property_request",
     "decode_read_property_request",
@@ -772,16 +786,23 @@ def coverage_problems(rows, aimed):
     present = {(r["workload"], r["runtime"]) for r in rows}
     problems = []
     # The no-regression check is about the round trips: a codec-only run
-    # can't show that nothing got worse.
+    # can't show that nothing got worse. The standalone round trips are the
+    # standing check, so a run of any round trip, node ones included, needs
+    # them all; one of any node round trip needs those all too.
     if regression_only(aimed) or any(w in ROUND_TRIP for w, _ in present):
-        for workload in ROUND_TRIP:
-            for runtime in RUNTIMES:
-                if (workload, runtime) not in present:
-                    problems.append(f"round trips need rp, wp and rpm on ct and mt; {workload}/{runtime} is missing")
+        problems += family_gaps(STANDALONE, present, "round trips need rp, wp and rpm on ct and mt")
+    if any(w in NODE for w, _ in present):
+        problems += family_gaps(NODE, present, "node round trips need node-rp, node-wp and node-rpm on ct and mt")
     for workload in () if regression_only(aimed) else aimed:
         if not any(w == workload for w, _ in present):
             problems.append(f"aimed workload {workload} has no rows")
     return problems
+
+
+def family_gaps(family, present, need):
+    """One problem per row of `family`, on each runtime, that `present` lacks."""
+    return [f"{need}; {workload}/{runtime} is missing"
+            for workload in family for runtime in RUNTIMES if (workload, runtime) not in present]
 
 
 RUNTIMES = ("ct", "mt")
