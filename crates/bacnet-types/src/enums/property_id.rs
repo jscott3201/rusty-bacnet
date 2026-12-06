@@ -606,6 +606,23 @@ bacnet_enum! {
     /// How long, in milliseconds, a Lighting Output takes to follow a change
     /// of its trims (Addendum 135-2020ca part 5, numbered by its errata).
     const TRIM_FADE_TIME = 4194337 => 24;
+    // 4194338-4194340: device address proxy (Addendum 135-2020bx).
+    const DEVICE_ADDRESS_PROXY_ENABLE = 4194338 => 27;
+    const DEVICE_ADDRESS_PROXY_TABLE = 4194339 => 27;
+    const DEVICE_ADDRESS_PROXY_TIMEOUT = 4194340 => 27;
+    // 4194341-4194342: Lighting Output on values (Addendum 135-2020cj).
+    const DEFAULT_ON_VALUE = 4194341 => 28;
+    const LAST_ON_VALUE = 4194342 => 28;
+    // 4194343-4194348: authorization (Addendum 135-2020cp).
+    const AUTHORIZATION_CACHE = 4194343 => 29;
+    const AUTHORIZATION_GROUPS = 4194344 => 29;
+    const AUTHORIZATION_POLICY = 4194345 => 29;
+    const AUTHORIZATION_SCOPE = 4194346 => 29;
+    const AUTHORIZATION_SERVER = 4194347 => 29;
+    const AUTHORIZATION_STATUS = 4194348 => 29;
+    /// Defined by Addendum 135-2020bx without a number; Addendum
+    /// 135-2020cp's list numbers it.
+    const MAX_PROXIED_I_AMS_PER_SECOND = 4194349 => 27;
 }
 
 #[cfg(feature = "serde")]

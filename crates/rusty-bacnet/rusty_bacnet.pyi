@@ -636,6 +636,18 @@ class PropertyIdentifier:
     HIGH_END_TRIM: PropertyIdentifier
     LOW_END_TRIM: PropertyIdentifier
     TRIM_FADE_TIME: PropertyIdentifier
+    DEVICE_ADDRESS_PROXY_ENABLE: PropertyIdentifier
+    DEVICE_ADDRESS_PROXY_TABLE: PropertyIdentifier
+    DEVICE_ADDRESS_PROXY_TIMEOUT: PropertyIdentifier
+    DEFAULT_ON_VALUE: PropertyIdentifier
+    LAST_ON_VALUE: PropertyIdentifier
+    AUTHORIZATION_CACHE: PropertyIdentifier
+    AUTHORIZATION_GROUPS: PropertyIdentifier
+    AUTHORIZATION_POLICY: PropertyIdentifier
+    AUTHORIZATION_SCOPE: PropertyIdentifier
+    AUTHORIZATION_SERVER: PropertyIdentifier
+    AUTHORIZATION_STATUS: PropertyIdentifier
+    MAX_PROXIED_I_AMS_PER_SECOND: PropertyIdentifier
 
     @staticmethod
     def from_raw(value: int) -> PropertyIdentifier: ...
@@ -1307,6 +1319,8 @@ class EngineeringUnits(enum.IntEnum):
     YARDS: EngineeringUnits
     MILES: EngineeringUnits
     NAUTICAL_MILES: EngineeringUnits
+    NANOGRAMS: EngineeringUnits
+    MICROGRAMS: EngineeringUnits
     METRIC_TONNES: EngineeringUnits
     SHORT_TONS: EngineeringUnits
     LONG_TONS: EngineeringUnits
@@ -1347,11 +1361,14 @@ class EngineeringUnits(enum.IntEnum):
     MEGAJOULES_PER_HOUR: EngineeringUnits
     MEGAJOULES_PER_DAY: EngineeringUnits
     DEGREES_CELSIUS_PER_DAY: EngineeringUnits
+    KELVIN_PER_DAY: EngineeringUnits
     DEGREES_FAHRENHEIT_PER_DAY: EngineeringUnits
     DELTA_DEGREES_CELSIUS: EngineeringUnits
     MILLION_CUBIC_FEET_PER_MINUTE: EngineeringUnits
     MILLION_CUBIC_FEET_PER_DAY: EngineeringUnits
     IMPERIAL_GALLONS_PER_SECOND: EngineeringUnits
+    IMPERIAL_GALLONS_PER_HOUR: EngineeringUnits
+    IMPERIAL_GALLONS_PER_DAY: EngineeringUnits
     LITERS_PER_DAY: EngineeringUnits
     US_GALLONS_PER_SECOND: EngineeringUnits
     US_GALLONS_PER_DAY: EngineeringUnits
@@ -1360,6 +1377,8 @@ class EngineeringUnits(enum.IntEnum):
     PERCENT_PER_DAY: EngineeringUnits
     PER_MILLION: EngineeringUnits
     PER_BILLION: EngineeringUnits
+    MICROGRAMS_PER_GRAM: EngineeringUnits
+    NANOGRAMS_PER_GRAM: EngineeringUnits
     MICROGRAMS_PER_KILOGRAM: EngineeringUnits
     NANOGRAMS_PER_KILOGRAM: EngineeringUnits
     MILLIGRAMS_PER_MILLILITER: EngineeringUnits
@@ -1397,6 +1416,10 @@ class EngineeringUnits(enum.IntEnum):
     AMPERE_SQUARED_HOUR_PULSE_VALUE: EngineeringUnits
     CUBIC_METER_PULSE_VALUE: EngineeringUnits
     GIGAWATTS: EngineeringUnits
+    GIGAJOULES: EngineeringUnits
+    TERAJOULES: EngineeringUnits
+    GIGAWATT_HOURS: EngineeringUnits
+    GIGAWATT_REACTIVE_HOURS: EngineeringUnits
     BITS_PER_SECOND: EngineeringUnits
     KILOBITS_PER_SECOND: EngineeringUnits
     MEGABITS_PER_SECOND: EngineeringUnits

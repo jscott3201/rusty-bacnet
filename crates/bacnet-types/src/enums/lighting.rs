@@ -12,6 +12,8 @@ bacnet_enum! {
     const WARN_OFF = 3;
     const WARN_RELINQUISH = 4;
     const STOP = 5;
+    /// Addendum 135-2020cj.
+    const TOGGLE = 6 => 28;
 }
 
 bacnet_enum! {
@@ -29,6 +31,11 @@ bacnet_enum! {
     const WARN_OFF = 8;
     const WARN_RELINQUISH = 9;
     const STOP = 10;
+    // 11-14: Addendum 135-2020cj.
+    const RESTORE_ON = 11 => 28;
+    const DEFAULT_ON = 12 => 28;
+    const TOGGLE_RESTORE = 13 => 28;
+    const TOGGLE_DEFAULT = 14 => 28;
 }
 
 bacnet_enum! {

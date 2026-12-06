@@ -53,6 +53,8 @@ bacnet_enum! {
     const CONFIRMED_COV_NOTIFICATION_MULTIPLE = 31;
     const CONFIRMED_AUDIT_NOTIFICATION = 32;
     const AUDIT_LOG_QUERY = 33;
+    /// Addendum 135-2020cp.
+    const AUTH_REQUEST = 34 => 29;
 }
 
 bacnet_enum! {

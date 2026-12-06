@@ -307,8 +307,8 @@ bacnet_enum! {
     const DEGREES_PLATO = 47820;
     const SPECIFIC_GRAVITY = 47821;
     const EUROPEAN_BREWING_CONVENTION = 47822;
-    // 47823-47967: units added by Addendum 135-2020cn; the values it skips
-    // stay unnamed. 47968-47981 are in ASHRAE's data types file but in no
+    // 47823-47967: units added by Addendum 135-2020cn; the two values it
+    // skips, 47813 and 47957, stay unnamed. 47968-47981 are in ASHRAE's data types file but in no
     // addendum this crate's sources hold, so their revision is not
     // confirmed.
     const PER_DAY = 47823 => 26;
@@ -316,6 +316,8 @@ bacnet_enum! {
     const YARDS = 47825 => 26;
     const MILES = 47826 => 26;
     const NAUTICAL_MILES = 47827 => 26;
+    const NANOGRAMS = 47828 => 26;
+    const MICROGRAMS = 47829 => 26;
     const METRIC_TONNES = 47830 => 26;
     const SHORT_TONS = 47831 => 26;
     const LONG_TONS = 47832 => 26;
@@ -356,11 +358,14 @@ bacnet_enum! {
     const MEGAJOULES_PER_HOUR = 47867 => 26;
     const MEGAJOULES_PER_DAY = 47868 => 26;
     const DEGREES_CELSIUS_PER_DAY = 47869 => 26;
+    const KELVIN_PER_DAY = 47870 => 26;
     const DEGREES_FAHRENHEIT_PER_DAY = 47871 => 26;
     const DELTA_DEGREES_CELSIUS = 47872 => 26;
     const MILLION_CUBIC_FEET_PER_MINUTE = 47873 => 26;
     const MILLION_CUBIC_FEET_PER_DAY = 47874 => 26;
     const IMPERIAL_GALLONS_PER_SECOND = 47875 => 26;
+    const IMPERIAL_GALLONS_PER_HOUR = 47876 => 26;
+    const IMPERIAL_GALLONS_PER_DAY = 47877 => 26;
     const LITERS_PER_DAY = 47878 => 26;
     const US_GALLONS_PER_SECOND = 47879 => 26;
     const US_GALLONS_PER_DAY = 47880 => 26;
@@ -369,6 +374,8 @@ bacnet_enum! {
     const PERCENT_PER_DAY = 47883 => 26;
     const PER_MILLION = 47884 => 26;
     const PER_BILLION = 47885 => 26;
+    const MICROGRAMS_PER_GRAM = 47886 => 26;
+    const NANOGRAMS_PER_GRAM = 47887 => 26;
     const MICROGRAMS_PER_KILOGRAM = 47888 => 26;
     const NANOGRAMS_PER_KILOGRAM = 47889 => 26;
     const MILLIGRAMS_PER_MILLILITER = 47890 => 26;
@@ -410,6 +417,10 @@ bacnet_enum! {
     const AMPERE_SQUARED_HOUR_PULSE_VALUE = 47922 => 26;
     const CUBIC_METER_PULSE_VALUE = 47923 => 26;
     const GIGAWATTS = 47924 => 26;
+    const GIGAJOULES = 47925 => 26;
+    const TERAJOULES = 47926 => 26;
+    const GIGAWATT_HOURS = 47927 => 26;
+    const GIGAWATT_REACTIVE_HOURS = 47928 => 26;
     const BITS_PER_SECOND = 47929 => 26;
     const KILOBITS_PER_SECOND = 47930 => 26;
     const MEGABITS_PER_SECOND = 47931 => 26;

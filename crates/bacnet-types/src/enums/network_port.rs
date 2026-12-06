@@ -47,6 +47,12 @@ bacnet_enum! {
     // 8-9: Addendum 135-2020cc.
     const GENERATE_CSR_FILE = 8 => 24;
     const VALIDATE_CHANGES = 9 => 24;
+    /// Added by Addendum 135-2020bx, which numbered it 8. The 135-2024
+    /// errata summary of 2026-06-10 (item 16) keeps 8 and 9 for the two
+    /// commands above and puts this one at 10. The first 135-2024 print
+    /// numbered the three differently and some stacks still follow it, so
+    /// a peer may send 8 meaning this command.
+    const RESTART_DEVICE_DISCOVERY = 10 => 27;
 }
 
 bacnet_enum! {

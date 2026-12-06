@@ -309,7 +309,8 @@ fn escalator_operation_direction_values_match_clause_21() {
 
 /// 135-2020 Clause 21 (`BACnetBinaryLightingPV ::= ENUMERATED`): the set is
 /// off/on/warn/warn-off/warn-relinquish/stop. There is no "fade-on" value —
-/// 4 is warn-relinquish and 5 is stop.
+/// 4 is warn-relinquish and 5 is stop. Addendum 135-2020cj adds toggle, 6
+/// (#2848).
 #[test]
 fn binary_lighting_pv_values_match_clause_21() {
     assert_production_values!(
@@ -321,6 +322,7 @@ fn binary_lighting_pv_values_match_clause_21() {
             ("WARN_OFF", 3),
             ("WARN_RELINQUISH", 4),
             ("STOP", 5),
+            ("TOGGLE", 6),
         ],
     );
 }

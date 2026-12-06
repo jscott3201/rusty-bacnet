@@ -168,6 +168,8 @@ bacnet_enum! {
     const UNCONFIRMED_AUDIT_NOTIFICATION = 46;
     const WHO_AM_I = 47;
     const YOU_ARE = 48;
+    /// Addendum 135-2020cp.
+    const AUTH_REQUEST = 49 => 29;
 }
 
 impl ServiceSupported {
@@ -211,6 +213,7 @@ impl ServiceSupported {
             31 => Self::CONFIRMED_COV_NOTIFICATION_MULTIPLE,
             32 => Self::CONFIRMED_AUDIT_NOTIFICATION,
             33 => Self::AUDIT_LOG_QUERY,
+            34 => Self::AUTH_REQUEST,
             _ => return None,
         })
     }
@@ -326,7 +329,7 @@ mod tests {
             ServiceSupported::from_confirmed_choice(ConfirmedServiceChoice::from_raw(13)).is_none()
         );
         assert!(
-            ServiceSupported::from_confirmed_choice(ConfirmedServiceChoice::from_raw(34)).is_none()
+            ServiceSupported::from_confirmed_choice(ConfirmedServiceChoice::from_raw(35)).is_none()
         );
         assert!(
             ServiceSupported::from_unconfirmed_choice(UnconfirmedServiceChoice::from_raw(15))

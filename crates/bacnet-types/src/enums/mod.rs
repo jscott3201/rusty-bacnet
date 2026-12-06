@@ -217,3 +217,6 @@ pub use resolve::*;
 // The tests resolve values, which needs alloc.
 #[cfg(all(test, feature = "alloc"))]
 mod tests;
+// The values named through revision 30 (#2848).
+#[cfg(all(test, feature = "alloc"))]
+mod later_names_tests;

@@ -843,6 +843,19 @@ mod tests {
             (P::HIGH_END_TRIM, 4_194_335, R24),
             (P::LOW_END_TRIM, 4_194_336, R24),
             (P::TRIM_FADE_TIME, 4_194_337, R24),
+            // Addenda 135-2020bx (27), cj (28) and cp (29): past the ladder.
+            (P::DEVICE_ADDRESS_PROXY_ENABLE, 4_194_338, None),
+            (P::DEVICE_ADDRESS_PROXY_TABLE, 4_194_339, None),
+            (P::DEVICE_ADDRESS_PROXY_TIMEOUT, 4_194_340, None),
+            (P::DEFAULT_ON_VALUE, 4_194_341, None),
+            (P::LAST_ON_VALUE, 4_194_342, None),
+            (P::AUTHORIZATION_CACHE, 4_194_343, None),
+            (P::AUTHORIZATION_GROUPS, 4_194_344, None),
+            (P::AUTHORIZATION_POLICY, 4_194_345, None),
+            (P::AUTHORIZATION_SCOPE, 4_194_346, None),
+            (P::AUTHORIZATION_SERVER, 4_194_347, None),
+            (P::AUTHORIZATION_STATUS, 4_194_348, None),
+            (P::MAX_PROXIED_I_AMS_PER_SECOND, 4_194_349, None),
         ];
         for (property, raw, revision) in table {
             assert_eq!(property.to_raw(), raw, "{property}");
