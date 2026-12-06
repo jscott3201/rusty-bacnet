@@ -20,7 +20,7 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseC
 
 use super::STOP_SEND_BUDGET;
 use crate::port::TransportPort;
-use crate::sc::direct_membership::{DirectMembership, DirectRole, Membership};
+use crate::sc::direct_membership::{Claim, DirectMembership, DirectRole, Membership};
 use crate::sc::direct_pool::PooledDirect;
 use crate::sc::direct_socket::DirectSocket;
 use crate::sc::{ScDisconnectCause, ScEvent, ScTransport};
@@ -313,7 +313,13 @@ async fn direct_link() -> (Arc<Membership>, tokio::task::JoinHandle<()>, PeerWs)
     let peer = peer.await.unwrap();
     let owner = Arc::new(DirectMembership::default());
     let member = owner
-        .reserve([2; 16], [2; 6], [1; 16], [1; 6], DirectRole::Outbound, 16)
+        .reserve(
+            Claim::unverified([2; 16], [2; 6]),
+            [1; 16],
+            [1; 6],
+            DirectRole::Outbound,
+            16,
+        )
         .unwrap()
         .commit();
     let permits = Arc::new(tokio::sync::Semaphore::new(1));

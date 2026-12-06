@@ -148,6 +148,9 @@ enum Sent {
 struct Written(Arc<std::sync::Mutex<Vec<Sent>>>);
 impl DirectWs for Written {
     type Read = OneFrame;
+    async fn send_ping(&mut self, _payload: &[u8]) -> Result<(), ()> {
+        Ok(())
+    }
     async fn send_data(&mut self, data: &[u8]) -> Result<(), ()> {
         let function = decode_sc_message(data).unwrap().function;
         self.0.lock().unwrap().push(Sent::Data(function));

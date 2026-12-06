@@ -3,7 +3,15 @@
 //! Reservations protect both identities while Accept is in flight. No network
 //! I/O runs under this lock. Only commit retires an incumbent; dropping an
 //! uncommitted reservation is rollback. Generations never repeat in this process.
+//!
+//! **Same holder (#2954).** The Device UUID and VMAC are a peer's own claims,
+//! so a claim on an established member's UUID is honoured only for the
+//! [`Claim::holder`] that member has: the certificate principal its TLS
+//! handshake verified. [`DirectMembership::reserve`] is the one place the
+//! holders are compared. Accepted and dialled connections share this registry
+//! and its VMAC routes, so the rule holds across both roles.
 use super::direct_egress::{DirectEgress, DirectWrite};
+use crate::port::ScPrincipal;
 use crate::sc_frame::Vmac;
 use bacnet_types::sync::MutexExt;
 use std::collections::HashMap;
@@ -28,14 +36,46 @@ pub(crate) enum DirectRole {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
     DuplicateVmac,
+    /// The claimed UUID belongs to an established member with another
+    /// holder (#2954). On the wire it is the duplicate-VMAC refusal.
+    OtherHolder,
     Resources,
     Busy,
+}
+
+/// What a connecting peer claims, and who it proved to be.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Claim {
+    pub(crate) uuid: Uuid,
+    pub(crate) vmac: Vmac,
+    /// The leaf-certificate principal the TLS handshake verified: the same
+    /// [`ScPrincipal`] request admission uses (#2936), so a renewed
+    /// certificate is another holder. `None` only for a connection dialled
+    /// through a custom factory, which proves nothing to this node: such
+    /// connections are one holder among themselves, as before #2954, and
+    /// never the holder of a certificate-bearing connection. A custom dial
+    /// factory proves no identity, so `None` matches only `None`. An
+    /// accepted connection always has a principal.
+    pub(crate) holder: Option<ScPrincipal>,
+}
+
+impl Claim {
+    /// A claim with no certificate evidence behind it: a custom dial's.
+    #[cfg(test)]
+    pub(crate) fn unverified(uuid: Uuid, vmac: Vmac) -> Self {
+        Self {
+            uuid,
+            vmac,
+            holder: None,
+        }
+    }
 }
 
 struct Entry {
     generation: u64,
     uuid: Uuid,
     vmac: Vmac,
+    holder: Option<ScPrincipal>,
     role: DirectRole,
     retired: watch::Sender<bool>,
     route: Option<DirectEgress>,
@@ -51,14 +91,23 @@ struct Entry {
 #[derive(Clone)]
 pub(crate) struct DirectSession {
     pub(crate) peer_address: std::net::SocketAddr,
+    /// The verified leaf certificate's principal: the holder of whatever
+    /// this connection claims (#2954).
+    pub(crate) principal: ScPrincipal,
     pub(crate) tls: Arc<crate::sc::ScTlsSession>,
 }
 
 #[cfg(all(test, feature = "sc-tls"))]
 impl DirectSession {
     /// A session from `peer_address`, for tests that run the Connect
-    /// exchange without a TLS handshake.
+    /// exchange without a TLS handshake. Every such session has the one
+    /// test principal.
     pub(crate) fn for_tests(peer_address: std::net::SocketAddr) -> Self {
+        Self::for_tests_as(peer_address, ScPrincipal::from_leaf_sha256([0x5c; 32]))
+    }
+
+    /// [`for_tests`](Self::for_tests), as the holder `principal`.
+    pub(crate) fn for_tests_as(peer_address: std::net::SocketAddr, principal: ScPrincipal) -> Self {
         use crate::sc::{
             ScCertificateAlgorithms, ScKeyExchangePolicy, ScPublicKeyAlgorithm,
             ScSignatureAlgorithm, ScTlsSession,
@@ -70,6 +119,7 @@ impl DirectSession {
         let tls = ScTlsSession::for_tests(ScKeyExchangePolicy::PreferHybrid, None, leaf);
         Self {
             peer_address,
+            principal,
             tls: Arc::new(tls),
         }
     }
@@ -88,15 +138,26 @@ pub(crate) struct DirectMembership {
 }
 
 impl DirectMembership {
+    /// Reserve `claim`'s UUID and VMAC for a connection that is about to
+    /// be established.
+    ///
+    /// The holders are compared here and nowhere else. A reservation shuts
+    /// out every other claim on its UUID or VMAC until it is committed or
+    /// dropped, and only a commit adds an established entry, so the member
+    /// a commit retires is one this call found to have the same holder (or
+    /// none was there). A reservation retires nothing: a peer that stalls
+    /// between its Connect-Request and the Accept delays other claims on
+    /// its own two identities, for the connect wait at most, and leaves an
+    /// incumbent in place.
     pub(crate) fn reserve(
         self: &Arc<Self>,
-        uuid: Uuid,
-        vmac: Vmac,
+        claim: Claim,
         local_uuid: Uuid,
         local_vmac: Vmac,
         role: DirectRole,
         cap: usize,
     ) -> Result<Reservation, Refusal> {
+        let Claim { uuid, vmac, holder } = claim;
         let mut state = self.state.locked();
         if state.sealed {
             return Err(Refusal::Resources);
@@ -110,6 +171,16 @@ impl DirectMembership {
                 .any(|e| e.vmac == vmac && e.uuid != uuid)
         {
             return Err(Refusal::DuplicateVmac);
+        }
+        // Replacing a member by its UUID is for that member's holder alone
+        // (#2954). Its VMAC under another UUID was refused just above,
+        // whoever asks.
+        if state
+            .established
+            .values()
+            .any(|e| e.uuid == uuid && e.holder != holder)
+        {
+            return Err(Refusal::OtherHolder);
         }
         // A competing attempt for either identity waits by retrying a later
         // connection; bounded admission never queues unlimited reservations.
@@ -143,6 +214,7 @@ impl DirectMembership {
                 generation,
                 uuid,
                 vmac,
+                holder,
                 role,
                 retired,
                 route: None,
@@ -257,6 +329,9 @@ impl Reservation {
             .map(|e| e.generation);
         if let Some(previous) = previous {
             let old = state.established.remove(&previous).unwrap();
+            // `reserve` compared them, and nothing can have taken the UUID
+            // since: see there.
+            debug_assert!(old.holder == entry.holder, "a commit keeps the holder");
             old.retired.send_replace(true);
         }
         let member = Arc::new_cyclic(|weak| {
@@ -358,3 +433,7 @@ pub(crate) fn bare_control(
     );
     bytes
 }
+
+#[cfg(test)]
+#[path = "direct_same_holder_tests.rs"]
+mod direct_same_holder_tests;

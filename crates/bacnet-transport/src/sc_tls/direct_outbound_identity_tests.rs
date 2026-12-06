@@ -118,10 +118,36 @@ async fn outbound_verified_leaf_full_and_resumed_tls_have_new_incarnations() {
     transport.stop().await.unwrap();
 }
 
+/// One accepted connection that claims the dialled peer's VMAC and UUID
+/// with the certificate in `tls`: the socket and the reply to its Connect.
+async fn claim_dialled_identity(
+    local: &DirectListener,
+    tls: ScNodeTlsConfig,
+) -> (TlsWebSocket, ScConnection, ScMessage) {
+    let ws = TlsWebSocket::connect_direct(&direct_url(&local.local_addr()), tls)
+        .await
+        .unwrap();
+    let mut connection = ScConnection::new(LISTENER_VMAC, LISTENER_UUID);
+    let mut wire = BytesMut::new();
+    encode_sc_message(&mut wire, &connection.build_connect_request());
+    ws.send(&wire).await.unwrap();
+    let reply = decode_sc_message(&ws.recv().await.unwrap()).unwrap();
+    (ws, connection, reply)
+}
+
 #[tokio::test]
 async fn outbound_admitted_identity_survives_accepted_replacement_but_reply_never_retargets() {
     let ca = TestCa::generate();
-    let (mut remote, mut remote_rx) = start_listener(&ca, |c| c).await;
+    // The dialled peer's certificate: the holder of the outbound entry.
+    let remote_tls = ca.node_config(vec!["localhost".into(), "127.0.0.1".into()]);
+    let (mut remote, mut remote_rx) = DirectListener::start(DirectAcceptConfig::new(
+        loopback_addr(),
+        LISTENER_VMAC,
+        LISTENER_UUID,
+        remote_tls.clone(),
+    ))
+    .await
+    .unwrap();
     let (ws, hub) = LoopbackWebSocket::pair();
     let config = DirectAcceptConfig::new(
         loopback_addr(),
@@ -147,24 +173,35 @@ async fn outbound_admitted_identity_survives_accepted_replacement_but_reply_neve
         .unwrap();
     let admitted_a = rx.recv().await.unwrap();
     let a_identity = admitted_a.provenance.direct_sc_identity().unwrap();
-    // B claims exactly A's UUID/VMAC under a different same-CA leaf.
-    let b = TlsWebSocket::connect_direct(
-        &direct_url(&local.local_addr()),
-        ca.node_config(vec!["B".into()]),
-    )
-    .await
-    .unwrap();
-    let mut connection = ScConnection::new(LISTENER_VMAC, LISTENER_UUID);
-    let mut wire = BytesMut::new();
-    encode_sc_message(&mut wire, &connection.build_connect_request());
-    b.send(&wire).await.unwrap();
+    // An accepted peer claiming exactly A's UUID/VMAC under a different
+    // same-CA leaf can neither displace the dialled connection nor stand in
+    // for it (#2954): it is refused, and A's route and reply path stay.
+    let (intruder, _, refusal) =
+        claim_dialled_identity(&local, ca.node_config(vec!["intruder".into()])).await;
+    assert_eq!(refusal.function, ScFunction::Result);
     assert_eq!(
-        decode_sc_message(&b.recv().await.unwrap())
-            .unwrap()
-            .function,
-        ScFunction::ConnectAccept
+        refusal.payload[3..7],
+        [
+            ErrorClass::COMMUNICATION.to_raw().to_be_bytes(),
+            ErrorCode::NODE_DUPLICATE_VMAC.to_raw().to_be_bytes()
+        ]
+        .concat()
     );
-    wire.clear();
+    assert!(intruder.recv().await.is_err(), "a refused peer is closed");
+    transport
+        .send_unicast(&[1, 0, 0x40], &LISTENER_VMAC)
+        .await
+        .unwrap();
+    assert_eq!(
+        remote_rx.recv().await.unwrap().npdu.as_ref(),
+        &[1, 0, 0x40],
+        "the dialled connection still carries what is sent to its VMAC"
+    );
+    // B is the dialled peer itself, connecting back with its own
+    // certificate: the same holder, so it replaces the dialled connection.
+    let (b, mut connection, accepted) = claim_dialled_identity(&local, remote_tls).await;
+    assert_eq!(accepted.function, ScFunction::ConnectAccept);
+    let mut wire = BytesMut::new();
     encode_sc_message(
         &mut wire,
         &connection
@@ -174,7 +211,7 @@ async fn outbound_admitted_identity_survives_accepted_replacement_but_reply_neve
     b.send(&wire).await.unwrap();
     let admitted_b = rx.recv().await.unwrap();
     let b_identity = admitted_b.provenance.direct_sc_identity().unwrap();
-    assert_ne!(a_identity.leaf_sha256(), b_identity.leaf_sha256());
+    assert_eq!(a_identity.leaf_sha256(), b_identity.leaf_sha256());
     assert_ne!(a_identity.incarnation(), b_identity.incarnation());
     assert_eq!(admitted_a.provenance.direct_sc_identity(), Some(a_identity));
     assert!(

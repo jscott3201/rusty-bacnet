@@ -100,11 +100,17 @@ fn vmacs(listener: &DirectListener) -> Vec<[u8; 6]> {
 /// established accepted ones are listed.
 #[test]
 fn a_shared_table_lists_only_established_accepted_peers() {
-    use crate::sc::direct_membership::{DirectMembership, DirectRole, DirectSession};
+    use crate::sc::direct_membership::{Claim, DirectMembership, DirectRole, DirectSession};
     let table = std::sync::Arc::new(DirectMembership::default());
     let session = |port| DirectSession::for_tests(SocketAddr::from(([127, 0, 0, 1], port)));
     let reserve = |id: u8, role| {
-        let reserved = table.reserve([id; 16], [id; 6], LISTENER_UUID, LISTENER_VMAC, role, 4);
+        let reserved = table.reserve(
+            Claim::unverified([id; 16], [id; 6]),
+            LISTENER_UUID,
+            LISTENER_VMAC,
+            role,
+            4,
+        );
         reserved.unwrap().with_session(session(u16::from(id)))
     };
     let _outbound = reserve(1, DirectRole::Outbound).commit();
@@ -127,7 +133,8 @@ async fn each_established_peer_is_listed_once_and_never_more_than_the_limit() {
     // Dialled out of order: the list is by VMAC.
     let (second, accepted) = connect(&listener, &ca, [0x02; 6], [2; 16]).await;
     assert_eq!(accepted.function, ScFunction::ConnectAccept);
-    let (first, accepted) = connect(&listener, &ca, [0x01; 6], [1; 16]).await;
+    let first_tls = ca.node_config(vec!["node".into()]);
+    let (first, accepted) = connect_with(&listener, first_tls.clone(), [0x01; 6], [1; 16]).await;
     assert_eq!(accepted.function, ScFunction::ConnectAccept);
     let sessions = listener.sessions();
     assert_eq!(vmacs(&listener), [[0x01; 6], [0x02; 6]]);
@@ -161,9 +168,10 @@ async fn each_established_peer_is_listed_once_and_never_more_than_the_limit() {
     assert_eq!(refused.function, ScFunction::Result);
     assert_eq!(vmacs(&listener), [[0x01; 6], [0x02; 6]]);
 
-    // The same device again replaces its entry: still one for it.
+    // The same device again, with its certificate, replaces its entry:
+    // still one for it.
     let before: SocketAddr = listener.sessions()[0].peer_address;
-    let (_again, accepted) = connect(&listener, &ca, [0x01; 6], [1; 16]).await;
+    let (_again, accepted) = connect_with(&listener, first_tls, [0x01; 6], [1; 16]).await;
     assert_eq!(accepted.function, ScFunction::ConnectAccept);
     assert_eq!(vmacs(&listener), [[0x01; 6], [0x02; 6]]);
     assert_ne!(listener.sessions()[0].peer_address, before);

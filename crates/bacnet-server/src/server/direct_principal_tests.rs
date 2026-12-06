@@ -36,6 +36,8 @@ mod responses;
 mod router;
 #[path = "direct_principal_segment_tests.rs"]
 mod segments;
+#[path = "direct_principal_throttle_tests.rs"]
+mod throttle;
 use super::warn_spy;
 
 const PEER_MAC: [u8; 6] = [0x22; 6];
@@ -127,6 +129,13 @@ impl Fixture {
     async fn peer_as(&mut self, tls: ScNodeTlsConfig, vmac: [u8; 6], uuid: [u8; 16]) -> Peer {
         self.connect(tls, vmac, uuid, |_| {}).await
     }
+    /// Connect with the certificate in `tls`, claiming `vmac` and `uuid`.
+    ///
+    /// Only the certificate that holds a connection can replace it (#2954).
+    /// A peer the listener refuses for that reason takes the claims the way
+    /// another certificate can: the fixture closes the current peer's
+    /// connection, and dials again once the listener has let it go. Work
+    /// the earlier peer had admitted stays queued in the fixture meanwhile.
     async fn connect(
         &mut self,
         tls: ScNodeTlsConfig,
@@ -138,16 +147,30 @@ impl Fixture {
             "wss://localhost:{}/.bacnet/sc",
             self.listener.local_addr().port()
         );
-        let ws = bounded(TlsWebSocket::connect_direct(&url, tls))
-            .await
-            .unwrap();
         let mut connection = ScConnection::new(vmac, uuid);
         configure(&mut connection);
-        let mut wire = BytesMut::new();
-        encode_sc_message(&mut wire, &connection.build_connect_request());
-        ws.send(&wire).await.unwrap();
-        let accept = decode_sc_message(&bounded(ws.recv()).await.unwrap()).unwrap();
-        assert!(connection.handle_connect_accept(&accept));
+        // Real sockets: a wall-clock bound, so a slow runner cannot fail it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let ws = loop {
+            let ws = bounded(TlsWebSocket::connect_direct(&url, tls.clone()))
+                .await
+                .unwrap();
+            let mut wire = BytesMut::new();
+            encode_sc_message(&mut wire, &connection.build_connect_request());
+            ws.send(&wire).await.unwrap();
+            let accept = decode_sc_message(&bounded(ws.recv()).await.unwrap()).unwrap();
+            if connection.handle_connect_accept(&accept) {
+                break ws;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the listener never let the claims go"
+            );
+            if let Some(holder) = self.current_peer.take() {
+                let _ = bounded(holder.close(Some(1000))).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        };
         let ws = Arc::new(ws);
         self.current_peer = Some(ws.clone());
         Peer { ws, connection }

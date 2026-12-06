@@ -75,12 +75,14 @@ async fn outbound_admitted_write_keeps_identity_after_replacement_without_reply_
     ))
     .await;
     let a = bounded(observations.recv()).await.unwrap();
+    // B is the dialled peer connecting back with its own certificate: only
+    // the holder of the dialled connection can replace it (#2954).
     let b = bacnet_transport::sc_tls::TlsWebSocket::connect_direct(
         &format!(
             "wss://localhost:{}/.bacnet/sc",
             peer.local.local_addr().port()
         ),
-        ca.tls("replacement"),
+        peer.tls.clone(),
     )
     .await
     .unwrap();
@@ -103,7 +105,7 @@ async fn outbound_admitted_write_keeps_identity_after_replacement_without_reply_
     );
     b.send(&bytes).await.unwrap();
     let identity_b = bounded(observations.recv()).await.unwrap();
-    assert_ne!(a.leaf_sha256(), identity_b.leaf_sha256());
+    assert_eq!(a.leaf_sha256(), identity_b.leaf_sha256());
     assert_ne!(a.incarnation(), identity_b.incarnation());
     release_a.send(()).unwrap();
     bounded(async {
@@ -257,26 +259,43 @@ async fn outbound_endpoint_refusal_after_replacement(refusal: Refusal, same_leaf
     peer.send(&refusal.request(81)).await;
     let identity_a = bounded(observations.recv()).await.unwrap();
     assert_eq!(identity_a, live_identity);
+    // Only the dialled peer's own certificate replaces the dialled
+    // connection (#2954). Another leaf takes its VMAC and UUID once that
+    // connection has ended, which stopping the peer's listener brings
+    // about; it is refused until the local side has let the claims go.
     let b_tls = if same_leaf {
         peer.tls.clone()
     } else {
+        peer.listener.stop().await;
         ca.tls("replacement")
     };
-    let b = bounded(bacnet_transport::sc_tls::TlsWebSocket::connect_direct(
-        &format!(
-            "wss://localhost:{}/.bacnet/sc",
-            peer.local.local_addr().port()
-        ),
-        b_tls,
-    ))
-    .await
-    .unwrap();
     let mut connection = bacnet_transport::sc::ScConnection::new(REMOTE, [2; 16]);
     let mut bytes = BytesMut::new();
-    encode_sc_message(&mut bytes, &connection.build_connect_request());
-    b.send(&bytes).await.unwrap();
-    let accept = decode_sc_message(&bounded(b.recv()).await.unwrap()).unwrap();
-    assert!(connection.handle_connect_accept(&accept));
+    // Real sockets: a wall-clock bound, so a slow runner cannot fail it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let b = loop {
+        let b = bounded(bacnet_transport::sc_tls::TlsWebSocket::connect_direct(
+            &format!(
+                "wss://localhost:{}/.bacnet/sc",
+                peer.local.local_addr().port()
+            ),
+            b_tls.clone(),
+        ))
+        .await
+        .unwrap();
+        bytes.clear();
+        encode_sc_message(&mut bytes, &connection.build_connect_request());
+        b.send(&bytes).await.unwrap();
+        let accept = decode_sc_message(&bounded(b.recv()).await.unwrap()).unwrap();
+        if connection.handle_connect_accept(&accept) {
+            break b;
+        }
+        assert!(
+            !same_leaf && std::time::Instant::now() < deadline,
+            "the claims were never let go"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    };
     bytes.clear();
     encode_sc_message(
         &mut bytes,

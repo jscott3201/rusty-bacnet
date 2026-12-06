@@ -1,5 +1,5 @@
 //! Deterministic continuously-ready receive versus queued-send scheduling.
-use super::super::direct_membership::{DirectMembership, DirectRole};
+use super::super::direct_membership::{Claim, DirectMembership, DirectRole};
 use super::*;
 use bacnet_types::error::Error;
 use std::sync::{
@@ -38,7 +38,13 @@ impl WebSocketPort for ReadyPeer {
 async fn direct_worker_ready_receive_stream_cannot_starve_queued_sends() {
     let owner = Arc::new(DirectMembership::default());
     let member = owner
-        .reserve([2; 16], [2; 6], [1; 16], [1; 6], DirectRole::Outbound, 16)
+        .reserve(
+            Claim::unverified([2; 16], [2; 6]),
+            [1; 16],
+            [1; 6],
+            DirectRole::Outbound,
+            16,
+        )
         .unwrap()
         .commit();
     let reads = Arc::new(AtomicUsize::new(0));

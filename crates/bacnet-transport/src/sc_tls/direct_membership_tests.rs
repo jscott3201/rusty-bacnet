@@ -3,18 +3,26 @@ use super::*;
 use crate::port_ownership::connect_loopback;
 use crate::sc_tls::TlsWebSocket;
 
+/// Connect as the CA's usual node, with its one certificate.
 async fn connect_claim(
     listener: &DirectListener,
     ca: &TestCa,
     vmac: [u8; 6],
     uuid: [u8; 16],
 ) -> (TlsWebSocket, ScMessage) {
+    connect_claim_as(listener, ca.node(), vmac, uuid).await
+}
+
+/// Connect with the certificate in `tls`, claiming `vmac` and `uuid`.
+async fn connect_claim_as(
+    listener: &DirectListener,
+    tls: ScNodeTlsConfig,
+    vmac: [u8; 6],
+    uuid: [u8; 16],
+) -> (TlsWebSocket, ScMessage) {
     let ws = tokio::time::timeout(
         Duration::from_secs(3),
-        TlsWebSocket::connect_direct(
-            &direct_url(&listener.local_addr()),
-            ca.node_config(vec!["node".into()]),
-        ),
+        TlsWebSocket::connect_direct(&direct_url(&listener.local_addr()), tls),
     )
     .await
     .unwrap()
@@ -130,6 +138,9 @@ async fn third_peer_collision_preserves_both_incumbents() {
 
 #[path = "direct_reject_tests.rs"]
 mod direct_reject_tests;
+
+#[path = "direct_same_holder_tests.rs"]
+mod direct_same_holder_tests;
 
 #[path = "direct_upgrade_key_tests.rs"]
 mod direct_upgrade_key_tests;

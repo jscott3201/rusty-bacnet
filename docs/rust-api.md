@@ -2308,6 +2308,48 @@ responses after transport teardown. A standalone listener retains its own lifeti
 Changing discovery does not erase accepted membership. Accepted and outbound
 peers share identity uniqueness while retaining separate numeric quotas.
 
+**Same holder (#2954).** A connection's device UUID and VMAC are its peer's
+claims; its holder is the certificate the TLS handshake verified, the
+`ScPrincipal` (SHA-256 of the leaf certificate) that request admission and
+policy contexts use. A connection that claims an established member's device
+UUID replaces that member only when its holder is the same, with the same or
+another VMAC; that is how a restarted node returns. Any other holder is refused
+and the member stays: an accepted peer reads the duplicate-VMAC NAK
+(`COMMUNICATION/NODE_DUPLICATE_VMAC`) and a close with 1000, with a throttled
+warning in the listener's log, and a dial ends with a Disconnect-Request and
+its NPDU goes through the hub. A VMAC an established member holds under
+another UUID is refused as before, for every holder. The check is always on,
+has no setting, and covers both roles, because accepted and dialled members
+share one table and its VMAC routes: an accepted peer cannot displace or
+stand in for a connection this node dialled to another certificate, nor a
+dialled peer for an accepted one.
+
+- A renewed certificate is a new holder. Where the old connection did not end
+  in order, the renewed certificate is refused until the member is dropped. An
+  accepted member is dropped when the listener's idle bound
+  (`DIRECT_ACCEPT_IDLE_TIMEOUT`, 360 seconds by default) has passed since the
+  last frame it sent, whether or not the listener still writes to it. A dialled
+  member is dropped by its unanswered heartbeat, within the heartbeat timeout
+  of the last frame received (60 seconds by default).
+- The comparison is made when the claim is reserved, before the
+  Connect-Accept. A reservation retires nothing; it only makes other claims
+  on its own UUID and VMAC wait (`RESOURCES/OTHER`) until it commits or its
+  connect wait ends. When two certificates race for a UUID no member holds,
+  the first to reserve gets it, and keeps it until its connection ends: the
+  rule protects an established member and does not bind a UUID to a
+  certificate.
+- So a trusted certificate that claims a free device UUID first keeps it while
+  it stays connected, and the UUID's owner gets no direct connection in either
+  role: its incoming connection is refused, and so is this node's own dial to
+  it. The owner's traffic still travels through the hub, except that a first
+  holder which also claims the owner's VMAC receives what this node sends
+  directly to that VMAC (a free VMAC was first come, first served before
+  #2954 too). A binding of a device UUID to a certificate on direct listeners,
+  like the hub's, is planned.
+- A dial through `with_custom_direct_dialer` has no holder. Such dials
+  replace one another as before, and neither replace nor are replaced by a
+  connection with a certificate.
+
 `DirectAcceptConfig::with_max_established_peers(M)` sets the established accepted
 peer limit; its default is `DIRECT_ACCEPT_MAX_ESTABLISHED_PEERS` (16). Zero
 normalizes to one. At most M handshakes may be pending and at most 2M accepted
@@ -2344,8 +2386,16 @@ dropped. A data frame that is not binary ends a direct link, either side and
 during the Connect exchange too, with 1003 (AB.7.5.3).
 
 An established accepted link closes after `DIRECT_ACCEPT_IDLE_TIMEOUT` (360
-seconds) without a binary (BVLC) frame in either direction; WebSocket Ping and
-Pong don't count. Keeping the link alive is the initiator's job (Annex AB.6.3).
+seconds) without a binary (BVLC) frame from the peer. The peer's own WebSocket
+Pings, and Pongs it was not asked for, don't count, and neither does what the
+listener writes (#2954), so a dead peer
+is dropped on time even while the listener keeps sending to it. A peer the
+listener keeps sending to has no reason to probe. So the listener asks a peer
+it has written to and not heard from since, once, at half the bound or at the
+first write after that: it sends a Heartbeat-Request and a WebSocket Ping, and
+a peer that answers either stays connected. Any BVLC frame restarts the bound,
+and so does a Pong while that Ping is unanswered, whatever its payload.
+Keeping the link alive is otherwise the initiator's job (Annex AB.6.3).
 That clause caps a fixed heartbeat timeout at 300 seconds and asks a
 configurable one to support 3 to 300 seconds, so the default covers every fixed
 value and the range a configurable timer must offer, with a minute of margin.

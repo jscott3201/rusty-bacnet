@@ -247,7 +247,7 @@ enum LinkEnd {
 /// peer's, no status when the peer stopped answering heartbeats.
 #[tokio::test(start_paused = true)]
 async fn an_outbound_direct_link_closes_by_how_it_ended() {
-    use crate::sc::direct_membership::{DirectMembership, DirectRole, disconnect_request};
+    use crate::sc::direct_membership::{Claim, DirectMembership, DirectRole, disconnect_request};
     use crate::sc::direct_pool::PooledDirect;
     use crate::sc::direct_socket::DirectSocket;
     for (end, expected) in [
@@ -258,7 +258,13 @@ async fn an_outbound_direct_link_closes_by_how_it_ended() {
         let (socket, probe) = recorder();
         let owner = Arc::new(DirectMembership::default());
         let member = owner
-            .reserve([2; 16], [2; 6], [1; 16], [1; 6], DirectRole::Outbound, 16)
+            .reserve(
+                Claim::unverified([2; 16], [2; 6]),
+                [1; 16],
+                [1; 6],
+                DirectRole::Outbound,
+                16,
+            )
             .unwrap()
             .commit();
         let permits = Arc::new(tokio::sync::Semaphore::new(1));

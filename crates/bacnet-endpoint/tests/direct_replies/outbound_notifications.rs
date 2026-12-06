@@ -74,7 +74,9 @@ async fn standard_native_notification_owner_accepts_hub_direct_path_switches() {
                         "wss://localhost:{}/.bacnet/sc",
                         peer.local.local_addr().port()
                     ),
-                    ca.tls("native-responder"),
+                    // The dialled peer connecting back: only its own
+                    // certificate can replace the dialled connection (#2954).
+                    peer.tls.clone(),
                 )
                 .await
                 .unwrap();

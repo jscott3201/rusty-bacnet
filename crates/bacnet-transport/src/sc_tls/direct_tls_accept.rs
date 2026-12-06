@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use tokio::net::TcpStream;
 use tokio::time::Instant;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::{ScNodeTlsConfig, key_exchange, tls_failure};
 use crate::sc::ScKeyExchangeFailure;
@@ -21,7 +21,8 @@ use crate::warn_throttle::WarnThrottle;
 /// Run the TLS handshake on `tcp` before `deadline`: the stream and the
 /// report of its session. `None` means the connection is over and the
 /// reason is logged: the handshake failed or ran out of time, or it settled
-/// on a group outside the listener's policy.
+/// on a group outside the listener's policy, or the peer left no verified
+/// leaf certificate to name it by.
 pub(super) async fn accept(
     tls: &ScNodeTlsConfig,
     tcp: TcpStream,
@@ -93,12 +94,17 @@ pub(super) async fn accept(
         );
         return None;
     }
+    let Some(leaf_sha256) = super::direct_accept::verified_leaf_sha256(peer_chain) else {
+        warn!("direct TLS peer has no verified leaf certificate");
+        return None;
+    };
     // The report of this session: decoded and bounded, no certificate kept.
     let side = crate::sc::ScTlsSide::Accepted;
     let session = super::session::capture(stream.get_ref().1, side, tls.local(), signature_scheme);
     debug!("direct TLS session from {peer_addr}: {session:?}");
     let session = DirectSession {
         peer_address: peer_addr,
+        principal: crate::port::ScPrincipal::from_leaf_sha256(leaf_sha256),
         tls: Arc::new(session),
     };
     Some((stream, session))

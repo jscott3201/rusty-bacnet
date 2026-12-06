@@ -153,7 +153,7 @@ async fn idle_outbound_close_and_disconnect_release_identity_with_exact_ack() {
         })
         .await
         .unwrap();
-        let (new, accept) = claim(&f.local, &f.ca, REMOTE, [4; 16]).await;
+        let (new, accept) = claim(&f.local, f.ca.node(), REMOTE, [4; 16]).await;
         assert_eq!(accept.function, ScFunction::ConnectAccept);
         old.member.retire();
         send_accepted(&new, REMOTE).await;

@@ -25,7 +25,12 @@ impl Bench {
     }
 
     fn from(&self, mac: u8, supplied: Option<&str>) -> Result<(), PasswordRefusal> {
-        self.guard.check(Some(RIGHT), supplied, &[mac], None)
+        self.guard.check(
+            Some(RIGHT),
+            supplied,
+            (&[mac], None),
+            &TransportProvenance::unverified(),
+        )
     }
 
     /// A request relayed by the router at link address `[1]` from `address`
@@ -40,7 +45,12 @@ impl Bench {
             network,
             mac_address: MacAddr::from_slice(address),
         };
-        self.guard.check(Some(RIGHT), supplied, &[1], Some(&source))
+        self.guard.check(
+            Some(RIGHT),
+            supplied,
+            (&[1], Some(&source)),
+            &TransportProvenance::unverified(),
+        )
     }
 }
 
@@ -278,7 +288,15 @@ async fn no_configured_password_is_never_throttled() {
     let bench = Bench::new(per_source_only(1, 3));
     for supplied in [None, Some(WRONG), Some(RIGHT)] {
         for _ in 0..10 {
-            assert_eq!(bench.guard.check(None, supplied, &[7], None), Ok(()));
+            assert_eq!(
+                bench.guard.check(
+                    None,
+                    supplied,
+                    (&[7], None),
+                    &TransportProvenance::unverified()
+                ),
+                Ok(())
+            );
         }
     }
     assert_eq!(bench.guard.sources(), 0);

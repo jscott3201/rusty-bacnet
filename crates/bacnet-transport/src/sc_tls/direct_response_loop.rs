@@ -1,4 +1,31 @@
 //! Sole accepted socket writer with bounded response/control scheduling.
+//!
+//! **Liveness (#2954).** Only what the peer sends proves it is there: the
+//! idle bound runs from the last BVLC frame received, or from the Pong to
+//! this side's probe (below), and this side's own writes never extend it.
+//! The peer's Pings, and Pongs it was not asked for, don't count either. A peer that has sent nothing for the bound is
+//! dropped even while this side keeps writing to it, so a dead connection
+//! cannot hold its member's place until TCP gives up.
+//!
+//! AB.6.3 gives the probing to the initiating peer, whose timer restarts on
+//! every BVLC it receives. One this side keeps sending to therefore never
+//! probes, and would look dead. So once this side has written since the
+//! last frame it received, it asks for itself, once, at half the bound (or
+//! at the first write after that), with a pair of probes: a
+//! Heartbeat-Request and a WebSocket Ping. An answer to either restarts
+//! the bound, as any received BVLC frame does. The pair is needed because
+//! Annex AB obliges no initiating peer to answer a Heartbeat-Request, while
+//! RFC 6455 (5.5.2) obliges every endpoint to answer a Ping. A peer nobody
+//! writes to is left to its own probing, as before.
+//!
+//! A Pong counts only while a probe pair is outstanding, and then whatever
+//! its payload: some WebSocket libraries answer with an empty or altered
+//! one, and keeping such peers is what the Ping is for. It buys a peer no
+//! more than a BVLC frame would: one restart per pair, and a pair follows
+//! only this side's own write. With no pair outstanding a Pong stays a
+//! scheduling turn, as every WebSocket control was before, so a stream of
+//! unasked Pongs holds nothing. The Ping still carries the
+//! Heartbeat-Request's message ID, for a capture to pair them by.
 use super::*;
 use crate::sc::CLOSE_NORMAL;
 use crate::sc::npdu_admission::DirectPeer;
@@ -25,12 +52,45 @@ pub(super) async fn serve_npdu_loop<W>(
     let mut retired = member.retirement();
     let mut prefer_send = false;
     let mut idle_deadline = tokio::time::Instant::now() + config.idle_timeout;
+    // Whether this side wrote since the last frame it received, and the
+    // message ID of the probe pair it sent for that silence, if any.
+    let (mut wrote, mut probed) = (false, None::<u16>);
     loop {
-        if tokio::time::Instant::now() >= idle_deadline {
+        let now = tokio::time::Instant::now();
+        if now >= idle_deadline {
             debug!("direct idle timeout, closing {peer_addr}");
             socket::close_with(write, Some(CLOSE_NORMAL)).await;
             return;
         }
+        // The wait for the next frame ends at the probe, when one is owed,
+        // otherwise at the idle bound.
+        let probe_at = idle_deadline - config.idle_timeout / 2;
+        let owed = wrote && probed.is_none();
+        // A member already retired gets no probe: the wait below sees the
+        // retirement first and ends the connection in order (#2520).
+        if owed && now >= probe_at && !*retired.borrow() {
+            let id = member.egress.next_message.fetch_add(1, Ordering::Relaxed);
+            let request =
+                crate::sc::direct_membership::bare_control(ScFunction::HeartbeatRequest, id);
+            let pair = async {
+                write.send_data(&request).await?;
+                write.send_ping(&id.to_be_bytes()).await
+            };
+            // Raced against retirement as a data write is; a partial
+            // write is never reused either.
+            let sent = tokio::select! {
+                biased;
+                _ = retired.changed() => return,
+                sent = tokio::time::timeout(config.connect_timeout, pair) => sent,
+            };
+            if !matches!(sent, Ok(Ok(()))) {
+                warn!("direct liveness probe send error for {peer_addr}");
+                return;
+            }
+            probed = Some(id);
+            continue;
+        }
+        let wake = if owed { probe_at } else { idle_deadline };
         let next = tokio::select! {
             biased;
             // Retired, or the listener stops: an orderly end (#2520).
@@ -46,7 +106,7 @@ pub(super) async fn serve_npdu_loop<W>(
                 socket::close_with(write, Some(CLOSE_NORMAL)).await;
                 return;
             }
-            next = next_event(read, responses, prefer_send, idle_deadline) => next,
+            next = next_event(read, responses, prefer_send, wake) => next,
         };
         let received = match next {
             Event::Write(Some(request)) => {
@@ -70,10 +130,10 @@ pub(super) async fn serve_npdu_loop<W>(
                 if failed {
                     return;
                 }
-                // The initiator's AB.6.3 timer restarts on any BVLC it
-                // receives, so a peer we keep sending to has no reason to
-                // probe; what we send counts as activity too (#2133).
-                idle_deadline = tokio::time::Instant::now() + config.idle_timeout;
+                // A write is no sign of the peer (#2954): the bound stays
+                // where the last received frame put it, and the peer is
+                // asked for one (see the module note).
+                wrote = true;
                 continue;
             }
             Event::Write(None) => return,
@@ -84,8 +144,15 @@ pub(super) async fn serve_npdu_loop<W>(
         };
         let data = match received {
             Ok(Some(Ok(DirectFrame::Binary(data)))) => data,
-            // WebSocket controls are scheduling turns, not BVLC activity.
-            Ok(Some(Ok(DirectFrame::Control))) => {
+            // A Pong while our Ping is outstanding is the peer's sign of
+            // life, as a BVLC frame is (see the module note).
+            Ok(Some(Ok(DirectFrame::Pong))) if probed.is_some() => {
+                idle_deadline = tokio::time::Instant::now() + config.idle_timeout;
+                (wrote, probed) = (false, None);
+                continue;
+            }
+            // Other WebSocket controls are scheduling turns, not activity.
+            Ok(Some(Ok(DirectFrame::Control | DirectFrame::Pong))) => {
                 tokio::task::yield_now().await;
                 continue;
             }
@@ -102,13 +169,13 @@ pub(super) async fn serve_npdu_loop<W>(
                 return;
             }
             Ok(None) => return,
-            Err(_) => {
-                debug!("direct idle timeout, closing {peer_addr}");
-                socket::close_with(write, Some(CLOSE_NORMAL)).await;
-                return;
-            }
+            // The probe or the idle bound is due: the top of the loop acts.
+            Err(_) => continue,
         };
+        // Any data frame is the peer's sign of life, a heartbeat answer
+        // or a NAK of the probe included.
         idle_deadline = tokio::time::Instant::now() + config.idle_timeout;
+        (wrote, probed) = (false, None);
         if data.len() > config.max_bvlc_length as usize {
             crate::warn_throttled!(
                 warnings.frame,
@@ -225,18 +292,18 @@ async fn next_event<R: DirectWsRead>(
     read: &mut R,
     responses: &mut mpsc::Receiver<crate::direct_response::ResponseWrite>,
     prefer_send: bool,
-    idle_deadline: tokio::time::Instant,
+    wake: tokio::time::Instant,
 ) -> Event {
     if prefer_send {
         tokio::select! {
             biased;
             send = responses.recv() => Event::Write(send),
-            read = tokio::time::timeout_at(idle_deadline, read.next_frame()) => Event::Read(read),
+            read = tokio::time::timeout_at(wake, read.next_frame()) => Event::Read(read),
         }
     } else {
         tokio::select! {
             biased;
-            read = tokio::time::timeout_at(idle_deadline, read.next_frame()) => Event::Read(read),
+            read = tokio::time::timeout_at(wake, read.next_frame()) => Event::Read(read),
             send = responses.recv() => Event::Write(send),
         }
     }

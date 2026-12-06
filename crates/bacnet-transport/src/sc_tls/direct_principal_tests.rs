@@ -31,11 +31,21 @@ async fn snapshot(
 }
 
 #[tokio::test]
-async fn direct_principal_different_leaf_replacement_has_distinct_snapshot() {
+async fn direct_principal_different_leaf_successor_has_distinct_snapshot() {
     let ca = TestCa::generate();
     let (mut listener, mut rx) = start_listener(&ca, |c| c.with_max_established_peers(1)).await;
     let url = direct_url(&listener.local_addr());
-    let (_a, a) = snapshot(&url, ca.node_config(vec!["a".into()]), &mut rx).await;
+    let (a_socket, a) = snapshot(&url, ca.node_config(vec!["a".into()]), &mut rx).await;
+    // Another leaf can't replace A's connection (#2954); it takes the same
+    // UUID and VMAC once A has left.
+    drop(a_socket);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while listener.active_connections() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     let (_b, b) = snapshot(&url, ca.node_config(vec!["b".into()]), &mut rx).await;
     assert_ne!(a, b, "same UUID/VMAC must not erase verified leaf identity");
     // Each snapshot holds its own accepted leaf, the one its identity hashes.

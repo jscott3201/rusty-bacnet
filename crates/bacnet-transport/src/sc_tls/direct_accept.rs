@@ -28,8 +28,8 @@
 //! per-source, pending or physical capacity are dropped. Each connection must
 //! complete its Connect handshake within the configured connect timeout (a
 //! pending socket never waits on the idle bound) and, once established, is
-//! closed after [`DIRECT_ACCEPT_IDLE_TIMEOUT`] without a BVLC frame in either
-//! direction by default. No hub, failover, discovery, or dial-out behavior changes.
+//! closed after [`DIRECT_ACCEPT_IDLE_TIMEOUT`] without a BVLC frame from the
+//! peer by default. No hub, failover, discovery, or dial-out behavior changes.
 
 use std::net::SocketAddr;
 use std::sync::{
@@ -39,7 +39,7 @@ use std::sync::{
 use std::time::Duration;
 
 use crate::sc::direct_membership::{
-    DirectMembership, DirectRole, DirectSession, Membership, Refusal,
+    Claim, DirectMembership, DirectRole, DirectSession, Membership, Refusal,
 };
 use bacnet_types::error::Error;
 use bytes::{Bytes, BytesMut};
@@ -79,9 +79,19 @@ pub const DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE: usize = 4;
 /// Default idle bound for an established accepted direct connection
 /// (owner-local policy, #2133): 360 seconds.
 ///
-/// A connection that neither receives nor sends a binary (BVLC) frame for
-/// this long is closed with a normal Close; WebSocket Ping/Pong frames don't
-/// count. Keeping the link alive is the initiating peer's job (Annex AB.6.3):
+/// A connection whose peer sends no binary (BVLC) frame for this long is
+/// closed with a normal Close. The peer's own WebSocket Pings, and Pongs it
+/// was not asked for, don't count, and neither does what this side writes
+/// (#2954): a dead peer cannot keep its
+/// place because this node still sends to it. A live initiator this node
+/// keeps sending to has no reason to probe. So this node asks a peer it has
+/// written to and not heard from since, once, at half the bound or at the
+/// first write after that: it sends a Heartbeat-Request and a WebSocket
+/// Ping, and a peer that answers either stays connected. Any BVLC frame
+/// restarts the bound, and so does a Pong while that Ping is unanswered,
+/// whatever its payload.
+///
+/// Keeping the link alive is the initiating peer's job (Annex AB.6.3):
 /// it probes with Heartbeat-Request once its heartbeat timeout passes without
 /// a BVLC message from us. AB.6.3 holds a fixed heartbeat timeout to at most
 /// 300 seconds and requires a configurable one to support at least 3 to 300
@@ -187,8 +197,9 @@ impl DirectAcceptConfig {
     /// Set the idle bound for an established connection (builder-style;
     /// default [`DIRECT_ACCEPT_IDLE_TIMEOUT`], 360 seconds).
     ///
-    /// The link closes after this long without a binary (BVLC) frame in
-    /// either direction. [`DirectListener::start`] rejects zero and values
+    /// The link closes after this long without a binary (BVLC) frame from
+    /// the peer; this node's own writes don't extend it (see
+    /// [`DIRECT_ACCEPT_IDLE_TIMEOUT`]). [`DirectListener::start`] rejects zero and values
     /// above one day before binding.
     ///
     /// Raise it for an initiator whose heartbeat timeout is set above 300
@@ -625,10 +636,9 @@ async fn serve_connection(
     let Some((tls_stream, session)) = accept.await else {
         return;
     };
-    let Some(leaf_sha256) = verified_leaf_sha256(tls_stream.get_ref().1.peer_certificates()) else {
-        warn!("direct TLS peer has no verified leaf certificate");
-        return;
-    };
+    // The principal the TLS accept took from the verified leaf: this
+    // connection's identity, and the holder of what it claims (#2954).
+    let leaf_sha256 = session.principal.leaf_sha256();
     let certificate = verified_leaf_certificate(tls_stream.get_ref().1.peer_certificates());
     let ws_stream = match super::boxed(|| {
         tokio::time::timeout(
@@ -784,9 +794,13 @@ where
     peer_vmac.copy_from_slice(&msg.payload[0..6]);
     let mut peer_uuid = [0; 16];
     peer_uuid.copy_from_slice(&msg.payload[6..22]);
+    let claim = Claim {
+        uuid: peer_uuid,
+        vmac: peer_vmac,
+        holder: Some(session.principal),
+    };
     let reservation = match membership.reserve(
-        peer_uuid,
-        peer_vmac,
+        claim,
         config.device_uuid,
         config.local_vmac,
         DirectRole::Accepted,
@@ -794,6 +808,15 @@ where
     ) {
         Ok(reservation) => reservation,
         Err(refusal) => {
+            if refusal == Refusal::OtherHolder {
+                crate::warn_throttled!(
+                    warnings.connection,
+                    "direct peer {peer_addr} ({:?}) refused: it claims Device UUID {:032x}, \
+                     which another certificate holds",
+                    session.principal,
+                    u128::from_be_bytes(peer_uuid)
+                );
+            }
             let nak = admission_nak(msg.message_id, refusal);
             let mut buf = BytesMut::new();
             encode_sc_message(&mut buf, &nak);
@@ -847,7 +870,9 @@ fn build_connect_accept(message_id: u16, config: &DirectAcceptConfig) -> ScMessa
 fn admission_nak(message_id: u16, refusal: Refusal) -> ScMessage {
     use bacnet_types::enums::{ErrorClass, ErrorCode};
     let (class, code) = match refusal {
-        Refusal::DuplicateVmac => (ErrorClass::COMMUNICATION, ErrorCode::NODE_DUPLICATE_VMAC),
+        Refusal::DuplicateVmac | Refusal::OtherHolder => {
+            (ErrorClass::COMMUNICATION, ErrorCode::NODE_DUPLICATE_VMAC)
+        }
         Refusal::Resources | Refusal::Busy => (ErrorClass::RESOURCES, ErrorCode::OTHER),
     };
     let class = class.to_raw().to_be_bytes();

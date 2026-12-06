@@ -424,7 +424,8 @@ pub(in crate::server) async fn server_response<T: TransportPort + 'static>(
     let check_password = |requester: &Requester, supplied: Option<&str>| {
         let configured = services.config.reinit_password.as_deref();
         let routed = requester.source_network.as_ref();
-        let checked = passwords.check(configured, supplied, &requester.source_mac, routed);
+        let claimed = (&requester.source_mac[..], routed);
+        let checked = passwords.check(configured, supplied, claimed, &requester.provenance);
         if let Err(refusal) = checked {
             passwords.record_reinit(refusal);
         }
