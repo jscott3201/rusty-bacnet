@@ -25,8 +25,33 @@ pub(crate) use bacnet_tool::safety::{
 #[cfg(test)]
 pub(crate) use bacnet_tool::safety::{Stored, plan};
 
-use self::ledger::Entry;
+use self::ledger::{Entry, OpenError};
 use super::profile::Safety;
+
+/// Why the session's ledger file can't be used (#2985), kept in parts so
+/// the ledger view shows the reason first and the file on a line of its
+/// own: however long the path, it never pushes the reason out of view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unusable {
+    /// What is wrong: what in it was refused, or why it couldn't be read.
+    pub(crate) why: String,
+    /// The file.
+    pub(crate) path: String,
+}
+
+impl From<&OpenError> for Unusable {
+    fn from(error: &OpenError) -> Self {
+        let why = match error {
+            OpenError::Refused { why, .. } => format!("refused: {why}"),
+            OpenError::Unreadable { error, .. } => format!("unreadable: {error}"),
+            other => other.to_string(),
+        };
+        Self {
+            why,
+            path: error.path().display().to_string(),
+        }
+    }
+}
 
 /// A change waiting for its confirmation: a write preview, a device
 /// management request, or one device's entries in a revert-all. All go
@@ -137,10 +162,10 @@ pub(crate) enum SafetyEvent {
         run: String,
         /// The ledger, entries from earlier runs included.
         ledger: Vec<Entry>,
-        /// Why the ledger file can't be used, naming it, when it can't
+        /// Why the ledger file can't be used, and the file, when it can't
         /// (#2985): it was refused or couldn't be read, so none of its
         /// entries are listed or reverted, and no write is recorded.
-        refused: Option<String>,
+        refused: Option<Unusable>,
     },
     /// Armed for this many minutes.
     Armed {

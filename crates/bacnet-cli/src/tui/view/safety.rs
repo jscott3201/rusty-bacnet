@@ -83,22 +83,20 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, modal: &Modal, them
         ),
     };
     let width = area.width.saturating_sub(4).min(92);
-    // Borders and padding take four columns; long lines wrap.
-    let inner = usize::from(width.saturating_sub(4)).max(1);
-    let rows: usize = lines.iter().map(|l| l.width().div_ceil(inner).max(1)).sum();
-    let height = (rows as u16 + 2).min(area.height);
+    // Borders and padding take four columns. Long lines wrap at words, so
+    // the rows are counted as the paragraph wraps them, not by characters:
+    // a long word such as a path can take a row more, which a count by
+    // characters would cut from the bottom.
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let rows = paragraph.line_count(width.saturating_sub(4).max(1));
+    let height = u16::try_from(rows + 2).unwrap_or(u16::MAX).min(area.height);
     let box_area = centered(area, width, height);
     frame.render_widget(Clear, box_area);
     let block = Block::bordered()
         .title(Line::styled(title, theme.accent()))
         .border_style(theme.accent())
         .padding(Padding::horizontal(1));
-    frame.render_widget(
-        Paragraph::new(lines)
-            .block(block)
-            .wrap(Wrap { trim: false }),
-        box_area,
-    );
+    frame.render_widget(paragraph.block(block), box_area);
 }
 
 fn fields<'a>(form: &'a Form, theme: &Theme) -> Vec<Line<'a>> {
@@ -475,7 +473,18 @@ fn ledger(app: &App, notice: Option<&str>, confirm: bool, theme: &Theme) -> Vec<
         lines.push(Line::styled(notice.to_string(), theme.warn()));
     }
     if let Some(refused) = &app.safety.refused {
-        lines.push(Line::styled(super::sanitize(refused), theme.danger()));
+        // The reason first, then the file on its own line, wrapped: a
+        // long path never pushes the reason out of view.
+        let why = format!("Ledger {}", super::sanitize(&refused.why));
+        lines.push(Line::styled(why, theme.danger()));
+        lines.push(Line::raw(format!(
+            "File: {}",
+            super::sanitize(&refused.path)
+        )));
+        lines.push(Line::raw(
+            "It is left as it is: nothing is reverted from it and no write is recorded \
+             until it is repaired or moved aside.",
+        ));
     } else if app.safety.ledger.is_empty() {
         lines.push(Line::raw("No changes in effect."));
     }

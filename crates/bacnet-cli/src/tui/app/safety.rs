@@ -22,7 +22,7 @@ use crate::tui::safety::ledger::Entry;
 use crate::tui::safety::manage::Request;
 use crate::tui::safety::{
     Change, DEFAULT_MINUTES, Gate, Level, MAX_MINUTES, Outcome, SafetyCommand, SafetyEvent, Tier,
-    WriteSpec,
+    Unusable, WriteSpec,
 };
 
 pub(crate) mod revert;
@@ -62,9 +62,9 @@ pub(crate) struct SafetyState {
     pub(crate) armed: Option<Armed>,
     /// The ledger as the worker last reported it.
     pub(crate) ledger: Vec<Entry>,
-    /// Why the ledger file can't be used, naming it (#2985): none of its
-    /// entries are listed, and no write can be recorded.
-    pub(crate) refused: Option<String>,
+    /// Why the ledger file can't be used, and the file (#2985): none of
+    /// its entries are listed, and no write can be recorded.
+    pub(crate) refused: Option<Unusable>,
     /// The reason typed in the arm form, until the worker confirms.
     pending_reason: String,
     /// A Prepare, Execute or Revert the worker hasn't answered yet; the

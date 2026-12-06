@@ -40,7 +40,9 @@ use crate::tui::message::WorkerEvent;
 use crate::tui::profile::{Safety, Writes};
 use crate::tui::safety::audit::Context;
 use crate::tui::safety::ledger::{Entry, Ledger};
-use crate::tui::safety::{Change, Level, MAX_MINUTES, Outcome, SafetyCommand, SafetyEvent};
+use crate::tui::safety::{
+    Change, Level, MAX_MINUTES, Outcome, SafetyCommand, SafetyEvent, Unusable,
+};
 
 pub(crate) use bacnet_tool::safety::desk::PASSIVE;
 /// Where the device the command bar named as `instance` (on `network`, for
@@ -120,10 +122,10 @@ fn context(options: &SafetyOptions, local: &str) -> Context {
 
 /// The ledger file in `workspace` to list, without its lock: its entries,
 /// or none and why it can't be used (#2985).
-fn listed(workspace: Option<&Path>) -> (Vec<Entry>, Option<String>) {
+fn listed(workspace: Option<&Path>) -> (Vec<Entry>, Option<Unusable>) {
     match workspace.map(Ledger::open) {
         Some(Ok(ledger)) => (ledger.entries().to_vec(), None),
-        Some(Err(error)) => (Vec::new(), Some(error.to_string())),
+        Some(Err(error)) => (Vec::new(), Some(Unusable::from(&error))),
         None => (Vec::new(), None),
     }
 }

@@ -62,7 +62,9 @@ owo-colors = "4.3.0"
 # the other backends would lock about 60 crates that are never built.
 # crossterm is the version ratatui re-exports; it is named here only to turn
 # on `event-stream`, and the code imports it as `ratatui::crossterm`.
-ratatui = { version = "0.30.2", optional = true, default-features = false, features = ["crossterm", "layout-cache"] }
+# `unstable-rendered-line-info` (no dependencies) gives `Paragraph::line_count`,
+# which sizes the write dialogs to the rows their word wrap takes (#2985).
+ratatui = { version = "0.30.2", optional = true, default-features = false, features = ["crossterm", "layout-cache", "unstable-rendered-line-info"] }
 crossterm = { version = "0.29", optional = true, features = ["event-stream"] }
 futures-util = { workspace = true, optional = true }
 # The capture screen's decode tree (#971).

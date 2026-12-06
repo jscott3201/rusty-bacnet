@@ -432,3 +432,39 @@ fn a_change_of_values_shown_alike_says_they_differ() {
         );
     }
 }
+
+/// A refused ledger's view shows the reason whole on a line of its own,
+/// then the file, wrapped and never cut, whatever the path's length
+/// (#2985): a short path, a long one without spaces and a long one with.
+#[test]
+fn a_refused_ledger_shows_its_reason_whatever_the_path() {
+    use crate::tui::safety::Unusable;
+    let why = "refused: entry 1: its priority is outside 1 to 16";
+    let paths = [
+        "/tmp/l.json".to_string(),
+        format!("/{}/ledger.json", "z".repeat(300)),
+        format!("/{}ledger.json", "zzzz zz/".repeat(40)),
+    ];
+    for path in paths {
+        let mut app = connected_app();
+        let refused = Unusable {
+            why: why.into(),
+            path: path.clone(),
+        };
+        worker(
+            &mut app,
+            WorkerEvent::Safety(SafetyEvent::Ready {
+                policy: Safety::default(),
+                workspace: true,
+                run: "this-run".into(),
+                ledger: Vec::new(),
+                refused: Some(refused),
+            }),
+        );
+        let shown = screen(&mut app, 120, 40);
+        assert!(shown.contains(&format!("Ledger {why}")), "{shown}");
+        let zs = |text: &str| text.chars().filter(|&c| c == 'z').count();
+        assert_eq!(zs(&shown), zs(&path), "{shown}");
+        assert!(shown.contains("Esc close"), "{shown}");
+    }
+}

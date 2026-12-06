@@ -211,12 +211,15 @@ async fn a_refused_ledger_is_shown_and_nothing_is_written_or_reverted() {
     .await;
     site.pump_until(|app| app.safety.policy.is_some()).await;
     let refused = site.app.safety.refused.clone().expect("refused");
-    assert!(refused.contains(&path), "{refused}");
-    assert!(refused.contains("priority is outside 1 to 16"), "{refused}");
+    assert_eq!(refused.path, path);
+    let why = "refused: entry 1: its priority is outside 1 to 16";
+    assert_eq!(refused.why, why);
     assert!(site.app.safety.ledger.is_empty());
     assert!(matches!(modal(&site.app), Some(Modal::Ledger { .. })));
+    // The reason is a line of its own, whatever the temporary path's
+    // length (a_refused_ledger_shows_its_reason_whatever_the_path).
     let shown = screen(&mut site.app, 120, 40);
-    assert!(shown.contains("priority is outside 1 to 16"), "{shown}");
+    assert!(shown.contains(&format!("Ledger {why}")), "{shown}");
     assert!(shown.contains("ledger refused"), "{shown}");
 
     let arm = SafetyCommand::Arm {
