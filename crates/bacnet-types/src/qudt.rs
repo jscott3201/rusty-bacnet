@@ -37,7 +37,7 @@ const TABLE: &[(U, &str, &str)] = &[
     // Temperature and humidity.
     (U::DEGREES_FAHRENHEIT, "DEG_F", "Temperature"),
     (U::DEGREES_CELSIUS, "DEG_C", "Temperature"),
-    (U::DEGREES_KELVIN, "K", "Temperature"),
+    (U::KELVIN, "K", "Temperature"),
     (
         U::PERCENT_RELATIVE_HUMIDITY,
         "PERCENT_RH",

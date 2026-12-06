@@ -191,7 +191,12 @@ impl McpPlan {
             .iter()
             .map(|text| match bacnet_ops::parse::parse_property(text) {
                 Ok((property, None)) => Ok(property),
-                _ => Err(format!("[mcp.plan] properties: '{text}' is not a property")),
+                Ok((_, Some(_))) => {
+                    Err(format!("[mcp.plan] properties: '{text}' is not a property"))
+                }
+                // The parser's reason, which names the new spelling of a
+                // renamed property (#2848).
+                Err(e) => Err(format!("[mcp.plan] properties: {e}")),
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok((devices, properties))

@@ -1,0 +1,7 @@
+---
+section: Migration notes
+---
+- **Energy units (Rust and Python API, #2848):** rename `JOULE_PER_HOURS`
+  to `JOULES_PER_HOUR`, `WATT_HOURS_REACTIVE` to `WATT_REACTIVE_HOURS`,
+  `KILOWATT_HOURS_REACTIVE` to `KILOWATT_REACTIVE_HOURS` and
+  `MEGAWATT_HOURS_REACTIVE` to `MEGAWATT_REACTIVE_HOURS`.

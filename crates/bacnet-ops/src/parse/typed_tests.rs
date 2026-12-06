@@ -195,6 +195,26 @@ fn named_bit_strings_round_trip() {
     )
     .unwrap();
     round_trips(O::DEVICE, P::PROTOCOL_OBJECT_TYPES_SUPPORTED, None, types);
+    // Both lists are as long as the ladder's highest claim makes them
+    // (49 and 65 bits); a service a later revision named, auth-request
+    // (bit 49, revision 29), lengthens the string to hold it (#2848).
+    for (property, bits) in [
+        (P::PROTOCOL_SERVICES_SUPPORTED, 49),
+        (P::PROTOCOL_OBJECT_TYPES_SUPPORTED, 65),
+    ] {
+        let none = parse_value_for(O::DEVICE, property, None, "none").unwrap();
+        assert_eq!(none, bit_string(&vec![false; bits]), "{property}");
+    }
+    let mut auth = vec![false; 50];
+    auth[12] = true;
+    auth[49] = true;
+    let later = parse_value_for(
+        O::DEVICE,
+        P::PROTOCOL_SERVICES_SUPPORTED,
+        None,
+        "read-property, auth-request",
+    );
+    assert_eq!(later, Ok(bit_string(&auth)));
     // A bit string without names round-trips as its bits.
     let plain = bit_string(&[false, true, false, true, true]);
     round_trips(O::BITSTRING_VALUE, P::PRESENT_VALUE, None, plain);

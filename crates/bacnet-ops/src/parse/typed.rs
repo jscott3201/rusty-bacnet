@@ -10,10 +10,12 @@ use bacnet_types::enums::{
     ServiceSupported,
 };
 use bacnet_types::primitives::{Date, PropertyValue, Time};
+use bacnet_types::protocol_revision::ProtocolRevision;
 use bytes::BytesMut;
 
 use super::datetime::{parse_date_time, parse_time, parse_timestamp};
 use super::numeric::{Number, coerce, finite, numeric};
+use super::renamed::now_called;
 use super::{json, parse_value, split_priority};
 use crate::format::{holds_state, is_binary, is_date_time_value, is_multistate};
 use crate::label::kebab;
@@ -32,7 +34,8 @@ struct Enumeration {
     names: Vec<(&'static str, u32)>,
 }
 
-/// A named bit string: each name's bit, and how many bits it has.
+/// A named bit string: each name's bit, and how many bits it has unless a
+/// later bit is set.
 struct NamedBits {
     type_name: &'static str,
     names: Vec<(&'static str, usize)>,
@@ -87,23 +90,33 @@ fn flag_names<I: Iterator<Item = (&'static str, F)>, F>(names: I) -> Vec<(&'stat
 
 /// The named bit string a property holds, if any.
 fn named_bits(property: PropertyIdentifier) -> Option<NamedBits> {
-    let (type_name, names) = match ResolvedBits::from_property(property, 0, &[]) {
-        ResolvedBits::StatusFlags(_) => {
-            ("StatusFlags", flag_names(StatusFlags::all().iter_names()))
-        }
+    // The two lists a claim sizes are as long as the ladder's highest claim
+    // makes them; a bit a later revision named lengthens the string only
+    // when it is set.
+    let highest = ProtocolRevision::HIGHEST;
+    let (type_name, names, claimed) = match ResolvedBits::from_property(property, 0, &[]) {
+        ResolvedBits::StatusFlags(_) => (
+            "StatusFlags",
+            flag_names(StatusFlags::all().iter_names()),
+            None,
+        ),
         ResolvedBits::EventTransitionBits(_) => (
             "EventTransitionBits",
             flag_names(EventTransitionBits::all().iter_names()),
+            None,
         ),
-        ResolvedBits::LimitEnable(_) => {
-            ("LimitEnable", flag_names(LimitEnable::all().iter_names()))
-        }
+        ResolvedBits::LimitEnable(_) => (
+            "LimitEnable",
+            flag_names(LimitEnable::all().iter_names()),
+            None,
+        ),
         ResolvedBits::ServicesSupported(_) => (
             "ServicesSupported",
             ServiceSupported::ALL_NAMED
                 .iter()
                 .map(|&(name, value)| (name, usize::from(value.to_raw())))
                 .collect(),
+            Some(highest.services_supported_bits()),
         ),
         ResolvedBits::ObjectTypesSupported(_) => (
             "ObjectTypesSupported",
@@ -111,10 +124,12 @@ fn named_bits(property: PropertyIdentifier) -> Option<NamedBits> {
                 .iter()
                 .map(|&(name, value)| (name, value.to_raw() as usize))
                 .collect(),
+            Some(highest.object_types_supported_bits()),
         ),
         ResolvedBits::Unknown { .. } => return None,
     };
-    let length = names.iter().map(|&(_, bit)| bit + 1).max().unwrap_or(0);
+    let length =
+        claimed.unwrap_or_else(|| names.iter().map(|&(_, bit)| bit + 1).max().unwrap_or(0));
     Some(NamedBits {
         type_name,
         names,
@@ -245,7 +260,7 @@ fn explicit(text: &str) -> bool {
 
 /// A name with its separators dropped and its case folded, so
 /// `IN_ALARM`, `in-alarm` and `InAlarm` compare equal.
-fn folded(name: &str) -> String {
+pub(super) fn folded(name: &str) -> String {
     name.chars()
         .filter(|c| *c != '_' && *c != '-')
         .map(|c| c.to_ascii_lowercase())
@@ -322,13 +337,17 @@ fn enum_value(enumeration: &Enumeration, text: &str) -> Result<u32, String> {
         .iter()
         .find(|(name, _)| folded(name) == typed)
         .map(|&(_, value)| value)
-        .ok_or_else(|| {
-            unknown_name(
+        .ok_or_else(|| match now_called(enumeration.type_name, text) {
+            Some(new) => format!(
+                "unknown {} '{text}'; it is now '{new}'",
+                enumeration.type_name
+            ),
+            None => unknown_name(
                 enumeration.type_name,
                 text,
                 enumeration.names.iter().map(|(name, _)| *name),
                 " (or a number)",
-            )
+            ),
         })
 }
 
@@ -424,6 +443,9 @@ fn parse_bits(bits: &NamedBits, text: &str) -> Result<PropertyValue, String> {
                         " (or the bits as 0/1 digits, or none)",
                     )
                 })?;
+            if bit >= set.len() {
+                set.resize(bit + 1, false);
+            }
             set[bit] = true;
         }
     }

@@ -16,6 +16,7 @@
 mod datetime;
 mod json;
 mod numeric;
+mod renamed;
 mod typed;
 
 pub use datetime::{
@@ -196,7 +197,10 @@ fn parse_property_name(s: &str) -> Result<PropertyIdentifier, String> {
         }
     }
 
-    Err(format!("unknown property: '{s}'"))
+    Err(match renamed::now_called("PropertyIdentifier", s) {
+        Some(new) => format!("unknown property: '{s}'; it is now '{new}'"),
+        None => format!("unknown property: '{s}'"),
+    })
 }
 
 /// Parse a write value from a string, with no property to say its
