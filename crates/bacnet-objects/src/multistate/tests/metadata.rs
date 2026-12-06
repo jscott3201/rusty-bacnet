@@ -97,10 +97,11 @@ fn property_metadata_multistate_exact_sets_legacy_order_and_indexed_list() {
         requires.extend(INTRINSIC_REQUIRED);
         if commandable {
             expected.splice(21..21, commands);
+            // A commandable Value requires them as an Output does (#2959).
+            requires.extend(commands);
         }
         if output {
             expected.insert(5, P::FEEDBACK_VALUE);
-            requires.extend(commands);
             requires.push(P::FEEDBACK_VALUE);
         } else {
             expected.push(P::ALARM_VALUES);

@@ -104,21 +104,18 @@ fn rpm_non_numeric_value_selectors_carry_current_command_priority() {
         P::RELINQUISH_DEFAULT,
         P::CURRENT_COMMAND_PRIORITY,
     ];
+    // A commandable Value requires its command rows (#2959).
     let required = [
         P::OBJECT_IDENTIFIER,
         P::OBJECT_NAME,
         P::OBJECT_TYPE,
         P::PRESENT_VALUE,
         P::STATUS_FLAGS,
-    ];
-    let optional = [
-        P::DESCRIPTION,
-        P::OUT_OF_SERVICE,
-        P::RELIABILITY,
         P::PRIORITY_ARRAY,
         P::RELINQUISH_DEFAULT,
         P::CURRENT_COMMAND_PRIORITY,
     ];
+    let optional = [P::DESCRIPTION, P::OUT_OF_SERVICE, P::RELIABILITY];
     for (object, value) in every_value_type().into_iter().skip(3) {
         let (mut db, oid) = db_with(object);
         // Once with Relinquish_Default in effect, once commanded.
@@ -237,7 +234,8 @@ fn pics_value_types_list_current_command_priority_and_cov_increment() {
         };
         let ccp = row(P::CURRENT_COMMAND_PRIORITY)
             .unwrap_or_else(|| panic!("{kind:?} lists Current_Command_Priority"));
-        assert!(ccp.access.readable && ccp.access.optional, "{kind:?}");
+        // Required of a commandable object (#2959).
+        assert!(ccp.access.readable && !ccp.access.optional, "{kind:?}");
         assert!(!ccp.access.writable, "{kind:?}");
         match row(P::COV_INCREMENT) {
             Some(cov) => {

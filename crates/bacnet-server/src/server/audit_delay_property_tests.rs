@@ -10,13 +10,16 @@ async fn delayed_target_audit_pair_wire_presence_scalar_null_and_wpm_prefix() {
             reporter()
         };
         let mut f = server(configured).await;
+        // A delaying reporter requires both rows (#2959).
+        let required = rpm_wire(&f.server, P::REQUIRED, None).await;
         let optional = rpm_wire(&f.server, P::OPTIONAL, None).await;
         let list = read_wire(&f.server, P::PROPERTY_LIST, None).await.unwrap();
         for property in [P::MAXIMUM_SEND_DELAY, P::SEND_NOW] {
             assert_eq!(
-                optional.iter().any(|r| r.property_identifier == property),
+                required.iter().any(|r| r.property_identifier == property),
                 present
             );
+            assert!(!optional.iter().any(|r| r.property_identifier == property));
             let mut id = BytesMut::new();
             bacnet_encoding::primitives::encode_app_enumerated(&mut id, property.to_raw());
             assert_eq!(

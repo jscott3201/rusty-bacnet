@@ -112,13 +112,14 @@ fn every_value_type_serves_current_command_priority_from_its_priority_array() {
     let ccp = PropertyIdentifier::CURRENT_COMMAND_PRIORITY;
     for (mut object, value) in every_value_type() {
         let kind = object.object_identifier().object_type();
-        // Listed as the commandable O2 row it is, scalar and read-only.
+        // Listed as the row a commandable object requires (#2959), scalar
+        // and read-only.
         assert!(
             crate::property_metadata::has_property(&object.property_metadata(), ccp),
             "{kind:?}"
         );
         assert!(
-            !crate::property_metadata::required_properties(&object.property_metadata())
+            crate::property_metadata::required_properties(&object.property_metadata())
                 .any(|required| required == ccp),
             "{kind:?}"
         );

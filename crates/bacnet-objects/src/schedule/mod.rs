@@ -343,17 +343,14 @@ impl BACnetObject for ScheduleObject {
             p if p == PropertyIdentifier::PRESENT_VALUE => Ok(self.present_value.clone()),
             p if p == PropertyIdentifier::SCHEDULE_DEFAULT => Ok(self.schedule_default.clone()),
             // FAULT follows Reliability and OUT_OF_SERVICE follows
-            // Out_Of_Service; IN_ALARM follows the fixed NORMAL Event_State
-            // this object reports.
+            // Out_Of_Service; IN_ALARM stays clear, as the object does no
+            // intrinsic reporting (#2961).
             p if p == PropertyIdentifier::STATUS_FLAGS => Ok(common::compute_status_flags(
                 self.status_flags,
                 self.reliability,
                 self.out_of_service,
                 EventState::NORMAL,
             )),
-            p if p == PropertyIdentifier::EVENT_STATE => {
-                Ok(PropertyValue::Enumerated(EventState::NORMAL.to_raw()))
-            }
             p if p == PropertyIdentifier::RELIABILITY => {
                 Ok(PropertyValue::Enumerated(self.reliability.to_raw()))
             }

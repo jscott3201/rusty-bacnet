@@ -22,7 +22,8 @@ use crate::common::{self, read_analog_event_properties, write_analog_event_prope
 use crate::event::OutOfRangeDetector;
 use crate::io_core::IoCore;
 use crate::property_metadata::{
-    PropertyConformance::Optional, PropertyMetadata, PropertyWriteCapability::ReadOnly,
+    PropertyConformance::Optional, PropertyMetadata, PropertyPresenceCondition,
+    PropertyWriteCapability::ReadOnly,
 };
 use crate::traits::{BACnetObject, ReliabilityEvaluation};
 
@@ -83,20 +84,21 @@ impl FaultOutOfRangeState {
     }
 
     /// Add Fault_High_Limit and Fault_Low_Limit to `rows` once configured:
-    /// the limits are paired.
+    /// the limits are paired, and the FAULT_OUT_OF_RANGE algorithm they
+    /// configure requires both (#2959).
     fn add_rows(&self, rows: &mut Cow<'_, [PropertyMetadata]>) {
         if self.limits.is_some() {
             rows.to_mut().extend([
                 PropertyMetadata::new(
                     PropertyIdentifier::FAULT_HIGH_LIMIT,
                     Optional,
-                    None,
+                    Some(PropertyPresenceCondition::FaultAlgorithm),
                     ReadOnly,
                 ),
                 PropertyMetadata::new(
                     PropertyIdentifier::FAULT_LOW_LIMIT,
                     Optional,
-                    None,
+                    Some(PropertyPresenceCondition::FaultAlgorithm),
                     ReadOnly,
                 ),
             ]);

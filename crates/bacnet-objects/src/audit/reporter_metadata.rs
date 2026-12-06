@@ -4,6 +4,7 @@ use bacnet_types::enums::PropertyIdentifier;
 use crate::property_metadata::{
     PropertyConformance::{Optional, RequiredRead},
     PropertyMetadata,
+    PropertyPresenceCondition::AuditSendDelay,
     PropertyWriteCapability::{Always, ReadOnly},
 };
 
@@ -103,6 +104,8 @@ pub(super) fn effective_properties(
             ),
         );
     }
+    // A configured delay is the delaying of notifications Table 12-82
+    // footnote 2 requires both rows for (#2959).
     if delay {
         for property in [
             PropertyIdentifier::MAXIMUM_SEND_DELAY,
@@ -110,7 +113,7 @@ pub(super) fn effective_properties(
         ] {
             rows.insert(
                 rows.len() - 1,
-                PropertyMetadata::new(property, Optional, None, Always),
+                PropertyMetadata::new(property, Optional, Some(AuditSendDelay), Always),
             );
         }
     }

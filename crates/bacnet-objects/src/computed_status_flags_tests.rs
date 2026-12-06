@@ -69,10 +69,14 @@ fn assert_flags(object: &dyn BACnetObject, kind: Kind, expected: StatusFlags) {
             "a log object's OUT_OF_SERVICE and OVERRIDDEN must stay FALSE"
         ),
     }
+    // A Schedule has no Event_State without intrinsic reporting (#2961),
+    // which keeps IN_ALARM clear.
+    let in_alarm = object
+        .read_property(PropertyIdentifier::EVENT_STATE, None)
+        .is_ok_and(|state| state != PropertyValue::Enumerated(EventState::NORMAL.to_raw()));
     assert_eq!(
         flags.contains(StatusFlags::IN_ALARM),
-        read(object, PropertyIdentifier::EVENT_STATE)
-            != PropertyValue::Enumerated(EventState::NORMAL.to_raw()),
+        in_alarm,
         "IN_ALARM must follow Event_State"
     );
     assert_eq!(flags, expected);

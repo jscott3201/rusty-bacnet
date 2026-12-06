@@ -362,10 +362,49 @@ pub(super) async fn try_servers_with(
     extra: Vec<Box<dyn BACnetObject>>,
 ) -> Result<Fixture, Error> {
     let claimed = bacnet_types::protocol_revision::ProtocolRevision::DEFAULT;
+    let devices = DeviceSelection::Mirrored(devices);
     try_servers_claiming(
         reporters, devices, recipient, bindings, options, extra, claimed,
     )
     .await
+}
+
+/// [`server`], its Device left at its own default Auditable_Operations
+/// rather than copying the Reporter's (#2960).
+pub(super) async fn server_at_device_default(reporter: AuditReporterObject) -> Fixture {
+    try_servers_claiming(
+        vec![reporter],
+        DeviceSelection::Default(&[10]),
+        Some(bacnet_types::constructed::BACnetRecipient::Device(oid(
+            ObjectType::DEVICE,
+            20,
+        ))),
+        vec![DeviceBinding::local(oid(ObjectType::DEVICE, 20), LOGGER).unwrap()],
+        (true, 1476, AuditCapture::default()),
+        Vec::new(),
+        bacnet_types::protocol_revision::ProtocolRevision::DEFAULT,
+    )
+    .await
+    .unwrap()
+}
+
+/// The Devices a fixture builds, and what each selects with its own
+/// Auditable_Operations once it serves its recipient (#2960).
+#[derive(Clone, Copy)]
+enum DeviceSelection<'a> {
+    /// Each Device copies the selection of the Reporter that monitors it,
+    /// so the records the suites before #2960 count stand.
+    Mirrored(&'a [u32]),
+    /// Each Device keeps its own default selection.
+    Default(&'a [u32]),
+}
+
+impl<'a> DeviceSelection<'a> {
+    fn instances(self) -> &'a [u32] {
+        match self {
+            Self::Mirrored(instances) | Self::Default(instances) => instances,
+        }
+    }
 }
 
 /// [`server`], its device claiming Protocol_Revision `claimed` (#2846).
@@ -375,7 +414,7 @@ pub(super) async fn server_claiming(
 ) -> Fixture {
     try_servers_claiming(
         vec![reporter],
-        &[10],
+        DeviceSelection::Mirrored(&[10]),
         Some(bacnet_types::constructed::BACnetRecipient::Device(oid(
             ObjectType::DEVICE,
             20,
@@ -393,7 +432,7 @@ pub(super) async fn server_claiming(
 #[allow(clippy::too_many_arguments)]
 async fn try_servers_claiming(
     reporters: Vec<AuditReporterObject>,
-    devices: &[u32],
+    selection: DeviceSelection<'_>,
     recipient: Option<bacnet_types::constructed::BACnetRecipient>,
     bindings: Vec<DeviceBinding>,
     (enabled, max_apdu_length, transport): (bool, u32, AuditCapture),
@@ -407,6 +446,7 @@ async fn try_servers_claiming(
     let writes = Arc::new(AtomicUsize::new(0));
     let attempts = Arc::new(AtomicUsize::new(0));
     let execution_error = Arc::new(StdMutex::new(None));
+    let devices = selection.instances();
     for &instance in devices {
         db.add(Box::new(
             DeviceObject::new(DeviceConfig {
@@ -424,13 +464,29 @@ async fn try_servers_claiming(
         ))
         .unwrap();
     }
+    // A Device serving its recipient selects the operations on itself with
+    // its own Auditable_Operations (#2960). Mirrored, it copies the selection
+    // of the Reporter that monitors it.
     for &instance in devices {
         if let Some(recipient) = &recipient {
-            db.get_mut(&oid(ObjectType::DEVICE, instance))
+            let target = oid(ObjectType::DEVICE, instance);
+            let operations = reporters
+                .iter()
+                .map(AuditReporterObject::configuration_internal)
+                .find(|configuration| configuration.monitors(target))
+                .map(|configuration| configuration.auditable_operations);
+            let mut device = db
+                .get_mut(&target)
                 .unwrap()
                 .device_authority_internal()
-                .unwrap()
-                .provision_audit_recipient(recipient.clone())?;
+                .unwrap();
+            device.provision_audit_recipient(recipient.clone())?;
+            if let DeviceSelection::Mirrored(_) = selection {
+                device.set_audit_policy(bacnet_objects::audit::ObjectAuditPolicy {
+                    operations,
+                    ..Default::default()
+                });
+            }
         }
     }
     db.add(Box::new(CountingValue {

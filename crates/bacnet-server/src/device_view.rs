@@ -11,7 +11,9 @@ use bacnet_objects::{
     database::ObjectDatabase,
     device::EXECUTED_SERVICES,
     file::{FileConfiguration, FileStorage},
-    property_metadata::{PropertyConformance, PropertyMetadata, PropertyWriteCapability},
+    property_metadata::{
+        PropertyConformance, PropertyMetadata, PropertyPresenceCondition, PropertyWriteCapability,
+    },
     traits::{
         AuditLog, AuditPolicy, BACnetObject, CalendarState, CommandRunner, CovReporting,
         EnrollmentEval, EventReporting, LogBuffer,
@@ -284,6 +286,19 @@ impl BACnetObject for DeviceReadView<'_> {
         }
         let mut rows = self.object.property_metadata().into_owned();
         rows.retain(|row| !self.owns(row.property_identifier));
+        // The zone rows are there only with a clock; this profile executes
+        // UTCTimeSynchronization exactly when it lists it, which requires
+        // both (Table 12-13 footnote 4, #2959).
+        let utc_sync = self.context.clock_available();
+        for row in &mut rows {
+            if matches!(
+                row.property_identifier,
+                P::UTC_OFFSET | P::DAYLIGHT_SAVINGS_STATUS
+            ) {
+                row.presence_condition =
+                    utc_sync.then_some(PropertyPresenceCondition::UtcTimeSynchronization);
+            }
+        }
         if let Some(identity) = self.identity() {
             rows.extend(identity.properties().map(|property| {
                 PropertyMetadata::new(
@@ -306,11 +321,13 @@ impl BACnetObject for DeviceReadView<'_> {
                 PropertyWriteCapability::ReadOnly,
             ));
         }
+        // The server executes each list's service, which requires it
+        // (Table 12-13 footnotes 9 and 18, #2959).
         for &property in COV_LISTS {
             rows.push(PropertyMetadata::new(
                 property,
                 PropertyConformance::Optional,
-                None,
+                Some(PropertyPresenceCondition::CovSubscriptionService),
                 PropertyWriteCapability::ReadOnly,
             ));
         }
