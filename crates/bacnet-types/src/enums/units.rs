@@ -65,7 +65,7 @@ bacnet_enum! {
     const VOLT_AMPERES_REACTIVE = 11;
     const KILOVOLT_AMPERES_REACTIVE = 12;
     const MEGAVOLT_AMPERES_REACTIVE = 13;
-    const VOLTS_PER_DEGREE_KELVIN = 176;
+    const VOLTS_PER_KELVIN = 176;
     const VOLTS_PER_METER = 177;
     const DEGREES_PHASE = 14;
     const POWER_FACTOR = 15;
@@ -75,9 +75,9 @@ bacnet_enum! {
     const VOLT_AMPERE_HOURS = 239;
     const KILOVOLT_AMPERE_HOURS = 240;
     const MEGAVOLT_AMPERE_HOURS = 241;
-    const VOLT_AMPERE_HOURS_REACTIVE = 242;
-    const KILOVOLT_AMPERE_HOURS_REACTIVE = 243;
-    const MEGAVOLT_AMPERE_HOURS_REACTIVE = 244;
+    const VOLT_AMPERE_REACTIVE_HOURS = 242;
+    const KILOVOLT_AMPERE_REACTIVE_HOURS = 243;
+    const MEGAVOLT_AMPERE_REACTIVE_HOURS = 244;
     const VOLT_SQUARE_HOURS = 245;
     const AMPERE_SQUARE_HOURS = 246;
     const JOULES = 16;
@@ -87,9 +87,9 @@ bacnet_enum! {
     const WATT_HOURS = 18;
     const KILOWATT_HOURS = 19;
     const MEGAWATT_HOURS = 146;
-    const WATT_HOURS_REACTIVE = 203;
-    const KILOWATT_HOURS_REACTIVE = 204;
-    const MEGAWATT_HOURS_REACTIVE = 205;
+    const WATT_REACTIVE_HOURS = 203;
+    const KILOWATT_REACTIVE_HOURS = 204;
+    const MEGAWATT_REACTIVE_HOURS = 205;
     const BTUS = 20;
     const KILO_BTUS = 147;
     const MEGA_BTUS = 148;
@@ -102,10 +102,10 @@ bacnet_enum! {
     const BTUS_PER_POUND_DRY_AIR = 24;
     const BTUS_PER_POUND = 117;
     // Entropy
-    const JOULES_PER_DEGREE_KELVIN = 127;
-    const KILOJOULES_PER_DEGREE_KELVIN = 151;
-    const MEGAJOULES_PER_DEGREE_KELVIN = 152;
-    const JOULES_PER_KILOGRAM_DEGREE_KELVIN = 128;
+    const JOULES_PER_KELVIN = 127;
+    const KILOJOULES_PER_KELVIN = 151;
+    const MEGAJOULES_PER_KELVIN = 152;
+    const JOULES_PER_KILOGRAM_KELVIN = 128;
     // Force
     const NEWTON = 153;
     // Frequency
@@ -157,7 +157,7 @@ bacnet_enum! {
     const MEGAWATTS = 49;
     const BTUS_PER_HOUR = 50;
     const KILO_BTUS_PER_HOUR = 157;
-    const JOULE_PER_HOURS = 247;
+    const JOULES_PER_HOUR = 247;
     const HORSEPOWER = 51;
     const TONS_REFRIGERATION = 52;
     // Pressure
@@ -175,14 +175,14 @@ bacnet_enum! {
     const INCHES_OF_MERCURY = 61;
     // Temperature
     const DEGREES_CELSIUS = 62;
-    const DEGREES_KELVIN = 63;
-    const DEGREES_KELVIN_PER_HOUR = 181;
-    const DEGREES_KELVIN_PER_MINUTE = 182;
+    const KELVIN = 63;
+    const KELVIN_PER_HOUR = 181;
+    const KELVIN_PER_MINUTE = 182;
     const DEGREES_FAHRENHEIT = 64;
     const DEGREE_DAYS_CELSIUS = 65;
     const DEGREE_DAYS_FAHRENHEIT = 66;
     const DELTA_DEGREES_FAHRENHEIT = 120;
-    const DELTA_DEGREES_KELVIN = 121;
+    const DELTA_KELVIN = 121;
     // Time
     const YEARS = 67;
     const MONTHS = 68;
@@ -266,8 +266,8 @@ bacnet_enum! {
     const RADIANS_PER_SECOND = 184;
     const REVOLUTIONS_PER_MINUTE = 104;
     const SQUARE_METERS_PER_NEWTON = 185;
-    const WATTS_PER_METER_PER_DEGREE_KELVIN = 189;
-    const WATTS_PER_SQUARE_METER_DEGREE_KELVIN = 141;
+    const WATTS_PER_METER_PER_KELVIN = 189;
+    const WATTS_PER_SQUARE_METER_KELVIN = 141;
     const PER_MILLE = 207;
     const GRAMS_PER_GRAM = 208;
     const KILOGRAMS_PER_KILOGRAM = 209;
@@ -299,7 +299,7 @@ bacnet_enum! {
     const NEPHELOMETRIC_TURBIDITY_UNIT = 233;
     const PH = 234;
     const GRAMS_PER_SQUARE_METER = 235;
-    const MINUTES_PER_DEGREE_KELVIN = 236;
+    const MINUTES_PER_KELVIN = 236;
     const DEGREES_LOVIBOND = 47816;
     const ALCOHOL_BY_VOLUME = 47817;
     const INTERNATIONAL_BITTERING_UNITS = 47818;
@@ -511,6 +511,20 @@ mod serde_tests {
                 EngineeringUnits::DEGREES_CELSIUS,
                 "input: {input}"
             );
+        }
+    }
+
+    /// A config takes Addendum cn's names only (#2848).
+    #[test]
+    fn takes_the_newest_names_only() {
+        assert_eq!(parse("kelvin"), EngineeringUnits::KELVIN);
+        assert_eq!(
+            parse("watt-reactive-hours"),
+            EngineeringUnits::WATT_REACTIVE_HOURS
+        );
+        for old in ["degrees-kelvin", "watt-hours-reactive", "joule-per-hours"] {
+            let quoted = format!("\"{old}\"");
+            assert!(serde_json::from_str::<EngineeringUnits>(&quoted).is_err());
         }
     }
 

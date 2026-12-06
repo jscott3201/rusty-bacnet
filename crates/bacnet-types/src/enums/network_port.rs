@@ -39,7 +39,8 @@ bacnet_enum! {
     const IDLE = 0;
     const DISCARD_CHANGES = 1;
     const RENEW_FD_REGISTRATION = 2;
-    const RESTART_SLAVE_DISCOVERY = 3;
+    /// Named for the MS/TP role terms of Addendum 135-2020ce.
+    const RESTART_SUBORDINATE_DISCOVERY = 3;
     const RENEW_DHCP = 4;
     const RESTART_AUTONEGOTIATION = 5;
     const DISCONNECT = 6;

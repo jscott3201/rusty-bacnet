@@ -22,7 +22,7 @@ use crate::label::kebab;
 const SYMBOLS: [(U, &str); 44] = [
     (U::DEGREES_FAHRENHEIT, "°F"),
     (U::DEGREES_CELSIUS, "°C"),
-    (U::DEGREES_KELVIN, "K"),
+    (U::KELVIN, "K"),
     (U::PERCENT, "%"),
     (U::PERCENT_RELATIVE_HUMIDITY, "%RH"),
     (U::PARTS_PER_MILLION, "ppm"),

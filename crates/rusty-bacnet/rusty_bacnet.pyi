@@ -1091,7 +1091,7 @@ class EngineeringUnits(enum.IntEnum):
     VOLT_AMPERES_REACTIVE: EngineeringUnits
     KILOVOLT_AMPERES_REACTIVE: EngineeringUnits
     MEGAVOLT_AMPERES_REACTIVE: EngineeringUnits
-    VOLTS_PER_DEGREE_KELVIN: EngineeringUnits
+    VOLTS_PER_KELVIN: EngineeringUnits
     VOLTS_PER_METER: EngineeringUnits
     DEGREES_PHASE: EngineeringUnits
     POWER_FACTOR: EngineeringUnits
@@ -1100,9 +1100,9 @@ class EngineeringUnits(enum.IntEnum):
     VOLT_AMPERE_HOURS: EngineeringUnits
     KILOVOLT_AMPERE_HOURS: EngineeringUnits
     MEGAVOLT_AMPERE_HOURS: EngineeringUnits
-    VOLT_AMPERE_HOURS_REACTIVE: EngineeringUnits
-    KILOVOLT_AMPERE_HOURS_REACTIVE: EngineeringUnits
-    MEGAVOLT_AMPERE_HOURS_REACTIVE: EngineeringUnits
+    VOLT_AMPERE_REACTIVE_HOURS: EngineeringUnits
+    KILOVOLT_AMPERE_REACTIVE_HOURS: EngineeringUnits
+    MEGAVOLT_AMPERE_REACTIVE_HOURS: EngineeringUnits
     VOLT_SQUARE_HOURS: EngineeringUnits
     AMPERE_SQUARE_HOURS: EngineeringUnits
     JOULES: EngineeringUnits
@@ -1112,9 +1112,9 @@ class EngineeringUnits(enum.IntEnum):
     WATT_HOURS: EngineeringUnits
     KILOWATT_HOURS: EngineeringUnits
     MEGAWATT_HOURS: EngineeringUnits
-    WATT_HOURS_REACTIVE: EngineeringUnits
-    KILOWATT_HOURS_REACTIVE: EngineeringUnits
-    MEGAWATT_HOURS_REACTIVE: EngineeringUnits
+    WATT_REACTIVE_HOURS: EngineeringUnits
+    KILOWATT_REACTIVE_HOURS: EngineeringUnits
+    MEGAWATT_REACTIVE_HOURS: EngineeringUnits
     BTUS: EngineeringUnits
     KILO_BTUS: EngineeringUnits
     MEGA_BTUS: EngineeringUnits
@@ -1125,10 +1125,10 @@ class EngineeringUnits(enum.IntEnum):
     MEGAJOULES_PER_KILOGRAM_DRY_AIR: EngineeringUnits
     BTUS_PER_POUND_DRY_AIR: EngineeringUnits
     BTUS_PER_POUND: EngineeringUnits
-    JOULES_PER_DEGREE_KELVIN: EngineeringUnits
-    KILOJOULES_PER_DEGREE_KELVIN: EngineeringUnits
-    MEGAJOULES_PER_DEGREE_KELVIN: EngineeringUnits
-    JOULES_PER_KILOGRAM_DEGREE_KELVIN: EngineeringUnits
+    JOULES_PER_KELVIN: EngineeringUnits
+    KILOJOULES_PER_KELVIN: EngineeringUnits
+    MEGAJOULES_PER_KELVIN: EngineeringUnits
+    JOULES_PER_KILOGRAM_KELVIN: EngineeringUnits
     NEWTON: EngineeringUnits
     CYCLES_PER_HOUR: EngineeringUnits
     CYCLES_PER_MINUTE: EngineeringUnits
@@ -1172,7 +1172,7 @@ class EngineeringUnits(enum.IntEnum):
     MEGAWATTS: EngineeringUnits
     BTUS_PER_HOUR: EngineeringUnits
     KILO_BTUS_PER_HOUR: EngineeringUnits
-    JOULE_PER_HOURS: EngineeringUnits
+    JOULES_PER_HOUR: EngineeringUnits
     HORSEPOWER: EngineeringUnits
     TONS_REFRIGERATION: EngineeringUnits
     PASCALS: EngineeringUnits
@@ -1188,14 +1188,14 @@ class EngineeringUnits(enum.IntEnum):
     CENTIMETERS_OF_MERCURY: EngineeringUnits
     INCHES_OF_MERCURY: EngineeringUnits
     DEGREES_CELSIUS: EngineeringUnits
-    DEGREES_KELVIN: EngineeringUnits
-    DEGREES_KELVIN_PER_HOUR: EngineeringUnits
-    DEGREES_KELVIN_PER_MINUTE: EngineeringUnits
+    KELVIN: EngineeringUnits
+    KELVIN_PER_HOUR: EngineeringUnits
+    KELVIN_PER_MINUTE: EngineeringUnits
     DEGREES_FAHRENHEIT: EngineeringUnits
     DEGREE_DAYS_CELSIUS: EngineeringUnits
     DEGREE_DAYS_FAHRENHEIT: EngineeringUnits
     DELTA_DEGREES_FAHRENHEIT: EngineeringUnits
-    DELTA_DEGREES_KELVIN: EngineeringUnits
+    DELTA_KELVIN: EngineeringUnits
     YEARS: EngineeringUnits
     MONTHS: EngineeringUnits
     WEEKS: EngineeringUnits
@@ -1273,8 +1273,8 @@ class EngineeringUnits(enum.IntEnum):
     RADIANS_PER_SECOND: EngineeringUnits
     REVOLUTIONS_PER_MINUTE: EngineeringUnits
     SQUARE_METERS_PER_NEWTON: EngineeringUnits
-    WATTS_PER_METER_PER_DEGREE_KELVIN: EngineeringUnits
-    WATTS_PER_SQUARE_METER_DEGREE_KELVIN: EngineeringUnits
+    WATTS_PER_METER_PER_KELVIN: EngineeringUnits
+    WATTS_PER_SQUARE_METER_KELVIN: EngineeringUnits
     PER_MILLE: EngineeringUnits
     GRAMS_PER_GRAM: EngineeringUnits
     KILOGRAMS_PER_KILOGRAM: EngineeringUnits
@@ -1306,7 +1306,7 @@ class EngineeringUnits(enum.IntEnum):
     NEPHELOMETRIC_TURBIDITY_UNIT: EngineeringUnits
     PH: EngineeringUnits
     GRAMS_PER_SQUARE_METER: EngineeringUnits
-    MINUTES_PER_DEGREE_KELVIN: EngineeringUnits
+    MINUTES_PER_KELVIN: EngineeringUnits
     DEGREES_LOVIBOND: EngineeringUnits
     ALCOHOL_BY_VOLUME: EngineeringUnits
     INTERNATIONAL_BITTERING_UNITS: EngineeringUnits

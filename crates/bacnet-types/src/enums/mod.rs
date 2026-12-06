@@ -80,13 +80,14 @@ macro_rules! bacnet_enum {
                 }
             }
 
-            /// The protocol revision that introduced this value's name (#2848):
-            /// 22 for one that 135-2020 or an earlier edition already has
+            /// The protocol revision that introduced this value (#2848): 22
+            /// for one that 135-2020 or an earlier edition already has
             /// (earlier revisions are not told apart), the revision of the
             /// addendum that added a later one, and `None` for a value the
             /// table doesn't name or one whose introducing revision is not
-            /// confirmed. A name an older edition had and 135-2020 removed
-            /// still reads 22.
+            /// confirmed. A value an older edition had and 135-2020 removed
+            /// still reads 22, and a later addendum's new name for an older
+            /// value doesn't change its revision.
             pub const fn introduced_in(self) -> Option<u16> {
                 match self.0 {
                     $( $val => bacnet_enum!(@revision $($revision)?), )*
@@ -217,6 +218,9 @@ pub use resolve::*;
 // The tests resolve values, which needs alloc.
 #[cfg(all(test, feature = "alloc"))]
 mod tests;
-// The values named through revision 30 (#2848).
+// The values named through revision 30, and the members renamed to the
+// newest published names (#2848).
 #[cfg(all(test, feature = "alloc"))]
 mod later_names_tests;
+#[cfg(all(test, feature = "alloc"))]
+mod newest_names_tests;
