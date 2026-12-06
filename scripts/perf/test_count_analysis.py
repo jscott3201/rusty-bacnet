@@ -9,11 +9,14 @@ import contextlib
 import copy
 import io
 import json
+import os
 import re
+import subprocess
 import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import count_analysis as ca
 from count_analysis import median
@@ -1279,6 +1282,16 @@ class NodeRows(unittest.TestCase):
             f"round trips need rp, wp and rpm on ct and mt; {w}/{r} is missing"
             for w in ca.STANDALONE for r in ca.RUNTIMES])
 
+    def test_an_aimed_node_row_alone_still_needs_the_standalone_rows(self):
+        # Aimed, not the no-regression check: the node rows alone bring in
+        # the standalone family as round trips, not through `--aim none`.
+        aimed = ca.analyze(manifest(Gates.A, list(Gates.P), workload="node-rp", slopes_p=Gates.P,
+                                    cells=[c for c in NODE_ROWS if c != ("node-rp", "ct")]), None, ("node-rp",))
+        self.assertFalse(aimed["accepted"])
+        self.assertEqual(aimed["coverage_problems"], [
+            f"round trips need rp, wp and rpm on ct and mt; {w}/{r} is missing"
+            for w in ca.STANDALONE for r in ca.RUNTIMES])
+
     def test_an_aimed_node_row_takes_the_round_trip_rule(self):
         saved = bump(bump(self.full(), "node-rp/ct", -150.0), "node-rp/mt", -150.0)
         self.assertTrue(ca.analyze(saved, None, ("node-rp",))["accepted"])
@@ -1297,7 +1310,11 @@ class NodeRows(unittest.TestCase):
         self.assertEqual(perf_counts.expand_workloads("node"), list(ca.NODE))
         self.assertEqual(perf_counts.expand_workloads("rp,wp,rpm,node"), list(ca.ROUND_TRIP))
         self.assertEqual(perf_counts.expand_workloads("node-wp, rp"), ["node-wp", "rp"])
-        self.assertEqual(perf_counts.expand_workloads("all"), list(ca.ROUND_TRIP) + list(ca.CODEC))
+        # `all` keeps what it meant before the node rows (lead's decision on
+        # #2617): asked for by name or as `node` only.
+        self.assertEqual(perf_counts.expand_workloads("all"), ["rp", "wp", "rpm", *ca.CODEC])
+        self.assertEqual(perf_counts.expand_workloads("all,node"), [*ca.STANDALONE, *ca.CODEC, *ca.NODE])
+        self.assertEqual(perf_counts.binaries_for(perf_counts.expand_workloads("all")), perf_counts.BINARIES)
         with self.assertRaisesRegex(ValueError, "unknown workload"):
             perf_counts.expand_workloads("node-typo")
         self.assertEqual(perf_counts.workload_command("node-rpm", "mt", 1000),
@@ -1317,7 +1334,7 @@ class NodeRows(unittest.TestCase):
         script = perf_counts.build_script(node)
         # Every binary without features first, then the node binary alone.
         self.assertLess(script.index("cargo build --release --locked --bins;"),
-                        script.index("cargo build --release --locked --features node --bin node-counts;"))
+                        script.index("cargo build --release --locked --features node --bin node-counts || {"))
         self.assertTrue(script.endswith("sha256sum counts codec-counts node-counts"))
         output = "binary: rustc\nrelease: 1.95.0\nabc  counts\ndef  codec-counts\nxyz  other\n"
         self.assertEqual(perf_counts.build_output(output, node), ({"counts": "abc", "codec-counts": "def"}, "1.95.0"))
@@ -1328,6 +1345,152 @@ class NodeRows(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no src/bin/node_counts.rs, so it can't run node-rp, node-wp"):
             perf_counts.check_harness(older, ["rp", "node-rp", "node-wp"])
         perf_counts.check_harness({**older, perf_counts.NODE_SOURCE: "z"}, ["node-rp"])
+
+    def build(self, binaries, fail):
+        """Runs build_script(binaries) in a real shell, its /wt and /target
+        moved into a temporary directory, with stand-ins for cargo (failing
+        when its arguments contain `fail`), rustc and sha256sum. Returns the
+        finished process and the cargo commands it ran."""
+        script = perf_counts.build_script(binaries)
+        self.assertIn("cd /wt/benchmarks/counts;", script)
+        self.assertIn("cd /target/release &&", script)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for path in ("wt", "target/release", "bin"):
+                (root / path).mkdir(parents=True)
+            stubs = {
+                "cargo": f'echo "$*" >> "{root}/cargo.log"\n'
+                         f'case "$*" in *"{fail}"*) echo "error: could not compile" >&2; exit 101;; esac',
+                "rustc": 'echo "release: 1.95.0"',
+                "sha256sum": 'for f in "$@"; do echo "0123  $f"; done',
+            }
+            for name, body in stubs.items():
+                (root / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
+                (root / "bin" / name).chmod(0o755)
+            local = script.replace("/wt/benchmarks/counts", str(root / "wt")).replace(
+                "/target/release", str(root / "target/release"))
+            done = subprocess.run(["sh", "-c", local], capture_output=True, text=True,
+                                  env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}"})
+            log = (root / "cargo.log").read_text()
+        return done, log
+
+    def test_the_build_script_stops_at_a_failed_build(self):
+        node = perf_counts.binaries_for(["rp", "node-rp"])
+        done, log = self.build(node, "no build fails")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(perf_counts.build_output(done.stdout, node), ({b: "0123" for b in node}, "1.95.0"))
+        # A tree from before the seats: the node build fails, the script
+        # says why and exits with its own status, before any hash.
+        done, log = self.build(node, "--features node")
+        self.assertEqual(done.returncode, perf_counts.NODE_BUILD_FAILED)
+        self.assertIn(f"{perf_counts.NODE_BUILD_HINT}\n", done.stderr)
+        self.assertNotIn("0123", done.stdout)
+        # `set -e`: a failed first build stops the script with cargo's
+        # status, before the node build and the hashes.
+        for binaries in (perf_counts.BINARIES, node):
+            with self.subTest(binaries=binaries):
+                done, log = self.build(binaries, "--bins")
+                self.assertEqual(done.returncode, 101)
+                self.assertEqual(log, "build --release --locked --bins\n")
+                self.assertNotIn("0123", done.stdout)
+
+    def test_a_failed_node_build_is_its_own_error(self):
+        variant = {"label": "A", "ref": "v0.15.0", "sha": "f" * 40, "root": "/tree", "volume": "vol-A"}
+
+        def failing(status):
+            def fake_sh(command, **_kwargs):
+                if command[:3] == ["docker", "volume", "create"]:
+                    return argparse.Namespace(stdout="")
+                raise subprocess.CalledProcessError(status, command)
+            return fake_sh
+
+        node = perf_counts.binaries_for(["node-rp"])
+        with mock.patch.object(perf_counts, "sh", failing(perf_counts.NODE_BUILD_FAILED)):
+            with self.assertRaisesRegex(perf_counts.NodeBuildError,
+                                        r"^A \(v0\.15\.0, ffffffffffff\): node-counts did not build: the tree "
+                                        r"predates the node seats \(#2617\)"):
+                perf_counts.build_variant({"id": "image"}, dict(variant), "registry", node)
+            # A build without the node binary doesn't fail for it.
+            with self.assertRaises(subprocess.CalledProcessError):
+                perf_counts.build_variant({"id": "image"}, dict(variant), "registry", perf_counts.BINARIES)
+        with mock.patch.object(perf_counts, "sh", failing(101)), self.assertRaises(subprocess.CalledProcessError):
+            perf_counts.build_variant({"id": "image"}, dict(variant), "registry", node)
+
+    COMPARE = ("--baseline", "old", "--candidate", "new")
+
+    def main(self, *argv, harness=None):
+        """`perf_counts.py run ...` through `main`, with git and Docker
+        stood in for: the trees of ref `old` (A and A') fail the node build,
+        as trees from before the seats do. Returns
+        the exit status, stderr, and each command that reached Docker with
+        the stderr written before it."""
+        harness = harness or Path(__file__).resolve().parents[2] / "benchmarks/counts"
+        err, calls = io.StringIO(), []
+
+        def fake_sh(command, **_kwargs):
+            calls.append((command, err.getvalue()))
+            if command[:3] == ["docker", "volume", "create"]:
+                return argparse.Namespace(stdout="")
+            volume = next(arg.split(":")[0] for arg in command if arg.endswith(":/target"))
+            if volume[-1] in "AP" and perf_counts.NODE_BINARY in command[-1]:
+                raise subprocess.CalledProcessError(perf_counts.NODE_BUILD_FAILED, command)
+            raise AssertionError(f"unexpected command {command}")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(perf_counts, "ensure_image", lambda _tag=None: {"id": "image"}), \
+                mock.patch.object(perf_counts, "resolve", lambda ref: (ref * 40)[:40]), \
+                mock.patch.object(perf_counts, "export_tree", lambda _sha, dest: dest.mkdir(parents=True)), \
+                mock.patch.object(perf_counts, "refresh_lock", lambda *_args: None), \
+                mock.patch.object(perf_counts, "sh", fake_sh), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            status = perf_counts.main(["run", "--out", str(Path(tmp) / "out"), "--harness", str(harness), "--keep",
+                                       *argv])
+        return status, err.getvalue(), calls
+
+    def test_a_baseline_without_the_seats_stops_with_a_clean_error(self):
+        status, err, calls = self.main(*self.COMPARE, "--workloads", "rp,wp,rpm,node", "--aim", "none")
+        self.assertEqual(status, perf_counts.NODE_BUILD_EXIT)
+        self.assertEqual(err, f"error: A (old, oldoldoldold): {perf_counts.NODE_BUILD_HINT}\n")
+        self.assertIn(f"--bin {perf_counts.NODE_BINARY}", calls[-1][0][-1])
+
+    def test_a_harness_without_the_node_binary_stops_before_any_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            older = Path(tmp)
+            (older / "src/bin").mkdir(parents=True)
+            for name in ("Cargo.toml", "Cargo.lock", "src/bin/counts.rs"):
+                (older / name).write_text("")
+            status, err, calls = self.main(*self.COMPARE, "--workloads", "rp,wp,rpm,node", "--aim", "none",
+                                           harness=older)
+        self.assertEqual(status, 2)
+        self.assertEqual(calls, [])
+        self.assertEqual(err, f"error: the harness has no {perf_counts.NODE_SOURCE}, so it can't run node-rp, "
+                              "node-wp, node-rpm; count them with a harness from #2617 on (--harness, or the "
+                              "workflow's harness: workflow), in trees that have the node's seats\n")
+
+    def test_node_rows_without_the_standalone_ones_are_warned_of_when_planned(self):
+        status, err, calls = self.main(*self.COMPARE, "--workloads", "node", "--aim", "none")
+        warning = ("warning: a comparison with node rows is accepted only beside rp, wp and rpm, with all three "
+                   "node rows, on ct and mt (--workloads rp,wp,rpm,node); this one lacks rp/ct, rp/mt, wp/ct, "
+                   "wp/mt, rpm/ct, rpm/mt, so it judges its rows but can't be accepted\n")
+        # Before anything reached Docker; the run then goes on.
+        self.assertEqual(calls[0][1], warning)
+        self.assertEqual(status, perf_counts.NODE_BUILD_EXIT)
+        # A noise run isn't accepted or refused, so it isn't warned.
+        status, err, calls = self.main("--noise", "old", "--workloads", "node")
+        self.assertEqual(calls[0][1], "")
+
+    def test_the_plan_warning_follows_the_acceptance_rule(self):
+        cases = ((list(ca.NODE), ["ct", "mt"]), (["rp", "node-rp"], ["ct", "mt"]),
+                 ([*ca.STANDALONE, *ca.NODE], ["ct"]), ([*ca.STANDALONE, "node-rp", "node-wp"], ["ct", "mt"]),
+                 ([*ca.STANDALONE, *ca.NODE], ["ct", "mt"]), ([*ca.STANDALONE, *ca.NODE, *ca.CODEC], ["mt", "ct"]))
+        for workloads, runtimes in cases:
+            rows = [{"workload": w, "runtime": r} for w in workloads if w in ca.ROUND_TRIP for r in runtimes]
+            with self.subTest(workloads=workloads, runtimes=runtimes):
+                warning = perf_counts.node_coverage_warning("compare", workloads, runtimes)
+                self.assertEqual(warning is None, not ca.coverage_problems(rows, ("none",)))
+                self.assertIsNone(perf_counts.node_coverage_warning("noise", workloads, runtimes))
+        # Without node rows there is none, as before #2617.
+        self.assertIsNone(perf_counts.node_coverage_warning("compare", ["rpm"], ["ct"]))
 
     def test_the_harness_builds_the_node_binary_behind_its_feature(self):
         harness = Path(__file__).resolve().parents[2] / "benchmarks/counts"

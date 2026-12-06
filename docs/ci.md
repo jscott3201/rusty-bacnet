@@ -971,7 +971,8 @@ candidate isn't accepted.
 - **On GitHub:** `.github/workflows/perf-counts.yml`, `workflow_dispatch`
   only, on the `ubuntu-24.04-arm` runner, with the baseline ref, the
   candidate ref, the workloads (`rp,wp,rpm` by default; add `node` for the
-  same requests between two nodes, #2617) and the aim as inputs (`rp` for an
+  same requests between two nodes, #2617, which `all` leaves out) and the
+  aim as inputs (`rp` for an
   optimization, `none` for the no-regression check); the same ref twice
   measures the noise floor. It runs the script's tests first, puts the
   verdict table in the run summary, writes per-function changes to

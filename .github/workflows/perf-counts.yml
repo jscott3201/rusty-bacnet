@@ -31,7 +31,7 @@ on:
         description: "Candidate ref (B): a branch, tag or SHA in this repository."
         required: true
       workloads:
-        description: "Comma-separated: rp, wp, rpm; node-rp, node-wp, node-rpm or node (all three: the same requests between two nodes, #2617; accepted only beside rp, wp and rpm); codec (all seven) or a codec workload name; or all."
+        description: "Comma-separated: rp, wp, rpm; node-rp, node-wp, node-rpm or node (all three: the same requests between two nodes, #2617; accepted only beside rp, wp and rpm, so rp,wp,rpm,node); codec (all seven) or a codec workload name; or all (rp, wp, rpm and codec, without the node rows)."
         required: true
         default: rp,wp,rpm
       aim:

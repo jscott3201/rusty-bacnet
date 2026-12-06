@@ -1268,18 +1268,28 @@ interleaved matrix compare.
   value, so their clones count as part of each request.
 - **Node rows.** The `node-counts` binary sends the same three requests
   between two nodes (`node-rp`, `node-wp` and `node-rpm`;
-  [#2617](https://github.com/jscott3201/rusty-bacnet/issues/2617)): the
-  client seated on one endpoint session asks the full server seated on
+  [#2617](https://github.com/jscott3201/rusty-bacnet/issues/2617)). A node
+  here is an endpoint session: it owns one transport and lets a full client
+  and a full server run on it, each through a seat. A seat shares the
+  session's network layer and invoke IDs with its role and hands it the
+  messages that are its to take, so a seated client or server sends and
+  receives through the session rather than through a transport of its own.
+  In these rows the client seated on one session asks the server seated on
   another, over the same B/IP loopback, on the same object set. Both
   sessions run both roles, as a device that asks and answers does. A node
-  row less its standalone row is what the node's path costs per request.
-  The binary also checks that every counted request reached the server
-  through its seat and every answer the client through its seat, with
-  nothing dropped. It builds only with the harness's `node` feature, which
-  the script turns on only when node rows run, so the `counts` and
-  `codec-counts` binaries are the same with or without it, and a baseline
-  older than the node's seats still builds them. Both trees of a
-  comparison with node rows need those seats.
+  row less its standalone row is the cost of the node's path, in
+  instructions per request. After the counted loop the binary checks that
+  at least as many requests as it counted went through the server's seat,
+  and as many answers through the client's, and that neither seat dropped
+  one for a full queue. Ask for the rows by name or as `node`
+  (`--workloads rp,wp,rpm,node`); `all` leaves them out, so it runs as long
+  as it did and still works against older baselines. The binary builds only with
+  the harness's `node` feature, which the script turns on only when node
+  rows run, so the `counts` and `codec-counts` binaries are the same with
+  or without it, and a baseline older than the node's seats still builds
+  them. Both trees of a comparison with node rows need those seats: a tree
+  without them stops the run at its build, with a line saying so, and the
+  script exits 3.
 - **Built like the release.** The harness builds with whole-program LTO and
   one codegen unit, as the published CLI and wheels do (the `dist`
   profile), with line tables for attribution. Under the default release
@@ -1444,7 +1454,9 @@ interleaved matrix compare.
   its summary says when every row passed, then why the run can't accept.
   Node rows are judged by the same rules and are optional: a run with any
   of them needs all three on both runtimes, beside `rp`, `wp` and `rpm`,
-  since the standalone rows stay the standing check.
+  since the standalone rows stay the standing check. The script warns when
+  it plans a comparison with node rows that lacks any of those, then runs
+  it: node rows alone still give their floors.
   Runs whose hash-map keys differ (fixed in some, per process in others)
   aren't accepted either.
 - **No-regression check.** A change that isn't an optimization, such as a
