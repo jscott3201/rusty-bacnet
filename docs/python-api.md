@@ -7034,6 +7034,13 @@ server.add_elevator_group(
     name="Elevator Bank B",
     machine_room_id=ObjectIdentifier(ObjectType.POSITIVE_INTEGER_VALUE, 5),
 )
+# Group_Mode, Landing_Calls and Landing_Call_Control are served only for a
+# group with a Lift among its members.
+server.add_elevator_group(
+    instance=3,
+    name="Elevator Bank C",
+    members=[ObjectIdentifier(ObjectType.LIFT, 1)],
+)
 server.add_escalator(instance=1, name="Escalator 1")
 server.add_lift(instance=1, name="Elevator 1", num_floors=10)
 ```

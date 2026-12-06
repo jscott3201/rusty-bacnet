@@ -218,6 +218,38 @@ fn rpm_elevator_group_indexed_reads_and_bytes_are_unchanged() {
         } else {
             Err(ErrorCode::INVALID_ARRAY_INDEX)
         };
+        // Only the configured group has Lifts, which Group_Mode,
+        // Landing_Calls and Landing_Call_Control need (Table 12-76
+        // footnote 1, #2961); the empty group refuses them as unknown. An
+        // index on them is refused as not an array either way.
+        let lifts = |read: ExpectedRead| {
+            if configured {
+                read
+            } else {
+                Err(ErrorCode::UNKNOWN_PROPERTY)
+            }
+        };
+        // Property_List: Description (28), Machine_Room_ID (474), Group_ID
+        // (465), Group_Members (345), then Group_Mode (467), Landing_Calls
+        // (470) and Landing_Call_Control (471) for a group of lifts.
+        let list: &[u8] = if configured {
+            &[
+                0x91, 28, 0x92, 0x01, 0xDA, 0x92, 0x01, 0xD1, 0x92, 0x01, 0x59, 0x92, 0x01, 0xD3,
+                0x92, 0x01, 0xD6, 0x92, 0x01, 0xD7,
+            ]
+        } else {
+            &[
+                0x91, 28, 0x92, 0x01, 0xDA, 0x92, 0x01, 0xD1, 0x92, 0x01, 0x59,
+            ]
+        };
+        let listed = if configured { 7 } else { 4 };
+        let list_entry = |index: u32, bytes: &'static [u8]| -> ExpectedRead {
+            if index <= listed {
+                Ok(bytes)
+            } else {
+                Err(ErrorCode::INVALID_ARRAY_INDEX)
+            }
+        };
         let cases: &[(P, Option<u32>, ExpectedRead)] = &[
             // POSITIVE_INTEGER_VALUE is object type 48 (0x0C000000); with no
             // machine room number the instance is 4194303 (0x3FFFFF).
@@ -263,11 +295,7 @@ fn rpm_elevator_group_indexed_reads_and_bytes_are_unchanged() {
                 Some(u32::MAX),
                 Err(ErrorCode::INVALID_ARRAY_INDEX),
             ),
-            (
-                P::GROUP_MODE,
-                None,
-                Ok(if configured { &[0x91, 2] } else { &[0x91, 0] }),
-            ),
+            (P::GROUP_MODE, None, lifts(Ok(&[0x91, 2]))),
             (
                 P::GROUP_MODE,
                 Some(0),
@@ -278,13 +306,9 @@ fn rpm_elevator_group_indexed_reads_and_bytes_are_unchanged() {
             (
                 P::LANDING_CALLS,
                 None,
-                Ok(if configured {
-                    &[
-                        0x09, 0x02, 0x19, 0x04, 0x09, 0x09, 0x29, 0x01, 0x3A, 0x00, 0x4C,
-                    ]
-                } else {
-                    EMPTY
-                }),
+                lifts(Ok(&[
+                    0x09, 0x02, 0x19, 0x04, 0x09, 0x09, 0x29, 0x01, 0x3A, 0x00, 0x4C,
+                ])),
             ),
             (
                 P::LANDING_CALLS,
@@ -299,33 +323,50 @@ fn rpm_elevator_group_indexed_reads_and_bytes_are_unchanged() {
             (
                 P::LANDING_CALL_CONTROL,
                 None,
-                Ok(if configured {
-                    &[0x09, 0x05, 0x19, 0x03]
-                } else {
-                    &[0x09, 0x00, 0x19, 0x00]
-                }),
+                lifts(Ok(&[0x09, 0x05, 0x19, 0x03])),
             ),
             (
                 P::LANDING_CALL_CONTROL,
                 Some(0),
                 Err(ErrorCode::PROPERTY_IS_NOT_AN_ARRAY),
             ),
+            (P::PROPERTY_LIST, None, Ok(list)),
             (
                 P::PROPERTY_LIST,
-                None,
-                Ok(&[
-                    0x91, 28, 0x92, 0x01, 0xDA, 0x92, 0x01, 0xD1, 0x92, 0x01, 0x59, 0x92, 0x01,
-                    0xD3, 0x92, 0x01, 0xD6, 0x92, 0x01, 0xD7,
-                ]),
+                Some(0),
+                Ok(if configured { &[0x21, 7] } else { &[0x21, 4] }),
             ),
-            (P::PROPERTY_LIST, Some(0), Ok(&[0x21, 7])),
-            (P::PROPERTY_LIST, Some(1), Ok(&[0x91, 28])),
-            (P::PROPERTY_LIST, Some(2), Ok(&[0x92, 0x01, 0xDA])),
-            (P::PROPERTY_LIST, Some(3), Ok(&[0x92, 0x01, 0xD1])),
-            (P::PROPERTY_LIST, Some(4), Ok(&[0x92, 0x01, 0x59])),
-            (P::PROPERTY_LIST, Some(5), Ok(&[0x92, 0x01, 0xD3])),
-            (P::PROPERTY_LIST, Some(6), Ok(&[0x92, 0x01, 0xD6])),
-            (P::PROPERTY_LIST, Some(7), Ok(&[0x92, 0x01, 0xD7])),
+            (P::PROPERTY_LIST, Some(1), list_entry(1, &[0x91, 28])),
+            (
+                P::PROPERTY_LIST,
+                Some(2),
+                list_entry(2, &[0x92, 0x01, 0xDA]),
+            ),
+            (
+                P::PROPERTY_LIST,
+                Some(3),
+                list_entry(3, &[0x92, 0x01, 0xD1]),
+            ),
+            (
+                P::PROPERTY_LIST,
+                Some(4),
+                list_entry(4, &[0x92, 0x01, 0x59]),
+            ),
+            (
+                P::PROPERTY_LIST,
+                Some(5),
+                list_entry(5, &[0x92, 0x01, 0xD3]),
+            ),
+            (
+                P::PROPERTY_LIST,
+                Some(6),
+                list_entry(6, &[0x92, 0x01, 0xD6]),
+            ),
+            (
+                P::PROPERTY_LIST,
+                Some(7),
+                list_entry(7, &[0x92, 0x01, 0xD7]),
+            ),
             (
                 P::PROPERTY_LIST,
                 Some(8),

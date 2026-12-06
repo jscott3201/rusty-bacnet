@@ -2014,10 +2014,16 @@ def add_elevator_group(
     instance: int,
     name: str,
     machine_room_id: Optional[ObjectIdentifier] = None,
+    *,
+    members: Optional[list[ObjectIdentifier]] = None,
 ) -> None
 ```
 
 Add an Elevator Group; machine\_room\_id must be a Positive Integer Value.
+
+members fills Group\_Members with lifts or escalators. Group\_Mode,
+Landing\_Calls and Landing\_Call\_Control are served only while one
+member is a Lift.
 
 ### BACnetServer.add_escalator
 

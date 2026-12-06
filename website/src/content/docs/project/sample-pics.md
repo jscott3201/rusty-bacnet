@@ -594,7 +594,6 @@ Property rows aggregate configured instances: a row or access flag means at leas
 |----------|--------|
 | DESCRIPTION | RWO |
 | EFFECTIVE_PERIOD | RW |
-| EVENT_STATE | RO |
 | EXCEPTION_SCHEDULE | RWO |
 | LIST_OF_OBJECT_PROPERTY_REFERENCES | RW |
 | OBJECT_IDENTIFIER | R |

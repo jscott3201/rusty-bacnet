@@ -78,8 +78,18 @@ fn elevator_objects(configured: bool) -> [Box<dyn BACnetObject>; 3] {
     objects
 }
 
-fn expected_lists(kind: ObjectType) -> (Vec<P>, Vec<P>, Vec<P>) {
-    let all = match kind {
+/// `lifts`: whether the group has a Lift, which adds Group_Mode,
+/// Landing_Calls and Landing_Call_Control (Table 12-76 footnote 1, #2961).
+fn expected_lists(kind: ObjectType, lifts: bool) -> (Vec<P>, Vec<P>, Vec<P>) {
+    let lift_row = |p: &P| {
+        kind == ObjectType::ELEVATOR_GROUP
+            && !lifts
+            && matches!(
+                *p,
+                P::GROUP_MODE | P::LANDING_CALLS | P::LANDING_CALL_CONTROL
+            )
+    };
+    let mut all = match kind {
         ObjectType::ELEVATOR_GROUP => vec![
             P::OBJECT_IDENTIFIER,
             P::OBJECT_NAME,
@@ -144,7 +154,7 @@ fn expected_lists(kind: ObjectType) -> (Vec<P>, Vec<P>, Vec<P>) {
             P::LANDING_DOOR_STATUS,
         ],
     };
-    let optional = match kind {
+    let mut optional = match kind {
         ObjectType::ELEVATOR_GROUP => vec![
             P::DESCRIPTION,
             P::GROUP_MODE,
@@ -180,6 +190,8 @@ fn expected_lists(kind: ObjectType) -> (Vec<P>, Vec<P>, Vec<P>) {
             P::LANDING_DOOR_STATUS,
         ],
     };
+    all.retain(|p| !lift_row(p));
+    optional.retain(|p| !lift_row(p));
     let required: Vec<_> = all
         .iter()
         .copied()
@@ -193,7 +205,8 @@ fn rpm_elevator_metadata_selectors_preserve_bytes_and_budgets() {
     for configured in [false, true] {
         for object in elevator_objects(configured) {
             let oid = object.object_identifier();
-            let (all, required, optional) = expected_lists(oid.object_type());
+            // Only the configured group has Lift members.
+            let (all, required, optional) = expected_lists(oid.object_type(), configured);
             let mut db = ObjectDatabase::new();
             db.add(object).unwrap();
             for (selector, expected) in [

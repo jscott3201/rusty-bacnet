@@ -16,7 +16,8 @@ fn requires(condition: PropertyPresenceCondition) -> bool {
         C::IntrinsicReportingOptional
         | C::ObjectAuditReporting
         | C::CommandableAuditReporting
-        | C::PairedText => false,
+        | C::PairedText
+        | C::LiftGroup => false,
         C::Commandable
         | C::IntrinsicReportingRequired
         | C::AuditReporting
@@ -85,6 +86,7 @@ fn an_optional_row_is_required_exactly_under_a_requiring_condition() {
         C::CovSubscriptionService,
         C::AuditSendDelay,
         C::Routing,
+        C::LiftGroup,
     ];
     let property = PropertyIdentifier::DESCRIPTION;
     for condition in all {

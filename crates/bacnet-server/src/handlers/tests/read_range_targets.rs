@@ -223,7 +223,10 @@ fn read_range_refuses_scalars_and_constructed_values_as_not_a_list() {
         AnalogInputObject::new(1, "AI-1", EngineeringUnits::DEGREES_CELSIUS).unwrap(),
     );
     let dtv = add(&mut db, DateTimeValueObject::new(1, "DTV-1").unwrap());
-    let group = add(&mut db, ElevatorGroupObject::new(1, "EG-1").unwrap());
+    // A group of lifts, which serves Landing_Call_Control (#2961).
+    let mut lifts = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    lifts.add_member(ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap());
+    let group = add(&mut db, lifts);
     let schedule = add(
         &mut db,
         ScheduleObject::new(1, "SCH-1", PropertyValue::Real(0.0)).unwrap(),

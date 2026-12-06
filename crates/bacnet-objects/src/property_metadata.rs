@@ -163,6 +163,10 @@ pub enum PropertyPresenceCondition {
     /// The device routes between networks, which requires a Notification
     /// Forwarder's Port_Filter (Table 12-58 footnote 1, #2959).
     Routing,
+    /// An Elevator Group with a Lift among its members, which admits
+    /// Group_Mode, Landing_Calls and Landing_Call_Control without requiring
+    /// them (Table 12-76 footnote 1, #2961).
+    LiftGroup,
 }
 
 /// The write capability implemented by an object's property-write routes.
@@ -240,8 +244,9 @@ impl PropertyMetadata {
     /// intrinsic reporting, enabled Audit Reporting, a commandable
     /// Present_Value and the command-source mechanisms do. Only
     /// [`IntrinsicReportingOptional`](PropertyPresenceCondition::IntrinsicReportingOptional),
-    /// the object-owned Audit settings and
-    /// [`PairedText`](PropertyPresenceCondition::PairedText) admit a row
+    /// the object-owned Audit settings,
+    /// [`PairedText`](PropertyPresenceCondition::PairedText) and
+    /// [`LiftGroup`](PropertyPresenceCondition::LiftGroup) admit a row
     /// without requiring it.
     pub const fn is_required(self) -> bool {
         self.conformance.is_required()

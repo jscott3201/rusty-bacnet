@@ -16,9 +16,16 @@ const LANDING_CALLS: PropertyIdentifier = PropertyIdentifier::LANDING_CALLS;
 /// floor `[0]` 5, direction `[1]` UP.
 const UP_FROM_5: &[u8] = &[0x09, 0x05, 0x19, 0x03];
 
+/// A group of lifts: only it serves the landing-call rows (#2961).
+fn lift_group(instance: u32) -> ElevatorGroupObject {
+    let mut group = ElevatorGroupObject::new(instance, "EG").unwrap();
+    group.add_member(ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap());
+    group
+}
+
 fn group_db() -> (ObjectDatabase, ObjectIdentifier) {
     let mut db = ObjectDatabase::new();
-    let group = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    let group = lift_group(1);
     let oid = group.object_identifier();
     db.add(Box::new(group)).unwrap();
     (db, oid)
@@ -244,7 +251,7 @@ fn landing_calls_read_as_a_list_and_refuse_writes() {
     assert!(read_wire(&db, oid, LANDING_CALLS).is_empty());
 
     let mut db_with_calls = ObjectDatabase::new();
-    let mut group = ElevatorGroupObject::new(2, "EG-2").unwrap();
+    let mut group = lift_group(2);
     group
         .set_landing_calls(vec![
             BACnetLandingCallStatus {

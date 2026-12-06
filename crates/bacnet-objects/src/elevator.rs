@@ -98,11 +98,15 @@ fn decode_fault_signals<T: Copy + Eq + Hash>(
 // ElevatorGroupObject (type 57)
 // ===========================================================================
 
-/// BACnet Elevator Group object — manages a group of lifts.
+/// BACnet Elevator Group object — the lifts or the escalators that one
+/// supervisory controller runs together.
 ///
 /// The object serves only properties its table (Clause 12.58, Table 12-76)
 /// defines. That table has no Status_Flags, Out_Of_Service or Reliability, so
-/// reads and writes of those return UNKNOWN_PROPERTY.
+/// reads and writes of those return UNKNOWN_PROPERTY. Group_Mode,
+/// Landing_Calls and Landing_Call_Control belong to a group of lifts: they
+/// are served while at least one member is a Lift, and answer
+/// UNKNOWN_PROPERTY otherwise (#2961).
 pub struct ElevatorGroupObject {
     oid: ObjectIdentifier,
     name: String,
@@ -163,9 +167,19 @@ impl ElevatorGroupObject {
         Ok(())
     }
 
-    /// Add a lift member to this elevator group.
+    /// Add a lift or escalator to Group_Members. The first Lift makes this a
+    /// group of lifts, which serves Group_Mode, Landing_Calls and
+    /// Landing_Call_Control (Table 12-76 footnote 1, #2961).
     pub fn add_member(&mut self, oid: ObjectIdentifier) {
         self.group_members.push(oid);
+    }
+
+    /// Whether a Lift is among the members: a group with none serves no
+    /// Group_Mode, Landing_Calls or Landing_Call_Control (#2961).
+    pub fn groups_lifts(&self) -> bool {
+        self.group_members
+            .iter()
+            .any(|member| member.object_type() == ObjectType::LIFT)
     }
 
     /// The last landing call written to Landing_Call_Control, or a placeholder
@@ -191,6 +205,13 @@ impl ElevatorGroupObject {
     }
 }
 
+/// The rows Table 12-76 footnote 1 gives only a group of lifts (#2961).
+const LIFT_GROUP_ROWS: [PropertyIdentifier; 3] = [
+    PropertyIdentifier::GROUP_MODE,
+    PropertyIdentifier::LANDING_CALLS,
+    PropertyIdentifier::LANDING_CALL_CONTROL,
+];
+
 impl BACnetObject for ElevatorGroupObject {
     crate::traits::no_event_standing!();
 
@@ -207,7 +228,11 @@ impl BACnetObject for ElevatorGroupObject {
         property: PropertyIdentifier,
         array_index: Option<u32>,
     ) -> Result<PropertyValue, Error> {
+        // An index on an unlisted row is refused first, as for any property.
         crate::property_metadata::check_read_array_index(self, property, array_index)?;
+        if LIFT_GROUP_ROWS.contains(&property) && !self.groups_lifts() {
+            return Err(common::unknown_property_error());
+        }
         // No read_common_properties!: it would serve Status_Flags,
         // Out_Of_Service and Reliability, which Table 12-76 doesn't define.
         match property {
@@ -266,6 +291,9 @@ impl BACnetObject for ElevatorGroupObject {
         _priority: Option<u8>,
     ) -> Result<(), Error> {
         crate::property_metadata::check_write_array_index(&*self, property, array_index)?;
+        if LIFT_GROUP_ROWS.contains(&property) && !self.groups_lifts() {
+            return Err(common::unknown_property_error());
+        }
         if let Some(result) = common::write_description(&mut self.description, property, &value) {
             return result;
         }

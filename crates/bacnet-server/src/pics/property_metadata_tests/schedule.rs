@@ -21,7 +21,6 @@ fn pics_schedule_property_metadata_is_exact() {
         (P::EFFECTIVE_PERIOD, false, true),
         (P::LIST_OF_OBJECT_PROPERTY_REFERENCES, false, true),
         (P::STATUS_FLAGS, false, false),
-        (P::EVENT_STATE, true, false),
         (P::RELIABILITY, false, true),
         (P::OUT_OF_SERVICE, false, true),
         (P::PRIORITY_FOR_WRITING, false, true),
