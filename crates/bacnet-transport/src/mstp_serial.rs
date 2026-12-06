@@ -307,47 +307,51 @@ trait DirectionControl: Send + Sync + 'static {
 #[cfg(any(feature = "serial-gpio", test))]
 const UNDRAINED_MARGIN: std::time::Duration = crate::mstp::USB_TRANSMIT_LATENCY_PAD;
 
-/// The least time a write or a drain is given before it counts as hung
-/// ([`io_limit`]).
+/// What a write or a drain is given beyond the frame's own time before it
+/// counts as hung ([`io_limit`]).
 #[cfg(any(feature = "serial-gpio", test))]
-const IO_LIMIT_FLOOR: std::time::Duration = std::time::Duration::from_millis(100);
+const IO_LIMIT_SLACK: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// How long the write or the drain of a frame of `octets` may take before
-/// the driver goes off without it: twice the frame's time on the wire plus
-/// [`UNDRAINED_MARGIN`], and no less than `floor`.
+/// the driver goes off without it: the frame's time on the wire, plus
+/// [`UNDRAINED_MARGIN`], plus `slack`.
 ///
 /// A working port does either within the wire time and the margin: the
 /// write hands the octets to an output buffer the last frame's drain left
-/// empty, and the drain returns once the last one has left. Twice that
+/// empty, and the drain returns once the last one has left. The slack
 /// leaves room for an OS that reports the end late (a USB adapter's
 /// transmitter-empty state is polled; a blocking-pool thread starts late on
-/// a loaded host), so a good frame isn't cut short; the floor does the same
-/// for short frames, whose wire time is below the host's own latencies.
-/// Past that the port has hung, and the trunk comes before the frame. The
-/// floor stays well under the 500 ms of silence after which the other
-/// stations take the token as lost.
+/// a loaded host), the same for a frame of any length, so a good frame
+/// isn't cut short. Past that the port has hung, and the trunk comes before
+/// the frame: the driver stays on over an idle line for about the margin
+/// and the slack past the frame's end, whatever its length, well under the
+/// 500 ms of silence after which the other stations take the token as lost.
 #[cfg(any(feature = "serial-gpio", test))]
 fn io_limit(
     octet_time: std::time::Duration,
     octets: u32,
-    floor: std::time::Duration,
+    slack: std::time::Duration,
 ) -> std::time::Duration {
     octet_time
         .saturating_mul(octets)
         .saturating_add(UNDRAINED_MARGIN)
-        .saturating_mul(2)
-        .max(floor)
+        .saturating_add(slack)
 }
 
 /// A write or a drain that ran out of time, as a transport error of kind
-/// `TimedOut`: this side's own link didn't carry the frame (#1833).
+/// `TimedOut`: this side's own link didn't carry the frame (#1833). `then`
+/// says what became of the driver.
 #[cfg(any(feature = "serial-gpio", test))]
-fn timed_out(what: &str, limit: std::time::Duration) -> Error {
+fn timed_out(what: &str, limit: std::time::Duration, then: &str) -> Error {
     Error::Transport(std::io::Error::new(
         std::io::ErrorKind::TimedOut,
-        format!("serial {what} took longer than {limit:?}; the RS-485 driver was turned off"),
+        format!("serial {what} took longer than {limit:?}; {then}"),
     ))
 }
+
+/// What a timed-out write or drain of a frame did with the driver.
+#[cfg(any(feature = "serial-gpio", test))]
+const TURNED_OFF: &str = "the RS-485 driver was turned off";
 
 /// A frame the driver is on for, or was given up on.
 #[cfg(any(feature = "serial-gpio", test))]
@@ -416,9 +420,9 @@ struct SoftwareDirection<S: SerialPort, D: DirectionControl> {
     line: Mutex<Line>,
     octet_time: std::time::Duration,
     post_tx_delay: std::time::Duration,
-    /// [`io_limit`]'s floor: [`IO_LIMIT_FLOOR`], or longer in tests that
+    /// [`io_limit`]'s slack: [`IO_LIMIT_SLACK`], or longer in tests that
     /// hold a write or a drain on purpose.
-    io_floor: std::time::Duration,
+    io_slack: std::time::Duration,
 }
 
 #[cfg(any(feature = "serial-gpio", test))]
@@ -435,7 +439,7 @@ impl<S: SerialPort, D: DirectionControl> SoftwareDirection<S, D> {
             line: Mutex::new(Line::default()),
             octet_time,
             post_tx_delay,
-            io_floor: IO_LIMIT_FLOOR,
+            io_slack: IO_LIMIT_SLACK,
         }
     }
 
@@ -449,7 +453,7 @@ impl<S: SerialPort, D: DirectionControl> SoftwareDirection<S, D> {
     /// The inner port's drain of a frame of `octets`, bounded by
     /// [`io_limit`]: the bound as the error if it ran out of time.
     async fn drain_within(&self, octets: u32) -> Result<Result<(), Error>, std::time::Duration> {
-        let limit = io_limit(self.octet_time, octets, self.io_floor);
+        let limit = io_limit(self.octet_time, octets, self.io_slack);
         tokio::time::timeout(limit, self.inner.drain())
             .await
             .map_err(|_| limit)
@@ -484,7 +488,7 @@ impl<S: SerialPort, D: DirectionControl> SoftwareDirection<S, D> {
                     octets: frame.octets,
                 });
                 self.release(line)?;
-                return Err(timed_out("drain", limit));
+                return Err(timed_out("drain", limit, TURNED_OFF));
             }
         };
         // Completion is unknown. Every octet has left by the frame's wire
@@ -512,7 +516,13 @@ impl<S: SerialPort, D: DirectionControl> SoftwareDirection<S, D> {
                 tokio::time::sleep_until(frame.written + self.undrained(frame.octets)).await;
             }
             Ok(Err(error)) => return Err(error),
-            Err(limit) => return Err(timed_out("drain", limit)),
+            Err(limit) => {
+                return Err(timed_out(
+                    "drain of a given-up frame",
+                    limit,
+                    "the RS-485 driver stays off",
+                ));
+            }
         }
         line.abandoned = None;
         Ok(())
@@ -544,7 +554,7 @@ impl<S: SerialPort, D: DirectionControl> SerialPort for SoftwareDirection<S, D> 
             self.release(&mut line)?;
             return Err(error);
         }
-        let limit = io_limit(self.octet_time, octets, self.io_floor);
+        let limit = io_limit(self.octet_time, octets, self.io_slack);
         let written = {
             // The driver has every octet once this ends, or never will:
             // either way the frame has left by its wire time from then.
@@ -556,7 +566,7 @@ impl<S: SerialPort, D: DirectionControl> SerialPort for SoftwareDirection<S, D> 
             // goes nowhere while the driver is off.
             line.abandoned = line.pending;
             self.release(&mut line)?;
-            return Err(timed_out("write", limit));
+            return Err(timed_out("write", limit, TURNED_OFF));
         };
         // A failed write can still have queued bytes. Drain those before RX too.
         self.finish_transmit(&mut line).await?;
@@ -640,8 +650,8 @@ fn octet_time(baud_rate: u32) -> Result<std::time::Duration, Error> {
 /// none, DE goes off once the frame's time on the wire at the baud rate,
 /// plus 4 ms and the post-transmit delay, has passed since its write ended;
 /// a failed drain's error is returned then. A write or a drain that takes
-/// longer than twice the frame's wire time plus 4 ms (at least 100 ms) is
-/// given up: DE goes off at once, the error is of kind `TimedOut`, and the
+/// longer than the frame's wire time plus 4 ms plus 100 ms is given up: DE
+/// goes off at once, the error is of kind `TimedOut`, and the
 /// next frame waits, DE off, until a drain says the given-up octets have
 /// left the OS's buffer. Dropping the port with a frame pending, as a
 /// transport's stop or abort does, deasserts DE at once: the frame may be
@@ -690,8 +700,8 @@ impl<S: SerialPort> GpioDirectionPort<S> {
     ///   serial port was opened at; nothing checks it yet (#2989). Frames
     ///   are timed at this rate: after a failed drain DE stays asserted for
     ///   the frame's time on the wire (plus a margin) and no longer, and a
-    ///   write or drain is given twice that before it is given up, so a
-    ///   rate above the port's can cut long frames short.
+    ///   write or drain is given that plus 100 ms before it is given up, so
+    ///   a rate well above the port's can cut long frames short.
     ///
     /// # Errors
     ///

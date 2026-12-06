@@ -26,30 +26,31 @@ fn assert_drain_failed<T: std::fmt::Debug>(poll: Poll<Result<T, Error>>) {
 }
 
 /// The margin is the 4 ms the docs give, and a write or a drain is given
-/// twice the frame's wire time plus the margin, and at least 100 ms.
+/// the frame's wire time plus the margin plus 100 ms.
 #[test]
 fn gpio_margin_and_limits_are_the_documented_ones() {
     let ms = Duration::from_millis;
     assert_eq!(UNDRAINED_MARGIN, ms(4));
-    assert_eq!(IO_LIMIT_FLOOR, ms(100));
-    assert_eq!(io_limit(OCTET, 3, IO_LIMIT_FLOOR), IO_LIMIT_FLOOR);
-    assert_eq!(io_limit(OCTET, 46, IO_LIMIT_FLOOR), ms(100));
-    assert_eq!(io_limit(OCTET, 47, IO_LIMIT_FLOOR), ms(102));
+    assert_eq!(IO_LIMIT_SLACK, ms(100));
+    assert_eq!(io_limit(OCTET, 0, IO_LIMIT_SLACK), ms(104));
+    assert_eq!(io_limit(OCTET, 3, IO_LIMIT_SLACK), ms(107));
+    assert_eq!(io_limit(OCTET, 100, IO_LIMIT_SLACK), ms(204));
     // 501 octets at 9600 baud, 1042 µs each.
     let octet = octet_time(9_600).unwrap();
     assert_eq!(
-        io_limit(octet, 501, IO_LIMIT_FLOOR),
-        Duration::from_micros(1_052_084)
+        io_limit(octet, 501, IO_LIMIT_SLACK),
+        Duration::from_micros(626_042)
     );
 }
 
 /// A drain that never returns is given up at the frame's limit: the driver
-/// goes off then and not before, and the error is `TimedOut`. The next
-/// frame's driver goes on only once a drain, with it off, says the given-up
-/// octets have left.
+/// goes off then and not before, the error is `TimedOut`, and the frame is
+/// given up as of then. The next frame's driver goes on only once a drain,
+/// with it off, says the given-up octets have left.
 #[tokio::test(start_paused = true)]
 async fn gpio_a_hung_drain_turns_the_driver_off_at_its_limit() {
-    for (octets, limit) in [(3, IO_LIMIT_FLOOR), (100, Duration::from_millis(208))] {
+    let ms = Duration::from_millis;
+    for (octets, limit) in [(3, ms(107)), (100, ms(204))] {
         let (port, line) = direction_port(MockSerial::new(false), Duration::ZERO);
         let frame = vec![0; octets];
         let on = Instant::now();
@@ -62,11 +63,13 @@ async fn gpio_a_hung_drain_turns_the_driver_off_at_its_limit() {
             advance(PAST).await;
             assert_timed_out(poll_once(write.as_mut()));
         }
+        let given_up = Instant::now();
         assert!(!line.driving(), "{octets}: left on");
         assert!(line.events.lock().unwrap().last().unwrap().1 >= on + limit);
         {
             let state = port.line.lock().await;
-            assert!(state.pending.is_none() && state.abandoned.is_some());
+            assert!(state.pending.is_none());
+            assert_eq!(state.abandoned.map(|frame| frame.written), Some(given_up));
         }
         port.inner.complete.add_permits(2);
         port.write(&[1]).await.unwrap();
@@ -96,10 +99,11 @@ async fn gpio_a_hung_write_turns_the_driver_off_and_holds_the_next_frame() {
     let mut serial = MockSerial::new(false);
     serial.hold_write = Some(Semaphore::new(0));
     let (port, line) = direction_port(serial, Duration::ZERO);
+    let limit = io_limit(OCTET, 3, IO_LIMIT_SLACK);
     {
         let mut write = pin!(port.write(&[1, 2, 3]));
         assert!(poll_once(write.as_mut()).is_pending());
-        advance(IO_LIMIT_FLOOR - SHORT).await;
+        advance(limit - SHORT).await;
         assert!(poll_once(write.as_mut()).is_pending());
         assert!(line.driving(), "off before the limit");
         advance(PAST).await;
@@ -114,7 +118,7 @@ async fn gpio_a_hung_write_turns_the_driver_off_and_holds_the_next_frame() {
     {
         let mut write = pin!(port.write(&[4]));
         assert!(poll_once(write.as_mut()).is_pending());
-        advance(IO_LIMIT_FLOOR + PAST).await;
+        advance(limit + PAST).await;
         assert_timed_out(poll_once(write.as_mut()));
     }
     assert!(!line.driving(), "on for a refused frame");
@@ -176,7 +180,7 @@ async fn gpio_without_a_drain_times_the_frame_by_the_wire() {
 
 /// Without a drain to ask, the frame after a given-up one waits, the
 /// driver off, for the given-up frame's wire time and the margin from when
-/// it was given up.
+/// it was given up, not from when the next write began.
 #[tokio::test(start_paused = true)]
 async fn gpio_without_a_drain_waits_out_a_given_up_frame() {
     let mut serial = MockSerial::new(false);
@@ -186,13 +190,15 @@ async fn gpio_without_a_drain_waits_out_a_given_up_frame() {
     {
         let mut write = pin!(port.write(&[1, 2, 3]));
         assert!(poll_once(write.as_mut()).is_pending());
-        advance(IO_LIMIT_FLOOR + PAST).await;
+        advance(io_limit(OCTET, 3, IO_LIMIT_SLACK) + PAST).await;
         assert_timed_out(poll_once(write.as_mut()));
     }
+    let later = Duration::from_millis(3);
+    advance(later).await;
     port.inner.hold_write.as_ref().unwrap().add_permits(1);
     let mut next = pin!(port.write(&[4]));
     assert!(poll_once(next.as_mut()).is_pending());
-    advance(OCTET * 3 + UNDRAINED_MARGIN - SHORT).await;
+    advance(OCTET * 3 + UNDRAINED_MARGIN - later - SHORT).await;
     assert!(poll_once(next.as_mut()).is_pending());
     assert!(
         !line.driving(),

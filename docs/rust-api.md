@@ -3511,7 +3511,7 @@ The `GpioDirectionPort` wrapper:
 - Starts the optional transceiver guard interval only after drain succeeds; the delay is not a substitute for drain and must fit the link's driver-release timing budget
 - Switches back to RX only after completion and the guard interval
 - After a failed drain, or over a port without one, switches back to RX once the frame's time on the wire at the baud rate, plus 4 ms and the guard interval, has passed since its write ended, then returns the drain's error (a port without a drain is not an error)
-- Gives a write or a drain twice the frame's wire time plus 4 ms, and at least 100 ms; one that takes longer is given up: RX at once, an `Error::Transport` of kind `TimedOut` (the MS/TP transport counts it as a write error), and the next frame waits, DE off, until a drain says the given-up octets have left the OS's buffer, so they don't go out at its start
+- Gives a write or a drain the frame's wire time plus 4 ms plus 100 ms; one that takes longer is given up: RX at once, an `Error::Transport` of kind `TimedOut` (the MS/TP transport counts it as a write error), and the next frame waits, DE off, until a drain says the given-up octets have left the OS's buffer, so they don't go out at its start
 - Switches back to RX at once when it is dropped with a frame pending, as the MS/TP transport's stop, abort or drop does, or the end of its task on an error or a panic: the frame may be cut short, but the trunk is not held
 - Serializes I/O with direction changes; after a cancelled write, the next read, write or drain finishes the frame before restoring RX
 - Uses the Linux GPIO character device (`/dev/gpiochipN`) via `gpiocdev` — not deprecated sysfs

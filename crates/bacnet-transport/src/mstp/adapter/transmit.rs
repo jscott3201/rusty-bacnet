@@ -115,8 +115,16 @@ impl<S: SerialPort> Mac<'_, S> {
             Err(error) => {
                 increment(&self.counts.serial_write_errors);
                 warn!("MS/TP write error: {error}");
+                // A port that gave the frame up at a time limit says
+                // `TimedOut`; the core counts that apart from I/O errors.
+                let reason = match &error {
+                    Error::Transport(io) if io.kind() == std::io::ErrorKind::TimedOut => {
+                        TransmitFailure::Timeout
+                    }
+                    _ => TransmitFailure::Io,
+                };
                 let now = self.clock.now();
-                core.on_transmit_aborted(outgoing.id, TransmitFailure::Io, now);
+                core.on_transmit_aborted(outgoing.id, reason, now);
                 return Ok(());
             }
         };

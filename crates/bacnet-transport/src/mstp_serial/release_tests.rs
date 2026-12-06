@@ -162,7 +162,7 @@ struct Station {
 async fn station(
     send: FirstSend,
     guard: Duration,
-    floor: Duration,
+    slack: Duration,
     mode: MstpExecutionMode,
 ) -> Station {
     let (inner, peer) = LoopbackSerial::pair();
@@ -181,7 +181,7 @@ async fn station(
     };
     let octet = octet_time(config.baud_rate).unwrap();
     let mut port = SoftwareDirection::new(below, FakeLine(line), octet, guard);
-    port.io_floor = floor;
+    port.io_slack = slack;
     let mut poll = Vec::new();
     Frame::new(FrameType::POLL_FOR_MASTER, config.this_station, 7, &[])
         .encode_to_sink(&mut poll)
@@ -311,7 +311,7 @@ async fn a_failed_or_hung_write_or_drain_turns_the_driver_off_and_the_node_runs_
         FirstSend::HeldInDrain,
     ] {
         let mode = MstpExecutionMode::Tokio;
-        let mut station = station(send, Duration::ZERO, IO_LIMIT_FLOOR, mode).await;
+        let mut station = station(send, Duration::ZERO, IO_LIMIT_SLACK, mode).await;
         timeout(
             HANG,
             station.switches.wait_for(|switches| switches.len() >= 2),
@@ -331,7 +331,7 @@ async fn a_failed_or_hung_write_or_drain_turns_the_driver_off_and_the_node_runs_
         let earliest = match send {
             FirstSend::FailedWrite => on,
             FirstSend::FailedDrain => on + octet * octets + UNDRAINED_MARGIN,
-            _ => on + io_limit(octet, octets, IO_LIMIT_FLOOR),
+            _ => on + io_limit(octet, octets, IO_LIMIT_SLACK),
         };
         assert!(off >= earliest, "{send:?}: off early");
         // Tokio timers may round up a millisecond or two, no more.
@@ -341,6 +341,14 @@ async fn a_failed_or_hung_write_or_drain_turns_the_driver_off_and_the_node_runs_
         );
         let diagnostics = station.transport.diagnostics().snapshot();
         assert_eq!(diagnostics.serial_write_errors, 1, "{send:?}");
+        // The core counts a hang as a timeout, a failure as an I/O error.
+        let hung = matches!(send, FirstSend::HeldInWrite | FirstSend::HeldInDrain);
+        let mac = &diagnostics.mac;
+        assert_eq!(
+            (mac.transmit_timeouts, mac.transmit_io_errors),
+            if hung { (1, 0) } else { (0, 1) },
+            "{send:?}"
+        );
         station.transport.send_broadcast(&[1, 0]).await.unwrap();
         timeout(
             HANG,

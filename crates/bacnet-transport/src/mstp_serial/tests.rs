@@ -177,7 +177,7 @@ async fn gpio_holds_de_until_tx_complete_then_starts_guard_interval() {
 
         // Even a long delay after driver acceptance, short of the limit,
         // does not establish completion.
-        advance(IO_LIMIT_FLOOR - Duration::from_millis(2)).await;
+        advance(io_limit(OCTET, 3, IO_LIMIT_SLACK) - Duration::from_millis(2)).await;
         assert!(poll_once(write.as_mut()).is_pending());
         assert!(line.driving());
         port.inner.complete.add_permits(1);
@@ -586,7 +586,7 @@ async fn native_serial_execution_modes_share_host_timing_harness() {
                             Duration::ZERO,
                         );
                         // Real time on a loaded runner: no frame is given up.
-                        serial.io_floor = Duration::from_secs(10);
+                        serial.io_slack = Duration::from_secs(10);
                         execution_timing_harness(serial, peer, Some(mode), baud, chunked).await
                     } else {
                         execution_timing_harness(serial, peer, Some(mode), baud, chunked).await
@@ -675,8 +675,8 @@ async fn dedicated_blocking_io_keeps_app_responsive_and_stop_waits_for_release()
             octet_time(9_600).unwrap(),
             Duration::ZERO,
         );
-        // The gate holds the I/O past the floor; this isn't a hang.
-        serial.io_floor = Duration::from_secs(60);
+        // The gate holds the I/O past the limit; this isn't a hang.
+        serial.io_slack = Duration::from_secs(60);
         let mut incoming = Vec::new();
         Frame::new(FrameType::POLL_FOR_MASTER, 0, 7, &[])
             .encode_to_sink(&mut incoming)
