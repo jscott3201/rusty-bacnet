@@ -5,6 +5,9 @@
 //! (135-2020). Step 2 of #2435 named the later values and step 3 renamed our
 //! identifiers to the 2020 names, so no `later-addition` or `older-name` entry
 //! is left; the categories stay so that a new difference can be recorded.
+//! A value we name that its table marks as introduced after revision 24
+//! (`=> <revision>`, #2848) can't be in the file, so the check excuses it
+//! without an entry.
 //!
 //! One entry per line: `<category> <table> <value>[..<last>] [<ours> <file's>] | <reason>`.
 //! `<table>` is our type name, or the file's table path for a file table with
@@ -60,7 +63,6 @@ ours-only ObjectTypesSupported 38 | network security, which 2020 already removed
 ours-only PropertyIdentifier 327..337 | network security, which 2020 already removed
 
 file-error EngineeringUnits 47910 MILLISIEMENS_PER_CENTIMETER active-energy-pulse-value | the file lists the pulse-value name here as well; we keep that name at 47918
-ours-only EngineeringUnits 47918 | the file lists this name at 47910 and no name at 47918
 
 unmatched-type PduType 0 | the file describes PDUs as a choice of sequences, not an enumeration
 unmatched-type 0-BACnetAccumulatorRecord/accumulator-status 0 | no table of ours yet

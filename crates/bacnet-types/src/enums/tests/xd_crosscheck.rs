@@ -72,18 +72,28 @@ const XD_PATHS: &[(&str, &str)] = &[
     ("ServiceSupported", "0-BACnetServicesSupported"),
 ];
 
-/// Every `bacnet_enum!` table, by type name.
+/// The protocol revision of the file's data.
+const XD_REVISION: u16 = 24;
+
+/// Every `bacnet_enum!` table, by type name, with the revision each member
+/// is marked with (`introduced_in`).
 macro_rules! enum_tables {
     ($($ty:ident),* $(,)?) => {
         vec![$((
             stringify!($ty),
             $ty::ALL_NAMED
                 .iter()
-                .map(|&(name, value)| (name.to_owned(), u32::from(value.to_raw())))
-                .collect::<Members>(),
+                .map(|&(name, value)| {
+                    (name.to_owned(), u32::from(value.to_raw()), value.introduced_in())
+                })
+                .collect::<Marked>(),
         )),*]
     };
 }
+
+/// One table's members with their marks; `None` is a member whose
+/// revision is not confirmed.
+type Marked = Vec<(String, u32, Option<u16>)>;
 
 /// Bit names of a `bitflags` type whose bit 0 is the string's first bit, or,
 /// with `width`, whose top bit of `width` is the string's first bit.
@@ -101,10 +111,10 @@ where
         .collect()
 }
 
-/// All of our tables. `bitflags_types_are_all_registered` and
-/// `enum_types_are_all_registered` keep these lists complete.
-fn our_tables() -> Vec<(&'static str, Members)> {
-    let mut tables = enum_tables![
+/// Every `bacnet_enum!` table. `enum_types_are_all_registered` keeps the
+/// list complete.
+fn marked_tables() -> Vec<(&'static str, Marked)> {
+    enum_tables![
         AbortReason,
         AccessAuthenticationFactorDisable,
         AccessCredentialDisable,
@@ -194,7 +204,19 @@ fn our_tables() -> Vec<(&'static str, Members)> {
         UnconfirmedServiceChoice,
         VTClass,
         WriteStatus,
-    ];
+    ]
+}
+
+/// All of our tables. `bitflags_types_are_all_registered` and
+/// `enum_types_are_all_registered` keep these lists complete.
+fn our_tables() -> Vec<(&'static str, Members)> {
+    let mut tables: Vec<(&'static str, Members)> = marked_tables()
+        .into_iter()
+        .map(|(table, members)| {
+            let members = members.into_iter().map(|(name, value, _)| (name, value));
+            (table, members.collect())
+        })
+        .collect();
     tables.extend([
         ("DaysOfWeek", flag_bits::<DaysOfWeek>(None)),
         (
@@ -215,6 +237,43 @@ fn our_tables() -> Vec<(&'static str, Members)> {
         tables.push((bits, members));
     }
     tables
+}
+
+/// The values of each table marked as introduced after the file's
+/// revision. The file can't name them, so naming them is no difference.
+fn later_than_the_file() -> BTreeMap<&'static str, BTreeSet<u32>> {
+    let mut later: BTreeMap<&'static str, BTreeSet<u32>> = marked_tables()
+        .into_iter()
+        .map(|(table, members)| {
+            let values = members
+                .into_iter()
+                .filter(|(_, _, revision)| revision.is_some_and(|r| r > XD_REVISION))
+                .map(|(_, value, _)| value);
+            (table, values.collect())
+        })
+        .collect();
+    // These bit strings name their bits after an enumeration.
+    for (bits, names) in [
+        ("AuditOperationFlags", "AuditOperation"),
+        ("ObjectTypesSupported", "ObjectType"),
+    ] {
+        let values = later[names].clone();
+        later.insert(bits, values);
+    }
+    later
+}
+
+/// Every mark is a revision the standard has reached: 22 for an unmarked
+/// member, 23 to 30 for the addenda this crate's sources hold.
+#[test]
+fn every_mark_is_a_published_revision() {
+    for (table, members) in marked_tables() {
+        for (name, _, revision) in members {
+            if let Some(revision) = revision {
+                assert!((22..=30).contains(&revision), "{table}::{name}: {revision}");
+            }
+        }
+    }
 }
 
 pub(super) fn workspace_root() -> PathBuf {
@@ -452,6 +511,7 @@ fn tables_agree_with_ashrae_xd_except_where_allowed() {
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let xd = parse_xd(&text);
     let ours: BTreeMap<&str, Members> = our_tables().into_iter().collect();
+    let later = later_than_the_file();
     let allowed = allowed();
 
     let mut diffs = BTreeSet::new();
@@ -473,6 +533,15 @@ fn tables_agree_with_ashrae_xd_except_where_allowed() {
     for p in xd.keys().filter(|p| !claimed.contains(*p)) {
         diffs.insert(Diff::Unmatched { table: p.clone() });
     }
+    // A member marked later than the file is excused without an entry.
+    let before = diffs.len();
+    diffs.retain(|d| match d {
+        Diff::Extra { table, value, .. } => !later
+            .get(table.as_str())
+            .is_some_and(|values| values.contains(value)),
+        _ => true,
+    });
+    let marked_later = before - diffs.len();
     assert!(
         moved.is_empty(),
         "names whose value differs from the file:\n{}",
@@ -520,7 +589,7 @@ fn tables_agree_with_ashrae_xd_except_where_allowed() {
         slot.1 += diffs.iter().filter(|d| allows(entry, d)).count();
     }
     println!(
-        "XD cross-check: {} of our tables, {} in the file",
+        "XD cross-check: {} of our tables, {} in the file, {marked_later} values marked later than the file",
         ours.len(),
         xd.len()
     );

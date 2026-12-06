@@ -84,10 +84,10 @@ bacnet_enum! {
     const AUDIT_LOG = 61;
     /// New in 135-2020.
     const AUDIT_REPORTER = 62;
-    /// New in 135-2020.
-    const COLOR = 63;
-    /// New in 135-2020.
-    const COLOR_TEMPERATURE = 64;
+    /// Added by Addendum 135-2020ca.
+    const COLOR = 63 => 24;
+    /// Added by Addendum 135-2020ca.
+    const COLOR_TEMPERATURE = 64 => 24;
 }
 
 #[cfg(feature = "serde")]

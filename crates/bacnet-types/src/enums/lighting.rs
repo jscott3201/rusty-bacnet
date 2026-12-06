@@ -43,7 +43,7 @@ bacnet_enum! {
     /// Tracking_Value is held inside a Lighting Output's trims while
     /// Present_Value lies outside them, or is following a trim change
     /// (Addendum 135-2020ca part 5).
-    const TRIM_ACTIVE = 5;
+    const TRIM_ACTIVE = 5 => 24;
 }
 
 bacnet_enum! {
@@ -69,13 +69,13 @@ bacnet_enum! {
     /// value.
     pub struct ColorOperation(u32);
 
-    const NONE = 0;
-    const FADE_TO_COLOR = 1;
-    const FADE_TO_CCT = 2;
-    const RAMP_TO_CCT = 3;
-    const STEP_UP_CCT = 4;
-    const STEP_DOWN_CCT = 5;
-    const STOP = 6;
+    const NONE = 0 => 24;
+    const FADE_TO_COLOR = 1 => 24;
+    const FADE_TO_CCT = 2 => 24;
+    const RAMP_TO_CCT = 3 => 24;
+    const STEP_UP_CCT = 4 => 24;
+    const STEP_DOWN_CCT = 5 => 24;
+    const STOP = 6 => 24;
 }
 
 bacnet_enum! {
@@ -84,11 +84,11 @@ bacnet_enum! {
     /// object has no ramp, so it never reports RAMP_ACTIVE.
     pub struct ColorOperationInProgress(u32);
 
-    const IDLE = 0;
-    const FADE_ACTIVE = 1;
-    const RAMP_ACTIVE = 2;
-    const NOT_CONTROLLED = 3;
-    const OTHER = 4;
+    const IDLE = 0 => 24;
+    const FADE_ACTIVE = 1 => 24;
+    const RAMP_ACTIVE = 2 => 24;
+    const NOT_CONTROLLED = 3 => 24;
+    const OTHER = 4 => 24;
 }
 
 bacnet_enum! {
@@ -97,7 +97,7 @@ bacnet_enum! {
     /// object takes NONE and FADE only.
     pub struct ColorTransition(u32);
 
-    const NONE = 0;
-    const FADE = 1;
-    const RAMP = 2;
+    const NONE = 0 => 24;
+    const FADE = 1 => 24;
+    const RAMP = 2 => 24;
 }

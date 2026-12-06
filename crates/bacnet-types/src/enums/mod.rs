@@ -11,13 +11,34 @@
 
 /// Generates a newtype wrapper struct with associated constants, `from_raw`,
 /// `to_raw`, `Display`, and optional `Debug` that shows the symbolic name.
+///
+/// A member that a revision after 135-2020 introduced carries that revision
+/// after its value, `const X = 47828 => 26;` (#2848), which
+/// `introduced_in` reports. A member without a mark is in 135-2020 (revision
+/// 22) or an earlier edition. `=> unknown` marks one that a later revision
+/// introduced through an addendum this crate's sources don't hold.
 macro_rules! bacnet_enum {
+    (@revision) => {
+        Some(22)
+    };
+    (@revision unknown) => {
+        None
+    };
+    (@revision $revision:literal) => {
+        Some($revision)
+    };
+    (@revision_doc unknown) => {
+        "Introduced after protocol revision 22 by an addendum whose revision is not confirmed here."
+    };
+    (@revision_doc $revision:literal) => {
+        concat!("Introduced in protocol revision ", stringify!($revision), ".")
+    };
     (
         $(#[$meta:meta])*
         $vis:vis struct $Name:ident($inner:ty);
         $(
             $(#[$vmeta:meta])*
-            const $VARIANT:ident = $val:expr_2021;
+            const $VARIANT:ident = $val:expr_2021 $(=> $revision:tt)?;
         )*
     ) => {
         $(#[$meta])*
@@ -32,6 +53,10 @@ macro_rules! bacnet_enum {
                 $(#[$vmeta])*
                 #[doc = ""]
                 #[doc = concat!("Wire value `", stringify!($val), "`.")]
+                $(
+                    #[doc = ""]
+                    #[doc = bacnet_enum!(@revision_doc $revision)]
+                )?
                 pub const $VARIANT: Self = Self($val);
             )*
 
@@ -51,6 +76,20 @@ macro_rules! bacnet_enum {
             pub const fn name(self) -> Option<&'static str> {
                 match self.0 {
                     $( $val => Some(stringify!($VARIANT)), )*
+                    _ => None,
+                }
+            }
+
+            /// The protocol revision that introduced this value's name (#2848):
+            /// 22 for one that 135-2020 or an earlier edition already has
+            /// (earlier revisions are not told apart), the revision of the
+            /// addendum that added a later one, and `None` for a value the
+            /// table doesn't name or one whose introducing revision is not
+            /// confirmed. A name an older edition had and 135-2020 removed
+            /// still reads 22.
+            pub const fn introduced_in(self) -> Option<u16> {
+                match self.0 {
+                    $( $val => bacnet_enum!(@revision $($revision)?), )*
                     _ => None,
                 }
             }

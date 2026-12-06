@@ -539,74 +539,73 @@ bacnet_enum! {
 
     // 508-511 (Network Port, Addendum 135-2020cc)
     /// A Network Port's further reference ports (Addendum 135-2020cc).
-    const ADDITIONAL_REFERENCE_PORTS = 508;
+    const ADDITIONAL_REFERENCE_PORTS = 508 => 24;
     /// A Network Port's certificate signing request file (Addendum
     /// 135-2020cc).
-    const CERTIFICATE_SIGNING_REQUEST_FILE = 509;
+    const CERTIFICATE_SIGNING_REQUEST_FILE = 509 => 24;
     /// The result of a Network Port's last validated command (Addendum
     /// 135-2020cc).
-    const COMMAND_VALIDATION_RESULT = 510;
+    const COMMAND_VALIDATION_RESULT = 510 => 24;
     /// A Network Port's issuer certificate files (Addendum 135-2020cc).
-    const ISSUER_CERTIFICATE_FILES = 511;
+    const ISSUER_CERTIFICATE_FILES = 511 => 24;
 
     // 4194304 and up (the second ASHRAE range)
-    // 4194304-4194327: BACnet/SC Network Port properties added after
-    // revision 22 (135-2020); ASHRAE's revision 24 data types name them.
-    const MAX_BVLC_LENGTH_ACCEPTED = 4194304;
-    const MAX_NPDU_LENGTH_ACCEPTED = 4194305;
-    const OPERATIONAL_CERTIFICATE_FILE = 4194306;
-    const CURRENT_HEALTH = 4194307;
-    const SC_CONNECT_WAIT_TIMEOUT = 4194308;
-    const SC_DIRECT_CONNECT_ACCEPT_ENABLE = 4194309;
-    const SC_DIRECT_CONNECT_ACCEPT_URIS = 4194310;
-    const SC_DIRECT_CONNECT_BINDING = 4194311;
-    const SC_DIRECT_CONNECT_CONNECTION_STATUS = 4194312;
-    const SC_DIRECT_CONNECT_INITIATE_ENABLE = 4194313;
-    const SC_DISCONNECT_WAIT_TIMEOUT = 4194314;
-    const SC_FAILED_CONNECTION_REQUESTS = 4194315;
-    const SC_FAILOVER_HUB_CONNECTION_STATUS = 4194316;
-    const SC_FAILOVER_HUB_URI = 4194317;
-    const SC_HUB_CONNECTOR_STATE = 4194318;
-    const SC_HUB_FUNCTION_ACCEPT_URIS = 4194319;
-    const SC_HUB_FUNCTION_BINDING = 4194320;
-    const SC_HUB_FUNCTION_CONNECTION_STATUS = 4194321;
-    const SC_HUB_FUNCTION_ENABLE = 4194322;
-    const SC_HEARTBEAT_TIMEOUT = 4194323;
-    const SC_PRIMARY_HUB_CONNECTION_STATUS = 4194324;
-    const SC_PRIMARY_HUB_URI = 4194325;
-    const SC_MAXIMUM_RECONNECT_TIME = 4194326;
-    const SC_MINIMUM_RECONNECT_TIME = 4194327;
+    // 4194304-4194327: BACnet/SC Network Port properties (Addendum
+    // 135-2020cc).
+    const MAX_BVLC_LENGTH_ACCEPTED = 4194304 => 24;
+    const MAX_NPDU_LENGTH_ACCEPTED = 4194305 => 24;
+    const OPERATIONAL_CERTIFICATE_FILE = 4194306 => 24;
+    const CURRENT_HEALTH = 4194307 => 24;
+    const SC_CONNECT_WAIT_TIMEOUT = 4194308 => 24;
+    const SC_DIRECT_CONNECT_ACCEPT_ENABLE = 4194309 => 24;
+    const SC_DIRECT_CONNECT_ACCEPT_URIS = 4194310 => 24;
+    const SC_DIRECT_CONNECT_BINDING = 4194311 => 24;
+    const SC_DIRECT_CONNECT_CONNECTION_STATUS = 4194312 => 24;
+    const SC_DIRECT_CONNECT_INITIATE_ENABLE = 4194313 => 24;
+    const SC_DISCONNECT_WAIT_TIMEOUT = 4194314 => 24;
+    const SC_FAILED_CONNECTION_REQUESTS = 4194315 => 24;
+    const SC_FAILOVER_HUB_CONNECTION_STATUS = 4194316 => 24;
+    const SC_FAILOVER_HUB_URI = 4194317 => 24;
+    const SC_HUB_CONNECTOR_STATE = 4194318 => 24;
+    const SC_HUB_FUNCTION_ACCEPT_URIS = 4194319 => 24;
+    const SC_HUB_FUNCTION_BINDING = 4194320 => 24;
+    const SC_HUB_FUNCTION_CONNECTION_STATUS = 4194321 => 24;
+    const SC_HUB_FUNCTION_ENABLE = 4194322 => 24;
+    const SC_HEARTBEAT_TIMEOUT = 4194323 => 24;
+    const SC_PRIMARY_HUB_CONNECTION_STATUS = 4194324 => 24;
+    const SC_PRIMARY_HUB_URI = 4194325 => 24;
+    const SC_MAXIMUM_RECONNECT_TIME = 4194326 => 24;
+    const SC_MINIMUM_RECONNECT_TIME = 4194327 => 24;
     /// Whether a lighting output's colour comes from its override reference
     /// (Addendum 135-2020ca part 4).
-    const COLOR_OVERRIDE = 4194328;
+    const COLOR_OVERRIDE = 4194328 => 24;
     /// The colour object (Color or Color Temperature) that sets a lighting output's
     /// colour (Addendum 135-2020ca part 4).
-    const COLOR_REFERENCE = 4194329;
+    const COLOR_REFERENCE = 4194329 => 24;
     /// A Color object's start-up colour (Addendum 135-2020ca).
-    const DEFAULT_COLOR = 4194330;
+    const DEFAULT_COLOR = 4194330 => 24;
     /// A Color Temperature object's start-up colour temperature (Addendum
     /// 135-2020ca).
-    const DEFAULT_COLOR_TEMPERATURE = 4194331;
+    const DEFAULT_COLOR_TEMPERATURE = 4194331 => 24;
     /// The colour object (Color or Color Temperature) that sets a lighting output's
     /// colour while Color_Override is TRUE (Addendum 135-2020ca part 4).
-    const OVERRIDE_COLOR_REFERENCE = 4194332;
-    /// A schedule property added after revision 22 (135-2020); ASHRAE's
-    /// revision 24 data types name it.
-    const WRITE_EVERY_SCHEDULED_ACTION = 4194333;
+    const OVERRIDE_COLOR_REFERENCE = 4194332 => 24;
+    /// A Schedule property (Addendum 135-2020bv).
+    const WRITE_EVERY_SCHEDULED_ACTION = 4194333 => 24;
     /// The BACnetColorCommand of a Color or Color Temperature object
     /// (Addendum 135-2020ca). The addendum itself left this property out of
     /// its Clause 21 list; its errata of 2023-01-05 (item 1) number it, and
     /// bacnet-stack, Wireshark and BACnet4J use the same value.
-    const COLOR_COMMAND = 4194334;
+    const COLOR_COMMAND = 4194334 => 24;
     /// The top of a Lighting Output's operating range (Addendum 135-2020ca
     /// part 5, numbered by its errata of 2023-01-05).
-    const HIGH_END_TRIM = 4194335;
+    const HIGH_END_TRIM = 4194335 => 24;
     /// The bottom of a Lighting Output's operating range (Addendum
     /// 135-2020ca part 5, numbered by its errata).
-    const LOW_END_TRIM = 4194336;
+    const LOW_END_TRIM = 4194336 => 24;
     /// How long, in milliseconds, a Lighting Output takes to follow a change
     /// of its trims (Addendum 135-2020ca part 5, numbered by its errata).
-    const TRIM_FADE_TIME = 4194337;
+    const TRIM_FADE_TIME = 4194337 => 24;
 }
 
 #[cfg(feature = "serde")]

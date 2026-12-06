@@ -346,38 +346,43 @@ bacnet_enum! {
     const TCP_ERROR = 197;
     const IP_ADDRESS_NOT_REACHABLE = 198;
     const IP_ERROR = 199;
-    // 200-229: certificate, port and authorization-token codes added after
-    // revision 22 (135-2020); ASHRAE's revision 24 data types name them.
-    const CERTIFICATE_EXPIRED = 200;
-    const CERTIFICATE_INVALID = 201;
-    const CERTIFICATE_MALFORMED = 202;
-    const CERTIFICATE_REVOKED = 203;
-    const UNKNOWN_CERTIFICATE_KEY = 204;
-    const REFERENCED_PORT_IN_ERROR = 205;
-    const NOT_ENABLED = 206;
-    const ADJUST_SCOPE_REQUIRED = 207;
-    const AUTH_SCOPE_REQUIRED = 208;
-    const BIND_SCOPE_REQUIRED = 209;
-    const CONFIG_SCOPE_REQUIRED = 210;
-    const CONTROL_SCOPE_REQUIRED = 211;
-    const EXTENDED_SCOPE_REQUIRED = 212;
-    const INCORRECT_CLIENT = 213;
-    const INSTALL_SCOPE_REQUIRED = 214;
-    const INSUFFICIENT_SCOPE = 215;
-    const NO_DEFAULT_SCOPE = 216;
-    const NO_POLICY = 217;
-    const REVOKED_TOKEN = 218;
-    const OVERRIDE_SCOPE_REQUIRED = 219;
-    const INACTIVE_TOKEN = 220;
-    const UNKNOWN_AUDIENCE = 221;
-    const UNKNOWN_CLIENT = 222;
-    const UNKNOWN_SCOPE = 223;
-    const VIEW_SCOPE_REQUIRED = 224;
-    const INCORRECT_AUDIENCE = 225;
-    const INCORRECT_CLIENT_ORIGIN = 226;
-    const INVALID_ARRAY_SIZE = 227;
-    const INCORRECT_ISSUER = 228;
-    const INVALID_TOKEN = 229;
+    // 200-229: certificate, port and authorization-token codes. 200-204
+    // come from Addendum 135-2020cc, which names 204 unknown-key; ASHRAE's
+    // data types file names it as here. cc's Network Port text uses 205
+    // without numbering it; the data types file gives the number. 206 and
+    // 227 come from Addendum 135-2020ci, which prints 227 as 139, a value
+    // 135-2020 already gives invalid-operation-in-this-state; Addendum
+    // 135-2020cp and the data types file use 227. The rest come from cp.
+    const CERTIFICATE_EXPIRED = 200 => 24;
+    const CERTIFICATE_INVALID = 201 => 24;
+    const CERTIFICATE_MALFORMED = 202 => 24;
+    const CERTIFICATE_REVOKED = 203 => 24;
+    const UNKNOWN_CERTIFICATE_KEY = 204 => 24;
+    const REFERENCED_PORT_IN_ERROR = 205 => 24;
+    const NOT_ENABLED = 206 => 27;
+    const ADJUST_SCOPE_REQUIRED = 207 => 29;
+    const AUTH_SCOPE_REQUIRED = 208 => 29;
+    const BIND_SCOPE_REQUIRED = 209 => 29;
+    const CONFIG_SCOPE_REQUIRED = 210 => 29;
+    const CONTROL_SCOPE_REQUIRED = 211 => 29;
+    const EXTENDED_SCOPE_REQUIRED = 212 => 29;
+    const INCORRECT_CLIENT = 213 => 29;
+    const INSTALL_SCOPE_REQUIRED = 214 => 29;
+    const INSUFFICIENT_SCOPE = 215 => 29;
+    const NO_DEFAULT_SCOPE = 216 => 29;
+    const NO_POLICY = 217 => 29;
+    const REVOKED_TOKEN = 218 => 29;
+    const OVERRIDE_SCOPE_REQUIRED = 219 => 29;
+    const INACTIVE_TOKEN = 220 => 29;
+    const UNKNOWN_AUDIENCE = 221 => 29;
+    const UNKNOWN_CLIENT = 222 => 29;
+    const UNKNOWN_SCOPE = 223 => 29;
+    const VIEW_SCOPE_REQUIRED = 224 => 29;
+    const INCORRECT_AUDIENCE = 225 => 29;
+    const INCORRECT_CLIENT_ORIGIN = 226 => 29;
+    const INVALID_ARRAY_SIZE = 227 => 27;
+    const INCORRECT_ISSUER = 228 => 29;
+    const INVALID_TOKEN = 229 => 29;
 }
 
 bacnet_enum! {
@@ -396,9 +401,9 @@ bacnet_enum! {
     const OUT_OF_RESOURCES = 9;
     const TSM_TIMEOUT = 10;
     const APDU_TOO_LONG = 11;
-    /// Added after revision 22 (135-2020); ASHRAE's revision 24 data types
-    /// name it.
-    const INCONSISTENT_ATTRIBUTES = 12;
+    /// Added by Addendum 135-2020cf, which leaves its number to be
+    /// assigned; ASHRAE's data types file gives 12.
+    const INCONSISTENT_ATTRIBUTES = 12 => 25;
 }
 
 bacnet_enum! {
