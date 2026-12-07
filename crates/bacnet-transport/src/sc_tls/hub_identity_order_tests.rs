@@ -36,10 +36,14 @@ fn stack(ca: &Ca, hub: Option<&HubSettings>) -> Arc<dyn ServerCertVerifier> {
         .unwrap()
 }
 
+/// Verifies `chain` for `host` at `now`. A test that compares two refusals
+/// passes one moment to both: an expiry or not-yet-valid error carries the
+/// time it was checked at, so two clock reads a second apart differ.
 fn verify(
     verifier: &Arc<dyn ServerCertVerifier>,
     chain: &[CertificateDer<'static>],
     host: &str,
+    now: UnixTime,
 ) -> Result<(), Error> {
     verifier
         .verify_server_cert(
@@ -47,7 +51,7 @@ fn verify(
             &chain[1..],
             &ServerName::try_from(host.to_owned()).unwrap(),
             &[],
-            UnixTime::now(),
+            now,
         )
         .map(drop)
 }
@@ -155,18 +159,19 @@ fn a_chain_fault_comes_before_the_name_with_the_check_off() {
         },
     ];
     let plain = stack(&site, None);
+    let now = UnixTime::now();
     for (fault, chain, own, kind) in faults {
-        let expected = verify(&plain, &chain, "other.example").expect_err(fault);
+        let expected = verify(&plain, &chain, "other.example", now).expect_err(fault);
         assert!(!is_name_verdict(&expected), "{fault}: {expected:?}");
         // The fault's own error, not some other refusal of the chain.
         assert!(kind(certificate_error(&expected)), "{fault}: {expected:?}");
         // With the right name the fault is the same: it is not the name.
-        let named = verify(&plain, &chain, "hub.example").expect_err(fault);
+        let named = verify(&plain, &chain, "hub.example", now).expect_err(fault);
         assert_eq!(format!("{named:?}"), format!("{expected:?}"), "{fault}");
         for pins in [ScHubKeyPins::default(), ScHubKeyPins::new([own]).unwrap()] {
             let relaxed = stack(&site, Some(&off(pins.clone())));
             for host in ["other.example", "hub.example"] {
-                let refused = verify(&relaxed, &chain, host).expect_err(fault);
+                let refused = verify(&relaxed, &chain, host, now).expect_err(fault);
                 assert_eq!(
                     format!("{refused:?}"),
                     format!("{expected:?}"),
@@ -187,7 +192,8 @@ fn a_name_constraint_still_refuses_with_the_check_off() {
     let (der, own) = leaf(&constrained, Spec::names(["hub.excluded.example"]));
     let chain = [der];
     let plain = stack(&constrained, None);
-    let expected = verify(&plain, &chain, "hub.excluded.example").unwrap_err();
+    let now = UnixTime::now();
+    let expected = verify(&plain, &chain, "hub.excluded.example", now).unwrap_err();
     assert!(!is_name_verdict(&expected), "{expected:?}");
     assert!(
         matches!(
@@ -199,14 +205,14 @@ fn a_name_constraint_still_refuses_with_the_check_off() {
     for pins in [ScHubKeyPins::default(), ScHubKeyPins::new([own]).unwrap()] {
         let relaxed = stack(&constrained, Some(&off(pins)));
         for host in ["hub.excluded.example", "other.example"] {
-            let refused = verify(&relaxed, &chain, host).unwrap_err();
+            let refused = verify(&relaxed, &chain, host, now).unwrap_err();
             assert_eq!(format!("{refused:?}"), format!("{expected:?}"), "{host}");
         }
     }
     // The same CA accepts a name outside the excluded subtree, so the
     // refusal above is the constraint.
     let (der, _) = leaf(&constrained, Spec::names(["hub.example"]));
-    verify(&plain, &[der], "hub.example").unwrap();
+    verify(&plain, &[der], "hub.example", UnixTime::now()).unwrap();
 }
 
 /// A sound leaf in the real stack, through all four settings: the check
@@ -230,7 +236,12 @@ fn a_sound_leaf_meets_the_settings_as_designed() {
             name_check: check,
             pins: ScHubKeyPins::new(pins.clone()).unwrap(),
         };
-        let result = verify(&stack(&site, Some(&settings)), &chain, host);
+        let result = verify(
+            &stack(&site, Some(&settings)),
+            &chain,
+            host,
+            UnixTime::now(),
+        );
         assert_eq!(
             result.is_ok(),
             accepted,
