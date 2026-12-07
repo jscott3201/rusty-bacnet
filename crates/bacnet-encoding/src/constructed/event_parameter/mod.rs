@@ -372,20 +372,20 @@ pub fn decode_event_parameter(
     if data.get(offset..offset.saturating_add(2)) == Some(&[0xFE, 0xFF]) {
         let body_start = offset + 2;
         // The wrapper needs its closing pair after the opening one.
-        if data.len() < body_start + 2 {
+        let wrapped = data.get(body_start..).unwrap_or_default();
+        if wrapped.len() < 2 {
             return Err(Error::buffer_too_short(body_start + 2, data.len()));
         }
-        let body_end = data.len() - 2;
-        if data.get(body_end..) != Some(&[0xFF, 0xFF]) {
+        let Some(body) = wrapped.strip_suffix(&[0xFF, 0xFF]) else {
             return Err(Error::decoding(
                 offset,
                 "BACnetEventParameter: missing legacy closing tag",
             ));
-        }
+        };
         return Ok((
             EP::Opaque {
                 tag: u8::MAX,
-                data: data[body_start..body_end].to_vec(),
+                data: body.to_vec(),
             },
             data.len(),
         ));
@@ -607,7 +607,11 @@ pub fn decode_event_parameter(
         }
     };
     let (value, end) = value;
-    validate_tlv_sequence(&data[offset..end], what)?;
+    // Each arm read `end` as an offset in `data` past `offset`.
+    let whole = data
+        .get(offset..end)
+        .ok_or_else(|| Error::buffer_too_short(end, data.len()))?;
+    validate_tlv_sequence(whole, what)?;
     Ok((value, end))
 }
 

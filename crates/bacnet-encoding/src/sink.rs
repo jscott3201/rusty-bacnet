@@ -231,5 +231,33 @@ impl EncodeSink for bytes::BytesMut {
     }
 }
 
+/// What an encoder returned from a `BytesMut`.
+///
+/// The `BytesMut` sink above advertises no bound and its `write` only
+/// returns `Ok`, and the sink encoders report nothing but what the sink
+/// reports, so there is no refusal to pass on.
+#[cfg(feature = "alloc")]
+#[inline]
+#[allow(
+    clippy::expect_used,
+    reason = "the BytesMut sink has no refusing path: see its `write` above"
+)]
+pub(crate) fn grown<T>(written: Result<T, SinkFull>) -> T {
+    written.expect("the BytesMut sink cannot return SinkFull")
+}
+
+/// The first `used` octets of a staging buffer.
+///
+/// An encoder that stages a value sizes its buffer for the largest one, so
+/// `used` is always within it; were it not, the encoder reports the staging
+/// buffer as the sink that was full instead of panicking.
+#[inline]
+pub(crate) fn staged(buffer: &[u8], used: usize) -> Result<&[u8], SinkFull> {
+    buffer.get(..used).ok_or(SinkFull {
+        needed: used,
+        available: buffer.len(),
+    })
+}
+
 #[cfg(test)]
 mod tests;

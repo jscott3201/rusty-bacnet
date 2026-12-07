@@ -85,7 +85,9 @@ pub(super) fn extract_raw_context(
         let tag_start = pos;
         let (tag, content_start) = tags::decode_tag(data, pos)?;
         if tag.is_opening {
-            if depth == stack.len() {
+            // `depth` never passes the stack's length, so the stack has no
+            // slot exactly when the nesting is at its limit.
+            let Some(slot) = stack.get_mut(depth) else {
                 return Err(DecodeError::new(
                     DecodingKind::InvalidTag,
                     pos,
@@ -93,23 +95,30 @@ pub(super) fn extract_raw_context(
                 )
                 .with_value(tags::MAX_CONTEXT_NESTING_DEPTH as u64)
                 .into());
-            }
-            stack[depth] = tag.number;
+            };
+            *slot = tag.number;
             depth += 1;
             pos = content_start;
         } else if tag.is_closing {
-            if tag.number != stack[depth - 1] {
+            // The walk returns when `depth` reaches 0 and the opening arm
+            // keeps it within the stack, so the frame is always there.
+            let expected = stack.get(depth - 1).copied();
+            if expected != Some(tag.number) {
                 return Err(DecodeError::new(
                     DecodingKind::InvalidTag,
                     pos,
                     "closing tag {} does not match opening tag {}",
                 )
-                .with_values(tag.number.into(), stack[depth - 1].into())
+                .with_values(tag.number.into(), expected.unwrap_or_default().into())
                 .into());
             }
             depth -= 1;
             if depth == 0 {
-                return Ok((data[start..tag_start].to_vec(), content_start));
+                // `tag_start` is at or past `start`, inside `data`.
+                let value = data
+                    .get(start..tag_start)
+                    .ok_or_else(|| Error::buffer_too_short(tag_start, data.len()))?;
+                return Ok((value.to_vec(), content_start));
             }
             pos = content_start;
         } else if tag.class == tags::TagClass::Application && tag.number == tags::app_tag::BOOLEAN {

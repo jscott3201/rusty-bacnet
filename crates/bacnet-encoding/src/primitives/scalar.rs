@@ -10,31 +10,31 @@ use crate::tags::{self, TagClass, app_tag};
 /// Encode an unsigned integer using the minimum number of big-endian octets.
 #[cfg(feature = "alloc")]
 pub fn encode_unsigned(buf: &mut BytesMut, value: u64) {
-    encode_unsigned_to_sink(buf, value).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_unsigned_to_sink(buf, value));
 }
 
 /// Encode a signed integer using minimum octets, two's complement, big-endian.
 #[cfg(feature = "alloc")]
 pub fn encode_signed(buf: &mut BytesMut, value: i32) {
-    encode_signed_to_sink(buf, value).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_signed_to_sink(buf, value));
 }
 
 /// Encode an IEEE-754 single-precision float (big-endian, 4 bytes).
 #[cfg(feature = "alloc")]
 pub fn encode_real(buf: &mut BytesMut, value: f32) {
-    encode_real_to_sink(buf, value).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_real_to_sink(buf, value));
 }
 
 /// Encode an IEEE-754 double-precision float (big-endian, 8 bytes).
 #[cfg(feature = "alloc")]
 pub fn encode_double(buf: &mut BytesMut, value: f64) {
-    encode_double_to_sink(buf, value).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_double_to_sink(buf, value));
 }
 
 /// Encode an application-tagged Null.
 #[cfg(feature = "alloc")]
 pub fn encode_app_null(buf: &mut BytesMut) {
-    encode_app_null_to_sink(buf).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_app_null_to_sink(buf));
 }
 
 /// Encode an application-tagged Boolean.
@@ -42,86 +42,85 @@ pub fn encode_app_null(buf: &mut BytesMut) {
 /// The value is encoded in the tag's L/V/T bits with no content octets.
 #[cfg(feature = "alloc")]
 pub fn encode_app_boolean(buf: &mut BytesMut, value: bool) {
-    encode_app_boolean_to_sink(buf, value).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_app_boolean_to_sink(buf, value));
 }
 
 /// Encode an application-tagged Unsigned.
 #[cfg(feature = "alloc")]
 pub fn encode_app_unsigned(buf: &mut BytesMut, value: u64) {
-    encode_app_unsigned_to_sink(buf, value).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_app_unsigned_to_sink(buf, value));
 }
 
 /// Encode an application-tagged Signed.
 #[cfg(feature = "alloc")]
 pub fn encode_app_signed(buf: &mut BytesMut, value: i32) {
-    encode_app_signed_to_sink(buf, value).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_app_signed_to_sink(buf, value));
 }
 
 /// Encode an application-tagged Real (f32).
 #[cfg(feature = "alloc")]
 pub fn encode_app_real(buf: &mut BytesMut, value: f32) {
-    encode_app_real_to_sink(buf, value).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_app_real_to_sink(buf, value));
 }
 
 /// Encode an application-tagged Double (f64).
 #[cfg(feature = "alloc")]
 pub fn encode_app_double(buf: &mut BytesMut, value: f64) {
-    encode_app_double_to_sink(buf, value).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_app_double_to_sink(buf, value));
 }
 
 /// Encode an application-tagged Enumerated.
 #[cfg(feature = "alloc")]
 pub fn encode_app_enumerated(buf: &mut BytesMut, value: u32) {
-    encode_app_enumerated_to_sink(buf, value).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_app_enumerated_to_sink(buf, value));
 }
 
 /// Encode an application-tagged Date.
 #[cfg(feature = "alloc")]
 pub fn encode_app_date(buf: &mut BytesMut, date: &Date) {
-    encode_app_date_to_sink(buf, date).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_app_date_to_sink(buf, date));
 }
 
 /// Encode an application-tagged Time.
 #[cfg(feature = "alloc")]
 pub fn encode_app_time(buf: &mut BytesMut, time: &Time) {
-    encode_app_time_to_sink(buf, time).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_app_time_to_sink(buf, time));
 }
 
 /// Encode an application-tagged ObjectIdentifier.
 #[cfg(feature = "alloc")]
 pub fn encode_app_object_id(buf: &mut BytesMut, oid: &ObjectIdentifier) {
-    encode_app_object_id_to_sink(buf, oid).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_app_object_id_to_sink(buf, oid));
 }
 
 /// Encode a context-tagged Unsigned.
 #[cfg(feature = "alloc")]
 pub fn encode_ctx_unsigned(buf: &mut BytesMut, tag: u8, value: u64) {
-    encode_ctx_unsigned_to_sink(buf, tag, value).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_ctx_unsigned_to_sink(buf, tag, value));
 }
 
 /// Encode a context-tagged Signed.
 #[cfg(feature = "alloc")]
 pub fn encode_ctx_signed(buf: &mut BytesMut, tag: u8, value: i32) {
-    encode_ctx_signed_to_sink(buf, tag, value).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_ctx_signed_to_sink(buf, tag, value));
 }
 
 /// Encode a context-tagged Real (f32).
 #[cfg(feature = "alloc")]
 pub fn encode_ctx_real(buf: &mut BytesMut, tag: u8, value: f32) {
-    encode_ctx_real_to_sink(buf, tag, value).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_ctx_real_to_sink(buf, tag, value));
 }
 
 /// Encode a context-tagged Double (f64).
 #[cfg(feature = "alloc")]
 pub fn encode_ctx_double(buf: &mut BytesMut, tag: u8, value: f64) {
-    encode_ctx_double_to_sink(buf, tag, value).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_ctx_double_to_sink(buf, tag, value));
 }
 
 /// Encode a context-tagged Enumerated.
 #[cfg(feature = "alloc")]
 pub fn encode_ctx_enumerated(buf: &mut BytesMut, tag: u8, value: u32) {
-    encode_ctx_enumerated_to_sink(buf, tag, value)
-        .expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_ctx_enumerated_to_sink(buf, tag, value));
 }
 
 /// Encode a context-tagged Boolean.
@@ -129,19 +128,19 @@ pub fn encode_ctx_enumerated(buf: &mut BytesMut, tag: u8, value: u32) {
 /// Context-tagged booleans use a 1-byte content octet (unlike application-tagged).
 #[cfg(feature = "alloc")]
 pub fn encode_ctx_boolean(buf: &mut BytesMut, tag: u8, value: bool) {
-    encode_ctx_boolean_to_sink(buf, tag, value).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_ctx_boolean_to_sink(buf, tag, value));
 }
 
 /// Encode a context-tagged ObjectIdentifier.
 #[cfg(feature = "alloc")]
 pub fn encode_ctx_object_id(buf: &mut BytesMut, tag: u8, oid: &ObjectIdentifier) {
-    encode_ctx_object_id_to_sink(buf, tag, oid).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_ctx_object_id_to_sink(buf, tag, oid));
 }
 
 /// Encode a context-tagged Date.
 #[cfg(feature = "alloc")]
 pub fn encode_ctx_date(buf: &mut BytesMut, tag: u8, date: &Date) {
-    encode_ctx_date_to_sink(buf, tag, date).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_ctx_date_to_sink(buf, tag, date));
 }
 
 /// Return the number of bytes needed to encode an unsigned value.
@@ -185,10 +184,7 @@ pub fn encode_unsigned_to_sink<S: EncodeSink + ?Sized>(
     sink: &mut S,
     value: u64,
 ) -> Result<usize, SinkFull> {
-    write_scalar(
-        sink,
-        &value.to_be_bytes()[8 - unsigned_len(value) as usize..],
-    )
+    write_scalar(sink, low_octets(&value.to_be_bytes(), unsigned_len(value)))
 }
 
 /// Append a signed integer in the minimum two's-complement width without a tag.
@@ -198,7 +194,7 @@ pub fn encode_signed_to_sink<S: EncodeSink + ?Sized>(
     sink: &mut S,
     value: i32,
 ) -> Result<usize, SinkFull> {
-    write_scalar(sink, &value.to_be_bytes()[4 - signed_len(value) as usize..])
+    write_scalar(sink, low_octets(&value.to_be_bytes(), signed_len(value)))
 }
 
 /// Append the four IEEE-754 octets of a Real in big-endian order without a tag.
@@ -256,7 +252,7 @@ pub fn encode_app_unsigned_to_sink<S: EncodeSink + ?Sized>(
         app_tag::UNSIGNED,
         TagClass::Application,
         unsigned_len(value),
-        &value.to_be_bytes()[8 - unsigned_len(value) as usize..],
+        low_octets(&value.to_be_bytes(), unsigned_len(value)),
     )
 }
 
@@ -272,7 +268,7 @@ pub fn encode_app_signed_to_sink<S: EncodeSink + ?Sized>(
         app_tag::SIGNED,
         TagClass::Application,
         signed_len(value),
-        &value.to_be_bytes()[4 - signed_len(value) as usize..],
+        low_octets(&value.to_be_bytes(), signed_len(value)),
     )
 }
 
@@ -320,7 +316,7 @@ pub fn encode_app_enumerated_to_sink<S: EncodeSink + ?Sized>(
         app_tag::ENUMERATED,
         TagClass::Application,
         unsigned_len(u64::from(value)),
-        &value.to_be_bytes()[4 - unsigned_len(u64::from(value)) as usize..],
+        low_octets(&value.to_be_bytes(), unsigned_len(u64::from(value))),
     )
 }
 
@@ -397,7 +393,7 @@ pub fn encode_ctx_unsigned_to_sink<S: EncodeSink + ?Sized>(
         tag,
         TagClass::Context,
         unsigned_len(value),
-        &value.to_be_bytes()[8 - unsigned_len(value) as usize..],
+        low_octets(&value.to_be_bytes(), unsigned_len(value)),
     )
 }
 
@@ -415,7 +411,7 @@ pub fn encode_ctx_signed_to_sink<S: EncodeSink + ?Sized>(
         tag,
         TagClass::Context,
         signed_len(value),
-        &value.to_be_bytes()[4 - signed_len(value) as usize..],
+        low_octets(&value.to_be_bytes(), signed_len(value)),
     )
 }
 
@@ -469,7 +465,7 @@ pub fn encode_ctx_enumerated_to_sink<S: EncodeSink + ?Sized>(
         tag,
         TagClass::Context,
         unsigned_len(u64::from(value)),
-        &value.to_be_bytes()[4 - unsigned_len(u64::from(value)) as usize..],
+        low_octets(&value.to_be_bytes(), unsigned_len(u64::from(value))),
     )
 }
 
@@ -518,12 +514,29 @@ fn write_tagged<S: EncodeSink + ?Sized>(
     length: u32,
     contents: &[u8],
 ) -> Result<usize, SinkFull> {
-    let mut encoded = [0; 11];
-    let header = tags::encode_tag_to_sink(&mut &mut encoded[..], tag, class, length)
-        .expect("a scalar header fits the eleven-byte staging buffer");
+    // Eleven octets hold the longest header and the longest contents, so
+    // staging refuses neither.
+    const STAGED: usize = 11;
+    let mut encoded = [0; STAGED];
+    let header = tags::encode_tag_to_sink(&mut &mut encoded[..], tag, class, length)?;
     let used = header + contents.len();
-    encoded[header..used].copy_from_slice(contents);
-    write_scalar(sink, &encoded[..used])
+    // The slot is as long as `contents`: it runs from `header` to `used`.
+    encoded
+        .get_mut(header..used)
+        .ok_or(SinkFull {
+            needed: used,
+            available: STAGED,
+        })?
+        .copy_from_slice(contents);
+    write_scalar(sink, crate::sink::staged(&encoded, used)?)
+}
+
+/// The low `len` octets of a big-endian value, or all of it when `len` is
+/// past its width.
+fn low_octets<const N: usize>(octets: &[u8; N], len: u32) -> &[u8] {
+    octets
+        .get(N.saturating_sub(len as usize)..)
+        .unwrap_or(octets)
 }
 
 fn write_scalar<S: EncodeSink + ?Sized>(sink: &mut S, encoded: &[u8]) -> Result<usize, SinkFull> {

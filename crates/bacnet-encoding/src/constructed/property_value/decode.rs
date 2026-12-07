@@ -76,6 +76,13 @@ impl PropertyValueDecodeError {
 /// The Reject reason a decoder's refusal draws, the one the server gives
 /// every confirmed request (#1446; the table on
 /// [`DecodingKind::reject_reason`](bacnet_types::error::DecodingKind::reject_reason)).
+/// The octets of `data` from `start` to `end`, for a caller that has just
+/// refused an `end` past the data. Nothing, which no reader here accepts,
+/// if that check were ever missing.
+fn checked(data: &[u8], start: usize, end: usize) -> &[u8] {
+    data.get(start..end).unwrap_or_default()
+}
+
 fn reason_of(error: &Error) -> RejectReason {
     error
         .reject_reason()
@@ -205,8 +212,8 @@ fn decode_with_boundaries_detailed(
             false,
         ));
     }
-    let prop_id =
-        primitives::decode_unsigned(&data[content_start..property_end]).map_err(|error| {
+    let prop_id = primitives::decode_unsigned(checked(data, content_start, property_end)).map_err(
+        |error| {
             PropertyValueDecodeError::syntax(
                 error,
                 content_start,
@@ -216,7 +223,8 @@ fn decode_with_boundaries_detailed(
                 None,
                 false,
             )
-        })?;
+        },
+    )?;
     let prop_id = u32::try_from(prop_id).map_err(|_| {
         PropertyValueDecodeError::syntax(
             Error::out_of_range(start, "BACnetPropertyValue property-id exceeds u32"),
@@ -273,8 +281,8 @@ fn decode_with_boundaries_detailed(
                     false,
                 ));
             }
-            let value =
-                primitives::decode_unsigned(&data[content_start..end]).map_err(|error| {
+            let value = primitives::decode_unsigned(checked(data, content_start, end)).map_err(
+                |error| {
                     PropertyValueDecodeError::syntax(
                         error,
                         content_start,
@@ -284,7 +292,8 @@ fn decode_with_boundaries_detailed(
                         None,
                         false,
                     )
-                })?;
+                },
+            )?;
             let value = u32::try_from(value).map_err(|_| {
                 PropertyValueDecodeError::syntax(
                     Error::out_of_range(offset, "BACnetPropertyValue array-index exceeds u32"),
@@ -380,17 +389,18 @@ fn decode_with_boundaries_detailed(
                     true,
                 ));
             }
-            let prio = primitives::decode_unsigned(&data[new_pos..end]).map_err(|error| {
-                PropertyValueDecodeError::syntax(
-                    error,
-                    new_pos,
-                    PropertyValueDecodeStage::Priority,
-                    RejectReason::INVALID_DATA_ENCODING,
-                    Some(property_identifier),
-                    array_index,
-                    true,
-                )
-            })?;
+            let prio =
+                primitives::decode_unsigned(checked(data, new_pos, end)).map_err(|error| {
+                    PropertyValueDecodeError::syntax(
+                        error,
+                        new_pos,
+                        PropertyValueDecodeStage::Priority,
+                        RejectReason::INVALID_DATA_ENCODING,
+                        Some(property_identifier),
+                        array_index,
+                        true,
+                    )
+                })?;
             if !(1..=16).contains(&prio) {
                 return Err(PropertyValueDecodeError {
                     error: DecodeError::new(

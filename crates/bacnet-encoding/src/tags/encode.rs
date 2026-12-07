@@ -12,20 +12,19 @@ use crate::sink::{EncodeSink, SinkFull};
 /// `BytesMut` encoder; it does not enforce those semantic ranges.
 #[cfg(feature = "alloc")]
 pub fn encode_tag(buf: &mut BytesMut, tag_number: u8, class: TagClass, length: u32) {
-    encode_tag_to_sink(buf, tag_number, class, length)
-        .expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_tag_to_sink(buf, tag_number, class, length));
 }
 
 /// Encode a context-specific opening tag into a growable buffer.
 #[cfg(feature = "alloc")]
 pub fn encode_opening_tag(buf: &mut BytesMut, tag_number: u8) {
-    encode_opening_tag_to_sink(buf, tag_number).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_opening_tag_to_sink(buf, tag_number));
 }
 
 /// Encode a context-specific closing tag into a growable buffer.
 #[cfg(feature = "alloc")]
 pub fn encode_closing_tag(buf: &mut BytesMut, tag_number: u8) {
-    encode_closing_tag_to_sink(buf, tag_number).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_closing_tag_to_sink(buf, tag_number));
 }
 
 /// Append one tag header and return its byte count.
@@ -49,6 +48,10 @@ pub fn encode_closing_tag(buf: &mut BytesMut, tag_number: u8) {
 /// assert_eq!(storage, [0x25, 0xFE, 0x00, 0xFE]);
 /// # Ok::<(), bacnet_encoding::sink::SinkFull>(())
 /// ```
+#[allow(
+    clippy::indexing_slicing,
+    reason = "`used` is 1 or 2 where the length goes in, and the longest length form takes five of the seven octets"
+)]
 pub fn encode_tag_to_sink<S: EncodeSink + ?Sized>(
     sink: &mut S,
     tag_number: u8,
