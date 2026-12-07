@@ -864,6 +864,7 @@ pub(crate) const MAX_MIN_INTERVAL_MS: u64 =
 pub(crate) const MAX_TIMEOUT_MS: u64 = u32::MAX as u64;
 
 /// A profile's `timeout_ms`, held to the range `--timeout` takes.
+#[cfg(feature = "tui")]
 pub(crate) fn check_timeout_ms(timeout_ms: u64) -> Result<(), String> {
     if (1..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
         Ok(())
