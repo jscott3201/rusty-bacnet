@@ -1,22 +1,27 @@
 //! The stance a node's server takes (#2617), on the raw PDUs it answers
 //! with: a node with a Device and no `server(..)` runs the standalone
 //! server's defaults, which take a write and a time synchronization;
-//! `server(read_only_server())` keeps the read-only stance. And what a
-//! serving node answers to a confirmed COV notification while it has no
-//! client.
+//! `server(read_only_server())` keeps the read-only stance. And who answers
+//! a confirmed COV notification of either form: the node's client while
+//! one is attached, and otherwise its server, which acknowledges it as the
+//! client's default policy would and counts it (#3029).
 use super::*;
+use bacnet_client::client::{ClientOptions, ConfirmedCOVNotificationResponse, CovEvent};
 use bacnet_encoding::apdu::{
     Apdu, ComplexAck, ConfirmedRequest, UnconfirmedRequest, decode_apdu, encode_apdu,
 };
 use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
 use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
+use bacnet_services::cov_multiple::{
+    CovNotificationItem, CovNotificationMultipleRequest, CovNotificationValue,
+};
 use bacnet_services::device_mgmt::TimeSynchronizationRequest;
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_transport::port::ReceivedNpdu;
 use bacnet_transport::test_transport::SendLog;
 use bacnet_types::constructed::BACnetPropertyValue;
 use bacnet_types::enums::{
-    ConfirmedServiceChoice, ErrorClass, ErrorCode, UnconfirmedServiceChoice,
+    ConfirmedServiceChoice, ErrorClass, ErrorCode, RejectReason, UnconfirmedServiceChoice,
 };
 use bacnet_types::primitives::{Date, PropertyValue, Time};
 use bytes::BytesMut;
@@ -126,6 +131,30 @@ fn cov_notification(invoke_id: u8) -> ReceivedNpdu {
     };
     request.encode(&mut parameters).unwrap();
     let service = ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION;
+    confirmed(invoke_id, service, parameters)
+}
+
+/// A ConfirmedCOVNotificationMultiple of AV-7 from Device 1002, for a
+/// subscription the node never made.
+fn cov_notification_multiple(invoke_id: u8) -> ReceivedNpdu {
+    let mut parameters = BytesMut::new();
+    let request = CovNotificationMultipleRequest {
+        subscriber_process_identifier: 3,
+        initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 1002).unwrap(),
+        time_remaining: 60,
+        timestamp: None,
+        list_of_cov_notifications: vec![CovNotificationItem {
+            monitored_object_identifier: av7(),
+            list_of_values: vec![CovNotificationValue {
+                property_identifier: PropertyIdentifier::PRESENT_VALUE,
+                property_array_index: None,
+                value: real(1.0),
+                time_of_change: None,
+            }],
+        }],
+    };
+    request.encode(&mut parameters).unwrap();
+    let service = ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION_MULTIPLE;
     confirmed(invoke_id, service, parameters)
 }
 
@@ -259,29 +288,146 @@ async fn a_read_only_node_refuses_the_write_and_keeps_its_clock() {
     node.stop().await.unwrap();
 }
 
-/// A known gap, tracked in #3029 and awaiting a maintainer decision, not
-/// intended behaviour: a serving node lists the client's services, COV
-/// notifications among them (the note's §4.2), but a
-/// ConfirmedCOVNotification that arrives while no client is attached goes
-/// to the server, which has no handler for it. The node answers a Reject,
-/// UNRECOGNIZED_SERVICE, and the notification is counted on the server's
-/// seat, not the client's. The test pins what happens today, so that a
-/// change of it is seen; #3029 decides what it should be.
+/// A serving node with no client attached: its server acknowledges a
+/// ConfirmedCOVNotification with a SimpleACK, as the client's default
+/// policy would, counts it as unclaimed on the server's seat and drops it
+/// (#3029). The Device lists the service, and the node executes it.
 #[tokio::test(start_paused = true)]
-async fn a_serving_node_with_no_client_rejects_a_confirmed_cov_notification() {
-    use bacnet_types::enums::RejectReason;
+async fn a_serving_node_with_no_client_acknowledges_a_confirmed_cov_notification() {
     let wire = Wire::new();
     let (mut node, sent) = node(&wire, None).await;
     wire.deliver(&Wire::mac(NODE), cov_notification(11));
-    let Apdu::Reject(reject) = answer(&sent, 11).await else {
-        panic!("the notification was not answered with a Reject PDU");
-    };
-    assert_eq!(reject.reject_reason, RejectReason::UNRECOGNIZED_SERVICE);
+    let service = ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION;
+    assert_eq!(answer(&sent, 11).await, simple_ack(11, service));
     let counters = node.counters();
     assert_eq!(counters.server_seat.apdus, 1, "{counters:?}");
+    let unclaimed = counters.server_seat.unclaimed_cov_notifications;
+    assert_eq!(unclaimed, 1, "{counters:?}");
     assert_eq!(counters.client_seat, Default::default(), "{counters:?}");
     assert_eq!(counters.classifier, Default::default(), "{counters:?}");
     node.stop().await.unwrap();
+}
+
+/// The same for a ConfirmedCOVNotificationMultiple (#3029).
+#[tokio::test(start_paused = true)]
+async fn a_serving_node_with_no_client_acknowledges_a_cov_notification_multiple() {
+    let wire = Wire::new();
+    let (mut node, sent) = node(&wire, None).await;
+    wire.deliver(&Wire::mac(NODE), cov_notification_multiple(12));
+    let service = ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION_MULTIPLE;
+    assert_eq!(answer(&sent, 12).await, simple_ack(12, service));
+    let counters = node.counters();
+    assert_eq!(counters.server_seat.apdus, 1, "{counters:?}");
+    let unclaimed = counters.server_seat.unclaimed_cov_notifications;
+    assert_eq!(unclaimed, 1, "{counters:?}");
+    assert_eq!(counters.client_seat, Default::default(), "{counters:?}");
+    assert_eq!(counters.classifier, Default::default(), "{counters:?}");
+    node.stop().await.unwrap();
+}
+
+/// A client whose policy answers every confirmed COV notification with a
+/// Reject, OTHER: an answer the server never gives, so the Reject shows
+/// that the client answered.
+fn rejecting_client(node: &Node<TestTransport>) -> BACnetClient<TestTransport> {
+    let policy = |_: &CovEvent| ConfirmedCOVNotificationResponse::Reject(RejectReason::OTHER);
+    let options = ClientOptions::default().with_confirmed_cov_notification_ack_policy(policy);
+    node.client_with(options).unwrap()
+}
+
+fn reject(invoke_id: u8, reject_reason: RejectReason) -> Apdu {
+    Apdu::Reject(bacnet_encoding::apdu::RejectPdu {
+        invoke_id,
+        reject_reason,
+    })
+}
+
+/// While a client is attached it takes a notification of either form: its
+/// policy answers it, it publishes it, and the server sees none. Once it
+/// has stopped, the next goes to the server, which acknowledges it; a
+/// client attached again takes them again. Each is answered once.
+#[tokio::test(start_paused = true)]
+async fn an_attached_client_takes_the_cov_notifications_and_the_server_the_rest() {
+    let wire = Wire::new();
+    let (mut node, sent) = node(&wire, None).await;
+    let client = rejecting_client(&node);
+    let mut published = client.cov_notifications();
+    wire.deliver(&Wire::mac(NODE), cov_notification(21));
+    wire.deliver(&Wire::mac(NODE), cov_notification_multiple(22));
+    assert_eq!(answer(&sent, 21).await, reject(21, RejectReason::OTHER));
+    assert_eq!(answer(&sent, 22).await, reject(22, RejectReason::OTHER));
+    assert!(published.recv().await.unwrap().object().is_some());
+    assert!(published.recv().await.unwrap().multiple().is_some());
+    let counters = node.counters();
+    assert_eq!(counters.client_seat.apdus, 2, "{counters:?}");
+    assert_eq!(counters.server_seat, Default::default(), "{counters:?}");
+
+    // Its stop joins its dispatch, so its seat's queue has closed: the
+    // next notification is the server's.
+    client.stop().await.unwrap();
+    drop(client);
+    wire.deliver(&Wire::mac(NODE), cov_notification_multiple(23));
+    let multiple = ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION_MULTIPLE;
+    assert_eq!(answer(&sent, 23).await, simple_ack(23, multiple));
+    let counters = node.counters();
+    let unclaimed = counters.server_seat.unclaimed_cov_notifications;
+    assert_eq!(unclaimed, 1, "{counters:?}");
+
+    let client = rejecting_client(&node);
+    wire.deliver(&Wire::mac(NODE), cov_notification(24));
+    assert_eq!(answer(&sent, 24).await, reject(24, RejectReason::OTHER));
+    let counters = node.counters();
+    assert_eq!(counters.client_seat.apdus, 3, "{counters:?}");
+    let unclaimed = counters.server_seat.unclaimed_cov_notifications;
+    assert_eq!(unclaimed, 1, "{counters:?}");
+    // No request drew a second answer.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let peer = Wire::mac(PEER);
+    let answers = sent.frames().into_iter().filter(|frame| frame.mac == peer);
+    assert_eq!(answers.count(), 4);
+    drop(client);
+    node.stop().await.unwrap();
+}
+
+/// A notification of either form that doesn't decode draws the same Reject
+/// from a node's server, while no client is attached, as from its client
+/// (#3029), and is not counted.
+#[tokio::test(start_paused = true)]
+async fn a_malformed_cov_notification_draws_the_clients_reject_from_the_server() {
+    let cases: [&[u8]; 3] = [
+        &[],
+        &[0x09, 0x22],
+        // A device identifier three octets long.
+        &[0x09, 0x22, 0x1B, 0x02, 0x00, 0x64],
+    ];
+    let mut sent_requests = Vec::new();
+    for service in [
+        ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION,
+        ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION_MULTIPLE,
+    ] {
+        sent_requests.extend(cases.map(|request| (service, request)));
+    }
+    let mut answers = Vec::new();
+    for with_client in [false, true] {
+        let wire = Wire::new();
+        let (mut node, sent) = node(&wire, None).await;
+        let client = with_client.then(|| node.client().unwrap());
+        let mut answered = Vec::new();
+        for (invoke_id, (service, request)) in (1..).zip(sent_requests.iter().copied()) {
+            let parameters = BytesMut::from(request);
+            wire.deliver(&Wire::mac(NODE), confirmed(invoke_id, service, parameters));
+            let Apdu::Reject(reject) = answer(&sent, invoke_id).await else {
+                panic!("{service:?} {request:02x?} was not rejected");
+            };
+            answered.push(reject.reject_reason);
+        }
+        let counters = node.counters();
+        let unclaimed = counters.server_seat.unclaimed_cov_notifications;
+        assert_eq!(unclaimed, 0, "{counters:?}");
+        drop(client);
+        node.stop().await.unwrap();
+        answers.push(answered);
+    }
+    assert_eq!(answers[0], answers[1], "the server's, then the client's");
 }
 
 /// Which invoke ID the node's WriteProperty to [`PEER`] carries, once the

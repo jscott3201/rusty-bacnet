@@ -15,6 +15,7 @@ pub(super) use audit_notification::ask_policy;
 #[cfg(test)]
 mod confirmed;
 pub(super) mod confirmed_response;
+mod cov_notification;
 mod dcc;
 mod enrollment_summary;
 mod event_information;

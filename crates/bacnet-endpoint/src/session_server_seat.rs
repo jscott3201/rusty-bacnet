@@ -110,10 +110,16 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// cancelled drops it.
     ///
     /// **Who answers what.** The server answers every confirmed request but
-    /// a ConfirmedCOVNotification, which is the client's; a
+    /// a confirmed COV notification of either form, which is the client's; a
     /// ConfirmedEventNotification is the server's to acknowledge, and the
     /// client hears a copy. It hears every unconfirmed request (Who-Is among
-    /// them), as the client does.
+    /// them), as the client does. While no [`client`](Self::client) is
+    /// attached, on a [`SessionRole::Both`] session, the server answers a
+    /// confirmed COV notification itself, as the client's default policy
+    /// would (#3029): it acknowledges one that decodes, counts it in
+    /// [`ServerSeatCounters::unclaimed_cov_notifications`] and drops it,
+    /// and rejects one that doesn't as the client does. The Device lists
+    /// the service either way. Once a client is attached, it takes them.
     ///
     /// **A server that falls behind.** The session never waits for it:
     /// what its seat's queue has no room for is dropped and counted in
@@ -175,8 +181,10 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         self.server.as_ref()
     }
 
-    /// What ingress handed to the full server's seat, and what it dropped
-    /// because the server had left its queue full.
+    /// What ingress handed to the full server's seat, what it dropped
+    /// because the server had left its queue full, and the confirmed COV
+    /// notifications the server acknowledged while no client was attached
+    /// (#3029).
     pub fn server_seat_counters(&self) -> ServerSeatCounters {
         self.ingress
             .as_ref()

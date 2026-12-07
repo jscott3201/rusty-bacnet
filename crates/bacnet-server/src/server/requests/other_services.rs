@@ -239,6 +239,13 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                     .subscribe_cov_property_multiple(db, cov_table, initial_cov_notifications)
                     .await
             }
+            // A node's client answers these; one comes here only while no
+            // client is attached, or to a server with no client role (#3029).
+            s if s == ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION
+                || s == ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION_MULTIPLE =>
+            {
+                cov_notification::response(&call)
+            }
             _ => {
                 debug!(
                     service = service_choice.to_raw(),

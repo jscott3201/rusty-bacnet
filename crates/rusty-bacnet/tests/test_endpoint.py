@@ -423,6 +423,7 @@ class BipLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     "client_seat_control_full_drops",
                     "server_seat_apdus",
                     "server_seat_full_drops",
+                    "server_seat_unclaimed_cov_notifications",
                 },
             )
             self.assertTrue(status["is_running"])

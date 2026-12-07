@@ -71,7 +71,7 @@ B/IPv6 has no endpoint builder, as it has no server builder. In Rust, compose an
 | Role | Contract |
 |---|---|
 | Client | Rust `session.client()` or Python `await endpoint.client()`: a `BACnetClient` with every call the standalone client has, one at a time, on a running session of any role |
-| Client beside a server | Answers only the COV notifications of its own subscriptions; the server answers every other request |
+| Client beside a server | Answers only the COV notifications of its own subscriptions; the server answers every other request. While no client is attached, the server acknowledges a confirmed COV notification that decodes, counts it in `unclaimed_cov_notifications` (Python `status()`: `server_seat_unclaimed_cov_notifications`) and drops it, and rejects one that doesn't as the client would |
 | Server role | The full server's service set, on the session's Device identity, which a Rust session with a server role must have |
 | Default server | Read-only: reads, Who-Is, Who-Has and COV subscriptions answered; writes, creates and deletes denied; ReinitializeDevice and DeviceCommunicationControl refused; time synchronization ignored |
 | Server with a policy | Rust `with_server(builder)` or Python `mutation_policy`: that policy, as on a standalone server |
