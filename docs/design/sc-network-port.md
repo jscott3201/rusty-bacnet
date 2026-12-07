@@ -331,8 +331,10 @@ As built (PR 1):
   another node, or one the pool can't take) still waits at most the close
   grace, since no stop budget bounds that path and the send holds a dial
   and a socket permit; a dialled URI that answers as another node now
-  backs off as a failed dial does. Accepted direct connections keep the
-  close grace.
+  backs off as a failed dial does, and both such URIs back off before
+  the goodbye, so the sends during it go by the hub. A send dials each URI
+  of an Address-Resolution-ACK once, however often the ACK names it.
+  Accepted direct connections keep the close grace.
 - Three surfaces of §8 differ from the plan. The TUI SC pane shows no
   port instance: the TUI's client runs no local device, so it has no
   Network Port to name. Python takes no accept-URI keyword: the rows come
@@ -340,6 +342,15 @@ As built (PR 1):
   #2886 rule), so there is nothing for the keyword to set. A Python
   server registers its SC port through `add_sc_network_port`, opt-in as
   `add_bip_network_port` is, rather than on its own.
+- The database judges a Network Port's Network_Type and MAC_Address when
+  it comes in (add, adapter hook) and when the claim changes: an SC port
+  at 24 or later is refused whatever its own `check_claim` answers. Only
+  those claim checks skip the port below 24; with a Device held, every
+  add, removal or adaptation of a Network Port or Device reads each
+  port's Network_Type at any claim, to tell the Device whether Device_UUID
+  is required. The Device is told through its authority, which a wrapper
+  passes on. An application's port whose Network_Type changes after it is
+  added is noticed by neither until one of those events.
 
 ## 5. The status feed
 

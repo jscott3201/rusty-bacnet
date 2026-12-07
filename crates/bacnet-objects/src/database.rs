@@ -265,8 +265,7 @@ impl ObjectDatabase {
         self.check_audit_membership(&identifier, true)?;
         // A name in use by a *different* object.
         self.check_name_available(&identifier, object.object_name())?;
-        self.check_claim(object)?;
-        self.check_sc_port_claim(object)
+        self.check_claim(object)
     }
 
     /// Look up an object by its name. O(1) via the name index.

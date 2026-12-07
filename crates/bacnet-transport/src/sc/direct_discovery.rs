@@ -534,13 +534,18 @@ impl<W: WebSocketPort> DirectShared<W> {
         self.pool.lock().unwrap().get(vmac, now)
     }
 
-    /// URIs still eligible for dial (ACK order preserved).
+    /// The URIs to dial, in the ACK's order: each once, so an ACK that
+    /// repeats one can't make a send dial it again (#2852), and none
+    /// backed off.
     async fn eligible_uris(&self, uris: &[String], now: Instant) -> Vec<String> {
         let guard = self.backoff.lock().await;
-        uris.iter()
-            .filter(|uri| !guard.is_backed_off(uri, now))
-            .cloned()
-            .collect()
+        let mut eligible: Vec<String> = Vec::new();
+        for uri in uris {
+            if !guard.is_backed_off(uri, now) && !eligible.contains(uri) {
+                eligible.push(uri.clone());
+            }
+        }
+        eligible
     }
 
     async fn note_direct_failure(&self, uri: &str) {
@@ -786,10 +791,10 @@ impl<W: WebSocketPort> DirectShared<W> {
             };
             let Some(identity) = identity else {
                 // The URI answers with another VMAC: it backs off as after
-                // any failed dial, so the next sends go by the hub without
-                // dialling it again at once (#2852).
-                goodbye.say_goodbye(&ws, wait, goodbye_wait).await;
+                // any failed dial, before the goodbye, so the sends that
+                // come during it go by the hub without dialling it (#2852).
                 self.note_direct_failure(&uri).await;
+                goodbye.say_goodbye(&ws, wait, goodbye_wait).await;
                 continue;
             };
             let Some((limits, local_limits, uuid, local_uuid, local_vmac)) = identity else {
@@ -863,13 +868,16 @@ impl<W: WebSocketPort> DirectShared<W> {
             let pooled = match (pooled, socket) {
                 (Ok(pooled), _) => pooled,
                 (Err(failure), Some(ws)) => {
-                    goodbye.say_goodbye(&ws, wait, goodbye_wait).await;
                     // The other holder's member may stay for long, so this
                     // URI backs off on the redial curve, as after a failed
                     // handshake: 200 ms, doubling to at most 5 s. A send in
-                    // that time goes to the hub without a dial (#2954).
-                    if let Some(holder) = contested {
+                    // that time, the goodbye's included, goes to the hub
+                    // without a dial (#2954, #2852).
+                    if contested.is_some() {
                         self.note_direct_failure(&uri).await;
+                    }
+                    goodbye.say_goodbye(&ws, wait, goodbye_wait).await;
+                    if let Some(holder) = contested {
                         let holder = holder.map_or_else(
                             || "no certificate".to_owned(),
                             |principal| format!("{principal:?}"),

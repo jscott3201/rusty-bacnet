@@ -392,11 +392,10 @@ fn a_supplied_database_is_checked_as_the_identity_is() {
         .unwrap();
 }
 
-/// A publication refused at the third File changes no File: each is checked
-/// as `add` will take it before the first is replaced, whether another
-/// object holds the third's instance or its name (#2852).
+/// A second publication refused at its third File, whose instance or name
+/// another object now holds, changes no File: File 1 keeps its PEM (#2852).
 #[test]
-fn a_publication_refused_at_the_third_file_changes_none() {
+fn a_third_file_s_taken_instance_or_name_refuses_before_any_change() {
     const RENEWED: &[u8] =
         b"-----BEGIN CERTIFICATE-----\nTm90IHRoZSBzYW1lIGJsb2Nr\n-----END CERTIFICATE-----\n";
     let renewed = ScCertificatePems {
@@ -486,4 +485,97 @@ fn a_held_sc_port_makes_the_device_uuid_required() {
     db.add(sc_port(2)).unwrap();
     db.add(taken).unwrap();
     assert!(uuid_required(&db));
+}
+
+/// A Device's Device_UUID requirement, read through its metadata.
+fn uuid_required(db: &ObjectDatabase, device: &ObjectIdentifier) -> bool {
+    db.get(device)
+        .unwrap()
+        .property_metadata()
+        .iter()
+        .find(|row| row.property_identifier == P::DEVICE_UUID)
+        .is_some_and(|row| row.is_required())
+}
+
+/// A B/IP device's identity at 23, with its port 1, and its database.
+fn bip_device() -> (ObjectDatabase, ObjectIdentifier) {
+    let identity = DeviceIdentity::new(2852, 42)
+        .unwrap()
+        .with_protocol_revision(ProtocolRevision::R23)
+        .with_device_uuid(UUID)
+        .with_bip_port(1, 10, Ipv4Addr::LOCALHOST, 47808)
+        .unwrap();
+    (identity.build_database().unwrap(), identity.device_oid())
+}
+
+/// The SC port `instance` in a wrapper that passes no claim on.
+fn deaf_sc_port(instance: u32) -> Box<dyn BACnetObject> {
+    let mut port: Box<dyn BACnetObject> = sc_port(instance);
+    crate::database::test_wrapper::Plain::deaf(&mut port);
+    port
+}
+
+/// The adapter hook refuses a slot left holding an SC port at 24, even
+/// one whose wrapper passes no claim on, and takes it out (#2852).
+#[test]
+fn the_adapter_hook_refuses_an_sc_port_at_24() {
+    use crate::network_port::BipPortConfig;
+    let port = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 1).unwrap();
+    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R24);
+    let bip = BipPortConfig {
+        ip_address: [127, 0, 0, 1],
+        udp_port: 47808,
+        ..Default::default()
+    };
+    db.add(Box::new(
+        NetworkPortObject::new_bip(1, "port-1", bip).unwrap(),
+    ))
+    .unwrap();
+    let refused = db
+        .with_object_adapter(&port, |slot| *slot = deaf_sc_port(1))
+        .unwrap_err();
+    assert!(is_secure_connect_refusal(&refused.error), "{refused:?}");
+    let (_, taken) = db.retire_refused(refused);
+    assert!(taken.is_some());
+    assert!(db.get(&port).is_none());
+    // The public check a callback runs first says the same.
+    let error =
+        crate::database::check_claim(ProtocolRevision::R24, deaf_sc_port(1).as_ref()).unwrap_err();
+    assert!(is_secure_connect_refusal(&error), "{error:?}");
+}
+
+/// The Device hears of an SC port an adaptation leaves in a slot, and of
+/// one a refused adaptation takes out quietly (#2852).
+#[test]
+fn an_adaptation_tells_the_device_of_an_sc_port() {
+    use crate::database::test_wrapper::{NewerRow, Plain};
+    let (mut db, device) = bip_device();
+    let port = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 1).unwrap();
+    assert!(!uuid_required(&db, &device));
+    db.with_object_adapter(&port, |slot| {
+        let mut sc: Box<dyn BACnetObject> = sc_port(1);
+        Plain::wrap(&mut sc);
+        *slot = sc;
+    })
+    .unwrap();
+    assert!(uuid_required(&db, &device), "an accepted adaptation");
+    // A row newer than 23 is refused, and the port is taken out.
+    let refused = db.with_object_adapter(&port, NewerRow::wrap).unwrap_err();
+    let (_, taken) = db.retire_refused(refused);
+    assert!(taken.is_some());
+    assert!(!uuid_required(&db, &device), "a refused adaptation");
+}
+
+/// A Device in a wrapper that passes its authority on is told as a bare
+/// one is (#2852).
+#[test]
+fn a_wrapped_device_is_told_of_an_sc_port() {
+    use crate::database::test_wrapper::Plain;
+    let (mut db, device) = bip_device();
+    db.with_object_adapter(&device, Plain::wrap).unwrap();
+    db.add(sc_port(2)).unwrap();
+    assert!(uuid_required(&db, &device));
+    db.remove(&ObjectIdentifier::new(ObjectType::NETWORK_PORT, 2).unwrap())
+        .unwrap();
+    assert!(!uuid_required(&db, &device));
 }

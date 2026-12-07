@@ -78,45 +78,22 @@ impl ObjectDatabase {
 
     /// Whether the database holds a Network Port that reads as a BACnet/SC
     /// port (the rule of
-    /// [`NetworkPortEntry::is_sc_port`](crate::device_identity::NetworkPortEntry::is_sc_port)).
+    /// [`NetworkPortEntry::is_sc_port`](crate::device_identity::NetworkPortEntry::is_sc_port)),
+    /// read now through each port's Network_Type and MAC_Address.
     pub fn holds_sc_port(&self) -> bool {
         self.declared_ports()
             .iter()
             .any(NetworkPortEntry::is_sc_port)
     }
 
-    /// RevisionError::SecureConnectPort for `revision` while the database
-    /// holds a BACnet/SC port, whatever the port's own answer (#2852).
-    pub(super) fn check_sc_ports_claim(&self, revision: ProtocolRevision) -> Result<(), Error> {
-        // The claim first: below 24 no port is read.
-        match revision.check_data_link(DataLink::Sc) {
-            Err(refused) if self.holds_sc_port() => Err(refused.into()),
-            _ => Ok(()),
-        }
-    }
-
-    /// RevisionError::SecureConnectPort for `object`, a Network Port that
-    /// reads as a BACnet/SC port, coming into a database claiming 24 or
-    /// later, whatever its own answer (#2852).
-    pub(super) fn check_sc_port_claim(
-        &self,
-        object: &(dyn BACnetObject + 'static),
-    ) -> Result<(), Error> {
-        // The claim first: below 24 the port is not read.
-        match self.protocol_revision.check_data_link(DataLink::Sc) {
-            Err(refused)
-                if object.object_identifier().object_type() == ObjectType::NETWORK_PORT
-                    && declared_port(object).is_some_and(|port| port.is_sc_port()) =>
-            {
-                Err(refused.into())
-            }
-            _ => Ok(()),
-        }
-    }
-
     /// Tell each Device object held whether the database holds a BACnet/SC
-    /// port, once `oid` came or went: it makes Device_UUID required (Table
-    /// 12-13, footnote 21) beside the ports its identity declares (#2852).
+    /// port, once `oid` came or went (an add, a removal, an adaptation or
+    /// its refusal): it makes Device_UUID required (Table 12-13, footnote
+    /// 21) beside the ports its identity declares (#2852). A Device is told
+    /// through [`device_authority_internal`](BACnetObject::device_authority_internal),
+    /// which a wrapper passes on. With a Device held, every Network Port's
+    /// Network_Type is read here, at any claim; a port whose Network_Type
+    /// changes later is not noticed until the next such change.
     pub(super) fn sc_port_membership_changed(&mut self, oid: ObjectIdentifier) {
         if !matches!(
             oid.object_type(),
@@ -131,12 +108,9 @@ impl ObjectDatabase {
         }
         let held = self.holds_sc_port();
         for oid in devices {
-            if let Some(device) = self.objects.get_mut(&oid).and_then(|object| {
-                object
-                    .as_mut()
-                    .as_stored_any_mut(crate::traits::ObjectStorageAccess(()))
-                    .downcast_mut::<crate::device::DeviceObject>()
-            }) {
+            if let Some(mut device) =
+                (self.objects.get_mut(&oid)).and_then(|object| object.device_authority_internal())
+            {
                 device.set_sc_port_held_internal(held);
             }
         }
@@ -325,6 +299,30 @@ impl ObjectDatabase {
             }
         });
         self.protocol_revision = revision;
+    }
+}
+
+/// RevisionError::SecureConnectPort for `object`, a Network Port that reads
+/// as a BACnet/SC port, held at `claimed` of 24 or later, whatever its own
+/// [`check_claim`](BACnetObject::check_claim) answers: an application's own
+/// Network Port type, or a wrapper that passes no claim on (#2852). Part of
+/// what [`check_fits`](super::revision::check_fits) judges, so an add, a
+/// claim change and the adapter hook all refuse it. The claim is judged
+/// first, so below 24 this reads nothing. Network_Type is read as the check
+/// runs: a port whose Network_Type changes afterwards is not judged again
+/// until the next of those.
+pub(super) fn check_sc_port_fits(
+    claimed: ProtocolRevision,
+    object: &(dyn BACnetObject + 'static),
+) -> Result<(), Error> {
+    match claimed.check_data_link(DataLink::Sc) {
+        Err(refused)
+            if object.object_identifier().object_type() == ObjectType::NETWORK_PORT
+                && declared_port(object).is_some_and(|port| port.is_sc_port()) =>
+        {
+            Err(refused.into())
+        }
+        _ => Ok(()),
     }
 }
 

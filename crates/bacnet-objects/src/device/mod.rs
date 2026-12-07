@@ -408,12 +408,6 @@ impl DeviceObject {
         })
     }
 
-    /// Note whether the database holding this Device holds a BACnet/SC
-    /// port; the database tells it as ports come and go (#2852).
-    pub(crate) fn set_sc_port_held_internal(&mut self, held: bool) {
-        self.sc_port_held = held;
-    }
-
     /// Build with application-owned Tags storage. Saved Tags override configured
     /// Tags only while [`Self::set_profile`] provisions the row. Loaded data must
     /// satisfy the shared Tags rules and opt-in 1 MiB snapshot limit.
