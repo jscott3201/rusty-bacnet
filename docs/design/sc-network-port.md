@@ -297,6 +297,37 @@ name the footnotes: hub function (footnote 2), hub binding (3), direct
 initiate (4), direct accept (5), direct binding (6), direct connect at
 all (7), failed requests (8).
 
+As built (PR 1):
+
+- The entry's SC profile (`ScPortProfile`) carries only the four
+  certificate File instances. Everything else a row shows (hub URIs,
+  timers, limits, direct functions, accept URIs, the connector state and
+  the VMAC) comes from the link through a lent view, `ScPortStatus` in
+  `bacnet-types`, which `ScLinkMonitor` implements and every SC transport
+  hands out (`TransportPort::sc_port_status`). The settings are copied
+  into the observer when the transport starts; the state and the VMAC are
+  read live. One source serves every builder, the generic server over a
+  hand-made transport included.
+- `tell_claim` refuses what `check_claim` refuses, so the claim token
+  alone can't reach 24; the tests of the rows at 24 use test-only hooks
+  (`claim_for_tests`, `claim_past_sc_refusal_for_tests`).
+- The tests are in `network_port/sc_rows_tests.rs` and
+  `database/sc_port_tests.rs`, with four kinds (node only, initiate,
+  accept, both); the hub host kind comes with the lent hub (PR 2), and so
+  do the conditions of footnotes 2, 3 and 6 to 8. PR 1 adds the direct
+  initiate and accept conditions and one for Table 12-13's Device_UUID
+  footnote.
+- The running link keeps no certificate in PEM form (the CA store keeps
+  anchors, not DER, and the transport has no PEM encoder), so publication
+  takes the PEMs it is given; the server and the endpoint give none yet.
+  The Files exist only at 24, which PR 1 still refuses.
+- `ScHubDialer` sets the transport's connect timeout to its own, so one
+  value governs the dial and the Connect-Accept wait, and the row serves
+  it. MAC_Address reads the VMAC of the link's latest connection at every
+  claim, so a VMAC drawn after a duplicate refusal shows.
+- The disconnect wait is capped at stop by the transport's two-second stop
+  budget, and a retired direct connection now waits for it too.
+
 ## 5. The status feed
 
 ### 5.1 The view

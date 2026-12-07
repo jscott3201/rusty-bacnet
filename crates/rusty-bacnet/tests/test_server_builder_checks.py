@@ -66,6 +66,24 @@ def server():
     )
 
 
+def sc_server():
+    # A BACnet/SC server, which claims at most 23 for now (#2852). Nothing is
+    # read or dialled before start.
+    return rb.BACnetServer(
+        2748, device_name=DEVICE_NAME, transport="sc", sc_hub="wss://localhost:1",
+        sc_vmac=bytes([2, 0, 0, 0, 0, 2]), sc_device_uuid=b"u" * 16, sc_ca_cert="/no/ca",
+        sc_client_cert="/no/cert", sc_client_key="/no/key"
+    )
+
+
+# Builders only an SC server takes.
+SC_ONLY = {"add_sc_network_port"}
+
+
+def owner_for(builder):
+    return sc_server() if builder in SC_ONLY else server()
+
+
 def call(owner, builder, instance, name, **keywords):
     """One call of `builder`. Only `add_audit_log` must be given a storage
     path, so it gets a fresh one."""
@@ -94,7 +112,7 @@ class BuilderTableTests(unittest.TestCase):
     def test_every_builder_has_a_default_call(self):
         for builder in BUILDERS:
             with self.subTest(builder):
-                owner = server()
+                owner = owner_for(builder)
                 call(owner, builder, 1, "Probe")
                 self.assertEqual(owner._pending_registration_count(), 1)
 
@@ -103,7 +121,7 @@ class ChecksAtTheCallTests(unittest.TestCase):
     def test_a_repeated_identifier_is_refused_and_the_first_kept(self):
         for builder in BUILDERS:
             with self.subTest(builder):
-                owner = server()
+                owner = owner_for(builder)
                 call(owner, builder, 1, "First")
                 with self.assertRaisesRegex(ValueError, "^duplicate object identifier"):
                     call(owner, builder, 1, "Second")
@@ -112,7 +130,7 @@ class ChecksAtTheCallTests(unittest.TestCase):
     def test_a_repeated_name_is_refused(self):
         for builder in BUILDERS:
             with self.subTest(builder):
-                owner = server()
+                owner = owner_for(builder)
                 call(owner, builder, 1, "Taken")
                 with self.assertRaisesRegex(ValueError, "^duplicate object name: Taken"):
                     call(owner, builder, 2, "Taken")
@@ -121,7 +139,7 @@ class ChecksAtTheCallTests(unittest.TestCase):
     def test_the_devices_name_is_taken(self):
         for builder in BUILDERS:
             with self.subTest(builder):
-                owner = server()
+                owner = owner_for(builder)
                 with self.assertRaisesRegex(
                     ValueError, f"^duplicate object name: {DEVICE_NAME}"
                 ):
@@ -131,7 +149,7 @@ class ChecksAtTheCallTests(unittest.TestCase):
     def test_the_reserved_instance_is_refused(self):
         for builder in BUILDERS:
             with self.subTest(builder):
-                owner = server()
+                owner = owner_for(builder)
                 # BacnetError, or its BacnetProtocolError subclass from an
                 # object whose own constructor refuses the instance first.
                 with self.assertRaisesRegex(rb.BacnetError, "4194303|code=37"):
@@ -141,7 +159,9 @@ class ChecksAtTheCallTests(unittest.TestCase):
     def test_only_the_same_type_clashes_on_an_instance(self):
         owner = server()
         kept = 0
-        for builder in BUILDERS:
+        # The SC port's builder needs an SC server, so it clashes with the
+        # other Network Port builders on one of its own, below.
+        for builder in (b for b in BUILDERS if b not in SC_ONLY):
             with self.subTest(builder):
                 # Instance 1 of each type under its own name: several
                 # builders make one type, and only those clash.
@@ -153,6 +173,12 @@ class ChecksAtTheCallTests(unittest.TestCase):
                     kept += 1
         self.assertEqual(owner._pending_registration_count(), kept)
         self.assertGreater(kept, 40)
+        sc = sc_server()
+        call(sc, "add_sc_network_port", 1, "SC")
+        with self.assertRaisesRegex(ValueError, "duplicate object identifier"):
+            call(sc, "add_bip_network_port", 1, "B/IP")
+        call(sc, "add_analog_input", 1, "AI")
+        self.assertEqual(sc._pending_registration_count(), 2)
 
     def test_a_refused_call_touches_no_storage_file(self):
         with_storage = [b for b in BUILDERS if clearing_keywords(b) is not None]

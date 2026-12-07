@@ -224,6 +224,20 @@ async fn sc_failover_and_primary_restore_read_as_the_clients_do() {
     assert_eq!(link(monitor.connection_status()), on_primary);
     assert_eq!(link(client.transport().connection_status()), on_primary);
     read_device(&client, endpoint_vmac).await;
+    // The session published its SC port (#2852): MAC_Address is the VMAC
+    // the link connected with, an octet string of six.
+    let port = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 2).unwrap();
+    let mac = tokio::time::timeout(
+        WAIT,
+        client.read_property(&endpoint_vmac, port, PropertyIdentifier::MAC_ADDRESS, None),
+    )
+    .await
+    .expect("read hung")
+    .expect("the endpoint answers");
+    assert_eq!(
+        mac.property_value,
+        [&[0x65, 6][..], &endpoint_vmac].concat()
+    );
 
     primary.stop().await;
     for (events, seen) in [
@@ -513,6 +527,7 @@ async fn sc_hub_settings_are_checked_before_any_dial() {
     let declared = |port: NetworkPortEntry| identity(vmac).with_network_port(port).unwrap();
     let old = NetworkPortEntry {
         network_type: NetworkType::VIRTUAL.to_raw(),
+        sc: None,
         ..NetworkPortEntry::sc(3, 77, vmac)
     };
     let error = builder()

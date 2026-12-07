@@ -175,6 +175,33 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         }
         Ok(())
     }
+
+    /// Publish the database's BACnet/SC ports once the link runs (#2852),
+    /// as a server's start does: each is lent the link's view (the SC
+    /// builder's monitor, or `transport`'s, the view the session's own link
+    /// lends), and at claim 24 its certificate Files are added.
+    pub(super) async fn publish_sc_ports(
+        &mut self,
+        transport: Option<Arc<dyn bacnet_types::sc_port::ScPortStatus>>,
+    ) -> Result<(), Error> {
+        let Some(database) = self.database.as_ref() else {
+            return Ok(());
+        };
+        let status = match self.sc_link.clone() {
+            Some(monitor) => {
+                Some(Arc::new(monitor) as Arc<dyn bacnet_types::sc_port::ScPortStatus>)
+            }
+            None => transport,
+        };
+        let uuid = self
+            .identity
+            .as_ref()
+            .map_or([0; 16], bacnet_objects::DeviceIdentity::device_uuid);
+        database
+            .write()
+            .await
+            .publish_sc_ports_internal(status, &Default::default(), uuid)
+    }
 }
 
 /// The bind a started link published for its registered port.

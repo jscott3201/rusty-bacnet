@@ -79,6 +79,13 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             // The database kept out what is newer than its own claim, so
             // that has to be the identity's (#2846).
             identity.validate_database(&database)?;
+            // Its Network Port objects against the link, as the identity's
+            // entries are above (#2852).
+            database.check_sc_ports_internal(
+                self.data_links.contains(&DataLink::Sc),
+                self.sc_vmac.as_ref().map(MacAddr::as_slice),
+                identity.device_uuid(),
+            )?;
             if let Some(oid) = database.selected_device() {
                 identity.validate_device(database.get(&oid).expect("selected under guard"))?;
             }

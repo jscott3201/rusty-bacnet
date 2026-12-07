@@ -23,9 +23,12 @@ mod membership;
 mod network_port;
 mod object_list;
 mod revision;
+mod sc_port;
 mod store;
 #[doc(hidden)]
 pub use revision::ServingInternal;
+#[doc(hidden)]
+pub use sc_port::ScCertificatePems;
 mod trend_poll;
 pub use adapter::{AdapterRefused, check_claim};
 pub use local_device::LocalDevice;
@@ -243,6 +246,7 @@ impl ObjectDatabase {
         let identifier = object.object_identifier();
         ObjectIdentifier::new_addressable(identifier.object_type(), identifier.instance_number())?;
         self.check_network_port_membership(&identifier)?;
+        self.check_certificate_file_membership(&identifier)?;
         self.check_audit_membership(&identifier, true)?;
         // A name in use by a *different* object.
         self.check_name_available(&identifier, object.object_name())?;
@@ -448,10 +452,13 @@ impl ObjectDatabase {
         oid: &ObjectIdentifier,
     ) -> Result<Option<Box<dyn BACnetObject>>, Error> {
         self.check_removable(oid)?;
+        Ok(self.take_out(oid))
+    }
+
+    /// [`remove`](Self::remove) past its checks.
+    fn take_out(&mut self, oid: &ObjectIdentifier) -> Option<Box<dyn BACnetObject>> {
         self.trend_poll.retire(oid);
-        let Some(mut obj) = self.objects.remove(oid) else {
-            return Ok(None);
-        };
+        let mut obj = self.objects.remove(oid)?;
         self.name_index.remove(obj.object_name());
         if let Some(type_set) = self.type_index.get_mut(&oid.object_type()) {
             type_set.retain(|o| o != oid);
@@ -460,7 +467,7 @@ impl ObjectDatabase {
         self.audit_membership_changed(*oid, false);
         self.end_removed(*oid, obj.as_mut());
         self.membership_changed(*oid, false);
-        Ok(Some(obj))
+        Some(obj)
     }
 
     /// End `object`, out of the database from under `oid`, as an object
@@ -495,11 +502,14 @@ impl ObjectDatabase {
 
     /// Whether [`remove`](Self::remove) would take the object at `oid` out:
     /// OBJECT / OBJECT_DELETION_NOT_PERMITTED while a running runtime holds
-    /// it (the Network Port a server or endpoint registered, or the Device
-    /// and Audit Reporters an installed Audit runtime protects). The bundled
-    /// server's DeleteObject refuses with this answer too.
+    /// it (the Network Port a server or endpoint registered, the
+    /// certificate Files of a BACnet/SC port while the database is served,
+    /// or the Device and Audit Reporters an installed Audit runtime
+    /// protects). The bundled server's DeleteObject refuses with this
+    /// answer too.
     pub fn check_removable(&self, oid: &ObjectIdentifier) -> Result<(), Error> {
         self.check_network_port_membership(oid)?;
+        self.check_certificate_file_membership(oid)?;
         self.check_audit_membership(oid, false)
     }
 

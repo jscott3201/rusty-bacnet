@@ -147,15 +147,20 @@ pub(crate) fn with_bip_port(
         .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
-/// Attach one Network-Port entry for SC (ValueError on duplicates/range).
+/// Attach one Network-Port entry for SC with its profile (ValueError on
+/// duplicates/range).
 pub(crate) fn with_sc_port(
     identity: DeviceIdentity,
     instance: u32,
     network_number: u32,
     vmac: [u8; 6],
+    profile: bacnet_objects::network_port::ScPortProfile,
 ) -> PyResult<DeviceIdentity> {
+    let entry =
+        bacnet_objects::device_identity::NetworkPortEntry::sc(instance, network_number, vmac)
+            .with_sc_profile(profile);
     identity
-        .with_sc_port(instance, network_number, vmac)
+        .with_network_port(entry)
         .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 

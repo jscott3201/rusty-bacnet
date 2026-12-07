@@ -76,7 +76,10 @@ impl BACnetServer {
             .with_name(self.device_name.clone())
             .with_protocol_revision(self.protocol_revision)
             .with_segmentation(self.segmentation_supported)
-            .with_apdu_segment_timeout_ms(self.apdu_segment_timeout_ms);
+            .with_apdu_segment_timeout_ms(self.apdu_segment_timeout_ms)
+            // The UUID the SC link connects with, all zero on other links
+            // (#2852).
+            .with_device_uuid(self.sc_device_uuid);
         identity.validate().map_err(to_py_err)?;
         // Load the Device's file once before anything is drained, so one
         // that can't be loaded raises and leaves the registrations for the

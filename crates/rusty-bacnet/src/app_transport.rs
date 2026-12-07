@@ -105,6 +105,12 @@ impl TransportPort for AppTransport {
         each!(self, t => t.bip6_port())
     }
 
+    /// Only a BACnet/SC link of the stack's own lends its port a view; a
+    /// router's SC port is the router's.
+    fn sc_port_status(&self) -> Option<std::sync::Arc<dyn bacnet_types::sc_port::ScPortStatus>> {
+        self.link()?.sc_port_status()
+    }
+
     fn retain_network_port_lease_internal(
         &mut self,
         lease: std::sync::Arc<()>,
