@@ -462,6 +462,10 @@ fn encode_sc_options(buf: &mut BytesMut, options: &[ScOption]) {
         if has_data {
             // `ScOption::new` is the only way to build one, and it refuses
             // longer data, so this is the length itself.
+            debug_assert!(
+                opt.data.len() <= ScOption::MAX_DATA_LEN,
+                "ScOption::new admits no data longer than the length field states"
+            );
             let data_len = u16::try_from(opt.data.len()).unwrap_or(u16::MAX);
             buf.put_u16(data_len);
             buf.put_slice(&opt.data);

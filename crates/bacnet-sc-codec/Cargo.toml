@@ -10,8 +10,9 @@ readme = "README.md"
 keywords = ["bacnet", "bacnet-sc", "bvlc", "websocket", "no-std"]
 categories = ["embedded", "network-programming", "no-std"]
 
-# no_std with a global allocator, always: a message owns its payload and its
-# header options. There is no `std` or `alloc` feature to choose.
+# no_std with a global allocator, always: a message holds its payload as
+# `Bytes` (a decoded one shares the input buffer) and owns its header
+# options. There is no `std` or `alloc` feature to choose.
 [features]
 default = []
 # Not a stable API: wire fixtures of malformed Connect, heartbeat and

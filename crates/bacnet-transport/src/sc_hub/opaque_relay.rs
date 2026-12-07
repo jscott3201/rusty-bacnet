@@ -37,7 +37,11 @@ pub(super) async fn relay(
             Some(HubRelaySink::capture(vmac, client))
         };
         // Never back to the source. A unicast is one lookup by its
-        // destination, whatever the number of clients (#2919).
+        // destination, whatever the number of clients (#2919). The
+        // self-unicast arm is not reached today: each of the four callers in
+        // `handler.rs` (the unknown-function, advertisement, proprietary and
+        // address-resolution arms) drops a unicast to its own sender before
+        // calling. It stays so that a fifth caller cannot echo by omission.
         match target {
             HubRelayTarget::Unicast(destination) if destination == source => Vec::new(),
             HubRelayTarget::Unicast(destination) => map

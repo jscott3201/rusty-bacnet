@@ -472,8 +472,11 @@ each with a 50-octet and a 1,400-octet NPDU:
 
 The table compares the hub before and after #2919, which made a unicast
 relay one lookup by destination address instead of a scan of every client,
-and made the hub build each relayed frame once and share it among the
-recipients and with the socket instead of copying it for each. The two
+and made the hub build each relayed frame once and hand the same buffer to
+every recipient's socket instead of copying it for each. The WebSocket
+driver still copies each message into its write buffer once per send; what
+went is the stack's own copy per recipient and per send, and the payload
+copy when a message is decoded. The two
 builds ran alternately, six times each, on a machine that other builds were
 using, so single runs varied by a factor of 2 to 3. Each figure is the
 lowest of the six Criterion medians, the run least disturbed; treat
@@ -496,16 +499,22 @@ differences under 5% as within the noise.
 
 What it shows:
 
-- A unicast no longer costs more on a larger hub. Before, 100 messages took
-  241 microseconds with 100 clients and 269 with 500; now both take 227,
-  about 2.3 microseconds a message including the TLS work at both ends.
-- A broadcast to 499 clients costs what it did: about 3 microseconds per
-  recipient, nearly all of it one TLS record and one socket write each.
-  Sharing the frame removed 499 copies of at most 1,400 octets, which is
-  too little to see beside the encryption.
-- The ring runs every connection's relay at once, so its time is set by how
-  many of the machine's cores the hub and the clients in the same process
-  share. It is the shape to watch for a change in the registry's locking.
+- These runs suggest a unicast no longer costs more on a larger hub.
+  Before, the best run of 100 messages took 241 microseconds with 100
+  clients and 269 with 500; after, 227 with either, about 2.3 microseconds
+  a message including the TLS work at both ends. That is indicative, not
+  settled: it rests on the lowest of six medians from runs that varied by
+  a factor of 2 to 3, and wants repeating on an idle machine.
+- A broadcast to 499 clients costs what it did, about 3 microseconds per
+  recipient. Nobody has profiled where that goes; each recipient still
+  needs a TLS record and a socket write of its own, which the change does
+  not touch, and the 499 copies of at most 1,400 octets it removed did not
+  show.
+- The ring says little about the hub alone. All of its clients are driven
+  from one thread, the one Criterion calls, so the clients' own TLS work
+  probably sets its time and would hide contention inside the hub. A
+  measurement of the registry's locking needs the clients on tasks of
+  their own.
 
 ## 5. Routing
 

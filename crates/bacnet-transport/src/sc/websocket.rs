@@ -25,8 +25,10 @@ pub(crate) const CLOSE_GRACE: Duration = Duration::from_secs(1);
 /// A loopback implementation is provided for testing.
 pub trait WebSocketPort: Send + Sync + 'static {
     /// Send a binary WebSocket message. The port takes the buffer the
-    /// transport encoded the message into, so a driver that queues `Bytes`,
-    /// as `tokio-tungstenite` does, sends it without a copy (#2919).
+    /// transport encoded the message into, so handing it to a driver that
+    /// takes `Bytes`, as `tokio-tungstenite` does, needs no copy of its own
+    /// (#2919). The driver may still copy: tungstenite writes each frame's
+    /// payload into its write buffer once per send.
     fn send(&self, data: Bytes) -> impl std::future::Future<Output = Result<(), Error>> + Send;
     /// Receive a binary WebSocket message. Blocks until a message is available.
     ///

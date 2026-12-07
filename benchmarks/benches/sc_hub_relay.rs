@@ -12,6 +12,13 @@
 //! - `broadcast`: one client sends one broadcast and every other client
 //!   receives it.
 //!
+//! The hub probes a client that has sent nothing for 60 seconds and
+//! retires one that stays silent for 360. No client is silent that long:
+//! every client sends in each `unicast_ring` group, the groups run in turn
+//! and each takes well under a minute, and a client answers a probe the
+//! next time it reads. A retired client would end the run with "hub
+//! closed", not shorten a measurement.
+//!
 //! 500 clients hold about 1,000 sockets in this process: raise the open
 //! file limit first (`ulimit -n 4096`). A size whose clients cannot all
 //! connect is skipped with a note.
