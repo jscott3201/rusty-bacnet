@@ -15,7 +15,7 @@ use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{AcknowledgmentFilter, EnrollmentSummaryEventStateFilter, EventType};
 use serde::Serialize;
 
-use crate::output::{OutputFormat, screen};
+use crate::output::{OutputFormat, json, screen};
 
 /// Summaries `alarms` reads before it stops, unless `--max` says otherwise.
 pub const DEFAULT_MAX_EVENTS: u32 = 10_000;
@@ -130,10 +130,7 @@ fn table<const N: usize>(headers: [&str; N], rows: impl Iterator<Item = Vec<Stri
 }
 
 fn print_json(value: &impl Serialize) {
-    println!(
-        "{}",
-        serde_json::to_string_pretty(value).expect("serialize alarm output")
-    );
+    println!("{}", json::pretty(value).expect("serialize alarm output"));
 }
 
 /// The `alarms` text: a table and a count, or a line saying there is

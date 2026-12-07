@@ -15,7 +15,7 @@ use bacnet_transport::port::TransportPort;
 
 use crate::args::Command;
 use crate::destination::Destination;
-use crate::output::screen;
+use crate::output::{json, screen};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -121,7 +121,7 @@ pub async fn inventory_cmd<T: TransportPort + 'static>(
     };
     // Stdout carries only the data; the notes go to stderr in every format.
     match args.layout {
-        Layout::Json => println!("{}", inventory.to_json()),
+        Layout::Json => println!("{}", json::pretty(&inventory).unwrap_or_default()),
         Layout::Csv => {
             let options = CsvOptions::new().with_exact(args.csv_exact);
             print!("{}", inventory.to_csv(&options));

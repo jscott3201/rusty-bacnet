@@ -203,7 +203,7 @@ fn print_found(found: &[FoundObject], format: OutputFormat) {
         }
         OutputFormat::Json => println!(
             "{}",
-            serde_json::to_string_pretty(found).expect("serialize found objects")
+            output::json::pretty(found).expect("serialize found objects")
         ),
     }
 }

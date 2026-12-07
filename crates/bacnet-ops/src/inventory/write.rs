@@ -74,9 +74,12 @@ pub const CSV_HEADER: &str = "device,device_instance,object,name,description,dev
     event_state,reliability,problems";
 
 impl Inventory {
-    /// The inventory as JSON, indented, as `bacnet inventory --format
-    /// json` prints it: the serde form, one object with `address`,
-    /// `device`, `cov`, `points`, `unread` and `stopped`.
+    /// The inventory as JSON, indented: the serde form, one object with
+    /// `address`, `device`, `cov`, `points`, `unread` and `stopped`.
+    /// `bacnet inventory --format json` prints the same document with its
+    /// own writer, which also writes the characters
+    /// [`is_unsafe_on_screen`](crate::format::is_unsafe_on_screen) matches
+    /// as `\uXXXX` escapes; a JSON reader reads the same strings from both.
     pub fn to_json(&self) -> String {
         // Every key is a string and every number finite.
         serde_json::to_string_pretty(self).unwrap_or_default()
