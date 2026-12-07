@@ -199,6 +199,34 @@ fn a_string_after_a_list_shows_from_its_first_character() {
     assert_eq!(after(PropertyValue::Unsigned(300), octets()), 508);
 }
 
+/// A string whose tag's header straddles the octets read, or starts just
+/// after them, is left out whole: the part read ends at the element
+/// before it, wherever in its header the limit falls, and nothing of the
+/// string shows (#2993).
+#[test]
+fn a_string_tag_straddling_the_limit_is_left_out() {
+    use PropertyValue::{Boolean, Unsigned};
+    let reals: Vec<_> = (0..101).map(|n| PropertyValue::Real(n as f32)).collect();
+    // 505 octets of REALs, then values ending at 509, 511 and 512, where
+    // the string's four-octet header starts.
+    let cases = [
+        (vec![Unsigned(70_000)], 509),
+        (vec![Unsigned(5), Unsigned(300), Boolean(true)], 511),
+        (vec![Unsigned(70_000), Unsigned(300)], 512),
+    ];
+    for (between, end) in cases {
+        let mut bytes = encoded(&reals);
+        bytes.extend(encoded(&between));
+        assert_eq!(bytes.len(), end);
+        bytes.extend(chars(charset::UTF8, &[b'w'; 600]));
+        assert_eq!(head(&bytes).unwrap().1, end, "{between:?}");
+        let shown = text(DESCRIPTION, &bytes);
+        let mark = format!("(first {end} of {} octets) [0, 1, 2", bytes.len());
+        assert!(shown.starts_with(&mark), "{shown}");
+        assert!(!shown.contains('w'), "{shown}");
+    }
+}
+
 /// A first element running past the octets read that is no string the
 /// formatter converts shows only its size: a BitString, a context-tagged
 /// string, a character set it doesn't convert, and UTF-8 that isn't.

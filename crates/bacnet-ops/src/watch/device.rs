@@ -48,7 +48,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use bacnet_client::client::{ManagedCOVSubscription, ManagedCOVSubscriptionEvent, Station};
+use bacnet_client::client::{ManagedCovSubscription, ManagedCovSubscriptionEvent, Station};
 use bacnet_transport::port::TransportPort;
 use tokio::sync::broadcast::{self, error::TryRecvError};
 use tokio::time::Instant;
@@ -76,8 +76,8 @@ enum Mode {
     Starting,
     /// Subscribed; the client renews it.
     Cov(
-        Box<ManagedCOVSubscription>,
-        broadcast::Receiver<ManagedCOVSubscriptionEvent>,
+        Box<ManagedCovSubscription>,
+        broadcast::Receiver<ManagedCovSubscriptionEvent>,
     ),
     /// Polled.
     Polled,
@@ -128,7 +128,7 @@ enum Op {
         /// What the cancel keeps counted until it ends.
         holder: Holder,
         target: Station,
-        managed: Option<ManagedCOVSubscription>,
+        managed: Option<ManagedCovSubscription>,
     },
 }
 
@@ -327,7 +327,7 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// Queue `row`'s cancel if it holds or may hold a subscription;
     /// otherwise it is done.
-    fn cancel(&mut self, row: Row, managed: Option<ManagedCOVSubscription>) {
+    fn cancel(&mut self, row: Row, managed: Option<ManagedCovSubscription>) {
         let held = managed.is_some() || row.maybe_subscribed;
         match (held, row.target.clone()) {
             (true, Some(target)) => {
@@ -343,7 +343,7 @@ impl<T: TransportPort + 'static> Device<T> {
         shared: &Arc<Shared>,
         holder: Holder,
         target: Station,
-        managed: Option<ManagedCOVSubscription>,
+        managed: Option<ManagedCovSubscription>,
     ) {
         self.inner
             .registry
@@ -800,7 +800,7 @@ impl<T: TransportPort + 'static> Device<T> {
             };
             loop {
                 match events.try_recv() {
-                    Ok(ManagedCOVSubscriptionEvent::Renewed { .. }) => {
+                    Ok(ManagedCovSubscriptionEvent::Renewed { .. }) => {
                         row.shared.lock().snapshot.renewals += 1;
                     }
                     Ok(_) | Err(TryRecvError::Lagged(_)) => {}
@@ -811,7 +811,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 continue;
             }
             let failed = match managed.last_event() {
-                Some(ManagedCOVSubscriptionEvent::RenewalFailed { error }) => {
+                Some(ManagedCovSubscriptionEvent::RenewalFailed { error }) => {
                     Some(error.to_string())
                 }
                 _ => None,

@@ -70,8 +70,9 @@ pub(super) fn text(property: PropertyIdentifier, value: &PropertyValue, floats: 
         PropertyValue::Double(v) => float_text(*v, v.to_string(), floats),
         PropertyValue::OctetString(bytes) if bytes.is_empty() => "(no octets)".into(),
         PropertyValue::OctetString(bytes) => format!("0x{}", hex(bytes)),
-        // Quoted, so an empty or padded string shows.
-        PropertyValue::CharacterString(s) => format!("\"{s}\""),
+        // Quoted, so an empty or padded string shows, and escaped, so it
+        // reads back and can't imitate the end of its quotes (#2993).
+        PropertyValue::CharacterString(s) => crate::quoted::quote(s),
         PropertyValue::BitString { .. } => bits(property, value),
         PropertyValue::Enumerated(raw) => match resolve_enum(property, value) {
             Some(bacnet_types::enums::ResolvedEnum::Unknown(_)) | None => raw.to_string(),

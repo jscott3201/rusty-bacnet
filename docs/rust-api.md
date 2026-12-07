@@ -11053,9 +11053,9 @@ that rule, for an application matching its own. A station named by its
 address goes through the router its discovery-table row names when the
 subscription starts, and every renewal keeps that router, so a row the
 purge takes later doesn't end the subscription. The helpers only renew: to
-end a subscription, keep a clone of `ManagedCOVSubscription::station()` (the
+end a subscription, keep a clone of `ManagedCovSubscription::station()` (the
 station with that route, `Local` or `Routed`), call
-`ManagedCOVSubscription::stop`, then cancel to that station with
+`ManagedCovSubscription::stop`, then cancel to that station with
 `unsubscribe_cov` or `unsubscribe_cov_property`. A cancel to the bare
 address looks the row up again and fails once the purge has taken it.
 
@@ -11668,7 +11668,7 @@ its answer lost, is acknowledged and published again. A confirmed
 notification that comes in segments is reassembled first, when the client
 receives segments (`ClientConfig::segmentation`, both ways by default), then
 published and answered once (#2646); a client that takes none aborts its
-first segment. `ManagedCOVSubscription` renews
+first segment. `ManagedCovSubscription` renews
 SubscribeCOV and SubscribeCOVProperty subscriptions only.
 
 `CovNotificationMultipleRequest::decode` is lenient about times: the clause

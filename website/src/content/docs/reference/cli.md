@@ -42,7 +42,7 @@ The device password of `control` and `reinit` can come from four places. A value
 
 ## Machine-readable output
 
-Use `--json` explicitly in automation. Preserve protocol errors and nonzero process outcomes rather than interpreting an empty result as an empty building. If scripts depend on particular JSON fields, add a small fixture test against the supported CLI version; a formatted example is not a schema guarantee. Table output cleans the strings a device supplies, but JSON keeps the device's exact text, with control characters escaped as JSON requires; a script that prints a JSON string to a terminal should clean it first.
+Use `--json` explicitly in automation. Preserve protocol errors and nonzero process outcomes rather than interpreting an empty result as an empty building. If scripts depend on particular JSON fields, add a small fixture test against the supported CLI version; a formatted example is not a schema guarantee. A character string value prints escaped in table and JSON output alike (`\"`, `\\`, and `\u{..}` for a control or invisible character, as the value grammar reads it back), and table output cleans the other strings a device supplies, but JSON's `decoded` and its names keep the device's exact text, with control characters escaped as JSON requires; a script that prints one of those to a terminal should clean it first.
 
 ## Sources
 

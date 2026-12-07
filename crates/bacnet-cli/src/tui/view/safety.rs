@@ -83,12 +83,8 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, modal: &Modal, them
         ),
     };
     let width = area.width.saturating_sub(4).min(92);
-    // Borders and padding take four columns. Long lines wrap at words, so
-    // the rows are counted as the paragraph wraps them, not by characters:
-    // a long word such as a path can take a row more, which a count by
-    // characters would cut from the bottom.
     let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
-    let rows = paragraph.line_count(width.saturating_sub(4).max(1));
+    let rows = super::dialog_rows(&paragraph, width);
     let height = u16::try_from(rows + 2).unwrap_or(u16::MAX).min(area.height);
     let box_area = centered(area, width, height);
     frame.render_widget(Clear, box_area);

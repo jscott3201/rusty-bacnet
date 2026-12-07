@@ -2980,7 +2980,10 @@ class Value:
     def text(self) -> str:
         """The value as text, as the ``bacnet`` tool writes it: every digit
         of a number, a state or enumeration by its name (``"active"``),
-        ``"null"`` for NULL. A ``read_many`` that reads the object's units
+        ``"null"`` for NULL, a string in double quotes with a quote in it
+        as ``\\"``, a backslash as ``\\\\`` and a control or invisible
+        format character as ``\\u{..}``, its code in hex, so ``write``
+        reads it back. A ``read_many`` that reads the object's units
         or state texts in the same call names them (``"21.5 °C"``,
         ``"2 (Heat)"``); a single ``read`` names neither."""
         ...
@@ -4173,7 +4176,9 @@ class Device:
 
         ``value`` is text in the value grammar, read for the property's
         datatype (``"72.5"``, ``"active"``, ``'"a string"'`` in quotes,
-        ``"72.5@8"`` with a priority), an int or a float (read as its
+        ``\\"``, ``\\\\`` and ``\\u{..}`` inside them as ``Value.text``
+        shows a string and no other backslash, ``"72.5@8"`` with a
+        priority), an int or a float (read as its
         text; a bool raises TypeError), or a typed ``PropertyValue``, sent
         as it is. The priority is ``priority``, or the one the text names,
         or both when they agree. A property the standard makes commandable
