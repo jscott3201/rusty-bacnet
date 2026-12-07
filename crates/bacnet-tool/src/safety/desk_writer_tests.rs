@@ -1,6 +1,7 @@
-//! One entry per writer (#2988), against the scripted device: the person
-//! commands a slot, an agent the desk is lent to commands it after them,
-//! and the person's revert waits for the agent's, with nothing sent.
+//! Each writer's own ledger entries (#2988), against the scripted device:
+//! the person commands a slot, an agent the desk is lent to commands it
+//! after them, and the person's revert waits for the agent's, with nothing
+//! sent.
 
 use super::*;
 

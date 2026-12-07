@@ -1391,12 +1391,20 @@ exports it masked.
 `ledger.json`, saved before each request goes out and after each answer, so it
 outlives a crash. Each writer keeps its own entries (#2988): the person at
 the TUI, and each AI agent by the OS user who ran its
-[`bacnet mcp serve`](#mcp-server); one-shot commands keep none. A slot counts
-as ours only while our own entry holds it and it still holds what we wrote;
-another writer's slot, or one someone has overwritten since, is treated as
-another commander's. A ledger written by 0.16 or earlier, whose entries may
-each hold two writers' changes, is refused while it holds entries: revert
-them with the release that wrote it, or move the file aside.
+[`bacnet mcp serve`](#mcp-server) (every agent one OS user runs is one
+writer); one-shot commands keep none. A writer's next write to a target goes
+on in its entry, keeping the first old value, until another writer changes
+that target; a write after that is a new entry, whose old value is what was
+there then. A slot counts as ours only while our newest entry for it holds
+it and it still holds what we wrote; another writer's slot, or one someone
+has overwritten since, is treated as another commander's. A ledger written
+by 0.16 or earlier, whose entries may each hold two writers' changes, is
+refused while it holds entries: revert them with the release that wrote it,
+or move the file aside. So is a file whose entries name a writer no release
+writes (the TUI with an OS user, MCP without one, or a name over 256 bytes
+or with a control character), or hold two entries of one writer for one
+target with no other writer's change between them; an entry naming a
+front end this release doesn't know loads as no writer's.
 `u` lists the ledger, and `R` reverts everything (below), latest write first:
 our slots are relinquished, or given back the value another commander had
 there; other properties (Out_Of_Service included) get their old value back. A
@@ -1419,7 +1427,11 @@ the old value back. An entry another writer has written over since (their
 later entry for the same slot, or for an overlapping part of the same array)
 is left before that read, with nothing sent, and the revert names them:
 putting the old value back would undo their change too, so theirs is
-reverted first. A revert is a write, at the tier of the write that puts the
+reverted first. An older entry of a writer's own with a newer one for the
+same target (made after another writer's change) is left the same way until
+the newer one is reverted, so reverting newest first unwinds each change in
+turn and no order puts back a value from before another writer's change
+without saying so. A revert is a write, at the tier of the write that puts the
 old value back (a priority 6 entry reverts at T3, whatever the profile
 says): when every entry is your own and T1, `R` then `y` reverts
 them, armed or not; otherwise the session must be armed, and each device's
@@ -1434,12 +1446,16 @@ reverts all, through the same confirmations, and quits, `k` keeps them, records 
 run, whether kept or left by a crash, are listed when the next session on the
 profile starts; one a crash cut off mid-request is recorded as unknown. Changes
 an AI agent made through [`bacnet mcp serve`](#mcp-server) on the same profile
-are in the same ledger, marked `[mcp: NAME]` with the OS user who ran the
-server; reverting them needs an armed session and each device's confirmation,
-whatever their tier. An entry no writer here could have made (an edited file
-naming another front end, or the TUI with a user) is marked with what it
-names, such as `[tui: NAME]`, belongs to no writer, and is reverted the same
-way.
+are in the same ledger, marked `[mcp: "NAME"]` with the OS user who ran the
+server, quoted and cut to 40 characters; reverting them needs an armed
+session and each device's confirmation, whatever their tier. That tier is
+the undo's: relinquishing an agent's slot at 9 to 16 is T1 here, though a
+write of your own relinquishing it is T2 (another commander's slot), since
+the revert sends only once the slot still holds what the agent's entry
+wrote and no later entry is over it, so it takes back that one change. An
+entry naming a front end this release doesn't know is marked with what it
+names, quoted, such as `["NAME"]`, belongs to no writer, and is reverted the
+same way.
 
 **Audit log.** `audit.jsonl` in the workspace gets one JSON object a line,
 flushed and synced: UTC time, OS user, host, the front end (`front_end`:

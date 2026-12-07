@@ -79,6 +79,22 @@ fn overtaken(later: &Entry) -> String {
     )
 }
 
+/// The start of why revert leaves an entry that a later entry of its own
+/// writer for the same target stands in the way of: reverts go newest
+/// first (#2988). That entry follows ([`Ledger::newer`]).
+pub const NEWER_FIRST: &str = "a later change to this target is still in effect";
+
+/// Why revert leaves `entry` while `newer`, its own writer's entry for its
+/// target written after it, is in the ledger. Nothing is sent, not even a
+/// read.
+fn newer_first(newer: &Entry) -> String {
+    format!(
+        "{NEWER_FIRST} (ledger entry {}); putting this change's old value back would undo it \
+         too, so nothing was sent and the entry stays until that one is reverted",
+        newer.id
+    )
+}
+
 /// Why a request isn't sent once the caller has gone.
 pub const ENDED: &str = "the session ended first";
 
@@ -566,7 +582,8 @@ impl Desk {
     /// Undo the entries `chosen` picks, latest write first, each recorded;
     /// each with its outcome. An entry undone leaves the ledger. One that
     /// another writer's later entry for its target stands in the way of
-    /// ([`Ledger::later`]) is left, with nothing sent ([`OVERTAKEN`]).
+    /// ([`Ledger::later`]) is left, with nothing sent ([`OVERTAKEN`]), and
+    /// so is one a later entry of its own writer does ([`NEWER_FIRST`]).
     pub async fn revert<T: TransportPort + 'static>(
         &mut self,
         client: &BACnetClient<T>,
@@ -588,8 +605,12 @@ impl Desk {
         for entry in entries {
             // Asked of the ledger as it stands now: an entry reverted just
             // before, newest first, no longer stands in the way (#2988).
-            let later = self.ledger.as_ref().and_then(|l| l.later(&entry));
-            let waits = later.map(overtaken);
+            // Another writer's is named first: that change is theirs.
+            let waits = self.ledger.as_ref().and_then(|l| {
+                l.later(&entry)
+                    .map(overtaken)
+                    .or_else(|| l.newer(&entry).map(newer_first))
+            });
             let outcome = match (entry.undo(), waits) {
                 _ if caller.gone() => Outcome::NotSent(ENDED.into()),
                 (None, _) => Outcome::NotSent(UNKNOWN_PRE_IMAGE.into()),

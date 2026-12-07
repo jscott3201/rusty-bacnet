@@ -741,10 +741,14 @@ the slow-network default matters.
 - The ledger is shared by every front end on a profile: MCP writes appear in
   the TUI's ledger view and revert-all. The workspace lock keeps one process
   writing a profile's ledger. Within it each writer (the person at the TUI,
-  each MCP principal) keeps its own entry per target (#2988, format 2): a
-  write joins only its writer's entry, `Ledger::owns` counts only its
-  writer's slots, and a revert waits, with nothing sent, while another
-  writer has a later overlapping entry, naming them.
+  each MCP principal, which is the OS user, so every agent one OS user runs
+  is one writer) keeps its own entries (#2988, format 2): a write joins only
+  its writer's newest entry for the target, and only while no other writer's
+  overlapping entry came after it, else it starts a new entry over what is
+  there now; `Ledger::owns` counts only its writer's newest slot entry; and
+  a revert waits, with nothing sent, while another writer has a later
+  overlapping entry (naming them) or its own writer has a newer one (naming
+  that entry), so only newest-first order reverts.
 - Reads are not written to `audit.jsonl`. The shared service keeps summarised
   read counts per principal, device and hour in a separate log.
 - Passwords (DeviceCommunicationControl, ReinitializeDevice) never travel in

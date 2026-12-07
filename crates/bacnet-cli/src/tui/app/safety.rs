@@ -72,7 +72,7 @@ pub(crate) struct SafetyState {
     pub(crate) pending: Option<u64>,
     next_req: u64,
     /// Revert all, then quit.
-    quitting: bool,
+    pub(super) quitting: bool,
     last_second: u64,
     /// Attached agents' write requests (#2185).
     pub(crate) agents: super::agents::Agents,
@@ -549,7 +549,12 @@ impl App {
             Modal::Ledger { confirm, notice } => self.ledger_key(key, (notice, confirm), out),
             Modal::ExitGuard(error) => self.exit_guard_key(key, error, out),
             other @ (Modal::Waiting { .. } | Modal::Result(_)) => match key {
-                ModalKey::Esc | ModalKey::Enter => None,
+                // An answer no dialog waits for is dropped, so a revert the
+                // exit guard started no longer quits once closed (#2988).
+                ModalKey::Esc | ModalKey::Enter => {
+                    self.safety.quitting = false;
+                    None
+                }
                 _ => Some(other),
             },
         };

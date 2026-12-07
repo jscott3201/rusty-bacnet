@@ -4,19 +4,22 @@
 //! launch to list.
 //!
 //! An entry is written before its request goes out (state `sending`), so
-//! even a kill mid-request leaves a record. Repeated writes to one slot or
-//! property keep the first pre-image; a write that puts back the pre-image
+//! even a kill mid-request leaves a record. One writer's repeated writes to
+//! one slot or property keep the first pre-image; a write that puts it back
 //! (relinquishing a slot that was empty, say) closes the entry.
 //!
-//! Each writer keeps its own entry per target (#2988): the person at the
-//! TUI, and each MCP principal. Every call that records or asks whose an
-//! entry is names its writer ([`Origin`]); an entry is a writer's only when
-//! its origin is that writer's exactly, so one with a front end or principal
-//! no writer here has is nobody's. A write never merges into another
-//! writer's entry, so one writer's revert puts back only what that writer
-//! changed, and a slot another writer commanded is never counted as ours.
-//! A revert waits while another writer's entry for the same target was
-//! written after its own ([`Ledger::later`]).
+//! Each writer keeps its own entries per target (#2988): the person at the
+//! TUI, and each MCP principal (every agent the one OS user runs is one
+//! principal). Every call that records or asks whose an entry is names its
+//! writer ([`Origin`]); an entry is a writer's only when its origin is that
+//! writer's exactly, so one with a front end or principal no writer here
+//! has is nobody's. A write never merges into another writer's entry, nor
+//! into its own once another writer's change came after that entry (it
+//! starts a fresh one), so one writer's revert puts back only what that
+//! writer changed, and a slot another writer commanded is never counted as
+//! ours. A revert waits while an entry for the same target was written
+//! after its own ([`Ledger::newer`]), naming another writer's
+//! ([`Ledger::later`]).
 //!
 //! An entry keeps the address its write went to and the device's instance
 //! (#2560): a revert goes back to that address, so two devices sharing an
@@ -174,9 +177,28 @@ impl Origin {
     }
 
     /// True for a writer this release has: the person at the TUI, or an
-    /// MCP principal.
+    /// MCP principal that names someone (an empty one is no one's).
     pub fn known(&self) -> bool {
-        self.is_tui() || (self.front_end == FrontEnd::Mcp && self.principal.is_some())
+        self.is_tui()
+            || (self.front_end == FrontEnd::Mcp
+                && self.principal.as_ref().is_some_and(|p| !p.is_empty()))
+    }
+
+    /// The mark an entry carries in a list, beside its target: `None` for
+    /// the person at the TUI, else the front end and the principal, each
+    /// cut and quoted as in [`who`](Self::who), such as `mcp: "ops"`.
+    pub fn mark(&self) -> Option<String> {
+        if self.is_tui() {
+            return None;
+        }
+        let front_end = match self.front_end {
+            FrontEnd::Mcp => "mcp".to_string(),
+            ref other => shown(other.name()),
+        };
+        Some(match &self.principal {
+            Some(principal) => format!("{front_end}: {}", shown(principal)),
+            None => front_end,
+        })
     }
 
     /// The writer in a message: `the person at the TUI`, or the front end
@@ -187,11 +209,6 @@ impl Origin {
         if self.is_tui() {
             return "the person at the TUI".into();
         }
-        let shown = |text: &str| {
-            let cut: String = text.chars().take(WHO_CHARS).collect();
-            let more = if cut.len() < text.len() { "…" } else { "" };
-            format!("{}{more}", bacnet_ops::quoted::quote(&cut))
-        };
         let front_end = match self.front_end {
             FrontEnd::Mcp => "MCP".to_string(),
             ref other => format!("front end {}", shown(other.name())),
@@ -204,8 +221,17 @@ impl Origin {
 }
 
 /// The most characters of a principal or front end name [`Origin::who`]
-/// shows.
+/// and [`Origin::mark`] show.
 pub const WHO_CHARS: usize = 40;
+
+/// `text` from the file, cut to [`WHO_CHARS`] characters (a mark says it
+/// was) and quoted as a shown string is ([`bacnet_ops::quoted`]), so no
+/// text it holds reads as the words or marks around it.
+fn shown(text: &str) -> String {
+    let cut: String = text.chars().take(WHO_CHARS).collect();
+    let more = if cut.len() < text.len() { "…" } else { "" };
+    format!("{}{more}", bacnet_ops::quoted::quote(&cut))
+}
 
 impl Entry {
     /// The object.
@@ -340,6 +366,12 @@ struct LedgerFile {
     entries: Vec<Entry>,
 }
 
+/// The position of the newest of `found` (positions and entries), in the
+/// revert order: by sequence number, then by id.
+fn newest<'a>(found: impl Iterator<Item = (usize, &'a Entry)>) -> Option<usize> {
+    found.max_by_key(|(_, e)| (e.seq, e.id)).map(|(i, _)| i)
+}
+
 /// The ledger and its file. It has no writer of its own: each call that
 /// records a write or asks whose a slot is names the writer (#2988).
 #[derive(Debug)]
@@ -378,26 +410,20 @@ impl Ledger {
             .any(|e| e.address.is_none() && e.device == instance)
     }
 
-    /// `writer`'s whole-property entry for the property `spec` names, if
-    /// any. Another writer's doesn't cover this one's element writes, nor
-    /// fold them (#2968): each keeps its own entry, so neither's revert puts
-    /// back the other's change unseen.
-    fn whole_entry(
-        &mut self,
-        spec: &WriteSpec,
-        place: Place,
-        writer: &Origin,
-    ) -> Option<&mut Entry> {
-        self.entries
-            .iter_mut()
-            .find(|e| e.index.is_none() && e.same_property(spec, place) && e.by(writer))
+    /// The position of `writer`'s newest whole-property entry for the
+    /// property `spec` names, if any. Another writer's doesn't cover this
+    /// one's element writes, nor fold them (#2968): each keeps its own
+    /// entry, so neither's revert puts back the other's change unseen.
+    fn whole(&self, spec: &WriteSpec, place: Place, writer: &Origin) -> Option<usize> {
+        let whole = |e: &Entry| e.index.is_none() && e.same_property(spec, place) && e.by(writer);
+        newest(self.entries.iter().enumerate().filter(|(_, e)| whole(e)))
     }
 
-    /// `writer`'s entry for `spec`'s target at `priority`, if any: one kept
-    /// at its address first, so a later write goes on with the entry its
-    /// last write made; an entry without an address only when none is (see
-    /// [`begin`](Self::begin)). Another writer's entry for the target is
-    /// never it (#2988).
+    /// The position of `writer`'s newest entry for `spec`'s target at
+    /// `priority`, if any: one kept at its address first, so a later write
+    /// goes on with the entry its last write made; an entry without an
+    /// address only when none is (see [`begin`](Self::begin)). Another
+    /// writer's entry for the target is never it (#2988).
     fn target(
         &self,
         spec: &WriteSpec,
@@ -406,19 +432,20 @@ impl Ledger {
         writer: &Origin,
     ) -> Option<usize> {
         let at = |addressed: bool| {
-            self.entries.iter().position(|e| {
+            newest(self.entries.iter().enumerate().filter(|(_, e)| {
                 e.address.is_some() == addressed
                     && e.by(writer)
                     && e.same_target(spec, priority, place)
-            })
+            }))
         };
         at(true).or_else(|| at(false))
     }
 
     /// True when the slot `spec` names at `priority` still holds what
-    /// `writer` wrote there: `current` is the slot's encoded value now. A
-    /// slot someone has since overwritten is theirs, and so is one another
-    /// writer of this ledger commanded (#2988): relinquishing it is
+    /// `writer` wrote there: `current` is the slot's encoded value now, and
+    /// `writer`'s entry that wrote it has no entry written after it for the
+    /// slot. A slot someone has since overwritten is theirs, and so is one
+    /// another writer of this ledger commanded (#2988): relinquishing it is
     /// relinquishing another commander's slot. Entries are placed as
     /// [`begin`](Self::begin) places them.
     pub(crate) fn owns(
@@ -433,7 +460,21 @@ impl Ledger {
             entry.by(writer)
                 && entry.same_target(spec, priority, place)
                 && entry.written.bytes == current
+                && self.newer(entry).is_none()
         })
+    }
+
+    /// The newest entry, by any writer, that a revert of `entry` could
+    /// undo and that was written after it: the target overlaps (as for
+    /// [`later`](Self::later)) and it comes later in the revert order.
+    /// `entry` reverts only once that one is gone, so reverts go newest
+    /// first (#2988).
+    pub fn newer(&self, entry: &Entry) -> Option<&Entry> {
+        self.entries
+            .iter()
+            .filter(|other| (other.seq, other.id) > (entry.seq, entry.id))
+            .filter(|other| other.overlaps(entry))
+            .max_by_key(|other| (other.seq, other.id))
     }
 
     /// The newest entry by another writer than `entry`'s that a revert of
@@ -456,20 +497,28 @@ impl Ledger {
     }
 
     /// Record `planned` as sending by `writer`, merging into `writer`'s
-    /// entry for the same target (whose first pre-image stays). Returns the
-    /// entry's id, or [`COVERED`] when nothing is recorded.
+    /// newest entry for the same target (whose first pre-image stays).
+    /// Returns the entry's id, or [`COVERED`] when nothing is recorded.
     ///
-    /// Each writer keeps its own entry (#2988): a write to a target another
-    /// writer has an entry for gets an entry of its own, whose pre-image is
-    /// what the other writer left there, so each revert puts back only what
-    /// its writer changed.
+    /// Each writer keeps its own entries (#2988): a write to a target
+    /// another writer has an entry for gets an entry of its own, whose
+    /// pre-image is what the other writer left there, so each revert puts
+    /// back only what its writer changed. A writer's write goes on with its
+    /// own entry only while no other writer's entry that overlaps it came
+    /// after it ([`later`](Self::later)); otherwise it starts a fresh entry
+    /// from what is there now, so a writer may hold several entries for one
+    /// target, another writer's change between each two. Reverting newest
+    /// first then unwinds them in turn, and the older one waits.
     ///
     /// Element and whole-property writes to one array (#1801): a whole
     /// write folds the element entries before it into one entry whose
     /// pre-image is the original array, and an element write to an array
-    /// with a whole entry records nothing, since that entry's pre-image
-    /// already puts the element back. Both only within one writer's
-    /// entries (#2968): another front end's or principal's stay apart.
+    /// whose newest entry by this writer is a whole one records nothing,
+    /// since that entry's pre-image already puts the element back. Both
+    /// only within one writer's entries (#2968), and only up to another
+    /// writer's change: an element entry another entry came after isn't
+    /// folded, and a whole entry another writer's entry came after covers
+    /// nothing more.
     ///
     /// Addresses are kept and compared in their local form (`place.own`).
     /// An entry written before #2560 has no address. It merges with this
@@ -493,35 +542,52 @@ impl Ledger {
         let (spec, priority) = (&planned.spec, planned.priority);
         let address = spec.address.clone().localized(place.own);
         let seq = self.entries.iter().map(|e| e.seq).max().unwrap_or(0) + 1;
-        if priority.is_none()
-            && spec.index.is_some()
-            && self.whole_entry(spec, place, writer).is_some()
-        {
-            return COVERED;
-        }
-        if let Some(i) = self.target(spec, priority, place, writer) {
+        let whole_write = priority.is_none() && spec.index.is_none();
+        let element = |e: &Entry| e.index.is_some() && e.same_property(spec, place) && e.by(writer);
+        // The writer's newest entry this write would go on with: its own
+        // for the target, or for an element the whole array's when that is
+        // newer. Not once another writer's entry came after it (#2988).
+        let own = self.target(spec, priority, place, writer);
+        let whole = (priority.is_none() && spec.index.is_some())
+            .then(|| self.whole(spec, place, writer))
+            .flatten();
+        let key = |i: usize| (self.entries[i].seq, self.entries[i].id);
+        let going_on = [own, whole]
+            .into_iter()
+            .flatten()
+            .max_by_key(|&i| key(i))
+            .filter(|&i| self.later(&self.entries[i]).is_none());
+        if let Some(i) = going_on {
+            if Some(i) == whole {
+                return COVERED;
+            }
+            let after = key(i);
             let entry = &mut self.entries[i];
             entry.written = planned.value.clone();
             entry.address = Some(address);
             entry.state = State::Sending;
             entry.seq = seq;
-            return entry.id;
+            let id = entry.id;
+            // The writer's element writes since its whole entry, which no
+            // other writer's entry came after, are written over now.
+            if whole_write {
+                self.entries
+                    .retain(|e| !(element(e) && (e.seq, e.id) > after));
+            }
+            return id;
         }
         let id = self.entries.iter().map(|e| e.id).max().map_or(1, |n| n + 1);
         let spec = &planned.spec;
         let mut before = planned.before.clone();
-        if priority.is_none() && spec.index.is_none() {
-            let element =
-                |e: &Entry| e.index.is_some() && e.same_property(spec, place) && e.by(writer);
-            let elements: Vec<Entry> = self
-                .entries
-                .iter()
-                .filter(|e| element(e))
-                .cloned()
-                .collect();
+        if whole_write {
+            // Only those no entry came after: another writer's change
+            // over one stays below this entry, with that entry.
+            let folds = |e: &Entry| element(e) && self.newer(e).is_none();
+            let elements: Vec<Entry> = self.entries.iter().filter(|e| folds(e)).cloned().collect();
             if !elements.is_empty() {
                 before = fold::original(before.as_ref(), &elements);
-                self.entries.retain(|e| !element(e));
+                let gone: Vec<u64> = elements.iter().map(|e| e.id).collect();
+                self.entries.retain(|e| !gone.contains(&e.id));
             }
         }
         self.entries.push(Entry {
@@ -553,14 +619,20 @@ impl Ledger {
     /// the array is back as it was, as a write that restores a target does.
     /// One that doesn't fold (a resize) leaves the entry as it was, and its
     /// revert then reports the array changed.
+    ///
+    /// Its place in the revert order stays: [`begin`](Self::begin) leaves
+    /// a write to it only while no other writer's entry came after it, and
+    /// the writer's own element entries after it, for other elements,
+    /// revert first, before its read finds the array as it wrote it.
     #[doc(hidden)]
     pub fn covered(&mut self, planned: &Planned, place: Place, writer: &Origin) {
         let Some(index) = planned.spec.index else {
             return;
         };
-        let Some(whole) = self.whole_entry(&planned.spec, place, writer) else {
+        let Some(at) = self.whole(&planned.spec, place, writer) else {
             return;
         };
+        let whole = &mut self.entries[at];
         let Some(written) = fold::written(whole, index, &planned.value) else {
             return;
         };
@@ -717,3 +789,9 @@ mod tests;
 
 #[cfg(test)]
 mod writer_tests;
+
+#[cfg(test)]
+mod model_tests;
+
+#[cfg(test)]
+mod writer_load_tests;

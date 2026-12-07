@@ -199,10 +199,24 @@ async fn an_entry_from_before_addresses_merges_only_where_its_instance_is() {
         assert_eq!((old.id, old.address.as_ref()), (1, None), "kept apart");
         assert_eq!(new.address.as_ref(), Some(&at(&A)));
 
+        // The new entry may be for the same device, so the old one waits
+        // for it (#2988): reverts go newest first.
+        let old_only = |e: &Entry| e.address.is_none();
         lab.sent.clear();
+        let reverted = desk.revert(&lab.client, &lab.rate, &Armed, old_only).await;
+        let first = crate::safety::desk::NEWER_FIRST;
+        assert!(
+            matches!(&reverted[0].1, Outcome::NotSent(text) if text.starts_with(first)),
+            "{reverted:?}"
+        );
+        assert!(lab.sent.is_empty(), "nothing sent");
         let reverted = desk
-            .revert(&lab.client, &lab.rate, &Armed, |e| e.address.is_none())
+            .revert(&lab.client, &lab.rate, &Armed, |e| e.address.is_some())
             .await;
+        assert_eq!(reverted[0].1, Outcome::Ack, "{reverted:?}");
+
+        lab.sent.clear();
+        let reverted = desk.revert(&lab.client, &lab.rate, &Armed, old_only).await;
         let why = "revert it again once one address alone claims 7";
         assert!(
             matches!(&reverted[0].1, Outcome::NotSent(text) if text.contains(why)),

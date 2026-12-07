@@ -420,19 +420,15 @@ fn result(outcomes: &[(String, Outcome)], theme: &Theme) -> Vec<Line<'static>> {
     lines
 }
 
-/// Who wrote `entry`, as ` [mcp: name]`, or nothing for the person here
-/// (exactly: a TUI origin with a principal is named, #2988): the file's
-/// text, cleaned and cut short like a device's (#2985).
+/// Who wrote `entry`, as ` [mcp: "name"]`, or nothing for the person here
+/// (exactly, #2988): the file's text cut short and quoted
+/// ([`Origin::mark`](bacnet_tool::safety::ledger::Origin::mark)), so a
+/// principal never reads as a second mark.
 fn written_by(entry: &Entry) -> String {
-    let origin = &entry.origin;
-    if origin.is_tui() {
-        return String::new();
-    }
-    let front_end = value_text(origin.front_end.name());
-    match &origin.principal {
-        Some(principal) => format!(" [{front_end}: {}]", value_text(principal)),
-        None => format!(" [{front_end}]"),
-    }
+    entry
+        .origin
+        .mark()
+        .map_or_else(String::new, |mark| format!(" [{mark}]"))
 }
 
 /// One entry of the ledger: its target, the value written and the one

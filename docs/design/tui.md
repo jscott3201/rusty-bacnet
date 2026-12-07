@@ -390,15 +390,23 @@ BDT writes). A write to one array element reads that element alone first and
 keeps it as the pre-image, so revert writes it back at the same index (#1801);
 when the element can't be read, the pre-image is unknown, the preview says why,
 and revert leaves the entry and says so. Index 0 (the length) is a resize,
-recorded with an unknown pre-image. Each writer keeps its own entries per
-target (#2988): the person at the TUI (`Origin::tui`, exactly) and each MCP
-principal; an origin no writer here has (an unknown front end, or the TUI
-with a principal) is nobody's, so it is never joined, never ours and never
-the same writer as another entry. Element and whole writes one writer makes
-to one array share one record of the original: a whole write folds the element entries
-before it into one entry (its pre-image with each element's put back), and an
-element write after a whole one records nothing new; a refused whole write
-gives the element entries back. Each entry keeps the device's address beside
+recorded with an unknown pre-image. Each writer keeps its own entries
+(#2988): the person at the TUI (`Origin::tui`, exactly) and each MCP
+principal; an unknown front end's origin is nobody's, so it is never joined,
+never ours and never the same writer as another entry (a file with the TUI
+and a principal, or MCP without one, is refused on load, as is one holding
+two entries of one writer for one target with no other writer's between).
+A writer's write goes on in its newest entry for the target only while no
+other writer's overlapping entry came after that entry (`Ledger::later`);
+otherwise it is a new entry whose pre-image is what is there now, so one
+writer may hold several entries for a target, each above another writer's.
+Element and whole writes one writer makes to one array share one record of
+the original while no other writer comes between: a whole write folds the
+writer's element entries that nothing came after (`Ledger::newer`) into one
+entry (its pre-image with each element's put back), a whole write that goes
+on in the writer's whole entry takes in the writer's element entries since,
+and an element write under the writer's whole entry records nothing new; a
+refused whole write gives the element entries back. Each entry keeps the device's address beside
 its instance, and a write is read, gated, sent and reverted at that one
 address (#2560), only while the discovery table's row there claims that
 instance; a write, revert, DCC or reinitialize to a local address with no row
@@ -411,7 +419,10 @@ the first pre-image, and a write that restores it closes the entry. A revert
 of an entry another writer has a later overlapping entry over
 (`Ledger::later`: same device, object, property and priority, the same
 element or a whole array, at any address) is left before its read, nothing
-sent, naming that writer and entry; the read-first check below catches the
+sent, naming that writer and entry; an entry with a newer overlapping entry
+of its own writer's (`Ledger::newer`) is left the same way, naming that
+entry (`desk::NEWER_FIRST`), so only newest-first order reverts, and each
+step unwinds one change; the read-first check below catches the
 rest. The file's format is 2; a format 1 file (0.16 and earlier, one entry
 per target whoever wrote it) loads only when empty. Revert-all, newest
 first, relinquishes our slots (or gives back another commander's value we
@@ -434,7 +445,7 @@ value otherwise than it was written). Quitting with entries left opens a
 modal: revert all (`r`, through the same confirmations), keep and log, or
 cancel. The next session on the same profile lists entries an earlier run
 left, marking the kept ones, and entries another front end wrote (an MCP
-agent's, #2068) with that front end and its principal (`[mcp: user]`);
+agent's, #2068) with that front end and its principal (`[mcp: "user"]`);
 revert-all takes them in as above. A write already sent when its session is
 retired completes and is recorded; one still queued is recorded as not sent.
 
@@ -444,8 +455,8 @@ Hardening after review (#964):
   write without the priority (Clause 15.10.1.3.2), so a repeat would be
   ambiguous. Writes before the failed one are tracked as applied, the failed
   one is not, and later ones are recorded as not sent.
-- A slot is ours only while it holds what our own ledger entry wrote;
-  otherwise (another writer's entry, or overwritten since) it is
+- A slot is ours only while it holds what our own newest ledger entry for
+  it wrote; otherwise (another writer's entry, or overwritten since) it is
   another commander's (T2 to relinquish, with a warning). A typed `null` is a
   relinquish. A Priority_Array that is read but isn't 16 values refuses a
   Present_Value write; only a missing or failed read means not commandable.

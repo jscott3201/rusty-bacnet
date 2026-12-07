@@ -1,7 +1,7 @@
 ---
 section: Security
 ---
-- The write ledger keeps each writer's changes apart, the person at the TUI
-  from each MCP agent: a revert puts back only what its writer changed, and
-  sends nothing, naming the other writer, while that writer's later change
-  to the target stands (#2988).
+- The write ledger keeps each writer's changes apart: a revert puts back
+  only what its writer changed and waits, naming the other writer, while
+  their later change stands; a write after theirs is a new entry, so
+  reverts unwind newest first (#2988).

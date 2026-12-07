@@ -25,8 +25,8 @@ pub(crate) fn tier(entry: &Entry) -> Option<(Tier, Option<&'static str>)> {
 }
 
 /// An entry the ledger's `y` reverts with no armed session: the person's
-/// here, exactly (a TUI origin with a principal is nobody's, #2988), whose
-/// revert is T1, or one with nothing to put back.
+/// here, exactly (a TUI origin with a principal, which a load refuses, is
+/// nobody's, #2988), whose revert is T1, or one with nothing to put back.
 pub(crate) fn light(entry: &Entry) -> bool {
     tier(entry).is_none_or(|(tier, _)| tier == Tier::T1 && entry.origin.is_tui())
 }

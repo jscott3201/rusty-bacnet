@@ -1,8 +1,8 @@
 //! Write sessions in `update` alone, with the worker's reports scripted:
 //! arming and its form, expiry on the app's clock, the flags-only refusal,
-//! the exit guard on a double Ctrl-C, the leftover ledger at launch, and
-//! a change whose two values show alike, and a string that holds what
-//! looks like two values.
+//! the exit guard on a double Ctrl-C and its revert-all ending with the
+//! session, the leftover ledger at launch, and a change whose two values
+//! show alike, and a string that holds what looks like two values.
 
 use insta::assert_snapshot;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
@@ -327,18 +327,19 @@ fn an_agents_entries_are_listed_and_marked_as_mcp() {
     assert!(file.contains("\"front_end\": \"mcp\""), "{file}");
     let mut app = connected_app();
     let mut entries = Ledger::open(dir.path()).unwrap().entries().to_vec();
-    // A TUI origin with a principal is no writer here, so it is named
-    // rather than taken for the person's (#2988).
+    // A later release's front end is no writer here, so it is named
+    // rather than taken for the person's (#2988), quoted as the file says.
     let mut named = entry("earlier-run");
     (named.id, named.seq) = (2, 2);
+    named.origin.front_end = bacnet_tool::safety::FrontEnd::Other("later".into());
     named.origin.principal = Some("someone".into());
     entries.push(named);
     ready(&mut app, true, entries);
     let text = screen(&mut app, 120, 40);
     assert!(text.contains("[earlier run] [mcp:"), "{text}");
-    assert!(text.contains("agent-user]"), "{text}");
-    assert!(text.contains("[earlier run] [tui:"), "{text}");
-    assert!(text.contains("someone]"), "{text}");
+    assert!(text.contains("\"agent-user\"]"), "{text}");
+    assert!(text.contains("[earlier run] [\"later\":"), "{text}");
+    assert!(text.contains("\"someone\"]"), "{text}");
 }
 
 /// A Description of a hundred characters, `last` the last: shown alike
@@ -529,4 +530,127 @@ fn a_refused_ledger_shows_its_reason_whatever_the_path() {
         assert_eq!(zs(&shown), zs(&path), "{shown}");
         assert!(shown.contains("Esc close"), "{shown}");
     }
+}
+
+/// The person's entry at priority 12, whose revert is T1 (the ledger's
+/// light `y`), and one at 8, whose revert is T2 and needs an armed session.
+fn light_and_heavy() -> (Entry, Entry) {
+    let mut light = entry("this-run");
+    (light.id, light.seq, light.priority) = (2, 2, Some(12));
+    (light, entry("this-run"))
+}
+
+/// The dialog shown, if any.
+fn shown_modal(app: &App) -> Option<Modal> {
+    match &app.overlay {
+        Overlay::Safety(modal) => Some((**modal).clone()),
+        _ => None,
+    }
+}
+
+/// An armed session's exit guard, then its revert-all of `entries`: the
+/// worker asked when each is light, else the first device's dialog.
+/// Returns the request sent, if one was.
+fn revert_on_the_way_out(app: &mut App, entries: Vec<Entry>) -> Option<u64> {
+    ready(app, true, entries);
+    worker(app, WorkerEvent::Safety(SafetyEvent::Armed { minutes: 10 }));
+    press_with(app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    press_with(app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert!(matches!(shown_modal(app), Some(Modal::ExitGuard(_))));
+    match press(app, KeyCode::Char('r')).as_slice() {
+        [Command::Safety(SafetyCommand::Revert { req, .. })] => Some(*req),
+        [] => None,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A revert-all of `entries` from the ledger: the dialog it leaves, once
+/// the worker has answered when one was sent, and whether the TUI quit.
+fn later_revert_all(app: &mut App, entries: Vec<Entry>) -> (Option<Modal>, bool) {
+    ready(app, true, entries);
+    press(app, KeyCode::Char('u'));
+    let mut commands = press(app, KeyCode::Char('R'));
+    if let Some(Modal::Ledger { confirm: true, .. }) = shown_modal(app) {
+        commands = press(app, KeyCode::Char('y'));
+    }
+    if let [Command::Safety(SafetyCommand::Revert { req, .. })] = commands.as_slice() {
+        let (req, failed, left) = (*req, 0, Vec::new());
+        worker(
+            app,
+            WorkerEvent::Safety(SafetyEvent::Reverted { req, failed, left }),
+        );
+    }
+    (shown_modal(app), app.quit)
+}
+
+/// A revert-all the exit guard started ends with its session (#2988):
+/// once a new session clears its dialog (its confirmation, or its wait
+/// after the link dropped), a light revert-all doesn't quit, and one that
+/// needs an armed session opens the ledger's dialog, not the exit guard.
+#[test]
+fn a_revert_from_the_exit_guard_ends_with_its_session() {
+    use crate::tui::app::safety::revert::REVERT_ARM_HINT;
+    let (light, heavy) = light_and_heavy();
+    for (on_the_way_out, dropped) in [(&heavy, false), (&light, true)] {
+        let later = [(&light, false), (&heavy, true)];
+        for (then, needs_arming) in later {
+            let mut app = connected_app();
+            let sent = revert_on_the_way_out(&mut app, vec![on_the_way_out.clone()]);
+            assert_eq!(sent.is_some(), dropped, "a wait, or a confirmation");
+            let generation = app.generation;
+            if dropped {
+                worker(&mut app, WorkerEvent::Disconnected { generation });
+            }
+            let generation = generation + 1;
+            worker(&mut app, WorkerEvent::SessionStarted { generation });
+            assert_eq!(app.overlay, Overlay::None);
+            let local = "10.0.0.1:47808".into();
+            worker(&mut app, WorkerEvent::Connected { local });
+            let (shown, quit) = later_revert_all(&mut app, vec![then.clone()]);
+            assert!(!quit, "dropped {dropped}, needs arming {needs_arming}");
+            let notice = match needs_arming {
+                true => REVERT_ARM_HINT.to_string(),
+                false => "Reverted; 0 change(s) left.".to_string(),
+            };
+            let confirm = false;
+            let ledger = Modal::Ledger {
+                notice: Some(notice),
+                confirm,
+            };
+            assert_eq!(shown, Some(ledger), "dropped {dropped}");
+        }
+    }
+}
+
+/// Declining the exit guard's revert after the link dropped closes the
+/// dialog: the session it was for has ended, so it doesn't go back to the
+/// guard (#2988).
+#[test]
+fn declining_the_exit_guards_revert_after_a_disconnect_closes_it() {
+    let (_, heavy) = light_and_heavy();
+    let mut app = connected_app();
+    assert_eq!(revert_on_the_way_out(&mut app, vec![heavy]), None);
+    let generation = app.generation;
+    worker(&mut app, WorkerEvent::Disconnected { generation });
+    assert!(matches!(shown_modal(&app), Some(Modal::Confirm { .. })));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(shown_modal(&app), None);
+}
+
+/// Closing the wait for the exit guard's revert ends the quit with it: its
+/// answer is dropped, and a later light revert-all doesn't quit (#2988).
+#[test]
+fn closing_the_wait_for_the_exit_guards_revert_ends_the_quit() {
+    let (light, _) = light_and_heavy();
+    let mut app = connected_app();
+    let req = revert_on_the_way_out(&mut app, vec![light.clone()]).unwrap();
+    press(&mut app, KeyCode::Esc);
+    let (failed, left) = (0, Vec::new());
+    worker(
+        &mut app,
+        WorkerEvent::Safety(SafetyEvent::Reverted { req, failed, left }),
+    );
+    assert!(!app.quit);
+    let (_, quit) = later_revert_all(&mut app, vec![light]);
+    assert!(!quit);
 }

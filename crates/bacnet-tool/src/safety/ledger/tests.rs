@@ -90,7 +90,7 @@ fn writes_merge_keep_the_first_pre_image_and_close_on_relinquish() {
     assert!(ledger.entries().is_empty());
 }
 
-fn texts(values: &[&str]) -> Stored {
+pub(super) fn texts(values: &[&str]) -> Stored {
     let mut buf = bytes::BytesMut::new();
     for value in values {
         let value = PropertyValue::CharacterString((*value).into());

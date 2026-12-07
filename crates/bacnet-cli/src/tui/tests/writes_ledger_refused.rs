@@ -53,8 +53,9 @@ fn spoofed() -> Entry {
 
 /// A value shows as its bytes, whatever text the file gives it: the
 /// spoofed change shows 42 over 7 in the ledger. What else the file
-/// gives is cleaned and cut short: an agent's principal, a front end's
-/// name, and a string value holding an escape and a direction override.
+/// gives is cleaned and cut short: an agent's principal and a front end's
+/// name (quoted, #2988), and a string value holding an escape and a
+/// direction override.
 #[tokio::test(start_paused = true)]
 async fn a_value_shows_as_its_bytes_in_the_ledger() {
     let dir = tempfile::tempdir().unwrap();
@@ -103,7 +104,16 @@ async fn a_value_shows_as_its_bytes_in_the_ledger() {
     // cut to 80 characters counts.
     assert!((60..=80).contains(&count('Q')), "{shown}");
     assert!((60..=80).contains(&count('J')), "{shown}");
-    assert!((70..=80).contains(&count('Z')), "{shown}");
+    // A writer's name is cut to 40 characters and quoted (#2988).
+    assert_eq!(
+        count('Z'),
+        bacnet_tool::safety::ledger::WHO_CHARS,
+        "{shown}"
+    );
+    assert!(
+        shown.contains(&format!("[\"{}\"…]", "Z".repeat(40))),
+        "{shown}"
+    );
     assert!(!shown.contains(['\u{1b}', '\u{202e}']), "{shown}");
     assert!(shown.contains(r#""\u{1b}\u{202e}QQQ"#), "{shown}");
     assert!(shown.contains("@12: 42 (undo: 7)"), "{shown}");
@@ -111,10 +121,10 @@ async fn a_value_shows_as_its_bytes_in_the_ledger() {
         !shown.contains("SPOOF") && !shown.contains("EVIL"),
         "{shown}"
     );
-    assert!(
-        shown.contains("…]") && !shown.contains(&"p".repeat(81)),
-        "{shown}"
-    );
+    // The agent's mark wraps after `[mcp:`.
+    assert!(shown.contains("[earlier run] [mcp: "), "{shown}");
+    let agents = format!("\"{}\"…]", "p".repeat(40));
+    assert!(shown.contains(&agents), "{shown}");
     site.stop().await;
 }
 
@@ -159,7 +169,7 @@ async fn a_value_shows_as_its_bytes_in_the_revert_dialog() {
         modal(&site.app)
     );
     let shown = screen(&mut site.app, 120, 40);
-    assert!(shown.contains("  42 -> 7 [mcp: agent]"), "{shown}");
+    assert!(shown.contains("  42 -> 7 [mcp: \"agent\"]"), "{shown}");
     assert!(
         !shown.contains("SPOOF") && !shown.contains("EVIL"),
         "{shown}"
