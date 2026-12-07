@@ -123,7 +123,7 @@ async fn atomic_write_file_segmented_request_budget_and_client_readback() {
                 }
                 other => panic!("unexpected write response: {other:?}"),
             }
-            let mut client = make_client().await;
+            let client = make_client().await;
             let read = client
                 .atomic_read_file(
                     server.local_mac(),

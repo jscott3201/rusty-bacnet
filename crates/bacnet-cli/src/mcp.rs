@@ -385,10 +385,9 @@ async fn serve_on<T: TransportPort + 'static>(
     let ops = Client::new(Arc::clone(&client), Arc::new(policy.request_limits()));
     let server = McpServer::new(Some(ops), policy, principal())?;
     let served = server.serve_stdio_until(shutdown_signal()).await;
-    // The server has let go of its `bacnet_ops` client, and with it this one.
-    if let Ok(mut client) = Arc::try_unwrap(client) {
-        client.stop().await?;
-    }
+    // Through the shared reference (#2637), so a stream or a cancel still
+    // holding the client doesn't leave the transport running.
+    client.stop().await?;
     Ok(served?)
 }
 

@@ -147,7 +147,7 @@ impl Rig {
     }
 
     async fn stop(self) {
-        let mut client = Arc::try_unwrap(self.client).ok().unwrap();
+        let client = Arc::try_unwrap(self.client).ok().unwrap();
         client.stop().await.unwrap();
     }
 }

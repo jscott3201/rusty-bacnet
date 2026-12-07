@@ -618,10 +618,9 @@ async fn the_cli_client_discovers_and_reads_a_server_on_the_trunk() {
         .await
         .unwrap();
     let mode = bacnet_transport::mstp::MstpExecutionMode::dedicated_thread();
-    let (mut client, diagnostics) =
-        build_client_on(client_line, &settings(CLIENT_MAC), 6000, 0, mode)
-            .await
-            .unwrap();
+    let (client, diagnostics) = build_client_on(client_line, &settings(CLIENT_MAC), 6000, 0, mode)
+        .await
+        .unwrap();
     assert_eq!(client.local_mac(), [CLIENT_MAC]);
     let style = bacnet_ops::target::AddressStyle::of(client.transport());
     assert_eq!(style, bacnet_ops::target::AddressStyle::Mstp);

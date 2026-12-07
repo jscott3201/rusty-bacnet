@@ -418,7 +418,7 @@ async fn discovery_self_check(
         ]
     };
 
-    let mut client = match BACnetClient::bip_builder()
+    let client = match BACnetClient::bip_builder()
         .interface(net.device_ip)
         .port(0)
         .broadcast_address(net.broadcast)

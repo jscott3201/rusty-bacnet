@@ -63,7 +63,7 @@ async fn seed_pending_transaction(client: &BACnetClient<LoopbackTransport>) {
 async fn client_stop_releases_coordinated_pending_transactions() {
     let (client_transport, _peer_transport) =
         LoopbackTransport::pair(CLIENT_MAC.to_vec(), ROUTER_MAC.to_vec());
-    let mut client = BACnetClient::start(ClientConfig::default(), client_transport)
+    let client = BACnetClient::start(ClientConfig::default(), client_transport)
         .await
         .unwrap();
     seed_pending_transaction(&client).await;
@@ -93,7 +93,7 @@ async fn initial_send_failure_cancels_the_exact_coordinated_lease() {
     let (client_transport, peer_transport) =
         LoopbackTransport::pair(CLIENT_MAC.to_vec(), ROUTER_MAC.to_vec());
     drop(peer_transport);
-    let mut client = BACnetClient::start(ClientConfig::default(), client_transport)
+    let client = BACnetClient::start(ClientConfig::default(), client_transport)
         .await
         .unwrap();
 
@@ -200,7 +200,7 @@ async fn client_uses_one_global_generation_safe_pool_across_direct_and_routed_pe
     }
     wait_for_active_count(&client, 0).await;
 
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
     client.stop().await.unwrap();
     peer_transport.stop().await.unwrap();
 }

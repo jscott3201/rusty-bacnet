@@ -21,7 +21,7 @@ fn bench_sc_mtls_read_property_latency(c: &mut Criterion) {
     let server_vmac = [0xA1; 6];
     let client_vmac = [0xA2; 6];
 
-    let (mut hub, mut server, mut client, server_mac) = rt.block_on(async {
+    let (mut hub, mut server, client, server_mac) = rt.block_on(async {
         let (hub, url) = start_sc_hub_mtls(&certs, hub_vmac).await;
 
         let server_transport = make_sc_transport_mtls(&url, &certs, server_vmac)
@@ -91,7 +91,7 @@ fn bench_sc_mtls_write_property_latency(c: &mut Criterion) {
     let server_vmac = [0xB1; 6];
     let client_vmac = [0xB2; 6];
 
-    let (mut hub, mut server, mut client, server_mac) = rt.block_on(async {
+    let (mut hub, mut server, client, server_mac) = rt.block_on(async {
         let (hub, url) = start_sc_hub_mtls(&certs, hub_vmac).await;
 
         let server_transport = make_sc_transport_mtls(&url, &certs, server_vmac)
@@ -165,7 +165,7 @@ fn bench_sc_mtls_rpm_latency(c: &mut Criterion) {
     let server_vmac = [0xC1; 6];
     let client_vmac = [0xC2; 6];
 
-    let (mut hub, mut server, mut client, server_mac) = rt.block_on(async {
+    let (mut hub, mut server, client, server_mac) = rt.block_on(async {
         let (hub, url) = start_sc_hub_mtls(&certs, hub_vmac).await;
 
         let server_transport = make_sc_transport_mtls(&url, &certs, server_vmac)

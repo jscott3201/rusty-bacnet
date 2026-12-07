@@ -138,7 +138,7 @@ fn link_cases() -> Vec<LinkCase> {
 #[tokio::test(start_paused = true)]
 async fn a_routed_request_through_a_group_router_is_refused_on_every_link() {
     for case in link_cases() {
-        let (mut client, sent, _inbound) = client_on(
+        let (client, sent, _inbound) = client_on(
             case.link,
             &case.local_mac,
             case.groups,
@@ -204,7 +204,7 @@ async fn a_routed_request_through_a_group_router_is_refused_on_every_link() {
 async fn a_bip6_router_vmac_is_never_a_group() {
     use bacnet_transport::bip6::Bip6Transport;
     let bip6 = Bip6Transport::new(std::net::Ipv6Addr::LOCALHOST, 0, Some(10));
-    let (mut client, sent, _inbound) = client_on(
+    let (client, sent, _inbound) = client_on(
         DataLink::Bip6,
         &[0, 0, 10],
         bip6.group_destinations(),
@@ -233,7 +233,7 @@ fn no_groups() -> GroupDestinations {
 /// unconfirmed request to one is left alone.
 #[tokio::test(start_paused = true)]
 async fn a_confirmed_request_to_a_remote_broadcast_form_is_refused_in_every_form() {
-    let (mut client, sent, _inbound) = client_on(
+    let (client, sent, _inbound) = client_on(
         DataLink::Mstp,
         &[1],
         no_groups(),
@@ -305,7 +305,7 @@ async fn a_confirmed_request_to_a_remote_broadcast_form_is_refused_in_every_form
 /// local broadcast form.
 #[tokio::test(start_paused = true)]
 async fn an_empty_router_is_refused() {
-    let (mut client, sent, _inbound) = client_on(
+    let (client, sent, _inbound) = client_on(
         DataLink::Mstp,
         &[1],
         no_groups(),
@@ -373,7 +373,7 @@ fn relayed_ack(frame: &bacnet_transport::test_transport::SentFrame, router: &[u8
 #[tokio::test(start_paused = true)]
 async fn a_request_by_local_broadcast_names_its_station_and_takes_the_relayed_answer() {
     let mstp_broadcast = GroupDestinations::new(|mac| mac == [0xFF]);
-    let (mut client, sent, inbound) = client_on(
+    let (client, sent, inbound) = client_on(
         DataLink::Mstp,
         &[1],
         mstp_broadcast,
@@ -429,7 +429,7 @@ async fn a_request_by_local_broadcast_names_its_station_and_takes_the_relayed_an
 /// this link's, and the request goes to its MAC.
 #[tokio::test(start_paused = true)]
 async fn a_request_by_local_broadcast_to_this_network_goes_to_the_station() {
-    let (mut client, sent, _inbound) = client_on(
+    let (client, sent, _inbound) = client_on(
         DataLink::Mstp,
         &[1],
         no_groups(),

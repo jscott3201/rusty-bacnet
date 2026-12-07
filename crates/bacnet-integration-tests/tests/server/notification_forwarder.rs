@@ -47,8 +47,8 @@ fn alarm(process_identifier: u32) -> EventNotificationRequest {
 #[tokio::test]
 async fn forwarder_relays_a_notification_between_clients_over_the_wire() {
     let mut server = make_server().await;
-    let mut sender = make_client().await;
-    let mut listener = make_client().await;
+    let sender = make_client().await;
+    let listener = make_client().await;
     let server_mac = server.local_mac().to_vec();
     let listener_mac = listener.local_mac().to_vec();
     let mut received = listener.event_notifications();

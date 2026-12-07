@@ -86,7 +86,7 @@ async fn endpoint_too_small_for_abort_fails_without_fallback_and_dispatch_contin
 async fn client_too_small_for_fixed_reply_never_falls_back() {
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut client = BACnetClient::start(ClientConfig::default(), port)
+    let client = BACnetClient::start(ClientConfig::default(), port)
         .await
         .unwrap();
     let mut a = f.peer(ca.tls("tiny"), Some((4, 8))).await;

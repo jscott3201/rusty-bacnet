@@ -11,7 +11,7 @@ use support::*;
 async fn standalone_client_replies_on_original_tls_socket() {
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut client = BACnetClient::start(ClientConfig::default(), port)
+    let client = BACnetClient::start(ClientConfig::default(), port)
         .await
         .unwrap();
     let mut peer = f.peer(ca.tls("A"), None).await;

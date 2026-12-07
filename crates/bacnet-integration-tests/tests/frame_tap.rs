@@ -104,7 +104,7 @@ async fn bip_read_property_and_bvlc_control_are_tapped() {
         .await
         .unwrap();
     let server_mac = server.local_mac().to_vec();
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .build()
@@ -175,7 +175,7 @@ async fn a_subscriber_that_never_reads_holds_nothing_up() {
         .await
         .unwrap();
     let server_mac = server.local_mac().to_vec();
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .build()
@@ -218,7 +218,7 @@ async fn bip6_read_property_and_address_resolution_are_tapped() {
         .build()
         .await
         .unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(77)))
         .build()
         .await
@@ -293,7 +293,7 @@ async fn mstp_token_ring_and_read_property_are_tapped() {
         .build()
         .await
         .unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await

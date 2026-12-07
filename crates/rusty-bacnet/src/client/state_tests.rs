@@ -193,30 +193,36 @@ async fn a_dropped_tie_forgets_its_handle_while_the_client_runs() {
     assert!(other.peek(|_| ()).is_none(), "a stop drops the rest");
 }
 
-/// A native stop that fails is recorded by the stop itself, so a stop()
-/// whose waiter went away still leaves the cause (#2617); a later stop,
-/// once the stray reference is gone, finishes.
+/// A stray reference to the low-level client, as a task a watch's hub
+/// aborted may hold a moment after its hub ended, no longer fails the stop
+/// (#2637): the stop goes through the shared reference, the client is
+/// stopped, and the stray holder's confirmed request is refused as one to a
+/// stopped client, with nothing sent.
 #[tokio::test]
-async fn a_failed_native_stop_is_recorded_without_a_waiter() {
+async fn a_stray_reference_does_not_hold_up_the_stop() {
     let state = running_client().await;
     let held = state.hold_core_for_test().await.expect("started");
-    state.closing.store(true, Ordering::Release);
-    let task = tokio::spawn(stop_native(Arc::clone(&state)));
-    let error = timeout(Duration::from_secs(3), task)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap_err();
-    assert!(error.to_string().contains("references remain"), "{error}");
-    assert!(
-        matches!(state.liveness(), Liveness::Failed(cause) if cause.contains("references remain"))
-    );
-    drop(held);
     timeout(Duration::from_secs(3), close(Arc::clone(&state)))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(state.liveness(), Liveness::Stopped);
+    let refused = held
+        .read_property(
+            &[127, 0, 0, 1, 0xBA, 0xC0][..],
+            bacnet_types::primitives::ObjectIdentifier::new(
+                bacnet_types::enums::ObjectType::DEVICE,
+                1,
+            )
+            .unwrap(),
+            bacnet_types::enums::PropertyIdentifier::OBJECT_NAME,
+            None,
+        )
+        .await;
+    assert!(
+        matches!(&refused, Err(Error::State(Lifecycle::Closed, _))),
+        "{refused:?}"
+    );
 }
 
 /// The `state` of the `BacnetStateError` a lifecycle check raised (#2819).

@@ -239,7 +239,7 @@ mod tests {
     async fn discover_without_a_scope_flag_is_a_local_broadcast() {
         let port = TestTransport::builder().local_mac(&BIP_LOCAL_MAC).build();
         let sent = port.sent();
-        let mut client = BACnetClient::start(ClientConfig::default(), port)
+        let client = BACnetClient::start(ClientConfig::default(), port)
             .await
             .unwrap();
         let cases: [(&[&'static str], Option<u16>, bool); 4] = [
@@ -298,7 +298,7 @@ mod tests {
 
         let port = TestTransport::builder().local_mac(&BIP_LOCAL_MAC).build();
         let sent = port.sent();
-        let mut client = BACnetClient::start(ClientConfig::default(), port)
+        let client = BACnetClient::start(ClientConfig::default(), port)
             .await
             .unwrap();
         let cases: [(&[&'static str], Option<u16>, bool); 4] = [

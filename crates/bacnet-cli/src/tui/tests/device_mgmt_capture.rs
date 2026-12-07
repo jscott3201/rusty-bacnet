@@ -59,7 +59,7 @@ async fn the_capture_masks_the_password_on_screen_and_in_the_export() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = lab_server(4322).await;
     let target = server.local_mac().to_vec();
-    let mut client = crate::transport::build_bip_client(&plan(None).args)
+    let client = crate::transport::build_bip_client(&plan(None).args)
         .await
         .unwrap();
     let (sink, mut events) = EventSink::channel(EVENT_CHANNEL_CAPACITY);

@@ -148,7 +148,7 @@ async fn erased_sc_preserves_heartbeat_retry_spacing_and_stop_cancels_pending_tl
         );
         drop(ws);
     }));
-    let mut client: BACnetClient<AnyTransport> = observe(
+    let client: BACnetClient<AnyTransport> = observe(
         "initial SC connection",
         Duration::from_secs(5),
         Box::pin(
@@ -213,7 +213,7 @@ async fn erased_sc_without_reconnect_does_not_redial() {
                 .is_err()
         );
     }));
-    let mut client = Box::pin(builder(&url, &certs).build_any()).await.unwrap();
+    let client = Box::pin(builder(&url, &certs).build_any()).await.unwrap();
     let AnyTransport::Sc(transport) = client.transport() else {
         panic!("expected SC");
     };

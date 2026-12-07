@@ -172,7 +172,7 @@ async fn stop(lab: Lab) {
         node_link,
         client,
         mut peer,
-        mut other,
+        other,
         ..
     } = lab;
     drop(client);

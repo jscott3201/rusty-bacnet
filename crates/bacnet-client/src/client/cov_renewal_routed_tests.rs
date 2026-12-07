@@ -230,7 +230,7 @@ async fn a_routed_subscription_renews_through_the_router_and_follows_its_station
     );
     ack(&router, invoke_id).await;
     cancel.await.unwrap().unwrap();
-    let Ok(mut client) = Arc::try_unwrap(client) else {
+    let Ok(client) = Arc::try_unwrap(client) else {
         panic!("managed subscription kept a client reference after stop");
     };
     client.stop().await.unwrap();
@@ -341,7 +341,7 @@ async fn an_address_keeps_the_router_it_started_with_after_its_row_goes() {
     ack(&router, invoke_id).await;
     cancel.await.unwrap().unwrap();
 
-    let Ok(mut client) = Arc::try_unwrap(client) else {
+    let Ok(client) = Arc::try_unwrap(client) else {
         panic!("managed subscription kept a client reference after stop");
     };
     client.stop().await.unwrap();

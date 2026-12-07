@@ -608,7 +608,7 @@ async fn main() {
         args.device
     );
 
-    let mut client = match BACnetClient::bip_builder()
+    let client = match BACnetClient::bip_builder()
         .interface(interface)
         .port(bind_port)
         .broadcast_address(broadcast)

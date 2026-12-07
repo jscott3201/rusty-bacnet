@@ -3,6 +3,8 @@ use super::dispatch_turn::{Turn, TurnOrder};
 use super::seat::{Inbound, Own};
 use super::*;
 use bacnet_network::layer::ReceivedNetworkControl;
+use futures_util::FutureExt;
+use futures_util::future::{Map, Shared};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::mpsc::error::TryRecvError;
@@ -67,27 +69,74 @@ impl ClientConfig {
     }
 }
 
-impl<T: TransportPort> BACnetClient<T> {
-    fn abort_owned_tasks(&self) {
-        for task in [
-            &self.dispatch_task,
-            &self.network_number_task,
-            &self.device_purge_task,
+/// A task the client owns: how to abort it, and its join, which any number
+/// of stops can wait on at once through a shared reference (#2637). Nothing
+/// is taken out of it, so a stop that is cancelled leaves the join for the
+/// next, and a stop beside another waits for the same end.
+pub(super) struct OwnedTask {
+    pub(super) abort: tokio::task::AbortHandle,
+    joined: Shared<Map<JoinHandle<()>, Ended>>,
+}
+
+/// What a join's result is reduced to: the task ended, however it ended.
+type Ended = fn(Result<(), tokio::task::JoinError>);
+
+impl OwnedTask {
+    fn new(task: JoinHandle<()>) -> Self {
+        let ended: Ended = |_| ();
+        Self {
+            abort: task.abort_handle(),
+            joined: task.map(ended).shared(),
+        }
+    }
+
+    /// Wait until the task has ended and its future has gone.
+    async fn joined(&self) {
+        self.joined.clone().await;
+    }
+}
+
+/// The tasks a client owns (see [`OwnedTask`]).
+pub(super) struct OwnedTasks {
+    pub(super) dispatch: OwnedTask,
+    /// The local Number work, on a link that takes the Number controls.
+    pub(super) number: Option<OwnedTask>,
+    /// Purges devices not heard from; see [`spawn_device_purge`].
+    pub(super) purge: OwnedTask,
+}
+
+impl OwnedTasks {
+    fn each(&self) -> impl Iterator<Item = &OwnedTask> {
+        [
+            Some(&self.dispatch),
+            self.number.as_ref(),
+            Some(&self.purge),
         ]
         .into_iter()
         .flatten()
-        {
-            task.abort();
+    }
+
+    fn abort(&self) {
+        for task in self.each() {
+            task.abort.abort();
         }
     }
 }
 
-async fn join_owned_task(slot: &mut Option<JoinHandle<()>>) {
-    // A canceled stop retains the join and its network Arc until it completes.
-    if let Some(task) = slot.as_mut() {
-        let _ = task.await;
+impl<T: TransportPort> BACnetClient<T> {
+    fn abort_owned_tasks(&self) {
+        if let Some(tasks) = &self.tasks {
+            tasks.abort();
+        }
     }
-    *slot = None;
+
+    /// The tasks this client owns, for tests to watch.
+    #[cfg(test)]
+    pub(super) fn owned_tasks(&self) -> &OwnedTasks {
+        self.tasks
+            .as_deref()
+            .expect("a started client owns its tasks")
+    }
 }
 
 /// The dispatch loop's network controls, read without waiting: see the
@@ -442,9 +491,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             i_have_tx,
             network_report_tx,
             routing_query,
-            dispatch_task: Some(dispatch_task),
-            network_number_task,
-            device_purge_task: Some(device_purge_task),
+            tasks: Some(Box::new(OwnedTasks {
+                dispatch: OwnedTask::new(dispatch_task),
+                number: network_number_task.map(OwnedTask::new),
+                purge: OwnedTask::new(device_purge_task),
+            })),
             seg_ack_senders,
             cleanup_tx,
             #[cfg(test)]
@@ -757,13 +808,24 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// (#2617). A client on a seat ([`Self::start_on_seat`]) stops only
     /// itself: the node that owns the link stops the transport, and this
     /// client's calls fail once it has.
-    /// Canceling this waiter retains task joins for a subsequent stop.
-    pub async fn stop(&mut self) -> Result<(), Error> {
-        self.abort_owned_tasks();
-        join_owned_task(&mut self.network_number_task).await;
-        join_owned_task(&mut self.dispatch_task).await;
-        join_owned_task(&mut self.device_purge_task).await;
-        self.tsm.lock().cancel_all_transactions();
+    ///
+    /// Through a shared reference (#2637), so a client shared behind an
+    /// `Arc` stops while other holders still have it. From the stop's
+    /// start, a confirmed request is refused before anything is sent
+    /// ([`Error::State`] with [`Lifecycle::Closed`]), and one still waiting
+    /// for its answer ends at once with [`Error::RequestCutOff`]; nothing
+    /// would answer it once dispatch has gone. Stopping again, or beside
+    /// another stop, is safe: each waits for the same tasks to end. A stop
+    /// that is cancelled leaves the task joins it had not finished to the
+    /// next.
+    pub async fn stop(&self) -> Result<(), Error> {
+        self.tsm.lock().stop_client();
+        if let Some(tasks) = &self.tasks {
+            tasks.abort();
+            for task in tasks.each() {
+                task.joined().await;
+            }
+        }
         // The segmented requests the client was reassembling end with it.
         let reassembly = self.tsm.lock().request_reassembly.take();
         if let Some(reassembly) = reassembly {
@@ -796,3 +858,7 @@ impl<T: TransportPort> Drop for BACnetClient<T> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "shared_stop_tests.rs"]
+mod shared_stop_tests;

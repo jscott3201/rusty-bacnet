@@ -58,7 +58,7 @@ async fn negative_ack_zero_advances_past_the_acknowledged_segment() {
         ..ClientConfig::default()
     };
     config.requests = config.requests.with_apdu_retries(2);
-    let mut client = BACnetClient::start(config, client_transport).await.unwrap();
+    let client = BACnetClient::start(config, client_transport).await.unwrap();
 
     let request_server_mac = server_mac.clone();
     let service_data: Vec<u8> = (0u8..100).collect();
@@ -150,7 +150,7 @@ async fn segmented_request_ignores_stale_negative_ack_zero_after_progress() {
         ..ClientConfig::default()
     };
     config.requests = config.requests.with_apdu_retries(2);
-    let mut client = BACnetClient::start(config, client_transport).await.unwrap();
+    let client = BACnetClient::start(config, client_transport).await.unwrap();
 
     let request_server_mac = server_mac.clone();
     let service_data: Vec<u8> = (0..260).map(|i| (i % 251) as u8).collect();
@@ -324,7 +324,7 @@ async fn start_three_segment_request(
         proposed_window_size: 2,
         ..ClientConfig::default()
     };
-    let mut client = BACnetClient::start(config, client_transport).await.unwrap();
+    let client = BACnetClient::start(config, client_transport).await.unwrap();
 
     let request_server_mac = server_mac.clone();
     let service_data: Vec<u8> = (0..payload_len).map(|i| i as u8).collect();
@@ -605,7 +605,7 @@ async fn lost_first_ack_recovers_via_negative_ack_zero() {
         proposed_window_size: 1,
         ..ClientConfig::default()
     };
-    let mut client = BACnetClient::start(config, client_transport).await.unwrap();
+    let client = BACnetClient::start(config, client_transport).await.unwrap();
 
     let request_server_mac = server_mac.clone();
     let service_data: Vec<u8> = (0u8..100).collect();
