@@ -31,15 +31,15 @@
 //! libFuzzer stands in for the rest: no panic or overflow (the target builds
 //! with debug assertions), no allocation past its limit.
 
-use bacnet_transport::sc::{ScConnection, ScConnectionState};
-use bacnet_transport::sc_frame::admission::{
+use bacnet_sc_codec::admission::{
     connect_message_error, control_envelope_error, first_must_understand_destination_option_marker,
     missing_npdu_payload,
 };
-use bacnet_transport::sc_frame::{
+use bacnet_sc_codec::{
     BROADCAST_VMAC, ScBvlcResult, ScFunction, ScMessage, decode_sc_bvlc_result, decode_sc_message,
     encode_sc_message,
 };
+use bacnet_transport::sc::{ScConnection, ScConnectionState};
 use bytes::BytesMut;
 
 /// The most options one list may hold.

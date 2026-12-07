@@ -1499,9 +1499,9 @@ calls themselves, and fails unless both come to the same outcome.
 The NPDU, router core and transport fuzz crates (#2851) each hold a
 reference reading of their wire layouts, written without the crate's code,
 and compare the decoders against it. The transport's builds the crate
-without `sc-tls`, so none of the TLS stack, and reaches the BACnet/SC
-receive-admission checks through its hidden `test-support` feature
-(`bacnet_transport::sc_frame::admission`, not a stable API).
+without `sc-tls`, so none of the TLS stack, and takes the BACnet/SC message
+codec and its receive-admission checks from `bacnet-sc-codec`
+(`bacnet_sc_codec::admission`).
 The oracle of each target is in the doc comment at the top of its file (for
 the object crate's targets, of its `src/lib.rs`; for the NPDU, router core
 and transport targets, of the module in `src/` that the target calls).
@@ -1576,11 +1576,11 @@ Postponed handled as an abandoned request within five.
 `crates/bacnet-time/**`, `crates/bacnet-npdu/**`,
 `crates/bacnet-router-core/**`,
 `crates/bacnet-encoding/**`, `crates/bacnet-services/**`,
-`crates/bacnet-types/**`, the transport's BACnet/SC and Ethernet code (its
-fuzz crate, `src/sc_frame.rs` and `src/sc_frame/**`,
+`crates/bacnet-types/**`, `crates/bacnet-sc-codec/**`, the transport's
+BACnet/SC and Ethernet code (its fuzz crate, `src/sc_frame.rs`,
 `src/sc/connection.rs`, `src/sc/source_admission.rs`, `src/sc_limits.rs`,
-`src/ethernet/**`, and its `Cargo.toml`, which holds the `test-support`
-feature), the object crate's persistence code (its fuzz
+`src/ethernet/**`, and its `Cargo.toml`, which holds the features the fuzz
+crate builds with), the object crate's persistence code (its fuzz
 crate, `tests/support/restore*.rs`, `src/**/*persistence*.rs`,
 `src/log_persistence/**`, `src/audit/persistence/**`, the durable file
 plumbing in `src/durable.rs` and `src/durable/**`, and its `Cargo.toml`,

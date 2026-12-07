@@ -58,6 +58,14 @@ name = "bacnet-npdu"
 version = "0.16.0"
 
 [[package]]
+name = "bacnet-sc-codec"
+version = "0.16.0"
+dependencies = [
+ "bacnet-types",
+ "bytes",
+]
+
+[[package]]
 name = "bacnet-time"
 version = "0.13.1"
 
@@ -71,6 +79,7 @@ dependencies = [
  "bacnet-mstp-codec",
  "bacnet-mstp-core",
  "bacnet-npdu",
+ "bacnet-sc-codec",
  "bacnet-time",
  "bacnet-types",
  "bytes",
@@ -384,6 +393,7 @@ dependencies = [
 name = "transport-fuzz"
 version = "0.0.0"
 dependencies = [
+ "bacnet-sc-codec",
  "bacnet-transport",
  "bacnet-types",
  "bytes",
