@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use bacnet_types::MacAddr;
+use bacnet_types::data_link::DataLink;
 use bacnet_types::error::Error;
 
 use super::{LinkHandles, LinkNode, LinkSpec, OpenLink};
@@ -171,6 +172,10 @@ impl<S: SerialPort> LinkSpec for MstpLink<S> {
     /// This station: a binding may not name it.
     fn binding_reference(&self) -> Option<u8> {
         Some(self.config.this_station)
+    }
+
+    fn data_link(&self) -> Option<DataLink> {
+        Some(DataLink::Mstp)
     }
 
     fn peer_mac(peer: &u8) -> MacAddr {

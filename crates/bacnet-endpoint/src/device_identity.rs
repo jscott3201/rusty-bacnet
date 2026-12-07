@@ -58,21 +58,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             return Ok(());
         };
         let identity = identity.resolve(self.local_receive_capacity)?;
-        // A BACnet/SC device can't claim revision 24 yet (#2852), whichever
-        // way the session serves.
-        for link in &self.data_links {
-            identity.protocol_revision().check_data_link(*link)?;
-        }
-        // Its BACnet/SC ports against the link, here so that an identity
-        // given after an SC builder's checks, or to a session built on an SC
-        // transport by hand, is held to them too (#2852). Beside a router's
-        // BACnet/SC port the VMAC is the router's, unknown here.
-        if self.data_links.contains(&DataLink::Sc) {
-            bacnet_objects::device_identity::check_sc_link_ports(
-                identity.network_ports(),
-                self.sc_vmac.as_ref().map(MacAddr::as_slice),
-            )?;
-        }
+        self.check_identity_links(&identity)?;
         // Validate before replacing configuration or constructing an object.
         if let Some(database) = &self.database {
             let database = database.read().await;
@@ -103,9 +89,36 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     }
 }
 
+impl<T: TransportPort + 'static> EndpointSession<T> {
+    /// `identity` against the kinds of link the node's transport reports,
+    /// which the start checks and a [`NodeBuilder`](super::NodeBuilder)'s
+    /// build checks too.
+    pub(super) fn check_identity_links(
+        &self,
+        identity: &bacnet_objects::DeviceIdentity,
+    ) -> Result<(), Error> {
+        // A BACnet/SC device can't claim revision 24 yet (#2852), whichever
+        // way the session serves.
+        for link in &self.data_links {
+            identity.protocol_revision().check_data_link(*link)?;
+        }
+        // Its BACnet/SC ports against the link, here so that an identity
+        // given after an SC builder's checks, or to a session built on an SC
+        // transport by hand, is held to them too (#2852). Beside a router's
+        // BACnet/SC port the VMAC is the router's, unknown here.
+        if self.data_links.contains(&DataLink::Sc) {
+            bacnet_objects::device_identity::check_sc_link_ports(
+                identity.network_ports(),
+                self.sc_vmac.as_ref().map(MacAddr::as_slice),
+            )?;
+        }
+        Ok(())
+    }
+}
+
 /// A start refused for its Device storage path: `why`. Owned text, as it
 /// names the path.
-fn storage_refused(path: &std::path::Path, why: &str) -> Error {
+pub(super) fn storage_refused(path: &std::path::Path, why: &str) -> Error {
     Error::InvalidConfig(Refusal::text(format!(
         "device storage path {} is for the Device the session builds from its identity: {why}",
         path.display()
@@ -151,20 +164,27 @@ impl<T: TransportPort + 'static> Drop for IdentityPreparation<'_, T> {
     }
 }
 
+/// A node has two holders of a segment timeout until the builders are
+/// reshaped (#2928): its identity, which stays the source, and its request
+/// settings. One set in the settings must be the identity's.
+pub(super) fn segment_timeout_agrees(
+    identity: &bacnet_objects::DeviceIdentity,
+    requests: bacnet_types::request_settings::RequestSettings,
+) -> Result<(), Error> {
+    let stated = Duration::from_millis(identity.apdu_segment_timeout_ms());
+    if requests.segment_timeout_is_set() && requests.segment_timeout() != stated {
+        return Err(segment_timeouts_differ(requests.segment_timeout(), stated));
+    }
+    Ok(())
+}
+
 impl<T: TransportPort + 'static> EndpointSession<T> {
-    /// A node has two holders of a segment timeout until the builders are
-    /// reshaped (#2928): its identity, which stays the source, and its
-    /// request settings. One set in the settings must be the identity's.
+    /// [`segment_timeout_agrees`], of the session's identity and settings.
     fn check_segment_timeout(&self) -> Result<(), Error> {
-        let Some(identity) = &self.identity else {
-            return Ok(());
-        };
-        let requests = self.config.requests;
-        let stated = Duration::from_millis(identity.apdu_segment_timeout_ms());
-        if requests.segment_timeout_is_set() && requests.segment_timeout() != stated {
-            return Err(segment_timeouts_differ(requests.segment_timeout(), stated));
+        match &self.identity {
+            Some(identity) => segment_timeout_agrees(identity, self.config.requests),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     pub(super) async fn prepare_start(
@@ -182,7 +202,6 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         };
         // The full server the session will build, refused before anything
         // changes (#2617).
-        preparation.session.default_server();
         preparation.session.check_server_builder()?;
         preparation.session.prepare_identity().await?;
         preparation.session.check_server_settings().await?;

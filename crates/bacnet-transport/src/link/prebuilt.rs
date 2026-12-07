@@ -1,6 +1,7 @@
 //! [`Prebuilt`]: the link spec for a transport the caller built.
 
 use bacnet_types::MacAddr;
+use bacnet_types::data_link::DataLink;
 use bacnet_types::error::Error;
 
 use super::{LinkHandles, LinkNode, LinkSpec, OpenLink};
@@ -76,6 +77,11 @@ impl<T: TransportPort + 'static> LinkSpec for Prebuilt<T> {
     /// `None`: the transport's own address is read once it has started.
     fn binding_reference(&self) -> Option<MacAddr> {
         None
+    }
+
+    /// The transport's own answer.
+    fn data_link(&self) -> Option<DataLink> {
+        self.transport.data_link()
     }
 
     fn peer_mac(peer: &MacAddr) -> MacAddr {

@@ -17,8 +17,12 @@ mod test_rows;
 #[cfg(test)]
 mod wrapped_session_tests;
 
+/// The link specs a [`NodeBuilder`] is generic over, and what an opened
+/// link gives ([`Node::link`]): `bacnet_transport::link`, re-exported so a
+/// caller need not name that crate.
+pub use bacnet_transport::link;
 pub use identity::{DeviceIdentity, NetworkPortEntry, build_database_with_extra};
 pub use session::{
-    EndpointSession, PolicyCountersSnapshot, RequestSettings, SessionConfig, SessionExit,
-    SessionRole, StartError,
+    EndpointSession, Node, NodeBuilder, NodeCounters, PolicyCountersSnapshot, RequestSettings,
+    SessionConfig, SessionExit, SessionRole, StartError, read_only_server,
 };

@@ -41,16 +41,16 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 
 use bacnet_objects::database::ObjectDatabase;
-use bacnet_server::server::{__endpoint_start_refused as start_refused, StartError};
+use bacnet_server::server::StartError;
 use std::sync::Arc;
 
 use bacnet_transport::bbmd_lookup::BbmdResolver;
 use bacnet_transport::bip::{BipMode, BipMulticast, BipTransport};
-use bacnet_transport::link::{BipLink, LinkNode, OpenLink};
+use bacnet_transport::link::{BipLink, LinkNode};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 
-use crate::session::{EndpointSession, SessionConfig, SessionRole};
+use crate::session::{EndpointSession, NodeBuilder, NodeSettings, SessionRole};
 
 /// Concrete B/IP endpoint builder.
 ///
@@ -58,24 +58,13 @@ use crate::session::{EndpointSession, SessionConfig, SessionRole};
 /// server builders. A session it builds reads a BBMD's tables through
 /// [`EndpointSession::bvlc_tables`]; the BVLC writes stay on
 /// [`BipTransport`].
+///
+/// It forwards to [`NodeBuilder`] over a [`BipLink`] and goes once its
+/// callers have moved there (#2617).
 pub struct BipEndpointBuilder {
-    interface: Ipv4Addr,
-    port: u16,
-    broadcast_address: Ipv4Addr,
-    share_port_by_address: bool,
-    share_wildcard_port: bool,
-    role: SessionRole,
-    session: SessionConfig,
-    database: Option<ObjectDatabase>,
-    device_storage_path: Option<std::path::PathBuf>,
-    registered_network_port: Option<ObjectIdentifier>,
-    identity: Option<crate::identity::DeviceIdentity>,
-    source_audit_bindings: Vec<(ObjectIdentifier, SocketAddrV4)>,
-    source_audit_routed: crate::session::RoutedBindings,
-    mode: BipMode,
-    multicast: Option<BipMulticast>,
-    release_previous_bbmd: bool,
-    bbmd_resolver: Option<Arc<dyn BbmdResolver>>,
+    /// The node builder this one forwards to (#2617), with the session's
+    /// role in its settings.
+    node: NodeBuilder<BipLink>,
 }
 
 impl BipEndpointBuilder {
@@ -87,23 +76,10 @@ impl BipEndpointBuilder {
     /// the interface address.
     pub fn new(interface: Ipv4Addr, port: u16, broadcast_address: Ipv4Addr) -> Self {
         Self {
-            interface,
-            port,
-            broadcast_address,
-            share_port_by_address: false,
-            share_wildcard_port: false,
-            role: SessionRole::Both,
-            session: SessionConfig::default(),
-            database: None,
-            device_storage_path: None,
-            registered_network_port: None,
-            identity: None,
-            source_audit_bindings: Vec::new(),
-            source_audit_routed: Vec::new(),
-            mode: BipMode::Normal,
-            multicast: None,
-            release_previous_bbmd: false,
-            bbmd_resolver: None,
+            node: NodeBuilder::with_settings(
+                BipLink::new(interface, port, broadcast_address),
+                Box::new(NodeSettings::legacy(SessionRole::Both)),
+            ),
         }
     }
 
@@ -114,7 +90,7 @@ impl BipEndpointBuilder {
     /// [`BipTransport::set_share_port_by_address`](bacnet_transport::bip::BipTransport::set_share_port_by_address)
     /// for what changes.
     pub fn share_port_by_address(mut self, enabled: bool) -> Self {
-        self.share_port_by_address = enabled;
+        self.node.link = self.node.link.share_port_by_address(enabled);
         self
     }
 
@@ -125,48 +101,49 @@ impl BipEndpointBuilder {
     /// on it. See
     /// [`BipTransport::set_share_wildcard_port`](bacnet_transport::bip::BipTransport::set_share_wildcard_port).
     pub fn share_wildcard_port(mut self, enabled: bool) -> Self {
-        self.share_wildcard_port = enabled;
+        self.node.link = self.node.link.share_wildcard_port(enabled);
         self
     }
 
     /// Selects the composed roles (default [`Both`](SessionRole::Both)).
     pub fn role(mut self, role: SessionRole) -> Self {
-        self.role = role;
+        self.node.settings.legacy_role = Some(role);
         self
     }
 
     /// Sets the bounded queue capacity for every ingress/egress queue.
     ///
-    /// Must be greater than zero; [`build_session`](Self::build_session)
-    /// fails otherwise via [`EndpointSession::new`].
+    /// Must be greater than zero;
+    /// [`build_session`](Self::build_session) refuses zero.
     pub fn queue_capacity(mut self, capacity: usize) -> Self {
-        self.session.queue_capacity = capacity;
+        self.node = self.node.queue_capacity(capacity);
         self
     }
 
     /// Sets the node's APDU timeout and retries (default 6000 ms and 3; see
-    /// [`SessionConfig::requests`]): the client roles' request timing, and
+    /// [`SessionConfig::requests`](crate::session::SessionConfig::requests)): the client roles' request timing, and
     /// a full server's confirmed notifications and its Device's
     /// APDU_Timeout and Number_Of_APDU_Retries. A timeout of zero, or of
     /// more than `u32::MAX` ms, fails the build.
     pub fn client_timers(mut self, timeout_ms: u64, retries: u8) -> Self {
-        self.session.requests = self
-            .session
-            .requests
-            .with_apdu_timeout(std::time::Duration::from_millis(timeout_ms))
-            .with_apdu_retries(retries);
+        let requests = self.node.settings.requests;
+        self.node = self.node.requests(
+            requests
+                .with_apdu_timeout(std::time::Duration::from_millis(timeout_ms))
+                .with_apdu_retries(retries),
+        );
         self
     }
 
     /// Least time between the client role's confirmed requests to one
     /// destination (default 0: no pacing). See
-    /// [`SessionConfig::requests`]; more than an hour fails
+    /// [`SessionConfig::requests`](crate::session::SessionConfig::requests); more than an hour fails
     /// [`build_session`](Self::build_session).
     pub fn min_request_interval_ms(mut self, ms: u64) -> Self {
-        self.session.requests = self
-            .session
-            .requests
-            .with_min_request_interval(std::time::Duration::from_millis(ms));
+        let requests = self.node.settings.requests;
+        self.node = self
+            .node
+            .requests(requests.with_min_request_interval(std::time::Duration::from_millis(ms)));
         self
     }
 
@@ -175,7 +152,7 @@ impl BipEndpointBuilder {
     /// Build it from the same identity passed to
     /// [`device`](Self::device) so Device readback agrees with I-Am.
     pub fn database(mut self, db: ObjectDatabase) -> Self {
-        self.database = Some(db);
+        self.node = self.node.database(db);
         self
     }
 
@@ -183,8 +160,7 @@ impl BipEndpointBuilder {
     /// at `path` (#2730), a relative one resolved against the current
     /// directory here; see [`EndpointSession::with_device_storage_path`].
     pub fn device_storage_path(mut self, path: impl Into<std::path::PathBuf>) -> Self {
-        let path = path.into();
-        self.device_storage_path = Some(std::path::absolute(&path).unwrap_or(path));
+        self.node = self.node.device_storage_path(path);
         self
     }
 
@@ -192,7 +168,7 @@ impl BipEndpointBuilder {
     /// transport, in whichever single mode it runs (normal, foreign device or
     /// BBMD). Declaring an identity entry alone does not register it.
     pub fn registered_network_port(mut self, oid: ObjectIdentifier) -> Self {
-        self.registered_network_port = Some(oid);
+        self.node = self.node.registered_network_port(oid);
         self
     }
 
@@ -203,7 +179,7 @@ impl BipEndpointBuilder {
     /// from that resolved identity. A supplied database is preserved and its
     /// selected Device must match. No additional socket is created.
     pub fn device(mut self, identity: crate::identity::DeviceIdentity) -> Self {
-        self.identity = Some(identity);
+        self.node = self.node.device(identity);
         self
     }
 
@@ -220,7 +196,7 @@ impl BipEndpointBuilder {
         device: ObjectIdentifier,
         address: SocketAddrV4,
     ) -> Self {
-        self.source_audit_bindings.push((device, address));
+        self.node = self.node.source_audit_device_binding(device, address);
         self
     }
 
@@ -237,7 +213,9 @@ impl BipEndpointBuilder {
         network: u16,
         mac: bacnet_types::MacAddr,
     ) -> Self {
-        self.source_audit_routed.push((device, network, mac, false));
+        self.node = self
+            .node
+            .source_audit_routed_device_binding(device, network, mac);
         self
     }
 
@@ -250,7 +228,9 @@ impl BipEndpointBuilder {
         network: u16,
         mac: bacnet_types::MacAddr,
     ) -> Self {
-        self.source_audit_routed.push((device, network, mac, true));
+        self.node = self
+            .node
+            .source_audit_routed_one_station_binding(device, network, mac);
         self
     }
 
@@ -260,7 +240,7 @@ impl BipEndpointBuilder {
     /// [`BipTransport::enable_bbmd`]. A registered Network Port reports the
     /// mode in `BACnet_IP_Mode`.
     pub fn mode(mut self, mode: BipMode) -> Self {
-        self.mode = mode;
+        self.node.link = self.node.link.mode(mode);
         self
     }
 
@@ -271,7 +251,7 @@ impl BipEndpointBuilder {
     /// Network Port serves the group as `BACnet_IP_Multicast_Address`
     /// (#941).
     pub fn multicast(mut self, multicast: Option<BipMulticast>) -> Self {
-        self.multicast = multicast;
+        self.node.link = self.node.link.multicast(multicast);
         self
     }
 
@@ -283,7 +263,7 @@ impl BipEndpointBuilder {
     /// counts [`EndpointSession::foreign_registration`] then shows. Ignored,
     /// with a warning, in the other modes.
     pub fn release_previous_bbmd(mut self, release: bool) -> Self {
-        self.release_previous_bbmd = release;
+        self.node.link = self.node.link.release_previous_bbmd(release);
         self
     }
 
@@ -291,7 +271,7 @@ impl BipEndpointBuilder {
     /// system's resolver (#1852, #2307). See
     /// [`BipTransport::set_bbmd_resolver`].
     pub fn bbmd_resolver(mut self, resolver: Arc<dyn BbmdResolver>) -> Self {
-        self.bbmd_resolver = Some(resolver);
+        self.node.link = self.node.link.bbmd_resolver(resolver);
         self
     }
 
@@ -302,40 +282,11 @@ impl BipEndpointBuilder {
     /// Network Port registration, source Audit route data or a Device
     /// storage path. Those require [`build_session`](Self::build_session).
     pub fn build_transport(self) -> Result<BipTransport, Error> {
-        self.open_link().map(|open| open.transport)
-    }
-
-    /// Opens this builder's B/IP link through its link spec
-    /// ([`BipLink`], #2928): the transport with every pre-start control
-    /// applied, and its handles. Refuses what
-    /// [`build_transport`](Self::build_transport) refuses.
-    fn open_link(self) -> Result<OpenLink<BipTransport>, Error> {
-        if self.registered_network_port.is_some() {
-            return Err(Error::invalid_config(
-                "Network Port registration requires build_session()",
-            ));
-        }
-        if self.device_storage_path.is_some() {
-            return Err(Error::invalid_config(
-                "a Device storage path requires build_session()",
-            ));
-        }
-        if !self.source_audit_bindings.is_empty() || !self.source_audit_routed.is_empty() {
-            return Err(Error::invalid_config(
-                "source Audit route data requires build_session()",
-            ));
-        }
-        let mut link = BipLink::new(self.interface, self.port, self.broadcast_address)
-            .share_port_by_address(self.share_port_by_address)
-            .share_wildcard_port(self.share_wildcard_port)
-            .mode(self.mode)
-            .multicast(self.multicast)
-            .release_previous_bbmd(self.release_previous_bbmd);
-        if let Some(resolver) = self.bbmd_resolver {
-            link = link.bbmd_resolver(resolver);
-        }
         // A B/IP link reads nothing of the node's identity.
-        link.open_now(LinkNode::silent())
+        self.node
+            .transport_only()?
+            .open_now(LinkNode::silent())
+            .map(|open| open.transport)
     }
 
     /// Builds an unstarted session (caller drives `start()`/`stop()` once).
@@ -368,19 +319,10 @@ impl BipEndpointBuilder {
         self,
         wrap: impl FnOnce(BipTransport) -> U,
     ) -> Result<EndpointSession<U>, StartError> {
-        let mut handles = None;
-        let mut endpoint = self.compose(|builder| {
-            let open = builder.open_link()?;
-            handles = Some(open.handles);
-            Ok(wrap(open.transport))
-        })?;
-        if let Some(handles) = handles {
-            let bip = handles.bip;
-            endpoint.bip_status = bip.as_ref().map(|bip| bip.status.clone());
-            endpoint.bip_tables = bip.map(|bip| bip.tables);
-            endpoint.frame_tap = handles.frame_tap;
-        }
-        Ok(endpoint)
+        self.node.build_with(|link, node| {
+            let (transport, handles) = crate::session::open_parts(link.open_now(node)?);
+            Ok((wrap(transport), handles))
+        })
     }
 
     /// Builds the session [`build_session`](Self::build_session) would, over
@@ -393,59 +335,10 @@ impl BipEndpointBuilder {
         self,
         transport: T,
     ) -> Result<EndpointSession<T>, StartError> {
-        self.compose(|builder| {
-            builder.build_transport()?;
-            Ok(transport)
+        self.node.build_with(|link, node| {
+            link.open_now(node)?;
+            Ok((transport, bacnet_transport::link::LinkHandles::default()))
         })
-    }
-
-    /// Validates the session-owned configuration (source Audit routes and
-    /// the session settings) and takes it out of the builder, then hands the
-    /// rest of the builder to `transport` and composes the session over the
-    /// transport it returns. Every refusal hands back the database (#2766).
-    fn compose<T: bacnet_transport::port::TransportPort + 'static>(
-        mut self,
-        transport: impl FnOnce(Self) -> Result<T, Error>,
-    ) -> Result<EndpointSession<T>, StartError> {
-        let bindings = std::mem::take(&mut self.source_audit_bindings);
-        let routed = std::mem::take(&mut self.source_audit_routed);
-        let checked = crate::source_audit::recipient::SourceRoutes::new(
-            &bindings,
-            SocketAddrV4::new(self.broadcast_address, self.port),
-        )
-        .and_then(|routes| routes.bind_routed(&routed))
-        .and_then(|_| self.session.validate());
-        if let Err(error) = checked {
-            return Err(start_refused(error, self.database.take()));
-        }
-        let role = self.role;
-        let session = self.session.clone();
-        let database = self.database.take();
-        let device_storage_path = self.device_storage_path.take();
-        let identity = self.identity.take();
-        let registered_network_port = self.registered_network_port.take();
-        // The transport's own refusals (a multicast group) come here, with
-        // the database still the caller's.
-        let built = transport(self).and_then(|link| EndpointSession::new(link, role, session));
-        let mut endpoint = match built {
-            Ok(endpoint) => endpoint,
-            Err(error) => return Err(start_refused(error, database)),
-        };
-        if let Some(db) = database {
-            endpoint = endpoint.with_database(db);
-        }
-        if let Some(path) = device_storage_path {
-            endpoint = endpoint.with_device_storage_path(path);
-        }
-        if let Some(id) = identity {
-            endpoint = endpoint.device(id);
-        }
-        if let Some(oid) = registered_network_port {
-            endpoint = endpoint.with_registered_network_port(oid);
-        }
-        endpoint.source_audit_bindings = bindings;
-        endpoint.source_audit_routed_bindings = routed;
-        Ok(endpoint)
     }
 }
 
