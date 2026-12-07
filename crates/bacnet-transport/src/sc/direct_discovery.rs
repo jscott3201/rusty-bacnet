@@ -566,9 +566,11 @@ impl<W: WebSocketPort> DirectShared<W> {
     }
 
     /// Give up a socket dialled to `uri` that is no route: back the URI
-    /// off first, so the sends that come during the goodbye go by the hub,
-    /// then count its delay again from the goodbye's end, which a peer that
-    /// never answers can put past it (#2852).
+    /// off first, so sends during the goodbye go by the hub while its delay
+    /// lasts, then count the delay again from the goodbye's end, so a sender
+    /// that waits for each reply doesn't redial. A goodbye that outlasts the
+    /// delay (a peer that never answers) leaves its end open to a concurrent
+    /// send, whose failed dial then lengthens the delay (#2852).
     async fn give_up(&self, uri: &str, ws: &DirectSocket<W>, wait: Duration, answer: Duration) {
         self.note_direct_failure(uri).await;
         LinkEnd::Retired.say_goodbye(ws, wait, answer).await;

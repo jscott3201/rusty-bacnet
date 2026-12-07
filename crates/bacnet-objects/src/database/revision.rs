@@ -101,7 +101,9 @@ impl ObjectDatabase {
     /// own [`check_claim`](BACnetObject::check_claim) answers. The ports
     /// are judged before any object is told the claim, so that refusal, or
     /// a port's read that panics, leaves every object at the claim it
-    /// held; each port's Network_Type is read as it is judged.
+    /// held; each port's Network_Type is read as it is judged. A port whose
+    /// read panics only once it is told the new claim still panics after
+    /// the other objects were told it.
     ///
     /// Every object is told `revision` first
     /// ([`BACnetObject::tell_claim`], which a wrapper forwards), then
