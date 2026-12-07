@@ -27,9 +27,10 @@
 //!   passed over) and its lock tried. Held, the file is a live writer's and
 //!   the name is passed over. Free, and still the file at the name, it is a
 //!   leftover: removed while the probe holds the lock, and the name tried
-//!   once more. A lock that fails for any reason but a filesystem without
-//!   locks passes the name over, for a writer too, which never writes an
-//!   unlocked file there. A name still taken is passed over for the next
+//!   once more. A probe whose lock fails for any reason but a filesystem
+//!   without locks passes the name over; a writer whose lock fails so never
+//!   writes an unlocked file: it removes its new file and the publish fails
+//!   with that error. A name still taken is passed over for the next
 //!   count; after a few, the publish fails with an error that says so, never
 //!   [`io::ErrorKind::AlreadyExists`], which means only that a creation
 //!   found its target there.
@@ -303,18 +304,19 @@ fn create_temporary(
     path: &Path,
     names: &mut impl FnMut() -> Candidate,
 ) -> io::Result<(PathBuf, File)> {
-    let mut lock_failure = None;
     for _ in 0..TEMPORARY_NAMES {
         let candidate = names();
-        let created = match create_locked(options, &candidate.path, &mut lock_failure) {
+        let created = match create_locked(options, &candidate.path, path) {
             Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => {
                 if candidate.leftover_if_taken && clear_leftover(&candidate.path) {
-                    // Once more. Any failure passes the name over: another
-                    // writer took it again, or on Windows the leftover is
-                    // still pending deletion behind a scanner's handle.
-                    create_locked(options, &candidate.path, &mut lock_failure)
-                        .ok()
-                        .flatten()
+                    // Once more. A failed lock fails the publish; any other
+                    // failure passes the name over: another writer took it
+                    // again, or on Windows the leftover is still pending
+                    // deletion behind a scanner's handle.
+                    match create_locked(options, &candidate.path, path) {
+                        Err(error) if lock_failed(&error) => return Err(error),
+                        created => created.ok().flatten(),
+                    }
                 } else {
                     None
                 }
@@ -325,43 +327,67 @@ fn create_temporary(
             return Ok((candidate.path, file));
         }
     }
-    let taken = format!(
+    Err(io::Error::other(format!(
         "no free name for a temporary file beside {}: {TEMPORARY_NAMES} names tried were taken",
         path.display()
-    );
-    Err(io::Error::other(match lock_failure {
-        Some(error) => format!("{taken} or could not be locked (last: {error})"),
-        None => taken,
-    }))
+    )))
 }
 
-/// Create the temporary file `path` new as `options` say and lock it, so
-/// that a probe ([`clear_leftover`]) takes it for a live writer's. `None`
-/// leaves the name: a probe got in between the creation and the lock (it
-/// may remove the file and take the name), or the lock failed for a reason
-/// other than a filesystem without locks (put in `lock_failure`), and the
-/// file is never written unlocked. That file goes at once if a probe can
-/// lock it, as a later one would. On a filesystem without locks the file
-/// goes unlocked.
-fn create_locked(
-    options: &Options,
-    path: &Path,
-    lock_failure: &mut Option<io::Error>,
-) -> io::Result<Option<File>> {
-    let failure = {
-        let file = options.create(path)?;
-        match file.try_lock() {
-            Err(TryLockError::WouldBlock) => return Ok(None),
-            Err(TryLockError::Error(error)) if !lock_unsupported(&error) => error,
-            Ok(()) | Err(TryLockError::Error(_)) => {
-                return Ok(still_at(&file, path).then_some(file));
-            }
-        }
-        // The file closes here, before the probe opens it.
+/// Create the temporary file `path` new as `options` say, beside `target`,
+/// and lock it, so that a probe ([`clear_leftover`]) takes it for a live
+/// writer's. `None` leaves the name to a probe that got in between the
+/// creation and the lock (it may remove the file and take the name). A lock
+/// that fails for any other reason than a filesystem without locks fails
+/// the publish with that error, never writing an unlocked file: the file
+/// goes first if it is still the one at the name, so a fault that lasts (a
+/// lock daemon that stays down) leaves nothing behind. On a filesystem
+/// without locks the file goes unlocked.
+fn create_locked(options: &Options, path: &Path, target: &Path) -> io::Result<Option<File>> {
+    let file = options.create(path)?;
+    let locked = file.try_lock();
+    #[cfg(test)]
+    let locked = if WRITER_LOCK_FAILS.take() {
+        Err(TryLockError::Error(io::Error::other(
+            "injected lock failure",
+        )))
+    } else {
+        locked
     };
-    *lock_failure = Some(failure);
-    clear_leftover(path);
-    Ok(None)
+    let error = match locked {
+        Err(TryLockError::WouldBlock) => return Ok(None),
+        Err(TryLockError::Error(error)) if !lock_unsupported(&error) => error,
+        Ok(()) | Err(TryLockError::Error(_)) => return Ok(still_at(&file, path).then_some(file)),
+    };
+    if still_at(&file, path) {
+        let _ = fs::remove_file(path);
+    }
+    Err(io::Error::new(
+        error.kind(),
+        LockFailed(format!(
+            "cannot lock a temporary file beside {}, so nothing was written: {error}",
+            target.display()
+        )),
+    ))
+}
+
+/// A writer's lock that failed for another reason than a filesystem
+/// without locks.
+#[derive(Debug)]
+struct LockFailed(String);
+
+impl fmt::Display for LockFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for LockFailed {}
+
+/// Whether `error` is a writer's failed lock ([`LockFailed`]).
+fn lock_failed(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<LockFailed>())
 }
 
 /// Whether a lock failed only because the filesystem has no advisory locks
@@ -445,6 +471,8 @@ fn clear_leftover(path: &Path) -> bool {
 thread_local! {
     /// A test's step between a probe's open and its lock, run once.
     static PROBE_OPENED: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    /// Fail a writer's next lock, as a lock daemon that is down would.
+    static WRITER_LOCK_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The file at `path` for a lock probe, opened as itself: for reading and

@@ -291,6 +291,25 @@ fn a_fifo_at_a_leftover_name_is_passed_over() {
     assert!(kept.file_type().is_fifo());
 }
 
+/// A writer whose lock fails for another reason than a filesystem without
+/// locks fails the publish at once with that error, naming the target,
+/// and leaves the old file and no temporary file: no other name is tried.
+#[test]
+fn a_writers_failed_lock_fails_the_publish_and_leaves_nothing() {
+    let dir = Scratch::new();
+    let path = dir.join("state");
+    publish(&path, b"old", Options::replace()).unwrap();
+    WRITER_LOCK_FAILS.set(true);
+    let error = publish(&path, b"new", Options::replace()).unwrap_err();
+    assert!(!error.in_place());
+    let message = error.to_string();
+    assert!(message.contains("injected lock failure"), "{message}");
+    assert!(message.contains(&path.display().to_string()), "{message}");
+    assert!(lock_failed(&error.into_io_error()));
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert_eq!(dir.names(), ["state"]);
+}
+
 /// Only a filesystem without advisory locks lets a file go unlocked (a
 /// writer's) or a leftover go untested (a probe's); every other lock
 /// failure says nothing about the file.
