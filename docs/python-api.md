@@ -5446,7 +5446,9 @@ write_every_scheduled_action=True)` sets Write_Every_Scheduled_Action (#2853),
 and the Schedule then writes at every scheduled action: each time another
 time-value or Schedule_Default comes into effect, even with the value already
 written, including one that a change of the server's clock brings into
-effect (seen at the next once-a-minute pass). The property reads False
+effect (seen at the next once-a-minute pass). A NULL entry is an action too:
+one that hands control to Schedule_Default writes it again even when it was
+in effect already. The property reads False
 unless set and a client may write it. Below 24 the Schedule has no such
 property, and `True` raises `ValueError` naming revision 24.
 

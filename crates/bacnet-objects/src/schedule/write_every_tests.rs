@@ -368,3 +368,159 @@ fn an_entry_that_came_in_out_of_service_is_written_on_the_return() {
     assert_eq!(pass(&mut schedule, monday(), at(12, 31)), Some(real(21.0)));
     assert_eq!(pass(&mut schedule, monday(), at(12, 32)), None);
 }
+
+/// A special event of `period` and `priority` with one time-value.
+fn event(period: BACnetCalendarEntry, priority: u64, entry: BACnetTimeValue) -> BACnetSpecialEvent {
+    BACnetSpecialEvent {
+        period: SpecialEventPeriod::CalendarEntry(period),
+        list_of_time_values: vec![entry],
+        event_priority: priority,
+    }
+}
+
+/// Every Monday.
+fn mondays() -> BACnetCalendarEntry {
+    BACnetCalendarEntry::WeekNDay(BACnetWeekNDay {
+        month: 0xFF,
+        week_of_month: 0xFF,
+        day_of_week: 1,
+    })
+}
+
+/// One date: `day` of September 2026.
+fn september(day: u8, day_of_week: u8) -> BACnetCalendarEntry {
+    BACnetCalendarEntry::Date(Date {
+        year: 126,
+        month: 9,
+        day,
+        day_of_week,
+    })
+}
+
+/// Write the whole Exception_Schedule as a client does.
+fn write_exceptions(schedule: &mut ScheduleObject, events: &[BACnetSpecialEvent]) {
+    let elements = events.iter().map(|e| special_event(e).unwrap()).collect();
+    schedule
+        .write_property(
+            PropertyIdentifier::EXCEPTION_SCHEDULE,
+            None,
+            PropertyValue::List(elements),
+            None,
+        )
+        .unwrap();
+}
+
+/// Write Monday's Weekly_Schedule as a client does.
+fn write_monday(schedule: &mut ScheduleObject, entries: &[BACnetTimeValue]) {
+    schedule
+        .write_property(
+            PropertyIdentifier::WEEKLY_SCHEDULE,
+            Some(1),
+            daily_schedule(entries).unwrap(),
+            None,
+        )
+        .unwrap();
+}
+
+/// An action is known by its content (#2882): a write of Exception_Schedule
+/// that puts another event first moves the one in effect to index 2, and
+/// it is still the same action. A write of Monday that puts an entry before
+/// the one in effect moves it in the day's list, and it is the same action
+/// too. Under TRUE neither writes the value again.
+#[test]
+fn an_entry_moved_by_a_write_is_the_same_action() {
+    let mut schedule = occupancy(R24, true);
+    let holiday = event(mondays(), 5, tv(at(10, 0), real(25.0)));
+    write_exceptions(&mut schedule, core::slice::from_ref(&holiday));
+    assert_eq!(pass(&mut schedule, monday(), at(10, 30)), Some(real(25.0)));
+    assert_eq!(pass(&mut schedule, monday(), at(10, 31)), None);
+    let christmas = event(september(25, 5), 3, tv(at(9, 0), real(30.0)));
+    write_exceptions(&mut schedule, &[christmas, holiday]);
+    assert_eq!(pass(&mut schedule, monday(), at(10, 32)), None);
+
+    let mut schedule = occupancy(R24, true);
+    assert_eq!(pass(&mut schedule, monday(), at(8, 30)), Some(real(21.0)));
+    write_monday(
+        &mut schedule,
+        &[
+            tv(at(7, 0), real(19.0)),
+            tv(at(8, 0), real(21.0)),
+            tv(at(12, 0), real(21.0)),
+            tv(at(17, 0), real(18.0)),
+        ],
+    );
+    assert_eq!(pass(&mut schedule, monday(), at(8, 31)), None);
+}
+
+/// Another event written into the slot of the one in effect is a new
+/// action, though its entry starts at the same time with the same value:
+/// written again under TRUE only. So is another weekly entry with the same
+/// value in place of the one in effect.
+#[test]
+fn another_entry_in_the_same_place_is_a_new_action() {
+    for every in [false, true] {
+        let again = every.then_some(real(25.0));
+        let mut schedule = occupancy(R24, every);
+        write_exceptions(
+            &mut schedule,
+            &[event(mondays(), 5, tv(at(10, 0), real(25.0)))],
+        );
+        assert_eq!(pass(&mut schedule, monday(), at(10, 30)), Some(real(25.0)));
+        // Monday 14 September itself, at a better priority.
+        let today = event(september(14, 1), 4, tv(at(10, 0), real(25.0)));
+        write_exceptions(&mut schedule, &[today]);
+        assert_eq!(pass(&mut schedule, monday(), at(10, 31)), again, "{every}");
+        assert_eq!(pass(&mut schedule, monday(), at(10, 32)), None);
+
+        let mut schedule = occupancy(R24, every);
+        assert_eq!(pass(&mut schedule, monday(), at(8, 30)), Some(real(21.0)));
+        write_monday(
+            &mut schedule,
+            &[tv(at(8, 15), real(21.0)), tv(at(17, 0), real(18.0))],
+        );
+        let again = every.then_some(real(21.0));
+        assert_eq!(pass(&mut schedule, monday(), at(8, 31)), again, "{every}");
+    }
+}
+
+/// Under TRUE a NULL time-value coming into effect is an action (decided
+/// for #2853): the second of two NULLs writes Schedule_Default again,
+/// though it was in effect already. So does a special event's NULL that
+/// hands control back to the weekly entry in effect below it. FALSE writes
+/// neither, the value being unchanged.
+#[test]
+fn a_null_coming_into_effect_is_an_action() {
+    for every in [false, true] {
+        let mut schedule = occupancy(R24, every);
+        schedule
+            .set_weekly_schedule(
+                0,
+                vec![
+                    tv(at(8, 0), real(21.0)),
+                    tv(at(12, 0), PropertyValue::Null),
+                    tv(at(13, 0), PropertyValue::Null),
+                ],
+            )
+            .unwrap();
+        assert_eq!(pass(&mut schedule, monday(), at(8, 0)), Some(real(21.0)));
+        assert_eq!(pass(&mut schedule, monday(), at(12, 0)), Some(real(18.0)));
+        assert_eq!(pass(&mut schedule, monday(), at(12, 59)), None);
+        assert_eq!(
+            pass(&mut schedule, monday(), at(13, 0)),
+            every.then_some(real(18.0)),
+            "{every}"
+        );
+        assert_eq!(pass(&mut schedule, monday(), at(13, 1)), None);
+
+        let mut schedule = occupancy(R24, every);
+        let null = tv(at(10, 0), PropertyValue::Null);
+        write_exceptions(&mut schedule, &[event(mondays(), 5, null)]);
+        assert_eq!(pass(&mut schedule, monday(), at(9, 0)), Some(real(21.0)));
+        assert_eq!(
+            pass(&mut schedule, monday(), at(10, 0)),
+            every.then_some(real(21.0)),
+            "{every}"
+        );
+        assert_eq!(pass(&mut schedule, monday(), at(10, 1)), None);
+    }
+}

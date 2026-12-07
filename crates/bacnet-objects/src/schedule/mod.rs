@@ -621,7 +621,8 @@ impl ScheduleRunner for ScheduleObject {
         // Another entry in effect than at the last pass, whether the clock
         // ran on or was set: written whatever its value while
         // Write_Every_Scheduled_Action is TRUE (`write_every.rs`).
-        let new_action = self.last_action.replace(action) != Some(action);
+        let new_action = self.last_action.as_ref() != Some(&action);
+        self.last_action = Some(action);
         let every = new_action && self.write_every_scheduled_action;
         if !entered && !self.rewrite_owed && !every && value == self.present_value {
             // Nothing new for the list; offer the value again only to the

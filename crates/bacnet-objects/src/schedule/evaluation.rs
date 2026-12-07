@@ -145,32 +145,61 @@ impl ScheduleTargetOutcome {
     }
 }
 
-/// The entry a Schedule's value comes from, and the day it is in effect on:
-/// one scheduled action (#2853). Two passes that find the same one are in
-/// the same action; a pass that finds another has seen a new time-value or
+/// The entry a Schedule's value comes from, the day it is in effect on, and
+/// the latest NULL time-value that handed control down to it: one scheduled
+/// action (#2853). Two passes that find the same one are in the same
+/// action; a pass that finds another has seen a new time-value or
 /// Schedule_Default take effect, whether the clock ran on to it or was set
 /// to it. With Write_Every_Scheduled_Action TRUE that is written even when
 /// the value repeats (Addendum 135-2020bv).
 ///
+/// An action is known by what it is, not where it sits in the arrays
+/// (#2882): a special event by its period and priority, a time-value by its
+/// time. So a write of Exception_Schedule that moves the event in effect to
+/// another index starts no action, and another event put in its place
+/// starts one even when its entry starts at the same time.
+///
+/// A NULL time-value coming into effect is an action as well (decided for
+/// #2853): one that hands control to Schedule_Default starts a new action
+/// even while Schedule_Default is in effect already, and one that hands it
+/// to an entry already in effect below it does too.
+///
 /// The day is part of it because each day's calculation starts at
 /// midnight (Clause 12.24.4): an entry of the next day, or Schedule_Default
 /// again from midnight, is a new action even where it looks the same.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ScheduledAction {
     day: SpecificDate,
     source: ActionSource,
+    handed_down: Option<ActionSource>,
 }
 
-/// Where a [`ScheduledAction`]'s value comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A time-value of a Schedule, or Schedule_Default: where a
+/// [`ScheduledAction`]'s value comes from, or the NULL that handed control
+/// down to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ActionSource {
-    /// A time-value of the special event at this place in
-    /// Exception_Schedule, by the time it starts.
-    Exception { event: usize, starts: Time },
+    /// A time-value of a special event, by the event's period and priority
+    /// and the time it starts.
+    Exception {
+        period: SpecialEventPeriod,
+        priority: u64,
+        starts: Time,
+    },
     /// A time-value of the day's Weekly_Schedule, by the time it starts.
     Weekly { starts: Time },
     /// Schedule_Default: no time-value of either schedule has a value now.
     Default,
+}
+
+impl ActionSource {
+    fn exception(event: &BACnetSpecialEvent, entry: &BACnetTimeValue) -> Self {
+        Self::Exception {
+            period: event.period.clone(),
+            priority: event.event_priority,
+            starts: entry.time,
+        }
+    }
 }
 
 impl ScheduleObject {
@@ -202,54 +231,106 @@ impl ScheduleObject {
         if !self.effective_period.contains(today) {
             return None;
         }
-        let mut exception: Option<(u64, usize, &BACnetTimeValue)> = None;
+        let in_effect = |event: &BACnetSpecialEvent| match &event.period {
+            SpecialEventPeriod::CalendarEntry(entry) => entry.matches(today),
+            SpecialEventPeriod::CalendarReference(calendar) => calendar_active(*calendar),
+        };
+        // The event in control, with its index for the tie-break alone.
+        let mut control: Option<(usize, &BACnetSpecialEvent, &BACnetTimeValue)> = None;
         for (index, event) in self.exception_schedule.iter().enumerate() {
             // Iterating in array order, a later event wins only with a
             // strictly better priority.
-            if exception.is_some_and(|(best, _, _)| best <= event.event_priority) {
+            if control.is_some_and(|(_, best, _)| best.event_priority <= event.event_priority) {
                 continue;
             }
-            let in_effect = match &event.period {
-                SpecialEventPeriod::CalendarEntry(entry) => entry.matches(today),
-                SpecialEventPeriod::CalendarReference(calendar) => calendar_active(*calendar),
-            };
-            if !in_effect {
+            if !in_effect(event) {
                 continue;
             }
-            if let Some(entry) = current_entry(&event.list_of_time_values, time) {
-                exception = Some((event.event_priority, index, entry));
+            if let Some(entry) = latest_entry(&event.list_of_time_values, time).filter(not_null) {
+                control = Some((index, event, entry));
             }
         }
-        let (value, source) = match exception {
-            Some((_, event, entry)) => (
-                &entry.value,
-                ActionSource::Exception {
-                    event,
-                    starts: entry.time,
-                },
-            ),
+        // The NULL that handed control down: the latest one in effect in an
+        // event that outranks the one in control, or in any event when none
+        // is, and then in the weekly entry.
+        let mut handed = None;
+        for (index, event) in self.exception_schedule.iter().enumerate() {
+            let outranks = control.is_none_or(|(best_index, best, _)| {
+                (event.event_priority, index) < (best.event_priority, best_index)
+            });
+            if !outranks || !in_effect(event) {
+                continue;
+            }
+            if let Some(entry) =
+                latest_entry(&event.list_of_time_values, time).filter(|entry| !not_null(entry))
+            {
+                keep_latest(&mut handed, entry.time, event.event_priority, || {
+                    ActionSource::exception(event, entry)
+                });
+            }
+        }
+        let (value, source) = match control {
+            Some((_, event, entry)) => (&entry.value, ActionSource::exception(event, entry)),
             None => {
                 let weekly = &self.weekly_schedule[usize::from(today.weekday() - 1)];
-                match current_entry(weekly, time) {
-                    Some(entry) => (&entry.value, ActionSource::Weekly { starts: entry.time }),
+                match latest_entry(weekly, time) {
+                    Some(entry) if not_null(&entry) => {
+                        (&entry.value, ActionSource::Weekly { starts: entry.time })
+                    }
+                    Some(entry) => {
+                        // Ranked below every special event.
+                        keep_latest(&mut handed, entry.time, u64::MAX, || ActionSource::Weekly {
+                            starts: entry.time,
+                        });
+                        (&self.schedule_default, ActionSource::Default)
+                    }
                     None => (&self.schedule_default, ActionSource::Default),
                 }
             }
         };
-        Some((value.clone(), ScheduledAction { day: today, source }))
+        let action = ScheduledAction {
+            day: today,
+            source,
+            handed_down: handed.map(|(_, source)| source),
+        };
+        Some((value.clone(), action))
     }
 }
 
-/// The entry of a list of time-values in effect at `time`: the latest at or
-/// before `time`, or `None` before the first entry or when that entry's
-/// value is NULL.
-fn current_entry(entries: &[BACnetTimeValue], time: Time) -> Option<&BACnetTimeValue> {
-    let key = |t: &Time| (t.hour, t.minute, t.second, t.hundredths);
+/// A time as it orders within a day.
+type TimeKey = (u8, u8, u8, u8);
+
+fn key(time: &Time) -> TimeKey {
+    (time.hour, time.minute, time.second, time.hundredths)
+}
+
+/// The entry of a list of time-values in effect at `time`, NULL or not: the
+/// latest at or before `time`, or `None` before the first entry.
+fn latest_entry(entries: &[BACnetTimeValue], time: Time) -> Option<&BACnetTimeValue> {
     entries
         .iter()
         .filter(|entry| key(&entry.time) <= key(&time))
         .max_by_key(|entry| key(&entry.time))
-        .filter(|entry| entry.value != PropertyValue::Null)
+}
+
+/// Whether a time-value has a value: a NULL one hands control to the next
+/// source.
+fn not_null(entry: &&BACnetTimeValue) -> bool {
+    entry.value != PropertyValue::Null
+}
+
+/// Keep in `latest` the NULL time-value that came into effect last, the one
+/// of the better event priority on a tie (the weekly entry ranks last).
+fn keep_latest(
+    latest: &mut Option<((TimeKey, core::cmp::Reverse<u64>), ActionSource)>,
+    starts: Time,
+    priority: u64,
+    source: impl FnOnce() -> ActionSource,
+) {
+    let rank = (key(&starts), core::cmp::Reverse(priority));
+    if latest.as_ref().is_none_or(|(held, _)| *held < rank) {
+        *latest = Some((rank, source()));
+    }
 }
 
 /// Check one list of time-values: each time specific (VALUE_OUT_OF_RANGE),

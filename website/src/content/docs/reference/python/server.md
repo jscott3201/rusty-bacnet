@@ -729,7 +729,9 @@ BacnetProtocolError and nothing is registered.
 which protocol revision 24 added: with it True the Schedule writes
 its references each time another time-value or Schedule\_Default
 comes into effect, a clock change included, even when the value is
-the one already written; False writes only a change of value. A
+the one already written (a NULL entry that hands control to
+Schedule\_Default writes it again); False writes only a change of
+value. A
 server claiming 24 serves the property (False unless set, and
 writable); below 24 it has none, and True raises ValueError naming
 24.

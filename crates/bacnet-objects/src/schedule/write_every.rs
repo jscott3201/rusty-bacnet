@@ -15,6 +15,11 @@
 //!
 //! - The default. It names none; a Schedule starts FALSE, which is how a
 //!   Schedule without the property behaves.
+//! - A NULL time-value. Under TRUE it is an action like any other time-value
+//!   that comes into effect: one that hands control to Schedule_Default
+//!   writes Schedule_Default even when that was in effect already, so two
+//!   NULLs in a day write it twice (a lead decision for #2853, the strict
+//!   reading). FALSE writes only a change, as before.
 //! - Writability. Table 12-28 marks the row O, with no W, and the
 //!   conformance rules at the start of Clause 12 leave it to each
 //!   implementation whether such a property takes writes. Here it does,
