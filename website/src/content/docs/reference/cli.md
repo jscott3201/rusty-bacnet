@@ -21,7 +21,7 @@ Some commands and options need a Cargo feature; their entries below say which. T
 | 1 | It failed while running, for example a timeout or an error from the device |
 | 2 | The arguments did not parse, or a password from `--password-stdin`, `BACNET_PASSWORD` or the password prompt was refused; nothing is sent. Also plain `bacnet` where the terminal UI can't open |
 | 3 | `sc-check` could not complete |
-| 4 | The write guard refused the command (`--allow-write` or `--yes` missing; for `write` and `writem`, also no usable `--profile`, its workspace in use, or a T2 or T3 change `--accept-tier` doesn't cover off a terminal); nothing is written |
+| 4 | The write guard refused the command (`--allow-write` or `--yes` missing; for `write` and `writem`, also no usable `--profile`, its workspace in use, a write for a person only off a terminal, or a T2 or T3 change `--accept-tier` doesn't cover off a terminal); nothing is written |
 | 5 | `sc-check --connect`: the credentials passed the offline checks, but the dial, or its configuration, failed |
 
 ## Names and targets
@@ -63,7 +63,7 @@ BACnet command-line tool.
 These options go before or after the command, except `--routed-path-limit`, `--no-tui` and `--version`, which go before it. Each command also takes `-h` or `--help`.
 
 - `--allow-write`: Let commands that change a device run: writes, object and file changes, alarm acknowledgment, time sync and unregister, and (with --yes or a typed confirmation) communication control and reinitialize. A write or writem also needs --profile, and above T1 a typed confirmation or --accept-tier. The TUI ignores it: its writes need an armed write session.
-- `--accept-tier <TIER>`: Send a write or writem of this tier or lower without a typed confirmation: t2 accepts T1 and T2 changes, t3 every tier. Off a terminal a T2 or T3 change needs it; --allow-write alone covers T1. One of `t2`, `t3`.
+- `--accept-tier <TIER>`: Send a write or writem of this tier or lower without a typed confirmation: t2 accepts T1 and T2 changes, t3 every tier but a write for a person only (a Command object's Present\_Value), which goes only at a terminal. Off a terminal a T2 or T3 change needs it; --allow-write alone covers T1. One of `t2`, `t3`.
 - `--yes`: Confirm communication control and reinitialize without typing the target; they need it when stdin is not a terminal. It never stands in for --accept-tier.
 - `-i, --interface <INTERFACE>`: Network interface IP address to bind (omit to bind all of them; the TUI asks which).
 - `-p, --port <PORT>`: BACnet UDP port. Default: `47808`.

@@ -2,11 +2,15 @@
 //! checked before anything is sent: its transport sends the writes, its
 //! write policy says whether they may go and at what danger, and its
 //! workspace keeps the ledger and the audit log, so the TUI on the same
-//! profile lists and reverts them.
+//! profile lists and reverts them. The workspace is taken (its lock, its
+//! ledger) here too, before any runtime, transport or client is built.
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use bacnet_tool::class::Class;
+use bacnet_tool::safety::desk::Desk;
+use bacnet_tool::safety::ledger::Origin;
 
 use crate::args::{Cli, Command};
 use crate::core::guard::{Reason, Refusal};
@@ -30,13 +34,15 @@ pub(crate) struct Workspace {
     pub(crate) local: String,
 }
 
-/// A loaded profile: its workspace, and the transport the writes go by.
-#[derive(Clone)]
+/// A loaded profile: its workspace, its desk, and the transport the
+/// writes go by.
 pub(crate) struct WriteProfile {
     /// Where the writes are recorded.
     pub(crate) workspace: Workspace,
     /// The profile's transport, used in place of the command line's.
     pub(crate) args: TransportArgs,
+    /// The workspace's desk, under its lock, until the write takes it.
+    pub(crate) desk: Mutex<Option<Desk>>,
 }
 
 /// The transport settings may hold credentials, so only the workspace is
@@ -50,13 +56,17 @@ impl std::fmt::Debug for WriteProfile {
 }
 
 /// Load the profile a `write` or `writem` names into `cli`, from the store
-/// `store` opens; any other command is left alone. Refused, with nothing
-/// sent, without `--profile`, beside transport flags, for a profile that
-/// can't be loaded, one the TUI never authorized (or whose write policy
-/// was raised since), or one whose policy is `writes = "never"`.
+/// `store` opens, and take its workspace for `principal` (the OS user);
+/// any other command is left alone. Refused, with nothing sent, without
+/// `--profile`, beside transport flags, for a profile that can't be
+/// loaded, one the TUI never authorized (or whose write policy was raised
+/// since), or one whose policy is `writes = "never"`; for a principal the
+/// ledger can't name; and while another front end holds the workspace, or
+/// its ledger can't be used ([`super::desk::open`]).
 pub(crate) fn load(
     cli: &mut Cli,
     store: impl FnOnce() -> Result<Store, String>,
+    principal: String,
 ) -> Result<(), Refusal> {
     let (command, name) = match &cli.command {
         Some(Command::Write { profile, .. }) => ("write", profile.clone()),
@@ -137,6 +147,18 @@ pub(crate) fn load(
             );
         }
     };
+    // Checked before the workspace is touched, as the MCP server checks
+    // its principal before it starts: the ledger refuses an entry that
+    // names one it can't (#2988).
+    let origin = Origin::cli(principal.as_str());
+    if let Some(rule) = origin.broken_rule() {
+        let who = origin.who();
+        let why = format!(
+            "the OS user (USER, or USERNAME) can't be named in the write ledger: {who} breaks \
+             its rule that {rule}"
+        );
+        return refuse(Reason::PrincipalUnusable, vec![], why);
+    }
     let (transport, local) = crate::core::writer::local(&args);
     let workspace = Workspace {
         name,
@@ -145,7 +167,12 @@ pub(crate) fn load(
         transport,
         local,
     };
-    cli.write_profile = Some(Box::new(WriteProfile { workspace, args }));
+    let desk = super::desk::open(&workspace, command, principal)?;
+    cli.write_profile = Some(Box::new(WriteProfile {
+        workspace,
+        args,
+        desk: Mutex::new(Some(desk)),
+    }));
     Ok(())
 }
 

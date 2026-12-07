@@ -21,7 +21,7 @@ use super::site::{ClientLimits, Quirks, Server, Site, bounded, hub_port};
 use super::writes::{LAB, LAB_MAC, WRITE_PROPERTY_MULTIPLE, ao1, arm, audit, modal, options};
 use super::writes::{slot, writes_sent};
 use super::*;
-use crate::commands::write::desk::{Asked, Done, Request, send};
+use crate::commands::write::desk::{Asked, Done, Request, open, send};
 use crate::commands::write::profile::Workspace;
 use crate::core::guard::tier_tests::Typed;
 use crate::core::guard::{Policy, Reason, Refusal};
@@ -36,7 +36,7 @@ use crate::tui::safety::Change;
 const CLI_MAC: [u8; 6] = [10, 0, 0, 2, 0xBA, 0xC0];
 
 /// Profile `lab`'s workspace in `dir`.
-fn workspace(dir: &Path, dangerous: bool) -> Workspace {
+pub(super) fn workspace(dir: &Path, dangerous: bool) -> Workspace {
     Workspace {
         name: "lab".into(),
         dir: dir.to_owned(),
@@ -47,7 +47,7 @@ fn workspace(dir: &Path, dangerous: bool) -> Workspace {
 }
 
 /// A one-shot client on `site`'s hub.
-async fn one_shot(site: &Site) -> BACnetClient<TestTransport> {
+pub(super) async fn one_shot(site: &Site) -> BACnetClient<TestTransport> {
     let client = BACnetClient::generic_builder()
         .transport(hub_port(&site.hub, [10, 0, 0, 2], Quirks::default()))
         .apdu_timeout_ms(2_000);
@@ -55,12 +55,12 @@ async fn one_shot(site: &Site) -> BACnetClient<TestTransport> {
 }
 
 /// The lab site, with no profile of its own: the TUI holds no workspace.
-async fn site() -> Site {
+pub(super) async fn site() -> Site {
     Site::start_with(vec![Server::lab(100, LAB)], ClientLimits::default()).await
 }
 
 /// `object`'s Present_Value set to `value` at `priority`.
-fn pv(object: ObjectIdentifier, value: &str, priority: Option<u8>) -> Asked {
+pub(super) fn pv(object: ObjectIdentifier, value: &str, priority: Option<u8>) -> Asked {
     Asked {
         object,
         property: PropertyIdentifier::PRESENT_VALUE,
@@ -70,13 +70,13 @@ fn pv(object: ObjectIdentifier, value: &str, priority: Option<u8>) -> Asked {
     }
 }
 
-fn av1() -> ObjectIdentifier {
+pub(super) fn av1() -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::ANALOG_VALUE, 1).unwrap()
 }
 
 /// `writes` as a `write` (one) or a `writem` (more), under
 /// `--allow-write`, `--accept-tier` at `accept` and `--yes` as given.
-fn request(writes: Vec<Asked>, accept: Option<Tier>, yes: bool) -> Request {
+pub(super) fn request(writes: Vec<Asked>, accept: Option<Tier>, yes: bool) -> Request {
     let batch = writes.len() > 1;
     Request {
         command: if batch { "writem" } else { "write" },
@@ -92,7 +92,7 @@ fn request(writes: Vec<Asked>, accept: Option<Tier>, yes: bool) -> Request {
 
 /// Send `request` to the lab device, by its address alone, from `client`
 /// on profile `lab` in `dir`, answering through `typed`.
-async fn wrote(
+pub(super) async fn wrote(
     client: &BACnetClient<TestTransport>,
     dir: &Path,
     dangerous: bool,
@@ -103,12 +103,24 @@ async fn wrote(
         address: DeviceAddress::local(&LAB_MAC).unwrap(),
         instance: None,
     };
-    let workspace = workspace(dir, dangerous);
-    boxed(|| send(client, &workspace, &to, request, typed)).await
+    sent_to(client, &workspace(dir, dangerous), to, request, typed).await
+}
+
+/// Send `request` to `to` from `client` on `workspace`, its desk opened
+/// first, as the write guard opens it before the transport is built.
+pub(super) async fn sent_to(
+    client: &BACnetClient<TestTransport>,
+    workspace: &Workspace,
+    to: Destination,
+    request: Request,
+    typed: &mut Typed,
+) -> Result<Done, Box<dyn std::error::Error>> {
+    let mut desk = open(workspace, request.command, principal())?;
+    boxed(|| send(client, workspace, &mut desk, &to, request, typed)).await
 }
 
 /// The refusal a send came to.
-fn refusal(result: Result<Done, Box<dyn std::error::Error>>) -> Refusal {
+pub(super) fn refusal(result: Result<Done, Box<dyn std::error::Error>>) -> Refusal {
     match result {
         Ok(done) => panic!("sent: {done:?}"),
         Err(error) => *error
@@ -118,7 +130,7 @@ fn refusal(result: Result<Done, Box<dyn std::error::Error>>) -> Refusal {
 }
 
 /// Every audit record of event `event`.
-fn records(dir: &Path, event: &str) -> Vec<Value> {
+pub(super) fn records(dir: &Path, event: &str) -> Vec<Value> {
     audit(dir)
         .into_iter()
         .filter(|record| record["event"] == event)
@@ -301,7 +313,9 @@ async fn priority_6_needs_a_dangerous_profile() {
 
 /// While the TUI holds the profile's workspace a one-shot write is
 /// refused before anything is sent, not even the device's instance read,
-/// and the refusal is audited as the CLI's.
+/// and the refusal is audited as the CLI's. (Here the client is built
+/// first; `tests/cli_write_tiers.rs` shows the real command refused before
+/// its transport is.)
 #[tokio::test(start_paused = true)]
 async fn a_write_is_refused_while_the_tui_holds_the_workspace() {
     let dir = tempfile::tempdir().unwrap();

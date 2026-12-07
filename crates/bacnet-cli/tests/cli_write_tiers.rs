@@ -1,9 +1,11 @@
 //! The one-shot `write` and `writem` on a profile, by tier (#2979), from
 //! real CLI processes whose stdin is not a terminal: without `--profile`,
-//! beside transport flags, or on a profile that can't write, they are
-//! refused with status 4 and nothing sent, the refusal naming why; above T1
-//! they need `--accept-tier` (never `--yes`); and what they send is kept in
-//! the profile's ledger and audit log as the CLI's writer.
+//! beside transport flags, on a profile that can't write, for an OS user
+//! the ledger can't name, or while another front end holds the profile's
+//! workspace, they are refused with status 4 and nothing sent, the refusal
+//! naming why; above T1 they need `--accept-tier` (never `--yes`); and what
+//! they send is kept in the profile's ledger and audit log as the CLI's
+//! writer.
 #![cfg(feature = "tui")]
 #[allow(dead_code)]
 mod support;
@@ -11,6 +13,9 @@ mod support;
 use std::net::Ipv4Addr;
 
 use bacnet_server::server::BACnetServer;
+use bacnet_tool::safety::audit::Context;
+use bacnet_tool::safety::desk::Desk;
+use bacnet_tool::safety::ledger::Origin;
 use bacnet_transport::bip::BipTransport;
 use serde_json::{Value, json};
 use support::lab::{lab_database, lab_identity};
@@ -179,4 +184,61 @@ async fn above_t1_off_a_terminal_needs_accept_tier() {
         .filter(|r| r["outcome"]["result"] == "refused");
     assert_eq!(refused.count(), 3, "each refusal audited: {records:?}");
     server.stop().await.unwrap();
+}
+
+/// While another front end (here a TUI's desk in this process) holds the
+/// profile's workspace, the write is refused before its transport is
+/// built: status 4, `workspace-locked`, and nothing leaves its port, not
+/// even the read of which device answers at the address. An OS user the
+/// ledger can't name is refused as early. The test holds the profile's
+/// port as well: a transport built first would fail to bind it and end
+/// with another status.
+#[tokio::test]
+async fn a_held_workspace_or_an_unnamable_user_is_refused_before_the_transport() {
+    let device = Unsent::new();
+    let target = format!("127.0.0.1:{}", device.port());
+    let config = store(device.source_port(), false);
+    let write = [
+        "--json",
+        "--allow-write",
+        "write",
+        &target,
+        "av:1",
+        "pv",
+        "1",
+        "--profile",
+        "lab",
+    ];
+    let context = Context {
+        profile: Some("lab".into()),
+        transport: "BIP",
+        local: "127.0.0.1:47808".into(),
+    };
+    let claimed = std::net::UdpSocket::bind(("127.0.0.1", device.source_port())).unwrap();
+    let dir = workspace(config.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let held = Desk::open(Some(&dir), context, Origin::tui());
+    assert_eq!(held.missing(), None);
+    let refused = refusal(&run_in(config.path(), write).await, "held");
+    assert_eq!(refused["reason"], "workspace-locked", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("in use by bacnet tui")
+    );
+    device.assert_nothing_sent("a held workspace");
+    drop(held);
+
+    let mut command = support::command();
+    command
+        .env("BACNET_CONFIG_DIR", config.path())
+        .env("USER", "ops\u{7}")
+        .env_remove("USERNAME")
+        .args(write);
+    let output = support::Process::spawn(&mut command).output().await;
+    let refused = refusal(&output, "unnamable");
+    assert_eq!(refused["reason"], "principal-unusable", "{refused}");
+    device.assert_nothing_sent("an unnamable user");
+    drop(claimed);
 }

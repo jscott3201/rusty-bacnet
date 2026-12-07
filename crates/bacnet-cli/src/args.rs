@@ -75,8 +75,10 @@ pub(crate) struct Cli {
     pub(crate) allow_write: bool,
 
     /// Send a write or writem of this tier or lower without a typed
-    /// confirmation: t2 accepts T1 and T2 changes, t3 every tier. Off a
-    /// terminal a T2 or T3 change needs it; --allow-write alone covers T1.
+    /// confirmation: t2 accepts T1 and T2 changes, t3 every tier but a
+    /// write for a person only (a Command object's Present_Value), which
+    /// goes only at a terminal. Off a terminal a T2 or T3 change needs it;
+    /// --allow-write alone covers T1.
     #[arg(long, global = true, value_name = "TIER")]
     pub(crate) accept_tier: Option<AcceptTier>,
 

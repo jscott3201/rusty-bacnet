@@ -32,7 +32,8 @@ pub(crate) use profile::WriteProfile;
 pub(crate) fn profile(cli: &mut Cli) -> Result<(), Refusal> {
     #[cfg(feature = "tui")]
     {
-        profile::load(cli, crate::tui::profile::store::Store::discover)
+        let principal = crate::core::writer::principal();
+        profile::load(cli, crate::tui::profile::store::Store::discover, principal)
     }
     #[cfg(not(feature = "tui"))]
     {
@@ -61,6 +62,10 @@ pub(crate) fn profile(cli: &mut Cli) -> Result<(), Refusal> {
 pub(crate) fn transport_args(cli: &Cli, interface: Ipv4Addr) -> Result<TransportArgs, String> {
     #[cfg(feature = "tui")]
     if let Some(profile) = &cli.write_profile {
+        // The thread flags schedule an MS/TP station, if the profile has one.
+        if crate::mstp_thread::given(cli) && profile.args.mstp.is_none() {
+            crate::mstp_thread::warn_unused(profile.workspace.transport);
+        }
         return Ok(profile.args.clone());
     }
     TransportArgs::from_cli(cli, interface, cli.broadcast)
@@ -79,12 +84,17 @@ pub(crate) async fn run<T: TransportPort + 'static>(
             .write_profile
             .as_deref()
             .ok_or("a write runs on the profile the write guard loaded")?;
+        use bacnet_types::sync::MutexExt;
+        // Taken by the write guard, before the transport was built.
+        let mut desk = (profile.desk.locked().take()).ok_or("the profile's desk was taken")?;
         let (target, request) = request(cli)?;
         let to = crate::resolve_destination(client, target).await?;
         let mut stdin = crate::core::guard::Stdin;
-        let done =
-            crate::heap::boxed(|| desk::send(client, &profile.workspace, &to, request, &mut stdin))
-                .await?;
+        let workspace = &profile.workspace;
+        let done = crate::heap::boxed(|| {
+            desk::send(client, workspace, &mut desk, &to, request, &mut stdin)
+        })
+        .await?;
         print(&done, format)
     }
     #[cfg(not(feature = "tui"))]

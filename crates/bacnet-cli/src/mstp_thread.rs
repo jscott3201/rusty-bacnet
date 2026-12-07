@@ -136,8 +136,9 @@ mod tests {
         })
     }
 
-    /// A one-shot command takes the flags only with `--mstp`; the terminal
-    /// UI takes them alone, for a station it joins later.
+    /// A one-shot command takes the flags only with `--mstp`, or for a
+    /// `write` beside `--profile`; the terminal UI takes them alone, for a
+    /// station it joins later.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_flags_need_a_station_to_schedule() {
@@ -178,6 +179,37 @@ mod tests {
         }
         let cli = parse(vec!["bacnet", "tui"]).unwrap();
         assert_eq!(from_cli(&cli), MstpThreadConfig::new());
+        // A one-shot write takes them beside its profile, whose station
+        // they schedule (#2979), and not without one.
+        let on_profile = vec![
+            "bacnet",
+            "write",
+            "10.0.0.1",
+            "av:1",
+            "pv",
+            "1",
+            "--profile",
+            "lab",
+            "--mstp-cpus",
+            "0",
+        ];
+        let cli = parse(on_profile).unwrap();
+        assert_eq!(from_cli(&cli).cpu_affinity, [0]);
+        let alone = vec![
+            "bacnet",
+            "write",
+            "10.0.0.1",
+            "av:1",
+            "pv",
+            "1",
+            "--mstp-cpus",
+            "0",
+        ];
+        let error = parse(alone).unwrap_err().to_string();
+        assert!(
+            error.contains("--mstp-cpus requires --mstp PORT"),
+            "{error}"
+        );
     }
 
     /// Elsewhere the flags fail as they are parsed, with the reason.

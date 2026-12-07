@@ -59,6 +59,7 @@ mod capture_frames;
 mod capture_live;
 mod capture_pcap;
 mod capture_views;
+mod cli_write_refusals;
 mod cli_writes;
 mod connections;
 #[cfg(unix)]

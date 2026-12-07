@@ -596,7 +596,7 @@ async fn preview<T: TransportPort + 'static>(
         ledger.as_ref().map(|ledger| (ledger, &writer)),
     )
     .await
-    .map_err(ToolError::Failed)?;
+    .map_err(|unplanned| ToolError::Failed(unplanned.into()))?;
     let tier = match preview.gate.clone() {
         // Raised before the approver and the audit see it; an ask is only
         // ever made at T1, which this leaves as planned, so the sealed

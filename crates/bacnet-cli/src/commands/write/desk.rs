@@ -1,23 +1,26 @@
 //! A one-shot `write` or `writem` on the shared write desk (#2979), as the
 //! TUI and the MCP server write: the profile's workspace is locked and its
-//! ledger opened before anything is sent, the device's instance read first
-//! when the target gave only an address, the writes read and planned, the
-//! change confirmed by its tier ([`guard::confirm_tier`]), then sent through
-//! the ledger and the audit log as the one-shot CLI's writer, the OS user
-//! ([`Origin::cli`]). The TUI on the profile lists and reverts them.
+//! ledger opened before any transport is built ([`open`]), the device's
+//! instance read first when the target gave only an address, the writes
+//! read and planned, the change confirmed by its tier
+//! ([`guard::confirm_tier`]; a write for a person only at a terminal
+//! alone), then sent through the ledger and the audit log as the one-shot
+//! CLI's writer, the OS user ([`Origin::cli`]). The TUI on the profile
+//! lists and reverts them.
 
 use std::sync::atomic::AtomicBool;
 
 use bacnet_client::client::BACnetClient;
 use bacnet_ops::DeviceAddress;
+use bacnet_ops::label::{kebab, object_label};
 use bacnet_ops::limits::RequestLimits;
 use bacnet_ops::raw::{Halt, Reader};
 use bacnet_ops::target::AddressStyle;
 use bacnet_tool::class::Class;
 use bacnet_tool::safety::audit::Context;
-use bacnet_tool::safety::desk::{Caller, Desk, STALE, Sent};
+use bacnet_tool::safety::desk::{Caller, Desk, STALE, Sent, Unplanned};
 use bacnet_tool::safety::ledger::Origin;
-use bacnet_tool::safety::{Gate, Level, Outcome, Preview, Tier, WriteSpec, item_json, text};
+use bacnet_tool::safety::{Gate, Level, Outcome, Preview, Tier, WriteSpec, item_json, text, tiers};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::primitives::ObjectIdentifier;
@@ -112,11 +115,14 @@ fn shown(text: &str) -> String {
 }
 
 /// Plan `request`'s writes to `to`, confirm them by their tier through
-/// `confirm`, and send them on `workspace`'s desk. A refusal, with nothing
-/// sent and the refusal audited, comes back as a boxed [`Refusal`].
+/// `confirm`, and send them on `desk`, the profile's, which [`open`] took
+/// before any transport was built. A refusal, with no write sent and the
+/// refusal audited, comes back as a boxed [`Refusal`]; a read that failed
+/// is audited as not sent and comes back as an error.
 pub(crate) async fn send<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     workspace: &Workspace,
+    desk: &mut Desk,
     to: &Destination,
     request: Request,
     confirm: &mut dyn Confirm,
@@ -131,13 +137,15 @@ pub(crate) async fn send<T: TransportPort + 'static>(
         command,
         dangerous: workspace.dangerous,
     };
-    let mut desk = open(workspace, &caller).await?;
     desk.settle_abandoned(&caller).await;
     let rate = RequestLimits::new(0);
     let style = AddressStyle::of(client.transport());
     let device = match to.instance {
         Some(instance) => instance,
-        None => instance(client, &rate, &to.address, style).await?,
+        None => match instance(client, &rate, &to.address, style).await {
+            Ok(instance) => instance,
+            Err(why) => return Err(unread(desk, &caller, json!({}), why).await),
+        },
     };
     let specs: Vec<WriteSpec> = writes
         .into_iter()
@@ -153,30 +161,54 @@ pub(crate) async fn send<T: TransportPort + 'static>(
         .collect();
     let preview = desk
         .prepare(client, &rate, &caller, &specs, batch, workspace.dangerous)
-        .await
-        .map_err(|why| format!("{why}; nothing was sent"))?;
+        .await;
+    let preview = match preview {
+        Ok(preview) => preview,
+        Err(Unplanned::Unread(why)) => {
+            let fields = json!({ "device": device });
+            return Err(unread(desk, &caller, fields, format!("{why}; nothing was written")).await);
+        }
+        Err(Unplanned::Refused(why)) => {
+            let message = format!("{command} was refused: {why}; nothing was sent");
+            let refusal = blocked(command, message);
+            let outcome = json!({ "result": "refused", "why": refusal.json() });
+            let fields = json!({ "device": device, "outcome": outcome });
+            desk.record(&caller, "write", fields).await;
+            return Err(Box::new(refusal));
+        }
+    };
     let refusal = desk.write_refusal(&caller, &preview, workspace.dangerous);
     let (Gate::Allowed(tier), None) = (&preview.gate, &refusal) else {
         let why = refusal.unwrap_or_else(|| preview.gate.name());
-        let message = format!("{command} was refused: {why}; nothing was sent");
-        let refusal = Refusal::because(
-            Reason::Blocked,
+        let refusal = blocked(
             command,
-            Some(Class::Write),
-            vec![],
-            message,
+            format!("{command} was refused: {why}; nothing was sent"),
         );
-        return Err(refused(&desk, &caller, &preview, refusal).await);
+        return Err(refused(desk, &caller, &preview, refusal).await);
     };
     let tier = *tier;
+    // A write for a person only goes after the typed T3 confirmation
+    // alone, never on --accept-tier (maintainer decision, 2026-12-07).
+    let policy = match person_only(&preview) {
+        None => policy,
+        Some(_) if confirm.interactive() => Policy {
+            accept: None,
+            ..policy
+        },
+        Some(why) => {
+            let refusal = for_a_person(command, why);
+            return Err(refused(desk, &caller, &preview, refusal).await);
+        }
+    };
     let text = || text::confirmation(&preview, tier, style, shown);
     let checked = guard::confirm_tier(command, (tier, preview.why), device, policy, confirm, text);
     let asked = match checked {
         Ok(asked) => asked,
-        Err(refusal) => return Err(refused(&desk, &caller, &preview, refusal).await),
+        Err(refusal) => return Err(refused(desk, &caller, &preview, refusal).await),
     };
     // A change confirmed here is read again before it goes, as the TUI's
-    // is; one not asked about was read just now.
+    // is (and recorded as declined, stale, when it changed); one not asked
+    // about was read just now.
     let sent = if asked {
         let dangerous = workspace.dangerous;
         desk.execute(client, &rate, &caller, &preview, dangerous)
@@ -195,22 +227,79 @@ pub(crate) async fn send<T: TransportPort + 'static>(
     })
 }
 
-/// `workspace`'s desk, under its lock, written as the OS user's one-shot
-/// CLI. Refused, and the refusal audited, when another front end holds
-/// the workspace (a TUI or an MCP server on the profile), or the ledger
-/// file can't be used (#2985).
-async fn open(workspace: &Workspace, caller: &OneShot) -> Result<Desk, Box<dyn std::error::Error>> {
+/// The first write of `preview` that is for a person only, as its target
+/// and why: one a person sends only at a terminal, typing the device
+/// instance (#2973).
+fn person_only(preview: &Preview) -> Option<String> {
+    preview.items.iter().find_map(|item| {
+        let spec = &item.spec;
+        let why = tiers::reach(spec.object.object_type(), spec.property).person_only()?;
+        let target = format!("{} {}", object_label(spec.object), kebab(spec.property));
+        Some(format!("{target} is for a person only: {why}"))
+    })
+}
+
+/// The refusal of a write for a person only with stdin not a terminal.
+fn for_a_person(command: &'static str, why: String) -> Refusal {
+    let message = format!(
+        "{command}: {why}. Run it at a terminal, where it goes once the device instance is \
+         typed; --accept-tier doesn't cover it; nothing was sent"
+    );
+    let mut refusal = Refusal::because(
+        Reason::PersonOnly,
+        command,
+        Some(Class::Write),
+        vec![],
+        message,
+    );
+    refusal.tier = Some(format!("{:?}", Tier::T3));
+    refusal
+}
+
+/// A write the planner refused or blocked.
+fn blocked(command: &'static str, message: String) -> Refusal {
+    Refusal::because(
+        Reason::Blocked,
+        command,
+        Some(Class::Write),
+        vec![],
+        message,
+    )
+}
+
+/// Record a write that couldn't be planned because a read failed as not
+/// sent, with `fields`, and return `why` as the error.
+async fn unread(
+    desk: &Desk,
+    caller: &OneShot,
+    mut fields: Value,
+    why: String,
+) -> Box<dyn std::error::Error> {
+    fields["outcome"] = Outcome::NotSent(why.clone()).json();
+    desk.record(caller, "write", fields).await;
+    why.into()
+}
+
+/// `workspace`'s desk, under its lock, written as `principal`'s one-shot
+/// CLI: taken before any runtime, transport or client is built, so a
+/// workspace another front end holds (a TUI or an MCP server on the
+/// profile), or a ledger file that can't be used (#2985), is refused with
+/// nothing sent. The refusal is audited.
+pub(crate) fn open(
+    workspace: &Workspace,
+    command: &'static str,
+    principal: String,
+) -> Result<Desk, Refusal> {
     let context = Context {
         profile: Some(workspace.name.clone()),
         transport: workspace.transport,
         local: workspace.local.clone(),
     };
-    let origin = Origin::cli(crate::core::writer::principal());
-    let desk = Desk::open(Some(&workspace.dir), context, origin);
+    let desk = Desk::open(Some(&workspace.dir), context, Origin::cli(principal));
     let Some(why) = desk.missing() else {
         return Ok(desk);
     };
-    let (command, name) = (caller.command, &workspace.name);
+    let name = &workspace.name;
     let (reason, why) = match desk.ledger_error() {
         Some(error) => (
             Reason::LedgerUnusable,
@@ -224,9 +313,30 @@ async fn open(workspace: &Workspace, caller: &OneShot) -> Result<Desk, Box<dyn s
     let message = format!("{command}: {why}; nothing was sent");
     let refusal = Refusal::because(reason, command, Some(Class::Write), vec![], message);
     let outcome = json!({ "result": "refused", "why": refusal.json() });
-    desk.record(caller, "write", json!({ "outcome": outcome }))
-        .await;
-    Err(Box::new(refusal))
+    let caller = OneShot {
+        command,
+        dangerous: workspace.dangerous,
+    };
+    record_now(desk, caller, json!({ "outcome": outcome }));
+    Err(refusal)
+}
+
+/// Record a `write` event with `fields` on `desk` now, before any runtime
+/// is built: the audit log writes on Tokio's blocking pool, so the record
+/// runs on a runtime of its own, on a thread of its own. A failure is
+/// logged, never fatal, as the desk's records are.
+fn record_now(desk: Desk, caller: OneShot, fields: Value) {
+    let recorded = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        runtime.block_on(desk.record(&caller, "write", fields));
+        Ok::<(), std::io::Error>(())
+    })
+    .join();
+    match recorded {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::error!("cannot record the refusal: {error}"),
+        Err(_) => tracing::error!("cannot record the refusal: its thread panicked"),
+    }
 }
 
 /// Record `refusal` of `preview` in the audit log: declined when the

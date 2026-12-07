@@ -91,13 +91,21 @@ pub(crate) enum Reason {
     ProfileNotAuthorized,
     /// The profile sets `writes = "never"`.
     WritesNever,
+    /// The OS user can't be named in the write ledger: over 256 bytes, or
+    /// holding a control character.
+    PrincipalUnusable,
     /// Another front end holds the profile's workspace (or its audit log
     /// can't be opened).
     WorkspaceLocked,
     /// The workspace's ledger file was refused or couldn't be read (#2985).
     LedgerUnusable,
-    /// The planner blocks the change (priority 6 without `dangerous`, say).
+    /// The planner refuses or blocks the change (a relinquish of a value
+    /// with no priority array, or priority 6 without `dangerous`, say).
     Blocked,
+    /// A write for a person only (a Command object's Present_Value, say)
+    /// with stdin not a terminal: it goes only after the typed T3
+    /// confirmation, which `--accept-tier` doesn't stand in for.
+    PersonOnly,
     /// A T2 or T3 change with stdin not a terminal and no `--accept-tier`
     /// that covers its tier.
     TierNotAccepted,

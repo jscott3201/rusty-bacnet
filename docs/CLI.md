@@ -87,7 +87,7 @@ macOS and Windows ones don't yet (see [MS/TP](#mstp)).
 | `--json` | | JSON output shorthand; it outranks `--format` |
 | `-v` | | Verbosity (`-v`, `-vv`, `-vvv`) |
 | `--allow-write` | | Let a command that changes a device run; see [Write guard](#write-guard) |
-| `--accept-tier <TIER>` | | `t2` or `t3`: send a `write` or `writem` of that [tier](#writes-on-a-profile) or lower without a typed confirmation; off a terminal a T2 or T3 change needs it |
+| `--accept-tier <TIER>` | | `t2` or `t3`: send a `write` or `writem` of that [tier](#writes-on-a-profile) or lower without a typed confirmation; off a terminal a T2 or T3 change needs it. It never covers a write for a person only, which goes only at a terminal |
 | `--no-tui` | | With no command, print the usage instead of opening the terminal UI; see [Plain `bacnet`](#plain-bacnet) |
 | `--yes` | | Confirm communication control and reinitialize without typing the target; needed when stdin is not a terminal. It never stands in for `--accept-tier` |
 
@@ -438,7 +438,7 @@ JSON in this shape, which scripts can rely on:
 | `command` | the subcommand's full name, also when an alias was typed (`wp` is `write`) |
 | `class` | `write` or `device-management` (`null` for `unclassified`) |
 | `missing` | the flags that would have let it run, possibly empty |
-| `tier` | only with `tier-not-accepted`: `T2` or `T3`, the change's tier |
+| `tier` | only with `tier-not-accepted` and `person-only`: `T2` or `T3`, the change's tier |
 | `message` | the same reason as a sentence, for people; its wording may change |
 
 **The TUI** ignores these flags: its writes need an armed write session (see
@@ -472,10 +472,13 @@ T2. What each tier needs:
 | T3 | the change shown, then the device instance typed | `--accept-tier t3` |
 
 `--accept-tier` covering the tier skips the question at a terminal too.
-`--yes` never stands in for it. A person-only write (a Command object's
-Present_Value, a Program's Program_Change, a Network Port's Command), which
-the MCP server never sends, is T3 here, as in the TUI. A write the planner
-blocks, or one at priority 6 on a profile that isn't `dangerous`, is
+`--yes` never stands in for it. A write for a person only (a Command
+object's Present_Value, a Program's Program_Change, a Network Port's
+Command), which the MCP server never sends, is T3 and goes only at a
+terminal, once the device instance is typed: there `--accept-tier t3`
+doesn't skip the question, and off a terminal it is refused
+(`person-only`), as is a `writem` that holds one. A write the planner
+refuses, or one at priority 6 on a profile that isn't `dangerous`, is
 refused at any tier.
 
 | `reason` | Why |
@@ -486,20 +489,26 @@ refused at any tier.
 | `profile-unusable` | no such profile, or it can't be read or loaded |
 | `profile-not-authorized` | the TUI never attested its authorization, or its write policy was raised since |
 | `writes-never` | the profile sets `writes = "never"` |
+| `principal-unusable` | the OS user (`USER`, or `USERNAME`) can't be named in the ledger: it holds a control character or is over 256 bytes |
 | `workspace-locked` | a TUI or an MCP server holds its workspace |
 | `ledger-unusable` | its `ledger.json` can't be used |
-| `blocked` | the planner blocked the write, or priority 6 without `dangerous` |
+| `blocked` | the planner refused the write (a relinquish of a property with no priority array, a batch to more than one device), or priority 6 without `dangerous` |
+| `person-only` | a write for a person only, and stdin is not a terminal (`tier` is `T3`) |
 | `tier-not-accepted` | above T1, stdin is not a terminal, and `--accept-tier` doesn't cover the tier (`missing` names the flag, `tier` the tier) |
 
 ```json
 {"error":"refused","reason":"tier-not-accepted","command":"write","class":"write","missing":["--accept-tier t2"],"tier":"T2","message":"write is a T2 change: priorities 3, 4, 7 and 8 outrank the 9 to 16 routine writes use; it needs --accept-tier t2 (stdin is not a terminal, so it can't be confirmed by typing, and --yes doesn't cover it); nothing was sent"}
 ```
 
-The refusals up to `ledger-unusable` send nothing; `blocked` and
-`tier-not-accepted` come after the reads the plan needs and before any
-write. From `workspace-locked` on, each refusal is recorded in the
-profile's audit log, and a typed confirmation that didn't match as
-`declined`.
+The refusals up to `ledger-unusable` come before the transport is built,
+so they send nothing; `blocked`, `person-only` and `tier-not-accepted` come
+after the reads the plan needs and before any write. From
+`workspace-locked` on, each refusal is recorded in the profile's audit log,
+and a typed confirmation that didn't match as `declined`. A write that
+can't be planned because a read failed (the device's instance, or the
+target) ends with status 1 and is recorded as `not-sent`; one whose target
+changed between the read and the confirmation isn't sent either (status 1),
+recorded as `declined` (`stale`).
 
 ### Exit status
 
@@ -1519,7 +1528,9 @@ an AI agent made through [`bacnet mcp serve`](#mcp-server) on the same profile
 are in the same ledger, marked `[mcp: "NAME"]` with the OS user who ran the
 server, quoted and cut to 40 characters, and so are one-shot
 [`write` and `writem`](#writes-on-a-profile) changes, marked `[cli: "NAME"]`
-with the OS user who ran them; reverting either needs an armed
+with the OS user who ran them (a settled one is listed without the launch
+notice; one still sending, or whose answer never came, raises it); reverting
+either needs an armed
 session and each device's confirmation, whatever their tier. That tier is
 the undo's: relinquishing an agent's slot at 9 to 16 is T1 here, though a
 write of your own relinquishing it is T2 (another commander's slot), since
@@ -2363,7 +2374,8 @@ TUI's revert (see [Writes on a profile](#writes-on-a-profile)). A plain
 value at priority 9 to 16 is T1 and goes at once; at a terminal a T2 or T3
 change (priority 8 above, or a property off the TUI's T1 list) is shown
 first and needs `y` or the device instance typed, and a script gives
-`--accept-tier t2` or `t3` instead. The CLI reads the target before it
+`--accept-tier t2` or `t3` instead. A write for a person only (a Command
+object's Present_Value) goes only at a terminal. The CLI reads the target before it
 writes, and sends a number as the datatype the property holds (`72` to a
 REAL property is a REAL), as the TUI does. The output lists each write
 with its ledger entry; with `--json` it is
