@@ -9037,6 +9037,7 @@ class BACnetServer:
         weekly_schedule: Optional[list[list[TimeValue]]] = None,
         exception_schedule: Optional[list[SpecialEvent]] = None,
         effective_period: Optional[tuple[BACnetDate, BACnetDate]] = None,
+        write_every_scheduled_action: bool = False,
     ) -> None:
         """Add a Schedule object; Schedule_Default is NULL.
 
@@ -9048,7 +9049,21 @@ class BACnetServer:
         specific or wholly unspecified (the default covers every date). What
         the Schedule refuses, such as a time given twice in a day, a value
         that isn't primitive or a priority outside 1 to 16, raises
-        BacnetProtocolError and nothing is registered."""
+        BacnetProtocolError and nothing is registered.
+
+        ``write_every_scheduled_action`` sets Write_Every_Scheduled_Action,
+        which protocol revision 24 added: with it True the Schedule writes
+        its references each time another time-value or Schedule_Default
+        comes into effect, a clock change included, even when the value is
+        the one already written (a NULL entry is an action too: one that
+        hands control to Schedule_Default writes it again, and an
+        exception's NULL that hands control back to a weekly entry already
+        in effect writes that entry's value again, so an exception made only
+        of NULLs rewrites the weekly value at each of its entries); False
+        writes only a change of value. A
+        server claiming 24 serves the property (False unless set, and
+        writable); below 24 it has none, and True raises ValueError naming
+        24."""
         ...
     def add_date_value(self, instance: int, name: str) -> None: ...
     def add_time_value(self, instance: int, name: str) -> None: ...

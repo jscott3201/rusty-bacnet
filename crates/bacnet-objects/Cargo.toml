@@ -82,8 +82,11 @@ alloc = [
 # `fuzz/`, which then decode from memory without the file system (#2233),
 # and the lighting outputs' blink-warn count
 # (`ObjectDatabase::lighting_blink_count_internal`, hidden) for the server's
-# tests (#2924). A backend in that mode writes nothing to disk, so its state
-# is lost when the process ends: never enable this in a product build.
+# tests (#2924), and a claim token (`traits::ClaimToken::for_tests`, hidden)
+# for the wrapper forwarding tests, which lets any caller tell an object a
+# claim its database doesn't hold (#2882). A backend in that mode writes
+# nothing to disk, so its state is lost when the process ends: never enable
+# this in a product build.
 test-support = ["std"]
 
 [package.metadata.docs.rs]
