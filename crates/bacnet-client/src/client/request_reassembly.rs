@@ -32,10 +32,10 @@
 //! is dropped, and its transfer ends by its timer.
 //!
 //! The client's transaction table keeps the queue's sender and the task's
-//! handle. The task holds the network layer weakly, so it never keeps the
-//! link up, and it ends when the client stops (which waits for it), when
-//! the client is dropped, when the node a seated client runs on stops, and
-//! when the layer is gone.
+//! abort handle and shared join. The task holds the network layer weakly,
+//! so it never keeps the link up, and it ends when the client stops (every
+//! stop waits for it, #2637), when the client is dropped, when the node a
+//! seated client runs on stops, and when the layer is gone.
 
 use std::sync::Weak;
 
@@ -43,6 +43,7 @@ use bacnet_endpoint_core::segmented_request::{Opening, Receipt, Segment, Segment
 use bacnet_types::enums::AbortReason;
 use tokio::sync::mpsc::error::TrySendError;
 
+use super::lifecycle::OwnedTask;
 use super::*;
 
 /// Segments and Aborts waiting for the reassembly task. A burst bigger than
@@ -68,10 +69,12 @@ pub(super) enum Handed {
 }
 
 /// The reassembly task, as the client's transaction table keeps it: its
-/// queue, its handle (dropping this aborts it) and what the queue dropped.
+/// queue, the task (dropping this aborts it) and what the queue dropped.
 pub(crate) struct RequestReassembly {
     queue: mpsc::Sender<Handed>,
-    task: Option<JoinHandle<()>>,
+    /// Joined as the client's other tasks are, so every stop waits for it
+    /// (#2637).
+    task: Option<OwnedTask>,
     /// Segments and Aborts a full queue dropped.
     pub(crate) full_drops: u64,
     /// The task's table, for tests to read.
@@ -92,20 +95,25 @@ impl RequestReassembly {
         }
     }
 
-    /// Abort the task and wait until it is gone, its table with it.
-    pub(super) async fn end(mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-            let _ = task.await;
+    /// Abort the task, and hand back its join for a stop to wait on: once
+    /// it has ended, the table is gone with it.
+    pub(super) fn ending(&self) -> Option<OwnedTask> {
+        self.abort();
+        self.task.clone()
+    }
+
+    /// Abort the task, leaving its join here: a seat's close aborts it
+    /// this way, and the client's stop then still waits for it to end.
+    pub(crate) fn abort(&self) {
+        if let Some(task) = &self.task {
+            task.abort.abort();
         }
     }
 }
 
 impl Drop for RequestReassembly {
     fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
+        self.abort();
     }
 }
 
@@ -255,7 +263,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         ));
         RequestReassembly {
             queue,
-            task: Some(task),
+            task: Some(OwnedTask::new(task)),
             full_drops: 0,
             #[cfg(test)]
             table: weak,

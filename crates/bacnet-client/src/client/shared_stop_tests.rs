@@ -1,6 +1,7 @@
 //! A client stopped through a shared reference (#2637): what a request
-//! waiting for its answer gets, what a request made while the stop runs or
-//! after it gets, and stops beside each other. The link's stop is held open
+//! waiting for its answer gets, and one still sending its frame, what a
+//! request made while the stop runs or after it gets, and stops beside
+//! each other. The link's stop is held open
 //! by a gate, so a request made then would still reach the wire unless the
 //! client refuses it itself.
 
@@ -98,6 +99,35 @@ async fn a_stop_cuts_off_the_request_waiting_and_refuses_the_next_before_it_is_s
     let refused = request(&client, 0x0E).await;
     assert!(refused_as_stopped(&refused), "{refused:?}");
     assert_eq!(handle.sent().len(), 1);
+}
+
+/// A request registered before the stop, its frame still in the link's
+/// send, ends once that send does: cut off, or refused by the stopped
+/// link. It never waits for an answer nothing would deliver. (The test
+/// link holds the send until released; a real link's send ends.)
+#[tokio::test(start_paused = true)]
+async fn a_request_registered_before_the_stop_ends_and_does_not_hang() {
+    let open = Arc::new(Semaphore::new(1));
+    let (client, handle) = client(&open).await;
+    handle.block_next_send();
+    let sending = tokio::spawn(request(&client, 0x0C));
+    timeout(PROMPT, handle.wait_blocked())
+        .await
+        .expect("the request is registered and sending");
+
+    timeout(PROMPT, client.stop()).await.unwrap().unwrap();
+    assert!(!sending.is_finished(), "its send is still held");
+    handle.release_sends(1);
+    let ended = timeout(PROMPT, sending)
+        .await
+        .expect("the request still waits")
+        .unwrap();
+    let stopped = bacnet_transport::port::stopped();
+    assert!(
+        matches!(&ended, Err(Error::RequestCutOff { sent: true }))
+            || matches!(&ended, Err(error) if error.to_string() == stopped.to_string()),
+        "{ended:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]

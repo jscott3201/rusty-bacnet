@@ -72,7 +72,9 @@ impl ClientConfig {
 /// A task the client owns: how to abort it, and its join, which any number
 /// of stops can wait on at once through a shared reference (#2637). Nothing
 /// is taken out of it, so a stop that is cancelled leaves the join for the
-/// next, and a stop beside another waits for the same end.
+/// next, and a stop beside another waits for the same end. A clone is the
+/// same task: the reassembly task's slot hands each stop one.
+#[derive(Clone)]
 pub(super) struct OwnedTask {
     pub(super) abort: tokio::task::AbortHandle,
     joined: Shared<Map<JoinHandle<()>, Ended>>,
@@ -82,7 +84,7 @@ pub(super) struct OwnedTask {
 type Ended = fn(Result<(), tokio::task::JoinError>);
 
 impl OwnedTask {
-    fn new(task: JoinHandle<()>) -> Self {
+    pub(super) fn new(task: JoinHandle<()>) -> Self {
         let ended: Ended = |_| ();
         Self {
             abort: task.abort_handle(),
@@ -91,7 +93,7 @@ impl OwnedTask {
     }
 
     /// Wait until the task has ended and its future has gone.
-    async fn joined(&self) {
+    pub(super) async fn joined(&self) {
         self.joined.clone().await;
     }
 }
@@ -810,14 +812,16 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// client's calls fail once it has.
     ///
     /// Through a shared reference (#2637), so a client shared behind an
-    /// `Arc` stops while other holders still have it. From the stop's
-    /// start, a confirmed request is refused before anything is sent
-    /// ([`Error::State`] with [`Lifecycle::Closed`]), and one still waiting
-    /// for its answer ends at once with [`Error::RequestCutOff`]; nothing
-    /// would answer it once dispatch has gone. Stopping again, or beside
-    /// another stop, is safe: each waits for the same tasks to end. A stop
-    /// that is cancelled leaves the task joins it had not finished to the
-    /// next.
+    /// `Arc` stops while other holders still have it. A confirmed request
+    /// not yet registered when the stop starts is refused before anything
+    /// is sent ([`Error::State`] with [`Lifecycle::Closed`]). One already
+    /// registered loses its transaction at once, as nothing would answer it
+    /// once dispatch has gone: it ends with [`Error::RequestCutOff`]
+    /// (`sent: true`), or with the link's stopped error if it was still
+    /// sending, and its frame may still go out. Stopping again, or beside
+    /// another stop, is safe: each waits for the same tasks to end, the
+    /// reassembly task's included. A stop that is cancelled leaves the task
+    /// joins it had not finished to the next.
     pub async fn stop(&self) -> Result<(), Error> {
         self.tsm.lock().stop_client();
         if let Some(tasks) = &self.tasks {
@@ -827,10 +831,13 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             }
         }
         // The segmented requests the client was reassembling end with it.
-        let reassembly = self.tsm.lock().request_reassembly.take();
-        if let Some(reassembly) = reassembly {
-            reassembly.end().await;
+        // With dispatch gone no new reassembly starts, and every stop waits
+        // on the same join; the slot is let go of once the task has ended.
+        let reassembly = (self.tsm.lock().request_reassembly.as_ref()).and_then(|r| r.ending());
+        if let Some(task) = reassembly {
+            task.joined().await;
         }
+        self.tsm.lock().request_reassembly = None;
         // On a seat the node owns the network layer and stops it (#2617).
         if self.device_table.asking.seated {
             return Ok(());

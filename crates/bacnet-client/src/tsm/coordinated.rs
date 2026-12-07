@@ -599,9 +599,10 @@ impl Tsm {
         }
     }
 
-    /// The client is stopping (#2637): every open transaction ends now, cut
-    /// off, and every later registration is refused at once. The
-    /// coordinator stays, so a seat's close still finds it to let go of.
+    /// The client is stopping (#2637): every open transaction ends now and
+    /// gives its invoke ID back, and every later registration is refused at
+    /// once. A request still sending its frame may yet put it on the wire.
+    /// The coordinator stays, so a seat's close still finds it to let go of.
     pub(crate) fn stop_client(&mut self) {
         self.stopped = true;
         self.leasing = None;
@@ -615,8 +616,11 @@ impl Tsm {
         self.cancel_all_transactions();
         self.coordinator = None;
         self.leasing = None;
-        // The node has stopped: so does the reassembly task (#2646).
-        self.request_reassembly = None;
+        // The node has stopped: so does the reassembly task (#2646). Its
+        // join stays, for the client's stop to wait on (#2637).
+        if let Some(reassembly) = &self.request_reassembly {
+            reassembly.abort();
+        }
     }
 
     /// The coordinator's count of active leases. It panics once the seat has
