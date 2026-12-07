@@ -854,11 +854,6 @@ pub(crate) enum Command {
     },
 }
 
-/// The hardening settings of a BACnet/SC TLS configuration, as flags: the
-/// argument id, the flag, what it sets and the profile key that sets it
-/// otherwise (#2871, #2889, #2855, #2872). The hub name check can weaken a
-/// configuration, which needs the refusal as much: an ignored opt-out would
-/// let an operator believe the stack follows its default when it does not.
 /// The longest request pacing interval, in the milliseconds the flag and a
 /// profile take: `RequestSettings::MAX_MIN_REQUEST_INTERVAL`.
 pub(crate) const MAX_MIN_INTERVAL_MS: u64 =
@@ -879,6 +874,11 @@ pub(crate) fn check_timeout_ms(timeout_ms: u64) -> Result<(), String> {
     }
 }
 
+/// The hardening settings of a BACnet/SC TLS configuration, as flags: the
+/// argument id, the flag, what it sets and the profile key that sets it
+/// otherwise (#2871, #2889, #2855, #2872). The hub name check can weaken a
+/// configuration, which needs the refusal as much: an ignored opt-out would
+/// let an operator believe the stack follows its default when it does not.
 const SC_HARDENING_FLAGS: [(&str, &str, &str, &str); 5] = [
     (
         "sc_authentication",

@@ -12251,7 +12251,8 @@ save_checkpoint(cursor); // resume from it later for the records logged since
 
 The endpoint client has the same `read_log_page`, and
 `bacnet_client::log_reader::read_log_page` runs over any `LogRequester`. The
-endpoint session's `min_request_interval_ms` paces its pages as below.
+endpoint session's pacing interval (`SessionConfig::requests`, or the
+endpoint builders' `min_request_interval_ms`) paces its pages as below.
 
 ### Request settings
 

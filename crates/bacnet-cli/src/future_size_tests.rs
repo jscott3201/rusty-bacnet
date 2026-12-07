@@ -48,10 +48,8 @@ const BIP_DISPATCH_BOUND: usize = 232 + 32;
 /// surfaces (#2871), the policy in the transport arguments it holds among
 /// them, brought it to 1,360 bytes, measured the same way with the CLI's
 /// features as CI builds them (sc-tls, pcap, serial, mcp): the base moved
-/// by 40. The client's request settings (#2928) are `Duration`s where
-/// they were millisecond counts, 24 bytes more in each client, and
-/// `cli_main` holds the client of each of its three links: 1,432 bytes,
-/// measured the same way.
+/// by 40. #2928: three `u64` millisecond counts in `ClientConfig` became
+/// `Duration`s (24 bytes) and `cli_main` holds three clients: 1,432 bytes.
 #[cfg(not(windows))]
 const MAIN_BOUND: usize = 1_432 + 32;
 

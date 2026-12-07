@@ -400,7 +400,10 @@ that sit near request code (#2817).
 words and its range (`APDU timeout 0 ms: must be 1 ms to 4294967295 ms`,
 `APDU segment timeout: must be a whole number of milliseconds`, `minimum
 request interval 3600001 ms: must be at most 3600000 ms`), never a Rust
-setter, so it reads correctly wherever it surfaces. Each front
+setter, so it reads correctly wherever it surfaces. A count is printed only
+when it is whole: a timeout's fraction is refused before its range, and a
+pacing interval over the hour by part of a millisecond is refused without
+its count. Each front
 end also checks at its own boundary, so the user is told which input to
 change:
 
@@ -546,8 +549,11 @@ client has only its `requests`.
 details settled in the build:
 
 - `apply_segmentation` (`endpoint/identity.rs`) replaces whatever segment
-  timeout a client's settings held: the identity's when the Device
-  segments, none when it does not. The two-holder refusal is made at the
+  timeout a client's settings held and keeps every other setting as it is:
+  the identity's when the Device segments, none when it does not
+  (`without_segment_timeout`, hidden from the docs beside
+  `segment_timeout_is_set`, both gone with the second holder in 14a). The
+  two-holder refusal is made at the
   session's start, before the identity is prepared, so a refused session
   can be corrected and started again.
 - `NodeDevice` keeps a `Duration` and gives the seated server the
@@ -555,8 +561,9 @@ details settled in the build:
 - The wait for an answer reads the APDU timeout and the retries as kept;
   four segment timeouts are worked out only once an answer is segmented,
   not for every request.
-- The profile loader's own `validate` refuses a `timeout_ms` out of range
-  with the field's name, beside its pacing check; Python checks
+- The profile's own `validate` refuses a `timeout_ms` out of range with
+  the field's name, beside its pacing check, and the loader names the
+  profile in front of whatever `validate` refuses; Python checks
   `apdu_timeout_ms` on `BACnetClient`, `BipEndpoint` and `MstpEndpoint`
   (its segment keyword goes to the identity, which is 14a's).
 - `ScSocketLink` gained `connect_timeout`, so a client cut over on the
@@ -606,7 +613,12 @@ built against both trees.
   onto them, and keeps every per-link builder and constructor as a thin
   wrapper that translates its arguments and calls the new builder. The
   harness is unchanged, so the gate compares the new build path and config
-  layout with dev's. The two default changes land here.
+  layout with dev's. The two default changes land here. So does
+  `bacnet-ops`'s `apdu_timeout(Duration)`
+  (`crates/bacnet-ops/src/client/connect.rs`), which predates PR 4 and cuts
+  its argument to whole milliseconds, so half a millisecond is refused as
+  "APDU timeout 0 ms": it hands the `Duration` over as given once the
+  builders take one, and the fraction is refused as a fraction.
 - **14b** moves the harness and every caller to the new builders and
   deletes the wrappers. The old builders are on dev for one PR and in no
   release.

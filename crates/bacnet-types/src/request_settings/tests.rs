@@ -62,7 +62,9 @@ fn the_apdu_timeout_is_one_millisecond_to_the_largest_a_device_states() {
         message(with(LONGEST + MS))
             .ends_with("APDU timeout 4294967296 ms: must be 1 ms to 4294967295 ms")
     );
-    assert!(message(with(Duration::MAX)).ends_with(": must be 1 ms to 4294967295 ms"));
+    assert!(
+        message(with(Duration::from_secs(u64::MAX))).ends_with(": must be 1 ms to 4294967295 ms")
+    );
 }
 
 #[test]
@@ -92,10 +94,28 @@ fn part_of_a_millisecond_is_refused_not_rounded() {
             .ends_with("APDU segment timeout: must be a whole number of milliseconds")
     );
     // Less than a millisecond is not zero, so it is the fraction that is
-    // refused.
-    assert!(
-        message(RequestSettings::new().with_apdu_timeout(Duration::from_nanos(1)))
-            .ends_with("APDU timeout: must be a whole number of milliseconds")
+    // refused; and past the range too, where a count cut to whole
+    // milliseconds would read as the limit.
+    for part in [Duration::from_nanos(1), LONGEST + MS / 2, Duration::MAX] {
+        assert_eq!(
+            message(RequestSettings::new().with_apdu_timeout(part)),
+            "APDU timeout: must be a whole number of milliseconds"
+        );
+    }
+}
+
+#[test]
+fn a_segment_timeout_can_be_taken_back() {
+    let unset = QUICK.without_segment_timeout();
+    assert!(!unset.segment_timeout_is_set());
+    assert_eq!(unset.segment_timeout(), QUICK.apdu_timeout());
+    assert_eq!(
+        unset,
+        QUICK.with_segment_timeout(MS).without_segment_timeout()
+    );
+    assert_eq!(
+        unset.with_segment_timeout(Duration::from_millis(100)),
+        QUICK
     );
 }
 
@@ -113,6 +133,12 @@ fn the_pacing_interval_is_at_most_an_hour() {
     assert!(
         message(with(Duration::from_millis(3_600_001)))
             .ends_with("minimum request interval 3600001 ms: must be at most 3600000 ms")
+    );
+    // Half a millisecond past the hour is refused without a count: cut to
+    // whole milliseconds it would be the limit.
+    assert_eq!(
+        message(with(Duration::from_secs(3600) + MS / 2)),
+        "minimum request interval: must be at most 3600000 ms"
     );
 }
 

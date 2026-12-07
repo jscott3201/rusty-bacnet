@@ -274,6 +274,60 @@ async fn an_open_endpoint_request_is_cut_off_as_sent_when_the_session_stops() {
     );
 }
 
+/// A node's identity leaves its pacing alone (#2928): the builder's
+/// interval, timeout and retries reach the client of a session given a
+/// Device, whose segment timeout alone is the identity's, and two requests
+/// to one destination are spaced.
+#[tokio::test(start_paused = true)]
+async fn an_endpoint_with_an_identity_keeps_its_interval() {
+    use std::net::Ipv4Addr;
+    let sends = Sends::default();
+    let identity = crate::DeviceIdentity::new(2928, 42)
+        .unwrap()
+        .with_apdu_segment_timeout_ms(7_300);
+    let mut session =
+        crate::bip::BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
+            .client_timers(100, 0)
+            .min_request_interval_ms(50)
+            .device(identity)
+            .build_session_over(devices(&sends, 0, Duration::ZERO))
+            .unwrap();
+    assert_eq!(
+        session.client_config.requests,
+        crate::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(100))
+            .with_apdu_retries(0)
+            .with_segment_timeout(Duration::from_millis(7_300))
+            .with_min_request_interval(Duration::from_millis(50))
+    );
+    session.start().await.unwrap();
+    let client = Arc::new(session.client().unwrap());
+    let start = Instant::now();
+    read(&client, A).await;
+    read(&client, A).await;
+    assert_eq!(sent_to(&sends, A, start), ms(&[0, 50]));
+    session.stop().await.unwrap();
+
+    // An identity that does not segment takes the segment timeout back and
+    // nothing else.
+    let unsegmented = crate::DeviceIdentity::new(2928, 42)
+        .unwrap()
+        .with_segmentation(bacnet_types::enums::Segmentation::NO_SEGMENTATION);
+    let session = crate::bip::BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
+        .client_timers(100, 0)
+        .min_request_interval_ms(50)
+        .device(unsegmented)
+        .build_session_over(devices(&sends, 0, Duration::ZERO))
+        .unwrap();
+    assert_eq!(
+        session.client_config.requests,
+        crate::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(100))
+            .with_apdu_retries(0)
+            .with_min_request_interval(Duration::from_millis(50))
+    );
+}
+
 /// More than an hour is refused when the session is made, as
 /// `BACnetClient`'s builders refuse it.
 #[test]

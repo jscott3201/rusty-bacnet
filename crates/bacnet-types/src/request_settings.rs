@@ -78,6 +78,15 @@ impl RequestSettings {
         self
     }
 
+    /// The segment timeout not set again, so it follows the APDU timeout.
+    /// For a node, whose identity may state none (#2928); not for
+    /// applications.
+    #[doc(hidden)]
+    pub const fn without_segment_timeout(mut self) -> Self {
+        self.segment_timeout = None;
+        self
+    }
+
     /// The least time between two confirmed requests to one device, at most
     /// [`MAX_MIN_REQUEST_INTERVAL`](Self::MAX_MIN_REQUEST_INTERVAL). Zero,
     /// the default, is no pacing.
@@ -130,11 +139,7 @@ impl RequestSettings {
             check_timeout(timeout, &SEGMENT_TIMEOUT)?;
         }
         if self.min_request_interval > Self::MAX_MIN_REQUEST_INTERVAL {
-            return Err(refused(
-                "minimum request interval {} ms: must be at most {} ms",
-                self.min_request_interval,
-                Self::MAX_MIN_REQUEST_INTERVAL,
-            ));
+            return Err(interval_refused(self.min_request_interval));
         }
         Ok(())
     }
@@ -164,14 +169,36 @@ const SEGMENT_TIMEOUT: TimeoutText = TimeoutText {
 };
 
 fn check_timeout(timeout: Duration, text: &TimeoutText) -> Result<(), Error> {
+    // Refused, not rounded: what a Device states must be what it does.
+    // Checked first, so the range's refusal only ever prints a whole count.
+    if !is_whole_ms(timeout) {
+        return Err(refused_label(text.fraction));
+    }
     if timeout.is_zero() || timeout > LONGEST_TIMEOUT {
         return Err(refused(text.range, timeout, LONGEST_TIMEOUT));
     }
-    // Refused, not rounded: what a Device states must be what it does.
-    if !timeout.subsec_nanos().is_multiple_of(1_000_000) {
-        return Err(refused_label(text.fraction));
-    }
     Ok(())
+}
+
+const fn is_whole_ms(time: Duration) -> bool {
+    time.subsec_nanos().is_multiple_of(1_000_000)
+}
+
+/// A pacing interval over the hour. Pacing may be any fraction of a
+/// millisecond, and a count cut short could read as the limit itself, so
+/// only a whole count is printed.
+#[cold]
+#[inline(never)]
+fn interval_refused(interval: Duration) -> Error {
+    if is_whole_ms(interval) {
+        refused(
+            "minimum request interval {} ms: must be at most {} ms",
+            interval,
+            RequestSettings::MAX_MIN_REQUEST_INTERVAL,
+        )
+    } else {
+        refused_label("minimum request interval: must be at most 3600000 ms")
+    }
 }
 
 /// Whole milliseconds of `time`, without 64-bit division; a time too long

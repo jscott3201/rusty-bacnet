@@ -7,7 +7,6 @@ pub use bacnet_objects::device_identity::{
     DeviceIdentity, NetworkPortEntry, build_database_with_extra,
 };
 use bacnet_services::who_is::IAmRequest;
-use bacnet_types::request_settings::RequestSettings;
 use bacnet_types::{enums::UnconfirmedServiceChoice, error::Error};
 use bytes::BytesMut;
 use std::time::Duration;
@@ -88,15 +87,13 @@ pub(crate) fn apply_segmentation(
     // builders are reshaped (#2928), so whatever the settings held is
     // replaced: the Device's when it segments, none (the APDU timeout)
     // when it does not.
-    let requests = config.requests;
-    let unset = RequestSettings::new()
-        .with_apdu_timeout(requests.apdu_timeout())
-        .with_apdu_retries(requests.apdu_retries())
-        .with_min_request_interval(requests.min_request_interval());
+    // Every other setting is kept as it is.
     config.requests = if mode == Segmentation::NO_SEGMENTATION {
-        unset
+        config.requests.without_segment_timeout()
     } else {
-        unset.with_segment_timeout(Duration::from_millis(identity.apdu_segment_timeout_ms()))
+        config
+            .requests
+            .with_segment_timeout(Duration::from_millis(identity.apdu_segment_timeout_ms()))
     };
 }
 
