@@ -11,15 +11,18 @@ use std::ops::Range;
 
 use crate::octets::hex_sep;
 use crate::target::routed_station;
-use bacnet_transport::bip6::{Bvll6, decode_bvll6, format_vmac_text};
-use bacnet_transport::bvll::{self, BvlcFunction, BvlcResultCode, Bvll};
-use bacnet_transport::mstp::codec::{
+use bacnet_bip_codec::ipv6::{Bip6Vmac, Bvll6, Bvll6Error};
+use bacnet_bip_codec::{
+    BvlcFunction, BvlcResultCode, Bvll, BvllError, BvllFrame, MAX_BVLL_LENGTH, address_to_octets,
+};
+use bacnet_mstp_codec::{
     FrameError, FrameType, MAX_COBS_FRAME_LENGTH, decode_frame, decode_frame_in_place,
 };
-use bacnet_transport::sc_frame::{
+use bacnet_sc_codec::{
     ScBvlcResult, ScFunction, decode_sc_bvlc_result, decode_sc_message, is_broadcast_vmac,
 };
 use bacnet_types::MacAddr;
+use bacnet_types::bip6_vmac::VmacHex;
 use bacnet_types::enums::ErrorCode;
 use bytes::Bytes;
 
@@ -73,7 +76,7 @@ impl Framing {
     #[must_use]
     pub const fn max_frame_length(self) -> usize {
         match self {
-            Self::Bip | Self::Bip6 | Self::Sc => bvll::MAX_BVLL_LENGTH,
+            Self::Bip | Self::Bip6 | Self::Sc => MAX_BVLL_LENGTH,
             Self::Mstp => MAX_COBS_FRAME_LENGTH,
         }
     }
@@ -240,8 +243,60 @@ pub(super) fn link_details(framing: Framing, frame: &[u8]) -> (Link, Option<Mstp
     (link, extent)
 }
 
+/// A B/IP codec refusal of received octets, worded as the hosted transport
+/// words it (its `bvll_error`, which this crate can't depend on): the
+/// codec's text after the offset of the field at fault, 1 for the function,
+/// 2 for the Length field, 4 for the payload and 0 for the rest.
+///
+/// Every variant the codec has today is named. Its enum is
+/// `#[non_exhaustive]`, so the last arm has to stay; the guard against a
+/// variant added later is `bacnet-ops`' parity test, which holds this
+/// wording to the transport's for every refusal the decoder gives.
+fn bvll_refusal(error: BvllError) -> String {
+    let offset = match error {
+        BvllError::UnknownFunction { .. } => 1,
+        BvllError::LengthMismatch { .. } => 2,
+        BvllError::PayloadLength { .. } => 4,
+        BvllError::TooShort { .. }
+        | BvllError::NotBip { .. }
+        | BvllError::TableLength { .. }
+        | BvllError::AddressLength { .. } => 0,
+        // The encoder's refusals, which no decode returns.
+        BvllError::TooLong { .. }
+        | BvllError::UndefinedResultCode { .. }
+        | BvllError::BufferExhausted { .. } => 0,
+        _ => 0,
+    };
+    format!("decoding error at offset {offset}: {error}")
+}
+
+/// [`bvll_refusal`] for B/IPv6 (the transport's `bvll6_error`).
+fn bvll6_refusal(error: Bvll6Error) -> String {
+    let offset = match error {
+        Bvll6Error::UnknownFunction { .. } => 1,
+        Bvll6Error::LengthMismatch { .. } => 2,
+        Bvll6Error::PayloadLength { .. } => 4,
+        Bvll6Error::TooShort { .. }
+        | Bvll6Error::NotBip6 { .. }
+        | Bvll6Error::AddressLength { .. } => 0,
+        // The encoder's refusals, which no decode returns.
+        Bvll6Error::TooLong { .. }
+        | Bvll6Error::UndefinedResultCode { .. }
+        | Bvll6Error::BufferExhausted { .. } => 0,
+        _ => 0,
+    };
+    format!("decoding error at offset {offset}: {error}")
+}
+
+/// A B/IPv6 VMAC as the target grammar writes it, `bip6:0x0004D2`, and as
+/// the transport prints one.
+fn vmac_text(vmac: Bip6Vmac) -> String {
+    format!("bip6:{}", VmacHex(vmac.octets()))
+}
+
 fn bip(frame: &[u8], link: &mut Link) -> Result<(), String> {
-    let message = bvll::decode_bvll(frame).map_err(|e| e.to_string())?;
+    let message = BvllFrame::decode(frame).map_err(bvll_refusal)?;
+    let payload = message.payload;
     // A function Annex J.2 doesn't assign (0x0C and up) fails to read below
     // and stays unnamed, `malformed`, as on the other two BVLC links.
     if message.function.is_defined() {
@@ -253,7 +308,7 @@ fn bip(frame: &[u8], link: &mut Link) -> Result<(), String> {
             | BvlcFunction::FORWARDED_NPDU
             | BvlcFunction::DISTRIBUTE_BROADCAST_TO_NETWORK
     );
-    match message.message().map_err(|e| e.to_string())? {
+    match message.message().map_err(bvll_refusal)? {
         Bvll::BvlcResult(code) if code != BvlcResultCode::SUCCESSFUL_COMPLETION => {
             link.problem = Some(format!("NAK {}", kebab(code)));
         }
@@ -261,11 +316,11 @@ fn bip(frame: &[u8], link: &mut Link) -> Result<(), String> {
             if let Some(origin) = parsed.origin() {
                 link.original_source = Some(origin.to_string());
                 link.origin = Some(origin.into());
-                let mac = bvll::encode_bip_mac(origin.ip().octets(), origin.port());
+                let mac = address_to_octets(origin);
                 link.source_mac = Some(MacAddr::from_slice(&mac));
             }
             if let Some(npdu) = parsed.npdu() {
-                let start = 4 + offset_in(&message.payload, npdu);
+                let start = 4 + offset_in(payload, npdu);
                 link.npdu = Some(Npdu::At(start..start + npdu.len()));
             }
         }
@@ -274,11 +329,11 @@ fn bip(frame: &[u8], link: &mut Link) -> Result<(), String> {
 }
 
 fn bip6(frame: &[u8], link: &mut Link) -> Result<(), String> {
-    let message = decode_bvll6(frame).map_err(|e| e.to_string())?;
+    let message = bacnet_bip_codec::ipv6::decode(frame).map_err(bvll6_refusal)?;
     link.name = kebab(message.function());
-    link.source = Some(format_vmac_text(message.source_vmac()));
+    link.source = Some(vmac_text(message.source_vmac()));
     link.source_mac = Some(MacAddr::from_slice(&message.source_vmac().octets()));
-    link.destination = message.destination_vmac().map(format_vmac_text);
+    link.destination = message.destination_vmac().map(vmac_text);
     link.original_source = message.origin().map(|address| address.to_string());
     link.origin = message
         .origin()

@@ -21,6 +21,7 @@ members = [
     "crates/bacnet-device-core",
     "crates/bacnet-server",
     "crates/bacnet-endpoint",
+    "crates/bacnet-ops-core",
     "crates/bacnet-ops",
     "crates/bacnet-tool",
     # The MCP server (#2066): out of default-members, with the CLI.
@@ -76,6 +77,7 @@ default-members = [
     "crates/bacnet-device-core",
     "crates/bacnet-server",
     "crates/bacnet-endpoint",
+    "crates/bacnet-ops-core",
     "crates/bacnet-ops",
     "crates/bacnet-tool",
     "crates/bacnet-integration-tests",
@@ -122,6 +124,7 @@ bacnet-objects = { version = "0.16.0", path = "crates/bacnet-objects", default-f
 bacnet-device-core = { version = "0.16.0", path = "crates/bacnet-device-core", default-features = false }
 bacnet-server = { version = "0.16.0", path = "crates/bacnet-server" }
 bacnet-endpoint = { version = "0.16.0", path = "crates/bacnet-endpoint" }
+bacnet-ops-core = { version = "0.16.0", path = "crates/bacnet-ops-core" }
 bacnet-ops = { version = "0.16.0", path = "crates/bacnet-ops" }
 bacnet-tool = { version = "0.16.0", path = "crates/bacnet-tool" }
 bacnet-mcp = { version = "0.16.0", path = "crates/bacnet-mcp", default-features = false }

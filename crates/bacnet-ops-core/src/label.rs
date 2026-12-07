@@ -1,7 +1,7 @@
 //! How objects and properties are named in text, the same in every front
 //! end: enumerations in kebab case, objects as `analog-input 1` (decision
 //! D4 of #1887). A command priority names its use with
-//! [`Priority::purpose`](crate::Priority::purpose).
+//! [`Priority::purpose`](crate::write::Priority::purpose).
 
 use bacnet_types::primitives::ObjectIdentifier;
 

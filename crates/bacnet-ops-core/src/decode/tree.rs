@@ -23,9 +23,9 @@ use crate::format::{Floats, float_text};
 use crate::octets::hex_upper;
 
 use crate::decode::frame::{Framing, Link, MstpExtent, Npdu, kebab, link_details};
-use bacnet_transport::bip6::Bvlc6Function;
-use bacnet_transport::bvll::BvlcFunction;
-use bacnet_transport::sc_frame::ScFunction;
+use bacnet_bip_codec::BvlcFunction;
+use bacnet_bip_codec::ipv6::Bvlc6Function;
+use bacnet_sc_codec::ScFunction;
 
 #[path = "service.rs"]
 mod service;
@@ -177,7 +177,7 @@ fn bvll(frame: &[u8], npdu_start: usize, link: &Link) -> Field {
             )),
             (0x00, [hi, lo]) => {
                 let code = u16::from_be_bytes([*hi, *lo]);
-                let name = bacnet_transport::bvll::BvlcResultCode::from_raw(code);
+                let name = bacnet_bip_codec::BvlcResultCode::from_raw(code);
                 kids.push(Field::leaf(
                     format!("Result code: {} (0x{code:04X})", kebab(name)),
                     4..6,

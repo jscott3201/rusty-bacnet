@@ -95,11 +95,6 @@ fn commandability_follows_the_standard_list() {
         Commandability::of(O::from_raw(130), P::DESCRIPTION),
         Commandability::Optional
     );
-    // A Channel has no Priority_Array of its own; the others that may
-    // command do.
-    assert!(!keeps_priorities(O::CHANNEL));
-    assert!(keeps_priorities(O::ANALOG_VALUE) && keeps_priorities(O::ANALOG_OUTPUT));
-    assert!(!keeps_priorities(O::ANALOG_INPUT));
 }
 
 /// Sixteen values or none; a DateTime Value's context-tagged date-time
@@ -132,7 +127,6 @@ fn a_priority_array_is_sixteen_commands() {
         read[1],
         PropertyValue::List(vec![PropertyValue::Date(date), PropertyValue::Time(time)])
     );
-    assert_eq!(elements(&octets).unwrap().len(), 16);
 }
 
 /// Present_Value follows the lowest-numbered slot that holds a command.

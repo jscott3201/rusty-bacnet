@@ -426,6 +426,7 @@ Depend on the highest layer that covers your task; the
 - **BACnet/SC messages** (`no_std` with an allocator): `bacnet-sc-codec`
 - **Transports and network:** `bacnet-transport`, `bacnet-network`
 - **Roles:** `bacnet-objects` and, new in 0.16.0, `bacnet-device-core` (also `no_std` with an allocator), `bacnet-client`, `bacnet-server`, `bacnet-endpoint-core`, `bacnet-endpoint`
+- **Decode, format and grammar** (no I/O; builds for WebAssembly): `bacnet-ops-core`, which `bacnet-ops` re-exports
 - **Tools:** `bacnet-cli`, `bacnet-ops` (the high-level client the CLI, TUI and MCP server share), `bacnet-mcp` and, new in 0.16.0, `bacnet-tool` (the tool's own layer over `bacnet-ops`: write safety, command classes and the BBMD survey)
 - **Python:** [`crates/rusty-bacnet`](crates/rusty-bacnet), built with [maturin](https://www.maturin.rs/)
 

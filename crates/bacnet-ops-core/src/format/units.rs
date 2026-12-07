@@ -66,9 +66,18 @@ const SYMBOLS: [(U, &str); 44] = [
     (U::LUXES, "lx"),
 ];
 
-/// `units` as the compact places show it: its symbol, or its kebab-case
-/// name when the table has none.
-pub(crate) fn unit_symbol(units: U) -> String {
+/// `units` as a column of values shows it: its symbol (`°F`, `cfm`, `kPa`)
+/// for the units this crate has one for, else its kebab-case name. The
+/// formatter writes the same after a value.
+///
+/// ```
+/// use bacnet_ops_core::format::unit_symbol;
+/// use bacnet_types::enums::EngineeringUnits;
+///
+/// assert_eq!(unit_symbol(EngineeringUnits::CUBIC_FEET_PER_MINUTE), "cfm");
+/// assert_eq!(unit_symbol(EngineeringUnits::LUMENS), "lumens");
+/// ```
+pub fn unit_symbol(units: U) -> String {
     SYMBOLS
         .iter()
         .find(|(unit, _)| *unit == units)

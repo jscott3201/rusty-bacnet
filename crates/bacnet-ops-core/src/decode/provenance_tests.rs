@@ -1,8 +1,8 @@
 use super::{Framing, kebab, summarize_frame};
 use crate::decode::testing::*;
+use bacnet_bip_codec::Bvll;
+use bacnet_bip_codec::ipv6::{Bip6Address, Bip6Vmac, Bvll6};
 use bacnet_encoding::npdu::{NpduAddress, decode_npdu, encode_npdu};
-use bacnet_transport::bip6::{Bip6Address, Bip6Vmac, Bvll6, encode_bvll6};
-use bacnet_transport::bvll::{Bvll, encode_bvll};
 use bytes::{Bytes, BytesMut};
 
 #[test]
@@ -16,13 +16,11 @@ fn forwarded_ipv4_preserves_original_ip_and_routed_stations_separately() {
     let mut payload = BytesMut::new();
     encode_npdu(&mut payload, &data).unwrap();
     let mut wire = BytesMut::new();
-    encode_bvll(
-        &mut wire,
-        &Bvll::ForwardedNpdu {
-            origin: "192.0.2.3:47808".parse().unwrap(),
-            npdu: &payload,
-        },
-    )
+    Bvll::ForwardedNpdu {
+        origin: "192.0.2.3:47808".parse().unwrap(),
+        npdu: &payload,
+    }
+    .encode_to_sink(&mut wire)
     .unwrap();
     let summary = summarize_frame(Framing::Bip, &wire);
     assert_eq!(summary.original_source.as_deref(), Some("192.0.2.3:47808"));
@@ -42,14 +40,12 @@ fn forwarded_ipv4_preserves_original_ip_and_routed_stations_separately() {
 fn forwarded_ipv6_preserves_original_address_and_original_vmac() {
     let payload = npdu(&i_am(123), false);
     let mut wire = BytesMut::new();
-    encode_bvll6(
-        &mut wire,
-        &Bvll6::ForwardedNpdu {
-            original_source: Bip6Vmac::new([0, 1, 2]),
-            original_address: Bip6Address::new("2001:db8::3".parse().unwrap(), 47808),
-            npdu: &payload,
-        },
-    )
+    Bvll6::ForwardedNpdu {
+        original_source: Bip6Vmac::new([0, 1, 2]),
+        original_address: Bip6Address::new("2001:db8::3".parse().unwrap(), 47808),
+        npdu: &payload,
+    }
+    .encode_to_sink(&mut wire)
     .unwrap();
     let summary = summarize_frame(Framing::Bip6, &wire);
     assert_eq!(
@@ -107,7 +103,7 @@ proptest::proptest! {
 
 #[test]
 fn malformed_sc_result_is_not_mistaken_for_a_valid_acknowledgment() {
-    use bacnet_transport::sc_frame::{ScFunction, ScMessage, encode_sc_message};
+    use bacnet_sc_codec::{ScFunction, ScMessage, encode_sc_message};
     let message = ScMessage {
         function: ScFunction::Result,
         message_id: 1,
@@ -148,7 +144,7 @@ proptest::proptest! {
         npdu in npdu_tail(),
         broadcast in proptest::prelude::any::<bool>(),
     ) {
-        use bacnet_transport::mstp::codec::FrameType;
+        use bacnet_mstp_codec::FrameType;
         let mstp_type = match (npdu.len() > 501, broadcast) {
             (false, false) => FrameType::BACNET_DATA_EXPECTING_REPLY,
             (false, true) => FrameType::BACNET_DATA_NOT_EXPECTING_REPLY,
