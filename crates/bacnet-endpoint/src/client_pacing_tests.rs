@@ -285,20 +285,29 @@ async fn an_endpoint_with_an_identity_keeps_its_interval() {
     let identity = crate::DeviceIdentity::new(2928, 42)
         .unwrap()
         .with_apdu_segment_timeout_ms(7_300);
-    let mut session =
+    let builder = || {
         crate::bip::BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
             .client_timers(100, 0)
             .min_request_interval_ms(50)
-            .device(identity)
-            .build_session_over(devices(&sends, 0, Duration::ZERO))
-            .unwrap();
+    };
+    // What the client holds before it is given a Device: the builder's
+    // settings whole, whatever fields they come to have.
+    let before = builder()
+        .build_session_over(devices(&sends, 0, Duration::ZERO))
+        .unwrap()
+        .client_config
+        .requests;
+    assert_eq!(before.min_request_interval(), Duration::from_millis(50));
+    assert_eq!(before.apdu_timeout(), Duration::from_millis(100));
+    assert_eq!(before.apdu_retries(), 0);
+    assert!(!before.segment_timeout_is_set());
+    let mut session = builder()
+        .device(identity)
+        .build_session_over(devices(&sends, 0, Duration::ZERO))
+        .unwrap();
     assert_eq!(
         session.client_config.requests,
-        crate::RequestSettings::new()
-            .with_apdu_timeout(Duration::from_millis(100))
-            .with_apdu_retries(0)
-            .with_segment_timeout(Duration::from_millis(7_300))
-            .with_min_request_interval(Duration::from_millis(50))
+        before.with_segment_timeout(Duration::from_millis(7_300))
     );
     session.start().await.unwrap();
     let client = Arc::new(session.client().unwrap());
@@ -313,19 +322,11 @@ async fn an_endpoint_with_an_identity_keeps_its_interval() {
     let unsegmented = crate::DeviceIdentity::new(2928, 42)
         .unwrap()
         .with_segmentation(bacnet_types::enums::Segmentation::NO_SEGMENTATION);
-    let session = crate::bip::BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .client_timers(100, 0)
-        .min_request_interval_ms(50)
+    let session = builder()
         .device(unsegmented)
         .build_session_over(devices(&sends, 0, Duration::ZERO))
         .unwrap();
-    assert_eq!(
-        session.client_config.requests,
-        crate::RequestSettings::new()
-            .with_apdu_timeout(Duration::from_millis(100))
-            .with_apdu_retries(0)
-            .with_min_request_interval(Duration::from_millis(50))
-    );
+    assert_eq!(session.client_config.requests, before);
 }
 
 /// More than an hour is refused when the session is made, as

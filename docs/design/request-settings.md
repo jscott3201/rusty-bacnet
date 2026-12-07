@@ -618,7 +618,9 @@ built against both trees.
   (`crates/bacnet-ops/src/client/connect.rs`), which predates PR 4 and cuts
   its argument to whole milliseconds, so half a millisecond is refused as
   "APDU timeout 0 ms": it hands the `Duration` over as given once the
-  builders take one, and the fraction is refused as a fraction.
+  builders take one, and the fraction is refused as a fraction. Also
+  open for 14a: `Store::save` returns `validate()`'s errors and the 64 KiB
+  refusal without the profile's name, unlike `load`.
 - **14b** moves the harness and every caller to the new builders and
   deletes the wrappers. The old builders are on dev for one PR and in no
   release.

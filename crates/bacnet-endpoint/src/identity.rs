@@ -84,10 +84,9 @@ pub(crate) fn apply_segmentation(
     );
     config.max_segments = receives.then_some(MORE_THAN_64_SEGMENTS);
     // The Device is the one holder of a node's segment timeout until the
-    // builders are reshaped (#2928), so whatever the settings held is
-    // replaced: the Device's when it segments, none (the APDU timeout)
-    // when it does not.
-    // Every other setting is kept as it is.
+    // builders are reshaped (#2928), so the segment timeout the settings
+    // held is replaced: the Device's when it segments, none (the APDU
+    // timeout) when it does not. Every other setting is kept as it is.
     config.requests = if mode == Segmentation::NO_SEGMENTATION {
         config.requests.without_segment_timeout()
     } else {

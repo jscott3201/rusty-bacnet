@@ -197,7 +197,10 @@ fn interval_refused(interval: Duration) -> Error {
             RequestSettings::MAX_MIN_REQUEST_INTERVAL,
         )
     } else {
-        refused_label("minimum request interval: must be at most 3600000 ms")
+        Error::InvalidConfig(
+            Refusal::new("minimum request interval: must be at most {} ms")
+                .with_value(whole_ms(RequestSettings::MAX_MIN_REQUEST_INTERVAL)),
+        )
     }
 }
 
