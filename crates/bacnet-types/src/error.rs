@@ -296,8 +296,8 @@ pub enum Error {
     /// [`Error::RoutedPathTooLong`]. Whether the device can have received
     /// the request is [`NetworkReject::single_frame`]. Only with `std`,
     /// which the client needs; the reject is boxed so the rare refusal
-    /// widens no `Result<_, Error>` (on a 32-bit target the error stays 48
-    /// octets).
+    /// widens no `Result<_, Error>` (64 octets on a 64-bit host, 56 on
+    /// wasm32).
     #[cfg(feature = "std")]
     #[error("{0}")]
     NetworkRejected(Box<NetworkReject>),
