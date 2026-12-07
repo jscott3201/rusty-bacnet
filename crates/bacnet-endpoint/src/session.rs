@@ -1,4 +1,10 @@
-//! Single-owner endpoint session: one ingress + shared coordinator.
+//! The node: one owner of a link, with one ingress and a shared coordinator.
+//!
+//! [`Node`] is the type; [`NodeBuilder`] makes one over a link spec
+//! ([`Node::builder`]). `EndpointSession` is the same type under its earlier
+//! name, and [`EndpointSession::new`] and the three endpoint builders are
+//! the earlier way to make one, kept until their callers have moved
+//! (#2617).
 //!
 //! Lifecycle lives here ONLY: the session's client and server stop with it,
 //! and neither can stop the link.
@@ -77,9 +83,19 @@ use bacnet_types::sync::MutexExt;
 use tokio::sync::{RwLock, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+#[path = "node_build.rs"]
+mod node_build;
+#[path = "node_builder.rs"]
+mod node_builder;
+pub(crate) use node_build::open_parts;
+pub use node_builder::NodeBuilder;
+pub(crate) use node_builder::NodeSettings;
+#[path = "node_counters.rs"]
+mod node_counters;
+pub use node_counters::NodeCounters;
 #[path = "source_profile.rs"]
 mod source_profile;
-pub(crate) use source_profile::{RoutedBindings, check_link_bindings};
+pub(crate) use source_profile::RoutedBindings;
 #[path = "session_seat.rs"]
 mod seat;
 #[path = "session_server_seat.rs"]
@@ -274,19 +290,6 @@ pub struct SessionConfig {
     pub accept_complex_ack_for_simple_services: bool,
 }
 
-impl SessionConfig {
-    /// The checks [`EndpointSession::new`] makes, without a transport, so a
-    /// builder that dials can make them before it does (#1946).
-    pub(crate) fn validate(&self) -> Result<(), Error> {
-        if self.queue_capacity == 0 {
-            return Err(Error::invalid_config(
-                "endpoint session queue capacity must be greater than zero",
-            ));
-        }
-        self.requests.validate()
-    }
-}
-
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
@@ -355,7 +358,8 @@ impl SessionShared {
     }
 }
 
-/// One owned single-device endpoint session.
+/// One node on one link: a device that serves and asks on one address, or
+/// a silent client. [`NodeBuilder`] makes one ([`Node::builder`]).
 ///
 /// Owns ONE [`EndpointIngress`], the shared [`OutboundTransactionCoordinator`],
 /// its server and its client's seat, policy-outcome ownership, timers,
@@ -387,10 +391,9 @@ impl SessionShared {
 /// ```
 ///
 /// `T` defaults to [`AnyTransport`](bacnet_transport::any::AnyTransport), so
-/// `EndpointSession` alone names a session over any built-in transport;
-/// `EndpointSession<BipTransport>` and the like name one over a concrete
-/// transport, as the builders return.
-pub struct EndpointSession<T: TransportPort + 'static = bacnet_transport::any::AnyTransport> {
+/// `Node` alone names a node over any built-in transport; `Node<BipTransport>`
+/// and the like name one over a concrete transport, as the builders return.
+pub struct Node<T: TransportPort + 'static = bacnet_transport::any::AnyTransport> {
     shared: Arc<SessionShared>,
     coordinator: Arc<OutboundTransactionCoordinator>,
     ingress: Option<EndpointIngress<T>>,
@@ -443,16 +446,16 @@ pub struct EndpointSession<T: TransportPort + 'static = bacnet_transport::any::A
     registered_network_port: Option<ObjectIdentifier>,
     registered_port_lease: std::sync::Weak<()>,
     egress: Option<bacnet_endpoint_core::endpoint_ingress::EndpointEgress>,
-    /// The B/IP transport's own exchanges, when the B/IP builder built it.
-    pub(crate) bip_status: Option<bacnet_transport::bip::BvlcClientStatus>,
-    /// The B/IP transport's BBMD table reads, when the B/IP builder built it.
-    pub(crate) bip_tables: Option<bacnet_transport::bip::BvlcTableReader>,
-    pub(crate) frame_tap: Option<bacnet_transport::tap::FrameTap>,
-    /// The MS/TP transport's counters, when the MS/TP builder built it.
-    pub(crate) mstp_diagnostics: Option<bacnet_transport::mstp::MstpDiagnostics>,
-    /// The SC transport's events and link status, when the SC builder built it.
-    pub(crate) sc_link: Option<bacnet_transport::sc::ScLinkMonitor>,
+    /// What the link gave beside its transport as it was opened: a B/IP
+    /// link's BVLC status and table reader, the frame tap, MS/TP's
+    /// counters, the BACnet/SC link monitor. Empty for a transport that
+    /// came with none.
+    link: bacnet_transport::link::LinkHandles,
 }
+
+/// [`Node`] under its earlier name (#2617): the same type, for the code
+/// that has not moved to [`NodeBuilder`] yet.
+pub type EndpointSession<T = bacnet_transport::any::AnyTransport> = Node<T>;
 
 /// Terminal state of the session dispatch task.
 ///
@@ -490,7 +493,25 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// assert!(EndpointSession::new(transport, SessionRole::Both, bad).is_err());
     /// ```
     pub fn new(transport: T, role: SessionRole, config: SessionConfig) -> Result<Self, Error> {
-        config.validate()?;
+        use bacnet_transport::link::Prebuilt;
+        let mut settings = Box::new(NodeSettings::legacy(role));
+        settings.queue_capacity = config.queue_capacity;
+        settings.requests = config.requests;
+        settings.max_apdu_length = Some(config.max_apdu_length);
+        NodeBuilder::with_settings(Prebuilt::new(transport), settings)
+            .accept_complex_ack_for_simple_services(config.accept_complex_ack_for_simple_services)
+            .build_with(|link, node| link.open_now(node).map(node_build::open_parts))
+            .map_err(Error::from)
+    }
+
+    /// The unstarted node over `transport`, with the handles its link gave:
+    /// what [`NodeBuilder`] composes once its checks have passed.
+    fn compose(
+        transport: T,
+        handles: bacnet_transport::link::LinkHandles,
+        role: SessionRole,
+        config: SessionConfig,
+    ) -> Self {
         let (requester, notification) = role.invoke_id_reserves();
         let coordinator = Arc::new(OutboundTransactionCoordinator::with_reserves(
             requester,
@@ -514,7 +535,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         // holds when the answer queue runs short (#2635).
         let ingress = EndpointIngress::new(transport, config.queue_capacity)
             .with_coordinator(Arc::clone(&coordinator));
-        Ok(Self {
+        Self {
             local_receive_capacity,
             data_links,
             sc_vmac,
@@ -557,12 +578,8 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             registered_network_port: None,
             registered_port_lease: std::sync::Weak::new(),
             egress: None,
-            bip_status: None,
-            bip_tables: None,
-            frame_tap: None,
-            mstp_diagnostics: None,
-            sc_link: None,
-        })
+            link: handles,
+        }
     }
 
     /// Attaches the local object database (before start).
@@ -985,8 +1002,8 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     pub fn foreign_registration(
         &self,
     ) -> Option<bacnet_transport::bip::ForeignRegistrationSnapshot> {
-        let status = self.bip_status.as_ref()?;
-        Some(status.snapshot().foreign_registration)
+        let bip = self.link.bip.as_ref()?;
+        Some(bip.status.snapshot().foreign_registration)
     }
 
     /// Reads a BBMD's two tables, its BDT and its FDT, through this
@@ -1001,7 +1018,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// before handing a transport to [`Self::new`]. It only reads; the
     /// table writes stay on the transport.
     pub fn bvlc_tables(&self) -> Option<bacnet_transport::bip::BvlcTableReader> {
-        self.bip_tables.clone()
+        self.link.bip.as_ref().map(|bip| bip.tables.clone())
     }
 
     /// The MS/TP transport's counters (#958): a handle to the same
@@ -1012,7 +1029,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// [`MstpTransport::diagnostics`](bacnet_transport::mstp::MstpTransport::diagnostics)
     /// before handing a transport to [`Self::new`].
     pub fn mstp_diagnostics(&self) -> Option<bacnet_transport::mstp::MstpDiagnostics> {
-        self.mstp_diagnostics.clone()
+        self.link.mstp.clone()
     }
 
     /// The BACnet/SC hub link's events and status (#1946): a handle on the
@@ -1025,7 +1042,66 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// [`ScTransport::link_monitor`](bacnet_transport::sc::ScTransport::link_monitor)
     /// before handing a transport to [`Self::new`].
     pub fn sc_link(&self) -> Option<bacnet_transport::sc::ScLinkMonitor> {
-        self.sc_link.clone()
+        self.link.sc.clone()
+    }
+
+    /// What the node's link gives beside its transport: a B/IP link's
+    /// foreign-device registration status and BBMD table reader, the
+    /// link's frame tap, an MS/TP link's counters, a BACnet/SC link's
+    /// events and status. Each is a handle on the transport's own state,
+    /// readable in any state of the node, after its stop included, and
+    /// `None` on a link that has no such thing. A transport the caller
+    /// built ([`Prebuilt`](bacnet_transport::link::Prebuilt)) has those its
+    /// spec was given.
+    ///
+    /// Subscribe to a BACnet/SC link's events before [`start`](Self::start)
+    /// to see the first connection.
+    pub fn link(&self) -> &bacnet_transport::link::LinkHandles {
+        &self.link
+    }
+
+    /// The node's counters in one sample: what its classifier did with
+    /// what no role took, and what each role's seat was handed and
+    /// dropped.
+    pub fn counters(&self) -> NodeCounters {
+        NodeCounters {
+            classifier: self.policy_counters(),
+            client_seat: self.client_seat_counters(),
+            server_seat: self.server_seat_counters(),
+        }
+    }
+
+    /// Takes the objects out of a node that is not running, to build the
+    /// next one over them: a node starts once, so a device that runs again
+    /// is a new node with this database.
+    ///
+    /// After a [`stop`](Self::stop) the database comes back as the run left
+    /// it, with what the start began undone as for a refused start
+    /// ([`start`](Self::start)): the outputs it drove are released and a
+    /// registered Network Port it published is put back as configured, so
+    /// the next start reserves it again. Before any start, and after one
+    /// refused before the link started, it comes back as it was given.
+    ///
+    /// # Errors
+    ///
+    /// The node itself, when it is running or stopping, when it has no
+    /// database (a silent client, or a node that would have built a stock
+    /// one at its start), or when something else still holds the database:
+    /// a handle the application cloned from the server, or the settling
+    /// of saves a stop handed to a task ([`stop`](Self::stop)). Let go of
+    /// the handle, or let that task run, and call it again.
+    // The node itself is what a refusal returns, so the caller keeps it.
+    #[allow(clippy::result_large_err)]
+    pub async fn into_database(mut self) -> Result<ObjectDatabase, Self> {
+        let state = self.lifecycle.load(Ordering::Acquire);
+        let database = if state == Lifecycle::Stopped as u8 {
+            self.hand_back_database().await
+        } else if state == Lifecycle::Ready as u8 {
+            self.take_unshared_database()
+        } else {
+            None
+        };
+        database.ok_or(self)
     }
 
     /// Returns the composed session role.
@@ -1146,7 +1222,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
 #[path = "source_reporter_tests.rs"]
 mod source_reporter_tests;
 
-impl<T: TransportPort + 'static> Drop for EndpointSession<T> {
+impl<T: TransportPort + 'static> Drop for Node<T> {
     fn drop(&mut self) {
         // Synchronous abort path: never orphan dispatch/ingress/role work.
         // `stop()` remains the graceful path; Drop only seals + aborts. The

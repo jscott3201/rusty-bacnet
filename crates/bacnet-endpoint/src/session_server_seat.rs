@@ -194,17 +194,6 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         }
     }
 
-    /// A session with a server role runs a full server: the read-only one
-    /// ([`read_only_server`]) unless [`with_server`](Self::with_server)
-    /// gave it a builder (#2617).
-    pub(super) fn default_server(&mut self) {
-        if self.server_builder.is_none()
-            && matches!(self.role, SessionRole::ServerOnly | SessionRole::Both)
-        {
-            self.server_builder = Some(read_only_server());
-        }
-    }
-
     /// Refuse, before anything changes, a full server the session could
     /// not build (see [`with_server`](Self::with_server)), but for the
     /// device and server settings, which

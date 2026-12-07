@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use bacnet_types::MacAddr;
+use bacnet_types::data_link::DataLink;
 use bacnet_types::error::Error;
 
 use super::{LinkHandles, LinkNode, LinkSpec, OpenLink};
@@ -270,6 +271,10 @@ impl<W: WebSocketPort> LinkSpec for ScSocketLink<W> {
         Some(self.settings.vmac)
     }
 
+    fn data_link(&self) -> Option<DataLink> {
+        Some(DataLink::Sc)
+    }
+
     fn peer_mac(peer: &Vmac) -> MacAddr {
         MacAddr::from_slice(peer)
     }
@@ -401,6 +406,10 @@ mod hub {
         /// This node's VMAC: a binding may not name it.
         fn binding_reference(&self) -> Option<Vmac> {
             Some(self.settings.vmac)
+        }
+
+        fn data_link(&self) -> Option<DataLink> {
+            Some(DataLink::Sc)
         }
 
         fn peer_mac(peer: &Vmac) -> MacAddr {
