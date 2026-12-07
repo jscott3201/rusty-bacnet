@@ -4,7 +4,7 @@ use super::*;
 use crate::sc_frame::heartbeat_test_support::invalid_disconnects;
 use tokio::time::timeout;
 
-async fn recv(ws: &LoopbackWebSocket) -> Vec<u8> {
+async fn recv(ws: &LoopbackWebSocket) -> Bytes {
     timeout(Duration::from_secs(2), ws.recv())
         .await
         .unwrap()
@@ -12,8 +12,10 @@ async fn recv(ws: &LoopbackWebSocket) -> Vec<u8> {
 }
 
 async fn rejection_barrier(ws: &LoopbackWebSocket) {
-    ws.send(&[0x08, 0, 0x33, 0x44, 0x42]).await.unwrap();
-    assert_eq!(recv(ws).await, [0, 0, 0x33, 0x44, 8, 1, 0, 0, 7, 0, 7]);
+    ws.send(Bytes::copy_from_slice(&[0x08, 0, 0x33, 0x44, 0x42]))
+        .await
+        .unwrap();
+    assert_eq!(recv(ws).await[..], [0, 0, 0x33, 0x44, 8, 1, 0, 0, 7, 0, 7]);
 }
 
 #[tokio::test]
@@ -26,22 +28,26 @@ async fn heartbeat_explicit_destination_is_silent_at_hub_connector() {
                 wire.extend_from_slice(&source);
             }
             wire.extend_from_slice(&destination);
-            ws.send(&wire).await.unwrap();
+            ws.send(Bytes::copy_from_slice(&wire)).await.unwrap();
             // The rejection NAK is ordered after the silent local-BVLL discard.
             rejection_barrier(&ws).await;
             assert!(timeout(Duration::from_millis(10), ws.recv()).await.is_err());
         }
     }
-    ws.send(&[0x0A, 0, 0x44, 0x55]).await.unwrap();
-    assert_eq!(recv(&ws).await, [0x0B, 0, 0x44, 0x55]);
+    ws.send(Bytes::copy_from_slice(&[0x0A, 0, 0x44, 0x55]))
+        .await
+        .unwrap();
+    assert_eq!(recv(&ws).await[..], [0x0B, 0, 0x44, 0x55]);
     transport.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn disconnect_request_payload_gets_nak_before_state_change() {
     let (transport, _rx, ws) = start_transport().await;
-    ws.send(&[0x08, 0, 0x22, 0x33, 0x42]).await.unwrap();
-    assert_eq!(recv(&ws).await, [0, 0, 0x22, 0x33, 8, 1, 0, 0, 7, 0, 7]);
+    ws.send(Bytes::copy_from_slice(&[0x08, 0, 0x22, 0x33, 0x42]))
+        .await
+        .unwrap();
+    assert_eq!(recv(&ws).await[..], [0, 0, 0x22, 0x33, 8, 1, 0, 0, 7, 0, 7]);
     assert_eq!(
         *transport.connection_state_changes().borrow(),
         ScConnectionState::Connected
@@ -110,7 +116,7 @@ fn disconnect_envelope_matrix_preserves_public_state_and_queued_ack() {
         for function in [0x08, 0x09] {
             let mut wire = case.wire.clone();
             wire[0] = function;
-            let msg = decode_sc_message(&wire).unwrap();
+            let msg = decode_sc_message(&Bytes::copy_from_slice(&wire)).unwrap();
             for state in [
                 ScConnectionState::Connected,
                 ScConnectionState::Disconnecting,
@@ -118,8 +124,9 @@ fn disconnect_envelope_matrix_preserves_public_state_and_queued_ack() {
                 for queued in [false, true] {
                     let mut conn = ScConnection::new([0x01; 6], [0; 16]);
                     conn.state = state;
-                    conn.disconnect_ack_to_send =
-                        queued.then(|| decode_sc_message(&[9, 0, 0xAB, 0xCD]).unwrap());
+                    conn.disconnect_ack_to_send = queued.then(|| {
+                        decode_sc_message(&Bytes::copy_from_slice(&[9, 0, 0xAB, 0xCD])).unwrap()
+                    });
                     let before = conn.clone();
                     assert!(conn.handle_received(&msg).is_none(), "{}", case.name);
                     assert_eq!(conn.state, before.state, "{} / {function}", case.name);
@@ -140,10 +147,14 @@ fn disconnect_envelope_matrix_preserves_public_state_and_queued_ack() {
         } else {
             ScConnectionState::Disconnecting
         };
-        let msg = decode_sc_message(&[function, 2, 0x22, 0x33, 0x9E, 0x1E]).unwrap();
+        let msg = decode_sc_message(&Bytes::copy_from_slice(&[
+            function, 2, 0x22, 0x33, 0x9E, 0x1E,
+        ]))
+        .unwrap();
         assert!(conn.handle_received(&msg).is_none());
         assert_eq!(conn.state, ScConnectionState::Disconnected);
-        let expected_ack = (function == 8).then(|| decode_sc_message(&[9, 0, 0x22, 0x33]).unwrap());
+        let expected_ack = (function == 8)
+            .then(|| decode_sc_message(&Bytes::copy_from_slice(&[9, 0, 0x22, 0x33])).unwrap());
         assert_eq!(conn.disconnect_ack_to_send, expected_ack);
     }
 }
@@ -154,13 +165,13 @@ async fn disconnect_envelopes_preserve_node_state_and_pending_probe() {
     let probe = recv(&ws).await;
     assert_eq!(probe[0], 0x0A);
     for case in invalid_disconnects([0x01; 6]) {
-        ws.send(&case.wire).await.unwrap();
+        ws.send(Bytes::copy_from_slice(&case.wire)).await.unwrap();
         if let Some(nak) = case.node_nak {
             assert_eq!(recv(&ws).await, nak, "{}", case.name);
         }
         let mut ack = case.wire;
         ack[0] = 0x09;
-        ws.send(&ack).await.unwrap();
+        ws.send(Bytes::copy_from_slice(&ack)).await.unwrap();
         rejection_barrier(&ws).await;
         assert_eq!(
             *transport.connection_state_changes().borrow(),
@@ -184,16 +195,20 @@ async fn disconnect_envelopes_preserve_node_state_and_pending_probe() {
             .is_err(),
         "invalid Disconnect cleared the pending heartbeat"
     );
-    ws.send(&[0x0B, 0, probe[2], probe[3]]).await.unwrap();
+    ws.send(Bytes::copy_from_slice(&[0x0B, 0, probe[2], probe[3]]))
+        .await
+        .unwrap();
     let next = recv(&ws).await;
     assert_eq!(next[0], 0x0A);
     assert_ne!(&next[2..4], &probe[2..4]);
     // Valid heartbeat and relayed NPDU traffic remain serviceable after rejection.
-    ws.send(&[0x0A, 0, 0x44, 0x55]).await.unwrap();
-    assert_eq!(recv(&ws).await, [0x0B, 0, 0x44, 0x55]);
-    ws.send(&[
+    ws.send(Bytes::copy_from_slice(&[0x0A, 0, 0x44, 0x55]))
+        .await
+        .unwrap();
+    assert_eq!(recv(&ws).await[..], [0x0B, 0, 0x44, 0x55]);
+    ws.send(Bytes::copy_from_slice(&[
         1, 8, 0x44, 0x66, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 1, 0, 0x30,
-    ])
+    ]))
     .await
     .unwrap();
     let received = timeout(Duration::from_secs(1), rx.recv())
@@ -203,8 +218,10 @@ async fn disconnect_envelopes_preserve_node_state_and_pending_probe() {
     assert_eq!(received.npdu.as_ref(), &[1, 0, 0x30]);
     assert_eq!(received.source_mac.as_slice(), &[0x22; 6]);
     assert!(received.data_attributes.is_empty());
-    ws.send(&[8, 2, 0x55, 0x66, 0x9E, 0x1E]).await.unwrap();
-    assert_eq!(recv(&ws).await, [9, 0, 0x55, 0x66]);
+    ws.send(Bytes::copy_from_slice(&[8, 2, 0x55, 0x66, 0x9E, 0x1E]))
+        .await
+        .unwrap();
+    assert_eq!(recv(&ws).await[..], [9, 0, 0x55, 0x66]);
     assert_eq!(
         *transport.connection_state_changes().borrow(),
         ScConnectionState::Disconnected
@@ -236,7 +253,7 @@ async fn disconnect_invalid_traffic_does_not_refresh_node_liveness() {
                     if *states.borrow_and_update() == ScConnectionState::Disconnected { break; }
                 }
                 _ = interval.tick() => {
-                    ws.send(&messages[next % messages.len()]).await.unwrap();
+                    ws.send(Bytes::copy_from_slice(&messages[next % messages.len()])).await.unwrap();
                     next += 1;
                 }
                 response = ws.recv() => {

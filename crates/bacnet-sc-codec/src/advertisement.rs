@@ -58,7 +58,11 @@ pub fn advertisement_message_error(msg: &ScMessage) -> Option<ErrorCode> {
             return Some(ErrorCode::PARAMETER_OUT_OF_RANGE);
         }
     }
-    if msg.dest_options.iter().any(|option| option.must_understand) {
+    if msg
+        .dest_options
+        .iter()
+        .any(|option| option.must_understand())
+    {
         // Known-option shape/placement validation remains separate work.
         return Some(ErrorCode::HEADER_NOT_UNDERSTOOD);
     }
@@ -132,14 +136,11 @@ mod tests {
     fn generic_syntax_preserves_rejected_shapes() {
         // The generic codec stays permissive; this validator owns the verdict.
         let mut msg = message(ScFunction::Advertisement, &[9, 9, 0, 1, 0, 1]);
-        msg.data_options.push(ScOption {
-            option_type: 1,
-            must_understand: false,
-            data: Vec::new(),
-        });
+        msg.data_options
+            .push(ScOption::new(1, false, Vec::new()).unwrap());
         let mut encoded = BytesMut::new();
         encode_sc_message(&mut encoded, &msg);
-        let decoded = decode_sc_message(&encoded).unwrap();
+        let decoded = decode_sc_message(&encoded.freeze()).unwrap();
         assert_eq!(decoded.payload.as_ref(), &[9, 9, 0, 1, 0, 1]);
         assert_eq!(
             advertisement_message_error(&decoded),
@@ -158,11 +159,8 @@ mod tests {
             } else {
                 message(function, &[])
             };
-            msg.data_options.push(ScOption {
-                option_type: 1,
-                must_understand: false,
-                data: Vec::new(),
-            });
+            msg.data_options
+                .push(ScOption::new(1, false, Vec::new()).unwrap());
             assert_eq!(
                 advertisement_message_error(&msg),
                 Some(ErrorCode::PARAMETER_OUT_OF_RANGE),
@@ -231,11 +229,7 @@ mod tests {
     #[test]
     fn must_understand_is_last_precedence() {
         // Payload faults win over the MU fault, as for Connect diagnostics.
-        let mu = ScOption {
-            option_type: 2,
-            must_understand: true,
-            data: Vec::new(),
-        };
+        let mu = ScOption::new(2, true, Vec::new()).unwrap();
         let mut short = message(ScFunction::Advertisement, &[1, 1, 0]);
         short.dest_options.push(mu.clone());
         assert_eq!(
@@ -256,11 +250,9 @@ mod tests {
         );
         // Non-MU destination options are ignored here.
         let mut ignored = message(ScFunction::AdvertisementSolicitation, &[]);
-        ignored.dest_options.push(ScOption {
-            option_type: 31,
-            must_understand: false,
-            data: vec![0xAA],
-        });
+        ignored
+            .dest_options
+            .push(ScOption::new(31, false, vec![0xAA]).unwrap());
         assert_eq!(advertisement_message_error(&ignored), None);
     }
 }

@@ -40,7 +40,7 @@ struct Sink(Arc<std::sync::Mutex<Wrote>>, tokio::time::Instant);
 impl DirectWs for Sink {
     type Read = Feed;
     async fn send_data(&mut self, data: &[u8]) -> Result<(), ()> {
-        let message = decode_sc_message(data).unwrap();
+        let message = decode_sc_message(&Bytes::copy_from_slice(data)).unwrap();
         let mut wrote = self.0.lock().unwrap();
         if message.function == ScFunction::HeartbeatRequest {
             let at = self.1.elapsed().as_secs();
@@ -147,7 +147,7 @@ impl Link {
         let wire =
             crate::sc::direct_membership::bare_control(ScFunction::HeartbeatRequest, message_id);
         self.frames
-            .send(DirectFrame::Binary(wire.to_vec()))
+            .send(DirectFrame::Binary(Bytes::from(wire.to_vec())))
             .unwrap();
         while self.sent().len() == before {
             assert!(
@@ -248,7 +248,7 @@ async fn drive(link: &Link, until: u64, write: impl Fn(u64) -> bool, answer: Ans
             Answer::Nothing => {}
             Answer::Heartbeat => frames.extend(probes[answered..].iter().map(|(_, id)| {
                 let ack = crate::sc::direct_membership::bare_control(ScFunction::HeartbeatAck, *id);
-                DirectFrame::Binary(ack.to_vec())
+                DirectFrame::Binary(Bytes::from(ack.to_vec()))
             })),
             Answer::Pong => frames.extend(probes[answered..].iter().map(|_| DirectFrame::Pong)),
             Answer::PongStream => frames.push(DirectFrame::Pong),

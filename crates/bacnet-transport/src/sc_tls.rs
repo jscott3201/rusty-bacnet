@@ -67,6 +67,7 @@ use tokio_tungstenite::tungstenite::Error as TungsteniteError;
 use tokio_tungstenite::tungstenite::Message;
 
 use bacnet_types::error::Error;
+use bytes::Bytes;
 
 use crate::sc::{ScConnectError, ScDialStage, ScWebSocketErrorKind, WebSocketPort};
 use crate::sc_frame::{BACNET_SC_DIRECT_SUBPROTOCOL, BACNET_SC_HUB_SUBPROTOCOL};
@@ -292,7 +293,7 @@ impl TlsWebSocket {
                 request,
                 tls_stream,
                 // Public local capacities remain mutable u16 values. The adapter
-                // bounds its first Vec copy; protocol layers apply current limits.
+                // bounds each received message; protocol layers apply current limits.
                 Some(crate::sc_limits::websocket(u16::MAX as usize)),
             )
         })
@@ -333,7 +334,7 @@ where
 {
     use crate::sc::direct_socket::DirectFrame;
     match read.next().await {
-        Some(Ok(Message::Binary(data))) => Ok(DirectFrame::Binary(data.to_vec())),
+        Some(Ok(Message::Binary(data))) => Ok(DirectFrame::Binary(data)),
         Some(Ok(Message::Ping(_) | Message::Pong(_))) => Ok(DirectFrame::Control),
         // The caller answers it with a 1003 close (Annex AB.7.5.3, #2520).
         Some(Ok(Message::Text(_) | Message::Frame(_))) => Ok(DirectFrame::NonBinary),
@@ -419,21 +420,18 @@ fn tls_server_name_from_uri(
 }
 
 impl WebSocketPort for TlsWebSocket {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: Bytes) -> Result<(), Error> {
         let mut write = self.write.lock().await;
-        write
-            .send(Message::Binary(data.to_vec().into()))
-            .await
-            .map_err(|e| {
-                ScConnectError::websocket(
-                    ScWebSocketErrorKind::Send,
-                    format!("WebSocket send failed: {e}"),
-                )
-                .into_bacnet_error()
-            })
+        write.send(Message::Binary(data)).await.map_err(|e| {
+            ScConnectError::websocket(
+                ScWebSocketErrorKind::Send,
+                format!("WebSocket send failed: {e}"),
+            )
+            .into_bacnet_error()
+        })
     }
 
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         loop {
             // Read one message under the read lock, then drop it before
             // acquiring write (avoids read→write lock ordering deadlock).
@@ -442,7 +440,7 @@ impl WebSocketPort for TlsWebSocket {
                 read.next().await
             };
             match msg {
-                Some(Ok(Message::Binary(data))) => return Ok(data.to_vec()),
+                Some(Ok(Message::Binary(data))) => return Ok(data),
                 Some(Ok(Message::Close(frame))) => return Err(closed_by_peer(frame)),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
                     continue;

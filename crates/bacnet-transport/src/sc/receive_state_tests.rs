@@ -23,7 +23,7 @@ async fn hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: Vmac) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 async fn wait_for_connection_state(
@@ -58,10 +58,10 @@ impl HeartbeatSendFailureWebSocket {
 }
 
 impl WebSocketPort for HeartbeatSendFailureWebSocket {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: Bytes) -> Result<(), Error> {
         let send_count = self.send_count.fetch_add(1, Ordering::SeqCst);
         if send_count == 0 {
-            let request = decode_sc_message(data)?;
+            let request = decode_sc_message(&data)?;
             assert_eq!(request.function, ScFunction::ConnectRequest);
             *self.connect_request_id.lock().await = Some(request.message_id);
             Ok(())
@@ -72,7 +72,7 @@ impl WebSocketPort for HeartbeatSendFailureWebSocket {
         }
     }
 
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         if !self.accept_sent.swap(true, Ordering::SeqCst) {
             let message_id = (*self.connect_request_id.lock().await)
                 .expect("connect request must be sent before accept");
@@ -92,7 +92,7 @@ impl WebSocketPort for HeartbeatSendFailureWebSocket {
             };
             let mut buf = BytesMut::new();
             encode_sc_message(&mut buf, &accept);
-            return Ok(buf.to_vec());
+            return Ok(Bytes::from(buf.to_vec()));
         }
 
         std::future::pending().await
@@ -171,7 +171,7 @@ async fn sc_receive_loop_discards_frame_above_local_max_bvlc() {
     encode_sc_message(&mut buf, &oversized);
     assert!(buf.len() > 1476);
 
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
     assert!(
         tokio::time::timeout(Duration::from_millis(50), rx.recv())
             .await

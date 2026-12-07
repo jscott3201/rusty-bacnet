@@ -104,7 +104,7 @@ fn response_cases(function: u8) -> Vec<Vec<u8>> {
         let mut wire = vec![function, flags, 0x22, 0x33];
         wire.extend(fields);
         wire.extend_from_slice(payload);
-        assert!(decode_sc_message(&wire).is_ok());
+        assert!(decode_sc_message(&Bytes::copy_from_slice(&wire)).is_ok());
         cases.push(wire);
     }
     let mut long = valid.clone();
@@ -127,7 +127,7 @@ fn response_cases(function: u8) -> Vec<Vec<u8>> {
         vec![function, 2, 0x22, 0x33, 0x9e],
         vec![function, 2, 0x22, 0x33, 0x3e, 0, 2, 0],
     ] {
-        assert!(decode_sc_message(&wire).is_err());
+        assert!(decode_sc_message(&Bytes::copy_from_slice(&wire)).is_err());
         cases.push(wire);
     }
     cases

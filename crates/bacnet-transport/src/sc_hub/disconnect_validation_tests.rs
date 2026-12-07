@@ -59,7 +59,11 @@ async fn disconnect_envelopes_preserve_hub_registration_activity_and_probe() {
     assert_eq!(recv_raw(&mut live).await, [0x0A, 0, 0x22, 0x33]);
     let before = clients.lock().await.get(&live.vmac).unwrap().heartbeat;
     for case in invalid_disconnects([0x10; 6]) {
-        assert!(decode_sc_message(&case.wire).is_ok(), "{}", case.name);
+        assert!(
+            decode_sc_message(&Bytes::copy_from_slice(&case.wire)).is_ok(),
+            "{}",
+            case.name
+        );
         send_raw(&mut live, &case.wire).await;
         if let Some(nak) = case.nak {
             assert_eq!(recv_raw(&mut live).await, nak, "{}", case.name);

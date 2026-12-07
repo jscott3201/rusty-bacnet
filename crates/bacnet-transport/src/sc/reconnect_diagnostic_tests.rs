@@ -40,7 +40,7 @@ async fn accept(hub: &LoopbackWebSocket) {
     assert_eq!(request[0], 6);
     let mut response = valid_connect(7, [0x10; 6]);
     response[2..4].copy_from_slice(&request[2..4]);
-    hub.send(&response).await.unwrap();
+    hub.send(Bytes::copy_from_slice(&response)).await.unwrap();
 }
 
 async fn wait_connected(transport: &ScTransport<LoopbackWebSocket>) {

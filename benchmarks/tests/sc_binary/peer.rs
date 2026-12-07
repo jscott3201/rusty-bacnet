@@ -27,7 +27,9 @@ impl Peer {
         payload.extend_from_slice(&[id; 6]);
         payload.extend_from_slice(&[id; 16]);
         payload.extend_from_slice(&[0x05, 0xc4, 0x05, 0xc4]);
-        bounded(peer.0.send(&payload)).await.unwrap();
+        bounded(peer.0.send(Bytes::copy_from_slice(&payload)))
+            .await
+            .unwrap();
         let frame = bounded(peer.0.recv()).await.unwrap();
         assert_eq!(frame.len(), 30);
         assert_eq!(&frame[..4], &[7, 0, 0, 1]);
@@ -50,7 +52,7 @@ impl Peer {
                 payload: Bytes::copy_from_slice(payload),
             },
         );
-        bounded(self.0.send(&frame)).await.unwrap();
+        bounded(self.0.send(frame.freeze())).await.unwrap();
     }
 
     pub async fn recv(&self) -> ScMessage {

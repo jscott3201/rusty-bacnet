@@ -110,7 +110,7 @@ impl<W: WebSocketPort> ScTransport<W> {
         if let Some(msg) = disconnect_msg {
             let mut buf = BytesMut::new();
             encode_sc_message(&mut buf, &msg);
-            let sent = tokio::time::timeout_at(budget, ws.send(&buf)).await;
+            let sent = tokio::time::timeout_at(budget, ws.send(buf.freeze())).await;
             if matches!(sent, Ok(Ok(()))) && ws.awaits_disconnect_ack() {
                 let answered = states.wait_for(|state| *state == ScConnectionState::Disconnected);
                 let wait = budget.min(tokio::time::Instant::now() + super::CLOSE_GRACE);

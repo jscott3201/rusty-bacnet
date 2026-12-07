@@ -2,11 +2,12 @@ use tokio::sync::{Mutex, mpsc};
 
 use super::WebSocketPort;
 use bacnet_types::error::{Error, Lifecycle};
+use bytes::Bytes;
 
 /// In-memory loopback WebSocket for unit testing.
 pub struct LoopbackWebSocket {
-    rx: Mutex<mpsc::Receiver<Vec<u8>>>,
-    tx: mpsc::Sender<Vec<u8>>,
+    rx: Mutex<mpsc::Receiver<Bytes>>,
+    tx: mpsc::Sender<Bytes>,
 }
 
 impl LoopbackWebSocket {
@@ -28,14 +29,14 @@ impl LoopbackWebSocket {
 }
 
 impl WebSocketPort for LoopbackWebSocket {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: Bytes) -> Result<(), Error> {
         self.tx
-            .send(data.to_vec())
+            .send(data)
             .await
             .map_err(|_| Error::state(Lifecycle::Closed, "loopback ws send failed"))
     }
 
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         let mut rx = self.rx.lock().await;
         rx.recv().await.ok_or(Error::state(
             Lifecycle::Closed,

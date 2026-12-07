@@ -349,7 +349,7 @@ fn generated_seeds_reach_every_check() {
     let mut refused = Vec::new();
     let mut accepted = Vec::new();
     for seed in sc_seeds() {
-        let Ok(msg) = decode_sc_message(&seed.octets) else {
+        let Ok(msg) = decode_sc_message(&bytes::Bytes::copy_from_slice(&seed.octets)) else {
             continue;
         };
         match expected(&msg) {

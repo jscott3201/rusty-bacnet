@@ -42,7 +42,11 @@ pub fn connect_message_error(msg: &ScMessage) -> Option<ErrorCode> {
         // capacity floor or a relationship between Max-BVLC and Max-NPDU.
         // As with identity errors, Connect-Accept is discarded without reply.
         Some(ErrorCode::PARAMETER_OUT_OF_RANGE)
-    } else if msg.dest_options.iter().any(|option| option.must_understand) {
+    } else if msg
+        .dest_options
+        .iter()
+        .any(|option| option.must_understand())
+    {
         // Known-option shape/placement validation remains separate work.
         Some(ErrorCode::HEADER_NOT_UNDERSTOOD)
     } else {
@@ -106,7 +110,7 @@ mod tests {
             for limits in [[0, 0, 0x10, 0], [0x20, 0, 0, 0], [0; 4]] {
                 let mut wire = valid_connect(function, [0x22; 6]);
                 wire[26..30].copy_from_slice(&limits);
-                let message = decode_sc_message(&wire).unwrap();
+                let message = decode_sc_message(&bytes::Bytes::copy_from_slice(&wire)).unwrap();
                 let mut encoded = BytesMut::new();
                 encode_sc_message(&mut encoded, &message);
                 assert_eq!(&encoded[..], wire, "generic syntax preserves zero limits");
@@ -137,7 +141,9 @@ mod tests {
                 wire[26..28].copy_from_slice(&bvlc.to_be_bytes());
                 wire[28..30].copy_from_slice(&npdu.to_be_bytes());
                 assert_eq!(
-                    connect_message_error(&decode_sc_message(&wire).unwrap()),
+                    connect_message_error(
+                        &decode_sc_message(&bytes::Bytes::copy_from_slice(&wire)).unwrap()
+                    ),
                     None
                 );
             }
@@ -149,7 +155,7 @@ mod tests {
         for function in [6, 7] {
             let mut wire = valid_connect(function, [0x22; 6]);
             wire[10..26].fill(0);
-            let message = decode_sc_message(&wire).unwrap();
+            let message = decode_sc_message(&bytes::Bytes::copy_from_slice(&wire)).unwrap();
             let mut encoded = BytesMut::new();
             encode_sc_message(&mut encoded, &message);
             assert_eq!(&encoded[..], wire, "generic syntax must preserve nil UUID");
@@ -170,7 +176,9 @@ mod tests {
                     wire[10..26].fill(0);
                     wire[10 + position] = value;
                     assert_eq!(
-                        connect_message_error(&decode_sc_message(&wire).unwrap()),
+                        connect_message_error(
+                            &decode_sc_message(&bytes::Bytes::copy_from_slice(&wire)).unwrap()
+                        ),
                         None
                     );
                 }
@@ -178,7 +186,9 @@ mod tests {
             let mut wire = valid_connect(function, [0x22; 6]);
             wire[10..26].fill(0xff);
             assert_eq!(
-                connect_message_error(&decode_sc_message(&wire).unwrap()),
+                connect_message_error(
+                    &decode_sc_message(&bytes::Bytes::copy_from_slice(&wire)).unwrap()
+                ),
                 None
             );
         }
@@ -192,7 +202,9 @@ mod tests {
             wire[1] = 2;
             wire.insert(4, 0x5e);
             assert_eq!(
-                connect_message_error(&decode_sc_message(&wire).unwrap()),
+                connect_message_error(
+                    &decode_sc_message(&bytes::Bytes::copy_from_slice(&wire)).unwrap()
+                ),
                 Some(ErrorCode::PARAMETER_OUT_OF_RANGE)
             );
         }

@@ -83,7 +83,7 @@ async fn connect_with(
     let request = ScConnection::new(vmac, uuid).build_connect_request();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &request);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let reply = bounded(ws.recv()).await.unwrap();
     (ws, decode_sc_message(&reply).unwrap())
 }

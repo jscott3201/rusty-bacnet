@@ -87,7 +87,7 @@ async fn answering_a_disconnect_request_closes_with_1000() {
         &mut buf,
         &crate::sc::direct_membership::disconnect_request(),
     );
-    peer.send(&buf).await.unwrap();
+    peer.send(buf.freeze()).await.unwrap();
     let ack = tokio::time::timeout(Duration::from_secs(5), peer.recv())
         .await
         .unwrap()
@@ -152,7 +152,9 @@ impl DirectWs for Written {
         Ok(())
     }
     async fn send_data(&mut self, data: &[u8]) -> Result<(), ()> {
-        let function = decode_sc_message(data).unwrap().function;
+        let function = decode_sc_message(&Bytes::copy_from_slice(data))
+            .unwrap()
+            .function;
         self.0.lock().unwrap().push(Sent::Data(function));
         Ok(())
     }
@@ -192,27 +194,30 @@ async fn the_acceptor_closes_each_refused_handshake_by_why() {
     let cases: [(&str, Option<DirectFrame>, Vec<Sent>); 7] = [
         (
             "reserved VMAC",
-            Some(DirectFrame::Binary(valid_connect(6, [0; 6]))),
+            Some(DirectFrame::Binary(Bytes::from(valid_connect(6, [0; 6])))),
             vec![Sent::Data(ScFunction::Result), Sent::Close(None)],
         ),
         (
             "the listener's own VMAC",
-            Some(DirectFrame::Binary(valid_connect(6, LISTENER_VMAC))),
+            Some(DirectFrame::Binary(Bytes::from(valid_connect(
+                6,
+                LISTENER_VMAC,
+            )))),
             vec![Sent::Data(ScFunction::Result), Sent::Close(Some(1000))],
         ),
         (
             "not a Connect-Request",
-            Some(DirectFrame::Binary(heartbeat.to_vec())),
+            Some(DirectFrame::Binary(Bytes::from(heartbeat.to_vec()))),
             vec![Sent::Close(None)],
         ),
         (
             "too long",
-            Some(DirectFrame::Binary(vec![1; 1498])),
+            Some(DirectFrame::Binary(Bytes::from(vec![1; 1498]))),
             vec![Sent::Close(None)],
         ),
         (
             "undecodable",
-            Some(DirectFrame::Binary(vec![0xff])),
+            Some(DirectFrame::Binary(Bytes::from(vec![0xff]))),
             vec![Sent::Close(None)],
         ),
         ("silence", None, vec![Sent::Close(Some(1000))]),
@@ -265,7 +270,10 @@ async fn a_refused_or_expired_handshake_reads_its_close_over_tls() {
             .await
             .unwrap();
     let request = crate::sc_frame::connect_test_support::valid_connect(6, LISTENER_VMAC);
-    refused.send(&request).await.unwrap();
+    refused
+        .send(Bytes::copy_from_slice(&request))
+        .await
+        .unwrap();
     let nak = tokio::time::timeout(Duration::from_secs(5), refused.recv())
         .await
         .unwrap()

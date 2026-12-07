@@ -80,9 +80,9 @@ async fn observe_connections(rounds: usize) -> Vec<HandshakeKind> {
                     assert_eq!(previous.leaf_sha256(), info.leaf_sha256());
                 }
                 previous = Some(info);
-                assert_eq!(ws.recv().await.unwrap(), b"ticket barrier");
-                ws.send(b"node reply").await.unwrap();
-                assert_eq!(ws.recv().await.unwrap(), b"done");
+                assert_eq!(ws.recv().await.unwrap()[..], *b"ticket barrier");
+                ws.send(Bytes::copy_from_slice(b"node reply")).await.unwrap();
+                assert_eq!(ws.recv().await.unwrap()[..], *b"done");
             }
         };
         let (kinds, ()) = tokio::join!(accept, connect);

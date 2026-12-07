@@ -14,12 +14,13 @@ async fn snapshot(
         &mut wire,
         &conn.build_direct_encapsulated_npdu(NPDU, &[]).unwrap(),
     );
-    ws.send(&wire).await.unwrap();
+    let wire = wire.freeze();
+    ws.send(wire.clone()).await.unwrap();
     let first = tokio::time::timeout(Duration::from_secs(3), rx.recv())
         .await
         .unwrap()
         .unwrap();
-    ws.send(&wire).await.unwrap();
+    ws.send(wire).await.unwrap();
     let second = tokio::time::timeout(Duration::from_secs(3), rx.recv())
         .await
         .unwrap()

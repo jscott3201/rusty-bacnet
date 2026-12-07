@@ -34,7 +34,11 @@ pub fn proprietary_message_error(msg: &ScMessage) -> Option<ErrorCode> {
     if msg.payload.len() < PROPRIETARY_MIN_PAYLOAD_LEN {
         return Some(ErrorCode::MESSAGE_INCOMPLETE);
     }
-    if msg.dest_options.iter().any(|option| option.must_understand) {
+    if msg
+        .dest_options
+        .iter()
+        .any(|option| option.must_understand())
+    {
         // Known-option shape/placement validation remains separate work.
         return Some(ErrorCode::HEADER_NOT_UNDERSTOOD);
     }
@@ -106,11 +110,9 @@ mod tests {
         }
         // Non-MU destination options are ignored here.
         let mut ignored = message(&valid_proprietary());
-        ignored.dest_options.push(ScOption {
-            option_type: 31,
-            must_understand: false,
-            data: vec![0xAA],
-        });
+        ignored
+            .dest_options
+            .push(ScOption::new(31, false, vec![0xAA]).unwrap());
         assert_eq!(proprietary_message_error(&ignored), None);
     }
 
@@ -118,14 +120,11 @@ mod tests {
     fn generic_syntax_preserves_rejected_shapes() {
         // The generic codec stays permissive; this validator owns the verdict.
         let mut msg = message(&[0x00, 0x2B]);
-        msg.data_options.push(ScOption {
-            option_type: 1,
-            must_understand: false,
-            data: Vec::new(),
-        });
+        msg.data_options
+            .push(ScOption::new(1, false, Vec::new()).unwrap());
         let mut encoded = BytesMut::new();
         encode_sc_message(&mut encoded, &msg);
-        let decoded = decode_sc_message(&encoded).unwrap();
+        let decoded = decode_sc_message(&encoded.freeze()).unwrap();
         assert_eq!(decoded.payload.as_ref(), &[0x00, 0x2B]);
         assert_eq!(
             proprietary_message_error(&decoded),
@@ -136,11 +135,8 @@ mod tests {
     #[test]
     fn data_options_are_out_of_range() {
         let mut msg = message(&valid_proprietary());
-        msg.data_options.push(ScOption {
-            option_type: 1,
-            must_understand: false,
-            data: Vec::new(),
-        });
+        msg.data_options
+            .push(ScOption::new(1, false, Vec::new()).unwrap());
         assert_eq!(
             proprietary_message_error(&msg),
             Some(ErrorCode::PARAMETER_OUT_OF_RANGE)
@@ -172,11 +168,7 @@ mod tests {
     #[test]
     fn must_understand_is_last_precedence() {
         // Payload faults win over the MU fault, as for Advertisement diagnostics.
-        let mu = ScOption {
-            option_type: 2,
-            must_understand: true,
-            data: Vec::new(),
-        };
+        let mu = ScOption::new(2, true, Vec::new()).unwrap();
         let mut empty = message(&[]);
         empty.dest_options.push(mu.clone());
         assert_eq!(
@@ -190,11 +182,9 @@ mod tests {
             Some(ErrorCode::MESSAGE_INCOMPLETE)
         );
         let mut data_optioned = message(&valid_proprietary());
-        data_optioned.data_options.push(ScOption {
-            option_type: 1,
-            must_understand: false,
-            data: Vec::new(),
-        });
+        data_optioned
+            .data_options
+            .push(ScOption::new(1, false, Vec::new()).unwrap());
         data_optioned.dest_options.push(mu.clone());
         assert_eq!(
             proprietary_message_error(&data_optioned),

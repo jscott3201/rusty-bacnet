@@ -54,14 +54,14 @@ pub(crate) fn recorder() -> (Recorder, Probe) {
 }
 
 impl WebSocketPort for Recorder {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: bytes::Bytes) -> Result<(), Error> {
         if self.hang_send.load(Ordering::Acquire) {
             pending::<()>().await;
         }
         self.inner.send(data).await
     }
 
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<bytes::Bytes, Error> {
         self.inner.recv().await
     }
 

@@ -88,7 +88,7 @@ pub fn expected(msg: &ScMessage) -> Option<(Check, ErrorCode)> {
     let refusal = refusal.or_else(|| {
         msg.dest_options
             .iter()
-            .any(|option| option.must_understand)
+            .any(|option| option.must_understand())
             .then_some(ErrorCode::HEADER_NOT_UNDERSTOOD)
     });
     refusal.map(|code| (check, code))

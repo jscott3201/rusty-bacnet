@@ -458,7 +458,12 @@ impl ScConnection {
                 if crate::sc_frame::missing_npdu_payload(msg) {
                     return None;
                 }
-                Some((msg.payload.clone(), source))
+                // The decoded payload is a slice of the socket's receive
+                // buffer (#2919). The NPDU outlives this message, in the
+                // receive queue and whatever the layers above keep of it,
+                // so it gets its own allocation, of its own size: a short
+                // NPDU must not hold a whole receive buffer for that long.
+                Some((Bytes::copy_from_slice(&msg.payload), source))
             }
             ScFunction::HeartbeatRequest => None,
             ScFunction::DisconnectRequest => {
