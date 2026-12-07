@@ -205,7 +205,8 @@ but not `[workspace.lints]`, since samples print to the terminal.
 when `alloc` replaces their default `std` feature, and without an allocator
 when neither is on (#1614). `bacnet-objects` builds without `std` with
 `alloc` (#1615), on targets with atomic compare-and-swap (so not
-`thumbv6m-none-eabi`); it has no build without an allocator. The MS/TP and B/IP
+`thumbv6m-none-eabi`); it has no build without an allocator. `bacnet-sc-codec`
+never uses `std` and always needs an allocator. The MS/TP and B/IP
 crates (`bacnet-mstp-codec`, `bacnet-mstp-core`, `bacnet-bip-codec` and
 `bacnet-bip-core`), the router core (`bacnet-router-core`), the cores'
 time type (`bacnet-time`) and the network-layer vocabulary (`bacnet-npdu`)
@@ -1833,7 +1834,7 @@ Clippy runs seven ways:
 - `bacnet-cli` with no default features (without the TUI), on Linux, macOS and Windows;
 - the `no_std` crates (`bacnet-time`, `bacnet-npdu`, `bacnet-mstp-codec`,
   `bacnet-mstp-core`, `bacnet-bip-codec`, `bacnet-bip-core`,
-  `bacnet-router-core`, and `bacnet-types`,
+  `bacnet-router-core`, `bacnet-sc-codec`, and `bacnet-types`,
   `bacnet-encoding` and `bacnet-services` with `alloc` in place of their
   default `std`, and with neither, and `bacnet-objects` with `alloc`,
   except on `thumbv6m-none-eabi`) on
@@ -2998,7 +2999,8 @@ permissions it declares (the workflow's default is none):
   `bacnet-bip-core` and `bacnet-router-core`, which a token scoped to
   existing crates couldn't publish, as 0.12.0 was for `bacnet-endpoint` and
   `bacnet-cli`. 0.15.0 is the first release of `bacnet-ops` and
-  `bacnet-mcp`, so its token must be able to publish new crates too.
+  `bacnet-mcp`, so its token must be able to publish new crates too, as
+  must 0.17.0's for `bacnet-sc-codec`.
   crates.io trusted publishing may replace it later.
 - **PyPI trusted publishing.** PyPI accepts the PyPI job's OIDC token for
   `rusty-bacnet` when the project's trusted publisher names owner

@@ -27,8 +27,11 @@ Foundations
                         bacnet-npdu's view, network-layer messages, the routing table and route
                         discovery; B/IP and MS/TP port glue behind features (no_std; no
                         allocator)
+  bacnet-sc-codec       BACnet/SC BVLC message codec and receive-admission checks
+                        (no_std + alloc; on bacnet-types and bytes)
   bacnet-transport      Data-link transports and framing (B/IP, B/IPv6 BVLL via bacnet-bip-codec;
-                        the B/IP node and BBMD via bacnet-bip-core)
+                        the B/IP node and BBMD via bacnet-bip-core; BACnet/SC messages via
+                        bacnet-sc-codec)
   bacnet-network        Network layer, BACnetRouter, RouterTable
   bacnet-objects        BACnetObject, ObjectDatabase, object implementations
                         (no_std + alloc where atomics allow, #1615)
