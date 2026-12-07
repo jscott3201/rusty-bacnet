@@ -30,12 +30,12 @@
 //!    own, so a refusal can hand it back. The link is let go of first, so a
 //!    Network Port it published can be withdrawn once its lease has gone
 //!    (`Link::abandon`, the second wait: a transport of the server's own is
-//!    stopped, which needs the network layer's only handle, so nothing may
-//!    clone it before this point; a seat's link is the node's and stays up);
-//!    then the outputs are released and the database handed back. A failed
-//!    `abandon` is only logged. Dropped during `abandon`, the stop goes no
-//!    further, the outputs are released, and the database goes with the
-//!    start.
+//!    stopped through the network layer's shared reference, on a task of
+//!    its own (#2637); a seat's link is the node's and stays up); then the
+//!    outputs are released and the database handed back. A failed
+//!    `abandon` is only logged. Dropped during `abandon`, the stop runs on
+//!    to its end on its task, the outputs are released, and the database
+//!    goes with the start.
 //! 4. **Assemble** ([`BACnetServer::assemble`], no wait, no early return).
 //!    The request limiters keep the start's identity. The database is shared
 //!    ([`StartedOutputs::share`]); nothing after this can refuse, so nothing

@@ -184,13 +184,10 @@ impl<T: TransportPort + 'static> Link<T> for Own<T> {
     }
 
     async fn abandon(network: Arc<NetworkLayer<T>>) -> Result<(), Error> {
-        // Another holder still has the network the cleanup must own.
-        let network = Arc::try_unwrap(network)
-            .map_err(|_| Error::limit_reached("startup cleanup has an unexpected network owner"))?;
-        super::heap_futures::boxed(|| {
-            super::network_port::StartingNetwork::from_network(network).cleanup()
-        })
-        .await
+        // Through the layer's shared reference (#2637): a clone still held
+        // elsewhere sees it stopped.
+        let runtime = tokio::runtime::Handle::current();
+        super::heap_futures::boxed(|| super::network_port::stop_on_task(&runtime, network)).await
     }
 }
 
