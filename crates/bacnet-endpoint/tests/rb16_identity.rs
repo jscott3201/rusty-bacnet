@@ -12,6 +12,7 @@ use bacnet_endpoint::identity::{DeviceIdentity, NetworkPortEntry, build_database
 use bacnet_endpoint::session::{EndpointSession, SessionConfig, SessionRole};
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::network_port::SC_PROPRIETARY_NETWORK_TYPE;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_types::enums::{
     EngineeringUnits, NetworkType, ObjectType, PropertyIdentifier, Segmentation, ServiceSupported,
@@ -169,13 +170,14 @@ fn identity_builds_device_plus_ports_plus_uuid() {
         PropertyValue::Unsigned(1476)
     );
 
-    // SC port is VIRTUAL with VMAC, no IP socket fields.
+    // SC port has our proprietary type below claim 24 (#2852), its VMAC,
+    // and no IP socket fields.
     let sc_oid = object_id(ObjectType::NETWORK_PORT, 2);
     let sc = db.get(&sc_oid).expect("sc port must exist");
     assert_eq!(
         sc.read_property(PropertyIdentifier::NETWORK_TYPE, None)
             .unwrap(),
-        PropertyValue::Enumerated(NetworkType::VIRTUAL.to_raw())
+        PropertyValue::Enumerated(SC_PROPRIETARY_NETWORK_TYPE.to_raw())
     );
     assert_eq!(
         sc.read_property(PropertyIdentifier::MAC_ADDRESS, None)
@@ -455,7 +457,7 @@ fn network_port_entry_rule_documents_configured_address() {
     assert_eq!(entry.network_type, NetworkType::IPV4.to_raw());
     assert_eq!(entry.mac.as_slice(), &[127, 0, 0, 1, 0xBA, 0xC0]);
     let sc = NetworkPortEntry::sc(2, 88, [0x02; 6]);
-    assert_eq!(sc.network_type, NetworkType::VIRTUAL.to_raw());
+    assert_eq!(sc.network_type, SC_PROPRIETARY_NETWORK_TYPE.to_raw());
     assert_eq!(sc.mac.as_slice(), &[0x02; 6]);
     assert_eq!(sc.ip, [0; 4]);
 }

@@ -329,10 +329,10 @@ impl ScEndpointBuilder {
         ws: bacnet_transport::sc_tls::TlsWebSocket,
     ) -> Result<EndpointSession<ScTransport<bacnet_transport::sc_tls::TlsWebSocket>>, StartError>
     {
-        if let Err(error) = self.validate().and_then(|()| self.check_identity()) {
-            return Err(self.refused(error));
-        }
-        let ports = self.identity_ports();
+        let ports = match self.validate().and_then(|()| self.check_identity()) {
+            Ok(ports) => ports,
+            Err(error) => return Err(self.refused(error)),
+        };
         let node = self.link_node(&ports);
         match self.socket_link(ws).open_now(node) {
             Ok(open) => self.compose(open, std::convert::identity),
@@ -402,10 +402,10 @@ impl ScEndpointBuilder {
         hubs: bacnet_transport::sc::ScHubDialer,
         wrap: impl FnOnce(ScTransport<bacnet_transport::sc_tls::TlsWebSocket>) -> U,
     ) -> Result<EndpointSession<U>, StartError> {
-        if let Err(error) = self.validate().and_then(|()| self.check_identity()) {
-            return Err(self.refused(error));
-        }
-        let ports = self.identity_ports();
+        let ports = match self.validate().and_then(|()| self.check_identity()) {
+            Ok(ports) => ports,
+            Err(error) => return Err(self.refused(error)),
+        };
         let node = self.link_node(&ports);
         let mut link = bacnet_transport::link::ScHubLink::new(hubs, self.vmac, self.device_uuid)
             .heartbeat(
@@ -421,36 +421,35 @@ impl ScEndpointBuilder {
         }
     }
 
-    /// A composed identity must carry this builder's device UUID and, when
-    /// it has an SC port, this builder's VMAC.
+    /// A composed identity must carry this builder's device UUID and this
+    /// builder's VMAC on every BACnet/SC port it declares (#2852). Gives
+    /// those ports' MACs, which the link is told
+    /// ([`link_node`](Self::link_node)) and checks again.
     #[cfg(feature = "sc-tls")]
-    fn check_identity(&self) -> Result<(), Error> {
+    fn check_identity(&self) -> Result<Vec<MacAddr>, Error> {
         let Some(identity) = self.identity.as_ref() else {
-            return Ok(());
+            return Ok(Vec::new());
         };
-        // Identity VMAC is the SC port MAC when an SC port is present;
-        // otherwise the identity carries no VMAC and the builder VMAC wins.
         // UUID must always agree when both are present (durable-caller-owned).
         if identity.device_uuid() != [0; 16] && identity.device_uuid() != self.device_uuid {
             return Err(Error::invalid_config(
                 "SC endpoint: identity device UUID must equal builder device_uuid",
             ));
         }
-        let sc_macs: Vec<_> = identity
-            .network_ports()
-            .iter()
-            .filter(|p| {
-                p.network_type == bacnet_types::enums::NetworkType::VIRTUAL.to_raw()
-                    && p.mac.as_slice().len() == 6
-            })
-            .map(|p| p.mac.as_slice().to_vec())
-            .collect();
-        if !sc_macs.is_empty() && !sc_macs.iter().any(|m| m.as_slice() == self.vmac) {
-            return Err(Error::invalid_config(
-                "SC endpoint: identity SC port VMAC must equal builder vmac",
-            ));
+        // The identity's rule for which ports are this link's, shared with
+        // every SC identity check; it refuses a port declared VIRTUAL with
+        // a VMAC-sized MAC, which it would otherwise not compare.
+        let mut sc_macs = Vec::new();
+        for port in bacnet_objects::device_identity::sc_link_ports(identity.network_ports())? {
+            if port.mac.as_slice() != self.vmac {
+                return Err(Error::InvalidConfig(
+                    Refusal::new("SC endpoint: identity SC port {} VMAC must equal builder vmac")
+                        .with_value(u64::from(port.instance)),
+                ));
+            }
+            sc_macs.push(port.mac.clone());
         }
-        Ok(())
+        Ok(sc_macs)
     }
 
     /// A build refused for `error`, handing back the database (#2766).
@@ -473,37 +472,18 @@ impl ScEndpointBuilder {
         }
     }
 
-    /// The network type and MAC of each Network Port the composed identity
-    /// declares, for [`link_node`](Self::link_node).
-    #[cfg(feature = "sc-tls")]
-    fn identity_ports(&self) -> Vec<(bacnet_types::enums::NetworkType, MacAddr)> {
-        self.identity.as_ref().map_or_else(Vec::new, |identity| {
-            identity
-                .network_ports()
-                .iter()
-                .map(|port| {
-                    let network_type =
-                        bacnet_types::enums::NetworkType::from_raw(port.network_type);
-                    (network_type, port.mac.clone())
-                })
-                .collect()
-        })
-    }
-
-    /// What the link is told of the composed identity. [`check_identity`]
-    /// has passed by now, with this builder's own refusals; the link makes
-    /// the same two checks.
+    /// What the link is told of the composed identity: its UUID and the
+    /// MACs of its BACnet/SC ports, which [`check_identity`] gave once it
+    /// passed, with this builder's own refusals; the link makes the same
+    /// two checks.
     ///
     /// [`check_identity`]: Self::check_identity
     #[cfg(feature = "sc-tls")]
-    fn link_node<'a>(
-        &self,
-        ports: &'a [(bacnet_types::enums::NetworkType, MacAddr)],
-    ) -> LinkNode<'a> {
+    fn link_node<'a>(&self, sc_ports: &'a [MacAddr]) -> LinkNode<'a> {
         match &self.identity {
             Some(identity) => LinkNode::device(identity.instance())
                 .with_device_uuid(identity.device_uuid())
-                .with_port_macs(ports),
+                .with_sc_port_macs(sc_ports),
             None => LinkNode::silent(),
         }
     }
@@ -541,3 +521,7 @@ impl ScEndpointBuilder {
         ))
     }
 }
+
+#[cfg(all(test, feature = "sc-tls"))]
+#[path = "sc_identity_tests.rs"]
+mod identity_tests;

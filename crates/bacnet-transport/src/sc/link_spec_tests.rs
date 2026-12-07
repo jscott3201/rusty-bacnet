@@ -6,7 +6,6 @@
 use std::time::Duration;
 
 use bacnet_types::MacAddr;
-use bacnet_types::enums::NetworkType;
 
 use super::super::*;
 use crate::link::{LinkNode, LinkSpec, ScSocketLink};
@@ -95,10 +94,10 @@ fn the_refusals_come_in_the_builder_s_order() {
         initial_delay_ms: 0,
         ..ScReconnectConfig::default()
     };
-    let other_port = [(NetworkType::VIRTUAL, MacAddr::from_slice(&[9; 6]))];
+    let other_port = [MacAddr::from_slice(&[9; 6])];
     let wrong_node = LinkNode::device(7)
         .with_device_uuid([0x43; 16])
-        .with_port_macs(&other_port);
+        .with_sc_port_macs(&other_port);
     let refusal = |vmac, uuid, reconnect: Option<ScReconnectConfig>, heartbeat: (u64, u64)| {
         let mut link = ScSocketLink::new(socket(), vmac, uuid).heartbeat(
             Duration::from_millis(heartbeat.0),
@@ -146,21 +145,21 @@ fn the_refusals_come_in_the_builder_s_order() {
     assert!(sixth.contains("device UUID must equal"), "{sixth}");
     let same_uuid = LinkNode::device(7)
         .with_device_uuid(UUID)
-        .with_port_macs(&other_port);
+        .with_sc_port_macs(&other_port);
     let seventh = link().validate(same_uuid).unwrap_err().to_string();
     assert!(seventh.contains("port VMAC must equal"), "{seventh}");
 }
 
 /// The two identity refusals of the endpoint builder's `check_identity`,
-/// case by case: a UUID counts only when the identity states one, and a
-/// VMAC only when the identity declares BACnet/SC ports.
+/// case by case: a UUID counts only when the identity states one, and every
+/// BACnet/SC port the identity declares must carry the link's VMAC (#2852).
+/// Which ports those are is decided above this crate, so the node lists
+/// only them.
 #[test]
 fn the_identity_checks_are_the_endpoint_builder_s() {
-    let port = |network_type, mac: &[u8]| (network_type, MacAddr::from_slice(mac));
-    let ours = port(NetworkType::VIRTUAL, &VMAC);
-    let another = port(NetworkType::VIRTUAL, &[9; 6]);
-    let ipv4 = port(NetworkType::IPV4, &[9; 6]);
-    let short_virtual = port(NetworkType::VIRTUAL, &[9; 3]);
+    let ours = MacAddr::from_slice(&VMAC);
+    let another = MacAddr::from_slice(&[9; 6]);
+    let short = MacAddr::from_slice(&VMAC[..3]);
     let cases = [
         ("no identity facts", None, vec![], true),
         ("an unstated (zero) UUID", Some([0; 16]), vec![], true),
@@ -179,32 +178,27 @@ fn the_identity_checks_are_the_endpoint_builder_s() {
             false,
         ),
         (
-            "two SC ports, one the link's",
+            "two SC ports, both the link's",
+            None,
+            vec![ours.clone(), ours.clone()],
+            true,
+        ),
+        (
+            "two SC ports, one the link's, the other first",
             None,
             vec![another.clone(), ours.clone()],
-            true,
-        ),
-        (
-            "a port of another link type",
-            None,
-            vec![ipv4.clone()],
-            true,
-        ),
-        (
-            "a virtual port whose MAC is no VMAC",
-            None,
-            vec![short_virtual],
-            true,
-        ),
-        (
-            "another SC port beside another link's",
-            None,
-            vec![ipv4, another],
             false,
         ),
+        (
+            "two SC ports, one the link's, the other last",
+            None,
+            vec![ours, another],
+            false,
+        ),
+        ("a MAC that is part of the VMAC", None, vec![short], false),
     ];
     for (name, uuid, ports, accepted) in cases {
-        let mut node = LinkNode::device(7).with_port_macs(&ports);
+        let mut node = LinkNode::device(7).with_sc_port_macs(&ports);
         if let Some(uuid) = uuid {
             node = node.with_device_uuid(uuid);
         }

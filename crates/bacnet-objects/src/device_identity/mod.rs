@@ -15,7 +15,7 @@ use bacnet_types::{
     protocol_revision::{ProtocolRevision, RevisionError},
 };
 use core::net::{Ipv4Addr, Ipv6Addr};
-pub use network_port::NetworkPortEntry;
+pub use network_port::{NetworkPortEntry, sc_link_ports};
 
 /// Single Device identity source.
 ///
@@ -632,3 +632,6 @@ mod identity_tests;
 
 #[cfg(test)]
 mod network_port_tests;
+
+#[cfg(test)]
+mod sc_port_tests;

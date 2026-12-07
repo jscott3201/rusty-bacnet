@@ -1,6 +1,12 @@
 //! Configured Network Port declarations, independent of a running transport.
-use crate::network_port::{Bip6PortConfig, BipPortConfig, NetworkPortObject};
-use bacnet_types::{MacAddr, enums::NetworkType, error::Error};
+use crate::network_port::{
+    Bip6PortConfig, BipPortConfig, NetworkPortObject, SC_PROPRIETARY_NETWORK_TYPE,
+};
+use bacnet_types::{
+    MacAddr,
+    enums::NetworkType,
+    error::{Error, Refusal},
+};
 use core::net::{Ipv4Addr, Ipv6Addr};
 
 /// One configured Network-Port entry (see module docs for the profile boundary).
@@ -12,12 +18,16 @@ use core::net::{Ipv4Addr, Ipv6Addr};
 pub struct NetworkPortEntry {
     /// Network-Port object instance (caller-stable; B/IP=1, SC=2 by convention).
     pub instance: u32,
-    /// Clause 12.56 Network_Type (IPV4=5 for B/IP, IPV6=9 for B/IPv6,
-    /// VIRTUAL=7 for SC/loopback).
+    /// Clause 12.56 Network_Type as declared: IPV4 (5) for B/IP, IPV6 (9)
+    /// for B/IPv6, ETHERNET (0), VIRTUAL (7, a loopback), and for a BACnet/SC
+    /// port [`SC_PROPRIETARY_NETWORK_TYPE`] (64, what [`sc`](Self::sc)
+    /// gives) or SECURE_CONNECT (11). An SC port's object reads 64 below
+    /// claim 24 and SECURE_CONNECT from 24, whichever of the two the entry
+    /// holds (#2852).
     pub network_type: u32,
     /// BACnet network number for this port.
     pub network_number: u32,
-    /// Port MAC (B/IP 6-byte IP+port, B/IPv6 3-byte VMAC, SC VMAC,
+    /// Port MAC (B/IP 6-byte IP+port, B/IPv6 3-byte VMAC, SC 6-byte VMAC,
     /// loopback MAC). B/IP admission rejects a MAC inconsistent with the
     /// configured IP/UDP.
     pub mac: MacAddr,
@@ -151,6 +161,10 @@ impl NetworkPortEntry {
                     ..Default::default()
                 },
             )
+        } else if is_sc_type(self.network_type) {
+            let vmac = <[u8; 6]>::try_from(self.mac.as_slice())
+                .map_err(|_| Error::invalid_config("BACnet/SC MAC must be a 6-octet VMAC"))?;
+            NetworkPortObject::new_sc(self.instance, name, network_number, vmac, apdu_length)
         } else {
             NetworkPortObject::new_non_bip(
                 self.instance,
@@ -163,20 +177,41 @@ impl NetworkPortEntry {
         }
     }
 
-    /// SC entry keyed by VMAC (no B/IP socket fields).
+    /// SC entry keyed by VMAC (no B/IP socket fields), of type
+    /// [`SC_PROPRIETARY_NETWORK_TYPE`]: its port reads that type below claim
+    /// 24 and SECURE_CONNECT from 24 (#2852).
     ///
     /// IP octets stay zero and the UDP port stays 0: SC has no B/IP socket.
-    /// The VMAC must equal the SC builder's VMAC at hub-dial build time.
+    /// The VMAC must equal the SC link's: the identity checks
+    /// ([`sc_link_ports`]) refuse another.
+    ///
+    /// ```
+    /// use bacnet_objects::device_identity::NetworkPortEntry;
+    /// use bacnet_objects::network_port::SC_PROPRIETARY_NETWORK_TYPE;
+    ///
+    /// let entry = NetworkPortEntry::sc(2, 7, [2; 6]);
+    /// assert_eq!(entry.network_type, SC_PROPRIETARY_NETWORK_TYPE.to_raw());
+    /// assert!(entry.is_sc_port());
+    /// ```
     pub fn sc(instance: u32, network_number: u32, vmac: [u8; 6]) -> Self {
         Self {
             instance,
-            network_type: NetworkType::VIRTUAL.to_raw(),
+            network_type: SC_PROPRIETARY_NETWORK_TYPE.to_raw(),
             network_number,
             mac: MacAddr::from_slice(&vmac),
             ip: [0; 4],
             ipv6: [0; 16],
             udp_port: 0,
         }
+    }
+
+    /// Whether this declared port belongs to a BACnet/SC link (#2852): its
+    /// type is one an SC port is declared with
+    /// ([`SC_PROPRIETARY_NETWORK_TYPE`] or SECURE_CONNECT) and its MAC is a
+    /// six-octet VMAC. Every entry [`sc`](Self::sc) builds is one. A
+    /// VIRTUAL entry never is: that is a loopback's type.
+    pub fn is_sc_port(&self) -> bool {
+        is_sc_type(self.network_type) && self.mac.len() == 6
     }
 
     /// A B/IPv6 entry's VMAC: exactly three octets (Annex U.1.3), and no
@@ -190,4 +225,55 @@ impl NetworkPortEntry {
         <[u8; 3]>::try_from(self.mac.as_slice())
             .map_err(|_| Error::invalid_config("B/IPv6 MAC must be a 3-octet VMAC"))
     }
+}
+
+/// Whether `network_type` is one a BACnet/SC port is declared with.
+fn is_sc_type(network_type: u32) -> bool {
+    network_type == SC_PROPRIETARY_NETWORK_TYPE.to_raw()
+        || network_type == NetworkType::SECURE_CONNECT.to_raw()
+}
+
+/// The declared ports of `ports` that belong to a BACnet/SC link (#2852):
+/// those [`NetworkPortEntry::is_sc_port`] takes. The one rule both identity
+/// checks of a device on such a link follow, the SC endpoint builder's and
+/// the SC link spec's (the builder hands the link these ports' MACs). Every
+/// port it gives must carry the link's VMAC, however many there are; each
+/// check compares and refuses in its own words.
+///
+/// ```
+/// use bacnet_objects::device_identity::{NetworkPortEntry, sc_link_ports};
+/// use core::net::Ipv4Addr;
+///
+/// let ports = [
+///     NetworkPortEntry::bip(1, 10, Ipv4Addr::LOCALHOST, 47808),
+///     NetworkPortEntry::sc(2, 20, [2; 6]),
+/// ];
+/// let sc: Vec<_> = sc_link_ports(&ports)?.map(|port| port.instance).collect();
+/// assert_eq!(sc, [2]);
+/// # Ok::<(), bacnet_types::error::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// [`Error::InvalidConfig`] naming the first VIRTUAL entry whose MAC has six
+/// octets. Beside a BACnet/SC link that is almost certainly the link's port
+/// declared as this stack once declared it, which the checks would
+/// otherwise pass over without a word; declare it with
+/// [`NetworkPortEntry::sc`].
+pub fn sc_link_ports(
+    ports: &[NetworkPortEntry],
+) -> Result<impl Iterator<Item = &NetworkPortEntry>, Error> {
+    if let Some(old) = ports
+        .iter()
+        .find(|port| port.network_type == NetworkType::VIRTUAL.to_raw() && port.mac.len() == 6)
+    {
+        return Err(Error::InvalidConfig(
+            Refusal::new(
+                "Network Port {} is VIRTUAL with a 6-octet MAC beside a BACnet/SC link: \
+                 declare the BACnet/SC port with NetworkPortEntry::sc",
+            )
+            .with_value(u64::from(old.instance)),
+        ));
+    }
+    Ok(ports.iter().filter(|port| port.is_sc_port()))
 }
