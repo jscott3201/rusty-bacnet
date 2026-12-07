@@ -424,16 +424,16 @@ impl<L: LinkSpec> NodeBuilder<L> {
             Ok(()) => Ok(node),
             Err(refused) => {
                 let (error, database) = refused.into_parts();
-                // A start refused before its link started left the node
-                // ready, with the database, and the node goes with this
-                // call. A start that failed later stopped the node, which
-                // gave back what it could with the start's changes undone:
-                // a database it kept is still shared, and is not taken as
-                // it is.
+                // The node goes with this call, so it gives the database
+                // up by `into_database`'s rule: a start refused before its
+                // link started left it ready, with the database as given;
+                // one that failed later stopped it, and a database the
+                // stop's hand-back kept (still shared then) comes back only
+                // through another hand-back, with the start's changes
+                // undone, never as it is.
                 let database = match database {
                     Some(database) => Some(database),
-                    None if node.can_start() => node.take_unshared_database(),
-                    None => None,
+                    None => node.into_database().await.ok(),
                 };
                 Err(start_refused(error, database))
             }

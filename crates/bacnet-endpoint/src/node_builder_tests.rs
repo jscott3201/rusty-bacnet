@@ -458,8 +458,9 @@ async fn a_mapped_transport_carries_the_server_and_the_handles() {
     assert!(node.frames(4).is_none(), "stopped");
 }
 
-/// The sizes the instruction count rows depend on (`perf-counts.yml`, the
-/// node rows), so that a change that grows them fails here before CI.
+/// A local proxy for the sizes the instruction count rows depend on
+/// (`perf-counts.yml`, the node rows, counted on Linux arm64), so that a
+/// change that grows them fails here before CI.
 ///
 /// A future that holds a node, or builds one, pays for their size in its
 /// own `poll`: #2617's step 5a first raised every node row by 16 to 17
