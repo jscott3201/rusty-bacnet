@@ -596,7 +596,7 @@ async fn preview<T: TransportPort + 'static>(
         ledger.as_ref().map(|ledger| (ledger, &writer)),
     )
     .await
-    .map_err(ToolError::Failed)?;
+    .map_err(|unplanned| ToolError::Failed(unplanned.into()))?;
     let tier = match preview.gate.clone() {
         // Raised before the approver and the audit see it; an ask is only
         // ever made at T1, which this leaves as planned, so the sealed
@@ -694,35 +694,13 @@ fn ask(
     form(message(preview, tier, style), arm, state)
 }
 
-/// What the confirmation of `preview` at `tier` says. A change whose old
-/// and new values show alike here though their bytes differ says so.
+/// What the confirmation of `preview` at `tier` says: the shared text
+/// ([`text::confirmation`], which the one-shot CLI shows too), each value
+/// cleaned and cut to 80 characters as device text is over MCP.
 pub(super) fn message(preview: &Preview, tier: Tier, style: AddressStyle) -> String {
-    // The address too: the confirmation is bound to it (#2560).
-    let mut message = format!(
-        "Confirm this {tier:?} BACnet write ({}) to device {} at {}:\n",
-        preview.service(),
-        preview.device,
-        preview.address.styled(style)
-    );
-    let shown = |text: &str| crate::untrusted::clean(text, 80).0;
-    for item in &preview.items {
-        let before = item.before.as_ref().map_or("NULL", |b| b.text.as_str());
-        let (now, to) = (shown(before), shown(&item.value.text));
-        message.push_str(&format!("- {}: {now} -> {to}\n", item.label()));
-        if (item.before.as_ref()).is_some_and(|b| text::differs_unshown(b, &item.value, shown)) {
-            message.push_str(&format!("  note: {}\n", text::DIFFERS_UNSHOWN));
-        }
-        if let bacnet_tool::safety::Effect::Changes { from, to } = &item.effect {
-            let (from, _) = crate::untrusted::clean(from, 80);
-            let (to, _) = crate::untrusted::clean(to, 80);
-            message.push_str(&format!("  present value: {from} -> {to}\n"));
-        }
-        for note in &item.notes {
-            message.push_str(&format!("  note: {note}\n"));
-        }
-    }
-    message.push_str("Values are as the device reports them.");
-    message
+    text::confirmation(preview, tier, style, |text| {
+        crate::untrusted::clean(text, 80).0
+    })
 }
 
 /// The `input_required` result of a write or revert (#2968): the form

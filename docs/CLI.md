@@ -87,8 +87,9 @@ macOS and Windows ones don't yet (see [MS/TP](#mstp)).
 | `--json` | | JSON output shorthand; it outranks `--format` |
 | `-v` | | Verbosity (`-v`, `-vv`, `-vvv`) |
 | `--allow-write` | | Let a command that changes a device run; see [Write guard](#write-guard) |
+| `--accept-tier <TIER>` | | `t2` or `t3`: send a `write` or `writem` of that [tier](#writes-on-a-profile) or lower without a typed confirmation; off a terminal a T2 or T3 change needs it. It never covers a write for a person only, which goes only at a terminal |
 | `--no-tui` | | With no command, print the usage instead of opening the terminal UI; see [Plain `bacnet`](#plain-bacnet) |
-| `--yes` | | Confirm communication control and reinitialize without typing the target; needed when stdin is not a terminal |
+| `--yes` | | Confirm communication control and reinitialize without typing the target; needed when stdin is not a terminal. It never stands in for `--accept-tier` |
 
 **Loopback:** with `-i 127.0.0.1` and the default `-b 255.255.255.255`, a
 local broadcast (`discover` without `--bbmd`, a Who-Has, a bare instance
@@ -403,7 +404,7 @@ before the CLI binds a socket.
 | Class | Commands (aliases) | Needs |
 |---|---|---|
 | read | `discover` (`whois`), `find` (`whohas`), `read` (`rp`), `readm` (`rpm`), `read-range` (`rr`), `alarms`, `alarm-summary`, `enrollment-summary`, `file-read`, `bdt`, `fdt`, `whois-router`, `routing-table`, `subscribe` (`cov`) with a finite lifetime (the default), `register`, `mstp-ports`, `capture`, `sc-check`, `tui`, `mcp`, `help` | nothing |
-| write | `write` (`wp`), `writem` (`wpm`), `create-object`, `delete-object`, `file-write`, `ack-alarm` (`ack`), `time-sync` (`ts`), `unregister`, `subscribe --lifetime 0` | `--allow-write` |
+| write | `write` (`wp`), `writem` (`wpm`), `create-object`, `delete-object`, `file-write`, `ack-alarm` (`ack`), `time-sync` (`ts`), `unregister`, `subscribe --lifetime 0` | `--allow-write`; `write` and `writem` also `--profile`, and above T1 `--accept-tier` or the typed confirmation ([below](#writes-on-a-profile)) |
 | device management | `control` (`dcc`), `reinit` | `--allow-write`, plus `--yes` or the typed confirmation |
 
 `subscribe` and `register` stay read commands: each leaves an entry on the
@@ -422,9 +423,11 @@ read commands to the guard because each guards its own writes one by one (see
 [Write sessions](#write-sessions) and [MCP server](#mcp-server)).
 
 A refused one-shot exits with status 4 and prints nothing on stdout. With
-table output the reason goes to stderr as `ERROR: ...`. With JSON output
-(`--json`, `--format json`, or stdout not a terminal) stderr gets one line of
-JSON in this shape, which scripts can rely on:
+table output the reason goes to stderr as `ERROR: ...`, and a `write` or
+`writem` refusal the profile's audit log couldn't take adds a second
+`ERROR:` line saying why. With JSON output (`--json`, `--format json`, or
+stdout not a terminal) stderr gets one line of JSON in this shape, which
+scripts can rely on:
 
 ```json
 {"error":"refused","reason":"allow-write-required","command":"reinit","class":"device-management","missing":["--allow-write","--yes"],"message":"reinit is a device-management command and needs --allow-write and --yes (stdin is not a terminal, so it can't be confirmed by typing); nothing was sent"}
@@ -433,15 +436,88 @@ JSON in this shape, which scripts can rely on:
 | Field | Values |
 |---|---|
 | `error` | always `refused` |
-| `reason` | `allow-write-required`, `yes-required`, `not-confirmed` (the typed text didn't match, or input ended), `unclassified` |
+| `reason` | `allow-write-required`, `yes-required`, `not-confirmed` (the typed text didn't match, or input ended), `unclassified`; for `write` and `writem` also the reasons [below](#writes-on-a-profile) |
 | `command` | the subcommand's full name, also when an alias was typed (`wp` is `write`) |
 | `class` | `write` or `device-management` (`null` for `unclassified`) |
 | `missing` | the flags that would have let it run, possibly empty |
+| `tier` | only with `tier-not-accepted` and `person-only`: `T2` or `T3`, the change's tier |
 | `message` | the same reason as a sentence, for people; its wording may change |
+| `audit` | only for a `write` or `writem` refusal the profile's audit log couldn't take: why it wasn't recorded, as a sentence |
 
-**The TUI** ignores both flags: its writes need an armed write session (see
-[Write sessions](#write-sessions)). Profiles apply only to the TUI and
-`bacnet mcp serve`, so there is no profile setting for one-shot commands.
+**The TUI** ignores these flags: its writes need an armed write session (see
+[Write sessions](#write-sessions)).
+
+### Writes on a profile
+
+`write` and `writem` run on a profile, named with `--profile NAME` after the
+subcommand, as `bacnet mcp serve` does (#2979). The profile's transport sends
+them, so transport flags beside it (`--interface`, `--port`, `--bbmd`,
+`--sc-url` and the rest) are refused, and its workspace keeps their ledger
+entries and audit records: the TUI on that profile lists them, marked
+`[cli: "NAME"]` with the OS user who ran the command, and reverts them (see
+[Ledger](#write-sessions)). The profile must allow writes (`writes =
+"session"`) and carry the TUI's authorization attestation for that policy;
+priority 6 needs it marked `dangerous`. While a TUI session or `bacnet mcp
+serve` is connected on the profile, idle or not, a write on it is refused:
+their transport is the profile's own, which the write would build again.
+So it is while a TUI holds the profile's workspace, naming the process
+that holds it. A write keeps the profile to itself from before it builds
+its transport until that has stopped and the process exits; meanwhile a
+TUI on the profile doesn't connect, saying why, and connects when tried
+again, and a server doesn't start. Without the default `tui` feature,
+which holds the profiles, the CLI refuses both commands, naming the
+feature.
+
+Each write is planned as the TUI plans it: the CLI reads the target first
+(the old value, the priority array, and, for an address target, the
+device's instance), sends a number as the datatype the property holds, and
+puts the write in a [tier](#write-sessions). A `writem` batch is at least
+T2. What each tier needs:
+
+| Tier | At a terminal | Stdin not a terminal |
+|---|---|---|
+| T1 | `--allow-write` | `--allow-write` |
+| T2 | the change shown, then `y` typed | `--accept-tier t2` (or `t3`) |
+| T3 | the change shown, then the device instance typed | `--accept-tier t3` |
+
+`--accept-tier` covering the tier skips the question at a terminal too.
+`--yes` never stands in for it. A write for a person only (a Command
+object's Present_Value, a Program's Program_Change, a Network Port's
+Command), which the MCP server never sends, is T3 and goes only at a
+terminal, once the device instance is typed: there `--accept-tier t3`
+doesn't skip the question, and off a terminal it is refused
+(`person-only`), as is a `writem` that holds one. A write the planner
+refuses, or one at priority 6 on a profile that isn't `dangerous`, is
+refused at any tier.
+
+| `reason` | Why |
+|---|---|
+| `profile-required` | no `--profile` (`missing` is `["--profile"]`) |
+| `feature-required` | built without the `tui` feature |
+| `transport-flags` | transport flags given beside `--profile` |
+| `profile-unusable` | no such profile, or it can't be read or loaded |
+| `profile-not-authorized` | the TUI never attested its authorization, or its write policy was raised since |
+| `writes-never` | the profile sets `writes = "never"` |
+| `principal-unusable` | the OS user (`USER`, or `USERNAME`) can't be named in the ledger: it holds a control character or is over 256 bytes |
+| `workspace-locked` | a TUI session or an MCP server (`bacnet mcp serve`) is connected on the profile, idle or not, or a TUI holds its workspace |
+| `ledger-unusable` | its `ledger.json` can't be used |
+| `blocked` | the planner refused the write (a relinquish of a property with no priority array, a `writem` naming one property twice), or priority 6 without `dangerous` |
+| `person-only` | a write for a person only, and stdin is not a terminal (`tier` is `T3`) |
+| `tier-not-accepted` | above T1, stdin is not a terminal, and `--accept-tier` doesn't cover the tier (`missing` names the flag, `tier` the tier) |
+
+```json
+{"error":"refused","reason":"tier-not-accepted","command":"write","class":"write","missing":["--accept-tier t2"],"tier":"T2","message":"write is a T2 change: priorities 3, 4, 7 and 8 outrank the 9 to 16 routine writes use; it needs --accept-tier t2 (stdin is not a terminal, so it can't be confirmed by typing, and --yes doesn't cover it); nothing was sent"}
+```
+
+The refusals up to `ledger-unusable` come before the transport is built,
+so they send nothing; `blocked`, `person-only` and `tier-not-accepted` come
+after the reads the plan needs and before any write. From
+`workspace-locked` on, each refusal is recorded in the profile's audit log,
+and a typed confirmation that didn't match as `declined`. A write that
+can't be planned because a read failed (the device's instance, or the
+target) ends with status 1 and is recorded as `not-sent`; one whose target
+changed between the read and the confirmation isn't sent either (status 1),
+recorded as `declined` (`stale`).
 
 ### Exit status
 
@@ -451,7 +527,7 @@ JSON in this shape, which scripts can rely on:
 | 1 | It failed while running: a timeout, an error or reject from the device, a bad value, a transport that wouldn't start |
 | 2 | Usage error from the argument parser (an unknown flag, a missing argument, a [format](#output-formats) the command doesn't print, or no command where the terminal UI can't open); nothing is sent |
 | 3 | `sc-check` could not complete (see [the SC check guide](sc-check.md)) |
-| 4 | The write guard refused the command; nothing is sent |
+| 4 | The write guard refused the command (for `write` and `writem`, also their profile, its workspace or the change's tier); nothing is written |
 | 5 | `sc-check --connect`: the credential inventory had no errors, but the dial, or its configuration, failed |
 
 A usage error (2) is decided before the write guard (4): `write` with a
@@ -1392,7 +1468,8 @@ exports it masked.
 outlives a crash. Each writer keeps its own entries (#2988): the person at
 the TUI, and each AI agent by the OS user who ran its
 [`bacnet mcp serve`](#mcp-server) (every agent one OS user runs is one
-writer); one-shot commands keep none. A writer's next write to a target goes
+writer), and each OS user's one-shot [`write` and `writem`](#writes-on-a-profile)
+on the profile. A writer's next write to a target goes
 on in its entry, keeping the first old value, until another writer changes
 that target or the writer writes it at another address of the device; a
 write after that is a new entry, whose old value is what was there then. A
@@ -1439,10 +1516,10 @@ reverted first. An older entry of a writer's own with a newer one for the
 same target (made after another writer's change, or at another address) is
 left the same way until the newer one is reverted, so reverting newest
 first unwinds each change in turn, and no revert puts back a value from
-before a change the ledger recorded since without saying so. A one-shot
-command's write and another BACnet client's are not in the ledger: only the
-read before each revert catches them, and only while the target still
-holds their value. A revert is a write, at the tier of the write that puts the
+before a change the ledger recorded since without saying so. Another
+BACnet client's write is not in the ledger: only the
+read before each revert catches it, and only while the target still
+holds its value. A revert is a write, at the tier of the write that puts the
 old value back (a priority 6 entry reverts at T3, whatever the profile
 says): when every entry is your own and T1, `R` then `y` reverts
 them, armed or not; otherwise the session must be armed, and each device's
@@ -1458,7 +1535,11 @@ run, whether kept or left by a crash, are listed when the next session on the
 profile starts; one a crash cut off mid-request is recorded as unknown. Changes
 an AI agent made through [`bacnet mcp serve`](#mcp-server) on the same profile
 are in the same ledger, marked `[mcp: "NAME"]` with the OS user who ran the
-server, quoted and cut to 40 characters; reverting them needs an armed
+server, quoted and cut to 40 characters, and so are one-shot
+[`write` and `writem`](#writes-on-a-profile) changes, marked `[cli: "NAME"]`
+with the OS user who ran them (a settled one is listed without the launch
+notice; one still sending, or whose answer never came, raises it); reverting
+either needs an armed
 session and each device's confirmation, whatever their tier. That tier is
 the undo's: relinquishing an agent's slot at 9 to 16 is T1 here, though a
 write of your own relinquishing it is T2 (another commander's slot), since
@@ -2280,27 +2361,43 @@ The MCP server offers the same export to agents as the tool
 ### Writing Properties
 
 ```bash
-bacnet --allow-write write 192.168.1.100 av:1 pv 72.5              # write a float value
-bacnet --allow-write write 192.168.1.100 av:1 pv 72.5 --priority 8 # with priority (1-16)
-bacnet --allow-write write 192.168.1.100 bv:1 pv true               # boolean
-bacnet --allow-write write 192.168.1.100 bv:1 pv active              # enumerated (active=1)
-bacnet --allow-write write 192.168.1.100 av:1 pv null --priority 8   # relinquish
-bacnet --allow-write write 192.168.1.100 av:1 on "\"Zone Temp\""    # character string
-bacnet --allow-write write 192.168.1.100 av:1 pv 72.5@8             # inline priority syntax
-bacnet --allow-write write 192.168.1.100 av:1 pv enumerated:3       # explicit enumerated
-bacnet --allow-write write 192.168.1.100 sc:1 pv date:2024-03-15    # date value
-bacnet --allow-write write 192.168.1.100 sc:1 pv time:14:30:00      # time value
-bacnet --allow-write write 192.168.1.100 nc:1 pv object:ai:1        # object identifier value
-bacnet --allow-write write 192.168.1.100 ai:1 reliability open-loop  # enumeration by name
-bacnet --allow-write write 192.168.1.100 ai:1 event-enable "to-offnormal | to-normal"  # named bits
-bacnet --allow-write write 192.168.1.100 trend-log:1 start-time "2026-10-25 14:30"   # date-time
+bacnet --allow-write write --profile lab 192.168.1.100 av:1 pv 72.5              # write a float value
+bacnet --allow-write write --profile lab 192.168.1.100 av:1 pv 72.5 --priority 8 # with priority (1-16)
+bacnet --allow-write write --profile lab 192.168.1.100 bv:1 pv true               # boolean
+bacnet --allow-write write --profile lab 192.168.1.100 bv:1 pv active              # enumerated (active=1)
+bacnet --allow-write write --profile lab 192.168.1.100 av:1 pv null --priority 8   # relinquish
+bacnet --allow-write write --profile lab 192.168.1.100 av:1 on "\"Zone Temp\""    # character string
+bacnet --allow-write write --profile lab 192.168.1.100 av:1 pv 72.5@8             # inline priority syntax
+bacnet --allow-write write --profile lab 192.168.1.100 av:1 pv enumerated:3       # explicit enumerated
+bacnet --allow-write write --profile lab 192.168.1.100 sc:1 pv date:2024-03-15    # date value
+bacnet --allow-write write --profile lab 192.168.1.100 sc:1 pv time:14:30:00      # time value
+bacnet --allow-write write --profile lab 192.168.1.100 nc:1 pv object:ai:1        # object identifier value
+bacnet --allow-write write --profile lab 192.168.1.100 ai:1 reliability open-loop  # enumeration by name
+bacnet --allow-write write --profile lab 192.168.1.100 ai:1 event-enable "to-offnormal | to-normal"  # named bits
+bacnet --allow-write write --profile lab 192.168.1.100 trend-log:1 start-time "2026-10-25 14:30"   # date-time
 ```
 
-Every `write` needs `--allow-write` (see [Write guard](#write-guard)).
+Every `write` needs `--allow-write` and a profile to run on, here `lab`,
+whose transport sends it and whose workspace's ledger keeps it for the
+TUI's revert (see [Writes on a profile](#writes-on-a-profile)). A plain
+value at priority 9 to 16 is T1 and goes at once; at a terminal a T2 or T3
+change (priority 8 above, or a property off the TUI's T1 list) is shown
+first and needs `y` or the device instance typed, and a script gives
+`--accept-tier t2` or `t3` instead. A write for a person only (a Command
+object's Present_Value) goes only at a terminal. The CLI reads the target before it
+writes, and sends a number as the datatype the property holds (`72` to a
+REAL property is a REAL), as the TUI does. The output lists each write
+with its ledger entry; with `--json` it is
+`{"status":"ok","message":"OK","device":1234,"tier":"T1","results":[{"target":...,"outcome":...,"applied":true,"ledger_id":7}]}`
+(`ledger_id` is `null` for a write with nothing to revert). A write the
+device doesn't acknowledge fails the command (status 1), naming each such
+write and how it ended; the ledger keeps the ones that went.
 
 **Write multiple properties (WritePropertyMultiple):** each object is followed
 by its comma-separated `property=value` writes, each value with an optional
-`@priority`. Like `write`, it needs `--allow-write` and takes routed targets.
+`@priority`. Like `write`, it needs `--allow-write` and `--profile`, and takes
+routed targets. A batch is at least T2, so off a terminal it needs
+`--accept-tier t2` (`t3` when a write in it is T3).
 A comma ends a write only when a property and an `=` follow it, so a value
 may hold commas: `pv=object:ai,1`, `ef=in-alarm,fault`. A value that holds a
 comma, a real property name and an `=` (`desc=heat, mode=auto` writes
@@ -2309,7 +2406,7 @@ Description `heat` and Mode `auto`) needs quotes, which a comma never splits:
 groups separated by spaces; the one-shot takes `OBJECT prop=value,...`.
 
 ```bash
-bacnet --allow-write writem 192.168.1.100 av:1 pv=72.5@8,desc='"Zone Temp"' av:2 pv=68.0
+bacnet --allow-write --accept-tier t2 writem --profile lab 192.168.1.100 av:1 pv=72.5@8,desc='"Zone Temp"' av:2 pv=68.0
 ```
 
 **Aliases:** `wp` = write, `wpm` = writem
@@ -2413,8 +2510,8 @@ under JSON's own, `"\"C:\\\\temp\""` for `C:\temp`). A field the
 shape doesn't know is refused, and every error names where it is:
 
 ```bash
-bacnet --allow-write write 192.168.1.100 schedule:1 weekly-schedule[2] '[["07:00", 72.5], ["18:00", null]]'
-bacnet --allow-write write 192.168.1.100 calendar:1 date-list '[{"kind": "date", "date": "2026-12-25"}]'
+bacnet --allow-write write --profile lab 192.168.1.100 schedule:1 weekly-schedule[2] '[["07:00", 72.5], ["18:00", null]]'
+bacnet --allow-write write --profile lab 192.168.1.100 calendar:1 date-list '[{"kind": "date", "date": "2026-12-25"}]'
 ```
 
 In the TUI, type JSON in the write form's Value field; the `:writem` bar

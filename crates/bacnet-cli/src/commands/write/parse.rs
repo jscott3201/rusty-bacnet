@@ -1,57 +1,39 @@
-//! Write commands: WriteProperty (WP) and WritePropertyMultiple (WPM).
+//! `write`'s and `writem`'s arguments, read with the one-shot parsers:
+//! each write's object, property, value and priority, and the value's text
+//! as typed without its `@P`, which the planner reads again (#2979).
 
-use crate::destination::Destination;
-use bacnet_client::client::BACnetClient;
-use bacnet_encoding::primitives::encode_property_value;
 use bacnet_ops::{Priority, parse};
-use bacnet_services::common::BACnetPropertyValue;
-use bacnet_services::wpm::WriteAccessSpecification;
-use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
-use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
-use bytes::BytesMut;
-
-use crate::output::{self, OutputFormat};
-
-/// Encode a `PropertyValue` into raw application-tagged bytes.
-fn encode_value(value: &PropertyValue) -> Result<Vec<u8>, bacnet_types::error::Error> {
-    let mut buf = BytesMut::new();
-    encode_property_value(&mut buf, value)?;
-    Ok(buf.to_vec())
-}
-
-/// The target and value of a single-property write.
-pub struct WritePropertyArgs {
-    /// Type of the object to write.
-    pub object_type: ObjectType,
-    /// Instance number of the object to write.
-    pub instance: u32,
-    /// Property to write.
-    pub property: PropertyIdentifier,
-    /// Array index within the property, if any.
-    pub index: Option<u32>,
-    /// Value to write.
-    pub value: PropertyValue,
-    /// Write priority (1-16), if any.
-    pub priority: Option<u8>,
-}
+use bacnet_types::primitives::PropertyValue;
 
 /// One property write inside a WritePropertyMultiple object entry:
-/// property, array index, value and priority.
-pub type PropertyWrite = (
+/// property, array index, value, priority, and the value's text without
+/// its priority ([`without_priority`]).
+pub(crate) type PropertyWrite = (
     PropertyIdentifier,
     Option<u32>,
     PropertyValue,
     Option<Priority>,
+    String,
 );
 
 /// All property writes for one object: object type, instance and its property writes.
-pub type ObjectWrites = (ObjectType, u32, Vec<PropertyWrite>);
+pub(crate) type ObjectWrites = (ObjectType, u32, Vec<PropertyWrite>);
+
+/// `value`'s text without the `@P` the value grammar read a `priority`
+/// from, as the TUI's command bar keeps it: the planner parses the value
+/// again from this text, without a priority (#2979).
+pub(crate) fn without_priority(value: &str, priority: Option<Priority>) -> &str {
+    match priority {
+        Some(_) => value.rsplit_once('@').map_or(value, |(text, _)| text),
+        None => value,
+    }
+}
 
 /// Parse `writem`'s specs: each object specifier is followed by its
 /// `property=value[@priority]` writes, which a comma separates (see
 /// [`split_writes`] for which commas do).
-pub fn parse_write_multiple(specs: &[String]) -> Result<Vec<ObjectWrites>, String> {
+pub(crate) fn parse_write_multiple(specs: &[String]) -> Result<Vec<ObjectWrites>, String> {
     let mut words = specs.iter();
     let mut objects = Vec::new();
     while let Some(object) = words.next() {
@@ -67,9 +49,10 @@ pub fn parse_write_multiple(specs: &[String]) -> Result<Vec<ObjectWrites>, Strin
                     .split_once('=')
                     .ok_or_else(|| format!("expected 'property=value', got '{pair}'"))?;
                 let (property, index) = parse::parse_property(property)?;
-                let (value, priority) =
+                let (parsed, priority) =
                     parse::parse_value_for_with_priority(object_type, property, index, value)?;
-                Ok((property, index, value, priority))
+                let text = without_priority(value, priority).to_string();
+                Ok((property, index, parsed, priority, text))
             })
             .collect::<Result<_, String>>()?;
         objects.push((object_type, instance, props));
@@ -137,67 +120,6 @@ fn starts_write(text: &str) -> bool {
         .is_some_and(|(property, _)| parse::parse_property(property).is_ok())
 }
 
-/// Write a single property value.
-pub async fn write_property_cmd<T: TransportPort + 'static>(
-    client: &BACnetClient<T>,
-    to: &Destination,
-    args: WritePropertyArgs,
-    format: OutputFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let WritePropertyArgs {
-        object_type,
-        instance,
-        property,
-        index,
-        value,
-        priority,
-    } = args;
-    let oid = ObjectIdentifier::new(object_type, instance)?;
-    let encoded = encode_value(&value)?;
-
-    to.write_property(client, oid, property, index, encoded, priority)
-        .await?;
-
-    output::print_success("OK", format);
-    Ok(())
-}
-
-/// Write multiple properties to one or more objects.
-pub async fn write_property_multiple_cmd<T: TransportPort + 'static>(
-    client: &BACnetClient<T>,
-    to: &Destination,
-    specs: Vec<ObjectWrites>,
-    format: OutputFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let access_specs: Vec<WriteAccessSpecification> = specs
-        .into_iter()
-        .map(|(obj_type, instance, props)| {
-            let oid = ObjectIdentifier::new(obj_type, instance)?;
-            let prop_values = props
-                .into_iter()
-                .map(|(prop, idx, pv, priority)| {
-                    let encoded = encode_value(&pv)?;
-                    Ok(BACnetPropertyValue {
-                        property_identifier: prop,
-                        property_array_index: idx,
-                        value: encoded,
-                        priority: priority.map(Priority::get),
-                    })
-                })
-                .collect::<Result<Vec<_>, bacnet_types::error::Error>>()?;
-            Ok(WriteAccessSpecification {
-                object_identifier: oid,
-                list_of_properties: prop_values,
-            })
-        })
-        .collect::<Result<Vec<_>, bacnet_types::error::Error>>()?;
-
-    to.write_property_multiple(client, access_specs).await?;
-
-    output::print_success("OK", format);
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,17 +146,29 @@ mod tests {
     /// write only before a property and an `=` (#2482).
     #[test]
     fn writem_objects_take_the_comma_form_and_values_keep_their_commas() {
+        // What each spelling writes; the texts kept differ as typed.
+        let read = |text: &str| {
+            let writes = |props: Vec<PropertyWrite>| -> Vec<_> {
+                props
+                    .into_iter()
+                    .map(|(p, i, v, pri, _)| (p, i, v, pri))
+                    .collect()
+            };
+            parse_write_multiple(&words(text)).map(|objects| {
+                let objects = objects.into_iter();
+                objects
+                    .map(|(t, n, props)| (t, n, writes(props)))
+                    .collect::<Vec<_>>()
+            })
+        };
         assert_eq!(
-            parse_write_multiple(&words("analog-value,1 pv=72.5@8,ol[2]=3 bv,2 pv=active")),
-            parse_write_multiple(&words("av:1 pv=72.5@8,ol[2]=3 bv:2 pv=active"))
+            read("analog-value,1 pv=72.5@8,ol[2]=3 bv,2 pv=active"),
+            read("av:1 pv=72.5@8,ol[2]=3 bv:2 pv=active")
         );
+        assert_eq!(read("nc:1 pv=object:ai,1"), read("nc:1 pv=object:ai:1"));
         assert_eq!(
-            parse_write_multiple(&words("nc:1 pv=object:ai,1")),
-            parse_write_multiple(&words("nc:1 pv=object:ai:1"))
-        );
-        assert_eq!(
-            parse_write_multiple(&words("nc:1 pv=object:ai,1,desc=x")),
-            parse_write_multiple(&words("nc:1 pv=object:ai:1,desc=x"))
+            read("nc:1 pv=object:ai,1,desc=x"),
+            read("nc:1 pv=object:ai:1,desc=x")
         );
     }
 
@@ -334,9 +268,15 @@ mod tests {
                 .map(|pair| {
                     let (property, value) = pair.trim().split_once('=').ok_or("no =")?;
                     let (property, index) = parse::parse_property(property)?;
-                    let (value, priority) =
+                    let (parsed, priority) =
                         parse::parse_value_for_with_priority(object_type, property, index, value)?;
-                    Ok((property, index, value, priority))
+                    Ok((
+                        property,
+                        index,
+                        parsed,
+                        priority,
+                        without_priority(value, priority).into(),
+                    ))
                 })
                 .collect::<Result<_, String>>()?;
             objects.push((object_type, instance, props));
@@ -371,6 +311,31 @@ mod tests {
                 prop_assert_eq!(parse_write_multiple(&specs), before);
             }
         }
+    }
+
+    /// The text the planner reads again parses to the value the whole
+    /// word did, and names no priority: a value's own `@` stays (#2979).
+    #[test]
+    fn the_value_text_kept_is_the_value_without_its_priority() {
+        let (object, property) = (ObjectType::ANALOG_VALUE, PropertyIdentifier::PRESENT_VALUE);
+        let name = PropertyIdentifier::DESCRIPTION;
+        for (property, word, kept) in [
+            (property, "72.5@8", "72.5"),
+            (property, "72.5", "72.5"),
+            (property, "null@16", "null"),
+            (name, "\"a@b\"@8", "\"a@b\""),
+            (name, "\"a@8\"", "\"a@8\""),
+        ] {
+            let (value, priority) =
+                parse::parse_value_for_with_priority(object, property, None, word).unwrap();
+            let text = without_priority(word, priority);
+            assert_eq!(text, kept, "{word}");
+            let again = parse::parse_value_for_with_priority(object, property, None, text);
+            assert_eq!(again, Ok((value, None)), "{word}");
+        }
+        let specs = parse_write_multiple(&words("av:1 pv=72.5@8,desc=\"a@b\"")).unwrap();
+        let texts: Vec<&str> = specs[0].2.iter().map(|w| w.4.as_str()).collect();
+        assert_eq!(texts, ["72.5", "\"a@b\""]);
     }
 
     #[test]

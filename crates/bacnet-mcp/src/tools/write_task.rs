@@ -136,9 +136,10 @@ pub(crate) async fn confirmed<T: TransportPort + 'static>(
         Ok(fresh) if preview_digest(&fresh) == state.preview => fresh,
         other => {
             // The digest covers the address as well as the pre-images.
-            let detail = other.err().unwrap_or_else(|| {
-                "the device's address, a pre-image or a slot holder is not as previewed".into()
-            });
+            let detail = other.err().map_or_else(
+                || "the device's address, a pre-image or a slot holder is not as previewed".into(),
+                String::from,
+            );
             let fields = json!({ "why": "stale", "detail": detail });
             desk.record(&caller, "declined", fields).await;
             return Err(ToolError::refused("stale", format!("{STALE}: {detail}")));
@@ -182,7 +183,7 @@ pub(crate) async fn planned<T: TransportPort + 'static>(
             false,
         )
         .await
-        .map_err(ToolError::Failed)?;
+        .map_err(|unplanned| ToolError::Failed(unplanned.into()))?;
     let tier = match preview.gate.clone() {
         Gate::Allowed(tier) => over_mcp(&mut preview, tier),
         Gate::Blocked(why) => {

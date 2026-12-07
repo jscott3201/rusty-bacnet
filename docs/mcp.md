@@ -975,6 +975,13 @@ it sent nothing, else `timeout`.
   device at shutdown. The `bacnet_mcp::reads` target stays on at info
   whatever `-v` or `RUST_LOG` say; they set the rest. They are not written
   to the TUI's `audit.jsonl`.
+- A live server marks its profile served from before its transport is
+  built until it exits, writing or idle: it holds `serving.lock` in the
+  profile's workspace, shared, as a TUI session on the profile does, so
+  servers and TUIs run side by side. A one-shot `bacnet write` on that
+  profile, which would build the same transport, is refused meanwhile
+  (`workspace-locked`), and a server doesn't start while such a write runs
+  (#2979).
 - `--passive` builds no client; only `bacnet_discover` (which refuses to
   send) and `bacnet_decode` are listed, and only the session and ledger
   resources.

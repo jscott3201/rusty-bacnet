@@ -73,17 +73,20 @@ pub enum FrontEnd {
     Tui,
     /// The MCP server.
     Mcp,
+    /// The one-shot `bacnet write` and `writem` (#2979).
+    Cli,
     /// A front end this release doesn't know, by the name it was written
     /// with: its entries still load, and revert like any other.
     Other(String),
 }
 
 impl FrontEnd {
-    /// Its name: `tui`, `mcp`, or the name another release wrote.
+    /// Its name: `tui`, `mcp`, `cli`, or the name another release wrote.
     pub fn name(&self) -> &str {
         match self {
             Self::Tui => "tui",
             Self::Mcp => "mcp",
+            Self::Cli => "cli",
             Self::Other(name) => name,
         }
     }
@@ -106,6 +109,7 @@ impl<'de> Deserialize<'de> for FrontEnd {
         Ok(match name.as_str() {
             "tui" => Self::Tui,
             "mcp" => Self::Mcp,
+            "cli" => Self::Cli,
             _ => Self::Other(name),
         })
     }

@@ -533,9 +533,9 @@ const MAX_NAME: usize = 256;
 
 /// The rule for writers `origin` breaks, if it breaks one: no release
 /// writes as it. A later release's front end loads, as nobody's
-/// ([`Origin::known`]); the TUI with a principal, MCP without one and a
-/// name no OS user or front end has are refused, never taken for some
-/// writer.
+/// ([`Origin::known`]); the TUI with a principal, MCP or the CLI without
+/// one and a name no OS user or front end has are refused, never taken
+/// for some writer.
 pub(super) fn broken_rule(origin: &Origin) -> Option<&'static str> {
     let named = |text: &str| {
         !text.is_empty() && text.len() <= MAX_NAME && !text.chars().any(char::is_control)
@@ -545,6 +545,7 @@ pub(super) fn broken_rule(origin: &Origin) -> Option<&'static str> {
         (FrontEnd::Tui, None) => None,
         (FrontEnd::Tui, Some(_)) => Some("the TUI's entries name no principal"),
         (FrontEnd::Mcp, None) => Some("an MCP entry names its principal"),
+        (FrontEnd::Cli, None) => Some("a CLI entry names its principal"),
         (FrontEnd::Other(name), _) if !named(name) => {
             Some("a front end's name is 1 to 256 bytes with no control character")
         }

@@ -118,8 +118,13 @@ pub(crate) fn check_matches(matches: &clap::ArgMatches) -> Result<(), clap::Erro
     }
     if matches.get_one::<String>("mstp").is_none() {
         // The terminal UI can join a trunk from a profile or the monitor,
-        // where the thread flags apply too.
-        let tui = matches!(matches.subcommand_name(), None | Some("tui"));
+        // and a one-shot write from its profile (#2979), where the thread
+        // flags apply too.
+        let tui = matches!(matches.subcommand_name(), None | Some("tui"))
+            || ["write", "writem"].into_iter().any(|name| {
+                (matches.subcommand_matches(name))
+                    .is_some_and(|write| write.get_one::<String>("profile").is_some())
+            });
         // Clap's `requires` misses a global flag given after the subcommand.
         let given = [
             "mstp_baud",
