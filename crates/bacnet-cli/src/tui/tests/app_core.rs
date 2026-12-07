@@ -188,6 +188,25 @@ fn who_is_flow_warns_sends_listens_and_counts_replies() {
     assert_eq!(form.validate(AddressStyle::Bip).unwrap(), *spec);
 }
 
+/// A Who-Is form whose warning wraps past its usual eleven rows grows, so
+/// its last line stays on screen at every width (#2996).
+#[test]
+fn a_long_who_is_warning_keeps_the_forms_last_line() {
+    use crate::tui::app::whois::WhoIsForm;
+    for width in [80, 120] {
+        let mut app = connected_app();
+        app.overlay = Overlay::WhoIs(WhoIsForm {
+            warning: Some(format!("{} end", "w".repeat(300))),
+            ..WhoIsForm::default()
+        });
+        let text = screen(&mut app, width, 40);
+        assert!(
+            text.contains("Press Enter again to send"),
+            "{width}: {text}"
+        );
+    }
+}
+
 /// The Who-Is form's default, sent as the worker sends it, is a local
 /// broadcast on the wire (#2560): no destination network, so no router
 /// passes it on. Global, chosen on the form, is the broadcast to every
