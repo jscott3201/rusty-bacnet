@@ -95,6 +95,9 @@
 //! - `alloc`: the `bip6` module, a B/IPv6 node's neighbour state (Annex
 //!   U.5), which keeps its table and queues on the heap. Still no std, and
 //!   no new dependency. Nothing else in the crate changes with it.
+//! - `test-support`: turns on `alloc` and adds a test aid for hosts of the
+//!   `bip6` state, `Neighbours::backdate`. Not a stable API; only a
+//!   dev-dependency should turn it on.
 
 #![no_std]
 #![forbid(unsafe_code)]

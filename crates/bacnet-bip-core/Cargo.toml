@@ -18,6 +18,9 @@ default = []
 # 4,096-peer table and queued NPDUs live on the heap. No std, no new
 # dependency.
 alloc = []
+# `bip6::Neighbours::backdate`, for a host's tests on real sockets
+# (bacnet-transport's dev-dependencies turn it on). Not a stable API.
+test-support = ["alloc"]
 
 [dependencies]
 bacnet-bip-codec = { workspace = true }

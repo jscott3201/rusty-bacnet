@@ -112,6 +112,7 @@ async fn a_wait_that_gave_up_is_forgotten_and_a_stop_drops_the_rest() {
 #[tokio::test(start_paused = true)]
 async fn the_state_runs_on_tokio_time_and_its_deadline_maps_back_exactly() {
     let resolver = Resolver::with_own(OWN);
+    let made_at = tokio::time::Instant::now();
     let t0 = resolver.with_state(|_, now| now);
     tokio::time::advance(Duration::from_millis(250)).await;
     let sent_at = tokio::time::Instant::now();
@@ -132,4 +133,9 @@ async fn the_state_runs_on_tokio_time_and_its_deadline_maps_back_exactly() {
     // the tests that backdate the table need.
     let before = t0 - bacnet_time::Duration::from_secs(300);
     assert_eq!(t0 - before, bacnet_time::Duration::from_secs(300));
+    // And such an instant maps back to the Tokio instant that long before.
+    assert_eq!(
+        resolver.deadline(Some(before)),
+        made_at.checked_sub(Duration::from_secs(300))
+    );
 }

@@ -297,6 +297,7 @@ enum Step {
 
 /// What [`Neighbours::learn`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Learned {
     /// What the table did with the address.
     pub outcome: Learn,
@@ -307,6 +308,7 @@ pub struct Learned {
 
 /// What the driver has to do after [`Neighbours::poll`].
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct Due {
     /// VMACs to send an Address-Resolution for.
     pub resolutions: Vec<Bip6Vmac>,
@@ -846,16 +848,18 @@ impl Neighbours {
         self.challenges.clear();
         self.virtual_pending.clear();
         self.flush.clear();
-        self.settled.clear();
+        // A new deque, so a burst's capacity goes too.
+        self.settled = VecDeque::new();
         self.waiters = 0;
         self.queued = 0;
     }
 
     /// Move every time the table keeps `by` into the past, as if that long
-    /// had gone by. The lookups in flight keep their times. For the hosted
-    /// transport's tests on real sockets, which can't wait five minutes;
-    /// not a stable API.
-    #[doc(hidden)]
+    /// had gone by. The lookups in flight keep their times. For a host's
+    /// tests on real sockets, which can't wait five minutes: only with the
+    /// `test-support` feature, and not a stable API.
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(docsrs, doc(cfg(feature = "test-support")))]
     pub fn backdate(&mut self, by: Duration) {
         self.table.backdate(by);
     }

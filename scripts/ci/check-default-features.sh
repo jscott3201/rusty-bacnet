@@ -69,6 +69,10 @@ done
 echo "==> bacnet-bip-core (alloc$label)"
 cargo_for clippy -p bacnet-bip-core --all-targets --features alloc --locked -- -D warnings
 cargo_for doc -p bacnet-bip-core --features alloc --no-deps --locked --document-private-items
+# And its test-support feature, which only bacnet-transport's tests turn on.
+echo "==> bacnet-bip-core (test-support$label)"
+cargo_for clippy -p bacnet-bip-core --all-targets --features test-support --locked -- -D warnings
+cargo_for doc -p bacnet-bip-core --features test-support --no-deps --locked --document-private-items
 
 # bacnet-objects with alloc and without std (#1615). It has no build without
 # alloc: the database boxes every object. `alloc` alone has every capability

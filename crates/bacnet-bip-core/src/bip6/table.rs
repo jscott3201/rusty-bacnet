@@ -574,6 +574,7 @@ impl VmacTable {
 
     /// Move every time the table keeps `by` into the past, as if that long
     /// had gone by, so a test on real sockets needn't wait it out.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn backdate(&mut self, by: Duration) {
         let back = |at: &mut Instant| *at = at.checked_sub(by).unwrap_or(*at);
         for entry in self.entries.values_mut() {

@@ -327,6 +327,10 @@ The state moved as it stood, with these seams:
   the peers' to choose. A queued NPDU is a `Box<[u8]>`, not a `Bytes`, so
   the module adds no dependency.
 
+- **A test aid.** `Neighbours::backdate`, which moves the table's recorded
+  times into the past, exists only with the crate's `test-support` feature,
+  which `bacnet-transport` turns on from its dev-dependencies alone.
+
 Where it still differs from section 1, by rule 17's "as it stood": the
 requests to send and the next deadline come back from `poll(now)` in a
 `Due` (see section 2), not through `poll_action()`, `next_deadline()` and
