@@ -356,6 +356,64 @@ As built (PR 1):
   passes on. An application's port whose Network_Type changes after it is
   added is noticed by neither until one of those events.
 
+As built (PR 2a, the status feed of §5 without the lent hub):
+
+- PR 2 is split. 2a has the types and codecs, the recorder, its dates and
+  the rows Y12, Y13 and Y22. 2b has the lent hub and the hub host kind
+  (Y14, Y15, Y17), the failed-request rings (Y23) and the decoders of
+  `bacnet-ops`; the typed values of the Python surface wait for those.
+- All five constructed types of the addendum's Clause 21 additions are
+  defined and have codecs now (`types/constructed/sc_port.rs`,
+  `encoding/constructed/sc_port.rs`), the hub function connection, the
+  failed request and BACnetHealth included, though no row serves those
+  three yet.
+- The recorder (`transport/sc/port_records.rs`) is not a field of
+  `LinkHandles`. `ScObserver` owns it and feeds it from its own entry
+  points, so no caller can record an event and forget the row, and the
+  view PR 1 lends (`ScLinkMonitor`) reads it. The direct membership
+  registry holds the same recorder and tells it of each member it
+  establishes and of each end, which covers dialled and accepted
+  connections alike; §5.3's copy of the listener's sessions is not needed
+  for Y22. Nothing is recorded per frame.
+- `ScPortStatus` gains `hub_connection`, `direct_connections` and
+  `lend_clock`, each with a default (never connected, none, dropped), so
+  a view written for PR 1 still builds.
+- The clock function takes an age (`Fn(Duration) -> Option<(Date,
+  Time)>`), not §5.4's `Fn()`: an event from before publication is dated
+  by asking the clock what the local time was that long ago, which the
+  recorder could not work out itself without calendar arithmetic. The
+  subtraction is plain local time, so a zone or daylight-saving change in
+  between is not undone. A database with no clock lends none, and the
+  early events stay waiting for a later publication's. The clock lent is
+  the reader the database holds at publication; a reader set afterwards
+  is not lent until the next one.
+- An event reads the clock under the clock's own leaf mutex and then
+  takes the records' mutex, so a clock lent while an event is recorded
+  cannot leave that event undated; a row's read takes only the records'
+  mutex.
+- A cause with no Annex AB.7.5 code (`error_code()` gives `None`: a
+  timeout of ours, a WebSocket or TLS failure, an unexpected reply) reads
+  COMMUNICATION / TIMEOUT when a wait ran out and COMMUNICATION / OTHER
+  when not, since a record in an error state has to carry an error. The
+  details are built from the cause's kind and numbers and never from the
+  text of `ScDisconnectCause::Other`, which may hold a peer's words.
+- A start that fails before its first connection resets the records
+  (#3027: such a start keeps nothing), so its FAILED_TO_CONNECT is not
+  shown; a port is not published for a start that failed anyway. When
+  the primary is restored the failover hub's record ends as
+  NOT_CONNECTED, though no event says it disconnected.
+- Direct records are keyed by the peer and by who dialled, at most 32
+  (the pool's 16 and the listener's default 16). A failed dial's record
+  names the URI and no peer, since none confirmed who it was. A full
+  list gives up its oldest ended record first. The count of URIs shown
+  empty is `ScLinkMonitor::direct_uris_not_shown`.
+- The object applies the bounds again when it serves a record
+  (`network_port/sc_records.rs`): the view is a trait, and another link's
+  implementation is not ours to trust.
+- Y22's footnote 7 is one new presence condition (`ScDirectConnect`);
+  Y12 and Y13 are optional rows with no condition, served by every SC
+  port.
+
 ## 5. The status feed
 
 ### 5.1 The view

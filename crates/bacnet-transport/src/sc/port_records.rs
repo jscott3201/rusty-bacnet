@@ -1,0 +1,488 @@
+//! The connection records a BACnet/SC link keeps for its Network Port
+//! (#2852): one for each of its two hubs and one for each direct connection
+//! it initiated or accepted, as SC_Primary_Hub_Connection_Status,
+//! SC_Failover_Hub_Connection_Status and
+//! SC_Direct_Connect_Connection_Status serve them (Addendum 135-2020cc,
+//! Clauses 12.56.Y12, Y13 and Y22).
+//!
+//! The recorder is fed where the link's observer and its direct membership
+//! registry already act: a connect, a failed attempt, a disconnect, a
+//! failover, a primary restore. Nothing here runs for a frame sent or
+//! received. It is not a subscriber to the event stream, which loses
+//! events to a slow reader; a status row must not.
+//!
+//! **Fixed memory.** Two hub records and at most
+//! [`MAX_DIRECT_CONNECTIONS`] direct ones: a new one beyond that takes the
+//! place of the oldest that has ended, or of the oldest. A record holds
+//! codes, addresses and identifiers this node parsed itself, and a detail
+//! string built here from the cause, of at most [`MAX_ERROR_DETAILS`]
+//! characters. The one string a peer supplies is the URI of a connection
+//! this node dialled, which came from that peer's Address-Resolution-ACK:
+//! one that doesn't fit a row ([`uri_fits_row`]) is kept as an empty string
+//! and counted.
+//!
+//! **Dates.** The link has no wall clock. A device lends one
+//! ([`ScPortRecorder::lend_clock`]) and each event is dated once, when it
+//! happens. An event from before that keeps its monotonic instant and is
+//! dated when the clock is lent, from its age. With no clock, every date
+//! and time reads unspecified.
+//!
+//! **Locks.** Two leaf mutexes, the clock's and then the records'. An event
+//! reads the clock under the first alone, so a slow clock never holds the
+//! records, and a read of a row, which runs under the object database's
+//! guard, takes only the second, for a copy.
+
+use std::collections::VecDeque;
+use std::net::SocketAddr;
+use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use bacnet_types::constructed::{
+    BACnetHostNPort, BACnetSCDirectConnection, BACnetSCHubConnection, UNSPECIFIED_DATE_TIME,
+};
+use bacnet_types::enums::{ErrorClass, ErrorCode, ScConnectionState as RowState};
+use bacnet_types::primitives::{Date, Time};
+use bacnet_types::sc_port::{
+    MAX_DIRECT_CONNECTIONS, MAX_ERROR_DETAILS, ScHub, ScPortClock, uri_fits_row,
+};
+use bacnet_types::sync::MutexExt;
+use tokio::time::Instant;
+
+use super::{ScActiveHub, ScDisconnectCause};
+use crate::sc_frame::Vmac;
+use crate::warn_throttle::WarnThrottle;
+
+/// When something happened, as far as the recorder can say yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stamp {
+    /// It hasn't.
+    Never,
+    /// Before any clock was lent: dated from its age once one is.
+    Undated(Instant),
+    /// Dated by the clock, which may have had no date to give.
+    Dated(Option<(Date, Time)>),
+}
+
+impl Stamp {
+    fn shown(self) -> (Date, Time) {
+        match self {
+            Self::Dated(Some(when)) => when,
+            Self::Never | Self::Undated(_) | Self::Dated(None) => UNSPECIFIED_DATE_TIME,
+        }
+    }
+}
+
+/// The error a record carries, and the few words on it.
+type Fault = ((ErrorClass, ErrorCode), String);
+
+/// One hub's record.
+#[derive(Clone, Debug)]
+struct HubRecord {
+    state: RowState,
+    connected: Stamp,
+    disconnected: Stamp,
+    fault: Option<Fault>,
+}
+
+impl HubRecord {
+    const NEVER: Self = Self {
+        state: RowState::NOT_CONNECTED,
+        connected: Stamp::Never,
+        disconnected: Stamp::Never,
+        fault: None,
+    };
+}
+
+/// One direct connection's record.
+#[derive(Clone, Debug)]
+struct DirectRecord {
+    /// Whether this node dialled it.
+    initiated: bool,
+    /// The peer this node dialled or accepted: what a later record for the
+    /// same peer and role replaces. Shown only once the Connect exchange
+    /// confirmed it.
+    peer: Vmac,
+    /// The membership generation of the established connection; `None` for
+    /// a dial that failed.
+    generation: Option<u64>,
+    uri: String,
+    state: RowState,
+    connected: Stamp,
+    disconnected: Stamp,
+    address: Option<SocketAddr>,
+    uuid: Option<[u8; 16]>,
+    fault: Option<Fault>,
+}
+
+#[derive(Debug)]
+struct Records {
+    primary: HubRecord,
+    failover: HubRecord,
+    direct: VecDeque<DirectRecord>,
+}
+
+impl Records {
+    const fn new() -> Self {
+        Self {
+            primary: HubRecord::NEVER,
+            failover: HubRecord::NEVER,
+            direct: VecDeque::new(),
+        }
+    }
+
+    fn hub(&mut self, hub: ScActiveHub) -> &mut HubRecord {
+        match hub {
+            ScActiveHub::Primary => &mut self.primary,
+            ScActiveHub::Failover => &mut self.failover,
+        }
+    }
+
+    /// Put `record` in the place of the one for the same peer and role, or
+    /// add it, making room first: the oldest ended record goes, or with
+    /// none ended, the oldest.
+    fn put(&mut self, record: DirectRecord) {
+        let same =
+            |held: &DirectRecord| held.initiated == record.initiated && held.peer == record.peer;
+        if let Some(held) = self.direct.iter_mut().find(|held| same(held)) {
+            *held = record;
+            return;
+        }
+        if self.direct.len() >= MAX_DIRECT_CONNECTIONS {
+            let ended = self
+                .direct
+                .iter()
+                .position(|held| held.state != RowState::CONNECTED);
+            self.direct.remove(ended.unwrap_or(0));
+        }
+        self.direct.push_back(record);
+    }
+
+    fn stamps(&mut self) -> impl Iterator<Item = &mut Stamp> {
+        let hubs = [&mut self.primary, &mut self.failover]
+            .into_iter()
+            .flat_map(|hub| [&mut hub.connected, &mut hub.disconnected]);
+        let direct = self
+            .direct
+            .iter_mut()
+            .flat_map(|record| [&mut record.connected, &mut record.disconnected]);
+        hubs.chain(direct)
+    }
+}
+
+/// A direct connection that completed its Connect exchange.
+pub(crate) struct DirectUp {
+    /// Its membership generation, which its end is recorded by.
+    pub(crate) generation: u64,
+    /// The URI this node dialled; `None` for a connection it accepted.
+    pub(crate) uri: Option<String>,
+    /// The peer's VMAC, as the Connect exchange gave it.
+    pub(crate) vmac: Vmac,
+    /// The peer's device UUID, as the Connect exchange gave it.
+    pub(crate) uuid: [u8; 16],
+    /// The peer's address, when the socket reports one.
+    pub(crate) address: Option<SocketAddr>,
+}
+
+/// A link's connection records; see the module docs.
+pub(crate) struct ScPortRecorder {
+    /// The device's clock, once lent. Held while an event is recorded, so
+    /// an event is dated by the clock or kept for it, never neither.
+    clock: StdMutex<Option<ScPortClock>>,
+    /// Taken after `clock`, or alone.
+    records: StdMutex<Records>,
+    /// Dialled URIs kept empty because they don't fit a row.
+    blanked_uris: AtomicU64,
+    blanked: WarnThrottle,
+}
+
+impl ScPortRecorder {
+    pub(crate) fn new() -> Self {
+        Self {
+            clock: StdMutex::new(None),
+            records: StdMutex::new(Records::new()),
+            blanked_uris: AtomicU64::new(0),
+            blanked: WarnThrottle::default(),
+        }
+    }
+
+    /// Record one event: `change` gets the records and the event's stamp,
+    /// read from the clock before the records are locked.
+    fn record(&self, change: impl FnOnce(&mut Records, Stamp)) {
+        let clock = self.clock.locked();
+        let now = match clock.as_ref() {
+            Some(clock) => Stamp::Dated(clock(Duration::ZERO)),
+            None => Stamp::Undated(Instant::now()),
+        };
+        change(&mut self.records.locked(), now);
+    }
+
+    /// Take `clock` as the device's, and date with it every event recorded
+    /// before any clock was lent, each from its age.
+    pub(crate) fn lend_clock(&self, clock: ScPortClock) {
+        let mut held = self.clock.locked();
+        let undated: Vec<Instant> = (self.records.locked().stamps())
+            .filter_map(|stamp| match stamp {
+                Stamp::Undated(at) => Some(*at),
+                _ => None,
+            })
+            .collect();
+        let now = Instant::now();
+        let dated: Vec<(Instant, Option<(Date, Time)>)> = undated
+            .into_iter()
+            .map(|at| (at, clock(now.saturating_duration_since(at))))
+            .collect();
+        for stamp in self.records.locked().stamps() {
+            if let Stamp::Undated(at) = *stamp
+                && let Some((_, when)) = dated.iter().find(|(dated, _)| *dated == at)
+            {
+                *stamp = Stamp::Dated(*when);
+            }
+        }
+        *held = Some(clock);
+    }
+
+    /// The start failed before it connected: the records read as before
+    /// it, never connected (#3027).
+    pub(crate) fn reset(&self) {
+        *self.records.locked() = Records::new();
+    }
+
+    /// A connection to `hub` is up.
+    pub(crate) fn hub_connected(&self, hub: ScActiveHub) {
+        self.record(|records, now| {
+            let record = records.hub(hub);
+            record.state = RowState::CONNECTED;
+            record.connected = now;
+            record.fault = None;
+        });
+    }
+
+    /// The connection to `hub` ended: in order when `cause` is this node's
+    /// close or the hub's Disconnect-Request, with an error otherwise.
+    pub(crate) fn hub_disconnected(&self, hub: ScActiveHub, cause: &ScDisconnectCause) {
+        let fault = fault(cause);
+        self.record(|records, now| {
+            let record = records.hub(hub);
+            record.state = ended_state(&fault);
+            record.disconnected = now;
+            record.fault = fault;
+        });
+    }
+
+    /// An attempt to connect to `hub` failed.
+    pub(crate) fn hub_connect_failed(&self, hub: ScActiveHub, cause: &ScDisconnectCause) {
+        let fault = fault(cause).unwrap_or_else(|| unexplained(cause));
+        self.record(|records, now| {
+            let record = records.hub(hub);
+            record.state = RowState::FAILED_TO_CONNECT;
+            record.connected = now;
+            record.fault = Some(fault);
+        });
+    }
+
+    /// A dial of `uri` for the peer `dest` failed, or reached a node this
+    /// one gave up. A connection to that peer that is up keeps its record:
+    /// a second dial that raced it and lost says nothing about it.
+    pub(crate) fn direct_dial_failed(&self, dest: Vmac, uri: &str, cause: &ScDisconnectCause) {
+        let uri = self.row_uri(uri);
+        let fault = fault(cause).unwrap_or_else(|| unexplained(cause));
+        self.record(|records, now| {
+            let up = |held: &DirectRecord| {
+                held.initiated && held.peer == dest && held.state == RowState::CONNECTED
+            };
+            if records.direct.iter().any(up) {
+                return;
+            }
+            records.put(DirectRecord {
+                initiated: true,
+                peer: dest,
+                generation: None,
+                uri,
+                state: RowState::FAILED_TO_CONNECT,
+                connected: now,
+                disconnected: Stamp::Never,
+                address: None,
+                uuid: None,
+                fault: Some(fault),
+            });
+        });
+    }
+
+    /// A direct connection completed its Connect exchange.
+    pub(crate) fn direct_established(&self, up: DirectUp) {
+        let initiated = up.uri.is_some();
+        let uri = up.uri.map_or_else(String::new, |uri| self.row_uri(&uri));
+        self.record(|records, now| {
+            records.put(DirectRecord {
+                initiated,
+                peer: up.vmac,
+                generation: Some(up.generation),
+                uri,
+                state: RowState::CONNECTED,
+                connected: now,
+                disconnected: Stamp::Never,
+                address: up.address,
+                uuid: Some(up.uuid),
+                fault: None,
+            });
+        });
+    }
+
+    /// The direct connection of `generation` ended: in order with no
+    /// `cause`, with an error otherwise. Its first end is the one kept, and
+    /// a record a later connection replaced is left alone.
+    pub(crate) fn direct_ended(&self, generation: u64, cause: Option<&ScDisconnectCause>) {
+        let fault = cause.map(|cause| fault(cause).unwrap_or_else(|| unexplained(cause)));
+        self.record(|records, now| {
+            let live = records.direct.iter_mut().find(|record| {
+                record.generation == Some(generation) && record.state == RowState::CONNECTED
+            });
+            if let Some(record) = live {
+                record.state = ended_state(&fault);
+                record.disconnected = now;
+                record.fault = fault;
+            }
+        });
+    }
+
+    /// `uri` as a record keeps it: itself when it fits a row, empty and
+    /// counted when it doesn't. The log line gives its length, never the
+    /// text, which is the peer's.
+    fn row_uri(&self, uri: &str) -> String {
+        if uri_fits_row(uri) {
+            return uri.to_owned();
+        }
+        self.blanked_uris.fetch_add(1, Ordering::Relaxed);
+        crate::warn_throttled!(
+            self.blanked,
+            octets = uri.len(),
+            "a direct connection's URI is too long for its Network Port row, or not printable \
+             ASCII; the row shows it empty"
+        );
+        String::new()
+    }
+
+    /// How many dialled URIs were kept empty because they didn't fit a row.
+    pub(crate) fn blanked_uris(&self) -> u64 {
+        self.blanked_uris.load(Ordering::Relaxed)
+    }
+
+    /// One copy of `hub`'s record.
+    pub(crate) fn hub_connection(&self, hub: ScHub) -> BACnetSCHubConnection {
+        let records = self.records.locked();
+        let record = match hub {
+            ScHub::Primary => &records.primary,
+            ScHub::Failover => &records.failover,
+        };
+        BACnetSCHubConnection {
+            connection_state: record.state,
+            connect_timestamp: record.connected.shown(),
+            disconnect_timestamp: record.disconnected.shown(),
+            error: record.fault.as_ref().map(|(error, _)| *error),
+            error_details: record.fault.as_ref().map(|(_, details)| details.clone()),
+        }
+    }
+
+    /// One copy of the direct records, oldest first.
+    pub(crate) fn direct_connections(&self) -> Vec<BACnetSCDirectConnection> {
+        let records = self.records.locked();
+        (records.direct.iter())
+            .map(|record| BACnetSCDirectConnection {
+                uri: record.uri.clone(),
+                connection_state: record.state,
+                connect_timestamp: record.connected.shown(),
+                disconnect_timestamp: record.disconnected.shown(),
+                peer_address: record.address.map(BACnetHostNPort::from_socket_addr),
+                // A failed dial names the peer it was for, which never
+                // confirmed it: only an established connection's is shown.
+                peer_vmac: record.uuid.map(|_| record.peer),
+                peer_uuid: record.uuid,
+                error: record.fault.as_ref().map(|(error, _)| *error),
+                error_details: record.fault.as_ref().map(|(_, details)| details.clone()),
+            })
+            .collect()
+    }
+}
+
+/// The state of a connection that ended with `fault`, or with none.
+fn ended_state(fault: &Option<Fault>) -> RowState {
+    match fault {
+        Some(_) => RowState::DISCONNECTED_WITH_ERRORS,
+        None => RowState::NOT_CONNECTED,
+    }
+}
+
+/// The error and details of `cause`; `None` for an end in order: this
+/// node's close, or the peer's Disconnect-Request.
+///
+/// The code is the one [`ScDisconnectCause::error_code`] gives (Annex
+/// AB.7.5), under class COMMUNICATION. A cause it has no code for reads
+/// TIMEOUT when a wait ran out and OTHER when not, since a record in an
+/// error state carries an error (Clause 12.56.Y12).
+fn fault(cause: &ScDisconnectCause) -> Option<Fault> {
+    use ScDisconnectCause as Cause;
+    if matches!(cause, Cause::LocalClose | Cause::PeerClose) {
+        return None;
+    }
+    Some(unexplained(cause))
+}
+
+/// [`fault`] for a cause that must read as an error whatever it is: a
+/// failed attempt has no end in order.
+fn unexplained(cause: &ScDisconnectCause) -> Fault {
+    use ScDisconnectCause as Cause;
+    let code = cause.error_code().unwrap_or(match cause {
+        Cause::HeartbeatTimeout
+        | Cause::ConnectAcceptTimeout
+        | Cause::DialTimeout { .. }
+        | Cause::RejectionExpired => ErrorCode::TIMEOUT,
+        _ => ErrorCode::OTHER,
+    });
+    ((ErrorClass::COMMUNICATION, code), details(cause))
+}
+
+/// A few words on `cause`, built here from its kind and numbers: at most
+/// [`MAX_ERROR_DETAILS`] characters of printable ASCII, and none of a
+/// peer's text.
+fn details(cause: &ScDisconnectCause) -> String {
+    use ScDisconnectCause as Cause;
+    let text = match cause {
+        Cause::LocalClose => "closed by this node".to_owned(),
+        Cause::PeerClose => "Disconnect-Request from the peer".to_owned(),
+        Cause::HeartbeatTimeout => "nothing received within the heartbeat timeout".to_owned(),
+        Cause::WebSocket(kind) => format!("WebSocket: {kind:?}"),
+        Cause::WebSocketClosed { close_status } => {
+            format!("WebSocket closed with status {close_status}")
+        }
+        Cause::Tls(failure) => format!("TLS: {failure:?}"),
+        Cause::Nak {
+            result_for,
+            error_class,
+            error_code,
+        } => format!(
+            "NAK to {result_for:?}: class {}, code {}",
+            error_class.to_raw(),
+            error_code.to_raw()
+        ),
+        Cause::DialTimeout { stage: Some(stage) } => format!("dial timed out in {stage:?}"),
+        Cause::DialTimeout { stage: None } => "dial timed out".to_owned(),
+        Cause::ConnectAcceptTimeout => "no Connect-Accept within the connect wait".to_owned(),
+        Cause::UpgradeRefused { http_status } => {
+            format!("HTTP status {http_status} to the WebSocket upgrade")
+        }
+        Cause::MalformedResult => "malformed BVLC-Result".to_owned(),
+        Cause::UnexpectedConnectReply => "unexpected reply to the Connect-Request".to_owned(),
+        Cause::RejectionExpired => "a rejection could not be sent in time".to_owned(),
+        // The text may hold what a peer sent.
+        Cause::Other(_) => "another failure".to_owned(),
+    };
+    text.chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .take(MAX_ERROR_DETAILS)
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "port_records_tests.rs"]
+mod tests;

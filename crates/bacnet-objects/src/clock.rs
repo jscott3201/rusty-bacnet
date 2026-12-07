@@ -140,6 +140,30 @@ pub(crate) fn local_moment((date, time): (Date, Time)) -> Option<i64> {
     Some(day.days_since_1970() * HUNDREDTHS_PER_DAY + of_day)
 }
 
+/// The local date and time `age` before `now`, to the hundredth of a
+/// second; `None` when `now` names no moment or the answer is a day outside
+/// 1900 to 2154. Plain local arithmetic: a zone or daylight-saving change
+/// in between is not undone.
+pub(crate) fn datetime_before(
+    now: (Date, Time),
+    age: core::time::Duration,
+) -> Option<(Date, Time)> {
+    let age = i64::try_from(age.as_millis() / 10).ok()?;
+    let then = local_moment(now)?.checked_sub(age)?;
+    let day = SpecificDate::from_days_since_1970(then.div_euclid(HUNDREDTHS_PER_DAY))?;
+    let of_day = then.rem_euclid(HUNDREDTHS_PER_DAY);
+    let field = |value: i64| u8::try_from(value).ok();
+    Some((
+        day.to_date(),
+        Time {
+            hour: field(of_day / 360_000)?,
+            minute: field(of_day / 6_000 % 60)?,
+            second: field(of_day / 100 % 60)?,
+            hundredths: field(of_day % 100)?,
+        },
+    ))
+}
+
 /// A BACnetDateTime with every field unspecified, the value of a timestamp
 /// that has never been set.
 pub(crate) const UNSPECIFIED_DATETIME: (Date, Time) = (
@@ -210,5 +234,43 @@ mod tests {
         ] {
             assert!(!invalid.is_valid_actual_datetime());
         }
+    }
+
+    /// An age is taken off across the hundredth, the midnight, the month
+    /// and the leap day; a moment that names no day gives none.
+    #[test]
+    fn a_datetime_before_another_crosses_midnight_and_month_ends() {
+        use core::time::Duration;
+        let now = (
+            Date {
+                year: 124,
+                month: 3,
+                day: 1,
+                day_of_week: 5,
+            },
+            Time {
+                hour: 0,
+                minute: 0,
+                second: 1,
+                hundredths: 5,
+            },
+        );
+        assert_eq!(datetime_before(now, Duration::ZERO), Some(now));
+        let before = |age| datetime_before(now, age).unwrap();
+        let (date, time) = before(Duration::from_millis(1_060));
+        assert_eq!((date.month, date.day, date.day_of_week), (2, 29, 4));
+        assert_eq!(
+            (time.hour, time.minute, time.second, time.hundredths),
+            (23, 59, 59, 99)
+        );
+        let (date, time) = before(Duration::from_secs(366 * 86_400 + 3_600));
+        assert_eq!((date.year, date.month, date.day), (123, 2, 28));
+        assert_eq!((time.hour, time.second, time.hundredths), (23, 1, 5));
+        assert_eq!(datetime_before(now, Duration::MAX), None);
+        assert_eq!(
+            datetime_before(now, Duration::from_secs(200 * 366 * 86_400)),
+            None
+        );
+        assert_eq!(datetime_before(UNSPECIFIED_DATETIME, Duration::ZERO), None);
     }
 }

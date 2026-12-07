@@ -154,7 +154,9 @@ impl ObjectDatabase {
     /// Publish the BACnet/SC ports held, once their link has started: lend
     /// each `status`, the link's view (`None` for a link that lends none),
     /// and, at claim 24 and later, add its four certificate Files holding
-    /// `pems`. A File replaces one a previous start added; an instance
+    /// `pems`. The link is lent the clock the database has now
+    /// ([`set_clock_reader`](Self::set_clock_reader)), to date its
+    /// connection records with; with none, their times read unspecified. A File replaces one a previous start added; an instance
     /// another object holds is refused, and so is one two ports name. A
     /// link whose device UUID is not `device_uuid`, the identity's, is
     /// refused too when both are set. Every File is checked as
@@ -215,6 +217,17 @@ impl ObjectDatabase {
                 self.remove_certificate_file(&file.object_identifier());
             }
             self.add(Box::new(file))?;
+        }
+        // The link dates its connection records with the Device's clock,
+        // read through the reader alone: never the database, whose guard a
+        // request may hold while the link records an event.
+        if let (Some(status), Some(clock), false) =
+            (&status, self.clocks.clock.clone(), ports.is_empty())
+        {
+            status.lend_clock(Box::new(move |age| {
+                let now = crate::clock::current_datetime(Some(clock.as_ref()))?;
+                crate::clock::datetime_before(now, age)
+            }));
         }
         for oid in &ports {
             if let Some(port) = self.builtin_sc_port_mut(oid) {

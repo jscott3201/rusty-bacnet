@@ -80,6 +80,7 @@ alloc_only! {
     mod read_access;
     pub mod recipient;
     mod reference_sinks;
+    pub mod sc_port;
     mod scale;
     pub mod schedule;
     mod shed_level;
@@ -167,6 +168,14 @@ alloc_only! {
         decode_recipient, encode_destination, encode_destination_list, encode_recipient,
     };
     pub use reference_sinks::encode_device_object_property_reference_to_sink;
+    pub use sc_port::{
+        decode_health, decode_sc_direct_connection, decode_sc_direct_connection_list,
+        decode_sc_failed_connection_request, decode_sc_failed_connection_request_list,
+        decode_sc_hub_connection, decode_sc_hub_function_connection,
+        decode_sc_hub_function_connection_list, encode_health, encode_sc_direct_connection,
+        encode_sc_direct_connection_list, encode_sc_failed_connection_request,
+        encode_sc_hub_connection, encode_sc_hub_function_connection,
+    };
     pub use scale::{decode_prescale, decode_scale, encode_prescale, encode_scale};
     pub use schedule::{
         decode_daily_schedule, decode_exception_schedule, decode_special_event,

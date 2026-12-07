@@ -114,6 +114,35 @@ impl SpecificDate {
         era * 146_097 + day_of_era - 719_468
     }
 
+    /// The day `days` after 1970-01-01 (before it when negative), the
+    /// inverse of [`days_since_1970`](Self::days_since_1970); `None` for a
+    /// day outside 1900 to 2154.
+    pub fn from_days_since_1970(days: i64) -> Option<Self> {
+        // 1900-01-01 to 2154-12-31, so nothing below can overflow.
+        if !(-25_567..=67_571).contains(&days) {
+            return None;
+        }
+        let shifted = days + 719_468;
+        let era = shifted.div_euclid(146_097);
+        let day_of_era = shifted - era * 146_097;
+        let year_of_era =
+            (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let month_prime = (5 * day_of_year + 2) / 153;
+        let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+        let month = if month_prime < 10 {
+            month_prime + 3
+        } else {
+            month_prime - 9
+        };
+        let year = year_of_era + era * 400 + i64::from(month <= 2);
+        Self::new(
+            u16::try_from(year).ok()?,
+            u8::try_from(month).ok()?,
+            u8::try_from(day).ok()?,
+        )
+    }
+
     /// This day as a fully specified BACnet Date, weekday included.
     pub fn to_date(self) -> Date {
         Date {

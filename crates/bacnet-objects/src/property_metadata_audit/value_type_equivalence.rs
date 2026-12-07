@@ -142,6 +142,11 @@ fn old_list(object_type: ObjectType, property: PropertyIdentifier) -> bool {
         | PropertyIdentifier::ROUTING_TABLE
         | PropertyIdentifier::LANDING_CALLS
         | PropertyIdentifier::FAULT_SIGNALS => true,
+        // The BACnet/SC port's three lists of connection records, typed
+        // with the status rows (#2852).
+        PropertyIdentifier::SC_HUB_FUNCTION_CONNECTION_STATUS
+        | PropertyIdentifier::SC_DIRECT_CONNECT_CONNECTION_STATUS
+        | PropertyIdentifier::SC_FAILED_CONNECTION_REQUESTS => true,
         PropertyIdentifier::ALARM_VALUES => !matches!(
             object_type,
             ObjectType::CHARACTERSTRING_VALUE | ObjectType::BITSTRING_VALUE

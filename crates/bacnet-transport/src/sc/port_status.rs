@@ -9,9 +9,10 @@
 
 use std::time::Duration;
 
+use bacnet_types::constructed::{BACnetSCDirectConnection, BACnetSCHubConnection};
 use bacnet_types::enums::ScHubConnectorState;
 use bacnet_types::error::Error;
-use bacnet_types::sc_port::{ScPortSettings, ScPortStatus};
+use bacnet_types::sc_port::{ScHub, ScPortClock, ScPortSettings, ScPortStatus};
 
 use super::{ScLinkMonitor, ScTransport, WebSocketPort};
 use crate::sc_frame::Vmac;
@@ -106,5 +107,17 @@ impl ScPortStatus for ScLinkMonitor {
 
     fn settings(&self) -> Option<ScPortSettings> {
         self.observer.settings()
+    }
+
+    fn hub_connection(&self, hub: ScHub) -> BACnetSCHubConnection {
+        self.observer.records().hub_connection(hub)
+    }
+
+    fn direct_connections(&self) -> Vec<BACnetSCDirectConnection> {
+        self.observer.records().direct_connections()
+    }
+
+    fn lend_clock(&self, clock: ScPortClock) {
+        self.observer.records().lend_clock(clock);
     }
 }

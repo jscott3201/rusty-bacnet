@@ -11,6 +11,7 @@
 //! holders are compared. Accepted and dialled connections share this registry
 //! and its VMAC routes, so the rule holds across both roles.
 use super::direct_egress::{DirectEgress, DirectWrite};
+use super::port_records::{DirectUp, ScPortRecorder};
 use crate::port::ScPrincipal;
 use crate::sc_frame::Vmac;
 use bacnet_types::sync::MutexExt;
@@ -135,9 +136,37 @@ struct State {
 #[derive(Default)]
 pub(crate) struct DirectMembership {
     state: Mutex<State>,
+    /// The link's connection records (#2852), told of each member that is
+    /// established and of its end, outside `state`; `None` for a listener
+    /// that runs without a transport.
+    records: Option<Arc<ScPortRecorder>>,
 }
 
 impl DirectMembership {
+    /// A registry that tells `records` of its members.
+    pub(crate) fn recording(records: Arc<ScPortRecorder>) -> Self {
+        Self {
+            state: Mutex::default(),
+            records: Some(records),
+        }
+    }
+
+    /// Record that a dial of `uri` for the peer `dest` failed with `cause`.
+    pub(crate) fn dial_failed(&self, dest: Vmac, uri: &str, cause: &super::ScDisconnectCause) {
+        if let Some(records) = &self.records {
+            records.direct_dial_failed(dest, uri, cause);
+        }
+    }
+
+    /// Record the end, in order, of each of `generations`.
+    fn ended(&self, generations: impl IntoIterator<Item = u64>) {
+        if let Some(records) = &self.records {
+            for generation in generations {
+                records.direct_ended(generation, None);
+            }
+        }
+    }
+
     /// Reserve `claim`'s UUID and VMAC for a connection that is about to
     /// be established.
     ///
@@ -225,6 +254,7 @@ impl DirectMembership {
         Ok(Reservation {
             owner: Arc::clone(self),
             generation,
+            dialled: None,
             #[cfg(feature = "sc-tls")]
             session: None,
         })
@@ -241,9 +271,13 @@ impl DirectMembership {
     pub(crate) fn retire_all(&self) {
         let mut state = self.state.locked();
         state.sealed = true;
-        for (_, entry) in state.established.drain() {
+        let mut retired = Vec::new();
+        for (generation, entry) in state.established.drain() {
             entry.retired.send_replace(true);
+            retired.push(generation);
         }
+        drop(state);
+        self.ended(retired);
     }
 
     /// The VMAC, device UUID and TLS session of each established accepted
@@ -290,12 +324,22 @@ impl DirectMembership {
 pub(crate) struct Reservation {
     owner: Arc<DirectMembership>,
     generation: u64,
+    /// The URI this node dialled and the address it reached, for the
+    /// connection's record; `None` for a connection it accepted.
+    dialled: Option<(String, Option<std::net::SocketAddr>)>,
     /// Moved into the entry by the commit.
     #[cfg(feature = "sc-tls")]
     session: Option<DirectSession>,
 }
 
 impl Reservation {
+    /// Say that this node dialled the connection, at `uri`, and reached
+    /// `address`, for its record (#2852).
+    pub(crate) fn dialled(mut self, uri: &str, address: Option<std::net::SocketAddr>) -> Self {
+        self.dialled = Some((uri.to_owned(), address));
+        self
+    }
+
     /// Keep `session` with the entry this reservation commits.
     #[cfg(feature = "sc-tls")]
     pub(crate) fn with_session(mut self, session: DirectSession) -> Self {
@@ -327,6 +371,21 @@ impl Reservation {
             .values()
             .find(|e| e.uuid == entry.uuid)
             .map(|e| e.generation);
+        #[cfg(feature = "sc-tls")]
+        let accepted_from = entry.session.as_ref().map(|session| session.peer_address);
+        #[cfg(not(feature = "sc-tls"))]
+        let accepted_from = None;
+        let (uri, address) = match self.dialled.take() {
+            Some((uri, address)) => (Some(uri), address),
+            None => (None, accepted_from),
+        };
+        let up = DirectUp {
+            generation: self.generation,
+            uri,
+            vmac: entry.vmac,
+            uuid: entry.uuid,
+            address,
+        };
         if let Some(previous) = previous {
             let old = state.established.remove(&previous).unwrap();
             // `reserve` compared them, and nothing can have taken the UUID
@@ -346,12 +405,22 @@ impl Reservation {
             }
         });
         entry.route = Some(member.egress.clone());
-        if state.sealed {
+        let sealed = state.sealed;
+        if sealed {
             member.retired.send_replace(true);
         } else {
             state.established.insert(self.generation, entry);
         }
         drop(state);
+        // Recorded outside the registry's lock, which each frame takes. A
+        // member retired in between is recorded as ended just below.
+        self.owner.ended(previous);
+        if let (false, Some(records)) = (sealed, &self.owner.records) {
+            records.direct_established(up);
+            if !member.is_current() {
+                records.direct_ended(self.generation, None);
+            }
+        }
         member
     }
 }
@@ -390,12 +459,22 @@ impl Membership {
         state.established.contains_key(&self.generation).then(f)
     }
     pub(crate) fn retire(&self) {
-        self.owner
-            .state
-            .locked()
-            .established
-            .remove(&self.generation);
+        let removed = (self.owner.state.locked().established)
+            .remove(&self.generation)
+            .is_some();
         self.retired.send_replace(true);
+        if removed {
+            self.owner.ended([self.generation]);
+        }
+    }
+
+    /// Retire a member whose connection failed: its record ends with
+    /// `cause`, unless it has ended already (#2852).
+    pub(crate) fn lost(&self, cause: &super::ScDisconnectCause) {
+        if let Some(records) = &self.owner.records {
+            records.direct_ended(self.generation, Some(cause));
+        }
+        self.retire();
     }
 }
 impl Drop for Membership {

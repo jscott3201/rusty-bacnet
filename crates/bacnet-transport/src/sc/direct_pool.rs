@@ -159,7 +159,11 @@ impl PooledDirect {
                             }
                             #[cfg(feature = "sc-tls")]
                             Ok(DirectFrame::NonBinary) => break LinkEnd::NonBinary,
-                            Err(_) => break LinkEnd::Lost,
+                            Err(error) => {
+                                // The record keeps how the socket failed.
+                                owner.lost(&super::ScDisconnectCause::from_error(&error));
+                                break LinkEnd::Lost;
+                            }
                         };
                         if wire.len() > usize::from(local_limits.0) {
                             continue;
@@ -299,7 +303,10 @@ impl PooledDirect {
                     }
                 }
             };
-            owner.retire();
+            match end.fault() {
+                Some(cause) => owner.lost(&cause),
+                None => owner.retire(),
+            }
             end.say_goodbye(&ws, wait, disconnect_wait).await;
         });
         (
@@ -340,6 +347,20 @@ pub(super) enum LinkEnd {
 }
 
 impl LinkEnd {
+    /// What the connection's record says of this end (#2852): `None` for
+    /// an end in order.
+    fn fault(&self) -> Option<super::ScDisconnectCause> {
+        use super::{ScDisconnectCause as Cause, ScWebSocketErrorKind as Kind};
+        match self {
+            Self::Retired | Self::Answered => None,
+            Self::Unanswered => Some(Cause::HeartbeatTimeout),
+            #[cfg(feature = "sc-tls")]
+            Self::NonBinary => Some(Cause::WebSocket(Kind::NonBinaryFrame)),
+            // A read that failed recorded its own cause first; this is a send.
+            Self::Lost => Some(Cause::WebSocket(Kind::Send)),
+        }
+    }
+
     /// Send what this end calls for: each send within `wait`, and the
     /// answer to a Disconnect-Request awaited at most `answer_wait`.
     pub(super) async fn say_goodbye<W: WebSocketPort>(

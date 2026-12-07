@@ -1,0 +1,109 @@
+//! The clock a publication lends a BACnet/SC link (#2852): the database's
+//! clock reader, read on its own, giving the Device's local date and time
+//! as it was a given time ago.
+use super::*;
+use crate::clock::{ClockFrame, ClockReader};
+use bacnet_types::primitives::{Date, Time};
+use bacnet_types::sc_port::ScPortClock;
+use core::time::Duration;
+use std::sync::{Arc, Mutex};
+
+/// A view that keeps the clock it is lent.
+#[derive(Default)]
+struct Lent(Mutex<Option<ScPortClock>>);
+
+impl ScPortStatus for Lent {
+    fn hub_connector_state(&self) -> ScHubConnectorState {
+        ScHubConnectorState::NO_HUB_CONNECTION
+    }
+    fn vmac(&self) -> Option<[u8; 6]> {
+        Some(VMAC)
+    }
+    fn settings(&self) -> Option<ScPortSettings> {
+        None
+    }
+    fn lend_clock(&self, clock: ScPortClock) {
+        *self.0.lock().unwrap() = Some(clock);
+    }
+}
+
+/// A clock a test moves.
+struct Wall(Mutex<Option<ClockFrame>>);
+
+impl ClockReader for Wall {
+    fn read_clock(&self) -> Option<ClockFrame> {
+        *self.0.lock().unwrap()
+    }
+}
+
+fn frame(day: u8, day_of_week: u8, hour: u8) -> ClockFrame {
+    ClockFrame {
+        local_date: Date {
+            year: 126,
+            month: 12,
+            day,
+            day_of_week,
+        },
+        local_time: Time {
+            hour,
+            minute: 15,
+            second: 0,
+            hundredths: 0,
+        },
+        utc_offset: 0,
+        daylight_savings_status: false,
+    }
+}
+
+fn publish(db: &mut ObjectDatabase) -> Arc<Lent> {
+    let view = Arc::new(Lent::default());
+    db.publish_sc_ports_internal(Some(view.clone()), &pems(), [0; 16])
+        .unwrap();
+    view
+}
+
+/// The lent clock reads the database's reader each time it is asked, and
+/// takes the age off across midnight; a frame that is no real date and
+/// time, or no frame, gives no date.
+#[test]
+fn a_publication_lends_the_link_the_databases_clock() {
+    let wall = Arc::new(Wall(Mutex::new(Some(frame(7, 1, 1)))));
+    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
+    db.add(sc_port(2)).unwrap();
+    db.set_clock_reader(Some(wall.clone()));
+    let view = publish(&mut db);
+    let lent = view.0.lock().unwrap().take().expect("a clock is lent");
+    let now = frame(7, 1, 1);
+    assert_eq!(lent(Duration::ZERO), Some((now.local_date, now.local_time)));
+    let earlier = frame(6, 7, 23);
+    assert_eq!(
+        lent(Duration::from_secs(2 * 3600)),
+        Some((earlier.local_date, earlier.local_time))
+    );
+    // The reader is read at each call, with the database let go of.
+    drop(db);
+    let later = frame(8, 2, 4);
+    *wall.0.lock().unwrap() = Some(later);
+    assert_eq!(
+        lent(Duration::ZERO),
+        Some((later.local_date, later.local_time))
+    );
+    // A weekday that is not the date's is no actual date and time.
+    *wall.0.lock().unwrap() = Some(frame(8, 5, 4));
+    assert_eq!(lent(Duration::ZERO), None);
+    *wall.0.lock().unwrap() = None;
+    assert_eq!(lent(Duration::ZERO), None);
+}
+
+/// A database with no clock lends none, so the link's records keep waiting
+/// for one; nor does one holding no BACnet/SC port.
+#[test]
+fn no_clock_is_lent_without_a_reader_or_a_port() {
+    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
+    db.add(sc_port(2)).unwrap();
+    assert!(publish(&mut db).0.lock().unwrap().is_none());
+
+    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
+    db.set_clock_reader(Some(Arc::new(Wall(Mutex::new(Some(frame(7, 1, 1)))))));
+    assert!(publish(&mut db).0.lock().unwrap().is_none());
+}

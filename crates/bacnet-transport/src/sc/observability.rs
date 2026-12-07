@@ -18,6 +18,7 @@ use tokio::time::Instant;
 
 use crate::sc_frame::{ScBvlcResult, ScFunction, ScMessage, Vmac, decode_sc_bvlc_result};
 
+use super::port_records::ScPortRecorder;
 use super::{
     ScConnectError, ScConnection, ScConnectionState, ScDialStage, ScTlsFailure, ScTransport,
     ScWebSocketErrorKind, WebSocketPort,
@@ -324,6 +325,9 @@ pub(super) struct ScObserver {
     /// The settings the link started with, for its Network Port (#2852);
     /// a leaf like `link`.
     settings: StdMutex<Option<ScPortSettings>>,
+    /// The connection records for the port's status rows (#2852), fed
+    /// beside the events: a row must not lose what a slow subscriber does.
+    records: Arc<ScPortRecorder>,
 }
 
 impl ScObserver {
@@ -332,7 +336,13 @@ impl ScObserver {
             events: broadcast::channel(SC_EVENT_CAPACITY).0,
             link: StdMutex::new(Link::default()),
             settings: StdMutex::new(None),
+            records: Arc::new(ScPortRecorder::new()),
         }
+    }
+
+    /// The link's connection records.
+    pub(super) fn records(&self) -> Arc<ScPortRecorder> {
+        Arc::clone(&self.records)
     }
 
     /// Keep `settings`, what the link starts with, for its port's rows.
@@ -394,6 +404,7 @@ impl ScObserver {
                 ..Link::default()
             };
         }
+        self.records.hub_connected(hub);
         self.emit(ScEvent::Connected { hub, hub_vmac });
     }
 
@@ -413,6 +424,7 @@ impl ScObserver {
             (was_connected, hub)
         };
         if let (true, Some(hub)) = (was_connected, hub) {
+            self.records.hub_disconnected(hub, &cause);
             self.emit(ScEvent::Disconnected { hub, cause });
         }
     }
@@ -437,10 +449,9 @@ impl ScObserver {
     }
 
     pub(super) fn connect_failed(&self, hub: ScActiveHub, error: &Error) {
-        self.emit(ScEvent::ConnectFailed {
-            hub,
-            cause: ScDisconnectCause::from_error(error),
-        });
+        let cause = ScDisconnectCause::from_error(error);
+        self.records.hub_connect_failed(hub, &cause);
+        self.emit(ScEvent::ConnectFailed { hub, cause });
     }
 
     pub(super) fn reconnect_attempt(&self, hub: ScActiveHub, attempt: u32, backoff: Duration) {
@@ -463,16 +474,22 @@ impl ScObserver {
     pub(super) fn start_failed(&self) {
         *self.link() = Link::default();
         *self.settings.locked() = None;
+        self.records.reset();
     }
 
+    /// The primary took over: this node leaves the failover hub in order,
+    /// which gets no `Disconnected` event but does end its record.
     pub(super) fn primary_restored(&self) {
+        self.records
+            .hub_disconnected(ScActiveHub::Failover, &ScDisconnectCause::LocalClose);
         self.emit(ScEvent::PrimaryRestored);
     }
 
     pub(super) fn primary_restore_failed(&self, error: &Error) {
-        self.emit(ScEvent::PrimaryRestoreFailed {
-            cause: ScDisconnectCause::from_error(error),
-        });
+        let cause = ScDisconnectCause::from_error(error);
+        self.records
+            .hub_connect_failed(ScActiveHub::Primary, &cause);
+        self.emit(ScEvent::PrimaryRestoreFailed { cause });
     }
 
     pub(super) fn gave_up(&self, attempts: u32) {
@@ -589,6 +606,14 @@ impl ScLinkMonitor {
     /// The snapshot [`ScTransport::connection_status`] returns.
     pub fn connection_status(&self) -> ScLinkStatus {
         self.observer.status(*self.state.borrow())
+    }
+
+    /// How many direct connections' URIs the Network Port shows empty
+    /// (#2852): a peer's Address-Resolution-ACK gave one longer than
+    /// [`MAX_URI_OCTETS`](bacnet_types::sc_port::MAX_URI_OCTETS) or not
+    /// printable ASCII. The dial itself was not refused for it.
+    pub fn direct_uris_not_shown(&self) -> u64 {
+        self.observer.records.blanked_uris()
     }
 }
 
