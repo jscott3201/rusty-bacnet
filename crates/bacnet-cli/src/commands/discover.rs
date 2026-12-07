@@ -203,7 +203,7 @@ fn print_found(found: &[FoundObject], format: OutputFormat) {
         }
         OutputFormat::Json => println!(
             "{}",
-            output::json::pretty(found).expect("serialize found objects")
+            bacnet_ops::format::json::pretty(found).expect("serialize found objects")
         ),
     }
 }

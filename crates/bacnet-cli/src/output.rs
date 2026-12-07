@@ -10,10 +10,8 @@ use owo_colors::OwoColorize;
 use serde::Serialize;
 
 use bacnet_ops::Value;
-use bacnet_ops::format::StateTexts;
+use bacnet_ops::format::{StateTexts, json};
 use bacnet_ops::target::{AddressStyle, routed_station};
-
-pub(crate) mod json;
 
 /// No state texts: a binary object's state shows as `active` or
 /// `inactive` and a multi-state one as its number. `read` names states

@@ -1,7 +1,8 @@
 ---
-section: Fixed
+section: Security
 ---
-- The CLI's JSON output writes DEL, the C1 controls and the bidirectional
-  and other invisible format characters as `\uXXXX` escapes in every
-  string, names and decoded text included, so none reaches a terminal raw;
-  a JSON reader gets the same string (#3003).
+- The CLI's JSON output and `Inventory::to_json` write DEL, the C1
+  controls and the bidirectional and other invisible characters as
+  `\uXXXX` escapes in every string, names and decoded text included, so a
+  device can't reach a terminal through them; a JSON reader gets the same
+  string (#3003).

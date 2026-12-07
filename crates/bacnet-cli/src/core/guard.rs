@@ -190,7 +190,7 @@ impl Refusal {
 
     /// The single-line JSON form.
     pub(crate) fn to_json(&self) -> String {
-        crate::output::json::compact(self).expect("a refusal serializes")
+        bacnet_ops::format::json::compact(self).expect("a refusal serializes")
     }
 
     /// The JSON form, for an audit record's `why`.

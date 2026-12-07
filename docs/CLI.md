@@ -185,18 +185,18 @@ names keep the device's exact text.
 
 <a id="json-escapes"></a>**JSON escapes:** every JSON document and line a
 command prints (`bacnet mcp`'s JSON-RPC apart) goes through one writer,
-which escapes every string in it, object keys included (#3003). Beside the
-escapes JSON requires (`\"`, `\\`, and `\n` or `\u001b` for a control below
-U+0020), it writes DEL, the C1 controls (U+0080 to U+009F; U+009B starts an
-escape sequence on some terminals), the line and paragraph separators, and
-the invisible format characters the table output drops (bidirectional
-controls such as `\u202e`, zero-width characters, variation selectors and
-the other default-ignorable code points) as `\uXXXX`, a surrogate pair above
-U+FFFF, so a terminal showing the JSON never receives one raw. The zero
-width joiner, accents, CJK and emoji stay as they are. A JSON reader gets
-the same string back: `jq -r` and `json.loads` see the device's exact text,
-so a script that prints a decoded string to a terminal should still clean
-it.
+`bacnet_ops::format::json`, which escapes every string in it, object keys
+included (#3003). Beside the escapes JSON requires (`\"`, `\\`, and `\n` or
+`\u001b` for a control below U+0020), it writes DEL, the C1 controls (U+0080
+to U+009F; U+009B starts an escape sequence on some terminals), the line and
+paragraph separators, bidirectional controls such as `\u202e`, zero-width
+characters, variation selectors and the other invisible characters the table
+output drops as `\uXXXX`, a surrogate pair above U+FFFF, so a terminal
+showing the JSON never receives one raw. The zero width joiner, accents, CJK
+and emoji stay as they are (a variation selector after one is escaped). A
+JSON reader gets the same string back: `jq -r` and `json.loads` see the
+device's exact text, so a script that prints a decoded string to a terminal
+should still clean it.
 
 **Interface selection:** A one-shot command without `--interface` binds `0.0.0.0`. The terminal UI on BACnet/IP without `-i` lists the available network interfaces in a dialog; named B/IP profiles use their saved interface.
 

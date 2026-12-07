@@ -10,7 +10,7 @@
 //! does the same with a length cap, for names and state texts in the CLI
 //! and the TUI. [`is_unsafe_on_screen`] names the characters both kinds
 //! change, for a writer that escapes them instead (the quoted strings the
-//! formatter shows, the CLI's JSON). The rules come from
+//! formatter shows, [`json`](super::json)). The rules come from
 //! [`bacnet_types::text`], which the MCP server's untrusted envelopes and
 //! the PICS share.
 
@@ -28,9 +28,9 @@ pub const MAX_NAME_CHARS: usize = 128;
 /// reorder or hide the text after it. The zero width joiner is safe.
 ///
 /// These are the characters [`clean_text`] changes, the ones
-/// [`quote`](crate::quoted::quote) writes by their code, and the ones the
-/// `bacnet` CLI's JSON output writes as `\uXXXX` escapes, so the screens
-/// and the writers agree on one set.
+/// [`quote`](crate::quoted::quote) writes by their code, and the ones
+/// [`json`](super::json) writes as `\uXXXX` escapes (the `bacnet` CLI's
+/// JSON output), so the screens and the writers agree on one set.
 ///
 /// ```
 /// use bacnet_ops_core::format::is_unsafe_on_screen;
@@ -118,7 +118,8 @@ mod tests {
     /// Over every character, [`is_unsafe_on_screen`] holds exactly where
     /// [`clean_text`] changes a character and where
     /// [`quote`](crate::quoted::quote) writes one by its code, so a writer
-    /// escaping by it (the CLI's JSON, #3003) agrees with the screens.
+    /// escaping by it ([`json`](super::super::json), #3003) agrees with the
+    /// screens.
     #[test]
     fn the_unsafe_set_is_what_cleaning_changes_and_quoting_escapes() {
         for ch in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {

@@ -188,6 +188,41 @@ fn layouts_match_serde_json_when_nothing_is_unsafe() {
     );
 }
 
+/// A raw fragment (a `RawValue`, from serde_json's `raw_value` feature,
+/// which these tests turn on and any crate in a build may) is escaped as a
+/// string is: its unsafe characters stand only inside its strings, and the
+/// whitespace between its tokens stays as it is.
+#[test]
+fn a_raw_fragment_is_escaped_as_a_string_is() {
+    use serde_json::value::RawValue;
+
+    #[derive(Serialize)]
+    struct Holder {
+        raw: Box<RawValue>,
+    }
+    let text = format!(
+        "{{\"name\":\n\t\"High{}1{}\", \"n\": [1,\r\n 2]}}",
+        '\u{202e}', '\u{e0001}'
+    );
+    let raw = RawValue::from_string(text.clone()).unwrap();
+    for layout in [Layout::Pretty, Layout::Compact] {
+        let mut out = Vec::new();
+        write(&mut out, &Holder { raw: raw.clone() }, layout).unwrap();
+        let json = String::from_utf8(out).unwrap();
+        for unsafe_char in ['\u{202e}', '\u{e0001}'] {
+            assert!(!json.contains(unsafe_char), "{json:?}");
+        }
+        let escaped = format!("High{}1{}", esc(&["202e"]), esc(&["db40", "dc01"]));
+        assert!(json.contains(&escaped), "{json:?}");
+        assert!(
+            json.contains(":\n\t") && json.contains(",\r\n 2"),
+            "{json:?}"
+        );
+        let back: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(back["raw"], serde_json::from_str::<Value>(&text).unwrap());
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 

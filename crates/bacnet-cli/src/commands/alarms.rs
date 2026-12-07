@@ -10,12 +10,13 @@ use bacnet_ops::format::alarms::{
     AlarmSummaryData, EnrollmentSummaryData, EventInformationData, EventSummaryData,
     read_event_information,
 };
+use bacnet_ops::format::json;
 use bacnet_services::enrollment_summary::{GetEnrollmentSummaryRequest, PriorityFilter};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{AcknowledgmentFilter, EnrollmentSummaryEventStateFilter, EventType};
 use serde::Serialize;
 
-use crate::output::{OutputFormat, json, screen};
+use crate::output::{OutputFormat, screen};
 
 /// Summaries `alarms` reads before it stops, unless `--max` says otherwise.
 pub const DEFAULT_MAX_EVENTS: u32 = 10_000;

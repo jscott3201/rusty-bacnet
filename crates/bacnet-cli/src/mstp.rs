@@ -14,7 +14,9 @@ use bacnet_transport::mstp::{
 };
 use bacnet_types::error::Error;
 
-use crate::output::{OutputFormat, json};
+use bacnet_ops::format::json;
+
+use crate::output::OutputFormat;
 
 /// The baud rates an MS/TP port may run at (Clause 9.2.3).
 pub(crate) const BAUD_RATES: [u32; 6] = bacnet_transport::mstp::STANDARD_BAUD_RATES;

@@ -263,7 +263,8 @@ impl Summary {
     /// A table and four lines, or one line of JSON.
     fn render(&self, format: OutputFormat) -> String {
         if format == OutputFormat::Json {
-            return crate::output::json::compact(self).expect("serialize the routed-path summary");
+            return bacnet_ops::format::json::compact(self)
+                .expect("serialize the routed-path summary");
         }
         let dash = |value: Option<u16>| value.map_or_else(|| "-".to_owned(), |v| v.to_string());
         let mut text = String::from("Routed paths:\n");
