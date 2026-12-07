@@ -88,7 +88,7 @@ update the sample.
 | guides/safe-writes.md:16 | sh | `bacnet readm 192.168.1.100 av:1 object-name,units,pv` | run against a loopback server |  |
 | guides/safe-writes.md:28 | sh | `bacnet write 192.168.1.100 av:1 pv 72.5 --priority 8` | run against a loopback server |  |
 | guides/safe-writes.md:39 | sh | `bacnet write 192.168.1.100 av:1 pv null --priority 8` | run against a loopback server |  |
-| guides/safe-writes.md:52 | sh | `bacnet --allow-write write 192.168.1.100 av:1 pv 72.5 --p...` | run against a loopback server |  |
+| guides/safe-writes.md:54 | sh | `bacnet --allow-write --accept-tier t2 write 192.168.1.100...` | run against a loopback server |  |
 | integrate/pics.mdx:32 | toml | `<Code code={picsManifest} lang="toml" title="Cargo.toml" />` | run or compiled by another CI test |  |
 | integrate/pics.mdx:34 | rust | `<Code code={picsSource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
 | integrate/router.mdx:42 | sh | `bacnet whois-router` | CLI arguments parsed by the CLI (--help) |  |

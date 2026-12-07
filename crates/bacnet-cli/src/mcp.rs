@@ -24,6 +24,7 @@ use bacnet_transport::port::TransportPort;
 
 use crate::args::{Cli, Command, McpAction};
 use crate::core::guard::Confirm;
+use crate::core::writer::{local, principal};
 use crate::transport::TransportArgs;
 use crate::tui::profile::mcp::McpChoice;
 use crate::tui::profile::mcp::device_range;
@@ -178,58 +179,6 @@ pub(crate) fn write_policy(
         plan,
         workspace: Some(workspace),
     })
-}
-
-/// `url` without what may carry a credential: user information, the query
-/// and the fragment.
-fn without_secrets(url: &str) -> String {
-    let url = url.split(['?', '#']).next().unwrap_or_default();
-    match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
-            let host = authority
-                .rsplit_once('@')
-                .map_or(authority, |(_, host)| host);
-            let path = if path.is_empty() {
-                String::new()
-            } else {
-                format!("/{path}")
-            };
-            format!("{scheme}://{host}{path}")
-        }
-        None => url.to_string(),
-    }
-}
-
-/// The local end of `args`' link, for audit records.
-pub(crate) fn local(args: &TransportArgs) -> (&'static str, String) {
-    if let Some(mstp) = &args.mstp {
-        ("MSTP", mstp.port.clone())
-    } else if args.sc {
-        (
-            "SC",
-            without_secrets(args.sc_url.as_deref().unwrap_or_default()),
-        )
-    } else if args.ipv6 {
-        ("BIP6", "ipv6".into())
-    } else {
-        ("BIP", format!("{}:{}", args.interface, args.port))
-    }
-}
-
-/// The one principal of a stdio server, and of the TUI's attached
-/// sessions: the OS user running it. An empty `USER` is unset (#2988): an
-/// empty principal is no one's, so its writes couldn't be recorded.
-pub(crate) fn principal() -> String {
-    principal_from(|name| std::env::var(name).ok())
-}
-
-/// [`principal`] from the variables `var` reads.
-fn principal_from(var: impl Fn(&str) -> Option<String>) -> String {
-    ["USER", "USERNAME"]
-        .into_iter()
-        .find_map(|name| var(name).filter(|user| !user.is_empty()))
-        .unwrap_or_else(|| "local-user".into())
 }
 
 /// Why a profile can't serve MCP yet.

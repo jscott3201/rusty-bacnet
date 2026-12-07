@@ -119,15 +119,24 @@ fn assert_prints(format: &str, stdout: &[u8], what: &str) {
 /// `--format` set to each format it takes, and check that it printed that.
 async fn prints_each_format(commands: &[(&[&str], &[&str])]) {
     let (mut server, target) = lab().await;
+    // A write runs on profile `lab` (#2979); the rest on the flags.
+    let config = support::profile::store(0, false);
     for &(command, formats) in commands {
         for &format in formats {
-            let mut args = vec!["--interface", "127.0.0.1", "--port", "0"];
+            let on_profile = command.contains(&"--profile");
+            let mut args = match on_profile {
+                true => vec![],
+                false => vec!["--interface", "127.0.0.1", "--port", "0"],
+            };
             args.extend(command.iter().map(|&word| match word {
                 "TARGET" => target.as_str(),
                 word => word,
             }));
             args.extend(["--format", format]);
-            let output = run(&args).await;
+            let output = match on_profile {
+                true => support::profile::run_in(config.path(), &args).await,
+                false => run(&args).await,
+            };
             let what = format!("{command:?} --format {format}");
             assert!(
                 output.status.success(),
@@ -178,18 +187,47 @@ async fn each_discovery_prints_each_format_it_takes() {
     .await;
 }
 
-/// The commands that change the device: a status line, or its JSON.
+/// `write` and `writem`, on profile `lab` (#2979): each write's outcome,
+/// or its JSON.
+#[cfg(feature = "tui")]
+#[tokio::test]
+async fn each_write_prints_each_format_it_takes() {
+    prints_each_format(&[
+        (
+            &[
+                "--allow-write",
+                "write",
+                "TARGET",
+                "av:1",
+                "pv",
+                "42",
+                "--profile",
+                "lab",
+            ],
+            TABLE_JSON,
+        ),
+        (
+            &[
+                "--allow-write",
+                "--accept-tier",
+                "t2",
+                "writem",
+                "TARGET",
+                "av:1",
+                "pv=43",
+                "--profile",
+                "lab",
+            ],
+            TABLE_JSON,
+        ),
+    ])
+    .await;
+}
+
+/// The other commands that change the device: a status line, or its JSON.
 #[tokio::test]
 async fn each_change_prints_each_format_it_takes() {
     prints_each_format(&[
-        (
-            &["--allow-write", "write", "TARGET", "av:1", "pv", "42"],
-            TABLE_JSON,
-        ),
-        (
-            &["--allow-write", "writem", "TARGET", "av:1", "pv=43"],
-            TABLE_JSON,
-        ),
         (&["--allow-write", "time-sync", "TARGET"], TABLE_JSON),
         // An object each format creates and deletes.
         (

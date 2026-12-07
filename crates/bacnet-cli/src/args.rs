@@ -28,6 +28,25 @@ pub(crate) enum FileReadAccess {
     Record,
 }
 
+/// The tier `--accept-tier` names (#2979).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum AcceptTier {
+    /// T1 and T2 changes.
+    T2,
+    /// Every tier.
+    T3,
+}
+
+impl AcceptTier {
+    /// The highest tier it accepts.
+    pub(crate) fn tier(self) -> bacnet_tool::safety::Tier {
+        match self {
+            Self::T2 => bacnet_tool::safety::Tier::T2,
+            Self::T3 => bacnet_tool::safety::Tier::T3,
+        }
+    }
+}
+
 #[derive(Debug, Parser)]
 #[command(name = "bacnet", about = "BACnet command-line tool", version)]
 pub(crate) struct Cli {
@@ -40,15 +59,30 @@ pub(crate) struct Cli {
     #[arg(skip)]
     pub(crate) command_name: Option<String>,
 
+    /// The profile a `write` or `writem` runs on, loaded by the write
+    /// guard before anything is sent (#2979).
+    #[cfg(feature = "tui")]
+    #[arg(skip)]
+    pub(crate) write_profile: Option<Box<crate::commands::write::WriteProfile>>,
+
     /// Let commands that change a device run: writes, object and file
     /// changes, alarm acknowledgment, time sync and unregister, and (with
     /// --yes or a typed confirmation) communication control and reinitialize.
-    /// The TUI ignores it: its writes need an armed write session.
+    /// A write or writem also needs --profile, and above T1 a typed
+    /// confirmation or --accept-tier. The TUI ignores it: its writes need an
+    /// armed write session.
     #[arg(long, global = true)]
     pub(crate) allow_write: bool,
 
+    /// Send a write or writem of this tier or lower without a typed
+    /// confirmation: t2 accepts T1 and T2 changes, t3 every tier. Off a
+    /// terminal a T2 or T3 change needs it; --allow-write alone covers T1.
+    #[arg(long, global = true, value_name = "TIER")]
+    pub(crate) accept_tier: Option<AcceptTier>,
+
     /// Confirm communication control and reinitialize without typing the
-    /// target; they need it when stdin is not a terminal.
+    /// target; they need it when stdin is not a terminal. It never stands
+    /// in for --accept-tier.
     #[arg(long, global = true)]
     pub(crate) yes: bool,
 
@@ -347,11 +381,12 @@ pub(crate) struct Cli {
 }
 
 impl Cli {
-    /// What `--allow-write` and `--yes` allow.
+    /// What `--allow-write`, `--yes` and `--accept-tier` allow.
     pub(crate) fn policy(&self) -> crate::core::guard::Policy {
         crate::core::guard::Policy {
             allow_write: self.allow_write,
             yes: self.yes,
+            accept: self.accept_tier.map(AcceptTier::tier),
         }
     }
 }
@@ -577,9 +612,19 @@ pub(crate) enum Command {
         specs: Vec<String>,
     },
 
-    /// Write a property.
+    /// Write a property, through the profile's ledger and audit log.
+    ///
+    /// Needs --allow-write and --profile. The write is read first and
+    /// previewed at its tier, as in the TUI: T1 goes at once, T2 asks for y
+    /// and T3 for the device instance typed at a terminal; off a terminal
+    /// T2 and T3 need --accept-tier.
     #[command(alias = "wp")]
     Write {
+        /// The profile whose transport, write policy and workspace (its
+        /// ledger and audit log) the write uses; transport flags are
+        /// refused with it.
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
         /// Target device.
         target: String,
         /// Object specifier.
@@ -593,9 +638,16 @@ pub(crate) enum Command {
         priority: Option<bacnet_ops::Priority>,
     },
 
-    /// Write multiple properties (WritePropertyMultiple).
+    /// Write multiple properties (WritePropertyMultiple), as write does.
+    ///
+    /// A batch is at least T2, so off a terminal it needs --accept-tier t2,
+    /// or t3 when one of its writes is T3.
     #[command(alias = "wpm")]
     Writem {
+        /// The profile whose transport, write policy and workspace the
+        /// writes use, as write's.
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
         /// Target device.
         target: String,
         /// Each object, then its comma-separated writes, each with an

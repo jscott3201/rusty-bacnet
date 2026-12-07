@@ -12,6 +12,8 @@ pub(crate) mod guard;
 #[cfg(feature = "tui")]
 pub(crate) mod interfaces;
 pub(crate) mod range;
+#[cfg(feature = "tui")]
+pub(crate) mod writer;
 
 #[cfg(test)]
 mod class_tests;

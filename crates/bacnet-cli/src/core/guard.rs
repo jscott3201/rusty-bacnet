@@ -1,7 +1,10 @@
 //! The write guard for one-shot commands (#972): a command that isn't a
 //! [read](bacnet_tool::class::Class::Read) needs `--allow-write`, and a
 //! device-management one also needs `--yes`, or the target typed at a
-//! terminal. A refused command sends nothing.
+//! terminal. A refused command sends nothing. `write` and `writem` go on
+//! through [`crate::commands::write`] (#2979): a profile, and a
+//! confirmation by the tier of what they send (`confirm_tier`, with the
+//! `tui` feature).
 
 use std::io::{BufRead, IsTerminal, Write};
 
@@ -9,6 +12,7 @@ use serde::Serialize;
 
 use bacnet_ops::target::{Target, parse_target};
 use bacnet_tool::class::Class;
+use bacnet_tool::safety::Tier;
 
 /// The process exit status of a refused one-shot command.
 /// 1 is a runtime error, 2 a usage error from clap, and 3 an `sc-check`
@@ -22,6 +26,11 @@ pub(crate) struct Policy {
     pub(crate) allow_write: bool,
     /// `--yes`.
     pub(crate) yes: bool,
+    /// `--accept-tier`: the highest tier a `write` or `writem` may send
+    /// at without a typed confirmation (#2979). `--yes` never stands in
+    /// for it.
+    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+    pub(crate) accept: Option<Tier>,
 }
 
 /// Where a device-management confirmation comes from.
@@ -55,6 +64,8 @@ impl Confirm for Stdin {
 /// Why a command was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
+// Without the `tui` feature a write is refused for it alone.
+#[cfg_attr(not(feature = "tui"), allow(dead_code))]
 pub(crate) enum Reason {
     /// `--allow-write` is missing (and maybe `--yes` too).
     AllowWriteRequired,
@@ -64,6 +75,32 @@ pub(crate) enum Reason {
     NotConfirmed,
     /// The command has no class, so it is not run.
     Unclassified,
+    /// `write` or `writem` without `--profile`, whose workspace keeps the
+    /// ledger and the audit log (#2979).
+    ProfileRequired,
+    /// `write` or `writem` in a build without the `tui` feature, which
+    /// holds the profiles.
+    #[cfg_attr(feature = "tui", allow(dead_code))]
+    FeatureRequired,
+    /// Transport flags beside `--profile`: the profile's transport is used.
+    TransportFlags,
+    /// The profile named can't be loaded, or its workspace made.
+    ProfileUnusable,
+    /// The profile was never authorized in the TUI, or its authorization
+    /// doesn't cover its write policy now.
+    ProfileNotAuthorized,
+    /// The profile sets `writes = "never"`.
+    WritesNever,
+    /// Another front end holds the profile's workspace (or its audit log
+    /// can't be opened).
+    WorkspaceLocked,
+    /// The workspace's ledger file was refused or couldn't be read (#2985).
+    LedgerUnusable,
+    /// The planner blocks the change (priority 6 without `dangerous`, say).
+    Blocked,
+    /// A T2 or T3 change with stdin not a terminal and no `--accept-tier`
+    /// that covers its tier.
+    TierNotAccepted,
 }
 
 /// A refused command. Its JSON form is the stable shape documented in
@@ -80,6 +117,10 @@ pub(crate) struct Refusal {
     pub(crate) class: Option<Class>,
     /// The flags that would have let it run.
     pub(crate) missing: Vec<&'static str>,
+    /// The change's tier (`T1`, `T2` or `T3`), for a `write` or `writem`
+    /// refused once it was planned; left out otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tier: Option<String>,
     /// A sentence for people.
     pub(crate) message: String,
 }
@@ -108,13 +149,28 @@ impl Refusal {
             }
             Reason::NotConfirmed => format!("{command} was not confirmed; nothing was sent"),
             Reason::Unclassified => format!("{command} is {what} command; nothing was sent"),
+            // The write stage's reasons carry their own message (`because`).
+            _ => format!("{command} was refused; nothing was sent"),
         };
+        Self::because(reason, command, class, missing, message)
+    }
+
+    /// A refusal for `reason` with its own `message`, which says that
+    /// nothing was sent.
+    pub(crate) fn because(
+        reason: Reason,
+        command: &str,
+        class: Option<Class>,
+        missing: Vec<&'static str>,
+        message: String,
+    ) -> Self {
         Self {
             error: "refused",
             reason,
             command: command.to_string(),
             class,
             missing,
+            tier: None,
             message,
         }
     }
@@ -123,7 +179,23 @@ impl Refusal {
     pub(crate) fn to_json(&self) -> String {
         serde_json::to_string(self).expect("a refusal serializes")
     }
+
+    /// The JSON form, for an audit record's `why`.
+    #[cfg(feature = "tui")]
+    pub(crate) fn json(&self) -> serde_json::Value {
+        serde_json::to_value(self).expect("a refusal serializes")
+    }
 }
+
+/// A write refused once it was planned (#2979) comes back from the network
+/// path as an error, which `main` prints as a refusal.
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Refusal {}
 
 /// What to type to confirm device management of `target`: its device
 /// instance when it names one, otherwise the target as given, as the TUI
@@ -193,6 +265,61 @@ pub(crate) fn check(
     }
 }
 
+/// How a `write` or `writem` planned at `tier` on device `device` is
+/// confirmed (#2979). T1 goes on `--allow-write` alone, and T2 or T3 when
+/// `--accept-tier` covers it. Otherwise, at a terminal, the `preview` is
+/// shown and the TUI's confirmation asked for: `y` at T2, the device
+/// instance typed at T3. Off a terminal it is refused, naming the flag;
+/// `--yes` never stands in for it. `why` says why the change is above T1.
+/// True when a person confirmed it here, so its targets are read again
+/// before anything is sent.
+#[cfg(feature = "tui")]
+pub(crate) fn confirm_tier(
+    command: &str,
+    (tier, why): (Tier, Option<&str>),
+    device: u32,
+    policy: Policy,
+    confirm: &mut dyn Confirm,
+    preview: impl FnOnce() -> String,
+) -> Result<bool, Refusal> {
+    if tier == Tier::T1 || policy.accept.is_some_and(|accept| accept >= tier) {
+        return Ok(false);
+    }
+    let refuse = |reason, missing, message| {
+        let mut refusal = Refusal::because(reason, command, Some(Class::Write), missing, message);
+        refusal.tier = Some(format!("{tier:?}"));
+        Err(refusal)
+    };
+    let flag = match tier {
+        Tier::T3 => "--accept-tier t3",
+        _ => "--accept-tier t2",
+    };
+    if !confirm.interactive() {
+        let why = why.map(|why| format!(": {why}")).unwrap_or_default();
+        let message = format!(
+            "{command} is a {tier:?} change{why}; it needs {flag} (stdin is not a terminal, so \
+             it can't be confirmed by typing, and --yes doesn't cover it); nothing was sent"
+        );
+        return refuse(Reason::TierNotAccepted, vec![flag], message);
+    }
+    let (what, expected) = match tier {
+        Tier::T3 => (
+            format!("the device instance ({device})"),
+            device.to_string(),
+        ),
+        _ => ("y".to_string(), "y".to_string()),
+    };
+    let prompt = format!("{}\nType {what} and Enter to send: ", preview());
+    match confirm.ask(&prompt) {
+        Some(answer) if answer.trim() == expected => Ok(true),
+        _ => refuse(
+            Reason::NotConfirmed,
+            vec![],
+            format!("{command} was not confirmed; nothing was sent"),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,14 +370,17 @@ mod tests {
     const NONE: Policy = Policy {
         allow_write: false,
         yes: false,
+        accept: None,
     };
     const ALLOW: Policy = Policy {
         allow_write: true,
         yes: false,
+        accept: None,
     };
     const BOTH: Policy = Policy {
         allow_write: true,
         yes: true,
+        accept: None,
     };
 
     fn reason(result: Result<(), Refusal>) -> Option<(Reason, Vec<&'static str>)> {
@@ -384,3 +514,7 @@ mod tests {
         assert_eq!(reasons[2]["class"], serde_json::Value::Null);
     }
 }
+
+#[cfg(all(test, feature = "tui"))]
+#[path = "guard_tier_tests.rs"]
+pub(crate) mod tier_tests;
