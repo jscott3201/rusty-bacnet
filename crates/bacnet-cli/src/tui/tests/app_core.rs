@@ -193,7 +193,7 @@ fn who_is_flow_warns_sends_listens_and_counts_replies() {
 #[test]
 fn a_long_who_is_warning_keeps_the_forms_last_line() {
     use crate::tui::app::whois::WhoIsForm;
-    for width in [80, 120] {
+    for width in [80, 90, 120] {
         let mut app = connected_app();
         app.overlay = Overlay::WhoIs(WhoIsForm {
             warning: Some(format!("{} end", "w".repeat(300))),
