@@ -154,9 +154,11 @@ impl ObjectDatabase {
     /// Publish the BACnet/SC ports held, once their link has started: lend
     /// each `status`, the link's view (`None` for a link that lends none),
     /// and, at claim 24 and later, add its four certificate Files holding
-    /// `pems`. The link is lent the clock the database has now
-    /// ([`set_clock_reader`](Self::set_clock_reader)), to date its
-    /// connection records with; with none, their times read unspecified. A File replaces one a previous start added; an instance
+    /// `pems`. A database with a clock
+    /// ([`set_clock_reader`](Self::set_clock_reader)) lends the link that
+    /// clock, to date its connection records with, and lends it again
+    /// when a later reader is bound; with none nothing is lent, and their
+    /// times read unspecified until one is bound. A File replaces one a previous start added; an instance
     /// another object holds is refused, and so is one two ports name. A
     /// link whose device UUID is not `device_uuid`, the identity's, is
     /// refused too when both are set. Every File is checked as
@@ -218,23 +220,39 @@ impl ObjectDatabase {
             }
             self.add(Box::new(file))?;
         }
-        // The link dates its connection records with the Device's clock,
-        // read through the reader alone: never the database, whose guard a
-        // request may hold while the link records an event.
-        if let (Some(status), Some(clock), false) =
-            (&status, self.clocks.clock.clone(), ports.is_empty())
-        {
-            status.lend_clock(Box::new(move |age| {
-                let now = crate::clock::current_datetime(Some(clock.as_ref()))?;
-                crate::clock::datetime_before(now, age)
-            }));
-        }
         for oid in &ports {
             if let Some(port) = self.builtin_sc_port_mut(oid) {
                 port.lend_sc_status_internal(status.clone());
             }
         }
+        self.lend_sc_clock_internal();
         Ok(())
+    }
+
+    /// Lend the clock reader the database is bound to now to the link of
+    /// every BACnet/SC port published, which dates its connection records
+    /// with it. It reads the reader alone, never the database, whose guard
+    /// a request may hold while the link records an event. Run at
+    /// publication and whenever a reader is bound, so a link follows one
+    /// bound later (a device core lends a new copy of its clock after each
+    /// time synchronization). With no reader nothing is lent: a link not
+    /// yet lent one keeps its events to date later, and one lent a reader
+    /// before goes on reading that one.
+    pub(super) fn lend_sc_clock_internal(&mut self) {
+        let Some(clock) = self.clocks.clock.clone() else {
+            return;
+        };
+        for oid in self.sc_port_oids() {
+            let status =
+                (self.builtin_sc_port_mut(&oid)).and_then(|port| port.sc_status_internal());
+            if let Some(status) = status {
+                let clock = Arc::clone(&clock);
+                status.lend_clock(Box::new(move |age| {
+                    let now = crate::clock::current_datetime(Some(clock.as_ref()))?;
+                    crate::clock::datetime_before(now, age)
+                }));
+            }
+        }
     }
 
     /// Refuse File `instance` for the port `port`: another object than a

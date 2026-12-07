@@ -98,7 +98,7 @@ pub trait ClockReader: Send + Sync {
 /// with every field unspecified when there is no clock or its frame is not a
 /// valid actual date and time.
 pub(crate) fn stamp_datetime(clock: Option<&dyn ClockReader>) -> (Date, Time) {
-    current_datetime(clock).unwrap_or(UNSPECIFIED_DATETIME)
+    current_datetime(clock).unwrap_or(UNSPECIFIED_DATE_TIME)
 }
 
 /// The Device clock's current local date and time, or `None` when there is
@@ -164,22 +164,9 @@ pub(crate) fn datetime_before(
     ))
 }
 
-/// A BACnetDateTime with every field unspecified, the value of a timestamp
-/// that has never been set.
-pub(crate) const UNSPECIFIED_DATETIME: (Date, Time) = (
-    Date {
-        year: Date::UNSPECIFIED,
-        month: Date::UNSPECIFIED,
-        day: Date::UNSPECIFIED,
-        day_of_week: Date::UNSPECIFIED,
-    },
-    Time {
-        hour: Time::UNSPECIFIED,
-        minute: Time::UNSPECIFIED,
-        second: Time::UNSPECIFIED,
-        hundredths: Time::UNSPECIFIED,
-    },
-);
+// A BACnetDateTime with every field unspecified, the value of a timestamp
+// that has never been set.
+pub(crate) use bacnet_types::constructed::UNSPECIFIED_DATE_TIME;
 
 #[cfg(test)]
 mod tests {
@@ -271,6 +258,6 @@ mod tests {
             datetime_before(now, Duration::from_secs(200 * 366 * 86_400)),
             None
         );
-        assert_eq!(datetime_before(UNSPECIFIED_DATETIME, Duration::ZERO), None);
+        assert_eq!(datetime_before(UNSPECIFIED_DATE_TIME, Duration::ZERO), None);
     }
 }

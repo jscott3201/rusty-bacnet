@@ -159,6 +159,11 @@ impl NetworkPortObject {
         self.sc_port().map(|sc| &sc.profile)
     }
 
+    /// The link's view an SC port was lent, if any.
+    pub(crate) fn sc_status_internal(&self) -> Option<Arc<dyn ScPortStatus>> {
+        self.sc.as_deref()?.status.clone()
+    }
+
     /// Lend an SC port its link's view, `None` for none, and copy the
     /// settings the link started with (their defaults when it reports
     /// none). A URI that doesn't fit a row is shown empty, and said once

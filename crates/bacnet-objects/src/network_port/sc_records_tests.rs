@@ -18,7 +18,8 @@ use bacnet_types::enums::{
 };
 use bacnet_types::primitives::{Date, Time};
 use bacnet_types::sc_port::{
-    MAX_DIRECT_CONNECTIONS, MAX_ERROR_DETAILS, MAX_URI_OCTETS, ScHub, ScPortSettings, ScPortStatus,
+    MAX_DIRECT_CONNECTIONS_SERVED, MAX_ERROR_DETAILS, MAX_URI_OCTETS, ScActiveHub, ScPortSettings,
+    ScPortStatus,
 };
 use std::sync::{Arc, Mutex};
 
@@ -59,9 +60,9 @@ impl ScPortStatus for View {
         settings.direct_initiate = self.direct;
         Some(settings)
     }
-    fn hub_connection(&self, hub: ScHub) -> BACnetSCHubConnection {
+    fn hub_connection(&self, hub: ScActiveHub) -> BACnetSCHubConnection {
         match (hub, self.primary.lock().unwrap().clone()) {
-            (ScHub::Primary, Some(record)) => record,
+            (ScActiveHub::Primary, Some(record)) => record,
             _ => BACnetSCHubConnection::NEVER,
         }
     }
@@ -242,10 +243,22 @@ fn the_port_bounds_what_a_link_hands_it() {
             ..connection("")
         },
     ];
+    // A view's own host names: one a host can have, one too long and one
+    // that is not printable.
+    let named = |name: String| BACnetSCDirectConnection {
+        peer_address: Some(BACnetHostNPort {
+            host: bacnet_types::constructed::BACnetHostAddress::Name(name),
+            port: 47808,
+        }),
+        ..connection("")
+    };
+    records.push(named("peer.example".into()));
+    records.push(named("h".repeat(256)));
+    records.push(named("peer\u{7}.example".into()));
     records.resize(10_000, connection(&"w".repeat(1 << 16)));
     *view.connections.lock().unwrap() = records;
     let served = direct(&port);
-    assert_eq!(served.len(), MAX_DIRECT_CONNECTIONS);
+    assert_eq!(served.len(), MAX_DIRECT_CONNECTIONS_SERVED);
     let uris: Vec<&str> = served.iter().map(|record| record.uri.as_str()).collect();
     assert_eq!(
         uris[..5],
@@ -256,6 +269,11 @@ fn the_port_bounds_what_a_link_hands_it() {
     assert_eq!(details.chars().count(), MAX_ERROR_DETAILS);
     assert!(details.chars().all(|c| c.is_ascii_graphic() || c == ' '));
     assert_eq!((served[5].error, &served[5].error_details), (None, &None));
+    let host = |index: usize| served[index].peer_address.as_ref();
+    assert!(host(6).is_some());
+    assert_eq!((host(7), host(8)), (None, None));
+    // The records around them are all there.
+    assert!(host(9).is_some());
 
     // The hub records are held to the same.
     *view.primary.lock().unwrap() = Some(BACnetSCHubConnection {

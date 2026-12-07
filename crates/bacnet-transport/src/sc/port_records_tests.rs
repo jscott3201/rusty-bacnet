@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bacnet_types::enums::{ErrorClass, ErrorCode, ScConnectionState as RowState};
 use bacnet_types::primitives::{Date, Time};
-use bacnet_types::sc_port::{MAX_DIRECT_CONNECTIONS, MAX_ERROR_DETAILS, MAX_URI_OCTETS, ScHub};
+use bacnet_types::sc_port::{MAX_ERROR_DETAILS, MAX_URI_OCTETS};
 
 use super::*;
 use crate::sc::ScWebSocketErrorKind as Kind;
@@ -49,7 +49,7 @@ fn up(generation: u64, uri: Option<&str>, vmac: Vmac) -> DirectUp {
 #[test]
 fn a_recorder_that_saw_nothing_reads_as_never_connected() {
     let recorder = ScPortRecorder::new();
-    for hub in [ScHub::Primary, ScHub::Failover] {
+    for hub in [ScActiveHub::Primary, ScActiveHub::Failover] {
         assert_eq!(recorder.hub_connection(hub), BACnetSCHubConnection::NEVER);
     }
     assert!(recorder.direct_connections().is_empty());
@@ -60,7 +60,7 @@ async fn a_hub_record_follows_connect_failure_and_both_kinds_of_end() {
     let recorder = ScPortRecorder::new();
     recorder.lend_clock(clock(9));
     recorder.hub_connected(ScActiveHub::Primary);
-    let record = recorder.hub_connection(ScHub::Primary);
+    let record = recorder.hub_connection(ScActiveHub::Primary);
     assert_eq!(record.connection_state, RowState::CONNECTED);
     assert_eq!(hour(record.connect_timestamp), Some(9));
     assert_eq!(hour(record.disconnect_timestamp), None);
@@ -68,7 +68,7 @@ async fn a_hub_record_follows_connect_failure_and_both_kinds_of_end() {
 
     // An end with a cause is an error, and keeps the connect time.
     recorder.hub_disconnected(ScActiveHub::Primary, &ScDisconnectCause::HeartbeatTimeout);
-    let record = recorder.hub_connection(ScHub::Primary);
+    let record = recorder.hub_connection(ScActiveHub::Primary);
     assert_eq!(record.connection_state, RowState::DISCONNECTED_WITH_ERRORS);
     assert_eq!(
         record.error,
@@ -85,7 +85,7 @@ async fn a_hub_record_follows_connect_failure_and_both_kinds_of_end() {
         error_code: ErrorCode::NODE_DUPLICATE_VMAC,
     };
     recorder.hub_connect_failed(ScActiveHub::Primary, &nak);
-    let record = recorder.hub_connection(ScHub::Primary);
+    let record = recorder.hub_connection(ScActiveHub::Primary);
     assert_eq!(record.connection_state, RowState::FAILED_TO_CONNECT);
     assert_eq!(
         record.error,
@@ -94,22 +94,22 @@ async fn a_hub_record_follows_connect_failure_and_both_kinds_of_end() {
 
     // A connect clears the error; an end in order leaves none.
     recorder.hub_connected(ScActiveHub::Primary);
-    assert_eq!(recorder.hub_connection(ScHub::Primary).error, None);
+    assert_eq!(recorder.hub_connection(ScActiveHub::Primary).error, None);
     for cause in [ScDisconnectCause::LocalClose, ScDisconnectCause::PeerClose] {
         recorder.hub_connected(ScActiveHub::Primary);
         recorder.hub_disconnected(ScActiveHub::Primary, &cause);
-        let record = recorder.hub_connection(ScHub::Primary);
+        let record = recorder.hub_connection(ScActiveHub::Primary);
         assert_eq!(record.connection_state, RowState::NOT_CONNECTED);
         assert_eq!((record.error, record.error_details), (None, None));
     }
     // None of it touched the other hub.
     assert_eq!(
-        recorder.hub_connection(ScHub::Failover),
+        recorder.hub_connection(ScActiveHub::Failover),
         BACnetSCHubConnection::NEVER
     );
     recorder.reset();
     assert_eq!(
-        recorder.hub_connection(ScHub::Primary),
+        recorder.hub_connection(ScActiveHub::Primary),
         BACnetSCHubConnection::NEVER
     );
 }
@@ -124,27 +124,37 @@ async fn events_before_a_clock_are_dated_from_their_age_when_one_is_lent() {
     tokio::time::advance(Duration::from_secs(3600)).await;
     recorder.hub_disconnected(ScActiveHub::Primary, &ScDisconnectCause::PeerClose);
     tokio::time::advance(Duration::from_secs(2 * 3600)).await;
-    let record = recorder.hub_connection(ScHub::Primary);
+    let record = recorder.hub_connection(ScActiveHub::Primary);
     assert_eq!(record.connect_timestamp, UNSPECIFIED_DATE_TIME);
     assert_eq!(record.disconnect_timestamp, UNSPECIFIED_DATE_TIME);
 
     recorder.lend_clock(clock(12));
-    let record = recorder.hub_connection(ScHub::Primary);
+    let record = recorder.hub_connection(ScActiveHub::Primary);
     assert_eq!(hour(record.connect_timestamp), Some(9));
     assert_eq!(hour(record.disconnect_timestamp), Some(10));
     // A stamp never set stays unspecified, and a dated one is not redated.
     assert_eq!(
-        recorder.hub_connection(ScHub::Failover).connect_timestamp,
+        recorder
+            .hub_connection(ScActiveHub::Failover)
+            .connect_timestamp,
         UNSPECIFIED_DATE_TIME
     );
     recorder.lend_clock(clock(20));
     assert_eq!(
-        hour(recorder.hub_connection(ScHub::Primary).connect_timestamp),
+        hour(
+            recorder
+                .hub_connection(ScActiveHub::Primary)
+                .connect_timestamp
+        ),
         Some(9)
     );
     recorder.hub_connected(ScActiveHub::Failover);
     assert_eq!(
-        hour(recorder.hub_connection(ScHub::Failover).connect_timestamp),
+        hour(
+            recorder
+                .hub_connection(ScActiveHub::Failover)
+                .connect_timestamp
+        ),
         Some(20)
     );
 }
@@ -157,7 +167,9 @@ async fn a_clock_with_no_date_leaves_the_stamp_unspecified() {
     recorder.hub_connected(ScActiveHub::Primary);
     recorder.lend_clock(clock(9));
     assert_eq!(
-        recorder.hub_connection(ScHub::Primary).connect_timestamp,
+        recorder
+            .hub_connection(ScActiveHub::Primary)
+            .connect_timestamp,
         UNSPECIFIED_DATE_TIME
     );
 }
@@ -175,7 +187,7 @@ async fn an_event_is_dated_once() {
     }));
     recorder.hub_connected(ScActiveHub::Primary);
     for _ in 0..5 {
-        recorder.hub_connection(ScHub::Primary);
+        recorder.hub_connection(ScActiveHub::Primary);
         recorder.direct_connections();
     }
     assert_eq!(asked.load(Ordering::SeqCst), 1);
@@ -265,10 +277,12 @@ async fn a_uri_that_does_not_fit_a_row_is_kept_empty() {
 }
 
 /// A flood of failed dials to new peers, each with a URI of a megabyte,
-/// leaves the list at its cap and holds none of the text.
+/// leaves the list at its capacity and holds none of the text.
 #[tokio::test(start_paused = true)]
-async fn a_flood_of_dials_leaves_the_list_at_its_cap() {
+async fn a_flood_of_dials_leaves_the_list_at_its_capacity() {
     let recorder = ScPortRecorder::new();
+    let capacity = DIRECT_POOL + ENDED_RECORDS_KEPT;
+    assert_eq!(recorder.capacity(), capacity);
     let huge = "w".repeat(1 << 20);
     let refused = ScDisconnectCause::Other("x".repeat(1 << 20));
     for n in 0..10_000u32 {
@@ -276,11 +290,11 @@ async fn a_flood_of_dials_leaves_the_list_at_its_cap() {
         recorder.direct_dial_failed([0x02, 0, a, b, c, d], &huge, &refused);
     }
     let rows = recorder.direct_connections();
-    assert_eq!(rows.len(), MAX_DIRECT_CONNECTIONS);
+    assert_eq!(rows.len(), capacity);
     let held: usize = (rows.iter())
         .map(|row| row.uri.len() + row.error_details.as_ref().map_or(0, String::len))
         .sum();
-    assert!(held <= MAX_DIRECT_CONNECTIONS * MAX_ERROR_DETAILS, "{held}");
+    assert!(held <= capacity * MAX_ERROR_DETAILS, "{held}");
     assert_eq!(recorder.blanked_uris(), 10_000);
     // The newest are the ones kept.
     assert_eq!(
@@ -289,30 +303,118 @@ async fn a_flood_of_dials_leaves_the_list_at_its_cap() {
     );
 }
 
-/// Room for a new record comes from the oldest that has ended; connected
-/// ones go only when every record is connected.
+const DIRECT_POOL: usize = crate::sc::direct_discovery::DIRECT_POOL_MAX_ENTRIES;
+
+fn peer(n: usize) -> Vmac {
+    let [a, b] = u16::try_from(n).unwrap().to_be_bytes();
+    [0x02, 0, 0, 0, a, b]
+}
+
+/// The peers of the records in `state`.
+fn peers(recorder: &ScPortRecorder, state: RowState) -> Vec<Vmac> {
+    (recorder.records.locked().direct.iter())
+        .filter(|record| record.state == state)
+        .map(|record| record.peer)
+        .collect()
+}
+
+/// Every connection the pool and the listener may hold has a record, with
+/// the listener's cap as configured, and failures take only the room left
+/// for ended records: however many fail, every live one still shows.
 #[tokio::test(start_paused = true)]
-async fn a_full_list_gives_up_ended_records_before_connected_ones() {
-    let recorder = ScPortRecorder::new();
-    let cap = u8::try_from(MAX_DIRECT_CONNECTIONS).unwrap();
-    for n in 0..cap {
-        recorder.direct_established(up(u64::from(n), None, [n; 6]));
+async fn failures_never_displace_a_connection_that_is_up() {
+    for accepted in [16usize, 100] {
+        let recorder = ScPortRecorder::new();
+        recorder.accepts_up_to(accepted);
+        let live = DIRECT_POOL + accepted;
+        assert_eq!(recorder.capacity(), live + ENDED_RECORDS_KEPT);
+        for n in 0..live {
+            let uri = (n < DIRECT_POOL).then_some("wss://peer.example/sc");
+            recorder.direct_established(up(n as u64, uri, peer(n)));
+        }
+        let refused = ScDisconnectCause::WebSocket(Kind::TcpRefused);
+        for n in 0..1_000 {
+            recorder.direct_dial_failed(peer(10_000 + n), "wss://gone.example/sc", &refused);
+        }
+        let up_now = peers(&recorder, RowState::CONNECTED);
+        assert_eq!(up_now.len(), live, "listener cap {accepted}");
+        assert!((0..live).all(|n| up_now.contains(&peer(n))));
+        let failed = peers(&recorder, RowState::FAILED_TO_CONNECT);
+        assert_eq!(failed.len(), ENDED_RECORDS_KEPT);
+        assert!(
+            failed.contains(&peer(10_999)),
+            "the newest failures are kept"
+        );
+        // Each of them still ends in its own record.
+        recorder.direct_ended(0, Some(&ScDisconnectCause::HeartbeatTimeout));
+        assert_eq!(peers(&recorder, RowState::CONNECTED).len(), live - 1);
+        assert_eq!(
+            peers(&recorder, RowState::DISCONNECTED_WITH_ERRORS),
+            [peer(0)]
+        );
     }
+}
+
+/// A list full of live records keeps them all: a failure that arrives is
+/// not recorded, nor is its URI counted, and a connection that is up is
+/// recorded even past the capacity.
+#[tokio::test(start_paused = true)]
+async fn a_failure_at_a_list_full_of_live_records_is_not_kept() {
+    let recorder = ScPortRecorder::new();
+    let capacity = recorder.capacity();
+    for n in 0..capacity {
+        recorder.direct_established(up(n as u64, None, peer(n)));
+    }
+    let refused = ScDisconnectCause::WebSocket(Kind::TcpRefused);
+    let over = "w".repeat(MAX_URI_OCTETS + 1);
+    recorder.direct_dial_failed(peer(5_000), &over, &refused);
+    assert_eq!(peers(&recorder, RowState::CONNECTED).len(), capacity);
+    assert!(peers(&recorder, RowState::FAILED_TO_CONNECT).is_empty());
+    assert_eq!(recorder.blanked_uris(), 0);
+    recorder.direct_established(up(9_000, None, peer(9_000)));
+    assert_eq!(peers(&recorder, RowState::CONNECTED).len(), capacity + 1);
+    // Once one has ended, the next record takes its place.
+    recorder.direct_ended(3, None);
+    recorder.direct_dial_failed(peer(5_001), &over, &refused);
+    assert_eq!(peers(&recorder, RowState::CONNECTED).len(), capacity);
+    assert_eq!(peers(&recorder, RowState::FAILED_TO_CONNECT), [peer(5_001)]);
+    assert!(peers(&recorder, RowState::NOT_CONNECTED).is_empty());
+    assert_eq!(recorder.blanked_uris(), 1);
+}
+
+/// Room for a new record comes from the oldest that has ended.
+#[tokio::test(start_paused = true)]
+async fn a_full_list_gives_up_its_oldest_ended_record() {
+    let recorder = ScPortRecorder::new();
+    let capacity = recorder.capacity();
+    for n in 0..capacity {
+        recorder.direct_established(up(n as u64, None, peer(n)));
+    }
+    recorder.direct_ended(7, None);
     recorder.direct_ended(5, None);
-    recorder.direct_established(up(100, None, [100; 6]));
-    let peers = |recorder: &ScPortRecorder| -> Vec<Vmac> {
-        (recorder.direct_connections().iter())
-            .filter_map(|row| row.peer_vmac)
-            .collect()
-    };
-    let held = peers(&recorder);
-    assert_eq!(held.len(), MAX_DIRECT_CONNECTIONS);
-    assert!(!held.contains(&[5; 6]) && held.contains(&[0; 6]));
-    // All connected now: the oldest goes.
-    recorder.direct_established(up(101, None, [101; 6]));
-    let held = peers(&recorder);
-    assert_eq!(held.len(), MAX_DIRECT_CONNECTIONS);
-    assert!(!held.contains(&[0; 6]) && held.contains(&[101; 6]));
+    recorder.direct_established(up(100, None, peer(100)));
+    let ended = peers(&recorder, RowState::NOT_CONNECTED);
+    assert_eq!(ended, [peer(7)], "the record nearest the front went");
+    let up_now = peers(&recorder, RowState::CONNECTED);
+    assert_eq!(up_now.len(), capacity - 1);
+    assert!(up_now.contains(&peer(0)) && up_now.contains(&peer(100)));
+}
+
+/// Two connections to one peer in one role may be recorded out of order:
+/// the record stays the later connection's.
+#[tokio::test(start_paused = true)]
+async fn a_later_connections_record_is_not_replaced_by_an_earlier_ones() {
+    let recorder = ScPortRecorder::new();
+    recorder.direct_established(up(7, None, peer(1)));
+    recorder.direct_established(up(5, None, peer(1)));
+    recorder.direct_ended(5, None);
+    assert_eq!(peers(&recorder, RowState::CONNECTED), [peer(1)]);
+    recorder.direct_ended(7, None);
+    assert_eq!(peers(&recorder, RowState::NOT_CONNECTED), [peer(1)]);
+    // A later one does replace it.
+    recorder.direct_established(up(9, None, peer(1)));
+    assert_eq!(peers(&recorder, RowState::CONNECTED), [peer(1)]);
+    assert_eq!(recorder.direct_connections().len(), 1);
 }
 
 /// The details are this node's words: short, printable, and never the text

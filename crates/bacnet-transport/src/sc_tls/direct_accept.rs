@@ -335,6 +335,7 @@ impl DirectListener {
         if config.max_established_peers.checked_mul(2).is_none() {
             return refused("direct accepted-peer limit overflows physical socket capacity");
         }
+        membership.accepts_up_to(config.max_established_peers);
         if config.max_handshakes_per_source == 0 {
             return refused("direct accept handshakes per source must be nonzero");
         }

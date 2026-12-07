@@ -193,7 +193,7 @@ fn pass(lc: &mut LoadControlObject, clock: &TestClock, minutes: u8) -> bool {
 /// The idle request: every request property back at its idle value.
 fn assert_idle(lc: &LoadControlObject, agreed_duty_window: u64) {
     assert_eq!(present_value(lc), INACTIVE);
-    assert_eq!(start_time(lc), UNSPECIFIED_DATETIME);
+    assert_eq!(start_time(lc), UNSPECIFIED_DATE_TIME);
     for (p, value) in [
         (P::REQUESTED_SHED_LEVEL, shed(0)),
         (P::EXPECTED_SHED_LEVEL, shed(0)),
@@ -313,7 +313,7 @@ fn a_pending_request_is_cancelled_by_a_default_level_an_unspecified_start_or_its
             .unwrap();
         }),
         ("unspecified Start_Time", |lc| {
-            write_start(lc, UNSPECIFIED_DATETIME);
+            write_start(lc, UNSPECIFIED_DATE_TIME);
         }),
         // 08:00 plus Shed_Duration 30 is over: a request for a time that has
         // passed.
@@ -462,7 +462,7 @@ fn enable_false_ends_a_request_and_keeps_only_the_level_and_window_written_meanw
     );
     assert!(!pass(&mut lc, &clock, 12));
     assert_eq!(present_value(&lc), INACTIVE);
-    assert_eq!(start_time(&lc), UNSPECIFIED_DATETIME);
+    assert_eq!(start_time(&lc), UNSPECIFIED_DATE_TIME);
     assert_eq!(level(&lc, P::SHED_DURATION), PropertyValue::Unsigned(0));
     assert_eq!(level(&lc, P::REQUESTED_SHED_LEVEL), shed(3));
     assert_eq!(level(&lc, P::DUTY_WINDOW), PropertyValue::Unsigned(5));
@@ -507,7 +507,7 @@ fn enable_false_ends_a_request_and_keeps_only_the_level_and_window_written_meanw
     idle.set_enable(true);
     write_start(&mut idle, at(0));
     assert_eq!(present_value(&idle), INACTIVE);
-    assert_eq!(start_time(&idle), UNSPECIFIED_DATETIME);
+    assert_eq!(start_time(&idle), UNSPECIFIED_DATE_TIME);
 }
 
 #[test]
@@ -530,7 +530,7 @@ fn a_start_time_that_ends_at_once_never_reaches_the_application() {
             .unwrap();
         write_start(&mut lc, start);
         assert_eq!(present_value(&lc), INACTIVE, "{what}");
-        assert_eq!(start_time(&lc), UNSPECIFIED_DATETIME, "{what}");
+        assert_eq!(start_time(&lc), UNSPECIFIED_DATE_TIME, "{what}");
         assert!(app.take().is_empty(), "{what}");
     }
     // The unspecified Start_Time while idle changes nothing at all: the
@@ -538,7 +538,7 @@ fn a_start_time_that_ends_at_once_never_reaches_the_application() {
     let (mut lc, _clock) = object();
     let app = TestShedder::new(ShedProgress::Compliant, 2, 2);
     lc.set_shedder(app.clone());
-    write_start(&mut lc, UNSPECIFIED_DATETIME);
+    write_start(&mut lc, UNSPECIFIED_DATE_TIME);
     assert_eq!(present_value(&lc), INACTIVE);
     assert_eq!(level(&lc, P::REQUESTED_SHED_LEVEL), shed(2));
     assert_eq!(level(&lc, P::SHED_DURATION), PropertyValue::Unsigned(30));
@@ -570,7 +570,7 @@ fn parameter_writes_while_idle_start_nothing_and_no_start_time_is_left_behind() 
     assert_eq!(present_value(&lc), COMPLIANT);
     lc.set_requested_shed_level(BACnetShedLevel::Level(0))
         .unwrap();
-    assert_eq!(start_time(&lc), UNSPECIFIED_DATETIME);
+    assert_eq!(start_time(&lc), UNSPECIFIED_DATE_TIME);
     lc.set_shed_duration(30);
     lc.set_requested_shed_level(BACnetShedLevel::Level(2))
         .unwrap();
@@ -591,7 +591,7 @@ fn without_a_clock_a_request_waits_but_still_cancels() {
     lc.set_requested_shed_level(BACnetShedLevel::Percent(100))
         .unwrap();
     assert_eq!(present_value(&lc), INACTIVE);
-    assert_eq!(start_time(&lc), UNSPECIFIED_DATETIME);
+    assert_eq!(start_time(&lc), UNSPECIFIED_DATE_TIME);
 }
 
 #[test]

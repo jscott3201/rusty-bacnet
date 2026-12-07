@@ -134,15 +134,27 @@ impl PooledDirect {
                         if owner.with_current(|| request.mark_started()).is_none() {
                             break LinkEnd::Retired;
                         }
+                        // Retirement is an end in order; a send that failed
+                        // or ran out of time ends the record with an error,
+                        // as it does for an accepted connection (#2852).
+                        // The goodbye is tried either way, as it always
+                        // was: the write may have reached the peer.
                         let result = tokio::select! {
                             biased;
-                            _ = retired.changed() => Err(crate::direct_response::unavailable()),
+                            _ = retired.changed() => None,
                             result = tokio::time::timeout(wait, ws.send(request.bytes.clone())) =>
-                                result.unwrap_or_else(|_| Err(crate::direct_response::unavailable())),
+                                Some(result.unwrap_or_else(|_| Err(crate::direct_response::unavailable()))),
+                        };
+                        let Some(result) = result else {
+                            let _ = request
+                                .done
+                                .send(Err(crate::direct_response::unavailable()));
+                            break LinkEnd::Retired;
                         };
                         let failed = result.is_err();
                         let _ = request.done.send(result);
                         if failed {
+                            owner.lost(&LinkEnd::SEND_FAILED);
                             break LinkEnd::Retired;
                         }
                         touch(&mut idle_deadline);
@@ -350,16 +362,22 @@ impl LinkEnd {
     /// What the connection's record says of this end (#2852): `None` for
     /// an end in order.
     fn fault(&self) -> Option<super::ScDisconnectCause> {
-        use super::{ScDisconnectCause as Cause, ScWebSocketErrorKind as Kind};
+        use super::ScDisconnectCause as Cause;
         match self {
             Self::Retired | Self::Answered => None,
             Self::Unanswered => Some(Cause::HeartbeatTimeout),
             #[cfg(feature = "sc-tls")]
-            Self::NonBinary => Some(Cause::WebSocket(Kind::NonBinaryFrame)),
+            Self::NonBinary => Some(Cause::WebSocket(
+                super::ScWebSocketErrorKind::NonBinaryFrame,
+            )),
             // A read that failed recorded its own cause first; this is a send.
-            Self::Lost => Some(Cause::WebSocket(Kind::Send)),
+            Self::Lost => Some(Self::SEND_FAILED),
         }
     }
+
+    /// The cause a record keeps for a write the socket did not take.
+    const SEND_FAILED: super::ScDisconnectCause =
+        super::ScDisconnectCause::WebSocket(super::ScWebSocketErrorKind::Send);
 
     /// Send what this end calls for: each send within `wait`, and the
     /// answer to a Disconnect-Request awaited at most `answer_wait`.

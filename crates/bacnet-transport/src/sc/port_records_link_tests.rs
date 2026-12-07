@@ -4,7 +4,7 @@
 use bacnet_types::constructed::{BACnetSCHubConnection, UNSPECIFIED_DATE_TIME};
 use bacnet_types::enums::{ScConnectionState as RowState, ScHubConnectorState};
 use bacnet_types::primitives::{Date, Time};
-use bacnet_types::sc_port::{ScHub, ScPortStatus};
+use bacnet_types::sc_port::ScPortStatus;
 
 use super::*;
 
@@ -24,7 +24,7 @@ const NOON: (Date, Time) = (
 );
 
 /// State, whether each time is set, and the error code, of `hub`'s record.
-fn record(port: &dyn ScPortStatus, hub: ScHub) -> (RowState, bool, bool, Option<ErrorCode>) {
+fn record(port: &dyn ScPortStatus, hub: ScActiveHub) -> (RowState, bool, bool, Option<ErrorCode>) {
     let record = port.hub_connection(hub);
     if let Some((class, _)) = record.error {
         assert_eq!(class, ErrorClass::COMMUNICATION);
@@ -72,13 +72,16 @@ async fn the_hub_records_follow_failover_and_the_primarys_restore() {
     );
     // Connected before any clock was lent: the time comes with the clock.
     assert_eq!(
-        record(port, ScHub::Primary),
+        record(port, ScActiveHub::Primary),
         (RowState::CONNECTED, false, false, None)
     );
     port.lend_clock(Box::new(|_| Some(NOON)));
-    assert_eq!(port.hub_connection(ScHub::Primary).connect_timestamp, NOON);
     assert_eq!(
-        port.hub_connection(ScHub::Failover),
+        port.hub_connection(ScActiveHub::Primary).connect_timestamp,
+        NOON
+    );
+    assert_eq!(
+        port.hub_connection(ScActiveHub::Failover),
         BACnetSCHubConnection::NEVER
     );
 
@@ -93,7 +96,7 @@ async fn the_hub_records_follow_failover_and_the_primarys_restore() {
         ScEvent::Disconnected { .. }
     ));
     assert_eq!(
-        record(port, ScHub::Primary),
+        record(port, ScActiveHub::Primary),
         (RowState::NOT_CONNECTED, true, true, None)
     );
     drop(primary_hub);
@@ -106,7 +109,7 @@ async fn the_hub_records_follow_failover_and_the_primarys_restore() {
         true,
         Some(ErrorCode::OTHER),
     );
-    assert_eq!(record(port, ScHub::Primary), failed);
+    assert_eq!(record(port, ScActiveHub::Primary), failed);
     let failover_hub = failover_dials.recv().await.unwrap();
     hub_accept(&failover_hub, FAILOVER).await;
     assert_eq!(
@@ -114,10 +117,10 @@ async fn the_hub_records_follow_failover_and_the_primarys_restore() {
         connected(ScActiveHub::Failover, FAILOVER)
     );
     assert_eq!(
-        record(port, ScHub::Failover),
+        record(port, ScActiveHub::Failover),
         (RowState::CONNECTED, true, false, None)
     );
-    assert_eq!(record(port, ScHub::Primary), failed);
+    assert_eq!(record(port, ScActiveHub::Primary), failed);
     assert_eq!(
         port.hub_connector_state(),
         ScHubConnectorState::CONNECTED_TO_FAILOVER
@@ -134,18 +137,18 @@ async fn the_hub_records_follow_failover_and_the_primarys_restore() {
         connected(ScActiveHub::Primary, PRIMARY)
     );
     assert_eq!(
-        record(port, ScHub::Primary),
+        record(port, ScActiveHub::Primary),
         (RowState::CONNECTED, true, true, None)
     );
     assert_eq!(
-        record(port, ScHub::Failover),
+        record(port, ScActiveHub::Failover),
         (RowState::NOT_CONNECTED, true, true, None)
     );
 
     // A stop is a disconnect like any other, and the records outlive it.
     transport.stop().await.unwrap();
     assert_eq!(
-        record(port, ScHub::Primary),
+        record(port, ScActiveHub::Primary),
         (RowState::NOT_CONNECTED, true, true, None)
     );
     assert_eq!(
@@ -171,7 +174,7 @@ async fn giving_up_leaves_the_last_failure_in_the_record() {
     hub_closes(hub, &mut events).await;
     while next(&mut events).await != (ScEvent::ReconnectGaveUp { attempts: 2 }) {}
     assert_eq!(
-        record(port.as_ref(), ScHub::Primary),
+        record(port.as_ref(), ScActiveHub::Primary),
         (
             RowState::FAILED_TO_CONNECT,
             false,
@@ -180,7 +183,7 @@ async fn giving_up_leaves_the_last_failure_in_the_record() {
         )
     );
     assert_eq!(
-        port.hub_connection(ScHub::Failover),
+        port.hub_connection(ScActiveHub::Failover),
         BACnetSCHubConnection::NEVER
     );
     assert_eq!(
@@ -208,7 +211,7 @@ async fn a_lost_hub_ends_the_record_with_an_error() {
         next(&mut events).await,
         ScEvent::Disconnected { .. }
     ));
-    let (state, _, _, code) = record(port.as_ref(), ScHub::Primary);
+    let (state, _, _, code) = record(port.as_ref(), ScActiveHub::Primary);
     assert_eq!(state, RowState::DISCONNECTED_WITH_ERRORS);
     assert!(code.is_some());
     transport.stop().await.unwrap();
@@ -223,12 +226,12 @@ async fn a_failed_start_leaves_the_records_as_never_connected() {
         .with_connect_timeout_ms(200);
     let port = transport.sc_port_status().unwrap();
     assert_eq!(
-        port.hub_connection(ScHub::Primary),
+        port.hub_connection(ScActiveHub::Primary),
         BACnetSCHubConnection::NEVER
     );
     assert!(transport.start().await.is_err());
     assert_eq!(
-        port.hub_connection(ScHub::Primary),
+        port.hub_connection(ScActiveHub::Primary),
         BACnetSCHubConnection::NEVER
     );
     assert!(port.direct_connections().is_empty());

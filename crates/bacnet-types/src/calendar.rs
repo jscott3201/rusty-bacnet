@@ -119,7 +119,7 @@ impl SpecificDate {
     /// day outside 1900 to 2154.
     pub fn from_days_since_1970(days: i64) -> Option<Self> {
         // 1900-01-01 to 2154-12-31, so nothing below can overflow.
-        if !(-25_567..=67_571).contains(&days) {
+        if !(-25_567..=67_569).contains(&days) {
             return None;
         }
         let shifted = days + 719_468;

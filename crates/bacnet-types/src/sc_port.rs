@@ -25,10 +25,12 @@
 //! can open a connection decides some of what the records hold: an error,
 //! a VMAC, a device UUID (each as the peer claimed it, not verified), an
 //! address, and for a connection the link dialled, the URI, which came from
-//! the peer's Address-Resolution-ACK. An implementation keeps every list
-//! and string bounded ([`MAX_DIRECT_CONNECTIONS`], [`MAX_URI_OCTETS`],
-//! [`MAX_ERROR_DETAILS`]), and the object bounds them again when it serves
-//! them. Any reader of the port learns those addresses and identifiers.
+//! the peer's Address-Resolution-ACK. An implementation keeps every string
+//! bounded ([`MAX_URI_OCTETS`], [`MAX_ERROR_DETAILS`]) and every list
+//! bounded by what its operator configured, never by what peers do, and
+//! the object bounds them again when it serves them
+//! ([`MAX_DIRECT_CONNECTIONS_SERVED`]). Any reader of the port learns those
+//! addresses and identifiers.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -45,9 +47,13 @@ pub const MAX_URI_OCTETS: usize = 256;
 /// The longest error detail a connection record carries, in characters.
 pub const MAX_ERROR_DETAILS: usize = 64;
 
-/// The most direct connections a port's
-/// SC_Direct_Connect_Connection_Status lists.
-pub const MAX_DIRECT_CONNECTIONS: usize = 32;
+/// The most direct connection records a port's
+/// SC_Direct_Connect_Connection_Status serves, whatever its link hands it.
+/// A link's own bound is its configuration: the connections it may hold
+/// and a fixed few that have ended. This is the object's backstop above
+/// any such bound in practice; a link configured past it shows its oldest
+/// records only.
+pub const MAX_DIRECT_CONNECTIONS_SERVED: usize = 1024;
 
 /// Whether a row can show `uri`: at most [`MAX_URI_OCTETS`] of printable
 /// ASCII, with no user information (an `@`), which could carry a password
@@ -57,12 +63,12 @@ pub fn uri_fits_row(uri: &str) -> bool {
     uri.len() <= MAX_URI_OCTETS && uri.bytes().all(|b| b.is_ascii_graphic() && b != b'@')
 }
 
-/// Which of a hub connector's two hubs (Annex AB.5.2).
+/// Which of the two configured hubs a hub connection is to (Annex AB.5.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ScHub {
+pub enum ScActiveHub {
     /// The primary hub.
     Primary,
-    /// The failover hub.
+    /// The failover hub, used while the primary cannot be reached.
     Failover,
 }
 
@@ -161,14 +167,14 @@ pub trait ScPortStatus: Send + Sync {
     /// The record of the connector's connection to `hub` (Clauses
     /// 12.56.Y12 and Y13), one consistent copy. The default is a link that
     /// keeps none: never connected.
-    fn hub_connection(&self, hub: ScHub) -> BACnetSCHubConnection {
+    fn hub_connection(&self, hub: ScActiveHub) -> BACnetSCHubConnection {
         let _ = hub;
         BACnetSCHubConnection::NEVER
     }
 
     /// The records of the direct connections the link initiated and
-    /// accepted (Clause 12.56.Y22), one consistent copy of at most
-    /// [`MAX_DIRECT_CONNECTIONS`]. The default is a link that keeps none.
+    /// accepted (Clause 12.56.Y22), one consistent copy, bounded by the
+    /// link's configuration. The default is a link that keeps none.
     fn direct_connections(&self) -> Vec<BACnetSCDirectConnection> {
         Vec::new()
     }

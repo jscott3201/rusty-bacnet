@@ -24,7 +24,7 @@ use core::time::Duration;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier as P, ScHubConnectorState};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
-use bacnet_types::sc_port::{ScHub, ScPortSettings};
+use bacnet_types::sc_port::{ScActiveHub, ScPortSettings};
 
 use super::sc::ScPort;
 use super::sc_records;
@@ -194,10 +194,10 @@ pub(super) fn read(
                 .to_raw(),
         ),
         P::SC_PRIMARY_HUB_CONNECTION_STATUS => {
-            return Some(sc_records::hub_connection(sc, ScHub::Primary));
+            return Some(sc_records::hub_connection(sc, ScActiveHub::Primary));
         }
         P::SC_FAILOVER_HUB_CONNECTION_STATUS => {
-            return Some(sc_records::hub_connection(sc, ScHub::Failover));
+            return Some(sc_records::hub_connection(sc, ScActiveHub::Failover));
         }
         P::SC_DIRECT_CONNECT_CONNECTION_STATUS if direct_connect(settings) => {
             return Some(sc_records::direct_connections(sc));

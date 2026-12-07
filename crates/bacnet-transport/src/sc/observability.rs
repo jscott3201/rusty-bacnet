@@ -27,14 +27,9 @@ use super::{
 /// Events a subscriber can fall behind by before it starts losing the oldest.
 pub const SC_EVENT_CAPACITY: usize = 64;
 
-/// Which of the two configured hubs a hub connection is to (Annex AB.5.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ScActiveHub {
-    /// The primary hub.
-    Primary,
-    /// The failover hub, used while the primary cannot be reached.
-    Failover,
-}
+// Defined beside the Network Port's view of the link, which names a hub
+// the same way (#2852).
+pub use bacnet_types::sc_port::ScActiveHub;
 
 /// Why a hub connection ended or a connect attempt failed.
 #[non_exhaustive]
@@ -608,8 +603,9 @@ impl ScLinkMonitor {
         self.observer.status(*self.state.borrow())
     }
 
-    /// How many direct connections' URIs the Network Port shows empty
-    /// (#2852): a peer's Address-Resolution-ACK gave one longer than
+    /// How many direct connection records the Network Port got with an
+    /// empty URI (#2852), counted as each was kept: a peer's
+    /// Address-Resolution-ACK gave one longer than
     /// [`MAX_URI_OCTETS`](bacnet_types::sc_port::MAX_URI_OCTETS) or not
     /// printable ASCII. The dial itself was not refused for it.
     pub fn direct_uris_not_shown(&self) -> u64 {

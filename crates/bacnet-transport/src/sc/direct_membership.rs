@@ -151,6 +151,15 @@ impl DirectMembership {
         }
     }
 
+    /// The listener sharing this registry holds at most `cap` connections
+    /// at once: the records have room for each.
+    #[cfg(feature = "sc-tls")]
+    pub(crate) fn accepts_up_to(&self, cap: usize) {
+        if let Some(records) = &self.records {
+            records.accepts_up_to(cap);
+        }
+    }
+
     /// Record that a dial of `uri` for the peer `dest` failed with `cause`.
     pub(crate) fn dial_failed(&self, dest: Vmac, uri: &str, cause: &super::ScDisconnectCause) {
         if let Some(records) = &self.records {
@@ -413,7 +422,11 @@ impl Reservation {
         }
         drop(state);
         // Recorded outside the registry's lock, which each frame takes. A
-        // member retired in between is recorded as ended just below.
+        // member retired in between (by a newer commit, or a stop) is
+        // recorded as ended just below; its own failure can't land here,
+        // since nothing holds the member until this returns it. Two
+        // commits for one peer may record out of order: the recorder keeps
+        // the later generation.
         self.owner.ended(previous);
         if let (false, Some(records)) = (sealed, &self.owner.records) {
             records.direct_established(up);

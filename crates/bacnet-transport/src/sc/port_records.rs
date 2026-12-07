@@ -11,9 +11,13 @@
 //! received. It is not a subscriber to the event stream, which loses
 //! events to a slow reader; a status row must not.
 //!
-//! **Fixed memory.** Two hub records and at most
-//! [`MAX_DIRECT_CONNECTIONS`] direct ones: a new one beyond that takes the
-//! place of the oldest that has ended, or of the oldest. A record holds
+//! **Bounded memory.** Two hub records, and direct records up to what the
+//! operator configured: one for each connection the dial pool and the
+//! direct listener may hold at once, and [`ENDED_RECORDS_KEPT`] more for
+//! those that ended or never connected. A full list gives up its oldest
+//! ended record for a new one. A live connection's record is never given
+//! up, and no failure a peer can cause displaces one: with nothing ended
+//! to give up, the failure is not recorded. A record holds
 //! codes, addresses and identifiers this node parsed itself, and a detail
 //! string built here from the cause, of at most [`MAX_ERROR_DETAILS`]
 //! characters. The one string a peer supplies is the URI of a connection
@@ -35,7 +39,7 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::Mutex as StdMutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bacnet_types::constructed::{
@@ -43,15 +47,17 @@ use bacnet_types::constructed::{
 };
 use bacnet_types::enums::{ErrorClass, ErrorCode, ScConnectionState as RowState};
 use bacnet_types::primitives::{Date, Time};
-use bacnet_types::sc_port::{
-    MAX_DIRECT_CONNECTIONS, MAX_ERROR_DETAILS, ScHub, ScPortClock, uri_fits_row,
-};
+use bacnet_types::sc_port::{MAX_ERROR_DETAILS, ScPortClock, uri_fits_row};
 use bacnet_types::sync::MutexExt;
 use tokio::time::Instant;
 
 use super::{ScActiveHub, ScDisconnectCause};
 use crate::sc_frame::Vmac;
 use crate::warn_throttle::WarnThrottle;
+
+/// The records kept for direct connections that ended or never connected,
+/// beyond one for each connection the link may hold at once.
+pub(crate) const ENDED_RECORDS_KEPT: usize = 16;
 
 /// When something happened, as far as the recorder can say yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,23 +145,41 @@ impl Records {
     }
 
     /// Put `record` in the place of the one for the same peer and role, or
-    /// add it, making room first: the oldest ended record goes, or with
-    /// none ended, the oldest.
-    fn put(&mut self, record: DirectRecord) {
+    /// add it, within `capacity`; whether it was kept.
+    ///
+    /// The held record stays when it is of a later connection (generations
+    /// only grow, and two commits may record out of order), or when it is
+    /// up and `record` is a failed dial, which says nothing about it. A
+    /// full list gives up its oldest ended record. With none ended, a
+    /// failure is not kept: nothing a peer does displaces a connection
+    /// that is up. A connection that is up always is: the capacity counts
+    /// one for each the link may hold, so it finds an ended record to
+    /// replace, and were the listener's cap raised past what the recorder
+    /// was told, the list grows by that connection rather than hide it.
+    fn put(&mut self, record: DirectRecord, capacity: usize) -> bool {
+        let up = |held: &DirectRecord| held.state == RowState::CONNECTED;
         let same =
             |held: &DirectRecord| held.initiated == record.initiated && held.peer == record.peer;
         if let Some(held) = self.direct.iter_mut().find(|held| same(held)) {
+            let later = held.generation > record.generation && record.generation.is_some();
+            let failure_over_live = record.generation.is_none() && up(held);
+            if later || failure_over_live {
+                return false;
+            }
             *held = record;
-            return;
+            return true;
         }
-        if self.direct.len() >= MAX_DIRECT_CONNECTIONS {
-            let ended = self
-                .direct
-                .iter()
-                .position(|held| held.state != RowState::CONNECTED);
-            self.direct.remove(ended.unwrap_or(0));
+        if self.direct.len() >= capacity {
+            match self.direct.iter().position(|held| !up(held)) {
+                Some(ended) => {
+                    self.direct.remove(ended);
+                }
+                None if !up(&record) => return false,
+                None => {}
+            }
         }
         self.direct.push_back(record);
+        true
     }
 
     fn stamps(&mut self) -> impl Iterator<Item = &mut Stamp> {
@@ -194,6 +218,9 @@ pub(crate) struct ScPortRecorder {
     /// Dialled URIs kept empty because they don't fit a row.
     blanked_uris: AtomicU64,
     blanked: WarnThrottle,
+    /// The most direct connections the link's listener holds at once, as
+    /// configured; zero with no listener.
+    accepted_cap: AtomicUsize,
 }
 
 impl ScPortRecorder {
@@ -203,7 +230,23 @@ impl ScPortRecorder {
             records: StdMutex::new(Records::new()),
             blanked_uris: AtomicU64::new(0),
             blanked: WarnThrottle::default(),
+            accepted_cap: AtomicUsize::new(0),
         }
+    }
+
+    /// The link's direct listener holds at most `cap` connections at once:
+    /// the list has room for each of them.
+    #[cfg(any(test, feature = "sc-tls"))]
+    pub(crate) fn accepts_up_to(&self, cap: usize) {
+        self.accepted_cap.store(cap, Ordering::Relaxed);
+    }
+
+    /// The most direct records kept: what the operator configured (the dial
+    /// pool's cap and the listener's) and a fixed few that ended.
+    pub(crate) fn capacity(&self) -> usize {
+        super::direct_discovery::DIRECT_POOL_MAX_ENTRIES
+            .saturating_add(self.accepted_cap.load(Ordering::Relaxed))
+            .saturating_add(ENDED_RECORDS_KEPT)
     }
 
     /// Record one event: `change` gets the records and the event's stamp,
@@ -282,51 +325,70 @@ impl ScPortRecorder {
     }
 
     /// A dial of `uri` for the peer `dest` failed, or reached a node this
-    /// one gave up. A connection to that peer that is up keeps its record:
-    /// a second dial that raced it and lost says nothing about it.
+    /// one gave up. A connection to that peer that is up keeps its record
+    /// (a second dial that raced it and lost says nothing about it), and so
+    /// does every other one that is up.
     pub(crate) fn direct_dial_failed(&self, dest: Vmac, uri: &str, cause: &ScDisconnectCause) {
-        let uri = self.row_uri(uri);
         let fault = fault(cause).unwrap_or_else(|| unexplained(cause));
-        self.record(|records, now| {
-            let up = |held: &DirectRecord| {
-                held.initiated && held.peer == dest && held.state == RowState::CONNECTED
-            };
-            if records.direct.iter().any(up) {
-                return;
-            }
-            records.put(DirectRecord {
+        self.keep(
+            uri,
+            DirectRecord {
                 initiated: true,
                 peer: dest,
                 generation: None,
-                uri,
+                uri: String::new(),
                 state: RowState::FAILED_TO_CONNECT,
-                connected: now,
+                connected: Stamp::Never,
                 disconnected: Stamp::Never,
                 address: None,
                 uuid: None,
                 fault: Some(fault),
-            });
-        });
+            },
+        );
     }
 
     /// A direct connection completed its Connect exchange.
     pub(crate) fn direct_established(&self, up: DirectUp) {
-        let initiated = up.uri.is_some();
-        let uri = up.uri.map_or_else(String::new, |uri| self.row_uri(&uri));
-        self.record(|records, now| {
-            records.put(DirectRecord {
-                initiated,
+        self.keep(
+            up.uri.as_deref().unwrap_or(""),
+            DirectRecord {
+                initiated: up.uri.is_some(),
                 peer: up.vmac,
                 generation: Some(up.generation),
-                uri,
+                uri: String::new(),
                 state: RowState::CONNECTED,
-                connected: now,
+                connected: Stamp::Never,
                 disconnected: Stamp::Never,
                 address: up.address,
                 uuid: Some(up.uuid),
                 fault: None,
-            });
+            },
+        );
+    }
+
+    /// Keep `record`, dated now, with `uri` as a row shows it: itself when
+    /// it fits a row, empty when it doesn't. An empty one is counted and
+    /// logged only for a record that was kept; the log line gives its
+    /// length, never the text, which is the peer's.
+    fn keep(&self, uri: &str, mut record: DirectRecord) {
+        let fits = uri_fits_row(uri);
+        if fits {
+            uri.clone_into(&mut record.uri);
+        }
+        let capacity = self.capacity();
+        let mut kept = false;
+        self.record(|records, now| {
+            record.connected = now;
+            kept = records.put(record, capacity);
         });
+        if kept && !fits {
+            self.blanked_uris.fetch_add(1, Ordering::Relaxed);
+            crate::warn_throttled!(
+                self.blanked,
+                octets = uri.len(),
+                "a direct connection's URI is too long for its Network Port row, or not                  printable ASCII; the row shows it empty"
+            );
+        }
     }
 
     /// The direct connection of `generation` ended: in order with no
@@ -346,34 +408,18 @@ impl ScPortRecorder {
         });
     }
 
-    /// `uri` as a record keeps it: itself when it fits a row, empty and
-    /// counted when it doesn't. The log line gives its length, never the
-    /// text, which is the peer's.
-    fn row_uri(&self, uri: &str) -> String {
-        if uri_fits_row(uri) {
-            return uri.to_owned();
-        }
-        self.blanked_uris.fetch_add(1, Ordering::Relaxed);
-        crate::warn_throttled!(
-            self.blanked,
-            octets = uri.len(),
-            "a direct connection's URI is too long for its Network Port row, or not printable \
-             ASCII; the row shows it empty"
-        );
-        String::new()
-    }
-
-    /// How many dialled URIs were kept empty because they didn't fit a row.
+    /// How many records keep a dialled URI empty because it didn't fit a
+    /// row, counted as each was kept.
     pub(crate) fn blanked_uris(&self) -> u64 {
         self.blanked_uris.load(Ordering::Relaxed)
     }
 
     /// One copy of `hub`'s record.
-    pub(crate) fn hub_connection(&self, hub: ScHub) -> BACnetSCHubConnection {
+    pub(crate) fn hub_connection(&self, hub: ScActiveHub) -> BACnetSCHubConnection {
         let records = self.records.locked();
         let record = match hub {
-            ScHub::Primary => &records.primary,
-            ScHub::Failover => &records.failover,
+            ScActiveHub::Primary => &records.primary,
+            ScActiveHub::Failover => &records.failover,
         };
         BACnetSCHubConnection {
             connection_state: record.state,

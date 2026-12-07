@@ -28,6 +28,9 @@ async fn records_when(
 #[tokio::test]
 async fn a_dial_and_an_accepted_connection_each_have_a_record_to_their_end() {
     let mut f = Fixture::new(2).await;
+    // The listener's configured cap reached the recorder: room for the
+    // pool's 16, its 2 and the ended ones.
+    assert_eq!(f.records.capacity(), 16 + 2 + 16);
     f.send().await.unwrap();
     receive(&mut f.remote_rx, LOCAL).await;
     let records = f.records.direct_connections();
@@ -74,9 +77,11 @@ async fn a_dial_and_an_accepted_connection_each_have_a_record_to_their_end() {
     assert_eq!(records[0].uri, f.uri);
 }
 
-/// The remote end going away is an error in the dialled record.
+/// A peer that stops says so with a Disconnect-Request, which this node
+/// answers: an end in order, with no error. (A dialled connection that
+/// fails is in `direct_worker_tests`.)
 #[tokio::test]
-async fn a_dialled_connection_the_peer_drops_ends_with_an_error() {
+async fn a_dialled_connection_the_peer_ends_in_order_has_no_error() {
     let mut f = Fixture::new(1).await;
     f.send().await.unwrap();
     receive(&mut f.remote_rx, LOCAL).await;
@@ -87,6 +92,8 @@ async fn a_dialled_connection_the_peer_drops_ends_with_an_error() {
     .await;
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].peer_vmac, Some(REMOTE));
+    assert_eq!(records[0].connection_state, RowState::NOT_CONNECTED);
+    assert_eq!((records[0].error, &records[0].error_details), (None, &None));
     f.stop().await;
 }
 

@@ -6,19 +6,23 @@
 //! A peer decides part of what a record holds (design note §5.7), and the
 //! view is a trait any link may implement, so the bounds the link is asked
 //! to keep are applied again here: a URI that doesn't fit a row is served
-//! empty, the error details are cut to
+//! empty, a peer's host name that could not be one is left out, the error
+//! details are cut to
 //! [`MAX_ERROR_DETAILS`] printable characters, and the list to
-//! [`MAX_DIRECT_CONNECTIONS`] records. A port with no view lent serves hubs
+//! [`MAX_DIRECT_CONNECTIONS_SERVED`] records, a backstop above any link's
+//! own configured bound. A port with no view lent serves hubs
 //! never connected and an empty list.
 
 use bacnet_encoding::constructed::sc_port::{
     encode_sc_direct_connection, encode_sc_hub_connection,
 };
-use bacnet_types::constructed::BACnetSCHubConnection;
+use bacnet_types::constructed::{BACnetHostAddress, BACnetHostNPort, BACnetSCHubConnection};
 use bacnet_types::enums::ScConnectionState;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::PropertyValue;
-use bacnet_types::sc_port::{MAX_DIRECT_CONNECTIONS, MAX_ERROR_DETAILS, ScHub, uri_fits_row};
+use bacnet_types::sc_port::{
+    MAX_DIRECT_CONNECTIONS_SERVED, MAX_ERROR_DETAILS, ScActiveHub, uri_fits_row,
+};
 use bytes::BytesMut;
 
 use super::sc::ScPort;
@@ -59,7 +63,7 @@ fn framed(buf: BytesMut) -> PropertyValue {
 }
 
 /// The record of the connection to `hub`.
-pub(super) fn hub_connection(sc: &ScPort, hub: ScHub) -> Result<PropertyValue, Error> {
+pub(super) fn hub_connection(sc: &ScPort, hub: ScActiveHub) -> Result<PropertyValue, Error> {
     let mut record = (sc.status.as_ref()).map_or(BACnetSCHubConnection::NEVER, |status| {
         status.hub_connection(hub)
     });
@@ -73,15 +77,34 @@ pub(super) fn hub_connection(sc: &ScPort, hub: ScHub) -> Result<PropertyValue, E
     Ok(framed(buf))
 }
 
+/// The longest host name a record's peer address shows, in octets (RFC
+/// 1123, section 2.1).
+const MAX_HOST_NAME_OCTETS: usize = 255;
+
 /// The direct connection records, one list element each.
+///
+/// A view of ours gives a peer's address as an IP address. Another view's
+/// host name is a string like any other: one longer than a host name can
+/// be, or not printable ASCII, is left out of its record. With every
+/// string bounded no record can fail to encode; were one to, it is left
+/// out rather than fail the read of the others.
 pub(super) fn direct_connections(sc: &ScPort) -> Result<PropertyValue, Error> {
     let records = (sc.status.as_ref()).map_or_else(Vec::new, |status| status.direct_connections());
-    records
+    let elements = records
         .into_iter()
-        .take(MAX_DIRECT_CONNECTIONS)
-        .map(|mut record| {
+        .take(MAX_DIRECT_CONNECTIONS_SERVED)
+        .filter_map(|mut record| {
             if !uri_fits_row(&record.uri) {
                 record.uri.clear();
+            }
+            if let Some(BACnetHostNPort {
+                host: BACnetHostAddress::Name(name),
+                ..
+            }) = &record.peer_address
+                && (name.len() > MAX_HOST_NAME_OCTETS
+                    || !name.bytes().all(|b| b.is_ascii_graphic()))
+            {
+                record.peer_address = None;
             }
             bounded(
                 record.connection_state,
@@ -89,8 +112,10 @@ pub(super) fn direct_connections(sc: &ScPort) -> Result<PropertyValue, Error> {
                 &mut record.error_details,
             );
             let mut buf = BytesMut::new();
-            encode_sc_direct_connection(&mut buf, &record).map(|()| framed(buf))
+            encode_sc_direct_connection(&mut buf, &record)
+                .ok()
+                .map(|()| framed(buf))
         })
-        .collect::<Result<_, _>>()
-        .map(PropertyValue::List)
+        .collect();
+    Ok(PropertyValue::List(elements))
 }

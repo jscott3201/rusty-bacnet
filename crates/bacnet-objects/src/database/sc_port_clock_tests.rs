@@ -95,6 +95,45 @@ fn a_publication_lends_the_link_the_databases_clock() {
     assert_eq!(lent(Duration::ZERO), None);
 }
 
+/// A reader bound after the publication is lent to the link in its turn,
+/// as when a device core lends its clock again after a time
+/// synchronization, and so is the first one bound to a database published
+/// without any; taking the reader away lends nothing.
+#[test]
+fn a_reader_bound_later_is_lent_to_the_link_again() {
+    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
+    db.add(sc_port(2)).unwrap();
+    db.set_clock_reader(Some(Arc::new(Wall(Mutex::new(None)))));
+    let view = publish(&mut db);
+    let lent = view.0.lock().unwrap().take().expect("a clock is lent");
+    assert_eq!(lent(Duration::ZERO), None);
+    let synced = frame(7, 1, 9);
+    db.set_clock_reader(Some(Arc::new(Wall(Mutex::new(Some(synced))))));
+    let lent = view.0.lock().unwrap().take().expect("the new one is lent");
+    assert_eq!(
+        lent(Duration::ZERO),
+        Some((synced.local_date, synced.local_time))
+    );
+    db.set_clock_reader(None);
+    assert!(view.0.lock().unwrap().is_none());
+
+    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
+    db.add(sc_port(2)).unwrap();
+    let view = publish(&mut db);
+    assert!(view.0.lock().unwrap().is_none());
+    db.set_clock_reader(Some(Arc::new(Wall(Mutex::new(Some(synced))))));
+    let lent = view
+        .0
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the first one is lent");
+    assert_eq!(
+        lent(Duration::ZERO),
+        Some((synced.local_date, synced.local_time))
+    );
+}
+
 /// A database with no clock lends none, so the link's records keep waiting
 /// for one; nor does one holding no BACnet/SC port.
 #[test]
