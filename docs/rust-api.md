@@ -14023,7 +14023,16 @@ fixes them, and the warning logged with each skip gives the finer reason:
 
 `bacnet-ops` (#2065) is the UI-free operations core the `bacnet` CLI, its
 terminal UI and its MCP server share: no terminal or MCP dependency, just a
-`BACnetClient` and plain data. Its modules cover the target grammar
+`BACnetClient` and plain data. Its I/O-free modules (`decode`, `format`,
+`label`, `parse`, `quoted`, `octets`, and of `write` the command `Priority`
+and the analysis of what a write does) are the crate `bacnet-ops-core`
+(#2995), which `bacnet-ops` re-exports at the same paths. That crate has no
+client, transport or Tokio in its graph, reads no clock, and builds for
+`wasm32-unknown-unknown`, so a browser or an edge worker can decode frames
+and format and parse values with it alone; it needs `std`. Its errors are
+`error::ParseError` (what `Priority::new` and `"8".parse::<Priority>()`
+return; `OpsError` takes one with `?` as its `Parse`) and
+`error::PagingFault`. Its modules cover the target grammar
 (`target`), object, property and value parsing (`parse`), display text
 (`format`, `label`; `format::alarms` renders alarm and event summaries),
 request limits (`limits`: the global rate cap, the one request per device

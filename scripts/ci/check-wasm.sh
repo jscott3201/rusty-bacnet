@@ -13,7 +13,9 @@
 # building there. The lines are check-no-std.sh's, in its order, then the
 # std builds of bacnet-time, bacnet-types, bacnet-encoding, bacnet-services,
 # bacnet-objects and bacnet-device-core: hosted 32-bit builds, which bare
-# metal never compiles. Then bacnet-mstp-sim, the unpublished bus simulator
+# metal never compiles. Then bacnet-ops-core, the I/O-free part of the
+# high-level client (frame decode, value formatter and grammar), which has
+# no build without std. Then bacnet-mstp-sim, the unpublished bus simulator
 # that drives the MS/TP core in virtual time: it builds here, so it is kept
 # building. Only lib targets build: tests and their dev-dependencies need
 # what this target lacks. The target needs only `rustup target add`, since
@@ -103,6 +105,9 @@ checks=(
   "bacnet-services std"
   "bacnet-objects std"
   "bacnet-device-core std"
+  # std only: its features add to it, none turns std off.
+  "bacnet-ops-core -"
+  "bacnet-ops-core test-support"
   # Unpublished; see above.
   "bacnet-mstp-sim -"
 )

@@ -220,3 +220,52 @@ into a core is reshaped to it in a commit after the move.
 - A fuzz target for the core's `receive` or message call. Fuzz crates are
   their own workspaces, so neither `CI OK` nor `Native OK` builds them; run
   `scripts/ci/fuzz.sh check` and `build`.
+
+## 5. `bacnet-ops-core`: the I/O-free part of the high-level client
+
+`bacnet-ops-core` (step O1 of #2995) is not a core in the sense above: it
+holds no protocol state and has no timers. It is the code of `bacnet-ops`
+that needs no client: the frame decode, the value formatter, the object,
+property and value grammar, labels and quoting, and of `write` the command
+priority and the analysis of what a write does. `bacnet-ops` re-exports each
+module at its old path. Its graph has no Tokio, transport or client, which
+`scripts/ci/check-wasm.sh` holds by building it for
+`wasm32-unknown-unknown`. It moved as it stood, with these seams:
+
+- **Errors.** `Priority`'s constructors return the crate's own
+  `error::ParseError`, since `OpsError` carries the client's errors and
+  stays in `bacnet-ops`, which converts one into its `Parse`. `PagingFault`
+  moved down with the formatter's alarm pager.
+- **Link refusals.** The decode reads B/IP and B/IPv6 through
+  `bacnet-bip-codec` and words a refusal as the transport's mapper does
+  (the codec's text after the offset of the field at fault). The codec has
+  no dependencies, so the mapper has no home below the transport;
+  `bacnet-ops` tests the two wordings against each other
+  (`codec_text_parity_tests.rs`).
+- **Async without a runtime.** Two readers page through a device's answers
+  by awaiting a closure the caller gives. They name no executor; their
+  tests, which run under Tokio, stay in `bacnet-ops`, so the crate has no
+  Tokio even among its dev-dependencies.
+- **Hidden items.** Six helpers that were crate-private in `bacnet-ops` and
+  are used on both sides are public and hidden from the docs:
+  `format::{unit_symbol, is_binary, is_multistate, owned_octets}` and
+  `write::{keeps_priorities, elements}`. They are not a stable API.
+
+Later steps, none planned in detail:
+
+- **`no_std` with an allocator.** Not cheap today: about sixty files take
+  `String`, `Vec` and `format!` from the std prelude, the alarm pager keeps
+  a `HashSet`, and `bacnet-types`, `bacnet-encoding` and `bacnet-services`
+  are built with `std` here. Nothing asks for it: the crate's hosts are a
+  browser and the hosted client, not firmware.
+- **The target grammar** (`bacnet_ops::target`). Its text forms are pure,
+  but it reads a B/IPv6 VMAC with the transport's `parse_vmac_text`, whose
+  refusal text is the transport's `Error`, and half the file is generic
+  over `TransportPort`. Moving the grammar needs that parser below the
+  transport first (it fits `bacnet-types`' `bip6_vmac`), then a split of the
+  file. Only `target::routed_station` moved, which the decode needs.
+- **Building a write's value** (`write::IntoWriteValue`, `WriteValue`).
+  Pure in substance, but its trait returns `OpsError` and takes
+  `reading::PropertyRef`, whose own parsing returns `OpsError`. A package
+  that builds requests as well as decoding them would want both moved onto
+  `ParseError`.
