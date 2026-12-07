@@ -109,9 +109,16 @@ impl BACnetObject for Newer {
         ));
         Cow::Owned(rows)
     }
-    fn tell_claim(&mut self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+    fn check_claim(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+        self.wrapped().check_claim(claimed)
+    }
+    fn tell_claim(
+        &mut self,
+        claimed: ProtocolRevision,
+        token: &crate::traits::ClaimToken,
+    ) -> Result<(), RevisionError> {
         match self.wrapped.as_mut() {
-            Some(wrapped) => wrapped.tell_claim(claimed),
+            Some(wrapped) => wrapped.tell_claim(claimed, token),
             None => Ok(()),
         }
     }
@@ -278,7 +285,9 @@ fn the_pre_check_judges_what_the_hook_judges() {
     };
     let colour = || {
         let mut channel = ChannelObject::new(3, "CH-3", 1).unwrap();
-        channel.tell_claim(r24).unwrap();
+        channel
+            .tell_claim(r24, &crate::traits::ClaimToken::new())
+            .unwrap();
         let colour = PropertyValue::ApplicationData(vec![
             0x1E, 0x44, 0x3F, 0, 0, 0, 0x44, 0x3E, 0x80, 0, 0, 0x1F,
         ]);

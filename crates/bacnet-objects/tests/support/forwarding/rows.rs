@@ -6,7 +6,7 @@ use super::fixtures::{address, noon, oid};
 use super::probe::CUSTOM;
 use bacnet_objects::command_source::CommandOrigin;
 use bacnet_objects::event::{EventStateChange, EventTransition, EventTransitionCommit};
-use bacnet_objects::traits::BACnetObject;
+use bacnet_objects::traits::{BACnetObject, ClaimToken};
 use bacnet_types::constructed::{
     BACnetEventLogRecord, BACnetLogMultipleRecord, BACnetLogRecord, EventLogDatum, LogData,
     LogDatum, LogValue,
@@ -120,6 +120,9 @@ pub const QUERIES: &[(&str, Query)] = &[
         format!("{:?}", o.object_identifier())
     }),
     ("object_name", |o| o.object_name().to_owned()),
+    ("check_claim", |o| {
+        format!("{:?}", o.check_claim(ProtocolRevision::R22))
+    }),
     ("read_property", |o| {
         format!("{:?}", o.read_property(CUSTOM, Some(3)))
     }),
@@ -193,8 +196,12 @@ pub const COMMANDS: &[(&str, Command)] = &[
             )
         )
     }),
+    // The token is the database's; `test-support` lends one for this row.
     ("tell_claim", |o| {
-        format!("{:?}", o.tell_claim(ProtocolRevision::R23))
+        format!(
+            "{:?}",
+            o.tell_claim(ProtocolRevision::R23, &ClaimToken::for_tests())
+        )
     }),
     ("timed", |o| {
         format!("{:?}", o.timed().map(|timed| address(timed)))

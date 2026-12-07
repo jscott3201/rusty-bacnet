@@ -14,8 +14,9 @@ use crate::traits::BACnetObject;
 /// [`ObjectDatabase::with_object_adapter`] judges in what its callback
 /// leaves (#2846). That is the object's type and each of its rows against
 /// the claim ([`check_revision`](crate::property_metadata::check_revision)),
-/// and two things rows don't show: a Channel, wrapped or not, serving a
-/// colour value as Present_Value below revision 24, and a bare
+/// whether it would take `claimed` ([`BACnetObject::check_claim`]), and two
+/// things rows don't show: a Channel, wrapped or not, serving a colour value
+/// as Present_Value below revision 24, and a bare
 /// [`DeviceObject`](crate::device::DeviceObject) built for another claim.
 /// The object is judged as it stands, at the claim it was told last
 /// ([`BACnetObject::tell_claim`]); the hook then tells it `claimed`.

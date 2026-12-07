@@ -7,8 +7,8 @@
 //!   hook refuses it on a device claiming less.
 //! - [`Plain`] adds nothing and forwards the claim it is told.
 //! - [`Plain::deaf`] adds nothing and keeps the claim from the object
-//!   inside, as a wrapper written before
-//!   [`BACnetObject::tell_claim`] would.
+//!   inside, forwarding neither [`BACnetObject::tell_claim`] nor
+//!   [`BACnetObject::check_claim`].
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -19,7 +19,9 @@ use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 
 use crate::property_metadata::{PropertyConformance, PropertyMetadata, PropertyWriteCapability};
-use crate::traits::{BACnetObject, EnrollmentEval, ObjectStorageAccess, ScheduleRunner, Timed};
+use crate::traits::{
+    BACnetObject, ClaimToken, EnrollmentEval, ObjectStorageAccess, ScheduleRunner, Timed,
+};
 
 /// The wrapper that adds a newer row.
 pub(crate) type NewerRow = Wrapper<true>;
@@ -119,11 +121,22 @@ impl<const NEWER_ROW: bool> BACnetObject for Wrapper<NEWER_ROW> {
         Cow::Owned(rows)
     }
 
-    fn tell_claim(&mut self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+    fn check_claim(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
         if !self.forwards_claim {
             return Ok(());
         }
-        self.inner_mut().tell_claim(claimed)
+        self.inner().check_claim(claimed)
+    }
+
+    fn tell_claim(
+        &mut self,
+        claimed: ProtocolRevision,
+        token: &ClaimToken,
+    ) -> Result<(), RevisionError> {
+        if !self.forwards_claim {
+            return Ok(());
+        }
+        self.inner_mut().tell_claim(claimed, token)
     }
 
     fn timed(&mut self) -> Option<&mut dyn Timed> {

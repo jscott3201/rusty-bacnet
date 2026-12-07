@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::database::ObjectDatabase;
+use crate::traits::ClaimToken;
 
 const R22: ProtocolRevision = ProtocolRevision::R22;
 const R23: ProtocolRevision = ProtocolRevision::R23;
@@ -135,12 +136,17 @@ fn a_channel_holds_to_the_claim_it_is_told() {
         channel.write_property(PropertyIdentifier::PRESENT_VALUE, None, value, None)
     };
     write(&mut channel, colour()).unwrap_err();
-    channel.tell_claim(R24).unwrap();
+    channel.tell_claim(R24, &ClaimToken::new()).unwrap();
     assert_eq!(channel.protocol_revision(), R24);
     write(&mut channel, colour()).unwrap();
     // Holding the colour, it can't be told a claim without that choice.
     for lower in [R22, R23] {
-        match channel.tell_claim(lower) {
+        // Asked first, it refuses what being told refuses.
+        assert!(matches!(
+            channel.check_claim(lower),
+            Err(RevisionError::ChannelValue { .. })
+        ));
+        match channel.tell_claim(lower, &ClaimToken::new()) {
             Err(RevisionError::ChannelValue {
                 object,
                 claimed,
@@ -151,6 +157,6 @@ fn a_channel_holds_to_the_claim_it_is_told() {
         assert_eq!(channel.protocol_revision(), R24);
     }
     write(&mut channel, PropertyValue::Null).unwrap();
-    channel.tell_claim(R22).unwrap();
+    channel.tell_claim(R22, &ClaimToken::new()).unwrap();
     write(&mut channel, colour()).unwrap_err();
 }

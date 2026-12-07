@@ -1,7 +1,10 @@
 ---
 section: Changed
 ---
-- **Breaking (Rust API):** `BACnetObject::tell_claim` gives any object the
-  claimed Protocol_Revision, and the database calls it, so a wrapped
-  Schedule or Channel keeps in step with the claim; a wrapper forwards it.
-  `ChannelObject::set_protocol_revision` is removed (#2882).
+- **Breaking (Rust API):** The database gives each object its claimed
+  Protocol_Revision through `BACnetObject::tell_claim`, which takes a
+  `ClaimToken` only the database can make, so a wrapped Schedule or Channel
+  keeps in step with the claim and nothing else can put an object out of
+  step with it. `BACnetObject::check_claim` asks an object whether it would
+  take a claim, and `ObjectDatabase::check_addable` asks it too. A wrapper
+  forwards both. `ChannelObject::set_protocol_revision` is removed (#2882).

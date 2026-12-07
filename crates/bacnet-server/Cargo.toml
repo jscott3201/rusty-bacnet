@@ -54,7 +54,8 @@ test-support = []
 bacnet-test-pki.workspace = true
 # The COV table's test hooks, for the table tests (#2303).
 bacnet-device-core = { workspace = true, features = ["std", "test-support"] }
-# The lighting outputs' blink-warn count (#2924).
+# The lighting outputs' blink-warn count (#2924), and a claim token for the
+# forwarding harness's `tell_claim` row (#2882).
 bacnet-objects = { workspace = true, features = ["test-support"] }
 bacnet-client.workspace = true
 bacnet-transport = { workspace = true, features = ["test-support"] }

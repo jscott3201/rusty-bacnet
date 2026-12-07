@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::database::ObjectDatabase;
+use crate::traits::ClaimToken;
 use bacnet_types::constructed::{BACnetCalendarEntry, BACnetWeekNDay, SpecialEventPeriod};
 use bacnet_types::error::RemoteError;
 use bacnet_types::protocol_revision::RevisionError;
@@ -93,7 +94,7 @@ fn occupancy(claimed: ProtocolRevision, every: bool) -> ScheduleObject {
             PropertyIdentifier::PRESENT_VALUE.to_raw(),
         ))
         .unwrap();
-    schedule.tell_claim(claimed).unwrap();
+    schedule.tell_claim(claimed, &ClaimToken::new()).unwrap();
     schedule.set_write_every_scheduled_action(every);
     schedule
 }
@@ -109,7 +110,7 @@ fn pass(schedule: &mut ScheduleObject, today: SpecificDate, time: Time) -> Optio
 fn absent_below_24_present_from_it_false_and_writable() {
     let mut schedule = ScheduleObject::new(1, "SCH-1", PropertyValue::Null).unwrap();
     for claimed in [R22, R23] {
-        schedule.tell_claim(claimed).unwrap();
+        schedule.tell_claim(claimed, &ClaimToken::new()).unwrap();
         assert!(!listed(&schedule), "{claimed}");
         assert_eq!(
             code(schedule.read_property(P, None)),
@@ -121,7 +122,7 @@ fn absent_below_24_present_from_it_false_and_writable() {
         );
         assert!(!schedule.write_every_scheduled_action());
     }
-    schedule.tell_claim(R24).unwrap();
+    schedule.tell_claim(R24, &ClaimToken::new()).unwrap();
     assert!(listed(&schedule));
     // Last in Property_List, after the 135-2020 rows.
     let PropertyValue::List(list) = schedule
@@ -178,13 +179,22 @@ fn true_holds_the_schedule_at_24() {
         PropertyValue::Boolean(true)
     );
     for claimed in [R22, R23] {
-        assert_eq!(refusal(schedule.tell_claim(claimed)), needs_24(claimed));
+        // Asked first, it refuses what being told refuses.
+        assert_eq!(refusal(schedule.check_claim(claimed)), needs_24(claimed));
+        assert_eq!(
+            refusal(schedule.tell_claim(claimed, &ClaimToken::new())),
+            needs_24(claimed)
+        );
     }
-    schedule.tell_claim(R24).unwrap();
-    assert_eq!(refusal(schedule.tell_claim(R22)), needs_24(R22));
+    schedule.check_claim(R24).unwrap();
+    schedule.tell_claim(R24, &ClaimToken::new()).unwrap();
+    assert_eq!(
+        refusal(schedule.tell_claim(R22, &ClaimToken::new())),
+        needs_24(R22)
+    );
     assert_eq!(schedule.protocol_revision(), R24);
     schedule.set_write_every_scheduled_action(false);
-    schedule.tell_claim(R22).unwrap();
+    schedule.tell_claim(R22, &ClaimToken::new()).unwrap();
     assert!(!listed(&schedule));
 }
 
@@ -220,12 +230,12 @@ fn the_database_keeps_the_row_in_step_with_its_claim() {
     assert_eq!(read(&db).unwrap(), PropertyValue::Boolean(true));
     // The adapter's pre-check, and an add, judge it as it stands.
     let mut told = ScheduleObject::new(1, "SCH-1", PropertyValue::Null).unwrap();
-    told.tell_claim(R24).unwrap();
+    told.tell_claim(R24, &ClaimToken::new()).unwrap();
     assert_eq!(
         refusal(crate::database::check_claim(R22, &told)),
         needs_24(R22)
     );
-    told.tell_claim(R22).unwrap();
+    told.tell_claim(R22, &ClaimToken::new()).unwrap();
     crate::database::check_claim(R22, &told).unwrap();
     told.set_write_every_scheduled_action(true);
     assert_eq!(
@@ -282,7 +292,7 @@ fn schedule_default_is_a_new_action_each_midnight() {
                 PropertyIdentifier::PRESENT_VALUE.to_raw(),
             ))
             .unwrap();
-        schedule.tell_claim(R24).unwrap();
+        schedule.tell_claim(R24, &ClaimToken::new()).unwrap();
         schedule.set_write_every_scheduled_action(every);
         assert_eq!(pass(&mut schedule, monday(), at(0, 0)), Some(real(18.0)));
         assert_eq!(pass(&mut schedule, monday(), at(23, 59)), None);

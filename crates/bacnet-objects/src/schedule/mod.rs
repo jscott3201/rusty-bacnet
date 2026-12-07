@@ -546,9 +546,17 @@ impl BACnetObject for ScheduleObject {
         metadata::for_object(self)
     }
 
+    fn check_claim(
+        &self,
+        claimed: ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.claim_fits(claimed)
+    }
+
     fn tell_claim(
         &mut self,
         claimed: ProtocolRevision,
+        _: &crate::traits::ClaimToken,
     ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
         self.take_claim(claimed)
     }

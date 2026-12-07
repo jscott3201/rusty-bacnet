@@ -58,17 +58,25 @@ impl ScheduleObject {
         self.claimed
     }
 
-    /// [`BACnetObject::tell_claim`]: refused, leaving the claim as it was,
-    /// below 24 while Write_Every_Scheduled_Action is TRUE
-    /// ([`RevisionError::Property`], which names 24).
+    /// [`BACnetObject::check_claim`]: refused below 24 while
+    /// Write_Every_Scheduled_Action is TRUE ([`RevisionError::Property`],
+    /// which names 24).
     ///
-    /// [`BACnetObject::tell_claim`]: crate::traits::BACnetObject::tell_claim
-    pub(super) fn take_claim(&mut self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+    /// [`BACnetObject::check_claim`]: crate::traits::BACnetObject::check_claim
+    pub(super) fn claim_fits(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
         check_revision(
             claimed,
             ObjectType::SCHEDULE,
             metadata::rows(self.has_write_every_at(claimed)),
-        )?;
+        )
+    }
+
+    /// [`BACnetObject::tell_claim`]: what
+    /// [`claim_fits`](Self::claim_fits) refuses leaves the claim as it was.
+    ///
+    /// [`BACnetObject::tell_claim`]: crate::traits::BACnetObject::tell_claim
+    pub(super) fn take_claim(&mut self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+        self.claim_fits(claimed)?;
         self.claimed = claimed;
         Ok(())
     }

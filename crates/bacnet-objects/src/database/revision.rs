@@ -36,7 +36,7 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use super::ObjectDatabase;
 use crate::device::DeviceObject;
 use crate::property_metadata::check_revision;
-use crate::traits::BACnetObject;
+use crate::traits::{BACnetObject, ClaimToken};
 
 impl ObjectDatabase {
     /// The Protocol_Revision this database's device claims: 22, or what
@@ -99,7 +99,11 @@ impl ObjectDatabase {
     /// ([`BACnetObject::tell_claim`], which a wrapper forwards), then
     /// judged, so each is judged by what it has at `revision`: a Schedule
     /// lists Write_Every_Scheduled_Action at 24 and not at 22 while it is
-    /// FALSE. On a refusal every object is told the claim again.
+    /// FALSE. On a refusal every object is told the claim again. Each held
+    /// it before, unchanged since, so none refuses it unless its
+    /// [`tell_claim`](BACnetObject::tell_claim) goes back on an answer it
+    /// gave; such an object is logged with std and left at the claim it
+    /// was told last, while the database and every other object go back.
     ///
     /// A [`DeviceObject`] states its identity's revision, fixed when it was
     /// built, so a database holding one of another claim is refused: remove
@@ -118,9 +122,10 @@ impl ObjectDatabase {
             }
             .into());
         }
+        let token = ClaimToken::new();
         let mut refused = None;
         self.objects.for_each_mut(|_, object| {
-            if let Err(error) = object.tell_claim(revision) {
+            if let Err(error) = object.tell_claim(revision, &token) {
                 refused.get_or_insert(Error::from(error));
             }
         });
@@ -132,10 +137,14 @@ impl ObjectDatabase {
         }
         if let Some(error) = refused {
             let claimed = self.protocol_revision;
-            // Each held this claim before, unchanged by what it was told.
-            self.objects.for_each_mut(|_, object| {
-                let restored = object.tell_claim(claimed);
-                debug_assert!(restored.is_ok());
+            self.objects.for_each_mut(|oid, object| {
+                if let Err(kept) = object.tell_claim(claimed, &token) {
+                    log_warn!(
+                        object = %oid,
+                        error = %kept,
+                        "an object refused its claim back; it keeps the one it was told last"
+                    );
+                }
             });
             return Err(error);
         }
@@ -146,7 +155,7 @@ impl ObjectDatabase {
     /// Tell `object` the claim, as it comes in: judged at the claim it was
     /// told before ([`check_claim`](Self::check_claim)).
     pub(super) fn tell_claim(&self, object: &mut dyn BACnetObject) -> Result<(), Error> {
-        Ok(object.tell_claim(self.protocol_revision)?)
+        Ok(object.tell_claim(self.protocol_revision, &ClaimToken::new())?)
     }
 
     /// Why the claim keeps `object` out, if it does: its type or one of its
@@ -166,13 +175,15 @@ impl ObjectDatabase {
 pub struct ServingInternal(#[allow(dead_code, reason = "held, never read")] Arc<()>);
 
 /// Refuse `object` for a database claiming `claimed`, judged as it stands,
-/// at the claim it was told last.
+/// at the claim it was told last, or because it would refuse `claimed`
+/// ([`BACnetObject::check_claim`]).
 pub(super) fn check_fits(
     claimed: ProtocolRevision,
     object: &(dyn BACnetObject + 'static),
 ) -> Result<(), Error> {
     let object_type = object.object_identifier().object_type();
     check_revision(claimed, object_type, &object.property_metadata())?;
+    object.check_claim(claimed)?;
     // Read through the trait, so a wrapped Channel is judged by what it
     // serves as one held as such is.
     if object_type == ObjectType::CHANNEL
@@ -205,7 +216,7 @@ pub(super) fn check_adapted(
     object: &mut (dyn BACnetObject + 'static),
 ) -> Result<(), Error> {
     check_fits(claimed, object)?;
-    Ok(object.tell_claim(claimed)?)
+    Ok(object.tell_claim(claimed, &ClaimToken::new())?)
 }
 
 /// The claim `object` states, when it is the bundled Device itself and not
@@ -225,3 +236,7 @@ mod tests;
 #[cfg(test)]
 #[path = "revision_told_tests.rs"]
 mod told_tests;
+
+#[cfg(test)]
+#[path = "revision_claimant_tests.rs"]
+mod claimant_tests;

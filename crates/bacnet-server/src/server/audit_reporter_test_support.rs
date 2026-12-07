@@ -252,11 +252,18 @@ impl<O: BACnetObject> BACnetObject for CountingValue<O> {
         self.value.property_metadata()
     }
 
+    fn check_claim(
+        &self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.value.check_claim(claimed)
+    }
     fn tell_claim(
         &mut self,
         claimed: bacnet_types::protocol_revision::ProtocolRevision,
+        token: &bacnet_objects::traits::ClaimToken,
     ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
-        self.value.tell_claim(claimed)
+        self.value.tell_claim(claimed, token)
     }
 }
 

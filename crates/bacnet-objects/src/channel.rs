@@ -188,11 +188,10 @@ impl ChannelObject {
         self.claimed
     }
 
-    /// [`BACnetObject::tell_claim`]: refused, leaving the claim as it was,
-    /// while the Channel holds a value `claimed` does not have: an xy
-    /// colour or a colour command below 24
-    /// ([`RevisionError::ChannelValue`]).
-    fn take_claim(&mut self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+    /// [`BACnetObject::check_claim`]: refused while the Channel holds a
+    /// value `claimed` does not have: an xy colour or a colour command
+    /// below 24 ([`RevisionError::ChannelValue`]).
+    fn claim_fits(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
         if claimed < ProtocolRevision::R24 && colour_choice(&self.present_value) {
             return Err(RevisionError::ChannelValue {
                 object: self.oid,
@@ -200,7 +199,6 @@ impl ChannelObject {
                 needs: ProtocolRevision::R24,
             });
         }
-        self.claimed = claimed;
         Ok(())
     }
 
@@ -575,8 +573,20 @@ impl BACnetObject for ChannelObject {
         Cow::Borrowed(metadata::CHANNEL_PROPERTY_METADATA)
     }
 
-    fn tell_claim(&mut self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
-        self.take_claim(claimed)
+    fn check_claim(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+        self.claim_fits(claimed)
+    }
+
+    /// What [`claim_fits`](Self::claim_fits) refuses leaves the claim as it
+    /// was.
+    fn tell_claim(
+        &mut self,
+        claimed: ProtocolRevision,
+        _: &crate::traits::ClaimToken,
+    ) -> Result<(), RevisionError> {
+        self.claim_fits(claimed)?;
+        self.claimed = claimed;
+        Ok(())
     }
 
     fn command_runner(&self) -> Option<&dyn CommandRunner> {

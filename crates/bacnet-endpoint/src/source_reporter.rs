@@ -162,11 +162,19 @@ impl BACnetObject for SourceReporter {
         Cow::Owned(rows)
     }
 
+    fn check_claim(
+        &self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.wrapped.check_claim(claimed)
+    }
+
     fn tell_claim(
         &mut self,
         claimed: bacnet_types::protocol_revision::ProtocolRevision,
+        token: &bacnet_objects::traits::ClaimToken,
     ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
-        self.wrapped.tell_claim(claimed)
+        self.wrapped.tell_claim(claimed, token)
     }
 
     fn timed(&mut self) -> Option<&mut dyn Timed> {

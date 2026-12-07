@@ -150,8 +150,11 @@ impl ObjectDatabase {
     /// under a claim below 24. The error names the revision to claim. A
     /// [`DeviceObject`](crate::device::DeviceObject) must have been built
     /// for the database's claim, and is refused otherwise. The object is
-    /// judged as it stands, then told the claim
-    /// ([`BACnetObject::tell_claim`]).
+    /// judged as it stands, and asked whether it takes the claim
+    /// ([`BACnetObject::check_claim`]), then told it
+    /// ([`BACnetObject::tell_claim`]). Only an object that goes back on its
+    /// answer refuses there, past [`check_addable`](Self::check_addable),
+    /// and is dropped like any object `add` refuses.
     ///
     /// Returns PROPERTY / DUPLICATE_NAME if another object already has the
     /// same `object_name()`, as

@@ -1,4 +1,5 @@
-//! The database tells each object the claim through the trait, so an object
+//! The database tells each object the claim through the trait, with leave
+//! only it gives, so an object
 //! inside a wrapper that forwards [`BACnetObject::tell_claim`] keeps in step
 //! with it as a bare one does (#2882): a wrapped Schedule follows a lowered
 //! claim, a wrapped Channel learns a raised one, and a refused change tells
@@ -101,7 +102,7 @@ fn a_wrapped_schedule_follows_the_claim_down_and_up() {
 
 /// A wrapper that keeps the claim from the object inside leaves it at the
 /// claim it had: the database can't lower the claim past it, and says
-/// which row is in the way. Telling it is the application's job.
+/// which row is in the way.
 #[test]
 fn a_wrapper_that_does_not_forward_the_claim_keeps_it_from_the_object() {
     let mut db = wrapped_schedule(R24, 1, Plain::deaf);
