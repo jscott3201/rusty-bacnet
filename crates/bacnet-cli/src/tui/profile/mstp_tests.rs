@@ -85,6 +85,14 @@ fn mstp_settings_are_checked_before_any_port_opens() {
         ),
         (|m| m.port.clear(), "serial port is required"),
         (|m| m.min_interval_ms = 3_600_001, "min_interval_ms"),
+        (
+            |m| m.timeout_ms = 0,
+            "timeout_ms must be 1 to 4294967295, got 0",
+        ),
+        (
+            |m| m.timeout_ms = 1 << 32,
+            "timeout_ms must be 1 to 4294967295, got 4294967296",
+        ),
     ] {
         let mut p = mstp_profile();
         change(p.mstp_mut());
