@@ -258,8 +258,9 @@ impl ScServerBuilder {
     }
 
     /// What `build` refuses before it takes the database or dials: the
-    /// reconnect configuration, the UUID, the bindings, the TLS policy and
-    /// every policy and budget. Gives the TLS policy, taken out.
+    /// reconnect configuration, the UUID, the identity's UUID and BACnet/SC
+    /// ports, the bindings, the TLS policy and every policy and budget.
+    /// Gives the TLS policy, taken out.
     fn check(&mut self) -> Result<bacnet_transport::sc_tls::ScNodeTlsConfig, Error> {
         if let Some(config) = &self.reconnect {
             config.validate()?;
@@ -269,6 +270,19 @@ impl ScServerBuilder {
                 "SC server builder: device_uuid is required and must not be all zero",
             ));
         }
+        // The identity's UUID and BACnet/SC ports against the link's, as
+        // the SC endpoint builder checks them (#2852); the start checks the
+        // ports again, after the dial.
+        let identity = &self.config.device;
+        if identity.device_uuid() != [0; 16] && identity.device_uuid() != self.device_uuid {
+            return Err(Error::invalid_config(
+                "SC server builder: identity device UUID must equal builder device_uuid",
+            ));
+        }
+        bacnet_objects::device_identity::check_sc_link_ports(
+            identity.network_ports(),
+            Some(&self.vmac),
+        )?;
         // The SC link's only group address is its broadcast VMAC.
         DeviceBindingTable::from_configured(self.configured_device_bindings.clone(), |mac| {
             mac == bacnet_transport::sc_frame::BROADCAST_VMAC

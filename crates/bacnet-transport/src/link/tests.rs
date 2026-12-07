@@ -5,7 +5,6 @@
 use std::net::Ipv4Addr;
 
 use bacnet_types::MacAddr;
-use bacnet_types::enums::NetworkType;
 
 use super::*;
 use crate::loopback::LoopbackTransport;
@@ -24,10 +23,11 @@ where
     L::Transport: Send,
 {
     let opening = {
-        let ports = vec![(NetworkType::IPV4, MacAddr::from_slice(&[1; 6]))];
+        // The SC link's own VMAC; the other links don't read it.
+        let ports = vec![MacAddr::from_slice(&[2, 0, 0, 0, 0, 1])];
         let node = LinkNode::device(instance)
             .with_device_uuid([0x42; 16])
-            .with_port_macs(&ports);
+            .with_sc_port_macs(&ports);
         link.validate(node)?;
         link.open(node)
     };
@@ -69,16 +69,16 @@ fn a_link_node_holds_what_it_is_given() {
     let silent = LinkNode::silent();
     assert_eq!(silent.device_instance(), None);
     assert_eq!(silent.device_uuid(), None);
-    assert!(silent.port_macs().is_empty());
+    assert!(silent.sc_port_macs().is_empty());
     assert_eq!(LinkNode::default().device_instance(), None);
 
-    let ports = [(NetworkType::VIRTUAL, MacAddr::from_slice(&[1; 6]))];
+    let ports = [MacAddr::from_slice(&[1; 6])];
     let node = LinkNode::device(1001)
         .with_device_uuid([7; 16])
-        .with_port_macs(&ports);
+        .with_sc_port_macs(&ports);
     assert_eq!(node.device_instance(), Some(1001));
     assert_eq!(node.device_uuid(), Some([7; 16]));
-    assert_eq!(node.port_macs(), &ports);
+    assert_eq!(node.sc_port_macs(), &ports);
     // A zero UUID is one the identity does not state.
     assert_eq!(node.with_device_uuid([0; 16]).device_uuid(), None);
 }

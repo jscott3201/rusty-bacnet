@@ -15637,10 +15637,27 @@ BBMD's two writable rows (see below), and derives its readonly MAC from
 configured IP/UDP. Reconstruct it to change configuration. It has no inert
 Command or obsolete port62 projection. Link_Speed is
 required, as Table 12-71 classes it, and zero means unknown (#2174). The former raw `new` constructor and configuration
-setters are removed. `new_non_bip` takes explicit Ethernet/VIRTUAL number, MAC and
-capacity and exposes common application rows only; it does not claim a complete
-SC or Ethernet profile. Both `DeviceIdentity` database builders use these same
-constructors with declared1476 port capacity independent of Device/role limits.
+setters are removed. `new_non_bip` takes an explicit Ethernet or VIRTUAL type
+(VIRTUAL is a virtual network's, which the stack gives its loopback ports),
+number, MAC and capacity and exposes common application rows only; it does not
+claim a complete Ethernet profile. `new_sc` builds a BACnet/SC port from its
+VMAC with the same rows: its Network_Type is `SC_PROPRIETARY_NETWORK_TYPE` (64)
+while the database claims a revision below 24 and SECURE_CONNECT from 24
+(#2852). An identity declares an SC port with `NetworkPortEntry::sc`, or by
+hand with type 64 or SECURE_CONNECT and a six-octet VMAC. When a server or an
+endpoint session starts on a BACnet/SC link, and in the SC endpoint and server
+builders before they dial, every SC port the identity declares must carry the
+link's configured VMAC (`check_sc_link_ports`), and an identity entry
+declared VIRTUAL with a six-octet MAC is refused, naming it. The check is made
+before the link starts; the server an endpoint session seats on its running
+link does not repeat it. A device on a router's application port beside a
+BACnet/SC router port gets only that second refusal: the application port
+does not give the router ports' VMACs, and a router may have several BACnet/SC
+ports with different ones. A transport wrapper given to
+`connect_hub_session_wrapped` must forward `data_link()` for the start check to
+apply to it. The ports of a database given to the server or session are not
+checked. Both `DeviceIdentity` database builders use these same
+constructors with a declared port capacity of 1476 octets, independent of Device/role limits.
 Live transport association, post-bind synchronization and activation are separate.
 
 `NetworkPortObject::new_bip6(instance, name, Bip6PortConfig)` is the IPV6

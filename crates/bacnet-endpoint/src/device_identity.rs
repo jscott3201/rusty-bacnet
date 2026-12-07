@@ -2,6 +2,8 @@
 use crate::session::EndpointSession;
 use bacnet_objects::object_profile::FileTagsPersistence;
 use bacnet_transport::port::TransportPort;
+use bacnet_types::MacAddr;
+use bacnet_types::data_link::DataLink;
 use bacnet_types::error::{Error, Refusal};
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,6 +62,16 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         // way the session serves.
         for link in &self.data_links {
             identity.protocol_revision().check_data_link(*link)?;
+        }
+        // Its BACnet/SC ports against the link, here so that an identity
+        // given after an SC builder's checks, or to a session built on an SC
+        // transport by hand, is held to them too (#2852). Beside a router's
+        // BACnet/SC port the VMAC is the router's, unknown here.
+        if self.data_links.contains(&DataLink::Sc) {
+            bacnet_objects::device_identity::check_sc_link_ports(
+                identity.network_ports(),
+                self.sc_vmac.as_ref().map(MacAddr::as_slice),
+            )?;
         }
         // Validate before replacing configuration or constructing an object.
         if let Some(database) = &self.database {
