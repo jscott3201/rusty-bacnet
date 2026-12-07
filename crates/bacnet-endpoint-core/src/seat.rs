@@ -23,7 +23,11 @@
 //!   the client seat;
 //! - a Confirmed-Request goes to the server role. A ConfirmedCOVNotification
 //!   or ConfirmedCOVNotificationMultiple goes to the client seat instead,
-//!   with its reply authority. A
+//!   with its reply authority. With no client seat attached, or one whose
+//!   client is gone, it goes to the server role like any other request: a
+//!   server whose Device lists the client's services acknowledges it in
+//!   the client's place and counts it
+//!   ([`ServerSeatCounters::unclaimed_cov_notifications`], #3029). A
 //!   ConfirmedEventNotification goes to the server role, and a copy with no
 //!   reply authority to the client seat. One that comes in segments goes to
 //!   the server alone, segment by segment: once the server has reassembled
@@ -518,7 +522,8 @@ pub struct ClientSeatCounters {
     pub control_full_drops: u64,
 }
 
-/// What ingress did for the server seat since the endpoint started. Each
+/// What ingress did for the server seat since the endpoint started, and
+/// the COV notifications the server answered in a client's place. Each
 /// count saturates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -534,6 +539,17 @@ pub struct ServerSeatCounters {
     /// answer: its requester's retry is its recovery. The endpoint's own
     /// counts never count what the server seat refused.
     pub full_drops: u64,
+    /// ConfirmedCOVNotification and ConfirmedCOVNotificationMultiple
+    /// requests that came while no client was attached, which the server
+    /// acknowledged with a Simple-ACK, as a client's default policy does,
+    /// and dropped (#3029). Only a server whose Device lists the client's
+    /// services (a node with a client role) does this; one with no client
+    /// role rejects them as services it doesn't execute. One that doesn't
+    /// decode draws the Reject a client gives it and is not counted here.
+    /// Also counted in [`Self::apdus`], as the seat took each. A segmented
+    /// one counts once here, once the server has it whole, and once per
+    /// segment in [`Self::apdus`].
+    pub unclaimed_cov_notifications: u64,
 }
 
 /// Which of the endpoint's two seats.
@@ -619,6 +635,9 @@ pub(crate) struct SeatSlot {
     /// By [`Role`].
     counts: [Counts; 2],
     control_full_drops: AtomicU64,
+    /// The COV notifications the server acknowledged while no client was
+    /// attached ([`ServerSeatCounters::unclaimed_cov_notifications`]).
+    unclaimed_cov_notifications: AtomicU64,
     /// The link's router announcements, shared with a server seat (#2831).
     router_reports: bacnet_network::router_learning::RouterReports,
     /// The octets of the reassembled requests' copies the client seat holds
@@ -663,6 +682,7 @@ impl SeatSlot {
             dcc: NodeDcc::default(),
             counts: Default::default(),
             control_full_drops: AtomicU64::new(0),
+            unclaimed_cov_notifications: AtomicU64::new(0),
             router_reports,
             reassembled_octets: Arc::default(),
         });
@@ -695,6 +715,7 @@ impl SeatSlot {
         ServerSeatCounters {
             apdus: counts.apdus.load(Ordering::Relaxed),
             full_drops: counts.full_drops.load(Ordering::Relaxed),
+            unclaimed_cov_notifications: self.unclaimed_cov_notifications.load(Ordering::Relaxed),
         }
     }
 

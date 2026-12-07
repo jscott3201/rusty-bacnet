@@ -11,10 +11,11 @@
 //!   double) and `rb16_identity.rs` (determinism), never INSTEAD of these
 //!   real-UDP flows.
 //! - The endpoint's server role is the full server, read-only unless given
-//!   a policy (#2617). A confirmed COV notification draws
-//!   `Reject UNRECOGNIZED_SERVICE`, since only a full client on the session
-//!   takes one; a malformed confirmed event notification draws
-//!   `Reject INVALID_TAG`, since the server executes those.
+//!   a policy (#2617). With no client attached, the server answers a
+//!   confirmed COV notification as the client would (#3029), so a malformed
+//!   one draws the client's `Reject INVALID_TAG`; a malformed confirmed
+//!   event notification draws `Reject INVALID_TAG`, since the server
+//!   executes those.
 
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -486,14 +487,15 @@ async fn bip_routed_and_confirmed_cov_event_flows() {
     );
 
     // Confirmed COV + event notifications with a malformed body draw a
-    // Reject on the wire (flow completes, no hang). The server executes no
-    // COV notification, which only a full client on the session takes, and
-    // executes the event notification, whose parameters it can't decode.
+    // Reject on the wire (flow completes, no hang). Both client handles are
+    // gone, so the server answers the COV notification in the client's
+    // place and rejects it as the client would (#3029); it executes the
+    // event notification, whose parameters it can't decode.
     for (choice, iid, expected) in [
         (
             ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION,
             61u8,
-            RejectReason::UNRECOGNIZED_SERVICE,
+            RejectReason::INVALID_TAG,
         ),
         (
             ConfirmedServiceChoice::CONFIRMED_EVENT_NOTIFICATION,
