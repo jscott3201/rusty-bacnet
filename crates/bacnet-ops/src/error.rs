@@ -583,44 +583,18 @@ impl From<WriteDenied> for OpsError {
     }
 }
 
-/// How a device broke the rules of a paged read ([`OpsError::Paging`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum PagingFault {
-    /// An answer named an object an earlier answer of the same read named:
-    /// reading on would list it twice, or go round for ever.
-    Repeated {
-        /// The paged service, `GetEventInformation`.
-        service: &'static str,
-        /// The object named again.
-        object: ObjectIdentifier,
-    },
-    /// An answer said more remain but named no new object to go on after.
-    Stalled {
-        /// The paged service, `GetEventInformation`.
-        service: &'static str,
-    },
-}
+pub use bacnet_ops_core::error::{PagingFault, ParseError};
 
-impl fmt::Display for PagingFault {
-    /// `GetEventInformation named analog-input:3 again`, the object as the
-    /// tools' arguments write it.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Repeated { service, object } => write!(
-                f,
-                "{service} named {}:{} again",
-                kebab(object.object_type()),
-                object.instance_number()
-            ),
-            Self::Stalled { service } => {
-                write!(f, "{service} said more remain but named no new object")
-            }
+impl From<ParseError> for OpsError {
+    /// [`OpsError::Parse`], with the same parts and so the same text.
+    fn from(error: ParseError) -> Self {
+        Self::Parse {
+            what: error.what,
+            input: error.input,
+            reason: error.reason,
         }
     }
 }
-
-impl std::error::Error for PagingFault {}
 
 impl From<PagingFault> for OpsError {
     fn from(fault: PagingFault) -> Self {

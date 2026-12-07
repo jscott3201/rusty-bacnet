@@ -54,12 +54,12 @@ use bacnet_types::primitives::{Date, PropertyValue, Time};
 use bytes::Bytes;
 
 pub(crate) use primitive::float_text;
-pub(crate) use units::unit_symbol;
+pub use units::unit_symbol;
 
 /// A property as read: its raw application-tagged value, or why the device
-/// gave none. The rows the raw readers ([`Reader`](crate::raw::Reader))
-/// and the watch hub keep, undecoded; a [`Device`](crate::Device) read
-/// returns each as a [`Reading`](crate::Reading).
+/// gave none. The rows `bacnet-ops`' raw readers (`raw::Reader`)
+/// and the watch hub keep, undecoded; a `Device` read there
+/// returns each as a `Reading`.
 ///
 /// A value read by ReadPropertyMultiple is a slice of the answer the client
 /// received, not a copy, so it keeps that whole answer's buffer alive while
@@ -225,8 +225,19 @@ impl StateTexts {
     }
 }
 
-/// The binary object types, whose state is a BACnetBinaryPV.
-pub(crate) fn is_binary(object_type: ObjectType) -> bool {
+/// Whether `object_type` is one of the binary object types (Binary Input,
+/// Output and Value), whose state is a BACnetBinaryPV: the types the
+/// formatter names `active` and `inactive` for, with the object's
+/// Active_Text and Inactive_Text ([`StateTexts`]).
+///
+/// ```
+/// use bacnet_ops_core::format::is_binary;
+/// use bacnet_types::enums::ObjectType;
+///
+/// assert!(is_binary(ObjectType::BINARY_OUTPUT));
+/// assert!(!is_binary(ObjectType::MULTI_STATE_VALUE));
+/// ```
+pub fn is_binary(object_type: ObjectType) -> bool {
     [
         ObjectType::BINARY_INPUT,
         ObjectType::BINARY_OUTPUT,
@@ -235,8 +246,19 @@ pub(crate) fn is_binary(object_type: ObjectType) -> bool {
     .contains(&object_type)
 }
 
-/// The multi-state object types, whose state is an Unsigned from 1.
-pub(crate) fn is_multistate(object_type: ObjectType) -> bool {
+/// Whether `object_type` is one of the multi-state object types
+/// (Multi-state Input, Output and Value), whose state is an Unsigned from
+/// 1: the types the formatter names a state for from the object's
+/// State_Text ([`StateTexts`]).
+///
+/// ```
+/// use bacnet_ops_core::format::is_multistate;
+/// use bacnet_types::enums::ObjectType;
+///
+/// assert!(is_multistate(ObjectType::MULTI_STATE_INPUT));
+/// assert!(!is_multistate(ObjectType::BINARY_VALUE));
+/// ```
+pub fn is_multistate(object_type: ObjectType) -> bool {
     [
         ObjectType::MULTI_STATE_INPUT,
         ObjectType::MULTI_STATE_OUTPUT,
@@ -559,18 +581,6 @@ impl ValueFormat<'_> {
 /// Octets that don't decode, as every front end writes them: `[raw 0e 0f]`.
 pub fn raw_text(data: &[u8]) -> String {
     primitive::raw(data)
-}
-
-/// A row's value as octets of its own, for a [`Value`] (whose
-/// [`raw`](Value::raw) outlives the read): moved out when the value alone
-/// holds its buffer, as one read by ReadProperty does, else copied. Then
-/// trimmed to its length, so the last value left of a ReadPropertyMultiple
-/// answer, which would take over that answer's whole buffer, gives the rest
-/// back.
-pub(crate) fn owned_octets(raw: Bytes) -> Vec<u8> {
-    let mut octets = Vec::from(raw);
-    octets.shrink_to_fit();
-    octets
 }
 
 /// The Object_Name among properties as read; `None` when the device

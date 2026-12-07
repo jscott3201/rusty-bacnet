@@ -347,13 +347,13 @@ pub fn cell(datum: &Datum) -> String {
 /// a time: `fetch` asks for the objects after its argument (`None` for
 /// the first answer), and the reading goes on while the device says more
 /// remain, up to `max` summaries. It returns the summaries and whether
-/// the device holds more than them. `fetch`'s error passes through, a
-/// [`Device::alarms`](crate::Device::alarms) [`OpsError`](crate::OpsError) or one the caller
+/// the device holds more than them. `fetch`'s error passes through:
+/// `bacnet-ops`' `OpsError` for its `Device::alarms`, or one the caller
 /// sorts the low-level client's into.
 ///
 /// A device that names an object twice, or says more remain but sends
 /// nothing, would show duplicates or page forever, so either is an error:
-/// a [`PagingFault`] in `E` ([`OpsError::Paging`](crate::OpsError::Paging)).
+/// a [`PagingFault`] in `E` (`bacnet-ops`' `OpsError::Paging`).
 pub async fn read_event_information<F, Fut, E>(
     max: usize,
     fetch: F,

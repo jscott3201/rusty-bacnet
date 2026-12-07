@@ -3,7 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::error::OpsError;
+use crate::error::ParseError;
 
 /// A command priority, 1 (the highest) to 16 (the lowest).
 ///
@@ -13,7 +13,7 @@ use crate::error::OpsError;
 /// standard use ([`purpose`](Self::purpose)); the site assigns the rest.
 ///
 /// ```
-/// use bacnet_ops::Priority;
+/// use bacnet_ops_core::write::Priority;
 ///
 /// let p8 = Priority::new(8).unwrap();
 /// assert_eq!(p8, Priority::MANUAL_OPERATOR);
@@ -53,13 +53,13 @@ impl Priority {
     ///
     /// # Errors
     ///
-    /// [`OpsError::Parse`] (`what` is `"priority"`) for a level outside 1
+    /// [`ParseError`] (`what` is `"priority"`) for a level outside 1
     /// to 16.
-    pub fn new(level: u8) -> Result<Self, OpsError> {
+    pub fn new(level: u8) -> Result<Self, ParseError> {
         if (1..=16).contains(&level) {
             Ok(Self(level))
         } else {
-            Err(OpsError::parse(
+            Err(ParseError::new(
                 "priority",
                 &level.to_string(),
                 format!("priority must be 1-16, got {level}"),
@@ -105,9 +105,9 @@ impl Priority {
 }
 
 impl TryFrom<u8> for Priority {
-    type Error = OpsError;
+    type Error = ParseError;
 
-    fn try_from(level: u8) -> Result<Self, OpsError> {
+    fn try_from(level: u8) -> Result<Self, ParseError> {
         Self::new(level)
     }
 }
@@ -119,13 +119,13 @@ impl From<Priority> for u8 {
 }
 
 impl FromStr for Priority {
-    type Err = OpsError;
+    type Err = ParseError;
 
     /// A level as decimal digits, `8`.
-    fn from_str(text: &str) -> Result<Self, OpsError> {
+    fn from_str(text: &str) -> Result<Self, ParseError> {
         match text.trim().parse::<u8>() {
             Ok(level) => Self::new(level),
-            Err(_) => Err(OpsError::parse(
+            Err(_) => Err(ParseError::new(
                 "priority",
                 text,
                 format!("invalid priority: '{text}'"),
@@ -147,14 +147,14 @@ impl fmt::Display for Priority {
 ///
 /// # Errors
 ///
-/// [`OpsError::Parse`] (`what` is `"priority"`) when they differ: which was
+/// [`ParseError`] (`what` is `"priority"`) when they differ: which was
 /// meant is unknown, so neither is picked.
 pub fn one_priority(
     named: Option<Priority>,
     given: Option<Priority>,
-) -> Result<Option<Priority>, OpsError> {
+) -> Result<Option<Priority>, ParseError> {
     match (named, given) {
-        (Some(named), Some(given)) if named != given => Err(OpsError::parse(
+        (Some(named), Some(given)) if named != given => Err(ParseError::new(
             "priority",
             &format!("@{named}"),
             format!(
@@ -214,7 +214,7 @@ mod tests {
         assert!(
             matches!(
                 &refused,
-                OpsError::Parse {
+                ParseError {
                     what: "priority",
                     ..
                 }

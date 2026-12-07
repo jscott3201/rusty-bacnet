@@ -389,7 +389,7 @@ fn timestamps_round_trip() {
 #[test]
 fn explicit_forms_and_priorities_still_work() {
     let parse = |text| parse_value_for_with_priority(O::BINARY_VALUE, P::PRESENT_VALUE, None, text);
-    let eight = Some(crate::Priority::MANUAL_OPERATOR);
+    let eight = Some(crate::write::Priority::MANUAL_OPERATOR);
     assert_eq!(
         parse("enumerated:3"),
         Ok((PropertyValue::Enumerated(3), None))

@@ -1,4 +1,4 @@
-use bacnet_transport::mstp::codec::FrameType;
+use bacnet_mstp_codec::FrameType;
 
 use super::{Field, Framing, Range, decode_tree};
 use crate::decode::testing::*;
