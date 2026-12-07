@@ -336,8 +336,8 @@ As built (PR 1):
   delay then counts again from the goodbye's end, so a sender that waits
   for each reply doesn't redial. A goodbye longer than the delay (a peer
   that never answers) still leaves its end open to a concurrent send, whose
-  failed dial lengthens the delay. A send dials each URI of an Address-Resolution-ACK once, however
-  often the ACK names it.
+  failed dial lengthens the delay. A send dials each URI of an
+  Address-Resolution-ACK once, however often the ACK names it.
   Accepted direct connections keep the close grace.
 - Three surfaces of §8 differ from the plan. The TUI SC pane shows no
   port instance: the TUI's client runs no local device, so it has no
