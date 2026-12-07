@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{ScConnectionState, ScTransport, WebSocketPort};
 use crate::sc_frame::encode_sc_message;
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Lifecycle};
 use bacnet_types::sync::MutexExt;
 use bytes::BytesMut;
 
@@ -23,6 +23,12 @@ use bytes::BytesMut;
 /// and close, and each outbound direct link's, all at once. A hub or peer
 /// that never reads cannot hold `stop` longer (#2520).
 pub(super) const STOP_SEND_BUDGET: Duration = Duration::from_secs(2);
+
+/// Why a transport whose start failed is closed: the start, a send and a
+/// direct listener's registration all say so with [`Lifecycle::Closed`]
+/// (#3027).
+pub(super) const FAILED_START: &str =
+    "an earlier BACnet/SC start failed and used the hub socket: a new transport is needed";
 
 impl<W: WebSocketPort> ScTransport<W> {
     /// What `start` refuses before it touches a socket, in this order: the
@@ -54,6 +60,23 @@ impl<W: WebSocketPort> ScTransport<W> {
             return Err(Error::invalid_config("SC VMAC is zero or broadcast"));
         }
         Ok(())
+    }
+
+    /// What a start that finds no hub socket refuses with. A running
+    /// transport is already started, and stays as it was (#2637). A start
+    /// that failed used the socket and kept no connection: the transport
+    /// does not start again, so a new one is needed (#3027), and a direct
+    /// listener's registration is refused the same way.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn start_refused(&self) -> Error {
+        if self.connection.is_some() {
+            return Error::state(
+                Lifecycle::AlreadyStarted,
+                "BACnet/SC transport already started",
+            );
+        }
+        Error::state(Lifecycle::Closed, FAILED_START)
     }
 
     /// The stop, through `&self` (#2617). The direct links' shutdown and the
@@ -301,3 +324,7 @@ mod close_rule_tests;
 #[cfg(test)]
 #[path = "disconnect_wait_tests.rs"]
 mod disconnect_wait_tests;
+
+#[cfg(test)]
+#[path = "failed_start_tests.rs"]
+mod failed_start_tests;
