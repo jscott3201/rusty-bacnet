@@ -95,6 +95,10 @@ impl ObjectDatabase {
     /// than `revision`, and by a Channel holding a colour value below 24
     /// ([`RevisionError::ChannelValue`], which names it). Either way a
     /// refusal leaves the database, and every object in it, as it was.
+    /// While it holds a Network Port that reads as a BACnet/SC port, the
+    /// database refuses 24 and later itself
+    /// ([`RevisionError::SecureConnectPort`], #2852), whatever that port's
+    /// own [`check_claim`](BACnetObject::check_claim) answers.
     ///
     /// Every object is told `revision` first
     /// ([`BACnetObject::tell_claim`], which a wrapper forwards), then
@@ -123,6 +127,10 @@ impl ObjectDatabase {
             }
             .into());
         }
+        // Whatever the port's own type answers, as an application's Network
+        // Port type or a wrapper that doesn't pass the claim on might not
+        // (#2852).
+        self.check_sc_ports_claim(revision)?;
         let token = ClaimToken::new();
         let mut refused = None;
         self.objects.for_each_mut(|_, object| {

@@ -6,6 +6,7 @@ use super::*;
 use crate::device_identity::{NetworkPortEntry, check_sc_link_ports};
 use crate::network_port::{CertificateFile, CertificateKind, NetworkPortObject};
 use bacnet_types::MacAddr;
+use bacnet_types::data_link::DataLink;
 use bacnet_types::enums::PropertyIdentifier as P;
 use bacnet_types::error::Refusal;
 use bacnet_types::primitives::PropertyValue;
@@ -71,36 +72,7 @@ impl ObjectDatabase {
     fn declared_ports(&self) -> Vec<NetworkPortEntry> {
         self.find_by_type(ObjectType::NETWORK_PORT)
             .into_iter()
-            .filter_map(|oid| {
-                let object = self.objects.get(&oid)?;
-                let network_type = match object.read_property(P::NETWORK_TYPE, None) {
-                    Ok(PropertyValue::Enumerated(raw)) => raw,
-                    _ => return None,
-                };
-                let builtin = object
-                    .as_stored_any(crate::traits::ObjectStorageAccess(()))
-                    .downcast_ref::<NetworkPortObject>()
-                    .filter(|port| port.is_sc_internal());
-                let mac = match builtin {
-                    Some(port) => port.configured_mac_internal().clone(),
-                    None => match object.read_property(P::MAC_ADDRESS, None) {
-                        Ok(PropertyValue::OctetString(mac)) => MacAddr::from_slice(&mac),
-                        _ => MacAddr::new(),
-                    },
-                };
-                Some(NetworkPortEntry {
-                    instance: oid.instance_number(),
-                    // A built-in SC port reads SECURE_CONNECT at 24 and
-                    // later, which is one of the two SC types too.
-                    network_type,
-                    network_number: 0,
-                    mac,
-                    ip: [0; 4],
-                    ipv6: [0; 16],
-                    udp_port: 0,
-                    sc: None,
-                })
-            })
+            .filter_map(|oid| declared_port(self.objects.get(&oid)?))
             .collect()
     }
 
@@ -111,6 +83,63 @@ impl ObjectDatabase {
         self.declared_ports()
             .iter()
             .any(NetworkPortEntry::is_sc_port)
+    }
+
+    /// RevisionError::SecureConnectPort for `revision` while the database
+    /// holds a BACnet/SC port, whatever the port's own answer (#2852).
+    pub(super) fn check_sc_ports_claim(&self, revision: ProtocolRevision) -> Result<(), Error> {
+        // The claim first: below 24 no port is read.
+        match revision.check_data_link(DataLink::Sc) {
+            Err(refused) if self.holds_sc_port() => Err(refused.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// RevisionError::SecureConnectPort for `object`, a Network Port that
+    /// reads as a BACnet/SC port, coming into a database claiming 24 or
+    /// later, whatever its own answer (#2852).
+    pub(super) fn check_sc_port_claim(
+        &self,
+        object: &(dyn BACnetObject + 'static),
+    ) -> Result<(), Error> {
+        // The claim first: below 24 the port is not read.
+        match self.protocol_revision.check_data_link(DataLink::Sc) {
+            Err(refused)
+                if object.object_identifier().object_type() == ObjectType::NETWORK_PORT
+                    && declared_port(object).is_some_and(|port| port.is_sc_port()) =>
+            {
+                Err(refused.into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Tell each Device object held whether the database holds a BACnet/SC
+    /// port, once `oid` came or went: it makes Device_UUID required (Table
+    /// 12-13, footnote 21) beside the ports its identity declares (#2852).
+    pub(super) fn sc_port_membership_changed(&mut self, oid: ObjectIdentifier) {
+        if !matches!(
+            oid.object_type(),
+            ObjectType::NETWORK_PORT | ObjectType::DEVICE
+        ) {
+            return;
+        }
+        // No Device, nothing to tell, and no port is read.
+        let devices = self.find_by_type(ObjectType::DEVICE);
+        if devices.is_empty() {
+            return;
+        }
+        let held = self.holds_sc_port();
+        for oid in devices {
+            if let Some(device) = self.objects.get_mut(&oid).and_then(|object| {
+                object
+                    .as_mut()
+                    .as_stored_any_mut(crate::traits::ObjectStorageAccess(()))
+                    .downcast_mut::<crate::device::DeviceObject>()
+            }) {
+                device.set_sc_port_held_internal(held);
+            }
+        }
     }
 
     /// The start check of the database a device serves (#2852), the one
@@ -152,8 +181,10 @@ impl ObjectDatabase {
     /// `pems`. A File replaces one a previous start added; an instance
     /// another object holds is refused, and so is one two ports name. A
     /// link whose device UUID is not `device_uuid`, the identity's, is
-    /// refused too when both are set. Nothing is lent before every check
-    /// passes, so a refusal leaves the ports and the database as they were.
+    /// refused too when both are set. Every File is checked as
+    /// [`add`](Self::add) will take it before the first is changed, and
+    /// nothing is lent before every check passes, so a refusal leaves the
+    /// ports and the database as they were.
     #[doc(hidden)]
     pub fn publish_sc_ports_internal(
         &mut self,
@@ -190,7 +221,11 @@ impl ObjectDatabase {
                 {
                     self.check_certificate_slot(oid, instance, &files)?;
                     let file = CertificateFile::new(instance, &name, kind, pem)?;
-                    self.check_name_available(&file.object_identifier(), file.object_name())?;
+                    // As `add` will meet it: after the File a previous
+                    // publication left there is taken out.
+                    let over = (self.objects.get(&file.object_identifier()))
+                        .is_some_and(crate::network_port::is_certificate_file);
+                    self.check_addable_over(&file, over)?;
                     files.push(file);
                 }
             }
@@ -291,6 +326,39 @@ impl ObjectDatabase {
         });
         self.protocol_revision = revision;
     }
+}
+
+/// `object`, a Network Port, as the identity entry that would declare it:
+/// its instance, its Network_Type and, for a built-in BACnet/SC port, the
+/// VMAC it was built with, otherwise the MAC_Address it reads.
+fn declared_port(object: &(dyn BACnetObject + 'static)) -> Option<NetworkPortEntry> {
+    let network_type = match object.read_property(P::NETWORK_TYPE, None) {
+        Ok(PropertyValue::Enumerated(raw)) => raw,
+        _ => return None,
+    };
+    let builtin = object
+        .as_stored_any(crate::traits::ObjectStorageAccess(()))
+        .downcast_ref::<NetworkPortObject>()
+        .filter(|port| port.is_sc_internal());
+    let mac = match builtin {
+        Some(port) => port.configured_mac_internal().clone(),
+        None => match object.read_property(P::MAC_ADDRESS, None) {
+            Ok(PropertyValue::OctetString(mac)) => MacAddr::from_slice(&mac),
+            _ => MacAddr::new(),
+        },
+    };
+    Some(NetworkPortEntry {
+        instance: object.object_identifier().instance_number(),
+        // A built-in SC port reads SECURE_CONNECT at 24 and later, which is
+        // one of the two SC types too.
+        network_type,
+        network_number: 0,
+        mac,
+        ip: [0; 4],
+        ipv6: [0; 16],
+        udp_port: 0,
+        sc: None,
+    })
 }
 
 /// A refusal of the identity rule for a port of the database, named as the

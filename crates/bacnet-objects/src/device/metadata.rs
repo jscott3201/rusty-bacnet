@@ -172,8 +172,8 @@ pub(super) fn for_object(object: &DeviceObject) -> Cow<'_, [PropertyMetadata]> {
         ]);
     }
     // Table 12-13 footnote 21: a device with a BACnet/SC port has a
-    // Device_UUID (#2852).
-    if object.sc_device {
+    // Device_UUID (#2852), declared by the identity or held by the database.
+    if object.sc_device || object.sc_port_held {
         for row in rows.to_mut() {
             if row.property_identifier == P::DEVICE_UUID {
                 row.presence_condition = Some(PropertyPresenceCondition::BacnetScDevice);

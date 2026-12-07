@@ -322,8 +322,10 @@ impl PooledDirect {
 /// the socket is dropped (Annex AB.6.2.2, #2520). Each send is bounded.
 pub(super) enum LinkEnd {
     /// This node ended it (a stop, a replacement, the idle TTL, a write
-    /// that failed or was cut short): Disconnect-Request, a wait of at most
-    /// the disconnect wait for its answer, then close 1000.
+    /// that failed or was cut short): Disconnect-Request, a wait for its
+    /// answer, then close 1000. A worker waits at most the disconnect wait
+    /// (a stop's budget cuts it short); a dial that gives up the socket
+    /// waits at most the close grace, as a send is waiting on it.
     Retired,
     /// After answering the peer's Disconnect-Request: close 1000.
     Answered,
@@ -338,11 +340,13 @@ pub(super) enum LinkEnd {
 }
 
 impl LinkEnd {
+    /// Send what this end calls for: each send within `wait`, and the
+    /// answer to a Disconnect-Request awaited at most `answer_wait`.
     pub(super) async fn say_goodbye<W: WebSocketPort>(
         self,
         ws: &DirectSocket<W>,
         wait: std::time::Duration,
-        disconnect_wait: std::time::Duration,
+        answer_wait: std::time::Duration,
     ) {
         let status = match self {
             Self::Retired => {
@@ -357,7 +361,7 @@ impl LinkEnd {
                             }
                         }
                     };
-                    let _ = tokio::time::timeout(disconnect_wait, answered).await;
+                    let _ = tokio::time::timeout(answer_wait, answered).await;
                 }
                 Some(CLOSE_NORMAL)
             }

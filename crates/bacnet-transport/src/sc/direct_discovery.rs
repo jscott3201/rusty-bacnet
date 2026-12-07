@@ -764,8 +764,12 @@ impl<W: WebSocketPort> DirectShared<W> {
                 continue;
             }
             // A connected socket this dial gives up from here on ends in
-            // order: Disconnect-Request, then close 1000 (#2520).
+            // order: Disconnect-Request, then close 1000 (#2520). The send
+            // waits for its answer at most the close grace, not the
+            // configured disconnect wait: no stop budget bounds this path,
+            // and it holds a dial permit and a socket permit (#2852).
             let goodbye = super::direct_pool::LinkEnd::Retired;
+            let goodbye_wait = wait.min(super::CLOSE_GRACE);
             let identity = {
                 let p = probe.lock().await;
                 (p.hub_vmac == Some(dest)).then(|| {
@@ -781,11 +785,15 @@ impl<W: WebSocketPort> DirectShared<W> {
                 })
             };
             let Some(identity) = identity else {
-                goodbye.say_goodbye(&ws, wait, disconnect_wait).await;
+                // The URI answers with another VMAC: it backs off as after
+                // any failed dial, so the next sends go by the hub without
+                // dialling it again at once (#2852).
+                goodbye.say_goodbye(&ws, wait, goodbye_wait).await;
+                self.note_direct_failure(&uri).await;
                 continue;
             };
             let Some((limits, local_limits, uuid, local_uuid, local_vmac)) = identity else {
-                goodbye.say_goodbye(&ws, wait, disconnect_wait).await;
+                goodbye.say_goodbye(&ws, wait, goodbye_wait).await;
                 return Err(Failure::Unavailable);
             };
             let mut socket = Some(ws);
@@ -855,7 +863,7 @@ impl<W: WebSocketPort> DirectShared<W> {
             let pooled = match (pooled, socket) {
                 (Ok(pooled), _) => pooled,
                 (Err(failure), Some(ws)) => {
-                    goodbye.say_goodbye(&ws, wait, disconnect_wait).await;
+                    goodbye.say_goodbye(&ws, wait, goodbye_wait).await;
                     // The other holder's member may stay for long, so this
                     // URI backs off on the redial curve, as after a failed
                     // handshake: 200 ms, doubling to at most 5 s. A send in

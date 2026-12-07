@@ -33,6 +33,23 @@ impl ScPortStatus for View {
     }
 }
 
+/// A link that drew another VMAC after a hub refused its own as taken.
+struct Redrawn;
+const REDRAWN: [u8; 6] = [0x0d; 6];
+impl ScPortStatus for Redrawn {
+    fn hub_connector_state(&self) -> ScHubConnectorState {
+        ScHubConnectorState::CONNECTED_TO_PRIMARY
+    }
+    fn vmac(&self) -> Option<[u8; 6]> {
+        Some(REDRAWN)
+    }
+    fn settings(&self) -> Option<ScPortSettings> {
+        let mut settings = ScPortSettings::default();
+        settings.device_uuid = UUID;
+        Some(settings)
+    }
+}
+
 fn file_oid(instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::FILE, instance).unwrap()
 }
@@ -356,13 +373,117 @@ fn a_supplied_database_is_checked_as_the_identity_is() {
             .unwrap_err();
         assert!(error.to_string().contains("needs a Device_UUID"), "{error}");
     }
-    // The configured VMAC is compared, not the one the link reports now.
-    db.publish_sc_ports_internal(Some(std::sync::Arc::new(View(UUID))), &pems(), UUID)
+    // The configured VMAC is compared, not the one the link reports now: a
+    // port lent a link that drew another VMAC still passes the next start's
+    // check against the configured one, and reads the drawn one.
+    db.publish_sc_ports_internal(Some(std::sync::Arc::new(Redrawn)), &pems(), UUID)
         .unwrap();
+    db.check_sc_ports_internal(true, Some(&VMAC), UUID).unwrap();
+    let port = db.get(&ObjectIdentifier::new(ObjectType::NETWORK_PORT, 2).unwrap());
+    assert_eq!(
+        port.unwrap().read_property(P::MAC_ADDRESS, None).unwrap(),
+        PropertyValue::OctetString(REDRAWN.to_vec())
+    );
     assert!(db.holds_sc_port());
     let empty = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
     assert!(!empty.holds_sc_port());
     empty
         .check_sc_ports_internal(true, Some(&VMAC), [0; 16])
         .unwrap();
+}
+
+/// A publication refused at the third File changes no File: each is checked
+/// as `add` will take it before the first is replaced, whether another
+/// object holds the third's instance or its name (#2852).
+#[test]
+fn a_publication_refused_at_the_third_file_changes_none() {
+    const RENEWED: &[u8] =
+        b"-----BEGIN CERTIFICATE-----\nTm90IHRoZSBzYW1lIGJsb2Nr\n-----END CERTIFICATE-----\n";
+    let renewed = ScCertificatePems {
+        operational: Some(RENEWED.to_vec()),
+        ..ScCertificatePems::default()
+    };
+    let third = file_oid(DEFAULT_FILES[2]);
+    for by_name in [false, true] {
+        let mut db = at_24();
+        db.publish_sc_ports_internal(None, &pems(), [0; 16])
+            .unwrap();
+        // The third certificate File gives way to an application's own.
+        assert!(db.remove(&third).unwrap().is_some());
+        let mine = if by_name {
+            FileObject::new(10, "port-2-issuer-certificate-2", "text/plain").unwrap()
+        } else {
+            FileObject::new(DEFAULT_FILES[2], "mine", "text/plain").unwrap()
+        };
+        db.add(Box::new(mine)).unwrap();
+        let before = db.find_by_type(ObjectType::FILE);
+        assert!(
+            db.publish_sc_ports_internal(None, &renewed, [0; 16])
+                .is_err(),
+            "by name: {by_name}"
+        );
+        assert_eq!(db.find_by_type(ObjectType::FILE), before);
+        let first = db.get(&file_oid(DEFAULT_FILES[0])).unwrap();
+        let stored = first.file_storage().unwrap().read_stream(0, 4096).unwrap();
+        assert_eq!(stored.data, PEM, "by name: {by_name}");
+    }
+}
+
+/// The database refuses 24 for an SC port whose own check doesn't, as a
+/// wrapper that passes no claim on: when the claim is raised, and when the
+/// port comes into a database claiming 24 (#2852).
+#[test]
+fn the_database_refuses_24_for_a_port_that_does_not_itself() {
+    use crate::database::test_wrapper::Plain;
+    let deaf = || {
+        let mut port: Box<dyn BACnetObject> = sc_port(2);
+        Plain::deaf(&mut port);
+        port
+    };
+    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
+    db.add(deaf()).unwrap();
+    let error = db.set_protocol_revision(ProtocolRevision::R24).unwrap_err();
+    assert!(is_secure_connect_refusal(&error), "{error:?}");
+    assert_eq!(db.protocol_revision(), ProtocolRevision::R23);
+
+    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R24);
+    let error = db.add(deaf()).unwrap_err();
+    assert!(is_secure_connect_refusal(&error), "{error:?}");
+    assert!(db.find_by_type(ObjectType::NETWORK_PORT).is_empty());
+}
+
+/// A Device beside an SC port the database holds, though its identity
+/// declares none, has Device_UUID required (Table 12-13, footnote 21): the
+/// port added after the Device or before it, and not once it is removed.
+#[test]
+fn a_held_sc_port_makes_the_device_uuid_required() {
+    let identity = DeviceIdentity::new(2852, 42)
+        .unwrap()
+        .with_protocol_revision(ProtocolRevision::R23)
+        .with_device_uuid(UUID)
+        .with_bip_port(1, 10, Ipv4Addr::LOCALHOST, 47808)
+        .unwrap();
+    let device = identity.device_oid();
+    let uuid_required = |db: &ObjectDatabase| {
+        db.get(&device)
+            .unwrap()
+            .property_metadata()
+            .iter()
+            .find(|row| row.property_identifier == P::DEVICE_UUID)
+            .is_some_and(|row| row.is_required())
+    };
+    let port = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 2).unwrap();
+    let mut db = identity.build_database().unwrap();
+    assert!(!uuid_required(&db));
+    db.add(sc_port(2)).unwrap();
+    assert!(uuid_required(&db));
+    db.remove(&port).unwrap();
+    assert!(!uuid_required(&db));
+
+    // The Device comes in after the port.
+    let taken = db.remove(&device).unwrap().unwrap();
+    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
+    db.add(sc_port(2)).unwrap();
+    db.add(taken).unwrap();
+    assert!(uuid_required(&db));
 }

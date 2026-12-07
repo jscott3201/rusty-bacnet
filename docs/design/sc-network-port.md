@@ -326,7 +326,20 @@ As built (PR 1):
   it. MAC_Address reads the VMAC of the link's latest connection at every
   claim, so a VMAC drawn after a duplicate refusal shows.
 - The disconnect wait is capped at stop by the transport's two-second stop
-  budget, and a retired direct connection now waits for it too.
+  budget, and a retired outbound direct connection's worker now waits for
+  it too. A send that gives up a direct dial (a peer that answers as
+  another node, or one the pool can't take) still waits at most the close
+  grace, since no stop budget bounds that path and the send holds a dial
+  and a socket permit; a dialled URI that answers as another node now
+  backs off as a failed dial does. Accepted direct connections keep the
+  close grace.
+- Three surfaces of §8 differ from the plan. The TUI SC pane shows no
+  port instance: the TUI's client runs no local device, so it has no
+  Network Port to name. Python takes no accept-URI keyword: the rows come
+  from the link's view, and a Python node runs no direct listener (the
+  #2886 rule), so there is nothing for the keyword to set. A Python
+  server registers its SC port through `add_sc_network_port`, opt-in as
+  `add_bip_network_port` is, rather than on its own.
 
 ## 5. The status feed
 
@@ -1067,8 +1080,8 @@ same registration.
 
 | Surface | PR 1 | PR 2 | PR 3 |
 |---|---|---|---|
-| Python | `BACnetServer` over SC and `ScEndpoint` register the SC port with its profile (keywords for the three File instances and the accept URIs); `protocol_revision=24` still refused | status rows readable as typed values (`ScHubConnection` and friends) | `sc_port_change_policy` keyword (callable or `"deny_all"`, the default) and `sc_certificate_storage` on the server and endpoint builders; the SC port API (stage, validate, activate); Command and File writes from the client |
-| CLI / TUI | `read` shows the new rows; the TUI SC pane shows the port's instance | decoded status rows in `read` and in the SC pane, next to `sc-check`'s own view | an `sc-cert` command with stage, validate and activate steps, person-only (T3); it sets File_Size to 0 before each certificate write and warns when the path to the device goes through a hub |
+| Python | `BACnetServer.add_sc_network_port` (opt-in) and `ScEndpoint` register the SC port with its profile (keywords for the three File instances); `protocol_revision=24` still refused | status rows readable as typed values (`ScHubConnection` and friends) | `sc_port_change_policy` keyword (callable or `"deny_all"`, the default) and `sc_certificate_storage` on the server and endpoint builders; the SC port API (stage, validate, activate); Command and File writes from the client |
+| CLI / TUI | `read` shows the new rows | decoded status rows in `read` and in the SC pane, next to `sc-check`'s own view | an `sc-cert` command with stage, validate and activate steps, person-only (T3); it sets File_Size to 0 before each certificate write and warns when the path to the device goes through a hub |
 | MCP | the rows in property reads | decoded status rows | no writes: Command stays outside MCP, and a plan grant never covers a write whose tier comes from the object type |
 | PICS | Network Port rows for SC at the claim; claim 24 on SC still refused | the optional status rows listed | the writable rows, the supported command values, the policy default, the storage requirement, and a lent hub's refusal |
 | bacnet-ops | none | decoders and labels for the four constructed types and BACnetHealth (raw octets only as a fallback) | the stage-validate-activate flow as a typed client call, for the CLI and Python |

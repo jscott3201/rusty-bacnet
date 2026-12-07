@@ -236,6 +236,10 @@ pub struct DeviceObject {
     /// Whether the identity declares a BACnet/SC port, which makes
     /// Device_UUID required (Table 12-13 footnote 21, #2852).
     sc_device: bool,
+    /// Whether the database holding this Device holds a BACnet/SC port,
+    /// which does the same (#2852): one an application adds, or a
+    /// database it supplies.
+    sc_port_held: bool,
 }
 
 impl DeviceObject {
@@ -400,7 +404,14 @@ impl DeviceObject {
                 .network_ports()
                 .iter()
                 .any(crate::device_identity::NetworkPortEntry::is_sc_port),
+            sc_port_held: false,
         })
+    }
+
+    /// Note whether the database holding this Device holds a BACnet/SC
+    /// port; the database tells it as ports come and go (#2852).
+    pub(crate) fn set_sc_port_held_internal(&mut self, held: bool) {
+        self.sc_port_held = held;
     }
 
     /// Build with application-owned Tags storage. Saved Tags override configured

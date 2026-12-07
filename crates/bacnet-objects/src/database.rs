@@ -235,6 +235,7 @@ impl ObjectDatabase {
             self.list_renamed(&oid);
         }
         self.membership_changed(oid, true);
+        self.sc_port_membership_changed(oid);
         Ok(())
     }
 
@@ -243,14 +244,29 @@ impl ObjectDatabase {
     /// itself. A caller holding objects it can't rebuild checks here before
     /// it hands one over (#2752).
     pub fn check_addable(&self, object: &(dyn BACnetObject + 'static)) -> Result<(), Error> {
+        self.check_addable_over(object, false)
+    }
+
+    /// [`check_addable`](Self::check_addable), for `object` going in where
+    /// a certificate File is taken out first when `over_certificate_file`,
+    /// as a publication of BACnet/SC ports does: that File's hold while the
+    /// database is served doesn't stand in its way.
+    fn check_addable_over(
+        &self,
+        object: &(dyn BACnetObject + 'static),
+        over_certificate_file: bool,
+    ) -> Result<(), Error> {
         let identifier = object.object_identifier();
         ObjectIdentifier::new_addressable(identifier.object_type(), identifier.instance_number())?;
         self.check_network_port_membership(&identifier)?;
-        self.check_certificate_file_membership(&identifier)?;
+        if !over_certificate_file {
+            self.check_certificate_file_membership(&identifier)?;
+        }
         self.check_audit_membership(&identifier, true)?;
         // A name in use by a *different* object.
         self.check_name_available(&identifier, object.object_name())?;
-        self.check_claim(object)
+        self.check_claim(object)?;
+        self.check_sc_port_claim(object)
     }
 
     /// Look up an object by its name. O(1) via the name index.
@@ -467,6 +483,7 @@ impl ObjectDatabase {
         self.audit_membership_changed(*oid, false);
         self.end_removed(*oid, obj.as_mut());
         self.membership_changed(*oid, false);
+        self.sc_port_membership_changed(*oid);
         Some(obj)
     }
 

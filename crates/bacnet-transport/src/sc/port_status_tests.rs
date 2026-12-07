@@ -150,3 +150,90 @@ async fn a_stop_waits_as_long_as_the_disconnect_wait_says() {
     let (_hub, closes) = answer.await.unwrap();
     assert_eq!(*closes.lock().unwrap(), [Some(1000)]);
 }
+
+/// A hub that never answers the Disconnect-Request holds a stop no longer
+/// than the stop's own budget, however long the disconnect wait: 300 s here.
+#[tokio::test(start_paused = true)]
+async fn a_silent_hub_holds_a_stop_no_longer_than_its_budget() {
+    let (socket, probe) = recorder();
+    let mut transport = ScTransport::new(socket, NODE_VMAC)
+        .with_device_uuid([1; 16])
+        .with_disconnect_wait(Duration::from_secs(300));
+    let (started, ()) = tokio::join!(transport.start(), hub_accept(&probe.hub, [0x10; 6]));
+    let _rx = started.unwrap();
+    let hub = probe.hub;
+    let silent = tokio::spawn(async move {
+        disconnect_request(&hub).await;
+        hub
+    });
+    let began = Instant::now();
+    transport.stop().await.unwrap();
+    let took = began.elapsed();
+    assert!(
+        took >= crate::sc::CLOSE_GRACE
+            && took <= crate::sc::lifecycle::STOP_SEND_BUDGET + crate::sc::CLOSE_GRACE,
+        "{took:?}"
+    );
+    let _hub = silent.await.unwrap();
+    assert_eq!(*probe.closes.lock().unwrap(), [Some(1000)]);
+}
+
+/// A retired outbound direct link waits for its Disconnect-ACK as long as
+/// the disconnect wait says, past the 1 s close grace (#2852).
+#[tokio::test(start_paused = true)]
+async fn a_retired_direct_link_waits_as_long_as_the_disconnect_wait_says() {
+    use crate::sc::direct_membership::{Claim, DirectMembership, DirectRole};
+    use crate::sc::direct_pool::PooledDirect;
+    use crate::sc::direct_socket::DirectSocket;
+    const ANSWER_AFTER: Duration = Duration::from_millis(1_500);
+    let (socket, probe) = recorder();
+    let owner = std::sync::Arc::new(DirectMembership::default());
+    let member = owner
+        .reserve(
+            Claim::unverified([2; 16], [2; 6]),
+            [1; 16],
+            [1; 6],
+            DirectRole::Outbound,
+            16,
+        )
+        .unwrap()
+        .commit();
+    let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+    let (pooled, worker) = PooledDirect::start(
+        DirectSocket::Custom(socket),
+        member,
+        permits.try_acquire_owned().unwrap(),
+        #[cfg(feature = "sc-tls")]
+        None,
+        (1476, 1476),
+        (30_000, 60_000),
+        Duration::from_secs(3),
+    );
+    pooled.member.retire();
+    let request = disconnect_request(&probe.hub).await;
+    let asked = Instant::now();
+    tokio::time::sleep(ANSWER_AFTER).await;
+    assert_eq!(probe.closes(), [], "closed before the ACK");
+    let ack = ScMessage {
+        function: ScFunction::DisconnectAck,
+        message_id: request.message_id,
+        originating_vmac: None,
+        destination_vmac: None,
+        dest_options: Vec::new(),
+        data_options: Vec::new(),
+        payload: bytes::Bytes::new(),
+    };
+    let mut buf = bytes::BytesMut::new();
+    encode_sc_message(&mut buf, &ack);
+    probe.hub.send(&buf).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    let took = asked.elapsed();
+    assert!(
+        took >= ANSWER_AFTER && took < Duration::from_secs(3),
+        "{took:?}"
+    );
+    assert_eq!(probe.closes(), [Some(1000)]);
+}

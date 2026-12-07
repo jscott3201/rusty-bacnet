@@ -99,3 +99,61 @@ async fn a_direct_dial_closes_the_socket_it_gives_up() {
         direct.disable();
     }
 }
+
+/// A send that dials a URI whose server accepts as another node and never
+/// answers the Disconnect-Request waits at most the close grace for it, not
+/// a 300 s disconnect wait, and the URI then backs off, so the next send
+/// goes by the hub without dialling it again (#2852).
+#[tokio::test(start_paused = true)]
+async fn a_dial_to_another_node_gives_up_within_the_close_grace() {
+    const URI: &str = "wss://peer.example/sc";
+    let (dialled_tx, mut dialled) = tokio::sync::mpsc::unbounded_channel::<Probe>();
+    let direct = DirectShared::<Recorder>::new(Arc::new(DirectMembership::default()));
+    *direct.dialer.lock().await = Some(DirectDialer::Custom(Arc::new(move |_uri| {
+        let (socket, probe) = recorder();
+        let _ = dialled_tx.send(probe);
+        Box::pin(async move { Ok(socket) })
+    })));
+    let (asked_tx, asked) = tokio::sync::oneshot::channel();
+    let peer = tokio::spawn(async move {
+        let probe = dialled.recv().await.unwrap();
+        let request = decode_sc_message(&probe.hub.recv().await.unwrap()).unwrap();
+        let mut accept = vec![0x33; 6];
+        accept.extend_from_slice(&[0x44; 16]);
+        accept.extend_from_slice(&[0x05, 0xc4, 0x05, 0xc4]);
+        let wire = reply(ScFunction::ConnectAccept, request.message_id, accept);
+        probe.hub.send(&wire).await.unwrap();
+        let goodbye = decode_sc_message(&probe.hub.recv().await.unwrap()).unwrap();
+        assert_eq!(goodbye.function, ScFunction::DisconnectRequest);
+        let _ = asked_tx.send(());
+        // Never answered; the socket stays open while the probe lives.
+        probe
+    });
+    let mut conn = ScConnection::new(LOCAL, [1; 16]);
+    conn.state = ScConnectionState::Connected;
+    let conn = Arc::new(Mutex::new(conn));
+    let timing = DirectTiming {
+        connect_timeout_ms: 5_000,
+        heartbeat_ms: (30_000, 60_000),
+        disconnect_wait: Duration::from_secs(300),
+    };
+    let uris = [URI.to_owned()];
+    let began = tokio::time::Instant::now();
+    let sent = direct
+        .try_direct_uris(&uris, REMOTE, &[1, 0, 0x30], &[], &conn, timing)
+        .await;
+    let took = began.elapsed();
+    assert!(sent.is_err(), "no route to another node");
+    asked.await.expect("the dial asked to disconnect");
+    assert!(took <= crate::sc::CLOSE_GRACE * 2, "{took:?}");
+    assert!(direct.test_is_backed_off(URI).await, "the URI backs off");
+    let _probe = peer.await.unwrap();
+    // The next send finds no URI to dial: it fails at once, for the hub.
+    let again = tokio::time::Instant::now();
+    let sent = direct
+        .try_direct_uris(&uris, REMOTE, &[1, 0, 0x30], &[], &conn, timing)
+        .await;
+    assert!(sent.is_err());
+    assert_eq!(again.elapsed(), Duration::ZERO);
+    direct.disable();
+}
