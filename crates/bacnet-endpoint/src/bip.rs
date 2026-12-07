@@ -46,6 +46,7 @@ use std::sync::Arc;
 
 use bacnet_transport::bbmd_lookup::BbmdResolver;
 use bacnet_transport::bip::{BipMode, BipMulticast, BipTransport};
+use bacnet_transport::link::{BipLink, LinkNode, OpenLink};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 
@@ -294,6 +295,14 @@ impl BipEndpointBuilder {
     /// Network Port registration, source Audit route data or a Device
     /// storage path. Those require [`build_session`](Self::build_session).
     pub fn build_transport(self) -> Result<BipTransport, Error> {
+        self.open_link().map(|open| open.transport)
+    }
+
+    /// Opens this builder's B/IP link through its link spec
+    /// ([`BipLink`], #2928): the transport with every pre-start control
+    /// applied, and its handles. Refuses what
+    /// [`build_transport`](Self::build_transport) refuses.
+    fn open_link(self) -> Result<OpenLink<BipTransport>, Error> {
         if self.registered_network_port.is_some() {
             return Err(Error::invalid_config(
                 "Network Port registration requires build_session()",
@@ -309,18 +318,17 @@ impl BipEndpointBuilder {
                 "source Audit route data requires build_session()",
             ));
         }
-        let mut transport = BipTransport::new(self.interface, self.port, self.broadcast_address);
-        transport.set_share_port_by_address(self.share_port_by_address);
-        transport.set_share_wildcard_port(self.share_wildcard_port);
-        transport.set_mode(self.mode);
-        if self.release_previous_bbmd {
-            transport.set_release_previous_bbmd(true);
-        }
+        let mut link = BipLink::new(self.interface, self.port, self.broadcast_address)
+            .share_port_by_address(self.share_port_by_address)
+            .share_wildcard_port(self.share_wildcard_port)
+            .mode(self.mode)
+            .multicast(self.multicast)
+            .release_previous_bbmd(self.release_previous_bbmd);
         if let Some(resolver) = self.bbmd_resolver {
-            transport.set_bbmd_resolver(resolver);
+            link = link.bbmd_resolver(resolver);
         }
-        transport.set_multicast(self.multicast)?;
-        Ok(transport)
+        // A B/IP link reads nothing of the node's identity.
+        link.open_now(LinkNode::silent())
     }
 
     /// Builds an unstarted session (caller drives `start()`/`stop()` once).
@@ -355,18 +363,15 @@ impl BipEndpointBuilder {
     ) -> Result<EndpointSession<U>, StartError> {
         let mut handles = None;
         let mut endpoint = self.compose(|builder| {
-            let transport = builder.build_transport()?;
-            handles = Some((
-                transport.bvlc_client_status(),
-                transport.bvlc_table_reader(),
-                transport.frame_tap().clone(),
-            ));
-            Ok(wrap(transport))
+            let open = builder.open_link()?;
+            handles = Some(open.handles);
+            Ok(wrap(open.transport))
         })?;
-        if let Some((status, tables, frame_tap)) = handles {
-            endpoint.bip_status = Some(status);
-            endpoint.bip_tables = Some(tables);
-            endpoint.frame_tap = Some(frame_tap);
+        if let Some(handles) = handles {
+            let bip = handles.bip;
+            endpoint.bip_status = bip.as_ref().map(|bip| bip.status.clone());
+            endpoint.bip_tables = bip.map(|bip| bip.tables);
+            endpoint.frame_tap = handles.frame_tap;
         }
         Ok(endpoint)
     }

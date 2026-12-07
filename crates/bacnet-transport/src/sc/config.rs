@@ -172,3 +172,7 @@ impl<W: WebSocketPort> ScTransport<W> {
         self.state_tx.subscribe()
     }
 }
+
+#[cfg(test)]
+#[path = "link_spec_tests.rs"]
+mod link_spec_tests;

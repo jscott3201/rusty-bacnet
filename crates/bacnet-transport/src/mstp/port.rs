@@ -600,3 +600,7 @@ impl SerialPort for LoopbackSerial {
 #[cfg(test)]
 #[path = "port_abort_tests.rs"]
 mod abort_tests;
+
+#[cfg(test)]
+#[path = "link_spec_tests.rs"]
+mod link_spec_tests;

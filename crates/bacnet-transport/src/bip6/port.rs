@@ -899,3 +899,7 @@ impl Drop for Bip6Transport {
         self.resolver.clear();
     }
 }
+
+#[cfg(test)]
+#[path = "link_spec_tests.rs"]
+mod link_spec_tests;

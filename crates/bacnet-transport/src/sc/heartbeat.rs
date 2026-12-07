@@ -48,7 +48,7 @@ pub(super) fn ack_matches_outstanding(msg: &ScMessage, expected_message_id: Opti
         && msg.payload.is_empty()
 }
 
-pub(super) fn validate_heartbeat_timing_ms(interval_ms: u64, timeout_ms: u64) -> Result<(), Error> {
+pub(crate) fn validate_heartbeat_timing_ms(interval_ms: u64, timeout_ms: u64) -> Result<(), Error> {
     if !(3_000..=300_000).contains(&interval_ms) {
         return Err(Error::InvalidConfig(
             Refusal::new(

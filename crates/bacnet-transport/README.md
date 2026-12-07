@@ -85,6 +85,12 @@ matches need a wildcard because the enum is non-exhaustive. Use
 `port::TransportPort` for a generic transport boundary. NPDU construction,
 APDU delivery and routing between networks belong to `bacnet-network`.
 
+`link` has one spec per data link (`BipLink`, `Bip6Link` with `ipv6`,
+`ScHubLink` with `sc-tls`, `ScSocketLink`, `MstpLink`, and `Prebuilt` for a
+transport built by hand) behind the `link::LinkSpec` trait. A spec holds the
+link's settings, checks them without I/O and opens the unstarted transport
+together with its handles, so a builder can be written once for every link.
+
 ## API documentation
 
 This README is also the crate's Rust documentation landing page. The docs.rs

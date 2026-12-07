@@ -949,6 +949,8 @@ mod foreign_lifecycle_tests;
 #[cfg(test)]
 mod foreign_retarget_tests;
 #[cfg(test)]
+mod link_spec_tests;
+#[cfg(test)]
 mod registration_schedule_tests;
 #[cfg(test)]
 mod registration_status_tests;
