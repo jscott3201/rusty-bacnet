@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime};
 use tokio::time::Instant;
 
 use bacnet_client::client::{
-    CovPropertySubscription, ManagedCOVSubscription, ManagedCOVSubscriptionOptions, Station,
+    CovPropertySubscription, ManagedCovSubscription, ManagedCovSubscriptionOptions, Station,
 };
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ErrorCode, ObjectType, PropertyIdentifier};
@@ -101,7 +101,7 @@ pub(super) enum Outcome {
     /// Not asked: the hub's settings poll every point.
     PollOnly,
     /// Asked: the subscription, or the device's refusal or silence.
-    Asked(Result<ManagedCOVSubscription, Error>),
+    Asked(Result<ManagedCovSubscription, Error>),
 }
 
 /// The properties `point` reads, each with its element: for a poll, and
@@ -362,11 +362,11 @@ async fn subscribe<T: TransportPort + 'static>(
     (target, address): (Station, &DeviceAddress),
     process: u32,
     point: &Point,
-) -> Result<ManagedCOVSubscription, Error> {
+) -> Result<ManagedCovSubscription, Error> {
     let options = &inner.options;
     let client = inner.client.low_level();
     let limits = inner.client.limits();
-    let managed = ManagedCOVSubscriptionOptions::default()
+    let managed = ManagedCovSubscriptionOptions::default()
         .with_renewal_margin(options.renewal_margin)
         .with_renewal_gate(limits.gate(address));
     // The first request goes under this turn; renewals take the gate
@@ -628,7 +628,7 @@ pub(super) async fn cancel<T: TransportPort + 'static>(
     process: u32,
     (point, address): (Point, DeviceAddress),
     target: Station,
-    managed: Option<ManagedCOVSubscription>,
+    managed: Option<ManagedCovSubscription>,
 ) -> bool {
     let client = inner.client.low_level();
     let limits = inner.client.limits();
