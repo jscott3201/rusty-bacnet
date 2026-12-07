@@ -1,6 +1,6 @@
 ---
 section: Fixed
 ---
-- `Client::shutdown_watches` now waits for the last task of every watch hub
-  that ended with its last watch, so once it returns no watch task holds the
-  low-level client and it can be taken back and stopped (#3007).
+- `Client::shutdown_watches` now also waits for the notification receiver
+  and schedulers of a watch hub that ended with its last watch, so those no
+  longer hold the low-level client after it returns (#3007).

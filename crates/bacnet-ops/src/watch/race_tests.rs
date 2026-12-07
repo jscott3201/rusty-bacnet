@@ -97,7 +97,7 @@ async fn two_controls_race(other: bool) {
     // holds it.
     assert_eq!(watch.control().remove([&two]).unwrap(), 1);
     table_holds(&lab, if other { 2 } else { 1 }).await;
-    // While the watches hold their hub (see `Lab::stop`).
+    // Joins the hub's tasks, its receiver included (see `Lab::stop`).
     assert!(lab.client.shutdown_watches(wait).await);
     drop((watch, keeper, device));
     let lab = Arc::try_unwrap(lab).ok().expect("the lab's last holder");

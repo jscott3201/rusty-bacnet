@@ -206,7 +206,8 @@ async fn a_waiting_next_ends_when_the_hub_shuts_down() {
         seen
     });
     tokio::task::yield_now().await;
-    lab.client.shutdown_watches(Duration::from_secs(2)).await;
+    // True, or a renewal it aborts could outlast it (see `Lab::stop`).
+    assert!(lab.client.shutdown_watches(wait).await);
     let seen = tokio::time::timeout(wait, reader)
         .await
         .expect("the waiting next ended")

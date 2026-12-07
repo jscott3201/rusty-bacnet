@@ -108,13 +108,16 @@ impl<T: TransportPort + 'static> Client<T> {
     /// the cancels, all hubs at once. True when every cancel finished in
     /// time; the subscriptions of the others lapse with their lifetime.
     ///
-    /// Whatever it returns, every task of the client's hubs has ended by
-    /// then, so none holds the low-level client: those of a hub that ended
-    /// with its last watch too, whose receiver goes a moment after the hub
-    /// (#3007). Each task left is aborted and then joined, and an aborted
-    /// task ends at its next poll, so the joins wait on the runtime, not on
-    /// the task's work, and the call keeps to `wait` as before. A watch
-    /// made after makes a new hub.
+    /// Whatever it returns, the hubs' own tasks, their notification
+    /// receivers and device schedulers, have ended by then, those of a hub
+    /// that ended with its last watch too, whose receiver goes a moment
+    /// after the hub (#3007). Each task left is aborted and then joined, and
+    /// an aborted task ends at its next poll, so the joins wait on the
+    /// runtime, not on the task's work, and the call keeps to `wait` as
+    /// before. A subscription's renewal is not one of them: one stopped
+    /// without a join (its scheduler aborted past `wait`, or its point
+    /// moved or left to lapse) lets go of the low-level client a moment
+    /// later. A watch made after makes a new hub.
     pub async fn shutdown_watches(&self, wait: Duration) -> bool {
         let (hubs, tasks) = lock(&self.shared.watch_pool).drain();
         let mut shutting = tokio::task::JoinSet::new();

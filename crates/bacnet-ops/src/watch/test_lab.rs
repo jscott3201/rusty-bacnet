@@ -793,12 +793,14 @@ impl Lab {
 
     /// Shut the lab's hub, take the low-level client back and stop it, then
     /// the device. Nothing else may hold the client by then. A pooled hub
-    /// left to end with its last watch lets go of its own state first and
+    /// that ends with its last watch lets go of its own state first and
     /// leaves its notification receiver, which holds the low-level client,
-    /// to end on its next poll, with no handle to wait on (#3007). Paused
-    /// time sees it end in [`settle`]; a test on real threads shuts the
-    /// client's watches down while a watch still holds the hub, since
-    /// [`Hub::shutdown`] joins every task of its own.
+    /// to end on its next poll (#3007). Paused time sees it end in
+    /// [`settle`]; a test on real threads first awaits
+    /// [`Client::shutdown_watches`], which joins the tasks of the client's
+    /// hubs, those already ended included, and asserts it true: past its
+    /// wait, a subscription's renewal it aborts lets go of the client only
+    /// a moment later.
     pub(super) async fn stop(self) {
         assert!(self.hub.shutdown(Duration::from_secs(30)).await);
         drop(self.hub);

@@ -125,7 +125,7 @@ async fn a_removal_beside_a_waiting_next_lets_nothing_through_after() {
         .expect("the reader saw the last change")
         .unwrap();
     assert!(late.is_empty(), "after the removal: {late:?}");
-    // While the watch holds its hub (see `Lab::stop`).
+    // Joins the hub's tasks, its receiver included (see `Lab::stop`).
     assert!(lab.client.shutdown_watches(wait).await);
     drop((watch, control, device));
     let lab = Arc::try_unwrap(lab).ok().expect("the lab's last holder");
