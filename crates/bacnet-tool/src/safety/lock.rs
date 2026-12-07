@@ -7,17 +7,23 @@
 //! holds the lock, `bacnet tui (pid 4242)`, where the platform lets it read
 //! a locked file (Windows does not).
 //!
-//! Beside it, `serving.lock` marks a profile served (#2979): a TUI session
-//! and `bacnet mcp serve` hold it shared from before they build the
-//! profile's transport until it has stopped, since that transport, the
-//! profile's own address or identity on the network, is up all that time,
-//! idle or not, while a server takes `ledger.lock` only for each write and
-//! a TUI that lost it holds none. A one-shot write, which builds that same
-//! transport, takes it exclusive ([`alone`]) and so is refused meanwhile.
+//! Beside it, `serving.lock` marks a profile served (#2979), by one front
+//! end at a time (#3038). A TUI session and `bacnet mcp serve` hold it
+//! exclusive ([`serving`]) from before they build the profile's transport
+//! until it has stopped, since that transport, the profile's own address or
+//! identity on the network, is up all that time, idle or not, and a second
+//! one would contend for it (on BACnet/SC each would drop the other's hub
+//! connection in turn; on B/IP the second bind fails). A one-shot write,
+//! which builds that same transport, holds it too, so it is refused beside
+//! either and neither starts while it runs. A server takes `ledger.lock`
+//! only for each write and a TUI that lost it holds none, so the marker is
+//! a file of its own. Its holder names itself in it as in `ledger.lock`.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use super::FrontEnd;
 
 /// The lock file in the workspace.
 pub const FILE: &str = "ledger.lock";
@@ -32,92 +38,102 @@ pub struct WorkspaceLock {
 /// who holds it.
 pub fn lock(workspace: &Path, front_end: &str) -> Result<WorkspaceLock, String> {
     let path = workspace.join(FILE);
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let mut file = open(&path)?;
     match file.try_lock() {
         Ok(()) => {
-            // Best effort: it only helps the message another process shows.
-            let _ = file
-                .set_len(0)
-                .and_then(|()| write!(file, "{front_end} {}", std::process::id()))
-                .and_then(|()| file.flush());
+            sign(&mut file, front_end);
             Ok(WorkspaceLock { _file: file })
         }
-        Err(TryLockError::WouldBlock) => {
-            let holder = std::fs::read_to_string(&path)
-                .ok()
-                .and_then(|text| holder(&text));
-            Err(match holder {
-                Some((front_end, pid)) => {
-                    format!("this profile's ledger is in use by bacnet {front_end} (pid {pid})")
-                }
-                None => "this profile's ledger is in use by another bacnet process".into(),
-            })
-        }
+        Err(TryLockError::WouldBlock) => Err(match read_holder(&path) {
+            Some((front_end, pid)) => {
+                format!("this profile's ledger is in use by bacnet {front_end} (pid {pid})")
+            }
+            None => "this profile's ledger is in use by another bacnet process".into(),
+        }),
         Err(TryLockError::Error(error)) => Err(format!("cannot lock {}: {error}", path.display())),
     }
 }
 
-/// The marker a server on the profile holds, shared, for its whole run.
+/// The marker the one front end serving the profile holds for its run.
 pub const SERVING: &str = "serving.lock";
 
-/// A hold on a workspace's serving marker, shared ([`serving`]) or
-/// exclusive ([`alone`]); dropping it lets go.
+/// A hold on a workspace's serving marker ([`serving`]); dropping it lets
+/// go.
 #[derive(Debug)]
 pub struct Marker {
     _file: File,
 }
 
-/// Mark `workspace`'s profile served for as long as the hold lives, as a
-/// TUI session and `bacnet mcp serve` do from before they build its
-/// transport until it has stopped. Any number hold it at once, and the
-/// TUI's and the server's desks open beside it; only a one-shot write that
-/// has the profile to itself ([`alone`]) refuses it.
-pub fn serving(workspace: &Path) -> Result<Marker, String> {
-    let (file, path) = marker(workspace)?;
-    match file.try_lock_shared() {
-        Ok(()) => Ok(Marker { _file: file }),
-        Err(TryLockError::WouldBlock) => Err(format!(
-            "a one-shot bacnet write is running on this profile (it holds {}); try again once it \
-             ends",
-            path.display()
-        )),
-        Err(TryLockError::Error(error)) => Err(format!("cannot lock {}: {error}", path.display())),
-    }
-}
-
-/// Have `workspace`'s profile to itself for as long as the hold lives, as
-/// a one-shot write does: the transport it builds is the profile's own,
-/// which a session on the profile ([`serving`]) has up, idle or not.
-pub fn alone(workspace: &Path) -> Result<Marker, String> {
-    let (file, path) = marker(workspace)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Marker { _file: file }),
-        Err(TryLockError::WouldBlock) => Err(format!(
-            "a bacnet TUI or MCP server is connected on this profile, idle or not, with the \
-             profile's own transport (it holds {}); end that session first",
-            path.display()
-        )),
-        Err(TryLockError::Error(error)) => Err(format!("cannot lock {}: {error}", path.display())),
-    }
-}
-
-/// The serving marker in `workspace`, opened (made if missing).
-fn marker(workspace: &Path) -> Result<(File, PathBuf), String> {
+/// Serve `workspace`'s profile as `front_end`, and no other front end, for
+/// as long as the hold lives: a TUI session and `bacnet mcp serve` from
+/// before they build its transport until that has stopped, a one-shot
+/// write (`cli`) for the whole command. Another that asks meanwhile is
+/// refused, told which front end holds it and its process id, or on
+/// Windows, which can't read a locked file, only that another bacnet
+/// process does. The holder's own desks (the TUI's for its session, the
+/// server's for each write) open beside it without asking.
+pub fn serving(workspace: &Path, front_end: &FrontEnd) -> Result<Marker, String> {
     let path = workspace.join(SERVING);
+    let mut file = open(&path)?;
+    match file.try_lock() {
+        Ok(()) => {
+            sign(&mut file, front_end.name());
+            Ok(Marker { _file: file })
+        }
+        Err(TryLockError::WouldBlock) => {
+            let holder = match read_holder(&path) {
+                Some((front_end, pid)) => format!("{} (pid {pid})", described(&front_end)),
+                None => {
+                    "another bacnet process (a TUI session, bacnet mcp serve or a one-shot write)"
+                        .into()
+                }
+            };
+            Err(format!(
+                "this profile is served by {holder}, with the profile's own transport (it holds \
+                 {}); try again once that ends",
+                path.display()
+            ))
+        }
+        Err(TryLockError::Error(error)) => Err(format!("cannot lock {}: {error}", path.display())),
+    }
+}
+
+/// A front end, named in a refusal by what was run to start it.
+fn described(front_end: &str) -> String {
+    match front_end {
+        "tui" => "bacnet tui".into(),
+        "mcp" => "bacnet mcp serve".into(),
+        "cli" => "a one-shot bacnet write".into(),
+        other => format!("bacnet {other}"),
+    }
+}
+
+/// The lock file at `path`, opened (made if missing, never cut short).
+fn open(path: &Path) -> Result<File, String> {
     OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(&path)
-        .map(|file| (file, path.clone()))
+        .open(path)
         .map_err(|e| format!("cannot open {}: {e}", path.display()))
+}
+
+/// Write `front_end` and this process's id into the lock `file` just taken.
+/// Best effort: it only helps the message another process shows.
+fn sign(file: &mut File, front_end: &str) {
+    let _ = file
+        .set_len(0)
+        .and_then(|()| write!(file, "{front_end} {}", std::process::id()))
+        .and_then(|()| file.flush());
+}
+
+/// The front end and process id the lock file at `path` names, where it
+/// can be read: not on Windows while another process holds it.
+fn read_holder(path: &Path) -> Option<(String, u32)> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| holder(&text))
 }
 
 /// The front end and process id a lock file names: `tui 4242`, or a bare
@@ -140,57 +156,5 @@ fn holder(text: &str) -> Option<(String, u32)> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_second_holder_is_refused_until_the_first_lets_go() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = lock(dir.path(), "tui").unwrap();
-        let refused = lock(dir.path(), "mcp").unwrap_err();
-        assert!(refused.contains("in use"), "{refused}");
-        // Windows does not let another handle read a locked file.
-        #[cfg(unix)]
-        assert!(
-            refused.contains(&format!("bacnet tui (pid {})", std::process::id())),
-            "{refused}"
-        );
-        drop(first);
-        lock(dir.path(), "mcp").unwrap();
-    }
-
-    /// Servers share the marker; a one-shot write is refused while any
-    /// holds it, and a server while the write has it, until each lets go.
-    #[test]
-    fn servers_share_the_marker_and_a_one_shot_has_it_alone() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = serving(dir.path()).unwrap();
-        let second = serving(dir.path()).unwrap();
-        let refused = alone(dir.path()).unwrap_err();
-        assert!(refused.contains("connected on this profile"), "{refused}");
-        drop(first);
-        assert!(alone(dir.path()).is_err(), "one server still holds it");
-        drop(second);
-        let write = alone(dir.path()).unwrap();
-        let refused = serving(dir.path()).unwrap_err();
-        assert!(refused.contains("one-shot bacnet write"), "{refused}");
-        assert!(alone(dir.path()).is_err(), "one write at a time");
-        drop(write);
-        serving(dir.path()).unwrap();
-    }
-
-    #[test]
-    fn the_holder_is_read_back() {
-        assert_eq!(holder("tui 42\n"), Some(("tui".into(), 42)));
-        assert_eq!(holder("mcp 7"), Some(("mcp".into(), 7)));
-        assert_eq!(
-            holder("42"),
-            Some(("tui".into(), 42)),
-            "an earlier release's file"
-        );
-        assert_eq!(holder(""), None);
-        assert_eq!(holder("tui"), None);
-        assert_eq!(holder("TUI 42"), None);
-        assert_eq!(holder("tui 42 extra"), None);
-    }
-}
+#[path = "lock_tests.rs"]
+mod tests;

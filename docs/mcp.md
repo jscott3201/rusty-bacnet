@@ -975,13 +975,20 @@ it sent nothing, else `timeout`.
   device at shutdown. The `bacnet_mcp::reads` target stays on at info
   whatever `-v` or `RUST_LOG` say; they set the rest. They are not written
   to the TUI's `audit.jsonl`.
-- A live server marks its profile served from before its transport is
+- A live server serves its profile alone from before its transport is
   built until it exits, writing or idle: it holds `serving.lock` in the
-  profile's workspace, shared, as a TUI session on the profile does, so
-  servers and TUIs run side by side. A one-shot `bacnet write` on that
-  profile, which would build the same transport, is refused meanwhile
-  (`workspace-locked`), and a server doesn't start while such a write runs
-  (#2979).
+  profile's workspace exclusively, as a TUI session on the profile and a
+  one-shot `bacnet write` do, since each builds the profile's own
+  transport (the same port, VMAC and Device UUID). So one front end runs
+  on a profile at a time (#2979, #3038): a server doesn't start while a
+  TUI session or a write has the profile, exiting non-zero with a message
+  naming it and its process id (`this profile is served by bacnet tui
+  (pid 4242)`; on Windows, which can't read the locked file, only that
+  another bacnet process has it); a TUI session doesn't connect while a
+  server runs; and a write is refused (`workspace-locked`). A passive TUI
+  session takes no hold and runs beside a server. To watch an agent's
+  work, give the TUI a profile of its own, or attach the agent to the TUI
+  ([below](#attached-to-the-tui)).
 - `--passive` builds no client; only `bacnet_discover` (which refuses to
   send) and `bacnet_decode` are listed, and only the session and ledger
   resources.
