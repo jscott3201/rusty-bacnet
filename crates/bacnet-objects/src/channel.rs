@@ -577,8 +577,7 @@ impl BACnetObject for ChannelObject {
         self.claim_fits(claimed)
     }
 
-    /// What [`claim_fits`](Self::claim_fits) refuses leaves the claim as it
-    /// was.
+    // What `claim_fits` refuses leaves the claim as it was.
     fn tell_claim(
         &mut self,
         claimed: ProtocolRevision,

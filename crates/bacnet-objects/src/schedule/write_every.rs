@@ -61,7 +61,7 @@ impl ScheduleObject {
         self.claimed
     }
 
-    /// [`BACnetObject::check_claim`]: refused below 24 while
+    /// The answer to [`BACnetObject::check_claim`]: refused below 24 while
     /// Write_Every_Scheduled_Action is TRUE ([`RevisionError::Property`],
     /// which names 24).
     ///
@@ -74,7 +74,7 @@ impl ScheduleObject {
         )
     }
 
-    /// [`BACnetObject::tell_claim`]: what
+    /// Take the claim for [`BACnetObject::tell_claim`]: what
     /// [`claim_fits`](Self::claim_fits) refuses leaves the claim as it was.
     ///
     /// [`BACnetObject::tell_claim`]: crate::traits::BACnetObject::tell_claim
