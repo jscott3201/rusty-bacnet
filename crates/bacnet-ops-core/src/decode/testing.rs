@@ -1,17 +1,17 @@
 //! Frames for the decode and capture tests, built with the stack's own
 //! encoders.
 
+use bacnet_bip_codec::ipv6::{Bip6Vmac, Bvll6};
+use bacnet_bip_codec::{BvlcResultCode, Bvll};
 use bacnet_encoding::apdu::{
     Apdu, ComplexAck, ConfirmedRequest, ErrorPdu, UnconfirmedRequest, encode_apdu,
 };
 use bacnet_encoding::npdu::{Npdu, encode_npdu};
+use bacnet_mstp_codec::{Frame, FrameType};
 use bacnet_npdu::NetworkPriority;
+use bacnet_sc_codec::{ScFunction, ScMessage, Vmac, encode_sc_message};
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_services::who_is::IAmRequest;
-use bacnet_transport::bip6::{Bip6Vmac, Bvll6, encode_bvll6};
-use bacnet_transport::bvll::{BvlcResultCode, Bvll, encode_bvll};
-use bacnet_transport::mstp::codec::{Frame, FrameType};
-use bacnet_transport::sc_frame::{ScFunction, ScMessage, Vmac, encode_sc_message};
 use bacnet_types::enums::{
     ConfirmedServiceChoice, ErrorClass, ErrorCode, ObjectType, PropertyIdentifier, Segmentation,
     UnconfirmedServiceChoice,
@@ -139,7 +139,7 @@ pub fn bip(npdu: &[u8], broadcast: bool) -> Vec<u8> {
         Bvll::OriginalUnicastNpdu(npdu)
     };
     let mut out = BytesMut::new();
-    encode_bvll(&mut out, &message).unwrap();
+    message.encode_to_sink(&mut out).unwrap();
     out.to_vec()
 }
 
@@ -147,7 +147,7 @@ pub fn bip(npdu: &[u8], broadcast: bool) -> Vec<u8> {
 pub fn bip_nak() -> Vec<u8> {
     let mut out = BytesMut::new();
     let code = BvlcResultCode::REGISTER_FOREIGN_DEVICE_NAK;
-    encode_bvll(&mut out, &Bvll::BvlcResult(code)).unwrap();
+    Bvll::BvlcResult(code).encode_to_sink(&mut out).unwrap();
     out.to_vec()
 }
 
@@ -158,7 +158,7 @@ pub fn bip6_broadcast(npdu: &[u8]) -> Vec<u8> {
         npdu,
     };
     let mut out = BytesMut::new();
-    encode_bvll6(&mut out, &message).unwrap();
+    message.encode_to_sink(&mut out).unwrap();
     out.to_vec()
 }
 

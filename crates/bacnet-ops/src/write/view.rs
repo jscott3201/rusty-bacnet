@@ -5,8 +5,7 @@ use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier};
 use bacnet_types::error::{DecodingKind, Error};
 use bacnet_types::primitives::ObjectIdentifier;
 
-use super::command::elements;
-use super::{Commandability, Effect, Occupancy, Priority, WriteDenied};
+use super::{Commandability, Effect, Occupancy, Priority, WriteDenied, elements};
 use crate::device::DeviceAddress;
 use crate::error::OpsError;
 use crate::format::{Floats, PropertyError, RawRow, StateTexts, Value, ValueFormat};

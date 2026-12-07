@@ -54,12 +54,13 @@ use bacnet_types::primitives::{Date, PropertyValue, Time};
 use bytes::Bytes;
 
 pub(crate) use primitive::float_text;
-pub(crate) use units::unit_symbol;
+#[doc(hidden)]
+pub use units::unit_symbol;
 
 /// A property as read: its raw application-tagged value, or why the device
-/// gave none. The rows the raw readers ([`Reader`](crate::raw::Reader))
-/// and the watch hub keep, undecoded; a [`Device`](crate::Device) read
-/// returns each as a [`Reading`](crate::Reading).
+/// gave none. The rows `bacnet-ops`' raw readers (`raw::Reader`)
+/// and the watch hub keep, undecoded; a `Device` read there
+/// returns each as a `Reading`.
 ///
 /// A value read by ReadPropertyMultiple is a slice of the answer the client
 /// received, not a copy, so it keeps that whole answer's buffer alive while
@@ -226,7 +227,11 @@ impl StateTexts {
 }
 
 /// The binary object types, whose state is a BACnetBinaryPV.
-pub(crate) fn is_binary(object_type: ObjectType) -> bool {
+///
+/// Public for `bacnet-ops` only (it was crate-private there before the
+/// split); not a stable API.
+#[doc(hidden)]
+pub fn is_binary(object_type: ObjectType) -> bool {
     [
         ObjectType::BINARY_INPUT,
         ObjectType::BINARY_OUTPUT,
@@ -236,7 +241,11 @@ pub(crate) fn is_binary(object_type: ObjectType) -> bool {
 }
 
 /// The multi-state object types, whose state is an Unsigned from 1.
-pub(crate) fn is_multistate(object_type: ObjectType) -> bool {
+///
+/// Public for `bacnet-ops` only (it was crate-private there before the
+/// split); not a stable API.
+#[doc(hidden)]
+pub fn is_multistate(object_type: ObjectType) -> bool {
     [
         ObjectType::MULTI_STATE_INPUT,
         ObjectType::MULTI_STATE_OUTPUT,
@@ -567,7 +576,11 @@ pub fn raw_text(data: &[u8]) -> String {
 /// trimmed to its length, so the last value left of a ReadPropertyMultiple
 /// answer, which would take over that answer's whole buffer, gives the rest
 /// back.
-pub(crate) fn owned_octets(raw: Bytes) -> Vec<u8> {
+///
+/// Public for `bacnet-ops` only (it was crate-private there before the
+/// split); not a stable API.
+#[doc(hidden)]
+pub fn owned_octets(raw: Bytes) -> Vec<u8> {
     let mut octets = Vec::from(raw);
     octets.shrink_to_fit();
     octets

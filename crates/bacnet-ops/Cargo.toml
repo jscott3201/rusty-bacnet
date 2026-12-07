@@ -19,6 +19,9 @@ targets = []
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
+# The I/O-free part: frame decode, the value formatter and grammar, labels.
+# Re-exported at the paths it had here.
+bacnet-ops-core.workspace = true
 bacnet-types = { workspace = true, features = ["std", "qudt"] }
 bacnet-encoding = { workspace = true, features = ["std"] }
 bacnet-npdu.workspace = true
@@ -40,8 +43,6 @@ bacnet-network.workspace = true
 bacnet-objects = { workspace = true, features = ["std"] }
 bacnet-server.workspace = true
 bacnet-transport = { workspace = true, features = ["test-support"] }
-# The text-form round trips of the parsers (`parse::rdf_tests`).
-proptest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 
 [features]
@@ -52,7 +53,7 @@ sc-tls = ["bacnet-transport/sc-tls", "bacnet-client/sc-tls"]
 serial = ["bacnet-transport/serial"]
 # The 223 export's structural check and shared decode frame builders,
 # for front-end tests. Not a stable API.
-test-support = []
+test-support = ["bacnet-ops-core/test-support"]
 
 [lints]
 workspace = true

@@ -68,7 +68,11 @@ const SYMBOLS: [(U, &str); 44] = [
 
 /// `units` as the compact places show it: its symbol, or its kebab-case
 /// name when the table has none.
-pub(crate) fn unit_symbol(units: U) -> String {
+///
+/// Public for `bacnet-ops` only (it was crate-private there before the
+/// split); not a stable API.
+#[doc(hidden)]
+pub fn unit_symbol(units: U) -> String {
     SYMBOLS
         .iter()
         .find(|(unit, _)| *unit == units)

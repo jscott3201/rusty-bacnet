@@ -60,6 +60,13 @@
 //!   managed COV subscription or poller per point however many listeners
 //!   share it.
 //!
+//! The modules with no I/O in them ([`decode`], [`format`](mod@format),
+//! [`label`], [`parse`], [`quoted`], [`octets`], and of [`write`](mod@write)
+//! the command [`Priority`] and what a write at one does) are the
+//! `bacnet-ops-core` crate (#2995), re-exported here at these paths: an
+//! application that can't build the client, such as one for WebAssembly,
+//! depends on that crate alone.
+//!
 //! The parts only the `bacnet` tool uses (the write-safety core, command
 //! classes and the BBMD survey) are the `bacnet-tool`
 //! crate (#2560).
@@ -68,23 +75,28 @@
 
 pub mod arrival;
 pub mod client;
-pub mod decode;
 pub mod device;
 pub mod error;
 pub mod export;
-pub mod format;
 pub mod inventory;
-pub mod label;
 pub mod limits;
-pub mod octets;
-pub mod parse;
-pub mod quoted;
 pub mod raw;
 pub mod reading;
 pub mod sc_report;
 pub mod target;
 pub mod watch;
 pub mod write;
+
+/// The I/O-free modules, which live in `bacnet-ops-core` (#2995) and are
+/// re-exported here whole, at the paths they always had.
+pub use bacnet_ops_core::{decode, format, label, octets, parse, quoted};
+
+#[cfg(test)]
+mod codec_text_parity_tests;
+#[cfg(test)]
+mod format_alarms_tests;
+#[cfg(test)]
+mod format_logged_tests;
 
 pub use arrival::{IAmArrival, IAmArrivals};
 pub use client::{
