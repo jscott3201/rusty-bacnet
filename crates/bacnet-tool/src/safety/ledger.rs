@@ -9,16 +9,17 @@
 //! (relinquishing a slot that was empty, say) closes the entry.
 //!
 //! Each writer keeps its own entries per target (#2988): the person at the
-//! TUI, and each MCP principal (every agent the one OS user runs is one
-//! principal). Every call that records or asks whose an entry is names its
-//! writer ([`Origin`]); an entry is a writer's only when its origin is that
-//! writer's exactly, so one with a front end or principal no writer here
-//! has is nobody's. A write never merges into another writer's entry, nor
-//! into its own once another writer's change came after that entry (it
-//! starts a fresh one), so one writer's revert puts back only what that
-//! writer changed, and a slot another writer commanded is never counted as
-//! ours. A revert waits while an entry for the same target was written
-//! after its own ([`Ledger::newer`]), naming another writer's
+//! TUI, and each MCP principal (every agent one OS user runs shares that
+//! user's principal). Every call that records or asks whose an entry is
+//! names its writer ([`Origin`]); an entry is a writer's only when its
+//! origin is that writer's exactly, so one with a front end or principal no
+//! writer here has is nobody's (a file naming the TUI with a principal, or
+//! MCP without one, is refused on load). A write never merges into another
+//! writer's entry, nor into its own once another writer's change came after
+//! that entry (it starts a fresh one), so one writer's revert puts back only
+//! what that writer changed, and a slot another writer commanded is never
+//! counted as ours. A revert waits while an entry for the same target was
+//! written after its own ([`Ledger::newer`]), naming another writer's
 //! ([`Ledger::later`]).
 //!
 //! An entry keeps the address its write went to and the device's instance
