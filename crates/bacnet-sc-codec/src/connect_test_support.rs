@@ -1,6 +1,18 @@
 //! Independent Annex AB.2.10–11 wire fixtures.
 
-pub(crate) fn valid_connect(function: u8, vmac: [u8; 6]) -> Vec<u8> {
+// Test fixtures: they index their own literals, as the crate root lets tests.
+#![allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+pub fn valid_connect(function: u8, vmac: [u8; 6]) -> Vec<u8> {
     let mut wire = vec![function, 0, 0x22, 0x33];
     wire.extend_from_slice(&vmac);
     wire.extend_from_slice(&[0x33; 16]);
@@ -9,7 +21,7 @@ pub(crate) fn valid_connect(function: u8, vmac: [u8; 6]) -> Vec<u8> {
     wire
 }
 
-pub(crate) struct InvalidConnect {
+pub struct InvalidConnect {
     pub name: &'static str,
     pub wire: Vec<u8>,
     pub nak: Option<Vec<u8>>,
@@ -39,7 +51,7 @@ fn case(
     }
 }
 
-pub(crate) fn invalid_connects(function: u8, local: [u8; 6]) -> Vec<InvalidConnect> {
+pub fn invalid_connects(function: u8, local: [u8; 6]) -> Vec<InvalidConnect> {
     let valid = valid_connect(6, [0x22; 6]);
     let payload = &valid[4..];
     let mut cases = vec![
@@ -139,7 +151,7 @@ pub(crate) fn invalid_connects(function: u8, local: [u8; 6]) -> Vec<InvalidConne
     cases
 }
 
-pub(crate) fn zero_uuid_requests() -> Vec<InvalidConnect> {
+pub fn zero_uuid_requests() -> Vec<InvalidConnect> {
     let mut wire = valid_connect(6, [0x22; 6]);
     wire[10..26].fill(0);
     let payload = &wire[4..];
@@ -172,7 +184,7 @@ pub(crate) fn zero_uuid_requests() -> Vec<InvalidConnect> {
     cases
 }
 
-pub(crate) fn valid_connect_with_options(function: u8, vmac: [u8; 6]) -> Vec<u8> {
+pub fn valid_connect_with_options(function: u8, vmac: [u8; 6]) -> Vec<u8> {
     let mut wire = valid_connect(function, vmac);
     wire[1] = 2;
     // Two well-formed, unknown MU-clear options of the same type.
@@ -180,7 +192,7 @@ pub(crate) fn valid_connect_with_options(function: u8, vmac: [u8; 6]) -> Vec<u8>
     wire
 }
 
-pub(crate) fn zero_limits_requests() -> Vec<InvalidConnect> {
+pub fn zero_limits_requests() -> Vec<InvalidConnect> {
     let mut cases = Vec::new();
     for limits in [[0, 0, 0x10, 0], [0x20, 0, 0, 0], [0; 4]] {
         let mut wire = valid_connect(6, [0x22; 6]);
