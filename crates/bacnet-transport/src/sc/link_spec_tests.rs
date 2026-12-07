@@ -74,10 +74,12 @@ fn the_socket_link_builds_the_transport_a_builder_builds() {
         .with_control_rate_limit(policy.control_rate)
         .with_heartbeat_interval_ms(5_000)
         .with_heartbeat_timeout_ms(9_000)
+        .with_connect_timeout_ms(2_500)
         .with_reconnect(reconnect.clone());
     assert_ne!(policy, ScNpduAdmissionPolicy::default());
     let open = link()
         .heartbeat(Duration::from_secs(5), Duration::from_secs(9))
+        .connect_timeout(Duration::from_millis(2_500))
         .npdu_admission_policy(policy)
         .reconnect(reconnect)
         .open_now(LinkNode::silent())
@@ -244,6 +246,20 @@ fn the_admission_policy_s_own_check_is_made() {
             .unwrap_err()
             .to_string()
     );
+}
+
+#[test]
+fn a_connect_timeout_of_part_of_a_millisecond_is_refused_not_rounded() {
+    let odd = link().connect_timeout(Duration::from_micros(2_500));
+    let refused = odd.validate(LinkNode::silent()).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "BACnet/SC link: the connect timeout must be whole milliseconds"
+    );
+    let opened = odd
+        .open_now(LinkNode::silent())
+        .expect_err("part of a millisecond");
+    assert_eq!(opened.to_string(), refused.to_string());
 }
 
 #[test]
