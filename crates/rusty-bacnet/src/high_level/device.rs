@@ -9,6 +9,7 @@
 //! `stop()` raises what any call raises then, and the first call after a
 //! restart makes the handle again from what named it.
 
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use bacnet_ops::PropertyRef;
@@ -75,15 +76,7 @@ impl Core {
     where
         F: Future<Output = PyResult<R>>,
     {
-        // Boxed, as the deepest async chain in this crate runs through
-        // here: a station lookup down to a link's send. Unboxed, the
-        // crate needed rustc's whole default recursion limit, 128, when
-        // this was boxed (#2617), and boxed 109; the chain below has grown
-        // since, and boxed the crate now needs 118 (117 fails), against the
-        // lower limit debug builds keep in `lib.rs` (#2637). Boxing it as a
-        // trait object needs the same. One allocation per Python Device
-        // call, off the Rust request path.
-        let (held, style) = Box::pin(self.hold()).await?;
+        let (held, style) = self.hold().await?;
         // The call's own clone goes before the lease does: `held`
         // outlives the call's future.
         let result = call(held.device.clone(), style).await;
@@ -112,7 +105,17 @@ impl Core {
 
 /// The handle `named` names on `client`.
 async fn make(client: OpsClient, named: &Named) -> PyResult<OpsDevice> {
-    super::device(&client, named).await
+    // A trait object, for rustc's recursion limit (see `lib.rs`): the
+    // lookup runs through bacnet-ops and bacnet-client down to a BACnet/SC
+    // direct dial, and proving `Send` for each Python call that makes or
+    // holds a handle walked all of it. Behind `dyn Future + Send` that
+    // proof starts again here, which took the crate's need from 118 to 99
+    // (#3026); `Box::pin` alone keeps the future's type, and needed 121.
+    // One allocation per handle made (when the client has none for it),
+    // off the request path.
+    let made: Pin<Box<dyn Future<Output = PyResult<OpsDevice>> + Send + '_>> =
+        Box::pin(super::device(&client, named));
+    made.await
 }
 
 /// One device, as a `BACnetClient` reaches it: what `await
