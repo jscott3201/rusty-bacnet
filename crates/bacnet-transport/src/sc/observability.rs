@@ -457,10 +457,12 @@ impl ScObserver {
         self.emit(ScEvent::FailoverEngaged);
     }
 
-    /// The start gave up on the hubs it tried: the link reads as it did
-    /// before, never connected and with no hub (#3027). The events stay sent.
+    /// The start failed, or was dropped, before it connected: the link reads
+    /// as it did before, never connected, with no hub and no settings
+    /// (#3027). The events stay sent.
     pub(super) fn start_failed(&self) {
         *self.link() = Link::default();
+        *self.settings.locked() = None;
     }
 
     pub(super) fn primary_restored(&self) {

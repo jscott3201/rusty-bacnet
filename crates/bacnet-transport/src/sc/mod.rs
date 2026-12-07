@@ -229,6 +229,9 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
         ));
         let connection = ScConnection::new(self.local_vmac, self.device_uuid);
         let conn = Arc::new(Mutex::new(connection));
+        // What the port reports (#2852), from before it reads as connected;
+        // a start that doesn't connect takes it back (#3027).
+        self.observer.record_settings(self.port_settings());
 
         // Every hub socket goes through the frame tap (tap.rs).
         let tap = &self.frame_tap;
@@ -256,14 +259,6 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
         // Kept only once connected: a failed start leaves none of them (#3027).
         self.npdu_admission = Some(npdu_admission.clone());
         self.connection = Some(conn.clone());
-        // What the port reports (#2852), before it reads as connected.
-        self.observer.record_settings(self.port_settings());
-        {
-            let c = conn.lock().await;
-            self.local_vmac = c.local_vmac;
-            self.hub_limits.publish(&c);
-            observer.connected(active_hub, c.hub_vmac, c.local_vmac, ws.link_tls());
-        }
 
         #[cfg(feature = "sc-tls")]
         if let Some(direct) = &self.direct {

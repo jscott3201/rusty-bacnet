@@ -24,6 +24,12 @@ use bytes::BytesMut;
 /// that never reads cannot hold `stop` longer (#2520).
 pub(super) const STOP_SEND_BUDGET: Duration = Duration::from_secs(2);
 
+/// Why a transport whose start failed is closed: the start, a send and a
+/// direct listener's registration all say so with [`Lifecycle::Closed`]
+/// (#3027).
+pub(super) const FAILED_START: &str =
+    "an earlier BACnet/SC start failed and used the hub socket: a new transport is needed";
+
 impl<W: WebSocketPort> ScTransport<W> {
     /// What `start` refuses before it touches a socket, in this order: the
     /// reconnect configuration, the heartbeat timing, the NPDU admission
@@ -59,7 +65,8 @@ impl<W: WebSocketPort> ScTransport<W> {
     /// What a start that finds no hub socket refuses with. A running
     /// transport is already started, and stays as it was (#2637). A start
     /// that failed used the socket and kept no connection: the transport
-    /// does not start again, so a new one is needed (#3027).
+    /// does not start again, so a new one is needed (#3027), and a direct
+    /// listener's registration is refused the same way.
     #[cold]
     #[inline(never)]
     pub(super) fn start_refused(&self) -> Error {
@@ -69,10 +76,7 @@ impl<W: WebSocketPort> ScTransport<W> {
                 "BACnet/SC transport already started",
             );
         }
-        Error::state(
-            Lifecycle::Closed,
-            "an earlier BACnet/SC start failed and used the hub socket: a new transport is needed",
-        )
+        Error::state(Lifecycle::Closed, FAILED_START)
     }
 
     /// The stop, through `&self` (#2617). The direct links' shutdown and the

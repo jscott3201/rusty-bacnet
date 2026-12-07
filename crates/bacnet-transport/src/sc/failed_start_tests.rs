@@ -1,7 +1,9 @@
-//! A start whose first connect fails keeps nothing of it (#3027): no
-//! connection and no NPDU admission, a link status and a lent port view
-//! that read as never connected, and the VMAC it was given. The start used
-//! the hub socket, so a later one is refused as closed for good.
+//! A start whose first connect fails, or that is dropped while it
+//! connects, keeps nothing of it (#3027): no connection and no NPDU
+//! admission, a link status and a lent port view that read as never
+//! connected, and the VMAC it was given. The start used the hub socket, so
+//! a later start, a send and a direct listener's registration are refused
+//! as closed for good.
 
 use bacnet_npdu::NpduLimits;
 use bacnet_types::enums::{ErrorClass, ErrorCode, ScHubConnectorState};
@@ -63,8 +65,8 @@ fn assert_never_connected(transport: &ScTransport<LoopbackWebSocket>, port: &dyn
     assert_eq!((port.vmac(), port.settings()), (None, None));
 }
 
-/// The refusal of a start after one that failed: closed for good, saying
-/// why and what to do.
+/// The refusal of a start, a send or a registration after a start that
+/// failed: closed for good, saying why and what to do.
 fn assert_used_up<T: std::fmt::Debug>(started: Result<T, Error>) {
     let error = started.expect_err("the transport started again");
     let text = error.to_string();
@@ -76,6 +78,27 @@ fn assert_used_up<T: std::fmt::Debug>(started: Result<T, Error>) {
         text.contains("start failed") && text.contains("a new transport is needed"),
         "{text}"
     );
+}
+
+/// A send after the failed start, to one node or to all, is refused as
+/// the start is.
+async fn assert_sends_refused(transport: &ScTransport<LoopbackWebSocket>) {
+    assert_used_up(transport.send_unicast(&[0x01, 0x00], &[0x20; 6]).await);
+    assert_used_up(transport.send_broadcast(&[0x01, 0x00]).await);
+}
+
+/// Drop `transport`'s start once `hubs` is done, while it waits for an
+/// answer to its last Connect-Request.
+async fn drop_start_after(
+    transport: &mut ScTransport<LoopbackWebSocket>,
+    hubs: impl std::future::Future<Output = ()>,
+) {
+    let start = transport.start();
+    tokio::pin!(start);
+    tokio::select! {
+        started = &mut start => panic!("the start ended: {started:?}"),
+        () = hubs => {}
+    }
 }
 
 /// The issue's case: a hub that refuses the Connect-Request. The failed
@@ -95,16 +118,20 @@ async fn a_refused_connect_keeps_nothing_and_the_next_start_is_closed() {
         let port = transport.sc_port_status().expect("an SC link lends a view");
         let (started, ()) = tokio::join!(transport.start(), refuse_connect(&hub, code));
         let error = started.expect_err("the hub refused");
-        assert!(
-            matches!(
-                ScConnectError::from_error(&error),
-                Some(ScConnectError::HandshakeNak { .. })
-            ),
-            "{error:?}"
-        );
+        let Some(ScConnectError::HandshakeNak {
+            duplicate_vmac_reseeded,
+            ..
+        }) = ScConnectError::from_error(&error)
+        else {
+            panic!("{error:?}");
+        };
+        // The redrawn VMAC is not kept, though one was drawn.
+        let duplicate = code == ErrorCode::NODE_DUPLICATE_VMAC;
+        assert_eq!(*duplicate_vmac_reseeded, duplicate);
         assert_never_connected(&transport, &*port);
 
         assert_used_up(transport.start().await);
+        assert_sends_refused(&transport).await;
         assert_never_connected(&transport, &*port);
         assert!(hub.recv().await.is_err(), "the start let go of the socket");
         // A stop still ends it, and a start after that says so.
@@ -146,4 +173,76 @@ async fn a_start_both_hubs_refuse_keeps_nothing_and_the_next_start_is_closed() {
 
     assert_used_up(transport.start().await);
     assert_never_connected(&transport, &*port);
+}
+
+/// A start dropped while it waits for the Connect-Accept keeps nothing
+/// either: its state reads Disconnected rather than Connecting, the port's
+/// settings, kept from the start's beginning, are taken back, and a stop
+/// leaves the state Disconnected.
+#[tokio::test(start_paused = true)]
+async fn a_start_dropped_while_it_waits_keeps_nothing() {
+    let (socket, hub) = LoopbackWebSocket::pair();
+    let mut transport = ScTransport::new(socket, NODE_VMAC).with_device_uuid([1; 16]);
+    let port = transport.sc_port_status().expect("an SC link lends a view");
+    let states = transport.connection_state_changes();
+    drop_start_after(&mut transport, async {
+        let request = decode_sc_message(&hub.recv().await.unwrap()).unwrap();
+        assert_eq!(request.function, ScFunction::ConnectRequest);
+        assert_eq!(*states.borrow(), ScConnectionState::Connecting);
+        assert!(port.settings().is_some(), "kept before the handshake");
+    })
+    .await;
+    assert_never_connected(&transport, &*port);
+    assert_used_up(transport.start().await);
+    assert_sends_refused(&transport).await;
+
+    transport.stop().await.unwrap();
+    assert_eq!(*states.borrow(), ScConnectionState::Disconnected);
+    assert_eq!(transport.connection_status().active_hub, None);
+}
+
+/// Dropped while the failover hub has its Connect-Request: the failover
+/// hub isn't left as the active one.
+#[tokio::test(start_paused = true)]
+async fn a_start_dropped_during_the_failover_attempt_keeps_nothing() {
+    let (primary, primary_hub) = LoopbackWebSocket::pair();
+    let (failover, failover_hub) = LoopbackWebSocket::pair();
+    let mut transport = ScTransport::new(primary, NODE_VMAC)
+        .with_device_uuid([1; 16])
+        .with_failover(failover);
+    let port = transport.sc_port_status().expect("an SC link lends a view");
+    let monitor = transport.link_monitor();
+    drop_start_after(&mut transport, async {
+        refuse_connect(&primary_hub, ErrorCode::NOT_A_BACNET_SC_HUB).await;
+        let request = decode_sc_message(&failover_hub.recv().await.unwrap()).unwrap();
+        assert_eq!(request.function, ScFunction::ConnectRequest);
+        let status = monitor.connection_status();
+        assert_eq!(status.active_hub, Some(ScActiveHub::Failover));
+        assert_eq!(status.state, ScConnectionState::Connecting);
+    })
+    .await;
+    assert_never_connected(&transport, &*port);
+    assert_eq!(monitor.connection_status().active_hub, None);
+    assert_used_up(transport.start().await);
+}
+
+/// A direct listener isn't registered on a transport whose start failed:
+/// it is refused as closed, as the start is, before anything binds.
+#[cfg(feature = "sc-tls")]
+#[tokio::test(start_paused = true)]
+async fn a_direct_listener_after_a_failed_start_is_refused_as_closed() {
+    use crate::sc_tls::{DirectAcceptConfig, ScNodeTlsConfig};
+    use bacnet_test_pki::{Ca, Spec};
+    let (socket, hub) = LoopbackWebSocket::pair();
+    let mut transport = ScTransport::new(socket, NODE_VMAC).with_device_uuid([1; 16]);
+    let code = ErrorCode::NOT_A_BACNET_SC_HUB;
+    let (started, ()) = tokio::join!(transport.start(), refuse_connect(&hub, code));
+    started.expect_err("the hub refused");
+    let ca = Ca::new();
+    let leaf = ca.leaf(Spec::names(["localhost"]));
+    let tls = ScNodeTlsConfig::from_der(vec![ca.der()], leaf.chain(), leaf.key().der()).unwrap();
+    let address = "127.0.0.1:0".parse().unwrap();
+    let config = DirectAcceptConfig::new(address, NODE_VMAC, [1; 16], tls);
+    let registered = transport.with_direct_listener(config).await;
+    assert_used_up(registered.map(|_| ()));
 }

@@ -57,13 +57,6 @@ async fn poll_io<F: std::future::Future>(future: F) -> F::Output {
     }
 }
 
-/// The transport reports no hub: no hub VMAC, and the default limits.
-fn assert_no_peer(transport: &ScTransport<ObservedTls>) {
-    assert_eq!(transport.connection_status().hub_vmac, None);
-    assert_eq!(transport.egress_apdu_limit(), 1476);
-    assert_eq!(transport.max_npdu(), bacnet_npdu::NpduLimits::default());
-}
-
 // Tungstenite's handshake callback requires its unboxed HTTP error response.
 #[allow(clippy::result_large_err)]
 async fn check_invalid_accept(outcome: Outcome, field: std::ops::Range<usize>) {
@@ -193,15 +186,16 @@ async fn check_invalid_accept(outcome: Outcome, field: std::ops::Range<usize>) {
         );
     } else {
         // A start that expired, or one dropped while it waited, keeps no
-        // connection (#3027), so nothing of the invalid Accepts reaches what
-        // the transport reports. The handshake's own record of them is
-        // checked over loopback, in sc/connect_validation_tests.rs.
+        // connection (#3027), so there is no record left here to show that
+        // the invalid Accepts took no peer identity or limits. That is
+        // checked over loopback, on the handshake's own record, in
+        // sc/connect_validation_tests.rs.
         assert!(transport.connection().is_none());
         assert_eq!(transport.local_mac(), [0x02; 6]);
-        assert_no_peer(&transport);
+        // Dropped while connecting too, the state is put back.
+        assert_eq!(*state.borrow(), ScConnectionState::Disconnected);
         if let Outcome::Expire = outcome {
             assert!(matches!(started.unwrap(), Err(Error::Timeout(d)) if d == CONNECT_WAIT));
-            assert_eq!(*state.borrow(), ScConnectionState::Disconnected);
         } else {
             // Dropping the pending start releases its mutable owner borrow,
             // allowing a look before any timeout or valid Accept. This

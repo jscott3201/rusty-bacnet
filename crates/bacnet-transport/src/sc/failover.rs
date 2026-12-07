@@ -33,21 +33,66 @@ pub(super) struct FirstSockets<'a, W> {
     pub(super) observer: &'a ScObserver,
 }
 
+/// Puts the link back as it was before the start unless the first connect
+/// succeeded: when the start fails, and when it is dropped part way (#3027).
+/// The state reads Disconnected, the link has no hub and no settings, and
+/// the events stay sent.
+struct Unstarted<'a> {
+    state_tx: &'a watch::Sender<ScConnectionState>,
+    observer: &'a ScObserver,
+    connected: bool,
+}
+
+impl Drop for Unstarted<'_> {
+    fn drop(&mut self) {
+        if self.connected {
+            return;
+        }
+        self.observer.start_failed();
+        self.state_tx.send_if_modified(|state| {
+            let was = std::mem::replace(state, ScConnectionState::Disconnected);
+            was != ScConnectionState::Disconnected
+        });
+    }
+}
+
 impl<W: WebSocketPort> ScTransport<W> {
-    /// The first Connect exchange: on the initial hub's socket and, when
-    /// that fails and the failover hub may be tried, on the failover hub.
-    /// Returns the connected socket and its hub, or the initial hub's error.
+    /// The first Connect exchange, and once it succeeds, the transport's
+    /// VMAC, hub limits and link status taken from it. Returns the connected
+    /// socket and its hub, or the initial hub's error.
+    ///
+    /// A start that gives up, or is dropped before this returns, keeps
+    /// nothing of the attempt: the transport's VMAC and its link status read
+    /// as before it, though the events stay sent (#3027). Nothing awaits
+    /// after this returns, so a dropped start is caught here.
+    pub(super) async fn first_connect(
+        &mut self,
+        sockets: FirstSockets<'_, W>,
+    ) -> Result<(Arc<TappedSocket<W>>, ScActiveHub), Error> {
+        let (conn, observer) = (sockets.conn, sockets.observer);
+        let mut unstarted = Unstarted {
+            state_tx: sockets.state_tx,
+            observer,
+            connected: false,
+        };
+        let (ws, hub) = self.connect_either_hub(sockets).await?;
+        let c = conn.lock().await;
+        self.local_vmac = c.local_vmac;
+        self.hub_limits.publish(&c);
+        observer.connected(hub, c.hub_vmac, c.local_vmac, ws.link_tls());
+        unstarted.connected = true;
+        Ok((ws, hub))
+    }
+
+    /// The Connect exchange on the initial hub's socket and, when that fails
+    /// and the failover hub may be tried, on the failover hub.
     ///
     /// A socket whose Connect exchange failed and that the transport gives
     /// up gets the close for how it failed (#2520, `close_failed_connect`).
     /// The primary socket stays open after a failover only when a primary
     /// restore would try the Connect-Request on it again, which it does with
     /// reconnect on and no primary connector.
-    ///
-    /// A start that gives up keeps nothing of the attempt: the transport's
-    /// VMAC and its link status read as before it, though the events stay
-    /// sent (#3027).
-    pub(super) async fn first_connect(
+    async fn connect_either_hub(
         &mut self,
         sockets: FirstSockets<'_, W>,
     ) -> Result<(Arc<TappedSocket<W>>, ScActiveHub), Error> {
@@ -100,7 +145,6 @@ impl<W: WebSocketPort> ScTransport<W> {
             }
             Err(error) => {
                 observer.connect_failed(ScActiveHub::Failover, &error);
-                observer.start_failed();
                 close_failed_connect(&*failover, &error).await;
                 close_failed_connect(&**primary, &primary_err).await;
                 Err(primary_err)
