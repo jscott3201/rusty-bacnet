@@ -254,7 +254,7 @@ do without, and bare-name setters for the rest. Timers are `Duration`.
 | `BipLink` | `(interface: Ipv4Addr, port: u16, broadcast: Ipv4Addr)` | `share_port_by_address`, `share_wildcard_port`, `mode(BipMode)`, `multicast`, `release_previous_bbmd`, `bbmd_resolver` | `BipTransport` | `SocketAddrV4` | none |
 | `Bip6Link` | `(interface: Ipv6Addr, port: u16)` | `share_wildcard_port`, `foreign_device`, `release_previous_bbmd`, `bbmd_resolver` | `Bip6Transport` | `Bip6Vmac` (3 octets) | `ipv6` |
 | `ScHubLink` | `(hubs: ScHubDialer, vmac: Vmac, device_uuid: [u8; 16])` | `heartbeat(interval, timeout)`, `reconnect(ScReconnectConfig)`, `npdu_admission_policy` | `ScTransport<TlsWebSocket>` | `Vmac` | `sc-tls` |
-| `ScSocketLink<W>` | `(socket: W, vmac: Vmac, device_uuid: [u8; 16])` | `heartbeat`, `reconnect`, `npdu_admission_policy` | `ScTransport<W>` | `Vmac` | none |
+| `ScSocketLink<W>` | `(socket: W, vmac: Vmac, device_uuid: [u8; 16])` | `heartbeat`, `connect_timeout`, `reconnect`, `npdu_admission_policy` | `ScTransport<W>` | `Vmac` | none |
 | `MstpLink<S>` | `(serial: S, station: u8)`, or `from_config(serial, MstpConfig)` for a caller that holds a whole configuration (the endpoint builder), so a field added to `MstpConfig` cannot be left at a default there | `max_master`, `max_info_frames`, `baud_rate`, `extended_frames`, `usage_timeout`, `reply_timeout`, `transmit_latency_pad`, `execution_mode` | `MstpTransport<S>` | `u8` | none |
 | `Prebuilt<T>` | `Prebuilt::new(transport)` | `handles(LinkHandles)` | `T` | `MacAddr` | none |
 
@@ -314,7 +314,8 @@ that removes `interface`, `port` and the share flags from `ClientConfig` and
 ### 4.1 The type
 
 In `bacnet-types`, module `request_settings`, re-exported from
-`bacnet-client`, `bacnet-server` and `bacnet-endpoint`. It needs only
+`bacnet-client` and `bacnet-endpoint` (PR 4b), and from `bacnet-server`
+when its configuration first holds one (14a). It needs only
 `core::time::Duration` and the crate's own `Error`, so it sits below every
 crate that embeds it.
 
@@ -364,8 +365,9 @@ The segment timeout's public surface is a `Duration` in and a `Duration`
 out. What an unset one means is private, so it can change without a
 signature changing: in PR 4 it is the APDU timeout, as the client has
 today; in 14a it becomes 5 s for every holder (decision of 2026-12-06). A
-crate-private `segment_timeout_is_set()` serves the node's two-holder rule
-(§8) and goes with it.
+`segment_timeout_is_set()` serves the node's two-holder rule (§8) and goes
+with it. It is `pub` and hidden from the docs, not crate-private as the
+draft had it: the rule is checked in `bacnet-endpoint`, another crate.
 
 ### 4.2 Fields, defaults and checks
 
@@ -395,8 +397,13 @@ callers match on `InvalidConfig` already, and a builder wraps it in its
 that sit near request code (#2817).
 
 **What a user of a front end sees.** The message names the setting in
-words and its range (`APDU timeout 0 ms: must be 1 ms to 4294967295 ms`),
-never a Rust setter, so it reads correctly wherever it surfaces. Each front
+words and its range (`APDU timeout 0 ms: must be 1 ms to 4294967295 ms`,
+`APDU segment timeout: must be a whole number of milliseconds`, `minimum
+request interval 3600001 ms: must be at most 3600000 ms`), never a Rust
+setter, so it reads correctly wherever it surfaces. A count is printed only
+when it is whole: a timeout's fraction is refused before its range, and a
+pacing interval over the hour by part of a millisecond is refused without
+its count. Each front
 end also checks at its own boundary, so the user is told which input to
 change:
 
@@ -404,7 +411,7 @@ change:
 |---|---|---|
 | CLI | `--timeout` (`crates/bacnet-cli/src/args.rs:76-78`, a `u64`, default 6000) | a clap range of 1 to `u32::MAX`; clap's error names the flag. `--timeout 0` is accepted today |
 | TUI profiles | `timeout_ms` (`crates/bacnet-cli/src/tui/profile/overrides.rs:17`) | the profile loader refuses the value with the profile's name and the field; a saved profile holding 0 is shown as invalid, not dropped |
-| MCP | whichever connect parameter carries the timeout | the same range in the tool's schema and its error (not traced, §11) |
+| MCP | none of its own: `bacnet mcp serve` takes a saved profile's `timeout_ms` and the CLI's global `--timeout` | the profile loader's and the CLI's |
 | Python | `apdu_timeout_ms`, `apdu_segment_timeout_ms` | the binding checks first and names the keyword (§7) |
 
 ### 4.3 What is not in it, and why
@@ -538,6 +545,32 @@ client has only its `requests`.
 **Not in PR 4:** `ServiceBudgets`; any server setter; the transports' own
 `with_*_ms` setters; `#[must_use]` on existing builders.
 
+**Built (PR 4b).** The table above is on the branch as written, with these
+details settled in the build:
+
+- `apply_segmentation` (`endpoint/identity.rs`) replaces whatever segment
+  timeout a client's settings held and keeps every other setting as it is:
+  the identity's when the Device segments, none when it does not
+  (`without_segment_timeout`, hidden from the docs beside
+  `segment_timeout_is_set`, both gone with the second holder in 14a). The
+  two-holder refusal is made at the
+  session's start, before the identity is prepared, so a refused session
+  can be corrected and started again.
+- `NodeDevice` keeps a `Duration` and gives the seated server the
+  milliseconds through `apdu_timeout_ms()`.
+- The wait for an answer reads the APDU timeout and the retries as kept;
+  four segment timeouts are worked out only once an answer is segmented,
+  not for every request.
+- The profile's own `validate` refuses a `timeout_ms` out of range with
+  the field's name, beside its pacing check, and the loader names the
+  profile in front of whatever `validate` refuses; Python checks
+  `apdu_timeout_ms` on `BACnetClient`, `BipEndpoint` and `MstpEndpoint`
+  (its segment keyword goes to the identity, which is 14a's).
+- `ScSocketLink` gained `connect_timeout`, so a client cut over on the
+  socket path keeps its handshake bound; `ScHubLink` needs none, because
+  the dialer sets the transport's from its own.
+- The counts harness needed no change: it calls only builder setters.
+
 ### 8.1 Size and breaks
 
 PR 4 is neither small nor compatible. It changes no builder signature, but
@@ -580,7 +613,14 @@ built against both trees.
   onto them, and keeps every per-link builder and constructor as a thin
   wrapper that translates its arguments and calls the new builder. The
   harness is unchanged, so the gate compares the new build path and config
-  layout with dev's. The two default changes land here.
+  layout with dev's. The two default changes land here. So does
+  `bacnet-ops`'s `apdu_timeout(Duration)`
+  (`crates/bacnet-ops/src/client/connect.rs`), which predates PR 4 and cuts
+  its argument to whole milliseconds, so half a millisecond is refused as
+  "APDU timeout 0 ms": it hands the `Duration` over as given once the
+  builders take one, and the fraction is refused as a fraction. Also
+  open for 14a: `Store::save` returns `validate()`'s errors and the 64 KiB
+  refusal without the profile's name, unlike `load`.
 - **14b** moves the harness and every caller to the new builders and
   deletes the wrappers. The old builders are on dev for one PR and in no
   release.
@@ -706,8 +746,9 @@ do not change shape with the Rust builders.
   node test fail; a spec's `validate` skipped by `open` makes that test
   fail; `LinkNode` ignored by the SC spec makes the identity test fail.
 - **Counts:** `perf-counts.yml` with `rp,wp,rpm,node` and `aim=none`.
-  Expected: equal or a few instructions lower on each row, since three
-  per-request conversions go. `ClientConfig`'s layout changes, so a rise is
+  Expected: equal or a few instructions lower on each row, since the
+  per-request conversions go (the wait no longer converts or multiplies
+  anything for an unsegmented answer). `ClientConfig`'s layout changes, so a rise is
   possible and is attributed before anything else. PR 4 keeps the builder
   signatures the harness calls (§8).
 - **Gates beyond the usual:** `bacnet-types` without `std` and without
@@ -731,8 +772,9 @@ request half that touches about 80 files (§8.1).
 
 ### Not verified
 
-- **Nothing was built**, and no count was taken. The count expectation in
-  §10 is a prediction from the three conversions that go.
+- **No count was taken.** Both halves of PR 4 are built; the count
+  expectation in §10 is still a prediction, from the conversions that go,
+  until `perf-counts.yml` runs on the PR.
 - **`binding_reference` for B/IP** returns what the builder passes to
   `SourceRoutes::new` today (the broadcast address and port); why the route
   check wants that and not the bound address was not traced. `None` for
@@ -743,15 +785,9 @@ request half that touches about 80 files (§8.1).
   builder fills it from a `DeviceIdentity` and the specs make its checks
   (built and tested in PR 4a); a standalone client builder has not used
   it yet.
-- **`const fn` setters and `Copy`** on a struct holding `Option<Duration>`
-  are assumed to compile on the workspace's Rust 1.95.
-- **That `Error::InvalidConfig` and `Refusal` are available in
-  `bacnet-types` without `std`** was read from the enum (the variant has no
-  `cfg`), not built.
-- **The front ends.** The CLI flag and the TUI profile field were read;
-  where the profile loader validates, what the TUI shows for a refused
-  saved profile, and which MCP parameter carries the timeout were not
-  traced.
+- **The TUI's display of a refused saved profile.** The profile's
+  `validate` refuses a `timeout_ms` out of range as it refuses its pacing
+  field; what the screen shows for such a profile was not looked at.
 - **The counts of §8.1** are greps: a file is counted when it contains the
   text, tests included, and no literal was read to see whether it names a
   timer.

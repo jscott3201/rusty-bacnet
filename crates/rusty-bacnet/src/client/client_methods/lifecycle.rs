@@ -181,6 +181,7 @@ impl BACnetClient {
         }
         let sc_device_uuid = crate::sc_identity::device_uuid(transport, sc_device_uuid)?;
         let min_request_interval_ms = parse_min_request_interval_ms(min_request_interval_ms)?;
+        let apdu_timeout_ms = crate::client::parse_apdu_timeout_ms(apdu_timeout_ms)?;
         Ok(Self {
             inner: Arc::new(state::ClientState::default()),
             seated: false,

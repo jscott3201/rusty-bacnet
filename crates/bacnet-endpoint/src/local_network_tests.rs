@@ -182,7 +182,8 @@ impl Endpoint {
         let (outbound, sent) = mpsc::channel(32);
         let transport = capture(input, outbound, fail_stop);
         let config = SessionConfig {
-            apdu_timeout_ms: 5_000,
+            requests: bacnet_types::request_settings::RequestSettings::new()
+                .with_apdu_timeout(Duration::from_secs(5)),
             ..SessionConfig::default()
         };
         let mut session = EndpointSession::new(transport, role, config).unwrap();

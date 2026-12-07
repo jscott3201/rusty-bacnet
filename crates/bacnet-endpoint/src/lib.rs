@@ -19,5 +19,6 @@ mod wrapped_session_tests;
 
 pub use identity::{DeviceIdentity, NetworkPortEntry, build_database_with_extra};
 pub use session::{
-    EndpointSession, PolicyCountersSnapshot, SessionConfig, SessionExit, SessionRole, StartError,
+    EndpointSession, PolicyCountersSnapshot, RequestSettings, SessionConfig, SessionExit,
+    SessionRole, StartError,
 };

@@ -16,9 +16,10 @@ const INTERVAL: Duration = Duration::from_secs(5);
 /// `INTERVAL` apart and auditing writes.
 async fn paced_site() -> Site {
     let config = SessionConfig {
-        apdu_timeout_ms: 3_000,
-        apdu_retries: 0,
-        min_request_interval_ms: 5_000,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_secs(3))
+            .with_apdu_retries(0)
+            .with_min_request_interval(std::time::Duration::from_secs(5)),
         ..SessionConfig::default()
     };
     Site::start_with(

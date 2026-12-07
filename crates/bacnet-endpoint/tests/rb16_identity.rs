@@ -27,8 +27,9 @@ const WAIT: Duration = Duration::from_secs(2);
 fn session_config() -> SessionConfig {
     SessionConfig {
         queue_capacity: 16,
-        apdu_timeout_ms: 1_000,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_secs(1))
+            .with_apdu_retries(0),
         max_apdu_length: 480,
         ..SessionConfig::default()
     }
@@ -666,18 +667,17 @@ fn identity_maps_its_segment_timeout_to_both_database_builders_and_full_server()
     ));
     // A client takes the identity's segmentation (#2617); its APDU timing
     // stays the caller's.
+    let ms = Duration::from_millis;
     let mut client = bacnet_client::client::ClientConfig {
-        apdu_timeout_ms: 1234,
+        requests: bacnet_endpoint::RequestSettings::new().with_apdu_timeout(ms(1234)),
         ..Default::default()
     };
     bacnet_endpoint::identity::apply_to_client_config(&unsegmented, &mut client);
-    assert_eq!(
-        client.apdu_timeout_ms, 1234,
-        "client timing remains caller-owned"
-    );
+    // Client timing remains caller-owned.
+    assert_eq!(client.requests.apdu_timeout(), ms(1234));
     assert_eq!(client.segmentation, Segmentation::NO_SEGMENTATION);
     assert_eq!(client.max_segments, None);
-    assert_eq!(client.apdu_segment_timeout_ms, None);
+    assert!(!client.requests.segment_timeout_is_set());
     let segmented = DeviceIdentity::new(42, 7)
         .unwrap()
         .with_apdu_segment_timeout_ms(7300);
@@ -685,8 +685,8 @@ fn identity_maps_its_segment_timeout_to_both_database_builders_and_full_server()
     assert_eq!(client.segmentation, Segmentation::SEGMENTED_BOTH);
     // More than 64 segments, as the Device's Max_Segments_Accepted of 65.
     assert_eq!(client.max_segments, Some(65));
-    assert_eq!(client.apdu_segment_timeout_ms, Some(7300));
-    assert_eq!(client.apdu_timeout_ms, 1234);
+    assert_eq!(client.requests.segment_timeout(), ms(7300));
+    assert_eq!(client.requests.apdu_timeout(), ms(1234));
 }
 
 /// Every role starts with every segmentation mode its identity names

@@ -418,8 +418,9 @@ impl Lab {
             Arc::clone(&faults),
         );
         let config = ClientConfig {
-            apdu_timeout_ms: 1_000,
-            apdu_retries: 0,
+            requests: bacnet_types::request_settings::RequestSettings::new()
+                .with_apdu_timeout(Duration::from_secs(1))
+                .with_apdu_retries(0),
             ..ClientConfig::default()
         };
         let frames = recording.sent();

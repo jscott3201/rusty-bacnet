@@ -72,6 +72,7 @@ use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::error::{self, Error, Refusal};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
+pub use bacnet_types::request_settings::RequestSettings;
 use bacnet_types::sync::MutexExt;
 use tokio::sync::{RwLock, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -181,9 +182,9 @@ impl SessionRole {
 /// Session tuning (bounded queues, client timers).
 ///
 /// Typed at the public boundary: every field is validated where it matters
-/// (`queue_capacity == 0` or a `min_request_interval_ms` past an hour fails
-/// [`EndpointSession::new`]; APDU/timer values flow into the client role
-/// config unchanged).
+/// (`queue_capacity == 0`, or [`requests`](Self::requests) that
+/// [`RequestSettings::validate`] refuses, fails [`EndpointSession::new`];
+/// the request settings flow into the client role config unchanged).
 ///
 /// ```
 /// use bacnet_endpoint::session::SessionConfig;
@@ -191,7 +192,9 @@ impl SessionRole {
 /// let config = SessionConfig::default();
 /// assert_eq!(config.queue_capacity, 256);
 /// assert_eq!(config.max_apdu_length, 480);
-/// assert_eq!(config.min_request_interval_ms, 0);
+/// assert_eq!(config.requests.apdu_timeout(), std::time::Duration::from_secs(6));
+/// assert_eq!(config.requests.apdu_retries(), 3);
+/// assert!(config.requests.min_request_interval().is_zero());
 /// ```
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
@@ -222,23 +225,40 @@ pub struct SessionConfig {
     /// A request that finds no room gets no answer, and an answer that finds
     /// none ends its request by timeout: peers and clients with long APDU
     /// timeouts or no retries pay one timeout for each. Raise this capacity,
-    /// and [`apdu_retries`](Self::apdu_retries), where bursts are expected.
+    /// and the retries of [`requests`](Self::requests), where bursts are
+    /// expected.
     ///
     /// Must be greater than zero; [`EndpointSession::new`] returns
     /// [`Error::InvalidConfig`] otherwise.
     pub queue_capacity: usize,
-    /// The node's APDU timeout in milliseconds (default 6000): how long the
-    /// client waits for an answer before it sends a request again,
-    /// and, with a full server ([`with_server`](EndpointSession::with_server)), how long
-    /// its confirmed notifications wait, and the Device's APDU_Timeout
-    /// (Clause 12.11.28).
-    pub apdu_timeout_ms: u64,
-    /// The node's APDU retries (default 3): how many times the client
-    /// sends a request again, and, with a full server
-    /// ([`with_server`](EndpointSession::with_server)), its confirmed
+    /// How the node's requests wait.
+    ///
+    /// The APDU timeout (default 6 s) is how long the client waits for an
+    /// answer before it sends a request again, and, with a full server
+    /// ([`with_server`](EndpointSession::with_server)), how long its
+    /// confirmed notifications wait, and the Device's APDU_Timeout
+    /// (Clause 12.11.28). The retries (default 3) are how many times the
+    /// client sends a request again, and, with a full server, its confirmed
     /// notifications, and the Device's Number_Of_APDU_Retries
     /// (Clause 12.11.29).
-    pub apdu_retries: u8,
+    ///
+    /// The pacing interval is the least time between the client role's
+    /// confirmed requests to one destination (default zero: no pacing),
+    /// measured as [`ClientConfig::requests`] says for `BACnetClient`
+    /// (#1542). Only new confirmed requests wait: a retry keeps its
+    /// request's turn, and replies, notifications and unconfirmed requests
+    /// go at once. Stopping or dropping the session ends a wait at once
+    /// with the shutdown error.
+    ///
+    /// The segment timeout of a session with a
+    /// [`device`](EndpointSession::device) is its identity's
+    /// APDU_Segment_Timeout: one set here must equal it, or the start is
+    /// refused. A session without an identity uses the one set here, or its
+    /// APDU timeout.
+    ///
+    /// [`EndpointSession::new`] returns [`Error::InvalidConfig`] for what
+    /// [`RequestSettings::validate`] refuses.
+    pub requests: RequestSettings,
     /// Client max APDU length.
     ///
     /// Standalone default is 480. Composing a
@@ -247,19 +267,6 @@ pub struct SessionConfig {
     /// identity's ceiling resolved against the transport's stable local
     /// receive capacity (480 for standard MS/TP, 1476 for extended MS/TP).
     pub max_apdu_length: u16,
-    /// Least time, in milliseconds, between the client role's confirmed
-    /// requests to one destination (default 0: no pacing), measured as
-    /// [`ClientConfig::min_request_interval_ms`] says for `BACnetClient`
-    /// (#1542).
-    ///
-    /// Only new confirmed requests wait: a retry keeps its request's turn,
-    /// and replies, notifications and unconfirmed requests go at once.
-    /// Stopping or dropping the session ends a wait at once with the
-    /// shutdown error. At
-    /// most [`MAX_MIN_REQUEST_INTERVAL_MS`](bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS),
-    /// an hour; [`EndpointSession::new`] returns [`Error::InvalidConfig`]
-    /// past it.
-    pub min_request_interval_ms: u64,
     /// Whether the client role takes a Complex-ACK for a service
     /// acknowledged with a Simple-ACK as a success (default `false`), as
     /// [`ClientConfig::accept_complex_ack_for_simple_services`] says for
@@ -276,14 +283,7 @@ impl SessionConfig {
                 "endpoint session queue capacity must be greater than zero",
             ));
         }
-        let interval = self.min_request_interval_ms;
-        if interval > bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS {
-            return Err(Error::InvalidConfig(
-                Refusal::new("endpoint session min-request-interval {} ms is more than {} ms")
-                    .with_values(interval, bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS),
-            ));
-        }
-        Ok(())
+        self.requests.validate()
     }
 }
 
@@ -291,10 +291,8 @@ impl Default for SessionConfig {
     fn default() -> Self {
         Self {
             queue_capacity: 256,
-            apdu_timeout_ms: 6_000,
-            apdu_retries: 3,
+            requests: RequestSettings::new(),
             max_apdu_length: 480,
-            min_request_interval_ms: 0,
             accept_complex_ack_for_simple_services: false,
         }
     }
@@ -470,7 +468,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// Creates a session owning `transport` (not yet started).
     ///
     /// Returns [`Error::InvalidConfig`] when `config.queue_capacity` is zero or
-    /// `config.min_request_interval_ms` is more than an hour. Normally built
+    /// `config.requests` is refused by its own check. Normally built
     /// via
     /// [`BipEndpointBuilder`](crate::bip::BipEndpointBuilder),
     /// [`ScEndpointBuilder`](crate::sc::ScEndpointBuilder), or
@@ -496,10 +494,8 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             notification,
         ));
         let client_config = ClientConfig {
-            apdu_timeout_ms: config.apdu_timeout_ms,
-            apdu_retries: config.apdu_retries,
+            requests: config.requests,
             max_apdu_length: config.max_apdu_length,
-            min_request_interval_ms: config.min_request_interval_ms,
             accept_complex_ack_for_simple_services: config.accept_complex_ack_for_simple_services,
             ..ClientConfig::default()
         };

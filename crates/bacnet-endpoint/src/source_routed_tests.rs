@@ -170,8 +170,9 @@ impl Site {
     /// Device 999, bound behind the router.
     async fn start(confirmed: bool, operations: &[AuditOperation]) -> Self {
         let config = SessionConfig {
-            apdu_timeout_ms: 1_000,
-            apdu_retries: 0,
+            requests: bacnet_types::request_settings::RequestSettings::new()
+                .with_apdu_timeout(std::time::Duration::from_secs(1))
+                .with_apdu_retries(0),
             ..SessionConfig::default()
         };
         Self::start_with(SessionRole::Both, confirmed, operations, config).await
@@ -621,8 +622,9 @@ async fn client_only_read() -> (
     ReadPropertyRequest,
 ) {
     let config = SessionConfig {
-        apdu_timeout_ms: 1_000,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_secs(1))
+            .with_apdu_retries(0),
         ..SessionConfig::default()
     };
     let operations = [AuditOperation::READ];

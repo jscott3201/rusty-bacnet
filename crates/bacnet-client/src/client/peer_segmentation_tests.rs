@@ -223,7 +223,7 @@ async fn a_client_that_sends_no_segments_refuses_a_request_that_needs_them() {
         LoopbackTransport::pair(client_mac.clone(), peer_mac.clone());
     let mut peer_rx = peer_transport.start().await.unwrap();
     let config = super::ClientConfig {
-        apdu_timeout_ms: 1000,
+        requests: crate::client::RequestSettings::new().with_apdu_timeout(Duration::from_secs(1)),
         segmentation: super::Segmentation::SEGMENTED_RECEIVE,
         ..super::ClientConfig::default()
     };

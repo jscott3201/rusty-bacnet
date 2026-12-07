@@ -33,6 +33,7 @@ pub mod primitives;
 pub mod protocol_revision;
 #[cfg(feature = "qudt")]
 pub mod qudt;
+pub mod request_settings;
 // std's locks, taken whether poisoned or not (#2559).
 #[cfg(feature = "std")]
 pub mod sync;

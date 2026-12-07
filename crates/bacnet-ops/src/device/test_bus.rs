@@ -42,8 +42,9 @@ pub(crate) const N: u32 = 1001;
 /// A client that times out in one second, with no retries.
 pub(crate) fn config() -> ClientConfig {
     ClientConfig {
-        apdu_timeout_ms: 1_000,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_secs(1))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     }
 }

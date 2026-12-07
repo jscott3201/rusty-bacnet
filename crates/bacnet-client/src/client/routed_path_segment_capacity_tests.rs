@@ -10,8 +10,9 @@ async fn reason_4_during_segmented_send_prevents_window_retransmission() {
     let client = Arc::new(
         BACnetClient::start(
             ClientConfig {
-                apdu_timeout_ms: 40,
-                apdu_retries: 3,
+                requests: crate::client::RequestSettings::new()
+                    .with_apdu_timeout(std::time::Duration::from_millis(40))
+                    .with_apdu_retries(3),
                 ..ClientConfig::default()
             },
             transport,

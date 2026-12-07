@@ -85,7 +85,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             let learning = Arc::clone(routers.learning());
             let reports = receivers.router_reports.clone();
             let dcc = ingress.and_then(EndpointIngress::node_dcc);
-            let wait = std::time::Duration::from_millis(self.config.apdu_timeout_ms);
+            let wait = self.config.requests.apdu_timeout();
             tokio::spawn(async move {
                 let may_initiate = || !dcc.as_ref().is_some_and(|dcc| dcc.is_restricted());
                 learning.run(&link, &reports, may_initiate, wait).await;
@@ -120,7 +120,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
                 }),
                 slot.clone(),
             );
-            let wait = std::time::Duration::from_millis(self.config.apdu_timeout_ms);
+            let wait = self.config.requests.apdu_timeout();
             let mut owner = NumberOwner::new(
                 store,
                 slot.clone(),

@@ -34,8 +34,9 @@ const SILENCE_WINDOW: Duration = Duration::from_millis(300);
 /// deliberately-unanswered cases quick.
 fn config() -> ClientConfig {
     ClientConfig {
-        apdu_timeout_ms: 2_000,
-        apdu_retries: 0,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_secs(2))
+            .with_apdu_retries(0),
         proposed_window_size: 1,
         ..ClientConfig::default()
     }

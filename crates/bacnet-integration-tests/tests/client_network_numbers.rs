@@ -19,7 +19,8 @@ const WINDOW_MS: u64 = 500;
 /// one (#2826).
 fn config() -> ClientConfig {
     ClientConfig {
-        apdu_timeout_ms: 500,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_millis(500)),
         ..ClientConfig::default()
     }
 }

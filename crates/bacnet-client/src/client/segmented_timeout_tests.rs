@@ -16,8 +16,9 @@ use super::{BACnetClient, ClientConfig};
 #[tokio::test]
 async fn segment_timer_timeout_ends_the_reassembly_session() {
     let config = ClientConfig {
-        apdu_timeout_ms: 100,
-        apdu_retries: 3,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(100))
+            .with_apdu_retries(3),
         ..ClientConfig::default()
     };
     let (task, server, mut rx, invoke_id) = start_reassembly(config).await;
@@ -60,8 +61,9 @@ async fn segment_timer_timeout_ends_the_reassembly_session() {
 #[tokio::test(start_paused = true)]
 async fn response_segment_restarts_segment_timer_from_its_arrival() {
     let config = ClientConfig {
-        apdu_timeout_ms: 100,
-        apdu_retries: 3,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(100))
+            .with_apdu_retries(3),
         ..ClientConfig::default()
     };
     // The waiter allows four segment timeouts in SEGMENTED_CONF.
@@ -92,8 +94,9 @@ async fn response_segment_restarts_segment_timer_from_its_arrival() {
 async fn segmented_request_without_segment_ack_returns_local_tsm_timeout() {
     let retries = 2;
     let config = ClientConfig {
-        apdu_timeout_ms: 40,
-        apdu_retries: retries,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(40))
+            .with_apdu_retries(retries),
         max_apdu_length: 50,
         proposed_window_size: 1,
         ..ClientConfig::default()
@@ -162,8 +165,9 @@ async fn segmented_request_without_segment_ack_returns_local_tsm_timeout() {
 #[tokio::test]
 async fn delayed_timeout_cleanup_preserves_newer_segmented_response() {
     let config = ClientConfig {
-        apdu_timeout_ms: 100,
-        apdu_retries: 0,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(100))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
     let (client_transport, mut server) =
@@ -408,9 +412,10 @@ async fn caller_cancellation_reclaims_segmented_request_sender() {
 #[tokio::test(start_paused = true)]
 async fn a_set_segment_timeout_paces_a_segmented_request() {
     let config = ClientConfig {
-        apdu_timeout_ms: 6_000,
-        apdu_segment_timeout_ms: Some(250),
-        apdu_retries: 1,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_secs(6))
+            .with_apdu_retries(1)
+            .with_segment_timeout(Duration::from_millis(250)),
         max_apdu_length: 50,
         proposed_window_size: 1,
         ..ClientConfig::default()
@@ -460,9 +465,10 @@ async fn a_set_segment_timeout_paces_a_segmented_request() {
 #[tokio::test(start_paused = true)]
 async fn a_set_segment_timeout_bounds_an_answers_pause() {
     let config = ClientConfig {
-        apdu_timeout_ms: 6_000,
-        apdu_segment_timeout_ms: Some(50),
-        apdu_retries: 3,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_secs(6))
+            .with_apdu_retries(3)
+            .with_segment_timeout(Duration::from_millis(50)),
         ..ClientConfig::default()
     };
     let (task, server, mut rx, invoke_id) = start_reassembly(config).await;
@@ -487,7 +493,7 @@ async fn a_set_segment_timeout_bounds_an_answers_pause() {
 #[tokio::test]
 async fn a_zero_segment_timeout_is_refused() {
     let config = ClientConfig {
-        apdu_segment_timeout_ms: Some(0),
+        requests: crate::client::RequestSettings::new().with_segment_timeout(Duration::ZERO),
         ..ClientConfig::default()
     };
     let (client_transport, _server) =
@@ -497,8 +503,75 @@ async fn a_zero_segment_timeout_is_refused() {
         .err()
         .expect("a zero segment timeout is refused");
     assert!(
-        error.to_string().contains("apdu-segment-timeout"),
+        error.to_string().contains("APDU segment timeout 0 ms"),
         "{error}"
     );
-    assert_eq!(ClientConfig::default().segment_timeout_ms(), 6_000);
+    assert_eq!(
+        ClientConfig::default().requests.segment_timeout(),
+        Duration::from_secs(6)
+    );
+}
+
+/// The refusals `RequestSettings` makes reach a client's start, through the
+/// configuration and through the builder's millisecond setters: a zero APDU
+/// timeout, one longer than a Device can state, and part of a millisecond.
+#[tokio::test]
+async fn a_client_start_makes_the_request_settings_checks() {
+    use crate::client::RequestSettings;
+    let refused = |requests: RequestSettings| async move {
+        let config = ClientConfig {
+            requests,
+            ..ClientConfig::default()
+        };
+        let (transport, _server) =
+            LoopbackTransport::pair(CLIENT_MAC.to_vec(), SERVER_MAC.to_vec());
+        match BACnetClient::start(config, transport).await {
+            Err(Error::InvalidConfig(refusal)) => refusal.to_string(),
+            Err(other) => panic!("unexpected error {other:?}"),
+            Ok(_) => panic!("{requests:?} must be refused"),
+        }
+    };
+    assert_eq!(
+        refused(RequestSettings::new().with_apdu_timeout(Duration::ZERO)).await,
+        "APDU timeout 0 ms: must be 1 ms to 4294967295 ms"
+    );
+    assert_eq!(
+        refused(RequestSettings::new().with_apdu_timeout(Duration::from_millis(1 << 32))).await,
+        "APDU timeout 4294967296 ms: must be 1 ms to 4294967295 ms"
+    );
+    assert_eq!(
+        refused(RequestSettings::new().with_apdu_timeout(Duration::from_micros(1_500))).await,
+        "APDU timeout: must be a whole number of milliseconds"
+    );
+
+    let (transport, _server) = LoopbackTransport::pair(CLIENT_MAC.to_vec(), SERVER_MAC.to_vec());
+    let built = BACnetClient::generic_builder()
+        .transport(transport)
+        .apdu_timeout_ms(0)
+        .build()
+        .await;
+    match built {
+        Err(Error::InvalidConfig(refusal)) => assert_eq!(
+            refusal.to_string(),
+            "APDU timeout 0 ms: must be 1 ms to 4294967295 ms"
+        ),
+        Err(other) => panic!("unexpected error {other:?}"),
+        Ok(_) => panic!("a zero APDU timeout must be refused"),
+    }
+
+    // The longest and the shortest are taken.
+    for timeout in [
+        Duration::from_millis(1),
+        Duration::from_millis(u64::from(u32::MAX)),
+    ] {
+        let (transport, _server) =
+            LoopbackTransport::pair(CLIENT_MAC.to_vec(), SERVER_MAC.to_vec());
+        let config = ClientConfig {
+            requests: RequestSettings::new().with_apdu_timeout(timeout),
+            ..ClientConfig::default()
+        };
+        let mut client = BACnetClient::start(config, transport).await.unwrap();
+        assert_eq!(client.apdu_timeout(), timeout);
+        client.stop().await.unwrap();
+    }
 }

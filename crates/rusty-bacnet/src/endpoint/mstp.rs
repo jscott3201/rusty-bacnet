@@ -348,6 +348,7 @@ impl PyMstpEndpoint {
         }
         let min_request_interval_ms =
             crate::client::parse_min_request_interval_ms(min_request_interval_ms)?;
+        let apdu_timeout_ms = crate::client::parse_apdu_timeout_ms(apdu_timeout_ms)?;
         // Early addressing/baud validation without opening (ValueError).
         crate::mstp_py::validate_mstp_config(
             Some(serial_port),

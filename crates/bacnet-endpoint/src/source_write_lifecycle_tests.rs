@@ -171,7 +171,10 @@ async fn source_write_stop_and_drop_cancel_owned_work_with_held_client_clones() 
     let (sink, mut records) = network().await;
     for stop in [true, false] {
         let mut session = session(write_database(true), SessionRole::Both, &sink);
-        session.client_config.apdu_timeout_ms = 60_000;
+        session.client_config.requests = session
+            .client_config
+            .requests
+            .with_apdu_timeout(std::time::Duration::from_secs(60));
         session.start().await.unwrap();
         let client = client_of(&session);
         let weak_db = Arc::downgrade(session.database.as_ref().unwrap());
