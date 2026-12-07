@@ -13533,8 +13533,11 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   object the claim (#2882); the default keeps nothing, and a Channel and a
   Schedule keep it, since what they take or list depends on it. Only the
   database calls it: it takes a `ClaimToken`, which nothing outside
-  bacnet-objects can make, so an object a database holds is never told a
-  claim the database doesn't have. `BACnetObject::check_claim` asks an
+  bacnet-objects can make, so code that merely holds an object (through
+  `get_mut`, say) can't tell it a claim the database doesn't have. The
+  token seals out callers, not implementers: a wrapper handed it could pass
+  it on with another claim or to another object it holds, and the trait
+  trusts implementations with that. `BACnetObject::check_claim` asks an
   object, changing nothing, whether it would take a claim; it refuses
   exactly what `tell_claim` refuses. The database asks as an object is
   added, judges it as it stands, and then tells it, and `check_addable`
@@ -13546,7 +13549,9 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   can, is logged and keeps the new one). An object taken out of a database
   keeps that database's claim, and another database judges it by that: a
   Schedule from a database claiming 24 lists the property, so one claiming
-  22 refuses it. Lower the first database's claim before taking it out. A
+  22 refuses it. Lower the first database's claim before taking it out, or,
+  where that database can't change its claim (it holds a Device built for
+  the higher one, or is being served), build the object again. A
   wrapper of your own forwards `check_claim` and `tell_claim`, with the
   token it is handed, to the object inside, as it forwards
   `property_metadata`. The database can't reach past one that doesn't, so

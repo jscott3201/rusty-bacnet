@@ -487,7 +487,9 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     /// last. One taken out of a database keeps that database's claim: a
     /// Schedule from one claiming 24 lists the property, so a database
     /// claiming 22 refuses it. Lower the first database's claim before
-    /// taking it out, or build the object again.
+    /// taking it out, or, where that database can't change its claim (it
+    /// holds a Device built for the higher one, or is being served), build
+    /// the object again.
     ///
     /// A wrapper forwards this, with the token it is handed, and
     /// [`check_claim`](Self::check_claim) to the object it wraps, as it
