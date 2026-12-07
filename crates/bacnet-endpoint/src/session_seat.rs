@@ -136,7 +136,8 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// client after that changes nothing, and the client's own
     /// [`BACnetClient::stop`] is not needed. That stop ends the client
     /// alone, and the session then gives another: the invoke IDs of the
-    /// requests it ended stay taken for one APDU timeout, so the next
+    /// requests it ended stay taken for one APDU timeout past each
+    /// request's end (a send still in progress has to return first), so the next
     /// client or the server never sends one to the same device while the
     /// stopped client's frame may still go out (#3024).
     ///

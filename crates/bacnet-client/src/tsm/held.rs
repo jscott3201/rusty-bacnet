@@ -11,12 +11,12 @@
 //!
 //! The mass cancels therefore end the transactions and hand their leases
 //! back to the caller as a [`HeldLeases`], which gives them back to the
-//! coordinator when it is dropped. The coordinator is not told: a held ID is
-//! a lease still active there, which it skips as it skips any other, counts
-//! against the client's share of the pool (never against the server role's
-//! reserve), and admits no answer the client would take, since the
-//! transaction has left the TSM. Nothing a request does on its way to an
-//! answer reads or writes any of this.
+//! coordinator when it is dropped. A held ID is a lease still active
+//! there, which it skips as it skips any other, counts against the
+//! client's share of the pool (never against the server role's reserve),
+//! and admits no answer the client would take, since the transaction has
+//! left the TSM. Nothing a request does on its way to an answer reads or
+//! writes any of this.
 //!
 //! Of the two shapes weighed, a list in the coordinator of IDs to skip and
 //! a deferred release, this is the second, and the simpler: the first puts
@@ -29,34 +29,62 @@
 //! - on a node whose link stops, until then: the node tells the
 //!   coordinator, which releases every held lease
 //!   (`OutboundTransactionCoordinator::link_stopped`), as nothing can be
-//!   sent any more;
+//!   sent any more, by a send in progress either: it fails on the stopped
+//!   link;
 //! - a client with a link of its own, until that link has stopped (its
 //!   coordinator is its own and a stopped client leases nothing again, so
 //!   only the count of active leases shows this hold);
-//! - a client on a node's seat, for one APDU timeout
-//!   ([`HeldLeases::release_after`]). The client can't see the shared
-//!   link's queue drain, and its request futures ending says nothing of a
-//!   frame the link has queued, so the hold is timed: by then a request
-//!   that was never cancelled would have given up on its frame too.
+//! - a client on a node's seat, for one APDU timeout from the request's
+//!   end ([`HeldLeases::release_after`]). The client can't see the shared
+//!   link's queue drain, so the hold is timed: by then a request that was
+//!   never cancelled would have given up on its frame too.
+//!
+//! # The request's end
+//!
+//! A stop doesn't end the request futures. One may be inside a send that
+//! takes longer than any timeout of the client's (a BACnet/SC direct
+//! connection being made, a B/IPv6 address being resolved) and put its
+//! frame out only then. So a timed hold doesn't start at the stop: each
+//! lease is left with its transaction's shared state ([`ParkedLease`]),
+//! which every send of the request borrows through a [`TransactionOwner`],
+//! and its timer starts when the last owner is dropped. No send of the
+//! request is in progress after that, whichever way the request ended.
+//!
+//! A request future that is neither polled nor dropped keeps its invoke ID
+//! until the node's link stops: nothing says that its send, left half
+//! done, won't be finished.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use bacnet_endpoint_core::coordinator::{LeaseToken, OutboundTransactionCoordinator};
+use tokio::runtime::Handle;
+
+use super::TransactionOwner;
 
 /// Leases of cancelled transactions, given back when this is dropped: see
 /// the [module docs](self). Each is given back by its exact token, so one
 /// that ended some other way meanwhile is left alone, as is a later lease
 /// of the same invoke ID.
 #[must_use = "dropping it gives the invoke IDs back at once"]
-pub(crate) struct HeldLeases(Option<(Arc<OutboundTransactionCoordinator>, Vec<LeaseToken>)>);
+pub(crate) struct HeldLeases(Option<Held>);
+
+struct Held {
+    coordinator: Arc<OutboundTransactionCoordinator>,
+    tokens: Vec<LeaseToken>,
+    /// The transactions' owners, in the tokens' order; none for a lease
+    /// whose request has ended.
+    owners: Vec<TransactionOwner>,
+}
 
 impl HeldLeases {
-    /// The leases `tokens` of `coordinator`; nothing to hold with no token
-    /// or, once the seat has closed, no coordinator.
+    /// The leases `tokens` of `coordinator`, each with its transaction's
+    /// owner; nothing to hold with no token or, once the seat has closed,
+    /// no coordinator.
     pub(super) fn of(
         coordinator: Option<&Arc<OutboundTransactionCoordinator>>,
         tokens: Vec<LeaseToken>,
+        owners: Vec<TransactionOwner>,
     ) -> Self {
         Self(
             coordinator
@@ -65,52 +93,103 @@ impl HeldLeases {
                     // On the coordinator's record, so a node whose link
                     // stops ends the hold there and then.
                     coordinator.hold(&tokens);
-                    (Arc::clone(coordinator), tokens)
+                    Held {
+                        coordinator: Arc::clone(coordinator),
+                        tokens,
+                        owners,
+                    }
                 }),
         )
     }
 
-    /// Give the leases back once `hold` has passed, on a timer of their
-    /// own: nothing waits for it, and no stop is held up by it.
+    /// Give each lease back once its request has ended and `hold` has
+    /// passed since, on a timer of its own: nothing waits for it, and no
+    /// stop is held up by it.
     ///
-    /// The hold always ends. The timer's task owns the leases, so they go
-    /// back when it fires, or when the runtime drops the task as it shuts
-    /// down. Called outside a runtime, where nothing can time a hold, they
-    /// go back at once.
-    ///
-    /// Call it with no lock held: a runtime that is shutting down drops the
-    /// task, and gives the leases back, inside this call.
-    pub(crate) fn release_after(self, hold: Duration) {
-        let Some((coordinator, _)) = &self.0 else {
+    /// The lease is left with its transaction's owners
+    /// ([`ParkedLease`]), and the timer starts when the last of them is
+    /// dropped: here, for a request that has ended already. The timer's
+    /// task owns the lease, so it goes back when the timer fires, when the
+    /// node's link stops, or when the runtime drops the task as it shuts
+    /// down. Called outside a runtime, where nothing can time a hold, the
+    /// leases go back at once.
+    pub(crate) fn release_after(mut self, hold: Duration) {
+        let Some(held) = self.0.take() else {
             return;
         };
-        let coordinator = Arc::clone(coordinator);
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                // A node whose link has stopped released the leases as it
-                // did: the timer then has nothing to time, and ends. Neither
-                // wait holds a lock, and the arms do nothing.
-                tokio::select! {
-                    () = tokio::time::sleep(hold) => {}
-                    () = coordinator.until_link_stopped() => {}
-                }
-                drop(self);
-            });
+        let Ok(runtime) = Handle::try_current() else {
+            held.coordinator.end_hold(&held.tokens);
+            return;
+        };
+        for (token, owner) in held.tokens.into_iter().zip(held.owners) {
+            owner.park(ParkedLease(Some(Parked {
+                coordinator: Arc::clone(&held.coordinator),
+                token,
+                hold,
+                runtime: runtime.clone(),
+            })));
         }
     }
 
     /// How many leases are held.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.0.as_ref().map_or(0, |(_, tokens)| tokens.len())
+        self.0.as_ref().map_or(0, |held| held.tokens.len())
     }
 }
 
 impl Drop for HeldLeases {
     fn drop(&mut self) {
-        if let Some((coordinator, tokens)) = self.0.take() {
-            coordinator.end_hold(&tokens);
+        if let Some(held) = self.0.take() {
+            held.coordinator.end_hold(&held.tokens);
         }
+    }
+}
+
+/// One lease of a cancelled transaction, waiting for its request to end:
+/// it is kept in the transaction's shared state, and dropping it, which
+/// the last [`TransactionOwner`] does, starts the lease's timed hold.
+pub(super) struct ParkedLease(Option<Parked>);
+
+struct Parked {
+    coordinator: Arc<OutboundTransactionCoordinator>,
+    token: LeaseToken,
+    hold: Duration,
+    /// The runtime the hold began on, for the timer: the last owner may be
+    /// dropped anywhere.
+    runtime: Handle,
+}
+
+impl std::fmt::Debug for ParkedLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ParkedLease")
+    }
+}
+
+impl Drop for ParkedLease {
+    fn drop(&mut self) {
+        let Some(parked) = self.0.take() else {
+            return;
+        };
+        let hold = parked.hold;
+        let coordinator = Arc::clone(&parked.coordinator);
+        // Made here, not in the task: a runtime that is shutting down
+        // drops the task unpolled, and the lease goes back with it.
+        let lease = HeldLeases(Some(Held {
+            coordinator: parked.coordinator,
+            tokens: vec![parked.token],
+            owners: Vec::new(),
+        }));
+        parked.runtime.spawn(async move {
+            // A node whose link has stopped released the lease as it did:
+            // the timer then has nothing to time, and ends. Neither wait
+            // holds a lock, and the arms do nothing.
+            tokio::select! {
+                () = tokio::time::sleep(hold) => {}
+                () = coordinator.until_link_stopped() => {}
+            }
+            drop(lease);
+        });
     }
 }
 

@@ -130,7 +130,8 @@ fn letting_go_leaves_a_later_lease_of_the_same_invoke_id_alone() {
 #[tokio::test(start_paused = true)]
 async fn a_timed_hold_ends_when_its_time_has_passed() {
     let (mut tsm, coordinator) = coordinated_tsm();
-    let _registration = read(&mut tsm);
+    let (_, request) = read(&mut tsm);
+    drop(request);
     tsm.stop_client().release_after(HOLD);
 
     tokio::time::sleep(HOLD - Duration::from_millis(1)).await;
@@ -140,19 +141,84 @@ async fn a_timed_hold_ends_when_its_time_has_passed() {
     assert_eq!(coordinator.active_count().unwrap(), 0);
 }
 
+/// The hold's time runs from the request's end, not from the stop: while
+/// anything of the request still holds the transaction's owner, as a send
+/// in progress does, the lease stays, however long that is. Each part of
+/// the request keeps it alone.
+#[tokio::test(start_paused = true)]
+async fn a_timed_hold_starts_only_when_the_request_has_ended() {
+    let (mut tsm, coordinator) = coordinated_tsm();
+    let (_, request) = read(&mut tsm);
+    let super::super::TransactionRegistration {
+        owner,
+        response,
+        progress,
+    } = request;
+    tsm.stop_client().release_after(HOLD);
+
+    tokio::time::sleep(HOLD * 10).await;
+    assert_eq!(coordinator.active_count().unwrap(), 1, "the request lives");
+    drop((response, progress));
+    tokio::time::sleep(HOLD * 10).await;
+    assert_eq!(coordinator.active_count().unwrap(), 1, "a send borrows it");
+    // What a send reads through the owner is still there.
+    assert!(owner.data_attributes().is_empty());
+
+    drop(owner);
+    tokio::time::sleep(HOLD - Duration::from_millis(1)).await;
+    assert_eq!(coordinator.active_count().unwrap(), 1, "held to the end");
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(coordinator.active_count().unwrap(), 0);
+}
+
+/// A hold's timer that is already waiting ends when the node's link
+/// stops: the task itself, not only the lease, and no time passes.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_timer_ends_with_the_nodes_link() {
+    let alive = || {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    };
+    let (mut tsm, coordinator) = coordinated_tsm();
+    let (_, request) = read(&mut tsm);
+    let before = alive();
+    tsm.stop_client().release_after(HOLD);
+    assert_eq!(alive(), before, "no timer while the request lives");
+    drop(request);
+    tokio::task::yield_now().await;
+    assert_eq!(alive(), before + 1, "the timer waits");
+    assert_eq!(coordinator.active_count().unwrap(), 1);
+
+    let asked = tokio::time::Instant::now();
+    coordinator.link_stopped();
+    assert_eq!(coordinator.active_count().unwrap(), 0);
+    tokio::task::yield_now().await;
+    assert_eq!(alive(), before, "the timer's task has ended");
+    assert_eq!(tokio::time::Instant::now(), asked);
+}
+
 /// A runtime that shuts down before the hold has passed drops the timer,
-/// and the leases go back with it.
+/// and the leases go back with it; a request that ends after its runtime
+/// has gone gives its lease back there and then.
 #[test]
 fn a_timed_hold_ends_with_its_runtime() {
     let (mut tsm, coordinator) = coordinated_tsm();
-    let _registration = read(&mut tsm);
+    let (_, ended) = read(&mut tsm);
+    let (_, open) = read(&mut tsm);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
         .unwrap();
-    runtime.block_on(async { tsm.stop_client().release_after(HOLD) });
-    assert_eq!(coordinator.active_count().unwrap(), 1);
+    runtime.block_on(async {
+        tsm.stop_client().release_after(HOLD);
+        drop(ended);
+    });
+    assert_eq!(coordinator.active_count().unwrap(), 2);
     drop(runtime);
+    assert_eq!(coordinator.active_count().unwrap(), 1, "the timer went");
+    drop(open);
     assert_eq!(coordinator.active_count().unwrap(), 0);
 }
 
@@ -171,14 +237,16 @@ fn a_timed_hold_begun_in_a_runtimes_shutdown_ends_at_once() {
     }
 
     let (mut tsm, coordinator) = coordinated_tsm();
-    let _registration = read(&mut tsm);
+    let (_, request) = read(&mut tsm);
     let closing = Closing(Some(tsm.close_coordinated()));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
         .unwrap();
+    // The request's own task goes in the same shutdown, after the seat's.
     runtime.spawn(async move {
         let _closing = closing;
+        let _request = request;
         std::future::pending::<()>().await;
     });
     assert_eq!(coordinator.active_count().unwrap(), 1);

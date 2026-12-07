@@ -828,18 +828,23 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// The invoke IDs of the requests the stop ended are not free at once
     /// (#3024), since a frame may still go out with one. On a seat, where
     /// the node's other roles and its next client lease from the same 256,
-    /// they stay taken for one APDU timeout ([`Self::apdu_timeout`]) from
-    /// the stop, whether or not the stop is awaited to its end, or until
-    /// the node's link has stopped if that comes first; a role
-    /// that finds none free meanwhile is refused as it is whenever the
-    /// pool is used up. A client with its own link keeps them until that
-    /// link has stopped.
+    /// each stays taken for one APDU timeout ([`Self::apdu_timeout`]) from
+    /// the end of its request, whether or not the stop is awaited to its
+    /// end, or until the node's link has stopped if that comes first; a
+    /// role that finds none free meanwhile is refused as it is whenever
+    /// the pool is used up. The stop ends a request's wait at once, so
+    /// its call returns then and that timeout runs from the stop, but for
+    /// a request still inside a send, which keeps its ID until the send
+    /// has returned and for the timeout after: a request future that is
+    /// neither polled nor dropped keeps it until the node stops. A client
+    /// with its own link keeps them until that link has stopped.
     pub async fn stop(&self) -> Result<(), Error> {
         let held = self.tsm.lock().stop_client();
         let seated = self.device_table.asking.seated;
-        // On a seat the hold is timed, and starts here, before this future
-        // first waits: a stop dropped part-way has already handed the
-        // leases to their timer. With a link of its own the client keeps
+        // On a seat the hold is timed, and is arranged here, before this
+        // future first waits: a stop dropped part-way has already left
+        // each lease with its request, whose end starts the timer
+        // (`tsm::held`). With a link of its own the client keeps
         // them until that link has stopped, or failed to, or until this
         // future is dropped; nobody else leases from its coordinator.
         let _until_the_link_stops = if seated {

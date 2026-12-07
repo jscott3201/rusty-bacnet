@@ -591,12 +591,14 @@ impl Tsm {
     /// until the transactions' frames can no longer be sent
     /// ([`HeldLeases`], #3024).
     pub(crate) fn cancel_all_transactions(&mut self) -> HeldLeases {
-        let tokens = self
+        // Each transaction's owner goes with its lease: while a request
+        // still holds one, a send of it may be in progress.
+        let (tokens, owners) = self
             .pending
             .drain()
-            .map(|(_, pending)| pending.lease)
-            .collect();
-        HeldLeases::of(self.coordinator.as_ref(), tokens)
+            .map(|(_, pending)| (pending.lease, pending.owner))
+            .unzip();
+        HeldLeases::of(self.coordinator.as_ref(), tokens, owners)
     }
 
     /// The client is stopping (#2637): every open transaction ends now, and

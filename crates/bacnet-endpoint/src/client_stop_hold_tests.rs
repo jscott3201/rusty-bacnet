@@ -171,17 +171,36 @@ async fn the_last_free_invoke_id_is_not_leased_while_it_is_held() {
     session.stop().await.unwrap();
 }
 
-/// The timed fallback: a frame the link never lets go of holds its invoke
-/// ID for one APDU timeout from the stop, to the tick, and no longer. The
-/// next request then takes it, the only ID of the 256 not in use.
+/// The timed hold runs from the end of the request's send, not from the
+/// stop. A send still in progress keeps its invoke ID past the APDU
+/// timeout, however long it takes; once it has returned, the ID comes back
+/// one APDU timeout later, to the tick. The next request then takes it,
+/// the only ID of the 256 not in use, and no lease of that ID was made
+/// while the old frame could still leave.
 #[tokio::test(start_paused = true)]
-async fn a_stopped_clients_invoke_ids_come_back_after_one_apdu_timeout() {
+async fn a_stopped_clients_invoke_ids_come_back_one_apdu_timeout_after_its_send() {
     let share = client_share(SessionRole::ClientOnly);
     let (mut session, link) = node(SessionRole::ClientOnly).await;
     let (first, second, queued, held_id) =
         stopped_with_a_frame_queued(&session, &link, share).await;
     let hold = first.apdu_timeout();
 
+    // Past the timeout a hold from the stop would have had, the send is
+    // still in progress: the ID stays.
+    tokio::time::sleep(hold + hold / 2).await;
+    settle().await;
+    assert!(!queued.is_finished(), "the send is still in progress");
+    let refused = request(&second, PROBE).await.unwrap();
+    assert!(exhausted(&refused), "{refused:?}");
+
+    // The send returns, its request ends cut off, and the hold starts.
+    assert_eq!(frames_with(&link.sent(), held_id), 1, "no other lease yet");
+    link.release_sends(1);
+    let ended = queued.await.unwrap();
+    assert!(
+        matches!(ended, Err(Error::RequestCutOff { sent: true })),
+        "{ended:?}"
+    );
     tokio::time::sleep(hold - Duration::from_millis(1)).await;
     settle().await;
     let refused = request(&second, PROBE).await.unwrap();
@@ -197,20 +216,28 @@ async fn a_stopped_clients_invoke_ids_come_back_after_one_apdu_timeout() {
         .map(|(id, _)| id)
         .collect();
     assert_eq!(probes, [held_id], "the hold has ended");
-    assert!(!queued.is_finished(), "the first frame never left");
 
     probe.abort();
     session.stop().await.unwrap();
 }
 
 /// Nothing leaks: once the hold has passed, the stopped client's IDs are
-/// free, with the client still alive.
+/// free, with the client still alive. One request is routed, whose path
+/// keeps a hold of its own on the transaction while it is the path's
+/// active one: that goes with the request too.
 #[tokio::test(start_paused = true)]
 async fn every_held_invoke_id_is_free_once_the_hold_has_passed() {
     let (mut session, link) = node(SessionRole::Both).await;
     let client = Arc::new(session.client().unwrap());
     let hold = client.apdu_timeout();
-    let open: Vec<Request> = (0..3).map(|data| request(&client, data)).collect();
+    let mut open: Vec<Request> = (0..2).map(|data| request(&client, data)).collect();
+    let routed = Arc::clone(&client);
+    open.push(tokio::spawn(async move {
+        let far = bacnet_client::client::Station::routed(&[0x0C], 7, &[0x21]);
+        routed
+            .confirmed_request(&far, ConfirmedServiceChoice::WRITE_PROPERTY, &[2])
+            .await
+    }));
     link.sent().wait_for_len(3).await;
     assert_eq!(session.active_leases(), 3);
 

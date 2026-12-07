@@ -19,6 +19,12 @@
 //! what a lease, an admission or a release does, and the record has a lock
 //! of its own, which none of those takes. That lock is let go of before a
 //! lease is released, so the state lock stays the last in any order.
+//!
+//! These methods are for the client's TSM and the node alone, and are
+//! hidden from the crate's documentation: they are public only because
+//! those live in other crates. Anything else that called
+//! [`link_stopped`](OutboundTransactionCoordinator::link_stopped) would end
+//! every hold on a link that still sends.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -43,6 +49,7 @@ impl OutboundTransactionCoordinator {
     /// transactions' end until [`Self::end_hold`] or [`Self::link_stopped`],
     /// whichever comes first. Once the link has stopped nothing is held:
     /// the leases are released here.
+    #[doc(hidden)]
     pub fn hold(&self, tokens: &[LeaseToken]) {
         {
             let mut holds = locked(&self.holds);
@@ -57,6 +64,7 @@ impl OutboundTransactionCoordinator {
     /// End the hold on `tokens` and release them. One that
     /// [`Self::link_stopped`] released already, or that ended some other
     /// way, is left as it is, as is a later lease of its invoke ID.
+    #[doc(hidden)]
     pub fn end_hold(&self, tokens: &[LeaseToken]) {
         locked(&self.holds)
             .tokens
@@ -67,6 +75,7 @@ impl OutboundTransactionCoordinator {
     /// The node's link has stopped, for good: no frame of an ended
     /// transaction can leave any more. Every held lease is released, and
     /// each [`Self::hold`] after this releases at once.
+    #[doc(hidden)]
     pub fn link_stopped(&self) {
         let held = {
             let mut holds = locked(&self.holds);
@@ -80,6 +89,7 @@ impl OutboundTransactionCoordinator {
     /// Wait until [`Self::link_stopped`] has been called; at once if it
     /// was. For a hold's timer, which has nothing left to time then. No
     /// lock is held across the wait, and dropping it gives up nothing.
+    #[doc(hidden)]
     pub async fn until_link_stopped(&self) {
         let stopped = self.link_stop.notified();
         tokio::pin!(stopped);
@@ -92,7 +102,10 @@ impl OutboundTransactionCoordinator {
         stopped.await;
     }
 
-    /// How many leases are on hold.
+    /// How many holds are on the record: every lease held whose hold has
+    /// not ended. One an answer released early is counted until its hold
+    /// ends, so this is no count of leases still active.
+    #[doc(hidden)]
     pub fn held_count(&self) -> usize {
         locked(&self.holds).tokens.len()
     }

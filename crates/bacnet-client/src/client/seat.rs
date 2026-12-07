@@ -465,7 +465,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// - [`Self::stop`] stops the client alone. The node stops the link,
     ///   which it can do once this client is dropped. The invoke IDs of the
     ///   requests a stop or a drop ends stay taken in the node's pool for
-    ///   one APDU timeout more, as a frame may still go out with one, or
+    ///   one APDU timeout past each request's end (the return of a send
+    ///   still in progress included), as a frame may still go out with one, or
     ///   until the node's link has stopped (#3024). When the node stops
     ///   first, this client's tasks end, its open requests fail, and it
     ///   sends nothing more: every later request and unconfirmed send
