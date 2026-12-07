@@ -2,8 +2,8 @@
 
 The BVLC message codec of BACnet Secure Connect in
 [rusty-bacnet](https://github.com/jscott3201/rusty-bacnet): the wire format
-of the messages a BACnet/SC node and hub exchange over a WebSocket (Annex
-AB.2 of ASHRAE 135), and nothing above it. WebSockets, TLS, connection
+of the messages that BACnet/SC nodes and hubs send each other over a WebSocket
+(Annex AB.2 of ASHRAE 135), and nothing above it. WebSockets, TLS, connection
 state, heartbeats and failover belong to the layer that uses it, such as
 `bacnet-transport`, which re-exports this crate's message types as
 `bacnet_transport::sc_frame`.

@@ -115,8 +115,9 @@ pub use result::{ScBvlcResult, decode_sc_bvlc_result};
 ///
 /// Each `*_message_error` check looks at the functions it names and passes
 /// every other; it gives the error code a malformed message draws, or `None`.
-/// [`validate_control`] and [`validate_connect_request`] go one step further
-/// and build the BVLC-Result NAK to send back, when one may be sent.
+/// [`validate_control`](admission::validate_control) and
+/// [`validate_connect_request`](admission::validate_connect_request) go one
+/// step further and build the BVLC-Result NAK to send back, when one may be sent.
 pub mod admission {
     pub use super::address_resolution::{address_resolution_message_error, is_valid_wss_uri};
     pub use super::advertisement::advertisement_message_error;
