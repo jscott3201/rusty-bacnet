@@ -78,6 +78,13 @@ impl DeviceExecution {
         }
     }
 
+    /// Whether the Device lists [`NODE_CLIENT_SERVICES`] beside the
+    /// server's: the server then acknowledges a confirmed COV notification
+    /// that no client on the node took (#3029).
+    pub(crate) fn lists_client_services(self) -> bool {
+        matches!(self, Self::Node { .. })
+    }
+
     /// Whether the profile executes both time-synchronization services
     /// once a Device clock is installed.
     fn time_sync(self) -> bool {

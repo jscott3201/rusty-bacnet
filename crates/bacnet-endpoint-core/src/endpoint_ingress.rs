@@ -512,7 +512,8 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
             .unwrap_or_default()
     }
 
-    /// What ingress has handed to and dropped for the server seat.
+    /// What ingress has handed to and dropped for the server seat, and the
+    /// COV notifications the server acknowledged in a client's place.
     pub fn server_seat_counters(&self) -> crate::seat::ServerSeatCounters {
         self.seats
             .as_ref()

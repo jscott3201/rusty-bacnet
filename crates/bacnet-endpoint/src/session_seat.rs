@@ -101,7 +101,9 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// reassembles and answers, and then hands the client whole (#2743), so
     /// the client publishes it once per transmission either way. A session with no server
     /// role leaves the client to answer as a standalone one does,
-    /// acknowledgment included.
+    /// acknowledgment included. While no client is attached, the server
+    /// acknowledges the confirmed COV notifications itself and counts them
+    /// (see [`with_server`](Self::with_server), #3029).
     ///
     /// **One device.** A DeviceCommunicationControl DISABLE_INITIATION a
     /// full server ([`with_server`](Self::with_server)) accepts binds this client too: its
