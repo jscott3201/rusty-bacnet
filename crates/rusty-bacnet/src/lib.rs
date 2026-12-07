@@ -5,6 +5,17 @@
 // change what Python callers write (#902).
 #![allow(clippy::too_many_arguments)]
 #![forbid(unsafe_code)]
+// Headroom under rustc's recursion limit (#2637). The deepest async chain
+// in this crate, a Device call's station lookup down to a BACnet/SC direct
+// dial (see `high_level::device`), needs 118 of the default 128, and a
+// change in any crate below can use up the rest: the overflow then shows
+// only in this crate's builds, and points at the call, not the change.
+// Debug builds (CI's clippy, tests and maturin build) take a lower limit,
+// so they fail while 8 of the default's headroom is still left; release
+// builds, the wheels and the sdist keep the default. When this fails, box
+// a future in the chain, as `Device::run` does, rather than raise the
+// number. To measure the need, lower the number until the build fails.
+#![cfg_attr(debug_assertions, recursion_limit = "120")]
 
 use pyo3::prelude::*;
 
