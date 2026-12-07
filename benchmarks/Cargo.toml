@@ -107,6 +107,10 @@ name = "sc_mtls_throughput"
 harness = false
 
 [[bench]]
+name = "sc_hub_relay"
+harness = false
+
+[[bench]]
 name = "read_range"
 harness = false
 
