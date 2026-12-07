@@ -73,8 +73,7 @@ struct Held {
     coordinator: Arc<OutboundTransactionCoordinator>,
     tokens: Vec<LeaseToken>,
     /// The transactions' owners, one per token and in the tokens' order,
-    /// as a cancel hands them over. Empty only in the one-token hold a
-    /// [`ParkedLease`] makes for its timer, whose owners have all gone.
+    /// as a cancel hands them over.
     owners: Vec<TransactionOwner>,
 }
 
@@ -124,8 +123,10 @@ impl HeldLeases {
         };
         for (token, owner) in held.tokens.into_iter().zip(held.owners) {
             owner.park(ParkedLease(Some(Parked {
-                coordinator: Arc::clone(&held.coordinator),
-                token,
+                lease: OneLease {
+                    coordinator: Arc::clone(&held.coordinator),
+                    token,
+                },
                 hold,
                 runtime: runtime.clone(),
             })));
@@ -153,12 +154,33 @@ impl Drop for HeldLeases {
 pub(super) struct ParkedLease(Option<Parked>);
 
 struct Parked {
-    coordinator: Arc<OutboundTransactionCoordinator>,
-    token: LeaseToken,
+    lease: OneLease,
     hold: Duration,
     /// The runtime the hold began on, for the timer: the last owner may be
     /// dropped anywhere.
     runtime: Handle,
+}
+
+/// One held lease whose request has ended, given back when this is
+/// dropped: what a [`ParkedLease`] and then its timer own.
+///
+/// Not a one-token [`HeldLeases`], on purpose. That type can hold
+/// [`TransactionOwner`]s, so with it the drop of a transaction's shared
+/// state could reach, by type, the drop of another owner: a cycle through
+/// `Arc<TransactionShared>::drop_slow`. The optimizer then stops passing
+/// that function its pointer in a register, every place that drops an
+/// owner keeps the owner in memory for it, and a request costs 18 to 23
+/// instructions more (perf-counts run 47929494557, #3024). Nothing
+/// reachable from here may hold a `TransactionOwner`.
+struct OneLease {
+    coordinator: Arc<OutboundTransactionCoordinator>,
+    token: LeaseToken,
+}
+
+impl Drop for OneLease {
+    fn drop(&mut self) {
+        self.coordinator.end_hold(&[self.token]);
+    }
 }
 
 impl std::fmt::Debug for ParkedLease {
@@ -176,14 +198,10 @@ impl Drop for ParkedLease {
             return;
         };
         let hold = parked.hold;
-        let coordinator = Arc::clone(&parked.coordinator);
-        // Made here, not in the task: a runtime that is shutting down
-        // drops the task unpolled, and the lease goes back with it.
-        let lease = HeldLeases(Some(Held {
-            coordinator: parked.coordinator,
-            tokens: vec![parked.token],
-            owners: Vec::new(),
-        }));
+        let coordinator = Arc::clone(&parked.lease.coordinator);
+        // Moved into the task, not made in it: a runtime that is shutting
+        // down drops the task unpolled, and the lease goes back with it.
+        let lease = parked.lease;
         parked.runtime.spawn(async move {
             // A node whose link has stopped released the lease as it did:
             // the timer then has nothing to time, and ends. Neither wait
