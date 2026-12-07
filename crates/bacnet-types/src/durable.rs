@@ -23,11 +23,14 @@
 //!   names. A writer holds an exclusive advisory lock on its temporary file
 //!   (`flock`, or `LockFileEx` on Windows) from just after creating it
 //!   until the file is in place. A taken name that holds this process's ID
-//!   is probed: opened as itself (never through a link) and its lock tried.
-//!   Held, the file is a live writer's and the name is passed over. Free, it
-//!   is a leftover: removed while the probe holds the lock, and the name
-//!   tried once more. A name still taken is passed over for the next count;
-//!   after a few, the publish fails with an error that says so, never
+//!   is probed: opened as itself (a link, FIFO, device or directory there is
+//!   passed over) and its lock tried. Held, the file is a live writer's and
+//!   the name is passed over. Free, and still the file at the name, it is a
+//!   leftover: removed while the probe holds the lock, and the name tried
+//!   once more. A lock that fails for any reason but a filesystem without
+//!   locks passes the name over, for a writer too, which never writes an
+//!   unlocked file there. A name still taken is passed over for the next
+//!   count; after a few, the publish fails with an error that says so, never
 //!   [`io::ErrorKind::AlreadyExists`], which means only that a creation
 //!   found its target there.
 //! - **What the lock covers.** Live writers that share one ID and count on
@@ -35,15 +38,19 @@
 //!   its process 1) on one volume, or two copies of this crate linked into
 //!   one program. A writer probed in the moment between creating its file
 //!   and locking it finds, once it holds the lock, the file locked or gone
-//!   from its name, and leaves the name. On Windows, where std offers no
-//!   check of which file a name holds, that moment stays open, as does the
+//!   from its name, and leaves the name; a probe whose file another probe
+//!   removed in the moment between opening and locking it finds the name
+//!   holding another file, and leaves it. On Windows, where std offers no
+//!   check of which file a name holds, both moments stay open, as does the
 //!   one between closing the file and the rename (the file closes first
 //!   there, since one opened shared with nobody, as MCP's are, moves only
-//!   once closed). Not covered: a filesystem without advisory locks, such
-//!   as an NFS or SMB share that doesn't carry them, where two hosts can run
-//!   writers with one ID. There the ID alone decides, and one writer may
-//!   remove another's temporary file while it is written, so give such
-//!   writers directories of their own.
+//!   once closed). On a network share, two hosts can run writers with one
+//!   ID. Linux carries these locks to an NFS server as byte-range locks, so
+//!   they hold across hosts there, but an NFS mount with `local_lock=flock`
+//!   (or `all`) keeps them to one host, and between hosts the ID alone then
+//!   decides, as it does on a filesystem with no advisory locks at all: one
+//!   writer may remove another's temporary file while it is written. Give
+//!   writers on such shares directories of their own.
 //! - **A filesystem that can't synchronize a directory** (some network and
 //!   FUSE mounts) answers the sync with `EINVAL`, `ENOTSUP`, `EOPNOTSUPP`,
 //!   `ENOSYS` or `EBADF`. That is [`DirectorySync::Unsupported`], not an
@@ -296,15 +303,18 @@ fn create_temporary(
     path: &Path,
     names: &mut impl FnMut() -> Candidate,
 ) -> io::Result<(PathBuf, File)> {
+    let mut lock_failure = None;
     for _ in 0..TEMPORARY_NAMES {
         let candidate = names();
-        let created = match create_locked(options, &candidate.path) {
+        let created = match create_locked(options, &candidate.path, &mut lock_failure) {
             Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => {
                 if candidate.leftover_if_taken && clear_leftover(&candidate.path) {
                     // Once more. Any failure passes the name over: another
                     // writer took it again, or on Windows the leftover is
                     // still pending deletion behind a scanner's handle.
-                    create_locked(options, &candidate.path).ok().flatten()
+                    create_locked(options, &candidate.path, &mut lock_failure)
+                        .ok()
+                        .flatten()
                 } else {
                     None
                 }
@@ -315,24 +325,64 @@ fn create_temporary(
             return Ok((candidate.path, file));
         }
     }
-    Err(io::Error::other(format!(
+    let taken = format!(
         "no free name for a temporary file beside {}: {TEMPORARY_NAMES} names tried were taken",
         path.display()
-    )))
+    );
+    Err(io::Error::other(match lock_failure {
+        Some(error) => format!("{taken} or could not be locked (last: {error})"),
+        None => taken,
+    }))
 }
 
 /// Create the temporary file `path` new as `options` say and lock it, so
 /// that a probe ([`clear_leftover`]) takes it for a live writer's. `None`
-/// when a probe got in between the creation and the lock: the probe may
-/// remove the file and take the name, so this writer leaves it. On a
-/// filesystem without locks the file goes unlocked.
-fn create_locked(options: &Options, path: &Path) -> io::Result<Option<File>> {
-    let file = options.create(path)?;
-    match file.try_lock() {
-        Ok(()) | Err(TryLockError::Error(_)) => {}
-        Err(TryLockError::WouldBlock) => return Ok(None),
+/// leaves the name: a probe got in between the creation and the lock (it
+/// may remove the file and take the name), or the lock failed for a reason
+/// other than a filesystem without locks (put in `lock_failure`), and the
+/// file is never written unlocked. That file goes at once if a probe can
+/// lock it, as a later one would. On a filesystem without locks the file
+/// goes unlocked.
+fn create_locked(
+    options: &Options,
+    path: &Path,
+    lock_failure: &mut Option<io::Error>,
+) -> io::Result<Option<File>> {
+    let failure = {
+        let file = options.create(path)?;
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(error)) if !lock_unsupported(&error) => error,
+            Ok(()) | Err(TryLockError::Error(_)) => {
+                return Ok(still_at(&file, path).then_some(file));
+            }
+        }
+        // The file closes here, before the probe opens it.
+    };
+    *lock_failure = Some(failure);
+    clear_leftover(path);
+    Ok(None)
+}
+
+/// Whether a lock failed only because the filesystem has no advisory locks
+/// (`ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`, or what std calls unsupported). Any
+/// other failure, such as `ENOLCK` from a lock daemon that is down, or
+/// `EBADF` from a lock NFS won't take, says nothing about the file.
+fn lock_unsupported(error: &io::Error) -> bool {
+    if error.kind() == io::ErrorKind::Unsupported {
+        return true;
     }
-    Ok(still_at(&file, path).then_some(file))
+    #[cfg(unix)]
+    {
+        const UNSUPPORTED: [i32; 3] = [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS];
+        error
+            .raw_os_error()
+            .is_some_and(|errno| UNSUPPORTED.contains(&errno))
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
 }
 
 /// Whether `file` is still the one at `path`: a probe that took the lock
@@ -356,19 +406,33 @@ fn still_at(file: &File, path: &Path) -> bool {
 
 /// Probe the taken temporary name `path` and remove the file there if no
 /// writer holds its lock: true when the name is free now. The file is
-/// opened as itself, never through a link (on Unix a link, which can't be
-/// a writer's, is passed over; on Windows the link itself is probed and
-/// removed), and removed while the probe holds its lock, so a writer that
-/// locks it later finds it gone ([`still_at`]). A filesystem without locks
-/// can't tell, so there the file goes as a leftover.
+/// opened as itself, never through a link, and only a regular file can be
+/// a writer's: a link, FIFO, device or directory there is passed over. It
+/// is removed only while the probe holds its lock and the name still holds
+/// it ([`still_at`]): another probe may have removed it and a writer taken
+/// the name since this one opened it. A writer that locks it after the
+/// removal finds it gone from its name. A filesystem without locks can't
+/// tell, so there the file goes as a leftover; any other lock failure
+/// leaves it.
 fn clear_leftover(path: &Path) -> bool {
     let probe = match open_probe(path) {
         Ok(probe) => probe,
         Err(error) => return error.kind() == io::ErrorKind::NotFound,
     };
+    if !probe.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return false;
+    }
+    #[cfg(test)]
+    if let Some(between) = PROBE_OPENED.take() {
+        between(path);
+    }
     match probe.try_lock() {
-        Ok(()) | Err(TryLockError::Error(_)) => {}
-        Err(TryLockError::WouldBlock) => return false,
+        Ok(()) => {}
+        Err(TryLockError::Error(error)) if lock_unsupported(&error) => {}
+        Err(_) => return false,
+    }
+    if !still_at(&probe, path) {
+        return false;
     }
     // The probe, and its lock, go only after this, as the function returns.
     match fs::remove_file(path) {
@@ -377,15 +441,23 @@ fn clear_leftover(path: &Path) -> bool {
     }
 }
 
-/// The file at `path` for a lock probe, opened as itself: not through a
-/// link, and without waiting on a FIFO.
+#[cfg(test)]
+thread_local! {
+    /// A test's step between a probe's open and its lock, run once.
+    static PROBE_OPENED: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The file at `path` for a lock probe, opened as itself: for reading and
+/// writing (NFS takes an exclusive lock only on a file open for writing),
+/// never created, not through a link, without waiting on a FIFO, and never
+/// as a controlling terminal.
 fn open_probe(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.read(true);
+    options.read(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY);
     }
     #[cfg(windows)]
     {

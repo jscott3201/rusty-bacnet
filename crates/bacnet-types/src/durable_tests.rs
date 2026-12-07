@@ -228,10 +228,92 @@ fn a_live_writers_temporary_file_is_never_removed() {
     publish_with(&path, b"new", Options::replace(), names, sync_parent).unwrap();
     assert_eq!(second.load(Ordering::Relaxed), 2, "the next name was used");
     assert_eq!(fs::read(&path).unwrap(), b"new");
-    assert!(
-        still_at(&held, &live),
-        "the live writer's file is there still"
-    );
+    assert!(live.exists(), "the live writer's file is there still");
+    // And it is that very file (std can tell only on Unix).
+    #[cfg(unix)]
+    assert!(still_at(&held, &live));
+    let _ = held;
+}
+
+/// A probe's step between its open and its lock: the leftover it opened
+/// goes, and a live writer's file, locked, takes the name.
+#[cfg(unix)]
+fn replaced_under_the_probe(path: &Path) {
+    fs::remove_file(path).unwrap();
+    fs::write(path, b"live").unwrap();
+    let live = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    live.try_lock().unwrap();
+    PROBE.set(Some(live));
+}
+
+/// A probe whose leftover another probe removed, and whose name a writer
+/// took, in the moment between opening and locking it gets that lock (on a
+/// file no longer named), but never removes the writer's file: the name
+/// is passed over.
+#[cfg(unix)]
+#[test]
+fn a_probe_never_removes_a_file_that_took_the_name_after_it_opened() {
+    let dir = Scratch::new();
+    let path = dir.join("state");
+    fs::write(first_name(&path), b"stale").unwrap();
+    PROBE_OPENED.set(Some(replaced_under_the_probe));
+    let count = AtomicU64::new(0);
+    let names = temporary_names(&path, &count).unwrap();
+    publish_with(&path, b"new", Options::replace(), names, sync_parent).unwrap();
+    PROBE.take();
+    assert_eq!(count.load(Ordering::Relaxed), 2, "the next name was used");
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert_eq!(fs::read(first_name(&path)).unwrap(), b"live");
+}
+
+/// Only a regular file can be a writer's temporary file: a FIFO at a name
+/// of this process's ID is passed over and stays.
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_a_leftover_name_is_passed_over() {
+    use std::os::unix::fs::FileTypeExt as _;
+    let dir = Scratch::new();
+    let path = dir.join("state");
+    let made = std::process::Command::new("mkfifo")
+        .arg(first_name(&path))
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo: {made}");
+    let count = AtomicU64::new(0);
+    let names = temporary_names(&path, &count).unwrap();
+    publish_with(&path, b"new", Options::replace(), names, sync_parent).unwrap();
+    assert_eq!(count.load(Ordering::Relaxed), 2, "the next name was used");
+    let kept = fs::symlink_metadata(first_name(&path)).unwrap();
+    assert!(kept.file_type().is_fifo());
+}
+
+/// Only a filesystem without advisory locks lets a file go unlocked (a
+/// writer's) or a leftover go untested (a probe's); every other lock
+/// failure says nothing about the file.
+#[cfg(unix)]
+#[test]
+fn only_a_filesystem_without_locks_counts_as_unlocked() {
+    let error = io::Error::from_raw_os_error;
+    for errno in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS] {
+        assert!(lock_unsupported(&error(errno)), "errno {errno}");
+    }
+    assert!(lock_unsupported(&io::Error::from(
+        io::ErrorKind::Unsupported
+    )));
+    for errno in [
+        libc::ENOLCK,
+        libc::EBADF,
+        libc::EIO,
+        libc::EINTR,
+        libc::EACCES,
+    ] {
+        assert!(!lock_unsupported(&error(errno)), "errno {errno}");
+    }
+    assert!(!lock_unsupported(&io::Error::other("no errno")));
 }
 
 thread_local! {
