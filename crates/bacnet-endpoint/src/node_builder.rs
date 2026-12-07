@@ -31,8 +31,7 @@ pub(crate) struct NodeSettings {
     pub(crate) requests: RequestSettings,
     pub(crate) max_apdu_length: Option<u16>,
     pub(crate) queue_capacity: usize,
-    /// [`SessionConfig::accept_complex_ack_for_simple_services`], which
-    /// only [`EndpointSession::new`] sets.
+    /// [`NodeBuilder::accept_complex_ack_for_simple_services`].
     pub(crate) accept_complex_ack_for_simple_services: bool,
     pub(crate) source_audit_reporter: Option<ObjectIdentifier>,
     /// Direct source Audit bindings, each peer as a MAC on the link.
@@ -269,6 +268,15 @@ impl<L: LinkSpec> NodeBuilder<L> {
         self
     }
 
+    /// Whether the node's client takes a Complex-ACK as the success of a
+    /// service that is answered with a Simple-ACK, a write for one (default
+    /// `false`: such an answer fails the request). For devices in the field
+    /// that answer so; a Simple-ACK where data is due fails either way.
+    pub fn accept_complex_ack_for_simple_services(mut self, accept: bool) -> Self {
+        self.settings.accept_complex_ack_for_simple_services = accept;
+        self
+    }
+
     /// The bounded capacity of each of the node's ingress queues and of its
     /// egress channel (default 256). What finds a queue full is dropped and
     /// counted ([`Node::counters`]); a full queue never ends the node. Zero
@@ -401,7 +409,9 @@ impl<L: LinkSpec> NodeBuilder<L> {
     ///
     /// What either refuses. The [`StartError`] hands back the database
     /// whenever the node could let go of it: the one given, or the stock
-    /// one a start built before a refusal that ended it.
+    /// one a start built before a refusal that ended it. A start that
+    /// fails after the link started hands it back with the start's changes
+    /// undone, or not at all while another handle holds it.
     pub async fn start(self) -> Result<Node<L::Transport>, StartError> {
         let mut node = self.build().await?;
         let started = Box::pin(node.start()).await;
@@ -409,11 +419,16 @@ impl<L: LinkSpec> NodeBuilder<L> {
             Ok(()) => Ok(node),
             Err(refused) => {
                 let (error, database) = refused.into_parts();
-                // A start refused before its link started left the
-                // database with the node, which goes with this call.
+                // A start refused before its link started left the node
+                // ready, with the database, and the node goes with this
+                // call. A start that failed later stopped the node, which
+                // gave back what it could with the start's changes undone:
+                // a database it kept is still shared, and is not taken as
+                // it is.
                 let database = match database {
                     Some(database) => Some(database),
-                    None => node.take_unshared_database(),
+                    None if node.can_start() => node.take_unshared_database(),
+                    None => None,
                 };
                 Err(start_refused(error, database))
             }

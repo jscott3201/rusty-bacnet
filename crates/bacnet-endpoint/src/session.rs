@@ -498,9 +498,8 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         settings.queue_capacity = config.queue_capacity;
         settings.requests = config.requests;
         settings.max_apdu_length = Some(config.max_apdu_length);
-        settings.accept_complex_ack_for_simple_services =
-            config.accept_complex_ack_for_simple_services;
         NodeBuilder::with_settings(Prebuilt::new(transport), settings)
+            .accept_complex_ack_for_simple_services(config.accept_complex_ack_for_simple_services)
             .build_with(|link, node| link.open_now(node).map(node_build::open_parts))
             .map_err(Error::from)
     }

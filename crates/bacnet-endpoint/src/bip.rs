@@ -113,8 +113,8 @@ impl BipEndpointBuilder {
 
     /// Sets the bounded queue capacity for every ingress/egress queue.
     ///
-    /// Must be greater than zero; [`build_session`](Self::build_session)
-    /// fails otherwise via [`EndpointSession::new`].
+    /// Must be greater than zero;
+    /// [`build_session`](Self::build_session) refuses zero.
     pub fn queue_capacity(mut self, capacity: usize) -> Self {
         self.node = self.node.queue_capacity(capacity);
         self

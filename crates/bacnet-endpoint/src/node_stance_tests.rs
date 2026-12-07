@@ -5,7 +5,9 @@
 //! serving node answers to a confirmed COV notification while it has no
 //! client.
 use super::*;
-use bacnet_encoding::apdu::{Apdu, ConfirmedRequest, UnconfirmedRequest, decode_apdu, encode_apdu};
+use bacnet_encoding::apdu::{
+    Apdu, ComplexAck, ConfirmedRequest, UnconfirmedRequest, decode_apdu, encode_apdu,
+};
 use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
 use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
 use bacnet_services::device_mgmt::TimeSynchronizationRequest;
@@ -257,11 +259,14 @@ async fn a_read_only_node_refuses_the_write_and_keeps_its_clock() {
     node.stop().await.unwrap();
 }
 
-/// A serving node lists the client's services, COV notifications among
-/// them (the note's §4.2), but a ConfirmedCOVNotification that arrives
-/// while no client is attached goes to the server, which has no handler
-/// for it: the node answers a Reject, UNRECOGNIZED_SERVICE, and the
-/// notification is counted on the server's seat, not the client's.
+/// A known gap, tracked in #3029 and awaiting a maintainer decision, not
+/// intended behaviour: a serving node lists the client's services, COV
+/// notifications among them (the note's §4.2), but a
+/// ConfirmedCOVNotification that arrives while no client is attached goes
+/// to the server, which has no handler for it. The node answers a Reject,
+/// UNRECOGNIZED_SERVICE, and the notification is counted on the server's
+/// seat, not the client's. The test pins what happens today, so that a
+/// change of it is seen; #3029 decides what it should be.
 #[tokio::test(start_paused = true)]
 async fn a_serving_node_with_no_client_rejects_a_confirmed_cov_notification() {
     use bacnet_types::enums::RejectReason;
@@ -277,4 +282,61 @@ async fn a_serving_node_with_no_client_rejects_a_confirmed_cov_notification() {
     assert_eq!(counters.client_seat, Default::default(), "{counters:?}");
     assert_eq!(counters.classifier, Default::default(), "{counters:?}");
     node.stop().await.unwrap();
+}
+
+/// Which invoke ID the node's WriteProperty to [`PEER`] carries, once the
+/// request is on the link.
+async fn write_sent(sent: &SendLog) -> u8 {
+    let find = || {
+        let peer = Wire::mac(PEER);
+        let frames = sent.frames().into_iter().filter(|frame| frame.mac == peer);
+        let mut apdus =
+            frames.filter_map(|frame| decode_apdu(decode_npdu(frame.npdu).ok()?.payload).ok());
+        apdus.find_map(|apdu| match apdu {
+            Apdu::ConfirmedRequest(request) => Some(request.invoke_id),
+            _ => None,
+        })
+    };
+    eventually(WAIT, "the node's write", async || find().is_some()).await;
+    find().unwrap()
+}
+
+/// `accept_complex_ack_for_simple_services(true)`: the node's client takes
+/// a Complex-ACK as the success of its WriteProperty, as some devices in
+/// the field answer one. Without the setting the same answer fails the
+/// write.
+#[tokio::test(start_paused = true)]
+async fn a_node_set_to_takes_a_complex_ack_for_a_write() {
+    for accept in [true, false] {
+        let wire = Wire::new();
+        let port = wire.port(NODE);
+        let sent = port.sent();
+        let builder = Node::builder(Prebuilt::new(port.build())).device(identity());
+        let builder = builder.accept_complex_ack_for_simple_services(accept);
+        let mut node = Box::pin(builder.start()).await.unwrap();
+        let client = node.client().unwrap();
+        let write = tokio::spawn(async move {
+            let to = Wire::mac(PEER);
+            let pv = PropertyIdentifier::PRESENT_VALUE;
+            let write = client.write_property(&to, av7(), pv, None, real(5.0), None);
+            write.await
+        });
+        let ack = ComplexAck {
+            segmented: false,
+            more_follows: false,
+            invoke_id: write_sent(&sent).await,
+            sequence_number: None,
+            proposed_window_size: None,
+            service_choice: ConfirmedServiceChoice::WRITE_PROPERTY,
+            service_ack: bytes::Bytes::new(),
+        };
+        wire.deliver(&Wire::mac(NODE), from_peer(&Apdu::ComplexAck(ack), false));
+        let written = write.await.unwrap();
+        match (accept, written) {
+            (true, written) => written.expect("the Complex-ACK is the write's success"),
+            (false, Err(Error::UnexpectedAck { complex: true, .. })) => {}
+            (false, other) => panic!("a Complex-ACK for a write: {other:?}"),
+        }
+        node.stop().await.unwrap();
+    }
 }

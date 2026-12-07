@@ -313,6 +313,38 @@ async fn a_build_refuses_bad_settings_and_hands_back_the_database() {
     assert!(built.unwrap().can_start());
 }
 
+/// What only the opened link tells is the build's to check too, while the
+/// database is still the caller's: a prebuilt transport gives no address
+/// before it is opened, so a source Audit binding to the node's own
+/// address is refused once it is, and the database comes back.
+#[tokio::test(start_paused = true)]
+async fn a_build_checks_the_bindings_against_the_opened_link() {
+    let wire = Wire::new();
+    let logger = ObjectIdentifier::new(ObjectType::DEVICE, 999).unwrap();
+    let node = |n| {
+        builder_at(&wire, n)
+            .0
+            .device(identity())
+            .database(database())
+    };
+    let own = node(NODE).source_audit_device_binding(logger, Wire::mac(NODE));
+    let refused = own
+        .build()
+        .await
+        .err()
+        .expect("a binding to the node itself");
+    let (error, database) = refused.into_parts();
+    let denied = bacnet_types::error::RemoteError::Error {
+        class: bacnet_types::enums::ErrorClass::SERVICES,
+        code: bacnet_types::enums::ErrorCode::SERVICE_REQUEST_DENIED,
+    };
+    assert_eq!(error.remote(), Some(denied), "{error:?}");
+    let database = database.expect("the database comes back");
+    assert!(database.get(&av7()).is_some());
+    let other = node(3).source_audit_device_binding(logger, Wire::mac(PEER));
+    assert!(other.build().await.is_ok(), "a binding to a peer");
+}
+
 /// A start refused before the link starts leaves the node ready, with its
 /// database: `can_start()` is true and nothing was started. The builder's
 /// own `start()` hands the database back, as the node goes with the call.
