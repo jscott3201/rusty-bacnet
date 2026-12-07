@@ -187,7 +187,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         let Some(database) = self.database.as_ref() else {
             return Ok(());
         };
-        let status = match self.sc_link.clone() {
+        let status = match self.link.sc.clone() {
             Some(monitor) => {
                 Some(Arc::new(monitor) as Arc<dyn bacnet_types::sc_port::ScPortStatus>)
             }
