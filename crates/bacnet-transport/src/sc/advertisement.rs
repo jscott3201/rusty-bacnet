@@ -97,7 +97,8 @@ impl<W: WebSocketPort> super::ScTransport<W> {
     /// `with_advertised_uris` for known URIs (AB.3.3), or leave the list empty.
     ///
     /// Rejects an already-started transport, duplicate registration or mismatched
-    /// VMAC/UUID before binding. Configure the device UUID first. Other errors
+    /// VMAC/UUID before binding, and one whose start failed as closed for
+    /// good. Configure the device UUID first. Other errors
     /// are those of [`crate::sc_tls::DirectListener::start`].
     ///
     /// ```no_run
@@ -122,6 +123,10 @@ impl<W: WebSocketPort> super::ScTransport<W> {
         config: crate::sc_tls::DirectAcceptConfig,
     ) -> Result<(Self, crate::sc_tls::DirectListener), bacnet_types::error::Error> {
         let unstarted = self.ws.get_mut_locked().is_some();
+        // A failed start used the socket: closed, as a start says (#3027).
+        if !unstarted && self.connection.is_none() && !self.stop_gate.is_stopped() {
+            return Err(self.start_refused());
+        }
         if !unstarted || self.direct_intake.npdus.is_some() {
             return Err(bacnet_types::error::Error::state(
                 bacnet_types::error::Lifecycle::AlreadyStarted,
