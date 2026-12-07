@@ -157,7 +157,7 @@ impl Fixture {
                 .unwrap();
             let mut wire = BytesMut::new();
             encode_sc_message(&mut wire, &connection.build_connect_request());
-            ws.send(&wire).await.unwrap();
+            ws.send(wire.freeze()).await.unwrap();
             let accept = decode_sc_message(&bounded(ws.recv()).await.unwrap()).unwrap();
             if connection.handle_connect_accept(&accept) {
                 break ws;
@@ -212,7 +212,7 @@ impl Fixture {
                 .build_direct_encapsulated_npdu(&npdu, &[])
                 .unwrap(),
         );
-        peer.ws.send(&wire).await.unwrap();
+        peer.ws.send(wire.freeze()).await.unwrap();
         let admitted = bounded(self.admitted.recv()).await.unwrap();
         assert_eq!(admitted.source_mac.as_ref(), peer.connection.local_vmac);
         assert!(admitted.provenance.direct_sc_identity().is_some());

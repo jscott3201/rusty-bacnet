@@ -67,7 +67,7 @@ async fn hub_accept(hub: &LoopbackWebSocket) {
             payload: Bytes::from(payload),
         },
     );
-    hub.send(&wire).await.unwrap();
+    hub.send(wire.freeze()).await.unwrap();
 }
 fn wire(apdu: &Apdu) -> Vec<u8> {
     let mut payload = BytesMut::new();
@@ -166,7 +166,7 @@ impl Peer {
                 payload: Bytes::from(wire(apdu)),
             },
         );
-        self.hub.send(&bytes).await.unwrap();
+        self.hub.send(bytes.freeze()).await.unwrap();
     }
     async fn stop(&mut self) {
         self.listener.stop().await;
@@ -212,7 +212,7 @@ async fn connect_port(ca: &TestCa, uri: String) -> (ScParts, DirectListener, Loo
                 payload: Bytes::from(uri),
             },
         );
-        hub.send(&wire).await.unwrap();
+        hub.send(wire.freeze()).await.unwrap();
     });
     sent.unwrap();
     (
@@ -323,7 +323,7 @@ async fn standard_client_pending_direct_request_accepts_replacement_peer_termina
         let mut connection = bacnet_transport::sc::ScConnection::new(REMOTE, [2; 16]);
         let mut bytes = BytesMut::new();
         encode_sc_message(&mut bytes, &connection.build_connect_request());
-        ws.send(&bytes).await.unwrap();
+        ws.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
         assert_eq!(
             decode_sc_message(&ws.recv().await.unwrap())
                 .unwrap()
@@ -337,7 +337,7 @@ async fn standard_client_pending_direct_request_accepts_replacement_peer_termina
                 .build_direct_encapsulated_npdu(&wire(&ack(request.invoke_id)), &[])
                 .unwrap(),
         );
-        ws.send(&bytes).await.unwrap();
+        ws.send(bytes.freeze()).await.unwrap();
         ws // Hold replacement alive until transaction completion.
     };
     let (response, _replacement) = tokio::join!(request, remote);
@@ -389,7 +389,7 @@ async fn standard_client_hub_request_accepts_matching_direct_response() {
         let mut connection = bacnet_transport::sc::ScConnection::new(REMOTE, [2; 16]);
         let mut bytes = BytesMut::new();
         encode_sc_message(&mut bytes, &connection.build_connect_request());
-        ws.send(&bytes).await.unwrap();
+        ws.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
         assert_eq!(
             decode_sc_message(&ws.recv().await.unwrap())
                 .unwrap()
@@ -403,7 +403,7 @@ async fn standard_client_hub_request_accepts_matching_direct_response() {
                 .build_direct_encapsulated_npdu(&wire(&ack(request.invoke_id)), &[])
                 .unwrap(),
         );
-        ws.send(&bytes).await.unwrap();
+        ws.send(bytes.freeze()).await.unwrap();
         ws
     };
     let (response, _responder) = tokio::join!(request, remote);

@@ -273,7 +273,7 @@ async fn two_certificates_racing_for_a_free_uuid_have_one_winner_in_both_orders(
                 let mut bytes = BytesMut::new();
                 encode_sc_message(&mut bytes, &conn.build_connect_request());
                 barrier.wait().await;
-                ws.send(&bytes).await.unwrap();
+                ws.send(bytes.freeze()).await.unwrap();
                 let reply = tokio::time::timeout(Duration::from_secs(3), ws.recv())
                     .await
                     .unwrap()

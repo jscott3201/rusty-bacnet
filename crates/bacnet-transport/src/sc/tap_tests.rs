@@ -57,7 +57,7 @@ async fn accept(hub: &LoopbackWebSocket) {
         None,
         &payload,
     );
-    hub.send(&reply).await.unwrap();
+    hub.send(Bytes::copy_from_slice(&reply)).await.unwrap();
 }
 
 fn next(frames: &mut FrameTapReceiver) -> (TapDirection, ScFunction, TappedFrame) {
@@ -84,7 +84,7 @@ async fn the_hub_connection_is_tapped_from_connect_to_disconnect() {
     transport.send_unicast(&REQUEST, &PEER).await.unwrap();
     let sent = decode_sc_message(&hub.recv().await.unwrap()).unwrap();
     let answer = message(ScFunction::EncapsulatedNpdu, 9, Some(PEER), &ANSWER);
-    hub.send(&answer).await.unwrap();
+    hub.send(Bytes::copy_from_slice(&answer)).await.unwrap();
     assert_eq!(&npdus.recv().await.unwrap().npdu[..], ANSWER);
     assert_eq!(&sent.payload[..], REQUEST);
 
@@ -94,7 +94,7 @@ async fn the_hub_connection_is_tapped_from_connect_to_disconnect() {
     let heartbeat = decode_sc_message(&hub.recv().await.unwrap()).unwrap();
     assert_eq!(heartbeat.function, ScFunction::HeartbeatRequest);
     let ack = message(ScFunction::HeartbeatAck, heartbeat.message_id, None, &[]);
-    hub.send(&ack).await.unwrap();
+    hub.send(Bytes::copy_from_slice(&ack)).await.unwrap();
     tokio::time::sleep(Duration::from_millis(10)).await;
 
     let stopping = tokio::spawn(async move {
@@ -167,8 +167,8 @@ struct HeldAfterSend {
 }
 
 impl WebSocketPort for HeldAfterSend {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
-        self.inner.send(data).await?;
+    async fn send(&self, data: Bytes) -> Result<(), Error> {
+        self.inner.send(data.clone()).await?;
         let hold = self.hold.lock().unwrap().take();
         if let Some(release) = hold {
             release.await.unwrap();
@@ -176,7 +176,7 @@ impl WebSocketPort for HeldAfterSend {
         Ok(())
     }
 
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         self.inner.recv().await
     }
 }
@@ -213,7 +213,7 @@ async fn an_answer_taken_before_its_send_returns_is_tapped_after_it() {
     let sent = decode_sc_message(&hub.recv().await.unwrap()).unwrap();
     assert_eq!(&sent.payload[..], REQUEST);
     let answer = message(ScFunction::EncapsulatedNpdu, 9, Some(PEER), &ANSWER);
-    hub.send(&answer).await.unwrap();
+    hub.send(Bytes::copy_from_slice(&answer)).await.unwrap();
     assert_eq!(&npdus.recv().await.unwrap().npdu[..], ANSWER);
     assert!(!sending.is_finished());
     release.send(()).unwrap();
@@ -269,10 +269,13 @@ async fn dialled_sockets_are_tapped_for_their_hub() {
     });
     let dial = tapped_connector(&connector, &tap, ScActiveHub::Failover);
     let dialled = dial().await.unwrap();
-    dialled.send(&[0x0A, 0x00]).await.unwrap();
-    assert_eq!(hub.recv().await.unwrap(), [0x0A, 0x00]);
-    hub.send(&[0x0B]).await.unwrap();
-    assert_eq!(dialled.recv().await.unwrap(), [0x0B]);
+    dialled
+        .send(Bytes::copy_from_slice(&[0x0A, 0x00]))
+        .await
+        .unwrap();
+    assert_eq!(hub.recv().await.unwrap()[..], [0x0A, 0x00]);
+    hub.send(Bytes::copy_from_slice(&[0x0B])).await.unwrap();
+    assert_eq!(dialled.recv().await.unwrap()[..], [0x0B]);
     for (direction, bytes) in [
         (TapDirection::Outbound, &[0x0A, 0x00][..]),
         (TapDirection::Inbound, &[0x0B][..]),

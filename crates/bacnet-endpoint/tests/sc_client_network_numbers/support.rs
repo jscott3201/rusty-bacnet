@@ -29,7 +29,7 @@ impl Peer {
         let mut connection = ScConnection::new(vmac, uuid);
         let mut wire = BytesMut::new();
         encode_sc_message(&mut wire, &connection.build_connect_request());
-        bounded(ws.send(&wire)).await.unwrap();
+        bounded(ws.send(wire.freeze())).await.unwrap();
         assert!(connection.handle_connect_accept(
             &decode_sc_message(&bounded(ws.recv()).await.unwrap()).unwrap()
         ));
@@ -40,7 +40,7 @@ impl Peer {
         let mut wire = BytesMut::new();
         encode_sc_message(&mut wire, &frame);
         eprintln!("Hub peer send: {wire:02x?}");
-        bounded(self.ws.send(&wire)).await.unwrap();
+        bounded(self.ws.send(wire.freeze())).await.unwrap();
     }
     pub async fn direct_query(&mut self) {
         let frame = self
@@ -50,7 +50,7 @@ impl Peer {
         let mut wire = BytesMut::new();
         encode_sc_message(&mut wire, &frame);
         eprintln!("direct peer send: {wire:02x?}");
-        bounded(self.ws.send(&wire)).await.unwrap();
+        bounded(self.ws.send(wire.freeze())).await.unwrap();
     }
     pub async fn receive(&self) -> ScMessage {
         let wire = bounded(self.ws.recv()).await.unwrap();

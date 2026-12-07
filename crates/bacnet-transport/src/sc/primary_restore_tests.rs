@@ -69,7 +69,7 @@ fn connect_result_nak(message_id: u16, error_code: u16) -> ScMessage {
 async fn send_message(ws: &LoopbackWebSocket, msg: &ScMessage) {
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, msg);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
 }
 
 fn fail_random48_vmac() -> Result<Vmac, Error> {

@@ -12,9 +12,12 @@
 //! [data_opts?] [payload...]
 //! ```
 //!
-//! - [`decode_sc_message`] reads any octets into an owned [`ScMessage`], or
-//!   an error that names the offset; it never panics. [`encode_sc_message`]
-//!   writes one into a `BytesMut`.
+//! - [`decode_sc_message`] reads any octets into an [`ScMessage`], or an
+//!   error that names the offset; it never panics. The message's payload is
+//!   a slice of the octets it was read from, not a copy.
+//!   [`encode_sc_message`] writes one into a `BytesMut` and cannot fail: a
+//!   header option that the wire cannot carry is refused when it is built,
+//!   by [`ScOption::new`].
 //! - [`decode_sc_bvlc_result`] reads a BVLC-Result's payload.
 //!
 //! The checks `bacnet-transport` runs on a decoded message before it acts on
@@ -24,10 +27,15 @@
 //! # `no_std` and allocation
 //!
 //! The crate is `#![no_std]` and needs a global allocator; it has no
-//! features to choose between. Decoding allocates: the payload is copied
-//! into a `Bytes`, and each header option's data into a `Vec`, at most 64
-//! options a list; [`decode_sc_bvlc_result`] copies a NAK's error details
-//! into a `String`. Encoding grows the caller's `BytesMut`. The hidden
+//! features to choose between. Decoding allocates only for header options:
+//! each option's data is copied into a `Vec`, at most 64 options a list.
+//! The payload shares the input's allocation, so it keeps the whole input
+//! alive for as long as it lives: copy it
+//! (`Bytes::copy_from_slice(&message.payload)`) before keeping it beyond the
+//! input's own lifetime, when the input may be much larger than the payload
+//! or belongs to a buffer that is reused. [`decode_sc_bvlc_result`] copies a
+//! NAK's error details into a `String`. Encoding grows the caller's
+//! `BytesMut`. The hidden
 //! admission checks allocate only to build a refusal. `bytes` needs atomic
 //! compare-and-swap, which on ARMv6-M the final program supplies through
 //! `portable-atomic`; this crate chooses no backend.
@@ -50,7 +58,7 @@
 //! let mut wire = BytesMut::new();
 //! encode_sc_message(&mut wire, &message);
 //! assert_eq!(wire[..4], [0x01, 0x04, 0x12, 0x34]);
-//! assert_eq!(decode_sc_message(&wire)?, message);
+//! assert_eq!(decode_sc_message(&wire.freeze())?, message);
 //! # Ok::<(), bacnet_types::error::Error>(())
 //! ```
 
@@ -296,14 +304,75 @@ pub fn is_valid_random48_vmac(vmac: &Vmac) -> bool {
 }
 
 /// A single BACnet/SC header option.
+///
+/// Every `ScOption` fits the wire: [`ScOption::new`] refuses a type or a
+/// data length the option's header cannot state, and the fields are private,
+/// so [`encode_sc_message`] never has one to clamp or mask.
+///
+/// ```
+/// use bacnet_sc_codec::ScOption;
+///
+/// let option = ScOption::new(31, false, vec![0x12, 0x34])?;
+/// assert_eq!((option.option_type(), option.must_understand()), (31, false));
+/// assert_eq!(option.data(), [0x12, 0x34]);
+/// assert!(ScOption::new(0, false, Vec::new()).is_err());
+/// assert!(ScOption::new(32, false, Vec::new()).is_err());
+/// assert!(ScOption::new(1, false, vec![0; 65_536]).is_err());
+/// # Ok::<(), bacnet_types::error::Error>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScOption {
-    /// Option type (bits 4..0, values 1..31).
-    pub option_type: u8,
-    /// If true, recipient must understand this option or reject the message.
-    pub must_understand: bool,
-    /// Option data (variable length). Empty for options with no data.
-    pub data: Vec<u8>,
+    option_type: u8,
+    must_understand: bool,
+    data: Vec<u8>,
+}
+
+impl ScOption {
+    /// The most data octets one option carries: what its two-octet length
+    /// field can state.
+    pub const MAX_DATA_LEN: usize = 65_535;
+
+    /// An option of `option_type` carrying `data`, which may be empty.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Range`] when `option_type` is outside 1 to 31, the values
+    /// the five-bit type field carries besides the reserved zero, or when
+    /// `data` is longer than [`MAX_DATA_LEN`](Self::MAX_DATA_LEN) octets.
+    /// Nothing is clamped or masked to fit.
+    pub fn new(option_type: u8, must_understand: bool, data: Vec<u8>) -> Result<Self, Error> {
+        if !is_valid_sc_option_type(option_type) {
+            return Err(Error::range("SC option type outside 1..=31"));
+        }
+        if data.len() > Self::MAX_DATA_LEN {
+            return Err(Error::range("SC option data over 65,535 octets"));
+        }
+        Ok(Self {
+            option_type,
+            must_understand,
+            data,
+        })
+    }
+
+    /// Option type, 1 to 31.
+    pub fn option_type(&self) -> u8 {
+        self.option_type
+    }
+
+    /// Whether the recipient must understand this option or reject the message.
+    pub fn must_understand(&self) -> bool {
+        self.must_understand
+    }
+
+    /// Option data; empty for an option with none.
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// The option's data, taken out of it.
+    pub fn into_data(self) -> Vec<u8> {
+        self.data
+    }
 }
 
 fn is_valid_sc_option_type(option_type: u8) -> bool {
@@ -334,10 +403,10 @@ const SC_MIN_HEADER: usize = 4;
 
 /// Encode a BACnet/SC BVLC message into the buffer.
 ///
-/// An option's data may be at most 65,535 octets, which is what its length
-/// field states, as every option [`decode_sc_message`] yields is. The
-/// function cannot refuse a longer one: a debug build asserts, and a release
-/// build writes a malformed message.
+/// It cannot fail: [`ScOption::new`] has already refused any option whose
+/// type or data length the wire cannot state, and the payload is written as
+/// it is. Whether the whole message fits a peer's limits is the sender's to
+/// check.
 pub fn encode_sc_message(buf: &mut BytesMut, msg: &ScMessage) {
     let control = ScControl {
         has_originating_vmac: msg.originating_vmac.is_some(),
@@ -391,19 +460,25 @@ fn encode_sc_options(buf: &mut BytesMut, options: &[ScOption]) {
         }
         buf.put_u8(marker);
         if has_data {
-            debug_assert!(
-                opt.data.len() <= u16::MAX as usize,
-                "SC option data too large"
-            );
-            let data_len = (opt.data.len() as u64).min(u16::MAX as u64) as u16;
+            // `ScOption::new` is the only way to build one, and it refuses
+            // longer data, so this is the length itself.
+            let data_len = u16::try_from(opt.data.len()).unwrap_or(u16::MAX);
             buf.put_u16(data_len);
             buf.put_slice(&opt.data);
         }
     }
 }
 
-/// Decode a BACnet/SC BVLC message from raw bytes.
-pub fn decode_sc_message(data: &[u8]) -> Result<ScMessage, Error> {
+/// Decode a BACnet/SC BVLC message from the octets of one WebSocket binary
+/// message.
+///
+/// The payload of the result is a slice of `wire`, sharing its allocation,
+/// not a copy: decoding a relayed NPDU costs a reference count, whatever
+/// its length. It therefore keeps all of `wire`'s allocation alive while it
+/// lives; see the crate's note on allocation for when to copy it. A caller
+/// with borrowed octets passes `&Bytes::copy_from_slice(octets)`.
+pub fn decode_sc_message(wire: &Bytes) -> Result<ScMessage, Error> {
+    let data: &[u8] = wire;
     let Some(&[function, control, id_high, id_low]) = data.first_chunk::<SC_MIN_HEADER>() else {
         return Err(Error::decoding(0, "BACnet/SC message too short"));
     };
@@ -452,8 +527,14 @@ pub fn decode_sc_message(data: &[u8]) -> Result<ScMessage, Error> {
     };
 
     // Remaining data is payload. Every field before it was read from
-    // `data`, so the offset is within it.
-    let payload = Bytes::copy_from_slice(data.get(offset..).unwrap_or_default());
+    // `data`, so the offset is within it; the check keeps `slice`, which
+    // panics on a range outside the buffer, from ever seeing one. An empty
+    // payload shares nothing.
+    let payload = if offset < wire.len() {
+        wire.slice(offset..)
+    } else {
+        Bytes::new()
+    };
 
     Ok(ScMessage {
         function,
@@ -574,5 +655,7 @@ fn first_must_understand_destination_option_marker(data: &[u8]) -> Option<u8> {
     }
 }
 
+#[cfg(test)]
+mod option_tests;
 #[cfg(test)]
 mod tests;

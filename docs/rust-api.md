@@ -212,11 +212,17 @@ feature an application turns on.
 
 - **`ScMessage`** is one message: its `ScFunction`, message ID, optional
   originating and destination `Vmac`, destination and data options
-  (`ScOption`) and payload (`Bytes`). It owns all of them.
-- **`decode_sc_message(octets)`** reads one from any octets without
-  panicking; an error names the offset of what it refused. A list holds at
-  most 64 options. **`encode_sc_message(buf, message)`** appends one to a
-  `BytesMut`.
+  (`ScOption`) and payload (`Bytes`).
+- **`decode_sc_message(&bytes)`** reads one from the `Bytes` of a WebSocket
+  binary message without panicking; an error names the offset of what it
+  refused. A list holds at most 64 options. The payload is a slice of the
+  input, not a copy (#2919). **`encode_sc_message(buf, message)`** appends
+  one to a `BytesMut` and cannot fail.
+- **`ScOption::new(option_type, must_understand, data)`** is the only way
+  to build a header option. It refuses a type outside 1 to 31 and data over
+  65,535 octets, so no option exists that the encoder would have to clamp
+  or mask; `option_type()`, `must_understand()`, `data()` and `into_data()`
+  read one.
 - **`ScFunction`** keeps a code it doesn't know as `Unknown(code)`.
 - **`decode_sc_bvlc_result(message)`** reads a BVLC-Result's payload into
   `ScBvlcResult::Ack` or `Nak` (error class, code and details).
@@ -227,13 +233,12 @@ feature an application turns on.
   decoded message before acting on it are in a hidden `admission`
   module. It is not a stable API: it is reshaped with the BACnet/SC node
   core (#2995), and the transport does not re-export it.
-- **Option data.** An option's data is at most 65,535 octets, which is
-  what its length field states. `decode_sc_message` never yields more;
-  `encode_sc_message` does not check an option the caller built, and
-  writes a malformed message for a longer one.
-- **Allocation.** Decoding copies the payload and each option's data, and
-  a NAK's error details into a `String`; encoding grows the caller's
-  buffer; the admission checks allocate only for a NAK.
+- **Allocation and retention.** Decoding copies each option's data, and a
+  NAK's error details into a `String`; encoding grows the caller's buffer;
+  the admission checks allocate only for a NAK. The payload shares the
+  input's allocation and keeps all of it alive: copy it
+  (`Bytes::copy_from_slice`) before keeping it past the input's own
+  lifetime, as the transport does for each NPDU it hands on.
 
 ---
 

@@ -66,11 +66,7 @@ async fn outbound_wire_shapes_options_and_saturated_npdu_intake_preserve_control
         }
         let mut mu = base.clone();
         mu.message_id = 67;
-        mu.dest_options = vec![crate::sc_frame::ScOption {
-            option_type: 2,
-            must_understand: true,
-            data: vec![],
-        }];
+        mu.dest_options = vec![crate::sc_frame::ScOption::new(2, true, vec![]).unwrap()];
         bytes.clear();
         encode_sc_message(&mut bytes, &mu);
         ws.send(Message::Binary(bytes.to_vec().into()))
@@ -89,11 +85,8 @@ async fn outbound_wire_shapes_options_and_saturated_npdu_intake_preserve_control
         for index in 0..=QUOTA as u8 {
             let mut frame = base.clone();
             frame.payload = Bytes::from(vec![1, 0, index]);
-            frame.data_options = vec![crate::sc_frame::ScOption {
-                option_type: 3,
-                must_understand: false,
-                data: vec![9, 8],
-            }];
+            frame.data_options =
+                vec![crate::sc_frame::ScOption::new(3, false, vec![9, 8]).unwrap()];
             bytes.clear();
             encode_sc_message(&mut bytes, &frame);
             ws.send(Message::Binary(bytes.to_vec().into()))

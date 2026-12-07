@@ -48,7 +48,7 @@ async fn sc_client_builder_sends_configured_vmac_and_device_uuid() {
         };
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &accept);
-        ws_hub.send(&buf).await.unwrap();
+        ws_hub.send(buf.freeze()).await.unwrap();
         ws_hub
     });
 
@@ -177,14 +177,14 @@ struct RejectIoWebSocket {
 }
 
 impl WebSocketPort for RejectIoWebSocket {
-    async fn send(&self, _: &[u8]) -> Result<(), Error> {
+    async fn send(&self, _: Bytes) -> Result<(), Error> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Err(Error::Transport(std::io::Error::other(
             "unexpected WebSocket send",
         )))
     }
 
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Err(Error::Transport(std::io::Error::other(
             "unexpected WebSocket receive",

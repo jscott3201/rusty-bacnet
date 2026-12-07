@@ -35,7 +35,7 @@ fn nak(marker: u8) -> Vec<u8> {
     nak
 }
 
-async fn recv(ws: &LoopbackWebSocket) -> Vec<u8> {
+async fn recv(ws: &LoopbackWebSocket) -> Bytes {
     timeout(Duration::from_secs(2), ws.recv())
         .await
         .unwrap()
@@ -45,8 +45,13 @@ async fn recv(ws: &LoopbackWebSocket) -> Vec<u8> {
 async fn barrier(ws: &LoopbackWebSocket) {
     // Malformed control is rejected BEFORE activity accounting. FIFO response
     // proves all preceding silent discards were processed without a valid sentinel.
-    ws.send(&[0x0A, 0, 0x33, 0x44, 0x42]).await.unwrap();
-    assert_eq!(recv(ws).await, [0, 0, 0x33, 0x44, 0x0A, 1, 0, 0, 7, 0, 7]);
+    ws.send(Bytes::copy_from_slice(&[0x0A, 0, 0x33, 0x44, 0x42]))
+        .await
+        .unwrap();
+    assert_eq!(
+        recv(ws).await[..],
+        [0, 0, 0x33, 0x44, 0x0A, 1, 0, 0, 7, 0, 7]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -55,9 +60,13 @@ async fn mu_liveness_rejected_burst_preserves_pending_probe_and_matching_ack() {
     let probe = recv(&ws).await;
     assert_eq!(probe[0], 0x0A);
     for &(options, marker) in OPTIONS {
-        ws.send(&wire(options, false)).await.unwrap();
+        ws.send(Bytes::copy_from_slice(&wire(options, false)))
+            .await
+            .unwrap();
         assert_eq!(recv(&ws).await, nak(marker));
-        ws.send(&wire(options, true)).await.unwrap();
+        ws.send(Bytes::copy_from_slice(&wire(options, true)))
+            .await
+            .unwrap();
         barrier(&ws).await;
         assert!(rx.try_recv().is_err(), "MU-rejected NPDU was delivered");
     }
@@ -72,7 +81,9 @@ async fn mu_liveness_rejected_burst_preserves_pending_probe_and_matching_ack() {
 
     // No valid NPDU masks ACK matching: a new probe proves the ORIGINAL ID was
     // still pending and its ACK alone restored ordinary activity accounting.
-    ws.send(&[0x0B, 0, probe[2], probe[3]]).await.unwrap();
+    ws.send(Bytes::copy_from_slice(&[0x0B, 0, probe[2], probe[3]]))
+        .await
+        .unwrap();
     let next = recv(&ws).await;
     assert_eq!(next[0], 0x0A);
     assert_ne!(&next[2..4], &probe[2..4]);
@@ -118,7 +129,7 @@ async fn mu_liveness_rejected_traffic_keeps_original_idle_timeout_and_reconnects
                     if *states.borrow_and_update() == ScConnectionState::Disconnected { break; }
                 }
                 _ = interval.tick() => {
-                    ws.send(&wire(OPTIONS[(next / 2) % OPTIONS.len()].0, next % 2 == 1)).await.unwrap();
+                    ws.send(Bytes::copy_from_slice(&wire(OPTIONS[(next / 2) % OPTIONS.len()].0, next % 2 == 1))).await.unwrap();
                     next += 1;
                 }
                 response = ws.recv() => {
@@ -166,7 +177,10 @@ async fn mu_liveness_rejected_traffic_keeps_original_idle_timeout_and_reconnects
         Some([0x11; 6])
     );
     assert!(redial_rx.try_recv().is_err(), "unexpected extra reconnect");
-    restored_ws.send(&wire(&[0x1E], false)).await.unwrap();
+    restored_ws
+        .send(Bytes::copy_from_slice(&wire(&[0x1E], false)))
+        .await
+        .unwrap();
     assert_eq!(
         timeout(Duration::from_secs(1), rx.recv())
             .await
@@ -179,7 +193,7 @@ async fn mu_liveness_rejected_traffic_keeps_original_idle_timeout_and_reconnects
     let probe = recv(&restored_ws).await;
     assert_eq!(probe[0], 0x0A);
     restored_ws
-        .send(&[0x0B, 0, probe[2], probe[3]])
+        .send(Bytes::copy_from_slice(&[0x0B, 0, probe[2], probe[3]]))
         .await
         .unwrap();
     barrier(&restored_ws).await;
@@ -194,20 +208,24 @@ async fn mu_liveness_valid_npdu_data_options_and_heartbeat_request_restore_activ
     for heartbeat_request in [false, true] {
         let probe = recv(&ws).await;
         assert_eq!(probe[0], 0x0A);
-        ws.send(&wire(&[0x62, 0, 0], false)).await.unwrap();
+        ws.send(Bytes::copy_from_slice(&wire(&[0x62, 0, 0], false)))
+            .await
+            .unwrap();
         assert_eq!(recv(&ws).await, nak(0x62));
         // Keep accepted traffic flowing longer than the original 1s timeout.
         let started = tokio::time::Instant::now();
         while started.elapsed() < Duration::from_millis(1200) {
             if heartbeat_request {
-                ws.send(&[0x0A, 0, 0x66, 0x77]).await.unwrap();
-                assert_eq!(recv(&ws).await, [0x0B, 0, 0x66, 0x77]);
+                ws.send(Bytes::copy_from_slice(&[0x0A, 0, 0x66, 0x77]))
+                    .await
+                    .unwrap();
+                assert_eq!(recv(&ws).await[..], [0x0B, 0, 0x66, 0x77]);
             } else {
                 // MU-clear Destination Option followed by MU Data Option with
                 // the SAME type: the two lists must not be conflated.
                 let mut accepted = wire(&[0x22, 0, 0, 0x62, 0, 1, 0xAA], false);
                 accepted[1] |= 1;
-                ws.send(&accepted).await.unwrap();
+                ws.send(Bytes::copy_from_slice(&accepted)).await.unwrap();
                 let received = timeout(Duration::from_secs(1), rx.recv())
                     .await
                     .unwrap()
@@ -246,18 +264,26 @@ async fn mu_liveness_source_and_control_admission_still_precede_mu() {
                 invalid[1] &= !8;
                 invalid.drain(4..10);
             }
-            ws.send(&invalid).await.unwrap();
+            ws.send(Bytes::copy_from_slice(&invalid)).await.unwrap();
             if source.is_none() && !broadcast {
-                assert_eq!(recv(&ws).await, [0, 0, 0x22, 0x33, 1, 1, 0, 0, 7, 0, 0x50]);
+                assert_eq!(
+                    recv(&ws).await[..],
+                    [0, 0, 0x22, 0x33, 1, 1, 0, 0, 7, 0, 0x50]
+                );
             }
             barrier(&ws).await;
         }
     }
     // Illegal heartbeat payload wins over its unsupported MU Destination Option.
-    ws.send(&[0x0A, 2, 0x22, 0x33, 0x62, 0, 0, 0x42])
-        .await
-        .unwrap();
-    assert_eq!(recv(&ws).await, [0, 0, 0x22, 0x33, 0x0A, 1, 0, 0, 7, 0, 7]);
+    ws.send(Bytes::copy_from_slice(&[
+        0x0A, 2, 0x22, 0x33, 0x62, 0, 0, 0x42,
+    ]))
+    .await
+    .unwrap();
+    assert_eq!(
+        recv(&ws).await[..],
+        [0, 0, 0x22, 0x33, 0x0A, 1, 0, 0, 7, 0, 7]
+    );
     barrier(&ws).await;
     assert!(rx.try_recv().is_err());
     transport.stop().await.unwrap();

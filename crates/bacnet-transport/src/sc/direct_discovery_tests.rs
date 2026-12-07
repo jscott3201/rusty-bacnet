@@ -20,14 +20,14 @@ use tokio::time::timeout;
 const TARGET: Vmac = [0x22; 6];
 const NPDU: &[u8] = &[0x01, 0x00, 0x30];
 
-async fn hub_recv(hub: &LoopbackWebSocket) -> Vec<u8> {
+async fn hub_recv(hub: &LoopbackWebSocket) -> Bytes {
     timeout(Duration::from_secs(2), hub.recv())
         .await
         .expect("hub recv timed out")
         .unwrap()
 }
 
-async fn hub_try_recv(hub: &LoopbackWebSocket) -> Option<Vec<u8>> {
+async fn hub_try_recv(hub: &LoopbackWebSocket) -> Option<Bytes> {
     timeout(Duration::from_millis(150), hub.recv())
         .await
         .ok()
@@ -80,7 +80,7 @@ fn fake_dialer(
                     };
                     let mut buf = BytesMut::new();
                     encode_sc_message(&mut buf, &accept);
-                    let _ = peer.send(&buf).await;
+                    let _ = peer.send(buf.freeze()).await;
                 }
                 let _ = peers_for_handshake.send(peer);
             });
@@ -180,7 +180,7 @@ async fn relay_one_ar_exchange(sender_hub: &LoopbackWebSocket, responder_hub: &L
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &relayed);
-    responder_hub.send(&buf).await.unwrap();
+    responder_hub.send(buf.freeze()).await.unwrap();
     let ack_bytes = hub_recv(responder_hub).await;
     let ack = decode_sc_message(&ack_bytes).unwrap();
     assert_eq!(ack.function, ScFunction::AddressResolutionAck);
@@ -198,7 +198,7 @@ async fn relay_one_ar_exchange(sender_hub: &LoopbackWebSocket, responder_hub: &L
     };
     let mut back_buf = BytesMut::new();
     encode_sc_message(&mut back_buf, &back);
-    sender_hub.send(&back_buf).await.unwrap();
+    sender_hub.send(back_buf.freeze()).await.unwrap();
 }
 
 #[test]
@@ -299,9 +299,12 @@ async fn miss_triggers_ar_request_then_direct_send_with_hub_silence() {
         assert_eq!(ar.function, ScFunction::AddressResolution);
         assert_eq!(ar.destination_vmac, Some(TARGET));
         assert!(ar.payload.is_empty());
-        hub.send(&ack_for(ar.message_id, b"wss://peer.example/sc"))
-            .await
-            .unwrap();
+        hub.send(Bytes::copy_from_slice(&ack_for(
+            ar.message_id,
+            b"wss://peer.example/sc",
+        )))
+        .await
+        .unwrap();
     });
     send_res.unwrap();
     assert_eq!(
@@ -381,7 +384,9 @@ async fn empty_ack_falls_back_to_hub_without_dial() {
     let (send_res, ()) = tokio::join!(transport.send_unicast(NPDU, &TARGET), async {
         let ar_bytes = hub_recv(&hub).await;
         let ar = decode_sc_message(&ar_bytes).unwrap();
-        hub.send(&ack_for(ar.message_id, b"")).await.unwrap();
+        hub.send(Bytes::copy_from_slice(&ack_for(ar.message_id, b"")))
+            .await
+            .unwrap();
     });
     send_res.unwrap();
     assert!(attempted.lock().await.is_empty());
@@ -423,7 +428,7 @@ async fn ar_nak_falls_back_to_hub_without_dial() {
         };
         let mut nak_buf = BytesMut::new();
         encode_sc_message(&mut nak_buf, &nak);
-        hub.send(&nak_buf).await.unwrap();
+        hub.send(nak_buf.freeze()).await.unwrap();
     });
     send_res.unwrap();
     assert!(attempted.lock().await.is_empty());
@@ -446,10 +451,10 @@ async fn mismatched_ack_id_is_ignored_then_hub_fallback() {
     let (send_res, ()) = tokio::join!(transport.send_unicast(NPDU, &TARGET), async {
         let ar_bytes = hub_recv(&hub).await;
         let ar = decode_sc_message(&ar_bytes).unwrap();
-        hub.send(&ack_for(
+        hub.send(Bytes::copy_from_slice(&ack_for(
             ar.message_id.wrapping_add(1),
             b"wss://peer.example/sc",
-        ))
+        )))
         .await
         .unwrap();
     });
@@ -488,9 +493,12 @@ async fn direct_dial_failure_falls_back_to_hub() {
     let (send_res, ()) = tokio::join!(transport.send_unicast(NPDU, &TARGET), async {
         let ar_bytes = hub_recv(&hub).await;
         let ar = decode_sc_message(&ar_bytes).unwrap();
-        hub.send(&ack_for(ar.message_id, b"wss://peer.example/sc"))
-            .await
-            .unwrap();
+        hub.send(Bytes::copy_from_slice(&ack_for(
+            ar.message_id,
+            b"wss://peer.example/sc",
+        )))
+        .await
+        .unwrap();
     });
     send_res.unwrap();
     let npdu_bytes = hub_recv(&hub).await;
@@ -522,9 +530,12 @@ async fn direct_connect_write_failure_falls_back_to_hub() {
     let (send_res, ()) = tokio::join!(transport.send_unicast(NPDU, &TARGET), async {
         let ar_bytes = hub_recv(&hub).await;
         let ar = decode_sc_message(&ar_bytes).unwrap();
-        hub.send(&ack_for(ar.message_id, b"wss://peer.example/sc"))
-            .await
-            .unwrap();
+        hub.send(Bytes::copy_from_slice(&ack_for(
+            ar.message_id,
+            b"wss://peer.example/sc",
+        )))
+        .await
+        .unwrap();
     });
     send_res.unwrap();
     let npdu_bytes = hub_recv(&hub).await;
@@ -551,9 +562,12 @@ async fn enabled_without_dialer_falls_back_to_hub() {
     let (send_res, ()) = tokio::join!(transport.send_unicast(NPDU, &TARGET), async {
         let ar_bytes = hub_recv(&hub).await;
         let ar = decode_sc_message(&ar_bytes).unwrap();
-        hub.send(&ack_for(ar.message_id, b"wss://peer.example/sc"))
-            .await
-            .unwrap();
+        hub.send(Bytes::copy_from_slice(&ack_for(
+            ar.message_id,
+            b"wss://peer.example/sc",
+        )))
+        .await
+        .unwrap();
     });
     send_res.unwrap();
     let npdu_bytes = hub_recv(&hub).await;

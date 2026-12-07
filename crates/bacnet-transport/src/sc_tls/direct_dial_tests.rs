@@ -158,12 +158,14 @@ async fn direct_dial_accepts_trusted_peer_with_direct_subprotocol() {
     .expect("direct dial timed out")
     .expect("trusted direct peer must connect");
 
-    ws.send(b"direct hello").await.unwrap();
+    ws.send(bytes::Bytes::copy_from_slice(b"direct hello"))
+        .await
+        .unwrap();
     let echoed = tokio::time::timeout(Duration::from_secs(5), ws.recv())
         .await
         .expect("echo timed out")
         .unwrap();
-    assert_eq!(echoed, b"direct hello");
+    assert_eq!(echoed[..], *b"direct hello");
 }
 
 #[tokio::test]

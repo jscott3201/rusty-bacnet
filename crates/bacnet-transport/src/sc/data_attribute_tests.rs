@@ -28,7 +28,7 @@ pub(super) async fn hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: Vmac) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 fn encapsulated_npdu_with_options(
@@ -68,21 +68,13 @@ pub(super) async fn start_transport() -> (
 #[tokio::test]
 async fn unsupported_must_understand_destination_option_unicast_returns_nak() {
     let (transport, mut rx, ws_hub) = start_transport().await;
-    let option = ScOption {
-        option_type: 2,
-        must_understand: true,
-        data: Vec::new(),
-    };
-    let trailing_option = ScOption {
-        option_type: 31,
-        must_understand: false,
-        data: Vec::new(),
-    };
+    let option = ScOption::new(2, true, Vec::new()).unwrap();
+    let trailing_option = ScOption::new(31, false, Vec::new()).unwrap();
     let msg =
         encapsulated_npdu_with_options(0x2233, None, vec![option, trailing_option], Vec::new());
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 
     let nak_data = timeout(Duration::from_secs(1), ws_hub.recv())
         .await
@@ -116,11 +108,7 @@ async fn unsupported_destination_option_preserves_empty_header_data_marker() {
     let msg = encapsulated_npdu_with_options(
         0x2244,
         None,
-        vec![ScOption {
-            option_type: 2,
-            must_understand: true,
-            data: Vec::new(),
-        }],
+        vec![ScOption::new(2, true, Vec::new()).unwrap()],
         Vec::new(),
     );
     let mut buf = BytesMut::new();
@@ -130,7 +118,7 @@ async fn unsupported_destination_option_preserves_empty_header_data_marker() {
     assert_eq!(wire[10], 0x42);
     wire[10] |= 0x20;
     wire.splice(11..11, [0, 0]);
-    ws_hub.send(&wire).await.unwrap();
+    ws_hub.send(Bytes::copy_from_slice(&wire)).await.unwrap();
 
     let nak_data = timeout(Duration::from_secs(1), ws_hub.recv())
         .await
@@ -155,16 +143,12 @@ async fn unsupported_destination_option_preserves_empty_header_data_marker() {
 #[tokio::test]
 async fn unsupported_must_understand_destination_option_broadcast_drops_without_nak() {
     let (transport, mut rx, ws_hub) = start_transport().await;
-    let option = ScOption {
-        option_type: 31,
-        must_understand: true,
-        data: vec![0x12, 0x34, 0x56],
-    };
+    let option = ScOption::new(31, true, vec![0x12, 0x34, 0x56]).unwrap();
     let msg =
         encapsulated_npdu_with_options(0x3344, Some(BROADCAST_VMAC), vec![option], Vec::new());
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 
     assert!(timeout(Duration::from_millis(50), rx.recv()).await.is_err());
     assert!(
@@ -181,15 +165,11 @@ async fn unsupported_must_understand_destination_option_broadcast_drops_without_
 #[tokio::test]
 async fn must_understand_data_option_is_preserved() {
     let (transport, mut rx, ws_hub) = start_transport().await;
-    let option = ScOption {
-        option_type: 2,
-        must_understand: true,
-        data: vec![0xAA],
-    };
+    let option = ScOption::new(2, true, vec![0xAA]).unwrap();
     let msg = encapsulated_npdu_with_options(0x4455, None, Vec::new(), vec![option.clone()]);
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 
     let received = timeout(Duration::from_secs(1), rx.recv())
         .await
@@ -197,12 +177,15 @@ async fn must_understand_data_option_is_preserved() {
         .expect("SC NPDU channel closed");
     assert_eq!(received.npdu, msg.payload);
     assert_eq!(received.data_attributes.len(), 1);
-    assert_eq!(received.data_attributes[0].option_type, option.option_type);
+    assert_eq!(
+        received.data_attributes[0].option_type,
+        option.option_type()
+    );
     assert_eq!(
         received.data_attributes[0].must_understand,
-        option.must_understand
+        option.must_understand()
     );
-    assert_eq!(received.data_attributes[0].data, option.data);
+    assert_eq!(received.data_attributes[0].data, option.data());
     assert!(
         timeout(Duration::from_millis(50), ws_hub.recv())
             .await
@@ -215,15 +198,11 @@ async fn must_understand_data_option_is_preserved() {
 #[tokio::test]
 async fn non_must_understand_destination_option_allows_delivery() {
     let (transport, mut rx, ws_hub) = start_transport().await;
-    let option = ScOption {
-        option_type: 31,
-        must_understand: false,
-        data: vec![0x12, 0x34],
-    };
+    let option = ScOption::new(31, false, vec![0x12, 0x34]).unwrap();
     let msg = encapsulated_npdu_with_options(0x5566, None, vec![option], Vec::new());
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 
     let received = timeout(Duration::from_secs(1), rx.recv())
         .await

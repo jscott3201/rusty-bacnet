@@ -22,14 +22,14 @@ use tokio::time::timeout;
 const TARGET: Vmac = [0x22; 6];
 const NPDU: &[u8] = &[0x01, 0x00, 0x30];
 
-async fn hub_recv(hub: &LoopbackWebSocket) -> Vec<u8> {
+async fn hub_recv(hub: &LoopbackWebSocket) -> Bytes {
     timeout(Duration::from_secs(2), hub.recv())
         .await
         .expect("hub recv timed out")
         .unwrap()
 }
 
-async fn hub_try_recv(hub: &LoopbackWebSocket) -> Option<Vec<u8>> {
+async fn hub_try_recv(hub: &LoopbackWebSocket) -> Option<Bytes> {
     timeout(Duration::from_millis(150), hub.recv())
         .await
         .ok()
@@ -99,7 +99,9 @@ fn counting_handshake_dialer(
                     return;
                 };
                 if req.function == ScFunction::ConnectRequest {
-                    let _ = peer.send(&direct_accept(req.message_id)).await;
+                    let _ = peer
+                        .send(Bytes::copy_from_slice(&direct_accept(req.message_id)))
+                        .await;
                 }
                 let _ = peers_for_handshake.send(peer);
             });
@@ -219,9 +221,12 @@ async fn pooled_reuse_across_sends_dials_once() {
         let ar_bytes = hub_recv(&hub).await;
         let ar = decode_sc_message(&ar_bytes).unwrap();
         assert_eq!(ar.function, ScFunction::AddressResolution);
-        hub.send(&ack_for(ar.message_id, b"wss://peer.example/sc"))
-            .await
-            .unwrap();
+        hub.send(Bytes::copy_from_slice(&ack_for(
+            ar.message_id,
+            b"wss://peer.example/sc",
+        )))
+        .await
+        .unwrap();
     });
     first_res.unwrap();
     assert_eq!(dials.load(Ordering::SeqCst), 1);
@@ -296,9 +301,12 @@ async fn failing_uri_records_backoff_and_falls_back_to_hub() {
     let (send_res, ()) = tokio::join!(transport.send_unicast(NPDU, &TARGET), async {
         let ar_bytes = hub_recv(&hub).await;
         let ar = decode_sc_message(&ar_bytes).unwrap();
-        hub.send(&ack_for(ar.message_id, b"wss://peer.example/sc"))
-            .await
-            .unwrap();
+        hub.send(Bytes::copy_from_slice(&ack_for(
+            ar.message_id,
+            b"wss://peer.example/sc",
+        )))
+        .await
+        .unwrap();
     });
     send_res.unwrap();
     assert_eq!(dials.load(Ordering::SeqCst), 1);
@@ -343,9 +351,12 @@ async fn concurrent_sends_share_pool_without_deadlock() {
     let (prime_res, ()) = tokio::join!(transport.send_unicast(NPDU, &TARGET), async {
         let ar_bytes = hub_recv(&hub).await;
         let ar = decode_sc_message(&ar_bytes).unwrap();
-        hub.send(&ack_for(ar.message_id, b"wss://peer.example/sc"))
-            .await
-            .unwrap();
+        hub.send(Bytes::copy_from_slice(&ack_for(
+            ar.message_id,
+            b"wss://peer.example/sc",
+        )))
+        .await
+        .unwrap();
     });
     prime_res.unwrap();
     let peer = timeout(Duration::from_secs(2), peer_rx.recv())

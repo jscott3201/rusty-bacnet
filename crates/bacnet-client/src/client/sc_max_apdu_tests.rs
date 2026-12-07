@@ -102,7 +102,7 @@ async fn accept_sc_with_limits(
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 async fn wait_for_client_transport_max_apdu_length<T: TransportPort + 'static>(

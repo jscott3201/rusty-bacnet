@@ -93,7 +93,7 @@ async fn pre_handshake_npdu_closes_without_delivery_or_verified_value() {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &early);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
 
     let closed = tokio::time::timeout(Duration::from_secs(5), ws.recv())
         .await
@@ -133,7 +133,7 @@ async fn colliding_vmac_connect_request_naks_duplicate_without_delivery() {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &colliding);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
 
     let nak_bytes = tokio::time::timeout(Duration::from_secs(5), ws.recv())
         .await

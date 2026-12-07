@@ -13,8 +13,10 @@ fn wire(payload: &[u8]) -> Vec<u8> {
 #[tokio::test]
 async fn empty_npdu_node_does_not_deliver_before_positive_sentinel() {
     let (transport, mut rx, hub) = start_transport().await;
-    hub.send(&wire(&[])).await.unwrap();
-    hub.send(&wire(&[1, 0, 0x30])).await.unwrap();
+    hub.send(Bytes::copy_from_slice(&wire(&[]))).await.unwrap();
+    hub.send(Bytes::copy_from_slice(&wire(&[1, 0, 0x30])))
+        .await
+        .unwrap();
     let first = timeout(Duration::from_secs(1), rx.recv())
         .await
         .unwrap()
@@ -40,7 +42,7 @@ fn routed(source: Option<Vmac>, destination: Option<Vmac>, options: u8, body: &[
     wire
 }
 
-async fn recv(hub: &LoopbackWebSocket) -> Vec<u8> {
+async fn recv(hub: &LoopbackWebSocket) -> Bytes {
     timeout(Duration::from_secs(1), hub.recv())
         .await
         .unwrap()
@@ -71,8 +73,13 @@ async fn empty_npdu_node_wire_source_mu_precedence_and_option_boundaries() {
                 (3, vec![0xE2, 0, 0, 0x1F, 0x3E, 0, 1, 0xBB], true),
             ] {
                 let incoming = routed(source, destination, flags, &options);
-                assert!(decode_sc_message(&incoming).unwrap().payload.is_empty());
-                hub.send(&incoming).await.unwrap();
+                assert!(
+                    decode_sc_message(&Bytes::copy_from_slice(&incoming))
+                        .unwrap()
+                        .payload
+                        .is_empty()
+                );
+                hub.send(Bytes::copy_from_slice(&incoming)).await.unwrap();
                 let expected = if destination == Some(BROADCAST_VMAC) {
                     None
                 } else if source.is_none() {
@@ -91,8 +98,13 @@ async fn empty_npdu_node_wire_source_mu_precedence_and_option_boundaries() {
                 }
                 // Ordered non-activity barrier proves silence without racing the
                 // receive loop; it also catches an extra or misaddressed NAK.
-                hub.send(&[0x0A, 0, 0x44, 0x55, 0x42]).await.unwrap();
-                assert_eq!(recv(&hub).await, [0, 0, 0x44, 0x55, 0x0A, 1, 0, 0, 7, 0, 7]);
+                hub.send(Bytes::copy_from_slice(&[0x0A, 0, 0x44, 0x55, 0x42]))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    recv(&hub).await[..],
+                    [0, 0, 0x44, 0x55, 0x0A, 1, 0, 0, 7, 0, 7]
+                );
                 assert!(rx.try_recv().is_err());
             }
         }
@@ -102,9 +114,14 @@ async fn empty_npdu_node_wire_source_mu_precedence_and_option_boundaries() {
         for destination in [None, Some(BROADCAST_VMAC)] {
             let mut body = vec![0xA2, 0, 0, 0x1F, 0x7E, 0, 1, 0xBB];
             body.extend_from_slice(payload);
-            hub.send(&routed(Some([0x22; 6]), destination, 3, &body))
-                .await
-                .unwrap();
+            hub.send(Bytes::copy_from_slice(&routed(
+                Some([0x22; 6]),
+                destination,
+                3,
+                &body,
+            )))
+            .await
+            .unwrap();
             let received = timeout(Duration::from_secs(1), rx.recv())
                 .await
                 .unwrap()
@@ -172,14 +189,14 @@ fn empty_npdu_direct_connection_is_pure_in_all_states_and_codec_stays_permissive
         let before = conn.clone();
         for destination in [None, Some(BROADCAST_VMAC), Some([1; 6])] {
             let raw = routed(Some([0x22; 6]), destination, 0, &[]);
-            let msg = decode_sc_message(&raw).unwrap();
+            let msg = decode_sc_message(&Bytes::copy_from_slice(&raw)).unwrap();
             let mut encoded = BytesMut::new();
             encode_sc_message(&mut encoded, &msg);
             assert_eq!(encoded.as_ref(), raw);
             assert!(conn.handle_received(&msg).is_none());
             unchanged(&conn, &before);
         }
-        let positive = decode_sc_message(&wire(&[0x42])).unwrap();
+        let positive = decode_sc_message(&Bytes::copy_from_slice(&wire(&[0x42]))).unwrap();
         assert_eq!(
             conn.handle_received(&positive).is_some(),
             state == ScConnectionState::Connected
@@ -195,13 +212,19 @@ async fn empty_npdu_silent_and_other_empty_functions_never_consult_expired_budge
     for destination in [Some(BROADCAST_VMAC), Some([1; 6]), Some([0x44; 6])] {
         let raw = routed(Some([0x22; 6]), destination, 0, &[]);
         assert_eq!(
-            reject(&decode_sc_message(&raw).unwrap(), &raw, &client, budget).await,
+            reject(
+                &decode_sc_message(&Bytes::copy_from_slice(&raw)).unwrap(),
+                &raw,
+                &client,
+                budget
+            )
+            .await,
             Ok(true)
         );
     }
     for function in [2, 5, 8, 9, 10, 11] {
         let raw = [function, 0, 0x22, 0x33];
-        let msg = decode_sc_message(&raw).unwrap();
+        let msg = decode_sc_message(&Bytes::copy_from_slice(&raw)).unwrap();
         assert!(!crate::sc_frame::missing_npdu_payload(&msg));
         assert_eq!(reject(&msg, &raw, &client, budget).await, Ok(false));
     }
@@ -240,7 +263,7 @@ async fn empty_npdu_burst_does_not_refresh_activity_or_clear_pending_probe() {
                 }
                 _ = interval.tick() => {
                     let destination = [None, Some(BROADCAST_VMAC), Some([1; 6])][sent % 3];
-                    hub.send(&routed(Some([0x22; 6]), destination, 0, &[])).await.unwrap();
+                    hub.send(Bytes::copy_from_slice(&routed(Some([0x22; 6]), destination, 0, &[]))).await.unwrap();
                     sent += 1;
                 }
                 response = hub.recv() => {

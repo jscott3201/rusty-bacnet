@@ -62,7 +62,7 @@ fn spawn_hub(
             };
             let mut buf = BytesMut::new();
             encode_sc_message(&mut buf, &ack);
-            if ws_hub.send(&buf).await.is_err() {
+            if ws_hub.send(buf.freeze()).await.is_err() {
                 return;
             }
         }

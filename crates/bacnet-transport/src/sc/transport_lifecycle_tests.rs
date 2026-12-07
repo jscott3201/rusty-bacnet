@@ -38,7 +38,7 @@ async fn hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: Vmac) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 async fn wait_for_connection_state(
@@ -118,7 +118,7 @@ async fn sc_connect_rejects_mismatched_accept_message_id() {
         };
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &accept);
-        ws_server.send(&buf).await.unwrap();
+        ws_server.send(buf.freeze()).await.unwrap();
     });
 
     let result = transport.start().await;
@@ -155,7 +155,12 @@ async fn sc_connect_decode_error_clears_pending_request() {
         assert_eq!(req.function, ScFunction::ConnectRequest);
 
         ws_server
-            .send(&[ScFunction::ConnectAccept.to_raw(), 0xff, 0x00, 0x01])
+            .send(Bytes::copy_from_slice(&[
+                ScFunction::ConnectAccept.to_raw(),
+                0xff,
+                0x00,
+                0x01,
+            ]))
             .await
             .unwrap();
     });
@@ -267,7 +272,7 @@ async fn sc_heartbeat_sent_periodically() {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &ack);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 
     transport.stop().await.unwrap();
 }
@@ -309,7 +314,7 @@ async fn sc_heartbeat_ack_requires_matching_message_id() {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &ack);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 
     // An ignored ack leaves the link idle since start, so it drops on the
     // first tick past the 300 ms timeout, 300 ms after this heartbeat. An
@@ -363,7 +368,7 @@ async fn sc_heartbeat_ack_rejects_vmac_fields() {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &ack);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 
     // An ignored ack leaves the link idle since start, so it drops on the
     // first tick past the 300 ms timeout, 300 ms after this heartbeat. An
@@ -410,7 +415,7 @@ async fn sc_inbound_bvlc_activity_defers_client_heartbeat() {
     };
     let mut hb_buf = BytesMut::new();
     encode_sc_message(&mut hb_buf, &hb);
-    ws_hub.send(&hb_buf).await.unwrap();
+    ws_hub.send(hb_buf.freeze()).await.unwrap();
 
     let data = tokio::time::timeout(Duration::from_millis(100), ws_hub.recv())
         .await
@@ -461,7 +466,7 @@ async fn sc_inbound_bvlc_activity_resets_heartbeat_timeout() {
     };
     let mut hb_buf = BytesMut::new();
     encode_sc_message(&mut hb_buf, &hb);
-    ws_hub.send(&hb_buf).await.unwrap();
+    ws_hub.send(hb_buf.freeze()).await.unwrap();
 
     let mut received_ack = false;
     let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
@@ -586,7 +591,7 @@ async fn sc_connect_succeeds_within_timeout() {
         };
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &accept);
-        ws_server.send(&buf).await.unwrap();
+        ws_server.send(buf.freeze()).await.unwrap();
         ws_server // return so it's not dropped
     });
 
