@@ -142,9 +142,10 @@ impl WritePropertyMultipleRequest {
                     });
                 }
                 WritePropertyMultipleEvent::WriteAttempt(attempt) => {
+                    // The cursor emits attempts only inside an object.
                     current
                         .as_mut()
-                        .expect("cursor emits attempts inside an object")
+                        .ok_or_else(|| outside_object(data))?
                         .list_of_properties
                         .push(BACnetPropertyValue {
                             property_identifier: bacnet_types::enums::PropertyIdentifier::from_raw(
@@ -156,7 +157,8 @@ impl WritePropertyMultipleRequest {
                         });
                 }
                 WritePropertyMultipleEvent::ObjectEnd => {
-                    specs.push(current.take().expect("cursor ends an open object"));
+                    // The cursor ends only an object it started.
+                    specs.push(current.take().ok_or_else(|| outside_object(data))?);
                 }
             }
         }
@@ -165,6 +167,13 @@ impl WritePropertyMultipleRequest {
             list_of_write_access_specs: specs,
         })
     }
+}
+
+/// The refusal of an event the cursor doesn't emit: a write attempt or an
+/// object's end with no object open.
+#[cold]
+fn outside_object(data: &[u8]) -> Error {
+    Error::decoding(data.len(), "WPM cursor event outside an object")
 }
 
 #[cfg(test)]

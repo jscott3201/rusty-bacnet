@@ -85,8 +85,7 @@ impl ReadPropertyRequest {
     /// Encode the request parameters into `buf`. Only with `alloc`.
     #[cfg(feature = "alloc")]
     pub fn encode(&self, buf: &mut BytesMut) {
-        self.encode_to_sink(buf)
-            .expect("the BytesMut sink cannot return SinkFull");
+        crate::who_is::grown(self.encode_to_sink(buf));
     }
 
     /// Decode the request from service-request octets; fails on malformed or truncated input.
@@ -180,6 +179,8 @@ impl<'a> ReadPropertyAckRef<'a> {
     ) -> Result<usize, SinkEncodeError> {
         check_property_value(self.property_identifier, self.property_value, 3)
             .map_err(|refused| refused.within("ReadPropertyACK"))?;
+        // Sixteen octets hold the members before the value and two hold a
+        // closing tag, so neither staging write is refused.
         let mut head = [0; 16];
         let mut tail = &mut head[..];
         let head_len = encode_reference(
@@ -188,12 +189,12 @@ impl<'a> ReadPropertyAckRef<'a> {
             self.property_identifier,
             self.property_array_index,
             true,
-        )
-        .expect("sixteen octets hold the members before the value");
+        )?;
         let mut close = [0; 2];
-        let close_len = tags::encode_closing_tag_to_sink(&mut &mut close[..], 3)
-            .expect("two octets hold a closing tag");
-        sink.write_parts(&[&head[..head_len], self.property_value, &close[..close_len]])?;
+        let close_len = tags::encode_closing_tag_to_sink(&mut &mut close[..], 3)?;
+        let head = crate::who_is::filled(&head, head_len)?;
+        let close = crate::who_is::filled(&close, close_len)?;
+        sink.write_parts(&[head, self.property_value, close])?;
         Ok(head_len + self.property_value.len() + close_len)
     }
 

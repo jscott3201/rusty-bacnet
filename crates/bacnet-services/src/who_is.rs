@@ -24,10 +24,39 @@ pub(crate) fn staged<S: EncodeSink + ?Sized>(
     staging: &mut [u8],
     encode: impl FnOnce(&mut &mut [u8]) -> Result<usize, SinkFull>,
 ) -> Result<usize, SinkFull> {
+    // `staging` holds the largest value, so `encode` isn't refused.
     let mut tail = &mut *staging;
-    let written = encode(&mut tail).expect("the staging buffer holds the largest value");
-    sink.write(&staging[..written])?;
+    let written = encode(&mut tail)?;
+    sink.write(filled(staging, written)?)?;
     Ok(written)
+}
+
+/// The first `used` octets of a staging buffer.
+///
+/// An encoder sizes its staging buffer for the largest value, so `used` is
+/// always within it; were it not, the encoder reports the staging buffer as
+/// the sink that was full instead of panicking.
+#[inline]
+pub(crate) fn filled(staging: &[u8], used: usize) -> Result<&[u8], SinkFull> {
+    staging.get(..used).ok_or(SinkFull {
+        needed: used,
+        available: staging.len(),
+    })
+}
+
+/// What an encoder returned from a `BytesMut`.
+///
+/// The `BytesMut` sink advertises no bound and its `write` only returns
+/// `Ok`, and the sink encoders report a full sink or nothing, so there is no
+/// refusal to pass on.
+#[cfg(feature = "alloc")]
+#[inline]
+#[allow(
+    clippy::expect_used,
+    reason = "the BytesMut sink has no refusing path, and these encoders refuse nothing themselves"
+)]
+pub(crate) fn grown<T>(written: Result<T, SinkFull>) -> T {
+    written.expect("the BytesMut sink cannot return SinkFull")
 }
 
 // ---------------------------------------------------------------------------
@@ -152,8 +181,7 @@ impl DeviceInstanceRange {
     /// Write the range as the `[0]` low and `[1]` high limits.
     #[cfg(feature = "alloc")]
     pub(crate) fn encode(self, buf: &mut BytesMut) {
-        self.encode_to_sink(buf)
-            .expect("the BytesMut sink cannot return SinkFull");
+        grown(self.encode_to_sink(buf));
     }
 }
 
@@ -280,8 +308,7 @@ impl WhoIsRequest {
     /// unbounded request. Only with `alloc`.
     #[cfg(feature = "alloc")]
     pub fn encode(&self, buf: &mut BytesMut) {
-        self.encode_to_sink(buf)
-            .expect("the BytesMut sink cannot return SinkFull");
+        grown(self.encode_to_sink(buf));
     }
 
     /// Decode the request from service-request octets; fails on malformed or truncated input,
@@ -336,8 +363,7 @@ impl IAmRequest {
     /// Encode the request parameters into `buf`. Only with `alloc`.
     #[cfg(feature = "alloc")]
     pub fn encode(&self, buf: &mut BytesMut) {
-        self.encode_to_sink(buf)
-            .expect("the BytesMut sink cannot return SinkFull");
+        grown(self.encode_to_sink(buf));
     }
 
     /// Decode the request from service-request octets; fails on malformed or truncated input

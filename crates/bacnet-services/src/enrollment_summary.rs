@@ -70,6 +70,10 @@ impl GetEnrollmentSummaryRequest {
     /// Panics if a filter contains a value outside its service-defined range,
     /// or an enrollment-filter address whose MAC is longer than
     /// `BACnetAddress::MAX_MAC_LEN` octets.
+    #[allow(
+        clippy::expect_used,
+        reason = "the documented panic on a request the caller built out of range; `try_encode` is the checked form, and no decoded data reaches this"
+    )]
     pub fn encode(&self, buf: &mut BytesMut) {
         self.try_encode(buf)
             .expect("invalid GetEnrollmentSummary request");
