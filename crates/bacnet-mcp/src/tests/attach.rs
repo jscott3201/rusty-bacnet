@@ -190,7 +190,13 @@ async fn a_principal_the_ledger_cant_name_is_refused_at_start() {
     .await;
     let why = listener.expect_err("refused").to_string();
     assert!(why.contains(rule), "{why}");
+    // Not bound: no socket file on Unix; on Windows the pipe's name needs a
+    // salt only a bound listener writes, so naming it fails.
+    #[cfg(unix)]
     assert!(!socket_path(dir.path()).unwrap().exists(), "not bound");
+    #[cfg(windows)]
+    assert!(socket_path(dir.path()).is_err(), "not bound");
+    assert!(!attach::listening(dir.path()), "no lock held");
     let refused = McpServer::new(Some(lab.client()), offered, "").map(|_| ());
     let why = refused.expect_err("refused").to_string();
     assert!(
