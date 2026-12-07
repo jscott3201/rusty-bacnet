@@ -16,18 +16,19 @@
 //!   an error that names the offset; it never panics. [`encode_sc_message`]
 //!   writes one into a `BytesMut`.
 //! - [`decode_sc_bvlc_result`] reads a BVLC-Result's payload.
-//! - [`admission`] holds the checks a receiver runs on a decoded message
-//!   before it acts on it: one per group of functions, each giving the
-//!   error code a malformed message draws.
+//!
+//! The checks `bacnet-transport` runs on a decoded message before it acts on
+//! it live here too, in a hidden `admission` module. It is not a stable API:
+//! its shape is settled with the BACnet/SC node core (#2995).
 //!
 //! # `no_std` and allocation
 //!
 //! The crate is `#![no_std]` and needs a global allocator; it has no
 //! features to choose between. Decoding allocates: the payload is copied
 //! into a `Bytes`, and each header option's data into a `Vec`, at most 64
-//! options a list. Encoding grows the caller's `BytesMut`. The admission
-//! checks allocate only to build a refusal ([`admission::validate_control`],
-//! [`admission::validate_connect_request`]). `bytes` needs atomic
+//! options a list; [`decode_sc_bvlc_result`] copies a NAK's error details
+//! into a `String`. Encoding grows the caller's `BytesMut`. The hidden
+//! admission checks allocate only to build a refusal. `bytes` needs atomic
 //! compare-and-swap, which on ARMv6-M the final program supplies through
 //! `portable-atomic`; this crate chooses no backend.
 //!
@@ -110,14 +111,18 @@ pub mod connect_test_support;
 
 pub use result::{ScBvlcResult, decode_sc_bvlc_result};
 
-/// The receive-admission checks a node and a hub run on a decoded message
-/// before acting on it (Annex AB.2 and AB.3.1.5).
+/// Not a stable API: the receive-admission checks `bacnet-transport`'s node
+/// and hub run on a decoded message before acting on it (Annex AB.2 and
+/// AB.3.1.5). The module exists for that crate and its fuzz target, and is
+/// reshaped with the BACnet/SC node core (step S2 of #2995; the planned
+/// shape is in `docs/design/sans-io-cores.md`, section 2).
 ///
 /// Each `*_message_error` check looks at the functions it names and passes
 /// every other; it gives the error code a malformed message draws, or `None`.
 /// [`validate_control`](admission::validate_control) and
 /// [`validate_connect_request`](admission::validate_connect_request) go one
 /// step further and build the BVLC-Result NAK to send back, when one may be sent.
+#[doc(hidden)]
 pub mod admission {
     pub use super::address_resolution::{address_resolution_message_error, is_valid_wss_uri};
     pub use super::advertisement::advertisement_message_error;
@@ -328,6 +333,11 @@ pub struct ScMessage {
 const SC_MIN_HEADER: usize = 4;
 
 /// Encode a BACnet/SC BVLC message into the buffer.
+///
+/// An option's data may be at most 65,535 octets, which is what its length
+/// field states, as every option [`decode_sc_message`] yields is. The
+/// function cannot refuse a longer one: a debug build asserts, and a release
+/// build writes a malformed message.
 pub fn encode_sc_message(buf: &mut BytesMut, msg: &ScMessage) {
     let control = ScControl {
         has_originating_vmac: msg.originating_vmac.is_some(),

@@ -1,6 +1,6 @@
 [package]
 name = "bacnet-sc-codec"
-description = "Portable no-std BACnet/SC (Annex AB) BVLC message codec and receive-admission checks"
+description = "Portable no-std BACnet/SC (Annex AB) BVLC message codec"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

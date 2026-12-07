@@ -1502,7 +1502,7 @@ reference reading of their wire layouts, written without the crate's code,
 and compare the decoders against it. The transport's builds the crate
 without `sc-tls`, so none of the TLS stack, and takes the BACnet/SC message
 codec and its receive-admission checks from `bacnet-sc-codec`
-(`bacnet_sc_codec::admission`).
+(`bacnet_sc_codec::admission`, hidden and not a stable API).
 The oracle of each target is in the doc comment at the top of its file (for
 the object crate's targets, of its `src/lib.rs`; for the NPDU, router core
 and transport targets, of the module in `src/` that the target calls).

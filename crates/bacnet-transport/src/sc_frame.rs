@@ -4,8 +4,8 @@
 //! crate's message types, functions and constants under the names they have
 //! there, so a crate that depends on the transport can build and read
 //! BACnet/SC messages without depending on the codec too. The receive
-//! admission checks ([`bacnet_sc_codec::admission`]) are not re-exported: a
-//! program that wants them names the codec crate.
+//! admission checks (the codec's hidden `admission` module, not a stable
+//! API) are for this crate's node and hub, and are not re-exported.
 
 pub use bacnet_sc_codec::{
     BACNET_SC_DIRECT_SUBPROTOCOL, BACNET_SC_HUB_SUBPROTOCOL, BROADCAST_VMAC, ScBvlcResult,

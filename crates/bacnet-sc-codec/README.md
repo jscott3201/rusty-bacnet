@@ -18,10 +18,9 @@ state, heartbeats and failover belong to the layer that uses it, such as
   receiver can answer it.
 - `decode_sc_bvlc_result` reads a BVLC-Result's payload into an ACK or a
   NAK with its error class, code and details.
-- `admission`: the checks a receiver runs on a decoded message before it
-  acts on it, one per group of functions (Connect, heartbeat and
-  Disconnect, Advertisement, Address-Resolution, Proprietary-Message,
-  Encapsulated-NPDU). Each gives the error code a malformed message draws.
+- The checks `bacnet-transport` runs on a decoded message before it acts
+  on it are here too, in a hidden `admission` module. It is not a stable
+  API: its shape is settled with the BACnet/SC node core.
 
 ## Features
 

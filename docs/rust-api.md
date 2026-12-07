@@ -223,16 +223,17 @@ feature an application turns on.
 - **VMACs.** `BROADCAST_VMAC`, `UNKNOWN_VMAC`, `is_broadcast_vmac` and
   `is_valid_random48_vmac`; the WebSocket subprotocol names are
   `BACNET_SC_HUB_SUBPROTOCOL` and `BACNET_SC_DIRECT_SUBPROTOCOL`.
-- **`admission`** holds the checks a receiver runs on a decoded message
-  before acting on it: `connect_message_error`, `control_envelope_error`
-  (heartbeat and Disconnect), `advertisement_message_error`,
-  `address_resolution_message_error`, `proprietary_message_error` and
-  `missing_npdu_payload`, each giving the error code a malformed message
-  draws. `validate_control` and `validate_connect_request` also build the
-  BVLC-Result NAK to send back, when one may be sent. The transport does
-  not re-export this module.
-- **Allocation.** Decoding copies the payload and each option's data;
-  encoding grows the caller's buffer; the checks allocate only for a NAK.
+- **Admission checks.** The checks the transport's node and hub run on a
+  decoded message before acting on it are in a hidden `admission`
+  module. It is not a stable API: it is reshaped with the BACnet/SC node
+  core (#2995), and the transport does not re-export it.
+- **Option data.** An option's data is at most 65,535 octets, which is
+  what its length field states. `decode_sc_message` never yields more;
+  `encode_sc_message` does not check an option the caller built, and
+  writes a malformed message for a longer one.
+- **Allocation.** Decoding copies the payload and each option's data, and
+  a NAK's error details into a `String`; encoding grows the caller's
+  buffer; the admission checks allocate only for a NAK.
 
 ---
 
