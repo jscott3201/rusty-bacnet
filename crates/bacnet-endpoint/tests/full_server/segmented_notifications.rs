@@ -1,6 +1,7 @@
 //! The node's client reassembles a segmented COV notification it answers
 //! (#2646): on a node of both roles beside the server's own transfers, and
 //! on a node with no server role, as far as the Device's Segmentation says.
+//! With no client attached, the server reassembles and answers it (#3029).
 use super::segmentation::{identity, node};
 use super::segmentation_wire::{
     abort, ack, answer, count, from_peer, peer, read_segment, request_segment, sent,
@@ -200,6 +201,46 @@ async fn a_client_only_node_reassembles_and_takes_a_requesters_abort() {
     assert!(events.try_recv().is_err());
 
     drop(client);
+    session.stop().await.unwrap();
+}
+
+/// A node of both roles with no client attached: its server acknowledges
+/// each segment and then the whole notification, as the client would, and
+/// counts the notification once, though its seat took every segment
+/// (#3029).
+#[tokio::test(start_paused = true)]
+async fn with_no_client_the_server_acknowledges_a_segmented_notification_once() {
+    let wire = Wire::new();
+    let (mut session, log, _link) = node(
+        &wire,
+        SessionRole::Both,
+        identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH),
+    )
+    .await;
+    let before = session.server_seat_counters();
+
+    for (seq, part) in notification_segments(0x49, 83).iter().enumerate() {
+        from_peer(&wire, part);
+        sent(&log, "the server's Segment-ACK", ack(true, 0x49, seq as u8)).await;
+    }
+    sent(&log, "the server's Simple-ACK", acknowledged(0x49)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(count(&log, acknowledged(0x49)), 1);
+    assert_eq!(
+        count(&log, |apdu| matches!(
+            apdu,
+            Apdu::Abort(_) | Apdu::Reject(_)
+        )),
+        0
+    );
+    let after = session.server_seat_counters();
+    assert_eq!(
+        after.unclaimed_cov_notifications - before.unclaimed_cov_notifications,
+        1,
+        "counted once"
+    );
+    assert_eq!(after.apdus - before.apdus, 3, "the seat took each segment");
+
     session.stop().await.unwrap();
 }
 
