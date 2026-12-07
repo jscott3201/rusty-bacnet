@@ -93,7 +93,7 @@ async fn client_number_normal_bip_actual_broadcast_wire_and_release() {
             ),
         ));
         let options = ClientOptions::default();
-        let mut client = BACnetClient::start_with_options(config(), transport, options)
+        let client = BACnetClient::start_with_options(config(), transport, options)
             .await
             .unwrap();
         let mac = client.local_mac();
