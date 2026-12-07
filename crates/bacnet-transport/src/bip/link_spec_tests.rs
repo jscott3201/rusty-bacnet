@@ -190,7 +190,7 @@ fn cases() -> Vec<(&'static str, Settings)> {
             },
         ),
         (
-            "a BBMD serving a group with its own port",
+            OWN_PORT_GROUP,
             Settings {
                 mode: bbmd(),
                 multicast: Some(group.with_port(47999).unwrap()),
@@ -200,10 +200,40 @@ fn cases() -> Vec<(&'static str, Settings)> {
     ]
 }
 
+/// The one case a platform decides: Windows has no socket of the group's
+/// own, so there `set_multicast` refuses a group port that is not the
+/// transport's, and every other system takes it.
+const OWN_PORT_GROUP: &str = "a BBMD serving a group with its own port";
+
 #[test]
 fn the_spec_builds_the_transport_a_builder_builds() {
     for (name, settings) in cases() {
-        let by_hand = settings.clone().by_hand().expect(name);
+        let by_hand = match settings.clone().by_hand() {
+            Ok(transport) => transport,
+            Err(by_hand) => {
+                // What the setters refuse, the spec refuses, in `validate`
+                // and in `open_now`, with the setter's own text.
+                assert!(
+                    cfg!(windows) && name == OWN_PORT_GROUP,
+                    "{name}: the transport's setters refused it: {by_hand}"
+                );
+                let link = settings.link();
+                let validated = link.validate(LinkNode::silent()).expect_err(name);
+                let opened = link.open_now(LinkNode::silent()).expect_err(name);
+                assert_eq!(validated.to_string(), by_hand.to_string(), "{name}");
+                assert_eq!(opened.to_string(), by_hand.to_string(), "{name}");
+                assert_eq!(
+                    by_hand.to_string(),
+                    "on Windows a B/IP multicast group's port must be the transport's own"
+                );
+                continue;
+            }
+        };
+        // Windows must have taken the branch above for that case.
+        assert!(
+            !(cfg!(windows) && name == OWN_PORT_GROUP),
+            "{name}: Windows took a group port that is not the transport's"
+        );
         let open = settings
             .link()
             .open_now(LinkNode::silent())
