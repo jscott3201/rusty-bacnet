@@ -38,7 +38,8 @@ use crate::client::{device_error, failed_locally, unreachable};
 pub(super) use crate::device::Answer;
 use crate::device::confirm::{left_silence, named, silence};
 use crate::device::{DeviceAddress, Settled, path_to};
-use crate::format::{PropertyError, RawRow, owned_octets};
+use crate::format::{PropertyError, RawRow};
+use crate::reading::owned_octets;
 
 /// How long one cancel may take before it is given up.
 const CANCEL_WAIT: Duration = Duration::from_secs(30);

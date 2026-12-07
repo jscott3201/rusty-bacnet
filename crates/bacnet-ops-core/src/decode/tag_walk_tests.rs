@@ -125,7 +125,7 @@ unconfirmed-private-transfer parameters @2..6
 fn a_fault_reads_the_same_in_any_frame() {
     use crate::decode::frame::Framing;
     use crate::decode::testing::{bip, mstp};
-    use bacnet_transport::mstp::codec::FrameType;
+    use bacnet_mstp_codec::FrameType;
 
     // A ReadProperty-ACK whose REAL value lost two octets, after an octet
     // string long enough to need an extended frame.

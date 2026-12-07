@@ -1,12 +1,10 @@
 //! Command prioritization as far as a write needs it (Clause 19.2):
 //! whether a property takes priorities at all ([`Commandability`]), and
 //! what a write at a priority does to Present_Value, from the slots as read
-//! ([`effect`]). Pure: the `bacnet` tool's write planner and
-//! [`Device::preview_write`](crate::Device::preview_write) share it.
+//! ([`effect`]). Pure: the `bacnet` tool's write planner and `bacnet-ops`'
+//! `Device::preview_write` share it.
 
-use bacnet_encoding::primitives::{
-    decode_application_value, decode_priority_date_time, encode_property_value,
-};
+use bacnet_encoding::primitives::{decode_priority_date_time, encode_property_value};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::PropertyValue;
 use bytes::BytesMut;
@@ -89,15 +87,6 @@ impl Commandability {
     }
 }
 
-/// Whether an object of `object_type` keeps its commands in a
-/// Priority_Array beside its Present_Value: every type whose Present_Value
-/// may be commandable except a Channel, which passes them on.
-pub(crate) fn keeps_priorities(object_type: ObjectType) -> bool {
-    object_type != ObjectType::CHANNEL
-        && Commandability::of(object_type, PropertyIdentifier::PRESENT_VALUE)
-            != Commandability::Never
-}
-
 /// Who holds the slot a write goes to, as far as a read can say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -156,19 +145,6 @@ fn command(slot: PropertyValue) -> PropertyValue {
         return PropertyValue::List(vec![PropertyValue::Date(date), PropertyValue::Time(time)]);
     }
     slot
-}
-
-/// The octets of each value in `data`, in order: a Priority_Array's slots
-/// as the device sent them. `None` when any part doesn't decode.
-pub(crate) fn elements(data: &[u8]) -> Option<Vec<&[u8]>> {
-    let mut offset = 0;
-    let mut elements = Vec::new();
-    while offset < data.len() {
-        let (_, next) = decode_application_value(data, offset).ok()?;
-        elements.push(&data[offset..next]);
-        offset = next;
-    }
-    Some(elements)
 }
 
 /// The value a write's octets carry, as a slot holds it: one value, or a

@@ -571,6 +571,7 @@ dependencies = [
  "bacnet-network",
  "bacnet-npdu",
  "bacnet-objects",
+ "bacnet-ops-core",
  "bacnet-server",
  "bacnet-services",
  "bacnet-transport",
@@ -578,11 +579,27 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-util",
- "proptest",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "bacnet-ops-core"
+version = "0.16.0"
+dependencies = [
+ "bacnet-bip-codec",
+ "bacnet-encoding",
+ "bacnet-mstp-codec",
+ "bacnet-npdu",
+ "bacnet-sc-codec",
+ "bacnet-services",
+ "bacnet-types",
+ "bytes",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

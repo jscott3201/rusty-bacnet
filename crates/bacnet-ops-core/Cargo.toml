@@ -1,0 +1,50 @@
+[package]
+name = "bacnet-ops-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "I/O-free BACnet frame decode, value formatter, value grammar and labels behind bacnet-ops; builds for WebAssembly"
+keywords = ["bacnet", "building-automation", "decode", "wasm"]
+categories = ["network-programming", "parser-implementations"]
+
+[package.metadata.docs.rs]
+default-target = "x86_64-unknown-linux-gnu"
+targets = []
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+bacnet-types = { workspace = true, features = ["std", "qudt"] }
+bacnet-encoding = { workspace = true, features = ["std"] }
+bacnet-npdu.workspace = true
+bacnet-services = { workspace = true, features = ["std"] }
+# The link codecs the frame decode reads with: B/IP and B/IPv6, MS/TP and
+# BACnet/SC. The codecs only; no transport.
+bacnet-bip-codec.workspace = true
+bacnet-mstp-codec.workspace = true
+bacnet-sc-codec.workspace = true
+bytes = { workspace = true, features = ["std"] }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+# The codec's `BytesMut` sink, for the frames the tests build.
+bacnet-bip-codec = { workspace = true, features = ["bytes"] }
+# The text-form round trips of the parsers (`parse::rdf_tests`).
+proptest.workspace = true
+
+[features]
+# Decode frame builders for front-end tests (`decode::testing`). Not a
+# stable API. They encode B/IP frames into a `BytesMut`.
+test-support = ["bacnet-bip-codec/bytes"]
+
+[lints]
+workspace = true
+
+# The release that first publishes this crate. Until the website names that
+# release, its crate map links the source here instead of docs.rs (#1989).
+[package.metadata.website]
+first-release = "0.17.0"

@@ -12,7 +12,7 @@ use super::{Datum, ValueFormat};
 /// and the application-tagged octets the device sent, for anything else.
 ///
 /// [`new`](Self::new) builds all three from the octets with one formatter;
-/// the [`Device`](crate::Device) reads use one with every digit and every
+/// `bacnet-ops`' `Device` reads use one with every digit and every
 /// list element ([`Floats::Exact`](super::Floats::Exact),
 /// [`ValueFormat::whole_lists`]), and name units and states as the read
 /// had them. A front end with its own display rules builds its own from
