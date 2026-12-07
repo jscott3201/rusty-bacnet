@@ -14,7 +14,9 @@ name: CI
 #           crate, and each published crate alone with default features, for
 #           Linux, Windows and macOS; the every-feature and PyO3 rustdoc runs
 #           include private items), the no_std crates on bare-metal targets
-#           and their alloc tests on the host, and the firmware images
+#           and on wasm32 (with the std builds of the codec, object and
+#           device-core crates there too) and their alloc tests on the host,
+#           and the firmware images
 #           (MS/TP and B/IP without an allocator, the APDU stack with one)
 #           linked and checked against their size budgets,
 #           every-feature Linux tests plus bacnet-cli's feature-off tests
@@ -229,6 +231,9 @@ jobs:
       DEFAULT_FEATURES_TARGETS: x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin
       # Bare-metal targets for the no_std check (#1604), in the cache key too.
       NO_STD_TARGETS: thumbv6m-none-eabi thumbv7em-none-eabihf riscv32imac-unknown-none-elf
+      # WebAssembly targets for the portable crates' check (#2995), in the
+      # cache key too.
+      WASM_TARGETS: wasm32-unknown-unknown
       # Targets the firmware link test builds its images for (#1626), each with
       # budgets in firmware/link/size-budget.toml; in the cache key too.
       FIRMWARE_TARGETS: thumbv7m-none-eabi thumbv6m-none-eabi riscv32imc-unknown-none-elf thumbv7em-none-eabihf riscv32imac-unknown-none-elf
@@ -262,7 +267,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           cache-bin: false
-          env-vars: LINUX_FEATURES DEFAULT_FEATURES_TARGETS NO_STD_TARGETS FIRMWARE_TARGETS
+          env-vars: LINUX_FEATURES DEFAULT_FEATURES_TARGETS NO_STD_TARGETS WASM_TARGETS FIRMWARE_TARGETS
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       # Warnings are errors for workspace code only; dependencies are unaffected.
       # The workspace includes the samples in examples/rust/samples (#1450).
@@ -295,6 +300,18 @@ jobs:
           rustup target add $NO_STD_TARGETS
           # shellcheck disable=SC2086
           bash scripts/ci/check-no-std.sh $NO_STD_TARGETS
+      # The same crates and feature sets on WebAssembly, then the std builds
+      # of bacnet-time, bacnet-types, bacnet-encoding, bacnet-services,
+      # bacnet-objects and bacnet-device-core, which bare metal never
+      # compiles (#2995). Only the target's standard library is needed:
+      # clippy doesn't link.
+      - name: Clippy (portable crates, wasm32)
+        if: ${{ !cancelled() }}
+        run: |
+          # shellcheck disable=SC2086 # one argument per target
+          rustup target add $WASM_TARGETS
+          # shellcheck disable=SC2086
+          bash scripts/ci/check-wasm.sh $WASM_TARGETS
       # bacnet-types, bacnet-encoding, bacnet-services, bacnet-objects and
       # bacnet-device-core with alloc and without std, tests included: Test
       # runs those tests, and no run above lints them (#1613, #1615, #2178).

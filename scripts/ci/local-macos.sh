@@ -12,14 +12,15 @@
 # so macOS uses every other optional feature, serial included (#958; and
 # bacnet-cli/serial, experimental there, #969), including those crates gate on
 # their own features (#906). bacnet-cli/tui is a default feature (#974).
-# Clippy and rustdoc deny warnings, as CI does. The no_std clippy step and the
-# firmware link test need their bare-metal targets once: `rustup target add
+# Clippy and rustdoc deny warnings, as CI does. The no_std and wasm32 clippy
+# steps and the firmware link test need their targets once: `rustup target add
 # thumbv6m-none-eabi thumbv7em-none-eabihf riscv32imac-unknown-none-elf
-# thumbv7m-none-eabi riscv32imc-unknown-none-elf`. Tests need cargo-nextest
-# 0.9.145 or later (`cargo install cargo-nextest --locked`). The PyO3 crate's
-# Rust tests link libpython from PYO3_PYTHON, the active venv, or `python` /
-# `python3` on PATH, in that order (#919). .github/workflows/native-tests.yml
-# reads the features= line below, so keep it a single line.
+# thumbv7m-none-eabi riscv32imc-unknown-none-elf wasm32-unknown-unknown`.
+# Tests need cargo-nextest 0.9.145 or later (`cargo install cargo-nextest
+# --locked`). The PyO3 crate's Rust tests link libpython from PYO3_PYTHON,
+# the active venv, or `python` / `python3` on PATH, in that order (#919).
+# .github/workflows/native-tests.yml reads the features= line below, so keep
+# it a single line.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -52,6 +53,7 @@ cargo clippy -p bacnet-cli --no-default-features --all-targets --locked -- -D wa
 step "clippy and rustdoc (each published crate, default features; no_std types, encoding and services)"
 bash scripts/ci/check-default-features.sh
 step "clippy (no_std crates, bare-metal targets)"; bash scripts/ci/check-no-std.sh
+step "clippy (portable crates, wasm32)"; bash scripts/ci/check-wasm.sh
 step "clippy (no_std types, encoding and services with alloc, all targets)"
 cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple,bacnet-device-core/event-reporting,bacnet-device-core/event-enrollment --all-targets --locked -- -D warnings
 step "clippy (no_std types, encoding and services without alloc, all targets)"
