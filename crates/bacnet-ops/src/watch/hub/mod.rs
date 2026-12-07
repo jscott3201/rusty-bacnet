@@ -251,12 +251,50 @@ impl std::fmt::Debug for Lease {
     }
 }
 
+/// A hub's tasks: its notification receiver and its devices' schedulers.
+/// A client's pool holds them too ([`Pool`](super::settings::Pool)): a hub
+/// that ends with its last watch leaves its receiver, which holds the
+/// low-level client, to end on its next poll, and
+/// [`Client::shutdown_watches`] joins it then (#3007). Its lock is taken
+/// alone or after the pool's, and held across no await.
+pub(crate) struct Tasks {
+    handles: Vec<JoinHandle<()>>,
+    /// Set once a shutdown has taken the handles: a scheduler a racing
+    /// watch or move would start after isn't started, so none outlives the
+    /// shutdown's join. The shutdown counts out what its inbox holds.
+    closed: bool,
+}
+
+impl Tasks {
+    /// Whether every task has ended.
+    pub(crate) fn finished(&self) -> bool {
+        self.handles.iter().all(JoinHandle::is_finished)
+    }
+
+    /// Every handle, taken; none is taken in after.
+    pub(crate) fn close(&mut self) -> Vec<JoinHandle<()>> {
+        self.closed = true;
+        std::mem::take(&mut self.handles)
+    }
+}
+
+/// Abort `handles` and wait for each task to end. An aborted task ends at
+/// its next poll, so this waits on the runtime, not on the task's work.
+pub(crate) async fn abort_and_join(handles: Vec<JoinHandle<()>>) {
+    for handle in &handles {
+        handle.abort();
+    }
+    for handle in handles {
+        let _ = handle.await;
+    }
+}
+
 pub(crate) struct Inner<T: TransportPort + 'static> {
     pub(in crate::watch) client: Client<T>,
     pub(in crate::watch) options: WatchOptions,
     pub(in crate::watch) registry: Arc<Registry>,
     pub(in crate::watch) account: Arc<Account>,
-    handles: Mutex<Vec<JoinHandle<()>>>,
+    pub(in crate::watch) tasks: Arc<Mutex<Tasks>>,
     stop_dispatch: watch::Sender<bool>,
     /// The range of subscriber process identifiers the hub holds, and
     /// whether it gives it back when it goes (a test keeps one).
@@ -265,16 +303,19 @@ pub(crate) struct Inner<T: TransportPort + 'static> {
 
 impl<T: TransportPort + 'static> Inner<T> {
     /// Start the scheduler of the device at `address`, which the table
-    /// knows as `slot` from now on.
+    /// knows as `slot` from now on; none once the hub has shut down.
     pub(in crate::watch) fn spawn_device(
         self: &Arc<Self>,
         address: DeviceAddress,
         slot: Arc<DeviceSlot>,
     ) {
+        let mut tasks = self.tasks.locked();
+        if tasks.closed {
+            return;
+        }
         let task = tokio::spawn(device::run(Arc::clone(self), address, slot));
-        let mut handles = self.handles.locked();
-        handles.retain(|handle| !handle.is_finished());
-        handles.push(task);
+        tasks.handles.retain(|handle| !handle.is_finished());
+        tasks.handles.push(task);
     }
 }
 
@@ -282,7 +323,8 @@ impl<T: TransportPort + 'static> Drop for Inner<T> {
     /// The hub is gone: its last clone dropped and every task that held it
     /// ended, cancels included, so no cancel of its can still go. (A
     /// renewal of its, aborted without a join, may still finish; it is no
-    /// cancel.)
+    /// cancel.) Its receiver, which holds no clone, ends on its next poll
+    /// ([`Tasks`]).
     fn drop(&mut self) {
         if let (range, true) = self.range {
             self.client.release_range(range);
@@ -369,7 +411,10 @@ impl<T: TransportPort + 'static> Hub<T> {
                 options,
                 registry,
                 account,
-                handles: Mutex::new(vec![dispatcher]),
+                tasks: Arc::new(Mutex::new(Tasks {
+                    handles: vec![dispatcher],
+                    closed: false,
+                })),
                 stop_dispatch,
                 range: (range, release),
             }),
@@ -625,19 +670,14 @@ impl<T: TransportPort + 'static> Hub<T> {
             .await
             .is_ok();
         self.inner.stop_dispatch.send_replace(true);
-        let handles: Vec<JoinHandle<()>> = self.inner.handles.locked().drain(..).collect();
-        // Every task is aborted, so the joins below take no time and the
-        // call keeps to `wait`. Once every point is done, cancels included,
-        // a scheduler can only be running a poll of points no longer
+        let handles = self.inner.tasks.locked().close();
+        // Every task is aborted, so the joins take no time and the call
+        // keeps to `wait`. Once every point is done, cancels included, a
+        // scheduler can only be running a poll of points no longer
         // watched, which nothing needs; past the deadline, a cancel still
         // waiting is given up and its subscription lapses with its
         // lifetime.
-        for handle in &handles {
-            handle.abort();
-        }
-        for handle in handles {
-            let _ = handle.await;
-        }
+        abort_and_join(handles).await;
         // Points an aborted scheduler never took are counted out.
         let devices: Vec<Arc<DeviceSlot>> = self
             .inner

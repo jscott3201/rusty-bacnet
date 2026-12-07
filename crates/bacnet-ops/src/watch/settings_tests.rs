@@ -1,12 +1,13 @@
 //! A client's watch settings and the hubs they pool on (#2603): equal
 //! settings share a hub and others get their own, each freed with its last
 //! watch; polling only; settings refused before anything is sent; a
-//! lifetime the device refuses told from a refused service; and a watch
-//! ending with its hub.
+//! lifetime the device refuses told from a refused service; a watch
+//! ending with its hub; and the hubs gone (#3007): `shutdown_watches`
+//! waits for their last task, and the pool prunes them.
 
 use std::time::Duration;
 
-use super::control_tests::{hubs_gone, sent};
+use super::control_tests::sent;
 use super::hub::{Backoff, Lifetime, WatchOptions};
 use super::stream_tests::{lab_device, next, pooled, until};
 use super::test_lab::{Lab, SUBSCRIBE_COV, ai, settle};
@@ -205,7 +206,8 @@ async fn a_waiting_next_ends_when_the_hub_shuts_down() {
         seen
     });
     tokio::task::yield_now().await;
-    lab.client.shutdown_watches(Duration::from_secs(2)).await;
+    // True, or a renewal it aborts could outlast it (see `Lab::stop`).
+    assert!(lab.client.shutdown_watches(wait).await);
     let seen = tokio::time::timeout(wait, reader)
         .await
         .expect("the waiting next ended")
@@ -215,7 +217,56 @@ async fn a_waiting_next_ends_when_the_hub_shuts_down() {
         "{seen:?}"
     );
     drop(device);
-    hubs_gone(&lab).await;
+    lab.stop().await;
+}
+
+/// How many hubs `lab`'s client's pool holds, those gone included.
+fn held(lab: &Lab) -> usize {
+    lab.client.shared.watch_pool.lock().unwrap().held()
+}
+
+/// A hub that ends with its last watch lets go of its state at once, but
+/// its receiver, which holds the low-level client, ends only on its next
+/// poll. `shutdown_watches` waits for it too: once it returns, the client
+/// holds the only low-level client (#3007). On one thread, with nothing
+/// awaited between the drop and the call, the receiver hasn't run since.
+#[tokio::test(start_paused = true)]
+async fn shutdown_watches_waits_for_a_hub_that_went_with_its_watch() {
+    let lab = Lab::start(WatchOptions::default()).await;
+    // The lab's own hub and its receiver, out of the way.
+    assert!(lab.hub.shutdown(Duration::from_secs(1)).await);
+    let watch = lab.client.watch([]).unwrap();
+    assert_eq!(pooled(&lab.client), 1);
+    // No scheduler holds the hub: it goes with the watch, here.
+    drop(watch);
+    assert_eq!(pooled(&lab.client), 0, "the hub went");
+    let low = || std::sync::Arc::strong_count(lab.client.low_level());
+    assert_eq!(low(), 2, "its receiver still holds the low-level client");
+    assert!(lab.client.shutdown_watches(Duration::from_secs(1)).await);
+    assert_eq!(low(), 1, "the client holds the only low-level client");
+    assert_eq!(held(&lab), 0);
+    lab.stop().await;
+}
+
+/// A client that opens and drops watches for days keeps nothing of its
+/// hubs gone: a hub gone stays in the pool only until the next watch is
+/// made, which prunes it once its tasks have ended.
+#[tokio::test(start_paused = true)]
+async fn a_hub_gone_is_pruned_as_the_next_watch_is_made() {
+    let lab = Lab::start(WatchOptions::default()).await;
+    let device = lab_device(&lab).await;
+    for _ in 0..20 {
+        let mut watch = device.watch(["ai:1"]).unwrap();
+        until(&mut watch, |u| u.state == State::Subscribed).await;
+        assert_eq!(held(&lab), 1, "the hubs gone before were pruned");
+        drop(watch);
+        settle().await;
+        assert_eq!((pooled(&lab.client), held(&lab)), (0, 1), "gone, held");
+    }
+    let watch = lab.client.watch([]).unwrap();
+    assert_eq!((pooled(&lab.client), held(&lab)), (1, 1));
+    drop((watch, device));
+    settle().await;
     lab.stop().await;
 }
 
