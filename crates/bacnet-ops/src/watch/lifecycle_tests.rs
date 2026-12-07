@@ -1,7 +1,8 @@
 //! The fix round of #2115: the first notification after a subscription,
 //! shutdown keeping to its wait, a scheduler's end racing an arrival, and
 //! a one-row batch too large to answer; and from #2115's second PR, the
-//! cancel of a point given up and a renewal behind a busy gate.
+//! cancel of a point given up and a renewal behind a busy gate; and no
+//! scheduler started after a shutdown (#3007).
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -49,6 +50,20 @@ async fn shutdown_keeps_to_its_wait_with_a_poll_in_flight() {
     assert_eq!(lab.hub.stats().cancelling, 0);
     drop(lease);
     lab.quirks.muted.store(false, Ordering::Relaxed);
+    lab.stop().await;
+}
+
+/// A scheduler that a watch or a move racing the shutdown would start
+/// after the shutdown took the hub's tasks isn't started, so none outlives
+/// the shutdown's join (#3007).
+#[tokio::test(start_paused = true)]
+async fn no_scheduler_starts_after_the_shutdown() {
+    let lab = Lab::start(WatchOptions::default()).await;
+    assert!(lab.hub.shutdown(Duration::from_secs(1)).await);
+    let slot = Arc::new(super::shared::DeviceSlot::new());
+    lab.hub.inner.spawn_device(lab_at(), slot);
+    let started = lab.hub.inner.tasks.lock().unwrap().close();
+    assert!(started.is_empty(), "nothing started");
     lab.stop().await;
 }
 
