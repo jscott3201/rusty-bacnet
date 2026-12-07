@@ -449,7 +449,7 @@ pub(super) async fn run(
                         let mut buf = BytesMut::new();
                         encode_sc_message(&mut buf, &error_result);
                         let mut w = write.lock().await;
-                        let _ = w.send(Message::Binary(buf.to_vec().into())).await;
+                        let _ = w.send(Message::Binary(buf.freeze())).await;
                         break;
                     }
                     // The clock is checked under the registry lock, immediately
@@ -532,7 +532,7 @@ pub(super) async fn run(
                 encode_sc_message(&mut buf, &accept);
 
                 let mut w = write.lock().await;
-                if let Err(e) = w.send(Message::Binary(buf.to_vec().into())).await {
+                if let Err(e) = w.send(Message::Binary(buf.freeze())).await {
                     warn!("Hub: failed to send ConnectAccept to {peer_addr}: {e}");
                     break;
                 }
@@ -576,7 +576,7 @@ pub(super) async fn run(
                 encode_sc_message(&mut buf, &ack);
 
                 let mut w = write.lock().await;
-                let _ = w.send(Message::Binary(buf.to_vec().into())).await;
+                let _ = w.send(Message::Binary(buf.freeze())).await;
                 break;
             }
 
@@ -613,7 +613,7 @@ pub(super) async fn run(
                     let mut buf = BytesMut::new();
                     encode_sc_message(&mut buf, &nak);
                     let mut w = write.lock().await;
-                    let _ = w.send(Message::Binary(buf.to_vec().into())).await;
+                    let _ = w.send(Message::Binary(buf.freeze())).await;
                     continue;
                 };
 
@@ -646,8 +646,10 @@ pub(super) async fn run(
                     super::malformed_diag::preserve_failure(&mut malformed_diag, peer_addr);
                     continue;
                 };
-                let relay_bytes: Vec<u8> = relay_buf.to_vec();
-                let relay_len = relay_bytes.len();
+                // One buffer for every recipient: each send takes a
+                // reference to it, not a copy (#2919).
+                let relay = relay_buf.freeze();
+                let relay_len = relay.len();
 
                 if relay_target == HubRelayTarget::Broadcast {
                     // Parallel broadcast relay with per-client timeout
@@ -659,15 +661,9 @@ pub(super) async fn run(
                             );
                             break;
                         }
-                        let recipients = hub_relay_recipient_vmacs(
-                            relay_target,
-                            registered_vmac,
-                            map.keys().copied(),
-                        );
-                        recipients
-                            .into_iter()
-                            .filter_map(|vmac| {
-                                let c = map.get(&vmac)?;
+                        map.iter()
+                            .filter(|(vmac, _)| **vmac != registered_vmac)
+                            .filter_map(|(&vmac, c)| {
                                 match relay_limit_decision(
                                     npdu_len, relay_len, c.max_npdu, c.max_bvlc,
                                 ) {
@@ -696,11 +692,10 @@ pub(super) async fn run(
                             })
                             .collect()
                     };
-                    let relay_shared = Bytes::from(relay_bytes);
                     let futs: Vec<_> = sinks
                         .into_iter()
                         .map(|target| {
-                            let data = relay_shared.clone();
+                            let data = relay.clone();
                             let clients = &clients;
                             async move {
                                 let result = tokio::time::timeout(
@@ -708,7 +703,7 @@ pub(super) async fn run(
                                     super::relay_send::send(
                                         &target,
                                         clients,
-                                        Message::Binary(data.to_vec().into()),
+                                        Message::Binary(data),
                                         &super::relay_send::SocketIo,
                                     ),
                                 )
@@ -729,15 +724,11 @@ pub(super) async fn run(
                             );
                             break;
                         }
-                        let recipients = hub_relay_recipient_vmacs(
-                            relay_target,
-                            registered_vmac,
-                            map.keys().copied(),
-                        );
-                        recipients.into_iter().next().and_then(|vmac| {
-                            map.get(&vmac)
-                                .map(|c| (HubRelaySink::capture(vmac, c), c.max_npdu, c.max_bvlc))
-                        })
+                        // One lookup by the destination, whatever the
+                        // number of clients (#2919). A client may address
+                        // itself, and gets its own NPDU back.
+                        map.get(&dest)
+                            .map(|c| (HubRelaySink::capture(dest, c), c.max_npdu, c.max_bvlc))
                     };
                     if let Some((target, max_npdu, max_bvlc)) = target {
                         match relay_limit_decision(npdu_len, relay_len, max_npdu, max_bvlc) {
@@ -746,7 +737,7 @@ pub(super) async fn run(
                                     registered_vmac,
                                     &target,
                                     &clients,
-                                    Message::Binary(relay_bytes.into()),
+                                    Message::Binary(relay),
                                     timing.relay_send_budget,
                                     &SocketIo,
                                 )

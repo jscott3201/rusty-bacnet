@@ -83,7 +83,7 @@ async fn standard_native_notification_owner_accepts_hub_direct_path_switches() {
                 let mut connection = bacnet_transport::sc::ScConnection::new(REMOTE, [2; 16]);
                 let mut bytes = BytesMut::new();
                 encode_sc_message(&mut bytes, &connection.build_connect_request());
-                ws.send(&bytes).await.unwrap();
+                ws.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
                 assert_eq!(
                     decode_sc_message(&ws.recv().await.unwrap())
                         .unwrap()
@@ -98,7 +98,7 @@ async fn standard_native_notification_owner_accepts_hub_direct_path_switches() {
                             .build_direct_encapsulated_npdu(&wire(&ack), &[])
                             .unwrap(),
                     );
-                    ws.send(&bytes).await.unwrap();
+                    ws.send(bytes.split().freeze()).await.unwrap();
                 }
                 Some(ws)
             }

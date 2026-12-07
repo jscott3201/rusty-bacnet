@@ -83,7 +83,7 @@ use helpers::*;
 use relay::build_hub_relay_message;
 use relay::{
     HubRelayReject, HubRelayTarget, ResultRelayDisposition, encode_hub_relay_frame,
-    hub_relay_recipient_vmacs, hub_relay_target, relay_result,
+    hub_relay_target, relay_result,
 };
 
 use crate::sc_frame::{ScFunction, ScMessage, Vmac, decode_sc_message, encode_sc_message};
@@ -659,6 +659,9 @@ mod outcome_tests;
 
 #[cfg(test)]
 mod relay_budget_tests;
+
+#[cfg(test)]
+mod relay_recipient_tests;
 
 #[cfg(test)]
 mod peer_close_tests;

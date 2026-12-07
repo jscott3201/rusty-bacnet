@@ -6,20 +6,23 @@ async fn custom_direct_factory_cannot_admit_application_npdu_or_fabricate_identi
     let (transport, mut rx, hub, _, mut peers) = start_direct(500).await;
     let (sent, ()) = tokio::join!(transport.send_unicast(NPDU, &TARGET), async {
         let ar = decode_sc_message(&hub_recv(&hub).await).unwrap();
-        hub.send(&ack_for(ar.message_id, b"wss://peer.example/sc"))
-            .await
-            .unwrap();
+        hub.send(Bytes::copy_from_slice(&ack_for(
+            ar.message_id,
+            b"wss://peer.example/sc",
+        )))
+        .await
+        .unwrap();
     });
     sent.unwrap();
     let peer = peers.recv().await.unwrap();
     let request = peer.recv().await.unwrap();
-    peer.send(&request).await.unwrap();
+    peer.send(request.clone()).await.unwrap();
     let mut bytes = BytesMut::new();
     encode_sc_message(
         &mut bytes,
         &crate::sc::direct_membership::disconnect_request(),
     );
-    peer.send(&bytes).await.unwrap();
+    peer.send(bytes.freeze()).await.unwrap();
     // Ordered Disconnect ACK proves the preceding application frame was read.
     let ack = timeout(Duration::from_secs(2), peer.recv())
         .await
@@ -37,12 +40,13 @@ struct AfterWriteFailure {
     fail: bool,
 }
 impl WebSocketPort for AfterWriteFailure {
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         self.ws.recv().await
     }
-    async fn send(&self, bytes: &[u8]) -> Result<(), Error> {
-        self.ws.send(bytes).await?;
-        if self.fail && decode_sc_message(bytes).unwrap().function == ScFunction::EncapsulatedNpdu {
+    async fn send(&self, bytes: Bytes) -> Result<(), Error> {
+        self.ws.send(bytes.clone()).await?;
+        if self.fail && decode_sc_message(&bytes).unwrap().function == ScFunction::EncapsulatedNpdu
+        {
             Err(Error::Transport(std::io::Error::other(
                 "failure after actual fixture write",
             )))
@@ -76,10 +80,10 @@ async fn uncertain_started_direct_write_is_not_redialed_or_replayed_through_hub(
     let _rx = started.unwrap();
     let (sent, ()) = tokio::join!(transport.send_unicast(NPDU, &TARGET), async {
         let ar = decode_sc_message(&hub_recv(&hub).await).unwrap();
-        hub.send(&ack_for(
+        hub.send(Bytes::copy_from_slice(&ack_for(
             ar.message_id,
             b"wss://one.example/sc wss://two.example/sc",
-        ))
+        )))
         .await
         .unwrap();
     });
@@ -106,9 +110,12 @@ async fn direct_length_refusals_never_write_to_peer_or_fall_back_to_hub() {
     let (transport, _rx, hub, attempted, mut peers) = start_direct(500).await;
     let (sent, ()) = tokio::join!(transport.send_unicast(NPDU, &TARGET), async {
         let ar = decode_sc_message(&hub_recv(&hub).await).unwrap();
-        hub.send(&ack_for(ar.message_id, b"wss://peer.example/sc"))
-            .await
-            .unwrap();
+        hub.send(Bytes::copy_from_slice(&ack_for(
+            ar.message_id,
+            b"wss://peer.example/sc",
+        )))
+        .await
+        .unwrap();
     });
     sent.unwrap();
     let peer = peers.recv().await.unwrap();

@@ -160,16 +160,8 @@ fn hub_relay_unicast_adds_originating_vmac_and_strips_destination_vmac() {
         message_id: 0x1234,
         originating_vmac: None,
         destination_vmac: Some([0x02; 6]),
-        dest_options: vec![ScOption {
-            option_type: 2,
-            must_understand: false,
-            data: vec![0xAA, 0xBB],
-        }],
-        data_options: vec![ScOption {
-            option_type: 3,
-            must_understand: true,
-            data: Vec::new(),
-        }],
+        dest_options: vec![ScOption::new(2, false, vec![0xAA, 0xBB]).unwrap()],
+        data_options: vec![ScOption::new(3, true, Vec::new()).unwrap()],
         payload: Bytes::from_static(&[0x01, 0x20, 0xFF]),
     };
 
@@ -185,7 +177,7 @@ fn hub_relay_unicast_adds_originating_vmac_and_strips_destination_vmac() {
 
     let mut encoded = BytesMut::new();
     encode_sc_message(&mut encoded, &relay);
-    let decoded = decode_sc_message(&encoded).unwrap();
+    let decoded = decode_sc_message(&encoded.freeze()).unwrap();
     assert_eq!(decoded.originating_vmac, Some([0x01; 6]));
     assert_eq!(decoded.destination_vmac, None);
     assert_eq!(decoded.dest_options.len(), 1);
@@ -199,11 +191,7 @@ fn hub_relay_wire_preserves_empty_header_data_marker() {
         message_id: 0x1244,
         originating_vmac: None,
         destination_vmac: Some([0x02; 6]),
-        dest_options: vec![ScOption {
-            option_type: 2,
-            must_understand: true,
-            data: Vec::new(),
-        }],
+        dest_options: vec![ScOption::new(2, true, Vec::new()).unwrap()],
         data_options: Vec::new(),
         payload: Bytes::from_static(&[0x01, 0x20, 0x30]),
     };
@@ -213,7 +201,7 @@ fn hub_relay_wire_preserves_empty_header_data_marker() {
     wire[10] = 0x62;
     let mut wire = wire.to_vec();
     wire.splice(11..11, [0, 0]);
-    let decoded = decode_sc_message(&wire).unwrap();
+    let decoded = decode_sc_message(&Bytes::copy_from_slice(&wire)).unwrap();
 
     let relay = encode_hub_relay_frame(
         &wire,
@@ -224,7 +212,7 @@ fn hub_relay_wire_preserves_empty_header_data_marker() {
     .unwrap();
     assert_eq!(relay[10], 0x62);
     assert_eq!(
-        decode_sc_message(&relay).unwrap().originating_vmac,
+        decode_sc_message(&relay.freeze()).unwrap().originating_vmac,
         Some([0x01; 6])
     );
 }
@@ -251,7 +239,7 @@ fn hub_relay_preserves_large_minimum_size_option_chains() {
     encode_sc_message(&mut encoded, &relay);
     assert!(encoded.len() <= 1476);
 
-    let decoded = decode_sc_message(&encoded).unwrap();
+    let decoded = decode_sc_message(&encoded.freeze()).unwrap();
     assert_eq!(decoded.originating_vmac, Some([0x01; 6]));
     assert_eq!(decoded.destination_vmac, None);
     assert_eq!(decoded.dest_options, inbound.dest_options);
@@ -272,11 +260,7 @@ fn hub_relay_broadcast_adds_originating_vmac_and_preserves_broadcast_destination
         originating_vmac: None,
         destination_vmac: Some(BROADCAST_VMAC),
         dest_options: Vec::new(),
-        data_options: vec![ScOption {
-            option_type: 1,
-            must_understand: false,
-            data: vec![0x01],
-        }],
+        data_options: vec![ScOption::new(1, false, vec![0x01]).unwrap()],
         payload: Bytes::from_static(&[0x01, 0x04, 0x05]),
     };
 
@@ -286,30 +270,6 @@ fn hub_relay_broadcast_adds_originating_vmac_and_preserves_broadcast_destination
     assert_eq!(relay.destination_vmac, Some(BROADCAST_VMAC));
     assert_eq!(relay.data_options, inbound.data_options);
     assert_eq!(relay.payload, inbound.payload);
-}
-
-#[test]
-fn hub_relay_recipients_selects_only_matching_unicast_destination() {
-    let connected = [[0x01; 6], [0x02; 6], [0x03; 6]];
-
-    assert_eq!(
-        hub_relay_recipient_vmacs(HubRelayTarget::Unicast([0x02; 6]), [0x01; 6], connected,),
-        vec![[0x02; 6]]
-    );
-    assert!(
-        hub_relay_recipient_vmacs(HubRelayTarget::Unicast([0x04; 6]), [0x01; 6], connected,)
-            .is_empty()
-    );
-}
-
-#[test]
-fn hub_relay_recipients_broadcasts_to_all_except_origin() {
-    let connected = [[0x01; 6], [0x02; 6], [0x03; 6]];
-
-    let mut recipients = hub_relay_recipient_vmacs(HubRelayTarget::Broadcast, [0x01; 6], connected);
-    recipients.sort();
-
-    assert_eq!(recipients, vec![[0x02; 6], [0x03; 6]]);
 }
 
 #[test]
@@ -428,10 +388,6 @@ fn websocket_subprotocol_error_response_is_bad_request() {
 
 fn minimum_size_options(count: usize) -> Vec<ScOption> {
     (0..count)
-        .map(|i| ScOption {
-            option_type: (i % 31 + 1) as u8,
-            must_understand: i % 2 == 0,
-            data: Vec::new(),
-        })
+        .map(|i| ScOption::new((i % 31 + 1) as u8, i % 2 == 0, Vec::new()).unwrap())
         .collect()
 }

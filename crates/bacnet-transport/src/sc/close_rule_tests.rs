@@ -282,7 +282,7 @@ async fn an_outbound_direct_link_closes_by_how_it_ended() {
             LinkEnd::Answered => {
                 let mut wire = bytes::BytesMut::new();
                 crate::sc_frame::encode_sc_message(&mut wire, &disconnect_request());
-                probe.hub.send(&wire).await.unwrap();
+                probe.hub.send(wire.freeze()).await.unwrap();
             }
             // The worker probes at 3 s and gives up at 6 s.
             LinkEnd::Unanswered => {}
@@ -427,7 +427,11 @@ async fn a_result_that_ends_the_hub_link_closes_by_what_it_was() {
         let mut transport = ScTransport::new(socket, NODE_VMAC).with_device_uuid([1; 16]);
         let mut events = transport.connection_events();
         started(&mut transport, &probe).await;
-        probe.hub.send(&wire).await.unwrap();
+        probe
+            .hub
+            .send(bytes::Bytes::copy_from_slice(&wire))
+            .await
+            .unwrap();
         loop {
             let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
                 .await
@@ -463,7 +467,9 @@ async fn refuse_next_connect(hub: &crate::sc::LoopbackWebSocket) {
             .expect("no Connect-Request")
             .unwrap();
         if decode_sc_message(&data).unwrap().function == ScFunction::ConnectRequest {
-            hub.send(&duplicate_vmac_nak(&data)).await.unwrap();
+            hub.send(bytes::Bytes::copy_from_slice(&duplicate_vmac_nak(&data)))
+                .await
+                .unwrap();
             return;
         }
     }

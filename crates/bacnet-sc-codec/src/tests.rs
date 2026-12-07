@@ -48,7 +48,7 @@ fn decode_rejects_reserved_control_bits() {
     // Annex AB.2.2 reserves bits 7..4 and requires them to be zero.
     for reserved_bit in [0x10, 0x20, 0x40, 0x80, 0xF0] {
         let data = [0x01, reserved_bit, 0x00, 0x01];
-        assert!(decode_sc_message(&data).is_err());
+        assert!(decode_sc_message(&Bytes::copy_from_slice(&data)).is_err());
     }
 }
 
@@ -68,7 +68,7 @@ fn encapsulated_npdu_round_trip() {
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
 
-    let decoded = decode_sc_message(&buf).unwrap();
+    let decoded = decode_sc_message(&buf.freeze()).unwrap();
     assert_eq!(decoded.function, ScFunction::EncapsulatedNpdu);
     assert_eq!(decoded.message_id, 42);
     assert_eq!(
@@ -99,7 +99,7 @@ fn heartbeat_no_vmacs() {
     // Minimum: function(1) + control(1) + msg_id(2) = 4
     assert_eq!(buf.len(), 4);
 
-    let decoded = decode_sc_message(&buf).unwrap();
+    let decoded = decode_sc_message(&buf.freeze()).unwrap();
     assert_eq!(decoded.function, ScFunction::HeartbeatRequest);
     assert_eq!(decoded.message_id, 1);
     assert!(decoded.originating_vmac.is_none());
@@ -122,7 +122,7 @@ fn originating_vmac_only() {
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
 
-    let decoded = decode_sc_message(&buf).unwrap();
+    let decoded = decode_sc_message(&buf.freeze()).unwrap();
     assert_eq!(decoded.originating_vmac, Some([0xAA; 6]));
     assert!(decoded.destination_vmac.is_none());
     assert_eq!(decoded.payload, vec![0x01, 0x20]);
@@ -143,7 +143,7 @@ fn destination_vmac_only() {
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
 
-    let decoded = decode_sc_message(&buf).unwrap();
+    let decoded = decode_sc_message(&buf.freeze()).unwrap();
     assert!(decoded.originating_vmac.is_none());
     assert_eq!(decoded.destination_vmac, Some(BROADCAST_VMAC));
 }
@@ -163,7 +163,7 @@ fn connect_request_round_trip() {
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
 
-    let decoded = decode_sc_message(&buf).unwrap();
+    let decoded = decode_sc_message(&buf.freeze()).unwrap();
     assert_eq!(decoded.function, ScFunction::ConnectRequest);
     assert_eq!(decoded.message_id, 0xFFFF);
     assert_eq!(decoded.payload, vec![0x00, 0x01]);
@@ -171,21 +171,21 @@ fn connect_request_round_trip() {
 
 #[test]
 fn decode_too_short() {
-    assert!(decode_sc_message(&[0x01, 0x00]).is_err());
+    assert!(decode_sc_message(&Bytes::copy_from_slice(&[0x01, 0x00])).is_err());
 }
 
 #[test]
 fn decode_truncated_originating_vmac() {
     // Has originating VMAC flag (bit 3) but only 2 bytes after header
     let data = [0x01, 0x08, 0x00, 0x01, 0xAA, 0xBB];
-    assert!(decode_sc_message(&data).is_err());
+    assert!(decode_sc_message(&Bytes::copy_from_slice(&data)).is_err());
 }
 
 #[test]
 fn decode_truncated_destination_vmac() {
     // Has destination VMAC flag (bit 2) but only 2 bytes after header
     let data = [0x01, 0x04, 0x00, 0x01, 0xAA, 0xBB];
-    assert!(decode_sc_message(&data).is_err());
+    assert!(decode_sc_message(&Bytes::copy_from_slice(&data)).is_err());
 }
 
 #[test]
@@ -245,21 +245,13 @@ fn sc_options_round_trip() {
         message_id: 42,
         originating_vmac: Some([0x01; 6]),
         destination_vmac: Some([0x02; 6]),
-        dest_options: vec![ScOption {
-            option_type: 1,
-            must_understand: false,
-            data: vec![0xAA, 0xBB],
-        }],
-        data_options: vec![ScOption {
-            option_type: 2,
-            must_understand: false,
-            data: vec![0xCC],
-        }],
+        dest_options: vec![ScOption::new(1, false, vec![0xAA, 0xBB]).unwrap()],
+        data_options: vec![ScOption::new(2, false, vec![0xCC]).unwrap()],
         payload: Bytes::from_static(&[0x01, 0x00]),
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
-    let decoded = decode_sc_message(&buf).unwrap();
+    let decoded = decode_sc_message(&buf.freeze()).unwrap();
     assert_eq!(decoded.dest_options, msg.dest_options);
     assert_eq!(decoded.data_options, msg.data_options);
     assert_eq!(decoded.payload, msg.payload);
@@ -278,7 +270,7 @@ fn sc_options_empty_round_trip() {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
-    let decoded = decode_sc_message(&buf).unwrap();
+    let decoded = decode_sc_message(&buf.freeze()).unwrap();
     assert!(decoded.dest_options.is_empty());
     assert!(decoded.data_options.is_empty());
 }
@@ -291,23 +283,15 @@ fn sc_options_multiple_chained() {
         originating_vmac: Some([0x01; 6]),
         destination_vmac: None,
         dest_options: vec![
-            ScOption {
-                option_type: 1,
-                must_understand: false,
-                data: vec![0x10],
-            },
-            ScOption {
-                option_type: 2,
-                must_understand: true,
-                data: vec![0x20, 0x21],
-            },
+            ScOption::new(1, false, vec![0x10]).unwrap(),
+            ScOption::new(2, true, vec![0x20, 0x21]).unwrap(),
         ],
         data_options: Vec::new(),
         payload: Bytes::from_static(&[0xFF]),
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
-    let decoded = decode_sc_message(&buf).unwrap();
+    let decoded = decode_sc_message(&buf.freeze()).unwrap();
     assert_eq!(decoded.dest_options.len(), 2);
     assert_eq!(decoded.dest_options[0].option_type, 1);
     assert!(!decoded.dest_options[0].must_understand);
@@ -332,7 +316,7 @@ fn sc_options_decode_marker_fields_and_payload_split() {
         0x01, 0x04, 0x00, // payload
     ]);
 
-    let decoded = decode_sc_message(&data).unwrap();
+    let decoded = decode_sc_message(&Bytes::copy_from_slice(&data)).unwrap();
     assert_eq!(decoded.function, ScFunction::EncapsulatedNpdu);
     assert_eq!(decoded.message_id, 0xB5EC);
     assert!(decoded.originating_vmac.is_none());
@@ -360,16 +344,12 @@ fn sc_options_decode_marker_fields_and_payload_split() {
 fn sc_options_reject_option_type_zero() {
     // AB.2.3 defines Header Option Type values as 1..31.
     let data = [0x01, 0x02, 0x00, 0x01, 0x00];
-    assert!(decode_sc_message(&data).is_err());
+    assert!(decode_sc_message(&Bytes::copy_from_slice(&data)).is_err());
 }
 
 #[test]
 fn sc_options_reject_option_count_exhaustion() {
-    let option = ScOption {
-        option_type: 1,
-        must_understand: false,
-        data: Vec::new(),
-    };
+    let option = ScOption::new(1, false, Vec::new()).unwrap();
     let msg = ScMessage {
         function: ScFunction::EncapsulatedNpdu,
         message_id: 1,
@@ -381,29 +361,29 @@ fn sc_options_reject_option_count_exhaustion() {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
-    let decoded = decode_sc_message(&buf).unwrap();
+    let decoded = decode_sc_message(&buf.freeze()).unwrap();
     assert_eq!(decoded.dest_options.len(), 64);
 
     let mut too_many = msg;
     too_many.dest_options.push(option);
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &too_many);
-    assert!(decode_sc_message(&buf).is_err());
+    assert!(decode_sc_message(&buf.freeze()).is_err());
 }
 
 #[test]
 fn sc_options_reject_truncated_length_and_data() {
     let length_missing = [0x01, 0x02, 0x00, 0x01, 0x21, 0x00];
-    assert!(decode_sc_message(&length_missing).is_err());
+    assert!(decode_sc_message(&Bytes::copy_from_slice(&length_missing)).is_err());
 
     let data_missing = [0x01, 0x02, 0x00, 0x01, 0x21, 0x00, 0x02, 0xAA];
-    assert!(decode_sc_message(&data_missing).is_err());
+    assert!(decode_sc_message(&Bytes::copy_from_slice(&data_missing)).is_err());
 }
 
 #[test]
 fn sc_options_reject_unterminated_chain() {
     let data = [0x01, 0x02, 0x00, 0x01, 0x81];
-    assert!(decode_sc_message(&data).is_err());
+    assert!(decode_sc_message(&Bytes::copy_from_slice(&data)).is_err());
 }
 
 /// The error a decode refused its input with, which must be a decoding
@@ -457,7 +437,7 @@ fn refusals_keep_their_offsets() {
     ];
     for (data, offset, label) in cases {
         assert_eq!(
-            refusal(decode_sc_message(data)),
+            refusal(decode_sc_message(&Bytes::copy_from_slice(data))),
             DecodeError::new(DecodingKind::InvalidEncoding, offset, label),
             "{data:02x?}"
         );

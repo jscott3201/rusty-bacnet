@@ -97,7 +97,7 @@ async fn locked_classification_preserves_incumbent_and_standard_collision_capaci
         .send(Message::Binary(vec![10, 0, 0x66, 0x77].into()))
         .await
         .unwrap();
-    assert_eq!(incumbent.binary().await, [11, 0, 0x66, 0x77]);
+    assert_eq!(incumbent.binary().await[..], [11, 0, 0x66, 0x77]);
     drop(sink);
     incumbent.close().await;
     assert!(clients.lock().await.is_empty());
@@ -149,14 +149,14 @@ async fn concurrent_refusal_classifies_after_first_commit_same_or_moved_vmac() {
         } else {
             (&mut second, &mut first, a)
         };
-        assert_eq!(nak, [0, 0, 0x22, 0x33, 6, 1, 0, 0, 3, 0, 0]);
+        assert_eq!(nak[..], [0, 0, 0x22, 0x33, 6, 1, 0, 0, 3, 0, 0]);
         loser.rejected().await;
         winner
             .ws
             .send(Message::Binary(vec![10, 0, 0x66, 0x77].into()))
             .await
             .unwrap();
-        assert_eq!(winner.binary().await, [11, 0, 0x66, 0x77]);
+        assert_eq!(winner.binary().await[..], [11, 0, 0x66, 0x77]);
         winner.close().await;
         assert!(clients.lock().await.is_empty());
     }
@@ -186,7 +186,7 @@ async fn replacement_policy_panic_denies_without_retirement_or_capacity_mutation
     let mut other = Peer::open(&tls, clients.clone(), runtime.clone(), true).await;
     other.ws.send(request([0x22; 6], [0x11; 16])).await.unwrap();
     assert_eq!(
-        other.binary().await,
+        other.binary().await[..],
         [0, 0, 0x22, 0x33, 6, 1, 0, 0, 3, 0, 0]
     );
     other.rejected().await;
@@ -313,7 +313,7 @@ async fn known_uuid_moving_onto_another_incumbent_is_a_vmac_conflict() {
             .send(Message::Binary(vec![10, 0, 0x66, 0x77].into()))
             .await
             .unwrap();
-        assert_eq!(peer.binary().await, [11, 0, 0x66, 0x77]);
+        assert_eq!(peer.binary().await[..], [11, 0, 0x66, 0x77]);
         peer.close().await;
     }
     assert!(clients.lock().await.is_empty());

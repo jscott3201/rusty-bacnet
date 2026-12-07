@@ -60,7 +60,7 @@ async fn a_direct_dial_closes_the_socket_it_gives_up() {
                     let nak = vec![0x06, 0x01, 0x00, 0x00, 0x03, 0x00, 0x00];
                     probe
                         .hub
-                        .send(&reply(ScFunction::Result, id, nak))
+                        .send(Bytes::copy_from_slice(&reply(ScFunction::Result, id, nak)))
                         .await
                         .unwrap();
                 }
@@ -69,7 +69,7 @@ async fn a_direct_dial_closes_the_socket_it_gives_up() {
                     accept.extend_from_slice(&[0x44; 16]);
                     accept.extend_from_slice(&[0x05, 0xc4, 0x05, 0xc4]);
                     let wire = reply(ScFunction::ConnectAccept, id, accept);
-                    probe.hub.send(&wire).await.unwrap();
+                    probe.hub.send(Bytes::copy_from_slice(&wire)).await.unwrap();
                     let goodbye = decode_sc_message(&probe.hub.recv().await.unwrap()).unwrap();
                     assert_eq!(goodbye.function, ScFunction::DisconnectRequest);
                 }

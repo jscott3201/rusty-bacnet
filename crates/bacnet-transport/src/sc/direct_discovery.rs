@@ -683,9 +683,9 @@ impl<W: WebSocketPort> DirectShared<W> {
             };
             let mut buf = BytesMut::new();
             encode_sc_message(&mut buf, &request);
-            (entry, buf.freeze().to_vec(), receiver)
+            (entry, buf.freeze(), receiver)
         };
-        if ws.send(&request_bytes).await.is_err() {
+        if ws.send(request_bytes).await.is_err() {
             return None;
         }
         let wait = Duration::from_millis(connect_timeout_ms.max(1));

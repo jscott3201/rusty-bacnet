@@ -58,7 +58,11 @@ pub fn address_resolution_message_error(msg: &ScMessage) -> Option<ErrorCode> {
             }
         }
     }
-    if msg.dest_options.iter().any(|option| option.must_understand) {
+    if msg
+        .dest_options
+        .iter()
+        .any(|option| option.must_understand())
+    {
         // Known-option shape/placement validation remains separate work.
         return Some(ErrorCode::HEADER_NOT_UNDERSTOOD);
     }
@@ -165,11 +169,9 @@ mod tests {
         );
         // Non-MU destination options are ignored here.
         let mut ignored = message(ScFunction::AddressResolution, &[]);
-        ignored.dest_options.push(ScOption {
-            option_type: 31,
-            must_understand: false,
-            data: vec![0xAA],
-        });
+        ignored
+            .dest_options
+            .push(ScOption::new(31, false, vec![0xAA]).unwrap());
         assert_eq!(address_resolution_message_error(&ignored), None);
     }
 
@@ -190,27 +192,18 @@ mod tests {
     #[test]
     fn request_data_options_are_out_of_range() {
         let mut msg = message(ScFunction::AddressResolution, &[]);
-        msg.data_options.push(ScOption {
-            option_type: 1,
-            must_understand: false,
-            data: Vec::new(),
-        });
+        msg.data_options
+            .push(ScOption::new(1, false, Vec::new()).unwrap());
         assert_eq!(
             address_resolution_message_error(&msg),
             Some(ErrorCode::PARAMETER_OUT_OF_RANGE)
         );
         // Data-option fault precedes payload shape.
         let mut both = message(ScFunction::AddressResolution, &[0x42]);
-        both.data_options.push(ScOption {
-            option_type: 1,
-            must_understand: false,
-            data: Vec::new(),
-        });
-        both.dest_options.push(ScOption {
-            option_type: 2,
-            must_understand: true,
-            data: Vec::new(),
-        });
+        both.data_options
+            .push(ScOption::new(1, false, Vec::new()).unwrap());
+        both.dest_options
+            .push(ScOption::new(2, true, Vec::new()).unwrap());
         assert_eq!(
             address_resolution_message_error(&both),
             Some(ErrorCode::PARAMETER_OUT_OF_RANGE)
@@ -320,11 +313,8 @@ mod tests {
     #[test]
     fn ack_data_options_are_out_of_range() {
         let mut msg = message(ScFunction::AddressResolutionAck, b"wss://one.example/sc");
-        msg.data_options.push(ScOption {
-            option_type: 1,
-            must_understand: false,
-            data: Vec::new(),
-        });
+        msg.data_options
+            .push(ScOption::new(1, false, Vec::new()).unwrap());
         assert_eq!(
             address_resolution_message_error(&msg),
             Some(ErrorCode::PARAMETER_OUT_OF_RANGE)
@@ -333,11 +323,7 @@ mod tests {
 
     #[test]
     fn must_understand_is_last_precedence() {
-        let mu = ScOption {
-            option_type: 2,
-            must_understand: true,
-            data: Vec::new(),
-        };
+        let mu = ScOption::new(2, true, Vec::new()).unwrap();
         // Payload faults win over the MU fault, as for sibling validators.
         let mut request = message(ScFunction::AddressResolution, &[0x42]);
         request.dest_options.push(mu.clone());
@@ -369,14 +355,11 @@ mod tests {
     fn generic_syntax_preserves_rejected_shapes() {
         // The generic codec stays permissive; this validator owns the verdict.
         let mut msg = message(ScFunction::AddressResolution, &[0x42]);
-        msg.data_options.push(ScOption {
-            option_type: 1,
-            must_understand: false,
-            data: Vec::new(),
-        });
+        msg.data_options
+            .push(ScOption::new(1, false, Vec::new()).unwrap());
         let mut encoded = BytesMut::new();
         encode_sc_message(&mut encoded, &msg);
-        let decoded = decode_sc_message(&encoded).unwrap();
+        let decoded = decode_sc_message(&encoded.freeze()).unwrap();
         assert_eq!(decoded.payload.as_ref(), &[0x42]);
         assert_eq!(
             address_resolution_message_error(&decoded),

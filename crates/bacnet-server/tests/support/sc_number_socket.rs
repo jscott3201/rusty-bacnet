@@ -53,9 +53,9 @@ impl Drop for GateSocket {
     }
 }
 impl WebSocketPort for GateSocket {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: Bytes) -> Result<(), Error> {
         let _writer = self.writer.lock().await;
-        let frame = decode_sc_message(data).unwrap();
+        let frame = decode_sc_message(&data).unwrap();
         if frame.function == ScFunction::EncapsulatedNpdu
             && frame.payload.starts_with(&[1, 0x80, 0x13])
         {
@@ -90,7 +90,7 @@ impl WebSocketPort for GateSocket {
         }
         self.inner.send(data).await
     }
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         self.inner.recv().await
     }
 }
@@ -118,7 +118,7 @@ impl Peer {
     async fn frame(&self, frame: ScMessage) {
         let mut wire = BytesMut::new();
         encode_sc_message(&mut wire, &frame);
-        bounded(self.0.send(&wire)).await.unwrap();
+        bounded(self.0.send(wire.freeze())).await.unwrap();
     }
     pub async fn send(&self, group: bool, npdu: &[u8]) {
         self.frame(ScMessage {

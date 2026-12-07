@@ -40,7 +40,7 @@ impl Drop for DropNak<'_> {
     }
 }
 impl WebSocketPort for ObservedTls {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: Bytes) -> Result<(), Error> {
         self.counts.sends.fetch_add(1, Ordering::SeqCst);
         let _nak = if data[0] == 0 {
             self.counts.nak_entered.fetch_add(1, Ordering::SeqCst);
@@ -48,9 +48,9 @@ impl WebSocketPort for ObservedTls {
         } else {
             None
         };
-        self.ws.send(data).await
+        self.ws.send(data.clone()).await
     }
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         self.counts.receives.fetch_add(1, Ordering::SeqCst);
         self.ws.recv().await
     }

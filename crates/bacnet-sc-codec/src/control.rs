@@ -39,7 +39,11 @@ pub fn control_envelope_error(msg: &ScMessage) -> Option<ErrorCode> {
         Some(ErrorCode::PARAMETER_OUT_OF_RANGE)
     } else if !msg.payload.is_empty() {
         Some(ErrorCode::INCONSISTENT_PARAMETERS)
-    } else if msg.dest_options.iter().any(|option| option.must_understand) {
+    } else if msg
+        .dest_options
+        .iter()
+        .any(|option| option.must_understand())
+    {
         // No Destination Options are understood here. Known-option shape and
         // placement validation across functions remains separate work.
         Some(ErrorCode::HEADER_NOT_UNDERSTOOD)
@@ -115,7 +119,7 @@ mod tests {
         // marker, which cannot arise from the receive loops' paired inputs.
         for function in [0x08, 0x0A] {
             let wire = [function, 2, 0x22, 0x33, 0xFE, 0, 0, 0x1E];
-            let msg = crate::decode_sc_message(&wire).unwrap();
+            let msg = crate::decode_sc_message(&Bytes::copy_from_slice(&wire)).unwrap();
             assert_eq!(
                 validate_control(&msg, &[], ControlRecipient::HubConnector),
                 Err(None)

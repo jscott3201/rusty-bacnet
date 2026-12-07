@@ -122,7 +122,12 @@ async fn empty_npdu_hub_routing_options_no_fanout_or_activity_then_healthy_relay
                 (3, vec![0xE2, 0, 0, 0x1F, 0xFE, 0, 1, 0xBB, 0x1F]),
             ] {
                 let raw = npdu(origin, destination, flags, &options);
-                assert!(decode_sc_message(&raw).unwrap().payload.is_empty());
+                assert!(
+                    decode_sc_message(&Bytes::copy_from_slice(&raw))
+                        .unwrap()
+                        .payload
+                        .is_empty()
+                );
                 send(&mut source, raw).await;
                 if origin.is_none() && destination.is_some() && destination != Some(BROADCAST_VMAC)
                 {

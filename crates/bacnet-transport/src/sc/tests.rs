@@ -329,11 +329,13 @@ fn connect_accept_rejects_short_payload() {
 async fn loopback_websocket_pair() {
     let (a, b) = LoopbackWebSocket::pair();
 
-    a.send(&[0x01, 0x02, 0x03]).await.unwrap();
+    a.send(Bytes::copy_from_slice(&[0x01, 0x02, 0x03]))
+        .await
+        .unwrap();
     let received = b.recv().await.unwrap();
     assert_eq!(received, vec![0x01, 0x02, 0x03]);
 
-    b.send(&[0xAA, 0xBB]).await.unwrap();
+    b.send(Bytes::copy_from_slice(&[0xAA, 0xBB])).await.unwrap();
     let received = a.recv().await.unwrap();
     assert_eq!(received, vec![0xAA, 0xBB]);
 }
@@ -377,22 +379,14 @@ async fn transport_receive_preserves_data_options_as_attributes() {
         destination_vmac: None,
         dest_options: Vec::new(),
         data_options: vec![
-            ScOption {
-                option_type: 1,
-                must_understand: true,
-                data: Vec::new(),
-            },
-            ScOption {
-                option_type: 31,
-                must_understand: false,
-                data: vec![0x12, 0x34, 0x56],
-            },
+            ScOption::new(1, true, Vec::new()).unwrap(),
+            ScOption::new(31, false, vec![0x12, 0x34, 0x56]).unwrap(),
         ],
         payload: Bytes::from_static(&[0x01, 0x00, 0x30]),
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 
     let received = tokio::time::timeout(Duration::from_secs(1), rx.recv())
         .await
@@ -454,7 +448,7 @@ async fn hub_accept_with_limits(
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 #[tokio::test]
@@ -533,12 +527,12 @@ async fn transport_send_unicast_encodes_data_attributes_as_options() {
     assert_eq!(msg.function, ScFunction::EncapsulatedNpdu);
     assert_eq!(msg.destination_vmac, Some(dest_vmac));
     assert_eq!(msg.data_options.len(), 2);
-    assert_eq!(msg.data_options[0].option_type, 1);
-    assert!(msg.data_options[0].must_understand);
-    assert!(msg.data_options[0].data.is_empty());
-    assert_eq!(msg.data_options[1].option_type, 31);
-    assert!(!msg.data_options[1].must_understand);
-    assert_eq!(msg.data_options[1].data, vec![0x12, 0x34, 0x56]);
+    assert_eq!(msg.data_options[0].option_type(), 1);
+    assert!(msg.data_options[0].must_understand());
+    assert!(msg.data_options[0].data().is_empty());
+    assert_eq!(msg.data_options[1].option_type(), 31);
+    assert!(!msg.data_options[1].must_understand());
+    assert_eq!(msg.data_options[1].data(), vec![0x12, 0x34, 0x56]);
     assert_eq!(msg.payload, npdu_payload);
 
     transport.stop().await.unwrap();

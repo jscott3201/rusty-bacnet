@@ -64,7 +64,13 @@ async fn resolution_transit_raw_options_uri_bytes_and_no_echo() {
                     let mut body = options.clone();
                     body.extend_from_slice(payload);
                     let wire = raw(function, id, None, Some([0x43; 6]), flags, &body);
-                    assert_eq!(decode_sc_message(&wire).unwrap().payload.as_ref(), payload);
+                    assert_eq!(
+                        decode_sc_message(&Bytes::copy_from_slice(&wire))
+                            .unwrap()
+                            .payload
+                            .as_ref(),
+                        payload
+                    );
                     send(&mut a, wire).await;
                     assert_eq!(
                         recv(&mut b).await,
@@ -269,7 +275,7 @@ async fn resolution_transit_encoded_caps_not_npdu_and_ingress_boundary() {
             vec![function, 4, 0, 0, 0x43],
             vec![function, 2, 0, 0, 0x9E],
         ] {
-            assert!(decode_sc_message(&wire).is_err());
+            assert!(decode_sc_message(&Bytes::copy_from_slice(&wire)).is_err());
             send(&mut a, wire).await;
         }
     }
