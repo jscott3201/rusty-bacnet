@@ -23,7 +23,7 @@ only when every job under it did (see [Merge evidence](#merge-evidence)).
 | Job | PR to `dev` | PR to `main` | Push to `dev` (merge) | Push to `main`, `v*` tag, weekly, manual |
 | --- | --- | --- | --- | --- |
 | Lint: rustfmt, 700-LOC cap, the lock-poison policy, no-secret scan, script regressions, the `named_codes!` copies, changelog fragments, the [tool pins](#tool-pins), the [fuzz crates' lockfiles](#fuzzing) | ✓ | ✓ | ✓ | ✓ |
-| Clippy and rustdoc, warnings denied: every feature, PyO3 crate, `bacnet-cli` without default features, each published crate with default features for Linux, Windows and macOS, the `no_std` crates on bare-metal targets and their `alloc` tests on the host; the every-feature and PyO3 rustdoc runs include private items. The workspace runs include the [samples](#samples). Also the [firmware link test](#firmware-link-test): the MS/TP, B/IP and MS/TP device images built without an allocator, and the APDU, objects, reporting, points and enrollment images with one, checked against their size budgets | ✓ | ✓ | ✓ | ✓ |
+| Clippy and rustdoc, warnings denied: every feature, PyO3 crate, `bacnet-cli` without default features, each published crate with default features for Linux, Windows and macOS, the `no_std` crates on bare-metal targets and on `wasm32-unknown-unknown` (with the `std` builds of the codec, object and device-core crates there too) and their `alloc` tests on the host; the every-feature and PyO3 rustdoc runs include private items. The workspace runs include the [samples](#samples). Also the [firmware link test](#firmware-link-test): the MS/TP, B/IP and MS/TP device images built without an allocator, and the APDU, objects, reporting, points and enrollment images with one, checked against their size budgets | ✓ | ✓ | ✓ | ✓ |
 | Test: Linux, every feature (`LINUX_FEATURES`); also the [`no_std` crates](#no_std-checks)' tests and doctests with `alloc` and without `std`, and their tests without either | ✓ | ✓ | ✓ | ✓ |
 | Python bindings: `maturin develop` (maturin at its [pinned](#tool-pins) version), then `python -m unittest discover -s crates/rusty-bacnet/tests`, the website's sample tests (`python -m unittest discover -s website/tests/python`: the loopback lab, and the CLI samples on the pages run against it with a debug `bacnet-cli` build; the root README's samples too (#2105): its quickstart server runs, its Python programs and CLI lines run against it, its MCP host configuration is parsed, its Rust blocks must match the `readme_*` Cargo examples that clippy compiles, and its dependency table must name published crates at the release; the step sets `BACNET_LAB_EXPECTED_VERSION` to the workspace version, since the lab otherwise expects the site's release and the wheel under test can be ahead of it) and the crate's Rust tests (`cargo nextest run -p rusty-bacnet`) | ✓ | ✓ | ✓ | ✓ |
 | MSRV (`RUST_MSRV` in [`.github/ci-pins.env`](../.github/ci-pins.env)), Linux native (`check-msrv.sh --linux-native`), the `no_std` builds included |  | ✓ |  | ✓ |
@@ -65,7 +65,7 @@ too.
 
 Rust caches are keyed per job on the toolchain, `Cargo.lock`, the manifests,
 and, for Clippy and Test, `LINUX_FEATURES` (Clippy also on
-`DEFAULT_FEATURES_TARGETS`, `NO_STD_TARGETS` and `FIRMWARE_TARGETS`). Only a job that succeeded
+`DEFAULT_FEATURES_TARGETS`, `NO_STD_TARGETS`, `WASM_TARGETS` and `FIRMWARE_TARGETS`). Only a job that succeeded
 on `dev` saves its cache, so a failed or cancelled run can't leave a partial
 cache that later runs restore by exact key. The MSRV job's cache comes from the weekly run, the Heavy run on
 `dev`. A new push to a PR cancels its superseded run.
@@ -215,6 +215,7 @@ proves all of that; each check covers a part.
 | Check | Job | What it shows |
 | --- | --- | --- |
 | `scripts/ci/check-no-std.sh` | Clippy, `NO_STD_TARGETS` | Each crate and feature set compiles clean under clippy on `thumbv6m-none-eabi`, `thumbv7em-none-eabihf` and `riscv32imac-unknown-none-elf`, with nothing skipped but `bacnet-objects` and `bacnet-device-core` on `thumbv6m-none-eabi` (they need atomic compare-and-swap, #1615, #2178), and no package in its graph turns `std` on or is `tracing`, `tokio` or `socket2`. Nor does the crate choose atomics for the firmware: its own graph holds no `portable-atomic` or `critical-section`, and no `bytes` with `extra-platforms` |
+| `scripts/ci/check-wasm.sh` | Clippy, `WASM_TARGETS` | The same crates and feature sets compile clean under clippy on `wasm32-unknown-unknown`, and so do the `std` builds of `bacnet-time`, `bacnet-types`, `bacnet-encoding`, `bacnet-services`, `bacnet-objects` and `bacnet-device-core`, which no bare-metal build compiles, and the unpublished `bacnet-mstp-sim` (#2995). No build's graph chooses for the program that links it: no `getrandom` with its `wasm_js` feature (or 0.2's `js`), no `wasm-bindgen` or `js-sys`, and none of the atomics choices above. The script names the crates that don't build there yet (`not_yet`), with the reason: `bacnet-transport` (Tokio's `net`, `socket2`, `getrandom`) and the crates above it. Before it builds anything it fails when `check-no-std.sh` has a line it lacks (features in any order, a trailing comment allowed), so a new portable crate is checked on both, and when a published crate from `cargo metadata` is in neither `checks` nor `not_yet`, or in both |
 | `scripts/ci/check-default-features.sh` | Clippy | Clippy and rustdoc, private items included, for the three crates with `alloc` and without `std`, and without either, and for `bacnet-objects` and `bacnet-device-core` with `alloc`, on Linux, Windows and macOS. For `bacnet-objects` that is with its capability features off, then clippy on all targets with each off alone (#2215); for `bacnet-device-core`, on all targets with `structured-writes` off (#2210), then with `cov-multiple` alone (#2320) |
 | `cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services [-p bacnet-objects -p bacnet-device-core --features alloc,<capabilities>] --no-default-features --all-targets` | Clippy | The tests with `alloc` and without `std` (the three crates, `bacnet-objects` with its capability features on, and `bacnet-device-core` with `structured-writes` and `cov-multiple` on), and the three crates' tests without either, which the Test job runs, are lint-clean too |
 | The `alloc` tests and doctests | Test | The three crates', `bacnet-objects`' and `bacnet-device-core`'s tests and doctests with `alloc` and without `std`: the code a bare-metal build compiles. The tests link `std`; `check-no-std.sh` shows the code needs none. `bacnet-objects`' and `bacnet-device-core`'s tests run twice: with their capability features and `structured-writes` on, then with them all off, as the objects image builds it, in the step "bacnet-objects and bacnet-device-core tests (alloc, capability features and structured-writes off)" (#2215, #2210). The enrollment image's scenario runs once more as that image builds it, with `event-enrollment` on, in the step "firmware-link enrollment scenario (as its image builds it)" (#2319) |
@@ -260,6 +261,8 @@ test and the harness's target table both generalised.
 rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf riscv32imac-unknown-none-elf
 bash scripts/ci/check-no-std.sh                       # every default target
 bash scripts/ci/check-no-std.sh thumbv6m-none-eabi    # one
+rustup target add wasm32-unknown-unknown
+bash scripts/ci/check-wasm.sh                         # wasm32-unknown-unknown
 cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked
 cargo nextest run -p bacnet-objects -p bacnet-device-core -p firmware-link --no-default-features --features alloc,firmware-link/reporting --locked
 cargo nextest run -p firmware-link --no-default-features --features alloc,firmware-link/enrollment --locked
@@ -1085,9 +1088,10 @@ image.
   key, and the image's `stable` moves with image updates, which would start
   the jobs cold each time. The Clippy job adds the `x86_64-pc-windows-msvc` and
   `aarch64-apple-darwin` standard libraries for the per-crate default-features
-  check, and the bare-metal targets in `NO_STD_TARGETS` for the `no_std`
-  check (neither clippy nor rustdoc links, so nothing else is needed) and in
-  `FIRMWARE_TARGETS` for the [firmware link test](#firmware-link-test), which
+  check, the bare-metal targets in `NO_STD_TARGETS` for the `no_std`
+  check and `wasm32-unknown-unknown` in `WASM_TARGETS` for the wasm32 check
+  (neither clippy nor rustdoc links, so nothing else is needed), and the
+  targets in `FIRMWARE_TARGETS` for the [firmware link test](#firmware-link-test), which
   links with the `rust-lld` that rustc ships. The
   MSRV job adds the MSRV toolchain and sets `RUSTUP_TOOLCHAIN` to it.
   [`fuzz.yml`](#fuzzing) installs only the dated nightly in
@@ -1822,7 +1826,7 @@ the shared library.
 
 Clippy and rustdoc deny warnings (#902). Every public item must be documented:
 `missing_docs` is `deny`, and only the unpublished `bacnet-benchmarks` opts out.
-Clippy runs six ways:
+Clippy runs seven ways:
 
 - the workspace with every feature;
 - the PyO3 crate on its own;
@@ -1844,6 +1848,14 @@ Clippy runs six ways:
   and fails if any package in it has a `std` feature on, or is `tracing`,
   `tokio` or `socket2`: a dependency whose std leaks in through feature
   unification is caught even where it would still compile;
+- the same crates and feature sets on `wasm32-unknown-unknown`, and the
+  `std` builds of `bacnet-time`, `bacnet-types`, `bacnet-encoding`,
+  `bacnet-services`, `bacnet-objects` and `bacnet-device-core` there, and
+  `bacnet-mstp-sim` (`scripts/ci/check-wasm.sh`; CI passes
+  `WASM_TARGETS`). It fails a build whose graph chooses a `getrandom`
+  backend, a JavaScript host or an atomics backend, which only the program
+  that links the crates may choose, and names the crates that don't build
+  there yet (see [`no_std` checks](#no_std-checks));
 - `bacnet-types`, `bacnet-encoding` and `bacnet-services` with `alloc` in
   place of `std`, and with neither, and `bacnet-objects` with `alloc`, with
   `--all-targets`, on the host, so the
@@ -1892,6 +1904,7 @@ bash scripts/ci/check-default-features.sh   # the host; or pass target triples, 
 cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --all-targets --locked -- -D warnings
 cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --all-targets --locked -- -D warnings
 bash scripts/ci/check-no-std.sh             # needs the bare-metal targets (rustup target add)
+bash scripts/ci/check-wasm.sh               # needs wasm32-unknown-unknown (rustup target add)
 bash scripts/ci/check-firmware-link.sh      # likewise; see "Firmware link test"
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --exclude rusty-bacnet --no-deps --locked --document-private-items --features "$FEATURES"
 RUSTDOCFLAGS="-D warnings" cargo doc -p rusty-bacnet --no-deps --locked --document-private-items
