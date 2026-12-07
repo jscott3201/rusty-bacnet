@@ -441,9 +441,14 @@ fn the_database_refuses_24_for_a_port_that_does_not_itself() {
     };
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
     db.add(deaf()).unwrap();
+    let schedule = add_schedule(&mut db);
     let error = db.set_protocol_revision(ProtocolRevision::R24).unwrap_err();
     assert!(is_secure_connect_refusal(&error), "{error:?}");
     assert_eq!(db.protocol_revision(), ProtocolRevision::R23);
+    assert!(
+        !lists_a_24_row(&db, &schedule),
+        "the Schedule is at 23 again"
+    );
 
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R24);
     let error = db.add(deaf()).unwrap_err();
@@ -578,4 +583,73 @@ fn a_wrapped_device_is_told_of_an_sc_port() {
     db.remove(&ObjectIdentifier::new(ObjectType::NETWORK_PORT, 2).unwrap())
         .unwrap();
     assert!(!uuid_required(&db, &device));
+}
+
+/// A Schedule at the database's claim: it lists
+/// Write_Every_Scheduled_Action at 24 only.
+fn add_schedule(db: &mut ObjectDatabase) -> ObjectIdentifier {
+    let schedule = crate::schedule::ScheduleObject::new(1, "SCH-1", PropertyValue::Null).unwrap();
+    let oid = schedule.object_identifier();
+    db.add(Box::new(schedule)).unwrap();
+    oid
+}
+
+/// Whether the Schedule lists the row it has at 24 only.
+fn lists_a_24_row(db: &ObjectDatabase, schedule: &ObjectIdentifier) -> bool {
+    db.get(schedule)
+        .unwrap()
+        .property_metadata()
+        .iter()
+        .any(|row| row.property_identifier == P::WRITE_EVERY_SCHEDULED_ACTION)
+}
+
+/// A Network Port of an application's own type whose every read panics.
+struct PanickingPort;
+
+impl BACnetObject for PanickingPort {
+    fn object_identifier(&self) -> ObjectIdentifier {
+        ObjectIdentifier::new(ObjectType::NETWORK_PORT, 3).unwrap()
+    }
+
+    fn object_name(&self) -> &str {
+        "port-3"
+    }
+
+    fn read_property(&self, _: P, _: Option<u32>) -> Result<PropertyValue, Error> {
+        panic!("an application's port panics on a read")
+    }
+
+    fn write_property(
+        &mut self,
+        _: P,
+        _: Option<u32>,
+        _: PropertyValue,
+        _: Option<u8>,
+    ) -> Result<(), Error> {
+        Err(Error::protocol(
+            bacnet_types::enums::ErrorClass::PROPERTY,
+            bacnet_types::enums::ErrorCode::WRITE_ACCESS_DENIED,
+        ))
+    }
+
+    fn property_metadata(
+        &self,
+    ) -> alloc::borrow::Cow<'_, [crate::property_metadata::PropertyMetadata]> {
+        crate::test_rows::read_only(&[])
+    }
+}
+
+/// The ports are judged before any object is told the claim, so a port's
+/// read that panics leaves every object at the claim it held (#2852).
+#[test]
+fn a_port_that_panics_on_a_read_leaves_no_object_told_24() {
+    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
+    db.add(Box::new(PanickingPort)).unwrap();
+    let schedule = add_schedule(&mut db);
+    let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        db.set_protocol_revision(ProtocolRevision::R24)
+    }));
+    assert!(raised.is_err(), "the port's read panicked");
+    assert_eq!(db.protocol_revision(), ProtocolRevision::R23);
+    assert!(!lists_a_24_row(&db, &schedule), "the Schedule was told 24");
 }

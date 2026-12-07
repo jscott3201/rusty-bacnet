@@ -3,7 +3,7 @@
 //! port its link's view and, at claim 24 and later, creates its certificate
 //! Files.
 use super::*;
-use crate::device_identity::{NetworkPortEntry, check_sc_link_ports};
+use crate::device_identity::{NetworkPortEntry, check_sc_link_ports, is_sc_type};
 use crate::network_port::{CertificateFile, CertificateKind, NetworkPortObject};
 use bacnet_types::MacAddr;
 use bacnet_types::data_link::DataLink;
@@ -79,11 +79,13 @@ impl ObjectDatabase {
     /// Whether the database holds a Network Port that reads as a BACnet/SC
     /// port (the rule of
     /// [`NetworkPortEntry::is_sc_port`](crate::device_identity::NetworkPortEntry::is_sc_port)),
-    /// read now through each port's Network_Type and MAC_Address.
+    /// read now: each port's Network_Type, then, for a port of one of the
+    /// two SC types only, its MAC (a built-in SC port's built VMAC, another
+    /// port's MAC_Address).
     pub fn holds_sc_port(&self) -> bool {
-        self.declared_ports()
+        self.find_by_type(ObjectType::NETWORK_PORT)
             .iter()
-            .any(NetworkPortEntry::is_sc_port)
+            .any(|oid| self.objects.get(oid).is_some_and(reads_as_sc_port))
     }
 
     /// Tell each Device object held whether the database holds a BACnet/SC
@@ -307,10 +309,11 @@ impl ObjectDatabase {
 /// [`check_claim`](BACnetObject::check_claim) answers: an application's own
 /// Network Port type, or a wrapper that passes no claim on (#2852). Part of
 /// what [`check_fits`](super::revision::check_fits) judges, so an add, a
-/// claim change and the adapter hook all refuse it. The claim is judged
-/// first, so below 24 this reads nothing. Network_Type is read as the check
-/// runs: a port whose Network_Type changes afterwards is not judged again
-/// until the next of those.
+/// claim change and the adapter hook all refuse it; a claim change also
+/// runs it over the ports before any object is told the claim. The claim
+/// is judged first, so below 24 this reads nothing. Network_Type is read
+/// as the check runs: a port whose Network_Type changes afterwards is not
+/// judged again until the next of those.
 pub(super) fn check_sc_port_fits(
     claimed: ProtocolRevision,
     object: &(dyn BACnetObject + 'static),
@@ -318,7 +321,7 @@ pub(super) fn check_sc_port_fits(
     match claimed.check_data_link(DataLink::Sc) {
         Err(refused)
             if object.object_identifier().object_type() == ObjectType::NETWORK_PORT
-                && declared_port(object).is_some_and(|port| port.is_sc_port()) =>
+                && reads_as_sc_port(object) =>
         {
             Err(refused.into())
         }
@@ -326,14 +329,32 @@ pub(super) fn check_sc_port_fits(
     }
 }
 
-/// `object`, a Network Port, as the identity entry that would declare it:
-/// its instance, its Network_Type and, for a built-in BACnet/SC port, the
-/// VMAC it was built with, otherwise the MAC_Address it reads.
+/// Whether `object`, a Network Port, reads as a BACnet/SC port: the rule of
+/// [`NetworkPortEntry::is_sc_port`], with the MAC read only for a port of
+/// one of the two SC types.
+fn reads_as_sc_port(object: &(dyn BACnetObject + 'static)) -> bool {
+    match object.read_property(P::NETWORK_TYPE, None) {
+        Ok(PropertyValue::Enumerated(network_type)) if is_sc_type(network_type) => {
+            port_entry(object, network_type).is_sc_port()
+        }
+        _ => false,
+    }
+}
+
+/// `object`, a Network Port, as the identity entry that would declare it,
+/// when it reads a Network_Type.
 fn declared_port(object: &(dyn BACnetObject + 'static)) -> Option<NetworkPortEntry> {
-    let network_type = match object.read_property(P::NETWORK_TYPE, None) {
-        Ok(PropertyValue::Enumerated(raw)) => raw,
-        _ => return None,
-    };
+    match object.read_property(P::NETWORK_TYPE, None) {
+        Ok(PropertyValue::Enumerated(network_type)) => Some(port_entry(object, network_type)),
+        _ => None,
+    }
+}
+
+/// `object`, a Network Port of `network_type`, as the identity entry that
+/// would declare it: its instance, `network_type` and, for a built-in
+/// BACnet/SC port, the VMAC it was built with, otherwise the MAC_Address it
+/// reads.
+fn port_entry(object: &(dyn BACnetObject + 'static), network_type: u32) -> NetworkPortEntry {
     let builtin = object
         .as_stored_any(crate::traits::ObjectStorageAccess(()))
         .downcast_ref::<NetworkPortObject>()
@@ -345,7 +366,7 @@ fn declared_port(object: &(dyn BACnetObject + 'static)) -> Option<NetworkPortEnt
             _ => MacAddr::new(),
         },
     };
-    Some(NetworkPortEntry {
+    NetworkPortEntry {
         instance: object.object_identifier().instance_number(),
         // A built-in SC port reads SECURE_CONNECT at 24 and later, which is
         // one of the two SC types too.
@@ -356,7 +377,7 @@ fn declared_port(object: &(dyn BACnetObject + 'static)) -> Option<NetworkPortEnt
         ipv6: [0; 16],
         udp_port: 0,
         sc: None,
-    })
+    }
 }
 
 /// A refusal of the identity rule for a port of the database, named as the

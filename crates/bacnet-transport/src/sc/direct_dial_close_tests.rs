@@ -279,3 +279,69 @@ async fn a_contested_dial_backs_off_before_its_goodbye() {
     let _probe = peer.await.unwrap();
     direct.disable();
 }
+
+/// A sender that waits for each reply does not redial a URI whose goodbye
+/// outlasted its delay: the delay counts again from the goodbye's end
+/// (#2852). On the wall clock, which the backoff runs on.
+#[tokio::test]
+async fn a_slow_goodbye_does_not_cut_the_backoff_short() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const URI: &str = "wss://peer.example/sc";
+    let dials = Arc::new(AtomicUsize::new(0));
+    let counted = dials.clone();
+    let (dialled_tx, mut dialled) = tokio::sync::mpsc::unbounded_channel::<Probe>();
+    let direct = DirectShared::<Recorder>::new(Arc::new(DirectMembership::default()));
+    *direct.dialer.lock().await = Some(DirectDialer::Custom(Arc::new(move |_uri| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let (socket, probe) = recorder();
+        let _ = dialled_tx.send(probe);
+        Box::pin(async move { Ok(socket) })
+    })));
+    // Two failures before, run out: this one's delay is 800 ms, shorter
+    // than the 1 s goodbye a peer that never answers holds the send for.
+    {
+        let mut backoff = direct.backoff.lock().await;
+        let now = std::time::Instant::now();
+        backoff.record_failure(URI.to_owned(), now);
+        backoff.record_failure(URI.to_owned(), now);
+        backoff.entries.get_mut(URI).unwrap().not_before = now;
+    }
+    let peer = tokio::spawn(async move {
+        let probe = dialled.recv().await.unwrap();
+        let request = decode_sc_message(&probe.hub.recv().await.unwrap()).unwrap();
+        let mut accept = vec![0x33; 6];
+        accept.extend_from_slice(&[0x44; 16]);
+        accept.extend_from_slice(&[0x05, 0xc4, 0x05, 0xc4]);
+        let wire = reply(ScFunction::ConnectAccept, request.message_id, accept);
+        probe.hub.send(Bytes::from(wire)).await.unwrap();
+        let goodbye = decode_sc_message(&probe.hub.recv().await.unwrap()).unwrap();
+        assert_eq!(goodbye.function, ScFunction::DisconnectRequest);
+        probe
+    });
+    let mut conn = ScConnection::new(LOCAL, [1; 16]);
+    conn.state = ScConnectionState::Connected;
+    let conn = Arc::new(Mutex::new(conn));
+    let timing = DirectTiming {
+        connect_timeout_ms: 1_000,
+        heartbeat_ms: (30_000, 60_000),
+        disconnect_wait: Duration::from_secs(300),
+    };
+    let uris = [URI.to_owned()];
+    let sent = direct
+        .try_direct_uris(&uris, REMOTE, &[1, 0, 0x30], &[], &conn, timing)
+        .await;
+    assert!(sent.is_err(), "no route to another node");
+    let ended = std::time::Instant::now();
+    assert!(
+        direct.eligible_uris(&uris, ended).await.is_empty(),
+        "the delay ran out during the goodbye"
+    );
+    // The sender's next message goes by the hub, with no dial.
+    let sent = direct
+        .try_direct_uris(&uris, REMOTE, &[1, 0, 0x30], &[], &conn, timing)
+        .await;
+    assert!(sent.is_err());
+    assert_eq!(dials.load(Ordering::SeqCst), 1);
+    let _probe = peer.await.unwrap();
+    direct.disable();
+}

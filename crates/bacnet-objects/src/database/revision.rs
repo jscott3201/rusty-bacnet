@@ -98,8 +98,10 @@ impl ObjectDatabase {
     /// While it holds a Network Port that reads as a BACnet/SC port, the
     /// database refuses 24 and later itself
     /// ([`RevisionError::SecureConnectPort`], #2852), whatever that port's
-    /// own [`check_claim`](BACnetObject::check_claim) answers. Its
-    /// Network_Type is read as the claim is judged.
+    /// own [`check_claim`](BACnetObject::check_claim) answers. The ports
+    /// are judged before any object is told the claim, so that refusal, or
+    /// a port's read that panics, leaves every object at the claim it
+    /// held; each port's Network_Type is read as it is judged.
     ///
     /// Every object is told `revision` first
     /// ([`BACnetObject::tell_claim`], which a wrapper forwards), then
@@ -127,6 +129,11 @@ impl ObjectDatabase {
                 claimed: self.protocol_revision,
             }
             .into());
+        }
+        for oid in self.find_by_type(ObjectType::NETWORK_PORT) {
+            if let Some(port) = self.objects.get(&oid) {
+                super::sc_port::check_sc_port_fits(revision, port)?;
+            }
         }
         let token = ClaimToken::new();
         let mut refused = None;

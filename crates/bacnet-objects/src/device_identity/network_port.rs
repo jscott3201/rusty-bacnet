@@ -269,7 +269,7 @@ impl NetworkPortEntry {
 }
 
 /// Whether `network_type` is one a BACnet/SC port is declared with.
-fn is_sc_type(network_type: u32) -> bool {
+pub(crate) fn is_sc_type(network_type: u32) -> bool {
     network_type == SC_PROPRIETARY_NETWORK_TYPE.to_raw()
         || network_type == NetworkType::SECURE_CONNECT.to_raw()
 }
