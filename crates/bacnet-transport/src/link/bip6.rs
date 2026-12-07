@@ -4,6 +4,7 @@ use std::net::Ipv6Addr;
 use std::sync::Arc;
 
 use bacnet_types::MacAddr;
+use bacnet_types::data_link::DataLink;
 use bacnet_types::error::Error;
 
 use super::{LinkHandles, LinkNode, LinkSpec, OpenLink};
@@ -140,6 +141,10 @@ impl LinkSpec for Bip6Link {
     /// `None`: the VMAC is not known until the transport starts.
     fn binding_reference(&self) -> Option<Bip6Vmac> {
         None
+    }
+
+    fn data_link(&self) -> Option<DataLink> {
+        Some(DataLink::Bip6)
     }
 
     fn peer_mac(peer: &Bip6Vmac) -> MacAddr {

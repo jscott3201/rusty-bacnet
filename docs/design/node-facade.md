@@ -516,6 +516,7 @@ model (six `IntEnum` types beside about 21 classes with `from_raw` and
 | `.role(SessionRole::ServerOnly)` | `.device(identity)`: the Device then lists the client's services (§4.2); or a standalone `BACnetServer` |
 | `SessionConfig`'s timers, `client_timers(ms, n)`, `min_request_interval_ms(ms)` | `.requests(RequestSettings::new()..)` |
 | `SessionConfig::queue_capacity`, `max_apdu_length` | `.queue_capacity(n)`, `.max_apdu_length(n)` |
+| `SessionConfig::accept_complex_ack_for_simple_services` | `.accept_complex_ack_for_simple_services(bool)`: the legacy-device switch stays |
 | `with_server`, `with_database`, `with_source_audit_reporter`, `with_registered_network_port`, `with_device_storage_path` after `build_session()` | builder setters without `with_`, before `build()` |
 | `build_session_wrapped(wrap)`, `connect_hub_session_wrapped(hubs, wrap)` | `.map_transport(wrap)`, before `.server(..)` |
 | `build_transport()` | `link.open_now(LinkNode::silent())?.transport` |
@@ -641,6 +642,13 @@ device, working for one PR, which `NodeBuilder`'s public API refuses: they
 set them through a crate-private field that 5b deletes. The wrappers pass
 `read_only_server()` where a session had no builder, so no existing test
 changes behaviour in 5a.
+
+**Two refusals 5b can move from start to build.** While the crate-private
+role field exists, a session made through the wrappers is checked at its
+start as before, and 5a leaves two refusals there for every node: a
+`registered_network_port` on an MS/TP or BACnet/SC link, and source Audit
+bindings given without a reporter. Once 5b deletes the field, both can be
+refused by `build()`, before the link is opened.
 
 **Sizes.** 5a is the design: about the size of the three builders it
 replaces (roughly 1,500 lines) plus tests. 5b is wide and mechanical: 78

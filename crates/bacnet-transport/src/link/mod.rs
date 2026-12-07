@@ -15,6 +15,7 @@
 //! | [`ScSocketLink`] | [`ScTransport<W>`](crate::sc::ScTransport) | none |
 //! | [`MstpLink`] | [`MstpTransport<S>`](crate::mstp::MstpTransport) | none |
 //! | [`Prebuilt`] | any transport the caller built | none |
+//! | [`Mapped`] | another spec's transport inside the caller's own type | none |
 //!
 //! ```
 //! use std::net::Ipv4Addr;
@@ -31,6 +32,7 @@
 use std::future::Future;
 
 use bacnet_types::MacAddr;
+use bacnet_types::data_link::DataLink;
 use bacnet_types::error::Error;
 
 use crate::bip::{BvlcClientStatus, BvlcTableReader};
@@ -42,6 +44,7 @@ use crate::tap::FrameTap;
 mod bip;
 #[cfg(feature = "ipv6")]
 mod bip6;
+mod mapped;
 mod mstp;
 mod prebuilt;
 mod sc;
@@ -50,6 +53,7 @@ pub use bip::BipLink;
 #[cfg(feature = "ipv6")]
 #[cfg_attr(docsrs, doc(cfg(feature = "ipv6")))]
 pub use bip6::Bip6Link;
+pub use mapped::Mapped;
 pub use mstp::MstpLink;
 pub use prebuilt::Prebuilt;
 #[cfg(feature = "sc-tls")]
@@ -103,6 +107,14 @@ pub trait LinkSpec: sealed::Sealed + Send + Sized {
     /// the link is open: the address a binding must not name. `None` when
     /// the link has nothing to check until it has started.
     fn binding_reference(&self) -> Option<Self::Peer>;
+
+    /// The kind of link this spec opens, when it is known before the link
+    /// is open: what the opened transport's
+    /// [`data_link`](TransportPort::data_link) will say. A builder reads it
+    /// for the rules that depend on the kind of link, before anything is
+    /// dialed: a B/IP link's bindings are socket addresses, and an identity
+    /// beside a BACnet/SC link is held to the link's VMAC.
+    fn data_link(&self) -> Option<DataLink>;
 
     /// `peer` as a MAC on this link.
     fn peer_mac(peer: &Self::Peer) -> MacAddr;
