@@ -21,7 +21,9 @@ use crate::tui::app::safety::revert::REVERT_ARM_HINT;
 use crate::tui::app::safety::{CONFIRM_GUARD, Modal};
 use crate::tui::profile::Safety;
 use crate::tui::safety::ledger::{Entry, Ledger, Origin, State};
-use crate::tui::safety::{Change, Gate, SafetyCommand, SafetyEvent, Tier};
+use crate::tui::safety::{Change, Gate, Outcome, SafetyCommand, SafetyEvent, Tier};
+use crate::tui::worker::write::STALE;
+use serde_json::json;
 
 /// The lab site over the ledger an earlier run left holding `entries`,
 /// with the ledger view a session opens with.
@@ -138,6 +140,38 @@ async fn each_device_is_confirmed_on_its_own_and_nothing_goes_until_the_last() {
     site.stop().await;
 }
 
+/// The first device confirmed and the second declined: nothing is sent,
+/// and the record names every entry of the revert, the first device's
+/// too (#2988), with the device declined.
+#[tokio::test(start_paused = true)]
+async fn a_declined_device_audits_the_whole_revert() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = bacnet_ops::DeviceAddress::local(&[10, 0, 0, 9, 0xBA, 0xC0]).unwrap();
+    let agents = Entry {
+        device: 4194,
+        address: Some(elsewhere),
+        origin: Origin::mcp("agent"),
+        ..at(2, 1)
+    };
+    let mut site = over(dir.path(), &[at(1, 12), agents]).await;
+    site.press(KeyCode::Esc).await;
+    arm(&mut site).await;
+    site.press(KeyCode::Char('u')).await;
+    site.press(KeyCode::Char('R')).await;
+    advance(&mut site.app, CONFIRM_GUARD);
+    type_text(&mut site.app, "4194");
+    site.press(KeyCode::Enter).await;
+    assert_eq!(asking(&site.app), Some((LAB, Gate::Allowed(Tier::T1))));
+    site.press(KeyCode::Esc).await;
+    site.run_for(Duration::from_millis(100)).await;
+    assert_eq!(writes_sent(&site), 0);
+    let records = audit(dir.path());
+    let declined = records.iter().find(|r| r["event"] == "declined").unwrap();
+    assert_eq!(declined["revert"], json!([2, 1]), "{declined}");
+    assert_eq!(declined["device"], json!(LAB), "{declined}");
+    site.stop().await;
+}
+
 /// The worker reverts only what was confirmed, as it was shown, and
 /// refuses a change above the light `y` while the session isn't armed,
 /// whatever the command carries.
@@ -155,10 +189,29 @@ async fn the_worker_reverts_only_what_was_confirmed_and_never_unarmed() {
     assert_eq!(writes_sent(&site), 0, "not armed");
     site.press(KeyCode::Esc).await;
     arm(&mut site).await;
-    for (req, entries) in [(8, Vec::new()), (9, changed)] {
-        site.send(revert(req, entries)).await;
-        site.pump_events_until(reverted(req)).await;
-    }
+    site.send(revert(8, Vec::new())).await;
+    site.pump_events_until(reverted(8)).await;
+    // One the ledger changed since it was confirmed is left as stale,
+    // reported and audited (#2988).
+    site.send(revert(9, changed)).await;
+    let mut left = Vec::new();
+    site.pump_events_until(|event| match event {
+        WorkerEvent::Safety(SafetyEvent::Reverted {
+            req: 9, left: l, ..
+        }) => {
+            left.clone_from(l);
+            true
+        }
+        _ => false,
+    })
+    .await;
+    assert_eq!(left, [(shown[0].label(), Outcome::NotSent(STALE.into()))]);
+    let records = audit(dir.path());
+    let stale = records.iter().rfind(|r| r["event"] == "declined").unwrap();
+    assert_eq!(
+        (&stale["why"], &stale["revert"]),
+        (&json!("stale"), &json!([1]))
+    );
     assert_eq!(writes_sent(&site), 0, "none confirmed as it is");
     assert_eq!(Ledger::open(dir.path()).unwrap().entries(), shown);
     site.send(revert(10, shown)).await;

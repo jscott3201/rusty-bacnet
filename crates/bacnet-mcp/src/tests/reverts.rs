@@ -23,42 +23,63 @@ use crate::policy::ArmMode;
 /// them: AO:1's Present_Value `value` at each `priority` over an empty
 /// slot, each commanded on the lab device too. Their ids, in order.
 pub(super) async fn ours(lab: &Lab, dir: &std::path::Path, writes: &[(u8, f32)]) -> Vec<u64> {
-    let mut ledger = Ledger::open(dir).unwrap().written_by(Origin::mcp("tester"));
     let mut ids = Vec::new();
     for &(priority, value) in writes {
+        let item = pv(priority, value, None);
+        ids.push(recorded(lab, dir, &item, &Origin::mcp("tester")).await);
+    }
+    ids
+}
+
+/// `item` recorded in the ledger in `dir` as `writer`'s and applied, and
+/// commanded on the lab device; its entry's id.
+pub(super) async fn recorded(
+    lab: &Lab,
+    dir: &std::path::Path,
+    item: &Planned,
+    writer: &Origin,
+) -> u64 {
+    let mut ledger = Ledger::open(dir).unwrap();
+    let id = ledger.begin(item, run_id(), "t", Place::default(), writer);
+    ledger.finish(id, Some(true), &[]);
+    ledger.save().unwrap();
+    let value: f32 = item.value.text.parse().unwrap();
+    command(lab, value, item.priority.unwrap()).await;
+    id
+}
+
+/// AO:1's Present_Value `value` at `priority` over `before` (none: an
+/// empty slot).
+pub(super) fn pv(priority: u8, value: f32, before: Option<f32>) -> Planned {
+    let stored = |value: f32| {
         let mut bytes = vec![0x44];
         bytes.extend(value.to_be_bytes());
-        let item = Planned {
-            spec: WriteSpec {
-                address: bacnet_ops::DeviceAddress::local(&LAB_MAC).unwrap(),
-                device: LAB,
-                object: ObjectIdentifier::new(ObjectType::ANALOG_OUTPUT, 1).unwrap(),
-                property: PropertyIdentifier::PRESENT_VALUE,
-                index: None,
-                value: Some(value.to_string()),
-                priority: Some(priority),
-            },
+        Stored {
+            bytes,
+            text: value.to_string(),
+        }
+    };
+    Planned {
+        spec: WriteSpec {
+            address: bacnet_ops::DeviceAddress::local(&LAB_MAC).unwrap(),
+            device: LAB,
+            object: ObjectIdentifier::new(ObjectType::ANALOG_OUTPUT, 1).unwrap(),
+            property: PropertyIdentifier::PRESENT_VALUE,
+            index: None,
+            value: Some(value.to_string()),
             priority: Some(priority),
-            value: Stored {
-                bytes,
-                text: value.to_string(),
-            },
-            commandable: true,
-            before: None,
-            occupancy: Occupancy::Empty,
-            effect: Effect::NotPresentValue,
-            out_of_service: None,
-            notes: Vec::new(),
-            gate: Gate::Allowed(Tier::T1),
-            why: None,
-        };
-        ids.push(ledger.begin(&item, run_id(), "t", Place::default()));
-        let last = ids.len() - 1;
-        ledger.finish(ids[last], Some(true), &[]);
-        command(lab, value, priority).await;
+        },
+        priority: Some(priority),
+        value: stored(value),
+        commandable: true,
+        before: before.map(stored),
+        occupancy: Occupancy::Empty,
+        effect: Effect::NotPresentValue,
+        out_of_service: None,
+        notes: Vec::new(),
+        gate: Gate::Allowed(Tier::T1),
+        why: None,
     }
-    ledger.save().unwrap();
-    ids
 }
 
 /// The ids left in the ledger.

@@ -562,7 +562,11 @@ profile allows. `mcp_writes = "elicit"` lists `bacnet_write` and
 `bacnet_revert` (`readOnlyHint: false`, `destructiveHint: true`) and needs
 the profile's workspace, which holds the ledger and audit log the TUI uses.
 Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
-(entries marked `front_end: mcp` with the principal) and audit log.
+(entries marked `front_end: mcp` with the principal) and audit log. Each
+writer keeps its own ledger entries (#2988): a principal's writes to a
+target join that principal's entry, never the person's at the TUI or
+another principal's, and a slot another writer's entry holds is another
+commander's, so relinquishing it is rated as such (T2 or above).
 
 - **`bacnet_write`**: `device`, `writes` (1 to 20: `object`, `property`
   with an optional `[index]` (`present-value` when left out), `value`,
@@ -686,7 +690,12 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   through the desk, which reads each slot or property first and leaves an
   entry whose target no longer holds the value written (nor the old one):
   putting the old value back would overwrite what it holds now (a fresh
-  write does it, at its own tier). A plan grant's budget is spent before
+  write does it, at its own tier). Before that read, an entry another
+  writer has written over since (the person at the TUI or another
+  principal, with a later entry of theirs for the same slot or an
+  overlapping part of the same array, #2988) is left with nothing sent,
+  its outcome naming that writer and their entry: putting the old value
+  back would undo their change too. A plan grant's budget is spent before
   that read, so an entry left this way still counts against it. The
   result names each entry's outcome, how many were `reverted` and how
   many are `left`. An entry not approved is listed under `skipped` with a
@@ -711,7 +720,10 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   untrusted input: a file this release couldn't have written (not a
   regular file, over 32 MiB, another format, over 10,000 entries, an id
   used twice, or an entry whose target, priority or values no write
-  records) is refused whole and left as it is. Every write and revert is
+  records) is refused whole and left as it is. That includes a ledger
+  written by 0.16 or earlier while it holds entries, since one entry
+  there may hold two writers' changes: revert them with the release that
+  wrote it (an empty one loads, and is saved in this format). Every write and revert is
   then refused (`ledger-refused`, or `ledger-unreadable` when the file
   can't be read; the message names the file and why) with nothing read or
   sent, and `bacnet://ledger` lists no entries. When the reason names an
@@ -759,7 +771,10 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   count to trust, and `bacnet://session` shows why. While a server runs,
   the count it has seen is a floor, so a count file put back from a
   backup can't hand writes out again. A plan that ends between a call's
-  check and its write is refused (`plan-spent`). `bacnet mcp
+  check and its task is refused there (`plan-spent`, audited, nothing
+  sent): a write answers it as an error result (`refused`), while a
+  revert answers a result body that lists each entry under `skipped` with
+  that reason, left in the ledger. `bacnet mcp
   serve` warns when writes are offered with `mcp_arm = "never"` and no
   plan, since every write is then refused (`not-armed`).
   Offering writes, letting the client arm, or adding or changing a plan

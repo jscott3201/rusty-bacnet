@@ -316,7 +316,7 @@ impl<T: TransportPort + 'static> McpServer<T> {
 
     /// The server's state, for tests that drive it directly.
     #[cfg(test)]
-    pub(crate) fn ctx(&self) -> &Ctx<T> {
+    pub(crate) fn ctx(&self) -> &Arc<Ctx<T>> {
         &self.ctx
     }
 

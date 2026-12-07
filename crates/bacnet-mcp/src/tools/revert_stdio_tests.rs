@@ -167,3 +167,82 @@ fn the_confirmation_says_when_values_differ_past_what_it_shows() {
         "{shown}"
     );
 }
+
+/// A plan grant that ends after the call looked, before its task takes the
+/// workspace's lock: every entry is left, each recorded as `plan-spent`,
+/// and the result is a body saying so (a write in the same case is refused
+/// with an error instead), with nothing sent.
+#[tokio::test(start_paused = true)]
+async fn a_plan_that_ended_before_the_task_leaves_every_entry() {
+    use crate::policy::{ArmMode, WriteMode, WritePolicy};
+    let dir = tempfile::tempdir().unwrap();
+    let now = crate::writes::unix_now();
+    let grant = PlanGrant {
+        devices: vec![(1201, 1201)],
+        properties: vec![bacnet_types::enums::PropertyIdentifier::PRESENT_VALUE],
+        priorities: (8, 16),
+        max_writes: 10,
+        authorized_unix: now,
+        expires_unix: now + 60,
+        reason: None,
+    };
+    grant.start_budget(dir.path()).unwrap();
+    let workspace = Workspace {
+        dir: dir.path().to_path_buf(),
+        profile: Some("lab".into()),
+        transport: "BIP",
+        local: "10.0.0.1:47808".into(),
+    };
+    let writes = WritePolicy {
+        mode: WriteMode::Elicit,
+        arm: ArmMode::Never,
+        plan: Some(grant),
+        workspace: Some(workspace.clone()),
+    };
+    let policy = crate::Policy {
+        writes,
+        ..crate::Policy::default()
+    };
+    let entries = [pv(1, 12), pv(2, 13)];
+    let version = bacnet_tool::safety::ledger::VERSION;
+    let file = json!({ "version": version, "entries": entries });
+    let path = dir.path().join(bacnet_tool::safety::ledger::FILE);
+    std::fs::write(path, file.to_string()).unwrap();
+    let mut lab = crate::tests::Lab::start(policy).await;
+    lab.agent.initialize().await;
+    let ctx = Arc::clone(lab.mcp.ctx());
+    assert!(ctx.writes.plan(&ctx.policy.writes).is_some());
+    let ended = std::sync::atomic::Ordering::Relaxed;
+    ctx.writes.wall_offset.store(120, ended);
+
+    let body = task(ctx, workspace, None, Map::new(), How::Plan)
+        .await
+        .unwrap();
+    assert_eq!(
+        (&body["reverted"], &body["left"]),
+        (&json!(0), &json!(2)),
+        "{body}"
+    );
+    let skipped: Vec<(&Value, &Value)> = body["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (&s["ledger_id"], &s["reason"]))
+        .collect();
+    let spent = json!("plan-spent");
+    assert_eq!(
+        skipped,
+        [(&json!(1), &spent), (&json!(2), &spent)],
+        "{body}"
+    );
+    assert!(lab.sends().is_empty(), "nothing sent");
+    let audit = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
+    let left: Vec<Value> = audit
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|r| r["event"] == "revert")
+        .map(|r| r["outcome"]["reason"].clone())
+        .collect();
+    assert_eq!(left, [spent.clone(), spent], "{audit}");
+    lab.stop().await;
+}

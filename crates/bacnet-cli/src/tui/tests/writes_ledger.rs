@@ -15,14 +15,14 @@ use super::writes::*;
 use super::*;
 use crate::tui::app::safety::Modal;
 use crate::tui::profile::Safety;
-use crate::tui::safety::ledger::{Entry, Ledger, State};
+use crate::tui::safety::ledger::{Entry, Ledger, State, VERSION};
 use crate::tui::safety::{Outcome, SafetyCommand, SafetyEvent, Stored};
 use crate::tui::worker::write::STALE;
 use crate::tui::worker::{EVENT_CHANNEL_CAPACITY, EventSink};
 
 /// A ledger file holding `entries`, as an earlier run left it.
 pub(super) fn leave_ledger(dir: &Path, entries: &[Entry]) {
-    let file = serde_json::json!({ "version": 1, "entries": entries });
+    let file = serde_json::json!({ "version": VERSION, "entries": entries });
     std::fs::write(dir.join("ledger.json"), file.to_string()).unwrap();
 }
 

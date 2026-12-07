@@ -15,9 +15,8 @@ use super::*;
 use crate::tui::app::safety::Modal;
 use crate::tui::profile::Safety;
 use crate::tui::safety::ledger::{Entry, Origin, State};
-use crate::tui::safety::{
-    Change, FrontEnd, Gate, Preview, SafetyCommand, SafetyEvent, Stored, Tier,
-};
+use crate::tui::safety::{Change, Gate, Preview, SafetyCommand, SafetyEvent, Stored, Tier};
+use bacnet_tool::safety::FrontEnd;
 
 /// The lab site on a ledger an earlier run left with `entries`, its
 /// ledger view open.

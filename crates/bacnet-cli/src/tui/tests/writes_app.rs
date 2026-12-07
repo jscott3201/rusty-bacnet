@@ -313,25 +313,32 @@ fn an_agents_entries_are_listed_and_marked_as_mcp() {
         gate: Gate::Allowed(Tier::T1),
         why: None,
     };
-    let mut ledger = Ledger::open(dir.path())
-        .unwrap()
-        .written_by(Origin::mcp("agent-user"));
+    let mut ledger = Ledger::open(dir.path()).unwrap();
     let id = ledger.begin(
         &planned,
         "mcp-run",
         "2026-10-29T12:00:00.000Z",
         bacnet_tool::safety::ledger::Place::default(),
+        &Origin::mcp("agent-user"),
     );
     ledger.finish(id, Some(true), &[]);
     ledger.save().unwrap();
     let file = std::fs::read_to_string(dir.path().join("ledger.json")).unwrap();
     assert!(file.contains("\"front_end\": \"mcp\""), "{file}");
     let mut app = connected_app();
-    let entries = Ledger::open(dir.path()).unwrap().entries().to_vec();
+    let mut entries = Ledger::open(dir.path()).unwrap().entries().to_vec();
+    // A TUI origin with a principal is no writer here, so it is named
+    // rather than taken for the person's (#2988).
+    let mut named = entry("earlier-run");
+    (named.id, named.seq) = (2, 2);
+    named.origin.principal = Some("someone".into());
+    entries.push(named);
     ready(&mut app, true, entries);
     let text = screen(&mut app, 120, 40);
     assert!(text.contains("[earlier run] [mcp:"), "{text}");
     assert!(text.contains("agent-user]"), "{text}");
+    assert!(text.contains("[earlier run] [tui:"), "{text}");
+    assert!(text.contains("someone]"), "{text}");
 }
 
 /// A Description of a hundred characters, `last` the last: shown alike

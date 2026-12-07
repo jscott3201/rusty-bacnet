@@ -22,7 +22,7 @@ use bacnet_ops::parse::{parse_object_specifier, parse_property, parse_value_for}
 use bacnet_ops::target::AddressStyle;
 use bacnet_tool::safety::audit::{Audit, Context};
 use bacnet_tool::safety::desk::{self, Caller};
-use bacnet_tool::safety::ledger::Ledger;
+use bacnet_tool::safety::ledger::{Ledger, Origin};
 use bacnet_tool::safety::{FrontEnd, Gate, Preview, Tier, WriteSpec, item_json, text, tiers};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
@@ -573,9 +573,10 @@ async fn preview<T: TransportPort + 'static>(
 ) -> Result<Step, ToolError> {
     let client = ctx.client()?;
     // Without the workspace's lock: the ledger file says which slots are
-    // ours, and the retry reads everything again under the lock. A file
-    // that can't be used refuses the write before anything is read or
-    // asked (#2985): no write could be recorded in it.
+    // this principal's (another writer's are another commander's, #2988),
+    // and the retry reads everything again under the lock. A file that
+    // can't be used refuses the write before anything is read or asked
+    // (#2985): no write could be recorded in it.
     let ledger = match Ledger::open(&workspace.dir) {
         Ok(ledger) => Some(ledger),
         Err(error) => {
@@ -584,6 +585,7 @@ async fn preview<T: TransportPort + 'static>(
             return Err(error);
         }
     };
+    let writer = Origin::mcp(ctx.principal.clone());
     let mut preview = desk::prepare(
         client.low_level(),
         client.limits(),
@@ -591,7 +593,7 @@ async fn preview<T: TransportPort + 'static>(
         specs,
         args.batch,
         false,
-        ledger.as_ref(),
+        ledger.as_ref().map(|ledger| (ledger, &writer)),
     )
     .await
     .map_err(ToolError::Failed)?;

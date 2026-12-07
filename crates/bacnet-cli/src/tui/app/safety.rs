@@ -726,20 +726,25 @@ impl App {
                 self.reread_object(out);
             }
             SafetyEvent::Ledger(ledger) => self.safety.ledger = ledger,
-            SafetyEvent::Reverted { req, failed } => {
+            SafetyEvent::Reverted { req, failed, left } => {
                 if !waiting(self, req) {
                     return;
                 }
                 self.reread_object(out);
+                // Each entry left on a line of its own, with why (#2988).
+                let why: String = left
+                    .iter()
+                    .map(|(label, outcome)| format!("\n{label}: {}", outcome.describe()))
+                    .collect();
                 if std::mem::take(&mut self.safety.quitting) {
                     if failed == 0 {
                         self.quit = true;
                         return;
                     }
-                    let error = format!("{failed} change(s) could not be reverted.");
+                    let error = format!("{failed} change(s) could not be reverted.{why}");
                     self.overlay = modal(Modal::ExitGuard(Some(error)));
                 } else {
-                    let notice = format!("Reverted; {failed} change(s) left.");
+                    let notice = format!("Reverted; {failed} change(s) left.{why}");
                     self.overlay = modal(Modal::Ledger {
                         notice: Some(notice),
                         confirm: false,

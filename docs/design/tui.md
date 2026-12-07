@@ -390,8 +390,12 @@ BDT writes). A write to one array element reads that element alone first and
 keeps it as the pre-image, so revert writes it back at the same index (#1801);
 when the element can't be read, the pre-image is unknown, the preview says why,
 and revert leaves the entry and says so. Index 0 (the length) is a resize,
-recorded with an unknown pre-image. Element and whole writes to one array
-share one record of the original: a whole write folds the element entries
+recorded with an unknown pre-image. Each writer keeps its own entries per
+target (#2988): the person at the TUI (`Origin::tui`, exactly) and each MCP
+principal; an origin no writer here has (an unknown front end, or the TUI
+with a principal) is nobody's, so it is never joined, never ours and never
+the same writer as another entry. Element and whole writes one writer makes
+to one array share one record of the original: a whole write folds the element entries
 before it into one entry (its pre-image with each element's put back), and an
 element write after a whole one records nothing new; a refused whole write
 gives the element entries back. Each entry keeps the device's address beside
@@ -402,18 +406,27 @@ instance; a write, revert, DCC or reinitialize to a local address with no row
 address. `ledger.json` in the workspace is saved atomically before each
 request goes out and after its answer, so a kill mid-request still leaves the
 entry (state `sending`, or `unknown` after a timeout); a write is not sent if
-the ledger can't be saved. Repeated writes to one target keep the first
-pre-image, and a write that restores it closes the entry. Revert-all, newest
+the ledger can't be saved. One writer's repeated writes to one target keep
+the first pre-image, and a write that restores it closes the entry. A revert
+of an entry another writer has a later overlapping entry over
+(`Ledger::later`: same device, object, property and priority, the same
+element or a whole array, at any address) is left before its read, nothing
+sent, naming that writer and entry; the read-first check below catches the
+rest. The file's format is 2; a format 1 file (0.16 and earlier, one entry
+per target whoever wrote it) loads only when empty. Revert-all, newest
 first, relinquishes our slots (or gives back another commander's value we
 overwrote) and rewrites old property values; it needs a connection. Each
 entry's revert is the write that puts its old value back, at that write's
 tier (`plan::undo_gate`, #2968; `tui::safety::revert`): when every entry is
 the TUI's own and T1, the ledger's `y` reverts them, armed or not; otherwise
 revert-all needs an armed session and opens the confirmation dialog once per
-device, at the tier of that device's strongest entry (Enter, `y`, or the
-device instance typed), and sends nothing until the last is confirmed. Esc
-sends nothing. The worker reverts only the entries confirmed, as they were
-shown (one the ledger changed since stays), and refuses one above the light
+device and address, at the tier of that group's strongest entry (Enter, `y`,
+or the device instance typed; a priority 6 entry is T3 whatever the
+profile's `dangerous`), and sends nothing until the last is confirmed. Esc
+sends nothing; a decline audits every entry of the revert with the device
+declined. The worker reverts only the entries confirmed, as they were
+shown (one the ledger changed since stays, audited as a stale decline and
+listed with why in the result), and refuses one above the light
 `y` in a session that is not armed. Each revert reads its target first
 (`safety::undo`) and leaves an entry whose target holds neither the value
 written nor the old one (another writer changed it, or the device keeps the
@@ -431,7 +444,8 @@ Hardening after review (#964):
   write without the priority (Clause 15.10.1.3.2), so a repeat would be
   ambiguous. Writes before the failed one are tracked as applied, the failed
   one is not, and later ones are recorded as not sent.
-- A slot is ours only while it holds what the ledger wrote; otherwise it is
+- A slot is ours only while it holds what our own ledger entry wrote;
+  otherwise (another writer's entry, or overwritten since) it is
   another commander's (T2 to relinquish, with a warning). A typed `null` is a
   relinquish. A Priority_Array that is read but isn't 16 values refuses a
   Present_Value write; only a missing or failed read means not commandable.
