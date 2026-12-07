@@ -62,8 +62,8 @@ Operations core (UI-free, for the front ends)
                         bacnet-client, watch hub; re-exports bacnet-ops-core
                         at its own paths
   bacnet-tool           The tool's own layer over bacnet-ops: write-safety core
-                        (plan, ledger, audit), command classes, frame decoder,
-                        BBMD survey (#2560)
+                        (plan, ledger, audit), command classes, BBMD survey
+                        (#2560)
   bacnet-mcp            MCP server over the bacnet-ops client; read-only unless
                         a profile offers writes (rmcp SDK; the CLI's `mcp` feature)
 

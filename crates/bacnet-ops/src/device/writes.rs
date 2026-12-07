@@ -21,9 +21,9 @@ use bytes::BytesMut;
 use super::{Device, DeviceAddress};
 use crate::client::Wanted;
 use crate::error::OpsError;
-use crate::format::{Floats, StateTexts, Value, ValueFormat, decode_all, owned_octets};
+use crate::format::{Floats, StateTexts, Value, ValueFormat, decode_all};
 use crate::label::{kebab, object_label};
-use crate::reading::{IntoObject, IntoProperty, PropertyRef, one_property};
+use crate::reading::{IntoObject, IntoProperty, PropertyRef, one_property, owned_octets};
 use crate::write::{
     Commandability, Effect, IntoWriteValue, Occupancy, PRIORITY_PROPERTIES, Priority, PriorityView,
     WriteDenied, WritePreview, WriteValue, Written, commands, effect, keeps_priorities,

@@ -28,8 +28,7 @@ mod view;
 pub use bacnet_ops_core::write::{
     Commandability, Effect, Occupancy, Priority, commands, effect, one_priority,
 };
-pub(crate) use bacnet_ops_core::write::{elements, keeps_priorities};
 pub use policy::{WriteDenied, WritePolicy};
 pub use value::{IntoWriteValue, WriteValue};
-pub(crate) use view::{PRIORITY_PROPERTIES, unknown_property};
+pub(crate) use view::{PRIORITY_PROPERTIES, keeps_priorities, unknown_property};
 pub use view::{PriorityView, WritePreview, Written};

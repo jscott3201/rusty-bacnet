@@ -72,6 +72,7 @@
 //! crate (#2560).
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![forbid(unsafe_code)]
 
 pub mod arrival;
 pub mod client;

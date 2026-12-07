@@ -246,10 +246,11 @@ module at its old path. Its graph has no Tokio, transport or client, which
   by awaiting a closure the caller gives. They name no executor; their
   tests, which run under Tokio, stay in `bacnet-ops`, so the crate has no
   Tokio even among its dev-dependencies.
-- **Hidden items.** Six helpers that were crate-private in `bacnet-ops` and
-  are used on both sides are public and hidden from the docs:
-  `format::{unit_symbol, is_binary, is_multistate, owned_octets}` and
-  `write::{keeps_priorities, elements}`. They are not a stable API.
+- **Shared helpers.** Three helpers that were crate-private in `bacnet-ops`
+  have callers in both crates now, so they are public, documented API
+  of this crate: `format::{unit_symbol, is_binary, is_multistate}`. The
+  crate has no hidden item but the `test-support` frame builders. Helpers
+  only the client uses stayed crate-private in `bacnet-ops`.
 
 Later steps, none planned in detail:
 

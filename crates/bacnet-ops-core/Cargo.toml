@@ -12,7 +12,6 @@ keywords = ["bacnet", "building-automation", "decode", "wasm"]
 categories = ["network-programming", "parser-implementations"]
 
 [package.metadata.docs.rs]
-features = ["test-support"]
 default-target = "x86_64-unknown-linux-gnu"
 targets = []
 rustdoc-args = ["--cfg", "docsrs"]

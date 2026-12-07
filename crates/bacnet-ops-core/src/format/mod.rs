@@ -54,7 +54,6 @@ use bacnet_types::primitives::{Date, PropertyValue, Time};
 use bytes::Bytes;
 
 pub(crate) use primitive::float_text;
-#[doc(hidden)]
 pub use units::unit_symbol;
 
 /// A property as read: its raw application-tagged value, or why the device
@@ -226,11 +225,18 @@ impl StateTexts {
     }
 }
 
-/// The binary object types, whose state is a BACnetBinaryPV.
+/// Whether `object_type` is one of the binary object types (Binary Input,
+/// Output and Value), whose state is a BACnetBinaryPV: the types the
+/// formatter names `active` and `inactive` for, with the object's
+/// Active_Text and Inactive_Text ([`StateTexts`]).
 ///
-/// Public for `bacnet-ops` only (it was crate-private there before the
-/// split); not a stable API.
-#[doc(hidden)]
+/// ```
+/// use bacnet_ops_core::format::is_binary;
+/// use bacnet_types::enums::ObjectType;
+///
+/// assert!(is_binary(ObjectType::BINARY_OUTPUT));
+/// assert!(!is_binary(ObjectType::MULTI_STATE_VALUE));
+/// ```
 pub fn is_binary(object_type: ObjectType) -> bool {
     [
         ObjectType::BINARY_INPUT,
@@ -240,11 +246,18 @@ pub fn is_binary(object_type: ObjectType) -> bool {
     .contains(&object_type)
 }
 
-/// The multi-state object types, whose state is an Unsigned from 1.
+/// Whether `object_type` is one of the multi-state object types
+/// (Multi-state Input, Output and Value), whose state is an Unsigned from
+/// 1: the types the formatter names a state for from the object's
+/// State_Text ([`StateTexts`]).
 ///
-/// Public for `bacnet-ops` only (it was crate-private there before the
-/// split); not a stable API.
-#[doc(hidden)]
+/// ```
+/// use bacnet_ops_core::format::is_multistate;
+/// use bacnet_types::enums::ObjectType;
+///
+/// assert!(is_multistate(ObjectType::MULTI_STATE_INPUT));
+/// assert!(!is_multistate(ObjectType::BINARY_VALUE));
+/// ```
 pub fn is_multistate(object_type: ObjectType) -> bool {
     [
         ObjectType::MULTI_STATE_INPUT,
@@ -568,22 +581,6 @@ impl ValueFormat<'_> {
 /// Octets that don't decode, as every front end writes them: `[raw 0e 0f]`.
 pub fn raw_text(data: &[u8]) -> String {
     primitive::raw(data)
-}
-
-/// A row's value as octets of its own, for a [`Value`] (whose
-/// [`raw`](Value::raw) outlives the read): moved out when the value alone
-/// holds its buffer, as one read by ReadProperty does, else copied. Then
-/// trimmed to its length, so the last value left of a ReadPropertyMultiple
-/// answer, which would take over that answer's whole buffer, gives the rest
-/// back.
-///
-/// Public for `bacnet-ops` only (it was crate-private there before the
-/// split); not a stable API.
-#[doc(hidden)]
-pub fn owned_octets(raw: Bytes) -> Vec<u8> {
-    let mut octets = Vec::from(raw);
-    octets.shrink_to_fit();
-    octets
 }
 
 /// The Object_Name among properties as read; `None` when the device

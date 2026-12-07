@@ -14078,16 +14078,23 @@ fixes them, and the warning logged with each skip gives the finer reason:
 
 `bacnet-ops` (#2065) is the UI-free operations core the `bacnet` CLI, its
 terminal UI and its MCP server share: no terminal or MCP dependency, just a
-`BACnetClient` and plain data. Its I/O-free modules (`decode`, `format`,
-`label`, `parse`, `quoted`, `octets`, and of `write` the command `Priority`
-and the analysis of what a write does) are the crate `bacnet-ops-core`
-(#2995), which `bacnet-ops` re-exports at the same paths. That crate has no
-client, transport or Tokio in its graph, reads no clock, and builds for
+`BACnetClient` and plain data.
+
+`bacnet-ops-core` (#2995) holds the modules of `bacnet-ops` that do no I/O:
+`decode`, `format`, `label`, `parse`, `quoted`, `octets`, and of `write` the
+command `Priority` and the analysis of what a write does. `bacnet-ops`
+re-exports them at the same paths. `bacnet-ops-core` has no client,
+transport or Tokio in its graph, reads no clock, and builds for
 `wasm32-unknown-unknown`, so a browser or an edge worker can decode frames
-and format and parse values with it alone; it needs `std`. Its errors are
-`error::ParseError` (what `Priority::new` and `"8".parse::<Priority>()`
+and format and parse values with it alone; it needs `std`. Its own errors
+are `error::ParseError` (what `Priority::new` and `"8".parse::<Priority>()`
 return; `OpsError` takes one with `?` as its `Parse`) and
-`error::PagingFault`. Its modules cover the target grammar
+`error::PagingFault`. `format::is_binary`, `format::is_multistate` and
+`format::unit_symbol` say which object types have named states and how a
+unit is abbreviated, for a front end that lays out its own columns.
+
+The modules of `bacnet-ops`, its own and the re-exported ones, cover the
+target grammar
 (`target`), object, property and value parsing (`parse`), display text
 (`format`, `label`; `format::alarms` renders alarm and event summaries),
 request limits (`limits`: the global rate cap, the one request per device

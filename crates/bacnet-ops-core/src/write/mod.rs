@@ -9,6 +9,4 @@ mod command;
 mod priority;
 
 pub use command::{Commandability, Effect, Occupancy, commands, effect};
-#[doc(hidden)]
-pub use command::{elements, keeps_priorities};
 pub use priority::{Priority, one_priority};

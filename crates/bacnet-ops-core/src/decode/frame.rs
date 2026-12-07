@@ -247,12 +247,24 @@ pub(super) fn link_details(framing: Framing, frame: &[u8]) -> (Link, Option<Mstp
 /// words it (its `bvll_error`, which this crate can't depend on): the
 /// codec's text after the offset of the field at fault, 1 for the function,
 /// 2 for the Length field, 4 for the payload and 0 for the rest.
-/// `bacnet-ops` tests the two against each other.
+///
+/// Every variant the codec has today is named. Its enum is
+/// `#[non_exhaustive]`, so the last arm has to stay; the guard against a
+/// variant added later is `bacnet-ops`' parity test, which holds this
+/// wording to the transport's for every refusal the decoder gives.
 fn bvll_refusal(error: BvllError) -> String {
     let offset = match error {
         BvllError::UnknownFunction { .. } => 1,
         BvllError::LengthMismatch { .. } => 2,
         BvllError::PayloadLength { .. } => 4,
+        BvllError::TooShort { .. }
+        | BvllError::NotBip { .. }
+        | BvllError::TableLength { .. }
+        | BvllError::AddressLength { .. } => 0,
+        // The encoder's refusals, which no decode returns.
+        BvllError::TooLong { .. }
+        | BvllError::UndefinedResultCode { .. }
+        | BvllError::BufferExhausted { .. } => 0,
         _ => 0,
     };
     format!("decoding error at offset {offset}: {error}")
@@ -264,6 +276,13 @@ fn bvll6_refusal(error: Bvll6Error) -> String {
         Bvll6Error::UnknownFunction { .. } => 1,
         Bvll6Error::LengthMismatch { .. } => 2,
         Bvll6Error::PayloadLength { .. } => 4,
+        Bvll6Error::TooShort { .. }
+        | Bvll6Error::NotBip6 { .. }
+        | Bvll6Error::AddressLength { .. } => 0,
+        // The encoder's refusals, which no decode returns.
+        Bvll6Error::TooLong { .. }
+        | Bvll6Error::UndefinedResultCode { .. }
+        | Bvll6Error::BufferExhausted { .. } => 0,
         _ => 0,
     };
     format!("decoding error at offset {offset}: {error}")

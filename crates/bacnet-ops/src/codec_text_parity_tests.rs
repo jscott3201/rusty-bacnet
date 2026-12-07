@@ -96,17 +96,26 @@ fn a_bip6_refusal_reads_as_the_transport_words_it() {
     );
 }
 
-/// The source VMAC of a B/IPv6 frame is written as the transport writes
-/// one, which the target grammar reads back.
+/// The source and destination VMACs of a B/IPv6 frame are written as the
+/// transport writes one, which the target grammar reads back.
 #[test]
 fn a_bip6_vmac_reads_as_the_transport_writes_it() {
     for vmac in [[0, 0, 0], [0x00, 0x04, 0xD2], [0xAB, 0xCD, 0xEF], [0xFF; 3]] {
+        let text = Some(format_vmac_text(Bip6Vmac::new(vmac)));
         // An Original-Broadcast-NPDU (0x02) from `vmac` with a one-octet NPDU.
         let datagram = [0x82, 0x02, 0x00, 0x08, vmac[0], vmac[1], vmac[2], 0x01];
         let summary = summarize_frame(Framing::Bip6, &datagram);
+        assert_eq!(summary.link_source, text);
+        assert_eq!(summary.link_destination, None);
+        // An Original-Unicast-NPDU (0x01) from 0x000102 to `vmac`.
+        let datagram = [
+            0x82, 0x01, 0x00, 0x0B, 0x00, 0x01, 0x02, vmac[0], vmac[1], vmac[2], 0x01,
+        ];
+        let summary = summarize_frame(Framing::Bip6, &datagram);
         assert_eq!(
             summary.link_source,
-            Some(format_vmac_text(Bip6Vmac::new(vmac)))
+            Some(format_vmac_text(Bip6Vmac::new([0, 1, 2])))
         );
+        assert_eq!(summary.link_destination, text);
     }
 }

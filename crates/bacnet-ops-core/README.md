@@ -15,7 +15,9 @@ directly where the client can't build or isn't wanted: it builds for
   parse diagnostics and forwarded and routed addresses. Malformed octets
   give diagnostics, never a panic.
 - `format` and `label`: property values as typed data and display text, and
-  how objects and properties are named.
+  how objects and properties are named. `format::is_binary` and
+  `format::is_multistate` say which object types have named states, and
+  `format::unit_symbol` abbreviates a unit (`cfm`).
 - `parse`: the object, property and value grammar (`ai:1`,
   `present-value[3]`, `72.5@8`).
 - `quoted`: a character string in double quotes, escaped as the formatter
