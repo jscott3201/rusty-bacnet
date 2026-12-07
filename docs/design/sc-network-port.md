@@ -981,8 +981,12 @@ MAC (not compared).
 As built (PR 0): the transport cannot depend on `bacnet-objects`, so the
 link spec (`transport/link/sc.rs`, `check_node`) does not call the helper.
 The endpoint and the server run it: the SC endpoint builder and the SC
-server builder before they dial, and every endpoint session and server
-start on an SC link, against the transport's VMAC. The SC endpoint
+server builder before they dial, an endpoint session's start against the
+VMAC it was configured with, before its link starts, and a server's own
+start against its transport's VMAC, before the transport starts. A
+server seated on a running link (an endpoint session's, or a seat built
+by hand) compares no VMAC, since the link may have drawn another after a
+duplicate refusal, and only refuses the six-octet VIRTUAL entry. The SC endpoint
 builder hands the link the MACs of the ports the helper chose
 (`LinkNode::with_sc_port_macs`), and the link compares each with its own
 VMAC. Beside a router's SC port the device's own link is not SC and the

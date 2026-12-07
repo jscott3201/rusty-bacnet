@@ -22,8 +22,9 @@ pub(in crate::server) struct StartSettings {
 /// server's life (a later fall in the transport's capacity leaves it as is,
 /// and each reply is sized to its route instead, #2093); [`settle`] with the
 /// link's group rule; `db`'s Device and claimed revision against the
-/// identity; the claim against the link (#2846); and, unless the link has
-/// `started`, the identity's BACnet/SC ports against it (#2852).
+/// identity; the claim against the link (#2846); and the identity's
+/// BACnet/SC ports against it, without the VMAC once the link has
+/// `started` (#2852).
 pub(in crate::server) fn check<T: TransportPort>(
     config: &mut ServerConfig,
     db: &ObjectDatabase,
@@ -36,19 +37,18 @@ pub(in crate::server) fn check<T: TransportPort>(
         transport.data_link(),
         transport.attached_data_links(),
     )?;
-    // A node's seat comes with its link running, and a running BACnet/SC
-    // link's VMAC is the one its connection ended up with (a hub that
-    // refuses a duplicate VMAC makes it draw another), not the configured
-    // one. The node checked the ports against the configured VMAC before
-    // it started the link, so the seat's server leaves them be.
-    if !started {
-        crate::local_device::check_sc_ports_on_links(
-            &config.device,
-            transport.data_link(),
-            transport.attached_data_links(),
-            transport.local_mac(),
-        )?;
-    }
+    // A seat comes with its link running, and a running BACnet/SC link's
+    // VMAC is the one its connection ended up with (a hub that refuses a
+    // duplicate VMAC makes it draw another), not the configured one. A
+    // node's session checked the ports against the configured VMAC before
+    // it started the link, so a seated server compares none; the refusal of
+    // a six-octet VIRTUAL entry needs no VMAC and holds on every seat.
+    crate::local_device::check_sc_ports_on_links(
+        &config.device,
+        transport.data_link(),
+        transport.attached_data_links(),
+        (!started).then(|| transport.local_mac()),
+    )?;
     super::super::network_port::validate_apdu_capacity(config, transport)?;
     let settled = settle(config, configured, |mac| {
         transport.is_group_destination(mac)

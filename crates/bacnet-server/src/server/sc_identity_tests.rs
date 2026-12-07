@@ -134,6 +134,59 @@ async fn beside_a_router_s_sc_port_only_the_virtual_entry_is_refused() {
     );
 }
 
+/// Start a server serving `identity` on a seat of a running BACnet/SC link
+/// whose VMAC is `VMAC`, the seat built by hand (`ServerBuilder::seat`, no
+/// node), and stop both.
+async fn start_seated(identity: DeviceIdentity) -> Result<(), Error> {
+    use bacnet_endpoint_core::coordinator::{
+        NOTIFICATION_RESERVE, OutboundTransactionCoordinator, REQUESTER_RESERVE,
+    };
+    use bacnet_endpoint_core::endpoint_ingress::EndpointIngress;
+    // The link stays open while its sender is held.
+    let (_inbound, rx) = tokio::sync::mpsc::channel(4);
+    let transport = TestTransport::builder()
+        .local_mac(&VMAC)
+        .data_link(DataLink::Sc)
+        .inbound(rx)
+        .build();
+    let mut ingress = EndpointIngress::new(transport, 8);
+    let _receivers = ingress.start().await.unwrap();
+    let coordinator = Arc::new(OutboundTransactionCoordinator::with_reserves(
+        REQUESTER_RESERVE,
+        NOTIFICATION_RESERVE,
+    ));
+    let seat = ingress.server_seat(coordinator).unwrap();
+    let db = build_database_with_extra(&identity, Vec::new()).unwrap();
+    let built = BACnetServer::generic_builder()
+        .device(identity)
+        .database(db)
+        .seat(seat)
+        .build()
+        .await;
+    let result = match built {
+        Ok(mut server) => server.stop().await,
+        Err(error) => Err(error.into()),
+    };
+    ingress.stop().await.unwrap();
+    result
+}
+
+/// A seated server serves its builder's own identity when no node's
+/// session gave the seat one, so no one else checked it. Its link is
+/// running, so it compares no VMAC, but it still refuses a six-octet
+/// VIRTUAL entry, which needs none.
+#[tokio::test]
+async fn a_seated_server_refuses_a_virtual_entry_and_compares_no_vmac() {
+    start_seated(identity(NetworkPortEntry::sc(2, 20, [9; 6])))
+        .await
+        .unwrap();
+    let refused = start_seated(identity(virtual_port())).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("Network Port 2 is VIRTUAL"),
+        "{refused}"
+    );
+}
+
 #[cfg(feature = "sc-tls")]
 mod sc_builder {
     use super::*;

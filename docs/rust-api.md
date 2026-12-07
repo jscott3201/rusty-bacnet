@@ -15647,7 +15647,7 @@ ports with different ones. A transport wrapper given to
 `connect_hub_session_wrapped` must forward `data_link()` for the start check to
 apply to it. The ports of a database given to the server or session are not
 checked. Both `DeviceIdentity` database builders use these same
-constructors with declared1476 port capacity independent of Device/role limits.
+constructors with a declared port capacity of 1476 octets, independent of Device/role limits.
 Live transport association, post-bind synchronization and activation are separate.
 
 `NetworkPortObject::new_bip6(instance, name, Bip6PortConfig)` is the IPV6
