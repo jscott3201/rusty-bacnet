@@ -47,7 +47,7 @@ fn filter(app: &mut App, text: &str) {
 async fn a_read_property_over_bip_shows_the_tapped_request_and_response() {
     let mut server = lab_server(4321).await;
     let target = server.local_mac().to_vec();
-    let mut client = crate::transport::build_bip_client(&plan(None).args)
+    let client = crate::transport::build_bip_client(&plan(None).args)
         .await
         .unwrap();
     let (sink, mut events) = EventSink::channel(EVENT_CHANNEL_CAPACITY);

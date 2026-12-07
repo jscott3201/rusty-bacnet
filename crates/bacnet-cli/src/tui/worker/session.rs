@@ -152,7 +152,7 @@ async fn connect(
     let style = plan.kind.style();
     match plan.kind {
         TransportKind::Bip => {
-            if let Some(mut client) =
+            if let Some(client) =
                 finish_build(Box::pin(transport::build_bip_client(&args)), &sink).await
             {
                 if let Some(foreign) = &args.foreign_device {
@@ -199,7 +199,7 @@ async fn connect(
             }
         }
         TransportKind::Bip6 => {
-            if let Some(mut client) =
+            if let Some(client) =
                 finish_build(Box::pin(transport::build_bip6_client(&args)), &sink).await
             {
                 // The BBMD's host name, if it has one, and its answer to the
@@ -351,7 +351,7 @@ pub(crate) async fn finish_build<T: TransportPort + 'static>(
     sink: &EventSink,
 ) -> Option<BACnetClient<T>> {
     match builder.await {
-        Ok(mut client) if sink.is_cancelled() => {
+        Ok(client) if sink.is_cancelled() => {
             if let Err(error) = client.stop().await {
                 tracing::warn!("client stop: {error}");
             }
@@ -398,7 +398,8 @@ async fn resolved(resolving: &mut Option<Resolving<'_>>) -> Result<Vec<u8>, Stri
 ///
 /// The client is shared with the watch list's renewal tasks while the
 /// session runs. The watch worker stops every one of them before it
-/// returns, so the client is this function's alone again when it stops it.
+/// returns; the session then stops the client through the reference it
+/// shares, which closes the transport's sockets whoever still holds it.
 pub(crate) async fn serve<T: TransportPort + 'static>(
     client: BACnetClient<T>,
     style: AddressStyle,
@@ -618,7 +619,11 @@ async fn serve_with<T: TransportPort + 'static>(
             Box::pin(attached(&ops, &sink, &options, (attach_stop_rx, lend)))
         );
     }
-    stop_shared(client).await;
+    // Through the shared reference (#2637): a renewal task that still
+    // holds the client finds it stopped, and lets go as it ends.
+    if let Err(error) = client.stop().await {
+        tracing::warn!("client stop: {error}");
+    }
 }
 
 /// The write worker's desk, lent to attached agents: the listener's end
@@ -664,47 +669,6 @@ async fn attached<T: TransportPort + 'static>(
     _options: &SessionOptions,
     _: (mpsc::Receiver<()>, ()),
 ) {
-}
-
-/// How long [`stop_shared`] waits quietly for the renewal tasks to let go
-/// of the client, and then how long more after warning.
-const RELEASE_WAIT: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(10));
-
-/// Stop the client once no renewal task holds it.
-///
-/// The watch worker has told every renewal task to stop before this runs,
-/// and a stopping task lets go of the client as it ends. Dropping the client
-/// instead of stopping it would leave the transport's sockets to whatever
-/// task still held them, so a reconnect could find the port taken: this
-/// waits for the tasks, warning after a second. Only a task that never
-/// ends would make it give up, with an error, after the longer wait.
-async fn stop_shared<T: TransportPort + 'static>(mut client: Arc<BACnetClient<T>>) {
-    let start = Instant::now();
-    let mut warned = false;
-    loop {
-        match Arc::try_unwrap(client) {
-            Ok(mut owned) => {
-                if let Err(error) = owned.stop().await {
-                    tracing::warn!("client stop: {error}");
-                }
-                return;
-            }
-            Err(shared) => client = shared,
-        }
-        let waited = start.elapsed();
-        if waited >= RELEASE_WAIT.0 + RELEASE_WAIT.1 {
-            tracing::error!(
-                "a COV renewal task still holds the client after {} s; dropping it unstopped",
-                waited.as_secs()
-            );
-            return;
-        }
-        if waited >= RELEASE_WAIT.0 && !warned {
-            warned = true;
-            tracing::warn!("waiting for a COV renewal task to release the client");
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
 }
 
 fn far_future() -> Instant {

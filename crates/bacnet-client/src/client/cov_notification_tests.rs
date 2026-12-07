@@ -89,7 +89,7 @@ async fn cov_notification_channel_uses_configured_capacity() {
         );
     }
     let (transport, _) = LoopbackTransport::pair(vec![0x20], vec![0x21]);
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(transport)
         .cov_channel_capacity(1)
         .build()
@@ -111,7 +111,7 @@ async fn unconfirmed_cov_notification_includes_source_and_delivery() {
     let (client_transport, mut peer_transport) =
         LoopbackTransport::pair(client_mac.clone(), peer_mac.clone());
     let mut _peer_rx = peer_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -161,7 +161,7 @@ async fn confirmed_cov_notification_enqueues_and_sends_simple_ack() {
     let (client_transport, mut peer_transport) =
         LoopbackTransport::pair(client_mac.clone(), peer_mac.clone());
     let mut peer_rx = peer_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -222,7 +222,7 @@ async fn confirmed_cov_notification_routes_ack_to_npdu_source() {
     let (client_transport, mut router_transport) =
         LoopbackTransport::pair(client_mac.clone(), router_mac.clone());
     let mut router_rx = router_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -293,7 +293,7 @@ async fn confirmed_cov_notification_ack_policy_can_reject() {
     let (client_transport, mut peer_transport) =
         LoopbackTransport::pair(client_mac.clone(), peer_mac.clone());
     let mut peer_rx = peer_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .confirmed_cov_notification_ack_policy(|received| {
             assert_eq!(received.delivery(), CovNotificationDelivery::Confirmed);
@@ -351,7 +351,7 @@ async fn confirmed_cov_notification_ack_policy_can_suppress_response() {
     let (client_transport, mut peer_transport) =
         LoopbackTransport::pair(client_mac.clone(), peer_mac.clone());
     let mut peer_rx = peer_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .confirmed_cov_notification_ack_policy(|_| ConfirmedCOVNotificationResponse::NoResponse)
         .build()

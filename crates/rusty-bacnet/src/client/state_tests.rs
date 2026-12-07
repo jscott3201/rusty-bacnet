@@ -193,29 +193,124 @@ async fn a_dropped_tie_forgets_its_handle_while_the_client_runs() {
     assert!(other.peek(|_| ()).is_none(), "a stop drops the rest");
 }
 
-/// A native stop that fails is recorded by the stop itself, so a stop()
-/// whose waiter went away still leaves the cause (#2617); a later stop,
-/// once the stray reference is gone, finishes.
+/// A stray reference to the low-level client, as a task a watch's hub
+/// aborted may hold a moment after its hub ended, no longer fails the stop
+/// (#2637): the stop goes through the shared reference, the client is
+/// stopped, and the stray holder's confirmed request is refused as one to a
+/// stopped client, with nothing sent.
 #[tokio::test]
-async fn a_failed_native_stop_is_recorded_without_a_waiter() {
+async fn a_stray_reference_does_not_hold_up_the_stop() {
     let state = running_client().await;
     let held = state.hold_core_for_test().await.expect("started");
-    state.closing.store(true, Ordering::Release);
-    let task = tokio::spawn(stop_native(Arc::clone(&state)));
-    let error = timeout(Duration::from_secs(3), task)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap_err();
-    assert!(error.to_string().contains("references remain"), "{error}");
-    assert!(
-        matches!(state.liveness(), Liveness::Failed(cause) if cause.contains("references remain"))
-    );
-    drop(held);
     timeout(Duration::from_secs(3), close(Arc::clone(&state)))
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(state.liveness(), Liveness::Stopped);
+    let refused = held
+        .read_property(
+            &[127, 0, 0, 1, 0xBA, 0xC0][..],
+            bacnet_types::primitives::ObjectIdentifier::new(
+                bacnet_types::enums::ObjectType::DEVICE,
+                1,
+            )
+            .unwrap(),
+            bacnet_types::enums::PropertyIdentifier::OBJECT_NAME,
+            None,
+        )
+        .await;
+    assert!(
+        matches!(&refused, Err(Error::State(Lifecycle::Closed, _))),
+        "{refused:?}"
+    );
+}
+
+/// What the stubborn link's stop says.
+const STUCK: &str = "the link would not stop";
+
+/// A standalone client on the shared test link, whose stop is told to
+/// `entered`, then waits at `gate` for a permit and fails while `failing`
+/// is set, as a real link's stop can.
+async fn client_on_a_stubborn_link(
+    gate: &Arc<tokio::sync::Semaphore>,
+    failing: &Arc<AtomicBool>,
+    entered: &Arc<Notify>,
+) -> ClientInner {
+    use bacnet_transport::test_transport::{StartMode, TestTransport};
+    pyo3::Python::initialize();
+    let (gate, failing, entered) = (gate.clone(), failing.clone(), entered.clone());
+    let link = TestTransport::builder()
+        .local_mac(&[0x01])
+        .start(StartMode::Fresh(64))
+        .before_stop(move || {
+            let (gate, failing, entered) = (gate.clone(), failing.clone(), entered.clone());
+            async move {
+                entered.notify_one();
+                gate.acquire().await.expect("the gate stays open").forget();
+                if failing.load(Ordering::Acquire) {
+                    return Err(Error::Transport(std::io::Error::other(STUCK)));
+                }
+                Ok(())
+            }
+        })
+        .build();
+    let core = bacnet_client::client::BACnetClient::generic_builder()
+        .transport(crate::app_transport::AppTransport::Test(Box::new(link)))
+        .build()
+        .await
+        .unwrap();
+    let state = Arc::new(ClientState::default());
+    *state.client.write().await = Some(Started::new(
+        core,
+        bacnet_ops::WritePolicy::default(),
+        bacnet_ops::ResolveScope::Local,
+    ));
+    state
+}
+
+/// A native stop whose link fails to stop records the failure itself, so a
+/// stop() whose waiter went away still leaves the cause, for an endpoint
+/// asked for a client and for the next stop (#2617). The client stays
+/// closed to operations; the next stop() reports the failed one, and one
+/// after it, once the link stops, finishes.
+#[tokio::test]
+async fn a_failed_native_stop_is_recorded_without_a_waiter() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let failing = Arc::new(AtomicBool::new(true));
+    let entered = Arc::new(Notify::new());
+    let state = client_on_a_stubborn_link(&gate, &failing, &entered).await;
+    let waiter = tokio::spawn(close(Arc::clone(&state)));
+    timeout(Duration::from_secs(3), entered.notified())
+        .await
+        .expect("the stop reached the link");
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
+    gate.add_permits(1);
+    timeout(Duration::from_secs(3), async {
+        while !matches!(state.liveness(), Liveness::Failed(cause) if cause.contains(STUCK)) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("not recorded: {:?}", state.liveness()));
+    assert!(state.client.read().await.is_some());
+    assert!(state.closing.load(Ordering::Acquire));
+    assert!(started(&state).await.is_err());
+
+    // Bounded: a regression that stopped the link again here would wait at
+    // the gate, which has no permit left.
+    let error = timeout(Duration::from_secs(3), close(Arc::clone(&state)))
+        .await
+        .expect("the second stop reports the first without waiting")
+        .unwrap_err();
+    assert!(error.to_string().contains(STUCK), "{error}");
+    failing.store(false, Ordering::Release);
+    gate.add_permits(1);
+    timeout(Duration::from_secs(3), close(Arc::clone(&state)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(state.client.read().await.is_none());
     assert_eq!(state.liveness(), Liveness::Stopped);
 }
 

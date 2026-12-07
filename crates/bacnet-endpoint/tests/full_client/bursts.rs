@@ -211,7 +211,7 @@ async fn no_burst_of_any_kind_or_size_ends_the_session() {
                 .expect(&what);
 
             drop(client);
-            let mut other = other;
+            let other = other;
             other.stop().await.unwrap();
             stop(lab).await;
         }
@@ -255,7 +255,7 @@ async fn a_client_read_completes_through_a_flood_of_stray_answers() {
 async fn reads_in_flight_complete_during_a_thousand_frame_i_am_burst() {
     let lab = burst_lab(SMALL).await;
     let client = lab.session.client().unwrap();
-    let mut other = other_client(&lab.wire).await;
+    let other = other_client(&lab.wire).await;
     let (node, peer) = (Wire::mac(NODE), Wire::mac(PEER));
 
     lab.wire.hold(&node);

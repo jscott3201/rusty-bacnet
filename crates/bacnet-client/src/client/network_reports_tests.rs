@@ -81,7 +81,7 @@ async fn a_reject_reaches_the_path_limits_and_the_subscribers() {
             network: DNET,
         })
     );
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
 }
 
@@ -89,7 +89,7 @@ async fn a_reject_reaches_the_path_limits_and_the_subscribers() {
 async fn directed_router_discovery_collects_only_the_selected_local_station() {
     use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
     let (transport, inbound, mut outbound) = harness(&[1], 1486);
-    let mut client = BACnetClient::start(ClientConfig::default(), transport)
+    let client = BACnetClient::start(ClientConfig::default(), transport)
         .await
         .unwrap();
     let send_replies = async {

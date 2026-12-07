@@ -47,6 +47,6 @@ async fn reason_4_during_segmented_send_prevents_window_retransmission() {
             .is_err()
     );
 
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
 }

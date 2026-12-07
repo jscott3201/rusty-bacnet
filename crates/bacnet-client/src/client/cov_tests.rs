@@ -179,7 +179,7 @@ async fn subscribe_cov_to_device_uses_routed_addressing() {
     let (client_transport, mut router_transport) =
         LoopbackTransport::pair(client_mac.clone(), router_mac.clone());
     let mut router_rx = router_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2000)
         .build()
@@ -239,7 +239,7 @@ async fn unsubscribe_cov_to_device_uses_routed_addressing() {
     let (client_transport, mut router_transport) =
         LoopbackTransport::pair(client_mac.clone(), router_mac.clone());
     let mut router_rx = router_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2000)
         .build()
@@ -295,7 +295,7 @@ async fn subscribe_cov_property_sends_property_request() {
     let (client_transport, mut device_transport) =
         LoopbackTransport::pair(client_mac.clone(), device_mac.clone());
     let mut device_rx = device_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2000)
         .build()
@@ -356,7 +356,7 @@ async fn subscribe_cov_property_to_device_uses_routed_addressing() {
     let (client_transport, mut router_transport) =
         LoopbackTransport::pair(client_mac.clone(), router_mac.clone());
     let mut router_rx = router_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2000)
         .build()
@@ -429,7 +429,7 @@ async fn unsubscribe_cov_property_sends_cancellation() {
     let (client_transport, mut device_transport) =
         LoopbackTransport::pair(client_mac.clone(), device_mac.clone());
     let mut device_rx = device_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2000)
         .build()
@@ -485,7 +485,7 @@ async fn unsubscribe_cov_property_to_device_uses_routed_addressing() {
     let (client_transport, mut router_transport) =
         LoopbackTransport::pair(client_mac.clone(), router_mac.clone());
     let mut router_rx = router_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2000)
         .build()

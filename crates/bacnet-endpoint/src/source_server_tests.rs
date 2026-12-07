@@ -437,7 +437,7 @@ async fn the_servers_dcc_reaches_the_audited_client() {
     assert_eq!(record.result, None);
     drop(exempt);
     session.stop().await.unwrap();
-    let mut controller = controller;
+    let controller = controller;
     controller.stop().await.unwrap();
     sink.stop().await.unwrap();
     peer.stop().await.unwrap();

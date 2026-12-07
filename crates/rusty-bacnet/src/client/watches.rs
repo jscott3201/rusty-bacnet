@@ -30,10 +30,6 @@ use crate::high_level::{Ended, OpsClient, WatchShared};
 /// whole time with its retries.
 pub(crate) const END_WAIT: Duration = Duration::from_secs(5);
 
-/// How long a stop waits, after its watches ended, for their hubs' last
-/// tasks to let go of the client (see [`ClientState::end_watches`]).
-pub(super) const SETTLE: Duration = Duration::from_secs(2);
-
 /// What names one watch among its client's.
 pub(crate) type WatchId = u64;
 
@@ -43,9 +39,6 @@ pub(crate) struct Watches {
     /// A std mutex, held only to add, remove or take entries.
     live: std::sync::Mutex<HashMap<WatchId, Arc<WatchShared>>>,
     next: AtomicU64,
-    /// A watch was made since the last stop: its hub's tasks may still be
-    /// letting go of the client when the stop takes it.
-    made: AtomicBool,
 }
 
 impl ClientState {
@@ -53,7 +46,6 @@ impl ClientState {
     fn keep_watch(&self, watch: Arc<WatchShared>) -> WatchId {
         let watches = &self.watches;
         let id = watches.next.fetch_add(1, Ordering::Relaxed);
-        watches.made.store(true, Ordering::Release);
         watches.live.locked().insert(id, watch);
         id
     }
@@ -81,11 +73,11 @@ impl ClientState {
 
     /// A stop's first step for watches: end every watch left, then shut
     /// every hub of `high`, the started high-level client, all at once,
-    /// each waiting up to `wait` for its cancels. True when a watch was
-    /// made since the last stop: a hub that gave up on a silent device
-    /// aborted its subscriptions' renewal tasks, and the runtime drops
-    /// those, with their hold on the client, a moment after.
-    pub(super) async fn end_watches(&self, wait: Duration, high: Option<OpsClient>) -> bool {
+    /// each waiting up to `wait` for its cancels. A hub that gave up on a
+    /// silent device aborted its subscriptions' renewal tasks, and the
+    /// runtime drops those, with their hold on the client, a moment after:
+    /// the stop that follows doesn't wait for them (#2637).
+    pub(super) async fn end_watches(&self, wait: Duration, high: Option<OpsClient>) {
         let live: Vec<Arc<WatchShared>> = {
             let mut live = self.watches.live.locked();
             live.drain().map(|(_, watch)| watch).collect()
@@ -97,7 +89,6 @@ impl ClientState {
             high.shutdown_watches(wait).await;
         }
         drop(live);
-        self.watches.made.swap(false, Ordering::AcqRel)
     }
 }
 

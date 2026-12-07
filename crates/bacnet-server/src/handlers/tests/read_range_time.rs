@@ -428,7 +428,7 @@ async fn client_accepts_by_time_ack_and_continues_by_returned_sequence() {
         server_transport.stop().await.unwrap();
     });
 
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2_000)
         .build()

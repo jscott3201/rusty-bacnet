@@ -211,7 +211,7 @@ async fn exercise(confirmed: bool, selected: bool, lists: bool, files: bool) {
         .build()
         .await
         .unwrap();
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .build()

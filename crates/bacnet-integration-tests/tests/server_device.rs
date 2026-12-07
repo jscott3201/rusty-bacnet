@@ -113,7 +113,7 @@ async fn a_peer_reads_the_input_and_commands_the_output() {
     let mut child = Interactive::start(binary(), &[]).unwrap();
     let address = ready(&child).await;
     let device = mac(address);
-    let mut client = client().await;
+    let client = client().await;
 
     // The value the application supplied at start, and the served names.
     assert_eq!(

@@ -766,3 +766,6 @@ async fn what_a_full_queue_cannot_take_is_aborted_and_counted() {
     assert_eq!(drops, 2);
     lab.client.stop().await.unwrap();
 }
+
+#[path = "request_reassembly_stop_tests.rs"]
+mod stop_tests;

@@ -74,7 +74,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     /// runtime.block_on(Box::pin(async {
-    ///     let mut client = BACnetClient::bip_builder()
+    ///     let client = BACnetClient::bip_builder()
     ///         .interface(Ipv4Addr::LOCALHOST)
     ///         .port(0)
     ///         .build()
@@ -118,7 +118,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 /// let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
 /// runtime.block_on(Box::pin(async {
 ///     let (ours, _peer) = LoopbackTransport::pair(vec![1], vec![2]);
-///     let mut client = BACnetClient::generic_builder()
+///     let client = BACnetClient::generic_builder()
 ///         .transport(AnyTransport::Loopback(ours))
 ///         .build()
 ///         .await?;

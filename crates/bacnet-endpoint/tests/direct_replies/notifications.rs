@@ -41,7 +41,7 @@ async fn client_cov_ack_reject_silence_and_stale_application_delivery() {
         3 => ConfirmedCOVNotificationResponse::NoResponse,
         _ => ConfirmedCOVNotificationResponse::Ack,
     });
-    let mut client = BACnetClient::start_with_options(ClientConfig::default(), port, options)
+    let client = BACnetClient::start_with_options(ClientConfig::default(), port, options)
         .await
         .unwrap();
     let mut notifications = client.cov_notifications();
@@ -89,7 +89,7 @@ async fn client_cov_ack_reject_silence_and_stale_application_delivery() {
 async fn client_event_ack_malformed_reject_and_segmented_reject() {
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut client = BACnetClient::start(ClientConfig::default(), port)
+    let client = BACnetClient::start(ClientConfig::default(), port)
         .await
         .unwrap();
     let mut events = client.event_notifications();

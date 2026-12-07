@@ -334,7 +334,7 @@ async fn acknowledge_alarm_returns_simple_ack() {
     use bacnet_types::primitives::BACnetTimeStamp;
 
     let mut server = make_acknowledge_alarm_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
     let server_mac = server.local_mac().to_vec();
 
     let ai_oid = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap();

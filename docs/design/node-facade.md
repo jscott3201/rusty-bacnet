@@ -580,7 +580,9 @@ Expectations, each run with `rp,wp,rpm,node` and `aim=none`:
   every row within the current-thread floor (4 to 10 instructions).
 - **5b, 14b:** no library code on a request path changes.
 - **PR 10** (`BACnetClient::stop(&self)`): the client's task handles move
-  behind a lock that the request path must not read.
+  behind one pointer, with no lock, which the request path doesn't read;
+  the transaction state machine gains a `stopped` flag that only the cold
+  refusal reads. The client struct shrinks by two pointers.
 - **14a:** construction only, but `ClientConfig` and `ServerConfig` change
   shape again.
 - PR 6 changes no code (the build only). PR 7 is on no counted row; the

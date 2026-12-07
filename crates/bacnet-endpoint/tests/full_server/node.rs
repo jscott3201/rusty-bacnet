@@ -183,7 +183,7 @@ async fn an_operator_override() {
         mut session,
         client,
         mut peer,
-        mut other,
+        other,
         node_link,
         ..
     } = dcc_lab(SessionConfig::default()).await;

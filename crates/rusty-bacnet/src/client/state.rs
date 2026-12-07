@@ -25,11 +25,22 @@ mod watches_tests;
 
 #[cfg(test)]
 impl ClientState {
-    /// Another reference to the started low-level client, so a test can
-    /// make its stop fail as a stray reference would.
+    /// Another reference to the started low-level client, as a stray one
+    /// a stop must not wait for.
     pub(crate) async fn hold_core_for_test(&self) -> Option<Arc<CoreClient>> {
         let slot = self.client.read().await;
         slot.as_ref().map(|started| Arc::clone(&started.core))
+    }
+
+    /// Make the next stop fail with `cause`, as a standalone client's does
+    /// when its link won't stop: a seated client's own stop no longer
+    /// fails (#2637), so an endpoint's handling of one is tested this way.
+    pub(crate) async fn fail_next_stop_for_test(&self, cause: &'static str) {
+        self.closing.store(true, Ordering::Release);
+        let failing = crate::py_async::in_runtime(|| {
+            tokio::spawn(async move { Err(Error::Transport(std::io::Error::other(cause))) })
+        });
+        *self.shutdown.lock().await = Some(failing);
     }
 }
 
@@ -39,7 +50,7 @@ impl ClientState {
 pub(super) struct Started {
     core: Arc<CoreClient>,
     /// `None` only once a stop has begun: the high-level client lets go of
-    /// the low-level one first, so the stop can own it.
+    /// the low-level one first, so nothing of it outlives the stop.
     high: Option<OpsClient>,
 }
 
@@ -69,22 +80,12 @@ impl Started {
 
     /// Stop the low-level client, once the high-level one has let go of
     /// it. A failed stop leaves the client closed to new operations (see
-    /// [`close`]), so the high-level client isn't needed again. With
-    /// `settle`, a watch was made since the last stop: the tasks its hub
-    /// aborted may hold the client a moment longer, so the stop waits up
-    /// to [`SETTLE`](super::watches::SETTLE) for them to go.
-    async fn stop(&mut self, settle: bool) -> Result<(), Error> {
+    /// [`close`]), so the high-level client isn't needed again. The stop
+    /// goes through the shared reference (#2637): a task a watch's hub
+    /// aborted may still hold the client a moment, and finds it stopped.
+    async fn stop(&mut self) -> Result<(), Error> {
         self.high = None;
-        if settle {
-            let until = tokio::time::Instant::now() + super::watches::SETTLE;
-            while Arc::get_mut(&mut self.core).is_none() && tokio::time::Instant::now() < until {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-        }
-        let core = Arc::get_mut(&mut self.core).ok_or_else(|| {
-            Error::limit_reached("cannot stop BACnetClient while high-level references remain")
-        })?;
-        core.stop().await
+        self.core.stop().await
     }
 }
 
@@ -436,10 +437,10 @@ async fn stop_native(state: ClientInner) -> Result<(), Error> {
     // go first. A watch's iterator ends at once; the hubs' cancels get a
     // bounded wait.
     let high = client.as_ref().and_then(|started| started.high.clone());
-    let settle = state.end_watches(super::watches::END_WAIT, high).await;
+    state.end_watches(super::watches::END_WAIT, high).await;
     state.drop_handles();
     if let Some(started) = client.as_mut()
-        && let Err(error) = started.stop(settle).await
+        && let Err(error) = started.stop().await
     {
         // Recorded here, so a stop() whose waiter was cancelled still
         // leaves the cause for an endpoint asked for a client (#2617).

@@ -206,7 +206,7 @@ fn alarm_request(
 #[tokio::test(start_paused = true)]
 async fn object_mgmt_create_preserves_specifiers_initial_values_and_decodes_reply() {
     for routed in [true, false] {
-        let (mut client, mut peer) = site(routed).await;
+        let (client, mut peer) = site(routed).await;
         for (specifier, values, reply) in [
             (
                 ObjectSpecifier::Type(ObjectType::MULTI_STATE_VALUE),
@@ -253,7 +253,7 @@ async fn object_mgmt_create_preserves_specifiers_initial_values_and_decodes_repl
 #[tokio::test(start_paused = true)]
 async fn object_mgmt_delete_preserves_identity_and_local_fallback() {
     for routed in [true, false] {
-        let (mut client, mut peer) = site(routed).await;
+        let (client, mut peer) = site(routed).await;
         let to = client.resolve_device(INSTANCE).await.unwrap();
         let (result, ()) = tokio::join!(client.delete_object(&to, object()), async {
             let request = peer.request(ConfirmedServiceChoice::DELETE_OBJECT).await;
@@ -274,7 +274,7 @@ async fn object_mgmt_delete_preserves_identity_and_local_fallback() {
 #[tokio::test(start_paused = true)]
 async fn object_mgmt_alarm_preserves_every_field_and_timestamp_choice() {
     for routed in [true, false] {
-        let (mut client, mut peer) = site(routed).await;
+        let (client, mut peer) = site(routed).await;
         for (index, (timestamp, acknowledged_at)) in [
             (BACnetTimeStamp::SequenceNumber(65535), time()),
             (time(), date_time()),
@@ -304,7 +304,7 @@ async fn object_mgmt_alarm_preserves_every_field_and_timestamp_choice() {
 
 #[tokio::test(start_paused = true)]
 async fn object_mgmt_routed_structured_error_protocol_error_reject_and_abort_survive() {
-    let (mut client, mut peer) = site(true).await;
+    let (client, mut peer) = site(true).await;
     let to = client.resolve_device(INSTANCE).await.unwrap();
     let (result, ()) = tokio::join!(
         client.create_object(&to, ObjectSpecifier::Identifier(object()), initial_values()),
@@ -391,7 +391,7 @@ async fn object_mgmt_routed_structured_error_protocol_error_reject_and_abort_sur
 
 #[tokio::test(start_paused = true)]
 async fn object_mgmt_unknown_device_and_oversized_alarm_send_nothing() {
-    let (mut client, mut peer) = site(true).await;
+    let (client, mut peer) = site(true).await;
     let mut request = alarm_request(0, time(), date_time());
     // An instance the table doesn't hold has no station, so nothing is sent.
     assert!(client.resolve_device(INSTANCE + 1).await.is_err());

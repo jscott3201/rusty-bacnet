@@ -108,7 +108,7 @@ async fn max_retry_budget_sends_exactly_255_retransmissions() {
             .with_apdu_retries(u8::MAX),
         ..ClientConfig::default()
     };
-    let mut client = BACnetClient::start(config, client_transport).await.unwrap();
+    let client = BACnetClient::start(config, client_transport).await.unwrap();
     let drain = tokio::spawn(async move {
         let mut requests = 0usize;
         while let Ok(Some(received)) = timeout(Duration::from_millis(50), server_rx.recv()).await {
@@ -157,7 +157,7 @@ async fn retry_send_failure_precedes_final_timeout_indication() {
             .with_apdu_retries(1),
         ..ClientConfig::default()
     };
-    let mut client = BACnetClient::start(config, transport).await.unwrap();
+    let client = BACnetClient::start(config, transport).await.unwrap();
     release_retry.notify_one();
 
     let result = timeout(
@@ -249,7 +249,7 @@ async fn blocked_retry_does_not_block_segment_admission_or_cancel_on_send_failur
         other => panic!("expected final SegmentAck, got {other:?}"),
     }
 
-    let (mut client, result) = timeout(Duration::from_secs(1), request)
+    let (client, result) = timeout(Duration::from_secs(1), request)
         .await
         .expect("request did not complete")
         .unwrap();

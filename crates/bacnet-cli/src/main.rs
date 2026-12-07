@@ -420,7 +420,7 @@ async fn execute_command<T: TransportPort + 'static>(
 
 /// Run the one-shot command and stop the client.
 async fn run<T: TransportPort + 'static>(
-    mut client: BACnetClient<T>,
+    client: BACnetClient<T>,
     cli: &Cli,
     format: OutputFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -724,7 +724,7 @@ async fn cli_main(cli: Box<Cli>) -> CliResult {
             std::process::exit(1);
         }
     } else if args.ipv6 {
-        let mut client = transport::build_bip6_client(&args).await?;
+        let client = transport::build_bip6_client(&args).await?;
         // Broadcasts reach the remote network once the BBMD has taken the
         // registration (#2365, #2388).
         if let Some(foreign) = &args.bip6_foreign_device {
@@ -741,7 +741,7 @@ async fn cli_main(cli: Box<Cli>) -> CliResult {
         }
         boxed(|| run(client, &cli, format)).await?;
     } else {
-        let mut client = transport::build_bip_client(&args).await?;
+        let client = transport::build_bip_client(&args).await?;
         let cmd = cli.command.as_ref().expect("a command after parsing");
         // Broadcasts reach the remote network once the BBMD has taken the
         // registration (#938).

@@ -125,7 +125,7 @@ async fn finish(
     task: JoinHandle<(BACnetClient<LoopbackTransport>, Result<Bytes, Error>)>,
     expected_payload: &[u8],
 ) {
-    let (mut client, result) = timeout(Duration::from_secs(2), task)
+    let (client, result) = timeout(Duration::from_secs(2), task)
         .await
         .unwrap()
         .unwrap();

@@ -234,6 +234,60 @@ async fn sc_stop_before_start_lets_go_of_the_socket() {
     assert!(stopped_start(transport.start().await));
 }
 
+/// A second start on a running transport is refused before it touches
+/// anything (#2637): the connection and the NPDU admission stay the running
+/// ones, so a later send still reaches the hub and a later NPDU from the
+/// hub still reaches the first start's receiver.
+#[tokio::test]
+async fn sc_a_second_start_leaves_the_running_transport_as_it_was() {
+    let (ws_client, ws_hub) = LoopbackWebSocket::pair();
+    let mut transport = ScTransport::new(ws_client, [0x01; 6]).with_device_uuid([1; 16]);
+    let hub = tokio::spawn(async move {
+        hub_accept(&ws_hub, [0x10; 6]).await;
+        ws_hub
+    });
+    let mut rx = transport.start().await.unwrap();
+    let ws_hub = hub.await.unwrap();
+    let connection = Arc::clone(transport.connection().unwrap());
+    let refused = transport.start().await;
+    assert!(
+        matches!(&refused, Err(Error::State(Lifecycle::AlreadyStarted, _))),
+        "{refused:?}"
+    );
+    assert!(Arc::ptr_eq(transport.connection().unwrap(), &connection));
+
+    transport
+        .send_unicast(&[0x01, 0x00], &[0x20; 6])
+        .await
+        .unwrap();
+    let sent = timeout(Duration::from_secs(1), ws_hub.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let sent = decode_sc_message(&sent).unwrap();
+    assert_eq!(sent.function, ScFunction::EncapsulatedNpdu);
+    assert_eq!(&sent.payload[..], &[0x01, 0x00]);
+
+    let relayed = ScMessage {
+        function: ScFunction::EncapsulatedNpdu,
+        message_id: 0x77,
+        originating_vmac: Some([0x20; 6]),
+        destination_vmac: None,
+        dest_options: Vec::new(),
+        data_options: Vec::new(),
+        payload: Bytes::from_static(&[0x01, 0x00]),
+    };
+    let mut buf = BytesMut::new();
+    encode_sc_message(&mut buf, &relayed);
+    ws_hub.send(&buf).await.unwrap();
+    let received = timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .expect("the first start's receiver is still fed");
+    assert_eq!(&received.npdu[..], &[0x01, 0x00]);
+    transport.stop().await.unwrap();
+}
+
 /// A transport stopped after it ran doesn't start again either, and says
 /// why rather than that it is already running.
 #[tokio::test]

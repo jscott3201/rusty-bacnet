@@ -45,7 +45,7 @@ async fn an_audited_operation_cut_off_by_a_stop_is_recorded_unless_the_session_s
             // the client stops.
             read.abort();
             let _ = read.await;
-            let Ok(mut client) = Arc::try_unwrap(client) else {
+            let Ok(client) = Arc::try_unwrap(client) else {
                 panic!("the read's task let its client go")
             };
             if cut == "client stop" {

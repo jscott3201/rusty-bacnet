@@ -271,7 +271,7 @@ async fn read_all(
 async fn reads_a_wrapped_log_from_the_oldest_record_and_resumes_from_its_checkpoint() {
     let mut log = FakeLog::new(TOP - 12, 20, 5);
     log.log(20);
-    let (mut client, device, log) = device(log).await;
+    let (client, device, log) = device(log).await;
 
     let (read, pages) = read_all(&client, LogCursor::Oldest, 20).await.unwrap();
     let expected: Vec<u64> = (TOP - 11..=TOP).chain(1..=8).collect();
@@ -302,7 +302,7 @@ async fn reads_a_wrapped_log_from_the_oldest_record_and_resumes_from_its_checkpo
 
 #[tokio::test]
 async fn an_empty_log_reads_as_one_done_page_resuming_at_the_next_number() {
-    let (mut client, _device, log) = device(FakeLog::new(41, 10, 5)).await;
+    let (client, _device, log) = device(FakeLog::new(41, 10, 5)).await;
     let page = client
         .read_log_page(&DEVICE_MAC, trend_log(), LogCursor::Oldest, 10)
         .await
@@ -319,7 +319,7 @@ async fn an_empty_log_reads_as_one_done_page_resuming_at_the_next_number() {
 async fn a_checkpoint_the_log_no_longer_holds_restarts_from_the_oldest_with_a_gap() {
     let mut log = FakeLog::new(0, 10, 50);
     log.log(30);
-    let (mut client, _device, _log) = device(log).await;
+    let (client, _device, _log) = device(log).await;
     let page = client
         .read_log_page(&DEVICE_MAC, trend_log(), LogCursor::Sequence(12), 50)
         .await
@@ -355,7 +355,7 @@ async fn a_clamping_device_reads_correctly_up_to_its_wrap_and_then_fails() {
     let mut log = FakeLog::new(TOP - 30, 20, 5);
     log.clamp_across_wrap = true;
     log.log(20);
-    let (mut client, _device, log) = device(log).await;
+    let (client, _device, log) = device(log).await;
     let (read, pages) = read_all(&client, LogCursor::Oldest, 20).await.unwrap();
     assert_eq!(read, (TOP - 29..=TOP - 10).collect::<Vec<_>>());
     let checkpoint = pages.last().unwrap().next;
@@ -383,7 +383,7 @@ async fn a_device_that_clamps_past_its_wrap_fails_as_not_advancing_and_reads_by_
     let mut log = FakeLog::new(TOP - 6, 20, 5);
     log.clamp_across_wrap = true;
     log.log(20);
-    let (mut client, device, _log) = device(log).await;
+    let (client, device, _log) = device(log).await;
 
     let error = read_all(&client, LogCursor::Oldest, 50).await.unwrap_err();
     assert!(
@@ -410,7 +410,7 @@ async fn a_record_logged_between_the_count_reads_does_not_hide_the_oldest() {
     let mut log = FakeLog::new(0, 50, 50);
     log.log(5);
     log.log_on_count_read = 1;
-    let (mut client, device, _log) = device(log).await;
+    let (client, device, _log) = device(log).await;
     let page = client
         .read_log_page(&DEVICE_MAC, trend_log(), LogCursor::Oldest, 50)
         .await
@@ -430,7 +430,7 @@ async fn a_full_log_that_drops_the_oldest_while_read_restarts_with_a_gap() {
         let mut log = FakeLog::new(0, 10, 50);
         log.log(30);
         log.log_before_range = std::iter::repeat_n(1, drops as usize).collect();
-        let (mut client, _device, _log) = device(log).await;
+        let (client, _device, _log) = device(log).await;
         let page = client
             .read_log_page(&DEVICE_MAC, trend_log(), LogCursor::Oldest, 50)
             .await
@@ -455,7 +455,7 @@ async fn a_full_log_that_drops_the_oldest_while_read_restarts_with_a_gap() {
     let mut log = FakeLog::new(0, 10, 50);
     log.log(30);
     log.log_before_range = std::iter::repeat_n(1, 10).collect();
-    let (mut client, device, _log) = device(log).await;
+    let (client, device, _log) = device(log).await;
     let error = client
         .read_log_page(&DEVICE_MAC, trend_log(), LogCursor::Oldest, 50)
         .await
@@ -473,7 +473,7 @@ async fn records_logged_after_an_empty_page_are_read_in_the_same_call() {
     let mut log = FakeLog::new(0, 50, 50);
     log.log(5);
     log.log_on_count_read = 2;
-    let (mut client, device, _log) = device(log).await;
+    let (client, device, _log) = device(log).await;
     let page = client
         .read_log_page(&DEVICE_MAC, trend_log(), LogCursor::Sequence(6), 50)
         .await
@@ -492,7 +492,7 @@ async fn a_device_numbering_through_zero_fails_from_the_oldest_and_reads_by_posi
     let mut log = FakeLog::new(TOP - 2, 20, 50);
     log.zero_after_wrap = true;
     log.log(8);
-    let (mut client, _device, _log) = device(log).await;
+    let (client, _device, _log) = device(log).await;
     let error = client
         .read_log_page(&DEVICE_MAC, trend_log(), LogCursor::Oldest, 50)
         .await
@@ -514,7 +514,7 @@ async fn a_page_numbered_from_zero_after_the_wrap_is_kept_and_listed() {
     let mut log = FakeLog::new(TOP - 2, 20, 50);
     log.zero_after_wrap = true;
     log.log(8);
-    let (mut client, _device, _log) = device(log).await;
+    let (client, _device, _log) = device(log).await;
     // The standard's successor of the top is 1; this device calls it 0.
     let page = client
         .read_log_page(&DEVICE_MAC, trend_log(), LogCursor::Sequence(1), 50)
@@ -539,7 +539,7 @@ async fn a_page_numbered_from_zero_after_the_wrap_is_kept_and_listed() {
 async fn by_time_reads_records_newer_than_the_reference_then_by_sequence() {
     let mut log = FakeLog::new(100, 50, 3);
     log.log(10);
-    let (mut client, device, _log) = device(log).await;
+    let (client, device, _log) = device(log).await;
     // Records are a second apart from 09:00:00; ask for those after :05.
     let (read, pages) = read_all(&client, LogCursor::Time(DATE, time_of(5)), 10)
         .await
@@ -560,7 +560,7 @@ async fn by_time_reads_records_newer_than_the_reference_then_by_sequence() {
 
 #[tokio::test]
 async fn a_log_reader_refuses_a_non_log_object_and_a_bad_page_size_before_sending() {
-    let (mut client, device, _log) = device(FakeLog::new(0, 1, 1)).await;
+    let (client, device, _log) = device(FakeLog::new(0, 1, 1)).await;
     let analog = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap();
     assert!(
         client
