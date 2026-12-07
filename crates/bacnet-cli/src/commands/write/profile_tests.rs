@@ -262,3 +262,6 @@ fn a_principal_the_ledger_cant_name_is_refused() {
     assert!(!audit.exists(), "the workspace was not opened");
     assert!(loaded_as(WRITE, dir.path(), "ops").is_ok());
 }
+
+#[path = "profile_lend_tests.rs"]
+mod lend;

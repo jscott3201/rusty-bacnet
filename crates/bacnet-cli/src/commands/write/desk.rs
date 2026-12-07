@@ -170,10 +170,10 @@ pub(crate) async fn send<T: TransportPort + 'static>(
         }
         Err(Unplanned::Refused(why)) => {
             let message = format!("{command} was refused: {why}; nothing was sent");
-            let refusal = blocked(command, message);
+            let mut refusal = blocked(command, message);
             let outcome = json!({ "result": "refused", "why": refusal.json() });
             let fields = json!({ "device": device, "outcome": outcome });
-            desk.record(&caller, "write", fields).await;
+            refusal.audit = desk.try_record(&caller, "write", fields).await.err();
             return Err(Box::new(refusal));
         }
     };
@@ -252,7 +252,7 @@ fn for_a_person(command: &'static str, why: String) -> Refusal {
         vec![],
         message,
     );
-    refusal.tier = Some(format!("{:?}", Tier::T3));
+    refusal.tier = Some(Tier::T3);
     refusal
 }
 
@@ -311,29 +311,22 @@ pub(crate) fn open(
         ),
     };
     let message = format!("{command}: {why}; nothing was sent");
-    let refusal = Refusal::because(reason, command, Some(Class::Write), vec![], message);
+    let mut refusal = Refusal::because(reason, command, Some(Class::Write), vec![], message);
     let outcome = json!({ "result": "refused", "why": refusal.json() });
     let caller = OneShot {
         command,
         dangerous: workspace.dangerous,
     };
-    record_now(desk, caller, json!({ "outcome": outcome }));
+    // A record that wasn't written goes with the refusal, which `main`
+    // prints: no log subscriber is set up this early.
+    refusal.audit = recorded_now(desk, caller, json!({ "outcome": outcome })).err();
     Err(refusal)
 }
 
 /// Record a `write` event with `fields` on `desk` now, before any runtime
-/// is built ([`recorded_now`]). A record that wasn't written is printed on
-/// stderr, beside the refusal, since no log subscriber is set up this
-/// early; the refusal stands either way.
-fn record_now(desk: Desk, caller: OneShot, fields: Value) {
-    if let Err(why) = recorded_now(desk, caller, fields) {
-        eprintln!("error: the refusal was not recorded in the audit log: {why}");
-    }
-}
-
-/// [`record_now`]'s record, or why it wasn't written. The audit log writes
-/// on Tokio's blocking pool, so the record runs on a runtime of its own,
-/// on a thread of its own.
+/// is built, or say why it wasn't written. The audit log writes on Tokio's
+/// blocking pool, so the record runs on a runtime of its own, on a thread
+/// of its own.
 fn recorded_now(desk: Desk, caller: OneShot, fields: Value) -> Result<(), String> {
     std::thread::spawn(move || {
         let runtime = (tokio::runtime::Builder::new_current_thread().build())
@@ -345,23 +338,25 @@ fn recorded_now(desk: Desk, caller: OneShot, fields: Value) -> Result<(), String
 }
 
 /// Record `refusal` of `preview` in the audit log: declined when the
-/// person at the terminal didn't confirm it, else refused. Then return it.
+/// person at the terminal didn't confirm it, else refused. Then return it,
+/// saying why when the record wasn't written.
 async fn refused(
     desk: &Desk,
     caller: &OneShot,
     preview: &Preview,
-    refusal: Refusal,
+    mut refusal: Refusal,
 ) -> Box<dyn std::error::Error> {
     let items: Vec<Value> = preview.items.iter().map(item_json).collect();
     let tier = preview.gate.name();
-    if refusal.reason == Reason::NotConfirmed {
+    let recorded = if refusal.reason == Reason::NotConfirmed {
         let fields = json!({ "items": items, "tier": tier, "why": "not confirmed" });
-        desk.record(caller, "declined", fields).await;
+        desk.try_record(caller, "declined", fields).await
     } else {
         let outcome = json!({ "result": "refused", "why": refusal.json() });
         let fields = json!({ "items": items, "tier": tier, "outcome": outcome });
-        desk.record(caller, "write", fields).await;
-    }
+        desk.try_record(caller, "write", fields).await
+    };
+    refusal.audit = recorded.err();
     Box::new(refusal)
 }
 

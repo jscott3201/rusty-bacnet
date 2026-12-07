@@ -248,13 +248,13 @@ pub const NO_WORKSPACE: &str =
 
 impl Desk {
     /// Open `workspace`'s audit log, then take its lock and open its
-    /// ledger, for `origin`'s front end; the one-shot CLI's takes the
-    /// profile to itself too ([`alone`]), since its transport is the one a
-    /// server on the profile has up, idle or not (#2979). Without a
-    /// workspace, when another process holds the lock (or a server the
-    /// profile), or when the ledger file can't be read or is refused
-    /// (#2985), the desk has no ledger and [`missing`](Self::missing) says
-    /// why; the audit log is still open. Without a ledger it records no
+    /// ledger, for `origin`'s front end; the one-shot CLI's first takes the
+    /// profile to itself ([`alone`]), since its transport is the one a
+    /// session on the profile (a TUI's, a server's) has up, idle or not
+    /// (#2979). Without a workspace, when another process holds the lock
+    /// (or a session the profile), or when the ledger file can't be read
+    /// or is refused (#2985), the desk has no ledger and
+    /// [`missing`](Self::missing) says why; the audit log is still open. Without a ledger it records no
     /// write, so it sends none and never writes over a refused file, and it
     /// lets the lock go.
     pub fn open(workspace: Option<&Path>, context: Context, origin: Origin) -> Self {
@@ -282,15 +282,8 @@ impl Desk {
                 return desk;
             }
         }
-        let front_end = origin.front_end.name().to_string();
-        let held = match lock(dir, &front_end) {
-            Ok(held) => held,
-            Err(error) => {
-                tracing::warn!("{error}");
-                desk.missing = error;
-                return desk;
-            }
-        };
+        // The one-shot's hold on the profile first, so that a write racing
+        // a running server's never takes the lock the server's write needs.
         let to_itself = match origin.front_end {
             FrontEnd::Cli => match alone(dir) {
                 Ok(marker) => Some(marker),
@@ -301,6 +294,15 @@ impl Desk {
                 }
             },
             _ => None,
+        };
+        let front_end = origin.front_end.name().to_string();
+        let held = match lock(dir, &front_end) {
+            Ok(held) => held,
+            Err(error) => {
+                tracing::warn!("{error}");
+                desk.missing = error;
+                return desk;
+            }
         };
         match Ledger::open(dir) {
             Ok(ledger) => {

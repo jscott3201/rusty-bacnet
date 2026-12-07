@@ -6,4 +6,4 @@ section: Migration notes
   `writem` is at least T2. A number is sent as the datatype the property
   holds, as in the TUI. JSON output is `{status, message, device, tier,
   results}`, each result with its outcome and ledger entry; refusals have
-  new reasons and a `tier` field.
+  new reasons and `tier` and `audit` fields.

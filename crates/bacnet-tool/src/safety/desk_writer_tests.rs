@@ -2,7 +2,8 @@
 //! the person commands a slot, an agent the desk is lent to commands it
 //! after them, and the person's revert waits for the agent's, with nothing
 //! sent. And which writer's desk opens while a server serves the profile
-//! (#2979), and an audit record that wasn't written, saying why.
+//! (#2979), the one-shot's asking for the profile before the ledger, and
+//! an audit record that wasn't written, saying why.
 
 use super::*;
 
@@ -115,7 +116,7 @@ fn a_one_shot_desk_is_refused_while_a_server_serves_the_profile() {
     let server = serving(dir.path()).unwrap();
     let cli = Desk::open(Some(dir.path()), context(), Origin::cli("ops"));
     let why = cli.missing().expect("refused");
-    assert!(why.contains("served by bacnet mcp serve"), "{why}");
+    assert!(why.contains("connected on this profile"), "{why}");
     assert!(cli.ledger().is_none());
     drop(cli);
     for origin in [Origin::tui(), Origin::mcp("agent")] {
@@ -128,6 +129,23 @@ fn a_one_shot_desk_is_refused_while_a_server_serves_the_profile() {
     assert!(serving(dir.path()).is_err(), "the write has the profile");
     drop(cli);
     serving(dir.path()).unwrap();
+}
+
+/// The one-shot's desk asks for the profile before the ledger's lock, so
+/// that one racing a server's write never holds the lock that write needs:
+/// with a server on the profile and the lock held by a TUI's desk as well,
+/// its refusal names the server, not the lock's holder.
+#[test]
+fn a_one_shot_asks_for_the_profile_before_the_ledger() {
+    use crate::safety::lock::serving;
+    let dir = tempfile::tempdir().unwrap();
+    let server = serving(dir.path()).unwrap();
+    let tui = Desk::open(Some(dir.path()), context(), Origin::tui());
+    assert_eq!(tui.missing(), None, "the TUI's desk holds the lock");
+    let cli = Desk::open(Some(dir.path()), context(), Origin::cli("ops"));
+    let why = cli.missing().expect("refused");
+    assert!(why.contains("connected on this profile"), "{why}");
+    drop((cli, tui, server));
 }
 
 /// A record that wasn't written says why: here the desk has no workspace,

@@ -92,7 +92,7 @@ fn off_a_terminal_each_tier_names_its_flag() {
         let refusal = confirmed(tier, policy(accept, yes), &mut piped).unwrap_err();
         assert_eq!(refusal.reason, Reason::TierNotAccepted);
         assert_eq!(refusal.missing, [flag]);
-        assert_eq!(refusal.tier, Some(format!("{tier:?}")));
+        assert_eq!(refusal.tier, Some(tier));
         assert!(refusal.message.contains(flag), "{}", refusal.message);
         assert!(refusal.message.contains("a batch"), "{}", refusal.message);
         assert!(piped.prompts.is_empty(), "a pipe is never asked");

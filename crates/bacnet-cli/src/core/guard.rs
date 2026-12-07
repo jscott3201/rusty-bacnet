@@ -127,10 +127,14 @@ pub(crate) struct Refusal {
     pub(crate) missing: Vec<&'static str>,
     /// The change's tier (`T1`, `T2` or `T3`), for a `write` or `writem`
     /// refused once it was planned; left out otherwise.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) tier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "tier_name")]
+    pub(crate) tier: Option<Tier>,
     /// A sentence for people.
     pub(crate) message: String,
+    /// Why the refusal isn't in the profile's audit log, when recording it
+    /// there failed (#2979); left out otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) audit: Option<String>,
 }
 
 impl Refusal {
@@ -180,6 +184,7 @@ impl Refusal {
             missing,
             tier: None,
             message,
+            audit: None,
         }
     }
 
@@ -197,6 +202,14 @@ impl Refusal {
 
 /// A write refused once it was planned (#2979) comes back from the network
 /// path as an error, which `main` prints as a refusal.
+/// A refusal's tier as its name, `T1` to `T3`.
+fn tier_name<S: serde::Serializer>(tier: &Option<Tier>, serializer: S) -> Result<S::Ok, S::Error> {
+    match tier {
+        Some(tier) => serializer.collect_str(&format_args!("{tier:?}")),
+        None => serializer.serialize_none(),
+    }
+}
+
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
@@ -295,7 +308,7 @@ pub(crate) fn confirm_tier(
     }
     let refuse = |reason, missing, message| {
         let mut refusal = Refusal::because(reason, command, Some(Class::Write), missing, message);
-        refusal.tier = Some(format!("{tier:?}"));
+        refusal.tier = Some(tier);
         Err(refusal)
     };
     let flag = match tier {

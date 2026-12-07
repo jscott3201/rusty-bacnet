@@ -423,9 +423,11 @@ read commands to the guard because each guards its own writes one by one (see
 [Write sessions](#write-sessions) and [MCP server](#mcp-server)).
 
 A refused one-shot exits with status 4 and prints nothing on stdout. With
-table output the reason goes to stderr as `ERROR: ...`. With JSON output
-(`--json`, `--format json`, or stdout not a terminal) stderr gets one line of
-JSON in this shape, which scripts can rely on:
+table output the reason goes to stderr as `ERROR: ...`, and a `write` or
+`writem` refusal the profile's audit log couldn't take adds a second
+`ERROR:` line saying why. With JSON output (`--json`, `--format json`, or
+stdout not a terminal) stderr gets one line of JSON in this shape, which
+scripts can rely on:
 
 ```json
 {"error":"refused","reason":"allow-write-required","command":"reinit","class":"device-management","missing":["--allow-write","--yes"],"message":"reinit is a device-management command and needs --allow-write and --yes (stdin is not a terminal, so it can't be confirmed by typing); nothing was sent"}
@@ -440,6 +442,7 @@ JSON in this shape, which scripts can rely on:
 | `missing` | the flags that would have let it run, possibly empty |
 | `tier` | only with `tier-not-accepted` and `person-only`: `T2` or `T3`, the change's tier |
 | `message` | the same reason as a sentence, for people; its wording may change |
+| `audit` | only for a `write` or `writem` refusal the profile's audit log couldn't take: why it wasn't recorded, as a sentence |
 
 **The TUI** ignores these flags: its writes need an armed write session (see
 [Write sessions](#write-sessions)).
@@ -454,12 +457,16 @@ entries and audit records: the TUI on that profile lists them, marked
 `[cli: "NAME"]` with the OS user who ran the command, and reverts them (see
 [Ledger](#write-sessions)). The profile must allow writes (`writes =
 "session"`) and carry the TUI's authorization attestation for that policy;
-priority 6 needs it marked `dangerous`. While a TUI holds the profile's
-workspace, a write on it is refused, naming the process that holds it, and
-so it is while `bacnet mcp serve` serves the profile, idle or not: the
-server's transport is the profile's own, which the write would build
-again. Without the default `tui` feature, which holds the profiles, the
-CLI refuses both commands, naming the feature.
+priority 6 needs it marked `dangerous`. While a TUI session or `bacnet mcp
+serve` is connected on the profile, idle or not, a write on it is refused:
+their transport is the profile's own, which the write would build again.
+So it is while a TUI holds the profile's workspace, naming the process
+that holds it. A write keeps the profile to itself from before it builds
+its transport until that has stopped and the process exits; meanwhile a
+TUI on the profile doesn't connect, saying why, and connects when tried
+again, and a server doesn't start. Without the default `tui` feature,
+which holds the profiles, the CLI refuses both commands, naming the
+feature.
 
 Each write is planned as the TUI plans it: the CLI reads the target first
 (the old value, the priority array, and, for an address target, the
@@ -492,7 +499,7 @@ refused at any tier.
 | `profile-not-authorized` | the TUI never attested its authorization, or its write policy was raised since |
 | `writes-never` | the profile sets `writes = "never"` |
 | `principal-unusable` | the OS user (`USER`, or `USERNAME`) can't be named in the ledger: it holds a control character or is over 256 bytes |
-| `workspace-locked` | a TUI holds its workspace, or an MCP server (`bacnet mcp serve`) serves the profile, idle or not |
+| `workspace-locked` | a TUI session or an MCP server (`bacnet mcp serve`) is connected on the profile, idle or not, or a TUI holds its workspace |
 | `ledger-unusable` | its `ledger.json` can't be used |
 | `blocked` | the planner refused the write (a relinquish of a property with no priority array, a `writem` naming one property twice), or priority 6 without `dangerous` |
 | `person-only` | a write for a person only, and stdin is not a terminal (`tier` is `T3`) |

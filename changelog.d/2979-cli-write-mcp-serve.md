@@ -1,7 +1,7 @@
 ---
 section: Security
 ---
-- **CLI, MCP:** `bacnet mcp serve` marks its profile served for its whole
-  run, idle or not, and a one-shot `write` or `writem` on that profile is
-  refused meanwhile (`workspace-locked`), before it builds the same
-  transport; a server doesn't start while such a write runs (#2979).
+- **CLI, TUI, MCP:** While a TUI session or `bacnet mcp serve` is connected
+  on a profile, idle or not, a one-shot `write` or `writem` on it is refused
+  (`workspace-locked`) before building the same transport. A write keeps the
+  profile until its transport stops; a TUI meanwhile can't connect (#2979).

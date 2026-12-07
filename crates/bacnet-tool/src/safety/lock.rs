@@ -7,12 +7,13 @@
 //! holds the lock, `bacnet tui (pid 4242)`, where the platform lets it read
 //! a locked file (Windows does not).
 //!
-//! Beside it, `serving.lock` marks a profile served (#2979): `bacnet mcp
-//! serve` holds it shared from start to exit, since its transport, the
+//! Beside it, `serving.lock` marks a profile served (#2979): a TUI session
+//! and `bacnet mcp serve` hold it shared from before they build the
+//! profile's transport until it has stopped, since that transport, the
 //! profile's own address or identity on the network, is up all that time,
-//! idle or not, while it takes `ledger.lock` only for each write. A
-//! one-shot write, which builds that same transport, takes it exclusive
-//! ([`alone`]) and so is refused while a server runs on the profile.
+//! idle or not, while a server takes `ledger.lock` only for each write and
+//! a TUI that lost it holds none. A one-shot write, which builds that same
+//! transport, takes it exclusive ([`alone`]) and so is refused meanwhile.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write as _;
@@ -72,18 +73,18 @@ pub struct Marker {
     _file: File,
 }
 
-/// Mark `workspace`'s profile served for as long as the hold lives, as
-/// `bacnet mcp serve` does from before its transport is built to its exit.
-/// Any number of servers hold it at once, and the TUI's and the server's
-/// own desks open beside it; only a one-shot write that has the profile to
-/// itself ([`alone`]) refuses it.
+/// Mark `workspace`'s profile served for as long as the hold lives, as a
+/// TUI session and `bacnet mcp serve` do from before they build its
+/// transport until it has stopped. Any number hold it at once, and the
+/// TUI's and the server's desks open beside it; only a one-shot write that
+/// has the profile to itself ([`alone`]) refuses it.
 pub fn serving(workspace: &Path) -> Result<Marker, String> {
     let (file, path) = marker(workspace)?;
     match file.try_lock_shared() {
         Ok(()) => Ok(Marker { _file: file }),
         Err(TryLockError::WouldBlock) => Err(format!(
-            "a one-shot bacnet write is running on this profile (it holds {}); start the server \
-             once it ends",
+            "a one-shot bacnet write is running on this profile (it holds {}); try again once it \
+             ends",
             path.display()
         )),
         Err(TryLockError::Error(error)) => Err(format!("cannot lock {}: {error}", path.display())),
@@ -92,14 +93,14 @@ pub fn serving(workspace: &Path) -> Result<Marker, String> {
 
 /// Have `workspace`'s profile to itself for as long as the hold lives, as
 /// a one-shot write does: the transport it builds is the profile's own,
-/// which a server on the profile ([`serving`]) has up, idle or not.
+/// which a session on the profile ([`serving`]) has up, idle or not.
 pub fn alone(workspace: &Path) -> Result<Marker, String> {
     let (file, path) = marker(workspace)?;
     match file.try_lock() {
         Ok(()) => Ok(Marker { _file: file }),
         Err(TryLockError::WouldBlock) => Err(format!(
-            "this profile is served by bacnet mcp serve, idle or not, on the profile's own \
-             transport (it holds {}); stop the server first",
+            "a bacnet TUI or MCP server is connected on this profile, idle or not, with the \
+             profile's own transport (it holds {}); end that session first",
             path.display()
         )),
         Err(TryLockError::Error(error)) => Err(format!("cannot lock {}: {error}", path.display())),
@@ -166,7 +167,7 @@ mod tests {
         let first = serving(dir.path()).unwrap();
         let second = serving(dir.path()).unwrap();
         let refused = alone(dir.path()).unwrap_err();
-        assert!(refused.contains("served by bacnet mcp serve"), "{refused}");
+        assert!(refused.contains("connected on this profile"), "{refused}");
         drop(first);
         assert!(alone(dir.path()).is_err(), "one server still holds it");
         drop(second);

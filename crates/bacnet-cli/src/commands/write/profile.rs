@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use bacnet_tool::class::Class;
 use bacnet_tool::safety::desk::Desk;
 use bacnet_tool::safety::ledger::Origin;
+use bacnet_types::sync::MutexExt;
 
 use crate::args::{Cli, Command};
 use crate::core::guard::{Reason, Refusal};
@@ -41,8 +42,57 @@ pub(crate) struct WriteProfile {
     pub(crate) workspace: Workspace,
     /// The profile's transport, used in place of the command line's.
     pub(crate) args: TransportArgs,
-    /// The workspace's desk, under its lock, until the write takes it.
+    /// The workspace's desk, under its lock, but while a write has it
+    /// ([`WriteProfile::lend`]).
     pub(crate) desk: Mutex<Option<Desk>>,
+}
+
+impl WriteProfile {
+    /// The desk, lent to one write until the loan drops, on any path: it
+    /// then goes back here. So it, and the profile's locks with it, are let
+    /// go only with the command line, after `main` has stopped the client
+    /// and its transport (#2979).
+    pub(crate) fn lend(&self) -> Result<Loan<'_>, &'static str> {
+        let desk = self
+            .desk
+            .locked()
+            .take()
+            .ok_or("the profile's desk is lent already")?;
+        Ok(Loan {
+            home: &self.desk,
+            desk: Some(desk),
+        })
+    }
+}
+
+/// The desk a write has ([`WriteProfile::lend`]).
+pub(crate) struct Loan<'a> {
+    home: &'a Mutex<Option<Desk>>,
+    desk: Option<Desk>,
+}
+
+impl std::ops::Deref for Loan<'_> {
+    type Target = Desk;
+
+    fn deref(&self) -> &Desk {
+        self.desk
+            .as_ref()
+            .expect("a loan holds its desk until dropped")
+    }
+}
+
+impl std::ops::DerefMut for Loan<'_> {
+    fn deref_mut(&mut self) -> &mut Desk {
+        self.desk
+            .as_mut()
+            .expect("a loan holds its desk until dropped")
+    }
+}
+
+impl Drop for Loan<'_> {
+    fn drop(&mut self) {
+        *self.home.locked() = self.desk.take();
+    }
 }
 
 /// The transport settings may hold credentials, so only the workspace is

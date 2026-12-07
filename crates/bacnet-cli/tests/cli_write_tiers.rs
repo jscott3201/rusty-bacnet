@@ -5,7 +5,7 @@
 //! workspace, they are refused with status 4 and nothing sent, the refusal
 //! naming why; above T1 they need `--accept-tier` (never `--yes`); and what
 //! they send is kept in the profile's ledger and audit log as the CLI's
-//! writer.
+//! writer. A refusal the audit log can't take says why, in either format.
 #![cfg(feature = "tui")]
 #[allow(dead_code)]
 mod support;
@@ -241,4 +241,47 @@ async fn a_held_workspace_or_an_unnamable_user_is_refused_before_the_transport()
     assert_eq!(refused["reason"], "principal-unusable", "{refused}");
     device.assert_nothing_sent("an unnamable user");
     drop(claimed);
+}
+
+/// A refusal the audit log can't take (its file is a directory here) says
+/// so: in JSON in the one line of the refusal, as its `audit` field, and
+/// in a table on an `ERROR:` line of its own after the refusal's. Nothing
+/// is sent either way.
+#[tokio::test]
+async fn a_refusal_not_audited_says_why_in_either_format() {
+    let device = Unsent::new();
+    let target = format!("127.0.0.1:{}", device.port());
+    let config = store(device.source_port(), false);
+    std::fs::create_dir_all(workspace(config.path()).join("audit.jsonl")).unwrap();
+    let write = [
+        "--allow-write",
+        "write",
+        &target,
+        "av:1",
+        "pv",
+        "1",
+        "--profile",
+        "lab",
+    ];
+    let json = run_in(config.path(), std::iter::once("--json").chain(write)).await;
+    let stderr = String::from_utf8_lossy(&json.stderr);
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    let refused = refusal(&json, "json");
+    let why = refused["audit"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{refused}"));
+    assert!(why.contains("no audit log is open"), "{why}");
+
+    let table = ["--format", "table"].into_iter().chain(write);
+    let table = run_in(config.path(), table).await;
+    let stderr = String::from_utf8_lossy(&table.stderr);
+    assert_eq!(table.status.code(), Some(4), "{stderr}");
+    assert!(table.stdout.is_empty(), "{stderr}");
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 2, "{stderr}");
+    assert!(lines.iter().all(|line| line.contains("ERROR:")), "{stderr}");
+    let line = lines[1];
+    assert!(line.contains("not recorded in the audit log"), "{line}");
+    assert!(line.contains("no audit log is open"), "{line}");
+    device.assert_nothing_sent("an unaudited refusal");
 }

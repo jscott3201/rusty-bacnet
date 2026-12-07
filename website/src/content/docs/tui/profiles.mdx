@@ -91,6 +91,7 @@ A profile may also hold an `[mcp]` table for `bacnet mcp serve`, the [MCP server
 - `c` connects, or reconnects after a disconnect. A profile session shows its preview again first.
 - `x` disconnects, or cancels a connection that is still being made. The TUI waits for the transport to be released before you can load or edit another profile.
 - A failed connection stays on screen with the reason, so you can fix the settings (`p`) and retry (`c`).
+- While a one-shot `bacnet write` or `writem` runs on the profile, the session doesn't connect: the write has the profile's transport to itself, and the reason says so. Retry (`c`) once it ends. A connected session has the profile in turn, so a one-shot write on it is refused (`workspace-locked`) until you disconnect, idle or not. Passive sessions send nothing and aren't affected, and a TUI and `bacnet mcp serve` run on one profile side by side.
 
 Disconnecting stops the local foreign-device renewals. The BBMD's entry for you is not removed at once; it expires after its TTL and grace period (Annex J.5.2).
 

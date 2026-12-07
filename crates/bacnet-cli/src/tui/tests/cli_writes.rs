@@ -189,7 +189,7 @@ async fn t2_off_a_terminal_needs_accept_tier_t2() {
         let refusal = refusal(wrote(&client, dir.path(), false, write, &mut piped).await);
         assert_eq!(refusal.reason, Reason::TierNotAccepted);
         assert_eq!(refusal.missing, ["--accept-tier t2"]);
-        assert_eq!(refusal.tier.as_deref(), Some("T2"));
+        assert_eq!(refusal.tier, Some(Tier::T2));
     }
     assert_eq!(writes_sent(&site), 0);
     let refused = records(dir.path(), "write");

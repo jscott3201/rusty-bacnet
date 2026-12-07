@@ -14,6 +14,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use bacnet_server::server::BACnetServer;
+use bacnet_tool::safety::lock::{alone, lock};
 use bacnet_transport::bip::BipTransport;
 use serde_json::{Value, json};
 use support::lab::{lab_database, lab_identity};
@@ -117,7 +118,8 @@ impl Drop for Served {
 /// While an idle server serves the profile, a T1 write is refused before
 /// its transport (status 4, `workspace-locked`, naming the server), the
 /// refusal audited as the CLI's and nothing written; after the server
-/// exits it goes.
+/// exits it goes, and once the write's process has ended the profile's
+/// marker and ledger lock are free.
 #[tokio::test]
 async fn a_write_waits_for_mcp_serve_on_the_profile_to_end() {
     let (mut device, target) = lab().await;
@@ -141,7 +143,7 @@ async fn a_write_waits_for_mcp_serve_on_the_profile_to_end() {
     let refused: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(refused["reason"], "workspace-locked", "{refused}");
     let message = refused["message"].as_str().unwrap();
-    assert!(message.contains("served by bacnet mcp serve"), "{message}");
+    assert!(message.contains("connected on this profile"), "{message}");
     let ledger = workspace(config.path()).join("ledger.json");
     assert!(!ledger.exists(), "nothing written");
     let records = audit(config.path());
@@ -157,5 +159,8 @@ async fn a_write_waits_for_mcp_serve_on_the_profile_to_end() {
     assert_eq!(sent["tier"], "T1", "{sent}");
     assert_eq!(sent["results"][0]["applied"], true, "{sent}");
     assert!(ledger.exists());
+    let dir = workspace(config.path());
+    alone(&dir).expect("the write let the profile go");
+    lock(&dir, "probe").expect("the write let the ledger go");
     device.stop().await.unwrap();
 }

@@ -1,6 +1,6 @@
 //! The refusal record a one-shot write makes before any runtime is built
 //! (#2979): written on a thread and a runtime of its own, or, when it
-//! can't be, the reason, which `record_now` prints on stderr.
+//! can't be, the reason, which the refusal carries.
 
 use super::*;
 

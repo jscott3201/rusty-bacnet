@@ -392,8 +392,12 @@ async fn run<T: TransportPort + 'static>(
     format: OutputFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let command = boxed(|| execute_command(&client, cli, format));
-    boxed(|| routed_paths::around(&client, cli, format, command)).await?;
-    client.stop().await?;
+    let ran = boxed(|| routed_paths::around(&client, cli, format, command)).await;
+    // Stopped whether the command ran or failed: a write's desk, and the
+    // profile's locks with it, outlive the transport (#2979).
+    let stopped = client.stop().await;
+    ran?;
+    stopped?;
     Ok(())
 }
 
@@ -573,11 +577,20 @@ fn dispatch(
     }
 }
 
-/// Print `refusal` on stderr, leaving stdout empty, in either format.
+/// Print `refusal` on stderr, leaving stdout empty, in either format: in
+/// JSON one line, which says too why the refusal isn't in the profile's
+/// audit log when it couldn't be recorded there; in a table a line more.
 fn refused(format: OutputFormat, refusal: &guard::Refusal) -> std::process::ExitCode {
     match format {
         OutputFormat::Json => eprintln!("{}", refusal.to_json()),
-        OutputFormat::Table => output::print_error(&refusal.message),
+        OutputFormat::Table => {
+            output::print_error(&refusal.message);
+            if let Some(why) = &refusal.audit {
+                output::print_error(&format!(
+                    "the refusal was not recorded in the audit log: {why}"
+                ));
+            }
+        }
     }
     std::process::ExitCode::from(guard::EXIT_REFUSED)
 }

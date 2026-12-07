@@ -84,9 +84,9 @@ pub(crate) async fn run<T: TransportPort + 'static>(
             .write_profile
             .as_deref()
             .ok_or("a write runs on the profile the write guard loaded")?;
-        use bacnet_types::sync::MutexExt;
-        // Taken by the write guard, before the transport was built.
-        let mut desk = (profile.desk.locked().take()).ok_or("the profile's desk was taken")?;
+        // Taken by the write guard, before the transport was built, and
+        // back in the profile when the loan drops.
+        let mut desk = profile.lend()?;
         let (target, request) = request(cli)?;
         let to = crate::resolve_destination(client, target).await?;
         let mut stdin = crate::core::guard::Stdin;

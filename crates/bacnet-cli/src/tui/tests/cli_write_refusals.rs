@@ -52,7 +52,7 @@ async fn a_write_for_a_person_only_goes_at_a_terminal_alone() {
         let asked = request(writes, Some(Tier::T3), true);
         let refused = refusal(wrote(&client, dir.path(), false, asked, &mut piped).await);
         assert_eq!(refused.reason, Reason::PersonOnly);
-        assert_eq!(refused.tier.as_deref(), Some("T3"));
+        assert_eq!(refused.tier, Some(Tier::T3));
         let message = &refused.message;
         assert!(
             message.contains("present-value is for a person only"),
