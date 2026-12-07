@@ -32,8 +32,11 @@ over a `TlsWebSocket` connected to a local constrained-TLS `ScHub` for RB-16 pro
 //! reuse them for the device lifetime; all-zero is rejected before any hub
 //! I/O.
 
+use std::time::Duration;
+
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_server::server::{__endpoint_start_refused as start_refused, StartError};
+use bacnet_transport::link::{LinkNode, OpenLink, ScSocketLink};
 use bacnet_transport::sc::{ScReconnectConfig, ScTransport};
 use bacnet_transport::sc_frame::Vmac;
 use bacnet_types::MacAddr;
@@ -290,8 +293,12 @@ impl ScEndpointBuilder {
         if let Err(error) = self.validate() {
             return Err(self.refused(error));
         }
-        let transport = ScTransport::new(ws, self.vmac);
-        self.compose(transport, std::convert::identity)
+        // This path has never checked the identity against the link, so
+        // the link is told of none.
+        match self.socket_link(ws).open_now(LinkNode::silent()) {
+            Ok(open) => self.compose(open, std::convert::identity),
+            Err(error) => Err(self.refused(error)),
+        }
     }
 
     /// Builds an unstarted real-hub SC session over constrained TLS (RB-16).
@@ -325,8 +332,12 @@ impl ScEndpointBuilder {
         if let Err(error) = self.validate().and_then(|()| self.check_identity()) {
             return Err(self.refused(error));
         }
-        let transport = ScTransport::new(ws, self.vmac);
-        self.compose(transport, std::convert::identity)
+        let ports = self.identity_ports();
+        let node = self.link_node(&ports);
+        match self.socket_link(ws).open_now(node) {
+            Ok(open) => self.compose(open, std::convert::identity),
+            Err(error) => Err(self.refused(error)),
+        }
     }
 
     /// Dials the hubs `hubs` names and builds an unstarted session over the
@@ -394,9 +405,18 @@ impl ScEndpointBuilder {
         if let Err(error) = self.validate().and_then(|()| self.check_identity()) {
             return Err(self.refused(error));
         }
-        let reconnect = self.reconnect.take();
-        match Box::pin(hubs.connect(self.vmac, reconnect)).await {
-            Ok(transport) => self.compose(transport, wrap),
+        let ports = self.identity_ports();
+        let node = self.link_node(&ports);
+        let mut link = bacnet_transport::link::ScHubLink::new(hubs, self.vmac, self.device_uuid)
+            .heartbeat(
+                Duration::from_millis(self.heartbeat_interval_ms),
+                Duration::from_millis(self.heartbeat_timeout_ms),
+            );
+        if let Some(config) = self.reconnect.take() {
+            link = link.reconnect(config);
+        }
+        match Box::pin(bacnet_transport::link::LinkSpec::open(link, node)).await {
+            Ok(open) => self.compose(open, wrap),
             Err(error) => Err(self.refused(error)),
         }
     }
@@ -438,33 +458,74 @@ impl ScEndpointBuilder {
         start_refused(error, self.database.take())
     }
 
-    /// Gives `transport` this node's UUID and heartbeat timing, and the
-    /// reconnect configuration unless the hub dialer took it, then composes
-    /// the session over it as `wrap` wraps it, keeping the transport's link
-    /// monitor.
+    /// This builder's link settings over a socket the caller connected, as
+    /// the link spec that builds the transport ([`ScSocketLink`], #2928):
+    /// this node's VMAC and UUID, the heartbeat timing and the reconnect
+    /// configuration.
+    fn socket_link<W: bacnet_transport::sc::WebSocketPort>(&mut self, ws: W) -> ScSocketLink<W> {
+        let link = ScSocketLink::new(ws, self.vmac, self.device_uuid).heartbeat(
+            Duration::from_millis(self.heartbeat_interval_ms),
+            Duration::from_millis(self.heartbeat_timeout_ms),
+        );
+        match self.reconnect.take() {
+            Some(config) => link.reconnect(config),
+            None => link,
+        }
+    }
+
+    /// The network type and MAC of each Network Port the composed identity
+    /// declares, for [`link_node`](Self::link_node).
+    #[cfg(feature = "sc-tls")]
+    fn identity_ports(&self) -> Vec<(bacnet_types::enums::NetworkType, MacAddr)> {
+        self.identity.as_ref().map_or_else(Vec::new, |identity| {
+            identity
+                .network_ports()
+                .iter()
+                .map(|port| {
+                    let network_type =
+                        bacnet_types::enums::NetworkType::from_raw(port.network_type);
+                    (network_type, port.mac.clone())
+                })
+                .collect()
+        })
+    }
+
+    /// What the link is told of the composed identity. [`check_identity`]
+    /// has passed by now, with this builder's own refusals; the link makes
+    /// the same two checks.
+    ///
+    /// [`check_identity`]: Self::check_identity
+    #[cfg(feature = "sc-tls")]
+    fn link_node<'a>(
+        &self,
+        ports: &'a [(bacnet_types::enums::NetworkType, MacAddr)],
+    ) -> LinkNode<'a> {
+        match &self.identity {
+            Some(identity) => LinkNode::device(identity.instance())
+                .with_device_uuid(identity.device_uuid())
+                .with_port_macs(ports),
+            None => LinkNode::silent(),
+        }
+    }
+
+    /// Composes the session over an opened link as `wrap` wraps its
+    /// transport, keeping the transport's link monitor.
     fn compose<
         W: bacnet_transport::sc::WebSocketPort,
         U: bacnet_transport::port::TransportPort + 'static,
     >(
         mut self,
-        transport: ScTransport<W>,
+        open: OpenLink<ScTransport<W>>,
         wrap: impl FnOnce(ScTransport<W>) -> U,
     ) -> Result<EndpointSession<U>, StartError> {
-        let mut transport = transport
-            .with_device_uuid(self.device_uuid)
-            .with_heartbeat_interval_ms(self.heartbeat_interval_ms)
-            .with_heartbeat_timeout_ms(self.heartbeat_timeout_ms);
-        if let Some(config) = self.reconnect.take() {
-            transport = transport.with_reconnect(config);
-        }
-        let link = transport.link_monitor();
+        let link = open.handles.sc;
         // `validate` checked the session settings before any dial.
         let mut endpoint =
-            match EndpointSession::new(wrap(transport), self.role, self.session.clone()) {
+            match EndpointSession::new(wrap(open.transport), self.role, self.session.clone()) {
                 Ok(endpoint) => endpoint,
                 Err(error) => return Err(self.refused(error)),
             };
-        endpoint.sc_link = Some(link);
+        endpoint.sc_link = link;
         if let Some(db) = self.database.take() {
             endpoint = endpoint.with_database(db);
         }

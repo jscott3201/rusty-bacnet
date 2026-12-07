@@ -199,6 +199,18 @@ impl BipMulticast {
         self.port
     }
 
+    /// Why a node bound to `interface` at `transport_port` can't use this
+    /// group, if it can't: the check
+    /// [`BipTransport::set_multicast`](super::BipTransport::set_multicast)
+    /// makes, for a link spec that has no transport yet (#2928).
+    pub(crate) fn refusal_on(
+        &self,
+        interface: Ipv4Addr,
+        transport_port: u16,
+    ) -> Option<&'static str> {
+        refusal(interface, transport_port, self)
+    }
+
     /// The group's B/IP address for a transport bound to `own_port`.
     pub(super) fn endpoint(&self, own_port: u16) -> SocketAddrV4 {
         SocketAddrV4::new(self.group, self.port.unwrap_or(own_port))
