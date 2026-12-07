@@ -17,8 +17,8 @@ LONGEST_MS = 4_294_967_295
 # No I/O happens in a constructor, so placeholder addresses and paths serve.
 OWNERS: list[tuple[type, dict[str, Any]]] = [
     (BACnetClient, {"interface": "127.0.0.1", "port": 0}),
-    (BipEndpoint, {"port": 0}),
-    (MstpEndpoint, {"serial_port": "/tmp/nonexistent"}),
+    (BipEndpoint, {"device_instance": 2928, "port": 0}),
+    (MstpEndpoint, {"device_instance": 2928, "serial_port": "/tmp/nonexistent"}),
 ]
 
 
