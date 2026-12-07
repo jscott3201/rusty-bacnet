@@ -7370,7 +7370,10 @@ Write_Every_Scheduled_Action TRUE (#2853; served from a claim of 24, set with
 time-value or Schedule_Default has come into effect since the last tick, the
 same value or not: an entry's start passing (a NULL entry's too, so a NULL
 that hands control to Schedule_Default writes it even when it was in effect
-already), an exception taking over, the next day's midnight, or a clock
+already, and an exception's NULL that hands control back to a weekly entry
+already in effect writes that entry's value again: an exception made only of
+NULLs rewrites the weekly value at each of its entries), an exception taking
+over, the next day's midnight, or a clock
 change that brings an entry into effect. An action is known by its content,
 so a write of Exception_Schedule that only moves the event in effect to
 another index starts none. The

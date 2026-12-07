@@ -5450,7 +5450,10 @@ time-value or Schedule_Default comes into effect, even with the value already
 written, including one that a change of the server's clock brings into
 effect (seen at the next once-a-minute pass). A NULL entry is an action too:
 one that hands control to Schedule_Default writes it again even when it was
-in effect already. The property reads False
+in effect already, and an exception's NULL that hands control back to a weekly
+entry already in effect writes that entry's value again, so an exception made
+only of NULLs rewrites the weekly value at each of its entries. The property
+reads False
 unless set and a client may write it. Below 24 the Schedule has no such
 property, and `True` raises `ValueError` naming revision 24.
 

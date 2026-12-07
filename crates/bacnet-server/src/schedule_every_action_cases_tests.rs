@@ -81,28 +81,37 @@ async fn the_next_midnight_reaches_the_target_under_true_only() {
     }
 }
 
+/// A special event for Monday 14 September at priority 5, with a
+/// time-value from each `(hour, value)`.
+fn monday_exception(entries: Vec<(u8, PropertyValue)>) -> impl FnOnce(&mut ScheduleObject) {
+    move |schedule| {
+        let list_of_time_values = entries
+            .into_iter()
+            .map(|(hour, value)| BACnetTimeValue {
+                time: at(hour, 0),
+                value,
+            })
+            .collect();
+        schedule
+            .add_exception(BACnetSpecialEvent {
+                period: SpecialEventPeriod::CalendarEntry(BACnetCalendarEntry::Date(monday_14())),
+                list_of_time_values,
+                event_priority: 5,
+            })
+            .unwrap();
+    }
+}
+
 /// A special event for Monday 14 September takes over at 09:00 with the
 /// weekly entry's value, and at 10:00 its NULL hands control back to that
 /// entry: two actions, neither changing the value.
 #[tokio::test]
 async fn an_exception_taking_over_and_ending_reaches_the_target_under_true_only() {
-    let exception = |schedule: &mut ScheduleObject| {
-        let entry = |hour, value| BACnetTimeValue {
-            time: at(hour, 0),
-            value,
-        };
-        schedule
-            .add_exception(BACnetSpecialEvent {
-                period: SpecialEventPeriod::CalendarEntry(BACnetCalendarEntry::Date(monday_14())),
-                list_of_time_values: vec![
-                    entry(9, PropertyValue::Real(21.0)),
-                    entry(10, PropertyValue::Null),
-                ],
-                event_priority: 5,
-            })
-            .unwrap();
-    };
     for every in [false, true] {
+        let exception = monday_exception(vec![
+            (9, PropertyValue::Real(21.0)),
+            (10, PropertyValue::Null),
+        ]);
         let steps: &[Step] = &[
             (14, 8, 30, None), // the weekly 08:00 entry, 21.0
             (14, 9, 0, None),  // the exception takes over, 21.0
@@ -116,6 +125,30 @@ async fn an_exception_taking_over_and_ending_reaches_the_target_under_true_only(
             &[1, 1, 1, 1, 1]
         };
         assert_eq!(counted(every, exception, steps).await, expected, "{every}");
+    }
+}
+
+/// A special event made only of NULLs, at 09:00 and 10:00, never takes
+/// control from the weekly 08:00 entry. Each NULL coming into effect hands
+/// control back to that entry, and is an action of its own: TRUE writes
+/// the weekly value again at both (lead decision, 2026-12-06).
+#[tokio::test]
+async fn an_exception_of_nulls_rewrites_the_weekly_value_under_true_only() {
+    for every in [false, true] {
+        let nulls = monday_exception(vec![(9, PropertyValue::Null), (10, PropertyValue::Null)]);
+        let steps: &[Step] = &[
+            (14, 8, 30, None), // the weekly 08:00 entry, 21.0
+            (14, 9, 0, None),  // a NULL hands back to the 08:00 entry
+            (14, 9, 30, None), // the same action
+            (14, 10, 0, None), // another NULL hands back to it
+            (14, 11, 0, None), // the same action
+        ];
+        let expected: &[usize] = if every {
+            &[1, 2, 2, 3, 3]
+        } else {
+            &[1, 1, 1, 1, 1]
+        };
+        assert_eq!(counted(every, nulls, steps).await, expected, "{every}");
     }
 }
 
