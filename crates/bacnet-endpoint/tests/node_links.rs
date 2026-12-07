@@ -170,7 +170,7 @@ async fn sc_a_hub_node_dials_in_build_and_serves() {
     let client = client
         .vmac([0x02, 0, 0, 0, 0, 0x52])
         .device_uuid([0x52; 16]);
-    let (mut client, _events) = client.build_with_events().await.unwrap();
+    let (client, _events) = client.build_with_events().await.unwrap();
     let device = ObjectIdentifier::new(ObjectType::DEVICE, 75).unwrap();
     let read = client.read_property(&vmac, device, PropertyIdentifier::OBJECT_NAME, None);
     let read = tokio::time::timeout(Duration::from_secs(30), read).await;

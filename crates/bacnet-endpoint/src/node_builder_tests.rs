@@ -131,7 +131,6 @@ async fn a_node_given_a_device_serves_it_and_can_ask() {
     assert!(counters.server_seat.apdus >= 2, "{counters:?}");
     assert!(counters.client_seat.apdus >= 1, "{counters:?}");
 
-    let mut peer = peer;
     peer.stop().await.unwrap();
     other.stop().await.unwrap();
     node.stop().await.unwrap();
@@ -180,7 +179,6 @@ async fn a_silent_client_serves_nothing_and_asks() {
     let read = client.read_property(&to, other_device, name, None);
     read.await.expect("the silent client is answered");
 
-    let mut peer = peer;
     peer.stop().await.unwrap();
     other.stop().await.unwrap();
     node.stop().await.unwrap();
@@ -404,7 +402,6 @@ async fn a_stopped_node_gives_its_database_to_the_next_node() {
     let to = Wire::mac(3);
     let ack = peer.read_property(&to, av7(), pv, None).await.unwrap();
     assert_eq!(ack.property_value, real(5.0));
-    let mut peer = peer;
     peer.stop().await.unwrap();
     next.stop().await.unwrap();
 }
