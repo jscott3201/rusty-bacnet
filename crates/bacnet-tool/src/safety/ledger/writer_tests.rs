@@ -12,11 +12,11 @@ pub(super) fn agent() -> Origin {
     Origin::mcp("agent")
 }
 
-/// Origins no writer here has: the TUI with a principal, MCP without one
-/// or with an empty one, and a later release's front end with and
-/// without one. A file holding one of the first three is refused; a
-/// later release's front end loads, as nobody's.
-fn nobodies() -> [Origin; 5] {
+/// Origins no writer here has: the TUI with a principal, MCP or the CLI
+/// without one or with an empty one, and a later release's front end with
+/// and without one. A file holding one of the TUI's, MCP's or the CLI's is
+/// refused; a later release's front end loads, as nobody's.
+fn nobodies() -> [Origin; 7] {
     let later = || FrontEnd::Other("later".into());
     let origin = |front_end, principal: Option<&str>| Origin {
         front_end,
@@ -28,6 +28,8 @@ fn nobodies() -> [Origin; 5] {
         origin(later(), Some("agent")),
         origin(later(), None),
         Origin::mcp(""),
+        origin(FrontEnd::Cli, None),
+        Origin::cli(""),
     ]
 }
 
@@ -211,6 +213,14 @@ fn a_slot_is_owned_only_by_the_writer_whose_entry_it_is() {
     assert!(owns(&ledger, &agent()));
     assert!(!owns(&ledger, &Origin::mcp("another")));
     assert!(!owns(&ledger, &person()));
+    // The one-shot CLI is a writer of its own (#2979), even for the OS
+    // user an agent's principal names.
+    assert!(!owns(&ledger, &Origin::cli("agent")));
+    let mut ledger = empty();
+    wrote(&mut ledger, &item, &Origin::cli("agent"));
+    assert!(owns(&ledger, &Origin::cli("agent")));
+    assert!(!owns(&ledger, &agent()) && !owns(&ledger, &person()));
+    assert!(!owns(&ledger, &Origin::cli("another")));
     for nobody in nobodies() {
         let mut ledger = empty();
         wrote(&mut ledger, &item, &nobody);
@@ -224,7 +234,7 @@ fn a_slot_is_owned_only_by_the_writer_whose_entry_it_is() {
 /// its writer's, and the older one's revert waits for the newer one.
 #[test]
 fn an_origin_no_writer_has_is_never_the_same_writer() {
-    assert!(person().known() && agent().known());
+    assert!(person().known() && agent().known() && Origin::cli("ops").known());
     for nobody in nobodies() {
         assert!(!nobody.known(), "{nobody:?}");
         let mut ledger = empty();
@@ -389,11 +399,14 @@ fn a_writer_is_named_quoted_and_cut() {
         !who.contains(&"a".repeat(WHO_CHARS + 1)) && who.ends_with('…'),
         "{who}"
     );
-    let [tui, no_one, later, _, empty] = nobodies().map(|o| o.who());
+    let [tui, no_one, later, _, empty, cli_no_one, cli_empty] = nobodies().map(|o| o.who());
     assert_eq!(tui, "front end \"tui\" principal \"someone\"");
     assert_eq!(no_one, "MCP with no principal");
     assert_eq!(later, "front end \"later\" principal \"agent\"");
     assert_eq!(empty, "MCP principal \"\"");
+    assert_eq!(Origin::cli("ops").who(), "CLI principal \"ops\"");
+    assert_eq!(cli_no_one, "CLI with no principal");
+    assert_eq!(cli_empty, "CLI principal \"\"");
 }
 
 /// A list's mark beside an entry quotes its principal and front end
@@ -405,8 +418,10 @@ fn an_entrys_mark_quotes_what_the_file_says() {
     assert_eq!(agent().mark().as_deref(), Some("mcp: \"agent\""));
     let two = Origin::mcp("a] [mcp: b").mark().unwrap();
     assert_eq!(two, "mcp: \"a] [mcp: b\"");
+    assert_eq!(Origin::cli("ops").mark().as_deref(), Some("cli: \"ops\""));
     let marks = nobodies().map(|o| o.mark().unwrap());
-    let [tui, no_one, later, bare, empty] = marks;
+    let [tui, no_one, later, bare, empty, cli_no_one, cli_empty] = marks;
+    assert_eq!((cli_no_one, cli_empty), ("cli".into(), "cli: \"\"".into()));
     assert_eq!(tui, "\"tui\": \"someone\"");
     assert_eq!(no_one, "mcp");
     assert_eq!(

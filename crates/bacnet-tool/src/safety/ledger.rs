@@ -9,8 +9,9 @@
 //! (relinquishing a slot that was empty, say) closes the entry.
 //!
 //! Each writer keeps its own entries per target (#2988): the person at the
-//! TUI, and each MCP principal (every agent one OS user runs shares that
-//! user's principal). Every call that records or asks whose an entry is
+//! TUI, each MCP principal (every agent one OS user runs shares that
+//! user's principal), and each OS user's one-shot `bacnet write` and
+//! `writem` (#2979). Every call that records or asks whose an entry is
 //! names its writer ([`Origin`]); an entry is a writer's only when its
 //! origin is that writer's exactly, so one with a front end or principal no
 //! writer here has is nobody's (a file naming the TUI with a principal, or
@@ -136,9 +137,10 @@ pub struct Entry {
     pub origin: Origin,
 }
 
-/// Who wrote an entry: the front end, and for MCP the principal (the OS
-/// user running the server, on stdio or attached to the TUI). The TUI's
-/// person has no principal; the file leaves both out for the TUI.
+/// Who wrote an entry: the front end, and for MCP and the one-shot CLI the
+/// principal (the OS user running the server, on stdio or attached to the
+/// TUI, or the command). The TUI's person has no principal; the file
+/// leaves both out for the TUI.
 ///
 /// Two origins are one writer only when they are equal: an entry whose
 /// front end or principal no writer here has (a later release's front end,
@@ -168,6 +170,15 @@ impl Origin {
         }
     }
 
+    /// The one-shot `bacnet write` and `writem`, for `principal`, the OS
+    /// user who ran them (#2979).
+    pub fn cli(principal: impl Into<String>) -> Self {
+        Self {
+            front_end: FrontEnd::Cli,
+            principal: Some(principal.into()),
+        }
+    }
+
     /// True for the person at the TUI, exactly: a TUI entry that names a
     /// principal isn't one this release writes, and is nobody's.
     pub fn is_tui(&self) -> bool {
@@ -175,7 +186,7 @@ impl Origin {
     }
 
     /// The rule for writers this origin breaks, if it breaks one (#2988):
-    /// the TUI names no principal, MCP names one, and a principal or a
+    /// the TUI names no principal, MCP and the CLI name one, and a principal or a
     /// front end's name is 1 to 256 bytes with no control character. The
     /// ledger refuses a file or a save with an entry by such an origin
     /// ([`Fault::Writer`]), so a front end checks its writer before it
@@ -185,22 +196,24 @@ impl Origin {
     }
 
     /// True for a writer this release has: the person at the TUI, or an
-    /// MCP principal that names someone (an empty one is no one's).
+    /// MCP or CLI principal that names someone (an empty one is no one's).
     pub fn known(&self) -> bool {
         self.is_tui()
-            || (self.front_end == FrontEnd::Mcp
+            || (matches!(self.front_end, FrontEnd::Mcp | FrontEnd::Cli)
                 && self.principal.as_ref().is_some_and(|p| !p.is_empty()))
     }
 
     /// The mark an entry carries in a list, beside its target: `None` for
     /// the person at the TUI, else the front end and the principal, each
-    /// cut and quoted as in [`who`](Self::who), such as `mcp: "ops"`.
+    /// cut and quoted as in [`who`](Self::who), such as `mcp: "ops"` or
+    /// `cli: "ops"`.
     pub fn mark(&self) -> Option<String> {
         if self.is_tui() {
             return None;
         }
         let front_end = match self.front_end {
             FrontEnd::Mcp => "mcp".to_string(),
+            FrontEnd::Cli => "cli".to_string(),
             ref other => shown(other.name()),
         };
         Some(match &self.principal {
@@ -219,6 +232,7 @@ impl Origin {
         }
         let front_end = match self.front_end {
             FrontEnd::Mcp => "MCP".to_string(),
+            FrontEnd::Cli => "CLI".to_string(),
             ref other => format!("front end {}", shown(other.name())),
         };
         match &self.principal {

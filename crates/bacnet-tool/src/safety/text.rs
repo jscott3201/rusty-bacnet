@@ -1,4 +1,5 @@
-//! A value's text as the ledger keeps and shows it (#2985): made from its
+//! What a confirmation says of a preview ([`confirmation`], #2979), and a
+//! value's text as the ledger keeps and shows it (#2985): made from its
 //! bytes by the value formatter, from no more than [`MAX_READ`] of them,
 //! and no longer than [`MAX_TEXT`] characters.
 //!
@@ -17,10 +18,11 @@
 use bacnet_encoding::primitives::charset;
 use bacnet_encoding::tags::{Tag, TagClass, app_tag, decode_tag, encode_closing_tag, encode_tag};
 use bacnet_ops::format::ValueFormat;
+use bacnet_ops::target::AddressStyle;
 use bacnet_types::enums::PropertyIdentifier;
 use bytes::BytesMut;
 
-use super::Stored;
+use super::{Effect, Preview, Stored, Tier};
 
 /// The longest text kept or shown for a value, in characters, its mark
 /// and `…` included. The TUI and MCP's confirmation cut it further, to 80.
@@ -40,6 +42,47 @@ pub const DIFFERS_UNSHOWN: &str = "the values differ beyond what is shown";
 /// difference.
 pub fn differs_unshown(a: &Stored, b: &Stored, shown: impl Fn(&str) -> String) -> bool {
     a.bytes != b.bytes && shown(&a.text) == shown(&b.text)
+}
+
+/// What the confirmation of `preview` at `tier` says, as MCP's
+/// confirmation form and the one-shot CLI's preview show it (#2979): the
+/// service, the device and its address (written as `style` writes it; the
+/// confirmation is bound to it, #2560), then each write's target, old and
+/// new values, what Present_Value does, and its notes. Each value goes
+/// through `shown`, the front end's own cleaning and cut, and a change whose
+/// old and new values show alike though their bytes differ says so.
+pub fn confirmation(
+    preview: &Preview,
+    tier: Tier,
+    style: AddressStyle,
+    shown: impl Fn(&str) -> String,
+) -> String {
+    let mut message = format!(
+        "Confirm this {tier:?} BACnet write ({}) to device {} at {}:\n",
+        preview.service(),
+        preview.device,
+        preview.address.styled(style)
+    );
+    for item in &preview.items {
+        let before = item.before.as_ref().map_or("NULL", |b| b.text.as_str());
+        let (now, to) = (shown(before), shown(&item.value.text));
+        message.push_str(&format!("- {}: {now} -> {to}\n", item.label()));
+        if (item.before.as_ref()).is_some_and(|b| differs_unshown(b, &item.value, &shown)) {
+            message.push_str(&format!("  note: {DIFFERS_UNSHOWN}\n"));
+        }
+        if let Effect::Changes { from, to } = &item.effect {
+            message.push_str(&format!(
+                "  present value: {} -> {}\n",
+                shown(from),
+                shown(to)
+            ));
+        }
+        for note in &item.notes {
+            message.push_str(&format!("  note: {note}\n"));
+        }
+    }
+    message.push_str("Values are as the device reports them.");
+    message
 }
 
 /// `bytes`, a value of `property`, as text by `format`. A value of more

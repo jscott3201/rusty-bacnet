@@ -85,13 +85,13 @@ Serving device 1001 at 127.0.0.1:<assigned-port>
 Press Enter to stop (or send EOF).
 ```
 
-From another terminal, read the temperature, start the fan at priority 8, and read again. Writes need `--allow-write`; without it the CLI exits with status 4 and sends nothing.
+From another terminal, read the temperature, start the fan at priority 8, and read again. Writes need `--allow-write` and a profile to run on, here `local`: make it in `bacnet tui` on interface 127.0.0.1, allow write sessions, and attest its authorization there once. The profile's transport sends the writes, so they take no `--interface` or `--port`, and its ledger keeps them for the TUI to list and revert. Without either, the CLI exits with status 4 and sends nothing. A write at priority 8 is a T2 change: at a terminal the CLI shows it and asks you to type `y`, and `--accept-tier t2`, as below, accepts it without asking.
 
 ```sh
 bacnet --interface 127.0.0.1 --port 0 read 127.0.0.1:<assigned-port> ai:1 pv
-bacnet --interface 127.0.0.1 --port 0 --allow-write write 127.0.0.1:<assigned-port> bo:1 pv active --priority 8
+bacnet --allow-write --accept-tier t2 write 127.0.0.1:<assigned-port> bo:1 pv active --priority 8 --profile local
 bacnet --interface 127.0.0.1 --port 0 read 127.0.0.1:<assigned-port> ai:1 pv
-bacnet --interface 127.0.0.1 --port 0 --allow-write write 127.0.0.1:<assigned-port> bo:1 pv null --priority 8
+bacnet --allow-write --accept-tier t2 write 127.0.0.1:<assigned-port> bo:1 pv null --priority 8 --profile local
 ```
 
 The first read returns 21.5 and the second 19, and the program prints `Supply fan: on`. Writing NULL at priority 8 relinquishes the command, and the program prints `Supply fan: off`. Press Enter in the program's terminal to stop it.

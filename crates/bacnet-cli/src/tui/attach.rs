@@ -77,7 +77,7 @@ pub(crate) fn plan(
             "profile {name} has no workspace for the MCP socket"
         ));
     };
-    let (transport, local) = crate::mcp::local(args);
+    let (transport, local) = crate::core::writer::local(args);
     let workspace = Workspace {
         dir: dir.to_path_buf(),
         profile: Some(name.to_string()),
@@ -97,7 +97,7 @@ pub(crate) fn plan(
     Ok(Some(Plan {
         policy,
         workspace,
-        principal: crate::mcp::principal(),
+        principal: crate::core::writer::principal(),
         own_runtime: true,
     }))
 }

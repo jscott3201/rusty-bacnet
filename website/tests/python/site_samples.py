@@ -349,7 +349,8 @@ SAMPLES: dict[str, object] = {
         Run(DEVICE, (REFUSED, ok(r'"value": "0"'))),
     "guides/safe-writes.md::bacnet write 192.168.1.100 av:1 pv null --priority 8":
         Run(DEVICE, (REFUSED, ok(r'"value": "0"'))),
-    "guides/safe-writes.md::bacnet --allow-write write 192.168.1.100 av:1 pv 72.5 --priority 8":
+    # On a profile the harness writes (B/IP on loopback), each write at T2.
+    "guides/safe-writes.md::bacnet --allow-write --accept-tier t2 write 192.168.1.100 av:1 pv 72.5 --priority 8 --profile site-a":
         Run(DEVICE, (WRITTEN, WRITTEN)),
     'integrate/pics.mdx::<Code code={picsManifest} lang="toml" title="Cargo.toml" />': PICS_A,
     'integrate/pics.mdx::<Code code={picsSource} lang="rust" title="src/main.rs" />': PICS_A,
