@@ -454,6 +454,59 @@ the hub keeps up, and BACnet/SC passed B/IP from 25 clients on
 hundred times as long as one over IP because the serial line is that much
 slower; the stack's own share of an MS/TP request is a few milliseconds.
 
+### 4.6 BACnet/SC hub relay with 100 and 500 clients
+
+Suite `sc_hub_relay`. One hub and 100 or 500 clients in the same process,
+each client a bare WebSocket over mutual TLS that has registered with the
+hub. The figures hold the hub's relay, the TLS work at both ends and the
+loopback sockets; there is no BACnet stack above the clients. Three shapes,
+each with a 50-octet and a 1,400-octet NPDU:
+
+- **Unicast:** one client sends 100 messages to one other client. The time
+  is for all 100.
+- **Unicast ring:** every client sends one message to its neighbour at the
+  same time, so the hub relays on every connection at once. The time is for
+  one round: 100 or 500 messages.
+- **Broadcast:** one client sends one broadcast, and the time runs until
+  every other client has it: 99 or 499 deliveries.
+
+The table compares the hub before and after #2919, which made a unicast
+relay one lookup by destination address instead of a scan of every client,
+and made the hub build each relayed frame once and share it among the
+recipients and with the socket instead of copying it for each. The two
+builds ran alternately, six times each, on a machine that other builds were
+using, so single runs varied by a factor of 2 to 3. Each figure is the
+lowest of the six Criterion medians, the run least disturbed; treat
+differences under 5% as within the noise.
+
+| Shape | Clients | NPDU (octets) | Before (microseconds) | After (microseconds) | Change |
+| --- | --- | --- | --- | --- | --- |
+| Unicast, 100 messages | 100 | 50 | 241 | 227 | 6% less |
+| Unicast, 100 messages | 100 | 1,400 | 332 | 323 | 3% less |
+| Unicast, 100 messages | 500 | 50 | 269 | 227 | 15% less |
+| Unicast, 100 messages | 500 | 1,400 | 361 | 317 | 12% less |
+| Unicast ring, one round | 100 | 50 | 549 | 525 | 4% less |
+| Unicast ring, one round | 100 | 1,400 | 607 | 582 | 4% less |
+| Unicast ring, one round | 500 | 50 | 2,782 | 2,752 | 1% less |
+| Unicast ring, one round | 500 | 1,400 | 3,330 | 3,142 | 6% less |
+| Broadcast, one message | 100 | 50 | 336 | 325 | 3% less |
+| Broadcast, one message | 100 | 1,400 | 368 | 357 | 3% less |
+| Broadcast, one message | 500 | 50 | 1,419 | 1,420 | the same |
+| Broadcast, one message | 500 | 1,400 | 1,625 | 1,620 | the same |
+
+What it shows:
+
+- A unicast no longer costs more on a larger hub. Before, 100 messages took
+  241 microseconds with 100 clients and 269 with 500; now both take 227,
+  about 2.3 microseconds a message including the TLS work at both ends.
+- A broadcast to 499 clients costs what it did: about 3 microseconds per
+  recipient, nearly all of it one TLS record and one socket write each.
+  Sharing the frame removed 499 copies of at most 1,400 octets, which is
+  too little to see beside the encryption.
+- The ring runs every connection's relay at once, so its time is set by how
+  many of the machine's cores the hub and the clients in the same process
+  share. It is the shape to watch for a change in the registry's locking.
+
 ## 5. Routing
 
 The `router` scenario of `stress-test` now routes real traffic through
@@ -1830,6 +1883,8 @@ cargo bench -p bacnet-benchmarks --bench bip6_latency
 cargo bench -p bacnet-benchmarks --bench bip6_throughput
 cargo bench -p bacnet-benchmarks --bench sc_mtls_latency
 cargo bench -p bacnet-benchmarks --bench sc_mtls_throughput
+# 500 clients hold about 1,000 sockets in one process: raise the limit first
+(ulimit -n 4096 && cargo bench -p bacnet-benchmarks --bench sc_hub_relay)
 
 # Stress scenarios (build once, then run the binary)
 cargo build --release -p bacnet-benchmarks --bins
