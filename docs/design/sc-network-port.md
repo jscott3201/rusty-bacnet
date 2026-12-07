@@ -1,13 +1,13 @@
 # Design: the BACnet/SC rows of the Network Port object (#2852)
 
-Status: **revised after security review** (2026-12-07). Nothing here is
-built. #2852 asks for a design note and a security review of it before
-any code (maintainer, 2026-11-27: BACnet/SC stays secure and resistant to
-tampering). The first draft had an independent security review; this
-revision answers it, and writes in the decisions the maintainer and the
-lead took on it (§10, recorded on #2852). Sections 3 to 8 are the design;
-§9 splits it into PRs; §10 lists the decisions and the questions still
-open.
+Status: **revised after a second security review** (2026-12-07).
+Nothing here is built. #2852 asks for a design note and a security review
+of it before any code (maintainer, 2026-11-27: BACnet/SC stays secure and
+resistant to tampering). Two independent security reviews have read it;
+this revision answers the second, mainly the activation order (§6.4,
+§6.5), and writes in the decisions the maintainer and the lead took
+(§10, recorded on #2852). Sections 3 to 8 are the design; §9 splits it
+into PRs; §10 lists the decisions. No question is open.
 
 Line references are to dev at `4d32b67a2`. A path beginning `objects/` is
 in `crates/bacnet-objects/src/`, `types/` in `crates/bacnet-types/src/`,
@@ -69,7 +69,7 @@ This note proposes:
 | Hardening | A setting is refused wherever it would otherwise be accepted and then ignored | lead, #2886 |
 | API | Greenfield until 1.0: reshape outright, no shims or deprecations | maintainer, 2026-11-13 |
 | Ladder | 0.17.0 takes the claim ladder through 24; the whole milestone is the bar | maintainer, 2026-12-05 (#2864) |
-| This note | Ten decisions on the first draft's questions and review (§10.1) | maintainer and lead, 2026-12-07 |
+| This note | Fourteen decisions on the drafts' questions and reviews (§10.1) | maintainer and lead, 2026-12-07 |
 
 ## 2. What exists today
 
@@ -156,8 +156,8 @@ is what the standard says; §6.2 says which writes we accept.
   the port supports VALIDATE_CHANGES, so from PR 3 as well.
 - The same rule reaches our B/IP and B/IPv6 ports, which support pending
   changes whenever the server has a ReinitializeDevice handler and can
-  claim 24 on dev today with no Command. That gap is outside this note; an
-  issue for it is drafted beside it.
+  claim 24 on dev today with no Command. That gap is outside this note and
+  tracked in #3014.
 - **Current_Health** (Y27, BACnetHealth) is optional. Not planned in this
   split; the recorder of §5.2 could feed it later.
 - **Reference_Port** and **Additional_Reference_Ports** concern hierarchies
@@ -347,9 +347,14 @@ direct connection the pool allows, and a ring for failed requests.
 - **Failed connection requests** (Y23). Neither the hub nor the listener
   records a refused peer today: admission keeps counters
   (`ScHubOutcomeCounts`). Both gain a small ring (default 16 entries, at
-  least 1, as Y23 asks) keyed by the peer's IP address: a new failure from
-  an address already in the ring replaces that entry, otherwise the oldest
-  entry goes. Each entry holds the time, the peer address and port, the
+  least 1, as Y23 asks) keyed by source: the IPv4 address, or the /64
+  prefix of an IPv6 address. A new failure from a source already in the
+  ring replaces that entry, otherwise the oldest entry goes. What the ring
+  guarantees is the latest failure from each of the most recent distinct
+  sources, no more: a peer that controls many sources (a routed IPv6
+  prefix, say) can push other entries out. The admission counters keep
+  the totals and the throttled log keeps the detail, so the ring is a
+  convenience for an operator, not a record. Each entry holds the time, the peer address and port, the
   VMAC and UUID if the Connect-Request carried them, and the error class
   and code. Only failures in the BVLC exchange are required; TLS and
   WebSocket failures are recorded too, since they are what an operator
@@ -483,7 +488,8 @@ scope and principal, as the mutation context does, and what is being
 changed: the port instance and a kind, one of `DirectInitiate`,
 `DirectAccept`, `OperationalCertificate`, `IssuerCertificate(slot)`,
 `Command(value)` or `Activate`; for a File, its instance and the size of
-the new data. It never carries the data. The decision follows the
+the new data; for `Activate`, which kinds are pending and the change
+generation the decision is for (§6.4). It never carries the data. The decision follows the
 existing calling rules (the blocking pool unless `decides_inline`).
 
 It is asked on every path a peer can use (§6.4), after
@@ -503,44 +509,63 @@ peer's behalf too, through the local writer and with no policy
 lives.
 
 - **Generic entry points refuse.** The SC port's `write_property` refuses
-  every accepted row, and its certificate Files give no writable storage
-  (`file_storage_mut` answers none) and refuse every property write.
-  Those entry points are what WriteProperty, WritePropertyMultiple,
+  every accepted row. Its certificate Files give neither writable storage
+  (`file_storage_mut` answers none) nor a writable configuration
+  (`file_configuration_mut`, the second way to change a File's data,
+  `file.rs:657`, answers none), and refuse every property write. Those
+  entry points are what WriteProperty, WritePropertyMultiple,
   AtomicWriteFile, object-made writes, private-transfer handlers and the
   generic local write API all reach.
 - **One way in.** A change is made only through `ObjectDatabase` methods
-  that take an `ScPortChange` token. The token is built from the port's
-  owner lease, the `Arc` the server got when it reserved the port (the
-  registration lease of `registration.rs:53-113`), and names exactly one
-  change: the port, the kind, the File instance and slot where there is
-  one, and the port's change generation when the token was made. The
-  database checks the lease with `Arc::ptr_eq` against the port's
-  binding, under the write guard. Only the server or endpoint that
-  published the port holds the lease; objects, handlers and application
-  code that holds the database do not.
-- **Recognised again under the guard.** The policy is asked without the
-  guard. Under the write guard the database checks that the token's
-  target is still what the write touches (the same port, row, File and
-  slot, and an unchanged generation) and refuses anything the token does
-  not name. Each WritePropertyMultiple element needs its own token, as
-  each element gets its own `authorize_mutation` decision today.
+  that take an `ScPortChange` token, and consume it. A token borrows the
+  port's owner lease, the `Arc` the server got when it reserved the port
+  (the registration lease of `registration.rs:53-113`), and names exactly
+  one change: the port, the kind, and the File instance and slot where
+  there is one. It is not `Clone`, is used up by the method it is given
+  to, and holds only a borrow, so it can never outlive the request that
+  made it or keep the port bound after a stop (binding and the
+  registration slot count strong references of the lease,
+  `registration.rs:156`, `database/network_port.rs:106`, `:153`). The
+  server makes a token under the write guard, at the moment it applies a
+  change the policy allowed. The database checks the lease with
+  `Arc::ptr_eq` against the port's binding. Only the server or endpoint
+  that published the port holds the lease; objects, handlers and
+  application code that holds the database do not.
+- **The target is recognised again under the guard.** The policy is asked
+  without the guard. Under the write guard the database checks that the
+  token's target is still what the write touches (the same port, row,
+  File and slot) and refuses anything the token does not name. Each
+  WritePropertyMultiple element needs its own decision and token, and an
+  element the handler reaches with no decision is refused, as
+  `wpm_ahead.rs:26-30` refuses one today.
+- **The change generation.** The port keeps a counter that every accepted
+  change to a pending value or a certificate File moves on. A write's
+  token carries no generation: the target check above is enough, and the
+  elements of one WritePropertyMultiple, decided ahead and applied under
+  one guard, would otherwise refuse one another. Only activation uses the
+  generation (§6.5): it records the counter when it checks the pending
+  state, and installs exactly the snapshot it checked, only if the counter
+  has not moved.
 
 Every path that can reach the port or its Files:
 
 | Path | Gate |
 |---|---|
-| WriteProperty or a WritePropertyMultiple element to an accepted row | the server recognises the target, asks `authorize_mutation` and then `authorize_sc_port_change`, makes the token, and applies it under the guard |
+| WriteProperty or a WritePropertyMultiple element to an accepted row | the server recognises the target, asks `authorize_mutation` and then `authorize_sc_port_change`, makes the token under the guard and applies it |
 | The same to a certificate reference row (Y24 to Y26) | WRITE_ACCESS_DENIED, always |
 | AtomicWriteFile, or File_Size, on the operational or an issuer File | as the first row, kind `OperationalCertificate` or `IssuerCertificate` |
 | Any other property of those Files, or any write to the signing request File | refused, always |
-| CreateObject of a File at one of the port's instances | refused: the server creates the Files at publication and a start whose instance is already taken refuses |
-| DeleteObject of the port or of its Files | refused, always |
-| ReinitializeDevice ACTIVATE_CHANGES or WARMSTART with SC changes pending | asks the policy, kind `Activate`, before anything else (§6.5) |
+| `file_storage_mut` or `file_configuration_mut` on a certificate File, from any caller | none given |
+| CreateObject of a File at one of the port's instances | refused: the instance is taken, since the server creates the Files at publication, and a start whose instance is already taken refuses |
+| DeleteObject, the database's local `remove`, or an `add` that replaces an object at the same identifier, aimed at the port or its Files | refused by `check_network_port_membership` (`database/network_port.rs:350`), which `check_removable` (`database.rs:501`) and `check_addable` (`:242`) both call. Today it covers the registered port; it is extended to the port's certificate Files, so neither a peer nor application code can put a plain writable File at an instance the row still names |
+| Code holding `&mut` to a certificate File through `get_mut` | the Files are a type private to the crate with no public setter for their data, so nothing reaches it but the token methods |
+| ReinitializeDevice ACTIVATE_CHANGES or WARMSTART with SC changes pending | the password, then the policy with kind `Activate`, tied to a generation (§6.5) |
+| `ObjectDatabase::activate_network_port_changes` called by application code (a COLDSTART handler activating in process, say) | leaves the SC port out: it activates B/IP and B/IPv6 ports only. SC changes activate only through the server's SC activation, which needs a token |
 | Command | as a row write, kind `Command(value)` |
 | Object-made writes (Command action lists, Channel and WriteGroup, Schedule, Timer) | no token: refused, as each of those objects records a refused write |
 | ConfirmedPrivateTransfer and other application handlers | the generic database refuses; what a handler does through the application's own API is the application's choice |
 | The generic local write API (Rust, Python) | refused |
-| The SC port API (`BACnetServer::sc_port(instance)`, the same in Python): stage, validate, activate | the server makes a token for the application, which owns the device; no policy, but logged and audited (§6.10) |
+| The SC port API (`BACnetServer::sc_port(instance)`, the same in Python): stage, validate, activate | the server makes a token for the application, which owns the device; no policy, but logged and audited (§6.10); its activate runs the same steps as §6.5 without the password and the policy |
 | Restore from certificate storage at start | the server loads, checks and installs it with its own token before it publishes the port (§6.6) |
 
 ### 6.5 Pending changes and activation
@@ -553,55 +578,109 @@ return the new data, as Y24 expects), while the port keeps the activated
 copy; Changes_Pending is TRUE while any File differs from its activated
 copy or an enable row has a pending value.
 
-A ReinitializeDevice with ACTIVATE_CHANGES or WARMSTART, while SC changes
-are pending, runs in this order:
+A ReinitializeDevice with ACTIVATE_CHANGES or WARMSTART runs in this
+order. Today the B/IP check, the application's handler and the B/IP
+activation already run in one hold of the write guard
+(`reinitialize.rs:375-380`); the SC steps fit around that hold without
+splitting it.
 
-1. **Password**, as today (with its throttle). A password alone does not
-   activate SC changes: a hub that relays the request sees it, and can
-   replay it.
-2. **Policy.** `authorize_sc_port_change` with kind `Activate`. Refused:
-   SERVICES / SERVICE_REQUEST_DENIED, and nothing activates or restarts,
-   on any port.
-3. **Checks**, under the guard, through the TLS library only:
-   - each pending certificate as VALIDATE_CHANGES checks it (§6.9);
-   - the device's own operational certificate, pending or active,
-     verifies under the pending issuers;
-   - the hub's current chain verifies under the pending issuers. The
-     transport keeps the DER chain of the last hub handshake for this
-     (today it keeps only a summary, `tls_session.rs:553`), bounded by
-     the peer chain limit. A failover hub we are not connected to cannot
-     be checked; the log says so.
-   - the TLS configuration that would be installed is built, through
-     rustls's own builders around the key the running configuration
-     already holds (never re-read, copied out or exported), starting from
-     the running configuration's settings record so that every other
-     setting carries over (the hub name check and key pins of #2855, the
-     key exchange and authentication policies of #2872).
+1. **Password**, as today (with its throttle), before any guard. A
+   password alone never activates SC changes: a hub that relays the
+   request sees it, and can replay it.
+2. **Ahead pass, under a read guard.** If SC changes are pending, the
+   server records the port's change generation and copies the pending
+   snapshot: the certificate PEMs and the enable values it would install.
+   With nothing pending, the SC steps below are skipped up to step 5's
+   check.
+3. **Policy and checks, with no guard.** `authorize_sc_port_change` with
+   kind `Activate` is asked about that generation. Refused: SERVICES /
+   SERVICE_REQUEST_DENIED, and nothing activates or restarts, on any
+   port. So while SC changes are pending, a requester that may not
+   activate them cannot warm-start the device either; the application's
+   API can activate them, or a write of the active value back clears
+   them. Then the snapshot is checked, through the TLS library only:
+   - each pending certificate as VALIDATE_CHANGES checks it (§6.9),
+     including our own certificate's usages;
+   - the hub's chain verifies under the configuration this snapshot would
+     install, with that configuration's own hub verifier (below);
+   - that configuration is built, through rustls's own builders around
+     the key the running configuration already holds (never re-read,
+     copied out or exported), starting from the running configuration's
+     settings record so that every other setting carries over (the hub
+     name check and key pins of #2855, the key exchange and
+     authentication policies of #2872, the peer chain limit).
 
    Any failure: PROPERTY / INVALID_CONFIGURATION_DATA, as B/IP's check
    answers, and nothing changes.
-4. **The application's handler**, as today.
-5. **Save.** The new activated state is staged to certificate storage
-   off the guard, as durable writes are (§6.6). Under the guard again, a
-   changed generation refuses with DEVICE / CONFIGURATION_IN_PROGRESS; a
-   failed save answers an Error. Either way nothing activates, and the
-   handler's after-reply work does not run, since it never runs for an
-   Error reply.
-6. **Swap.** Under the guard, the port's activated copies take the
-   pending values and the transport takes the built configuration in one
-   atomic replacement. The new configuration has **fresh** resumption
-   state: a new client session store, a new server session store and a
-   new ticket key, never the old configuration's, so a peer whose issuer
-   was removed cannot resume a session made under the old trust.
-   Changes_Pending becomes FALSE.
-7. **Reply, then reconnect.** The SimpleACK goes out on the connection it
-   came in on, which may be the hub connection itself. The hub connection
-   and every direct connection are then re-established from the
-   after-reply hook (`reinitialize.rs:22-35`), with a fallback: if the
-   hook has not run within 2 s (it does not run when the reply could not
-   be handed over), a timer does the same, so no connection outlives a
-   trust change. The enable rows re-open or seal the direct listener and
-   turn discovery on or off at the same point.
+4. **Staged save.** The snapshot is staged to certificate storage off the
+   guard, as durable writes are (§6.6), before the handler can run. A
+   failed save answers an Error and nothing changes.
+5. **One hold of the write guard.**
+   - If SC changes are pending and this request carries no `Activate`
+     decision for the current generation (none was asked, because the
+     ahead pass saw nothing pending, or the generation moved since), the
+     request is refused with SERVICES / SERVICE_REQUEST_DENIED, as
+     `wpm_ahead.rs:26-30` refuses an attempt reached with no decision.
+     This closes the window in which a granted write lands between a
+     password-only request's ahead pass and its guard.
+   - Then the B/IP check, the application's handler, the B/IP activation
+     and the SC swap, in that order and in this one hold. The swap
+     installs the checked snapshot: the port's activated copies take it
+     and the transport takes the built configuration in one atomic
+     replacement. Changes_Pending becomes FALSE.
+   - Any refusal in this hold after step 4's save, whether the
+     generation check, the handler, the B/IP check or activation, or the
+     swap, answers an Error, activates nothing on the SC port, and rolls
+     storage back to the served state, as durable writes do after a
+     request that stops part way (`durable.rs:49-56`, #1423). The
+     handler's after-reply work does not run, since it never runs for an
+     Error reply.
+6. **Reply, then reconnect.** The SimpleACK goes out on the connection it
+   came in on, which may be the hub connection itself. Then the hub
+   connection and every direct connection are re-established, once per
+   activation: by the after-reply hook (`reinitialize.rs:22-35`) or, if
+   the hook has not run within 2 s (it does not run when the reply could
+   not be handed over), by a timer, whichever comes first. The enable
+   rows re-open or seal the direct listener and turn discovery on or off
+   at the same point.
+
+**Fresh resumption state.** Every TLS configuration the swap installs is
+new, and none shares resumption state with the configuration it
+replaces:
+
+- the hub dial configuration and its observing verifier wrapper, which
+  shares that configuration's resumption cache
+  (`attempt_capture.rs:69`): a new client session store;
+- the direct dial configuration: a new client session store;
+- the direct accept configuration: a new server session store, and the
+  hybrid-only acceptor built beside it, which shares the main acceptor's
+  server session store (`server_accept.rs:202`), shares the **new** one;
+- the relaxed configuration the hub name check opt-out uses already
+  resumes nothing (`material.rs:187`).
+
+No configuration sets a session ticketer today, so there is no ticket
+key to replace; if one is added, the swap must replace it too. A
+handshake that began under the old configuration can finish after the
+reconnect sweep: each session records the configuration generation it
+was made under, and a session from an older one is closed when it is
+admitted to the hub connection or the direct pool. A test shows that a
+session from before a trust change is not resumed and that a
+late-finishing handshake is closed.
+
+**The hub-chain check.** The observing verifier already copies the
+chain a hub presents on each attempt, successful or refused, bounded by
+the peer chain limit (`attempt_capture.rs`, #2891); today that copy goes
+only into the attempt's refusal or the session's peer details
+(`sc_tls.rs:220-240`). PR 3 keeps the last one on the link. Step 3 runs the new configuration's own
+hub verifier on it, with the host of the hub URL the link dials, so the
+name check, key pins, chain limit and authentication policy all take
+part. Keeping the chain of a refused attempt matters for recovery: a hub
+reissued under a new CA is refused under the old trust, and the operator
+who installs the new issuer needs the check to see that hub's chain.
+When no chain is held (after a restart, before the first attempt), the
+check cannot run; the activation goes ahead, and the log and
+Command_Validation_Result's detail say the hub was not checked. A
+failover hub we have no chain for is treated the same.
 
 **No fallback** (decided, §10.1). If the device cannot reach its hub
 after an activation, it stays on the activated configuration, reports
@@ -609,9 +688,13 @@ the failure in its connection rows and its log, and keeps retrying under
 its reconnect settings. A removed issuer stays removed.
 
 What a refused write or a failed activation leaves: the running
-connection, its TLS configuration, the activated copies and the stored
-state, unchanged. A refused write leaves no pending value. A failed
-activation keeps the pending values, so VALIDATE_CHANGES can say why.
+connection, its TLS configuration, the activated copies and, after the
+roll-back, the stored state, unchanged. A refused write leaves no
+pending value. A failed activation keeps the pending values, so
+VALIDATE_CHANGES can say why. If the roll-back save itself fails, the
+stored state is one that passed step 3's checks and the policy's
+`Activate` decision, so the worst case is that change taking effect at
+the next start; the failure is logged at warn and counted.
 
 The listener today is sealed one way at stop (`lifecycle.rs:125`), and
 discovery has a one-way `disable` (`direct_discovery.rs:470`); turning
@@ -629,9 +712,12 @@ claim 23 or lower". Claims 22 and 23 are unaffected.
   (`write_config/persistence.rs:241`): `ScPortPersistence: Send + Sync`
   with `load(port) -> Result<Option<ScPortSnapshot>, Error>` and
   `save(port, &ScPortSnapshot) -> Result<(), Error>`, and a file backend
-  that replaces one file whole (write, synchronize, rename), so a failed
-  save leaves the previous file and a completed one survives a power loss.
-  Saves are staged off the database guard (`durable.rs`).
+  that replaces one file whole (write, synchronize, rename). Saves are
+  staged off the database guard (`durable.rs`).
+- **A save is complete only when the rename is durable.** The shared
+  `sync_parent_dir` (`durable.rs:470`) only warns when the directory sync
+  fails; for this storage that failure fails the save, because losing
+  the rename would bring back a removed issuer at the next start.
 - **What is stored**: a format version, the operational certificate PEM,
   the two issuer PEMs (either may be empty) and the two enable values. It
   is public material: no private key, no signing request (it is rebuilt,
@@ -644,25 +730,36 @@ claim 23 or lower". Claims 22 and 23 are unaffected.
   object, so the storage never needs it. Key generation on the device
   (#2862) will need a key store; that is its design, and the trait above
   does not take a key.
-- **At start**, when storage holds a state, the server checks it as an
-  activation does: each certificate decodes, the operational certificate
-  matches the provisioned key, and it verifies under the stored issuers.
-  A state that fails refuses start, naming the port and the verdict. It
-  **never falls back** silently to the builder's certificates. A verdict of
-  expired alone is logged and shown in the rows but does not refuse
+- **At start**, when storage holds a state, the server checks it before
+  anything else uses it:
+  - the format version is one it reads, and the record fits the 64 KiB
+    per certificate the Files allow;
+  - each PEM holds exactly one certificate, which decodes;
+  - the operational certificate matches the provisioned key and passes
+    the usage checks of §6.9, and verifies under the stored issuers;
+  - a stored enable value of TRUE names a function the link is
+    configured for (a stored accept enable on a link with no listener
+    configured would be accepted and then ignored, #2886).
+
+  A state that fails refuses start, naming the port and the reason. It
+  **never falls back** silently to the builder's certificates. A verdict
+  of expired alone is logged and shown in the rows but does not refuse
   start: a certificate expires on its own, and the builder's path does
-  not refuse an expired one today either. A re-provisioned key therefore
-  needs a matching certificate stored, or the storage cleared, before
-  the next start.
-- **When storage is empty**, the builder's certificates are the factory
-  defaults (AB.7.4.2) and are used as given. Whether a stored state that
-  differs from the builder's certificates wins is §10.2 question 1.
+  not refuse an expired one today either.
+- **Stored state wins** (decided, §10.1). A stored state that passes is
+  the configuration in force, and the builder's certificates are the
+  factory defaults (AB.7.4.2), used only while storage is empty. Start
+  logs both fingerprints when they differ; clearing the storage returns
+  to the factory defaults. A re-provisioned key therefore needs a
+  matching certificate stored, or the storage cleared, before the next
+  start.
 
 ### 6.7 Certificate files
 
 - **What the rows hold.** Object identifiers of File objects in the same
   device. The SC profile names their instances (the builders pick
-  defaults); the server creates the Files when it publishes the port,
+  defaults); the server creates the Files when it publishes the port at
+  claim 24 (below 24 the rows are absent, §4.2),
   stream-access with room for 64 KiB each (§7.4), and fills them with the
   active state: the stored one, or the builder's. A start whose instance
   is already taken by another object refuses. A peer can never set a row
@@ -673,12 +770,13 @@ claim 23 or lower". Claims 22 and 23 are unaffected.
   CERTIFICATE_MALFORMED.
 - **Intermediates.** The running identity is a chain, leaf first
   (`material.rs:79-82`), but the operational File holds one certificate.
-  At claim 24 the identity is the leaf alone, and a configured chain with
-  intermediates is refused at start with its reason: the File could not
-  show what the port presents, and under AB.7.4's default checks a peer
-  verifies our leaf against its own configured issuers directly, so a
-  peer that follows them gains nothing from intermediates. Below 24
-  nothing changes. §10.2 question 3.
+  Decided (§10.1, "Refuse at start"): at claim 24 the identity is the
+  leaf alone, and a configured chain with intermediates is refused at
+  start with its reason, so what peers read in the object always matches
+  what the device presents. Under AB.7.4's default checks a peer verifies
+  our leaf against its own configured issuers directly, so a peer that
+  follows them gains nothing from intermediates. Deployments that need
+  them stay at 23 until a later design. Below 24 nothing changes.
 - **Two issuers at most.** The link takes a CA bundle of any length; the
   rows model two. At claim 24 a bundle of more than two is refused at
   start, since the rows could not show what the port trusts (#2886's
@@ -694,15 +792,17 @@ claim 23 or lower". Claims 22 and 23 are unaffected.
   intermediate, which the TLS library takes as a trust anchor on its
   own), then the new leaf, after which the old intermediate's slot is
   free.
-- **A lent hub** (decided, §10.1). A port whose profile lends an `ScHub`
-  refuses every certificate change, before the policy is asked, with the
-  reason in its log: the hub's own TLS configuration is the
+- **A lent hub** (decided, §10.1: "Refuse while a hub is lent" and
+  "Writable, refused by local rule"). A port whose profile lends an
+  `ScHub` refuses every certificate change, before the policy is asked,
+  with the reason in its log: the hub's own TLS configuration is the
   application's, built through the hub's API, and this object cannot
   change it. The port knows from its profile, which records the lent hub
   (it is how the hub function rows exist). The answer is
   WRITE_ACCESS_DENIED to a property write and FILE_ACCESS_DENIED to
-  AtomicWriteFile. §10.2 question 2 asks how the PICS and Read_Only
-  describe this.
+  AtomicWriteFile. The Files still read Read_Only FALSE: the object
+  supports the writes and a local rule refuses them, which the PICS
+  names. The device may claim 24.
 - **A shorter certificate.** A stream write does not shorten a File, so
   a shorter certificate written over a longer one leaves the old tail,
   which fails validation. A writer sets File_Size to 0 first; the CLI's
@@ -724,13 +824,30 @@ that changes the operational certificate, and serves it read-only.
   (its `KeyPair::try_from(&PrivateKeyDer)` takes Ed25519, ECDSA P-256,
   P-384 and P-521 and RSA, `key_pair.rs:527-596`, though it generates
   ML-DSA keys), so the request is signed through rcgen's public
-  `SigningKey` trait by a thin adapter over the rustls signing key the
-  running configuration already holds: the signature is rustls's own
-  signer's, for the scheme that matches the key (ECDSA with SHA-256,
-  -384 or -512, Ed25519, RSA PKCS#1 with SHA-256, ML-DSA-44, -65, -87).
-  The adapter only passes bytes; it does no cryptography of its own.
-- **Refusal.** A key whose signer offers none of those schemes refuses
-  claim 24 at start, naming the key type.
+  `SigningKey` trait by an adapter over the rustls signing key the
+  running configuration already holds. The signature is rustls's own
+  signer's.
+- **The adapter's two answers come from one table.** rcgen asks a key
+  for `algorithm()`, which decides the algorithm identifier and curve
+  written into the request, and for `der_bytes()`, which is the inner
+  public key bits, not a whole SubjectPublicKeyInfo (`key_pair.rs:480`,
+  `:737`); rustls's `public_key()` gives the whole SubjectPublicKeyInfo.
+  One table, keyed on the algorithm identifier and parameters of that
+  SubjectPublicKeyInfo (parsed with the x509-parser the transport already
+  uses), gives the rcgen algorithm and the one rustls scheme for each key
+  we load: P-256 with SHA-256, P-384 with SHA-384, P-521 with SHA-512,
+  Ed25519, RSA PKCS#1 with SHA-256, and ML-DSA-44, -65 and -87. The public
+  key bits are taken from that SubjectPublicKeyInfo, and the adapter calls
+  `choose_scheme` with exactly that one scheme. rcgen's own reader of a
+  SubjectPublicKeyInfo is no substitute: it needs a feature we do not
+  enable, and it takes the first algorithm whose key identifier matches,
+  which for P-521 is the SHA-256 variant (`sign_algo.rs:93-107`), while
+  rustls signs with P-521 only under SHA-512.
+- **Refusal.** A key that matches no row, or whose `choose_scheme`
+  answers none, refuses claim 24 at start, naming the key type.
+- **Tests.** For every key type, the request's SubjectPublicKeyInfo
+  equals rustls's `public_key()` byte for byte, and the request's
+  signature verifies with a library verifier.
 - **Subject.** CN from the Device_UUID (unique by the rule 135-2020 gives
   that property), with the active certificate's subject alternative names
   requested, so a CA can reissue the same names.
@@ -753,22 +870,40 @@ amends it (and as ci amends it again from claim 27):
 
 Writes of Command go through `authorize_mutation` and the decision of
 §6.3 (kind `Command(value)`), so a peer that cannot change the port
-cannot probe its pending state either. NOT_ENABLED (for a command whose
+cannot run its validation either. Changes_Pending itself stays readable
+by anyone, as every row is. NOT_ENABLED (for a command whose
 function is configured but switched off) exists only from claim 27 and
 none of our values needs it.
 
-The validation uses only the TLS library's own code: the material checks
-the configurations are built from (`sc_tls/material.rs`), rustls's
-`CertifiedKey::keys_match` around the held key (rustls 0.23.47,
-`crypto/signer.rs:190`), and rustls's webpki verifier built from the
-pending issuers, run on the pending operational certificate at the
-current time. The mapping follows the definitions cc adds to Clause 18.5:
+The validation runs on the operational certificate the snapshot would
+install (the pending one, or the active one when only the issuers
+changed) and uses only the TLS library's own code:
+
+- the material checks the configurations are built from
+  (`sc_tls/material.rs`);
+- rustls's `CertifiedKey::keys_match` around the held key (rustls
+  0.23.47, `crypto/signer.rs:190`);
+- rustls-webpki's end-entity check (`EndEntityCert::verify_for_usage`)
+  against the pending issuers at the current time, which needs no host
+  name. It runs for client authentication, since the hub, and every
+  peer we dial directly, checks our certificate as a client's; and, when
+  the port accepts direct connections, for server authentication too,
+  since those peers check it as a server's. rustls-webpki applies each
+  usage as required when the certificate lists extended key usages
+  (`verify_cert.rs:543-552`), as the peers' own rustls verifiers do, so a
+  certificate whose list leaves out client authentication fails here
+  rather than at the hub, where under "No fallback" it would keep the
+  device off its hub. rustls-webpki becomes a normal dependency of
+  `bacnet-transport` under `sc-tls` (it is a dev-dependency today, and
+  already in the tree through rustls).
+
+The mapping follows the definitions cc adds to Clause 18.5:
 
 | Verdict | Error (class SECURITY) |
 |---|---|
 | the certificate does not decode, or the File holds other than one certificate | CERTIFICATE_MALFORMED |
 | it does not match the device's private key | UNKNOWN_CERTIFICATE_KEY |
-| no configured issuer verifies it | CERTIFICATE_INVALID |
+| no configured issuer verifies it, or it lacks a usage the port needs | CERTIFICATE_INVALID |
 | outside its validity period | CERTIFICATE_EXPIRED |
 
 Every key type the provider loads reports its public half
@@ -806,10 +941,10 @@ Issuer_Certificate_Files as the property.
 | Actor | Can | Cannot | What holds the line |
 |---|---|---|---|
 | Peer with write access (the policy allows it) | Turn direct connect on or off; stage a new operational certificate and issuers; activate them, if also allowed `Activate` | Read the private key; point the port at a File, path or URL of its choosing; install a certificate that does not match the device's key; leave the device with no issuer that verifies its own certificate or the hub's chain | Read-only references; the checks of §6.5; the policy's deny default |
-| Peer without write access | Read every row, including member and failed-peer addresses | Change anything; probe pending state through Command; activate | Deny by default; the token at the target; refusals change nothing |
+| Peer without write access | Read every row, including member and failed-peer addresses and Changes_Pending | Change anything; run a validation through Command; activate, or warm-start while SC changes are pending | Deny by default; the token at the target; refusals change nothing |
 | Object acting for a peer (Command, Channel, Schedule, Timer) | Write what its configuration names | Change the SC port or its Files | No token on the object path (§6.4) |
 | Hostile hub | See, drop and forge any request it relays, including a ReinitializeDevice password; make the node's hub connection rows show whatever its own behaviour causes | Present a forged principal: hub-relayed requests carry none; activate with a replayed password alone | The `Activate` decision; policies should allow changes only for a verified direct principal, and the rustdoc's example does so; status rows store only bounded values we parsed |
-| Unauthenticated network peer | Fill the failed-request ring | Grow it, or put long text in it | Fixed ring, overwrite per address, our own detail strings, bounded URIs |
+| Unauthenticated network peer | Fill the failed-request ring, and from many sources push other entries out | Grow it, or put long text in it | Fixed ring, overwrite per source, counters and the log beside it, our own detail strings, bounded URIs |
 | Confused operator | Stage a certificate from the wrong CA, remove the issuer in use | Activate a change that would leave the device's own certificate or the hub's chain unverifiable | Validation before activation; the rollover order of §6.7; the T3 tier and person-only Command in the client tools |
 
 **What a granted writer can do.** A peer allowed to write the certificate
@@ -833,9 +968,13 @@ Both identity checks (`transport/link/sc.rs:84-107`,
 An entry built as an SC port (the SC profile of §4.2) always does, at
 every claim. A hand-built entry does when its raw type is SECURE_CONNECT
 or 64 and its MAC has six octets. VIRTUAL leaves the set with the type
-change of §4.1 and means loopback only. The tests the #2852 comment
-lists come with it: a SECURE_CONNECT port with another VMAC (refused),
-one with the same VMAC (accepted), and a VIRTUAL port (not compared).
+change of §4.1 and means loopback only. A hand-built VIRTUAL entry with a
+six-octet MAC on a device with an SC link is refused at start, naming
+the entry: it is almost certainly an SC port declared the old way, and
+the identity check would otherwise skip it without a word. The tests the
+#2852 comment lists come with it: a SECURE_CONNECT port with another
+VMAC (refused), one with the same VMAC (accepted), and a VIRTUAL port
+with a loopback MAC (not compared).
 
 ### 7.2 Two candidate ports declared
 
@@ -889,10 +1028,10 @@ same registration.
 
 | PR | Content | Size | Tests |
 |---|---|---|---|
-| **0. Type and identity** | The proprietary type 64 below 24 in place of VIRTUAL for SC ports (§4.1); the identity helper (§7.1) used by both checks | S, about 300 lines with tests | The three helper cases of the #2852 comment; two candidates that disagree (refused); a VIRTUAL port not compared; Network_Type 64 at 22 and 23 |
-| **1. Rows and claim gating** | The SC profile on `NetworkPortEntry`; the SC port object with the rows of §3.1 and the direct and accept-URI rows of §3.2; claim-aware type and rows (§4.2); the object's refusal of claim 24 (§4.3); presence conditions; `ScPortStatus` with the connector state fed from `ScLinkMonitor::connection_status()`; registration and publication for SC in the server and endpoint; the Files created at publication, refusing every write; the `disconnect_wait` setting; Device_UUID tie (§7.3); Python and PICS of §8 | M-L, about 1,100 lines with tests | Required rows per claim (22, 23, 24) and kind; the claim round trip; claim 24 refused for a database holding an SC port, on an SC and on a B/IP device; the Files hold the link's public PEM and refuse writes; the connector state follows a live link |
+| **0. Type and identity** | The proprietary type 64 below 24 in place of VIRTUAL for SC ports (§4.1); the identity helper (§7.1) used by both checks; the start refusal of a six-octet VIRTUAL entry beside an SC link | S, about 300 lines with tests | The three helper cases of the #2852 comment; two candidates that disagree (refused); a loopback VIRTUAL port not compared; a six-octet VIRTUAL entry on an SC device refused at start; Network_Type 64 at 22 and 23 |
+| **1. Rows and claim gating** | The SC profile on `NetworkPortEntry`; the SC port object with the rows of §3.1 and the direct and accept-URI rows of §3.2; claim-aware type and rows (§4.2); the object's refusal of claim 24 (§4.3); presence conditions; `ScPortStatus` with the connector state fed from `ScLinkMonitor::connection_status()`; registration and publication for SC in the server and endpoint; the Files created at publication, at claim 24 only (an SC server at 23 or lower that already has a File at a default instance keeps starting), refusing every write; the `disconnect_wait` setting; Device_UUID tie (§7.3); Python and PICS of §8 | M-L, about 1,100 lines with tests | Required rows per claim (22, 23, 24) and kind; the claim round trip; claim 24 refused for a database holding an SC port, on an SC and on a B/IP device; no Files below 24, and a File already at a default instance does not stop a start at 23; the Files hold the link's public PEM and refuse writes; the connector state follows a live link |
 | **2. Status feed** | The constructed types and BACnetHealth with their codecs; the recorder (§5.2); timestamps (§5.4); hub and direct records with bounded URIs (§5.7); the failed-request rings in the hub and the listener (§5.3); the lent hub; bacnet-ops decoders | L, about 1,500 lines; can split into 2a (types, recorder, hub and direct records) and 2b (lent hub, failed requests) | Codec round trips against hand-built octets; records across connect, failover, restore and give-up; failed-request overwrite rule; bounds under a flood; an over-long ACK URI shown empty; never-started values; timestamps unspecified without a clock |
-| **3. Writable settings** | `authorize_sc_port_change` with its context and kinds (§6.3); the change token and the refusals at the target (§6.4); pending values and the activation order (§6.5); certificate storage (§6.6); File writes, slots and rollover, lent-hub refusal (§6.7); the signing request (§6.8); Command with VALIDATE_CHANGES and Command_Validation_Result (§6.9); audit and logs (§6.10); a re-openable listener and discovery; the SC port API; client commands; the claim-24 conditions of §4.3 in place of the refusal | XL, about 2,500 lines; splits into 3a (policy, token, enable rows, Command), 3b (storage, certificate files, validation, activation) and 3c (signing request, conditions for claim 24, client commands) | Deny by default for every kind, with no policy and with a permissive one; object-made writes refused (Command, Channel, Schedule, Timer); the target re-check refuses a token for another target; refused activation changes nothing on any port; a refused write and a failed activation leave the connection, the Files and the storage unchanged; each validation verdict; the hub-chain refusal; the rollover in both slot layouts; a session from before a trust change is not resumed; the reply arrives before the reconnect; a failed save refuses activation; a stored state that fails its checks refuses start; the start refusals' texts; the signing request verifies for every key type; audit records; claim 24 on SC starts with storage |
+| **3. Writable settings** | `authorize_sc_port_change` with its context and kinds (§6.3); the change token and the refusals at the target (§6.4); pending values and the activation order (§6.5); certificate storage (§6.6); File writes, slots and rollover, lent-hub refusal (§6.7); the signing request (§6.8); Command with VALIDATE_CHANGES and Command_Validation_Result (§6.9); audit and logs (§6.10); a re-openable listener and discovery; the SC port API; client commands; the claim-24 conditions of §4.3 in place of the refusal | XL, about 2,500 lines; splits into 3a (policy, token, enable rows, Command, and the `Activate` decision with the generation rule of §6.5, since 3a's pending enable rows and the application's staged changes must not activate on a peer's password alone), 3b (storage, certificate files, validation, the rest of activation) and 3c (signing request, conditions for claim 24, client commands) | Deny by default for every kind, with no policy and with a permissive one; object-made writes refused (Command, Channel, Schedule, Timer); `file_configuration_mut`, `get_mut`, `add` over and `remove` of a certificate File refused; `activate_network_port_changes` leaves the SC port pending; the target re-check refuses a token for another target; a write granted between a password-only request's ahead pass and its guard is not activated (refused for want of a decision); a generation moved during the save refuses and rolls storage back; refused activation changes nothing on any port; a handler refusal after the save rolls storage back; a lost directory sync fails the save; a refused write and a failed activation leave the connection, the Files and the storage unchanged; each validation verdict; a certificate without the client authentication usage refused; the hub-chain refusal through the new configuration's verifier (name check and pins), and the unchecked case with no chain held; the rollover in both slot layouts; a session from before a trust change is not resumed, and a handshake that finishes after the sweep is closed; the reply arrives before the reconnect; a failed save refuses activation; a stored state that fails its checks refuses start (two certificates in one PEM, an unknown format version, an accept enable with no listener); a stored state that passes wins over the builder's; the start refusals' texts; the signing request's public key equals rustls's byte for byte and its signature verifies, for every key type; audit records; claim 24 on SC starts with storage |
 
 Each PR gets the security review #2852 asks for; PR 3's parts by a deep
 reviewer. PRs 0 to 2 touch no measured request path. PR 3 does: every
@@ -902,9 +1041,9 @@ object type ahead of anything else, and the SC branch lives in an
 `#[inline(never)]` function, after the lessons of #2817 and #2820.
 
 Follow-ups outside this split: GENERATE_CSR_FILE and key generation
-(#2862), DISCARD_CHANGES, Current_Health, writable URIs, the cs archive
-format in the CLI (#2862), and Command for B/IP and B/IPv6 ports (the
-drafted issue of §3.3).
+(#2862), DISCARD_CHANGES (decision 14), Current_Health, writable URIs,
+the cs archive format in the CLI (#2862), and Command for B/IP and
+B/IPv6 ports (#3014).
 
 ## 10. Decisions and open questions
 
@@ -937,49 +1076,38 @@ Recorded on #2852 on 2026-12-07.
    whose database holds an SC port (§4.3).
 7. Disconnect wait: a new setting of 1..300 s, default 1 s (§3.5).
 8. Writes accepted: only those the standard requires, Command with
-   VALIDATE_CHANGES and Command_Validation_Result among them;
-   DISCARD_CHANGES optional and not offered (§6.2).
+   VALIDATE_CHANGES and Command_Validation_Result among them (§6.2).
 9. Every declared candidate SC port must agree with the link (§7.2).
 10. Every change to the SC port or its Files is refused at the target
     unless it carries a token only the gated wire path or the
     application's own API can make; writes made by objects are refused;
     activation asks the same deny-by-default policy (§6.3 to §6.5).
 
+**Maintainer, on the second revision's questions:**
+
+11. **Stored state at start**: "Stored state wins". The builder's
+    certificates are the factory defaults; a stored state that passes its
+    checks overrides them, start logs both fingerprints, and clearing the
+    storage returns to the defaults. A stored state that fails its checks
+    still refuses start (§6.6).
+12. **Lent hub's Files**: "Writable, refused by local rule". The Files
+    read Read_Only FALSE, every write is refused with a stated reason
+    under a local rule the PICS names, and the device may claim 24
+    (§6.7).
+13. **Intermediates at claim 24**: "Refuse at start". The object shows
+    one certificate and two issuer slots, so what peers read matches what
+    the device presents; deployments with intermediates stay at 23 until a
+    later design (§6.7).
+
+**Lead, same day:**
+
+14. DISCARD_CHANGES is not offered in the first version (the standard
+    leaves it optional); a pending change is undone by writing the active
+    value back, or by a restart. A follow-up (§9).
+
 ### 10.2 Still open
 
-Three questions this revision raises. The recommended option is first.
-
-**1. A stored state that differs from the builder's certificates at
-start.**
-
-1. *(Recommended)* The stored state wins and the builder's certificates
-   are the factory defaults (AB.7.4.2), used only while storage is empty;
-   start logs both fingerprints when they differ, and a factory reset is
-   the application clearing the storage.
-2. Refuse start when they differ, so a re-provisioned builder is never
-   silently overridden; the application must clear the storage to take
-   new builder certificates.
-
-**2. How a port with a lent hub describes its refused certificate
-writes.**
-
-1. *(Recommended)* The Files read Read_Only FALSE and every certificate
-   write is refused with the reason, as a policy refusal is: the object
-   supports the writes, and a local rule refuses them while the hub is
-   lent. The PICS names the rule. Claim 24 is allowed.
-2. The Files read Read_Only TRUE and the PICS lists the port as a
-   deviation from Y24 and Y25 at claim 24.
-3. Refuse claim 24 for a port with a lent hub.
-
-**3. Intermediates in the identity at claim 24.**
-
-1. *(Recommended)* Refuse at start a chain with intermediates at claim 24
-   (§6.7). The File shows exactly what the port presents, and SC peers
-   that follow AB.7.4's default checks need the leaf's direct issuer in
-   their own slots anyway.
-2. Keep sending intermediates the File does not show, and say so in the
-   PICS. Kinder to sites whose peers build paths, but the rows then do not
-   describe the port.
+None. The three questions of the second revision are decisions 11 to 13.
 
 ### Notes on the addenda
 
@@ -1000,16 +1128,27 @@ writes.**
   transport's `connect_timeout_ms` and `ScHubDialer::connect_timeout_ms`
   differ was not traced; PR 1 must serve the one that does, or make them
   one setting.
-- **rustls's verifier for a dry run.** That a webpki verifier built from
-  the pending issuers can check a leaf with no TLS session, which error
-  variants it returns for each verdict, and that it takes an
-  intermediate alone as a trust anchor (the two-slot rollover of §6.7
-  relies on it), was read from rustls 0.23.47 and rustls-webpki 0.103.17
-  in outline, not tried.
+- **The end-entity check for a dry run.** That rustls-webpki's
+  `verify_for_usage` checks a leaf against the pending issuers with no TLS
+  session for both usages, which error variants it returns for each
+  verdict, and that it takes an intermediate alone as a trust anchor (the
+  two-slot rollover of §6.7 relies on it), was read from rustls-webpki
+  0.103.17 in outline, not tried. Whether the ML-DSA authentication
+  policy of #2872 can run on the same parsed chain without a session was
+  not traced.
+- **The hub verifier on a stored chain.** Running the new hub
+  configuration's verifier (with the #2855 wrapper) on a chain outside a
+  handshake assumes the wrapper can be called directly with the hub's
+  name and the current time; its signature was not read.
 - **The rcgen adapter.** That rustls's signer for each scheme produces
   the signature X.509 expects for the matching rcgen algorithm (for
   ML-DSA, the pure form with an empty context) was not tried; PR 3's test
-  verifies each request's signature with a library verifier.
+  verifies each request's signature with a library verifier. That
+  x509-parser 0.18 reads an ML-DSA SubjectPublicKeyInfo's identifier was
+  not tried.
+- **Session tagging.** That the hub connection and the direct pool can
+  carry a configuration generation per session, and close a stale one at
+  admission without a new lock order, was not traced.
 - **The hub's chain after a resumed handshake.** That rustls hands over
   the hub's certificates for a resumed session as for a full one was not
   checked; if not, the transport keeps the chain from the last full
@@ -1024,8 +1163,6 @@ writes.**
   keeps its leaf and CA certificates in a form the server can copy into
   the File objects at publication was not traced (`material.rs:79-82`
   keeps the chain in DER).
-- **Removing a registered port** from the database while its lease is
-  held is assumed refused, as for B/IP; not traced.
 - **The PICS generator's** Network Port rendering, the bacnet-ops
   decoders, the TUI SC pane and the CLI `sc-check` internals were not
   read; §8 says what they should show, not how.
