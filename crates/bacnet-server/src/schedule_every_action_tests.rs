@@ -22,6 +22,9 @@ use super::tests::SettableClock;
 use super::*;
 use crate::server::BACnetServer;
 
+#[path = "schedule_every_action_cases_tests.rs"]
+mod cases;
+
 /// AV-2, which counts each Present_Value write that reaches it.
 struct CountingTarget {
     writes: Arc<AtomicUsize>,
@@ -121,6 +124,15 @@ fn schedule(every: bool) -> ScheduleObject {
 /// The identity of a device claiming 24, and its database holding AV-2,
 /// counting into `writes`, and [`schedule`]`(every)`.
 fn device(every: bool, writes: &Arc<AtomicUsize>) -> (DeviceIdentity, ObjectDatabase) {
+    device_with(every, writes, |_| {})
+}
+
+/// [`device`], with `adjust` made to the Schedule before it is added.
+fn device_with(
+    every: bool,
+    writes: &Arc<AtomicUsize>,
+    adjust: impl FnOnce(&mut ScheduleObject),
+) -> (DeviceIdentity, ObjectDatabase) {
     let identity = DeviceIdentity::new(2853, 0)
         .unwrap()
         .with_protocol_revision(ProtocolRevision::R24);
@@ -130,7 +142,9 @@ fn device(every: bool, writes: &Arc<AtomicUsize>) -> (DeviceIdentity, ObjectData
         present_value: 0.0,
     }))
     .unwrap();
-    db.add(Box::new(schedule(every))).unwrap();
+    let mut schedule = schedule(every);
+    adjust(&mut schedule);
+    db.add(Box::new(schedule)).unwrap();
     (identity, db)
 }
 

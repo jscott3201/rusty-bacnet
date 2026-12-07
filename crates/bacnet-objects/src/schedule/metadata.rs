@@ -14,8 +14,10 @@ use crate::property_metadata::{
 // No intrinsic reporting, so no Event_State and none of the rows that travel
 // with it (Table 12-28 footnotes 2 and 3, #2961).
 // Capabilities describe existing dispatch, not additional simulation write support.
-// Write_Every_Scheduled_Action, Addendum 135-2020bv's row, comes last, so
-// the rows without it are a prefix (#2853).
+// Write_Every_Scheduled_Action, Addendum 135-2020bv's row, comes last so
+// that the rows without it are a prefix and both sets borrow one table
+// (#2853). Its place says nothing: the standard gives Property_List no
+// order.
 const ROWS: &[PropertyMetadata] = &[
     PropertyMetadata::new(P::OBJECT_IDENTIFIER, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::OBJECT_NAME, RequiredRead, None, ReadOnly),
