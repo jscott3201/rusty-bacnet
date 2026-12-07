@@ -21,10 +21,15 @@
 //! Of the two shapes weighed, a list in the coordinator of IDs to skip and
 //! a deferred release, this is the second, and the simpler: the first puts
 //! a second kind of occupied slot, with its own expiry, under the lock every
-//! request's lease takes.
+//! request's lease takes. The coordinator only keeps a record of the held
+//! leases, beside that lock, for the node to end the holds with.
 //!
 //! How long a caller holds them:
 //!
+//! - on a node whose link stops, until then: the node tells the
+//!   coordinator, which releases every held lease
+//!   (`OutboundTransactionCoordinator::link_stopped`), as nothing can be
+//!   sent any more;
 //! - a client with a link of its own, until that link has stopped (its
 //!   coordinator is its own and a stopped client leases nothing again, so
 //!   only the count of active leases shows this hold);
@@ -56,7 +61,12 @@ impl HeldLeases {
         Self(
             coordinator
                 .filter(|_| !tokens.is_empty())
-                .map(|coordinator| (Arc::clone(coordinator), tokens)),
+                .map(|coordinator| {
+                    // On the coordinator's record, so a node whose link
+                    // stops ends the hold there and then.
+                    coordinator.hold(&tokens);
+                    (Arc::clone(coordinator), tokens)
+                }),
         )
     }
 
@@ -71,12 +81,19 @@ impl HeldLeases {
     /// Call it with no lock held: a runtime that is shutting down drops the
     /// task, and gives the leases back, inside this call.
     pub(crate) fn release_after(self, hold: Duration) {
-        if self.0.is_none() {
+        let Some((coordinator, _)) = &self.0 else {
             return;
-        }
+        };
+        let coordinator = Arc::clone(coordinator);
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                tokio::time::sleep(hold).await;
+                // A node whose link has stopped released the leases as it
+                // did: the timer then has nothing to time, and ends. Neither
+                // wait holds a lock, and the arms do nothing.
+                tokio::select! {
+                    () = tokio::time::sleep(hold) => {}
+                    () = coordinator.until_link_stopped() => {}
+                }
                 drop(self);
             });
         }
@@ -92,9 +109,7 @@ impl HeldLeases {
 impl Drop for HeldLeases {
     fn drop(&mut self) {
         if let Some((coordinator, tokens)) = self.0.take() {
-            for token in tokens {
-                let _ = coordinator.cancel(token);
-            }
+            coordinator.end_hold(&tokens);
         }
     }
 }

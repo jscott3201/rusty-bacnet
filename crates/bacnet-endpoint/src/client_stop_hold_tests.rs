@@ -204,8 +204,7 @@ async fn a_stopped_clients_invoke_ids_come_back_after_one_apdu_timeout() {
 }
 
 /// Nothing leaks: once the hold has passed, the stopped client's IDs are
-/// free, with the client still alive; and a node that stops under a client
-/// with a request open holds that ID the same way, and lets it go.
+/// free, with the client still alive.
 #[tokio::test(start_paused = true)]
 async fn every_held_invoke_id_is_free_once_the_hold_has_passed() {
     let (mut session, link) = node(SessionRole::Both).await;
@@ -227,21 +226,60 @@ async fn every_held_invoke_id_is_free_once_the_hold_has_passed() {
     tokio::time::sleep(hold).await;
     settle().await;
     assert_eq!(session.active_leases(), 0);
-
-    drop(client);
-    let client = Arc::new(session.client().unwrap());
-    let open = request(&client, 0x09);
-    link.sent().wait_for_len(4).await;
     session.stop().await.unwrap();
-    assert!(open.await.unwrap().is_err());
-    assert_eq!(session.active_leases(), 1, "held from the seat's close");
-    tokio::time::sleep(hold).await;
-    settle().await;
-    assert_eq!(session.active_leases(), 0);
 }
 
-/// A client dropped with a request open, its frame still in the link's
-/// send, holds the invoke ID as a stop does.
+/// A node that stops under a seated client with a request open holds
+/// nothing once its stop returns: its link has stopped, so no frame can
+/// leave, and the seat's close has nothing left to wait for.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_node_holds_nothing_of_its_clients_open_request() {
+    let (mut session, link) = node(SessionRole::Both).await;
+    let client = Arc::new(session.client().unwrap());
+    let open = request(&client, 0x09);
+    link.sent().wait_for_len(1).await;
+    assert_eq!(session.active_leases(), 1);
+
+    let before = tokio::time::Instant::now();
+    session.stop().await.unwrap();
+    assert_eq!(session.active_leases(), 0, "free as the stop returns");
+    assert_eq!(
+        tokio::time::Instant::now(),
+        before,
+        "no timer was waited for"
+    );
+    assert!(open.await.unwrap().is_err());
+}
+
+/// A node stopped while a stopped client's hold is running, its frame
+/// still in the link's send, ends the hold at its stop, not at the timer;
+/// and so does a node that is dropped, which aborts its link.
+#[tokio::test(start_paused = true)]
+async fn a_nodes_stop_or_drop_ends_a_stopped_clients_hold_there() {
+    for dropped in [false, true] {
+        let (mut session, link) = node(SessionRole::Both).await;
+        let coordinator = session.coordinator();
+        let client = Arc::new(session.client().unwrap());
+        link.block_next_send();
+        let queued = request(&client, 0x01);
+        link.wait_blocked().await;
+        client.stop().await.unwrap();
+        assert_eq!(coordinator.active_count().unwrap(), 1, "held, on its timer");
+
+        let before = tokio::time::Instant::now();
+        if dropped {
+            drop(session);
+        } else {
+            session.stop().await.unwrap();
+        }
+        assert_eq!(coordinator.active_count().unwrap(), 0, "dropped: {dropped}");
+        assert_eq!(tokio::time::Instant::now(), before);
+        queued.abort();
+    }
+}
+
+/// A client dropped on a running node with a request open, its frame still
+/// in the link's send, holds the invoke ID as a stop does.
 #[tokio::test(start_paused = true)]
 async fn a_dropped_clients_open_request_holds_its_invoke_id_too() {
     let (mut session, link) = node(SessionRole::Both).await;

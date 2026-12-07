@@ -536,6 +536,11 @@ pub struct OutboundTransactionCoordinator {
     /// [`ReserveError::StatePoisoned`], or sees no lease (#2559).
     state: Mutex<CoordinatorState>,
     released: tokio::sync::Notify,
+    /// Leases held past their transactions' end (#3024), under a lock of
+    /// their own that no lease, admission or release takes.
+    holds: Mutex<holds::Holds>,
+    /// Wakes the holds' timers when the node's link has stopped.
+    link_stop: tokio::sync::Notify,
 }
 
 impl Default for OutboundTransactionCoordinator {
@@ -595,6 +600,8 @@ impl OutboundTransactionCoordinator {
         Self {
             state: Mutex::new(CoordinatorState::new(ceiling)),
             released: tokio::sync::Notify::new(),
+            holds: Mutex::default(),
+            link_stop: tokio::sync::Notify::new(),
         }
     }
 
@@ -960,6 +967,9 @@ fn validate_service(
 
 #[path = "coordinator_paths.rs"]
 mod paths;
+
+#[path = "coordinator_holds.rs"]
+mod holds;
 
 #[cfg(test)]
 #[path = "coordinator_tests.rs"]

@@ -829,7 +829,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// (#3024), since a frame may still go out with one. On a seat, where
     /// the node's other roles and its next client lease from the same 256,
     /// they stay taken for one APDU timeout ([`Self::apdu_timeout`]) from
-    /// the stop, whether or not the stop is awaited to its end; a role
+    /// the stop, whether or not the stop is awaited to its end, or until
+    /// the node's link has stopped if that comes first; a role
     /// that finds none free meanwhile is refused as it is whenever the
     /// pool is used up. A client with its own link keeps them until that
     /// link has stopped.
