@@ -20,7 +20,7 @@
 //! a file of its own. Its holder names itself in it as in `ledger.lock`.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::Path;
 
 use super::FrontEnd;
@@ -44,7 +44,7 @@ pub fn lock(workspace: &Path, front_end: &str) -> Result<WorkspaceLock, String> 
             sign(&mut file, front_end);
             Ok(WorkspaceLock { _file: file })
         }
-        Err(TryLockError::WouldBlock) => Err(match read_holder(&path) {
+        Err(TryLockError::WouldBlock) => Err(match read_holder(&file) {
             Some((front_end, pid)) => {
                 format!("this profile's ledger is in use by bacnet {front_end} (pid {pid})")
             }
@@ -81,7 +81,7 @@ pub fn serving(workspace: &Path, front_end: &FrontEnd) -> Result<Marker, String>
             Ok(Marker { _file: file })
         }
         Err(TryLockError::WouldBlock) => {
-            let holder = match read_holder(&path) {
+            let holder = match read_holder(&file) {
                 Some((front_end, pid)) => format!("{} (pid {pid})", described(&front_end)),
                 None => {
                     "another bacnet process (a TUI session, bacnet mcp serve or a one-shot write)"
@@ -108,15 +108,32 @@ fn described(front_end: &str) -> String {
     }
 }
 
-/// The lock file at `path`, opened (made if missing, never cut short).
+/// The lock file at `path`, opened (made if missing, never cut short). Its
+/// holder rewrites it, so on Unix it is never opened through a symbolic
+/// link, which the front ends never make (one there was planted), and a
+/// new one is owner-only, as the MCP listener's lock is.
 fn open(path: &Path) -> Result<File, String> {
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .map_err(|e| format!("cannot open {}: {e}", path.display()))
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path).map_err(|error| {
+        // Linux and macOS say ELOOP for a link refused so; the BSDs say
+        // otherwise, and there it reads as a failed open, still unfollowed.
+        #[cfg(unix)]
+        {
+            if error.raw_os_error() == Some(libc::ELOOP) {
+                return format!(
+                    "cannot open {}: it is a symbolic link, which a lock file never is",
+                    path.display()
+                );
+            }
+        }
+        format!("cannot open {}: {error}", path.display())
+    })
 }
 
 /// Write `front_end` and this process's id into the lock `file` just taken.
@@ -128,12 +145,17 @@ fn sign(file: &mut File, front_end: &str) {
         .and_then(|()| file.flush());
 }
 
-/// The front end and process id the lock file at `path` names, where it
-/// can be read: not on Windows while another process holds it.
-fn read_holder(path: &Path) -> Option<(String, u32)> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| holder(&text))
+/// The most of a lock file a refusal reads: what a front end writes
+/// (`tui 4242`) is far shorter, so nothing it wrote is cut.
+const HOLDER_BYTES: u64 = 64;
+
+/// The front end and process id the lock `file` names, read through the
+/// handle just opened, where it can be read: not on Windows while another
+/// process holds it.
+fn read_holder(file: &File) -> Option<(String, u32)> {
+    let mut text = String::new();
+    file.take(HOLDER_BYTES).read_to_string(&mut text).ok()?;
+    holder(&text)
 }
 
 /// The front end and process id a lock file names: `tui 4242`, or a bare

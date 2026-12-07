@@ -1,7 +1,7 @@
 //! One front end serves a profile at a time (#3038): a TUI session and
 //! `bacnet mcp serve` each hold the profile's serving marker while their
 //! transport is up, so whichever starts second is refused, naming the
-//! first. A passive session takes no marker and runs beside a server. The
+//! first. A passive session takes no marker. The
 //! server here is the call `bacnet mcp serve` makes, in this process; the
 //! CLI's integration tests (`cli_write_mcp.rs`) run the real server
 //! against the TUI's call. Real B/IP sessions on loopback, through the
@@ -109,10 +109,12 @@ async fn a_server_and_a_second_session_are_refused_beside_a_session() {
     serving(dir.path(), &FrontEnd::Mcp).unwrap();
 }
 
-/// A passive session sends nothing and takes no marker, so it listens
-/// beside a server on the profile and leaves the server's hold as it was.
+/// A passive session sends nothing and takes no marker: it starts
+/// listening while another front end holds the marker, and leaves that
+/// hold as it was. (Beside a real server on a B/IP profile it also needs
+/// the profile's port shared; that is the transport's, not the marker's.)
 #[tokio::test(start_paused = true)]
-async fn a_passive_session_runs_beside_a_server() {
+async fn a_passive_session_takes_no_marker() {
     let dir = tempfile::tempdir().unwrap();
     let server = serving(dir.path(), &FrontEnd::Mcp).unwrap();
     let (task, mut events, commands) = start(dir.path(), true);

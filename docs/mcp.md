@@ -673,7 +673,7 @@ so it takes back that one change and nothing another commander did.
   are refused and audited, with nothing sent. A declined or cancelled form
   is audited `declined`. The confirmed write runs on a task of its own: it
   takes the workspace's lock (refused `workspace-locked`, naming the
-  holder, when the TUI has it), reads the targets again, refuses a preview
+  holder, when another process holds it), reads the targets again, refuses a preview
   that changed (`stale`, audited as a stale decline), records each write as
   `sending` in the ledger and the audit log, sends, and settles; a timeout
   leaves the entry `unknown`. The lock is released after. A planned write
@@ -986,9 +986,12 @@ it sent nothing, else `timeout`.
   (pid 4242)`; on Windows, which can't read the locked file, only that
   another bacnet process has it); a TUI session doesn't connect while a
   server runs; and a write is refused (`workspace-locked`). A passive TUI
-  session takes no hold and runs beside a server. To watch an agent's
-  work, give the TUI a profile of its own, or attach the agent to the TUI
-  ([below](#attached-to-the-tui)).
+  session takes no hold, but it is B/IP only and listens on the profile's
+  own port: beside a server on the same profile both must share it
+  (`share_port = true` in the profile), and it sees only the traffic that
+  reaches its own socket (see Port sharing in [CLI.md](CLI.md#port-sharing)).
+  To watch an agent's work, give the TUI a profile of its own, or attach
+  the agent to the TUI ([below](#attached-to-the-tui)).
 - `--passive` builds no client; only `bacnet_discover` (which refuses to
   send) and `bacnet_decode` are listed, and only the session and ledger
   resources.
@@ -1218,8 +1221,10 @@ stderr; when the TUI ends the session it exits cleanly.
 - **The lock.** A listener holds an exclusive lock on `mcp.lock` in the
   workspace for its whole life, taken before it touches the socket path
   or makes the pipe.
-  A second TUI on the same profile finds it held and doesn't listen; the
-  first keeps serving. On Unix, holding the lock, any socket at the path
+  A second TUI on the same profile is refused when it connects, before it
+  would listen, since the first holds the profile's serving marker
+  (#3038); the lock still keeps any second listener out, and the first
+  keeps serving. On Unix, holding the lock, any socket at the path
   is one a crashed TUI left, and it is removed; a symbolic link or any other file
   there is neither followed nor removed.
 - **Audit.** Each connection's open (`mcp-connect`), close

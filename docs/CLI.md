@@ -462,13 +462,16 @@ serve` is connected on the profile, idle or not, a write on it is refused,
 naming that process and its id (`this profile is served by bacnet tui (pid
 4242)`; on Windows, which can't read the locked file, only that another
 bacnet process has it): their transport is the profile's own, which the
-write would build again. So it is while a TUI holds the profile's
-workspace. A write keeps the profile to itself from before it builds its
-transport until that has stopped and the process exits; meanwhile a TUI on
-the profile doesn't connect, saying why, and connects when tried again,
-and a server doesn't start. One front end has a profile at a time, so a
-TUI session and `bacnet mcp serve` don't share one either (#3038; a
-passive TUI session may run beside them). Without the default `tui` feature,
+write would build again. A write keeps the profile to itself from before
+it builds its transport until that has stopped and the process exits;
+meanwhile a TUI on the profile doesn't connect, saying why, and connects
+when tried again, and a server doesn't start. One front end has a profile
+at a time, so a TUI session and `bacnet mcp serve` don't share one either
+(#3038). A passive TUI session takes no hold, but it is B/IP only and
+listens on the profile's own port: beside a server or a write on the same
+profile the port must be shared (`share_port = true` in the profile), and
+it sees only the traffic that reaches its own socket (see
+[Port sharing](#port-sharing)). Without the default `tui` feature,
 which holds the profiles, the CLI refuses both commands, naming the
 feature.
 
