@@ -145,7 +145,10 @@ pub(super) fn handle_terminal(parts: &mut DispatchParts, received: ReceivedApdu)
         // The lease was admitted but has no consumer here: a client's whose
         // seat gave the answer back because the client has gone, or a
         // server's with no pool of the session's. Release the exact lease,
-        // so exhaustion → release → reuse still holds.
+        // so exhaustion → release → reuse still holds. That includes a
+        // lease on hold after its client's stop (#3024), which this ends
+        // early: the device has answered the request, and the first answer
+        // is what completes a transaction on the normal path too.
         None => {
             let _ = parts.coordinator.release(admission.token());
             parts.shared.counters().no_client_role += 1;

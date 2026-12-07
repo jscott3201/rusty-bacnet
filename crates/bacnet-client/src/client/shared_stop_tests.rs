@@ -153,3 +153,84 @@ async fn stops_beside_each_other_both_wait_for_the_stop_and_a_later_one_returns(
     let tasks = client.owned_tasks();
     assert!(tasks.each().all(|task| task.abort.is_finished()));
 }
+
+/// The invoke IDs still leased from the client's coordinator.
+fn leased(client: &BACnetClient<TestTransport>) -> usize {
+    client.tsm.lock().coordinated_active_count()
+}
+
+/// A stop ends the open request at once and keeps its invoke ID leased
+/// until the link has stopped (#3024): until then the frame could still
+/// leave.
+#[tokio::test(start_paused = true)]
+async fn a_stop_keeps_the_ended_requests_invoke_id_until_the_link_has_stopped() {
+    let held = Arc::new(Semaphore::new(0));
+    let (client, handle) = client(&held).await;
+    let waiting = tokio::spawn(request(&client, 0x0C));
+    timeout(PROMPT, handle.sent().wait_for_len(1))
+        .await
+        .expect("the request went out");
+    assert_eq!(leased(&client), 1);
+
+    let stopping = tokio::spawn({
+        let client = Arc::clone(&client);
+        async move { client.stop().await }
+    });
+    let ended = timeout(PROMPT, waiting).await.unwrap().unwrap();
+    assert!(
+        matches!(ended, Err(Error::RequestCutOff { sent: true })),
+        "{ended:?}"
+    );
+    // Well past the APDU timeout, with the link's stop still held.
+    tokio::time::sleep(client.apdu_timeout() * 3).await;
+    assert!(!stopping.is_finished(), "the link's stop is held");
+    assert_eq!(leased(&client), 1, "held while the link still runs");
+
+    held.add_permits(1);
+    timeout(PROMPT, stopping).await.unwrap().unwrap().unwrap();
+    assert_eq!(leased(&client), 0, "the link has stopped");
+}
+
+/// The hold ends with the stop's future, however that ends: dropped while
+/// the link's stop waits, or with the error the link's stop returned.
+#[tokio::test(start_paused = true)]
+async fn a_stop_that_is_dropped_or_fails_still_gives_the_invoke_ids_back() {
+    // Dropped part-way.
+    let held = Arc::new(Semaphore::new(0));
+    let (client, handle) = client(&held).await;
+    let waiting = tokio::spawn(request(&client, 0x0C));
+    timeout(PROMPT, handle.sent().wait_for_len(1))
+        .await
+        .expect("the request went out");
+    assert!(
+        timeout(PROMPT, client.stop()).await.is_err(),
+        "the link's stop is held, and the stop is dropped there"
+    );
+    assert!(timeout(PROMPT, waiting).await.unwrap().unwrap().is_err());
+    assert_eq!(leased(&client), 0);
+
+    // A link whose stop fails.
+    let transport = TestTransport::builder()
+        .local_mac(CLIENT_MAC)
+        .start(StartMode::Fresh(64))
+        .on_stop(|| async {
+            Err(Error::Transport(std::io::Error::other(
+                "the link's stop failed",
+            )))
+        })
+        .build();
+    let handle = transport.handle();
+    let client = Arc::new(
+        BACnetClient::start(ClientConfig::default(), transport)
+            .await
+            .unwrap(),
+    );
+    let waiting = tokio::spawn(request(&client, 0x0C));
+    timeout(PROMPT, handle.sent().wait_for_len(1))
+        .await
+        .expect("the request went out");
+    let stopped = timeout(PROMPT, client.stop()).await.unwrap();
+    assert!(stopped.is_err(), "{stopped:?}");
+    assert!(timeout(PROMPT, waiting).await.unwrap().unwrap().is_err());
+    assert_eq!(leased(&client), 0);
+}
