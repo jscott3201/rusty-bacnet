@@ -112,16 +112,8 @@ async fn sc_websocket_hub_relays_unicast_unknown_and_broadcast_with_vmac_rules()
         message_id: 0x2001,
         originating_vmac: None,
         destination_vmac: Some(vmac_b),
-        dest_options: vec![ScOption {
-            option_type: 2,
-            must_understand: false,
-            data: vec![0xAA, 0xBB],
-        }],
-        data_options: vec![ScOption {
-            option_type: 3,
-            must_understand: true,
-            data: Vec::new(),
-        }],
+        dest_options: vec![ScOption::new(2, false, vec![0xAA, 0xBB]).unwrap()],
+        data_options: vec![ScOption::new(3, true, Vec::new()).unwrap()],
         payload: Bytes::from_static(&[0x01, 0x20, 0x30]),
     };
     send_sc_message(&mut ws_a, &unicast).await;
@@ -189,11 +181,7 @@ async fn sc_websocket_routes_destination_option_nak_to_originating_node() {
         message_id: 0x2201,
         originating_vmac: None,
         destination_vmac: Some(vmac_b),
-        dest_options: vec![ScOption {
-            option_type: 2,
-            must_understand: true,
-            data: Vec::new(),
-        }],
+        dest_options: vec![ScOption::new(2, true, Vec::new()).unwrap()],
         data_options: Vec::new(),
         payload: Bytes::from_static(&[0x01, 0x20, 0x30]),
     };
@@ -626,10 +614,6 @@ async fn assert_no_sc_message(ws: &mut ClientWs) {
 
 fn minimum_size_options(count: usize) -> Vec<ScOption> {
     (0..count)
-        .map(|i| ScOption {
-            option_type: (i % 31 + 1) as u8,
-            must_understand: i % 2 == 0,
-            data: Vec::new(),
-        })
+        .map(|i| ScOption::new((i % 31 + 1) as u8, i % 2 == 0, Vec::new()).unwrap())
         .collect()
 }

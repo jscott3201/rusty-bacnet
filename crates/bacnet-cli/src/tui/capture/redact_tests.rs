@@ -162,16 +162,8 @@ fn an_sc_frame_with_header_options_is_masked() {
         message_id: 7,
         originating_vmac: Some([2, 0, 0, 0, 0, 1]),
         destination_vmac: Some([2, 0, 0, 0, 0, 2]),
-        dest_options: vec![ScOption {
-            option_type: 31,
-            must_understand: false,
-            data: vec![9, 9, 9],
-        }],
-        data_options: vec![ScOption {
-            option_type: 31,
-            must_understand: false,
-            data: vec![8],
-        }],
+        dest_options: vec![ScOption::new(31, false, vec![9, 9, 9]).unwrap()],
+        data_options: vec![ScOption::new(31, false, vec![8]).unwrap()],
         payload: Bytes::from(npdu(&dcc(Some("Zq7-hunter2")))),
     };
     let mut frame = BytesMut::new();

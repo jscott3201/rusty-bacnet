@@ -253,7 +253,7 @@ async fn send_disconnect_request<W: WebSocketPort>(
     if let Some(msg) = disconnect_msg {
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &msg);
-        match tokio::time::timeout(Duration::from_millis(timeout_ms), ws.send(&buf)).await {
+        match tokio::time::timeout(Duration::from_millis(timeout_ms), ws.send(buf.freeze())).await {
             Ok(Ok(())) if ws.awaits_disconnect_ack() => {
                 let _ = tokio::time::timeout(ack_wait, disconnect_answered(ws)).await;
             }

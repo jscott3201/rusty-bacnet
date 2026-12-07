@@ -89,7 +89,7 @@ async fn outbound_admitted_write_keeps_identity_after_replacement_without_reply_
     let mut connection = bacnet_transport::sc::ScConnection::new(REMOTE, [2; 16]);
     let mut bytes = BytesMut::new();
     encode_sc_message(&mut bytes, &connection.build_connect_request());
-    b.send(&bytes).await.unwrap();
+    b.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
     assert_eq!(
         decode_sc_message(&b.recv().await.unwrap())
             .unwrap()
@@ -103,7 +103,7 @@ async fn outbound_admitted_write_keeps_identity_after_replacement_without_reply_
             .build_direct_encapsulated_npdu(&wire(&read_name(91)), &[])
             .unwrap(),
     );
-    b.send(&bytes).await.unwrap();
+    b.send(bytes.freeze()).await.unwrap();
     let identity_b = bounded(observations.recv()).await.unwrap();
     assert_eq!(a.leaf_sha256(), identity_b.leaf_sha256());
     assert_ne!(a.incarnation(), identity_b.incarnation());
@@ -285,7 +285,7 @@ async fn outbound_endpoint_refusal_after_replacement(refusal: Refusal, same_leaf
         .unwrap();
         bytes.clear();
         encode_sc_message(&mut bytes, &connection.build_connect_request());
-        b.send(&bytes).await.unwrap();
+        b.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
         let accept = decode_sc_message(&bounded(b.recv()).await.unwrap()).unwrap();
         if connection.handle_connect_accept(&accept) {
             break b;
@@ -303,7 +303,7 @@ async fn outbound_endpoint_refusal_after_replacement(refusal: Refusal, same_leaf
             .build_direct_encapsulated_npdu(&wire(&read_name(82)), &[])
             .unwrap(),
     );
-    b.send(&bytes).await.unwrap();
+    b.send(bytes.freeze()).await.unwrap();
     let identity_b = bounded(observations.recv()).await.unwrap();
     assert_eq!(
         identity_a.leaf_sha256() == identity_b.leaf_sha256(),

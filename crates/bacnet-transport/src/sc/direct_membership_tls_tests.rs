@@ -112,7 +112,7 @@ async fn claim(
     let mut connection = ScConnection::new(vmac, uuid);
     let mut bytes = BytesMut::new();
     encode_sc_message(&mut bytes, &connection.build_connect_request());
-    ws.send(&bytes).await.unwrap();
+    ws.send(bytes.freeze()).await.unwrap();
     let reply = tokio::time::timeout(WAIT, ws.recv())
         .await
         .unwrap()
@@ -134,7 +134,7 @@ async fn send_accepted(ws: &TlsWebSocket, vmac: Vmac) {
         &mut bytes,
         &conn.build_direct_encapsulated_npdu(NPDU, &[]).unwrap(),
     );
-    ws.send(&bytes).await.unwrap();
+    ws.send(bytes.freeze()).await.unwrap();
 }
 fn nak(msg: &ScMessage, class: ErrorClass, code: ErrorCode) {
     assert_eq!(msg.message_id, 1);

@@ -28,7 +28,7 @@ async fn sc_local_receive_accepts_plain_npdu_1478_before_marker() {
         };
         let mut wire = BytesMut::new();
         encode_sc_message(&mut wire, &msg);
-        hub.send(&wire).await.unwrap();
+        hub.send(wire.freeze()).await.unwrap();
     }
     let received = tokio::time::timeout(Duration::from_secs(2), incoming.recv())
         .await
@@ -82,7 +82,7 @@ async fn accept_with_limits(
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 async fn wait_for_transport_max_apdu_length(

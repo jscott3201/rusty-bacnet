@@ -14,7 +14,7 @@ enum Read {
 impl DirectWsRead for Read {
     async fn next_frame(&mut self) -> Option<Result<DirectFrame, String>> {
         match self {
-            Self::Binary => Some(Ok(DirectFrame::Binary(vec![0xff]))),
+            Self::Binary => Some(Ok(DirectFrame::Binary(Bytes::from(vec![0xff])))),
             Self::Frames(frames) => frames.pop_front(),
             Self::Pending => std::future::pending().await,
             Self::Controls(count) => {
@@ -35,7 +35,11 @@ impl DirectWs for Write {
         Ok(())
     }
     async fn send_data(&mut self, data: &[u8]) -> Result<(), ()> {
-        if decode_sc_message(data).unwrap().function == ScFunction::EncapsulatedNpdu {
+        if decode_sc_message(&Bytes::copy_from_slice(data))
+            .unwrap()
+            .function
+            == ScFunction::EncapsulatedNpdu
+        {
             self.writes.fetch_add(1, Ordering::AcqRel);
             if let Some(entered) = self.entered.take() {
                 let _ = entered.send(());
@@ -306,12 +310,12 @@ async fn a_burst_of_bad_frames_warns_once_per_interval() {
     let (member, route, recv) = route();
     let oversized = vec![0; usize::from(crate::sc_limits::DEFAULT_MAX_BVLC_LENGTH) + 1];
     let mut frames: std::collections::VecDeque<_> =
-        std::iter::repeat_with(|| Ok(DirectFrame::Binary(vec![0xff])))
+        std::iter::repeat_with(|| Ok(DirectFrame::Binary(Bytes::from(vec![0xff]))))
             .take(3)
             .collect();
     frames.extend([
-        Ok(DirectFrame::Binary(oversized.clone())),
-        Ok(DirectFrame::Binary(oversized)),
+        Ok(DirectFrame::Binary(Bytes::from(oversized.clone()))),
+        Ok(DirectFrame::Binary(Bytes::from(oversized))),
         Err("connection reset".to_string()),
     ]);
     let warnings = DirectWarnings::default();
@@ -350,7 +354,7 @@ impl DirectWs for Recorder {
         self.0
             .lock()
             .unwrap()
-            .push(decode_sc_message(data).unwrap());
+            .push(decode_sc_message(&Bytes::copy_from_slice(data)).unwrap());
         Ok(())
     }
     async fn send_close(&mut self, _status: Option<u16>) -> Result<(), ()> {
@@ -379,7 +383,7 @@ async fn direct_accept_answers_heartbeat_requests() {
                 payload: Bytes::from_static(payload),
             },
         );
-        Ok(DirectFrame::Binary(wire.to_vec()))
+        Ok(DirectFrame::Binary(Bytes::from(wire.to_vec())))
     };
     let frames = [
         probe(0x1234, &[], None),

@@ -15,17 +15,17 @@ struct ReadyPeer {
     writes: Arc<Mutex<Vec<usize>>>,
 }
 impl WebSocketPort for ReadyPeer {
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<bytes::Bytes, Error> {
         let n = self.reads.fetch_add(1, Ordering::SeqCst);
         if n < 32 {
-            Ok(self.incoming.clone())
+            Ok(bytes::Bytes::from(self.incoming.clone()))
         } else {
             Err(Error::Transport(std::io::Error::other(
                 "end of ready fixture stream",
             )))
         }
     }
-    async fn send(&self, _: &[u8]) -> Result<(), Error> {
+    async fn send(&self, _: bytes::Bytes) -> Result<(), Error> {
         self.writes
             .lock()
             .unwrap()

@@ -80,7 +80,7 @@ async fn dialed_peer(
     let request = conn.build_connect_request();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &request);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let accept_bytes = tokio::time::timeout(Duration::from_secs(5), ws.recv())
         .await
         .expect("accept timed out")
@@ -101,7 +101,7 @@ async fn send_direct_npdu(
         .expect("direct build must succeed");
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &direct);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
 }
 
 #[tokio::test]

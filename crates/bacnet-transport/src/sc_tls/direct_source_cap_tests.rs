@@ -105,7 +105,7 @@ async fn connect(
     let request = ScConnection::new(vmac, [vmac[0]; 16]).build_connect_request();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &request);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let reply = tokio::time::timeout(Duration::from_secs(5), ws.recv())
         .await
         .unwrap()

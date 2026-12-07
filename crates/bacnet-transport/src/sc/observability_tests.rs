@@ -38,7 +38,7 @@ async fn next(events: &mut broadcast::Receiver<ScEvent>) -> ScEvent {
 async fn send(ws: &LoopbackWebSocket, msg: &ScMessage) {
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, msg);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
 }
 
 fn message(function: ScFunction, message_id: u16, payload: Vec<u8>) -> ScMessage {

@@ -36,7 +36,7 @@ async fn next_frame(ws: &mut ClientWs) -> Message {
 }
 
 fn decode(data: &[u8]) -> ScMessage {
-    decode_sc_message(data).unwrap()
+    decode_sc_message(&Bytes::copy_from_slice(data)).unwrap()
 }
 
 /// Reciprocal peer: answers the hub Disconnect-Request, completes Close.

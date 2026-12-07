@@ -50,7 +50,7 @@ async fn accepted_direct_advertises_1478_and_enforces_1478_1479() {
     let mut conn = ScConnection::new(DIAL_VMAC, DIAL_UUID);
     let mut wire = BytesMut::new();
     encode_sc_message(&mut wire, &conn.build_connect_request());
-    peer.send(&wire).await.unwrap();
+    peer.send(wire.freeze()).await.unwrap();
     let accept = decode_sc_message(&peer.recv().await.unwrap()).unwrap();
     assert_eq!(accept.function, ScFunction::ConnectAccept);
     assert_eq!(accept.payload.len(), 26);
@@ -63,7 +63,7 @@ async fn accepted_direct_advertises_1478_and_enforces_1478_1479() {
         1478
     );
     for payload in [vec![0x55; 1478], vec![0x77; 1479], vec![1, 0, 0x66]] {
-        peer.send(&data(payload)).await.unwrap();
+        peer.send(data(payload).clone()).await.unwrap();
     }
     assert_intake(&mut rx).await;
     listener.stop().await;

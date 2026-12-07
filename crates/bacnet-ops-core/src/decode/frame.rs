@@ -357,7 +357,7 @@ fn bip6(frame: &[u8], link: &mut Link) -> Result<(), String> {
 }
 
 fn sc(frame: &[u8], link: &mut Link) -> Result<(), String> {
-    let message = decode_sc_message(frame).map_err(|e| e.to_string())?;
+    let message = decode_sc_message(&Bytes::copy_from_slice(frame)).map_err(|e| e.to_string())?;
     // Table AB-1 assigns 0x00 to 0x0C. The codec passes any other function
     // through, so it is refused here, as the B/IP and B/IPv6 codecs refuse
     // theirs: octets of another link read as BACnet/SC land here too.

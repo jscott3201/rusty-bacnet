@@ -115,7 +115,7 @@ impl PooledDirect {
                         let sent = tokio::select! {
                             biased;
                             _ = retired.changed() => break LinkEnd::Retired,
-                            sent = tokio::time::timeout(wait, ws.send(&request)) => sent,
+                            sent = tokio::time::timeout(wait, ws.send(request.freeze())) => sent,
                         };
                         if !matches!(sent, Ok(Ok(()))) {
                             break LinkEnd::Lost;
@@ -137,7 +137,7 @@ impl PooledDirect {
                         let result = tokio::select! {
                             biased;
                             _ = retired.changed() => Err(crate::direct_response::unavailable()),
-                            result = tokio::time::timeout(wait, ws.send(&request.bytes)) =>
+                            result = tokio::time::timeout(wait, ws.send(request.bytes.clone())) =>
                                 result.unwrap_or_else(|_| Err(crate::direct_response::unavailable())),
                         };
                         let failed = result.is_err();
@@ -197,7 +197,7 @@ impl PooledDirect {
                                     Err(None) => continue,
                                 };
                                 if !matches!(
-                                    tokio::time::timeout(wait, ws.send(&reply)).await,
+                                    tokio::time::timeout(wait, ws.send(reply)).await,
                                     Ok(Ok(()))
                                 ) {
                                     break LinkEnd::Lost;
@@ -222,7 +222,7 @@ impl PooledDirect {
                                     let mut bytes = bytes::BytesMut::new();
                                     encode_sc_message(&mut bytes, &nak);
                                     if !matches!(
-                                        tokio::time::timeout(wait, ws.send(&bytes)).await,
+                                        tokio::time::timeout(wait, ws.send(bytes.freeze())).await,
                                         Ok(Ok(()))
                                     ) {
                                         break LinkEnd::Lost;
@@ -272,7 +272,7 @@ impl PooledDirect {
                         match validate_control(&message, &wire, ControlRecipient::HubConnector) {
                             Err(Some(nak)) => {
                                 if !matches!(
-                                    tokio::time::timeout(wait, ws.send(&nak)).await,
+                                    tokio::time::timeout(wait, ws.send(nak)).await,
                                     Ok(Ok(()))
                                 ) {
                                     break LinkEnd::Lost;
@@ -294,7 +294,7 @@ impl PooledDirect {
                         };
                         let mut bytes = bytes::BytesMut::new();
                         encode_sc_message(&mut bytes, &ack);
-                        let _ = tokio::time::timeout(wait, ws.send(&bytes)).await;
+                        let _ = tokio::time::timeout(wait, ws.send(bytes.freeze())).await;
                         break LinkEnd::Answered;
                     }
                 }
@@ -352,7 +352,7 @@ impl LinkEnd {
             Self::Retired => {
                 let mut bytes = bytes::BytesMut::new();
                 encode_sc_message(&mut bytes, &disconnect_request());
-                let sent = tokio::time::timeout(wait, ws.send(&bytes)).await;
+                let sent = tokio::time::timeout(wait, ws.send(bytes.freeze())).await;
                 if matches!(sent, Ok(Ok(()))) && ws.awaits_disconnect_ack() {
                     let answered = async {
                         while let Ok(frame) = ws.next_frame().await {

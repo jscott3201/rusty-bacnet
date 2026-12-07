@@ -13,7 +13,7 @@ pub(super) trait DirectWs {
 }
 
 pub(super) enum DirectFrame {
-    Binary(Vec<u8>),
+    Binary(bytes::Bytes),
     /// A Ping, which the WebSocket layer answers by itself.
     Control,
     /// A Pong: the answer to a Ping of ours, or one nobody asked for.
@@ -108,7 +108,7 @@ where
     async fn next_frame(&mut self) -> Option<Result<DirectFrame, String>> {
         match self.next().await? {
             Ok(tokio_tungstenite::tungstenite::Message::Binary(data)) => {
-                Some(Ok(DirectFrame::Binary(data.to_vec())))
+                Some(Ok(DirectFrame::Binary(data)))
             }
             Ok(tokio_tungstenite::tungstenite::Message::Close(_)) => None,
             Ok(tokio_tungstenite::tungstenite::Message::Ping(_)) => Some(Ok(DirectFrame::Control)),

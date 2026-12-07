@@ -130,7 +130,7 @@ async fn claim_dialled_identity(
     let mut connection = ScConnection::new(LISTENER_VMAC, LISTENER_UUID);
     let mut wire = BytesMut::new();
     encode_sc_message(&mut wire, &connection.build_connect_request());
-    ws.send(&wire).await.unwrap();
+    ws.send(wire.freeze()).await.unwrap();
     let reply = decode_sc_message(&ws.recv().await.unwrap()).unwrap();
     (ws, connection, reply)
 }
@@ -208,7 +208,7 @@ async fn outbound_admitted_identity_survives_accepted_replacement_but_reply_neve
             .build_direct_encapsulated_npdu(&[1, 0, 0x42], &[])
             .unwrap(),
     );
-    b.send(&wire).await.unwrap();
+    b.send(wire.freeze()).await.unwrap();
     let admitted_b = rx.recv().await.unwrap();
     let b_identity = admitted_b.provenance.direct_sc_identity().unwrap();
     assert_eq!(a_identity.leaf_sha256(), b_identity.leaf_sha256());

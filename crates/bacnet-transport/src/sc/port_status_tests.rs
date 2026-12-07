@@ -75,7 +75,7 @@ async fn the_view_follows_the_link() {
         };
         let mut buf = bytes::BytesMut::new();
         encode_sc_message(&mut buf, &ack);
-        hub.send(&buf).await.unwrap();
+        hub.send(buf.freeze()).await.unwrap();
         hub
     });
     transport.stop().await.unwrap();
@@ -137,7 +137,7 @@ async fn a_stop_waits_as_long_as_the_disconnect_wait_says() {
         };
         let mut buf = bytes::BytesMut::new();
         encode_sc_message(&mut buf, &ack);
-        hub.send(&buf).await.unwrap();
+        hub.send(buf.freeze()).await.unwrap();
         (hub, closes)
     });
     let began = Instant::now();
@@ -225,7 +225,7 @@ async fn a_retired_direct_link_waits_as_long_as_the_disconnect_wait_says() {
     };
     let mut buf = bytes::BytesMut::new();
     encode_sc_message(&mut buf, &ack);
-    probe.hub.send(&buf).await.unwrap();
+    probe.hub.send(buf.freeze()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), worker)
         .await
         .unwrap()

@@ -9,7 +9,7 @@ const FAILOVER: Vmac = [0x20; 6];
 async fn send(ws: &LoopbackWebSocket, message: &ScMessage) {
     let mut bytes = BytesMut::new();
     encode_sc_message(&mut bytes, message);
-    ws.send(&bytes).await.unwrap();
+    ws.send(bytes.freeze()).await.unwrap();
 }
 
 async fn accept(ws: &LoopbackWebSocket, hub: Vmac) {

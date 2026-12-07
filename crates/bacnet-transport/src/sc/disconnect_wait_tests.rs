@@ -49,7 +49,7 @@ async fn send_ack(hub: &crate::sc::LoopbackWebSocket, message_id: u16) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &ack);
-    hub.send(&buf).await.unwrap();
+    hub.send(buf.freeze()).await.unwrap();
 }
 
 /// The cause of the one `Disconnected` event.
@@ -278,7 +278,7 @@ async fn a_stop_held_up_by_a_silent_direct_peer_never_redials_the_hub() {
         };
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &ack);
-        probe.hub.send(&buf).await.unwrap();
+        probe.hub.send(buf.freeze()).await.unwrap();
     });
     sent.unwrap();
     assert_eq!(peers.lock().unwrap().len(), 1, "the direct link is up");
@@ -307,7 +307,7 @@ async fn send(hub: &crate::sc::LoopbackWebSocket, function: ScFunction, id: u16,
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &message);
-    hub.send(&buf).await.unwrap();
+    hub.send(buf.freeze()).await.unwrap();
 }
 
 /// While `stop` waits for its Disconnect-ACK, no Heartbeat-Request goes

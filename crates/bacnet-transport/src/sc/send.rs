@@ -146,7 +146,7 @@ impl<W: WebSocketPort> ScTransport<W> {
                 limit: usize::from(hub_max_bvlc_length),
             });
         }
-        ws.send(&buf).await
+        ws.send(buf.freeze()).await
     }
 }
 

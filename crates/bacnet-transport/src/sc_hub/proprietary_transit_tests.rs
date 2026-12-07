@@ -81,7 +81,13 @@ async fn proprietary_transit_opaque_options_shapes_and_no_echo() {
                 let mut body = options.clone();
                 body.extend_from_slice(payload);
                 let wire = raw(12, id, None, Some([0x43; 6]), flags, &body);
-                assert_eq!(decode_sc_message(&wire).unwrap().payload.as_ref(), payload);
+                assert_eq!(
+                    decode_sc_message(&Bytes::copy_from_slice(&wire))
+                        .unwrap()
+                        .payload
+                        .as_ref(),
+                    payload
+                );
                 send(&mut a, wire).await;
                 assert_eq!(
                     recv(&mut b).await,
@@ -320,7 +326,7 @@ async fn proprietary_transit_encoded_caps_not_npdu_and_ingress_boundary() {
         vec![12, 4, 0, 0, 0x43],
         vec![12, 2, 0, 0, 0x9E],
     ] {
-        assert!(decode_sc_message(&wire).is_err());
+        assert!(decode_sc_message(&Bytes::copy_from_slice(&wire)).is_err());
         send(&mut a, wire).await;
     }
     // ResultFor12 retains the exact final BVLC cap and existing Result syntax.

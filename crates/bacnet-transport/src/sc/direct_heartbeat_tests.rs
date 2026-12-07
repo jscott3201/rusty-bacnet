@@ -106,7 +106,11 @@ fn spawn_peer(
                 continue;
             };
             tokio::time::sleep(delay).await;
-            if peer.send(&reply(id)).await.is_err() {
+            if peer
+                .send(bytes::Bytes::copy_from_slice(&reply(id)))
+                .await
+                .is_err()
+            {
                 return;
             }
         }
@@ -262,7 +266,7 @@ async fn direct_pool_received_traffic_defers_the_probe() {
             payload: bytes::Bytes::from_static(&[1, 0, 0x30]),
         },
     );
-    peer.send(&npdu).await.unwrap();
+    peer.send(npdu.freeze()).await.unwrap();
     let (at, msg) = next_frame(&mut seen, "deferred heartbeat").await;
     assert_heartbeat(&msg);
     assert_eq!(
@@ -284,9 +288,12 @@ async fn direct_pool_answers_a_peer_heartbeat_request() {
     let (peer_task, mut seen) = spawn_peer(peer.clone(), None);
     advance_to(link.started).await;
     advance_to(link.started + ms(1_000)).await;
-    peer.send(&bare_control(ScFunction::HeartbeatRequest, 0x4242))
-        .await
-        .unwrap();
+    peer.send(bytes::Bytes::copy_from_slice(&bare_control(
+        ScFunction::HeartbeatRequest,
+        0x4242,
+    )))
+    .await
+    .unwrap();
     let (at, reply) = next_frame(&mut seen, "heartbeat ack").await;
     assert_eq!(at - link.started, ms(1_000), "answered at once");
     assert_eq!(reply.function, ScFunction::HeartbeatAck);

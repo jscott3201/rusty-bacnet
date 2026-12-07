@@ -67,14 +67,14 @@ impl GateSocket {
         let buffered = self.observed.buffered.lock().unwrap().take();
         if let Some(bytes) = buffered {
             self.observed.flushes.fetch_add(1, Ordering::SeqCst);
-            self.inner.send(&bytes).await?;
+            self.inner.send(Bytes::copy_from_slice(&bytes)).await?;
         }
         Ok(())
     }
 }
 
 impl WebSocketPort for GateSocket {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: Bytes) -> Result<(), Error> {
         self.observed.calls.lock().unwrap().push(data.to_vec());
         self.flush_buffer().await?;
         if data[0] == 0 && self.observed.fail_nak.load(Ordering::SeqCst) {
@@ -110,7 +110,7 @@ impl WebSocketPort for GateSocket {
         self.inner.send(data).await
     }
 
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         self.observed.receives.fetch_add(1, Ordering::SeqCst);
         self.flush_buffer().await?;
         self.inner.recv().await
@@ -146,7 +146,7 @@ async fn wait_count(count: &AtomicUsize, expected: usize) {
     .await;
 }
 
-async fn recv_function(hub: &LoopbackWebSocket, function: u8) -> Vec<u8> {
+async fn recv_function(hub: &LoopbackWebSocket, function: u8) -> Bytes {
     within(async {
         loop {
             let wire = hub.recv().await.unwrap();
@@ -227,7 +227,7 @@ async fn rejection_deadline_held_naks_disconnect_and_drop_future() {
         let mut rx = started(&mut transport, &hub).await;
         let start = tokio::time::Instant::now();
         observed.hold_nak.store(true, Ordering::SeqCst);
-        hub.send(&wire).await.unwrap();
+        hub.send(Bytes::copy_from_slice(&wire)).await.unwrap();
         let expired = wait_for_state(&transport, ScConnectionState::Disconnected).await;
         // Genuine RED must not detach the receive task or hang in stop().
         if expired.is_err() {
@@ -268,13 +268,13 @@ async fn rejection_deadline_late_naks_share_original_budget_not_per_frame() {
         // reset activity or clear this pending identity.
         let probe = recv_function(&hub, 0x0A).await;
         for _ in 0..4 {
-            hub.send(&wire).await.unwrap();
+            hub.send(Bytes::copy_from_slice(&wire)).await.unwrap();
             assert_eq!(recv_function(&hub, 0).await, nak);
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
         assert!(start.elapsed() >= Duration::from_millis(700));
         observed.hold_nak.store(true, Ordering::SeqCst);
-        hub.send(&wire).await.unwrap();
+        hub.send(Bytes::copy_from_slice(&wire)).await.unwrap();
         let held = tokio::time::Instant::now();
         wait_for_state(&transport, ScConnectionState::Disconnected)
             .await
@@ -287,7 +287,7 @@ async fn rejection_deadline_late_naks_share_original_budget_not_per_frame() {
         {
             let calls = observed.calls.lock().unwrap();
             assert_eq!(calls.iter().filter(|call| call[0] == 0x0A).count(), 1);
-            assert!(calls.contains(&probe));
+            assert!(calls.contains(&probe.to_vec()));
         }
         assert!(rx.try_recv().is_err());
         transport.stop().await.unwrap();
@@ -309,7 +309,7 @@ async fn rejection_deadline_timely_completion_and_immediate_error_preserve_pendi
             let probe = recv_function(&hub, 0x0A).await;
             observed.fail_nak.store(fail, Ordering::SeqCst);
             observed.hold_nak.store(!fail, Ordering::SeqCst);
-            hub.send(&wire).await.unwrap();
+            hub.send(Bytes::copy_from_slice(&wire)).await.unwrap();
             if !fail {
                 wait_count(&observed.nak_started, 1).await;
                 observed.release.notify_one();
@@ -328,7 +328,9 @@ async fn rejection_deadline_timely_completion_and_immediate_error_preserve_pendi
                 ScConnectionState::Connected
             );
             assert!(rx.try_recv().is_err());
-            hub.send(&[0x0B, 0, probe[2], probe[3]]).await.unwrap();
+            hub.send(Bytes::copy_from_slice(&[0x0B, 0, probe[2], probe[3]]))
+                .await
+                .unwrap();
             let next = recv_function(&hub, 0x0A).await;
             assert_ne!(&next[2..4], &probe[2..4]);
             assert!(observed.calls.lock().unwrap().contains(&nak));
@@ -343,7 +345,7 @@ async fn rejection_deadline_expired_budget_never_polls_send_or_times_out_silence
     let (client, _hub, observed) = GateSocket::pair();
     let budget = RejectionBudget::new(tokio::time::Instant::now() - Duration::from_secs(1), 1);
     for wire in rejection_wires() {
-        let msg = decode_sc_message(&wire).unwrap();
+        let msg = decode_sc_message(&Bytes::copy_from_slice(&wire)).unwrap();
         assert_eq!(
             reject(&msg, &wire, &client, budget).await,
             Err(RejectionExpired)
@@ -367,11 +369,11 @@ async fn rejection_deadline_expired_budget_never_polls_send_or_times_out_silence
     control_broadcast.push(0x42);
     silent.push(control_broadcast);
     for wire in silent {
-        let msg = decode_sc_message(&wire).unwrap();
+        let msg = decode_sc_message(&Bytes::copy_from_slice(&wire)).unwrap();
         assert_eq!(reject(&msg, &wire, &client, budget).await, Ok(true));
     }
     for wire in [vec![0x0A, 0, 0, 1], vec![0x0B, 0, 0, 2]] {
-        let msg = decode_sc_message(&wire).unwrap();
+        let msg = decode_sc_message(&Bytes::copy_from_slice(&wire)).unwrap();
         assert_eq!(reject(&msg, &wire, &client, budget).await, Ok(false));
     }
     assert!(observed.calls.lock().unwrap().is_empty());
@@ -385,7 +387,7 @@ async fn rejection_deadline_huge_valid_timeout_does_not_overflow() {
         .with_heartbeat_timeout_ms(u64::MAX);
     let _rx = started(&mut transport, &hub).await;
     for (wire, nak) in transport_rejections() {
-        hub.send(&wire).await.unwrap();
+        hub.send(Bytes::copy_from_slice(&wire)).await.unwrap();
         assert_eq!(recv_function(&hub, 0).await, nak);
     }
     transport.stop().await.unwrap();
@@ -396,7 +398,7 @@ async fn rejection_deadline_checks_before_repoll_and_after_slow_completion() {
     use super::rejection::{RejectionBudget, RejectionExpired};
     struct SlowReady(AtomicUsize);
     impl WebSocketPort for SlowReady {
-        async fn send(&self, _: &[u8]) -> Result<(), Error> {
+        async fn send(&self, _: Bytes) -> Result<(), Error> {
             self.0.fetch_add(1, Ordering::SeqCst);
             // Cross the strict cutoff inside this one poll, then complete.
             // On the paused clock, advance() moves time on its first poll,
@@ -411,14 +413,14 @@ async fn rejection_deadline_checks_before_repoll_and_after_slow_completion() {
             );
             Ok(())
         }
-        async fn recv(&self) -> Result<Vec<u8>, Error> {
+        async fn recv(&self) -> Result<Bytes, Error> {
             unreachable!()
         }
     }
     let ws = SlowReady(AtomicUsize::new(0));
     assert!(matches!(
         RejectionBudget::new(tokio::time::Instant::now(), 10)
-            .send(&ws, &[])
+            .send(&ws, Bytes::copy_from_slice(&[]))
             .await,
         Err(RejectionExpired)
     ));
@@ -426,7 +428,7 @@ async fn rejection_deadline_checks_before_repoll_and_after_slow_completion() {
 
     struct BecomesReady(AtomicUsize);
     impl WebSocketPort for BecomesReady {
-        async fn send(&self, _: &[u8]) -> Result<(), Error> {
+        async fn send(&self, _: Bytes) -> Result<(), Error> {
             std::future::poll_fn(|_| {
                 if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
                     std::task::Poll::Pending
@@ -436,14 +438,14 @@ async fn rejection_deadline_checks_before_repoll_and_after_slow_completion() {
             })
             .await
         }
-        async fn recv(&self) -> Result<Vec<u8>, Error> {
+        async fn recv(&self) -> Result<Bytes, Error> {
             unreachable!()
         }
     }
     let ws = BecomesReady(AtomicUsize::new(0));
     assert!(matches!(
         RejectionBudget::new(tokio::time::Instant::now(), 10)
-            .send(&ws, &[])
+            .send(&ws, Bytes::copy_from_slice(&[]))
             .await,
         Err(RejectionExpired)
     ));
@@ -455,7 +457,7 @@ async fn rejection_deadline_checks_before_repoll_and_after_slow_completion() {
     // Keep the direct budget tests above and exercise all five admission paths
     // through the same strict cutoff, including unknown MU/empty payloads.
     for wire in rejection_wires() {
-        let msg = decode_sc_message(&wire).unwrap();
+        let msg = decode_sc_message(&Bytes::copy_from_slice(&wire)).unwrap();
         let slow = SlowReady(AtomicUsize::new(0));
         assert_eq!(
             super::rejection::reject(

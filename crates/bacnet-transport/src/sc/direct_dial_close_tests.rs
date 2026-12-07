@@ -60,7 +60,7 @@ async fn a_direct_dial_closes_the_socket_it_gives_up() {
                     let nak = vec![0x06, 0x01, 0x00, 0x00, 0x03, 0x00, 0x00];
                     probe
                         .hub
-                        .send(&reply(ScFunction::Result, id, nak))
+                        .send(Bytes::copy_from_slice(&reply(ScFunction::Result, id, nak)))
                         .await
                         .unwrap();
                 }
@@ -69,7 +69,7 @@ async fn a_direct_dial_closes_the_socket_it_gives_up() {
                     accept.extend_from_slice(&[0x44; 16]);
                     accept.extend_from_slice(&[0x05, 0xc4, 0x05, 0xc4]);
                     let wire = reply(ScFunction::ConnectAccept, id, accept);
-                    probe.hub.send(&wire).await.unwrap();
+                    probe.hub.send(Bytes::copy_from_slice(&wire)).await.unwrap();
                     let goodbye = decode_sc_message(&probe.hub.recv().await.unwrap()).unwrap();
                     assert_eq!(goodbye.function, ScFunction::DisconnectRequest);
                 }
@@ -122,7 +122,7 @@ async fn a_dial_to_another_node_gives_up_within_the_close_grace() {
         accept.extend_from_slice(&[0x44; 16]);
         accept.extend_from_slice(&[0x05, 0xc4, 0x05, 0xc4]);
         let wire = reply(ScFunction::ConnectAccept, request.message_id, accept);
-        probe.hub.send(&wire).await.unwrap();
+        probe.hub.send(Bytes::from(wire)).await.unwrap();
         let goodbye = decode_sc_message(&probe.hub.recv().await.unwrap()).unwrap();
         assert_eq!(goodbye.function, ScFunction::DisconnectRequest);
         let _ = asked_tx.send(());
@@ -186,7 +186,7 @@ async fn a_uri_named_twice_is_dialled_once() {
             accept.extend_from_slice(&[0x44; 16]);
             accept.extend_from_slice(&[0x05, 0xc4, 0x05, 0xc4]);
             let wire = reply(ScFunction::ConnectAccept, request.message_id, accept);
-            probe.hub.send(&wire).await.unwrap();
+            probe.hub.send(Bytes::from(wire)).await.unwrap();
         });
         Box::pin(async move { Ok(socket) })
     })));
@@ -251,7 +251,7 @@ async fn a_contested_dial_backs_off_before_its_goodbye() {
         accept.extend_from_slice(&PEER_UUID);
         accept.extend_from_slice(&[0x05, 0xc4, 0x05, 0xc4]);
         let wire = reply(ScFunction::ConnectAccept, request.message_id, accept);
-        probe.hub.send(&wire).await.unwrap();
+        probe.hub.send(Bytes::from(wire)).await.unwrap();
         let goodbye = decode_sc_message(&probe.hub.recv().await.unwrap()).unwrap();
         assert_eq!(goodbye.function, ScFunction::DisconnectRequest);
         let _ = asked_tx.send(());

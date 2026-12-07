@@ -28,7 +28,7 @@ async fn accept(hub: &LoopbackWebSocket, npdu: u16, bvlc: u16) {
             payload: Bytes::from(payload),
         },
     );
-    hub.send(&bytes).await.unwrap();
+    hub.send(bytes.freeze()).await.unwrap();
 }
 async fn assert_iam(hub: &LoopbackWebSocket) {
     let wire = tokio::time::timeout(Duration::from_secs(2), hub.recv())

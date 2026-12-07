@@ -86,7 +86,7 @@ impl Peer {
         let frame = self.connection.build_encapsulated_npdu(destination, npdu);
         let mut wire = BytesMut::new();
         encode_sc_message(&mut wire, &frame);
-        bounded(self.ws.send(&wire)).await.unwrap();
+        bounded(self.ws.send(wire.freeze())).await.unwrap();
     }
     async fn number(&self, expected: u16) {
         // Independent fixed local NPDU: version1, network message, type19,
@@ -156,7 +156,7 @@ async fn real_tls(server: bool) {
     let mut connection = ScConnection::new([0x30; 6], [0x31; 16]);
     let mut connect = BytesMut::new();
     encode_sc_message(&mut connect, &connection.build_connect_request());
-    bounded(ws.send(&connect)).await.unwrap();
+    bounded(ws.send(connect.freeze())).await.unwrap();
     assert!(
         connection
             .handle_connect_accept(&decode_sc_message(&bounded(ws.recv()).await.unwrap()).unwrap())
@@ -222,7 +222,10 @@ async fn real_tls(server: bool) {
     let mut direct_connection = ScConnection::new([0x40; 6], [0x41; 16]);
     let mut wire = BytesMut::new();
     encode_sc_message(&mut wire, &direct_connection.build_connect_request());
-    direct.send(&wire).await.unwrap();
+    direct
+        .send(bytes::Bytes::copy_from_slice(&wire))
+        .await
+        .unwrap();
     assert!(direct_connection.handle_connect_accept(
         &decode_sc_message(&bounded(direct.recv()).await.unwrap()).unwrap()
     ));
@@ -233,7 +236,10 @@ async fn real_tls(server: bool) {
             .build_direct_encapsulated_npdu(&[1, 0x80, 0x12], &[])
             .unwrap(),
     );
-    direct.send(&wire).await.unwrap();
+    direct
+        .send(bytes::Bytes::copy_from_slice(&wire))
+        .await
+        .unwrap();
     peer.number(84).await;
     // Remote Hub teardown is observed before owner shutdown. The still-live
     // direct peer cannot turn a Number reply into original-socket unicast.
@@ -244,7 +250,10 @@ async fn real_tls(server: bool) {
         }
     })
     .await;
-    direct.send(&wire).await.unwrap();
+    direct
+        .send(bytes::Bytes::copy_from_slice(&wire))
+        .await
+        .unwrap();
     owner.stop().await;
     listener.stop().await;
     drop(direct);

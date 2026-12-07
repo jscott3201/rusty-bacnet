@@ -177,7 +177,7 @@ async fn sc_hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: [u8; 6]) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 fn hub_npdu(source: Option<[u8; 6]>) -> ScMessage {
@@ -209,13 +209,13 @@ async fn sc_hub_relayed_origin_is_verified_and_unknown_origin_dropped() {
         let msg = hub_npdu(source);
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &msg);
-        ws_hub.send(&buf).await.unwrap();
+        ws_hub.send(buf.freeze()).await.unwrap();
     }
     // Valid relayed origin delivers verified.
     let valid = hub_npdu(Some([0x22; 6]));
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &valid);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 
     let received = timeout(Duration::from_secs(2), rx.recv())
         .await
@@ -270,7 +270,7 @@ async fn sc_direct_peer_is_verified_post_handshake() {
     let request = conn.build_connect_request();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &request);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let accept_bytes = timeout(Duration::from_secs(5), ws.recv())
         .await
         .expect("accept timed out")
@@ -282,7 +282,7 @@ async fn sc_direct_peer_is_verified_post_handshake() {
         .unwrap();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &direct);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let received = timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("direct NPDU timed out")
