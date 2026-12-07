@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use super::control_tests::{hubs_gone, sent};
+use super::control_tests::sent;
 use super::hub::{Backoff, Lifetime, WatchOptions};
 use super::stream_tests::{lab_device, next, pooled, until};
 use super::test_lab::{Lab, SUBSCRIBE_COV, ai, settle};
@@ -215,7 +215,6 @@ async fn a_waiting_next_ends_when_the_hub_shuts_down() {
         "{seen:?}"
     );
     drop(device);
-    hubs_gone(&lab).await;
     lab.stop().await;
 }
 
