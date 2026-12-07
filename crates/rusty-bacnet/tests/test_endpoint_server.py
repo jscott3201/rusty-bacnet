@@ -4,7 +4,9 @@ session owns, on its one address.
 The read-only stance is checked on the wire with a raw B/IP socket, as raw
 PDUs: a peer's WriteProperty, CreateObject and DeleteObject are denied with
 SERVICES / SERVICE_REQUEST_DENIED and a TimeSynchronization leaves the clock
-alone, while reads and discovery are answered. The handle's lifetime is the
+alone, while reads and discovery are answered. With no client attached, the
+server acknowledges a confirmed COV notification and counts it (#3029).
+The handle's lifetime is the
 endpoint's: its ``start()`` and ``stop()`` are refused, the endpoint's close
 stops it, and a handle from before a restart never reaches the new server.
 """
@@ -34,6 +36,10 @@ REQUESTS = {
     DELETE_OBJECT: "c4 00 00 00 01",
 }
 READ_PV = "0c 00 00 00 01 19 55"
+CONFIRMED_COV_NOTIFICATION = 1
+# Process 1, from device 5 about AI-1, 0 s left, Present_Value 3.0.
+COV_NOTIFICATION = ("09 01 1c 02 00 00 05 2c 00 00 00 01 39 00"
+                    " 4e 09 55 2e 44 40 40 00 00 2f 4f")
 
 
 def endpoint(**keywords):
@@ -150,6 +156,23 @@ class EndpointServerWireTests(unittest.IsolatedAsyncioTestCase):
                             "SUBSCRIBE_COV", "WHO_IS", "I_AM"):
                 self.assertIn(service, services)
             self.assertGreater((await owner.status())["server_seat_apdus"], 0)
+
+    async def test_with_no_client_the_server_acknowledges_a_cov_notification(self):
+        # The notification is the client's to answer; with none attached the
+        # server acknowledges one and counts it (#3029), and rejects a
+        # malformed one as the client does, without counting it.
+        async with endpoint() as owner:
+            to = await owner.local_address()
+            await self.peer.send(to, 1, CONFIRMED_COV_NOTIFICATION, COV_NOTIFICATION)
+            # A Simple-ACK.
+            self.assertEqual(await self.peer.apdu(),
+                             bytes([0x20, 1, CONFIRMED_COV_NOTIFICATION]))
+            await self.peer.send(to, 2, CONFIRMED_COV_NOTIFICATION, "00")
+            # A Reject, INVALID_TAG.
+            self.assertEqual(await self.peer.apdu(), bytes([0x60, 2, 4]))
+            await self.peer.quiet()
+            status = await owner.status()
+            self.assertEqual(status["server_seat_unclaimed_cov_notifications"], 1)
 
 
 class EndpointServerLifetimeTests(unittest.IsolatedAsyncioTestCase):

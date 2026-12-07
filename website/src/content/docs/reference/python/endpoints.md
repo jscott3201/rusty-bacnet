@@ -1743,6 +1743,7 @@ Keys:
 - `client_seat_control_full_drops: int`: Network controls dropped the same way.
 - `server_seat_apdus: int`: APDUs handed to the endpoint's server (#2617), over the session's run.
 - `server_seat_full_drops: int`: APDUs the server's queue refused, never waited for, as the client's are counted: a confirmed request counted here went unanswered, and its requester's retry is its recovery.
+- `server_seat_unclaimed_cov_notifications: int`: Confirmed COV notifications of either form that came while no client was attached, which the server acknowledged in the client's place and dropped (#3029). One that doesn't decode draws the Reject a client gives it and isn't counted. A segmented one counts once, though each segment counts in `server_seat_apdus`.
 
 ## ReadRangeResult
 

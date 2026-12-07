@@ -546,7 +546,9 @@ pub struct ServerSeatCounters {
     /// services (a node with a client role) does this; one with no client
     /// role rejects them as services it doesn't execute. One that doesn't
     /// decode draws the Reject a client gives it and is not counted here.
-    /// Also counted in [`Self::apdus`], as the seat took each.
+    /// Also counted in [`Self::apdus`], as the seat took each. A segmented
+    /// one counts once here, once the server has it whole, and once per
+    /// segment in [`Self::apdus`].
     pub unclaimed_cov_notifications: u64,
 }
 

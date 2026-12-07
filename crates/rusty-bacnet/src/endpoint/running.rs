@@ -189,8 +189,9 @@ impl super::lifecycle::Session for Running {
 /// The two seats, as an endpoint's `status()` shows them: the APDUs handed
 /// to the full client and to the full server, and those dropped at once
 /// because a seat's queue was full, never waited for (and the same for the
-/// client's network controls). The counts cover the session's whole run,
-/// every client on it.
+/// client's network controls), and the confirmed COV notifications the
+/// server acknowledged while no client was attached (#3029). The counts
+/// cover the session's whole run, every client on it.
 #[derive(Clone, Copy)]
 pub(crate) struct SeatCounts {
     apdus: u64,
@@ -198,6 +199,7 @@ pub(crate) struct SeatCounts {
     control_full_drops: u64,
     server_apdus: u64,
     server_full_drops: u64,
+    server_unclaimed_cov_notifications: u64,
 }
 
 impl SeatCounts {
@@ -208,6 +210,10 @@ impl SeatCounts {
         dict.set_item("client_seat_control_full_drops", self.control_full_drops)?;
         dict.set_item("server_seat_apdus", self.server_apdus)?;
         dict.set_item("server_seat_full_drops", self.server_full_drops)?;
+        dict.set_item(
+            "server_seat_unclaimed_cov_notifications",
+            self.server_unclaimed_cov_notifications,
+        )?;
         Ok(())
     }
 }
@@ -223,6 +229,7 @@ impl Running {
             control_full_drops: counters.control_full_drops,
             server_apdus: server.apdus,
             server_full_drops: server.full_drops,
+            server_unclaimed_cov_notifications: server.unclaimed_cov_notifications,
         }
     }
 }

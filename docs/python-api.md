@@ -8571,7 +8571,9 @@ is `asyncio.gather` over the client's and the server's calls. The
 Rust-calls-Python paths are the owner's optional `on_reinitialize` /
 `after_reinitialize` pair and its optional `mutation_policy` callable.
 `status()` also counts what the server was handed and what its full queue
-dropped (`server_seat_apdus`, `server_seat_full_drops`). Interpreter
+dropped (`server_seat_apdus`, `server_seat_full_drops`), and the confirmed
+COV notifications it acknowledged while no client was attached
+(`server_seat_unclaimed_cov_notifications`, #3029). Interpreter
 finalization only seals forcefully; always await `close()` or context exit.
 BIPv6/Ethernet have no endpoint owner; use the standalone path there.
 
