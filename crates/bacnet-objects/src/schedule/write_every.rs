@@ -26,9 +26,9 @@
 //!
 //! A device claiming less than 24 has no such property (#2846). The
 //! Schedule's row, and so a read or write of it, follows the claim it is
-//! told ([`ScheduleObject::set_protocol_revision`]). Set TRUE, it has the
-//! row whatever it was told, so a database claiming less refuses it when
-//! it is added, naming 24.
+//! told ([`BACnetObject::tell_claim`](crate::traits::BACnetObject::tell_claim)).
+//! Set TRUE, it has the row whatever it was told, so a database claiming
+//! less refuses it when it is added, naming 24.
 
 use bacnet_types::enums::ObjectType;
 use bacnet_types::error::Error;
@@ -53,36 +53,18 @@ impl ScheduleObject {
         self.claimed
     }
 
-    /// Tell the Schedule the claimed Protocol_Revision of its device.
+    /// [`BACnetObject::tell_claim`]: refused, leaving the claim as it was,
+    /// below 24 while Write_Every_Scheduled_Action is TRUE
+    /// ([`RevisionError::Property`], which names 24).
     ///
-    /// A database does this itself for a Schedule it holds as such, when
-    /// the Schedule is added and whenever the claim is set. It can't see a
-    /// Schedule inside an application's own wrapper type, so an application
-    /// that wraps one calls this with
-    /// [`ObjectDatabase::protocol_revision`](crate::database::ObjectDatabase::protocol_revision)
-    /// before it adds the wrapper, and again if it changes the claim;
-    /// otherwise the Schedule stays at 22 and lacks the property in a
-    /// device claiming 24.
-    ///
-    /// Refused, leaving the claim as it was, below 24 while
-    /// Write_Every_Scheduled_Action is TRUE ([`RevisionError::Property`],
-    /// which names 24).
-    ///
-    /// ```
-    /// use bacnet_objects::schedule::ScheduleObject;
-    /// use bacnet_types::primitives::PropertyValue;
-    /// use bacnet_types::protocol_revision::ProtocolRevision;
-    ///
-    /// let mut schedule = ScheduleObject::new(1, "SCH-1", PropertyValue::Null)?;
-    /// assert_eq!(schedule.protocol_revision(), ProtocolRevision::R22);
-    /// schedule.set_protocol_revision(ProtocolRevision::R24)?;
-    /// schedule.set_write_every_scheduled_action(true);
-    /// assert!(schedule.set_protocol_revision(ProtocolRevision::R22).is_err());
-    /// # Ok::<(), bacnet_types::error::Error>(())
-    /// ```
-    pub fn set_protocol_revision(&mut self, revision: ProtocolRevision) -> Result<(), Error> {
-        self.check_claim(revision)?;
-        self.claimed = revision;
+    /// [`BACnetObject::tell_claim`]: crate::traits::BACnetObject::tell_claim
+    pub(super) fn take_claim(&mut self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+        check_revision(
+            claimed,
+            ObjectType::SCHEDULE,
+            metadata::rows(self.has_write_every_at(claimed)),
+        )?;
+        self.claimed = claimed;
         Ok(())
     }
 
@@ -97,10 +79,10 @@ impl ScheduleObject {
     ///
     /// TRUE is revision 24's (Addendum 135-2020bv): the Schedule then has
     /// the property whatever claim it was told, so a database claiming less
-    /// refuses it when added, and
-    /// [`set_protocol_revision`](Self::set_protocol_revision) below 24 is
-    /// refused while it holds. FALSE is the rule of a Schedule without the
-    /// property, so below 24 it changes nothing.
+    /// refuses it when added, and a claim below 24 is refused while it
+    /// holds ([`BACnetObject::tell_claim`](crate::traits::BACnetObject::tell_claim)).
+    /// FALSE is the rule of a Schedule without the property, so below 24
+    /// it changes nothing.
     pub fn set_write_every_scheduled_action(&mut self, every: bool) {
         self.write_every_scheduled_action = every;
     }
@@ -108,17 +90,6 @@ impl ScheduleObject {
     /// Whether the Schedule has the property at `claimed`.
     pub(super) fn has_write_every_at(&self, claimed: ProtocolRevision) -> bool {
         self.write_every_scheduled_action || claimed >= ProtocolRevision::R24
-    }
-
-    /// Refuse `claimed` when the rows the Schedule would have at it are
-    /// newer than it: a database judges a Schedule this way, not by the
-    /// rows of the claim it was told last, since they follow the claim.
-    pub(crate) fn check_claim(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
-        check_revision(
-            claimed,
-            ObjectType::SCHEDULE,
-            metadata::rows(self.has_write_every_at(claimed)),
-        )
     }
 
     /// The property's value, while the Schedule has it.

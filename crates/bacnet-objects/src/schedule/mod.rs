@@ -546,6 +546,13 @@ impl BACnetObject for ScheduleObject {
         metadata::for_object(self)
     }
 
+    fn tell_claim(
+        &mut self,
+        claimed: ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.take_claim(claimed)
+    }
+
     crate::traits::lend_reliability_eval!();
 
     crate::traits::lend_schedule_runner!();

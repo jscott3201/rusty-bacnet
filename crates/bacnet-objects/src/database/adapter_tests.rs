@@ -15,7 +15,7 @@ use bacnet_types::calendar::SpecificDate;
 use bacnet_types::constructed::BACnetObjectPropertyReference;
 use bacnet_types::enums::{EngineeringUnits, ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{PropertyValue, Time};
-use bacnet_types::protocol_revision::ProtocolRevision;
+use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -108,6 +108,12 @@ impl BACnetObject for Newer {
             PropertyWriteCapability::ReadOnly,
         ));
         Cow::Owned(rows)
+    }
+    fn tell_claim(&mut self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+        match self.wrapped.as_mut() {
+            Some(wrapped) => wrapped.tell_claim(claimed),
+            None => Ok(()),
+        }
     }
     fn schedule_runner(&mut self) -> Option<&mut dyn ScheduleRunner> {
         self.wrapped.as_mut()?.schedule_runner()
@@ -256,27 +262,34 @@ fn retiring_a_refused_schedule_queues_the_slots_it_holds() {
 }
 
 /// `check_claim` refuses, before a swap, each thing the hook refuses after
-/// one: a row newer than the claim, a bare Channel holding a colour value
-/// below 24, and a bare Device built for another claim.
+/// one: a row newer than the claim, a Channel holding a colour value below
+/// 24, bare or wrapped (the value is read through the wrapper), and a bare
+/// Device built for another claim.
 #[test]
 fn the_pre_check_judges_what_the_hook_judges() {
     use crate::channel::ChannelObject;
+    use crate::database::test_wrapper::Plain;
     use crate::device::{DeviceConfig, DeviceObject};
     use crate::device_identity::DeviceIdentity;
-    use bacnet_types::protocol_revision::RevisionError;
     let (r22, r24) = (ProtocolRevision::R22, ProtocolRevision::R24);
     let newer = || Newer {
         wrapped: Some(commanding_schedule()),
         returned: Arc::default(),
     };
-    let mut channel = ChannelObject::new(3, "CH-3", 1).unwrap();
-    channel.set_protocol_revision(r24).unwrap();
-    let colour = PropertyValue::ApplicationData(vec![
-        0x1E, 0x44, 0x3F, 0, 0, 0, 0x44, 0x3E, 0x80, 0, 0, 0x1F,
-    ]);
-    channel
-        .write_property(PropertyIdentifier::PRESENT_VALUE, None, colour, None)
-        .unwrap();
+    let colour = || {
+        let mut channel = ChannelObject::new(3, "CH-3", 1).unwrap();
+        channel.tell_claim(r24).unwrap();
+        let colour = PropertyValue::ApplicationData(vec![
+            0x1E, 0x44, 0x3F, 0, 0, 0, 0x44, 0x3E, 0x80, 0, 0, 0x1F,
+        ]);
+        channel
+            .write_property(PropertyIdentifier::PRESENT_VALUE, None, colour, None)
+            .unwrap();
+        channel
+    };
+    let channel = colour();
+    let mut wrapped: Box<dyn BACnetObject> = Box::new(colour());
+    Plain::wrap(&mut wrapped);
     let device = DeviceObject::new(DeviceConfig {
         identity: DeviceIdentity::new(7, 0)
             .unwrap()
@@ -285,11 +298,14 @@ fn the_pre_check_judges_what_the_hook_judges() {
     })
     .unwrap();
     type Expected = fn(&RevisionError) -> bool;
-    let cases: [(&(dyn BACnetObject + 'static), Expected); 3] = [
+    let cases: [(&(dyn BACnetObject + 'static), Expected); 4] = [
         (&newer(), |error| {
             matches!(error, RevisionError::Property { .. })
         }),
         (&channel, |error| {
+            matches!(error, RevisionError::ChannelValue { .. })
+        }),
+        (wrapped.as_ref(), |error| {
             matches!(error, RevisionError::ChannelValue { .. })
         }),
         (&device, |error| {

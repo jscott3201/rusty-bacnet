@@ -243,6 +243,12 @@ impl BACnetObject for Overridden {
         }
         Cow::Owned(rows)
     }
+    fn tell_claim(
+        &mut self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.inner.tell_claim(claimed)
+    }
 }
 pub(super) fn override_read(
     db: &mut ObjectDatabase,

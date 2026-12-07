@@ -31,10 +31,11 @@ use alloc::sync::Arc;
 use bacnet_types::error::Error;
 use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 
+use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+
 use super::ObjectDatabase;
 use crate::device::DeviceObject;
 use crate::property_metadata::check_revision;
-use crate::schedule::ScheduleObject;
 use crate::traits::BACnetObject;
 
 impl ObjectDatabase {
@@ -92,7 +93,13 @@ impl ObjectDatabase {
     /// [`DeviceObject`]; lowering it is refused by the first object newer
     /// than `revision`, and by a Channel holding a colour value below 24
     /// ([`RevisionError::ChannelValue`], which names it). Either way a
-    /// refusal leaves the database as it was.
+    /// refusal leaves the database, and every object in it, as it was.
+    ///
+    /// Every object is told `revision` first
+    /// ([`BACnetObject::tell_claim`], which a wrapper forwards), then
+    /// judged, so each is judged by what it has at `revision`: a Schedule
+    /// lists Write_Every_Scheduled_Action at 24 and not at 22 while it is
+    /// FALSE. On a refusal every object is told the claim again.
     ///
     /// A [`DeviceObject`] states its identity's revision, fixed when it was
     /// built, so a database holding one of another claim is refused: remove
@@ -111,23 +118,40 @@ impl ObjectDatabase {
             }
             .into());
         }
-        for object in self.objects.values() {
-            check_fits(revision, object)?;
+        let mut refused = None;
+        self.objects.for_each_mut(|_, object| {
+            if let Err(error) = object.tell_claim(revision) {
+                refused.get_or_insert(Error::from(error));
+            }
+        });
+        if refused.is_none() {
+            refused = self
+                .objects
+                .values()
+                .find_map(|object| check_fits(revision, object).err());
+        }
+        if let Some(error) = refused {
+            let claimed = self.protocol_revision;
+            // Each held this claim before, unchanged by what it was told.
+            self.objects.for_each_mut(|_, object| {
+                let restored = object.tell_claim(claimed);
+                debug_assert!(restored.is_ok());
+            });
+            return Err(error);
         }
         self.protocol_revision = revision;
-        self.objects
-            .for_each_mut(|_, object| tell_claim(revision, object.as_mut()));
         Ok(())
     }
 
-    /// Tell `object` the claim, as it comes in.
-    pub(super) fn tell_claim(&self, object: &mut (dyn BACnetObject + 'static)) {
-        tell_claim(self.protocol_revision, object);
+    /// Tell `object` the claim, as it comes in: judged at the claim it was
+    /// told before ([`check_claim`](Self::check_claim)).
+    pub(super) fn tell_claim(&self, object: &mut dyn BACnetObject) -> Result<(), Error> {
+        Ok(object.tell_claim(self.protocol_revision)?)
     }
 
     /// Why the claim keeps `object` out, if it does: its type or one of its
-    /// rows is newer than the claim, or it is a [`DeviceObject`] built for
-    /// another claim.
+    /// rows is newer than the claim, it serves a value newer than it, or it
+    /// is a [`DeviceObject`] built for another claim.
     pub(super) fn check_claim(&self, object: &(dyn BACnetObject + 'static)) -> Result<(), Error> {
         check_fits(self.protocol_revision, object)
     }
@@ -141,25 +165,28 @@ impl ObjectDatabase {
 #[derive(Debug)]
 pub struct ServingInternal(#[allow(dead_code, reason = "held, never read")] Arc<()>);
 
-/// Refuse `object` for a database claiming `claimed`.
+/// Refuse `object` for a database claiming `claimed`, judged as it stands,
+/// at the claim it was told last.
 pub(super) fn check_fits(
     claimed: ProtocolRevision,
     object: &(dyn BACnetObject + 'static),
 ) -> Result<(), Error> {
-    let stored = object.as_stored_any(crate::traits::ObjectStorageAccess(()));
-    match stored.downcast_ref::<ScheduleObject>() {
-        // Its Write_Every_Scheduled_Action row follows the claim it is
-        // told (#2853), so it is judged by the rows it would have at
-        // `claimed`, not by those of the claim it was told last.
-        Some(schedule) => schedule.check_claim(claimed)?,
-        None => check_revision(
+    let object_type = object.object_identifier().object_type();
+    check_revision(claimed, object_type, &object.property_metadata())?;
+    // Read through the trait, so a wrapped Channel is judged by what it
+    // serves as one held as such is.
+    if object_type == ObjectType::CHANNEL
+        && claimed < ProtocolRevision::R24
+        && object
+            .read_property(PropertyIdentifier::PRESENT_VALUE, None)
+            .is_ok_and(|value| crate::channel::colour_choice(&value))
+    {
+        return Err(RevisionError::ChannelValue {
+            object: object.object_identifier(),
             claimed,
-            object.object_identifier().object_type(),
-            &object.property_metadata(),
-        )?,
-    }
-    if let Some(channel) = stored.downcast_ref::<crate::channel::ChannelObject>() {
-        channel.check_claim(claimed)?;
+            needs: ProtocolRevision::R24,
+        }
+        .into());
     }
     match stock_claim(object) {
         Some(stated) if stated != claimed => Err(RevisionError::Mismatch {
@@ -178,24 +205,7 @@ pub(super) fn check_adapted(
     object: &mut (dyn BACnetObject + 'static),
 ) -> Result<(), Error> {
     check_fits(claimed, object)?;
-    tell_claim(claimed, object);
-    Ok(())
-}
-
-/// Give `object` the claim when what it takes or serves depends on it: a
-/// Channel, whose value has choices newer than revision 22, and a
-/// Schedule, which has Write_Every_Scheduled_Action from 24 (#2853).
-fn tell_claim(claimed: ProtocolRevision, object: &mut (dyn BACnetObject + 'static)) {
-    let stored = object.as_stored_any_mut(crate::traits::ObjectStorageAccess(()));
-    // Checked before every call ([`check_fits`]).
-    let told = if let Some(channel) = stored.downcast_mut::<crate::channel::ChannelObject>() {
-        channel.set_protocol_revision(claimed)
-    } else if let Some(schedule) = stored.downcast_mut::<ScheduleObject>() {
-        schedule.set_protocol_revision(claimed)
-    } else {
-        Ok(())
-    };
-    debug_assert!(told.is_ok());
+    Ok(object.tell_claim(claimed)?)
 }
 
 /// The claim `object` states, when it is the bundled Device itself and not
@@ -211,3 +221,7 @@ fn stock_claim(object: &(dyn BACnetObject + 'static)) -> Option<ProtocolRevision
 #[cfg(test)]
 #[path = "revision_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "revision_told_tests.rs"]
+mod told_tests;

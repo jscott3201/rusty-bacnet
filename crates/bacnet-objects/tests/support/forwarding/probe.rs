@@ -43,6 +43,7 @@ use bacnet_types::enums::{
 };
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, PropertyValue, Time};
+use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 
 #[path = "access_batch.rs"]
 mod access_batch;
@@ -194,6 +195,15 @@ impl BACnetObject for Probe {
     fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
         self.called("property_metadata", ());
         Cow::Borrowed(&METADATA)
+    }
+    fn tell_claim(&mut self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+        self.called("tell_claim", (claimed,));
+        // Unlike the default, which takes every claim.
+        Err(RevisionError::ChannelValue {
+            object: self.oid,
+            claimed,
+            needs: ProtocolRevision::HIGHEST,
+        })
     }
     fn timed(&mut self) -> Option<&mut dyn Timed> {
         self.called("timed", ());

@@ -149,7 +149,9 @@ impl ObjectDatabase {
     /// introduced, such as a Color object or a Lighting Output with a trim
     /// under a claim below 24. The error names the revision to claim. A
     /// [`DeviceObject`](crate::device::DeviceObject) must have been built
-    /// for the database's claim, and is refused otherwise.
+    /// for the database's claim, and is refused otherwise. The object is
+    /// judged as it stands, then told the claim
+    /// ([`BACnetObject::tell_claim`]).
     ///
     /// Returns PROPERTY / DUPLICATE_NAME if another object already has the
     /// same `object_name()`, as
@@ -184,7 +186,7 @@ impl ObjectDatabase {
     pub fn add(&mut self, mut object: Box<dyn BACnetObject>) -> Result<(), Error> {
         // Nothing newer than the claimed revision comes in (#2846).
         self.check_addable(object.as_ref())?;
-        self.tell_claim(object.as_mut());
+        self.tell_claim(object.as_mut())?;
         if let Some(timed) = object.timed() {
             timed.bind_clocks(&self.clocks);
         }

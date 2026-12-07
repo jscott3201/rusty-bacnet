@@ -50,6 +50,13 @@ impl BACnetObject for SourcedObject {
     fn property_metadata(&self) -> Cow<'_, [bacnet_objects::property_metadata::PropertyMetadata]> {
         self.inner.property_metadata()
     }
+
+    fn tell_claim(
+        &mut self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.inner.tell_claim(claimed)
+    }
 }
 
 struct Observer(Events);

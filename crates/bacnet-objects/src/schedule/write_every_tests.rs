@@ -48,8 +48,8 @@ fn code(result: Result<impl core::fmt::Debug, Error>) -> ErrorCode {
 }
 
 /// The claim refusal in `result`.
-fn refusal(result: Result<impl core::fmt::Debug, Error>) -> RevisionError {
-    match result {
+fn refusal(result: Result<impl core::fmt::Debug, impl Into<Error>>) -> RevisionError {
+    match result.map_err(Into::into) {
         Err(Error::Revision(error)) => error,
         other => panic!("expected a claim refusal, got {other:?}"),
     }
@@ -93,7 +93,7 @@ fn occupancy(claimed: ProtocolRevision, every: bool) -> ScheduleObject {
             PropertyIdentifier::PRESENT_VALUE.to_raw(),
         ))
         .unwrap();
-    schedule.set_protocol_revision(claimed).unwrap();
+    schedule.tell_claim(claimed).unwrap();
     schedule.set_write_every_scheduled_action(every);
     schedule
 }
@@ -109,7 +109,7 @@ fn pass(schedule: &mut ScheduleObject, today: SpecificDate, time: Time) -> Optio
 fn absent_below_24_present_from_it_false_and_writable() {
     let mut schedule = ScheduleObject::new(1, "SCH-1", PropertyValue::Null).unwrap();
     for claimed in [R22, R23] {
-        schedule.set_protocol_revision(claimed).unwrap();
+        schedule.tell_claim(claimed).unwrap();
         assert!(!listed(&schedule), "{claimed}");
         assert_eq!(
             code(schedule.read_property(P, None)),
@@ -121,7 +121,7 @@ fn absent_below_24_present_from_it_false_and_writable() {
         );
         assert!(!schedule.write_every_scheduled_action());
     }
-    schedule.set_protocol_revision(R24).unwrap();
+    schedule.tell_claim(R24).unwrap();
     assert!(listed(&schedule));
     // Last in Property_List, after the 135-2020 rows.
     let PropertyValue::List(list) = schedule
@@ -178,22 +178,20 @@ fn true_holds_the_schedule_at_24() {
         PropertyValue::Boolean(true)
     );
     for claimed in [R22, R23] {
-        assert_eq!(
-            refusal(schedule.set_protocol_revision(claimed)),
-            needs_24(claimed)
-        );
+        assert_eq!(refusal(schedule.tell_claim(claimed)), needs_24(claimed));
     }
-    schedule.set_protocol_revision(R24).unwrap();
-    assert_eq!(refusal(schedule.set_protocol_revision(R22)), needs_24(R22));
+    schedule.tell_claim(R24).unwrap();
+    assert_eq!(refusal(schedule.tell_claim(R22)), needs_24(R22));
     assert_eq!(schedule.protocol_revision(), R24);
     schedule.set_write_every_scheduled_action(false);
-    schedule.set_protocol_revision(R22).unwrap();
+    schedule.tell_claim(R22).unwrap();
     assert!(!listed(&schedule));
 }
 
-/// The database tells a Schedule its claim as it comes in and when the
-/// claim is set, and judges it by the rows it would have at the claim: a
-/// Schedule told 24 still fits 22 while FALSE.
+/// The database tells a Schedule its claim as it comes in, and a new claim
+/// before it judges the Schedule by it: told 22 while FALSE it drops the
+/// row and fits, TRUE holds it at 24. Outside a database it is judged as
+/// it stands, at the claim it was told last.
 #[test]
 fn the_database_keeps_the_row_in_step_with_its_claim() {
     let oid = ObjectIdentifier::new(ObjectType::SCHEDULE, 1).unwrap();
@@ -220,9 +218,14 @@ fn the_database_keeps_the_row_in_step_with_its_claim() {
     assert_eq!(refusal(db.set_protocol_revision(R23)), needs_24(R23));
     assert_eq!(db.protocol_revision(), R24);
     assert_eq!(read(&db).unwrap(), PropertyValue::Boolean(true));
-    // The adapter's pre-check judges a bare Schedule the same way.
+    // The adapter's pre-check, and an add, judge it as it stands.
     let mut told = ScheduleObject::new(1, "SCH-1", PropertyValue::Null).unwrap();
-    told.set_protocol_revision(R24).unwrap();
+    told.tell_claim(R24).unwrap();
+    assert_eq!(
+        refusal(crate::database::check_claim(R22, &told)),
+        needs_24(R22)
+    );
+    told.tell_claim(R22).unwrap();
     crate::database::check_claim(R22, &told).unwrap();
     told.set_write_every_scheduled_action(true);
     assert_eq!(
@@ -279,7 +282,7 @@ fn schedule_default_is_a_new_action_each_midnight() {
                 PropertyIdentifier::PRESENT_VALUE.to_raw(),
             ))
             .unwrap();
-        schedule.set_protocol_revision(R24).unwrap();
+        schedule.tell_claim(R24).unwrap();
         schedule.set_write_every_scheduled_action(every);
         assert_eq!(pass(&mut schedule, monday(), at(0, 0)), Some(real(18.0)));
         assert_eq!(pass(&mut schedule, monday(), at(23, 59)), None);

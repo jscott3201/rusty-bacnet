@@ -274,6 +274,12 @@ impl BACnetObject for ConfigurableTrend {
     fn property_metadata(&self) -> std::borrow::Cow<'_, [PropertyMetadata]> {
         self.inner.property_metadata()
     }
+    fn tell_claim(
+        &mut self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.inner.tell_claim(claimed)
+    }
     fn read_property(&self, property: P, index: Option<u32>) -> Result<PropertyValue, Error> {
         if property == P::LOG_DEVICE_OBJECT_PROPERTY {
             return Ok(self.reference.lock().unwrap().clone());

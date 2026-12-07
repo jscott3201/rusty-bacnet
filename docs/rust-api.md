@@ -13514,25 +13514,35 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   refused with PROPERTY / DATATYPE_NOT_SUPPORTED. A Channel holding one
   keeps its database at 24: lowering the claim is refused with
   `RevisionError::ChannelValue`, which names the Channel, until it is
-  written another value. The database tells a Channel it holds the claim;
-  it can't see one inside a wrapper type of your own, so tell that one
-  yourself with `ChannelObject::set_protocol_revision(db.protocol_revision())`
-  before you wrap it.
+  written another value. A Channel inside a wrapper is judged by the
+  value it serves through the wrapper.
 - **Schedule.** A Schedule serves Write_Every_Scheduled_Action (#2853) from
-  a claim of 24, FALSE unless set, and has no such property below it. The
-  database tells a Schedule its claim as it is added and when the claim
-  moves, as it tells a Channel, and judges it by the rows it would have at
-  the new claim. Set TRUE (`set_write_every_scheduled_action(true)`, or a
-  write), it holds the row at any claim, so a database below 24 refuses to
-  add it and a claim of 24 can't be lowered until it is FALSE again
-  (`RevisionError::Property` naming 24). A Schedule inside a wrapper of
-  your own is told with `ScheduleObject::set_protocol_revision`.
+  a claim of 24, FALSE unless set, and has no such property below it. Set
+  TRUE (`set_write_every_scheduled_action(true)`, or a write), it holds the
+  row at any claim, so a database below 24 refuses to add it and a claim
+  of 24 can't be lowered until it is FALSE again (`RevisionError::Property`
+  naming 24).
+- **Telling objects the claim.** `BACnetObject::tell_claim` gives an
+  object the claim (#2882); the default keeps nothing, and a Channel and a
+  Schedule keep it, since what they take or list depends on it. The
+  database calls it as an object is added, after judging the object as it
+  stands, and in `set_protocol_revision` it tells every object the new
+  claim before judging any of them, so a FALSE Schedule told 22 drops its
+  row and fits; on a refusal it tells every object the old claim again.
+  An object moved from a database of another claim is judged at the claim
+  it was told last: tell it the new database's claim before you add it. A
+  wrapper of your own forwards `tell_claim` to the object inside, as it
+  forwards `property_metadata`. The database can't reach past one that
+  doesn't, so the object inside keeps the claim it had when wrapped
+  (a Schedule added at 24 and wrapped then keeps the database at 24);
+  telling it is then your job, before the wrapper goes in and whenever the
+  claim changes.
 - **The adapter hook.** What a `with_object_adapter` callback leaves in a
-  slot is held to the claim as an added object is. Check first, inside the
-  callback, with `database::check_claim(db_claim, &wrapper)`, which judges
-  exactly what the hook judges (rows, a bare Channel's colour value, a bare
-  Schedule's rows at the claim, a bare Device's claim), and the swap never
-  happens. An object the hook itself
+  slot is held to the claim as an added object is, then told the claim.
+  Check first, inside the callback, with
+  `database::check_claim(db_claim, &wrapper)`, which judges exactly what
+  the hook judges (rows, a Channel's colour value, a bare Device's claim),
+  and the swap never happens. An object the hook itself
   refuses does not stay (the hook can't put back what the callback
   replaced): it is taken out quietly and returned in
   `AdapterRefused::object`. A refusal moves the indexes, the Object_List

@@ -556,4 +556,11 @@ impl BACnetObject for Answering {
             .collect();
         Cow::Owned(kept)
     }
+
+    fn tell_claim(
+        &mut self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.object.tell_claim(claimed)
+    }
 }

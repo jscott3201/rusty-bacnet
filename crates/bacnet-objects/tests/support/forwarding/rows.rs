@@ -13,6 +13,7 @@ use bacnet_types::constructed::{
 };
 use bacnet_types::enums::{EventState, ObjectType};
 use bacnet_types::primitives::{BACnetTimeStamp, Date, PropertyValue};
+use bacnet_types::protocol_revision::ProtocolRevision;
 
 /// A row for a method that takes `&self`.
 pub type Query = fn(&dyn BACnetObject) -> String;
@@ -191,6 +192,9 @@ pub const COMMANDS: &[(&str, Command)] = &[
                 &origin
             )
         )
+    }),
+    ("tell_claim", |o| {
+        format!("{:?}", o.tell_claim(ProtocolRevision::R23))
     }),
     ("timed", |o| {
         format!("{:?}", o.timed().map(|timed| address(timed)))

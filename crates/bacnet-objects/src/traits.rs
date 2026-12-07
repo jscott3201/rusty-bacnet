@@ -10,6 +10,7 @@ use alloc::borrow::Cow;
 use bacnet_types::enums::{PropertyIdentifier, Reliability};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
+use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 
 use crate::file::{FileConfiguration, FileStorage};
 
@@ -448,6 +449,50 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     /// }
     /// ```
     fn property_metadata(&self) -> Cow<'_, [crate::property_metadata::PropertyMetadata]>;
+
+    /// Take the Protocol_Revision its device claims (#2846, #2882). The
+    /// database tells each object the claim as it is added, after judging
+    /// it, and tells all of them a new claim in
+    /// [`set_protocol_revision`](crate::database::ObjectDatabase::set_protocol_revision),
+    /// before judging them by it. The default keeps nothing: most objects
+    /// are the same at every claim.
+    ///
+    /// An object whose rows or values depend on the claim keeps it: a
+    /// [`ScheduleObject`](crate::schedule::ScheduleObject) lists
+    /// Write_Every_Scheduled_Action from 24, and a
+    /// [`ChannelObject`](crate::channel::ChannelObject) takes the colour
+    /// choices of a channel value from 24. Such an object refuses a claim
+    /// it holds something too new for, and is left as it was.
+    ///
+    /// The database judges an object as it stands, at the claim it was told
+    /// last. One taken from a database of another claim is told this one's
+    /// before it is added: a Schedule told 24 lists the property, so a
+    /// database claiming 22 refuses it until it is told 22.
+    ///
+    /// A wrapper forwards this to the object it wraps, as it forwards
+    /// [`property_metadata`](Self::property_metadata). The database can't
+    /// reach past one that doesn't, so the object inside keeps the claim it
+    /// had when wrapped; telling it is then the application's job, before
+    /// the wrapper goes in and whenever the claim changes.
+    ///
+    /// ```
+    /// use bacnet_objects::schedule::ScheduleObject;
+    /// use bacnet_objects::traits::BACnetObject;
+    /// use bacnet_types::primitives::PropertyValue;
+    /// use bacnet_types::protocol_revision::ProtocolRevision;
+    ///
+    /// let mut schedule = ScheduleObject::new(1, "SCH-1", PropertyValue::Null)?;
+    /// assert_eq!(schedule.protocol_revision(), ProtocolRevision::R22);
+    /// schedule.tell_claim(ProtocolRevision::R24)?;
+    /// schedule.set_write_every_scheduled_action(true);
+    /// assert!(schedule.tell_claim(ProtocolRevision::R22).is_err());
+    /// assert_eq!(schedule.protocol_revision(), ProtocolRevision::R24);
+    /// # Ok::<(), bacnet_types::error::Error>(())
+    /// ```
+    fn tell_claim(&mut self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+        let _ = claimed;
+        Ok(())
+    }
 
     /// Borrow the object's time and clock capability, if it has one.
     ///
