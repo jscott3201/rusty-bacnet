@@ -965,7 +965,9 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         }
     }
 
-    /// Samples the shared outbound lease count.
+    /// Samples the shared outbound lease count. It includes the invoke IDs
+    /// of the requests a seated client's stop, its drop or this session's
+    /// stop ended, for one APDU timeout after that (#3024).
     ///
     /// Returns `usize::MAX` only when the coordinator lock is poisoned
     /// (internal invariant violation surfaced honestly, never hidden).

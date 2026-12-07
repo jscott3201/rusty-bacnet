@@ -1,0 +1,268 @@
+//! A seated client's stop keeps the invoke IDs of the requests it ended
+//! (#3024). The node's roles lease from one pool, so an ID given back at
+//! the stop could go to the node's next client, for the same device, while
+//! the stopped client's frame was still on its way out; the answer to the
+//! old request would then complete the new one. The link here holds the
+//! first client's frame in its send, as an MS/TP link holds one it has
+//! queued until it has the token.
+use super::*;
+use bacnet_encoding::apdu::Apdu;
+use bacnet_endpoint_core::coordinator::{LeaseOwner, NOTIFICATION_RESERVE};
+use bacnet_transport::test_transport::{SendLog, StartMode, TestTransport, TestTransportHandle};
+use bacnet_types::enums::ConfirmedServiceChoice;
+use bacnet_types::error::Error;
+use tokio::task::JoinHandle;
+use tokio::time::Duration;
+
+type Client = Arc<bacnet_client::client::BACnetClient<TestTransport>>;
+type Request = JoinHandle<Result<bytes::Bytes, Error>>;
+
+const PEER: &[u8] = &[0x0B];
+/// The service data of the request made to see whether an ID is free.
+const PROBE: u8 = 0xEE;
+
+/// What a node leaves its client: the whole pool, less the server's
+/// reserve on a node with both roles.
+fn client_share(role: SessionRole) -> usize {
+    match role {
+        SessionRole::Both => 256 - NOTIFICATION_RESERVE,
+        _ => 256,
+    }
+}
+
+/// A started node with `role` on a link that answers nothing, and the
+/// link's handle.
+async fn node(role: SessionRole) -> (EndpointSession<TestTransport>, TestTransportHandle) {
+    let transport = TestTransport::builder().start(StartMode::Fresh(64)).build();
+    let handle = transport.handle();
+    let mut session = EndpointSession::new(transport, role, SessionConfig::default())
+        .unwrap()
+        .device(crate::DeviceIdentity::new(123, 42).unwrap());
+    session.start().await.unwrap();
+    (session, handle)
+}
+
+/// A WriteProperty with the one octet `data` to the peer, in a task.
+fn request(client: &Client, data: u8) -> Request {
+    let client = Arc::clone(client);
+    tokio::spawn(async move {
+        client
+            .confirmed_request(PEER, ConfirmedServiceChoice::WRITE_PROPERTY, &[data])
+            .await
+    })
+}
+
+/// The invoke ID and service data of each confirmed request frame sent.
+fn requests_sent(log: &SendLog) -> Vec<(u8, bytes::Bytes)> {
+    log.unicasts()
+        .iter()
+        .filter_map(|frame| match frame.apdu() {
+            Apdu::ConfirmedRequest(request) => Some((request.invoke_id, request.service_request)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// How many confirmed request frames sent so far carry `invoke_id`.
+fn frames_with(log: &SendLog, invoke_id: u8) -> usize {
+    requests_sent(log)
+        .iter()
+        .filter(|(id, _)| *id == invoke_id)
+        .count()
+}
+
+/// Let every task that can run do so, without moving the clock.
+async fn settle() {
+    for _ in 0..32 {
+        tokio::task::yield_now().await;
+    }
+}
+
+fn exhausted(result: &Result<bytes::Bytes, Error>) -> bool {
+    matches!(result, Err(error @ Error::LimitReached(_))
+        if error.to_string().contains("invoke IDs exhausted"))
+}
+
+/// The first client's request on the wire's edge (registered, its frame
+/// held in the link's send), then that client stopped and the node's next
+/// client seated with every other invoke ID of its `share` in use: the
+/// stopped client, the next one, the first request and its invoke ID.
+async fn stopped_with_a_frame_queued(
+    session: &EndpointSession<TestTransport>,
+    link: &TestTransportHandle,
+    share: usize,
+) -> (Client, Client, Request, u8) {
+    let first = Arc::new(session.client().unwrap());
+    link.block_next_send();
+    let queued = request(&first, 0x01);
+    link.wait_blocked().await;
+    let held_id = requests_sent(&link.sent())[0].0;
+
+    first.stop().await.unwrap();
+    assert!(
+        !queued.is_finished(),
+        "its frame is still in the link's send"
+    );
+
+    let second = Arc::new(session.client().unwrap());
+    for _ in 1..share {
+        drop(request(&second, 0x02));
+    }
+    link.sent().wait_for_len(share).await;
+    (first, second, queued, held_id)
+}
+
+/// The issue's acceptance test. While the stopped client's frame can still
+/// go out, the node's next client is never leased its invoke ID: with the
+/// rest of the client's share in use it is refused, as on any used-up
+/// pool, and the server role's reserve is untouched.
+#[tokio::test(start_paused = true)]
+async fn the_next_client_never_shares_an_invoke_id_with_a_stopped_clients_queued_frame() {
+    let share = client_share(SessionRole::Both);
+    let (mut session, link) = node(SessionRole::Both).await;
+    let (_first, second, queued, held_id) =
+        stopped_with_a_frame_queued(&session, &link, share).await;
+
+    assert_eq!(requests_sent(&link.sent()).len(), share);
+    assert_eq!(
+        frames_with(&link.sent(), held_id),
+        1,
+        "only the stopped client's frame carries its invoke ID"
+    );
+    let refused = request(&second, PROBE).await.unwrap();
+    assert!(exhausted(&refused), "{refused:?}");
+    let server = session
+        .coordinator()
+        .room(LeaseOwner::Notification)
+        .unwrap();
+    assert_eq!(
+        (server.available, server.reserve_left),
+        (NOTIFICATION_RESERVE, Some(NOTIFICATION_RESERVE)),
+        "the held IDs are the client's, not the server's"
+    );
+
+    // The frame leaves; its request, cut off by the stop, ends.
+    link.release_sends(1);
+    let ended = queued.await.unwrap();
+    assert!(
+        matches!(ended, Err(Error::RequestCutOff { sent: true })),
+        "{ended:?}"
+    );
+    settle().await;
+    assert_eq!(frames_with(&link.sent(), held_id), 1);
+    session.stop().await.unwrap();
+}
+
+/// The same on a node with the client role alone, where the client's share
+/// is the whole pool: the one invoke ID of the 256 not in use is the held
+/// one, and the next client is refused rather than given it.
+#[tokio::test(start_paused = true)]
+async fn the_last_free_invoke_id_is_not_leased_while_it_is_held() {
+    let share = client_share(SessionRole::ClientOnly);
+    let (mut session, link) = node(SessionRole::ClientOnly).await;
+    let (_first, second, queued, held_id) =
+        stopped_with_a_frame_queued(&session, &link, share).await;
+
+    assert_eq!(session.active_leases(), 256);
+    let refused = request(&second, PROBE).await.unwrap();
+    assert!(exhausted(&refused), "{refused:?}");
+    assert_eq!(frames_with(&link.sent(), held_id), 1);
+    assert!(!queued.is_finished());
+    session.stop().await.unwrap();
+}
+
+/// The timed fallback: a frame the link never lets go of holds its invoke
+/// ID for one APDU timeout from the stop, to the tick, and no longer. The
+/// next request then takes it, the only ID of the 256 not in use.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_clients_invoke_ids_come_back_after_one_apdu_timeout() {
+    let share = client_share(SessionRole::ClientOnly);
+    let (mut session, link) = node(SessionRole::ClientOnly).await;
+    let (first, second, queued, held_id) =
+        stopped_with_a_frame_queued(&session, &link, share).await;
+    let hold = first.apdu_timeout();
+
+    tokio::time::sleep(hold - Duration::from_millis(1)).await;
+    settle().await;
+    let refused = request(&second, PROBE).await.unwrap();
+    assert!(exhausted(&refused), "{refused:?}");
+
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    settle().await;
+    let probe = request(&second, PROBE);
+    settle().await;
+    let probes: Vec<u8> = requests_sent(&link.sent())
+        .into_iter()
+        .filter(|(_, data)| data.as_ref() == [PROBE])
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(probes, [held_id], "the hold has ended");
+    assert!(!queued.is_finished(), "the first frame never left");
+
+    probe.abort();
+    session.stop().await.unwrap();
+}
+
+/// Nothing leaks: once the hold has passed, the stopped client's IDs are
+/// free, with the client still alive; and a node that stops under a client
+/// with a request open holds that ID the same way, and lets it go.
+#[tokio::test(start_paused = true)]
+async fn every_held_invoke_id_is_free_once_the_hold_has_passed() {
+    let (mut session, link) = node(SessionRole::Both).await;
+    let client = Arc::new(session.client().unwrap());
+    let hold = client.apdu_timeout();
+    let open: Vec<Request> = (0..3).map(|data| request(&client, data)).collect();
+    link.sent().wait_for_len(3).await;
+    assert_eq!(session.active_leases(), 3);
+
+    client.stop().await.unwrap();
+    for request in open {
+        let ended = request.await.unwrap();
+        assert!(
+            matches!(ended, Err(Error::RequestCutOff { sent: true })),
+            "{ended:?}"
+        );
+    }
+    assert_eq!(session.active_leases(), 3, "held from the stop");
+    tokio::time::sleep(hold).await;
+    settle().await;
+    assert_eq!(session.active_leases(), 0);
+
+    drop(client);
+    let client = Arc::new(session.client().unwrap());
+    let open = request(&client, 0x09);
+    link.sent().wait_for_len(4).await;
+    session.stop().await.unwrap();
+    assert!(open.await.unwrap().is_err());
+    assert_eq!(session.active_leases(), 1, "held from the seat's close");
+    tokio::time::sleep(hold).await;
+    settle().await;
+    assert_eq!(session.active_leases(), 0);
+}
+
+/// A client dropped with a request open, its frame still in the link's
+/// send, holds the invoke ID as a stop does.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_clients_open_request_holds_its_invoke_id_too() {
+    let (mut session, link) = node(SessionRole::Both).await;
+    let client = session.client().unwrap();
+    let hold = client.apdu_timeout();
+    link.block_next_send();
+    {
+        let request =
+            client.confirmed_request(PEER, ConfirmedServiceChoice::WRITE_PROPERTY, &[0x01]);
+        tokio::pin!(request);
+        tokio::select! {
+            biased;
+            _ = &mut request => panic!("the request's send is held"),
+            () = link.wait_blocked() => {}
+        }
+    }
+    drop(client);
+    settle().await;
+    assert_eq!(session.active_leases(), 1, "held from the drop");
+    tokio::time::sleep(hold).await;
+    settle().await;
+    assert_eq!(session.active_leases(), 0);
+    session.stop().await.unwrap();
+}

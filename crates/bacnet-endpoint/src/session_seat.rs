@@ -134,7 +134,11 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// closed, and what goes through its `transport()` itself, such as a B/IP
     /// BVLC call, fails with the transport's stopped error. Dropping the
     /// client after that changes nothing, and the client's own
-    /// [`BACnetClient::stop`] is not needed.
+    /// [`BACnetClient::stop`] is not needed. That stop ends the client
+    /// alone, and the session then gives another: the invoke IDs of the
+    /// requests it ended stay taken for one APDU timeout, so the next
+    /// client or the server never sends one to the same device while the
+    /// stopped client's frame may still go out (#3024).
     ///
     /// Dropping the session without a stop ends the client the same way
     /// and aborts the link ([`TransportPort::abort`]), even while the client
@@ -200,3 +204,9 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
 #[cfg(test)]
 #[path = "session_seat_tests.rs"]
 mod tests;
+
+/// A stopped client's invoke IDs stay leased while its frame may still go
+/// out (#3024).
+#[cfg(test)]
+#[path = "client_stop_hold_tests.rs"]
+mod stop_hold_tests;

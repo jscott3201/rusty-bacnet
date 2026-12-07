@@ -824,8 +824,29 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// another stop, is safe: each waits for the same tasks to end, the
     /// reassembly task's included. A stop that is cancelled leaves the task
     /// joins it had not finished to the next.
+    ///
+    /// The invoke IDs of the requests the stop ended are not free at once
+    /// (#3024), since a frame may still go out with one. On a seat, where
+    /// the node's other roles and its next client lease from the same 256,
+    /// they stay taken for one APDU timeout ([`Self::apdu_timeout`]) from
+    /// the stop, whether or not the stop is awaited to its end; a role
+    /// that finds none free meanwhile is refused as it is whenever the
+    /// pool is used up. A client with its own link keeps them until that
+    /// link has stopped.
     pub async fn stop(&self) -> Result<(), Error> {
-        self.tsm.lock().stop_client();
+        let held = self.tsm.lock().stop_client();
+        let seated = self.device_table.asking.seated;
+        // On a seat the hold is timed, and starts here, before this future
+        // first waits: a stop dropped part-way has already handed the
+        // leases to their timer. With a link of its own the client keeps
+        // them until that link has stopped, or failed to, or until this
+        // future is dropped; nobody else leases from its coordinator.
+        let _until_the_link_stops = if seated {
+            held.release_after(self.config.requests.apdu_timeout());
+            None
+        } else {
+            Some(held)
+        };
         if let Some(tasks) = &self.tasks {
             tasks.abort();
             for task in tasks.each() {
@@ -841,7 +862,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         }
         self.tsm.lock().request_reassembly = None;
         // On a seat the node owns the network layer and stops it (#2617).
-        if self.device_table.asking.seated {
+        if seated {
             return Ok(());
         }
         self.network.stop().await
@@ -861,9 +882,22 @@ impl<T: TransportPort> Drop for BACnetClient<T> {
             return;
         }
         self.abort_owned_tasks();
-        if let Some(mut tsm) = self.tsm.try_lock() {
-            tsm.cancel_all_transactions();
+        let held = self.tsm.try_lock().map(|mut tsm| {
+            let held = tsm.cancel_all_transactions();
             tsm.request_reassembly = None;
+            held
+        });
+        // On a seat a frame of a transaction ended here may still be on
+        // its way out through the node's link: one the link has queued, or
+        // one a request the node runs for this client is sending. The
+        // node's other roles lease from the same pool, so the invoke IDs
+        // are held as a stop holds them (#3024). A client with its own link
+        // shares its pool with nobody: there they go back at once. The
+        // TSM's lock is let go of before either.
+        if let Some(held) = held
+            && self.device_table.asking.seated
+        {
+            held.release_after(self.config.requests.apdu_timeout());
         }
     }
 }

@@ -23,6 +23,8 @@ mod segmented_response;
 pub(crate) use segmented_response::SegmentedResponseAdmission;
 mod completion;
 mod coordinated;
+mod held;
+pub(crate) use held::HeldLeases;
 mod progress;
 use bacnet_endpoint_core::coordinator::LeaseToken;
 use coordinated::PendingRelease;
