@@ -279,7 +279,7 @@ async fn sc_a_second_start_leaves_the_running_transport_as_it_was() {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &relayed);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
     let received = timeout(Duration::from_secs(1), rx.recv())
         .await
         .unwrap()
