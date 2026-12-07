@@ -22,7 +22,7 @@ use super::receive_counters::{Bip6ReceiveCounters, ReceiveDrops};
 use super::reply_limit::ReplyLimiter;
 use super::resolver::{Driver, Resolver, UnresolvedSend};
 use super::socket::{Bip6Socket, PortUse, Role, SocketSlot};
-use super::vmac_table::vmac_from_device_instance;
+use super::vmac::vmac_from_device_instance;
 use super::{Bip6Address, Bip6Vmac, Bvll6, encode_bvll6};
 
 /// BACnet/IPv6 multicast group (link-local): FF02::BAC0.

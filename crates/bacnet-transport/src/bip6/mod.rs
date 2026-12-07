@@ -69,12 +69,11 @@ mod port;
 mod receive;
 mod receive_counters;
 mod reply_limit;
-mod resolve;
 mod resolve_counters;
 mod resolver;
 mod send;
 mod socket;
-mod vmac_table;
+mod vmac;
 pub use port::{
     BACNET_IPV6_MULTICAST, BACNET_IPV6_MULTICAST_LINK_LOCAL, BACNET_IPV6_MULTICAST_ORG_LOCAL,
     BACNET_IPV6_MULTICAST_SITE_LOCAL, Bip6BroadcastScope, Bip6ForeignDeviceConfig, Bip6Transport,
@@ -83,7 +82,7 @@ pub use port::{
 pub use receive_counters::Bip6ReceiveCounters;
 pub use resolve_counters::Bip6ResolutionCounters;
 pub use resolver::UnresolvedSend;
-pub use vmac_table::{
+pub use vmac::{
     VMAC_TEXT_PREFIX, format_vmac_text, generate_random_vmac, parse_vmac_text,
     vmac_from_device_instance,
 };
@@ -113,15 +112,13 @@ mod release_tests;
 #[cfg(test)]
 mod reply_tests;
 #[cfg(test)]
-mod resolve_tests;
-#[cfg(test)]
 mod resolver_tests;
+#[cfg(test)]
+mod resolver_wait_tests;
 #[cfg(test)]
 mod revalidation_tests;
 #[cfg(test)]
 mod safety_tests;
-#[cfg(test)]
-mod table_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

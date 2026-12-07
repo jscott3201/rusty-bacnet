@@ -25,6 +25,9 @@
 //!   foreign-device mode, and [`BbmdPort`](port::BbmdPort) for a BBMD,
 //!   which forwards broadcasts and answers management requests from its
 //!   tables.
+//! - `bip6` (feature `alloc`): a B/IPv6 node's neighbour state, the table
+//!   of its peers' VMACs and addresses and the resolutions of those it
+//!   lacks (Annex U.5).
 //! - [`Arrival`]: whether a datagram was addressed to the node or to its
 //!   subnet's broadcast address, which the rules above and a node's own
 //!   both depend on, and [`LocalSubnet`], the subnet it reaches that way.
@@ -85,9 +88,13 @@
 //!
 //! # Features
 //!
-//! None. The crate depends only on `bacnet-bip-codec`, with its default
-//! features, and `bacnet-time`, and builds on bare-metal targets without an
-//! allocator.
+//! None by default: the crate depends only on `bacnet-bip-codec`, with its
+//! default features, `bacnet-npdu` and `bacnet-time`, and builds on
+//! bare-metal targets without an allocator.
+//!
+//! - `alloc`: the `bip6` module, a B/IPv6 node's neighbour state (Annex
+//!   U.5), which keeps its table and queues on the heap. Still no std, and
+//!   no new dependency. Nothing else in the crate changes with it.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -95,8 +102,14 @@
 #![warn(missing_debug_implementations)]
 #![warn(clippy::must_use_candidate)]
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
 mod arrival;
 pub mod bbmd;
+#[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
+pub mod bip6;
 pub mod node;
 pub mod port;
 mod subnet;

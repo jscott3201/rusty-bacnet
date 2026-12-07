@@ -66,7 +66,8 @@ windows-sys = { version = "0.61", features = [
 
 [features]
 default = []
-ipv6 = []
+# The B/IPv6 neighbour state is bacnet-bip-core's `bip6` module.
+ipv6 = ["bacnet-bip-core/alloc"]
 sc-tls = [
     "dep:tokio-tungstenite",
     "dep:tokio-rustls",

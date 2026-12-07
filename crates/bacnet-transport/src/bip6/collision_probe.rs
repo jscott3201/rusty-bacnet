@@ -24,7 +24,7 @@ use super::ingress::{LocalBinding, is_local_unicast_delivery};
 use super::link::OnLink;
 use super::resolve_counters::ResolutionCounts;
 use super::socket::{Bip6Socket, Inbound};
-use super::vmac_table::generate_random_vmac;
+use super::vmac::generate_random_vmac;
 use super::{Bip6Vmac, Bvll6, MAX_VMAC_RETRIES};
 
 /// How long one probe window stays open for an answer.

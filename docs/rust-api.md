@@ -4313,6 +4313,16 @@ It re-exports the BVLL codec as `bacnet_bip_core::codec`. A `now` earlier than
 the latest one passed in is taken as that latest one, so a clock that steps
 back holds the node's timers still instead of failing.
 
+Its `alloc` feature, off by default, adds `bacnet_bip_core::bip6`: a B/IPv6
+node's neighbour state (Annex U.5), which the hosted B/IPv6 transport runs on
+(#2995). `bip6::Neighbours` holds the table of peers' VMACs and addresses,
+the resolutions of the VMACs it lacks and the checks of contested bindings,
+with the bounds and counts the transport documents above. It names each
+waiting send by a `ResolutionId`, reports how the wait ended through
+`poll_action()`, and says what to send and when to come back from
+`poll(now)`. It is still `no_std`, and takes its random VMAC octets from the
+caller (`bip6::random_vmac`).
+
 The types that may grow are `#[non_exhaustive]` (#1684), so code outside the
 crate builds them like this:
 

@@ -15,12 +15,12 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::receive::Receiver;
-use super::resolve::{Failure, Route};
-use super::resolver::{DatagramSender, Driver, Resolver};
+use super::resolver::{DatagramSender, Driver, Resolver, Routed};
 use super::socket::{Bip6Socket, PortUse, Role};
 use super::*;
 use crate::port::TransportPort;
 use crate::udp_metadata::ReceivedDatagram;
+use bacnet_bip_core::bip6::Failure;
 
 /// Device instance 10's VMAC, this node's.
 const OWN: Bip6Vmac = Bip6Vmac::new([0x00, 0x00, 0x0A]);
@@ -185,7 +185,7 @@ async fn a_waiting_send_goes_out_once_the_vmac_resolves() {
         }
     });
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    resolver.learn(peer_vmac(), target(), super::vmac_table::Heard::Direct);
+    resolver.learn(peer_vmac(), target(), bacnet_bip_core::bip6::Heard::Direct);
     send.await.unwrap().unwrap();
     assert_eq!(start.elapsed(), Duration::from_millis(1500));
     tokio::time::sleep(Duration::from_secs(5)).await;
@@ -215,7 +215,7 @@ async fn a_queued_send_returns_at_once_and_goes_out_on_resolution() {
     }
     assert_eq!(start.elapsed(), Duration::ZERO);
     tokio::time::sleep(Duration::from_millis(200)).await;
-    resolver.learn(peer_vmac(), target(), super::vmac_table::Heard::Direct);
+    resolver.learn(peer_vmac(), target(), bacnet_bip_core::bip6::Heard::Direct);
     tokio::time::sleep(Duration::from_millis(1)).await;
     let flushed: Vec<_> = capture
         .sent(start)
@@ -575,13 +575,10 @@ async fn only_the_configured_bbmds_nak_refuses_a_resolution() {
     for (from, refused) in [(target(), false), (bbmd(), true)] {
         let resolver = Resolver::with_own(OWN);
         let (receiver, _rx) = receiver(Arc::clone(&resolver), true).await;
-        let t0 = Instant::now();
-        let mut rx = resolver.with_state(|state, counts| {
-            match state.route(peer_vmac(), NPDU, UnresolvedSend::Wait, t0, counts) {
-                Route::Wait { rx, .. } => rx,
-                other => panic!("{other:?}"),
-            }
-        });
+        let Routed::Wait { mut rx, .. } = resolver.route(peer_vmac(), NPDU, UnresolvedSend::Wait)
+        else {
+            panic!("a send to an unknown VMAC waits");
+        };
         let nak = [0x82, 0x00, 0x00, 0x09, 0x00, 0x00, 0x01, 0x00, 0x30];
         let datagram = ReceivedDatagram {
             len: nak.len(),
@@ -592,7 +589,7 @@ async fn only_the_configured_bbmds_nak_refuses_a_resolution() {
             arrival_stamp: None,
         };
         assert_eq!(receiver.handle_datagram(&nak, &datagram).await, None);
-        resolver.with_state(|state, counts| state.poll(t0 + Duration::from_secs(3), counts));
+        resolver.with_state(|state, now| state.poll(now + bacnet_time::Duration::from_secs(3)));
         let expected = if refused {
             Failure::Refused
         } else {
