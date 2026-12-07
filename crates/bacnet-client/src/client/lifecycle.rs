@@ -813,12 +813,14 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ///
     /// Through a shared reference (#2637), so a client shared behind an
     /// `Arc` stops while other holders still have it. A confirmed request
-    /// not yet registered when the stop starts is refused before anything
-    /// is sent ([`Error::State`] with [`Lifecycle::Closed`]). One already
-    /// registered loses its transaction at once, as nothing would answer it
-    /// once dispatch has gone: it ends with [`Error::RequestCutOff`]
-    /// (`sent: true`), or with the link's stopped error if it was still
-    /// sending, and its frame may still go out. Stopping again, or beside
+    /// that reaches registration after the stop starts is refused before
+    /// anything is sent ([`Error::State`] with [`Lifecycle::Closed`]); one
+    /// still waiting for its pacing turn is cut off unsent
+    /// ([`Error::RequestCutOff`], `sent: false`). One already registered
+    /// loses its transaction at once, as nothing would answer it once
+    /// dispatch has gone: it ends cut off (`sent: true`), or with the error
+    /// its send returned (the link's stopped error on a standalone client),
+    /// and its frame may still go out. Stopping again, or beside
     /// another stop, is safe: each waits for the same tasks to end, the
     /// reassembly task's included. A stop that is cancelled leaves the task
     /// joins it had not finished to the next.

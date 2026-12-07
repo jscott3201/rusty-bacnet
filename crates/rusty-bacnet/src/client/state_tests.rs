@@ -297,7 +297,12 @@ async fn a_failed_native_stop_is_recorded_without_a_waiter() {
     assert!(state.closing.load(Ordering::Acquire));
     assert!(started(&state).await.is_err());
 
-    let error = close(Arc::clone(&state)).await.unwrap_err();
+    // Bounded: a regression that stopped the link again here would wait at
+    // the gate, which has no permit left.
+    let error = timeout(Duration::from_secs(3), close(Arc::clone(&state)))
+        .await
+        .expect("the second stop reports the first without waiting")
+        .unwrap_err();
     assert!(error.to_string().contains(STUCK), "{error}");
     failing.store(false, Ordering::Release);
     gate.add_permits(1);
