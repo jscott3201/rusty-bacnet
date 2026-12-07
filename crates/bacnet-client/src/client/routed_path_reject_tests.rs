@@ -220,6 +220,41 @@ async fn a_busy_router_and_reason_3_leave_the_request_to_its_retries() {
     }
 }
 
+/// The path's note of a busy reject goes with its request, however the
+/// request ends: cut off by the client's stop, or dropped by its caller.
+/// It names the transaction, and a lease held past a stop waits for
+/// everything that does to go (#3024).
+#[tokio::test(start_paused = true)]
+async fn a_busy_note_goes_with_its_request() {
+    for dropped in [false, true] {
+        let mut rig = Rig::new().await;
+        let task = rig.routed(1);
+        rig.next().await;
+        rig.reject(&ROUTER, RejectMessageReason::ROUTER_BUSY, DNET)
+            .await;
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+        let limits = Arc::clone(&rig.client.routed_path_limits);
+        assert!(limits.busy_noted(&ROUTER, DNET), "the reject was noted");
+
+        if dropped {
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+            assert!(!limits.busy_noted(&ROUTER, DNET), "dropped");
+            rig.stop().await;
+        } else {
+            rig.client.stop().await.unwrap();
+            let ended = task.await.unwrap();
+            assert!(
+                matches!(ended, Err(Error::RequestCutOff { sent: true })),
+                "{ended:?}"
+            );
+            assert!(!limits.busy_noted(&ROUTER, DNET), "cut off");
+        }
+    }
+}
+
 /// A reject from a station that isn't the request's router, and one from
 /// the router naming another network, find no request: the request runs on
 /// to its retry and the device's answer.

@@ -603,7 +603,11 @@ type SegKey = (MacAddr, u8, TransportProvenance);
 type SegAckKey = (MacAddr, u8);
 
 struct SegmentAckRoute {
-    owner: TransactionOwner,
+    /// Which transaction the route is for, and no hold on it: the dispatch
+    /// task takes a route out with its request's cleanup, and a request
+    /// that ends after that task has leaves its route here, where it must
+    /// not keep the transaction's owner alive (#3024).
+    owner: crate::tsm::TransactionIdentity,
     sender: mpsc::Sender<SegmentAckPdu>,
 }
 
