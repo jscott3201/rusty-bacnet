@@ -221,12 +221,15 @@ async fn a_held_workspace_or_an_unnamable_user_is_refused_before_the_transport()
     assert_eq!(held.missing(), None);
     let refused = refusal(&run_in(config.path(), write).await, "held");
     assert_eq!(refused["reason"], "workspace-locked", "{refused}");
-    assert!(
-        refused["message"]
-            .as_str()
-            .unwrap()
-            .contains("in use by bacnet tui")
-    );
+    // Windows can't read a locked file, so there the holder goes unnamed
+    // (bacnet_tool::safety::lock).
+    let holder = if cfg!(windows) {
+        "in use by another bacnet process"
+    } else {
+        "in use by bacnet tui"
+    };
+    let message = refused["message"].as_str().unwrap();
+    assert!(message.contains(holder), "{message}");
     device.assert_nothing_sent("a held workspace");
     drop(held);
 

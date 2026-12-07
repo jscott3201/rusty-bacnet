@@ -213,10 +213,17 @@ fn the_workspace_is_taken_as_the_profile_loads() {
         .map(|desk| desk.missing().is_none());
     assert_eq!(held, Some(true), "the write holds the workspace");
     let refused = tui();
+    // Windows can't read a locked file, so there the holder goes unnamed
+    // (bacnet_tool::safety::lock).
+    let holder = if cfg!(windows) {
+        "in use by another bacnet process"
+    } else {
+        "in use by bacnet cli"
+    };
     assert!(
-        refused
-            .missing()
-            .is_some_and(|why| why.contains("in use by bacnet cli"))
+        refused.missing().is_some_and(|why| why.contains(holder)),
+        "{:?}",
+        refused.missing()
     );
     drop((profile, refused));
     let holding = tui();
