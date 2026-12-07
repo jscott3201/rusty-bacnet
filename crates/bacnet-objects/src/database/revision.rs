@@ -63,17 +63,25 @@ impl ObjectDatabase {
         self.protocol_revision
     }
 
-    /// Whether a server or an endpoint serves this database now: from the
-    /// end of a start that succeeded to the end of its stop, or to its
-    /// drop. A start that was refused never served it, so the database it
-    /// hands back is not served; nor is one whose server has stopped.
+    /// Whether a server or an endpoint serves this database now, until the
+    /// end of its stop or its drop. The mark starts before the start ends
+    /// (#2882): a server takes it once no refusal is left that would hand
+    /// the database back, and an endpoint earlier, at its start's
+    /// preflight, as it binds the database to its identity's Device. So a
+    /// task sharing an endpoint's database can see it served, and
+    /// [`set_protocol_revision`](Self::set_protocol_revision) refused, in a
+    /// start that then fails; the failed start lets go of the mark. A
+    /// database a refused start hands back is not served, nor is one whose
+    /// server or endpoint has stopped.
     pub fn is_served(&self) -> bool {
         Arc::strong_count(&self.serving) > 1
     }
 
     /// Mark the database as served for as long as the returned value
-    /// lives. The server and the endpoint take one as their start
-    /// succeeds and let go of it as they stop; nothing else should.
+    /// lives. The server takes one once its start can no longer be
+    /// refused, the endpoint at its preflight's bind (a preflight that
+    /// fails or is cancelled lets go of it), and both let go as they stop;
+    /// nothing else should.
     #[doc(hidden)]
     pub fn serve_internal(&self) -> ServingInternal {
         ServingInternal(Arc::clone(&self.serving))

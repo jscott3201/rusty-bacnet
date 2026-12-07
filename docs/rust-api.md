@@ -13499,12 +13499,16 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   your own states, differs from the identity's.
 - **Fixed while served.** `ObjectDatabase::set_protocol_revision` changes
   the claim of a database nothing serves. While a server or an endpoint
-  serves it (`ObjectDatabase::is_served`: from a start that succeeded to
-  the stop, or to the drop) it refuses with `RevisionError::Serving`, and
-  the served Device takes Protocol_Revision and both bit strings from the
-  identity it started with. The database a refused start hands back was
-  never served, and one whose server has stopped is served no longer: both
-  take a new claim.
+  serves it (`ObjectDatabase::is_served`, until the stop or the drop) it
+  refuses with `RevisionError::Serving`, and the served Device takes
+  Protocol_Revision and both bit strings from the identity it started
+  with. The mark starts inside the start: a server's once no refusal is
+  left that would hand the database back, an endpoint's earlier, at the
+  start's preflight as it binds the database to the identity's Device. So
+  a task sharing an endpoint's database can see it served during a start
+  that then fails, which lets go of the mark (#2882). The database a
+  refused start hands back is not served, and one whose server or
+  endpoint has stopped is served no longer: both take a new claim.
 - **Channel.** The xy colour and colour command choices of a Channel's
   value are revision 24's: below it a write of either to Present_Value is
   refused with PROPERTY / DATATYPE_NOT_SUPPORTED. A Channel holding one
@@ -13544,7 +13548,10 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   leaves what it commanded in place for good, which is why
   `AdapterRefused` does not convert into `Error`: write
   `.map_err(|refused| db.retire_refused(refused).0)?` where a bare `?`
-  stood. While a server or an endpoint serves the database, the slot of
+  stood. That guard holds only where the function's error type has no
+  `From` for it: `AdapterRefused` is a `core::error::Error` and
+  `Send + Sync`, so a bare `?` into a boxed error or an `anyhow::Error`
+  compiles and drops the object (#2882). While a server or an endpoint serves the database, the slot of
   its Device is closed: the call is refused before the callback
   (`Error::State`, `Lifecycle::AlreadyStarted`); adapt the Device before
   the start.
