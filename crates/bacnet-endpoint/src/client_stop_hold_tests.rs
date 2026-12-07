@@ -340,6 +340,11 @@ async fn a_dropped_clients_open_request_holds_its_invoke_id_too() {
 /// client's stop. The path's note of that reject names the transaction; it
 /// goes with the request, so the invoke ID comes back one APDU timeout
 /// after the request ends, with the client's value still alive.
+///
+/// The note is the client's own, out of this crate's sight, so the same
+/// request and reject are first left to run out: that request's error
+/// names the busy router, which only the note can tell it. The reject
+/// reaches the path here, then, and is noted.
 #[tokio::test(start_paused = true)]
 async fn a_busy_routers_note_does_not_keep_a_stopped_requests_invoke_id() {
     const ROUTER: &[u8] = &[0x0C];
@@ -347,43 +352,57 @@ async fn a_busy_routers_note_does_not_keep_a_stopped_requests_invoke_id() {
     let (mut session, link) = node(SessionRole::Both).await;
     let client = Arc::new(session.client().unwrap());
     let hold = client.apdu_timeout();
-    let routed = Arc::clone(&client);
-    let open: Request = tokio::spawn(async move {
-        let far = bacnet_client::client::Station::routed(ROUTER, DNET, &[0x21]);
-        routed
-            .confirmed_request(&far, ConfirmedServiceChoice::WRITE_PROPERTY, &[1])
-            .await
-    });
-    link.sent().wait_for_len(1).await;
 
-    // Reject-Message-To-Network, reason 2, for the request's network.
-    let [high, low] = DNET.to_be_bytes();
-    let mut reject = bytes::BytesMut::new();
-    bacnet_encoding::npdu::encode_npdu(
-        &mut reject,
-        &bacnet_encoding::npdu::Npdu {
-            message_type: Some(bacnet_npdu::NetworkMessageType::REJECT_MESSAGE_TO_NETWORK),
-            payload: bytes::Bytes::copy_from_slice(&[2, high, low]),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    link.inbound()
-        .unwrap()
-        .send(bacnet_transport::port::ReceivedNpdu {
-            direct_response: None,
-            npdu: reject.freeze(),
-            source_mac: bacnet_types::MacAddr::from_slice(ROUTER),
-            link_layer_group: false,
-            data_attributes: Vec::new(),
-            provenance: bacnet_transport::port::TransportProvenance::unverified(),
-            reply_tx: None,
-        })
-        .await
+    // A routed request, its `frame`th frame of the test on the link, and
+    // the router's Reject-Message-To-Network, reason 2, for its network.
+    let busy_request = async |frame: usize| -> [Request; 1] {
+        let routed = Arc::clone(&client);
+        let open: Request = tokio::spawn(async move {
+            let far = bacnet_client::client::Station::routed(ROUTER, DNET, &[0x21]);
+            routed
+                .confirmed_request(&far, ConfirmedServiceChoice::WRITE_PROPERTY, &[1])
+                .await
+        });
+        link.sent().wait_for_len(frame).await;
+        let [high, low] = DNET.to_be_bytes();
+        let mut reject = bytes::BytesMut::new();
+        bacnet_encoding::npdu::encode_npdu(
+            &mut reject,
+            &bacnet_encoding::npdu::Npdu {
+                message_type: Some(bacnet_npdu::NetworkMessageType::REJECT_MESSAGE_TO_NETWORK),
+                payload: bytes::Bytes::copy_from_slice(&[2, high, low]),
+                ..Default::default()
+            },
+        )
         .unwrap();
-    settle().await;
-    assert!(!open.is_finished(), "a busy router ends nothing");
+        link.inbound()
+            .unwrap()
+            .send(bacnet_transport::port::ReceivedNpdu {
+                direct_response: None,
+                npdu: reject.freeze(),
+                source_mac: bacnet_types::MacAddr::from_slice(ROUTER),
+                link_layer_group: false,
+                data_attributes: Vec::new(),
+                provenance: bacnet_transport::port::TransportProvenance::unverified(),
+                reply_tx: None,
+            })
+            .await
+            .unwrap();
+        settle().await;
+        assert!(!open.is_finished(), "a busy router ends nothing");
+        [open]
+    };
 
+    let [ran_out] = busy_request(1).await;
+    let ran_out = ran_out.await.unwrap();
+    assert!(
+        matches!(ran_out, Err(Error::RouterBusyTimeout(_))),
+        "the reject was noted: {ran_out:?}"
+    );
+    let frames = link.sent().len();
+    assert_eq!(session.active_leases(), 0);
+
+    let [open] = busy_request(frames + 1).await;
     client.stop().await.unwrap();
     let ended = open.await.unwrap();
     assert!(
