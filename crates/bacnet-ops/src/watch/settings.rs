@@ -15,15 +15,17 @@
 //! range back to the client.
 
 use std::num::NonZeroU32;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use bacnet_transport::port::TransportPort;
 use bacnet_types::error::Refusal;
+use bacnet_types::sync::MutexExt;
 
 use super::WatchError;
 use super::hub::{
-    Backoff, Hub, Inner, MIN_POLL, MissingDevice, POLL_FLOOR, Reads, WatchOptions, renewal_margin,
+    Backoff, Hub, Inner, MIN_POLL, MissingDevice, POLL_FLOOR, Reads, Tasks, WatchOptions,
+    renewal_margin,
 };
 use super::stream::MAX_WATCHED;
 
@@ -187,10 +189,12 @@ impl WatchSettings {
 }
 
 /// The hubs a client's watches run on, one for each set of settings in
-/// use: weak, since each hub holds the client. Pruned
-/// as it is used. Only the client's pool lock guards it; that lock is
-/// taken before the client's ranges, never the other way, and held across
-/// no await.
+/// use: weak, since each hub holds the client, each with its hub's
+/// [`Tasks`], which outlive a hub that ends with its last watch (#3007).
+/// A hub gone is pruned as the pool is next used for a watch, once its
+/// tasks have ended too. Only the client's pool lock guards it; that lock
+/// is taken before the client's ranges and a hub's tasks, never the other
+/// way, and held across no await.
 pub(crate) struct Pool<T: TransportPort + 'static> {
     hubs: Vec<Pooled<T>>,
 }
@@ -198,6 +202,7 @@ pub(crate) struct Pool<T: TransportPort + 'static> {
 struct Pooled<T: TransportPort + 'static> {
     settings: WatchSettings,
     hub: Weak<Inner<T>>,
+    tasks: Arc<Mutex<Tasks>>,
 }
 
 impl<T: TransportPort + 'static> Pool<T> {
@@ -212,7 +217,8 @@ impl<T: TransportPort + 'static> Pool<T> {
         settings: &WatchSettings,
         make: impl FnOnce() -> Result<Hub<T>, WatchError>,
     ) -> Result<Hub<T>, WatchError> {
-        self.hubs.retain(|pooled| pooled.hub.strong_count() > 0);
+        self.hubs
+            .retain(|pooled| pooled.hub.strong_count() > 0 || !pooled.tasks.locked().finished());
         let live = self
             .hubs
             .iter()
@@ -225,18 +231,24 @@ impl<T: TransportPort + 'static> Pool<T> {
         self.hubs.push(Pooled {
             settings: settings.clone(),
             hub: Arc::downgrade(&hub.inner),
+            tasks: Arc::clone(&hub.inner.tasks),
         });
         Ok(hub)
     }
 
-    /// Every live hub, taken out of the pool: the next watch makes a new
-    /// one.
-    pub(crate) fn drain(&mut self) -> Vec<Hub<T>> {
-        self.hubs
+    /// Every hub taken out of the pool, so the next watch makes a new one:
+    /// the live hubs, and the tasks of every hub, those gone included.
+    pub(crate) fn drain(&mut self) -> (Vec<Hub<T>>, Vec<Arc<Mutex<Tasks>>>) {
+        let mut hubs = Vec::new();
+        let tasks = self
+            .hubs
             .drain(..)
-            .filter_map(|pooled| pooled.hub.upgrade())
-            .map(|inner| Hub { inner })
-            .collect()
+            .map(|pooled| {
+                hubs.extend(pooled.hub.upgrade().map(|inner| Hub { inner }));
+                pooled.tasks
+            })
+            .collect();
+        (hubs, tasks)
     }
 
     /// How many hubs are alive.
@@ -246,5 +258,12 @@ impl<T: TransportPort + 'static> Pool<T> {
             .iter()
             .filter(|pooled| pooled.hub.strong_count() > 0)
             .count()
+    }
+
+    /// How many hubs the pool holds, those gone but not yet pruned
+    /// included.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.hubs.len()
     }
 }
