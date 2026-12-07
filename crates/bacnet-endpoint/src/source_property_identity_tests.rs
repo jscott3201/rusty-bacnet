@@ -208,7 +208,7 @@ async fn source_read_alias_cancelled_retry_resolves_identity_on_original_recipie
     let (old, mut old_records) = network().await;
     let (new, mut new_records) = network().await;
     let mut session = session(database(false), SessionRole::ClientOnly, &old);
-    session.client_config.apdu_retries = 1;
+    session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
     session.start().await.unwrap();
     let client = client_of(&session);
     let read = start_alias(&client, peer.local_mac(), ObjectType::DEVICE);

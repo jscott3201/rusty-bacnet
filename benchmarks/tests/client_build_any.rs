@@ -57,7 +57,7 @@ fn invalid_sc(builder: ScClientBuilder, case: usize) -> (ScClientBuilder, &'stat
         9 => (builder.proposed_window_size(128), "proposed-window-size"),
         _ => (
             builder.min_request_interval_ms(3_600_001),
-            "min-request-interval",
+            "minimum request interval",
         ),
     }
 }

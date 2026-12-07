@@ -14,8 +14,9 @@ use super::{BACnetClient, ClientConfig};
 
 fn config(segmented_response_accepted: bool) -> ClientConfig {
     ClientConfig {
-        apdu_timeout_ms: 50,
-        apdu_retries: 2,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(50))
+            .with_apdu_retries(2),
         segmentation: if segmented_response_accepted {
             bacnet_types::enums::Segmentation::SEGMENTED_BOTH
         } else {

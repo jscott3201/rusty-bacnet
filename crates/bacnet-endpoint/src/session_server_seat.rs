@@ -42,8 +42,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     ///   resolved to the link) and leaving out the service list, which the
     ///   full server builds itself: one that differs otherwise is refused;
     /// - APDU_Timeout and Number_Of_APDU_Retries are
-    ///   [`SessionConfig::apdu_timeout_ms`] and
-    ///   [`SessionConfig::apdu_retries`] (default 6000 ms and 3), which the
+    ///   those of [`SessionConfig::requests`] (default 6 s and 3), which the
     ///   client roles use and the server's confirmed notifications use too.
     ///   A builder that set other values, or a database whose Device
     ///   declares others, is refused; a Device that declares the object
@@ -190,8 +189,8 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         NodeDevice {
             client: matches!(self.role, SessionRole::Both),
             client_max_apdu_length: self.client_config.max_apdu_length,
-            apdu_timeout_ms: self.config.apdu_timeout_ms,
-            apdu_retries: self.config.apdu_retries,
+            apdu_timeout: self.config.requests.apdu_timeout(),
+            apdu_retries: self.config.requests.apdu_retries(),
         }
     }
 

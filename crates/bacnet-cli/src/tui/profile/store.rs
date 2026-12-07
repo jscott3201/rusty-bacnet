@@ -111,7 +111,9 @@ impl Store {
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let mut profile: Profile =
             toml::from_str(&text).map_err(|e| format!("invalid profile {name}: {e}"))?;
-        profile.validate()?;
+        profile
+            .validate()
+            .map_err(|e| format!("invalid profile {name}: {e}"))?;
         profile.revoke_if_raised();
         Ok(profile)
     }

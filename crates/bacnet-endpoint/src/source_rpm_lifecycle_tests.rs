@@ -61,7 +61,7 @@ async fn source_rpm_cancelled_retry_retains_one_snapshot_and_stop_joins() {
     let (old, mut old_records) = network().await;
     let (new, mut new_records) = network().await;
     let mut session = session(database(false), SessionRole::ClientOnly, &old);
-    session.client_config.apdu_retries = 1;
+    session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
     session.start().await.unwrap();
     let client = client_of(&session);
     let read = start(&client, peer.local_mac(), specs());

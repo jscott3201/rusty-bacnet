@@ -35,7 +35,8 @@ fn questions(sent: &SendLog) -> usize {
 async fn a_late_answer_from_a_node_that_is_not_a_router_counts() {
     for apdu_timeout_ms in [500, 6_000] {
         let config = ClientConfig {
-            apdu_timeout_ms,
+            requests: crate::client::RequestSettings::new()
+                .with_apdu_timeout(Duration::from_millis(apdu_timeout_ms)),
             ..ClientConfig::default()
         };
         let mut site = open_site_with(true, config).await;
@@ -183,12 +184,14 @@ async fn an_answer_queued_before_the_close_counts() {
     site.client.stop().await.unwrap();
 }
 
-/// The longest APDU timeout a configuration can hold opens a window that
+/// The longest APDU timeout a configuration can hold (`u32::MAX` ms; a
+/// longer one is refused at build) opens a window that
 /// does not overflow the clock: the Number owner keeps running (#2826).
 #[tokio::test(start_paused = true)]
 async fn the_longest_apdu_timeout_does_not_stop_the_owner() {
     let config = ClientConfig {
-        apdu_timeout_ms: u64::MAX,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(u64::from(u32::MAX))),
         ..ClientConfig::default()
     };
     let mut site = open_site_with(true, config).await;

@@ -39,8 +39,9 @@ async fn a_reject_reaches_the_path_limits_and_the_subscribers() {
     let client = Arc::new(
         BACnetClient::start(
             ClientConfig {
-                apdu_timeout_ms: 40,
-                apdu_retries: 3,
+                requests: RequestSettings::new()
+                    .with_apdu_timeout(std::time::Duration::from_millis(40))
+                    .with_apdu_retries(3),
                 ..ClientConfig::default()
             },
             transport,

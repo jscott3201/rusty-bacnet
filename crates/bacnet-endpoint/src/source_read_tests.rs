@@ -95,8 +95,9 @@ fn session_on(
         .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 999)))
         .unwrap();
     let config = SessionConfig {
-        apdu_timeout_ms: 100,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(100))
+            .with_apdu_retries(0),
         ..SessionConfig::default()
     };
     let mut session = EndpointSession::new(link, role, config)
@@ -488,7 +489,7 @@ async fn source_read_dropped_waiter_retries_once_per_logical_request() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     let mut session = session(database(false), SessionRole::Both, &sink);
-    session.client_config.apdu_retries = 1;
+    session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
     session.start().await.unwrap();
     let client = client_of(&session);
     let read = start_read(

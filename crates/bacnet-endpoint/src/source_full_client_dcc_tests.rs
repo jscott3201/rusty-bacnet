@@ -48,7 +48,10 @@ async fn disable_initiation_refuses_an_audited_request_before_admission() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_timeout_ms = 60_000;
+    session.client_config.requests = session
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(60));
     session.start().await.unwrap();
     let client = client_of(&session);
     let source = Arc::clone(session.source_audit.as_ref().unwrap());
@@ -112,7 +115,10 @@ async fn a_request_waiting_for_the_database_takes_no_sequence_number() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_timeout_ms = 60_000;
+    session.client_config.requests = session
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(60));
     session.start().await.unwrap();
     let client = client_of(&session);
     let seat = node_dcc(&session);
@@ -162,7 +168,10 @@ async fn a_slot_waiter_does_not_go_out_once_initiation_is_disabled() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_timeout_ms = 60_000;
+    session.client_config.requests = session
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(60));
     session.start().await.unwrap();
     let client = client_of(&session);
     let seat = node_dcc(&session);
@@ -254,8 +263,11 @@ async fn an_audited_request_whose_retry_is_withheld_is_recorded_as_failed() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_timeout_ms = 1_000;
-    session.client_config.apdu_retries = 2;
+    session.client_config.requests = session
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(1));
+    session.client_config.requests = session.client_config.requests.with_apdu_retries(2);
     session.start().await.unwrap();
     let client = client_of(&session);
     let seat = node_dcc(&session);
@@ -324,8 +336,11 @@ async fn a_request_its_link_stranded_is_recorded_as_cut_off() {
         })
         .build();
     let mut session = session_on(link, database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_timeout_ms = 1_000;
-    session.client_config.apdu_retries = 1;
+    session.client_config.requests = session
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(1));
+    session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
     session.start().await.unwrap();
     let client = client_of(&session);
     let present = PropertyIdentifier::PRESENT_VALUE;

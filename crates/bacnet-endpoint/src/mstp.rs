@@ -267,21 +267,28 @@ impl<S: SerialPort> MstpEndpointBuilder<S> {
     }
 
     /// Sets the node's APDU timeout and retries (default 6000 ms and 3; see
-    /// [`SessionConfig::apdu_timeout_ms`]): the client roles' request
-    /// timing, and a full server's confirmed notifications and its Device's
-    /// APDU_Timeout and Number_Of_APDU_Retries.
+    /// [`SessionConfig::requests`]): the client roles' request timing, and
+    /// a full server's confirmed notifications and its Device's
+    /// APDU_Timeout and Number_Of_APDU_Retries. A timeout of zero, or of
+    /// more than `u32::MAX` ms, fails the build.
     pub fn client_timers(mut self, timeout_ms: u64, retries: u8) -> Self {
-        self.session.apdu_timeout_ms = timeout_ms;
-        self.session.apdu_retries = retries;
+        self.session.requests = self
+            .session
+            .requests
+            .with_apdu_timeout(std::time::Duration::from_millis(timeout_ms))
+            .with_apdu_retries(retries);
         self
     }
 
     /// Least time between the client role's confirmed requests to one
     /// destination (default 0: no pacing). See
-    /// [`SessionConfig::min_request_interval_ms`]; more than an hour fails
+    /// [`SessionConfig::requests`]; more than an hour fails
     /// [`build_session`](Self::build_session).
     pub fn min_request_interval_ms(mut self, ms: u64) -> Self {
-        self.session.min_request_interval_ms = ms;
+        self.session.requests = self
+            .session
+            .requests
+            .with_min_request_interval(std::time::Duration::from_millis(ms));
         self
     }
 

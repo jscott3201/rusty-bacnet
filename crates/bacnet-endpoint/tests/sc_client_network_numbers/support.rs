@@ -118,7 +118,8 @@ impl Fixture {
         let options = ClientOptions::default();
         // The router check after a window waits one APDU timeout.
         let config = ClientConfig {
-            apdu_timeout_ms: WINDOW_MS,
+            requests: bacnet_types::request_settings::RequestSettings::new()
+                .with_apdu_timeout(Duration::from_millis(WINDOW_MS)),
             ..ClientConfig::default()
         };
         let client = bounded(BACnetClient::start_with_options(config, transport, options))

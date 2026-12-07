@@ -39,12 +39,11 @@ pub(crate) use progress::{ProgressReceiver, TransactionProgress};
 /// reads them from the client's configuration (#2896).
 #[derive(Debug, Clone)]
 pub struct TsmConfig {
-    /// Segment timeout in milliseconds (default 6000). The TSM uses it when
-    /// it reassembles a segmented request that this client answers. A
-    /// client sets it from its
-    /// [`apdu_segment_timeout_ms`](crate::client::ClientConfig::apdu_segment_timeout_ms),
-    /// or from its APDU timeout when that is unset.
-    pub apdu_segment_timeout_ms: u64,
+    /// Segment timeout (default 6 s). The TSM uses it when it reassembles
+    /// a segmented request that this client answers. A client sets it from
+    /// its [`requests`](crate::client::ClientConfig::requests): the segment
+    /// timeout in force there.
+    pub segment_timeout: std::time::Duration,
     /// See [`ClientConfig::accept_complex_ack_for_simple_services`](crate::client::ClientConfig::accept_complex_ack_for_simple_services)
     /// (default `false`).
     pub accept_complex_ack_for_simple_services: bool,
@@ -53,7 +52,7 @@ pub struct TsmConfig {
 impl Default for TsmConfig {
     fn default() -> Self {
         Self {
-            apdu_segment_timeout_ms: 6000,
+            segment_timeout: std::time::Duration::from_secs(6),
             accept_complex_ack_for_simple_services: false,
         }
     }
@@ -309,7 +308,7 @@ impl Tsm {
     /// The segment timeout this client's transfers use, which the
     /// reassembly of segmented requests takes when it starts (#2646).
     pub(crate) fn segment_timeout(&self) -> std::time::Duration {
-        std::time::Duration::from_millis(self.config.apdu_segment_timeout_ms)
+        self.config.segment_timeout
     }
 
     // Inlined into each registration, as it was when one body registered

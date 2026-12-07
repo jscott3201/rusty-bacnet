@@ -465,6 +465,9 @@ async fn the_pacer_forgets_idle_destinations_and_stays_bounded() {
     assert_eq!(pacer.remembered(), 1);
 }
 
+/// The longest pacing interval, `RequestSettings::MAX_MIN_REQUEST_INTERVAL`.
+const HOUR_MS: u64 = 3_600_000;
+
 #[tokio::test]
 async fn an_interval_over_an_hour_is_refused() {
     let (inbound_tx, inbound_rx) = mpsc::channel(1);
@@ -472,16 +475,19 @@ async fn an_interval_over_an_hour_is_refused() {
         recording_transport(inbound_tx, inbound_rx, Sends::default(), Duration::ZERO, 0);
     let refused = BACnetClient::generic_builder()
         .transport(transport)
-        .min_request_interval_ms(super::MAX_MIN_REQUEST_INTERVAL_MS + 1)
+        .min_request_interval_ms(HOUR_MS + 1)
         .build()
         .await;
     match refused {
         Err(Error::InvalidConfig(message)) => {
-            assert!(message.to_string().contains("min-request-interval"))
+            assert_eq!(
+                message.to_string(),
+                "minimum request interval 3600001 ms: must be at most 3600000 ms"
+            )
         }
         Err(other) => panic!("unexpected error {other:?}"),
         Ok(_) => panic!("an interval over an hour must be refused"),
     }
-    let (mut client, _) = client(super::MAX_MIN_REQUEST_INTERVAL_MS).await;
+    let (mut client, _) = client(HOUR_MS).await;
     client.stop().await.unwrap();
 }

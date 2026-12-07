@@ -65,8 +65,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()
         .await?;
     let config = ClientConfig {
-        apdu_timeout_ms: 1_000,
-        apdu_retries: 0,
+        requests: bacnet_client::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_secs(1))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
     let mut client = BACnetClient::start(config, client_port).await?;

@@ -125,8 +125,9 @@ pub(super) async fn lab_on<C: TransportPort + 'static>(
         .await
         .unwrap();
     let config = ClientConfig {
-        apdu_timeout_ms: 1_000,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_secs(1))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
     let low = BACnetClient::start(config, wrap(client_port))

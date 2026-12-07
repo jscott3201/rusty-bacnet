@@ -26,19 +26,7 @@ impl ClientConfig {
                 .with_value(u64::from(self.segmentation.to_raw())),
             ));
         }
-        if self.apdu_segment_timeout_ms == Some(0) {
-            return Err(Error::invalid_config(
-                "invalid apdu-segment-timeout 0 ms; expected a positive value, or none for the \
-                 APDU timeout",
-            ));
-        }
-        pacing::validate_interval_ms(self.min_request_interval_ms)
-    }
-
-    /// The segment timeout in milliseconds: the configured one, or the APDU
-    /// timeout.
-    pub(super) fn segment_timeout_ms(&self) -> u64 {
-        self.apdu_segment_timeout_ms.unwrap_or(self.apdu_timeout_ms)
+        self.requests.validate()
     }
 
     /// Whether this client receives segments: SEGMENTED_BOTH (0) or
@@ -350,7 +338,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 collision_tx: device_collision_tx.clone(),
                 link_returns,
                 waits: bacnet_network::network_number::NumberWaits::for_node(
-                    Duration::from_millis(config.apdu_timeout_ms),
+                    config.requests.apdu_timeout(),
                 ),
                 reports: network_report_tx.clone(),
                 control_drops: control_drops.clone(),
@@ -391,7 +379,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             Arc::clone(&network),
             network_report_tx.clone(),
             control_drops,
-            Duration::from_millis(config.apdu_timeout_ms),
+            config.requests.apdu_timeout(),
         );
         let device_purge_task = spawn_device_purge(
             Arc::clone(&device_table),
@@ -427,9 +415,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         }));
 
         // Shared: each paced request's guard keeps the pacer it reports to.
-        let pacer = Arc::new(pacing::RequestPacer::new(Duration::from_millis(
-            config.min_request_interval_ms,
-        )));
+        let pacer = Arc::new(pacing::RequestPacer::new(
+            config.requests.min_request_interval(),
+        ));
         // On a seat, the node aborts these tasks when it stops, and takes
         // another client as soon as this one, which alone keeps the pacer,
         // is dropped (#2617).
@@ -731,13 +719,13 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// How long a confirmed request waits for its answer before it is sent
     /// again or fails, as the builder set it.
     pub fn apdu_timeout(&self) -> Duration {
-        Duration::from_millis(self.config.apdu_timeout_ms)
+        self.config.requests.apdu_timeout()
     }
 
     /// How many times a confirmed request is sent again before it fails, as
     /// the builder set it.
     pub fn apdu_retries(&self) -> u8 {
-        self.config.apdu_retries
+        self.config.requests.apdu_retries()
     }
 
     /// Current BACnet max-APDU bucket advertised by this client.

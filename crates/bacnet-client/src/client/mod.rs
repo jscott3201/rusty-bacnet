@@ -144,10 +144,29 @@ pub struct ClientConfig {
     /// the B/IP and B/IPv6 builders read it; a transport passed to `start`
     /// has its own.
     pub share_wildcard_port: bool,
-    /// APDU timeout in milliseconds.
-    pub apdu_timeout_ms: u64,
-    /// Number of APDU retries.
-    pub apdu_retries: u8,
+    /// How this client's requests wait: the APDU timeout (default 6 s),
+    /// the retries (default 3), the segment timeout and the pacing
+    /// interval, checked at build by [`RequestSettings::validate`].
+    ///
+    /// The segment timeout (Clause 5.3) is how long a segmented request
+    /// waits for each Segment-ACK before it sends its window again, and,
+    /// four times over, how long a segmented answer may pause between
+    /// segments. Unset, it is the APDU timeout. An endpoint session's
+    /// client takes its Device's APDU_Segment_Timeout (#2617).
+    ///
+    /// The pacing interval is the least time from the latest confirmed
+    /// request sent to a destination finishing (reply, error or
+    /// cancellation) to the next being sent; while it is still
+    /// outstanding, the next waits that long after it was sent. A waiting
+    /// request checks again when it wakes; requests waiting together go one
+    /// at a time, in no promised order. A request given up before it went
+    /// leaves no trace. Zero (the default) sends at once. A slow device
+    /// then serves its other clients between this client's requests,
+    /// paging a log or polling alike (#1535). Behind a router, whose path
+    /// lease every device on that network shares, the pause after a reply
+    /// holds for requests made one after another only. The endpoint client
+    /// takes the same setting from its session (#1542).
+    pub requests: RequestSettings,
     /// Maximum APDU length this client accepts. Each confirmed request
     /// advertises the largest valid bucket at or below both this and the
     /// transport's limit at that moment, so it follows a limit that changes
@@ -181,28 +200,6 @@ pub struct ClientConfig {
     /// for a segment timeout gets the whole first window at once from then
     /// on (#2742).
     pub proposed_window_size: u8,
-    /// The segment timeout in milliseconds (Clause 5.3): how long a
-    /// segmented request waits for each Segment-ACK before it sends its
-    /// window again, and, four times over, how long a segmented answer may
-    /// pause between segments. `None` (the default) takes
-    /// [`apdu_timeout_ms`](Self::apdu_timeout_ms); zero fails the build. An
-    /// endpoint session's client takes its Device's APDU_Segment_Timeout
-    /// (#2617).
-    pub apdu_segment_timeout_ms: Option<u64>,
-    /// Least time, in milliseconds, from the latest confirmed request sent
-    /// to a destination finishing (reply, error or cancellation) to the next
-    /// being sent; while it is still outstanding, the next waits that long
-    /// after it was sent. A waiting request checks again when it wakes;
-    /// requests waiting together go one at a time, in no promised order. A
-    /// request given up before it went leaves no trace. 0 (the default)
-    /// sends at once. A slow
-    /// device then serves its other clients between this client's requests,
-    /// paging a log or polling alike (#1535). Behind a router, whose path
-    /// lease every device on that network shares, the pause after a reply
-    /// holds for requests made one after another only. At most
-    /// [`MAX_MIN_REQUEST_INTERVAL_MS`], an hour; more fails the build. The
-    /// endpoint client takes the same setting from its session (#1542).
-    pub min_request_interval_ms: u64,
     /// Whether a Complex-ACK completes a request whose service is
     /// acknowledged with a Simple-ACK, such as WriteProperty, as a success
     /// (default `false`: it fails the request with
@@ -239,14 +236,11 @@ impl Default for ClientConfig {
             broadcast_address: Ipv4Addr::BROADCAST,
             share_port_by_address: false,
             share_wildcard_port: false,
-            apdu_timeout_ms: 6000,
-            apdu_retries: 3,
+            requests: RequestSettings::new(),
             max_apdu_length: 1476,
             max_segments: None,
             segmentation: Segmentation::SEGMENTED_BOTH,
             proposed_window_size: 1,
-            apdu_segment_timeout_ms: None,
-            min_request_interval_ms: 0,
             accept_complex_ack_for_simple_services: false,
         }
     }
@@ -273,7 +267,7 @@ pub(crate) fn new_coordinated_tsm(
 ) -> Tsm {
     Tsm::new_coordinated(
         TsmConfig {
-            apdu_segment_timeout_ms: config.segment_timeout_ms(),
+            segment_timeout: config.requests.segment_timeout(),
             accept_complex_ack_for_simple_services: config.accept_complex_ack_for_simple_services,
         },
         coordinator,
@@ -305,7 +299,10 @@ impl<T: TransportPort + 'static> ClientBuilder<T> {
 
     /// Set APDU timeout in milliseconds.
     pub fn apdu_timeout_ms(mut self, ms: u64) -> Self {
-        self.config.apdu_timeout_ms = ms;
+        self.config.requests = self
+            .config
+            .requests
+            .with_apdu_timeout(std::time::Duration::from_millis(ms));
         self
     }
 
@@ -440,7 +437,10 @@ impl BipClientBuilder {
 
     /// Set APDU timeout in milliseconds.
     pub fn apdu_timeout_ms(mut self, ms: u64) -> Self {
-        self.config.apdu_timeout_ms = ms;
+        self.config.requests = self
+            .config
+            .requests
+            .with_apdu_timeout(std::time::Duration::from_millis(ms));
         self
     }
 
@@ -767,7 +767,10 @@ impl ScClientBuilder {
 
     /// Set the APDU timeout in milliseconds.
     pub fn apdu_timeout_ms(mut self, ms: u64) -> Self {
-        self.config.apdu_timeout_ms = ms;
+        self.config.requests = self
+            .config
+            .requests
+            .with_apdu_timeout(std::time::Duration::from_millis(ms));
         self
     }
 
@@ -977,6 +980,7 @@ use routed_path_limits::{
 pub(crate) use transaction_peer::TransactionPeer;
 
 pub use bacnet_network::layer::RoutingTableEntry;
+pub use bacnet_types::request_settings::RequestSettings;
 pub use cov::CovPropertySubscription;
 pub use cov_notifications::{
     ConfirmedCOVNotificationAckPolicy, ConfirmedCOVNotificationResponse, CovEvent,
@@ -991,7 +995,6 @@ pub use event_notifications::{
 };
 pub use i_have::{I_HAVE_CHANNEL_CAPACITY, MAX_I_HAVE_REPLIES, ReceivedIHave, collect_answers};
 pub use network_reports::{DiscoveredRouter, NETWORK_REPORT_CHANNEL_CAPACITY};
-pub use pacing::MAX_MIN_REQUEST_INTERVAL_MS;
 pub use routed_path_limits::DEFAULT_ROUTED_PATH_MAX_NPDU;
 pub use routed_path_listing::{RoutedPathLimit, RoutedPathLimitSource};
 pub use routing_table::{

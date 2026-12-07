@@ -218,8 +218,9 @@ async fn an_operator_override() {
 #[tokio::test(start_paused = true)]
 async fn a_waiting_request_loses_its_retry() {
     let lab = dcc_lab(SessionConfig {
-        apdu_timeout_ms: 1_000,
-        apdu_retries: 2,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_secs(1))
+            .with_apdu_retries(2),
         ..SessionConfig::default()
     })
     .await;
@@ -327,8 +328,9 @@ async fn services_by_group_read_range(lab: &Lab) -> Vec<u8> {
 #[tokio::test(start_paused = true)]
 async fn the_node_device_states_both_roles() {
     let lab = dcc_lab(SessionConfig {
-        apdu_timeout_ms: 2_500,
-        apdu_retries: 2,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_millis(2_500))
+            .with_apdu_retries(2),
         ..SessionConfig::default()
     })
     .await;

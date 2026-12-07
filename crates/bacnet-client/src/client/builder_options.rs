@@ -9,16 +9,19 @@ impl<T: TransportPort + 'static> ClientBuilder<T> {
 
     /// Set the number of APDU retries before a confirmed request times out.
     pub fn apdu_retries(mut self, retries: u8) -> Self {
-        self.config.apdu_retries = retries;
+        self.config.requests = self.config.requests.with_apdu_retries(retries);
         self
     }
 
     /// Set the least time, in milliseconds, from the latest confirmed
     /// request to a destination finishing to the next being sent (default
     /// 0: no pacing; at most an hour). See
-    /// [`ClientConfig::min_request_interval_ms`].
+    /// [`RequestSettings::with_min_request_interval`].
     pub fn min_request_interval_ms(mut self, ms: u64) -> Self {
-        self.config.min_request_interval_ms = ms;
+        self.config.requests = self
+            .config
+            .requests
+            .with_min_request_interval(std::time::Duration::from_millis(ms));
         self
     }
 
@@ -42,9 +45,12 @@ impl<T: TransportPort + 'static> ClientBuilder<T> {
     }
 
     /// Set the segment timeout in milliseconds (default: the APDU timeout;
-    /// zero fails the build). See [`ClientConfig::apdu_segment_timeout_ms`].
+    /// zero fails the build). See [`RequestSettings::with_segment_timeout`].
     pub fn apdu_segment_timeout_ms(mut self, ms: u64) -> Self {
-        self.config.apdu_segment_timeout_ms = Some(ms);
+        self.config.requests = self
+            .config
+            .requests
+            .with_segment_timeout(std::time::Duration::from_millis(ms));
         self
     }
 
@@ -104,16 +110,19 @@ impl BipClientBuilder {
 
     /// Set the number of APDU retries before a confirmed request times out.
     pub fn apdu_retries(mut self, retries: u8) -> Self {
-        self.config.apdu_retries = retries;
+        self.config.requests = self.config.requests.with_apdu_retries(retries);
         self
     }
 
     /// Set the least time, in milliseconds, from the latest confirmed
     /// request to a destination finishing to the next being sent (default
     /// 0: no pacing; at most an hour). See
-    /// [`ClientConfig::min_request_interval_ms`].
+    /// [`RequestSettings::with_min_request_interval`].
     pub fn min_request_interval_ms(mut self, ms: u64) -> Self {
-        self.config.min_request_interval_ms = ms;
+        self.config.requests = self
+            .config
+            .requests
+            .with_min_request_interval(std::time::Duration::from_millis(ms));
         self
     }
 
@@ -137,9 +146,12 @@ impl BipClientBuilder {
     }
 
     /// Set the segment timeout in milliseconds (default: the APDU timeout;
-    /// zero fails the build). See [`ClientConfig::apdu_segment_timeout_ms`].
+    /// zero fails the build). See [`RequestSettings::with_segment_timeout`].
     pub fn apdu_segment_timeout_ms(mut self, ms: u64) -> Self {
-        self.config.apdu_segment_timeout_ms = Some(ms);
+        self.config.requests = self
+            .config
+            .requests
+            .with_segment_timeout(std::time::Duration::from_millis(ms));
         self
     }
 
@@ -213,16 +225,19 @@ impl Bip6ClientBuilder {
 
     /// Set the number of APDU retries before a confirmed request times out.
     pub fn apdu_retries(mut self, retries: u8) -> Self {
-        self.config.apdu_retries = retries;
+        self.config.requests = self.config.requests.with_apdu_retries(retries);
         self
     }
 
     /// Set the least time, in milliseconds, from the latest confirmed
     /// request to a destination finishing to the next being sent (default
     /// 0: no pacing; at most an hour). See
-    /// [`ClientConfig::min_request_interval_ms`].
+    /// [`RequestSettings::with_min_request_interval`].
     pub fn min_request_interval_ms(mut self, ms: u64) -> Self {
-        self.config.min_request_interval_ms = ms;
+        self.config.requests = self
+            .config
+            .requests
+            .with_min_request_interval(std::time::Duration::from_millis(ms));
         self
     }
 
@@ -246,9 +261,12 @@ impl Bip6ClientBuilder {
     }
 
     /// Set the segment timeout in milliseconds (default: the APDU timeout;
-    /// zero fails the build). See [`ClientConfig::apdu_segment_timeout_ms`].
+    /// zero fails the build). See [`RequestSettings::with_segment_timeout`].
     pub fn apdu_segment_timeout_ms(mut self, ms: u64) -> Self {
-        self.config.apdu_segment_timeout_ms = Some(ms);
+        self.config.requests = self
+            .config
+            .requests
+            .with_segment_timeout(std::time::Duration::from_millis(ms));
         self
     }
 
@@ -290,16 +308,19 @@ impl ScClientBuilder {
 
     /// Set the number of APDU retries before a confirmed request times out.
     pub fn apdu_retries(mut self, retries: u8) -> Self {
-        self.config.apdu_retries = retries;
+        self.config.requests = self.config.requests.with_apdu_retries(retries);
         self
     }
 
     /// Set the least time, in milliseconds, from the latest confirmed
     /// request to a destination finishing to the next being sent (default
     /// 0: no pacing; at most an hour). See
-    /// [`ClientConfig::min_request_interval_ms`].
+    /// [`RequestSettings::with_min_request_interval`].
     pub fn min_request_interval_ms(mut self, ms: u64) -> Self {
-        self.config.min_request_interval_ms = ms;
+        self.config.requests = self
+            .config
+            .requests
+            .with_min_request_interval(std::time::Duration::from_millis(ms));
         self
     }
 
@@ -323,9 +344,12 @@ impl ScClientBuilder {
     }
 
     /// Set the segment timeout in milliseconds (default: the APDU timeout;
-    /// zero fails the build). See [`ClientConfig::apdu_segment_timeout_ms`].
+    /// zero fails the build). See [`RequestSettings::with_segment_timeout`].
     pub fn apdu_segment_timeout_ms(mut self, ms: u64) -> Self {
-        self.config.apdu_segment_timeout_ms = Some(ms);
+        self.config.requests = self
+            .config
+            .requests
+            .with_segment_timeout(std::time::Duration::from_millis(ms));
         self
     }
 

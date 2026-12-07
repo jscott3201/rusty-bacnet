@@ -20,7 +20,11 @@ fn direct_to_peer() -> Station {
 async fn paced_source(interval_ms: u64) -> Endpoint {
     let recipient = BACnetRecipient::Device(oid(ObjectType::DEVICE, 999));
     let mut endpoint = unstarted_source(SessionRole::ClientOnly, recipient, None);
-    endpoint.session.client_config.min_request_interval_ms = interval_ms;
+    endpoint.session.client_config.requests = endpoint
+        .session
+        .client_config
+        .requests
+        .with_min_request_interval(std::time::Duration::from_millis(interval_ms));
     endpoint.start(false).await;
     audited_read(&mut endpoint, direct_to_peer(), SINK).await;
     endpoint
@@ -116,7 +120,11 @@ async fn a_destination_routed_to_this_network_shares_the_stations_lane() {
         .build_database()
         .unwrap();
     endpoint.session = endpoint.session.with_database(db);
-    endpoint.session.client_config.min_request_interval_ms = 1_000;
+    endpoint.session.client_config.requests = endpoint
+        .session
+        .client_config
+        .requests
+        .with_min_request_interval(std::time::Duration::from_secs(1));
     endpoint.start(true).await;
     let read = endpoint.read(direct_to_peer());
     let (_, request) = endpoint.request().await;

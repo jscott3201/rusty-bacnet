@@ -405,10 +405,18 @@ pub struct NodeDevice {
     pub client: bool,
     /// The largest APDU the node's client role accepts.
     pub client_max_apdu_length: u16,
-    /// The node's APDU_Timeout, in milliseconds.
-    pub apdu_timeout_ms: u64,
+    /// The node's APDU_Timeout.
+    pub apdu_timeout: core::time::Duration,
     /// The node's Number_Of_APDU_Retries.
     pub apdu_retries: u8,
+}
+
+impl NodeDevice {
+    /// The APDU timeout in the milliseconds a Device states it in. The
+    /// node's settings keep it within 32 bits of whole milliseconds.
+    pub fn apdu_timeout_ms(&self) -> u64 {
+        u64::try_from(self.apdu_timeout.as_millis()).unwrap_or(u64::MAX)
+    }
 }
 
 /// What a full client is handed in place of a transport: see the
