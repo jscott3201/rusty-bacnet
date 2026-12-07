@@ -139,14 +139,18 @@ impl ObjectFile {
             fs::create_dir_all(parent)?;
         }
         let temporary = self.temporary_path();
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&temporary)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
+        // The file closes at the end of this block, before the rename. A
+        // block rather than drop(): on wasm32-unknown-unknown `File` has no
+        // Drop, and clippy refuses a drop() of it there.
+        {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&temporary)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+        }
         fs::rename(&temporary, &self.path)?;
         // The new state is in place, so the save has landed whatever the
         // directory sync finds.
